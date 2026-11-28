@@ -1,3 +1,0 @@
-### Changed
-
-- **`toolkit env edit` opens a tidier file.** The edit file now starts with only its status between two lines of `#`, then one blank line and your keys. The eight instruction lines above the status are gone; how to save and the note to keep the file to yourself are said in chat when the file opens. After a save that needs you, the notes under the status still name each line by its number in the file as written, and a deleted status block comes back at the top. A line of `#` of your own anywhere else stays your comment, and a tab opened by the previous version has its old instruction lines dropped, never kept as your comments.
