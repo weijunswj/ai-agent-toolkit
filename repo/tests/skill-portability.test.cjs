@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
+const { copyCheckout } = require('./support/checkout-copy.cjs');
 
 // Every temp folder a test makes is removed after the file's tests, also when they fail.
 const tempFolders = [];
@@ -20,23 +21,7 @@ const repoRoot = path.resolve(__dirname, '..', '..');
 const auditScript = path.join(repoRoot, 'repo', 'scripts', 'audit-skill-portability.cjs');
 
 function tempCopy() {
-  const target = tempFolder('toolkit-skill-portability-');
-  fs.cpSync(repoRoot, target, {
-    recursive: true,
-    filter(source) {
-      const rel = path.relative(repoRoot, source).replace(/\\/g, '/');
-      if (!rel) return true;
-      return !(
-        rel === '.git' ||
-        rel.startsWith('.git/') ||
-        rel === 'node_modules' ||
-        rel.startsWith('node_modules/') ||
-        rel === '_dist' ||
-        rel.startsWith('_dist/')
-      );
-    }
-  });
-  return target;
+  return copyCheckout(tempFolder('toolkit-skill-portability-'));
 }
 
 // Without DIFF_BASE, so a base commit set for the CI run never leaks into a fixture without git.
@@ -44,6 +29,20 @@ function runAudit(cwd) {
   const { DIFF_BASE, ...env } = process.env;
   return spawnSync(process.execPath, [auditScript], { cwd, encoding: 'utf8', env });
 }
+
+// Other test files create and delete scratch folders under the checkout's .tmp while this copy runs.
+test('the checkout copy leaves out the .tmp scratch folder and everything under it', () => {
+  fs.mkdirSync(path.join(repoRoot, '.tmp'), { recursive: true });
+  const scratch = fs.mkdtempSync(path.join(repoRoot, '.tmp', 'skill-portability-copy-'));
+  try {
+    fs.writeFileSync(path.join(scratch, 'marker.txt'), 'scratch\n');
+    const cwd = tempCopy();
+    assert.equal(fs.existsSync(path.join(cwd, 'skills', 'windows-local-dev-services', 'SKILL.md')), true, 'the copy holds the checkout');
+    assert.equal(fs.existsSync(path.join(cwd, '.tmp')), false, 'the copy has no .tmp folder');
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+});
 
 test('skill portability audit passes the published skill folders', () => {
   const result = runAudit(repoRoot);

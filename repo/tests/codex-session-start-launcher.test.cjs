@@ -90,19 +90,29 @@ function createRealBridgePluginFixture(root) {
   return pluginRoot;
 }
 
+// A Windows hook run starts PowerShell, which starts PowerShell again for the hook script and then
+// Node. The first PowerShell start in a CI job pays a one-time cost: in 32 main runs the first such
+// case took 3.3 to 12.7 s when it passed (median 4.5 s), the later ones about 0.5 s, and once the
+// chain needed about 37 s, past the old 30 s limit. 90 s keeps clear headroom inside the file's
+// 120 s budget, and a run that still overruns says so instead of failing as a bare null status.
+const WINDOWS_HOOK_TIMEOUT_MS = 90000;
+
+function runWindowsCommand(exe, args, options) {
+  const result = spawnSync(exe, args, { encoding: 'utf8', windowsHide: true, ...options, timeout: WINDOWS_HOOK_TIMEOUT_MS });
+  if (result.error?.code === 'ETIMEDOUT') assert.fail(`${path.basename(exe)} did not finish within ${WINDOWS_HOOK_TIMEOUT_MS / 1000} s`);
+  return result;
+}
+
 function runWindowsHook(pluginRoot, input = '', extraEnv = {}) {
   const powershellPath = path.join(
     process.env.SystemRoot || process.env.SYSTEMROOT || 'C:\\Windows',
     'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'
   );
   const command = installedWindowsCommand(pluginRoot);
-  return spawnSync(powershellPath, ['-NoProfile', '-NonInteractive', '-Command', command], {
+  return runWindowsCommand(powershellPath, ['-NoProfile', '-NonInteractive', '-Command', command], {
     cwd: repoRoot,
     env: { ...process.env, PATH: '', ...extraEnv },
     input,
-    encoding: 'utf8',
-    timeout: 30000,
-    windowsHide: true,
   });
 }
 
@@ -280,13 +290,13 @@ test('Windows hook commands never run a planted node or powershell from the open
     ['cmd', process.env.ComSpec, (command) => ['/C', command]],
     ['powershell', powershellPath, (command) => ['-NoProfile', '-NonInteractive', '-Command', command]],
   ]) {
-    const session = spawnSync(exe, args(installedWindowsCommand(pluginRoot, 'SessionStart')), { cwd: opened, env, input: '{"source":"startup"}', encoding: 'utf8', timeout: 30000, windowsHide: true, windowsVerbatimArguments: shell === 'cmd' });
+    const session = runWindowsCommand(exe, args(installedWindowsCommand(pluginRoot, 'SessionStart')), { cwd: opened, env, input: '{"source":"startup"}', windowsVerbatimArguments: shell === 'cmd' });
     assert.equal(session.status, 0, `${shell}: ${session.stderr}`);
     assert.match(session.stdout, /real session-start; stdin=\{"source":"startup"\}/, shell);
-    const helper = spawnSync(exe, args(installedWindowsCommand(pluginRoot, 'PreToolUse')), { cwd: opened, env, input: hookInput, encoding: 'utf8', timeout: 30000, windowsHide: true, windowsVerbatimArguments: shell === 'cmd' });
+    const helper = runWindowsCommand(exe, args(installedWindowsCommand(pluginRoot, 'PreToolUse')), { cwd: opened, env, input: hookInput, windowsVerbatimArguments: shell === 'cmd' });
     assert.equal(helper.status, 0, `${shell}: ${helper.stderr}`);
     assert.deepEqual(JSON.parse(helper.stdout), { real_helper_hook: true, input: JSON.parse(hookInput) }, shell);
-    const stop = spawnSync(exe, args(installedWindowsCommand(pluginRoot, 'Stop')), { cwd: opened, env, input: '{"hook_event_name":"Stop"}', encoding: 'utf8', timeout: 30000, windowsHide: true, windowsVerbatimArguments: shell === 'cmd' });
+    const stop = runWindowsCommand(exe, args(installedWindowsCommand(pluginRoot, 'Stop')), { cwd: opened, env, input: '{"hook_event_name":"Stop"}', windowsVerbatimArguments: shell === 'cmd' });
     assert.equal(stop.status, 0, `${shell}: the turn-end launcher never blocks a turn`);
     assert.equal(stop.stdout, '', `${shell}: the turn-end launcher prints nothing`);
   }
