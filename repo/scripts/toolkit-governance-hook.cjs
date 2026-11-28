@@ -4,7 +4,9 @@
 // Claude Code's governance hook: one script for four events, named by --event.
 //   UserPromptSubmit  in an undecided repository, attaches the governance question once per session
 //                     (toolkit-governance-gate.cjs) and lets the message through. It also
-//                     keeps each "merge N" the user types, for the merge hold.
+//                     keeps each "merge N" the user types, for the merge hold, and gives the
+//                     new governed rules and stale-copy notes once when Toolkit moved since the
+//                     session start gave them (rulesRefresh below).
 //   PreToolUse        refuses an agent's own answer to that question, everywhere; and in every
 //                     folder refuses a merge the user has not typed "merge N" for (toolkit-merge-hold.cjs),
 //                     and a gate session off its pinned route or a wrong route stamp (toolkit-gate-route.cjs);
@@ -134,6 +136,8 @@ function respond(event, input, options = {}) {
   if (event === 'SessionStart' && !cloud) {
     const environment = options.environment || process.env;
     const read = whileReading(environment, () => respondSteady(event, input, options));
+    // A start that could not read gave no rules, and its line promises nothing until the next start.
+    if (!read.steady) forgetRules(input, options);
     return withAskingLine(read.steady ? read.value : { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: TREE_MOVING } }, environment);
   }
   return respondSteady(event, input, options);
@@ -157,7 +161,10 @@ function respondSteady(event, input, options) {
       // cloud sessions, which cannot keep the owner's answer; nothing is held either way.
       const decision = cloud ? { action: 'pass' } : new gate.PromptHold(options).decide({ cwd: input.cwd, prompt: input.prompt, sessionId: gate.sessionIdOf(input) });
       if (decision.action === 'block') return { decision: 'block', reason: [decision.reason, approvalNote].filter(Boolean).join('\n') };
-      const text = [decision.context, approvalNote].filter(Boolean).join('\n');
+      const said = [decision.context, approvalNote].filter(Boolean).join('\n');
+      // Toolkit moved since this chat's session start gave its governed rules: the new ones, once.
+      const refresh = cloud ? null : rulesRefresh(input, gate, options, HOST_TEXT_LIMIT - (said ? Buffer.byteLength(`${said}\n\n`, 'utf8') : 0));
+      const text = [said, refresh].filter(Boolean).join('\n\n');
       return text ? { hookSpecificOutput: { hookEventName: 'UserPromptSubmit', additionalContext: text } } : {};
     }
     if (event === 'PreToolUse') {
@@ -209,13 +216,14 @@ function respondSteady(event, input, options) {
       const slow = slowCiLine(input, options);
       const limit = gate.SESSION_TEXT_LIMIT - Buffer.byteLength(beside, 'utf8') - (slow ? Buffer.byteLength(`\n\n${slow.text}`, 'utf8') : 0);
       const governance = gate.sessionLine(input.cwd, { ...options, sessionId: gate.sessionIdOf(input), refresh: fresh, host: 'claude', limit, localCopy: caughtUp });
+      noteRulesGiven(input, governance, gate, options);
       text = [governance, slow && slow.markShown() ? slow.text : null].filter(Boolean).join('\n\n');
     }
     return text ?{ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text } } : {};
   } catch (error) {
     // A failed governance check outside a repository may still allow a merge there. Consume its
     // approval only if that failure path actually allows the call.
-    const failure = failed(event, input, gate, error);
+    const failure = failed(event, input, gate, error, options);
     if (event === 'PreToolUse' && !failure.hookSpecificOutput) {
       const merge = mergeDecision(input, options);
       if (merge) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: merge.deny } };
@@ -236,10 +244,79 @@ function catchUpLine(fresh, options) {
 // Runs fn as a reader of the Toolkit checkout (toolkit-update-marker.cjs): no move starts while it
 // reads, and it waits (bounded) for a move already running. A broken marker module never stops the
 // session start. This script file and the marker module load before the guard.
-function whileReading(environment, fn) {
+function whileReading(environment, fn, readOptions = {}) {
   let marker;
   try { marker = require('./toolkit-update-marker.cjs'); } catch { return { steady: true, value: fn() }; }
-  return marker.whileReading(marker.defaultControlRoot(environment), fn);
+  return marker.whileReading(marker.defaultControlRoot(environment), fn, readOptions);
+}
+
+// ---- same-chat rules refresh (toolkit-session-rules.cjs) ----------------------------------------
+// A chat's governed rules and stale-copy notes come at its session start, from the Toolkit copy its
+// hooks run. When that copy moves on during the chat (in place, as the Claude Code CLI runs the managed
+// checkout: this chat's own start, or another chat's start mid-conversation), the next message gets
+// the new rules and notes once. Local sessions only. Accepted gaps: a start that found the tree moving
+// is not healed mid-chat (its line promises nothing until the next start); other session-start lines
+// whose wording changed (the held block, permissions, checkpoints) stay as given; a desktop app chat's
+// hooks run the account copy, which no start moves, so it never refreshes here; Codex is not covered.
+// Any failure adds nothing and never holds the message.
+
+// The prompt refresh runs only with at least this much of the hook's deadline left.
+const REFRESH_MIN_MS = 3000;
+// The stale-copy read's hard timeout, within what is left of the deadline.
+const NOTES_MAX_MS = 4000;
+
+function sessionRules(options) {
+  if (options.sessionRules) return options.sessionRules;
+  const { SessionRules } = require('./toolkit-session-rules.cjs');
+  return new SessionRules({ directory: require('./toolkit-user-state.cjs').userStateDirectory(options.registryOptions || {}), now: options.now });
+}
+
+// At a local session start: notes the rules key when the start's text gave this copy's rules whole,
+// else forgets the session's record. Best effort: the record only decides a later refresh.
+function noteRulesGiven(input, governance, gate, options) {
+  try {
+    const sessionId = gate.sessionIdOf(input);
+    if (!sessionId) return;
+    const copy = gate.governedRulesCopy();
+    if (copy && typeof governance === 'string' && governance.includes(copy.text)) sessionRules(options).record(sessionId, copy.key);
+    else sessionRules(options).forget(sessionId);
+  } catch { /* no refresh for this chat */ }
+}
+
+function forgetRules(input, options) {
+  try { sessionRules(options).forget(input && input.session_id); } catch { /* no record to act on */ }
+}
+
+// The refresh text for this message, or null. The fast path (no record, or the same rules) reads two
+// small files and runs no git. Otherwise it reads as a reader of the Toolkit checkout without waiting:
+// a move still running leaves the record for the next message.
+function rulesRefresh(input, gate, options, room) {
+  try {
+    const sessionId = gate.sessionIdOf(input);
+    if (!sessionId || typeof gate.governedRulesCopy !== 'function') return null;
+    const store = sessionRules(options);
+    const given = store.given(sessionId);
+    if (!given || gate.governedRulesCopy()?.key === given) return null;
+    const { performance } = require('node:perf_hooks');
+    if (options.deadline - performance.now() < REFRESH_MIN_MS) return null;
+    const environment = options.environment || process.env;
+    const read = whileReading(environment, () => {
+      const copy = gate.governedRulesCopy();
+      if (!copy || copy.key === given) return null;
+      const registryOptions = options.registryOptions || {};
+      const state = (options.stateReader || (cwd => require('./toolkit-governance-state.cjs').governanceState(cwd, registryOptions)))(input.cwd);
+      // A state that could not be checked keeps the record for a later message.
+      if (state.state === 'UNAVAILABLE') return null;
+      if (state.state !== 'ENABLED') { store.forget(sessionId); return null; }
+      const { refreshText, staleNotes } = require('./toolkit-session-rules.cjs');
+      let notes = null;
+      try { notes = (options.staleNotes || staleNotes)(state, registryOptions, Math.min(NOTES_MAX_MS, options.deadline - performance.now() - 500)); } catch { notes = null; }
+      const text = refreshText({ given, copy, notes, room });
+      if (text) store.record(sessionId, copy.key);
+      return text;
+    }, { timeoutMs: 0 });
+    return read.steady ? read.value : null;
+  } catch { return null; }
 }
 const TREE_MOVING = "Toolkit: an update was still writing Toolkit's files after 15 seconds, so this session start could not read the governance state safely. Continue with the global rules; no governance effects or standing task auto-merge until the next session start.";
 
@@ -292,10 +369,13 @@ function sessionStartFailure(input, error) {
   return text ? { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text } } : {};
 }
 
-function failed(event, input, gate, error) {
+function failed(event, input, gate, error, options = {}) {
   // A failed session start blocks nothing, but says so: the governed rules arrive only through this
   // check, so it names their file inside a repository (toolkit-governance-unavailable.cjs).
-  if (event === 'SessionStart') return sessionStartFailure(input, error);
+  if (event === 'SessionStart') {
+    if (options.cloud !== true) forgetRules(input, options);
+    return sessionStartFailure(input, error);
+  }
   // A failed PostToolUse records nothing, which leaves the repository waiting.
   if (event === 'PostToolUse') return {};
   if (event === 'PreToolUse' && !STATE_CHANGING_TOOLS.test(String(input && input.tool_name || ''))) return {};
