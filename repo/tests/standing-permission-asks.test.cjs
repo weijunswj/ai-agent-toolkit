@@ -70,7 +70,7 @@ test('both safety-gates playbooks say when a merge guard is known to run, and as
     assert.match(line, /only where this chat shows it/, rel);
     assert.match(line, /even one seen earlier/, rel);
     // A host that refuses the call when its guard fails, and only for a merge call the guard holds.
-    assert.match(line, /the host refuses a call when its guard fails \(Claude Code, on this computer or in the cloud, with Toolkit's hooks loaded in this chat/, rel);
+    assert.match(line, /the host refuses a call when its guard fails \(Claude Code, on this computer or in the cloud, with Toolkit's hooks loaded in this chat, shown by a Toolkit hook note or refusal in this chat\)/, rel);
     assert.match(line, /the merge is a call the guard holds \(`gh pr merge`, `gh api` to a pull request's merge endpoint or a connector's merge tool\)/, rel);
     // The fail-open host case and the browser case both end in the agent's own merge question.
     assert.match(line, /Where hooks fail open \(Codex skips a hook that crashes, times out or lost trust\) or are off or absent/, rel);
