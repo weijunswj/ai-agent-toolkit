@@ -127,11 +127,11 @@ test('every child runs in its read-only mode with the inputs given', () => {
   const { calls } = run([...ALL, '--repo', 'acme/other', '--since', '2026-11-13T00:00:00Z']);
   const args = Object.fromEntries(calls.map(call => [`${call.script} ${call.args[0]}`, call.args]));
   assert.deepEqual(args[`${SCRIPTS.guidebook} --check`], ['--check', '/mnt/project-files/toolkit/web-controller-projects']);
-  assert.deepEqual(args[`${SCRIPTS.instructions} --check`], ['--check', 'i.md']);
-  assert.deepEqual(args[`${SCRIPTS.tasks} --check-memory`], ['--check-memory', 'm.md']);
-  assert.deepEqual(args[`${SCRIPTS.tasks} --check`], ['--check', 'hourly-nudge', 'h.md']);
-  assert.deepEqual(args[`${SCRIPTS.programme} attention`], ['attention', '--repo-root', '/repo']);
-  assert.deepEqual(args[`${SCRIPTS.ci} --repo`], ['--repo', '/repo', '--json']);
+  assert.deepEqual(args[`${SCRIPTS.instructions} --check`], ['--check', path.resolve('i.md')]);
+  assert.deepEqual(args[`${SCRIPTS.tasks} --check-memory`], ['--check-memory', path.resolve('m.md')]);
+  assert.deepEqual(args[`${SCRIPTS.tasks} --check`], ['--check', 'hourly-nudge', path.resolve('h.md')]);
+  assert.deepEqual(args[`${SCRIPTS.programme} attention`], ['attention', '--repo-root', path.resolve('/repo')]);
+  assert.deepEqual(args[`${SCRIPTS.ci} --repo`], ['--repo', path.resolve('/repo'), '--json']);
   assert.deepEqual(args[`${SCRIPTS.footer} --repo`], ['--repo', 'acme/other', '--since', '2026-11-13T00:00:00Z']);
   assert.deepEqual(calls.find(call => call.script === SCRIPTS.refs).args, []);
   for (const call of calls) for (const flag of ['--apply', '--out', '--refresh', '--repair', '--write']) assert.equal(call.args.includes(flag), false);
@@ -217,14 +217,14 @@ test('the retired decision-trace audit never runs, so unlinked decision comments
 test('owner-lines lints the owner\'s lines on any host, with the settings and, on Projects, the block', () => {
   const chat = run(['--host', 'chat', '--owner-lines', 'CLAUDE.md', '--settings', 's.json']);
   const lint = chat.calls.find(call => call.script === SCRIPTS.ownerLines);
-  assert.deepEqual(lint.args, ['check', '--file', 'CLAUDE.md', '--settings', 's.json']);
+  assert.deepEqual(lint.args, ['check', '--file', path.resolve('CLAUDE.md'), '--settings', path.resolve('s.json')]);
   // Where the controlled repository is known, the settings must be its own.
   for (const named of [['--repo', 'acme/app'], ['--checkout', '/repo']]) {
     const owned = run(['--host', 'chat', ...named, '--owner-lines', 'CLAUDE.md', '--settings', 's.json']);
-    assert.deepEqual(owned.calls.find(call => call.script === SCRIPTS.ownerLines).args, ['check', '--file', 'CLAUDE.md', '--settings', 's.json', '--repository', 'acme/app'], named[0]);
+    assert.deepEqual(owned.calls.find(call => call.script === SCRIPTS.ownerLines).args, ['check', '--file', path.resolve('CLAUDE.md'), '--settings', path.resolve('s.json'), '--repository', 'acme/app'], named[0]);
   }
   const projects = run(['--owner-lines', 'i.md']);
-  assert.deepEqual(projects.calls.find(call => call.script === SCRIPTS.ownerLines).args, ['check', '--file', 'i.md', '--block', 'projects']);
+  assert.deepEqual(projects.calls.find(call => call.script === SCRIPTS.ownerLines).args, ['check', '--file', path.resolve('i.md'), '--block', 'projects']);
   const fixes = run(['--host', 'chat', '--owner-lines', 'CLAUDE.md'], { results: { [SCRIPTS.ownerLines]: { status: 1, stdout: 'line 3: "- Lanes: 1" It says live lanes 1, but the controller settings say 2. Fix 3-conflicts-setting-abcd1234: replace it.\n' } } });
   assert.equal(fixes.code, 1);
   assert.match(fixes.text, /ATTENTION owner-lines: line 3: "- Lanes: 1" It says live lanes 1/);
@@ -251,4 +251,23 @@ test('a shard finding from the CI check-up is ATTENTION on the ci row with the p
     assert.match(line, /^speed\.shards \.github\/workflows\/ci\.yml: CI \/ Validate app took up to 48 min with no sharding; about 5 shards would bring it near 10 min/);
     assert.match(line, /; next: arrange shards for this job in this repository's own CI \(fast-tests-and-sharding playbook, section Arrange Shards In This Repository's CI\)/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+// A relative --checkout once reached the ci child unresolved; the child runs in the Toolkit folder, so
+// the path pointed at a folder that is not there and the check could not run. Real process, real child.
+test('a relative --checkout or file path is resolved against the caller\'s folder, once', () => {
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'controller-check-relative-'));
+  try {
+    const repo = path.join(parent, 'app');
+    fs.mkdirSync(path.join(repo, '.github', 'workflows'), { recursive: true });
+    fs.writeFileSync(path.join(repo, '.github', 'workflows', 'ci.yml'), 'name: CI\non:\n  pull_request:\njobs:\n  validate:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n');
+    const script = path.join(__dirname, '..', 'scripts', 'toolkit-controller-check.cjs');
+    const result = require('node:child_process').spawnSync(process.execPath, [script, '--host', 'chat', '--checkout', 'app', '--skip', 'toolkit,programme,footer,refs,owner-lines', '--json'], { cwd: parent, encoding: 'utf8', windowsHide: true, timeout: 120000 });
+    const ci = JSON.parse(result.stdout).checks.find(check => check.name === 'ci');
+    assert.notEqual(ci.state, 'failed', ci.lines.join('\n'));
+    assert.match(ci.lines[0], /^\d+ GAP, \d+ CHECK/);
+    const options = parseArgs(['--checkout', 'app', '--instructions', 'i.md', '--memory', 'm.md', '--owner-lines', 'o.md', '--settings', 's.json', '--guidebook', 'g', '--task', 'daily-check-in=d.md']);
+    for (const key of ['checkout', 'instructions', 'memory', 'owner-lines', 'settings', 'guidebook']) assert.equal(path.isAbsolute(options[key]), true, key);
+    assert.equal(options.tasks[0].file, path.resolve('d.md'));
+  } finally { fs.rmSync(parent, { recursive: true, force: true }); }
 });

@@ -19,9 +19,10 @@
 // { "relayed"?: <its text>, "done"?: <its text> } (a key left out: no such file). Receipt keys are stamp
 // names; an ISO <run UTC> is matched by the stamp name of its whole UTC second, the name its files carry.
 //
-// Each fire time of the cron after the newer of the task's newest stamp and its creation, at most
-// 48 hours back, that is more than 20 minutes past and not the fire `own_run` answers is a missed
-// run: "fired, no stamp" when the trigger fired at or after it, else "not fired". A stopped task is
+// Each fire time of the cron after the task's creation, at most 48 hours back, that is more than 20
+// minutes past and answered by no stamp is a missed run. A stamp (and `own_run`) answers the newest
+// fire at or before it, so a fire between two stamps counts too. A missed run says "fired, no stamp"
+// when the trigger fired at or after it, else "not fired". A stopped task is
 // skipped. Hours the cron never fires (an hourly task's night) are never missed.
 // With `receipts`, each stamp is also checked: RUN PENDING when it is over 15 minutes old with no
 // .relayed, or has no .done once the task's next fire after it has passed; RECEIPT BROKEN for a .done
@@ -177,9 +178,12 @@ function check(input) {
   const tasks = input.tasks.map(readTask);
   const missed = [];
   for (const task of tasks.filter(entry => !entry.stopped)) {
-    const from = Math.max(task.created, now - LOOKBACK_HOURS * 60 * MINUTE, ...task.stamps);
-    const answered = task.ownRun === null ? null : fireTimes(task.cron, from, task.ownRun).at(-1);
-    for (const at of fireTimes(task.cron, from, now - GRACE_MINUTES * MINUTE - 1).filter(fire => fire !== answered)) {
+    // One scan of the window; each stamp (and the checking run's own time) answers the newest fire at
+    // or before it, so a fire between two stamps with no stamp of its own is still missed.
+    const fires = fireTimes(task.cron, Math.max(task.created, now - LOOKBACK_HOURS * 60 * MINUTE), now);
+    const answers = run => fires.filter(fire => fire <= run).at(-1);
+    const answered = new Set([...task.stamps, ...(task.ownRun === null ? [] : [task.ownRun])].map(answers));
+    for (const at of fires.filter(fire => fire < now - GRACE_MINUTES * MINUTE && !answered.has(fire))) {
       missed.push({ task: task.name, at: minuteText(at), why: task.lastFired !== null && task.lastFired >= at ? 'fired, no stamp' : 'not fired' });
     }
   }

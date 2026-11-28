@@ -1,7 +1,8 @@
 'use strict';
 
 // The no-model missed-run check the hourly nudge runs on every scheduled task: each fire time of
-// the task's own cron since its newest run stamp, more than 20 minutes past, is a missed run.
+// the task's own cron in the last 48 hours that no run stamp answers, more than 20 minutes past, is a
+// missed run. Fixtures list every stamp in the folder, as the hourly nudge does.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -15,7 +16,7 @@ const SCRIPT = path.join(__dirname, '..', 'scripts', 'toolkit-projects-run-misse
 const HOURLY = 'CRON_TZ=Asia/Singapore 10 7-23 * * *';
 
 function task(extra = {}) {
-  return { name: 'Hourly nudge', cron_expression: HOURLY, created_at: '2026-11-10T00:00:00Z', last_fired_at: '2026-11-18T15:10:04Z', stamps: ['20261118T151200Z'], ...extra };
+  return { name: 'Hourly nudge', cron_expression: HOURLY, created_at: '2026-11-18T15:00:00Z', last_fired_at: '2026-11-18T15:10:04Z', stamps: ['20261118T151200Z'], ...extra };
 }
 
 const missed = (now, tasks) => check({ now, tasks }).missed.map(entry => `${entry.task} ${entry.at} (${entry.why})`);
@@ -38,14 +39,14 @@ test('a fire with no stamp is missed only once it is more than 20 minutes past',
 test('the checking run sees its own missed fires: its own time covers only the fire it answers', () => {
   // The hourly nudge checks itself. Its last stamp is 07:10 Singapore (23:12Z on the 17th); the 08:10
   // Singapore run (00:10Z) never happened, and this run answers the 09:10 Singapore fire (01:10Z).
-  const self = extra => task({ last_fired_at: '2026-11-18T01:10:04Z', stamps: ['20261117T231200Z'], ...extra });
+  const self = extra => task({ created_at: '2026-11-17T23:00:00Z', last_fired_at: '2026-11-18T01:10:04Z', stamps: ['20261117T231200Z'], ...extra });
   assert.deepEqual(missed('2026-11-18T01:12:00Z', [self({ own_run: '2026-11-18T01:12:00Z' })]), ['Hourly nudge 2026-11-18T00:10Z (fired, no stamp)']);
   assert.deepEqual(missed('2026-11-18T01:35:00Z', [self({ own_run: '2026-11-18T01:35:00Z' })]), ['Hourly nudge 2026-11-18T00:10Z (fired, no stamp)'],
     'a run that starts 25 minutes late still covers the fire it answers, and only that one');
-  const three = self({ stamps: ['20261117T151200Z'], own_run: '2026-11-18T02:12:00Z' });
+  const three = self({ created_at: '2026-11-17T15:00:00Z', stamps: ['20261117T151200Z'], own_run: '2026-11-18T02:12:00Z' });
   assert.deepEqual(missed('2026-11-18T02:12:00Z', [three]).map(line => line.slice(13, 30)), ['2026-11-17T23:10Z', '2026-11-18T00:10Z', '2026-11-18T01:10Z'],
     'every miss since the last stamp (23:10 Singapore), across the quiet hours');
-  assert.deepEqual(missed('2026-11-18T01:12:00Z', [self({ stamps: ['20261118T001300Z'], own_run: '2026-11-18T01:12:00Z' })]), [], 'nothing missed');
+  assert.deepEqual(missed('2026-11-18T01:12:00Z', [self({ stamps: ['20261117T231200Z', '20261118T001300Z'], own_run: '2026-11-18T01:12:00Z' })]), [], 'nothing missed');
   assert.deepEqual(missed('2026-11-18T23:31:00Z', [task({ own_run: '2026-11-18T23:31:00Z' })]), [], 'its first run of the morning answers the 07:10 fire');
   assert.throws(() => check({ now: '2026-11-18T01:12:00Z', tasks: [self({ own_run: 'now' })] }), /^RunInputError: own_run$|own_run/);
 });
@@ -108,7 +109,8 @@ test('the command exits 0 when clear, 1 on a missed run and 2 on bad input', t =
 // unfinished prints a line, so nobody counts receipts by hand. Fixtures copy real folder shapes.
 const BIHOURLY = 'CRON_TZ=Asia/Singapore 10 7-23/2 * * *';
 const ledger = (receipts, extra = {}) => task({ cron_expression: BIHOURLY, last_fired_at: '2026-11-20T11:10:04Z', stamps: Object.keys(receipts).filter(run => receipts[run].stamp !== false), receipts: Object.fromEntries(Object.entries(receipts).map(([run, { stamp, ...files }]) => [run, files])), ...extra });
-const lines = (now, tasks) => report(check({ now, tasks })).trim().split('\n').slice(1);
+// Receipt lines only: a missed fire between these fixtures' stamps is the missed-run tests' subject.
+const lines = (now, tasks) => report(check({ now, tasks })).trim().split('\n').slice(1).filter(line => !line.startsWith('RUN MISSED: '));
 
 test('receipt ledger: every broken or unfinished receipt state prints its line', () => {
   const rows = [
@@ -159,7 +161,7 @@ test('receipt ledger: ISO run times match the receipts of the stamp they name, s
   const receipts = { '20261120T111000Z': { relayed: 'r', done: 'd' }, '20261120T011000Z': { relayed: 'r', done: 'd' } };
   const iso = ledger(receipts, { stamps: ['2026-11-20T11:10:00Z', '2026-11-20T09:10:00+08:00'] });
   assert.deepEqual(lines('2026-11-20T11:36:00Z', [iso]), [], 'finished ISO runs are read as done');
-  assert.equal(report(check({ now: '2026-11-20T11:36:00Z', tasks: [iso] })).split('\n')[0], 'RUN CHECK: tasks 1, checked 1, missed 0, pending 0, broken 0, orphan 0');
+  assert.match(report(check({ now: '2026-11-20T11:36:00Z', tasks: [iso] })).split('\n')[0], /^RUN CHECK: tasks 1, checked 1, missed \d+, pending 0, broken 0, orphan 0$/);
   // An ISO run with no receipt is pending under its stamp name, as a stamp name would be.
   const unrelayed = ledger({}, { stamps: ['2026-11-20T11:10:00Z'] });
   assert.deepEqual(lines('2026-11-20T11:36:00Z', [unrelayed]), ['RUN PENDING: Hourly nudge 20261120T111000Z (not relayed, 26 min)']);
@@ -184,11 +186,24 @@ test('receipt ledger: each first-fire lookup stops at the next fire, and 60 unfi
   } finally {
     Intl.DateTimeFormat.prototype.formatToParts = probe;
   }
-  const out = report(result).trim().split('\n');
-  assert.equal(out[0], 'RUN CHECK: tasks 1, checked 1, missed 0, pending 60, broken 0, orphan 0');
+  const out = report(result).trim().split('\n').filter(line => !line.startsWith('RUN MISSED: '));
+  assert.match(out[0], /^RUN CHECK: tasks 1, checked 1, missed \d+, pending 60, broken 0, orphan 0$/);
   assert.equal(out.length, 7, out.join('\n'));
   assert.equal(out[6], 'RUN PENDING: Hourly nudge and 55 more');
-  // The missed-run scan reads only the minutes after the newest stamp, and each lookup reads only up to its
-  // next fire; a scan that reads every minute from each stamp to now is far over this bound.
+  // The missed-run scan reads the 48-hour window once, and each lookup reads only up to its next fire; a
+  // scan that reads every minute from each stamp to now is far over this bound.
   assert.ok(calls <= 60 * 480 + 200, `minute reads (formatToParts calls): ${calls}`);
+});
+
+// Fires between two stamps were never checked: the scan started at the newest stamp, so an hourly task
+// that fired for days with no stamp, then left one, printed "missed 0".
+test('a fire between two stamps with no stamp of its own is missed', () => {
+  // Created 08:00 Singapore; stamps answer the 08:10 and 11:10 Singapore fires; 09:10 and 10:10 left none.
+  const gap = task({ created_at: '2026-11-18T00:00:00Z', last_fired_at: '2026-11-18T03:10:04Z', stamps: ['20261118T001300Z', '20261118T031300Z'] });
+  assert.deepEqual(missed('2026-11-18T03:31:00Z', [gap]), ['Hourly nudge 2026-11-18T01:10Z (fired, no stamp)', 'Hourly nudge 2026-11-18T02:10Z (fired, no stamp)']);
+  // Every fire answered: nothing missed. A stamp answers only the newest fire at or before it.
+  assert.deepEqual(missed('2026-11-18T03:31:00Z', [task({ ...gap, stamps: ['20261118T001300Z', '20261118T011200Z', '20261118T021500Z', '20261118T031300Z'] })]), []);
+  assert.deepEqual(missed('2026-11-18T03:31:00Z', [task({ ...gap, stamps: ['20261118T001300Z', '20261118T005900Z', '20261118T031300Z'] })]).length, 2, 'two stamps for one fire cover only that fire');
+  // The checking run's own time answers its fire the same way, and the stamps still answer theirs.
+  assert.deepEqual(missed('2026-11-18T03:31:00Z', [task({ ...gap, stamps: ['20261118T001300Z'], own_run: '2026-11-18T03:31:00Z' })]).map(line => line.slice(13, 30)), ['2026-11-18T01:10Z', '2026-11-18T02:10Z']);
 });

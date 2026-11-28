@@ -10,7 +10,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { makeGoverned, recordMerged, recordAbsent } = require('./toolkit-governed-fixture-support.cjs');
+const { governedHome, makeGoverned, recordMerged, recordAbsent } = require('./toolkit-governed-fixture-support.cjs');
 
 const scripts = path.join(__dirname, '..', 'scripts');
 const { ToolkitGovernanceCli } = require(path.join(scripts, 'toolkit-governance.cjs'));
@@ -511,23 +511,74 @@ test('the switch pull request text names the retired line it deletes, and only w
   assert.match(body(bindingText()), /^This changes only `task_prs\.auto_merge` in `\.github\/toolkit-programme\.json`\. These are/);
 });
 
-// A chat the session-start hook did not reach (hooks off or untrusted, a helper, a host without
-// hooks) finds the governed rules only through status, so status names the file in a governed
-// repository, and only there.
-test('status names the governed rules file in a governed repository, and not once governance is off', async t => {
+// A chat the session-start hook did not reach (hooks off or untrusted, a host without hooks) gets
+// the line that names the file's path from status, so status names it where a session start would
+// give the rules (ENABLED, a stale read included), and only there. It runs in a scratch home, so the
+// managed checkout named is the one the test records, never this computer's.
+test('status names the governed rules file exactly where a session start gives the rules', async t => {
+  const home = governedHome();
+  const hub = path.join(home, '.ai-agent-toolkit', 'current');
+  fs.rmSync(hub, { recursive: true, force: true });
   const ctx = fixture(t);
-  const enabled = await run(ctx, ['status']);
-  assert.equal(enabled.code, 0, enabled.err);
-  const line = enabled.out.split('\n').find(text => text.startsWith('Governed rules: '));
-  assert.ok(line, enabled.out);
-  assert.match(line, /^Governed rules: .+[\\/]repo[\\/]contracts[\\/]agent-rules[\\/]toolkit-governed-rules\.md\. Each new chat gets them from the session-start hook; where no hook ran, read this file\.$/);
-  const file = line.slice('Governed rules: '.length, line.indexOf('.md. ') + 3);
+  const ownFile = path.join(__dirname, '..', 'contracts', 'agent-rules', 'toolkit-governed-rules.md');
+  const named = async () => {
+    const text = await run(ctx, ['status']);
+    const json = JSON.parse((await run(ctx, ['status', '--json'])).out);
+    const line = text.out.split('\n').find(row => row.startsWith('Governed rules: ')) || null;
+    return { state: json.state, line, key: json.governed_rules };
+  };
+  const enabled = await named();
+  assert.equal(enabled.state, 'ENABLED');
+  assert.match(enabled.line, /^Governed rules: .+[\\/]repo[\\/]contracts[\\/]agent-rules[\\/]toolkit-governed-rules\.md\. Each new chat gets them from the session-start hook; where no hook ran, read this file\.$/);
+  const file = enabled.line.slice('Governed rules: '.length, enabled.line.indexOf('.md. ') + 3);
+  assert.equal(path.resolve(file), path.resolve(ownFile), 'no managed checkout recorded: this copy\'s file');
   assert.match(fs.readFileSync(file, 'utf8'), /^# Toolkit-Governed Repository Rules/, 'the named file is the governed rules');
-  const json = JSON.parse((await run(ctx, ['status', '--json'])).out);
-  assert.equal(json.governed_rules, file);
-  ctx.merge(bindingText({ governance: 'disabled' }));
-  const disabled = await run(ctx, ['status']);
-  assert.match(disabled.out, /^State: DISABLED/m);
-  assert.doesNotMatch(disabled.out, /Governed rules:/);
+  assert.equal(enabled.key, file);
+
+  // A managed checkout recorded on this computer that holds the file: status names that copy.
+  const managed = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-managed-checkout-'));
+  t.after(() => fs.rmSync(managed, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(managed, 'repo', 'contracts', 'agent-rules'), { recursive: true });
+  fs.copyFileSync(ownFile, path.join(managed, 'repo', 'contracts', 'agent-rules', 'toolkit-governed-rules.md'));
+  fs.mkdirSync(hub, { recursive: true });
+  fs.writeFileSync(path.join(hub, 'state.json'), JSON.stringify({ repo_path: managed }));
+  t.after(() => fs.rmSync(hub, { recursive: true, force: true }));
+  const fromManaged = await named();
+  const managedFile = `${managed.replace(/\\/g, '/')}/repo/contracts/agent-rules/toolkit-governed-rules.md`;
+  assert.equal(fromManaged.key, managedFile);
+  assert.equal(fromManaged.line.startsWith(`Governed rules: ${managedFile}. `), true, fromManaged.line);
+
+  // A stale read still gives the rules at a session start, so status still names the file.
+  ctx.merge(bindingText(), 25 * 3600000);
+  const stale = await named();
+  assert.deepEqual([stale.state, stale.key], ['ENABLED', managedFile]);
+
+  // No rules at a session start, so no line and no key.
+  const silent = async (label, setup) => {
+    setup();
+    const result = await named();
+    assert.equal(result.line, null, `${label}: ${result.line}`);
+    assert.equal(result.key, undefined, label);
+    return result.state;
+  };
+  assert.equal(await silent('disabled', () => ctx.merge(bindingText({ governance: 'disabled' }))), 'DISABLED');
+  assert.equal(await silent('too old', () => ctx.merge(bindingText({ min_toolkit: '999.0.0' }))), 'ERROR');
+  assert.equal(await silent('no binding on the default branch', () => recordAbsent(ctx.repo, { registryPath: ctx.registryPath })), 'UNDECIDED');
+  assert.equal(await silent('never read', () => fs.rmSync(path.dirname(ctx.registryPath), { recursive: true, force: true })), 'UNAVAILABLE');
+});
+
+// A copy that lost its rules file says so and how to repair it, as a session start in the same install
+// does, never naming a file that is not there.
+test('status names a missing governed rules file as broken, with the repair', async t => {
+  const home = governedHome();
+  fs.rmSync(path.join(home, '.ai-agent-toolkit', 'current'), { recursive: true, force: true });
+  const ctx = fixture(t);
+  const ownFile = path.resolve(__dirname, '..', 'contracts', 'agent-rules', 'toolkit-governed-rules.md');
+  const exists = fs.existsSync;
+  t.mock.method(fs, 'existsSync', file => (path.resolve(String(file)) === ownFile ? false : exists(file)));
+  const text = await run(ctx, ['status']);
+  assert.equal(text.code, 0, text.err);
+  assert.match(text.out, /^Governed rules: this Toolkit copy has no governed rules file\. Run `setup toolkit` to repair the plugin; until then hold programme records, gate admission and finality\.$/m);
+  assert.doesNotMatch(text.out, /toolkit-governed-rules\.md/);
   assert.equal(JSON.parse((await run(ctx, ['status', '--json'])).out).governed_rules, undefined);
 });
