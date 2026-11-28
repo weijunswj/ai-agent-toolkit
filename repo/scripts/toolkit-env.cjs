@@ -321,14 +321,14 @@ function checkedLayout(layout) {
 }
 
 // The names-only layout of env-file lines: comment lines, key names and single blank lines, in
-// order. Values are never kept. Lines `skip` matches (the edit file's own header) are left out.
-// Returns { layout, refused: [line numbers of comments that look like a secret or are too long] }.
+// order. Values are never kept. Lines `skip(text, index)` matches (the edit file's status block) are
+// left out. Returns { layout, refused: [line numbers of comments that look like a secret or are too long] }.
 function layoutOf(lines, { skip = () => false } = {}) {
   const layout = [];
   const refused = [];
   lines.forEach((line, index) => {
     const text = line.trim();
-    if (skip(text)) return;
+    if (skip(text, index)) return;
     if (!text) { if (layout.length && layout.at(-1) !== '') layout.push(''); return; }
     if (text.startsWith('#')) {
       if (text.length > MAX_COMMENT_CHARS || secretLikeComment(text)) refused.push(index + 1);
@@ -399,11 +399,18 @@ function defaultHelperStarter(file) {
   return true;
 }
 
-// The edit file's header, for the person reading it in their editor. `command(sub)` gives the full
-// line to run. Its lines are matched by these fixed beginnings, so the header of a file made by an
-// earlier Toolkit version (or for another script path) is never adopted as the user's comment.
+// The edit file opens with its status block: a line of #, the status line (and, after a save that
+// needs the owner, a note per line under it), a second line of #, then one blank line before the keys.
+// How to save and the privacy note are said in chat when the file opens (see edit).
 const EDIT_STATUS_START = '# Status:';
-const EDIT_HEADER_STARTS = Object.freeze([
+const EDIT_FRAME = '#'.repeat(60);
+const EDIT_STATUS_BLOCK = Object.freeze([EDIT_FRAME, `${EDIT_STATUS_START} nothing saved from this tab yet.`, EDIT_FRAME, '']);
+
+// The instruction lines Toolkit 3.213 and earlier wrote above the status line, by their fixed
+// beginnings. A tab open across the update still holds them, so they are dropped, never adopted as
+// the owner's comments. One-time clean-up: remove this list once no computer can still hold such a
+// tab (an open edit closes 30 minutes after its last save).
+const OLD_HEADER_STARTS = Object.freeze([
   '# Toolkit env: your keys',
   '# While this tab is open',
   '# Close any older Toolkit env tab',
@@ -412,32 +419,32 @@ const EDIT_HEADER_STARTS = Object.freeze([
   '# A line showing <kept:',
   '# Your own # comment and section lines are kept',
   '# When you are finished, save',
-  EDIT_STATUS_START,
-  EDIT_NOTE_START.trim(),
-  // Earlier versions' headers.
-  '# Each save is applied within a few seconds',
-  '# To change a key, replace <unchanged> with the new value',
-  '# To add a key, add a line NAME=value.',
-  '# Leaving <unchanged>, a blank value or a deleted line changes nothing.',
-  '# To remove a key, use:',
-  '# Save and close this file',
 ]);
 
-function editHeader(id, command) {
-  return [
-    `# Toolkit env: your keys, with their real values (edit ${id}). Keep this file to yourself.`,
-    '# While this tab is open, extensions and apps that can read open tabs (such as AI assistants) can see these values.',
-    '# Close any older Toolkit env tab: only this newest one is saved.',
-    '# Change a value, add a NAME=value line, or delete a line to remove that key. No quotes; spaces at either end are dropped.',
-    '# Each save applies changes and additions within a few seconds, and a deleted line removes its key on that save. A save that would remove every key is not applied.',
-    '# A line showing <kept: ...> holds a value one line cannot show exactly; leave it, and it stays as it is.',
-    '# Your own # comment and section lines are kept (never put a key or token in one).',
-    `# When you are finished, save, close this tab, then tell your agent "done", or in PowerShell run: ${command('apply')}`,
-    `${EDIT_STATUS_START} nothing saved from this tab yet.`,
-  ];
+// Lines that are never the owner's, wherever they are: a status line, a note and an old instruction line.
+function isHeaderLine(text) {
+  return text.startsWith(EDIT_STATUS_START) || text.startsWith(EDIT_NOTE_START.trim()) || OLD_HEADER_STARTS.some((start) => text.startsWith(start));
 }
 
-function isHeaderLine(text) { return EDIT_HEADER_STARTS.some((start) => text.startsWith(start)); }
+// Where the status block is in `lines` (the file split at line ends): { start, end }, end exclusive,
+// both 0 when there is none. It is found by position, so the owner's own line of # elsewhere stays
+// theirs: the status line, the notes under it, a line of # right above and right below them, and the
+// blank line after. With no status line, lines of # at the very top are what is left of the block.
+function statusBlock(lines) {
+  const at = (index) => (index >= 0 && index < lines.length ? lines[index].trim() : null);
+  const status = lines.findIndex((line) => line.trim().startsWith(EDIT_STATUS_START));
+  let start = Math.max(status, 0);
+  let end = start;
+  if (status !== -1) {
+    end = status + 1;
+    while (end < lines.length && lines[end].startsWith(EDIT_NOTE_START)) end += 1;
+    if (at(start - 1) === EDIT_FRAME) start -= 1;
+    if (at(end) === EDIT_FRAME) end += 1;
+  } else while (end < 2 && at(end) === EDIT_FRAME) end += 1;
+  // The last element after a final line end is not a line.
+  if (end > start && end < lines.length - 1 && at(end) === '') end += 1;
+  return { start, end };
+}
 
 function sha256(bytes) { return crypto.createHash('sha256').update(bytes).digest('hex'); }
 
@@ -575,11 +582,11 @@ class EnvEditSession {
   }
 
   // Writes a fresh edit file from `values` and records its state. The caller wipes any older file first.
-  create(values, { layout = [], placeholders = [], header = () => [], app = '' } = {}) {
+  create(values, { layout = [], placeholders = [], app = '' } = {}) {
     this.#privateDirectory(this.#directory);
     const id = crypto.randomBytes(8).toString('hex');
     const file = this.fileFor(id);
-    const content = Buffer.from(`${[...header(id), ...editBody(values, layout, placeholders)].join(os.EOL)}${os.EOL}`, 'utf8');
+    const content = Buffer.from(`${[...EDIT_STATUS_BLOCK, ...editBody(values, layout, placeholders)].join(os.EOL)}${os.EOL}`, 'utf8');
     fs.writeFileSync(file, content, { mode: 0o600, flag: 'wx' });
     const at = this.#now();
     this.writeState({ id, created_at: at.toISOString(), baseline_at: at.toISOString(), last_save_ms: at.getTime(), snapshot: [...values.keys()].sort(), hashes: valueHashes(values), handled: sha256(content), refused: false, app });
@@ -604,7 +611,8 @@ class EnvEditSession {
       return { entries, problems: [{ line: null, why: 'the file is saved as UTF-16; save it again with Encoding UTF-8 (in Notepad File > Save as, in VS Code Save with Encoding)' }], layout: [], utf16: true };
     }
     const lines = bytes.toString('utf8').replace(/^﻿/, '').split(/\r?\n/);
-    const { layout, refused } = layoutOf(lines, { skip: isHeaderLine });
+    const block = statusBlock(lines);
+    const { layout, refused } = layoutOf(lines, { skip: (text, index) => (index >= block.start && index < block.end) || isHeaderLine(text) });
     for (const line of refused) problems.push({ line, why: `this comment looks like it may hold a key or token (or is over ${MAX_COMMENT_CHARS} characters); remove or reword it` });
     lines.forEach((line, index) => {
       // A line break other than CRLF or LF (a lone CR, NEL, LS, PS, VT, FF) would hide the key line after
@@ -628,7 +636,7 @@ class EnvEditSession {
       if (value === '') { entries.set(name, { line: index + 1, empty: true }); return; }
       const kept = KEPT.exec(value);
       if (kept) { entries.set(name, { line: index + 1, kept: kept[1] }); return; }
-      // Quotes would be saved as part of the value; the header says to type it without them.
+      // Quotes would be saved as part of the value; the refusal says to type it without them.
       if (value.length >= 2 && (value[0] === '"' || value[0] === "'") && value.at(-1) === value[0]) { problem('remove the quotes around the value'); return; }
       if (Buffer.byteLength(value, 'utf8') > MAX_VALUE_BYTES) { problem(`value too long (max ${MAX_VALUE_BYTES} bytes)`); return; }
       entries.set(name, { value, line: index + 1 });
@@ -637,36 +645,36 @@ class EnvEditSession {
     return { entries, problems, layout, utf16: false };
   }
 
-  // Replaces the file's status block (its status line and the notes under it) and returns
-  // { hash, lineOf } for what was written; every other line is kept. `build()` gives { text, notes },
-  // each note { line, why } with `line` counted in `checked` (or null). The block holds at most
-  // MAX_EDIT_NOTES notes, and every line number in it, and lineOf(n), count the file as written. A file
-  // whose status line was deleted gets the block at the top. Writes nothing, and returns null, when
-  // the file no longer holds `checked` (a newer save arrived; it is handled on its own).
+  // Replaces the file's status block (see statusBlock) and returns { hash, lineOf } for what was
+  // written; every other line is kept. `build()` gives { text, notes }, each note { line, why } with
+  // `line` counted in `checked` (or null). The block holds at most MAX_EDIT_NOTES notes, and every line
+  // number in it, and lineOf(n), count the file as written. A file whose status line was deleted gets
+  // the block at the top. Writes nothing, and returns null, when the file no longer holds `checked`
+  // (a newer save arrived; it is handled on its own).
   writeStatus(file, build, checked) {
     let current;
     try { current = fs.readFileSync(file); } catch { return null; }
     if (!current.equals(checked)) return null;
     const content = current.toString('utf8');
     const lines = content.split('\n');
-    const index = lines.findIndex((line) => line.trim().startsWith(EDIT_STATUS_START));
-    let old = 0;
-    if (index !== -1) while (index + 1 + old < lines.length && lines[index + 1 + old].startsWith(EDIT_NOTE_START)) old += 1;
-    const cr = index === -1 ? (content.includes('\r\n') || !content ? os.EOL.replace('\n', '') : '') : (lines[index].endsWith('\r') ? '\r' : '');
+    const { start, end } = statusBlock(lines);
+    const cr = end === start ? (content.includes('\r\n') || !content ? os.EOL.replace('\n', '') : '') : (lines[start].endsWith('\r') ? '\r' : '');
     const { text, notes = [] } = build();
     const shown = notes.slice(0, MAX_EDIT_NOTES);
     const more = notes.length - shown.length;
-    const count = shown.length + (more ? 1 : 0);
+    // A line of #, the status line, the notes, a line of # and a blank line.
+    const size = 4 + shown.length + (more ? 1 : 0);
     // Lines up to the end of the old block stay where they are; every line after it moves by the change in size.
-    const after = index === -1 ? 0 : index + 1 + old;
-    const shift = (index === -1 ? 1 : 0) + count - old;
-    const lineOf = (n) => (n > after ? n + shift : n);
+    const lineOf = (n) => (n > end ? n + size - (end - start) : n);
     const block = [
+      EDIT_FRAME,
       `${EDIT_STATUS_START} ${text}`,
       ...shown.map((note) => `${EDIT_NOTE_START}${note.line ? `line ${lineOf(note.line)}: ` : ''}${note.why}`),
       ...(more ? [`${EDIT_NOTE_START}and ${more} more; "done" lists them all`] : []),
+      EDIT_FRAME,
+      '',
     ].map((line) => `${line}${cr}`);
-    lines.splice(index === -1 ? 0 : index, index === -1 ? 0 : 1 + old, ...block);
+    lines.splice(start, end - start, ...block);
     const bytes = Buffer.from(lines.join('\n'), 'utf8');
     fs.writeFileSync(file, bytes);
     return { hash: sha256(bytes), lineOf };
@@ -1015,7 +1023,7 @@ class ToolkitEnv {
       const names = this.#store.list();
       const values = this.#store.readAll(names);
       const record = this.#manifest.read();
-      const made = this.#edit.create(values, { layout: record.layout, placeholders: placeholderNames(record), header: (id) => editHeader(id, (sub) => this.#personCommand(sub)), app: app.name });
+      const made = this.#edit.create(values, { layout: record.layout, placeholders: placeholderNames(record), app: app.name });
       return { ...made, count: values.size };
     });
     const watching = this.#edit.startHelper(created.file);
@@ -1027,6 +1035,8 @@ class ToolkitEnv {
     else if (opened) out.push(`Opening ${where} with your ${created.count} key${created.count === 1 ? '' : 's'}${label ? ` in a new ${label} window` : ''}. If no window appears, open that file yourself. Close any older Toolkit env tab.`);
     else out.push(`Could not open an editor. Open this file yourself: ${created.file}`);
     if (launch && opened && !app.name) out.push('If Windows asks which app to use, pick your editor for .env files.');
+    // The file itself holds only its status and the keys, so this is where the owner hears it.
+    out.push('Keep the file to yourself: while its tab is open, extensions and apps that can read open tabs (such as AI assistants) can see your values.');
     out.push(watching
       ? 'Change a value, add a NAME=value line or delete a line to remove that key, then save: each save is applied within a few seconds.'
       : 'Change a value, add a NAME=value line or delete a line to remove that key, then save: your saves are applied when you finish.');
