@@ -1,17 +1,5 @@
 # Toolkit Changelog
 
-## 3.213.3
-
-### Fixed
-
-- **Skill YAML indentation counts only spaces:** the strict skill YAML check in `validate-toolkit.cjs` no longer counts a no-break space or another Unicode space as indentation. YAML reads those as text, so a skill file or `agents/openai.yaml` indented with one (common in text pasted from a web page or chat) passed the check and then failed to load in a strict host such as Antigravity. Such a line is now refused with its file, line and code point.
-- **More strict-parser refusals caught:** the check also refuses keys over 1,024 characters, plain values that YAML 1.1 reads as a date (PyYAML refuses an impossible one; quote a date to keep it), binary or hex numbers with no digits such as `0b_`, and skill YAML files that are not valid UTF-8.
-- **No slowdown on long lines:** a long run of spaces inside a value no longer makes the check take quadratic time.
-
-### Changed
-
-- **`toolkit env edit` opens a tidier file.** The edit file now starts with only its status between two lines of `#`, then one blank line and your keys. The eight instruction lines above the status are gone; how to save and the note to keep the file to yourself are said in chat when the file opens. After a save that needs you, the notes under the status still name each line by its number in the file as written, and a deleted status block comes back at the top. A line of `#` of your own anywhere else stays your comment, and a tab opened by the previous version has its old instruction lines dropped, never kept as your comments.
-
 ## 3.213.2
 
 ### Fixed
