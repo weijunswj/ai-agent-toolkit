@@ -3,6 +3,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { isUtf8 } = require('node:buffer');
 const { spawnSync } = require('node:child_process');
 const docContractSync = require('./sync-repo-doc-contract.cjs');
 const agentInstructionSync = require('./sync-agent-instruction-shims.cjs');
@@ -118,8 +119,13 @@ function existsRel(relPath) {
   return fs.existsSync(resolveRel(relPath));
 }
 
+// Text with no leading byte order mark and LF line ends.
+function normalText(text) {
+  return text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+}
+
 function readText(relPath) {
-  return fs.readFileSync(resolveRel(relPath), 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+  return normalText(fs.readFileSync(resolveRel(relPath), 'utf8'));
 }
 
 function readJson(relPath) {
@@ -237,15 +243,21 @@ function validateSkills(errors) {
 // Skill frontmatter and skill metadata must load in every host, and some (Antigravity among them) use a
 // strict YAML parser that refuses a file other hosts accept, such as a plain description holding ": ".
 // Toolkit carries no YAML library, so these files are held to a small subset that every strict YAML 1.1
-// or 1.2 parser accepts: `key: value` lines nested by spaces, `- value` list items, blank lines and
-// whole-line comments, holding only characters YAML prints (no tab, control character or YAML 1.1
-// line break such as NEL). A value is a double-quoted string with valid escapes (a \u escape names a
-// whole character, never half of a surrogate pair), a single-quoted string with '' for a quote, or a
-// plain value that cannot be read as YAML syntax.
+// or 1.2 parser accepts: valid UTF-8 text of `key: value` lines nested by spaces only (YAML reads a
+// no-break or other Unicode space as text, never as indentation), keys of at most 1,024 characters,
+// `- value` list items, blank lines and whole-line comments, holding only characters YAML prints (no
+// tab, control character or YAML 1.1 line break such as NEL). A value is a double-quoted string with
+// valid escapes (a \u escape names a whole character, never half of a surrogate pair), a single-quoted
+// string with '' for a quote, or a plain value that cannot be read as YAML syntax, a YAML 1.1 date or a
+// binary or hex number with no digits.
 const STRICT_YAML_CHARACTER = /[^\x20-\x7e\xa0-\u2027\u202a-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/u;
 const STRICT_YAML_DOUBLE = /^"(?:[^"\\]|\\(?:[0abtnvfre "\\\t N_LP]|x[0-9A-Fa-f]{2}|u(?![Dd][89A-Fa-f])[0-9A-Fa-f]{4}|U(?:0000(?![Dd][89A-Fa-f])[0-9A-Fa-f]{4}|000[1-9A-Fa-f][0-9A-Fa-f]{4}|0010[0-9A-Fa-f]{4})))*"$/;
 const STRICT_YAML_SINGLE = /^'(?:[^']|'')*'$/;
 const STRICT_YAML_INDICATOR = /^[-?:,[\]{}#&*!|>'"%@`]/;
+// YAML 1.1's timestamp and its binary and hex integers with only underscores, as PyYAML resolves them.
+const STRICT_YAML_DATE = /^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}(?:[Tt]|[ \t]+)[0-9]{1,2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]*)?(?:[ \t]*(?:Z|[-+][0-9]{1,2}(?::[0-9]{2})?))?)$/;
+const STRICT_YAML_EMPTY_NUMBER = /^[-+]?0[bx]_+$/;
+const STRICT_YAML_KEY_LIMIT = 1024;
 const STRICT_YAML_QUOTE_HINT = 'quote the value with double quotes';
 
 function strictYamlValueProblem(value) {
@@ -253,6 +265,8 @@ function strictYamlValueProblem(value) {
   if (value.startsWith("'")) return STRICT_YAML_SINGLE.test(value) ? null : "is not one single-quoted string with '' for each quote and nothing after it";
   if (STRICT_YAML_INDICATOR.test(value)) return `starts with the YAML character ${value[0]}; ${STRICT_YAML_QUOTE_HINT}`;
   if (value === '=' || value === '<<') return `is "${value}", which YAML 1.1 reads as a special tag; ${STRICT_YAML_QUOTE_HINT}`;
+  if (STRICT_YAML_DATE.test(value)) return `looks like a date, which YAML 1.1 reads as a timestamp and PyYAML refuses when the date or time is impossible; ${STRICT_YAML_QUOTE_HINT}`;
+  if (STRICT_YAML_EMPTY_NUMBER.test(value)) return `is a YAML 1.1 binary or hex number with no digits, which PyYAML refuses; ${STRICT_YAML_QUOTE_HINT}`;
   if (value.includes(': ')) return `holds ": ", which strict YAML reads as a nested key; ${STRICT_YAML_QUOTE_HINT}`;
   if (value.endsWith(':')) return `ends with ":", which strict YAML reads as a nested key; ${STRICT_YAML_QUOTE_HINT}`;
   if (value.includes(' #')) return `holds " #", which YAML reads as the start of a comment; ${STRICT_YAML_QUOTE_HINT}`;
@@ -277,11 +291,17 @@ function strictYamlFindings(text, firstLine = 1) {
         : `holds the character ${code}, which strict YAML refuses or reads as a line break; delete it, or write it as an escape inside double quotes`);
     }
     if (/^ *(?:#.*)?$/.test(raw)) return;
-    const indent = raw.length - raw.trimStart().length;
-    const body = raw.slice(indent).replace(/ +$/, '');
+    // Only spaces indent; trailing spaces are trimmed by a loop, as a / +$/ search is quadratic on a long run.
+    const indent = /^ */.exec(raw)[0].length;
+    const space = /^\s/u.exec(raw.slice(indent))?.[0];
+    if (space) return unplaced(`is indented with U+${space.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}, which YAML reads as text, not indentation; indent with spaces only`);
+    let end = raw.length;
+    while (end > indent && raw[end - 1] === ' ') end -= 1;
+    const body = raw.slice(indent, end);
     const item = /^-(?:[ ]+(.*))?$/.exec(body);
     const entry = item ? null : /^([A-Za-z0-9_][A-Za-z0-9_-]*):(?:[ ]+(.*))?$/.exec(body);
     if (!item && !entry) return unplaced('is not a `key: value` line or a `- value` list item');
+    if (entry && entry[1].length > STRICT_YAML_KEY_LIMIT) finding(`has a key of ${entry[1].length} characters; strict YAML allows at most ${STRICT_YAML_KEY_LIMIT} in a key, so shorten it`);
     const parent = levels.at(-1);
     if (open && (!parent || indent > parent.indent)) {
       if (!parent && indent > 0) return unplaced('is indented, but nothing above it opens a block');
@@ -330,15 +350,18 @@ function strictSkillYamlFiles() {
   return [...skills, ...contracts.sort()];
 }
 
+// Findings for one skill YAML file from its bytes: a Markdown file's frontmatter, any other file whole.
+function strictSkillYamlFileFindings(relPath, bytes) {
+  if (!isUtf8(bytes)) return ['is not valid UTF-8 text; save it as UTF-8'];
+  const text = normalText(bytes.toString('utf8'));
+  const block = relPath.endsWith('.md') ? frontMatterBlock(text) : { text, firstLine: 1 };
+  if (!block) return ['has no frontmatter block between --- lines'];
+  return strictYamlFindings(block.text, block.firstLine);
+}
+
 function validateStrictSkillYaml(errors) {
   for (const relPath of strictSkillYamlFiles()) {
-    const text = readText(relPath);
-    const block = relPath.endsWith('.md') ? frontMatterBlock(text) : { text, firstLine: 1 };
-    if (!block) {
-      fail(errors, `${relPath} has no frontmatter block between --- lines`);
-      continue;
-    }
-    for (const finding of strictYamlFindings(block.text, block.firstLine)) fail(errors, `${relPath} ${finding}; strict YAML hosts such as Antigravity refuse this file`);
+    for (const finding of strictSkillYamlFileFindings(relPath, fs.readFileSync(resolveRel(relPath)))) fail(errors, `${relPath} ${finding}; strict YAML hosts such as Antigravity refuse this file`);
   }
 }
 
@@ -1006,6 +1029,7 @@ module.exports = {
   parseFrontMatter,
   parseSkillRouting,
   skillDirs,
+  strictSkillYamlFileFindings,
   strictYamlFindings,
   validateStrictSkillYaml,
   validationCommandTargetFinding,

@@ -31,6 +31,8 @@ A hard stop is never offered, never honoured from the ledger, and only explained
 - Anything that means acting as the owner.
 - Anything else in the global safety floor.
 
+**Known to run:** a merge guard is known to run only where this chat shows it: the host refuses a call when its guard fails (Claude Code, on this computer or in the cloud, with Toolkit's hooks loaded in this chat, shown by a Toolkit hook note or refusal in this chat), and the merge is a call the guard holds (a pull request merge through `gh pr` or `gh api`, or a connector's merge tool). Where hooks fail open (Codex skips a hook that crashes, times out or lost trust) or are off or absent, or for a merge through a browser, GitHub's Merge button or computer use, no guard is known to run, even one seen earlier: ask the merge question yourself.
+
 ### Check the ledger first
 
 Read the standing-permission ledger before asking. An entry covers the step only when all of these hold:
