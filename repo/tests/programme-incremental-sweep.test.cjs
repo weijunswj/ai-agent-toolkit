@@ -357,7 +357,7 @@ test('DONE WHEN progress: warm sweeps keep every archived graph row\'s count and
 const HANDOVER = 'state/handover/issue-421.md';
 const handoverCommits = f => f.github.commitRows.filter(row => row.files.includes(HANDOVER));
 // The takeover's own rule for a refresh commit (programme-takeover.cjs REFRESH_COMMIT).
-const REFRESH_COMMIT = new RegExp(`^programme[ -]state: .*${state.REFRESH_MARK.replace(/[()]/g, '\\$&')}$`);
+const refreshCommit = message => /^programme[ -]state: /.test(message) && message.endsWith(state.REFRESH_MARK);
 
 test('handover: a complete pass writes the parent file in its state commit; a pass with no change writes nothing', t => {
   const f = fixture(t, { count: 4 });
@@ -373,7 +373,7 @@ test('handover: a complete pass writes the parent file in its state commit; a pa
   assert.match(text, /^- Last updated: .* by a refresh pass$/m);
   const rows = handoverCommits(f);
   assert.equal(rows.length, 2);
-  assert.match(rows[1].message, REFRESH_COMMIT, 'the takeover never counts it as the controller\'s own write');
+  assert.ok(refreshCommit(rows[1].message), `the takeover never counts it as the controller's own write: ${rows[1].message}`);
   assert.equal(f.github.calls.some(call => call.method === 'PUT' && call.path.endsWith('/handover/issue-421.md')), false, 'it rides the tree commit, not a Contents write');
   const quiet = f.run();
   assert.equal(quiet.code, 0);
@@ -391,7 +391,7 @@ test('handover: a new parent decision alone is saved in a commit of its own, wit
   assert.equal(result.report.handover.outcome, 'WRITTEN');
   assert.match(f.github.files.get(HANDOVER).text, /^- SCOPE · \d{4}-\d\d-\d\d · \[TEST-77 The parent file is current every pass\.\]/m);
   const row = handoverCommits(f).at(-1);
-  assert.match(row.message, REFRESH_COMMIT);
+  assert.ok(refreshCommit(row.message), row.message);
   assert.match(row.message, /^programme state: pass: handover\/issue-421\.md \[skip ci\]/, 'no state document changed, so the file is all the commit names');
   assert.ok(row.files.includes(HANDOVER));
 });
