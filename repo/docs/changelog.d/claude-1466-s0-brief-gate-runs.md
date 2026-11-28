@@ -1,0 +1,3 @@
+### Changed
+
+- Claude Code: a gate session started from a brief with `Gate:` and `Route:` lines (as controllers start desktop gate sessions) now counts as a gate run for the subagent launch check in a governed repository, even with no launcher mark. A helper launch there that is not strictly cheaper than the lead is refused with one line instead of asked, so an unattended gate never waits on an approval; a strictly cheaper one runs with no prompt and no skill read, as in a launcher-marked gate. A brief declaring a G2 or a design challenge starts no helpers. A first prompt with no Gate line, a Gate line that names no gate, a brief that cannot be read and a folder Toolkit does not govern are unchanged.
