@@ -352,3 +352,105 @@ test('DONE WHEN progress: warm sweeps keep every archived graph row\'s count and
   }
   assert.ok(rows.every(line => /\|Progress: 1\/2\|/.test(line)), rows.find(line => !/\|Progress: 1\/2\|/.test(line)));
 });
+
+// The parent's handover file rides every complete pass's state commit (#1331, slice 1).
+const HANDOVER = 'state/handover/issue-421.md';
+const handoverCommits = f => f.github.commitRows.filter(row => row.files.includes(HANDOVER));
+// The takeover's own rule for a refresh commit (programme-takeover.cjs REFRESH_COMMIT).
+const REFRESH_COMMIT = new RegExp(`^programme[ -]state: .*${state.REFRESH_MARK.replace(/[()]/g, '\\$&')}$`);
+
+test('handover: a complete pass writes the parent file in its state commit; a pass with no change writes nothing', t => {
+  const f = fixture(t, { count: 4 });
+  // The fixture's own full refresh passes wrote the file once already.
+  assert.equal(handoverCommits(f).length, 1);
+  assert.match(f.github.files.get(HANDOVER).text, /## OPEN PRS\n\n- None\.\n/);
+  f.github.addPr(3100, { head: 'c'.repeat(40), title: 'Stray change', body: 'Names no task.' });
+  const first = f.run();
+  assert.equal(first.code, 0, JSON.stringify(first.report.holds));
+  assert.equal(first.report.handover.outcome, 'WRITTEN', JSON.stringify(first.report.handover));
+  const text = f.github.files.get(HANDOVER).text;
+  assert.match(text, /^- #3100: Stray change; no task; CI -; next: /m);
+  assert.match(text, /^- Last updated: .* by a refresh pass$/m);
+  const rows = handoverCommits(f);
+  assert.equal(rows.length, 2);
+  assert.match(rows[1].message, REFRESH_COMMIT, 'the takeover never counts it as the controller\'s own write');
+  assert.equal(f.github.calls.some(call => call.method === 'PUT' && call.path.endsWith('/handover/issue-421.md')), false, 'it rides the tree commit, not a Contents write');
+  const quiet = f.run();
+  assert.equal(quiet.code, 0);
+  assert.equal(quiet.report.handover.outcome, 'NOOP');
+  assert.equal(handoverCommits(f).length, 2, 'no second write of an unchanged file');
+  assert.equal(quiet.calls.some(call => call.path.endsWith('/git/trees') && call.body.tree.some(entry => entry.path === HANDOVER)), false);
+});
+
+test('handover: a new parent decision alone is saved in a commit of its own, with the refresh mark', t => {
+  const f = fixture(t, { count: 4 });
+  f.run(); f.run();
+  f.github.addComment(421, { body: 'SCOPE\n---\nTEST-77 The parent file is current every pass.' });
+  const result = f.run();
+  assert.equal(result.code, 0, JSON.stringify(result.report.holds));
+  assert.equal(result.report.handover.outcome, 'WRITTEN');
+  assert.match(f.github.files.get(HANDOVER).text, /^- SCOPE · \d{4}-\d\d-\d\d · \[TEST-77 The parent file is current every pass\.\]/m);
+  const row = handoverCommits(f).at(-1);
+  assert.match(row.message, REFRESH_COMMIT);
+  assert.match(row.message, /^programme state: pass: handover\/issue-421\.md \[skip ci\]/, 'no state document changed, so the file is all the commit names');
+  assert.ok(row.files.includes(HANDOVER));
+});
+
+test('handover: a gate-end write between the snapshot and the ref update reruns once and keeps the gate\'s plan and note', t => {
+  const f = fixture(t, { count: 4 });
+  f.run();
+  f.github.addComment(421, { body: 'PLAN\n---\nTEST-78 Switch controllers after the sweep.' });
+  const plan = 'https://github.com/example.test/store/blob/abc1234/plans/421.md';
+  let raced = false;
+  f.github.intercept((call, github) => {
+    if (raced || call.method !== 'PATCH' || !/\/git\/refs\/heads\//.test(call.path)) return undefined;
+    raced = true;
+    // The controller's gate end lands first, through the Contents API, against the blob it read.
+    const earlier = github.files.get(HANDOVER);
+    const text = earlier.text.replace('## PLAN\n\n- Not recorded yet.', `## PLAN\n\n- ${plan}`).replace(/\n$/, '\n- Note: Checkpoint before the switch\n');
+    github.request('PUT', `repos/${github.storeRepository}/contents/${HANDOVER}`, { message: 'programme handover: issue-421.md', branch: 'main', sha: earlier.sha, content: Buffer.from(text).toString('base64') });
+    return undefined;
+  });
+  const result = f.run();
+  assert.equal(raced, true);
+  assert.equal(result.code, 0, JSON.stringify(result.report.holds));
+  const text = f.github.files.get(HANDOVER).text;
+  assert.ok(text.includes(`- ${plan}`), text);
+  assert.ok(text.includes('- Note: Checkpoint before the switch'), text);
+  assert.ok(text.includes('TEST-78 Switch controllers after the sweep.'), text);
+});
+
+test('handover: a pass cut short leaves the file as it was and says why', t => {
+  const f = fixture(t, { count: 30 });
+  f.run();
+  const before = f.github.files.get(HANDOVER).text;
+  for (const outcome of f.outcomes) Object.assign(f.github.issues.get(outcome.issue), { title: `Renamed ${outcome.issue}`, updated_at: f.tick() });
+  f.github.addComment(421, { body: 'SCOPE\n---\nTEST-79 A decision the cut pass must not half-show.' });
+  const capped = f.run({ requestCap: 100 });
+  assert.ok(f.parent().sweep.queue.length > 0, 'the pass was cut short');
+  assert.equal(capped.report.handover.outcome, 'SKIPPED');
+  assert.equal(capped.report.handover.reason, 'pass incomplete');
+  assert.equal(f.github.files.get(HANDOVER).text, before);
+});
+
+test('handover: with GraphQL refused the earlier file is read by one Contents read and the commit still reads back', t => {
+  const f = fixture(t, { count: 4 });
+  f.run();
+  f.github.intercept(call => (call.path === 'graphql' && call.body.query.includes('stateSnapshot') ? { status: 502, json: {} } : undefined));
+  f.github.addComment(421, { body: 'SCOPE\n---\nTEST-80 Read over REST.' });
+  const result = f.run();
+  assert.equal(result.code, 0, JSON.stringify(result.report.holds));
+  assert.equal(result.report.handover.outcome, 'WRITTEN');
+  assert.ok(result.calls.some(call => call.method === 'GET' && call.path.startsWith(`repos/${f.github.storeRepository}/contents/state/handover/issue-421.md?ref=`)));
+  assert.ok(f.github.files.get(HANDOVER).text.includes('TEST-80 Read over REST.'));
+  assert.equal(result.report.holds.some(hold => hold.code === 'STATE_READBACK_MISMATCH'), false);
+});
+
+test('handover: a public state binding never puts the file on the public branch; gate ends still write it', () => {
+  const reconciler = new state.Reconciler({ store: {}, reader: null, mutator: null, refreshFacts: true,
+    binding: { parent_issue: 421, store: { kind: 'github', repository: 'example.test/store', branch: 'main', path: 'state/' }, state: { kind: 'branch' } } });
+  assert.equal(reconciler.handoverName(), null, 'the snapshot never asks for it');
+  assert.equal(reconciler.handoverSkip({}), 'not refreshed on a public state branch; gate ends still write it');
+  const local = new state.Reconciler({ store: {}, reader: null, mutator: null, refreshFacts: false, binding: { parent_issue: 421, store: {} } });
+  assert.equal(local.handoverName(), null, 'a pass that is not a refresh does not read the open PRs in full');
+});

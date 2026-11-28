@@ -109,11 +109,73 @@ test('the parent has its own handover file: attention, findings and the parent d
   const { code, out } = f.run(['--issue', '421', '--gate', 'controller']);
   assert.equal(code, 0);
   assert.deepEqual([...out.matchAll(/^#{1,2} .*$/gm)].map(match => match[0]), [
-    '# HANDOVER #421: Issue 421', '## OPEN PRS', '## HOLDS AND FINDINGS', '## RECENT DECISIONS', '## PLAN', '## EVIDENCE']);
+    '# HANDOVER #421: Issue 421', '## OPEN PRS', '## GATES IN FLIGHT', '## PLANS WITH NO BUILD', '## HOLDS AND FINDINGS', '## RECENT DECISIONS', '## PLAN', '## EVIDENCE']);
   assert.ok(out.includes('- PATH: #421'), out);
   assert.match(out, /^- Status: programme parent; Attention: (?:clear|\d+ new)/m);
   assert.ok(out.includes('- Next action: Controller: read CURRENT, answer attention (`node <Toolkit>/skills/github-program-reconciler/scripts/programme.cjs attention`), then run the queue'), out);
   assert.ok(out.includes('- Full list: `programme.cjs trace 421`'));
+  assert.ok(out.includes(`- Last updated: ${NOW} at the end of controller`), out);
+});
+
+// Red first: on main the parent's file always printed "- None." under OPEN PRS, whatever was open.
+test('the parent file lists every open PR, with its task or "no task", the same rows the parent page draws', () => {
+  const f = setup();
+  f.github.addPr(1101, { head: 'b'.repeat(40), title: 'Tidy the sweep notes', body: 'Nothing here names a task.' });
+  const { code, out } = f.run(['--issue', '421', '--gate', 'controller']);
+  assert.equal(code, 0);
+  const section = out.slice(out.indexOf('## OPEN PRS'), out.indexOf('## GATES IN FLIGHT'));
+  assert.equal(section.includes('- None.'), false, section);
+  assert.match(section, /^- #1100: [^\n]*; task #865; CI GREEN; next: Executor: finish G1 slice D$/m);
+  assert.match(section, /^- #1101: Tidy the sweep notes; no task; CI -; next: flagged by the next sweep$/m);
+  // The same rows `attention` reports: one list, never two that can disagree.
+  const parentDoc = f.store.read('parent', 421).doc;
+  const docs = new Map([[865, f.store.read('child', 865).doc]]);
+  const reader = new state.ProgrammeGraphReader({ transport: f.github, repository: 'acme/app' });
+  const rows = state.openPrRows({ open: reader.graphPullRequests('open', () => {}), parent: parentDoc, docs, now: NOW });
+  assert.deepEqual(rows.map(row => row.number).sort(), [1100, 1101]);
+  for (const row of rows) assert.ok(section.includes(`- #${row.number}`) && section.includes(`next: ${row.next}`), JSON.stringify(row));
+});
+
+test('gates in flight and accepted G0 plans with no build are listed; a started G1 drops the plan', () => {
+  const f = setup();
+  f.github.addIssue(866, { title: 'Plan the next pages', parent: 803 });
+  const parentDoc = f.store.read('parent', 421).doc;
+  parentDoc.outcomes.push({ issue: 866, class: 'COMMITTED', parent: 803, order: 3 });
+  f.store.write('parent', 421, parentDoc, f.store.read('parent', 421));
+  const planned = state.newChild({ repository: 'acme/app', outcome: parentDoc.outcomes[2] });
+  planned.lifecycle = 'ACTIVE';
+  planned.gate = { ...planned.gate, role: 'G0', state: 'RETIRED', returns: [{ return_id: 'g0-866-ret1', verdict: 'ACCEPT', consumed: true, epoch: parentDoc.fence.epoch, assignment: null, at_head: null, mode: 'native' }] };
+  f.store.write('child', 866, planned, { sha: null, previous: null });
+  let out = f.run(['--issue', '421']).out;
+  assert.match(out.slice(out.indexOf('## GATES IN FLIGHT'), out.indexOf('## PLANS WITH NO BUILD')), /^- #865 G1 ACTIVE$/m);
+  assert.match(out.slice(out.indexOf('## PLANS WITH NO BUILD'), out.indexOf('## HOLDS AND FINDINGS')), /^- #866: G0 accepted; no G1 assigned yet$/m);
+  const started = f.store.read('child', 866);
+  f.store.write('child', 866, state.assignGate(started.doc, { assignment: 'g1-866', role: 'G1', now: NOW }), started);
+  out = f.run(['--issue', '421']).out;
+  assert.equal(out.includes('#866: G0 accepted'), false, out);
+  assert.match(out, /^- #866 G1 ASSIGNED \(g1-866\)$/m);
+});
+
+test('one PR title with a device path or a secret shape is withheld; the parent file is still written', () => {
+  const f = setup();
+  f.github.addPr(1102, { head: 'c'.repeat(40), title: 'Notes from /home/someone/plan.md', body: 'Refs #999' });
+  f.github.addPr(1103, { head: 'd'.repeat(40), title: `Rotate ghp_${'a'.repeat(36)}`, body: 'Refs #999' });
+  const { code, out } = f.run(['--issue', '421', '--apply']);
+  assert.equal(code, 0);
+  assert.equal(out.includes('/home/someone'), false, out);
+  assert.equal(out.includes('ghp_'), false, out);
+  assert.match(out, /^- #1102: title withheld; no task;/m);
+  assert.match(out, /^- #1103: title withheld; no task;/m);
+  assert.ok(f.github.files.has('state/acme/app/handover/issue-421.md'));
+});
+
+test('the parent file keeps the PLAN, EVIDENCE and note a gate recorded until a later one replaces them', () => {
+  const f = setup();
+  const plan = 'https://github.com/acme/state-store/blob/abc1234/plans/421.md';
+  assert.equal(f.run(['--issue', '421', '--gate', 'controller', '--apply', '--plan', plan, '--note', 'Checkpoint before the switch']).code, 0);
+  const again = f.run(['--issue', '421', '--gate', 'G0', '--apply', '--evidence', 'https://github.com/acme/state-store/blob/def5678/421/report.md']).out;
+  for (const line of [`- ${plan}`, '- Note: Checkpoint before the switch', '- https://github.com/acme/state-store/blob/def5678/421/report.md']) assert.ok(again.includes(line), `${line}\n${again}`);
+  assert.ok(f.run(['--issue', '421', '--apply', '--note', 'A newer note']).out.includes('- Note: A newer note'));
 });
 
 test('a note may not hold a line break, so it cannot forge a section of the file', () => {
