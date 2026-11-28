@@ -295,7 +295,7 @@ class ToolkitGovernanceCli {
     let queue = null;
     try { queue = state.root ? this.#queueReader(state.root) : null; } catch { queue = null; }
     if (queue && queue.count > 0) lines.push(`Queue: ${queue.count} turn${queue.count === 1 ? '' : 's'} waiting (oldest ${String(queue.oldest).slice(0, 10)}); they are written at the next turn end that can reach GitHub, and dropped unwritten after seven days.`);
-    const extra = { ...(governedRules ? { governed_rules: governedRules } : {}), ...(task ? { task_auto_merge: task.value } : {}), ...(pending ? { pending } : {}), ...(reason ? { refresh: { refreshed: false, reason: refresh.error } } : {}), ...(hooks ? { hooks: hooks.hosts } : {}), ...(queue ? { queue } : {}) };
+    const extra = { ...(governedRules ? { governed_rules: governedRules } : governedPath ? { governed_rules_missing: true } : {}), ...(task ? { task_auto_merge: task.value } : {}), ...(pending ? { pending } : {}), ...(reason ? { refresh: { refreshed: false, reason: refresh.error } } : {}), ...(hooks ? { hooks: hooks.hosts } : {}), ...(queue ? { queue } : {}) };
     this.#print(json, { ...state, ...extra }, lines);
     return state.rule === 'ERROR' || state.state === 'ERROR' ? 2 : 0;
   }

@@ -14,20 +14,25 @@
 // fields with an optional leading `CRON_TZ=<zone>`; each field takes `*`, numbers, ranges, lists and
 // steps. A run UTC is a stamp name (YYYYMMDDTHHMMSSZ) or an ISO time. `own_run` is the checking run's
 // own time, given only on its own task's entry and never as a stamp: it covers only the fire it
-// answers (the newest at or before it), so the checking task still sees its own earlier missed fires.
+// answers, as a stamp does, so the checking task still sees its own earlier missed fires.
 // `receipts` maps each <run UTC> that has a .relayed or .done file in the folder to
 // { "relayed"?: <its text>, "done"?: <its text> } (a key left out: no such file). Receipt keys are stamp
 // names; an ISO <run UTC> is matched by the stamp name of its whole UTC second, the name its files carry.
 //
 // Each fire time of the cron after the task's creation, at most 48 hours back, that is more than 20
-// minutes past and answered by no stamp is a missed run. A stamp (and `own_run`) answers the newest
-// fire at or before it, so a fire between two stamps counts too. A missed run says "fired, no stamp"
-// when the trigger fired at or after it, else "not fired". A stopped task is
-// skipped. Hours the cron never fires (an hourly task's night) are never missed.
+// minutes past and answered by no stamp is a missed run. Taken oldest first, each stamp (and
+// `own_run`) answers the newest fire at or before it that no earlier stamp answered, so a fire between
+// two stamps counts too, while a run that started after the next fire, or a catch-up run, still
+// answers the fire it was for. A missed run is printed until a check that printed it is finished: a
+// fire more than 20 minutes older than the checking task's newest earlier run with a `.done` receipt
+// was in that run's report, which the coordinator finished, so it is counted as "missed earlier" and
+// not listed again. A missed run says "fired, no stamp" when the trigger fired at or after it, else
+// "not fired". A stopped task is skipped. Hours the cron never fires (an hourly task's night) are
+// never missed.
 // With `receipts`, each stamp is also checked: RUN PENDING when it is over 15 minutes old with no
 // .relayed, or has no .done once the task's next fire after it has passed; RECEIPT BROKEN for a .done
 // without .relayed or an empty receipt; RECEIPT ORPHAN for receipts with no stamp. Each task and
-// state lists its oldest 5 runs, then a count. Without `receipts` the output is as before.
+// state lists its oldest 5 runs, then a count. Without `receipts` no receipt line or count is printed.
 // Exit 0 nothing found, 1 a missed run or a receipt line, 2 bad input or arguments.
 
 const fs = require('node:fs');
@@ -177,13 +182,23 @@ function check(input) {
   if (!Array.isArray(input.tasks)) fail('tasks');
   const tasks = input.tasks.map(readTask);
   const missed = [];
+  let earlier = 0;
+  // A fire already overdue when the checking task's newest finished run (its `.done` written once
+  // every line of that report was acted on) checked, was listed there; it is not listed again.
+  const reported = Math.max(-Infinity, ...tasks.filter(entry => entry.ownRun !== null && entry.receipts !== null)
+    .flatMap(entry => entry.stamps.filter((stamp, index) => stamp < entry.ownRun && entry.receipts.get(entry.stampNames[index])?.done?.trim())));
   for (const task of tasks.filter(entry => !entry.stopped)) {
-    // One scan of the window; each stamp (and the checking run's own time) answers the newest fire at
-    // or before it, so a fire between two stamps with no stamp of its own is still missed.
+    // One scan of the window. Oldest first, each stamp (and the checking run's own time) answers the
+    // newest fire at or before it that is still unanswered, so a fire between two stamps with no
+    // stamp of its own is missed, and a late or catch-up run still answers its own fire.
     const fires = fireTimes(task.cron, Math.max(task.created, now - LOOKBACK_HOURS * 60 * MINUTE), now);
-    const answers = run => fires.filter(fire => fire <= run).at(-1);
-    const answered = new Set([...task.stamps, ...(task.ownRun === null ? [] : [task.ownRun])].map(answers));
+    const answered = new Set();
+    for (const run of [...task.stamps, ...(task.ownRun === null ? [] : [task.ownRun])].sort((a, b) => a - b)) {
+      const fire = fires.findLast(at => at <= run && !answered.has(at));
+      if (fire !== undefined) answered.add(fire);
+    }
     for (const at of fires.filter(fire => fire < now - GRACE_MINUTES * MINUTE && !answered.has(fire))) {
+      if (at < reported - GRACE_MINUTES * MINUTE) { earlier += 1; continue; }
       missed.push({ task: task.name, at: minuteText(at), why: task.lastFired !== null && task.lastFired >= at ? 'fired, no stamp' : 'not fired' });
     }
   }
@@ -192,7 +207,7 @@ function check(input) {
   for (const task of tasks.filter(entry => !entry.stopped && entry.receipts !== null)) {
     for (const entry of receiptStates(task, now)) receipts.push({ task: task.name, ...entry });
   }
-  return { tasks: tasks.length, checked: tasks.filter(entry => !entry.stopped).length, missed, ledger, receipts };
+  return { tasks: tasks.length, checked: tasks.filter(entry => !entry.stopped).length, missed, earlier, ledger, receipts };
 }
 
 const STATES = Object.freeze(['RUN PENDING', 'RECEIPT BROKEN', 'RECEIPT ORPHAN']);
@@ -200,6 +215,7 @@ const STATES = Object.freeze(['RUN PENDING', 'RECEIPT BROKEN', 'RECEIPT ORPHAN']
 function report(result) {
   const count = state => result.receipts.filter(entry => entry.state === state).length;
   const summary = `RUN CHECK: tasks ${result.tasks}, checked ${result.checked}, missed ${result.missed.length}`
+    + (result.earlier ? ` (and ${result.earlier} missed earlier, already reported)` : '')
     + (result.ledger ? `, pending ${count(STATES[0])}, broken ${count(STATES[1])}, orphan ${count(STATES[2])}` : '');
   const lines = [summary, ...result.missed.map(entry => `RUN MISSED: ${entry.task} ${entry.at} (${entry.why})`)];
   for (const name of [...new Set(result.receipts.map(entry => entry.task))]) {

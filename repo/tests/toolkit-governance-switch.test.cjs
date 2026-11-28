@@ -525,7 +525,7 @@ test('status names the governed rules file exactly where a session start gives t
     const text = await run(ctx, ['status']);
     const json = JSON.parse((await run(ctx, ['status', '--json'])).out);
     const line = text.out.split('\n').find(row => row.startsWith('Governed rules: ')) || null;
-    return { state: json.state, line, key: json.governed_rules };
+    return { state: json.state, line, key: json.governed_rules, missing: json.governed_rules_missing };
   };
   const enabled = await named();
   assert.equal(enabled.state, 'ENABLED');
@@ -534,6 +534,7 @@ test('status names the governed rules file exactly where a session start gives t
   assert.equal(path.resolve(file), path.resolve(ownFile), 'no managed checkout recorded: this copy\'s file');
   assert.match(fs.readFileSync(file, 'utf8'), /^# Toolkit-Governed Repository Rules/, 'the named file is the governed rules');
   assert.equal(enabled.key, file);
+  assert.equal(enabled.missing, undefined);
 
   // A managed checkout recorded on this computer that holds the file: status names that copy.
   const managed = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-managed-checkout-'));
@@ -559,6 +560,7 @@ test('status names the governed rules file exactly where a session start gives t
     const result = await named();
     assert.equal(result.line, null, `${label}: ${result.line}`);
     assert.equal(result.key, undefined, label);
+    assert.equal(result.missing, undefined, label);
     return result.state;
   };
   assert.equal(await silent('disabled', () => ctx.merge(bindingText({ governance: 'disabled' }))), 'DISABLED');
@@ -580,5 +582,6 @@ test('status names a missing governed rules file as broken, with the repair', as
   assert.equal(text.code, 0, text.err);
   assert.match(text.out, /^Governed rules: this Toolkit copy has no governed rules file\. Run `setup toolkit` to repair the plugin; until then hold programme records, gate admission and finality\.$/m);
   assert.doesNotMatch(text.out, /toolkit-governed-rules\.md/);
-  assert.equal(JSON.parse((await run(ctx, ['status', '--json'])).out).governed_rules, undefined);
+  const json = JSON.parse((await run(ctx, ['status', '--json'])).out);
+  assert.deepEqual([json.governed_rules, json.governed_rules_missing], [undefined, true], 'a JSON reader sees the broken copy too');
 });
