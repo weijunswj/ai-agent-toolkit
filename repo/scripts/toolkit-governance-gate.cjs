@@ -1625,6 +1625,7 @@ function programmeLines(state, registryOptions = {}, deps = {}) {
   // only ever changes that way. Local reads only: git on the Toolkit checkout and the repository (about
   // a dozen short processes), no gh or network call.
   lines.push(...staleCopyLines(state, registryOptions, deps));
+  lines.push(...noControllerLines(state, deps));
   try {
     const checkpoint = require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs');
     for (const session of checkpoint.localSessionsFor(state.root, deps)) {
@@ -1632,6 +1633,20 @@ function programmeLines(state, registryOptions = {}, deps = {}) {
     }
   } catch { /* no checkpoint line */ }
   return { lines, checkpoints };
+}
+
+// "No controller yet" until a takeover: only from this computer's attention cache (no network call) when
+// it is fresh and its read of the parent document found setup's reserved holder. A real holder, no cache,
+// an unreadable one or a stale one says nothing, so the line never leads the owner to take over a
+// working controller's seat. It holds nothing.
+const NO_CONTROLLER_LINE = 'No controller yet: type controller takeover in a new chat to keep this repository\'s programme.';
+function noControllerLines(state, deps = {}) {
+  try {
+    const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
+    const read = cache.readCache(state.repository, deps);
+    const age = (deps.now ? Date.parse(deps.now()) : Date.now()) - Date.parse(read?.as_of || '');
+    return read && read.parent_holder === 'setup' && age >= 0 && age < cache.STALE_MS ? [NO_CONTROLLER_LINE] : [];
+  } catch { return []; }
 }
 
 // The stale-copy line for one repository, or none (also when the copies cannot be checked).

@@ -10,6 +10,9 @@
 //   whole list; an accepted controller write on a task replaces that task's entries. A list that could
 //   not be read is `owner_steps: null` with a reason code, never an empty list. The key is optional, so
 //   an older Toolkit reading or rewriting the cache ignores or drops it, and the check says so.
+// - who holds the parent document as that read found it (`parent_holder`): 'setup' (setup's reserved
+//   holder, so no controller has taken over yet), 'controller' or 'unheld', never a session name. The
+//   session start says "No controller yet" only from a fresh cache that reads 'setup'.
 // - the gate sessions `programme.cjs gate-session` recorded from this computer, one file per
 //   assignment: the host sessions by hash and whether the close is recorded. Only an accepted result
 //   is written, so a refused command leaves nothing.
@@ -58,6 +61,7 @@ function netOf(value) {
 const OWNER_KINDS = Object.freeze(['decision', 'uat', 'close_ok']);
 const SEMVER_TEXT = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/;
 const REASON = /^[A-Z][A-Z0-9_]{0,39}$/;
+const HOLDERS = Object.freeze(['setup', 'controller', 'unheld']);
 const positive = value => Number.isSafeInteger(value) && value > 0;
 function ownerStepsOf(value) {
   if (!Array.isArray(value) || value.length > OWNER_STEP_LIMIT) return null;
@@ -91,7 +95,7 @@ function readCache(repository, deps = {}) {
     const value = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (!value || value.schema !== CACHE_SCHEMA || String(value.repository).toLowerCase() !== String(repository).toLowerCase() || !ISO(value.as_of)) return null;
     const net = netOf(value.net);
-    return net ? { ...value, net, ...ownerStepsPart(value) } : null;
+    return net ? { ...value, net, ...ownerStepsPart(value), parent_holder: HOLDERS.includes(value.parent_holder) ? value.parent_holder : null } : null;
   } catch { return null; }
 }
 
@@ -114,17 +118,17 @@ function ownerStepsKeys(ownerSteps, ownerStepsUnknown, before, asOf) {
   return { owner_steps: null, owner_steps_unknown: ownerSteps === null && REASON.test(String(ownerStepsUnknown)) ? ownerStepsUnknown : 'MALFORMED', owner_steps_as_of: asOf };
 }
 
-// Records what a run on this computer read: { complete, net, ownerSteps, ownerStepsUnknown }. Never
+// Records what a run on this computer read: { complete, net, ownerSteps, ownerStepsUnknown, holder }. Never
 // throws: a cache that cannot be written (or a malformed net list) only means the turn-end check says
 // it could not check the findings.
-function writeCache(repository, { complete, net, ownerSteps, ownerStepsUnknown = null }, deps = {}) {
+function writeCache(repository, { complete, net, ownerSteps, ownerStepsUnknown = null, holder = null }, deps = {}) {
   const file = cacheFile(repository, deps);
   const kept = netOf(net);
   if (!file || !kept) return false;
   try {
     const asOf = (deps.now || (() => new Date().toISOString()))();
     const owner = ownerStepsKeys(ownerSteps, ownerStepsUnknown, ownerSteps === undefined ? readCache(repository, deps) : null, asOf);
-    writeAtomically(file, { schema: CACHE_SCHEMA, repository: String(repository).toLowerCase(), as_of: asOf, complete: complete !== false, net: kept, ...owner });
+    writeAtomically(file, { schema: CACHE_SCHEMA, repository: String(repository).toLowerCase(), as_of: asOf, complete: complete !== false, net: kept, ...owner, ...(HOLDERS.includes(holder) ? { parent_holder: holder } : {}) });
     return true;
   } catch { return false; }
 }
@@ -240,4 +244,4 @@ function readGateSessions(repository, deps = {}) {
   return records;
 }
 
-module.exports = Object.freeze({ CACHE_SCHEMA, NET_LIMIT, OWNER_STEP_LIMIT, OWNER_KINDS, STALE_MS, START_GAP_MS, GATE_KEEP_MS, netOf, ownerStepsOf, cacheDir, cacheFile, readCache, writeCache, patchOwnerSteps, claimBackgroundStart, ageText, gateSessionHash, readGateSessions, writeGateSession });
+module.exports = Object.freeze({ CACHE_SCHEMA, HOLDERS, NET_LIMIT, OWNER_STEP_LIMIT, OWNER_KINDS, STALE_MS, START_GAP_MS, GATE_KEEP_MS, netOf, ownerStepsOf, cacheDir, cacheFile, readCache, writeCache, patchOwnerSteps, claimBackgroundStart, ageText, gateSessionHash, readGateSessions, writeGateSession });
