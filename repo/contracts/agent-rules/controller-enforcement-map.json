@@ -123,7 +123,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "On \"you are taking over as controller for <repo>\"",
-      "rule_sha": "ca0ca011131c",
+      "rule_sha": "7526b77892f3",
       "covers": "The reconciler's takeover claim stops the old writer before its next write. The capability check and the journey are instruction-only.",
       "enforced_by": [
         {
@@ -136,7 +136,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "Beneath explicit owner authority and platform instructions",
-      "rule_sha": "99292b9aa6ec",
+      "rule_sha": "11fe6c42e720",
       "instruction_only": {
         "basis": "judgement",
         "why": "Instruction precedence and what a session loads are read by the agent; no hook sees which instructions it followed."
@@ -172,7 +172,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "**Findings are the controller's work:**",
-      "rule_sha": "b59c83ffdc25",
+      "rule_sha": "888d3cb8d5ee",
       "covers": "The reconciler keeps each programme finding with its controller next action until it is answered, and the Projects daily check-in turns failing tasks, PRs that need a step and long-missing project tasks into first-line prefixes the coordinator must act on. Judging the action and deadline for any other finding is the controller's. The escape-list script writes one checked line for each bug found after merge and refuses a malformed line or one holding a local path, secret or personal data; deciding that a bug is an escape stays the controller's.",
       "enforced_by": [
         {
@@ -249,7 +249,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Roles and routes](controller/roles-and-routes.md)",
-      "rule_sha": "2e09d44eb2f3",
+      "rule_sha": "c11630e63ef6",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -275,7 +275,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Evidence, progress and finish](controller/evidence-and-finish.md)",
-      "rule_sha": "33a69ad762fa",
+      "rule_sha": "5ff81d83ae65",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -288,7 +288,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Design principles](controller/principles.md)",
-      "rule_sha": "8c392e875099",
+      "rule_sha": "46679399bce9",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -301,7 +301,7 @@
     {
       "file": "repo/controller/principles.md",
       "rule": "**Binding:**",
-      "rule_sha": "c0e93a596f66",
+      "rule_sha": "cbdbe429c1ea",
       "instruction_only": {
         "basis": "judgement",
         "why": "Ranking the principles above skills and briefs is a reading order; no check can tell when a brief relaxes one."
@@ -467,7 +467,7 @@
     {
       "file": "repo/controller/principles.md",
       "rule": "**Close what you spawn:**",
-      "rule_sha": "a38738045dd0",
+      "rule_sha": "0bdb491fbd31",
       "covers": "Gate assignments: each assign or reopen opens a gate session entry, and the sweep raises CLOSE_DUE once the assignment is finished with nothing owed until its close is recorded. In Claude Code the turn-end owed check stops the controller's turn once for each new CLOSE_DUE, each finished side session the desktop app shows unarchived, and each gate launch or archive with no accepted gate-session record (a gate held at its first turn owes one after its go-ahead). Sessions on other hosts, and whether the final message was read in full and acted on, stay instruction text.",
       "enforced_by": [
         {
@@ -498,7 +498,7 @@
     {
       "file": "repo/controller/roles-and-routes.md",
       "rule": "Launch every gate with model and effort pinned explicitly",
-      "rule_sha": "106056efbda9",
+      "rule_sha": "6638446b4b12",
       "covers": "On Claude Code, the gate launch hook refuses a start_session gate brief without valid Gate, Route and Assignment lines or with an unpinned model or effort, and after a start prints the effort raise and record steps and how to be woken for each gate; the started session's route check refuses an off-pin gate. Projects threads and starts by a person stay instruction-only.",
       "enforced_by": [
         {
@@ -526,7 +526,7 @@
     {
       "file": "repo/controller/roles-and-routes.md",
       "rule": "**Merge-train lanes:**",
-      "rule_sha": "6a61793a6266",
+      "rule_sha": "d9c966415e55",
       "covers": "The merge-train script's verify lists the files two or more members change, so the controller sees when a train needs a delta review; a hand-resolved or edited merge fails verify, so a lane cannot fix a conflict inside the train. For route owner, land prints the merge step: the agent gives the effects and runs the exact merge, and the merge guard asks; it asks first only where no guard is known to run or task auto-merge would let the merge through unasked. The lane's model tier, skipping G0 and G1, and following that step stay instruction-only.",
       "enforced_by": [
         {
@@ -539,7 +539,7 @@
     {
       "file": "repo/controller/roles-and-routes.md",
       "rule": "Subagents are helpers, never gates",
-      "rule_sha": "9137eee0301d",
+      "rule_sha": "9089aa1b6f83",
       "covers": "The helper guard checks a helper launch against its pinned route and refuses one that would launch another agent, when a host hook calls it; the depth setting keeps spawn depth at one. Reading run logs is instruction-only.",
       "enforced_by": [
         {
@@ -777,7 +777,7 @@
     {
       "file": "repo/controller/evidence-and-finish.md",
       "rule": "**Promises:**",
-      "rule_sha": "08035b9d44b1",
+      "rule_sha": "d1fb43b6fa9d",
       "instruction_only": {
         "basis": "planned",
         "why": "Promises live in free text (PR, issue comments or project memory); the hourly nudge reads them, but no code parses them.",
@@ -796,8 +796,8 @@
     },
     {
       "file": "repo/controller/evidence-and-finish.md",
-      "rule": "Native coverage: Codex/Claude Code on real selected paths",
-      "rule_sha": "112ae30e916f",
+      "rule": "Native coverage per host and gate custody",
+      "rule_sha": "e8d10f8d0508",
       "instruction_only": {
         "basis": "host-gap",
         "why": "The rule itself says host qualification is not implemented. Install health checks only that installed copies, hooks and helper files are current, not the listed host behaviours.",
