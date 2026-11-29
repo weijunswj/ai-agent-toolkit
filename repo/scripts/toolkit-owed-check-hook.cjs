@@ -390,14 +390,14 @@ function ownerStepsDue({ cache, cacheModule, env, deps, nowMs }) {
     items.push({ key: `owner:${step.issue}:${step.kind}:${step.at_head || ''}`, section: 'owner', text: what });
     lines.push(`Waiting on you: ${what}${asOf}.`);
   }
-  if (lines.length > LIST_LIMIT) lines.splice(LIST_LIMIT, lines.length, `Waiting on you: and ${lines.length - LIST_LIMIT} more (programme.cjs attention lists them).`);
+  if (lines.length > LIST_LIMIT) lines.splice(LIST_LIMIT, lines.length, `Waiting on you: ${lines.length - LIST_LIMIT} more steps; the controller lists them.`);
   return { items, lines, notes: [] };
 }
 
 // Each section's step; `command` builds a runnable programme.cjs line (the shared helper).
 const CLOSED = '--issue <n> --assignment <id> --closed';
 const SECTIONS = Object.freeze({
-  owner: { title: 'Steps waiting on the owner that can run now', step: () => 'Name each one to the owner in your closing message, in one plain line in your own words with what it needs. From then on this check shows its own line to the owner at every turn end until the step is recorded; in a chat the owner did not start it cannot, so name each in every message to the owner. When the owner decides, record it on the task (programme.cjs update or return), file any follow-up and act on it.' },
+  owner: { title: 'Steps waiting on the owner that can run now', step: command => `Name each one to the owner in your closing message, in one plain line in your own words with what it needs. From then on this check shows its own line to the owner at every turn end until the step is recorded; in a chat the owner did not start it cannot, so name each in every message to the owner. When the owner decides, record it on the task (${command('update --issue <n> --patch <file>')}, or ${command('return')} for a gate's return), file any follow-up and act on it.` },
   findings: { title: 'Findings due', step: command => `Answer each as the parent's holder: fix it, or run ${command('ack --finding <id> --next "<step>"')} or ${command('dispose --finding <id> --reason "<why>"')} (${command('attention')} lists them).` },
   close: { title: 'Gate sessions due to close', step: command => `Run ${command('attention')} for each session, archive it with the app's archive_session tool (never this session), then run ${command(`gate-session ${CLOSED}`)}.` },
   side: { title: 'Finished side sessions, not archived', step: () => 'Archive each with the app\'s archive_session tool once its report is stored; one whose work goes on stays open, with no message about it.' },

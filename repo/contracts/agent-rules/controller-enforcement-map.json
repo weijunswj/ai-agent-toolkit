@@ -270,7 +270,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Evidence, progress and finish](controller/evidence-and-finish.md)",
-      "rule_sha": "c506cde02918",
+      "rule_sha": "eeaaa2ed46b9",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -283,7 +283,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Design principles](controller/principles.md)",
-      "rule_sha": "b4444c38bc16",
+      "rule_sha": "70c7377a6002",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {

@@ -854,7 +854,7 @@ const OWNER_MATRIX = [
     const lines = r.output.systemMessage.split('\n');
     assert.equal(lines.length, 13);
     assert.equal(lines[0], 'Waiting on you: a decision on #100.');
-    assert.equal(lines[12], 'Waiting on you: and 2 more (programme.cjs attention lists them).');
+    assert.equal(lines[12], 'Waiting on you: 2 more steps; the controller lists them.');
   }]],
   ['decisions and close OKs name their pull request', fx => {
     owners(fx, [{ issue: 7, kind: 'decision', pr: 70, at_head: HEAD, needs: null }, { issue: 8, kind: 'close_ok', pr: 80, at_head: HEAD, needs: null }]); fx.run();
