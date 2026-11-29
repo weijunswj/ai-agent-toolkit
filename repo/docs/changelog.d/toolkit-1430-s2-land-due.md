@@ -1,0 +1,4 @@
+### Added
+
+- **A ready pull request left waiting is named at once:** attention gains `LAND_DUE`, for a ready pull request (a G2 PASS for its head, green checks) while main is free and nothing is landing: one merges alone and two or more go as one train. It is called out at once, takes an acknowledgement of up to 24 hours (for a merge waiting on the owner's card) and is never disposed. `TRAIN_BOARD_DUE` keeps the busy case. Both now come from the same landing rule `find` follows, so a ready pull request queued behind a lone landing still in CI gets neither.
+- **Same turn end:** the controller's turn-end owed check now reads the open pull requests live from GitHub (one bounded read, about 1 to 3 seconds, 8 at most) and stops the turn once per pull request and head that the landing rule says should be landing now. A failed or slow read is one note, never a stop; gate, helper and other sessions read nothing.

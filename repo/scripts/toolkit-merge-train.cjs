@@ -149,8 +149,8 @@ const LINK_LINE = /^(Closes|Fixes|Resolves|Refs) #\d+$/;
 // rejoining member that has not restored its ejected change.
 const EJECT_TRAILER = 'Train-Eject-Head';
 const EJECT_PR_TRAILER = 'Train-Eject-PR';
-// A train holds at most this many members; the next ready PRs board the next train.
-const MAX_MEMBERS = 6;
+// A train holds at most this many members; the next ready PRs board the next train (landing-route.cjs).
+const MAX_MEMBERS = require('../../skills/github-program-reconciler/scripts/landing-route.cjs').TRAIN_CAP;
 const COMMANDS = Object.freeze(['find', 'build', 'join', 'catchup', 'verify', 'body', 'split', 'land', 'eject']);
 // The commands that start, grow or land a train; the others only check or unwind one.
 const SWITCHED = Object.freeze(['find', 'build', 'join', 'catchup', 'land']);

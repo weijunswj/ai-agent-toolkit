@@ -403,7 +403,7 @@ const FINDING_ID = /^[0-9a-f]{12}$/;
 const ATTENTION_KEEP = 200;
 const ATTENTION_LIMIT = 500;
 // Codes whose finding speaks for one PR head; a new head is a new finding.
-const HEAD_BOUND_CODES = new Set(['PR_HEAD_MOVED', 'CHECKS_RED', 'AGENT_UAT_UNSTARTED', 'OWNER_OK_CLOSE', 'PR_RED_UNOWNED', 'TRAIN_BOARD_DUE']);
+const HEAD_BOUND_CODES = new Set(['PR_HEAD_MOVED', 'CHECKS_RED', 'AGENT_UAT_UNSTARTED', 'OWNER_OK_CLOSE', 'PR_RED_UNOWNED', 'TRAIN_BOARD_DUE', 'LAND_DUE']);
 // A row may also carry, for the stale-work net (one lifecycle for every check of work left undone):
 //   net: true          a stale-work net member: one unanswered for NET_CALLOUT_HOURS is called out to the
 //                      controller (netCallout); every work-queue code is a member too;
@@ -480,6 +480,9 @@ const FINDING_CODES = Object.freeze({
   // A pull request ready to land (a G2 PASS for its head, required checks green) that no train holds
   // while a landing is in flight (an open train, or main's required checks running), at that head.
   TRAIN_BOARD_DUE: { source: 'reconcile', net: true, no_dispose: true, callout_now: true, ack_max_hours: 4, next_action: 'Controller: this turn, run `node repo/scripts/toolkit-merge-train.cjs find --pr <n>` and board it: it joins the last train in the queue (`join`) or starts the next one behind it; it never waits alone for its own bump and CI run' },
+  // A pull request ready to land while main is free and nothing is landing (landing-route.cjs): one
+  // ready merges alone, two or more go as one train. Acknowledged while it waits for the owner's card.
+  LAND_DUE: { source: 'reconcile', net: true, no_dispose: true, callout_now: true, ack_max_hours: 24, next_action: 'Controller: this turn, land it: run `node repo/scripts/toolkit-merge-train.cjs find --pr <n>`; one ready pull request merges alone (main merged in, bump, CI, merge), two or more ready go as one train. Where its merge waits for the owner\'s merge card, put the card up this turn and ack this finding with that step' },
   // inventory source: open issues and registered parents.
   NEEDS_PLACEMENT: { source: 'inventory', next_action: 'Controller: place the issue under a registered parent, or mark it programme:outside' },
   CLOSED_PARENT_OPEN_CHILD: { source: 'inventory', net: true, next_action: 'Controller: reopen the parent, or move or close its open descendants' },
@@ -512,7 +515,9 @@ const NEAREST_WINDOW_DAYS = 7;
 // finding's assignment ID, an unowned pull request's `store`.
 const KIND_CODES = new Set(['CLOSING_COMMENT_MISSING', 'CLOSE_DUE', 'PR_UNOWNED']);
 // The open-pull-request findings, and the age from which an unowned one is raised.
-const OPEN_PR_CODES = new Set(['PR_UNOWNED', 'PR_RED_UNOWNED', 'BOT_PR_OPEN', 'TRAIN_BOARD_DUE']);
+const OPEN_PR_CODES = new Set(['PR_UNOWNED', 'PR_RED_UNOWNED', 'BOT_PR_OPEN', 'TRAIN_BOARD_DUE', 'LAND_DUE']);
+// The landing findings, raised from the boarding read (boardingOf).
+const LANDING_CODES = new Set(['TRAIN_BOARD_DUE', 'LAND_DUE']);
 const PR_UNOWNED_HOURS = 24;
 // How a finding's kind and number read after its code in a line of text. A store pull request has no
 // `#`, so its number never links to a task here.
@@ -4876,8 +4881,9 @@ class ProgrammeGraphReader {
   }
 
   // What boarding needs (boardingOf), twenty pull requests to a request: the default branch's head, when
-  // it was committed and its check rollup, and each pull request's head, base, draft flag, newest twenty comments and check
-  // rollup at its head. A refused or partial read throws, so boarding stays unread and holds.
+  // it was committed and its check rollup, and each pull request's head and its branch, base, draft flag,
+  // newest twenty comments, check rollup at its head and first hundred changed files (for the lone-landing
+  // test). A refused or partial read throws, so boarding stays unread and holds.
   boardingFacts(numbers) {
     const unique = [...new Set(numbers)];
     if (!unique.every(number => Number.isSafeInteger(number) && number > 0)) throw new ProgrammeError('USAGE', 'Pull request numbers must be positive integers.');
@@ -4888,7 +4894,7 @@ class ProgrammeGraphReader {
     for (let start = 0; start < unique.length; start += 20) batches.push(unique.slice(start, start + 20));
     if (!batches.length) batches.push([]);
     for (const batch of batches) {
-      const selection = batch.map(number => `p${number}: pullRequest(number:${number}) { number isDraft headRefOid baseRefName comments(last:20) { nodes { body authorAssociation createdAt updatedAt } } commits(last:1) { nodes { commit { oid ${rollup(`isRequired(pullRequestNumber:${number})`)} } } } }`).join('\n');
+      const selection = batch.map(number => `p${number}: pullRequest(number:${number}) { number isDraft headRefOid headRefName baseRefName files(first:100) { pageInfo { hasNextPage } nodes { path } } comments(last:20) { nodes { body authorAssociation createdAt updatedAt } } commits(last:1) { nodes { commit { oid ${rollup(`isRequired(pullRequestNumber:${number})`)} } } } }`).join('\n');
       const response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){defaultBranchRef{name target{... on Commit{oid committedDate ${rollup('')}}}} ${selection}}}`, variables: { owner, name } });
       if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
       const repo = response.json?.data?.repository;
@@ -4900,7 +4906,8 @@ class ProgrammeGraphReader {
         const pr = repo[`p${number}`];
         if (!pr || pr.number !== number || !isSha(pr.headRefOid)) throw new ProgrammeError('PR_DISCOVERY_INCOMPLETE', 'A batched pull request was not returned.');
         const commit = pr.commits?.nodes?.[0]?.commit;
-        out.pulls.set(number, { head: pr.headRefOid, base: pr.baseRefName, draft: pr.isDraft === true, rollupOid: commit?.oid || null,
+        out.pulls.set(number, { head: pr.headRefOid, branch: typeof pr.headRefName === 'string' ? pr.headRefName : null, base: pr.baseRefName, draft: pr.isDraft === true, rollupOid: commit?.oid || null,
+          files: (pr.files?.nodes || []).map(node => node?.path).filter(isText),
           complete: !commit?.statusCheckRollup?.contexts?.pageInfo?.hasNextPage, contexts: (commit?.statusCheckRollup?.contexts?.nodes || []).map(rollupContext),
           comments: (pr.comments?.nodes || []).map(node => ({ body: node.body, author_association: node.authorAssociation, created_at: node.createdAt, updated_at: node.updatedAt })) });
       }
@@ -5643,16 +5650,28 @@ function readOpenPrFacts({ reader, binding, parent, docs, open, now }) {
   return facts;
 }
 
-// What the boarding read shows: { inflight, ready: [{ number, head }] } with inflight the landing in
-// flight ('train #N' for the newest open train, or "main's required checks", which run after a merge),
-// or null with no ready list when nothing is landing. Ready: open, not a draft, on the default branch,
-// not a train, on no open train, its newest `Toolkit-G2:` verdict for its head (from an account that
-// can write here) a PASS, and every required check green at that head. Pure.
+// A pull request that changes this file carries its own release bump and lands alone.
+const VERSION_FILE = 'repo/contracts/toolkit-local-bridge/version.json';
+
+// What the boarding read shows, under the owner's landing rule (landing-route.cjs, the rule `find`
+// follows too): { inflight, main, route, ready: [{ number, head, code, detail }] }. `inflight` names the
+// landing in flight ('train #N' for the newest open train, "main's required checks", which run after a
+// merge, or '#N landing alone'), else null. Each ready pull request left waiting gets its finding:
+// LAND_DUE with main free and nothing landing (one merges alone, two or more go as one train),
+// TRAIN_BOARD_DUE while a train is open or main's checks run (it starts, joins or stacks a train), and
+// none while a lone landing is in flight (it waits for that merge). Ready: open, not a draft, on the
+// default branch, not a train, on no open train, its newest `Toolkit-G2:` verdict for its head (from an
+// account that can write here) a PASS, and every required check green at that head. A lone landing: such
+// a pull request (any review) whose first hundred changed files hold version.json, with a required check
+// still running at its head. Pure.
 function boardingOf(read, open, required, now) {
   const { verdictFor } = require('./g2-verdict.cjs');
   const { mainCheckMayStart } = require('./issue-closure.cjs');
-  const trains = open.filter(pr => (pr.train || []).length).sort((a, b) => b.number - a.number);
-  const held = new Set(trains.flatMap(pr => pr.train.map(row => row.pr)));
+  const { TRAIN_CAP, failedBoarding, landingRoute } = require('./landing-route.cjs');
+  const branch = read.main.branch;
+  const trainPrs = open.filter(pr => (pr.train || []).length).sort((a, b) => a.number - b.number);
+  const held = new Set(trainPrs.flatMap(pr => pr.train.map(row => row.pr)));
+  const isTrain = number => trainPrs.some(train => train.number === number);
   // Main's CI runs while a required check (every check when none is required) has a run not finished,
   // or has no run at main's head yet while that head is new (issue-closure.cjs mainCheckMayStart:
   // GitHub makes a push's check runs a little after it lands); after that, a check with no run on main
@@ -5663,17 +5682,50 @@ function boardingOf(read, open, required, now) {
     const named = read.main.contexts.filter(context => contextName(context) === name);
     return named.length > 0 ? checkResults(named).includes('pending') : mayStart;
   });
-  const inflight = trains.length ? `train #${trains[0].number}` : running ? 'main\'s required checks' : null;
-  if (!inflight) return { inflight: null, ready: [] };
+  // A check still running at a pull request's head; one with no run there yet does not count.
+  const checksRunning = pr => (required.length ? required : [...new Set(pr.contexts.map(contextName))])
+    .some(name => checkResults(pr.contexts.filter(context => contextName(context) === name)).includes('pending'));
   const ready = [];
+  const lone = [];
   for (const [number, pr] of read.pulls) {
-    if (pr.draft || pr.base !== read.main.branch || held.has(number) || trains.some(train => train.number === number)) continue;
+    if (pr.draft || pr.base !== branch || held.has(number) || isTrain(number)) continue;
+    if ((pr.files || []).includes(VERSION_FILE)) {
+      if (checksRunning(pr)) lone.push(number);
+      continue;
+    }
     const verdict = verdictFor(pr.comments, pr.head);
     if (verdict?.verdict !== 'PASS') continue;
     if (evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, configured: required }).state !== 'GREEN') continue;
     ready.push({ number, head: pr.head });
   }
-  return { inflight, ready: ready.sort((a, b) => a.number - b.number) };
+  ready.sort((a, b) => a.number - b.number);
+  const trains = trainPrs.map(pr => ({ pr: pr.number, branch: read.pulls.get(pr.number)?.branch || pr.branch || null, base: read.pulls.get(pr.number)?.base || branch,
+    head: pr.head, aboard: pr.train.length, closed: failedBoarding(pr.body) }));
+  const plan = landingRoute({ branch, mainRunning: running, lone, trains, ready: ready.map(entry => entry.number), maxMembers: TRAIN_CAP });
+  const inflight = trainPrs.length ? `train #${trainPrs[trainPrs.length - 1].number}` : plan.main === 'lone' ? `#${plan.wait_for} landing alone` : running ? 'main\'s required checks' : null;
+  const basis = '(a G2 PASS for its head, required checks green)';
+  const due = plan.route === 'NONE' || plan.route === 'WAIT_FOR' ? [] : ready.map(entry => {
+    const at = `ready at ${shortSha(entry.head)} ${basis}`;
+    if (plan.main === 'free' && !plan.tip) {
+      const others = ready.filter(other => other.number !== entry.number).map(other => `#${other.number}`);
+      return { ...entry, code: 'LAND_DUE', detail: `${at} with main free and nothing landing: ${others.length ? `it and ${others.join(', ')} go as one train` : 'it merges alone'}` };
+    }
+    return { ...entry, code: 'TRAIN_BOARD_DUE', detail: `${at} while ${inflight} ${inflight.startsWith('train') ? 'is open' : 'run'}, and no train holds it` };
+  });
+  return { inflight, main: plan.main, route: plan.route, ready: due };
+}
+
+// The landing findings due now, read live from GitHub: the open pull requests, then the boarding read
+// (boardingFacts) of the ones not drafts, judged by boardingOf. For the controller's turn-end check,
+// which shows a ready pull request left waiting at the same turn end. Nothing is read past the open list
+// when no pull request is open outside drafts, and nothing at all where merge trains are off. Throws
+// what the reads throw.
+function landingDue({ reader, binding, now }) {
+  if (binding.task_prs?.merge_train === 'off') return { inflight: null, main: null, route: 'NONE', ready: [] };
+  const open = reader.graphPullRequests('open', () => {}).filter(pr => pr.state === 'OPEN');
+  const live = open.filter(pr => !pr.draft).map(pr => pr.number);
+  if (!live.length) return { inflight: null, main: 'free', route: 'NONE', ready: [] };
+  return boardingOf(reader.boardingFacts(live), open, binding.required_checks || [], now);
 }
 
 // One row per open pull request, with the owner the records name and the finding owed, if any. Pure.
@@ -6586,12 +6638,10 @@ class Reconciler {
     const openRead = Boolean(facts) && observed.prGraph.openComplete;
     const storeRead = Boolean(facts) && facts.store !== null;
     const boardRead = openRead && Boolean(facts?.boarding);
-    this.openPrHolds = (parent.attention || []).filter(entry => OPEN_PR_CODES.has(entry.code) && !(entry.kind === 'store' ? storeRead : entry.code === 'TRAIN_BOARD_DUE' ? boardRead : openRead)).map(entry => entry.id);
+    this.openPrHolds = (parent.attention || []).filter(entry => OPEN_PR_CODES.has(entry.code) && !(entry.kind === 'store' ? storeRead : LANDING_CODES.has(entry.code) ? boardRead : openRead)).map(entry => entry.id);
     if (!facts) return;
     if (boardRead) {
-      for (const entry of facts.boarding.ready) {
-        findings.push({ code: 'TRAIN_BOARD_DUE', issue: entry.number, head: entry.head, detail: `ready at ${shortSha(entry.head)} (a G2 PASS for its head, required checks green) while ${facts.boarding.inflight} ${facts.boarding.inflight.startsWith('train') ? 'is open' : 'run'}, and no train holds it` });
-      }
+      for (const entry of facts.boarding.ready) findings.push({ code: entry.code, issue: entry.number, head: entry.head, detail: entry.detail });
     }
     const now = this.now();
     for (const row of openPrRows({ open: openRead ? observed.prGraph.openListed : [], storeOpen: facts.store || [], parent, docs, checks: facts.checks, now })) {
@@ -8964,7 +9014,7 @@ module.exports = Object.freeze({
   ProgrammeInventory, INVENTORY_CLASSES, INVENTORY_DEADLINE_MS, registeredParents,
   STATE_BRANCH, STATE_PATH, STATE_SCHEMA, SIDECAR_KEEP, BranchStateStore, STATE_BACKENDS, openStore, publicView, validatePublic, documentName,
   refreshWriter, isDecisionHolder, sha256, sessionsOf,
-  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, NET_CODES, NET_CALLOUT_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, readOpenPrFacts,
+  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, NET_CODES, NET_CALLOUT_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, readOpenPrFacts, boardingOf, landingDue,
   contextCommentIds, excludedGraphPr, StateBatch, validateSweepRecord, validateSweepHistory, SWEEP_HISTORY_SCHEMA, ROTATION_PASSES, PASS_PHASES, STOPS_PASS,
   DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText,
 });

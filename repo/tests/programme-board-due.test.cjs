@@ -64,17 +64,72 @@ test('a ready pull request no train holds is named while a train is open, at onc
   assert.ok(callout.entries.some(row => row.code === 'TRAIN_BOARD_DUE' && row.ref === 'PR #8'), JSON.stringify(callout.entries));
 });
 
-test('main\'s required checks running count as a landing in flight; nothing in flight names nothing', () => {
+test('main\'s required checks running count as a landing in flight; with main free the finding turns to LAND_DUE', () => {
   const fx = fixture();
   fx.pr(8, { head: sha('8') }); fx.pass_(8, sha('8'));
   fx.github.mainContexts = RUNNING;
   fx.pass();
   assert.deepEqual(fx.open('TRAIN_BOARD_DUE'), [8]);
-  // Main's checks done and no train open: it lands alone, and the finding clears.
+  assert.deepEqual(fx.open('LAND_DUE'), []);
+  // Main's checks done and no train open: it lands alone, so TRAIN_BOARD_DUE clears and LAND_DUE names it.
   fx.github.mainContexts = GREEN;
   fx.now += 60000;
   fx.pass();
   assert.deepEqual(fx.open('TRAIN_BOARD_DUE'), []);
+  assert.deepEqual(fx.open('LAND_DUE'), [8]);
+});
+
+// #1430 row 5 (INT-TK421-1443): a ready pull request left waiting with main free is named too. Red on
+// the parent (67b33a5): boardingOf returned no ready list when nothing was in flight, and a lone landing
+// still in CI was not a landing at all.
+test('S2.1 main free and one ready pull request: LAND_DUE at its head, saying it merges alone, called out at once', () => {
+  const fx = fixture();
+  fx.pr(2, { head: sha('2') }); fx.pass_(2, sha('2'));
+  fx.github.mainContexts = GREEN;
+  const report = fx.pass();
+  assert.deepEqual(fx.open('LAND_DUE'), [2]);
+  assert.equal(fx.parent().attention.find(row => row.code === 'LAND_DUE').head, sha('2'));
+  assert.match(report.findings.find(row => row.code === 'LAND_DUE').detail, /with main free and nothing landing: it merges alone$/);
+  assert.ok(state.netCallout(fx.parent().attention, START).entries.some(row => row.code === 'LAND_DUE' && row.ref === 'PR #2'));
+  assert.equal(state.FINDING_CODES.LAND_DUE.ack_max_hours, 24, 'a merge waiting on the owner\'s card may be acknowledged');
+  assert.equal(state.FINDING_CODES.LAND_DUE.no_dispose, true);
+});
+
+test('S2.2 main free and two ready pull requests: LAND_DUE for both, saying they go as one train', () => {
+  const fx = fixture();
+  fx.pr(2, { head: sha('2') }); fx.pass_(2, sha('2'));
+  fx.pr(4, { head: sha('4') }); fx.pass_(4, sha('4'));
+  fx.github.mainContexts = GREEN;
+  const report = fx.pass();
+  assert.deepEqual(fx.open('LAND_DUE'), [2, 4]);
+  const detail = number => report.findings.find(row => row.code === 'LAND_DUE' && row.issue === number).detail;
+  assert.match(detail(2), /it and #4 go as one train$/);
+  assert.match(detail(4), /it and #2 go as one train$/);
+});
+
+test('S2.3 a lone landing still in CI: the ready pull request is queued behind it, with no finding', () => {
+  const fx = fixture();
+  fx.pr(2, { head: sha('2') }); fx.pass_(2, sha('2'));
+  fx.pr(3, { head: sha('3'), checks: RUNNING, files: ['repo/contracts/toolkit-local-bridge/version.json', 'x.txt'] });
+  fx.github.mainContexts = GREEN;
+  fx.pass();
+  assert.deepEqual(fx.open('LAND_DUE'), []);
+  assert.deepEqual(fx.open('TRAIN_BOARD_DUE'), []);
+  // Once its checks are done main counts as free again, so a slow owner card holds nothing.
+  fx.github.prs.get(3).contexts = GREEN;
+  fx.now += 60000;
+  fx.pass();
+  assert.deepEqual(fx.open('LAND_DUE'), [2]);
+});
+
+test('S2.4 no weakening: main\'s checks running and a ready pull request on no train keeps TRAIN_BOARD_DUE', () => {
+  const fx = fixture();
+  fx.pr(2, { head: sha('2') }); fx.pass_(2, sha('2'));
+  fx.github.mainContexts = RUNNING;
+  const report = fx.pass();
+  assert.deepEqual(fx.open('TRAIN_BOARD_DUE'), [2]);
+  assert.match(report.findings.find(row => row.code === 'TRAIN_BOARD_DUE').detail, /while main's required checks run, and no train holds it$/);
+  assert.deepEqual(fx.open('LAND_DUE'), []);
 });
 
 // G2 Low: right after a merge GitHub has not made main's check runs yet, so a required check with no run
