@@ -1303,7 +1303,8 @@ function formatReport(report) {
   if (report.closing && !report.closing.complete) lines.push('', `Closing scan: INCOMPLETE; ${report.closing.incomplete.length} item(s) remain unread for the next pass. ${report.closing.errors.join(' ')}`.trim());
   if (report.attention) lines.push('', `${report.attention} (${require('../../../repo/scripts/toolkit-user-state.cjs').programmeCommand('attention')} lists them)`);
   if (report.state_branch?.events.length) lines.push('', `State branch ${report.state_branch.branch}`, ...report.state_branch.events.map(event => `- ${event.code}: ${event.text}`));
-  if (report.mode === 'apply') lines.push('', `Writes: ${report.writes.state} state, ${report.writes.github} GitHub`);
+  if (report.handover) lines.push('', `Parent handover file: ${report.handover.outcome}${report.handover.reason ? ` (${report.handover.reason})` : ''}`);
+  if (report.mode === 'apply') lines.push('', `Writes: ${report.writes.state} state${report.handover?.outcome === 'WRITTEN' ? ' and the parent handover file' : ''}, ${report.writes.github} GitHub`);
   if (report.metrics) lines.push(report.metrics);
   lines.push('', `Next action: ${report.next_action}`);
   return `${lines.join('\n')}\n`;

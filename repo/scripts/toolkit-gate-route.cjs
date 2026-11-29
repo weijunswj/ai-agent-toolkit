@@ -50,7 +50,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const transcriptHead = require('./toolkit-transcript-head.cjs');
-const transcriptTail = require('./toolkit-transcript-tail.cjs');
+// Loaded only to read the served route, so a broken tail reader cannot hide a readable brief from the
+// agent hook, which reads the brief alone.
+const transcriptTail = () => require('./toolkit-transcript-tail.cjs');
 
 const REGISTRY_PATH = path.join(__dirname, '..', 'contracts', 'controller-kernel', 'stack-registry-v3.json');
 const EFFORTS = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
@@ -162,7 +164,8 @@ function readTranscript(file, parts = { brief: true, served: true }) {
   try { fs.statSync(file); } catch { return out; }
   if (parts.brief) out.brief = entryText(transcriptHead.firstUserEntry(file, entry => entryText(entry) !== null));
   if (!parts.served) return out;
-  return { ...out, ...transcriptTail.servedRoute(transcriptTail.readTail(file, TAIL_BYTES)?.entries) };
+  const tail = transcriptTail();
+  return { ...out, ...tail.servedRoute(tail.readTail(file, TAIL_BYTES)?.entries) };
 }
 
 const refuse = (gate, reason) => ({ gate, deny: `Toolkit gate route check: ${reason}` });
