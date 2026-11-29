@@ -104,7 +104,7 @@ function parseStep(step, text, { disabled = false } = {}) {
     return { value: choice.value };
   }
   if (step.key === 'store') {
-    const named = /^(?:another(?: repository)?:? |use |store:? )?([^\s]+)$/.exec(body);
+    const named = /^(?:another(?: repository)?:? |use |store:? )?([^\s]+)$/i.exec(body);
     if (named && STORE_NAME.test(named[1])) return storeAnswer(named[1], step);
   }
   throw new AnswerError(`"${body.slice(0, 60)}" is not one of this step's answers. ${offered}`);
