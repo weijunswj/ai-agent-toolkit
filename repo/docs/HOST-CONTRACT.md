@@ -1,6 +1,6 @@
 # Host Contract
 
-What the programme custody model needs from each supported host (Claude Code and Codex), and how the Toolkit meets it today. The machine-readable twin is [`repo/contracts/programme-state/host-contract-v1.json`](../contracts/programme-state/host-contract-v1.json); tests read it against the shipped plugin hooks. This page records needs and current mechanisms. It does not claim native qualification: route controls, subagent lifecycle and launch escalation stay with each host's own support work (one for Codex, one for Claude Code), which follows this shared contract.
+What the programme custody model needs from each supported host (Claude Code on a computer and in the cloud, Claude Projects, Remote Control, and Codex as the app and the CLI; Antigravity gets portable skills only), and how the Toolkit meets it today. The machine-readable twin is [`repo/contracts/programme-state/host-contract-v1.json`](../contracts/programme-state/host-contract-v1.json); tests read it against the shipped plugin hooks. This page records needs and current mechanisms. It does not claim native qualification: route controls, subagent lifecycle and launch escalation stay with each host's own support work (one for Codex, one for Claude Code), which follows this shared contract.
 
 ## Repository decision authority
 
@@ -201,7 +201,7 @@ The controller principle **Close what you spawn** says when a thread or session 
 - **Claude Projects:** resolve the work thread (the Projects skill's resolve rule adds its own checks) and end any Remote Control session it started.
 - **Claude Code in the cloud:** archive the session (`archive_session`); `list_sessions` finds the ones still open for the owner-turn re-check.
 - **Claude Code on a computer:** end the session; archive it where the app offers that, else record it retired.
-- **Codex:** archive the thread in the Codex app.
+- **Codex:** archive the thread in the Codex app, or with the Codex CLI's archive command.
 - **Remote Control:** end the remote session once its result is relayed.
 
 Gate sessions are recorded for the programme sweep with `programme.cjs gate-session --issue <n> --assignment <id> --host <host> [--host-session <id>]` right after the launch, and `--closed` after the close; the sweep raises `CLOSE_DUE` for a finished gate whose session is still open. Archive only the gate's own session, never the controller's. The command refuses the parent's holder and earlier holders, and the calling session's own desktop ID (`CLAUDE_CODE_HOST_SESSION_ID`); a controller ID it cannot see, such as a Codex thread's, is not refused, so pass only the ID the launch returned. Each host's record value and ID source:
@@ -213,3 +213,16 @@ Gate sessions are recorded for the programme sweep with `programme.cjs gate-sess
 | Claude Projects | `claude-projects` | none readable | resolve the thread |
 | Codex app | `codex-app` | none readable | archive the thread |
 | Codex CLI run | `codex-exec` | its run log header, if wanted | none: the run ends with its process, so no `CLOSE_DUE` |
+
+## 11. Controller rules: host mechanics
+
+The controller core (`repo/CONTROLLER.md`) and its pages (`repo/controller/`) bind every host, so they name none; where a rule needs a host's own mechanics, it points here.
+
+- **Takeover extras (core, Takeover):** in Claude Projects only the host-assigned coordinator takes over; a Projects thread or worker given the takeover relays the entry and stops.
+- **Controller skill (core, Instructions and returns):** in Claude Projects the owner-accepted Projects controller skill ranks with the owner's custom instructions, above `CONTROLLER.md`. No other host has a controller skill.
+- **Controller check (core, Findings):** a Projects controller also passes `toolkit-controller-check.cjs` the Projects inputs it names.
+- **Gate launch (roles page):** the controller's harness means a Projects thread or Remote Control session, or a same-tool Claude Code or Codex session. Before every Codex gate launch the Codex hold (section 4) runs.
+- **Spawn depth (roles page):** Claude Code sets `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1`; Codex sets `agents.max_depth = 1`, accepted by Codex 0.164. Codex `multi_agent_v2` has no depth setting, so policy plus the hook hold it (section 6).
+- **Merge-train ask (roles page):** in Claude Projects the train's merge ask goes up in the train thread (the Projects skill's `reference/cloud-hook-parity.md`).
+- **Promises (evidence page):** a Projects controller keeps its promises as a plain list in project memory instead (Projects skill), read by its hourly nudge.
+- **Native coverage (evidence page):** Codex and Claude Code on real selected paths; Antigravity gets portable skills only.

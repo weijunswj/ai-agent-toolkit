@@ -179,7 +179,7 @@ test('controllers close every thread or session they spawned once it is fully do
   for (const phrase of [
     'on relay, close each thread or session you started (gate, gatekeeper, lane) once it is fully done',
     'its output is recorded', 'its PRs are merged or closed', 'its final message was read in full and every item acted on',
-    'its result was relayed and no owner test, card, question or decision is still owed',
+    'its result was relayed and no owner test, card, question, decision or promised work is still owed',
     "Use your host's close action ([host contract](../docs/HOST-CONTRACT.md)); with none, record it retired (gates page)",
     'Appointment authorises it (roles page)',
     "For a gate, record its session after the launch and its close after closing it: the sweep raises a finished gate's open session as due",
@@ -193,6 +193,39 @@ test('controllers close every thread or session they spawned once it is fully do
   for (const route of ['- **Claude Projects:** resolve the work thread', '- **Claude Code in the cloud:** archive the session (`archive_session`)',
     '- **Claude Code on a computer:** end the session', '- **Codex:** archive the thread', '- **Remote Control:** end the remote session',
     "never a scheduled task's home thread"]) assert.ok(section.includes(route), route);
+});
+
+test('the controller core and every page name no harness; the host mechanics they point to live in the host contract', () => {
+  // A harness change once meant editing core controller rules: harness names sat in the core's Takeover and
+  // precedence lines, the roles page's launch and depth lines and the evidence page's Promises line.
+  const read = rel => fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'utf8').replace(/\r\n/g, '\n');
+  for (const rel of controllerFiles()) {
+    assert.doesNotMatch(read(rel), /projects|claude|codex|remote control|opencode|antigravity/i, rel);
+  }
+  const contract = read('repo/docs/HOST-CONTRACT.md');
+  const section = contract.split('\n## 11. Controller rules: host mechanics\n')[1] || '';
+  for (const moved of [
+    'in Claude Projects only the host-assigned coordinator takes over; a Projects thread or worker given the takeover relays the entry and stops',
+    "the owner-accepted Projects controller skill ranks with the owner's custom instructions, above `CONTROLLER.md`",
+    'a Projects controller also passes `toolkit-controller-check.cjs` the Projects inputs it names',
+    "the controller's harness means a Projects thread or Remote Control session, or a same-tool Claude Code or Codex session",
+    'Before every Codex gate launch the Codex hold (section 4) runs',
+    'Claude Code sets `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1`; Codex sets `agents.max_depth = 1`, accepted by Codex 0.164',
+    'Codex `multi_agent_v2` has no depth setting, so policy plus the hook hold it',
+    "in Claude Projects the train's merge ask goes up in the train thread (the Projects skill's `reference/cloud-hook-parity.md`)",
+    'a Projects controller keeps its promises as a plain list in project memory instead (Projects skill), read by its hourly nudge',
+    'Codex and Claude Code on real selected paths; Antigravity gets portable skills only',
+  ]) assert.ok(section.includes(moved), moved);
+  // Each page that lost a host mechanic points to the host contract in its place.
+  assert.ok(read('repo/CONTROLLER.md').includes("then that harness's extras ([host contract](docs/HOST-CONTRACT.md))"));
+  assert.ok(read('repo/CONTROLLER.md').includes('owner custom instructions and a harness controller skill (host contract) > CONTROLLER.md > AGENTS.md'));
+  const roles = read('repo/controller/roles-and-routes.md');
+  assert.ok(roles.includes("fresh in the controller's harness, by that host's launch route and hold ([host contract](../docs/HOST-CONTRACT.md))"));
+  assert.ok(roles.includes("spawn depth stays 1 (each host's setting: host contract)"));
+  assert.ok(read('repo/controller/evidence-and-finish.md').includes('A host may keep its own list instead ([host contract](../docs/HOST-CONTRACT.md))'));
+  // The host contract names every host it covers, the Codex CLI beside the app.
+  assert.ok(contract.includes('(Claude Code on a computer and in the cloud, Claude Projects, Remote Control, and Codex as the app and the CLI; Antigravity gets portable skills only)'));
+  assert.ok(contract.includes("- **Codex:** archive the thread in the Codex app, or with the Codex CLI's archive command."));
 });
 
 test('every controller starts work on the owner\'s computer, cloud only by the owner, and scheduled tasks keep the cloud', () => {
@@ -237,7 +270,7 @@ test('the owner-post rule has one home: the principles page, read before every o
     // A Toolkit pull request was once one bullet in a long status and the owner missed it (owner record 1397).
     "A pull request changing Toolkit's own files in a governed repository (a refresh too) that the controller opens, holds or lands gets its own bold line ending the post, never just a bullet: which, what it brings, what next (lands on its own once green, notice after; held until the owner resumes; or needs their merge).",
     // A runnable owner step sat unseen until the owner asked (owner record 1423): named until it is recorded.
-    "Name each step once it can run, and where the turn-end line cannot show, until its decision is recorded; then file and act.",
+    "Name each step once it can run, and where the turn-end line cannot show, until its decision is recorded; then act.",
   ]) assert.ok(line.includes(phrase), phrase);
   // A merge held for the owner is a recorded owner wait, so the turn-end check reminds them of it.
   const finish = read('repo/controller/evidence-and-finish.md').split('\n').find(text => text.startsWith('- **Merge trains:** ')) || '';
