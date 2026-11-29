@@ -237,7 +237,9 @@ function rowsProblems(rows, { secret = () => false } = {}) {
 function rowsChangeProblems(previous, next) {
   if (!previous) return [];
   const problems = [];
-  if (!(BigInt(String(next.record)) > BigInt(String(previous.record)))) problems.push(`a change needs a record newer than the one that last set the rows (${previous.record})`);
+  // A record that is not a comment id is rowsProblems' to report.
+  const id = value => (/^[1-9][0-9]{0,19}$/.test(String(value ?? '')) ? BigInt(String(value)) : null);
+  if (id(next.record) !== null && id(previous.record) !== null && !(id(next.record) > id(previous.record))) problems.push(`a change needs a record newer than the one that last set the rows (${previous.record})`);
   const kept = new Set((next.items || []).map(item => item.id));
   const gone = (previous.items || []).map(item => item.id).filter(id => !kept.has(id));
   if (gone.length) problems.push(`row ids are permanent: ${gone.join(', ')} ${gone.length === 1 ? 'is' : 'are'} gone (drop a row with a record line, never by leaving it out)`);

@@ -120,7 +120,10 @@ test('R4: rows set after the scope is confirmed draw as a table under DONE WHEN,
   assert.ok(layout.inOrder(page), 'the drawn page is in the fixed order');
   const again = fx.pass();
   assert.deepEqual(again.effects.filter(effect => effect.target?.issue === 30).map(effect => `${effect.kind} ${JSON.stringify(effect.fields || effect.text || '')}`), [], 'a second pass changes nothing');
-  assert.deepEqual(again.findings.filter(entry => entry.issue === 30 && /STALE|HELD/.test(entry.code)), []);
+  assert.deepEqual(again.findings.filter(entry => entry.issue === 30 && /STALE|HELD|DONE_WHEN_ROWS_MISSING|PAGE_SHAPE|OWNER_OK_CLOSE/.test(entry.code)), [],
+    'the rows stand for the DONE WHEN checkboxes: no missing-rows or shape finding, and no close offer read from an empty checkbox list');
+  assert.deepEqual(require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-task-shape.cjs')).shapeProblems(page), [], 'the ROWS block is the page\'s DONE WHEN rows');
+  assert.deepEqual(fx.child().private.done_when, { ticked: 0, total: 4 }, 'the progress count is the rows\'');
 });
 
 test('R5: a list edited after the rows were set holds the page with PAGE_LAYOUT_HELD and keeps every word', () => {
@@ -144,6 +147,7 @@ test('R32 and R33: a later set needs a newer record and keeps every id; a row is
   const second = fx.record('Row 5 added.');
   assert.match(fx.set(second, ITEMS.slice(1)).error?.message || '', /row ids are permanent: 1 is gone/);
   assert.equal(fx.set(second, [...ITEMS, { id: 5, slice: 'S8', text: 'Frozen pages' }]).error, null);
+  assert.throws(() => state.setRows(fx.child(), { ...fx.child().private.rows, record: 'not-an-id' }), /record must be the id of the record comment/, 'a malformed record is reported, never thrown as a crash');
   assert.deepEqual(fx.child().private.rows.items.map(item => item.id), [1, 2, 3, 4, 5]);
   assert.equal(fx.child().private.rows.taken, rows().doneWhenList('- [ ] The command sets the rows\n- [x] The page draws them\n  as a table\n').digest, 'a later set keeps the digest of the list the first set replaced');
 });
