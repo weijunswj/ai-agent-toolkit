@@ -1213,3 +1213,16 @@ test('native Claude project-scope setup checks the settings file in the command 
   assert.match(result.stderr, /JSON read-back check.*previous file was restored exactly/);
   assert.deepEqual(fs.readFileSync(file), original);
 });
+
+// The app showed the plugin as "Ai agent toolkit": with only `name`, it title-cases the kebab-case id.
+// Claude Code's manifest `displayName` is the name shown in place of `name` (plugins reference), and
+// Codex's is `interface.displayName`; `name` stays the kebab-case id every component is namespaced under.
+test('both plugin manifests carry the display name the apps show, and keep the kebab-case name', () => {
+  const read = rel => JSON.parse(fs.readFileSync(path.join(repoRoot, rel), 'utf8'));
+  for (const rel of ['.claude-plugin/plugin.json', 'repo/contracts/toolkit-local-bridge/claude-plugin/plugin.json']) {
+    assert.deepEqual([read(rel).name, read(rel).displayName], ['ai-agent-toolkit', 'AI Agent Toolkit'], rel);
+  }
+  for (const rel of ['.codex-plugin/plugin.json', 'repo/contracts/toolkit-local-bridge/codex-plugin/plugin.json']) {
+    assert.deepEqual([read(rel).name, read(rel).interface.displayName], ['ai-agent-toolkit', 'AI Agent Toolkit'], rel);
+  }
+});
