@@ -45,7 +45,9 @@ const EVENTS = Object.freeze(['PreToolUse', 'PostToolUse', 'UserPromptSubmit', '
 // host-session variable the app sets.
 const DESKTOP_SELF = 'local_00000000-0000-4000-8000-000000000001';
 const STATUSES = Object.freeze(['pass', 'known-bad']);
-const FAULTS = Object.freeze(['deleted-plugin-root', 'remove-file', 'throw-module', 'stall-module', 'bad-json', 'empty-input']);
+const FAULTS = Object.freeze(['deleted-plugin-root', 'remove-file', 'throw-module', 'stall-module', 'bad-json', 'empty-input', 'next-release']);
+// The line a next-release copy adds to its governed rules, so a row can see which copy's rules it got.
+const NEXT_RELEASE_LINE = 'Hook pack next release: this line exists only in the moved copy.';
 const GOVERNANCE = Object.freeze(['enabled', 'disabled', 'undecided', 'none']);
 // The repository's task auto-merge switch in the fixture's merged binding: on, on but read over a day
 // ago, off, not set (the upgrade), not set with older per-app On answers planted, and a version 1 binding.
@@ -388,6 +390,7 @@ class PluginRoots {
   forFault(fault) {
     if (!fault) return this.#base;
     if (fault.type === 'deleted-plugin-root') return path.join(this.#dir, 'deleted-version');
+    if (fault.type === 'next-release') return this.#nextRelease();
     if (!['remove-file', 'throw-module', 'stall-module'].includes(fault.type)) return this.#base;
     const key = `${fault.type}:${fault.file}`;
     if (this.#faulted.has(key)) return this.#faulted.get(key);
@@ -398,6 +401,20 @@ class PluginRoots {
     else if (fault.type === 'throw-module') fs.writeFileSync(file, "'use strict';\nthrow new Error('hook pack fault: this module throws when loaded');\n");
     else fs.writeFileSync(file, "'use strict';\nfor (;;) { /* hook pack fault: this module never finishes loading */ }\n");
     this.#faulted.set(key, copy);
+    return copy;
+  }
+  // The plugin as the next release ships it, as an update leaves it in place mid-chat: one patch
+  // version on, with one more line in its governed rules.
+  #nextRelease() {
+    if (this.#faulted.has('next-release')) return this.#faulted.get('next-release');
+    const copy = path.join(this.#dir, 'next-release');
+    fs.cpSync(this.#base, copy, { recursive: true });
+    const versionFile = path.join(copy, 'repo', 'contracts', 'toolkit-local-bridge', 'version.json');
+    const version = JSON.parse(fs.readFileSync(versionFile, 'utf8'));
+    fs.writeFileSync(versionFile, `${JSON.stringify({ ...version, version: String(version.version).replace(/(\d+)$/, number => String(Number(number) + 1)) }, null, 2)}\n`);
+    const rulesFile = path.join(copy, 'repo', 'contracts', 'agent-rules', 'toolkit-governed-rules.md');
+    fs.writeFileSync(rulesFile, `${fs.readFileSync(rulesFile, 'utf8').trimEnd()}\n\n${NEXT_RELEASE_LINE}\n`);
+    this.#faulted.set('next-release', copy);
     return copy;
   }
 }
@@ -940,7 +957,9 @@ async function runOnHost(row, host, fixture, roots) {
   // Every event uses the real host matcher and process, sharing only this row's isolated home.
   // A mismatch in an earlier step fails the row, even if the final merge happens to be refused.
   for (const [index, step] of (row.steps || []).entries()) {
-    const observed = await runOnHost({ ...row, steps: undefined, expect_by_host: undefined, host_session: undefined, ...step }, host, fixture, roots);
+    // A next-release row's earlier steps run on the release as installed; only its final event runs
+    // after the move.
+    const observed = await runOnHost({ ...row, steps: undefined, expect_by_host: undefined, host_session: undefined, ...(row.fault?.type === 'next-release' ? { fault: undefined } : {}), ...step }, host, fixture, roots);
     if (!meets(step, host, observed)) return { ...observed, problems: [...observed.problems, `sequence step ${index + 1} did not meet its expectation`] };
   }
   const pluginRoot = roots.forFault(row.fault);

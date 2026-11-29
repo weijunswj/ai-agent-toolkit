@@ -3632,13 +3632,15 @@ class StateStore {
   // one blob read per document is used instead. Both routes stay inside the same request budget and
   // the caller learns which route ran (`mode`). With `texts: false` (the read-back after a commit,
   // which compares blob ids when a text is missing) no blob is read one by one, so no budget check
-  // can stop it after the branch has already moved.
-  readTree(ref, { texts = true } = {}) {
+  // can stop it after the branch has already moved. `extra` names one nested file (the parent's
+  // handover file) read in the same request, or by one Contents read on the REST route; it is listed
+  // in `files` under that relative name, and is absent when the commit has no such file.
+  readTree(ref, { texts = true, extra = null } = {}) {
     const dir = this.store.path.replace(/\/$/, '');
     const [owner, name] = this.store.repository.split('/');
     const response = this.transport.request('POST', 'graphql', {
-      query: 'query stateSnapshot($owner:String!,$name:String!,$directory:String!){repository(owner:$owner,name:$name){snapshot:object(expression:$directory){... on Tree{entries{name oid type object{... on Blob{text isTruncated}}}}}}}',
-      variables: { owner, name, directory: `${ref}:${dir}` },
+      query: `query stateSnapshot($owner:String!,$name:String!,$directory:String!${extra ? ',$extra:String!' : ''}){repository(owner:$owner,name:$name){snapshot:object(expression:$directory){... on Tree{entries{name oid type object{... on Blob{text isTruncated}}}}}${extra ? ' extra:object(expression:$extra){... on Blob{oid text isTruncated}}' : ''}}}`,
+      variables: { owner, name, directory: `${ref}:${dir}`, ...(extra ? { extra: `${ref}:${dir}/${extra}` } : {}) },
     });
     if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
     const repo = response.json?.data?.repository;
@@ -3652,6 +3654,7 @@ class StateStore {
         files.set(entry.name, { text: truncated ? null : entry.object.text, sha: entry.oid || null });
         if (texts && truncated && DOCUMENT_FILE.test(String(entry.name)) && isSha(entry.oid)) large.push(entry);
       }
+      if (extra && isSha(repo.extra?.oid)) files.set(extra, { text: repo.extra.isTruncated || typeof repo.extra.text !== 'string' ? null : repo.extra.text, sha: repo.extra.oid });
       // Reading every large document must still leave the settlement reserve; otherwise stop before any write.
       if (large.length && typeof this.transport.left === 'function' && this.transport.left() < large.length + (this.transport.reserve || 0)) {
         throw Object.assign(new ProgrammeError('PASS_STOPPED', 'Some state documents are too large for one GraphQL read and cannot be read one by one within this pass.'), { reason: 'State documents too large for GraphQL', noWrite: true, limit: this.budgetLimit() });
@@ -3666,13 +3669,18 @@ class StateStore {
     const wanted = texts ? listing.json.filter(entry => entry?.type === 'file' && DOCUMENT_FILE.test(String(entry.name))) : [];
     const others = listing.json.filter(entry => entry?.type === 'file' && !wanted.includes(entry));
     // Reading every blob must still leave the settlement reserve; otherwise stop before any write.
-    if (wanted.length && typeof this.transport.left === 'function' && this.transport.left() < wanted.length + (this.transport.reserve || 0)) {
+    if (wanted.length && typeof this.transport.left === 'function' && this.transport.left() < wanted.length + (extra ? 1 : 0) + (this.transport.reserve || 0)) {
       throw Object.assign(new ProgrammeError('PASS_STOPPED', 'GitHub refused GraphQL and the state documents cannot be read one by one within this pass.'), { reason: 'GitHub GraphQL unavailable', noWrite: true, limit: this.budgetLimit() });
     }
     const files = new Map(others.map(entry => [entry.name, { text: null, sha: isSha(entry.sha) ? entry.sha : null }]));
     for (const entry of wanted) {
       if (!isSha(entry.sha)) { files.set(entry.name, { text: null, sha: null }); continue; }
       files.set(entry.name, { text: this.readBlob(`${dir}/${entry.name}`, entry.sha), sha: entry.sha });
+    }
+    if (extra) {
+      const found = this.transport.request('GET', `${this.encodedContents(`${dir}/${extra}`)}?ref=${encodeURIComponent(ref)}`);
+      if (found.status === 200 && isSha(found.json?.sha)) files.set(extra, { text: found.json.encoding === 'base64' ? Buffer.from(found.json.content || '', 'base64').toString('utf8') : null, sha: found.json.sha });
+      else if (found.status !== 404) throw ghFailure(found, `Reading ${dir}/${extra}`);
     }
     return { files, mode: 'rest' };
   }
@@ -3692,14 +3700,15 @@ class StateStore {
   }
 
   // Every parent and child document at the branch head, each with its own blob id: the version its
-  // compare-and-swap checks. A document that cannot be used holds only when it is read.
-  readSnapshot() {
+  // compare-and-swap checks. A document that cannot be used holds only when it is read. `extra` (see
+  // readTree) is kept on the snapshot, so a re-read after a race reads the same file again.
+  readSnapshot({ extra = null } = {}) {
     const branch = this.transport.request('GET', `repos/${this.store.repository}/branches/${encodeURIComponent(this.store.branch)}`);
     if (branch.status !== 200) throw ghFailure(branch, `Reading the state branch ${this.store.branch}`);
     const head = branch.json?.commit?.sha;
     const tree = branch.json?.commit?.commit?.tree?.sha;
     if (!isSha(head) || !isSha(tree)) throw new ProgrammeError('STATE_STORE_UNVERIFIED', `The state branch ${this.store.branch} head could not be read.`);
-    const { files, mode } = this.readTree(head);
+    const { files, mode } = this.readTree(head, { extra });
     const documents = new Map();
     for (const [file, entry] of files) {
       const match = DOCUMENT_FILE.exec(file);
@@ -3718,7 +3727,7 @@ class StateStore {
       }
       documents.set(`${kind}:${Number(match[2])}`, value);
     }
-    return { head, tree, mode, documents, files };
+    return { head, tree, mode, documents, files, extra };
   }
 
   // Where the sweep's shared record (its lease) lives.
@@ -3728,7 +3737,7 @@ class StateStore {
   currentSnapshot(earlier) {
     const branch = this.transport.request('GET', `repos/${this.store.repository}/branches/${encodeURIComponent(this.store.branch)}`);
     if (branch.status === 200 && earlier?.head && branch.json?.commit?.sha === earlier.head) return earlier;
-    return this.readSnapshot();
+    return this.readSnapshot({ extra: earlier?.extra || null });
   }
 
   // A document of a snapshot, as read() returns it: { doc, sha }, or the error that holds it.
@@ -3748,6 +3757,8 @@ class StateStore {
   // was read at, published by one non-forced ref update from the snapshot head. A ref race re-runs
   // the staged changes on a fresh snapshot once (`rerun`); a second race stops the pass. A reply
   // lost after the ref update is settled by reading the branch head before anything else runs.
+  // `batch.files` (the parent's handover file) is built after the documents on every attempt and rides
+  // the same commit; a commit with only such a file is made too, never one with nothing in it.
   commitBatch(batch, { message = 'programme state: pass' } = {}) {
     // The sweep lease's commit window: it closes when this returns or throws, with the lease entry
     // that landed, or unsure when a write request went out and its outcome was not confirmed.
@@ -3756,16 +3767,17 @@ class StateStore {
     try {
       for (let attempt = 0; attempt < 2; attempt += 1) {
         const documents = batch.prepare(this);
-        if (!documents.length) return { written: [], head: batch.snapshot.head };
+        const files = batch.files ? batch.files(batch) : [];
+        if (!documents.length && !files.length) return { written: [], head: batch.snapshot.head };
         // The sweep's progress and renewed expiry ride the commit (or are written beside it), rebuilt
         // on every attempt from the version the lease holds.
         const lease = batch.lease ? batch.lease.entry(batch.snapshot) : null;
-        const written = [...documents, ...(lease ? [{ ...lease, kind: 'lease' }] : [])];
+        const written = [...documents, ...files.map(entry => ({ ...entry, kind: 'file' })), ...(lease ? [{ ...lease, kind: 'lease' }] : [])];
         this.beforeBatch(written);
         const tree = this.transport.request('POST', `repos/${this.store.repository}/git/trees`, { base_tree: batch.snapshot.tree,
           tree: written.map(entry => ({ path: entry.path, mode: '100644', type: 'blob', content: entry.text })) });
         if (!okStatus(tree.status) || !isSha(tree.json?.sha)) throw ghFailure(tree, 'Writing the state tree');
-        const lines = documents.map(entry => `${documentName(entry.kind, entry.number)} r${entry.doc.revision}`);
+        const lines = [...documents.map(entry => `${documentName(entry.kind, entry.number)} r${entry.doc.revision}`), ...files.map(entry => entry.name)];
         const commit = this.transport.request('POST', `repos/${this.store.repository}/git/commits`, { message: `${message}: ${lines.join(', ')} [skip ci]${batch.byRefresh() ? REFRESH_MARK : ''}`, tree: tree.json.sha, parents: [batch.snapshot.head] });
         if (!okStatus(commit.status) || !isSha(commit.json?.sha)) throw ghFailure(commit, 'Writing the state commit');
         // Only the ref update can land this commit: until it is confirmed, the outcome is unsure.
@@ -3785,7 +3797,7 @@ class StateStore {
         // RACED: another writer moved the branch, so this attempt changed nothing. Re-read and
         // re-run every staged change once.
         unsure = false;
-        if (attempt === 0) batch.rerun(this.readSnapshot(), this);
+        if (attempt === 0) batch.rerun(this.readSnapshot({ extra: batch.snapshot.extra || null }), this);
       }
       throw Object.assign(new ProgrammeError('STATE_BRANCH_BUSY', 'The state branch moved twice while this pass was saving; nothing was written and the queue is unchanged.'), { reason: 'state branch busy' });
     } finally {
@@ -3821,7 +3833,7 @@ class StateStore {
   // top-level entries of a nested path, so it is not the source; an id it does list must agree.
   // It runs after the branch moved, so it reads no blob one by one and never stops on the pass budget.
   readBack(commitSha, written, tree) {
-    const { files } = this.readTree(commitSha, { texts: false });
+    const { files } = this.readTree(commitSha, { texts: false, extra: written.find(entry => entry.kind === 'file')?.name || null });
     for (const entry of written) {
       const name = entry.path.slice(this.store.path.length);
       const found = files.get(name);
@@ -4065,6 +4077,8 @@ class StateBatch {
     this.head = null;
     // The sweep lease's commit window, when a sweep holds one: { entry(snapshot), close(outcome) }.
     this.lease = null;
+    // Files drawn from the documents as staged, built on each attempt: batch => [{ name, path, text }].
+    this.files = null;
   }
 
   read(kind, number) {
@@ -7495,7 +7509,7 @@ class Reconciler {
     const holds = [];
     // Every document comes from one read of the state directory, each with its own version id.
     this.snapshot = null;
-    const snapshot = this.store.readSnapshot();
+    const snapshot = this.store.readSnapshot({ extra: this.handoverName() });
     this.snapshot = snapshot;
     const parentRead = parentOverride ? this.loadParent(parentOverride) : this.store.snapshotDoc(snapshot, 'parent', this.binding.parent_issue);
     if (!parentRead.doc) {
@@ -7687,6 +7701,7 @@ class Reconciler {
     // The state phase is staged on the plan's snapshot and published in one commit before any page
     // or GitHub effect runs. Effect bookkeeping after it keeps the per-document compare-and-swap.
     let batch = plan.snapshot?.head ? this.openBatch(plan.snapshot, parentNumber) : null;
+    if (batch && !this.handoverSkip(plan)) batch.files = this.handoverFiles(plan);
     const staged = [];
     const settledChildren = new Map([...plan.children].filter(([,entry])=>entry.doc).map(([number,entry])=>[number,entry.doc]));
     const writtenChildren = new Set();
@@ -8016,11 +8031,13 @@ class Reconciler {
       catch (error) {
         if (error.code === 'STATE_READBACK_MISMATCH') {
           // The commit may stand but cannot be trusted: no state effect counts and nothing else runs.
+          this.handoverUnsaved(error.message);
           for (const entry of staged) if (entry.result.outcome !== 'NOOP') Object.assign(entry.result, { outcome: 'HELD', detail: error.message });
           holds.push({ code: error.code, target: `#${parentNumber}`, detail: error.message });
           return { results, holds, attention: attentionLine(plan.parent.attention, this.now()) };
         }
         if (error.code !== 'STATE_BRANCH_BUSY') throw error;
+        this.handoverUnsaved('the state branch was busy');
         // Nothing was written and no effect runs. The stop is kept outside the state (lease, note).
         this.pass.stopped = { cause: 'time_limit', phase: 'state', done: this.pass.done, total: this.pass.total, started_at: this.pass.started_at };
         this.stopReason = error.reason;
@@ -8728,7 +8745,84 @@ class Reconciler {
     return { results, holds, attention: attentionLine(parentDoc.attention, this.now()) };
   }
 
+  // The parent's handover file (programme-handover.cjs ParentHandover), rewritten by a complete
+  // refresh pass inside its state commit, from the documents that commit holds, the open pull request
+  // rows the parent page draws and the parent's comments, all read already. Only a refresh reads the
+  // open pull requests in full, and the file is evidence for the private store, so a pass on a public
+  // state branch leaves it to the gate ends. Each outcome is kept in `this.handover` for the report.
+  handoverName() {
+    return this.refreshFacts && !this.binding.state ? `handover/issue-${this.binding.parent_issue}.md` : null;
+  }
+
+  handoverSkip(plan) {
+    if (this.binding.state) return 'not refreshed on a public state branch; gate ends still write it';
+    if (!this.refreshFacts) return 'only a refresh pass rewrites it';
+    if (!plan.parent || !plan.complete || plan.stopped || this.pass.stopped) return 'pass incomplete';
+    if (!plan.observed?.openPrs || !plan.observed.prGraph?.openComplete) return 'the open pull requests were not read in full';
+    return null;
+  }
+
+  // The batch's file builder: run on every commit attempt, so a rerun after a race re-renders from the
+  // fresh snapshot and keeps what a gate end wrote meanwhile. It renders what the commit will hold: a
+  // staged document, or for one the rerun set aside (another writer changed it) the version in the
+  // fresh snapshot, which the new tree keeps. A parent set aside means the commit does not hold this
+  // pass's parent, so the file waits for the next pass and the documents still commit.
+  handoverFiles(plan) {
+    return batch => {
+      if (this.pass.stopped) { this.handover = { outcome: 'SKIPPED', reason: 'pass incomplete' }; return []; }
+      let parent;
+      try { parent = batch.parent(); }
+      catch (error) {
+        if (!error.code) throw error;
+        this.handover = { outcome: 'SKIPPED', reason: 'the parent changed during the save' };
+        return [];
+      }
+      const { docs, unreadable } = require('./programme-handover.cjs').readChildren(parent.outcomes, number => (batch.dropped.has(`child:${number}`)
+        ? this.store.snapshotDoc(batch.snapshot, 'child', number) : batch.read('child', number)).doc);
+      const file = this.renderHandover(plan, parent, docs, batch.snapshot.files?.get(this.handoverName()), unreadable);
+      return file ? [file] : [];
+    };
+  }
+
+  // { name, path, text } when the file changed; otherwise null, with the outcome recorded.
+  renderHandover(plan, parent, docs, earlier, unreadable = []) {
+    if (earlier && earlier.text === null) { this.handover = { outcome: 'SKIPPED', reason: 'the earlier file could not be read in full' }; return null; }
+    const { observed } = plan;
+    const number = this.binding.parent_issue;
+    const facts = observed.openPrs;
+    const now = this.now();
+    const rows = openPrRows({ open: observed.prGraph.openListed, storeOpen: facts.store || [], parent, docs, checks: facts.checks, now });
+    const issue = observed.issues.get(number);
+    const writer = new (require('./programme-handover.cjs').ParentHandover)({ binding: this.binding, state: module.exports });
+    const result = writer.render({ parent, docs, unreadable, rows, storeUnread: facts.store_unread, comments: observed.comments.get(number) || [], earlier: earlier?.text ?? null,
+      title: issue?.title, open: issue?.state !== 'closed', writer: 'by a refresh pass', now });
+    if (result.refused) { this.handover = { outcome: 'REFUSED', reason: result.refused }; return null; }
+    if (result.same) { this.handover = { outcome: 'NOOP' }; return null; }
+    this.handover = { outcome: 'WRITTEN' };
+    return { name: writer.name(), path: writer.path(), text: result.text };
+  }
+
+  // The state commit that would have carried a changed file did not land, or cannot be trusted.
+  handoverUnsaved(reason) {
+    if (this.handover?.outcome === 'WRITTEN') this.handover = { outcome: 'SKIPPED', reason };
+  }
+
+  // A complete refresh pass with nothing else to save still rewrites the file when it changed, in a
+  // commit of its own, under the parent fence as every state write is.
+  saveHandover(plan) {
+    const batch = this.openBatch(plan.snapshot, plan.parent.parent_issue);
+    try { authoriseWrite('parent', batch.parent(), null, this.writer); }
+    catch (error) { batch.lease?.close({}); throw error; }
+    batch.files = this.handoverFiles(plan);
+    try { this.store.commitBatch(batch); }
+    catch (error) {
+      if (!['STATE_BRANCH_BUSY', 'STATE_READBACK_MISMATCH'].includes(error.code)) throw error;
+      this.handoverUnsaved(error.code === 'STATE_BRANCH_BUSY' ? 'the state branch was busy' : error.message);
+    }
+  }
+
   run({ apply = false, issue = null, parentOverride = null, inventory = null, queued = null } = {}) {
+    this.handover = null;
     const plan = this.plan({ issue, parentOverride, inventory, queued });
     // A queued pass stops reading here; what follows saves, settles and draws within its reserve.
     this.queued?.settle?.();
@@ -8783,6 +8877,16 @@ class Reconciler {
       report.holds = holds;
       report.attention = attention;
       report.writes = { state: this.store.writes - storeWrites, github: this.mutator.mutations - githubWrites };
+    } else if (apply && plan.parent && plan.snapshot?.head && !this.handoverSkip(plan)) this.saveHandover(plan);
+    if (this.refreshFacts) {
+      const skip = this.handoverSkip(plan);
+      // A dry run renders the file from the documents it read and says whether a pass would write it.
+      if (!apply && !skip) {
+        const docs = new Map([...(plan.children || new Map())].filter(([, entry]) => entry?.doc).map(([number, entry]) => [number, entry.doc]));
+        this.renderHandover(plan, plan.parent, docs, plan.snapshot?.files?.get(this.handoverName()));
+        if (this.handover?.outcome === 'WRITTEN') this.handover = { outcome: 'WOULD_WRITE' };
+      }
+      report.handover = { ...(this.handover || { outcome: 'SKIPPED', reason: skip || 'nothing was saved' }), path: require('./programme-handover.cjs').handoverPath(this.binding.store, this.binding.parent_issue) };
     }
     if (report.closing) report.closing.requests=this.closing.requests;
     report.summary = !plan.parent ? 'No parent state document'
@@ -8862,5 +8966,5 @@ module.exports = Object.freeze({
   refreshWriter, isDecisionHolder, sha256, sessionsOf,
   SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, NET_CODES, NET_CALLOUT_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, readOpenPrFacts,
   contextCommentIds, excludedGraphPr, StateBatch, validateSweepRecord, validateSweepHistory, SWEEP_HISTORY_SCHEMA, ROTATION_PASSES, PASS_PHASES, STOPS_PASS,
-  DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD,
+  DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText,
 });
