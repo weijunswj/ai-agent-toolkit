@@ -1700,13 +1700,20 @@ function decidedLine(state, refresh = null) {
 const GOVERNED_RULES_FILE = path.join(__dirname, '..', 'contracts', 'agent-rules', 'toolkit-governed-rules.md');
 const VERSION_FILE = path.join(__dirname, '..', 'contracts', 'toolkit-local-bridge', 'version.json');
 function governedRules() {
+  return governedRulesCopy()?.text || 'Toolkit could not read its governed rules, so this session has none. Run `setup toolkit` to repair the plugin; until then hold programme records, gate admission and finality.';
+}
+
+// This copy's governed rules as one read: { version, key, text }, or null when they cannot be read.
+// `key` (version and a hash of the rules file) tells one copy's rules from another's, a rules edit
+// with no version bump included; the Claude Code prompt hook compares it with the key it gave a chat
+// at session start (toolkit-session-rules.cjs).
+function governedRulesCopy() {
   try {
-    const text = fs.readFileSync(GOVERNED_RULES_FILE, 'utf8').replace(/\r\n/g, '\n').trim();
+    const rules = fs.readFileSync(GOVERNED_RULES_FILE, 'utf8').replace(/\r\n/g, '\n').trim();
     const version = JSON.parse(fs.readFileSync(VERSION_FILE, 'utf8')).version;
-    return `Toolkit-governed rules (Toolkit ${version}; these replace any TOOLKIT-GOVERNED-RULES block in AGENTS.md):\n\n${text}`;
-  } catch {
-    return 'Toolkit could not read its governed rules, so this session has none. Run `setup toolkit` to repair the plugin; until then hold programme records, gate admission and finality.';
-  }
+    const key = `${version}:${crypto.createHash('sha256').update(rules, 'utf8').digest('hex').slice(0, 12)}`;
+    return { version, key, text: `Toolkit-governed rules (Toolkit ${version}; these replace any TOOLKIT-GOVERNED-RULES block in AGENTS.md):\n\n${rules}` };
+  } catch { return null; }
 }
 
 // ---- cloud sessions --------------------------------------------------------------------------
@@ -1837,6 +1844,8 @@ module.exports = Object.freeze({
   insideRepository,
   sessionLine,
   cloudSessionText,
+  governedRulesCopy,
+  staleCopyLines,
   SESSION_TEXT_LIMIT,
   terminalCommand,
   cardReply,

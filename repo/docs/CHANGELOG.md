@@ -1,5 +1,25 @@
 # Toolkit Changelog
 
+## 3.213.7
+
+### Changed
+
+- Claude Code: a gate session started from a brief with `Gate:` and `Route:` lines (as controllers start desktop gate sessions) now counts as a gate run for the subagent launch check in a governed repository, even with no launcher mark. A helper launch there that is not strictly cheaper than the lead is refused with one line instead of asked, so an unattended gate never waits on an approval; a strictly cheaper one runs with no prompt and no skill read, as in a launcher-marked gate. A brief declaring a G2 or a design challenge starts no helpers. If a Toolkit module the check needs is broken (for example half-written during an update), such a gate still refuses; if the brief reader itself is broken, a launch in a governed repository is refused, since it cannot tell a gate from an ordinary session. A first prompt with no Gate line, a Gate line that names no gate, a brief that cannot be read and a folder Toolkit does not govern are unchanged.
+
+## 3.213.6
+
+### Changed
+
+- The programme parent's handover file is now current: every complete `refresh` pass rewrites it inside the state commit it already makes (a change to the file alone gets a commit of its own), and a pass that changes nothing writes nothing. It lists every open pull request with its task (or `no task`), CI and next step, the same rows the parent page shows, plus gates in flight and accepted G0 plans with no build yet. It used to say "OPEN PRS: None" whatever was open, and was only rewritten when someone ran `handover` by hand.
+- A sweep rewrite keeps the plan, evidence and note a gate end recorded in the file, and a PR title or finding text shaped like a secret or holding a path on a computer is withheld on its own line instead of blocking the file. The file is never written to a public state branch.
+- `refresh` reports `Parent handover file: WRITTEN`, `NOOP`, `SKIPPED (<why>)` or `REFUSED`, and the cloud sweep log line names it too. A gate-end note on the parent file says which gate left it and when, and a task document that cannot be read is listed instead of stopping the file.
+
+## 3.213.5
+
+### Fixed
+
+- **Same chat gets the new governed rules after an update:** in Claude Code run in place, when Toolkit moved after a chat's session start gave its governed rules (that start's own update, or another chat's in the middle of the conversation), the chat's next message in an enabled repository gets the new rules and repository notes once, named as replacing the ones given at the session start. It never holds the message, and the hook pack has a mid-chat update row for it.
+
 ## 3.213.4
 
 ### Fixed

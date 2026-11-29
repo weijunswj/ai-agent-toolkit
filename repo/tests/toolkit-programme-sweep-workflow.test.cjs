@@ -223,6 +223,11 @@ test('action: a healthy run writes the metrics line; a held pass is resumable; a
   assert.deepEqual(moved.noticeTags, [{ title: action().NO_PASS_TITLE, code: 'main_moved' }]);
   assert.deepEqual(ok.noticeTags, [], 'a clean pass has no no-pass notice, so it ends a streak');
   assert.deepEqual(held.noticeTags, []);
+  // The run log names what the pass did with the parent's handover file, as a fixed word only.
+  const refused = runAction('run', { env: minted, refresh: () => ({ status: 0, code: null, report: { metrics: 'Sweep: requests=40, tasks read=3, queue left=0', holds: [], handover: { outcome: 'REFUSED', reason: 'secret-shaped text' } } }) });
+  assert.deepEqual(refused.summaries, ['Programme Sweep: Sweep: requests=40, tasks read=3, queue left=0; parent handover file REFUSED']);
+  const odd = runAction('run', { env: minted, refresh: () => ({ status: 0, code: null, report: { metrics: 'Sweep: requests=40, tasks read=3, queue left=0', holds: [], handover: { outcome: `x ${fakeToken}` } } }) });
+  assert.deepEqual(odd.summaries, ['Programme Sweep: Sweep: requests=40, tasks read=3, queue left=0']);
   const leaking = runAction('run', { env: minted, refresh: () => ({ status: 0, code: null, report: { metrics: `Sweep: ${fakeToken}`, holds: [] } }) });
   assert.equal(leaking.code, 1);
   assert.deepEqual(leaking.summaries, [], 'a line that carries a token is never written');

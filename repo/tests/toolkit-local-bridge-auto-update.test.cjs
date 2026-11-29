@@ -269,9 +269,15 @@ test('the governance hook reads no governance state while an update is moving th
   // A live update holds the marker for longer than the hook waits.
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify({ pid: process.pid }));
+  // The chat's earlier rules record goes too: this start gave no rules, so no later message refreshes
+  // them (toolkit-session-rules.cjs; its line promises nothing until the next start).
+  const { SessionRules } = require('../scripts/toolkit-session-rules.cjs');
+  const given = new SessionRules({ directory: path.join(home, '.ai-agent-toolkit', 'user-state') });
+  given.record('s1', '3.200.0:0123456789ab');
   const started = Date.now();
   assert.equal(sessionStart(env), TREE_MOVING);
   assert.ok(Date.now() - started >= marker.WAIT_MS, 'waited for the update first');
+  assert.equal(given.given('s1'), null, 'the rules record is forgotten');
   fs.rmSync(file);
   assert.notEqual(sessionStart(env), TREE_MOVING, 'a steady tree gets the governance state');
   // A cloud session has no managed checkout to wait for.
