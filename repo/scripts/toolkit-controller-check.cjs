@@ -101,14 +101,16 @@ function parseArgs(argv) {
     } else if (arg === '--task') {
       const match = /^([a-z-]+)=(.+)$/.exec(value());
       if (!match || !TASK_KINDS.has(match[1])) throw new Error('--task needs daily-check-in=<file> or hourly-nudge=<file>');
-      options.tasks.push({ kind: match[1], file: match[2] });
+      options.tasks.push({ kind: match[1], file: path.resolve(match[2]) });
     } else if (arg === '--skip') {
       for (const name of value().split(',').map(item => item.trim()).filter(Boolean)) {
         if (RETIRED_CHECKS.has(name)) continue;
         if (!CHECKS.includes(name)) throw new Error(`--skip names unknown check ${name}`);
         options.skip.add(name);
       }
-    } else if (['--checkout', '--guidebook', '--instructions', '--memory', '--owner-lines', '--settings'].includes(arg)) options[arg.slice(2)] = value();
+    // Paths are resolved here, against the caller's folder, once: each child runs in another folder
+    // (the Toolkit copy, or the checkout itself), so a relative path passed on would point elsewhere.
+    } else if (['--checkout', '--guidebook', '--instructions', '--memory', '--owner-lines', '--settings'].includes(arg)) options[arg.slice(2)] = path.resolve(value());
     else throw new Error(`unknown argument ${arg}`);
   }
   return options;
