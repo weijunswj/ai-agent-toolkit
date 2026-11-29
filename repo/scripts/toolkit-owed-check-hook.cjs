@@ -2,12 +2,13 @@
 'use strict';
 
 // Turn-end (Stop) owed check for Claude Code: the controller's session in a governed repository is
-// stopped once, with the exact steps, when this turn leaves owed work behind:
+// stopped, with the exact steps, when this turn leaves owed work behind, and again daily while it stays
+// unanswered (see below):
 // - steps waiting on the owner that can run now (a decision, a merge OK owed for a merge held for the
 //   owner, an OK to close, a test whose needed Toolkit version this computer's app has), from the attention
 //   cache's owner steps (programme-owner-steps.cjs). A held merge is its own step, never folded into a test.
 //   The failure it prevents: an owner step that can run sits unseen because nobody reminds the owner.
-//   Besides the one stop, while any such step is open every other turn end of a chat the owner started
+//   Besides the stops, while any such step is open every other turn end of a chat the owner started
 //   shows the owner one "Waiting on you:" line per step (a systemMessage), until the controller's record
 //   removes it from the cache; an answer in chat alone never clears it. Accepted gap: the turn end right
 //   after a stop shows no line (the host says it follows a block); the stop told the controller to name

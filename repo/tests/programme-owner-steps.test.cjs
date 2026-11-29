@@ -6,7 +6,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
-const { ownerSteps, versionReader, VERSION_PATH } = require('../../skills/github-program-reconciler/scripts/programme-owner-steps.cjs');
+const { carryReader, ownerSteps, versionReader, VERSION_PATH } = require('../../skills/github-program-reconciler/scripts/programme-owner-steps.cjs');
 
 const MERGE = '3'.repeat(40);
 const OTHER = '4'.repeat(40);
@@ -162,4 +162,96 @@ test('1.9c not a held merge: review not passed or at an older head, a draft, a g
   const preMerge = world({ 1602: child => { heldMerge(child); Object.assign(child.uat, { state: 'PENDING', at_head: NEXT_HEAD }); agent(child, 'OWNER_ONLY', NEXT_HEAD); } });
   assert.deepEqual(ownerSteps({ ...preMerge, versionAt: () => '3.213.9' }), [{ issue: 1602, kind: 'uat', pr: null, at_head: NEXT_HEAD, needs: '3.213.9' }],
     'a test owed at the open PR head comes before its merge: the test is the step');
+});
+
+test('1.9d a finished task is never a held merge, whatever its document still says', () => {
+  for (const finished of ['COMPLETED', 'RETIRED']) {
+    const { parent, docs } = world({ 1602: child => { heldMerge(child); } });
+    parent.outcomes[0].class = finished;
+    assert.deepEqual(ownerSteps({ parent, docs, versionAt: () => null, carries: () => true }), [], finished);
+  }
+});
+
+// The landing moves the head after the PASSED verdict: the merging agent merges main and bumps, then asks
+// for the owner's OK (the PR 1607 shape: verdict at the reviewed head, merge summary at the bump).
+const REVIEWED = 'e'.repeat(40);
+test('1.9e a held merge whose head moved after the PASSED verdict counts when the review carries to that head', () => {
+  const calls = [];
+  const carries = value => (from, to) => { calls.push([from, to]); return value; };
+  const earlierTest = world({ 1602: child => { owed(child, 1612); agent(child, 'PASSED'); heldMerge(child, { head: REVIEWED }); } });
+  assert.deepEqual(ownerSteps({ ...earlierTest, versionAt: () => '999.0.0', carries: carries(true) }), [MERGE_STEP,
+    { issue: 1602, kind: 'uat', pr: 1612, at_head: MERGE, needs: '999.0.0' }], 'the merge OK shows beside the test still waiting for its version');
+  assert.deepEqual(calls, [[REVIEWED, NEXT_HEAD]]);
+  const alone = world({ 1602: child => { heldMerge(child, { head: REVIEWED }); } });
+  assert.deepEqual(ownerSteps({ ...alone, versionAt: () => null, carries: carries(true) }), [MERGE_STEP], 'merge OK owed, not a plain decision');
+  assert.deepEqual(ownerSteps({ ...alone, versionAt: () => null, carries: carries('unknown') }), [MERGE_STEP], 'an unreadable carry still reminds');
+  const plain = { issue: 1602, kind: 'decision', pr: 1613, at_head: NEXT_HEAD, needs: null };
+  assert.deepEqual(ownerSteps({ ...alone, versionAt: () => null, carries: carries(false) }), [plain], 'a fix pushed after the review is not the reviewed change');
+  assert.deepEqual(ownerSteps({ ...alone, versionAt: () => null }), [plain], 'without a carry reader only a verdict at the PR head counts');
+  calls.length = 0;
+  const failedLast = world({ 1602: child => { heldMerge(child, { head: REVIEWED }); child.review.verdicts.push({ reviewer: 'g2', head: OTHER, verdict: 'NOT_PASSED' }); } });
+  assert.deepEqual(ownerSteps({ ...failedLast, versionAt: () => null, carries: carries(true) }), [plain], 'the newest verdict failed');
+  assert.deepEqual(calls, [], 'no read when the newest verdict did not pass');
+  const preMerge = world({ 1602: child => { heldMerge(child, { head: REVIEWED }); Object.assign(child.uat, { state: 'PENDING', at_head: REVIEWED }); agent(child, 'OWNER_ONLY', REVIEWED); } });
+  assert.deepEqual(ownerSteps({ ...preMerge, versionAt: () => '3.213.9', carries: carries(true) }), [{ issue: 1602, kind: 'uat', pr: null, at_head: REVIEWED, needs: '3.213.9' }],
+    'a test owed at the reviewed head comes before the merge');
+});
+
+// A fake GitHub for the carry reader, in the shapes GitHub's compare and commit reads return.
+const sha = label => require('node:crypto').createHash('sha1').update(label).digest('hex');
+const OLD_MAIN = sha('old-main'); const MAIN_COMMIT = sha('main-commit'); const MAIN_TIP = sha('main-tip');
+const MERGE_COMMIT = sha('main-merge'); const BUMP = sha('bump');
+const commit = (id, ...parents) => ({ sha: id, parents: parents.map(parent => ({ sha: parent })) });
+const PR_FILES = [{ filename: 'src/owner.js', status: 'modified', patch: '@@ -1,3 +1,3 @@\n a\n-const merge = false;\n+const merge = true;\n b' }];
+const MERGED_FILES = [{ filename: 'src/owner.js', status: 'modified', patch: '@@ -8,3 +8,3 @@\n c\n-const merge = false;\n+const merge = true;\n d' }];
+const BUMP_FILES = [
+  { filename: 'repo/contracts/toolkit-local-bridge/version.json', status: 'modified', patch: '@@ -1,5 +1,5 @@\n {\n   "version_policy": "semver",\n   "version_notes": "x",\n-  "version": "3.213.11"\n+  "version": "3.213.12"\n }' },
+  { filename: 'repo/docs/CHANGELOG.md', status: 'modified', patch: '@@ -1,2 +1,6 @@\n # Toolkit Changelog\n \n+## 3.213.12\n+\n+- A note.\n+' },
+  { filename: 'repo/docs/changelog.d/claude-owner-merge.md', status: 'removed', patch: '@@ -1 +0,0 @@\n-- A note.' },
+];
+function landing(overrides = {}) {
+  const routes = {
+    [`compare/${REVIEWED}...${BUMP}`]: { status: 'ahead', total_commits: 4, commits: [commit(MAIN_COMMIT, OLD_MAIN), commit(MAIN_TIP, MAIN_COMMIT), commit(MERGE_COMMIT, REVIEWED, MAIN_TIP), commit(BUMP, MERGE_COMMIT)] },
+    '': { default_branch: 'main' },
+    [`compare/${MAIN_TIP}...main`]: { status: 'identical' },
+    [`compare/${MAIN_TIP}...${REVIEWED}`]: { status: 'diverged', files: PR_FILES },
+    [`compare/${MAIN_TIP}...${MERGE_COMMIT}`]: { status: 'ahead', files: MERGED_FILES },
+    [`commits/${BUMP}`]: { sha: BUMP, files: BUMP_FILES },
+    ...overrides,
+  };
+  const reads = [];
+  const transport = { request(method, path) {
+    reads.push(path);
+    const key = path.replace(/^repos\/acme\/app\/?/, '');
+    const value = routes[key];
+    if (method !== 'GET' || value === undefined) return { status: 404, json: { message: 'Not Found' } };
+    if (typeof value === 'number') return { status: value, json: null };
+    return { status: 200, json: value };
+  } };
+  return { carries: carryReader({ transport, repository: 'acme/app' }), reads };
+}
+
+test('1.9f the carry reader: a clean main merge and a version-only bump carry the review; anything else does not', () => {
+  const ok = landing();
+  assert.equal(ok.carries(REVIEWED, BUMP), true);
+  const count = ok.reads.length;
+  assert.equal(ok.carries(REVIEWED, BUMP), true);
+  assert.equal(ok.reads.length, count, 'each pair is read once');
+  const fix = [...BUMP_FILES, { filename: 'src/owner.js', status: 'modified', patch: '@@ -1,1 +1,1 @@\n-const merge = true;\n+const merge = 1;' }];
+  assert.equal(landing({ [`commits/${BUMP}`]: { sha: BUMP, files: fix } }).carries(REVIEWED, BUMP), false, 'a code change after the review');
+  const resolved = [{ ...MERGED_FILES[0], patch: '@@ -8,3 +8,3 @@\n c\n-const merge = false;\n+const merge = maybe;\n d' }];
+  assert.equal(landing({ [`compare/${MAIN_TIP}...${MERGE_COMMIT}`]: { status: 'ahead', files: resolved } }).carries(REVIEWED, BUMP), false, 'a conflict resolved by hand');
+  assert.equal(landing({ [`compare/${MAIN_TIP}...main`]: { status: 'diverged' } }).carries(REVIEWED, BUMP), false, 'a merge of a branch that is not main');
+  assert.equal(landing({ [`compare/${REVIEWED}...${BUMP}`]: { status: 'diverged', total_commits: 0, commits: [] } }).carries(REVIEWED, BUMP), false, 'the reviewed head is not behind the PR head');
+  const twoParentsOfThree = { status: 'ahead', total_commits: 2, commits: [commit(MERGE_COMMIT, REVIEWED, MAIN_TIP, OLD_MAIN), commit(BUMP, MERGE_COMMIT)] };
+  assert.equal(landing({ [`compare/${REVIEWED}...${BUMP}`]: twoParentsOfThree }).carries(REVIEWED, BUMP), false, 'an octopus merge');
+  assert.equal(landing({ [`compare/${REVIEWED}...${BUMP}`]: 500 }).carries(REVIEWED, BUMP), 'unknown', 'a failed read');
+  assert.equal(landing({ [`compare/${REVIEWED}...${BUMP}`]: { status: 'ahead', total_commits: 300, commits: [] } }).carries(REVIEWED, BUMP), 'unknown', 'a list cut short');
+  const noPatch = [{ filename: 'src/owner.js', status: 'modified' }];
+  assert.equal(landing({ [`compare/${MAIN_TIP}...${MERGE_COMMIT}`]: { status: 'ahead', files: noPatch } }).carries(REVIEWED, BUMP), 'unknown', 'a diff GitHub does not show');
+  assert.equal(landing().carries('not-a-sha', BUMP), false);
+
+  const { parent, docs } = world({ 1602: child => { owed(child, 1612); agent(child, 'PASSED'); heldMerge(child, { head: REVIEWED }); child.pr.head = BUMP; } });
+  assert.deepEqual(ownerSteps({ parent, docs, versionAt: () => '999.0.0', carries: landing().carries }), [{ ...MERGE_STEP, at_head: BUMP },
+    { issue: 1602, kind: 'uat', pr: 1612, at_head: MERGE, needs: '999.0.0' }], 'the PR 1607 shape gives the merge OK');
 });

@@ -368,7 +368,7 @@
       "file": "repo/controller/principles.md",
       "rule": "**Stale-work net:**",
       "rule_sha": "199a9f70019f",
-      "covers": "The programme sweep raises the net findings (finished children to judge, owner-OK closes, unexplained new children, closed parents with open children, unticked rows, full polish children and open pull requests no task in progress owns), and in Claude Code the turn-end owed check stops the controller's turn once for each new one due. Judging done, obsolete children, the same-day route of a flagged pull request and folding the owner's OK into the next ask stay judgement.",
+      "covers": "The programme sweep raises the net findings (finished children to judge, owner-OK closes, unexplained new children, closed parents with open children, unticked rows, full polish children and open pull requests no task in progress owns), and in Claude Code the turn-end owed check stops the controller's turn once for each new one due, and again a day after its last stop while one stays unanswered. Judging done, obsolete children, the same-day route of a flagged pull request and folding the owner's OK into the next ask stay judgement.",
       "enforced_by": [
         {
           "kind": "reconciler",
@@ -423,7 +423,7 @@
       "file": "repo/controller/principles.md",
       "rule": "**Plain owner posts:**",
       "rule_sha": "ed6086961413",
-      "covers": "In Claude Code the turn-end owed check stops the controller's turn once for each new step waiting on the owner that can run (a decision, an OK to close, a test whose needed Toolkit version is installed), read from the owner steps programme.cjs keeps in the attention cache, and then shows the owner one line per step at every turn end of a chat they started until the controller's record clears it. What else the owner reads, the wording of each post, naming steps where that line cannot show and filing and acting on a decision stay judgement; for a Toolkit refresh pull request, `toolkit-cloud-workflows.cjs --land-refresh` prints the bold line that ends the post (toolkit-copies-carry.test.cjs).",
+      "covers": "In Claude Code the turn-end owed check stops the controller's turn once for each new step waiting on the owner that can run (a decision, a merge OK owed, an OK to close, a test whose needed Toolkit version is installed), and again a day after its last stop while one stays, read from the owner steps programme.cjs keeps in the attention cache, and then shows the owner one line per step at every turn end of a chat they started until the controller's record clears it. What else the owner reads, the wording of each post, naming steps where that line cannot show and filing and acting on a decision stay judgement; for a Toolkit refresh pull request, `toolkit-cloud-workflows.cjs --land-refresh` prints the bold line that ends the post (toolkit-copies-carry.test.cjs).",
       "enforced_by": [
         {
           "kind": "hook",
