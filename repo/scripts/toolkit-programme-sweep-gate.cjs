@@ -16,8 +16,8 @@
 //     green run that made no pass, such as one queued behind another sweep's lease, is not a sweep);
 //   - the last sweep finished six hours ago or more, so slower facts (checks, drift) still refresh.
 // A start from activity (including a finished CI run) waits until an hour after the last sweep run
-// finished (one that made no pass included, but never a skipped one, such as a sweep before the
-// governance App existed); the hourly start then picks the change up. A closed issue
+// finished (one that made no pass included, but not one skipped only because the governance App was not
+// set up, once it is); the hourly start then picks the change up. A closed issue
 // does not wait: it starts the sweep at once, so the board stops showing it as open within minutes,
 // unless the last pass paused at GitHub's hourly App limit and the limit has not reset yet. Activity during a running sweep queues one
 // more run behind it, since the running pass may have read past the change, unless that run's
@@ -115,9 +115,9 @@ function decide({ event, action = '', now, runs, lines, changedSince, followUpWa
   if (event === 'issues' && action === 'closed') return atLimit ? limitWait : { start: true, reason: 'an issue closed; the board catches up now' };
   // Activity waits an hour after the newest green run, one that made no pass included: while another
   // holder keeps the lease, each run it starts would only queue again. The hourly start picks the
-  // change up, measured from the last sweep that did work. A skipped run (no App yet, governance off,
-  // public state) never starts the wait: the next run may be the first that can sweep, as when the
-  // App is added minutes after a new repository's first sweep skipped.
+  // change up, measured from the last sweep that did work. A run skipped for want of the App, once the App
+  // is set up, never starts the wait: the next run may be the first that can sweep, as when the App is added
+  // minutes after a new repository's first sweep skipped.
   const latest = lastSweep(runs, skipped);
   if (ACTIVITY_EVENTS.includes(event) && latest && now - Date.parse(latest.updated_at) < HOUR_MS) return { start: false, reason: 'a sweep finished within the last hour; the hourly start picks this change up' };
   if (!last) return { start: true, reason: 'no sweep has finished yet' };
@@ -192,14 +192,16 @@ async function gate({ env = process.env, fetchImpl = globalThis.fetch, now = Dat
   };
   // Newest first, pass over green runs that made no pass until one that did work. A run whose finding
   // cannot be read counts as a sweep, as before this check: the start goes ahead, and on the hourly
-  // start the streak read meets the same failure after it. A skipped run made no pass either; it
-  // still counts toward the skip streak below.
+  // start the streak read meets the same failure after it. A run skipped only because the governance App
+  // was not set up made no pass and is passed over once the App is set up (APP_SET); any other skip, or that
+  // one while the App is still missing, counts as the last sweep, so a skip that lasts never starts a run per
+  // event. Skipped runs still count toward the skip streak below.
   const noPass = new Set();
   const skipped = new Set();
   for (const run of runs.filter(finishedGreen)) {
     let found;
     try { found = await findingOf(run); } catch { break; }
-    if (found?.title === TITLES.skipped) { noPass.add(run.id); skipped.add(run.id); continue; }
+    if (found?.title === TITLES.skipped && found.code === 'no_app' && env.APP_SET === 'true') { noPass.add(run.id); skipped.add(run.id); continue; }
     if (!found?.neutral || COUNTS_AS_SWEEP.has(found.code)) break;
     noPass.add(run.id);
   }
