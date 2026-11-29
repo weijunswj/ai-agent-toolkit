@@ -99,4 +99,3 @@ test('a train merge head reads the train\'s bumped version, not the PR head\'s',
   const { transport } = versions({ [PR_HEAD]: '3.213.2', [MERGE]: '3.213.3' });
   assert.equal(ownerSteps({ parent, docs, versionAt: versionReader({ transport, repository: 'acme/app' }) })[0].needs, '3.213.3');
 });
-
