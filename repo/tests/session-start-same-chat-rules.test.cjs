@@ -1,0 +1,273 @@
+'use strict';
+
+// After a Toolkit update during a chat, the same chat gets the new governed rules and stale-copy notes
+// with its next message, once. Failure it guards: the owner's 20 November 2026 UAT chat kept the
+// previous release's rules and its old "Stale Toolkit pins" note for the rest of the conversation,
+// because only the session start gives them. The first test runs the real hook script from a Toolkit
+// copy at release N, moves that copy to N+1 (a different rules line and a different stale-copy note
+// wording) and sends the next message. The table below is the closure matrix of the G0 plan.
+
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const test = require('node:test');
+
+const support = require('./toolkit-governed-fixture-support.cjs');
+const hook = require('../scripts/toolkit-governance-hook.cjs');
+const realGate = require('../scripts/toolkit-governance-gate.cjs');
+const rulesModule = require('../scripts/toolkit-session-rules.cjs');
+const pack = require('../scripts/toolkit-hook-pack.cjs');
+
+const ROOT = path.resolve(__dirname, '..', '..');
+const temps = [];
+const tmp = prefix => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix)); temps.push(dir); return dir; };
+test.after(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
+
+const nextPatch = version => version.replace(/(\d+)$/, number => String(Number(number) + 1));
+const OLD_NOTE = '⚠️ Stale Toolkit copies:';
+const NEW_NOTE = '⚠️ Stale Toolkit copies, wording of N+1:';
+const NEW_RULE = '- **Fixture rule of N+1:** this line exists only in the next release.';
+
+test('release N to N+1 in place: the next message gets the new rules and note once, the one after nothing', () => {
+  const base = tmp('same-chat-rules-');
+  const copy = path.join(base, 'toolkit');
+  for (const rel of ['repo/scripts', 'repo/contracts', 'skills', 'package.json']) fs.cpSync(path.join(ROOT, rel), path.join(copy, rel), { recursive: true, filter: source => path.basename(source) !== 'node_modules' });
+  const home = path.join(base, 'home');
+  fs.mkdirSync(home, { recursive: true });
+  const repo = support.makeGoverned(path.join(base, 'work'), 'same-chat-rules', { home });
+  // The stale-copy rows come from the governance check, which needs a fetched default branch and a
+  // Toolkit git checkout; a preload gives one row, and the wording of the note stays the copy's own.
+  const preload = path.join(base, 'preload.cjs');
+  fs.writeFileSync(preload, `
+const Module = require('node:module'), path = require('node:path');
+const load = Module._load;
+Module._load = function(request, parent, main) {
+  const loaded = load.call(this, request, parent, main);
+  if (path.basename(request) !== 'toolkit-governance-conformance.cjs') return loaded;
+  return { ...loaded, cloudWorkflowFindings: () => [{ file: '.github/workflows/toolkit-programme-sweep.yml', state: 'missing', pin: null, pinned: false, refreshable: true }] };
+};
+`);
+  const env = { ...process.env, HOME: home, USERPROFILE: home, TOOLKIT_GOVERNANCE_OFFLINE: '1', NODE_OPTIONS: [process.env.NODE_OPTIONS, `--require="${preload.replace(/\\/g, '/')}"`].filter(Boolean).join(' ') };
+  for (const name of ['CLAUDE_CODE_REMOTE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_ENV_FILE', 'TOOLKIT_HOST_SESSION', 'TOOLKIT_GATE_ROLE']) delete env[name];
+  const script = path.join(copy, 'repo', 'scripts', 'toolkit-governance-hook.cjs');
+  const send = (event, extra) => {
+    const result = spawnSync(process.execPath, [script, '--event', event], { input: JSON.stringify({ cwd: repo, session_id: 'same-chat-1', hook_event_name: event, ...extra }), env, encoding: 'utf8', windowsHide: true, timeout: 60000 });
+    assert.equal(result.status, 0, result.stderr);
+    return pack.hookContext('claude', event, result);
+  };
+  const versionFile = path.join(copy, 'repo', 'contracts', 'toolkit-local-bridge', 'version.json');
+  const release = JSON.parse(fs.readFileSync(versionFile, 'utf8')).version;
+  const next = nextPatch(release);
+
+  const start = send('SessionStart', { source: 'startup' });
+  assert.ok(start.includes(`Toolkit-governed rules (Toolkit ${release};`), start);
+  assert.ok(start.includes(OLD_NOTE), 'the release N note at session start');
+  assert.doesNotMatch(send('UserPromptSubmit', { prompt: 'hello' }), /Toolkit changed in this chat/, 'no refresh while the copy has not moved');
+
+  // The copy moves to N+1: a new version, one new rules line and new wording for the stale-copy note.
+  fs.writeFileSync(versionFile, `${JSON.stringify({ ...JSON.parse(fs.readFileSync(versionFile, 'utf8')), version: next }, null, 2)}\n`);
+  const rulesFile = path.join(copy, 'repo', 'contracts', 'agent-rules', 'toolkit-governed-rules.md');
+  fs.writeFileSync(rulesFile, `${fs.readFileSync(rulesFile, 'utf8').trimEnd()}\n${NEW_RULE}\n`);
+  const gateFile = path.join(copy, 'repo', 'scripts', 'toolkit-governance-gate.cjs');
+  const gateText = fs.readFileSync(gateFile, 'utf8');
+  assert.ok(gateText.includes(OLD_NOTE));
+  fs.writeFileSync(gateFile, gateText.split(OLD_NOTE).join(NEW_NOTE));
+
+  const first = send('UserPromptSubmit', { prompt: 'next message' });
+  assert.ok(first.includes(`Toolkit changed in this chat from ${release} to ${next}: the Toolkit-governed rules and repository notes below replace the ones given at this session start.`), first);
+  assert.ok(first.includes(`Toolkit-governed rules (Toolkit ${next};`));
+  assert.ok(first.includes(NEW_RULE));
+  assert.ok(first.includes(NEW_NOTE), 'the N+1 note wording');
+  assert.ok(!first.includes(OLD_NOTE));
+  assert.ok(Buffer.byteLength(first, 'utf8') <= 10000);
+  assert.doesNotMatch(send('UserPromptSubmit', { prompt: 'and another' }), /Toolkit changed in this chat|Toolkit-governed rules/, 'given once');
+});
+
+// ---- closure matrix (G0 plan rows 1-20; row 3, a start that found the tree moving, is in
+// toolkit-local-bridge-auto-update.test.cjs beside its 15-second wait) ----
+
+const sha12 = text => crypto.createHash('sha256').update(text, 'utf8').digest('hex').slice(0, 12);
+function copyOf(version, rules) {
+  return { version, key: `${version}:${sha12(rules)}`, text: `Toolkit-governed rules (Toolkit ${version}; these replace any TOOLKIT-GOVERNED-RULES block in AGENTS.md):\n\n${rules}` };
+}
+const K0 = copyOf('3.200.0', '# Rules at release N');
+const K = copyOf('3.200.1', '# Rules at release N+1');
+const K_EDITED = copyOf('3.200.0', '# Rules at release N, edited with no bump');
+const ENABLED_LINE = 'Toolkit governance: ENABLED for this repository.';
+const SESSION = 'matrix-session';
+// A repository state as toolkit-governance-state.cjs gives it: programme records bind only in an
+// ENABLED repository whose merged binding was read in the last day; otherwise governed effects hold.
+function stateOf(state, bound = true) {
+  const enabled = state === 'ENABLED';
+  return { state, rule: enabled ? 'M1' : 'M2', programme_records_bind: enabled && bound, governed_effects_hold: enabled && !bound, materials_complete: enabled && bound, repository: 'toolkit-test-fixture/matrix', repository_id: 'toolkit-test-fixture/matrix' };
+}
+
+function harness() {
+  const dir = tmp('same-chat-matrix-');
+  const registryOptions = { stateDirectory: path.join(dir, 'user-state'), testOnly: true };
+  return { dir, registryOptions, store: new rulesModule.SessionRules({ directory: registryOptions.stateDirectory }) };
+}
+
+// The hook's options for one row. The gate's session-start text, its rules copy, the repository state
+// and the stale-copy read are the row's; the hook's own refresh logic and record run as shipped.
+function optionsFor(h, row, calls) {
+  const copy = row.copy === undefined ? K : row.copy;
+  return {
+    gate: {
+      ...realGate,
+      startSession() {},
+      sessionLine: () => { if (row.startThrows) throw new Error('fixture: the check crashed'); return row.startText ?? `${ENABLED_LINE}\n\n${copy.text}`; },
+      governedRulesCopy: () => { if (row.copyThrows) throw new Error('fixture: rules unreadable'); return copy; },
+      PromptHold: class { decide() { return row.decision || { action: 'pass' }; } },
+    },
+    registryOptions: h.registryOptions,
+    environment: { HOME: h.dir, USERPROFILE: h.dir, ...(row.environment || {}) },
+    stateReader: () => { calls.state += 1; return { ...stateOf(row.state || 'ENABLED', row.bound !== false), root: h.dir }; },
+    staleNotes: () => { calls.notes += 1; if (row.notesThrow) throw new Error('fixture: notes failed'); return row.notes === undefined ? ['⚠️ Stale Toolkit copies: a refresh would change x.yml (missing).'] : row.notes; },
+    mergeHold: { recordPromptNote: () => ({ count: 0, note: row.approvalNote || '' }) },
+    repoCatchUp: { catchUp: () => null },
+    slowCi: { peek: () => null },
+    ...(row.deadline ? { deadline: row.deadline() } : {}),
+  };
+}
+
+const HEAD = 'replace the ones given at this session start.';
+const ROWS = [
+  { id: '1 start ENABLED records the key', event: 'SessionStart', source: 'startup', given: null, expect: { record: K.key, context: [K.text] } },
+  { id: '2 start not ENABLED forgets', event: 'SessionStart', source: 'startup', given: K0.key, startText: 'Toolkit governance: DISABLED for this repository (no GitHub governance).', expect: { record: null, without: ['Toolkit-governed rules'] } },
+  { id: '4 start crash forgets', event: 'SessionStart', source: 'startup', given: K0.key, startThrows: true, expect: { record: null, without: ['Toolkit-governed rules'] } },
+  { id: '5 compact start records the key', event: 'SessionStart', source: 'compact', given: K0.key, expect: { record: K.key, context: [K.text] } },
+  { id: '5 clear start records the key', event: 'SessionStart', source: 'clear', given: K0.key, expect: { record: K.key, context: [K.text] } },
+  { id: '5 resume start records the key', event: 'SessionStart', source: 'resume', given: K0.key, expect: { record: K.key, context: [K.text] } },
+  { id: '6 prompt with no record adds nothing', event: 'UserPromptSubmit', given: null, expect: { record: null, empty: true, state: 0 } },
+  { id: '7 prompt with the same key adds nothing, reads no state', event: 'UserPromptSubmit', given: K.key, expect: { record: K.key, empty: true, state: 0, notes: 0 } },
+  { id: '8 prompt after a move gives rules and notes once', event: 'UserPromptSubmit', given: K0.key, expect: { record: K.key, context: [`Toolkit changed in this chat from 3.200.0 to 3.200.1: the Toolkit-governed rules and repository notes below ${HEAD}`, K.text, '⚠️ Stale Toolkit copies: a refresh would change x.yml (missing).'], notes: 1 } },
+  { id: '8 prompt after a move with no stale copies says so', event: 'UserPromptSubmit', given: K0.key, notes: [], expect: { record: K.key, context: [K.text, rulesModule.NOTES_NONE] } },
+  { id: '8 prompt after a move while governed effects hold gives the rules alone, as the start does', event: 'UserPromptSubmit', given: K0.key, bound: false, expect: { record: K.key, context: [`Toolkit changed in this chat from 3.200.0 to 3.200.1: the Toolkit-governed rules below ${HEAD}`, K.text], without: ['Stale Toolkit copies', 'Repository notes', 'repository notes'], notes: 0 } },
+  { id: '10 prompt after a move, repository no longer ENABLED, forgets', event: 'UserPromptSubmit', given: K0.key, state: 'DISABLED', expect: { record: null, empty: true, notes: 0 } },
+  { id: '10 prompt after a move, state could not be checked, keeps the record', event: 'UserPromptSubmit', given: K0.key, state: 'UNAVAILABLE', expect: { record: K0.key, empty: true, notes: 0 } },
+  { id: '11 prompt with the rules unreadable adds nothing, keeps the record', event: 'UserPromptSubmit', given: K0.key, copy: null, expect: { record: K0.key, empty: true, state: 0 } },
+  { id: '12 corrupt record is none', event: 'UserPromptSubmit', raw: '{"schema":"toolkit-session-rules/v1","key":', expect: { empty: true, state: 0 } },
+  { id: '12 other schema is none', event: 'UserPromptSubmit', raw: `{"schema":"toolkit-session-rules/v0","key":"${K0.key}"}\n`, expect: { empty: true, state: 0 } },
+  { id: '13 a held message keeps its reason and the record', event: 'UserPromptSubmit', given: K0.key, decision: { action: 'block', reason: 'held for the fixture' }, expect: { record: K0.key, block: 'held for the fixture', state: 0 } },
+  { id: '14 notes that cannot be read give the new-chat line', event: 'UserPromptSubmit', given: K0.key, notes: null, expect: { record: K.key, context: [K.text, rulesModule.NOTES_UNREAD] } },
+  { id: '14 notes that throw give the new-chat line', event: 'UserPromptSubmit', given: K0.key, notesThrow: true, expect: { record: K.key, context: [K.text, rulesModule.NOTES_UNREAD] } },
+  { id: '14 notes over the budget give the new-chat line', event: 'UserPromptSubmit', given: K0.key, notes: ['n'.repeat(9800)], expect: { record: K.key, context: [K.text, rulesModule.NOTES_UNREAD], without: ['nnnn'] } },
+  { id: '15 a rules read that throws adds nothing, the message passes', event: 'UserPromptSubmit', given: K0.key, copyThrows: true, expect: { record: K0.key, empty: true, state: 0 } },
+  { id: '16 cloud prompt adds nothing and reads no record', event: 'UserPromptSubmit', given: K0.key, environment: { CLAUDE_CODE_REMOTE: 'true' }, expect: { record: K0.key, empty: true, state: 0 } },
+  { id: '17 no session id adds nothing', event: 'UserPromptSubmit', given: K0.key, session: null, expect: { record: K0.key, empty: true, state: 0 } },
+  { id: '19 merge approval note, rules and notes stay within 10,000 bytes', event: 'UserPromptSubmit', given: K0.key, approvalNote: 'a'.repeat(3000), notes: ['b'.repeat(2500)], expect: { record: K.key, context: [K.text, 'a'.repeat(3000), 'b'.repeat(2500)], within: 10000 } },
+  { id: '19 rules that do not fit add nothing and keep the record', event: 'UserPromptSubmit', given: K0.key, approvalNote: 'a'.repeat(9800), expect: { record: K0.key, context: ['a'.repeat(9800)], without: ['Toolkit-governed rules'] } },
+  { id: '20 a rules edit with no version bump refreshes', event: 'UserPromptSubmit', given: K0.key, copy: K_EDITED, expect: { record: K_EDITED.key, context: [`Toolkit's governed rules changed in this chat (Toolkit 3.200.0): the Toolkit-governed rules and repository notes below ${HEAD}`, K_EDITED.text] } },
+  { id: 'too little of the deadline left adds nothing', event: 'UserPromptSubmit', given: K0.key, deadline: () => require('node:perf_hooks').performance.now() + 1000, expect: { record: K0.key, empty: true, state: 0 } },
+];
+
+for (const row of ROWS) {
+  test(`matrix row ${row.id}`, () => {
+    const h = harness();
+    const sessionId = row.session === null ? undefined : SESSION;
+    if (row.given) h.store.record(SESSION, row.given);
+    if (row.raw) {
+      const file = path.join(h.registryOptions.stateDirectory, rulesModule.FOLDER, `${crypto.createHash('sha256').update(SESSION).digest('hex').slice(0, 32)}.json`);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, row.raw);
+    }
+    const calls = { state: 0, notes: 0 };
+    const input = { cwd: h.dir, session_id: sessionId, hook_event_name: row.event, ...(row.event === 'SessionStart' ? { source: row.source } : { prompt: 'a message' }) };
+    const output = hook.respond(row.event, input, optionsFor(h, row, calls));
+    const context = output.hookSpecificOutput?.additionalContext || '';
+    const expect = row.expect;
+    if ('record' in expect) assert.equal(h.store.given(SESSION), expect.record, 'record');
+    if (expect.block) { assert.equal(output.decision, 'block'); assert.match(output.reason, new RegExp(expect.block)); }
+    if (expect.empty) assert.equal(context, '', `no context: ${context.slice(0, 200)}`);
+    for (const text of expect.context || []) assert.ok(context.includes(text), `context holds ${text.slice(0, 80)}`);
+    for (const text of expect.without || []) assert.ok(!context.includes(text), `context lacks ${text}`);
+    if (expect.within) assert.ok(Buffer.byteLength(context, 'utf8') <= expect.within, `${Buffer.byteLength(context, 'utf8')} bytes`);
+    if ('state' in expect) assert.equal(calls.state, expect.state, 'state reads');
+    if ('notes' in expect) assert.equal(calls.notes, expect.notes, 'stale-copy reads');
+    // Row 9: the next message after a refresh adds nothing.
+    if (row.event === 'UserPromptSubmit' && expect.record === K.key && context.includes(K.text)) {
+      const again = hook.respond(row.event, input, optionsFor(h, row, calls));
+      assert.equal(again.hookSpecificOutput?.additionalContext || '', row.approvalNote || '', 'given once');
+    }
+  });
+}
+
+test('a move still running at the message keeps the record for the next one, without waiting', () => {
+  const h = harness();
+  h.store.record(SESSION, K0.key);
+  const marker = path.join(h.dir, '.ai-agent-toolkit', 'update.tree-moving');
+  fs.mkdirSync(path.dirname(marker), { recursive: true });
+  fs.writeFileSync(marker, JSON.stringify({ pid: process.pid, started_at: new Date().toISOString() }));
+  const calls = { state: 0, notes: 0 };
+  const started = Date.now();
+  const output = hook.respond('UserPromptSubmit', { cwd: h.dir, session_id: SESSION, prompt: 'x' }, optionsFor(h, {}, calls));
+  assert.ok(Date.now() - started < 2000, 'did not wait for the move');
+  assert.deepEqual(output, {});
+  assert.equal(h.store.given(SESSION), K0.key);
+  fs.rmSync(marker);
+  const after = hook.respond('UserPromptSubmit', { cwd: h.dir, session_id: SESSION, prompt: 'y' }, optionsFor(h, {}, calls));
+  assert.ok(after.hookSpecificOutput.additionalContext.includes(K.text), 'the next message gets it');
+});
+
+test('row 18: an agent edit of the record file is refused by the user-state guard', () => {
+  const h = harness();
+  h.store.record(SESSION, K0.key);
+  const file = path.join(os.homedir(), '.ai-agent-toolkit', 'user-state', rulesModule.FOLDER, 'abc.json');
+  for (const tool of ['Edit', 'Write']) {
+    const decision = new realGate.ToolGate({ registryOptions: h.registryOptions }).decide({ tool_name: tool, cwd: h.dir, tool_input: { file_path: file, content: '{}' } });
+    assert.match(decision?.deny || '', /user-state files/, tool);
+  }
+});
+
+test('the record keeps the newest records and drops month-old ones', () => {
+  const h = harness();
+  const folder = path.join(h.registryOptions.stateDirectory, rulesModule.FOLDER);
+  h.store.record('oldest', K0.key);
+  const old = (Date.now() - rulesModule.KEEP_MS - 60000) / 1000;
+  fs.utimesSync(fs.readdirSync(folder).map(name => path.join(folder, name))[0], old, old);
+  for (let index = 0; index < rulesModule.KEEP + 3; index += 1) h.store.record(`session-${index}`, K.key);
+  assert.equal(h.store.given('oldest'), null, 'a month-old record goes');
+  assert.equal(fs.readdirSync(folder).filter(name => name.endsWith('.json')).length, rulesModule.KEEP);
+  assert.equal(h.store.given(`session-${rulesModule.KEEP + 2}`), K.key);
+  assert.equal(h.store.record(SESSION, 'not a key'), false);
+  assert.equal(h.store.record('', K.key), false);
+});
+
+test('the gate gives one rules read: its text is the session-start rules, its key the version and a hash', () => {
+  const copy = realGate.governedRulesCopy();
+  const version = JSON.parse(fs.readFileSync(path.join(ROOT, 'repo', 'contracts', 'toolkit-local-bridge', 'version.json'), 'utf8')).version;
+  const rules = fs.readFileSync(path.join(ROOT, 'repo', 'contracts', 'agent-rules', 'toolkit-governed-rules.md'), 'utf8').replace(/\r\n/g, '\n').trim();
+  assert.equal(copy.key, `${version}:${sha12(rules)}`);
+  const dir = tmp('same-chat-start-');
+  const text = realGate.sessionLine(dir, { registryOptions: { stateDirectory: path.join(dir, 'user-state'), testOnly: true }, stateReader: () => ({ ...stateOf('ENABLED', false), root: dir }) });
+  assert.ok(text.endsWith(`\n\n${copy.text}`), 'the session start gives exactly this rules text');
+});
+
+// A notes read the timeout stops leaves no snapshot folder in the system's temporary folder: the
+// child's temporary folder is its own and goes with it.
+test('a notes read stopped at its timeout leaves no temporary folder behind', () => {
+  const dir = tmp('same-chat-notes-');
+  const said = path.join(dir, 'made.txt');
+  const preload = path.join(dir, 'stall.cjs');
+  // In the child only: make a snapshot folder as the copy check does, say where, then never finish.
+  fs.writeFileSync(preload, `
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+if (process.argv.includes('--notes')) {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-refresh-snapshot-'));
+  fs.writeFileSync(${JSON.stringify(said)}, folder);
+  for (;;) { /* a stalled git read */ }
+}
+`);
+  const before = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = [before, `--require="${preload.replace(/\\/g, '/')}"`].filter(Boolean).join(' ');
+  try {
+    assert.equal(rulesModule.staleNotes({ state: 'ENABLED', root: dir }, {}, 1500), null);
+  } finally { if (before === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = before; }
+  const folder = fs.readFileSync(said, 'utf8');
+  assert.ok(folder.includes('toolkit-refresh-snapshot-'));
+  assert.equal(fs.existsSync(folder), false, `left behind: ${folder}`);
+});

@@ -447,7 +447,9 @@ class FakeGitHub {
       const prefix = body.variables.directory.slice(split + 1).replace(/\/$/, '') + '/';
       const entries = [...(files || [])].filter(([file]) => file.startsWith(prefix) && !file.slice(prefix.length).includes('/'))
         .map(([file, entry]) => ({ name: file.slice(prefix.length), oid: entry.sha, type: 'blob', object: { text: entry.text, isTruncated: false } }));
-      return ok(200, { data: { repository: { snapshot: entries.length ? { entries } : null } } });
+      // One nested file asked for by its own expression (`extra`), as GitHub answers it: null when absent.
+      const extra = body.variables.extra ? files?.get(body.variables.extra.slice(body.variables.extra.indexOf(':') + 1)) : undefined;
+      return ok(200, { data: { repository: { snapshot: entries.length ? { entries } : null, ...(body.variables.extra ? { extra: extra ? { oid: extra.sha, text: extra.text, isTruncated: false } : null } : {}) } } });
     }
     // The boarding read: the default branch's head, when it was committed (mainCommittedAt, else long
     // ago) and its checks (mainHead, mainContexts), and each
