@@ -2087,7 +2087,7 @@ function applyPatch(kind, doc, patch, { writer = null, parentDoc = null } = {}) 
   if (refused.length) throw new ProgrammeError('PATCH_REFUSED', `These fields cannot be patched: ${refused.join(', ')}. Allowed: ${allowed.join(', ')}.`);
   // Rows are set only by the rows command, which checks the scope record and keeps ids permanent.
   if (kind === 'child' && isObject(patch.private) && Object.hasOwn(patch.private, 'rows')) {
-    throw new ProgrammeError('PATCH_REFUSED', 'private.rows cannot be patched: set the rows with programme.cjs rows --issue <n> --file <rows> --record <comment id>.');
+    throw new ProgrammeError('PATCH_REFUSED', 'private.rows cannot be patched: set the rows with the rows command (--issue <n> --file <rows> --record <comment id>).');
   }
   if (kind === 'child' && !isDecisionHolder(parentDoc, writer)) {
     const records = Object.keys(patch).filter(key => CONTROLLER_CHILD_FIELDS.includes(key));

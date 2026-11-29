@@ -300,7 +300,8 @@ function rowsCount(rows, states = new Map()) {
 }
 
 function rowsTableBody(rows, { states = new Map(), repository = '', task = null } = {}) {
-  const cell = value => String(value).replace(/\|/g, '\\|');
+  // A backslash is escaped first, so a text ending in one cannot undo the pipe's escape.
+  const cell = value => String(value).replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
   const lines = ['| Row | What | PRs |', '|---|---|---|'];
   const { done, counted } = rowsCount(rows, states);
   for (const item of rows.items) {

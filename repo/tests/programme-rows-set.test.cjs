@@ -211,10 +211,11 @@ test('the layout keeps the ROWS block under DONE WHEN, lays out to the same byte
 
 test('the table escapes pipes, strikes a dropped row through and names a moved row\'s new task', () => {
   const body = rows().rowsTableBody({ record: '7', plan: { url: 'https://github.com/acme/store/blob/main/plan.md', tier: 'RISKY' },
-    items: [{ id: 1, slice: 'S1', text: 'a | b' }, { id: 2, slice: 'S2', text: 'gone' }, { id: 3, slice: 'S3', text: 'elsewhere' }, { id: 4, slice: 'S4', text: 'done' }] },
+    items: [{ id: 1, slice: 'S1', text: 'a | b' }, { id: 5, slice: 'S5', text: 'ends in a backslash \\| b' },{ id: 2, slice: 'S2', text: 'gone' }, { id: 3, slice: 'S3', text: 'elsewhere' }, { id: 4, slice: 'S4', text: 'done' }] },
   { states: new Map([[2, { state: 'dropped' }], [3, { state: 'moved', to: 1256 }], [4, { state: 'done' }]]), repository: 'acme/app', task: 30 });
   assert.match(body, /^\| \u2B1C 1 \| \*\*S1\*\* a \\\| b \|  \|$/m);
   assert.match(body, /^\| \u2B1C 2 \| ~~\*\*S2\*\* gone~~ \|  \|$/m);
+  assert.ok(body.includes('| \u2B1C 5 | **S5** ends in a backslash \\\\\\| b |  |'), 'a backslash before a pipe is escaped too, so the pipe stays escaped');
   assert.match(body, /^\| \u27A1\uFE0F 3 \| \*\*S3\*\* elsewhere \u00B7 moved to #1256 \|  \|$/m);
-  assert.match(body, /^1 of 2 \u00B7 \[plan\]\(https:\/\/github\.com\/acme\/store\/blob\/main\/plan\.md\) \u00B7 RISKY \u00B7 \[rows set\]/m, 'dropped and moved rows are not counted');
+  assert.match(body, /^1 of 3 \u00B7 \[plan\]\(https:\/\/github\.com\/acme\/store\/blob\/main\/plan\.md\) \u00B7 RISKY \u00B7 \[rows set\]/m, 'dropped and moved rows are not counted');
 });
