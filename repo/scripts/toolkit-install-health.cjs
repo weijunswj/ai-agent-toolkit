@@ -30,7 +30,7 @@ const { ClaudeHelperDefinitions } = require('./toolkit-claude-helper-agents.cjs'
 const { GlobalRules, describeResult: describeGlobalRules } = require('./toolkit-global-rules.cjs');
 const { ClaudeSubagentDepthSetting, SETTING: DEPTH_SETTING, STATES: DEPTH } = require('./toolkit-claude-subagent-depth.cjs');
 const { ToolkitEnv } = require('./toolkit-env.cjs');
-const { accountCopyBehind, claudeAccountPluginFolders } = require('./toolkit-claude-account-copy.cjs');
+const { accountCopyBehind, claudeAccountPluginFolders, claudeAccountToolkitVersion } = require('./toolkit-claude-account-copy.cjs');
 const { skillCard, defaultSyncedDir } = require('./toolkit-projects-skill-card.cjs');
 const { AntigravitySessionRefresh, refreshLock, sessionRefreshCheck } = require('./toolkit-antigravity-project-skills.cjs');
 
@@ -60,23 +60,6 @@ const PLATFORM_NAMES = Object.freeze({ win32: 'Windows', darwin: 'macOS', linux:
 // stricter 48,000-byte reading is used. The body is the text after the frontmatter.
 const SKILL_CARD_LIMIT = 48000;
 const skillBody = (buffer) => buffer.toString('utf8').replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '');
-
-// The newest Toolkit version among the account copies in the Claude app's account-plugin folders
-// (claudeAccountPluginFolders), or '' when there is none.
-function claudeAccountToolkitVersion(folders) {
-  const versions = [];
-  for (const folder of folders) {
-    let manifest;
-    try { manifest = readJsonIfExists(path.join(folder, 'manifest.json')); } catch { continue; }
-    for (const plugin of Array.isArray(manifest?.plugins) ? manifest.plugins : []) {
-      if (plugin?.name !== 'ai-agent-toolkit' || typeof plugin.id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(plugin.id)) continue;
-      let pluginJson;
-      try { pluginJson = readJsonIfExists(path.join(folder, plugin.id, '.claude-plugin', 'plugin.json')); } catch { continue; }
-      if (/^\d+\.\d+\.\d+$/.test(pluginJson?.version || '')) versions.push(pluginJson.version);
-    }
-  }
-  return versions.sort(compareVersions).pop() || '';
-}
 
 class ToolkitInstallHealthCheck {
   #toolkitRoot; #expectedVersion; #hubPath; #helpers; #globalRules; #depth; #env; #syncedSkillsDir; #accountPluginFolders; #antigravity; #platform;
@@ -367,4 +350,4 @@ if (require.main === module) {
   catch (error) { process.stderr.write(`${error.message}\n`); process.exitCode = 1; }
 }
 
-module.exports = Object.freeze({ claudeAccountToolkitVersion, ToolkitInstallHealthCheck, STATUS, storedClaudeTopology, main });
+module.exports = Object.freeze({ ToolkitInstallHealthCheck, STATUS, storedClaudeTopology, main });

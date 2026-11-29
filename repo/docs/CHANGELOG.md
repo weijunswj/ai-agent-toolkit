@@ -1,5 +1,17 @@
 # Toolkit Changelog
 
+## 3.213.11
+
+### Fixed
+
+- The programme sweep gate passes over a sweep that skipped only because the governance App was not set up, once the App is set up (the gate reads the App's variable), so a new repository's first real sweep starts as soon as there is activity after the App is added, instead of waiting an hour. A skip that lasts (the App still missing, or any other skip reason) still holds activity back for an hour, so a repository waiting for its App never starts a run per event. Skipped runs still count toward the owner's skip streak.
+
+## 3.213.10
+
+### Fixed
+
+- The programme now works out each step waiting on the owner (a decision, a test, a close OK) and keeps it in this computer's attention cache for the turn-end check. A test or close OK names the pull request that merged at the head it is owed at, never the next slice's open one. The Toolkit version a test needs is read from its merged commit, and the Claude desktop app's installed version is read from the signed-in account's own copy, so whether a test can run now is computed, not remembered. A recorded decision or test result clears its step at once.
+
 ## 3.213.9
 
 ### Fixed
