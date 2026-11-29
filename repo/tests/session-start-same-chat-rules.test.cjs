@@ -98,6 +98,12 @@ const K = copyOf('3.200.1', '# Rules at release N+1');
 const K_EDITED = copyOf('3.200.0', '# Rules at release N, edited with no bump');
 const ENABLED_LINE = 'Toolkit governance: ENABLED for this repository.';
 const SESSION = 'matrix-session';
+// A repository state as toolkit-governance-state.cjs gives it: programme records bind only in an
+// ENABLED repository whose merged binding was read in the last day; otherwise governed effects hold.
+function stateOf(state, bound = true) {
+  const enabled = state === 'ENABLED';
+  return { state, rule: enabled ? 'M1' : 'M2', programme_records_bind: enabled && bound, governed_effects_hold: enabled && !bound, materials_complete: enabled && bound, repository: 'toolkit-test-fixture/matrix', repository_id: 'toolkit-test-fixture/matrix' };
+}
 
 function harness() {
   const dir = tmp('same-chat-matrix-');
@@ -119,7 +125,7 @@ function optionsFor(h, row, calls) {
     },
     registryOptions: h.registryOptions,
     environment: { HOME: h.dir, USERPROFILE: h.dir, ...(row.environment || {}) },
-    stateReader: () => { calls.state += 1; return { state: row.state || 'ENABLED' }; },
+    stateReader: () => { calls.state += 1; return { ...stateOf(row.state || 'ENABLED', row.bound !== false), root: h.dir }; },
     staleNotes: () => { calls.notes += 1; if (row.notesThrow) throw new Error('fixture: notes failed'); return row.notes === undefined ? ['⚠️ Stale Toolkit copies: a refresh would change x.yml (missing).'] : row.notes; },
     mergeHold: { recordPromptNote: () => ({ count: 0, note: row.approvalNote || '' }) },
     repoCatchUp: { catchUp: () => null },
@@ -140,6 +146,7 @@ const ROWS = [
   { id: '7 prompt with the same key adds nothing, reads no state', event: 'UserPromptSubmit', given: K.key, expect: { record: K.key, empty: true, state: 0, notes: 0 } },
   { id: '8 prompt after a move gives rules and notes once', event: 'UserPromptSubmit', given: K0.key, expect: { record: K.key, context: [`Toolkit changed in this chat from 3.200.0 to 3.200.1: the Toolkit-governed rules and repository notes below ${HEAD}`, K.text, '⚠️ Stale Toolkit copies: a refresh would change x.yml (missing).'], notes: 1 } },
   { id: '8 prompt after a move with no stale copies says so', event: 'UserPromptSubmit', given: K0.key, notes: [], expect: { record: K.key, context: [K.text, rulesModule.NOTES_NONE] } },
+  { id: '8 prompt after a move while governed effects hold gives the rules alone, as the start does', event: 'UserPromptSubmit', given: K0.key, bound: false, expect: { record: K.key, context: [`Toolkit changed in this chat from 3.200.0 to 3.200.1: the Toolkit-governed rules below ${HEAD}`, K.text], without: ['Stale Toolkit copies', 'Repository notes', 'repository notes'], notes: 0 } },
   { id: '10 prompt after a move, repository no longer ENABLED, forgets', event: 'UserPromptSubmit', given: K0.key, state: 'DISABLED', expect: { record: null, empty: true, notes: 0 } },
   { id: '10 prompt after a move, state could not be checked, keeps the record', event: 'UserPromptSubmit', given: K0.key, state: 'UNAVAILABLE', expect: { record: K0.key, empty: true, notes: 0 } },
   { id: '11 prompt with the rules unreadable adds nothing, keeps the record', event: 'UserPromptSubmit', given: K0.key, copy: null, expect: { record: K0.key, empty: true, state: 0 } },
@@ -235,5 +242,32 @@ test('the gate gives one rules read: its text is the session-start rules, its ke
   const version = JSON.parse(fs.readFileSync(path.join(ROOT, 'repo', 'contracts', 'toolkit-local-bridge', 'version.json'), 'utf8')).version;
   const rules = fs.readFileSync(path.join(ROOT, 'repo', 'contracts', 'agent-rules', 'toolkit-governed-rules.md'), 'utf8').replace(/\r\n/g, '\n').trim();
   assert.equal(copy.key, `${version}:${sha12(rules)}`);
-  assert.equal(copy.text, realGate.governedRules());
+  const dir = tmp('same-chat-start-');
+  const text = realGate.sessionLine(dir, { registryOptions: { stateDirectory: path.join(dir, 'user-state'), testOnly: true }, stateReader: () => ({ ...stateOf('ENABLED', false), root: dir }) });
+  assert.ok(text.endsWith(`\n\n${copy.text}`), 'the session start gives exactly this rules text');
+});
+
+// A notes read the timeout stops leaves no snapshot folder in the system's temporary folder: the
+// child's temporary folder is its own and goes with it.
+test('a notes read stopped at its timeout leaves no temporary folder behind', () => {
+  const dir = tmp('same-chat-notes-');
+  const said = path.join(dir, 'made.txt');
+  const preload = path.join(dir, 'stall.cjs');
+  // In the child only: make a snapshot folder as the copy check does, say where, then never finish.
+  fs.writeFileSync(preload, `
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+if (process.argv.includes('--notes')) {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-refresh-snapshot-'));
+  fs.writeFileSync(${JSON.stringify(said)}, folder);
+  for (;;) { /* a stalled git read */ }
+}
+`);
+  const before = process.env.NODE_OPTIONS;
+  process.env.NODE_OPTIONS = [before, `--require="${preload.replace(/\\/g, '/')}"`].filter(Boolean).join(' ');
+  try {
+    assert.equal(rulesModule.staleNotes({ state: 'ENABLED', root: dir }, {}, 1500), null);
+  } finally { if (before === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = before; }
+  const folder = fs.readFileSync(said, 'utf8');
+  assert.ok(folder.includes('toolkit-refresh-snapshot-'));
+  assert.equal(fs.existsSync(folder), false, `left behind: ${folder}`);
 });

@@ -16,6 +16,7 @@
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
@@ -89,31 +90,40 @@ class SessionRules {
 }
 
 // The refresh text for a chat given the rules of key `given` that now runs `copy`
-// (governedRulesCopy), with the repository's stale-copy `notes` (null when they could not be read), or
-// null when it does not fit in `room` bytes. The rules always come whole; the notes give way first.
+// (governedRulesCopy), with the repository's stale-copy `notes` (null when they could not be read;
+// false when the session start gives none here either, while governed effects hold), or null when it
+// does not fit in `room` bytes. The rules always come whole; the notes give way first.
 function refreshText({ given, copy, notes, room }) {
   const from = versionOf(given);
+  const what = notes === false ? 'the Toolkit-governed rules below replace' : 'the Toolkit-governed rules and repository notes below replace';
   const head = from === copy.version
-    ? `Toolkit's governed rules changed in this chat (Toolkit ${copy.version}): the Toolkit-governed rules and repository notes below replace the ones given at this session start.`
-    : `Toolkit changed in this chat from ${from} to ${copy.version}: the Toolkit-governed rules and repository notes below replace the ones given at this session start.`;
-  const noteText = notes === null ? NOTES_UNREAD : notes.length ? notes.join('\n') : NOTES_NONE;
-  for (const tail of [noteText, NOTES_UNREAD]) {
-    const text = `${head}\n\n${copy.text}\n\n${tail}`;
+    ? `Toolkit's governed rules changed in this chat (Toolkit ${copy.version}): ${what} the ones given at this session start.`
+    : `Toolkit changed in this chat from ${from} to ${copy.version}: ${what} the ones given at this session start.`;
+  const tails = notes === false ? [''] : [notes === null ? NOTES_UNREAD : notes.length ? notes.join('\n') : NOTES_NONE, NOTES_UNREAD];
+  for (const tail of tails) {
+    const text = `${head}\n\n${copy.text}${tail ? `\n\n${tail}` : ''}`;
     if (Buffer.byteLength(text, 'utf8') <= room) return text;
   }
   return null;
 }
 
 // The stale-copy notes of an ENABLED repository's `state`, read by this file's --notes run within
-// `timeoutMs`: an array of lines, or null when the read failed, timed out or had no time.
+// `timeoutMs`: an array of lines, or null when the read failed, timed out or had no time. The child's
+// temporary folder is its own and is removed afterwards, so a child stopped at the timeout leaves no
+// snapshot folder behind in the system's temporary folder.
 function staleNotes(state, registryOptions = {}, timeoutMs = 0) {
   if (!(timeoutMs >= 1000)) return null;
+  let scratch = null;
   try {
-    const run = spawnSync(process.execPath, [__filename, '--notes'], { input: JSON.stringify({ state, registryOptions }), encoding: 'utf8', timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024 });
+    scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-session-notes-'));
+    const env = { ...process.env, TMPDIR: scratch, TMP: scratch, TEMP: scratch };
+    const run = spawnSync(process.execPath, [__filename, '--notes'], { input: JSON.stringify({ state, registryOptions }), encoding: 'utf8', timeout: timeoutMs, windowsHide: true, maxBuffer: 1024 * 1024, env });
     if (run.error || run.status !== 0) return null;
     const lines = JSON.parse(run.stdout).lines;
     return Array.isArray(lines) && lines.every(line => typeof line === 'string') ? lines : null;
-  } catch { return null; }
+  } catch { return null; } finally {
+    if (scratch) { try { fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* a file still held is left in the scratch folder */ } }
+  }
 }
 
 function notesMain(stdin = () => fs.readFileSync(0, 'utf8'), out = process.stdout) {

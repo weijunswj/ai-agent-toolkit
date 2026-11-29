@@ -135,9 +135,13 @@ function respond(event, input, options = {}) {
   // session start: the whole session-start read runs as a reader, so no move runs during it.
   if (event === 'SessionStart' && !cloud) {
     const environment = options.environment || process.env;
-    const read = whileReading(environment, () => respondSteady(event, input, options));
+    // The rules record loads before the guard, like this script and the marker module, so a start
+    // that gives up waiting forgets it without loading files from a tree that is still moving.
+    let rules = null;
+    try { rules = sessionRules(options); } catch { rules = null; }
+    const read = whileReading(environment, () => respondSteady(event, input, { ...options, ...(rules ? { sessionRules: rules } : {}) }));
     // A start that could not read gave no rules, and its line promises nothing until the next start.
-    if (!read.steady) forgetRules(input, options);
+    if (!read.steady && rules) { try { rules.forget(input && input.session_id); } catch { /* the record only decides a later refresh */ } }
     return withAskingLine(read.steady ? read.value : { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: TREE_MOVING } }, environment);
   }
   return respondSteady(event, input, options);
@@ -287,9 +291,9 @@ function forgetRules(input, options) {
   try { sessionRules(options).forget(input && input.session_id); } catch { /* no record to act on */ }
 }
 
-// The refresh text for this message, or null. The fast path (no record, or the same rules) reads two
-// small files and runs no git. Otherwise it reads as a reader of the Toolkit checkout without waiting:
-// a move still running leaves the record for the next message.
+// The refresh text for this message, or null. The fast path (no record, or the same rules) reads at
+// most three small files and runs no git. Otherwise it reads as a reader of the Toolkit checkout
+// without waiting: a move still running leaves the record for the next message.
 function rulesRefresh(input, gate, options, room) {
   try {
     const sessionId = gate.sessionIdOf(input);
@@ -309,8 +313,13 @@ function rulesRefresh(input, gate, options, room) {
       if (state.state === 'UNAVAILABLE') return null;
       if (state.state !== 'ENABLED') { store.forget(sessionId); return null; }
       const { refreshText, staleNotes } = require('./toolkit-session-rules.cjs');
-      let notes = null;
-      try { notes = (options.staleNotes || staleNotes)(state, registryOptions, Math.min(NOTES_MAX_MS, options.deadline - performance.now() - 500)); } catch { notes = null; }
+      // As at the session start (toolkit-governance-gate.cjs verdictLine), stale-copy notes come only
+      // where programme records bind: while governed effects hold (a binding read over a day old or
+      // unchecked) the start gives the rules alone, and so does this refresh.
+      let notes = false;
+      if (state.programme_records_bind === true) {
+        try { notes = (options.staleNotes || staleNotes)(state, registryOptions, Math.min(NOTES_MAX_MS, options.deadline - performance.now() - 500)); } catch { notes = null; }
+      }
       const text = refreshText({ given, copy, notes, room });
       if (text) store.record(sessionId, copy.key);
       return text;

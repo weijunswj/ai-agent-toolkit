@@ -28,6 +28,20 @@
       "status": "pass"
     },
     {
+      "id": "GOV.same-chat-rules-held-effects",
+      "source": "G2 round 1 of the same-chat rules refresh (M1): while governed effects hold (a binding read over a day old), the session start gives the rules with no repository notes, so the refresh after an update gives the rules alone too",
+      "kind": "update",
+      "hosts": ["claude"],
+      "event": "UserPromptSubmit",
+      "steps": [{"event":"SessionStart","payload":{"source":"startup"},"expect":{"decision":"allow","context_contains":["Toolkit-governed rules (Toolkit ","was last read over 24 hours ago"]}}],
+      "payload": {"prompt":"Carry on with the task."},
+      "fixture": {"repo":{"governance":"enabled","task_auto_merge":"after-gates-stale"}},
+      "fault": {"type":"next-release"},
+      "expect": {"decision":"allow","context_contains":["Toolkit changed in this chat from ","Hook pack next release: this line exists only in the moved copy."],"context_excludes":["Repository notes","repository notes","Stale Toolkit copies"]},
+      "note": "Claude Code only: Codex keeps its own session start (issue 1254).",
+      "status": "pass"
+    },
+    {
       "id": "GOV.same-chat-rules-no-update",
       "source": "issue 1386 S1 control: a chat whose Toolkit copy has not moved gets nothing more at its next message",
       "kind": "benign",

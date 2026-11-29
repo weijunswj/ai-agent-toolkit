@@ -1844,7 +1844,6 @@ module.exports = Object.freeze({
   insideRepository,
   sessionLine,
   cloudSessionText,
-  governedRules,
   governedRulesCopy,
   staleCopyLines,
   SESSION_TEXT_LIMIT,
