@@ -2,8 +2,8 @@
 
 // The stale-work net (one lifecycle for every check of work left undone): its row properties (net,
 // ack cap, no dispose), the 4-hour callout, the stale-check rows the sweep now raises as findings
-// (OWNER_OK_CLOSE, CHILD_NO_NEAREST, POLISH_CAP, ROWS_UNTICKED), and the two noise trims (the 5 per
-// cent page-budget margin, a completed close with its closing story). Rows follow the #1225 G0 plan's
+// (OWNER_OK_CLOSE, CHILD_NO_NEAREST, POLISH_CAP, ROWS_UNTICKED, CLOSED_ROWS_UNTICKED), and the two
+// noise trims (the 5 per cent page-budget margin, a completed close with its closing story). Rows follow the #1225 G0 plan's
 // matrices 5.3 (callout) and 5.4 (stale rows).
 
 const assert = require('node:assert/strict');

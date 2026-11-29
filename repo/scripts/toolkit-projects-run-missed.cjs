@@ -15,8 +15,9 @@
 // steps. A run UTC is a stamp name (YYYYMMDDTHHMMSSZ) or an ISO time. `own_run` is the checking run's
 // own time, given only on its own task's entry and never as a stamp: it covers only the fire it
 // answers, as a stamp does, so the checking task still sees its own earlier missed fires. The hourly
-// nudge is a ping, so its own stamp is often listed too: a stamp with `own_run`'s stamp name is the
-// same run, counted once.
+// nudge is a ping that stamps its run before the check runs, so its own stamp is often listed too:
+// when a listed stamp answers the same fire as `own_run` (the newest fire at or before each), that is
+// the same run, counted once, whatever time `own_run` gives.
 // `receipts` maps each <run UTC> that has a .relayed or .done file in the folder to
 // { "relayed"?: <its text>, "done"?: <its text> } (a key left out: no such file). Receipt keys are stamp
 // names; an ISO <run UTC> is matched by the stamp name of its whole UTC second, the name its files carry.
@@ -137,7 +138,6 @@ function readTask(raw) {
     stopped: raw.stopped === true,
     stamps: raw.stamps.map(stamp => time(stamp, 'stamps')),
     ownRun: raw.own_run === null || raw.own_run === undefined ? null : time(raw.own_run, 'own_run'),
-    ownName: raw.own_run === null || raw.own_run === undefined ? null : stampName(raw.own_run),
     stampNames: raw.stamps.map(stampName),
     receipts: raw.receipts === undefined ? null : readReceipts(raw.receipts),
   };
@@ -192,15 +192,16 @@ function check(input) {
   // A fire already overdue when the checking task's newest finished run (its `.done` written once
   // every line of that report was acted on) checked, was listed there; it is not listed again.
   const reported = Math.max(-Infinity, ...tasks.filter(entry => entry.ownRun !== null && entry.receipts !== null)
-    .flatMap(entry => entry.stamps.filter((stamp, index) => stamp < entry.ownRun && entry.stampNames[index] !== entry.ownName && done(entry, index))));
+    .flatMap(entry => entry.stamps.filter((stamp, index) => stamp < entry.ownRun && done(entry, index))));
   for (const task of tasks.filter(entry => !entry.stopped)) {
-    // One scan of the window. Oldest first, each stamp (and the checking run's own time, unless its
-    // own stamp is listed) answers the newest fire at or before it that is still unanswered, so a fire
+    // One scan of the window. Oldest first, each stamp (and the checking run's own time, unless a
+    // listed stamp is in its fire) answers the newest fire at or before it that is still unanswered, so a fire
     // between two stamps with no stamp of its own is missed, and a late or catch-up run still answers
     // its own fire.
     const fires = fireTimes(task.cron, Math.max(task.created, now - LOOKBACK_HOURS * 60 * MINUTE), now);
     const answered = new Set();
-    const own = task.ownRun === null || task.stampNames.includes(task.ownName) ? [] : [task.ownRun];
+    const fireOf = run => fires.findLast(at => at <= run);
+    const own = task.ownRun === null || task.stamps.some(stamp => fireOf(stamp) === fireOf(task.ownRun)) ? [] : [task.ownRun];
     for (const run of [...task.stamps, ...own].sort((a, b) => a - b)) {
       const fire = fires.findLast(at => at <= run && !answered.has(at));
       if (fire !== undefined) answered.add(fire);

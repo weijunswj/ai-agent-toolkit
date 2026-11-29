@@ -239,19 +239,23 @@ test('a missed fire is listed until a check that listed it is finished, and a la
   assert.deepEqual(missed('2026-11-18T02:55:00Z', [caughtUp]), []);
 });
 
-// The hourly nudge is a ping: its own stamp is written before the check runs, so step 10 lists it
-// beside `own_run`. Counted as two runs, the pair answered this run's fire and the newest older
+// The hourly nudge is a ping: it stamps its run at its fire, before the coordinator works step 10
+// later that turn, so step 10 lists that stamp beside `own_run` (this run's own time, which may be
+// the check time). Counted as two runs, the pair answered this run's fire and the newest older
 // missed one, so the nudge's own newest miss was never listed and two misses in a row showed as one.
 test('the checking run counts once when its own stamp is listed beside own_run', () => {
   const nudge = extra => task({ created_at: '2026-11-18T00:00:00Z', last_fired_at: '2026-11-18T03:10:04Z', ...extra });
-  // 08:10 Singapore (00:10Z) ran, 09:10 (01:10Z) left no stamp, and this 10:10 run checks at 02:35Z.
-  assert.deepEqual(missed('2026-11-18T02:35:00Z', [nudge({ stamps: ['20261118T001200Z', '20261118T023500Z'], own_run: '2026-11-18T02:35:00Z' })]),
+  // 08:10 Singapore (00:10Z) ran, 09:10 (01:10Z) left no stamp; the 10:10 ping stamped at 02:12Z and
+  // the coordinator runs the check at 02:35Z, giving that time as own_run.
+  assert.deepEqual(missed('2026-11-18T02:35:00Z', [nudge({ stamps: ['20261118T001200Z', '20261118T021200Z'], own_run: '2026-11-18T02:35:00Z' })]),
     ['Hourly nudge 2026-11-18T01:10Z (fired, no stamp)']);
-  // The same run named to the millisecond is still the run its stamp names.
-  assert.deepEqual(missed('2026-11-18T02:35:00Z', [nudge({ stamps: ['20261118T001200Z', '20261118T023500Z'], own_run: '2026-11-18T02:35:00.400Z' })]),
+  // own_run as the run's own stamp name, or a moment before the second its stamp took, is the same run.
+  assert.deepEqual(missed('2026-11-18T02:35:00Z', [nudge({ stamps: ['20261118T001200Z', '20261118T021200Z'], own_run: '20261118T021200Z' })]),
+    ['Hourly nudge 2026-11-18T01:10Z (fired, no stamp)']);
+  assert.deepEqual(missed('2026-11-18T02:35:00Z', [nudge({ stamps: ['20261118T001200Z', '20261118T021201Z'], own_run: '2026-11-18T02:12:00.900Z' })]),
     ['Hourly nudge 2026-11-18T01:10Z (fired, no stamp)']);
   // Two misses in a row (01:10Z and 02:10Z) are both listed, so "two in a row" can be seen.
-  assert.deepEqual(missed('2026-11-18T03:35:00Z', [nudge({ stamps: ['20261118T001200Z', '20261118T033500Z'], own_run: '2026-11-18T03:35:00Z' })]),
+  assert.deepEqual(missed('2026-11-18T03:35:00Z', [nudge({ stamps: ['20261118T001200Z', '20261118T031200Z'], own_run: '2026-11-18T03:35:00Z' })]),
     ['Hourly nudge 2026-11-18T01:10Z (fired, no stamp)', 'Hourly nudge 2026-11-18T02:10Z (fired, no stamp)']);
   // Left out, as before, the own time still answers this run's fire.
   assert.deepEqual(missed('2026-11-18T03:35:00Z', [nudge({ stamps: ['20261118T001200Z'], own_run: '2026-11-18T03:35:00Z' })]).length, 2);
