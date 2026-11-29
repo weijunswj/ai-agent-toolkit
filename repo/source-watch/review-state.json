@@ -13,10 +13,10 @@
       "repository": "google-labs-code/design.md",
       "ref": "main",
       "source_lock_path": "repo/source-watch/provenance/google-design-md/SOURCE-LOCK.json",
-      "reviewed_through_sha": "679d3018869335b8ef7906b69fccfd4d48991d1b",
-      "reviewed_at": "2026-11-18",
+      "reviewed_through_sha": "db977b3c1d1f309269f43d5d17ae828d54bd6ae3",
+      "reviewed_at": "2026-11-29",
       "disposition": "NO_ACTION",
-      "owning_tracker": "#473"
+      "owning_tracker": "#1320"
     },
     {
       "target_key": "source-lock:repo/source-watch/provenance/n8n-io-skills",
