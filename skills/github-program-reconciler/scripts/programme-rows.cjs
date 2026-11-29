@@ -86,4 +86,89 @@ function recordSettles(text, { task, pr }) {
   return rowsLines(text).some(line => { const parsed = parseRowsLine(line, { record: true }); return Boolean(parsed) && (parsed.task === null || parsed.task === task); });
 }
 
-module.exports = Object.freeze({ parseRowsLine, rowsLines, namedTasks, prClaims, recordSettles });
+// The newest trusted G2 verdict on a pull request at any head (the #1540 plan 5.1: a verdict at an
+// earlier head still counts, since the bump or a main merge lands after it), or null: { verdict, carry,
+// rows }. Trusted: a comment by an account that can write here whose first line is a `Toolkit-G2:` line
+// (g2-verdict.cjs); `rows` is its readable `Rows:` line after the route line, or null; `carry` its
+// `Carry: body-only` UAT floor (toolkit-review-carry.cjs), or null. An edited verdict counts from its edit.
+function newestVerdict(comments, { carryFloor = () => null } = {}) {
+  const { VERDICT, WRITERS } = require('./g2-verdict.cjs');
+  const found = (Array.isArray(comments) ? comments : []).filter(comment => comment && WRITERS.includes(comment.author_association))
+    .map(comment => ({ comment, lines: String(comment.body || '').replace(/\r\n?/g, '\n').split('\n') }))
+    .map(entry => ({ ...entry, match: VERDICT.exec(entry.lines[0]) })).filter(entry => entry.match)
+    .sort((a, b) => Date.parse(a.comment.updated_at || a.comment.created_at) - Date.parse(b.comment.updated_at || b.comment.created_at));
+  const last = found[found.length - 1];
+  if (!last) return null;
+  const rest = last.lines.slice(2, last.lines.indexOf('---') > 1 ? last.lines.indexOf('---') : undefined);
+  const line = rest.find(text => /^Rows\b/.test(text));
+  return { verdict: last.match[1], carry: carryFloor(last.lines.slice(2)), rows: line ? parseRowsLine(line) : null };
+}
+
+// What a verdict agrees a PR delivers whole: a PASS, or a FAIL that only failed its body (`Carry:`),
+// whose rows line lists the row with no kind.
+function verdictAgrees(verdict, id) {
+  if (!verdict || !verdict.rows || verdict.rows.none) return false;
+  if (verdict.verdict !== 'PASS' && !verdict.carry) return false;
+  return verdict.rows.items.some(item => item.id === id && item.kind === 'done');
+}
+
+// One row's state from GitHub facts (the #1540 plan 5.2), first match wins:
+//   dropped   its newest record line about it says `(dropped)`; `moved` when it says `(moved #n)`;
+//   in work   an open or draft PR claims it in any way;
+//   done      after its last undo, a merged PR claims it whole and that PR's newest trusted verdict
+//             agrees (verdictAgrees), or a record line finishes it; an owner test row (`owner`) only
+//             by a record whose own line names OWNER- (`record.owner`);
+//   in work   after its last undo, a merged PR claims part of it, or claims it whole without the verdict;
+//   not started.
+// Undo time is the latest of: the merge of a PR that claims the row `(undo)`, the merge of a PR whose
+// body reverts (`reverts`) a PR that claims it, and a record `(undo)`. `prs`: [{ number, state, merged_at,
+// kind ('done', 'part' or 'undo' for this row, or null), verdict (newestVerdict), reverts: [PR numbers] }];
+// `records`: [{ at, owner, kind, to }] for this row, from record comments on the task. Pure: the same
+// facts always give the same state.
+function rowState(id, { owner = false, prs = [], records = [] } = {}) {
+  const newest = [...records].sort((a, b) => String(a.at).localeCompare(String(b.at))).at(-1);
+  if (newest?.kind === 'dropped') return { state: 'dropped' };
+  if (newest?.kind === 'moved') return { state: 'moved', to: newest.to };
+  if (prs.some(pr => ['OPEN', 'DRAFT'].includes(pr.state) && pr.kind && pr.kind !== 'undo')) return { state: 'in work' };
+  const merged = prs.filter(pr => pr.state === 'MERGED' && Number.isFinite(Date.parse(pr.merged_at || '')));
+  const claimers = new Set(merged.filter(pr => pr.kind && pr.kind !== 'undo').map(pr => pr.number));
+  const undoTimes = [
+    ...merged.filter(pr => pr.kind === 'undo' || (pr.reverts || []).some(number => claimers.has(number))).map(pr => Date.parse(pr.merged_at)),
+    ...records.filter(record => record.kind === 'undo').map(record => Date.parse(record.at)),
+  ].filter(Number.isFinite);
+  const undoAt = undoTimes.length ? Math.max(...undoTimes) : -Infinity;
+  const after = list => list.filter(item => Date.parse(item.merged_at || item.at) > undoAt);
+  const finishedByRecord = after(records).some(record => record.kind === 'done' && (!owner || record.owner));
+  const finishedByPr = !owner && after(merged).some(pr => pr.kind === 'done' && verdictAgrees(pr.verdict, id));
+  if (finishedByRecord || finishedByPr) return { state: 'done' };
+  if (after(merged).some(pr => pr.kind === 'done' || pr.kind === 'part')) return { state: 'in work' };
+  return { state: 'not started' };
+}
+
+// The record lines about a task's rows, per row id: Map<id, [{ at, owner, kind, to? }]>, from decision
+// trace entries (decision-history.cjs entriesFromComments). Only entries with a record ID count, so an
+// untagged comment that happens to hold a `Rows:` line changes nothing; `owner` is true when the record's
+// own first line names `OWNER-` (an owner decision or test result).
+function rowRecords(entries, task) {
+  const byRow = new Map();
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (!entry?.record) continue;
+    const owner = /\bOWNER-/.test(String(entry.text || '').split('\n').find(line => line.trim()) || '');
+    for (const line of rowsLines(entry.text)) {
+      const parsed = parseRowsLine(line, { record: true });
+      if (!parsed || parsed.none || (parsed.task !== null && parsed.task !== task)) continue;
+      for (const item of parsed.items) byRow.set(item.id, [...(byRow.get(item.id) || []), { at: entry.created_at, owner, kind: item.kind, ...(item.to ? { to: item.to } : {}) }]);
+    }
+  }
+  return byRow;
+}
+
+// The pull requests a PR body reverts with GitHub's own words (`Reverts #n` or `Reverts owner/repo#n`
+// for `repository`), as numbers.
+function revertsOf(body, repository = '') {
+  const own = String(repository).toLowerCase();
+  return [...String(body ?? '').matchAll(/^Reverts (?:([\w.-]+\/[\w.-]+))?#([1-9][0-9]*)\b/gim)]
+    .filter(match => !match[1] || match[1].toLowerCase() === own).map(match => Number(match[2]));
+}
+
+module.exports = Object.freeze({ parseRowsLine, rowsLines, namedTasks, prClaims, recordSettles, newestVerdict, verdictAgrees, rowState, rowRecords, revertsOf });
