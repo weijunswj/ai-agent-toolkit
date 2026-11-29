@@ -782,3 +782,17 @@ function routeSaysGate(text) {
   const gateRoute = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-gate-route.cjs'));
   return gateRoute.evaluate({ environment: {}, transcript: { brief: text, model: null, effort: null } }).gate !== null;
 }
+
+// Governance setup's fix task reaches the controller at its next turn end (#1592 DELTA-2 row C5): the
+// sweep stores SETUP_TASK_FILED on the parent, the attention cache carries it, and the owed list names
+// the task at once, with no four-hour wait. A plain CHILD_ADDED is not on the stale-work net at all.
+test('O-18 a task governance setup filed stops the controller\'s turn at once and names the task', t => {
+  const fx = fixture(t).controller().writeTranscript().net([
+    { id: 'aaaaaaaaaaaa', code: 'SETUP_TASK_FILED', issue: 43, state: 'new', changed_at: iso(NOW) },
+    { id: 'bbbbbbbbbbbb', code: 'CHILD_ADDED', issue: 44, state: 'new', changed_at: iso(NOW - 9 * HOUR) },
+  ]).desktop();
+  const first = fx.run();
+  assert.equal(first.outcome, 'BLOCK');
+  assert.match(first.output.reason, /Findings due \(1\):\n- SETUP_TASK_FILED on #43 \(aaaaaaaaaaaa\), new for 0 h\n/);
+  assert.doesNotMatch(first.output.reason, /#44/);
+});

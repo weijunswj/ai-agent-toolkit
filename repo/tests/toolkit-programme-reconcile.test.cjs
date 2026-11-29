@@ -1924,3 +1924,84 @@ test('a programming error while projecting a page is thrown, not held without a 
   pass.projectBody = () => { throw new TypeError('boom'); };
   assert.throws(() => pass.run(), /boom/);
 });
+
+// Governance setup's fix tasks under a parent a controller holds (#1592 DELTA-2 rows C3 and C4). The
+// failure this prevents: setup in a second chat filed a CI weakness task under the parent; the sweep
+// added it to the catalogue with CHILD_ADDED, which is not a stale-work net code, so the working
+// controller was never called out to place it, and a task a held setting waits on sat at the end of
+// the queue. Bodies are as toolkit-governance-weakness.cjs writes them, its markers on their own lines.
+const WEAKNESS = '<!-- toolkit-weakness:0123456789ab -->';
+const WAITS = '<!-- toolkit-weakness-waits:default-branch-protection -->';
+const weaknessBody = (...marks) => ['Toolkit\'s governance refresh found this weakness in the repository\'s own CI or files.', '', '## DONE WHEN', '', '- [ ] The fix is merged in a pull request.', '', ...marks, ''].join('\n');
+function refreshFixture() {
+  const github = new FakeGitHub({ repository: 'example.test/app', store: 'example.test/store' });
+  const binding = { schema: state.SCHEMA.binding, repository: github.repository, parent_issue: 1, record_prefix: 'TEST-', writer_prefix: 'TEST-',
+    store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, required_checks: ['validate'] };
+  const outcomes = [{ issue: 2, label: 'Task 2', class: 'COMMITTED', parent: 1, order: 1 }];
+  github.addIssue(1); github.addIssue(2, { parent: 1, body: '## DONE WHEN\n\n- [ ] Done.\n' });
+  let now = Date.parse('2026-11-29T10:00:00Z');
+  const clock = () => new Date(now).toISOString();
+  const store = new state.StateStore({ transport: github, store: binding.store, now: clock });
+  store.write('parent', 1, state.claimDocument(state.newParent({ repository: binding.repository, parentIssue: 1, outcomes }), { session: 'controller-c', prefix: 'TEST-' }, {}), { sha: null, previous: null });
+  const run = () => new state.Reconciler({ store, binding, writer: state.refreshWriter(store.read('parent', 1).doc), refreshFacts: true,
+    reader: new state.ProgrammeGraphReader({ transport: github, repository: binding.repository }),
+    mutator: new state.GitHubMutator({ transport: github, repository: binding.repository }), toolkitVersion: '3.55.1', now: clock }).run({ apply: true });
+  const open = code => (store.read('parent', 1).doc.attention || []).filter(entry => entry.code === code && ['new', 'acknowledged'].includes(entry.state));
+  return { github, store, run, open, now: () => now, later: ms => { now += ms; } };
+}
+
+test('a task governance setup files under a held parent is a net finding called out at once, not a quiet CHILD_ADDED', () => {
+  const f = refreshFixture();
+  f.github.addIssue(3, { parent: 1, title: 'CI: Required check "build" has no job', body: weaknessBody(WEAKNESS) });
+  f.github.addIssue(4, { parent: 1, title: 'An ordinary task someone filed by hand' });
+  const report = f.run();
+  assert.deepEqual(report.holds, []);
+  assert.ok(f.store.read('parent', 1).doc.outcomes.some(outcome => outcome.issue === 3), 'the sweep still adds it to the catalogue');
+  assert.deepEqual(f.open('SETUP_TASK_FILED').map(entry => entry.issue), [3]);
+  assert.deepEqual(f.open('CHILD_ADDED').map(entry => entry.issue), [4], 'an unmarked task keeps CHILD_ADDED');
+  // Called out to the controller the same turn: the net callout lists it with no four-hour wait.
+  const callout = state.netCallout(f.store.read('parent', 1).doc.attention, f.now());
+  assert.deepEqual(callout.entries.filter(entry => entry.code === 'SETUP_TASK_FILED').map(entry => [entry.ref, entry.hours]), [['#3', 0]]);
+  const text = state.findingText(f.open('SETUP_TASK_FILED')[0]);
+  assert.match(text, /^SETUP_TASK_FILED #3: Controller: governance setup filed this task and the sweep added it to the catalogue; confirm its place in the queue/);
+  assert.doesNotMatch(text, /first in the queue/, 'nothing waits on it, so it is not put first');
+  // Still open on the next pass, which no longer sees the add, until the controller answers it.
+  f.later(60 * 1000); assert.deepEqual(f.run().holds, []);
+  assert.deepEqual(f.open('SETUP_TASK_FILED').map(entry => [entry.issue, entry.state]), [[3, 'new']]);
+});
+
+test('a filed task that a held setting waits on says first in the queue', () => {
+  const f = refreshFixture();
+  f.github.addIssue(3, { parent: 1, title: 'CI: Required check "build" has no job', body: weaknessBody(WEAKNESS, WAITS) });
+  assert.deepEqual(f.run().holds, []);
+  const [entry] = f.open('SETUP_TASK_FILED');
+  assert.equal(entry.issue, 3);
+  assert.deepEqual(entry.diagnostics, { waits: 'default-branch-protection' });
+  assert.match(state.findingText(entry), /^SETUP_TASK_FILED #3: Controller: governance setup filed this task, and default-branch-protection waits on it: put it first in the queue \(priority P0\)/);
+});
+
+test('only an exact weakness marker line makes a setup task; look-alikes stay CHILD_ADDED', () => {
+  for (const body of [
+    'Mentions <!-- toolkit-weakness:0123456789ab --> inside a sentence.',
+    '<!-- toolkit-weakness:0123456789 -->',
+    '<!-- toolkit-weakness:0123456789AB -->',
+    ` ${WEAKNESS}`,
+    WAITS,
+  ]) {
+    const f = refreshFixture();
+    f.github.addIssue(3, { parent: 1, body });
+    assert.deepEqual(f.run().holds, []);
+    assert.deepEqual(f.open('SETUP_TASK_FILED'), [], body);
+    assert.deepEqual(f.open('CHILD_ADDED').map(entry => entry.issue), [3], body);
+  }
+  // A waits marker that is not one setting key is ignored; the task is still a setup task.
+  const f = refreshFixture();
+  f.github.addIssue(3, { parent: 1, body: weaknessBody(WEAKNESS, '<!-- toolkit-weakness-waits:Default Branch! -->') });
+  assert.deepEqual(f.run().holds, []);
+  assert.equal(f.open('SETUP_TASK_FILED')[0].diagnostics, undefined);
+  // A body saved from GitHub's web editor has CRLF line ends; the markers still read.
+  const web = refreshFixture();
+  web.github.addIssue(3, { parent: 1, body: weaknessBody(WEAKNESS, WAITS).replace(/\n/g, '\r\n') });
+  assert.deepEqual(web.run().holds, []);
+  assert.deepEqual(web.open('SETUP_TASK_FILED').map(entry => entry.diagnostics), [{ waits: 'default-branch-protection' }]);
+});

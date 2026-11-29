@@ -424,6 +424,10 @@ const FINDING_CODES = Object.freeze({
   CLOSED_WITHOUT_ACCEPTANCE: { source: 'reconcile', next_action: 'Controller: record G2 and UAT, or confirm the close' },
   CHILD_REOPENED: { source: 'reconcile', next_action: 'Controller: confirm the restored task lifecycle' },
   CHILD_ADDED: { source: 'reconcile', next_action: 'Controller: confirm the new task or move it in the catalogue' },
+  // In place of CHILD_ADDED for a task governance setup filed (setupTaskOf), so a controller that holds the parent
+  // hears of it at its next turn even when setup ran in another chat. Its diagnostics name a setting
+  // that waits on it: then findingText puts it first in the queue.
+  SETUP_TASK_FILED: { source: 'reconcile', net: true, callout_now: true, next_action: 'Controller: governance setup filed this task and the sweep added it to the catalogue; confirm its place in the queue, or move it' },
   PR_WITHOUT_TASK: { source: 'reconcile', next_action: 'Controller: link the PR to a task or dispose with a reason' },
   CLOSING_COMMENT_MISSING: { source: 'reconcile', next_action: 'The closing agent posts the story with closing-comment; facts alone leave it waiting' },
   MANAGED_BLOCK_BROKEN: { source: 'reconcile', next_action: 'Controller: repair the broken managed block in the issue body' },
@@ -708,7 +712,13 @@ function validateAttention(errors, attention) {
       check(errors, isObject(entry.diagnostics) && archiveTools().NOTE_REASONS.includes(entry.diagnostics.reason), `${at}.diagnostics must name a fixed Archive section reason`);
     }
     else if (entry.code === 'PASS_STOPPED') validatePassDiagnostics(errors, entry.diagnostics, `${at}.diagnostics`);
-    else check(errors, entry.diagnostics === undefined, `${at}.diagnostics belongs only to page findings or PASS_STOPPED`);
+    else if (entry.code === 'SETUP_TASK_FILED') {
+      if (entry.diagnostics !== undefined) {
+        checkShape(errors, entry.diagnostics, { all: ['waits'] }, `${at}.diagnostics`);
+        check(errors, isObject(entry.diagnostics) && SETTING_KEY.test(String(entry.diagnostics.waits)), `${at}.diagnostics.waits must be one setting key`);
+      }
+    }
+    else check(errors, entry.diagnostics === undefined, `${at}.diagnostics belongs only to page findings, PASS_STOPPED or SETUP_TASK_FILED`);
     check(errors, Boolean(known) && entry.source === known.source, `${at}.source must be the code's source`);
     check(errors, ISSUELESS_CODES.has(entry.code) ? entry.issue === null : isInt(entry.issue, 1), `${at}.issue must be an issue number${ISSUELESS_CODES.has(entry.code) ? ' or null' : ''}`);
     check(errors, HEAD_BOUND_CODES.has(entry.code) ? optional(entry.head, isSha) : entry.head === null, `${at}.head must be a full 40-character SHA for a head-bound code, otherwise null`);
@@ -728,7 +738,19 @@ function validateAttention(errors, attention) {
 // Codes the reconciler reports once, on the pass that first reads a journal; the next pass no longer
 // sees them although nobody acted. The reconcile pass keeps such a finding open (`hold`) until it is
 // answered or its condition is really gone (see Reconciler.oneTimeHolds).
-const ONE_TIME_CODES = new Set(['RETURN_CAPTURED', 'JOURNAL_ERROR', 'JOURNAL_INVALID', 'STALE_ASSIGNMENT', 'CHILD_REOPENED', 'CHILD_ADDED', 'ARCHIVE_COMMENT_UNTRUSTED']);
+const ONE_TIME_CODES = new Set(['RETURN_CAPTURED', 'JOURNAL_ERROR', 'JOURNAL_INVALID', 'STALE_ASSIGNMENT', 'CHILD_REOPENED', 'CHILD_ADDED', 'SETUP_TASK_FILED', 'ARCHIVE_COMMENT_UNTRUSTED']);
+
+// A task governance setup filed under the parent: its body holds the weakness marker
+// toolkit-governance-weakness.cjs writes, alone on its line, and optionally the setting that waits on
+// it. Only those exact lines count; a quoted or altered marker is an ordinary task (CHILD_ADDED).
+// The finding only calls the controller out: it changes no order, so a planted marker costs a callout.
+const SETTING_KEY = /^[a-z0-9][a-z0-9-]{0,59}$/;
+function setupTaskOf(issue) {
+  const body = String(issue?.body || '');
+  if (!isInt(issue?.number, 1) || !/^<!-- toolkit-weakness:[0-9a-f]{12} -->\r?$/m.test(body)) return null;
+  const waits = /^<!-- toolkit-weakness-waits:([^\s>]{1,60}) -->\r?$/m.exec(body)?.[1];
+  return { code: 'SETUP_TASK_FILED', issue: issue.number, ...(waits && SETTING_KEY.test(waits) ? { diagnostics: { waits } } : {}) };
+}
 
 // What a run saw, as findings: [{ code, issue, head? }]. Returns the next attention list, or the same
 // list (===) when nothing changes, so an unchanged run writes nothing. A run that was not complete
@@ -778,7 +800,7 @@ function foldAttention(current, { source, seen = [], complete, now, hold = [] })
     const issue = ISSUELESS_CODES.has(finding.code) ? null : finding.issue;
     if (!ISSUELESS_CODES.has(finding.code) && !isInt(issue, 1)) continue;
     add(finding.code, issue, HEAD_BOUND_CODES.has(finding.code) && isSha(finding.head) ? finding.head : null, typeof finding.since === 'string' ? finding.since : null,
-      [...PAGE_CODES, 'ARCHIVE_COMMENT_UNTRUSTED', 'ARCHIVE_SECTION_UNSAFE', 'PASS_STOPPED'].includes(finding.code) ? finding.diagnostics : null,
+      [...PAGE_CODES, 'ARCHIVE_COMMENT_UNTRUSTED', 'ARCHIVE_SECTION_UNSAFE', 'PASS_STOPPED', 'SETUP_TASK_FILED'].includes(finding.code) ? finding.diagnostics : null,
       KIND_CODES.has(finding.code) ? finding.kind : null);
   }
   // After this run's reports, so a fresh event reopens as itself, not as a missed promise.
@@ -976,6 +998,9 @@ function findingText(entry) {
   }
   if (entry.code === 'ARCHIVE_COMMENT_UNTRUSTED' && entry.diagnostics?.copy) {
     return `ARCHIVE_COMMENT_UNTRUSTED #${entry.issue}: a comment holding archived notes is ${entry.diagnostics.reason === 'missing' ? 'missing' : 'no longer as written'}; the notes are in the private store at page-copies/issue-${entry.issue}/${entry.diagnostics.copy}.md. Put them back on the page under \`## Archive\` for a fresh comment, or dispose of this finding`;
+  }
+  if (entry.code === 'SETUP_TASK_FILED' && entry.diagnostics?.waits) {
+    return `SETUP_TASK_FILED #${entry.issue}: Controller: governance setup filed this task, and ${entry.diagnostics.waits} waits on it: put it first in the queue (priority P0), then confirm it`;
   }
   const next = FINDING_CODES[entry.code]?.next_action || '';
   return `${entry.code}${refText(entry)}${entry.head ? ` at ${shortSha(entry.head)}` : ''}: ${entry.issue ? next.replace('issue-<n>', `issue-${entry.issue}`) : next}`;
@@ -7393,7 +7418,7 @@ class Reconciler {
         return Boolean(live && gate.returns?.some(item => !item.consumed && item.assignment === live));
       }
       if (entry.state !== 'new') return false;
-      if (['CHILD_REOPENED','CHILD_ADDED'].includes(entry.code)) return true;
+      if (['CHILD_REOPENED','CHILD_ADDED','SETUP_TASK_FILED'].includes(entry.code)) return true;
       return entry.code === 'STALE_ASSIGNMENT' || LIVE_GATE_STATES.includes(gate?.state);
     }).map(entry => entry.id);
   }
@@ -7418,7 +7443,7 @@ class Reconciler {
     }).map(entry=>entry.id) : [];
     // An unread open PR could be moving a task, so the work queue is held as it stands too.
     const unreadOpenPrHolds = observed.prGraph?.openComplete === false ? (parent.attention || []).filter(entry=>entry.code==='PR_UNTRACKED' || WORK_QUEUE_CODES.has(entry.code)).map(entry=>entry.id) : [];
-    const adoptionHolds = (observed.additions || []).map(outcome=>findingId('reconcile','CHILD_ADDED',outcome.issue));
+    const adoptionHolds = (observed.additions || []).flatMap(outcome=>['CHILD_ADDED','SETUP_TASK_FILED'].map(code=>findingId('reconcile',code,outcome.issue)));
     const stoppedHolds = openFindings(parent.attention).filter(entry => entry.code === 'PASS_STOPPED').map(entry => entry.id);
     const sweep = observed.sweep;
     // Only a sweep pass can tell that the sweep is no longer stuck.
@@ -7889,7 +7914,7 @@ class Reconciler {
               throw new ProgrammeError('GRAPH_FACT_STALE','Native membership changed after observation; refresh again.');
             }
             next.outcomes.push({...outcome,label:fresh.title,order:Math.max(0,...next.outcomes.map(entry=>entry.order))+1});
-            added.push({code:'CHILD_ADDED',issue:outcome.issue});
+            added.push(setupTaskOf(fresh) || {code:'CHILD_ADDED',issue:outcome.issue});
           }
           // The catalogue entry and its notice commit together. A stale or failed add can never
           // leave a notice for a task the refresh did not add.
