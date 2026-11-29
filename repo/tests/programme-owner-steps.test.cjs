@@ -99,3 +99,28 @@ test('a train merge head reads the train\'s bumped version, not the PR head\'s',
   const { transport } = versions({ [PR_HEAD]: '3.213.2', [MERGE]: '3.213.3' });
   assert.equal(ownerSteps({ parent, docs, versionAt: versionReader({ transport, repository: 'acme/app' }) })[0].needs, '3.213.3');
 });
+
+// F1: a test or close OK names the PR that merged at the owed head, never the next slice's PR the task
+// tracks once it opens (refresh moves the tracked PR to the newest one).
+const nextSlice = (child, history) => { child.prs = history; Object.assign(child.pr, { number: 1613, state: 'OPEN', head: PR_HEAD }); };
+
+test('1.8a the owed head is an earlier slice\'s merge: that slice\'s PR, not the open next slice', () => {
+  const closeFinding = { id: 'b'.repeat(12), code: 'OWNER_OK_CLOSE', issue: 902, state: 'acknowledged', head: MERGE, first_seen: '2026-11-29T00:00:00Z', changed_at: '2026-11-29T00:00:00Z' };
+  const history = [{ number: 1613, state: 'OPEN', merge_sha: null }, { number: 1612, state: 'MERGED', merge_sha: MERGE }, { number: 1500, state: 'MERGED', merge_sha: OTHER }];
+  const { parent, docs } = world({
+    901: child => { owed(child, 1612); agent(child, 'PASSED'); nextSlice(child, history); },
+    902: child => { owed(child, 1612); agent(child, 'PASSED'); nextSlice(child, history); },
+  }, [closeFinding]);
+  assert.deepEqual(ownerSteps({ parent, docs, versionAt: () => '3.213.3' }).map(entry => [entry.issue, entry.kind, entry.pr]),
+    [[901, 'uat', 1612], [902, 'close_ok', 1612]]);
+});
+
+test('1.8b no history entry merged at the owed head: the tracked PR when it is merged', () => {
+  const { parent, docs } = world({ 903: child => { owed(child, 1590); agent(child, 'PASSED'); child.prs = [{ number: 1500, state: 'MERGED', merge_sha: OTHER }]; } });
+  assert.equal(ownerSteps({ parent, docs, versionAt: () => '3.213.3' })[0].pr, 1590);
+});
+
+test('1.8c no history entry merged at the owed head and the tracked PR not merged: no PR named', () => {
+  const { parent, docs } = world({ 904: child => { owed(child, 1612); agent(child, 'PASSED'); nextSlice(child, [{ number: 1613, state: 'OPEN', merge_sha: null }]); } });
+  assert.deepEqual(ownerSteps({ parent, docs, versionAt: () => '3.213.3' }).map(entry => [entry.kind, entry.pr, entry.at_head]), [['uat', null, MERGE]]);
+});
