@@ -46,7 +46,7 @@ const READS = [
   // Step 2 (J7 to J10).
   ['store', 'use it', { value: 'use' }], ['store', '2A', { value: 'use' }], ['store', 'no store', { value: 'none' }], ['store', '2C', { value: 'none' }],
   ['store', `2B ${OWNER}/records`, { value: 'another', store: `${OWNER}/records` }], ['store', `${OWNER}/records`, { value: 'another', store: `${OWNER}/records` }],
-  ['store', `another ${OWNER}/records`, { value: 'another', store: `${OWNER}/records` }],
+  ['store', `another ${OWNER}/records`, { value: 'another', store: `${OWNER}/records` }], ['store', `Another ${OWNER}/records`, { value: 'another', store: `${OWNER}/records` }],
   ['store', '2B', /needs its name as owner\/name/], ['store', '2B not-a-repo', /not a repository name/], ['store', `2A ${OWNER}/records`, /not one of this step's answers/],
   ['store', '1A', /answers step 1, but this is step 2/], ['store', 'yes', /not one of this step's answers/],
   // Step 3 (J12, J13).
