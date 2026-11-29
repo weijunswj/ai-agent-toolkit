@@ -209,6 +209,73 @@ test('in governed work the matching Toolkit helpers are allowed and other launch
   assert.match(reason(forced), /CLAUDE_CODE_SUBAGENT_MODEL/);
 });
 
+// S0 of #1466 (owner pick 1A): a session whose brief declares a gate is a gate run with no launcher
+// marker, in a governed repository. One row per closure-matrix cell of the plan's S0 column, plus the
+// briefs that declare nothing and briefs that cannot be read (they never make a gate run).
+test('a brief-declared gate is a gate run: not-cheaper launches are refused, G2 and design challenge launch nothing; other briefs are unchanged', t => {
+  const f = fixture(t);
+  let n = 0;
+  const lead = (first, { model = 'claude-opus-5-5', effort = 'high' } = {}) => {
+    const file = path.join(f.dir, `brief-${n += 1}.jsonl`);
+    const entries = first === null ? [] : [{ type: 'user', message: { role: 'user', content: first } }];
+    entries.push({ type: 'assistant', message: { model, content: [{ type: 'tool_use', id: 't', name: 'Skill', input: { skill: 'agent-cost-control' } }] }, effort });
+    fs.writeFileSync(file, entries.map(entry => JSON.stringify(entry)).join('\n') + '\n');
+    return file;
+  };
+  const G0 = 'Gate: G0\nRoute: owner-claude DISCOVERY opus-5.5/high\n\nPlan it.';
+  const G1 = 'Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\n\nBuild it.';
+  const G2 = 'Gate: G2\nRoute: owner-claude opus opus-5.5/xhigh\n\nReview it.';
+  const DC = 'Gate: design challenge\nRoute: owner-claude DESIGN_CHALLENGE opus-5.5/xhigh\n\nChallenge it.';
+  const RELAY = '<relay reason="spawn" from="controller"><note>Gate: G1\n\nBuild it.</note></relay>';
+  const inherit = { subagent_type: 'general-purpose' };
+  const cheaper = { subagent_type: 'general-purpose', model: 'haiku', effort: 'xhigh' };
+  const decide = (transcript_path, input, { cwd = f.repo, env = f.open } = {}) => hook.decision({ tool_name: 'Agent', hook_event_name: 'PreToolUse', cwd, transcript_path, ...input },
+    { root: f.controlRoot, environment: env, helper_policy: { toolkitRoot: ROOT } });
+  const decisionOf = output => output?.hookSpecificOutput?.permissionDecision || 'allow';
+  const xhigh = { effort: 'xhigh' };
+  const cases = [
+    // [label, transcript, input, expected decision, reason pattern, options]
+    ['G0 brief, inherited model', lead(G0), { tool_input: inherit }, 'deny', GATE_REFUSED],
+    ['G0 brief, same route', lead(G0), { tool_input: { model: 'opus', effort: 'high' } }, 'deny', GATE_REFUSED],
+    ['G0 brief, max effort', lead(G0), { tool_input: { model: 'haiku', effort: 'max' } }, 'deny', /in a gate run no helper runs at max effort/],
+    ['G0 brief, fork', lead(G0), { tool_input: { subagent_type: 'fork' } }, 'deny', /^Toolkit: /],
+    ['G1 brief, strictly cheaper', lead(G1), { tool_input: cheaper }, 'allow'],
+    ['G1 brief via Task, strictly cheaper', lead(G1), { tool_name: 'Task', tool_input: cheaper }, 'allow'],
+    ['G1 brief, unknown agent', lead(G1), { tool_input: { subagent_type: 'some-plugin:reviewer' } }, 'deny', GATE_REFUSED],
+    ['G1 brief, helper caller', lead(G1), { agent_id: 'a1', tool_input: cheaper }, 'deny', /a helper cannot launch another agent/],
+    ['G1 brief, unreadable launch', lead(G1), { tool_name: '', tool_input: cheaper }, 'deny', /could not read this agent launch/],
+    ['G1 Projects spawn relay without a Route line', lead(RELAY), { tool_input: inherit }, 'deny', GATE_REFUSED],
+    ['G2 brief, cheaper launch', lead(G2, xhigh), { tool_input: cheaper }, 'deny', /G2 review sessions launch no helpers/],
+    ['design challenge brief, cheaper launch', lead(DC, xhigh), { tool_input: cheaper }, 'deny', /design challenge sessions launch no helpers/],
+    ['launcher G1 with a G2 brief', lead(G2, xhigh), { tool_input: cheaper }, 'deny', /G2 review sessions launch no helpers/, { env: f.environment }],
+    // Briefs that declare no gate: the outside-gate cost check decides, unchanged.
+    ['Route line with no Gate line', lead('Route: owner-claude BUILDER opus-5.5/high\n\nBuild it.'), { tool_input: inherit }, 'ask', NOT_CHEAPER],
+    ['Gate line without a Route line', lead('Gate: G1\n\nBuild it.'), { tool_input: inherit }, 'ask', NOT_CHEAPER],
+    ['Gate line naming no gate', lead('Gate: please check\nRoute: owner-claude BUILDER opus-5.5/high'), { tool_input: inherit }, 'ask', NOT_CHEAPER],
+    ['Gate: none', lead('Gate: none\nRoute: owner-claude BUILDER opus-5.5/high'), { tool_input: inherit }, 'ask', NOT_CHEAPER],
+    ['no brief at all', lead(null), { tool_input: inherit }, 'ask', NOT_CHEAPER],
+    ['no brief, cheaper launch', lead(null), { tool_input: cheaper }, 'allow'],
+    ['G1 brief outside a governed repository', lead(G1), { tool_input: inherit }, 'ask', NOT_CHEAPER, { cwd: f.plain }],
+    ['G1 brief outside a governed repository, unreadable launch', lead(G1), { tool_name: '', tool_input: cheaper }, 'allow', null, { cwd: f.plain }],
+  ];
+  for (const [label, transcript, input, expected, pattern, options] of cases) {
+    const output = decide(transcript, input, options);
+    assert.equal(decisionOf(output), expected, `${label}: ${JSON.stringify(output)}`);
+    if (pattern) assert.match(reason(output), pattern, label);
+  }
+  // A brief that cannot be read declares nothing (A5): the governed repository decides exactly as a
+  // folder Toolkit does not govern, through the outside-gate cost check, never the gate refusal.
+  const binary = path.join(f.dir, 'binary.jsonl');
+  fs.writeFileSync(binary, Buffer.from([0, 255, 254, 10, 123, 10]));
+  for (const [label, transcript] of [['a folder', f.dir], ['a missing file', path.join(f.dir, 'missing.jsonl')], ['not text', binary], ['not a string', 42], ['empty', '']]) {
+    for (const input of [{ tool_input: inherit }, { tool_input: cheaper }]) {
+      const governed = decide(transcript, input);
+      assert.deepEqual(governed, decide(transcript, input, { cwd: f.plain }), `transcript path is ${label}: ${JSON.stringify(input)}`);
+      if (governed.hookSpecificOutput) assert.doesNotMatch(reason(governed), /gate run|launch no helpers/, `transcript path is ${label}`);
+    }
+  }
+});
+
 test('environment variables that would change the helper model or effort are refused; harmless values pass', t => {
   const f = fixture(t);
   const launch = env => f.decide({ tool_input: { subagent_type: 'toolkit-g0-helper', prompt: 'y' } }, { ...f.environment, ...env });

@@ -133,6 +133,7 @@ class ClaudeNamedHelperPolicy {
     // main session started with --agent, which is the lead, not a helper.
     if (input.agent_id) return deny('a helper cannot launch another agent. Only the main session launches helpers.');
     if (governance.gate_role === 'G2') return deny('G2 review sessions launch no helpers; do the review in this session.');
+    if (governance.gate_role === 'DESIGN_CHALLENGE') return deny('design challenge sessions launch no helpers; do the challenge in this session.');
     const args = input.tool_input && typeof input.tool_input === 'object' && !Array.isArray(input.tool_input) ? input.tool_input : {};
     const requested = args.subagent_type;
     // Own keys only: inherited names such as `constructor` or `__proto__` are not helpers.
