@@ -14,7 +14,10 @@
 // fields with an optional leading `CRON_TZ=<zone>`; each field takes `*`, numbers, ranges, lists and
 // steps. A run UTC is a stamp name (YYYYMMDDTHHMMSSZ) or an ISO time. `own_run` is the checking run's
 // own time, given only on its own task's entry and never as a stamp: it covers only the fire it
-// answers, as a stamp does, so the checking task still sees its own earlier missed fires.
+// answers, as a stamp does, so the checking task still sees its own earlier missed fires. The hourly
+// nudge is a ping that stamps its run before the check runs, so its own stamp is often listed too:
+// when a listed stamp answers the same fire as `own_run` (the newest fire at or before each), that is
+// the same run, counted once, whatever time `own_run` gives.
 // `receipts` maps each <run UTC> that has a .relayed or .done file in the folder to
 // { "relayed"?: <its text>, "done"?: <its text> } (a key left out: no such file). Receipt keys are stamp
 // names; an ISO <run UTC> is matched by the stamp name of its whole UTC second, the name its files carry.
@@ -26,9 +29,11 @@
 // answers the fire it was for. A missed run is printed until a check that printed it is finished: a
 // fire more than 20 minutes older than the checking task's newest earlier run with a `.done` receipt
 // was in that run's report, which the coordinator finished, so it is counted as "missed earlier" and
-// not listed again. A missed run says "fired, no stamp" when the trigger fired at or after it, else
-// "not fired". A stopped task is skipped. Hours the cron never fires (an hourly task's night) are
-// never missed.
+// not listed again. That holds only for a task that check covered, shown by a `.done` receipt on one
+// of the task's own stamps at or before it; any other task (stopped then resumed, added to the
+// SCHEDULED TASKS line later, or held as unknown then) keeps its fires listed. A missed run says
+// "fired, no stamp" when the trigger fired at or after it, else "not fired". A stopped task is
+// skipped. Hours the cron never fires (an hourly task's night) are never missed.
 // With `receipts`, each stamp is also checked: RUN PENDING when it is over 15 minutes old with no
 // .relayed, or has no .done once the task's next fire after it has passed; RECEIPT BROKEN for a .done
 // without .relayed or an empty receipt; RECEIPT ORPHAN for receipts with no stamp. Each task and
@@ -183,22 +188,28 @@ function check(input) {
   const tasks = input.tasks.map(readTask);
   const missed = [];
   let earlier = 0;
+  const done = (task, index) => Boolean(task.receipts?.get(task.stampNames[index])?.done?.trim());
   // A fire already overdue when the checking task's newest finished run (its `.done` written once
   // every line of that report was acted on) checked, was listed there; it is not listed again.
   const reported = Math.max(-Infinity, ...tasks.filter(entry => entry.ownRun !== null && entry.receipts !== null)
-    .flatMap(entry => entry.stamps.filter((stamp, index) => stamp < entry.ownRun && entry.receipts.get(entry.stampNames[index])?.done?.trim())));
+    .flatMap(entry => entry.stamps.filter((stamp, index) => stamp < entry.ownRun && done(entry, index))));
   for (const task of tasks.filter(entry => !entry.stopped)) {
-    // One scan of the window. Oldest first, each stamp (and the checking run's own time) answers the
-    // newest fire at or before it that is still unanswered, so a fire between two stamps with no
-    // stamp of its own is missed, and a late or catch-up run still answers its own fire.
+    // One scan of the window. Oldest first, each stamp (and the checking run's own time, unless a
+    // listed stamp is in its fire) answers the newest fire at or before it that is still unanswered, so a fire
+    // between two stamps with no stamp of its own is missed, and a late or catch-up run still answers
+    // its own fire.
     const fires = fireTimes(task.cron, Math.max(task.created, now - LOOKBACK_HOURS * 60 * MINUTE), now);
     const answered = new Set();
-    for (const run of [...task.stamps, ...(task.ownRun === null ? [] : [task.ownRun])].sort((a, b) => a - b)) {
+    const fireOf = run => fires.findLast(at => at <= run);
+    const own = task.ownRun === null || task.stamps.some(stamp => fireOf(stamp) === fireOf(task.ownRun)) ? [] : [task.ownRun];
+    for (const run of [...task.stamps, ...own].sort((a, b) => a - b)) {
       const fire = fires.findLast(at => at <= run && !answered.has(at));
       if (fire !== undefined) answered.add(fire);
     }
+    // The finished check covered this task only if the coordinator had finished one of its runs by then.
+    const covered = task.stamps.some((stamp, index) => stamp <= reported && done(task, index));
     for (const at of fires.filter(fire => fire < now - GRACE_MINUTES * MINUTE && !answered.has(fire))) {
-      if (at < reported - GRACE_MINUTES * MINUTE) { earlier += 1; continue; }
+      if (covered && at < reported - GRACE_MINUTES * MINUTE) { earlier += 1; continue; }
       missed.push({ task: task.name, at: minuteText(at), why: task.lastFired !== null && task.lastFired >= at ? 'fired, no stamp' : 'not fired' });
     }
   }

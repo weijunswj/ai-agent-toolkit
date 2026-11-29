@@ -466,6 +466,7 @@ const FINDING_CODES = Object.freeze({
   CHILD_NO_NEAREST: { source: 'reconcile', net: true, next_action: 'Controller: this task opened in the last 7 days with no `Nearest child:` line. Check it duplicates no open task: add the line naming the closest open task and why it does not fit, put a duplicate in your next ask to the owner to fold, or dispose with the reason it is a new area' },
   POLISH_CAP: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: the polish task is full (8 rows) or over its cap (more rows, or more than one polish task open): ship it as one PR and open a fresh one, or move rows out until it is under the cap and only one polish task is open' },
   ROWS_UNTICKED: { source: 'reconcile', net: true, next_action: 'Controller: a PR on this task merged, but none of its DONE WHEN or ROWS checkbox rows is ticked: tick each row a merged PR delivered, so the done-when read counts them' },
+  CLOSED_ROWS_UNTICKED: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: this task closed as completed with a DONE WHEN or ROWS checkbox row unticked: tick each row its merged PRs delivered, tick a row moved to another task with where it went (moved to #n), or reopen the task for the rest. It resolves once every row is ticked' },
   DONE_WHEN_ROWS_MISSING: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: this open task page has no DONE WHEN checkbox rows, so the programme graph shows no Progress count for it. Plain or numbered rows: convert them with the done-when-rows command, --issue <n> --apply (dry run first, without --apply). No DONE WHEN, or no list rows: write the rows the task must meet as `- [ ]` checkboxes under a `## DONE WHEN` heading. It resolves once the page has one' },
   // One per finished gate assignment (kind = its assignment ID) whose host session is still open.
   CLOSE_DUE: { source: 'reconcile', net: true, no_dispose: true, ack_max_hours: 72, next_action: 'Controller: check the gate\'s report is in the evidence store, archive its session with its host\'s archive action (HOST-CONTRACT 10; never your own session), then run gate-session --issue <n> --assignment <id> --closed; or acknowledge it with why it stays open' },
@@ -6528,6 +6529,11 @@ class Reconciler {
   //   POLISH_CAP       an open task titled `Polish...` with POLISH_CAP rows or more, or any open one while
   //                    two or more are open;
   //   ROWS_UNTICKED    an open task with a merged PR and DONE WHEN or ROWS checkbox rows, none ticked;
+  //   CLOSED_ROWS_UNTICKED a task closed as completed with any DONE WHEN or ROWS checkbox row unticked
+  //                    (rowTicks). GitHub closes a task on any `Closes` merge (the Merge button, task
+  //                    auto-merge, a train, a cloud thread) and anyone can close one by hand, so no
+  //                    close path can refuse every such close; the sweep reads every task page however
+  //                    it closed. A row moved to another task is ticked with where it went;
   //   DONE_WHEN_ROWS_MISSING an open task with no checkbox row under DONE WHEN (rowTicks), so the graph
   //                    shows no Progress count: no DONE WHEN, plain or numbered rows, or none at all.
   // A task the pass did not read is left as it stands (the attention fold holds its findings).
@@ -6535,8 +6541,14 @@ class Reconciler {
     const rows = childRows();
     const now = Date.parse(this.now());
     const inScope = number => !(only && number !== only) && !(this.scope && !this.scope.has(number));
-    const open = parent.outcomes.map(outcome => ({ outcome, issue: observed.issues.get(outcome.issue), doc: docs.get(outcome.issue) }))
-      .filter(row => row.issue && !row.issue.is_pull_request && row.issue.state === 'open');
+    const read = parent.outcomes.map(outcome => ({ outcome, issue: observed.issues.get(outcome.issue), doc: docs.get(outcome.issue) }))
+      .filter(row => row.issue && !row.issue.is_pull_request);
+    for (const { outcome, issue } of read) {
+      if (!inScope(outcome.issue) || issue.state !== 'closed' || String(issue.state_reason || '').toLowerCase() !== 'completed') continue;
+      const ticks = rows.rowTicks(issue.body);
+      if (ticks.unticked) findings.push({ code: 'CLOSED_ROWS_UNTICKED', issue: outcome.issue, detail: `closed as completed with ${ticks.unticked} of ${ticks.ticked + ticks.unticked} DONE WHEN or ROWS checkbox row(s) unticked` });
+    }
+    const open = read.filter(row => row.issue.state === 'open');
     const waits = new Map(ownerWaits(parent, docs).map(wait => [wait.issue, wait]));
     const polish = open.filter(row => /^Polish\b/i.test(row.issue.title || ''));
     for (const { outcome, issue, doc } of open) {
