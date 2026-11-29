@@ -274,7 +274,7 @@ class CodexDocLimit {
   //   ineffective Toolkit's markers are there but 65536 is not what Codex reads
   //   broken      Toolkit's markers are damaged
   //   not-utf8    not UTF-8 text
-  //   unverified  no Python 3.11+ with tomllib to read config.toml
+  //   unverified  no Python 3.11+ with tomllib to read config.toml, or Python ran out of time reading it
   // limit: the value Codex uses at the top level, when known.
   assess() {
     const { doc, line, shape, ...result } = this.#inspect();
