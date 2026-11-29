@@ -198,7 +198,7 @@ class CodexFeeder {
   #document(bytes) {
     if (!bytes.length) return {};
     const parsed = this.#parse(bytes);
-    if (!parsed.ok) throw new FeederError(parsed.kind === 'parser-unavailable' ? `${pythonUnavailableReason(parsed, 'to read the Codex config safely')}.` :'The Codex config is not valid TOML.');
+    if (!parsed.ok) throw new FeederError(parsed.kind === 'parser-unavailable' ? `${pythonUnavailableReason(parsed, 'to read the Codex config safely')}.` : 'The Codex config is not valid TOML.');
     return plainToml(parsed.doc) || {};
   }
 

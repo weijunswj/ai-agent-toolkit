@@ -408,9 +408,9 @@ const EDIT_STATUS_BLOCK = Object.freeze([EDIT_FRAME, `${EDIT_STATUS_START} nothi
 
 // The instruction lines every earlier release that wrote the .env edit file (3.29.1 to 3.213) put
 // above the status line, by their fixed beginnings. A tab open across the update still holds them, so
-// they are dropped, never adopted as the owner's comments. Older releases' .txt edit files are
-// never applied, only wiped, so their lines need no entry. One-time clean-up: remove this list once no computer
-// can still hold such a tab (an open edit closes 30 minutes after its last save).
+// they are dropped, never adopted as the owner's comments. Older releases' .txt edit files are never
+// applied, only wiped, so their lines need no entry. One-time clean-up: remove this list once no
+// computer can still hold such a tab (an open edit closes 30 minutes after its last save).
 const OLD_HEADER_STARTS = Object.freeze([
   '# Toolkit env: your keys',
   '# While this tab is open',
