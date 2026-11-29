@@ -556,12 +556,12 @@ function renderSummary(facts, { held = false } = {}) {
 
 // A change the owner asked for in words after the summary: { governance: 'off' } | { taskAutoMerge }
 // | { changeStore: true } | { cleanCopies: true } | { convertRows: true } | { update: 'yes' | 'no' }
-// | { fix: 'yes' | 'no' }, or a GuidedAnswerError. `copies`, `rows`, `update` and `fix` say whether the
+// | { fix: 'yes' | 'no' }, or an AnswerError. `copies`, `rows`, `update` and `fix` say whether the
 // summary offers the cleanup, the DONE WHEN backfill, the programme file update and the settings fix.
 // Their questions are numbered as questionNumbers numbers them; with two open, an answer names its
 // number, one at a time.
 function parseChange(text, { copies = false, rows = false, update = false, fix = false } = {}) {
-  const { GuidedAnswerError } = require('./toolkit-governance-guided.cjs');
+  const { AnswerError } = require('./toolkit-governance-journey.cjs');
   const lower = String(text || '').trim().replace(/[.!]+$/, '').toLowerCase().replace(/\s+/g, ' ');
   if (/^(?:turn (?:it )?off governance|turn governance off|governance off)$/.test(lower)) return { governance: 'off' };
   const merge = /^(?:turn )?(?:task )?auto[ -]?merge(?: with merge trains?)? ?(?:=|:)? ?(on|off|yes|no)$/.exec(lower) || /^turn (on|off) (?:task )?auto[ -]?merge$/.exec(lower);
@@ -577,7 +577,7 @@ function parseChange(text, { copies = false, rows = false, update = false, fix =
   if (update && /^(?:update|bring) (?:the )?programme file(?: up to date)?$/.test(lower)) return { update: 'yes' };
   if (fix && /^fix (?:the )?(?:drifted )?(?:github )?settings$/.test(lower)) return { fix: 'yes' };
   const asked = questions.length === 2 ? ', or answer question 1 or 2 with A or B, one at a time (for example 2A)' : questions.length ? ', or answer question 1 with A or B' : '';
-  throw new GuidedAnswerError(`This was not read as a change: "${String(text || '').trim()}". Say turn off governance, task auto-merge on or off, or change store${asked}.`);
+  throw new AnswerError(`This was not read as a change: "${String(text || '').trim()}". Say turn off governance, task auto-merge on or off, or change store${asked}.`);
 }
 
 module.exports = Object.freeze({ DOES, FILES_TASKS, WHERE, branchRequiredChecks, summaryParts, finishRows, fixResultLines, mergedFiles, mergedOwnChecks, parseChange, programmeUpdate, programmeUpdateText, questionNumbers, renderSummary, renderTable, settingsRows, summaryRows, updateWords, withTasks });

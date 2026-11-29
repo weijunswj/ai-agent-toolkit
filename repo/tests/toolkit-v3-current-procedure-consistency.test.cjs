@@ -366,16 +366,17 @@ test('the setup skill carries the agent note for other stores, and nothing the o
   for (const phrase of ['private', 'read back', 'sole copy', 'one writer at a time', 'programme records stay in the GitHub store']) {
     assert.ok(section.includes(phrase), `the agent note says "${phrase}"`);
   }
-  // The owner-facing texts: the session-start question, the guided setup and How To Use name only the GitHub store.
-  const guided = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governance-guided.cjs'));
-  const state = { state: 'UNDECIDED', repository: 'example-owner/example-repo' };
-  const bankText = guided.renderGuided(guided.guidedQuestions({ state, store: { repository: 'example-owner/TRANSPORT-example-repo', path: 'state/example-owner/example-repo/', exists: false } }), { state });
+  // The owner-facing texts: the session-start question, the setup steps (one card each) and How To Use name only the GitHub store.
+  const journey = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governance-journey.cjs'));
+  const facts = { slug: 'example-owner/example-repo', store: { repository: 'example-owner/TRANSPORT-example-repo', folder: 'state/example-owner/example-repo/', exists: false } };
+  const bankText = [journey.STEP.governance, journey.STEP.store, journey.STEP['auto-merge']].flatMap(step => journey.cardLines(step, facts)).join('\n');
   const gateText = read('repo/scripts/toolkit-governance-gate.cjs');
   const card = /const QUESTION = \[[\s\S]*?\];/.exec(gateText)[0];
   // How To Use keeps its table of refused store kinds; it never carries the agent note's setup steps.
   for (const [name, text] of [['bank', bankText], ['card', card], ['How To Use', read('repo/docs/HOW-TO-USE.md')]]) {
     assert.doesNotMatch(text, /host's own tools|Agent note|Set the other store up/i, `${name} gives no setup advice for a non-GitHub store`);
   }
-  for (const [name, text] of [['bank', bankText], ['card', card]]) assert.doesNotMatch(text, /folder|drive|onedrive/i, `${name} offers no folder or drive store`);
+  // The one folder named is the store's own path inside its GitHub repository, never a folder or drive store.
+  for (const [name, text] of [['bank', bankText], ['card', card]]) assert.doesNotMatch(text.replace(/folder state\/\S+/g, ''), /folder|drive|onedrive/i, `${name} offers no folder or drive store`);
   assert.match(card, /TRANSPORT-<repository name> store on GitHub, found or created/, 'the card names the store');
 });

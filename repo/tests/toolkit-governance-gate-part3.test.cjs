@@ -167,7 +167,7 @@ test('nothing is held: the first message of a run carries the question once, and
     `${QUESTION_LINE} Records and evidence would go to this repository's own private TRANSPORT-example-repo store on GitHub, found or created. Nothing waits on your answer, and Toolkit asks again next session.`,
     '',
     '**1. Question: Turn on GitHub governance (issues, records, evidence store) for this repository?**',
-    '   - **A. Yes (my pick):** Two more short questions follow (evidence store, task auto-merge), then Toolkit sets everything up.',
+    '   - **A. Yes (my pick):** Setup goes on one step at a time: the evidence store, task auto-merge, then the setup pull request for you to merge.',
     '   - **B. Later:** Nothing changes; Toolkit asks again next session.',
     '   - **C. No:** Toolkit prepares a pull request that records governance off; the coding rules still apply.',
   ]);

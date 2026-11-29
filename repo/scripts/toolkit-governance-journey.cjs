@@ -1,0 +1,264 @@
+'use strict';
+
+// Governance setup, one step at a time. `toolkit governance` in a repository that is not governed
+// shows only the step that is not done yet, as "Step N of 7: <name>" with at most three lines: what
+// the step is, the one thing the owner does (or "Running"), and, once it reads back, its done line.
+// The next step starts only after this one is done. The failure this prevents: setup printed every
+// question at once, read "2A 2A 3A" (an answer that never answered the first question) as a yes, and
+// made a store, a parent issue and a pull request the owner had to close.
+//
+//   1. GitHub governance        yes / later / no (where it is off already: yes / no)
+//   2. Evidence store           use it / another repository (owner/name) / no store
+//   3. Task auto-merge          yes / no
+//   4. Setup pull request       Toolkit makes it with the answers above; the owner approves its merge
+//   5. Protection and security  runs on its own after the merge
+//   6. Toolkit permissions      one command the owner runs
+//   7. Governance App           one command the owner runs; setup ends when the parent is drawn
+//
+// Each card step reads its answer with its own default-deny reader: only that step's choices, their
+// letters, or the step's own number and letter (such as 1A at step 1). Anything else, an answer to
+// another step or to several steps included, is refused with nothing written and the same step asked
+// again. The answers given so far are kept per repository on this computer (JourneyRecords), so a
+// step that stops never asks the earlier ones again.
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+
+const { userStateDirectory } = require('./toolkit-user-state.cjs');
+
+const STEPS = Object.freeze([
+  Object.freeze({ number: 1, key: 'governance', title: 'GitHub governance' }),
+  Object.freeze({ number: 2, key: 'store', title: 'Evidence store' }),
+  Object.freeze({ number: 3, key: 'auto-merge', title: 'Task auto-merge with merge train' }),
+  Object.freeze({ number: 4, key: 'pull-request', title: 'Setup pull request' }),
+  Object.freeze({ number: 5, key: 'protection', title: 'Protection and security' }),
+  Object.freeze({ number: 6, key: 'permissions', title: 'Toolkit permissions' }),
+  Object.freeze({ number: 7, key: 'app', title: 'Governance App' }),
+]);
+const TOTAL = STEPS.length;
+const STEP = Object.freeze(Object.fromEntries(STEPS.map(step => [step.key, step])));
+const STORE_NAME = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
+// An answer is a few words: anything longer is not one, and is never scanned.
+const MAX_ANSWER = 200;
+const LETTERS = 'ABC';
+
+class AnswerError extends Error {
+  constructor(message) {
+    super(message);
+    this.name = 'AnswerError';
+    this.code = 'ANSWER_UNREAD';
+  }
+}
+
+function heading(step) { return `**Step ${step.number} of ${TOTAL}: ${step.title}**`; }
+
+// The choices a card step offers, in the order shown (A, B, C). `disabled` is governance already off
+// on the default branch, where step 1 asks whether to turn it back on.
+function choices(key, { disabled = false } = {}) {
+  if (key === 'governance') {
+    return disabled
+      ? [{ value: 'yes', label: 'Yes', words: ['yes', 'y', 'turn it back on', 'turn it on'] }, { value: 'no', label: 'No', words: ['no', 'n', 'keep it off'] }]
+      : [{ value: 'yes', label: 'Yes', words: ['yes', 'y'] }, { value: 'later', label: 'Later', words: ['later', 'not now'] }, { value: 'no', label: 'No', words: ['no', 'n'] }];
+  }
+  if (key === 'store') {
+    return [{ value: 'use', label: 'Use it', words: ['use it', 'use'] }, { value: 'another', label: 'Another repository (type owner/name)', words: [] }, { value: 'none', label: 'No store (governance stays off)', words: ['no store', 'none'] }];
+  }
+  if (key === 'auto-merge') return [{ value: 'on', label: 'Yes', words: ['yes', 'y', 'on'] }, { value: 'off', label: 'No', words: ['no', 'n', 'off'] }];
+  // Asked only when setup resumes at step 4 (the answer to step 3 makes the pull request at once).
+  if (key === 'pull-request') return [{ value: 'yes', label: 'Yes', words: ['yes', 'y'] }, { value: 'no', label: 'Not now', words: ['no', 'n', 'not now', 'later'] }];
+  return [];
+}
+
+function choiceLine(question, list) {
+  return `${question} ${list.map((choice, index) => `${LETTERS[index]}. ${choice.label}`).join(', ')}.`;
+}
+
+// The owner's answer to one card step: { value, store? }. `step` is the step shown now. Only that
+// step's choices count: its plain words, its letters (A to C, as many as it offers) or its own number
+// and letter (1A at step 1). Another repository needs its owner/name, after the letter or alone.
+function parseStep(step, text, { disabled = false } = {}) {
+  const list = choices(step.key, { disabled });
+  if (!list.length) throw new AnswerError(`Step ${step.number} takes no answer.`);
+  const said = String(text ?? '');
+  if (said.length > MAX_ANSWER) throw new AnswerError('The answer is too long to be read as one.');
+  const body = said.trim().replace(/[.!]+$/, '').trim();
+  if (!body) throw new AnswerError('The answer is empty.');
+  // Plain characters only: a look-alike letter or an invisible character is not an answer.
+  if (!/^[\x20-\x7e]+$/.test(body)) throw new AnswerError(`"${body.slice(0, 40)}" is not one of this step's answers.`);
+  const lower = body.toLowerCase().replace(/\s+/g, ' ');
+  const offered = `Step ${step.number} takes ${list.map((choice, index) => `${LETTERS[index]} (${choice.label.replace(/ \(.*\)$/, '')})`).join(', ')}.`;
+  for (const choice of list) if (choice.words.includes(lower)) return { value: choice.value };
+  // A letter, with or without this step's number in front: 1A, 1 A, A; another store after it.
+  const lettered = /^(?:(\d)\s*)?([a-z])(?:\s+(\S+))?$/.exec(lower);
+  if (lettered) {
+    if (lettered[1] !== undefined && Number(lettered[1]) !== step.number) throw new AnswerError(`"${body}" answers step ${lettered[1]}, but this is step ${step.number}. ${offered}`);
+    const choice = list[LETTERS.toLowerCase().indexOf(lettered[2])];
+    if (!choice) throw new AnswerError(`"${body}" is not one of this step's answers. ${offered}`);
+    if (lettered[3] !== undefined) {
+      // One answer per step: only "Another repository" takes a word after its letter, the store.
+      if (choice.value !== 'another') throw new AnswerError(`"${body}" is not one of this step's answers. ${offered}`);
+      return storeAnswer(body.split(/\s+/).pop(), step);
+    }
+    if (choice.value === 'another') throw new AnswerError('"Another repository" needs its name as owner/name, such as you/TRANSPORT-project.');
+    return { value: choice.value };
+  }
+  if (step.key === 'store') {
+    const named = /^(?:another(?: repository)?:? |use |store:? )?([^\s]+)$/.exec(body);
+    if (named && STORE_NAME.test(named[1])) return storeAnswer(named[1], step);
+  }
+  throw new AnswerError(`"${body.slice(0, 60)}" is not one of this step's answers. ${offered}`);
+}
+
+function storeAnswer(name, step) {
+  if (!STORE_NAME.test(name)) throw new AnswerError(`"${name}" is not a repository name; step ${step.number} needs owner/name, such as you/TRANSPORT-project.`);
+  return { value: 'another', store: name };
+}
+
+// The lines one card step shows: heading, what it is, the question (at most three lines in all).
+// `facts`: { slug, disabled, store: { repository, folder, exists } | null, publicRepo }.
+function cardLines(step, facts = {}) {
+  const slug = facts.slug || 'this repository';
+  if (step.key === 'governance') {
+    return facts.disabled
+      ? [heading(step), `Governance is off for ${slug}. Turning it back on is one setup pull request that applies only after you merge it.`, choiceLine('Turn it back on?', choices('governance', { disabled: true }))]
+      : [heading(step), `Toolkit keeps tasks, decisions and review evidence for ${slug} on GitHub, the same on every computer.`, choiceLine('Turn it on?', choices('governance'))];
+  }
+  if (step.key === 'store') {
+    const store = facts.store || {};
+    const visible = facts.publicRepo ? ' This repository is public: its programme file names the store, never its contents.' : '';
+    return [heading(step), `A private repository that keeps programme records, plans and reviews apart from your code. Suggested: ${store.repository}, folder ${store.folder} (${store.exists ? 'already there' : 'Toolkit creates it'}).${visible}`,
+      choiceLine('Use it?', choices('store'))];
+  }
+  if (step.key === 'auto-merge') {
+    return [heading(step), 'On: a reviewed task pull request with green checks lands on its own, in one merge train with others ready then, and you get a notice after. Off: each waits for your approval. Setup, hooks and CI changes always wait for you.',
+      choiceLine('Turn it on?', choices('auto-merge'))];
+  }
+  if (step.key === 'pull-request') {
+    return [heading(step), `Toolkit makes one pull request for ${slug} with your answers to steps 1 to 3. It turns governance on only after you merge it.`,
+      choiceLine('Make it now?', choices('pull-request'))];
+  }
+  throw new Error(`Step ${step.number} has no card.`);
+}
+
+// The done line of a card step, from the answer it took.
+function doneLine(step, answer, facts = {}) {
+  if (step.key === 'governance') return 'Done: yes. It turns on when the setup pull request merges in step 4.';
+  if (step.key === 'store') return `Done: ${answer.created ? 'Toolkit created ' : ''}${answer.store || facts.store?.repository}${answer.created ? '. It' : ''} is private and this computer can write to it.`;
+  if (step.key === 'auto-merge') return `Done: ${answer.value}. It applies when the setup pull request merges.`;
+  throw new Error(`Step ${step.number} has no done line.`);
+}
+
+// The one line for a step that stopped: the one failing thing and the one fix.
+function stoppedLine(thing, fix) {
+  return `Stopped: ${String(thing).replace(/\.$/, '')}. Fix: ${String(fix).replace(/\.$/, '')}.`;
+}
+
+// What binds an answer to the step it answers: the repository, the step and the exact text shown.
+// An answer to a step that was shown differently, or to another step, never applies.
+function stepReference(repositoryId, step, lines) {
+  const digest = crypto.createHash('sha256').update(JSON.stringify(['journey', String(repositoryId || ''), step.key, lines])).digest('hex');
+  return require('./toolkit-question-bank.cjs').bankReferenceFromIdentity(digest);
+}
+
+// ---- the answers kept on this computer ----------------------------------------------------------
+
+const RECORDS_BASENAME = 'governance-journey.v1.json';
+const RECORDS_SCHEMA = 'toolkit.governance-journey.v1';
+const MAX_RECORDS = 32;
+const VALUES = Object.freeze({ governance: ['yes'], task_auto_merge: ['on', 'off'] });
+
+// One record per repository id: { governance: 'yes', store: { repository, named, created }, task_auto_merge,
+// at }. Never a token, a path outside user state, or anything GitHub returned. An unreadable or
+// damaged file reads as no answers, so the steps are asked again rather than guessed.
+class JourneyRecords {
+  #file; #now;
+
+  constructor({ registryOptions = {}, now = () => new Date() } = {}) {
+    this.#file = path.join(userStateDirectory(registryOptions), RECORDS_BASENAME);
+    this.#now = now;
+  }
+
+  #read() {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(this.#file, 'utf8'));
+      if (parsed && parsed.schema === RECORDS_SCHEMA && parsed.repositories && typeof parsed.repositories === 'object' && !Array.isArray(parsed.repositories)) return parsed;
+    } catch { /* none yet, or unreadable */ }
+    return { schema: RECORDS_SCHEMA, repositories: {} };
+  }
+
+  #write(data) {
+    const entries = Object.entries(data.repositories).sort((a, b) => String(b[1].at).localeCompare(String(a[1].at))).slice(0, MAX_RECORDS);
+    const text = `${JSON.stringify({ schema: RECORDS_SCHEMA, repositories: Object.fromEntries(entries) }, null, 2)}\n`;
+    fs.mkdirSync(path.dirname(this.#file), { recursive: true });
+    const temp = `${this.#file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    try { fs.writeFileSync(temp, text, { mode: 0o600 }); fs.renameSync(temp, this.#file); } finally { fs.rmSync(temp, { force: true }); }
+  }
+
+  // The answers kept for this repository, checked field by field; anything malformed is left out.
+  answers(repositoryId) {
+    if (typeof repositoryId !== 'string' || !repositoryId) return {};
+    const entry = this.#read().repositories[repositoryId];
+    if (!entry || typeof entry !== 'object') return {};
+    const out = {};
+    if (VALUES.governance.includes(entry.governance)) out.governance = entry.governance;
+    if (entry.store && typeof entry.store === 'object' && STORE_NAME.test(String(entry.store.repository))) out.store = { repository: entry.store.repository, named: entry.store.named === true, created: entry.store.created === true };
+    if (VALUES.task_auto_merge.includes(entry.task_auto_merge)) out.task_auto_merge = entry.task_auto_merge;
+    return out;
+  }
+
+  // Keeps one more answer: { governance } | { store } | { task_auto_merge }.
+  keep(repositoryId, change) {
+    if (typeof repositoryId !== 'string' || !repositoryId) return false;
+    const data = this.#read();
+    data.repositories[repositoryId] = { ...this.answers(repositoryId), ...change, at: this.#now().toISOString() };
+    this.#write(data);
+    return true;
+  }
+
+  // Forgets this repository's answers (governance stays off, or the owner said no).
+  forget(repositoryId) {
+    const data = this.#read();
+    if (!Object.hasOwn(data.repositories, repositoryId)) return;
+    delete data.repositories[repositoryId];
+    this.#write(data);
+  }
+}
+
+// ---- the journey --------------------------------------------------------------------------------
+
+// Which step is current, from the answers kept and what this run read. `facts`: { agreed (the owner
+// said yes to the session-start question in this run), storeAsked (step 2 applies: a store can be
+// suggested and governance is not merely being turned back on) }. Steps 1 to 3 are done once
+// answered; after them comes step 4, the setup pull request (read back by its own owner).
+function currentStep(answers, { agreed = false, storeAsked = true } = {}) {
+  if (answers.governance !== 'yes' && !agreed) return STEP.governance;
+  if (storeAsked && !answers.store) return STEP.store;
+  if (!answers.task_auto_merge) return STEP['auto-merge'];
+  return STEP['pull-request'];
+}
+
+// ---- owner text ---------------------------------------------------------------------------------
+
+// What owner-facing lines must never carry: text meant for the agent, a gh command, a file list or a
+// second table. Returns the problems found ([] when clean). The steps' tests run every output through it.
+function ownerTextProblems(text) {
+  const all = String(text).split(/\r?\n/);
+  // The one Agents line ends what the owner reads.
+  const end = all.findIndex(line => /^Agents:/.test(line));
+  const lines = end === -1 ? all : all.slice(0, end);
+  const problems = [];
+  for (const line of lines) {
+    if (/\bthe owner\b|^Show |\bAgents\b/i.test(line)) problems.push(`agent text: ${line}`);
+    if (/(?:^|[\s`(])gh\s+(?:api|pr|repo|secret|variable|issue|auth)\b/.test(line)) problems.push(`gh command: ${line}`);
+    if (/It holds: |(?:\.github\/[^\s,]+,\s*){2,}/.test(line)) problems.push(`file list: ${line}`);
+  }
+  const tables = lines.filter(line => /^\|\s*Part\s*\|/.test(line)).length;
+  if (tables > 1) problems.push(`${tables} tables`);
+  return problems;
+}
+
+module.exports = Object.freeze({
+  STEPS, STEP, TOTAL, STORE_NAME, AnswerError, JourneyRecords, RECORDS_BASENAME,
+  cardLines, choices, currentStep, doneLine, heading, ownerTextProblems, parseStep, stepReference, stoppedLine,
+});

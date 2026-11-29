@@ -26,8 +26,8 @@ const security = require('./toolkit-governance-security.cjs');
 const hookCapability = require('./toolkit-hook-capability.cjs');
 const governanceApp = require('./toolkit-governance-app.cjs');
 const governanceBank = require('./toolkit-governance-bank.cjs');
-const guided = require('./toolkit-governance-guided.cjs');
-const { GuidedAnswerError } = guided;
+const journey = require('./toolkit-governance-journey.cjs');
+const { AnswerError } = journey;
 const summary = require('./toolkit-governance-summary.cjs');
 const cleanupRoute = require('./toolkit-governance-cleanup.cjs');
 const adopt = require('./toolkit-governance-adopt.cjs');
@@ -38,7 +38,7 @@ const { DoneWhenBackfillStep } = require('./toolkit-governance-done-when.cjs');
 const { managedToolkitFile } = require('./toolkit-user-state.cjs');
 
 const CMD = subcommand => `\`${governance.governanceCommand(subcommand)}\``;
-const ADOPTION_NOT_READY = 'The turn-on pull request is not ready: it needs the programme file and the plain-text check. Run toolkit governance where GitHub can be read: its guided setup makes the missing parent issue and private evidence store and adds the CI checks to one setup pull request. Build none of it by hand.';
+const ADOPTION_NOT_READY = 'The turn-on pull request is not ready: it needs the programme file and the plain-text check. Run toolkit governance where GitHub can be read: its setup steps make the missing private evidence store and parent issue and add the CI checks to one setup pull request. Build none of it by hand.';
 const PROPOSAL_ERRORS = Object.freeze({
   PROPOSAL_WRITE_REQUIRED: 'This GitHub account cannot write to this repository. Continue with global rules, without governance effects or standing task auto-merge. An owner with write access can publish the proposal.',
   PROPOSAL_CONFLICT: 'Conflicting governance proposals are open. Show their links and ask the owner which to keep before publishing again. None decides governance.',
@@ -74,7 +74,7 @@ function bankUnreadLine(error) {
 }
 const CLOUD_BANK = `This is a cloud session, where Toolkit cannot check that a reply is the owner's own, so an answer in this chat cannot be recorded. Answer from a Remote Control session on your computer, or run ${CMD('setup')} in your own terminal.`;
 // The line after a reply that could not be used, asking for the reply again.
-const REPLY_AGAIN = 'Reply again in your own words, or with the letters, such as 1A 2A 3A.';
+const REPLY_AGAIN = 'Reply again with one answer for this step.';
 // After an answer that was already used, a reply that is not one (a bare ok or thanks) loses nothing.
 const ANSWER_USED = 'Your earlier answer was already used, and this reply changes nothing. Nothing more was written.';
 const CHANGE_ANOTHER = 'To change something, say turn off governance, task auto-merge on, task auto-merge off or change store.';
@@ -86,7 +86,7 @@ const ALIASES = Object.freeze({ decline: 'disable' });
 const USAGE = `Usage: ${governance.governanceCommand('<status|discover|enable|disable|publish|security> [--json]')}\n`
   + `       ${governance.governanceCommand('check [--json] [--offline]')}\n`
   + `       ${governance.governanceCommand('publish --run <pending receipt>')}\n`
-  + `       ${governance.governanceCommand('<setup|refresh> [--json]')} (the guided setup, or the summary where governance is on; refresh is the same)\n`
+  + `       ${governance.governanceCommand('<setup|refresh> [--json]')} (setup one step at a time, or the summary where governance is on; refresh is the same)\n`
   + `       ${governance.governanceCommand('setup --answers "<reference>: <answer>" --ticket <owner reply ticket>')}\n`
   + `       ${governance.governanceCommand('migrate [--root <folder>]...')} (protection/security maintenance only; no local decisions)\n`
   + `       ${governance.governanceCommand('finish')} (right after the setup pull request merges; a later session start runs it otherwise)\n`;
@@ -96,7 +96,7 @@ const RULES_TEXT = Object.freeze({
   UNAVAILABLE: "Couldn't check governance. Continue with global rules and coding gates; no governance effects or standing task auto-merge until it can be checked.",
   ERROR: 'Global rules and coding gates. The binding merged on the default branch cannot be used, so governed records, gate admission and finality hold until a pull request fixes it.',
   DISABLED: 'Global rules and coding gates, without GitHub governance. Any governed block in AGENTS.md is an old copy and is not followed.',
-  UNDECIDED: `GitHub governance is not decided yet, so it counts as off: work continues under the global rules, without governance effects or standing task auto-merge, and nothing waits on the answer. Toolkit asks once per session. An account that can write decides by answering yes, no or later when Toolkit asks, or by saying toolkit governance and answering its three setup questions.`,
+  UNDECIDED: `GitHub governance is not decided yet, so it counts as off: work continues under the global rules, without governance effects or standing task auto-merge, and nothing waits on the answer. Toolkit asks once per session. An account that can write decides by answering yes, no or later when Toolkit asks, or by saying toolkit governance and following its steps.`,
 });
 
 // The fixed summary of a guided turn-on pull request: what merging it does, what it holds, the checks it
@@ -503,8 +503,8 @@ class ToolkitGovernanceCli {
     }
   }
 
-  // `toolkit governance` (`setup governance`, `refresh governance`): the guided setup where governance
-  // is not on (toolkit-governance-guided.cjs), the summary where it is (toolkit-governance-summary.cjs).
+  // `toolkit governance` (`setup governance`, `refresh governance`): setup one step at a time where
+  // governance is not on (toolkit-governance-journey.cjs), the summary where it is (toolkit-governance-summary.cjs).
   // Shown, it notes them for this run so the owner's next own reply gets a one-use ticket
   // (toolkit-governance-bank.cjs), and exits BANK_SHOWN. With --answers and that ticket it applies the
   // owner's answer: at most one governance pull request. In the owner's own terminal it shows them and
@@ -560,16 +560,17 @@ class ToolkitGovernanceCli {
     // here as ready no longer gets its session-start line.
     const storeCheck = merged?.store?.repository ? this.#storeCheck(state, merged.store.repository, app) : null;
     const specs = governanceBank.governanceBankSpecs({ state, task: task ? task.value : 'unset', train: switches.train, merged, mergedRead: read, permissions, adoption, app, copies: copiesRow(copies), storeCheck });
-    // What the owner sees: the guided questions where governance is not on, the summary where it is,
+    // What the owner sees: the setup step not done yet where governance is not on, the summary where it is,
     // or one line where neither can be shown yet.
     const view = this.#view({ state, specs, adoption, found, merged, read, switches, permissions, app, storeCheck, copies, doneWhen });
     // The programme file update offered is part of what was shown: a yes to one offer never applies to another.
     const shownReference = governanceBank.bankReference(specs);
     // The questions offered are part of what was shown: a yes to one offer (a programme file update,
     // a settings fix for the drift read then) never applies to another.
-    const reference = view.update?.offer || view.fix
+    // A setup step's reference binds an answer to that step as shown (toolkit-governance-journey.cjs).
+    const reference = view.reference || (view.update?.offer || view.fix
       ? require('./toolkit-question-bank.cjs').bankReferenceFromIdentity(crypto.createHash('sha256').update(JSON.stringify([shownReference, view.update?.offer || null, view.update?.open?.url || null, view.fix || null])).digest('hex'))
-      : shownReference;
+      : shownReference);
     const parts = governanceBank.shownParts(view.parts || []);
     if (answers === null) {
       if (json) { this.#print(true, { state: state.state, bank_reference: reference, questions: specs }, []); return BANK_SHOWN; }
@@ -580,19 +581,26 @@ class ToolkitGovernanceCli {
       if (refused) this.#stderr.write(`Toolkit: no answer is read in this terminal, because ${refused.stopped}\n`);
       else if (this.#interactive) {
         // In the owner's own terminal: shown once, then a reply that cannot be used gets one line, up
-        // to TERMINAL_TRIES replies; an empty reply ends it.
-        this.#stdout.write(`${view.show()}\n`);
+        // to TERMINAL_TRIES replies; an empty reply ends it. A setup step that leads to the next one
+        // shows it and reads its reply the same way.
+        let current = view;
+        this.#stdout.write(`${current.show()}\n`);
         for (let tries = 1; ; tries += 1) {
-          const reply = tries > TERMINAL_TRIES ? '' : String(await this.#ask(view.kind === 'summary' ? 'A change, or Enter for none: ' : 'Your answer: ')).trim();
-          if (!reply) { this.#print(false, {}, ['Nothing was written.']); return view.kind === 'summary' ? 0 : 1; }
+          const reply = tries > TERMINAL_TRIES ? '' : String(await this.#ask(current.kind === 'summary' ? 'A change, or Enter for none: ' : 'Your answer: ')).trim();
+          if (!reply) { this.#print(false, {}, ['Nothing was written.']); return current.kind === 'summary' ? 0 : 1; }
           let chosen;
-          try { chosen = view.parse(reply); }
+          try { chosen = current.parse(reply); }
           catch (error) {
-            if (!(error instanceof GuidedAnswerError)) throw error;
-            this.#print(false, {}, [`${error.message} Nothing was written. ${view.kind === 'summary' ? CHANGE_ANOTHER : REPLY_AGAIN}`]);
+            if (!(error instanceof AnswerError)) throw error;
+            this.#print(false, {}, [`${error.message} Nothing was written. ${current.kind === 'summary' ? CHANGE_ANOTHER : REPLY_AGAIN}`]);
             continue;
           }
-          return this.#applyView(view, state, task, chosen, found);
+          const code = await this.#applyView(current, state, task, chosen, found);
+          const next = this.#nextView;
+          this.#nextView = null;
+          if (code !== 0 || !next) return code;
+          current = next;
+          tries = 0;
         }
       }
       return this.#showBank(view, state, reference, parts);
@@ -628,23 +636,30 @@ class ToolkitGovernanceCli {
     let chosen;
     try { chosen = view.parse(answer); }
     catch (error) {
-      if (!(error instanceof GuidedAnswerError)) throw error;
+      if (!(error instanceof AnswerError)) throw error;
       // After a used answer, a reply that is not one (a bare ok) is not a lost answer.
       if (entry.used === true) return again([ANSWER_USED], CHANGE_ANOTHER);
       return again([`${error.message} Nothing was written.`], view.kind === 'summary' ? CHANGE_ANOTHER : REPLY_AGAIN);
     }
     // Open after an answer too, so the owner's next own reply (another change) gets a new one-use
     // ticket and its own line, never a spent ticket. An answer that did what it said is noted as used.
+    // A setup step that led to the next one notes that one fresh, so the next reply answers it.
     let code = null;
     try {
       code = await this.#applyView(view, state, task, chosen, found);
       return code;
     } finally {
-      try { new governanceBank.BankTickets({ registryOptions: this.#registryOptions }).rearm(sessionId, entry, { bankReference: reference, used: code === 0, parts }); } catch { /* the owner can type toolkit governance */ }
+      const next = this.#nextView;
+      this.#nextView = null;
+      try {
+        const tickets = new governanceBank.BankTickets({ registryOptions: this.#registryOptions });
+        if (next && code === 0) tickets.shown(sessionId, { epoch: entry.epoch, repositoryMark: entry.repository_mark ?? null, repositoryId: entry.repository_id, root: entry.root, bankReference: next.reference, parts: governanceBank.shownParts(next.parts) });
+        else tickets.rearm(sessionId, entry, { bankReference: reference, used: code === 0, parts });
+      } catch { /* the owner can type toolkit governance */ }
     }
   }
 
-  // The guided questions, the summary, or one line: { kind, show, agents, parse } or { kind: 'line',
+  // The setup step not done yet, the summary, or one line: { kind, show, agents, parse } or { kind: 'line',
   // lines, code }. `show()` gives the text the owner is shown; for the summary, the first call files
   // each weakness it lists, so only code that prints the text calls it, never a spread, a JSON dump or
   // a log of the view (governance review, 28 November 2026).
@@ -678,12 +693,99 @@ class ToolkitGovernanceCli {
     // The search's own reason is for the logs, not the owner: nothing can be set up until it works.
     if (adoption && adoption.blocked) return { kind: 'line', code: 1, lines: ['GitHub could not be read just now, so Toolkit cannot find or suggest the evidence store and parent issue yet, and the setup questions are not shown. Nothing changed. Type toolkit governance again in a moment.'] };
     if (found && found.status === 'pending') return { kind: 'line', code: 0, lines: [`${String(found.reason).replace(/^Toolkit: /, '')} Merge it, or close it and type toolkit governance to answer again. Nothing was written.`] };
+    return this.#journeyView(state, adoption);
+  }
+
+  // The setup step that is not done yet (toolkit-governance-journey.cjs), from the answers this
+  // computer kept and what this run read: { kind: 'journey', step, answers, facts, lines, reference,
+  // parts, agents, parse }. Step 4 asks only when setup resumes there (a step 3 answer makes it at
+  // once). The store is asked only where Toolkit can suggest one and governance is not merely turned
+  // back on.
+  #journeyView(state, adoption) {
+    const answers = new journey.JourneyRecords({ registryOptions: this.#registryOptions }).answers(state.repository_id);
+    const disabled = state.state === 'DISABLED';
     const [owner, name] = String(state.repository || '/').split('/');
-    const store = adoption ? { repository: adoption.store.repository, path: `state/${owner}/${name}/`, exists: Boolean(adoption.found_store) } : null;
-    const agreed = state.state === 'UNDECIDED' && this.#agreed(state);
-    const questions = guided.guidedQuestions({ state, store, agreed, publicRepo: adoption?.visibility === 'public' });
-    const text = guided.renderGuided(questions, { state, agreed });
-    return { kind: 'guided', show: () => text, parts: questions.map(question => [question.title || question.key, question]), agents: governanceBank.agentsGuided(), parse: reply => guided.parseGuidedAnswer(reply, questions, { state }) };
+    const facts = { slug: state.repository, disabled, publicRepo: adoption?.visibility === 'public',
+      store: adoption ? { repository: adoption.store.repository, folder: `state/${owner}/${name}/`, exists: Boolean(adoption.found_store) } : null };
+    const step = journey.currentStep(answers, { agreed: state.state === 'UNDECIDED' && this.#agreed(state), storeAsked: !disabled && Boolean(adoption) });
+    const lines = journey.cardLines(step, facts);
+    const text = lines.join('\n');
+    return { kind: 'journey', step, answers, facts, lines, show: () => text, parts: [[step.title, lines]],
+      reference: journey.stepReference(state.repository_id, step, lines), agents: governanceBank.agentsJourney(),
+      parse: reply => journey.parseStep(step, reply, { disabled }) };
+  }
+
+  // The owner's answer to the step shown, applied: the answer kept, the step's own effect (the store
+  // made or checked at step 2), its done line, then the next step in the same output. Step 4 (the
+  // setup pull request) follows step 3 at once. One setup run at a time per repository on this
+  // computer: a second session's answer meanwhile writes nothing.
+  async #applyJourney(view, state, chosen, found) {
+    const step = view.step;
+    const id = state.repository_id;
+    const records = new journey.JourneyRecords({ registryOptions: this.#registryOptions });
+    const lock = finishing.claim(this.#registryOptions, id);
+    if (!lock) { this.#print(false, {}, ['Another governance setup run is working here. Nothing was written.']); return 0; }
+    try {
+      let done;
+      if (step.key === 'governance') {
+        if (chosen.value === 'later') { this.#print(false, {}, ['Later: nothing was written, and governance stays off. Toolkit asks again next session.']); return 0; }
+        if (chosen.value === 'no') {
+          records.forget(id);
+          if (view.facts.disabled) { this.#print(false, {}, ['Kept off. Nothing changed.']); return 0; }
+          return this.#prepareOff();
+        }
+        records.keep(id, { governance: 'yes' });
+        done = journey.doneLine(step, chosen);
+      } else if (step.key === 'store') {
+        if (chosen.value === 'none') {
+          records.forget(id);
+          this.#print(false, {}, ['No store: governance needs one, so it stays off. Nothing was made. Toolkit asks again next session.']);
+          return 0;
+        }
+        const made = [];
+        const store = this.#journeyStore(state, found, chosen, made);
+        if (!store) return 2;
+        records.keep(id, { governance: 'yes', store: { repository: store, named: Boolean(chosen.store), created: made.length > 0 } });
+        done = journey.doneLine(step, { store, created: made.length > 0 });
+      } else if (step.key === 'pull-request') {
+        // Setup resumed at step 4: the owner's yes makes the pull request with the answers kept.
+        if (chosen.value === 'no') { this.#print(false, {}, ['Not now: nothing was made, and your answers are kept. Say toolkit governance when you want the setup pull request.']); return 0; }
+        return this.#setupPullRequest(state, found);
+      } else {
+        records.keep(id, { governance: 'yes', task_auto_merge: chosen.value });
+        done = journey.doneLine(step, chosen);
+      }
+      this.#print(false, {}, [done]);
+      const next = this.#journeyView(state, found ? adopt.adoptionPlan(found) : null);
+      if (next.step.key !== 'pull-request') {
+        this.#print(false, {}, ['', next.show()]);
+        this.#nextView = next;
+        return 0;
+      }
+      this.#print(false, {}, ['']);
+      return this.#setupPullRequest(state, found);
+    } finally { lock.release(); }
+  }
+
+  // Step 2's effect: the store the answer picked, made or checked now and read back as a private store
+  // this computer can write; its repository, or null after the stopped line. `made` gets what it made.
+  #journeyStore(state, found, chosen, made) {
+    const plan = found ? adopt.adoptionPlan(found, { store: chosen.store || null }) : null;
+    if (!plan || plan.blocked) { this.#print(false, {}, [journey.stoppedLine('GitHub could not be read just now, so the store was not checked', 'say toolkit governance again in a moment')]); return null; }
+    const problem = adopt.storeProblem(plan);
+    if (problem) { this.#print(false, {}, [journey.stoppedLine(problem, 'name a separate private repository you can write to')]); return null; }
+    if (!this.#adoptionWriter) { this.#print(false, {}, [journey.stoppedLine('GitHub cannot be written from here', 'say toolkit governance where gh is signed in')]); return null; }
+    try { return adopt.ensureStore(plan, this.#adoptionWriter, made); } catch (error) {
+      if (!(error instanceof adopt.AdoptError)) throw error;
+      this.#print(false, {}, [journey.stoppedLine(error.message, chosen.store ? 'name a private repository of yours that this computer can write to, or say use it' : 'say toolkit governance again once that is fixed')]);
+      return null;
+    }
+  }
+
+  // Step 4: the one setup pull request, made with the answers kept for steps 1 to 3.
+  #setupPullRequest(state, found) {
+    const answers = new journey.JourneyRecords({ registryOptions: this.#registryOptions }).answers(state.repository_id);
+    return this.#applyBank(state, { governance: 'on', taskAutoMerge: answers.task_auto_merge || 'off', store: answers.store?.named ? answers.store.repository : null }, found);
   }
 
   // Whether the owner said yes to the session-start governance question in this run (PromptHold notes it).
@@ -848,10 +950,10 @@ class ToolkitGovernanceCli {
     }
   }
 
-  // The answer applied: the guided setup's turn-on, off or later, or a change after setup.
+  // The answer applied: a setup step, or a change after setup.
   #applyView(view, state, task, chosen, found) {
     if (view.kind === 'summary') return this.#applyChange(state, task, chosen, view.update, view.fix, view.table);
-    return this.#applyBank(state, chosen, found);
+    return this.#applyJourney(view, state, chosen, found);
   }
 
   // A reply that could not be used: its lines and the one reply line, and the same questions noted
@@ -865,6 +967,9 @@ class ToolkitGovernanceCli {
 
   // How the turn-on answer chose its store, for the turn-on summary.
   #storeNote = null;
+  // The setup step an answer led to in this run, shown after its done line: the owner's next own reply
+  // answers it (noted fresh for the run, so a plain yes at step 3 is not taken for a used answer).
+  #nextView = null;
   // The turn-on pull request the guided setup published in this run, for its closing line, and its
   // number, for the Agents line that carries the setup through its merge (main).
   #turnOnUrl = null;
@@ -899,7 +1004,7 @@ class ToolkitGovernanceCli {
     return typeof id === 'string' && id !== '' ? id : null;
   }
 
-  // Prints the guided questions or the summary and notes them for this run, so the owner's next own
+  // Prints the setup step or the summary and notes it for this run, so the owner's next own
   // reply (typed, or tapped on a card the app chose to show) can answer them.
   #showBank(view, state, reference, parts = null) {
     if (this.#cloud()) {
@@ -984,24 +1089,12 @@ class ToolkitGovernanceCli {
     return 0;
   }
 
-  // The guided setup's answer where governance is not on: the one turn-on pull request, the one off
-  // pull request, or nothing (later, no store, keep it off). The owner's commands (Toolkit permissions,
-  // the Governance App) come in the summary after the merge, never here.
+  // Setup step 4 where governance is not on: the one turn-on pull request, with the answers to steps
+  // 1 to 3. The owner's commands (Toolkit permissions, the Governance App) come after the merge.
   #applyBank(state, chosen, found = null) {
     let code = 0;
     this.#turnOnUrl = null;
     this.#storeNote = null;
-    // No store wanted (or later): governance needs one, so nothing is made and governance stays off.
-    if (chosen.noStore) {
-      this.#print(false, {}, [chosen.later ? 'Later: nothing was written, and governance stays off. Toolkit asks again next session.'
-        : 'Governance needs a store, so it stays off. Nothing was written: no pull request, store or parent issue was made. Toolkit asks again next session.']);
-      return 0;
-    }
-    if (chosen.governance === 'keep') {
-      this.#print(false, {}, ['Nothing changed: governance stays off.']);
-      return 0;
-    }
-    if (chosen.governance === 'off') return this.#prepareOff();
     // Task auto-merge with merge train, as answered; both switches go in the one turn-on pull request.
     const auto = chosen.taskAutoMerge === 'on';
     const enabling = { auto_merge: auto ? 'after-gates' : 'off', merge_train: auto ? 'on' : 'off' };
@@ -1060,8 +1153,11 @@ class ToolkitGovernanceCli {
     return this.#prepareOn(switches, adopted, app);
   }
 
-  // Why the turn-on stopped, what it already made and how to answer again.
+  // Why the turn-on stopped, what it already made (the store from setup step 2 included) and how to
+  // answer again.
   #adoptStopped(message, made) {
+    const store = new journey.JourneyRecords({ registryOptions: this.#registryOptions }).answers(this.#state().repository_id).store;
+    if (store?.created && !made.some(item => item.includes(store.repository))) made = [`private evidence store ${store.repository}`, ...made];
     this.#print(false, {}, [`${message} No pull request was prepared.`,
       made.length ? `Already made, and reused when you answer again: ${made.join(', ')}.` : 'Nothing was made on GitHub.',
       'Once the cause is fixed, type toolkit governance and answer again.']);
