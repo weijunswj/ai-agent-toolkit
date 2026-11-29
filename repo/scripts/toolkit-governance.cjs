@@ -99,28 +99,6 @@ const RULES_TEXT = Object.freeze({
   UNDECIDED: `GitHub governance is not decided yet, so it counts as off: work continues under the global rules, without governance effects or standing task auto-merge, and nothing waits on the answer. Toolkit asks once per session. An account that can write decides by answering yes, no or later when Toolkit asks, or by saying toolkit governance and following its steps.`,
 });
 
-// The fixed summary of a guided turn-on pull request: what merging it does, what it holds, the checks it
-// requires and what Toolkit finishes after the merge. The closing line follows it (#applyBank). It
-// gives the owner no step but the merge approval: Toolkit sets the required checks, and the
-// checkout holds nothing the merge brings in, so the session-start catch-up moves it.
-// `binding` is the binding the pull request proposes, and `storeNote` says how the store was chosen
-// (found, created or named), or null.
-function turnOnSummary(result, binding, storeNote = null) {
-  const url = result.proposal.url;
-  return [
-    result.reused ? (result.updated ? `Toolkit: updated the open governance turn-on pull request with these answers: ${url}.` : `Toolkit: the open governance turn-on pull request already holds these answers: ${url}.`)
-      : `Toolkit: prepared the governance turn-on pull request: ${url}.`,
-    'Merging it turns governance on for this repository on every computer. It changes no credentials or deployment. Anything listed above as made on GitHub was made now; everything else applies only after you merge it.',
-    ...(binding?.store?.repository ? [`Store: ${binding.store.repository}, a private GitHub repository${storeNote ? ` (${storeNote})` : ''}, for programme records and evidence.`] : []),
-    ...(result.files?.length ? [`It holds: ${result.files.join(', ')}.`] : []),
-    ...(result.requiredChecks?.length ? [`Required checks: ${result.requiredChecks.join(', ')}. Toolkit sets them in the programme file, so every pull request passes them before it lands.`] : []),
-    ...(result.added?.includes('personal-data-guard') ? ['Personal data guard: checks each pull request and push on GitHub (on a private repository that uses Actions minutes), with no hooks on any computer. It never scans commit author or committer addresses, and it passes images and fonts unread and names each one.'] : []),
-    ...(result.notes || []),
-    `After the merge, Toolkit finishes the setup on its own: ${finishing.WHAT}. On a private repository on GitHub Free, GitHub cannot enforce the protection or the rulesets; Toolkit says so and the local guards stay the fallback.`,
-    'Nothing was written to your checkout, so after the merge the next session here can bring your local default branch up to date on its own.',
-  ];
-}
-
 class GovernanceCliError extends Error {
   constructor(message, exitCode = 2) {
     super(message);
@@ -444,12 +422,22 @@ class ToolkitGovernanceCli {
       try { finishing.markPending(this.#registryOptions, this.#state().repository_id, { proposal: result.proposal.number, firstSweep: result.added ? result.added.includes('personal-data-guard') : null }); } catch { /* the owner can run migrate */ }
     }
     const turnOn = bank && result.proposal?.answer === 'yes';
-    if (turnOn) {
-      this.#turnOnUrl = result.proposal.url;
-      this.#turnOnNumber = Number.isSafeInteger(result.proposal.number) ? result.proposal.number : null;
-    }
-    this.#print(json, result, [...(turnOn ? turnOnSummary(result, binding, this.#storeNote) : [result.text]), ...(result.warning ? [result.warning] : []), ...(switches ? [governance.taskSwitchVersionLine(), this.#copiesLine()] : []), ...this.#appLines(result.proposal, binding, app)]);
+    if (turnOn) this.#turnOnNumber = Number.isSafeInteger(result.proposal.number) ? result.proposal.number : null;
+    // Setup step 4: the pull request and what its merge does, with one line only when a Toolkit copy on
+    // this computer is too old to read the programme file it adds.
+    const stepLines = turnOn ? [...journey.pullRequestLines({ url: result.proposal.url, parent: binding?.parents?.[0]?.issue, checks: result.requiredChecks || [], sweep: Boolean(result.added?.includes('personal-data-guard')) }, { slug: result.proposal.repository }), ...(result.notes || []), ...this.#tooOldLine()] : null;
+    this.#print(json, result, [...(stepLines || [result.text]), ...(result.warning ? [result.warning] : []), ...(switches && !turnOn ? [governance.taskSwitchVersionLine(), this.#copiesLine()] : []), ...this.#appLines(result.proposal, binding, app)]);
     return 0;
+  }
+
+  // One line when a Toolkit copy on this computer is older than this release, so it reads a governed
+  // repository as ERROR until it updates; nothing otherwise.
+  #tooOldLine() {
+    const version = governance.toolkitRelease();
+    let result = null;
+    try { result = version ? this.#copiesReader(version) : null; } catch { result = null; }
+    const old = Array.isArray(result?.copies) && result.copies.some(copy => copy.state === 'not-delivered');
+    return old ? [`A Toolkit copy older than ${version} on this computer reads this repository as ERROR until it updates.`] : [];
   }
 
   // How the governance App's variable and secret are read.
@@ -575,6 +563,7 @@ class ToolkitGovernanceCli {
     if (answers === null) {
       if (json) { this.#print(true, { state: state.state, bank_reference: reference, questions: specs }, []); return BANK_SHOWN; }
       if (view.kind === 'line') { this.#print(false, {}, [...view.lines, '', BANK_UNREAD_AGENTS]); return view.code; }
+      if (view.kind === 'journey-run') return this.#runSteps(state, view.answers);
       const refused = this.#interactive ? this.#agentShell() : null;
       // An agent's shell is never the owner's terminal, whatever terminal it has: the questions are
       // shown as in any chat, and only the owner's own reply can answer them.
@@ -617,8 +606,8 @@ class ToolkitGovernanceCli {
     // Shown once: a reply that cannot be used gets a short line, and the same run waits for the owner's
     // next own reply (BankTickets.rearm), never a second showing.
     const again = (lines, reply) => this.#again(sessionId, entry, reference, lines, reply, parts);
-    if (view.kind === 'line') {
-      this.#print(false, {}, [...view.lines, 'The answer was not used.']);
+    if (view.kind === 'line' || view.kind === 'journey-run') {
+      this.#print(false, {}, [...(view.lines || ['Setup is carrying on with its own steps here, which take no answer: say toolkit governance to see them.']), 'The answer was not used.']);
       return 0;
     }
     if (entry.bank_reference !== reference) {
@@ -665,6 +654,9 @@ class ToolkitGovernanceCli {
   // a log of the view (governance review, 28 November 2026).
   #view({ state, specs, adoption, found, merged, read, switches, permissions, app, storeCheck, copies, doneWhen = null }) {
     if (state.state === 'ENABLED') {
+      // A setup run that made the setup pull request carries on at step 4 (read back) and step 5.
+      const answers = new journey.JourneyRecords({ registryOptions: this.#registryOptions }).answers(state.repository_id);
+      if (answers.governance === 'yes' && answers.task_auto_merge && answers.protection !== 'done') return { kind: 'journey-run', answers };
       const facts = { ...this.#summaryFacts({ state, specs, merged, read, switches, permissions, app, storeCheck, copies }), doneWhen };
       let held = false;
       try { const result = require('./toolkit-governance-ready.cjs').readiness(state, this.#registryOptions); held = result.applies && !result.ready; } catch { held = false; }
@@ -780,6 +772,36 @@ class ToolkitGovernanceCli {
       this.#print(false, {}, [journey.stoppedLine(error.message, chosen.store ? 'name a private repository of yours that this computer can write to, or say use it' : 'say toolkit governance again once that is fixed')]);
       return null;
     }
+  }
+
+  // Steps 4 and 5 after the setup pull request merged: step 4 read back (said once), then step 5, the
+  // post-merge finish (toolkit-governance-migration.cjs), in the foreground under the setup lock, so
+  // the session-start background finish leaves it to this run. The finish writes GitHub settings and
+  // the controller's CI tasks only, never programme state. Returns the exit code.
+  async #runSteps(state, answers) {
+    const id = state.repository_id;
+    const records = new journey.JourneyRecords({ registryOptions: this.#registryOptions });
+    if (!answers.merged && state.merged?.commit) {
+      records.keep(id, { merged: state.merged.commit });
+      this.#print(false, {}, [...journey.mergedLines(state.merged.commit), '']);
+    }
+    const lock = finishing.claim(this.#registryOptions, id);
+    if (!lock) {
+      this.#print(false, {}, [journey.heading(journey.STEP.protection), 'Running: another governance setup run is working here. Say toolkit governance again once it ends.', '', governanceBank.agentsAfterAnswer()]);
+      return 0;
+    }
+    let step;
+    let outcome;
+    try {
+      const entry = finishing.entryFor(this.#registryOptions, id);
+      const sweep = this.#firstSweep || (this.#registryOptions.testOnly === true || process.env.TOOLKIT_GOVERNANCE_OFFLINE === '1' ? null : new FirstInstallSweep());
+      outcome = await this.#maintenance({ write: () => true }, sweep).finish(state.root || this.#cwd, { sweep: entry?.first_sweep === true });
+      if (outcome.result !== 'not-ready' && entry) finishing.record(this.#registryOptions, id, outcome, { shown: true });
+      step = journey.protectionLines(outcome, { parent: governance.mergedBinding(state.root, this.#registryOptions)?.parents?.[0]?.issue ?? null });
+      if (step.done) records.keep(id, { protection: 'done' });
+    } finally { lock.release(); }
+    this.#print(false, {}, [...step.lines, '', step.done ? governanceBank.agentsAfterSetupStep() : governanceBank.agentsAfterAnswer()]);
+    return step.done || outcome.result === 'not-ready' ? 0 : 2;
   }
 
   // Step 4: the one setup pull request, made with the answers kept for steps 1 to 3.
@@ -965,14 +987,11 @@ class ToolkitGovernanceCli {
     return BANK_SHOWN;
   }
 
-  // How the turn-on answer chose its store, for the turn-on summary.
-  #storeNote = null;
   // The setup step an answer led to in this run, shown after its done line: the owner's next own reply
   // answers it (noted fresh for the run, so a plain yes at step 3 is not taken for a used answer).
   #nextView = null;
-  // The turn-on pull request the guided setup published in this run, for its closing line, and its
-  // number, for the Agents line that carries the setup through its merge (main).
-  #turnOnUrl = null;
+  // The number of the setup pull request published in this run, for the Agents line that carries the
+  // setup through its merge (main).
   #turnOnNumber = null;
   // The scratch folder outside the checkout a turn-on renders its missing CI files into, for its
   // one pull request; removed when the answer is done. Never the owner's checkout.
@@ -1093,8 +1112,6 @@ class ToolkitGovernanceCli {
   // 1 to 3. The owner's commands (Toolkit permissions, the Governance App) come after the merge.
   #applyBank(state, chosen, found = null) {
     let code = 0;
-    this.#turnOnUrl = null;
-    this.#storeNote = null;
     // Task auto-merge with merge train, as answered; both switches go in the one turn-on pull request.
     const auto = chosen.taskAutoMerge === 'on';
     const enabling = { auto_merge: auto ? 'after-gates' : 'off', merge_train: auto ? 'on' : 'off' };
@@ -1112,7 +1129,6 @@ class ToolkitGovernanceCli {
       return 2;
     }
     if (plan && plan.blocked) this.#print(false, {}, ['GitHub could not be read just now, so the evidence store and parent issue could not be found or made.']);
-    if (plan && !plan.blocked) this.#storeNote = plan.store.named ? 'the one you named' : plan.store.create ? 'created for this repository' : 'found';
     // A store that cannot be used is refused before anything is written here.
     const problem = plan && !plan.blocked ? adopt.storeProblem(plan) : null;
     if (problem) { this.#adoptStopped(problem, []); return 2; }
@@ -1124,11 +1140,6 @@ class ToolkitGovernanceCli {
       fs.rmSync(this.#rendered, { recursive: true, force: true });
       this.#rendered = null;
     }
-    // The one closing line of a turn-on: the owner's merge approval is the next step.
-    if (this.#turnOnUrl && code === 0) {
-      this.#print(false, {}, ['', `Next: once its checks pass, approve merging ${this.#turnOnUrl} when Toolkit asks. Toolkit then finishes the setup and gives you two commands to run.`]);
-    }
-    this.#turnOnUrl = null;
     return code;
   }
 
@@ -1147,9 +1158,7 @@ class ToolkitGovernanceCli {
       this.#adoptStopped(error.message, error.made);
       return 2;
     }
-    const lines = [...adopted.lines];
-    if (adopted.made.length) lines.push(`Made on GitHub: ${adopted.made.join(', ')}.`);
-    if (lines.length) this.#print(false, {}, lines);
+    // Step 4's lines name the parent issue it made; the files it adds stay in the pull request.
     return this.#prepareOn(switches, adopted, app);
   }
 
@@ -1174,7 +1183,6 @@ class ToolkitGovernanceCli {
       this.#print(false, {}, [`${error.message} No pull request was prepared.`]);
       return 2;
     }
-    if (ready.lines.length) this.#print(false, {}, ready.lines);
     return this.#prepareOn(switches, ready, app);
   }
 

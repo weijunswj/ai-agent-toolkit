@@ -141,6 +141,39 @@ function cardLines(step, facts = {}) {
   throw new Error(`Step ${step.number} has no card.`);
 }
 
+// Step 4 once its pull request is made: what merging it does and what step 5 then turns on without
+// asking again (said before the owner approves the merge), then that it is waiting. `pull` is
+// { url, parent, checks: [names], sweep (the pull request adds the personal data guard, so step 5 runs its
+// first report-only sweep) }.
+function pullRequestLines(pull, { slug = 'this repository' } = {}) {
+  const checks = pull.checks?.length ? ` (required: ${pull.checks.join(', ')})` : '';
+  return [heading(STEP['pull-request']),
+    `${pull.url} turns governance on for ${slug}: the programme file, parent issue #${pull.parent} and Toolkit's checks${checks}. After the merge, step 5 turns on branch protection, a no-force-push ruleset and the free security settings, and files a task for your controller for each CI weakness it finds${pull.sweep ? '; it also runs one report-only personal data sweep of what is already there' : ''}. It changes no credentials or deployment.`,
+    'Running: waiting for its checks, then Toolkit\'s merge card asks you.'];
+}
+
+// Step 4 read back as merged.
+function mergedLines(commit) {
+  return [heading(STEP['pull-request']), `Done: merged at ${String(commit || '').slice(0, 7)}. Governance is on.`];
+}
+
+// Step 5 from the post-merge finish's outcome (toolkit-governance-migration.cjs finish): { lines, done }.
+// Only a setting the owner must change stops it; a setting that waits for the controller's CI fix, and
+// what GitHub Free cannot enforce, are said in the done line. `parent` is the parent issue number.
+const OWNER_STEP = /^(?:change by hand|GitHub refused)/;
+function protectionLines(outcome, { parent = null } = {}) {
+  const head = [heading(STEP.protection), 'Toolkit sets default-branch protection, a ruleset that blocks force pushes and the free dependency and security settings, then reads each back.'];
+  if (outcome.result === 'not-ready') return { done: false, lines: [...head, 'Running: the setup pull request is merged, but this computer has not read it back yet. Say toolkit governance again in a moment.'] };
+  if (outcome.result !== 'done') return { done: false, lines: [...head, stoppedLine(`a setting did not read back (${outcome.reason || 'GitHub could not be written'})`, 'say toolkit governance to try again')] };
+  const owner = (outcome.held || []).find(item => OWNER_STEP.test(String(item.step || '')));
+  if (owner) return { done: false, lines: [...head, stoppedLine(owner.name, `${String(owner.step).replace(/ Then say refresh governance[^.]*\.?$/, '')} Then say toolkit governance`)] };
+  const notes = [];
+  if ((outcome.unavailable || []).length) notes.push('GitHub Free cannot enforce protection on a private repository, so Toolkit\'s local guards stand in.');
+  const tasks = (outcome.controller || []).length;
+  if (tasks) notes.push(`${tasks} ${tasks === 1 ? 'fix' : 'fixes'} in this repository's CI ${tasks === 1 ? 'is' : 'are'} filed for your controller${Number.isSafeInteger(parent) ? ` under #${parent}` : ''}.`);
+  return { done: true, lines: [...head, `Done: on and read back.${notes.length ? ` ${notes.join(' ')}` : ''}`] };
+}
+
 // The done line of a card step, from the answer it took.
 function doneLine(step, answer, facts = {}) {
   if (step.key === 'governance') return 'Done: yes. It turns on when the setup pull request merges in step 4.';
@@ -166,9 +199,10 @@ function stepReference(repositoryId, step, lines) {
 const RECORDS_BASENAME = 'governance-journey.v1.json';
 const RECORDS_SCHEMA = 'toolkit.governance-journey.v1';
 const MAX_RECORDS = 32;
-const VALUES = Object.freeze({ governance: ['yes'], task_auto_merge: ['on', 'off'] });
+const VALUES = Object.freeze({ governance: ['yes'], task_auto_merge: ['on', 'off'], protection: ['done'] });
 
 // One record per repository id: { governance: 'yes', store: { repository, named, created }, task_auto_merge,
+// merged (the setup pull request's merge commit, read back), protection ('done' once step 5 read back),
 // at }. Never a token, a path outside user state, or anything GitHub returned. An unreadable or
 // damaged file reads as no answers, so the steps are asked again rather than guessed.
 class JourneyRecords {
@@ -204,6 +238,8 @@ class JourneyRecords {
     if (VALUES.governance.includes(entry.governance)) out.governance = entry.governance;
     if (entry.store && typeof entry.store === 'object' && STORE_NAME.test(String(entry.store.repository))) out.store = { repository: entry.store.repository, named: entry.store.named === true, created: entry.store.created === true };
     if (VALUES.task_auto_merge.includes(entry.task_auto_merge)) out.task_auto_merge = entry.task_auto_merge;
+    if (/^[0-9a-f]{40}$/.test(String(entry.merged || ''))) out.merged = entry.merged;
+    if (VALUES.protection.includes(entry.protection)) out.protection = entry.protection;
     return out;
   }
 
@@ -214,6 +250,15 @@ class JourneyRecords {
     data.repositories[repositoryId] = { ...this.answers(repositoryId), ...change, at: this.#now().toISOString() };
     this.#write(data);
     return true;
+  }
+
+  // Whether a setup run kept an answer for this repository within the last `windowMs`: the session-start
+  // background finish leaves the repository to that run, which runs the finish itself at step 5.
+  active(repositoryId, windowMs) {
+    if (typeof repositoryId !== 'string' || !repositoryId) return false;
+    const entry = this.#read().repositories[repositoryId];
+    const at = Date.parse(entry?.at || '');
+    return Number.isFinite(at) && this.#now().getTime() - at < windowMs && this.answers(repositoryId).governance === 'yes';
   }
 
   // Forgets this repository's answers (governance stays off, or the owner said no).
@@ -260,5 +305,5 @@ function ownerTextProblems(text) {
 
 module.exports = Object.freeze({
   STEPS, STEP, TOTAL, STORE_NAME, AnswerError, JourneyRecords, RECORDS_BASENAME,
-  cardLines, choices, currentStep, doneLine, heading, ownerTextProblems, parseStep, stepReference, stoppedLine,
+  cardLines, choices, currentStep, doneLine, heading, mergedLines, ownerTextProblems, parseStep, protectionLines, pullRequestLines, stepReference, stoppedLine,
 });
