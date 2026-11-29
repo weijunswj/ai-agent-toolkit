@@ -159,8 +159,9 @@ function fixtureErrors(fixture) {
   if (fixture === undefined) return [];
   if (!fixture || typeof fixture !== 'object' || Array.isArray(fixture)) return ['fixture must be an object'];
   const errors = [];
-  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'closure_transport', 'windows_tasks', 'bank_open', 'attention_net', 'desktop_sessions', 'gate_records', 'entrypoint', 'toolkit_helpers', 'governance_parts', 'slow_ci', 'desktop_self', 'landing'].includes(key)) errors.push(`fixture has unknown key ${key}`);
+  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'closure_transport', 'windows_tasks', 'bank_open', 'attention_net', 'desktop_sessions', 'gate_records', 'entrypoint', 'toolkit_helpers', 'governance_parts', 'slow_ci', 'desktop_self', 'landing', 'agent_uats'].includes(key)) errors.push(`fixture has unknown key ${key}`);
   if (fixture.slow_ci !== undefined && !['shards', 'lopsided'].includes(fixture.slow_ci)) errors.push('fixture.slow_ci is shards or lopsided: a daily slow-CI result not shown yet');
+  if (fixture.agent_uats !== undefined && (!Array.isArray(fixture.attention_net) || !(fixture.agent_uats === 'not-recorded' || (Array.isArray(fixture.agent_uats) && fixture.agent_uats.every(entry => entry && Number.isInteger(entry.issue) && entry.issue > 0 && (entry.pr === undefined || (Number.isInteger(entry.pr) && entry.pr > 0)) && Object.keys(entry).every(key => ['issue', 'pr'].includes(key))))))) errors.push('fixture.agent_uats needs attention_net, and is not-recorded or entries { issue, pr? }');
   if (fixture.landing !== undefined && (!['ready', 'unreadable'].includes(fixture.landing) || fixture.repo?.governance !== 'enabled' || fixture.evidence_merge !== undefined)) errors.push('fixture.landing is ready or unreadable, in an enabled repository: what the live landing read finds on GitHub');
   if (fixture.desktop_self !== undefined && (!fixture.desktop_self || typeof fixture.desktop_self !== 'object' || Array.isArray(fixture.desktop_self))) errors.push('fixture.desktop_self must be an object of fields for this session\'s own desktop file');
   if (fixture.governance_parts !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || !fixture.governance_parts || typeof fixture.governance_parts !== 'object' || Array.isArray(fixture.governance_parts)
@@ -478,7 +479,7 @@ class Fixture {
     if (spec.landing) {
       delete this.env.TOOLKIT_GOVERNANCE_OFFLINE;
       if (!spec.attention_net) require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-attention-cache.cjs'))
-        .writeCache(`toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`, { complete: true, net: [] }, { home: this.home });
+        .writeCache(`toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`, { complete: true, net: [], agentUats: [] }, { home: this.home });
       const { SlowCiRecord } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-slow-ci.cjs'));
       if (!spec.slow_ci && !new SlowCiRecord({ registryOptions: { userHome: this.home, testOnly: true }, now: () => this.#now() }).record(this.work, { items: [] })) {
         throw new Error('the fixture slow-CI check could not be saved');
@@ -499,7 +500,10 @@ class Fixture {
       const cache = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-attention-cache.cjs'));
       const net = spec.attention_net.map((entry, index) => ({ id: crypto.createHash('sha256').update(`${index}|${entry.code}`).digest('hex').slice(0, 12), code: entry.code,
         issue: entry.issue ?? null, kind: entry.kind ?? null, state: entry.state, changed_at: this.#now(entry.age_hours * 3600000).toISOString(), due: null }));
-      cache.writeCache(repository, { complete: true, net }, { home: this.home });
+      // The owed agent UATs not started, as programme.cjs attention writes them (at one fixed head), or
+      // none; not-recorded is a cache an older Toolkit wrote, with no such list.
+      const agentUats = spec.agent_uats === 'not-recorded' ? undefined : (spec.agent_uats || []).map(entry => ({ issue: entry.issue, at_head: 'c'.repeat(40), pr: entry.pr ?? null }));
+      cache.writeCache(repository, { complete: true, net, ...(agentUats ? { agentUats } : {}) }, { home: this.home });
     }
     // Gate sessions programme.cjs accepted from this computer, as `gate-session` leaves them.
     if (spec.gate_records) {

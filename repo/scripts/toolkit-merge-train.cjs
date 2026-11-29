@@ -1095,8 +1095,18 @@ function afterLanding(cwd, manifest, options) {
   const programme = path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts', 'programme.cjs');
   const shown = path.relative(cwd, programme);
   const command = (shown && !shown.startsWith('..') && !path.isAbsolute(shown) ? shown : programme).replace(/\\/g, '/');
+  // Each owner-test member owes its agent UAT the moment it lands (gate rules, UAT): its start is a
+  // landing step, recorded on its tasks, so the controller's turn end stops until it is (owed check).
+  const tasksOf = member => [...new Set((member.links || []).map(line => /#(\d+)/.exec(line)).filter(Boolean).map(match => `#${match[1]}`))];
+  const agentUat = owed.length
+    ? [...manifest.members.filter(member => owed.includes(`#${member.pr}`)).map(member => {
+      const tasks = tasksOf(member);
+      return `agent UAT owed: #${member.pr}${tasks.length ? ` (task ${tasks.join(', ')})` : ''}: start it in its own lane now, in parallel with the gate lane, then record STARTED on ${tasks.length ? 'each task' : 'its task'}: node ${command} update --issue <n> --patch <file> with private.agent_uat state STARTED at the head its UAT is recorded at; the landing is not done until it is recorded`;
+    }), ...(done.length ? [`agent UAT: none owed: ${done.join(', ')}`] : [])]
+    : ['agent UAT: none owed'];
   const steps = [
     `closing stories, once GitHub shows the merge: on train #${options.pr} and on each member (${all.join(', ')}), node ${command} closing-comment --pr <n> --body-file <story file> --dry-run, then the same without --dry-run (closing-comments playbook)`,
+    ...agentUat,
     owed.length
       ? `sessions: archive this train's lane${done.length ? ` and the finished gate sessions of ${done.join(', ')}` : ''}; keep ${owed.join(', ')}'s until the owner test passes`
       : `sessions: archive this train's lane and the finished gate sessions of ${all.join(', ')}`,

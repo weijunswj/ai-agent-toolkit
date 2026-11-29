@@ -123,8 +123,10 @@ test('a ready land lists the closing stories, the sessions to archive and the wo
   fs.writeFileSync(live, JSON.stringify({ 50: { state: 'OPEN', head: result.head, body: MEMBER_BODY }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
   const landing = train.run(['land', '--manifest', out, '--pr', '50', '--head', result.head, '--main', 'main', '--live', live], f.repo, f.opts);
   assert.equal(landing.ok, true, JSON.stringify(landing));
-  const [stories, sessions, ...trees] = landing.steps;
+  const [stories, agentUat, sessions, ...trees] = landing.steps;
   assert.match(stories, /^closing stories, once GitHub shows the merge: on train #50 and on each member \(#1, #2\), node .*skills\/github-program-reconciler\/scripts\/programme\.cjs closing-comment --pr <n> --body-file <story file> --dry-run, then the same without --dry-run/);
+  // S3.2 (#1430 row 2): a landing with no owner-test member says no agent UAT is owed.
+  assert.equal(agentUat, 'agent UAT: none owed');
   assert.equal(sessions, "sessions: archive this train's lane and the finished gate sessions of #1, #2");
   const primary = f.git('worktree', 'list', '--porcelain').split('\n')[0].slice('worktree '.length);
   const laneListed = f.git('worktree', 'list', '--porcelain').split('\n').find(line => /lane-1$/.test(line)).slice('worktree '.length);
@@ -137,4 +139,24 @@ test('a ready land lists the closing stories, the sessions to archive and the wo
   fs.writeFileSync(live, JSON.stringify({ 50: { state: 'OPEN', head: 'e'.repeat(40), body: MEMBER_BODY }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
   const refused = train.run(['land', '--manifest', out, '--pr', '50', '--head', result.head, '--main', 'main', '--live', live], f.repo, f.opts);
   assert.deepEqual([refused.steps, refused.merge_step], [[], undefined], 'a refused land names no merge step');
+});
+
+// #1430 rows 1 and 2: a landing lists every member that owes agent UAT, with its task and the record
+// step, and says which owe none. Red on the parent (67b33a5): the steps named no agent UAT at all.
+test('S3.1 a ready land names each owner-test member\'s agent UAT start with its task, and the members that owe none', t => {
+  const f = fixture(t);
+  const one = f.branch('pr-1', { 'b.txt': 'b\n' });
+  const two = f.branch('pr-2', { 'c.txt': 'c\n' });
+  const test1 = 'UAT: OWNER_TEST_NEEDED (the owner tries the new step)';
+  const { result, out } = built(f, [f.member(1, one, { uat: test1, links: ['Refs #34'] }), f.member(2, two)]);
+  assert.equal(result.ok, true, JSON.stringify(result));
+  const ownerBody = `Change.\n\nBump: patch\n${test1}\nAgent UAT: PASSED (fixture)\n`;
+  const live = path.join(f.root, 'live.json');
+  fs.writeFileSync(live, JSON.stringify({ 50: { state: 'OPEN', head: result.head, body: MEMBER_BODY }, 1: { state: 'OPEN', head: one, body: ownerBody }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
+  const landing = train.run(['land', '--manifest', out, '--pr', '50', '--head', result.head, '--main', 'main', '--live', live], f.repo, f.opts);
+  assert.equal(landing.ok, true, JSON.stringify(landing));
+  const owed = landing.steps.filter(line => /^agent UAT/.test(line));
+  assert.equal(owed.length, 2, landing.steps.join('\n'));
+  assert.match(owed[0], /^agent UAT owed: #1 \(task #34\): start it in its own lane now, in parallel with the gate lane, then record STARTED on each task: node .*programme\.cjs update --issue <n> --patch <file> with private\.agent_uat state STARTED at the head its UAT is recorded at; the landing is not done until it is recorded$/);
+  assert.equal(owed[1], 'agent UAT: none owed: #2');
 });
