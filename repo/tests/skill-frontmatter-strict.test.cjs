@@ -84,6 +84,8 @@ test('the strict check accepts the YAML shapes skill files use', () => {
     // Only trailing spaces are trimmed: YAML reads a trailing no-break space as part of the value.
     `description: =${String.fromCodePoint(0xa0)}`,
     `${'k'.repeat(1024)}: v`,
+    // Keys that only look like a date or an empty number are names.
+    'k2026-01-01: v\nx0b_: v\n0b_1: v\n2026-1-1: v',
     `interface:\n  ${'k'.repeat(1024)}: v`
   ];
   for (const text of ok) assert.deepEqual(validator.strictYamlFindings(text), [], text);
@@ -171,7 +173,17 @@ test('the strict check refuses what strict YAML parsers refuse or read different
     ['description: 0b_', /^line 1: value is a YAML 1\.1 binary or hex number with no digits/],
     ['description: 0x_', /^line 1: value is a YAML 1\.1 binary or hex number with no digits/],
     ['description: +0b__', /^line 1: value is a YAML 1\.1 binary or hex number with no digits/],
-    ['policy:\n  - +0x_', /^line 2: value is a YAML 1\.1 binary or hex number with no digits/]
+    ['policy:\n  - +0x_', /^line 2: value is a YAML 1\.1 binary or hex number with no digits/],
+    // Date boundaries: a lowercase t, more than one space before the time, a Z zone and zone minutes.
+    ['description: 2026-01-01t10:00:00', /^line 1: value looks like a date/],
+    ['description: 2026-01-01  10:00:00', /^line 1: value looks like a date/],
+    ['description: 2026-01-01 10:00:00Z', /^line 1: value looks like a date/],
+    ['description: 2026-01-01 10:00:00 +08:30', /^line 1: value looks like a date/],
+    // A key is resolved like a plain value: PyYAML refuses an impossible date or an empty number there too.
+    ['2026-13-01: x', /^line 1: has the key 2026-13-01, which YAML 1\.1 reads as a date and PyYAML refuses when the date is impossible; rename the key$/],
+    ['interface:\n  2026-01-01: x', /^line 2: has the key 2026-01-01, which YAML 1\.1 reads as a date/],
+    ['0b_: x', /^line 1: has the key 0b_, which YAML 1\.1 reads as a binary or hex number with no digits and PyYAML refuses; rename the key$/],
+    ['interface:\n  0x__: x', /^line 2: has the key 0x__, which YAML 1\.1 reads as a binary or hex number/]
   ];
   for (const [text, expected] of cases) {
     const findings = validator.strictYamlFindings(text);
@@ -275,4 +287,28 @@ test('the validator command checks every skill file set, naming each file and li
     /skills\/toolkit-env\/agents\/openai\.yaml line 2: is indented with U\+00A0, which YAML reads as text, not indentation; indent with spaces only/,
     /skills\/toolkit-env\/SKILL\.md is not valid UTF-8 text; save it as UTF-8/
   ]) assert.match(result.stderr, expected);
+});
+
+// Setup and the bridge run this check on user computers, and Node before 18.14 has no buffer.isUtf8.
+// The child process takes it away before the validator loads, as such a Node would have it.
+test('the UTF-8 check works on a Node without buffer.isUtf8', () => {
+  const script = [
+    "delete require('node:buffer').isUtf8;",
+    `const { strictSkillYamlFileFindings } = require(${JSON.stringify(path.join(__dirname, '..', 'scripts', 'validate-toolkit.cjs'))});`,
+    "const frontmatter = (bytes) => Buffer.concat([Buffer.from('---\\nname: x\\ndescription: '), bytes, Buffer.from('\\n---\\n')]);",
+    'console.log(JSON.stringify([',
+    "  strictSkillYamlFileFindings('a/SKILL.md', frontmatter(Buffer.from([0xc3, 0x28]))),",
+    "  strictSkillYamlFileFindings('a/SKILL.md', Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), frontmatter(Buffer.from('Caf\\u00e9'))])),",
+    "  strictSkillYamlFileFindings('a/openai.yaml', Buffer.from([0xed, 0xa0, 0x80])),",
+    ']));',
+  ].join('\n');
+  const result = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', timeout: 60000 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), [
+    ['is not valid UTF-8 text; save it as UTF-8'],
+    [],
+    // An encoded surrogate half is not UTF-8.
+    ['is not valid UTF-8 text; save it as UTF-8'],
+  ]);
 });

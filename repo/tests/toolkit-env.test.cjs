@@ -1160,12 +1160,45 @@ test('apply never adopts the header of this or an earlier version as a comment',
   fs.appendFileSync(file, '# my own note\n');
   assert.equal((await fresh.run('apply')).code, 0);
   assert.deepEqual(JSON.parse(fs.readFileSync(fresh.paths.manifest, 'utf8')).layout, ['X1_TEST_KEPT_KEY', '# my own note']);
-  const old = harness(t, { values: { X1_TEST_KEPT_KEY: sentinel() } });
-  await old.run('edit');
-  fs.writeFileSync(editFile(old.paths), `${[...oldHeader, '# my own note', `X1_TEST_KEPT_KEY=${old.store.peek('X1_TEST_KEPT_KEY')}`].join('\r\n')}\r\n`);
-  const applied = await old.run('apply');
+  // The header Toolkit 3.29.1 and 3.30.0 wrote, the first releases that named the edit file .env.
+  const header330 = [
+    '# Toolkit env: your keys, with their real values (edit 0011223344556677). Keep this file to yourself.',
+    '# Close any older Toolkit env tab: only this newest one is saved.',
+    '# Change a value, add a NAME=value line, or delete a line to remove that key. No quotes; spaces at either end are dropped.',
+    '# Each save is applied within a few seconds. A save that would remove every key is not applied.',
+    '# A line showing <kept: ...> holds a value one line cannot show exactly; leave it, and it stays as it is.',
+    '# Your own # comment and section lines are kept (never put a key or token in one).',
+    '# When you are finished, save, close this tab, then tell your agent "done", or in PowerShell run: node "C:\\Users\\Test User\\toolkit-env.cjs" apply',
+    '# Status: nothing saved from this tab yet.',
+  ];
+  for (const header of [oldHeader, header330]) {
+    const old = harness(t, { values: { X1_TEST_KEPT_KEY: sentinel() } });
+    await old.run('edit');
+    fs.writeFileSync(editFile(old.paths), `${[...header, '# my own note', `X1_TEST_KEPT_KEY=${old.store.peek('X1_TEST_KEPT_KEY')}`].join('\r\n')}\r\n`);
+    const applied = await old.run('apply');
+    assert.equal(applied.code, 0, applied.stderr);
+    assert.deepEqual(JSON.parse(fs.readFileSync(old.paths.manifest, 'utf8')).layout, ['# my own note', 'X1_TEST_KEPT_KEY'], header[3]);
+  }
+});
+
+test('a line of # among status lines is never kept as a comment, wherever the block is', async (t) => {
+  const value = sentinel();
+  const typed = sentinel();
+  const h = harness(t, { values: { X1_TEST_KEPT_KEY: value } });
+  await h.run('edit');
+  const file = editFile(h.paths);
+  // A key typed between the status line and its bottom frame, and an older tab's block pasted lower
+  // down; the owner's own line of #, parted from the status lines by a blank line, stays theirs.
+  save(file, [
+    FRAME, '# Status: nothing saved from this tab yet.', `X1_TEST_TYPED_KEY=${typed}`, FRAME, '',
+    `X1_TEST_KEPT_KEY=${value}`, '',
+    FRAME, '# Status: NOT SAVED (10:00 UTC). Fix the line below, then save again.', '#  > line 9: not NAME=value', FRAME, '',
+    FRAME, '# my section', '',
+  ].join('\n'));
+  const applied = await h.run('apply');
   assert.equal(applied.code, 0, applied.stderr);
-  assert.deepEqual(JSON.parse(fs.readFileSync(old.paths.manifest, 'utf8')).layout, ['# my own note', 'X1_TEST_KEPT_KEY']);
+  assert.equal(h.store.peek('X1_TEST_TYPED_KEY'), typed);
+  assert.deepEqual(JSON.parse(fs.readFileSync(h.paths.manifest, 'utf8')).layout, ['X1_TEST_TYPED_KEY', '', 'X1_TEST_KEPT_KEY', '', FRAME, '# my section']);
 });
 
 // apply: the cases a person can type in Notepad.

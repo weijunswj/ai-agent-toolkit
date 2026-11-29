@@ -1,5 +1,34 @@
 # Toolkit Changelog
 
+## 3.213.10
+
+### Fixed
+
+- The programme now works out each step waiting on the owner (a decision, a test, a close OK) and keeps it in this computer's attention cache for the turn-end check. A test or close OK names the pull request that merged at the head it is owed at, never the next slice's open one. The Toolkit version a test needs is read from its merged commit, and the Claude desktop app's installed version is read from the signed-in account's own copy, so whether a test can run now is computed, not remembered. A recorded decision or test result clears its step at once.
+
+## 3.213.9
+
+### Fixed
+
+- The programme sweep now raises `CLOSED_ROWS_UNTICKED` for a task closed as completed while a DONE WHEN or ROWS checkbox row is still unticked, however it closed (a `Closes` merge on any route, or by hand). Before, only open tasks were checked, so a task could show COMPLETED with Progress 0/4. The finding is never disposed: tick each row its merged PRs delivered, tick a moved row with where it went, or reopen the task.
+- The Projects run check counts the hourly nudge's own run once when its own stamp falls in the same fire as `own_run`, whatever time `own_run` gives, so its newest missed fire is listed and two misses in a row show as two.
+- The Projects run check treats a missed fire as already reported only for a task the finished check covered (one of the task's own runs was finished by then); a task stopped then resumed, added later or held as unknown keeps its fires listed.
+- The safety-gates playbook's "known to run" line matches what the merge guard holds: a Toolkit hook note the host delivered (not quoted text), `gh pr` with its `merge` subcommand or a `gh api` merge written in the shell call itself, and connector tools named `..._merge_pull_request`. It also says to ask the merge question yourself when task auto-merge is on and would let a merge its conditions do not cover through unasked. The PR review and closing-comments playbooks now point to it.
+- The 3.213.4 notes left out a new key: `toolkit governance status --json` reports `governed_rules_missing: true` when governance is on and the governed rules file is absent.
+
+## 3.213.8
+
+### Fixed
+
+- When Python runs out of its 30 s limit reading the Codex config, `toolkit env`, the global rules check and `remove toolkit` now say Python ran out of time and to try again, instead of saying Python 3.11 is missing.
+- The strict skill YAML check now refuses a key that YAML 1.1 reads as a date (`2026-13-01:`) or as a binary or hex number with no digits (`0b_:`), which PyYAML refuses, and its UTF-8 check works on every Node release instead of needing Node 18.14 or later.
+- A `toolkit env` edit tab from Toolkit 3.29.1 or 3.30.0 no longer keeps its "Each save is applied within a few seconds" line as your comment, and a line of `#` left among status lines (a key typed inside the status block, or an older tab pasted in) is no longer kept as your comment either.
+
+### Changed
+
+- The `toolkit env` doc says a deleted status block comes back the next time a save has a status to show, and when your own line of `#` is kept.
+- The Programme Sweep doc says the run's own warning, notice or failure explains a skipped footer step, and the merge rule's heading names a tap on the merge card.
+
 ## 3.213.7
 
 ### Changed
