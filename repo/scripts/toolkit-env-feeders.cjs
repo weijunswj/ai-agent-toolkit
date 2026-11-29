@@ -19,7 +19,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const processLaunch = require('./claude-process-launch.cjs');
-const { parseTomlDocument } = require('./codex-delegation-common.cjs');
+const { parseTomlDocument, pythonUnavailableReason } = require('./codex-delegation-common.cjs');
 const { captureCodexConfigSnapshot, createCodexConfigBackup, writeRegularFileAtomically } = require('./codex-delegation-backup.cjs');
 
 const { CodexConfigLoadCheck } = require('./codex-config-load-check.cjs');
@@ -198,7 +198,7 @@ class CodexFeeder {
   #document(bytes) {
     if (!bytes.length) return {};
     const parsed = this.#parse(bytes);
-    if (!parsed.ok) throw new FeederError(parsed.kind === 'parser-unavailable' ? 'Python 3.11 or later is needed to read the Codex config safely.' : 'The Codex config is not valid TOML.');
+    if (!parsed.ok) throw new FeederError(parsed.kind === 'parser-unavailable' ? `${pythonUnavailableReason(parsed, 'to read the Codex config safely')}.` : 'The Codex config is not valid TOML.');
     return plainToml(parsed.doc) || {};
   }
 
