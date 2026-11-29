@@ -407,17 +407,20 @@ test('the controller, the changelog guide and the repo map describe the train th
   const root = path.join(__dirname, '..', '..');
   const read = rel => fs.readFileSync(path.join(root, rel), 'utf8');
   const finish = read('repo/controller/evidence-and-finish.md');
-  assert.match(finish, /\*\*Merge trains:\*\* ready means G2 PASS at an exact head and green CI\. With main free, two or more ready PRs land as one train, chosen unasked/);
-  // Rolling trains: the open train boards while a landing is in flight, closes when main frees, and
-  // the next opens at once; a lone ready PR merges alone and nothing waits on a train.
-  assert.match(finish, /while a landing is in flight, ready PRs board the open train stacked on it \(`build --onto`, no bump\)\. When main frees, boarding closes, `catchup` merges main in and bumps once/);
-  assert.match(finish, /the next train opens at once\. A lone ready PR merges alone; no PR waits on a train\./);
-  assert.match(finish, /Never hand-fix a train: a conflict, moved head or failed bump ejects that member to a later train once fixed and re-reviewed; red CI splits it \(`split`\)/);
+  // The owner's landing rule (INT-TK421-1443, -1444, -1446 answer A), as find runs it (landing-route.cjs).
+  assert.match(finish, /\*\*Merge trains:\*\* ready means G2 PASS at an exact head and green CI\. If main can merge, merge; if not, make or board a train; if a train fails, split \(`toolkit-merge-train\.cjs find` decides it\)\./);
+  assert.match(finish, /Main free: one ready PR merges alone; two or more ready at once land as one train, chosen unasked \(`build`\)\./);
+  assert.match(finish, /Main busy \(its required checks running after a merge\): a ready PR starts a train and later ready PRs board it \(`join`\); a lone landing still in CI counts as busy, so ready PRs wait and start the next train once it merges\./);
+  assert.match(finish, /When main frees, boarding closes, `catchup` merges main in and bumps once at the highest level, .*; while it lands, the next ready PR starts the next train behind it \(`build --onto`, no bump\)\. A lone ready PR never waits for a train\./);
+  assert.match(finish, /Never hand-fix a train: a boarding that turns its CI red or conflicts is unboarded \(after `join`, the boarding whose run went red is ejected; a fresh train's first red run splits it, `split`, until the culprit is out\); that train takes no more joiners and lands with the rest, and the next ready PRs, with the unboarded one once fixed and re-reviewed, form the next train\./);
+  // The old boarding wording (ready PRs board a train stacked on the landing) is gone.
+  assert.doesNotMatch(finish, /ready PRs board the open train stacked on it/);
   assert.match(finish, /RISKY members each need the owner's typed OK/);
   const guide = read('repo/docs/changelog.d/README.md');
   for (const command of ['build', 'verify', 'body', 'land', 'eject']) assert.match(guide, new RegExp(`toolkit-merge-train\\.cjs ${command} --manifest`));
   assert.match(guide, /\*\*Eject after boarding:\*\* .*It never rewrites the branch/);
   assert.match(guide, /\*\*Batches:\*\* several merge-ready pull requests land as one merge train that bumps once/);
+  assert.match(guide, /With no train open while a lone landing is still in CI .*`find` writes nothing: the ready pull requests start the next train once it merges.*A train whose body records a failed boarding .* takes no more joiners and lands with the rest.*The rule lives in one place, `skills\/github-program-reconciler\/scripts\/landing-route\.cjs`\./);
   assert.match(guide, /`find --pr <n,n,\.\.\.>` judges only the named pull requests \(the owner-approved members\)/);
   // Stacking is the script's default, and land lists what is owed after the merge.
   assert.match(guide, /A build on main reads the open train pull requests first .* and refuses while one is open, .*`--separate "<reason>"` builds beside it on purpose/);
@@ -432,7 +435,7 @@ test('the controller, the changelog guide and the repo map describe the train th
   assert.match(roles, /\*\*Merge-train lanes:\*\* running a train \(`toolkit-merge-train\.cjs` build, catchup, verify, body, land, eject\) is mechanical: no G0 or G1, the small tier at medium effort/);
   assert.match(roles, /The lane never resolves a conflict or edits code; it ejects the member, whose builder fixes it\./);
   assert.match(roles, /The train needs no G2 of its own once `verify` passes and CI is green; only files `verify` lists under `overlap` \(two or more members change them\) get a short delta review\./);
-  assert.match(roles, /A train holds at most 6 members \(`build` refuses a seventh\); later ready PRs board the next\. A member that fails CI or its delta review is ejected at once and the rest carry on: once the train is pushed, `eject` adds revert commits on the same branch and PR, never a rebuild or force-push\./);
+  assert.match(roles, /A train holds at most 6 members \(`build` refuses a seventh\); later ready PRs board the next\. A member that fails CI after joining, or fails its delta review, is ejected at once \(a fresh train's first red run splits it until the culprit is out\) and the rest carry on: once the train is pushed, `eject` adds revert commits on the same branch and PR, never a rebuild or force-push\./);
   assert.match(roles, /Never edit a train or member PR body while its CI runs; queue the edit until CI ends\./);
   assert.match(roles, /`land` route `auto` \(task auto-merge on, clean scope and UAT line, no RISKY member\) merges with no ask, then posts the notice; `owner`: \[`land`'s merge step\]\(\.\.\/docs\/changelog\.d\/README\.md#merge-trains\), never a GitHub click\. The train's merge ask goes up where `land` and the merge run, never relayed/);
   assert.match(guide, /so the merging agent merges with no ask and posts the notice after \(gate rules, task auto-merge\)\./);

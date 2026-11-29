@@ -34,19 +34,25 @@
 // (toolkit-risk-tier.cjs) gives the changed files, so a verdict can never lower a tier; then the
 // bump level, UAT line, closing lines and any `Pack changes` lines from the body. It never fills
 // `owner_ok`, so a RISKY member keeps the owner's merge card.
-// Trains form a queue (the owner's design): a pull request that becomes ready while anything is landing
-// (main's required checks still running after a merge, or an open train pull request) never waits
-// alone. The last train in the queue is the newest open train at the end of a chain (one no other open
-// train is stacked on). It takes joiners while it waits behind another train, and, at the front of the
-// queue (based on the default branch), for as long as main's required checks are running; the moment
-// they finish it closes to joiners and lands. So the ready pull requests join that train (the manifest
-// gets `join: { pr, branch, head }` and `toolkit-merge-train.cjs join` adds them to it, its CI then
-// runs again), or, when it is closed, start the next train stacked behind it (`onto`, as build reads
-// it). With no open train while main's checks run, even one ready pull request starts a train on main.
-// With no open train and main's checks done, fewer than two ready write nothing: merge the one alone.
-// `--next-train` starts the next train behind the last one instead of joining it, for ready pull
-// requests a full train has no room for. A joiner dropped for conflicting with a train boards no train
-// until that train has landed and its conflict is resolved on top of main and reviewed (join says so).
+// Trains form a queue under the owner's landing rule, decided in one place
+// (skills/github-program-reconciler/scripts/landing-route.cjs): a pull request that becomes ready while
+// anything is landing (main's required checks still running after a merge, or an open train pull
+// request) never waits alone. The last train in the queue is the newest open train at the end of a
+// chain (one no other open train is stacked on). It takes joiners while it waits behind another train,
+// and, at the front of the queue (based on the default branch), for as long as main's required checks
+// are running; the moment they finish it closes to joiners and lands. A train whose body records a
+// failed boarding (an `Ejected:` line, or a conflict row under `### Ejected`) takes no more joiners
+// either. So the ready pull requests join that train (the manifest gets `join: { pr, branch, head }`
+// and `toolkit-merge-train.cjs join` adds them to it, its CI then runs again), or, when it is closed,
+// start the next train stacked behind it (`onto`, as build reads it). With no open train while main's
+// checks run, even one ready pull request starts a train on main. With no open train while a pull
+// request carrying its own version bump has a required check running (a lone landing in flight),
+// nothing is written: the ready ones start the next train once it merges, so no train is built on the
+// old main. With no open train and main free, two or more ready go as one train and one ready writes
+// nothing: merge it alone. `--next-train` starts the next train behind the last one instead of joining
+// it, for ready pull requests a full train has no room for. A joiner dropped for conflicting with a
+// train boards no train until that train has landed and its conflict is resolved on top of main and
+// reviewed (join says so).
 //
 // --live reads every GitHub fact from a JSON file instead of `gh api` (REST):
 //   { "default_branch": "main",
@@ -69,6 +75,7 @@ const riskTier = require('./toolkit-risk-tier.cjs');
 const gateRoute = require('./toolkit-gate-route.cjs');
 const carry = require('./toolkit-review-carry.cjs');
 const { mergeTrainMembers, mainCheckMayStart } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
+const { failedBoarding, landingRoute, stackTip } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 const g2 = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
 
 const { VERDICT } = g2;
@@ -93,7 +100,15 @@ class GitHubFacts {
   }
   pulls() { return this.#api(`repos/${this.repository}/pulls?state=open&per_page=100`); }
   comments(number) { return this.#api(`repos/${this.repository}/issues/${number}/comments?per_page=100`); }
-  checks(sha) {
+  // Each head's checks and each pull request's files are read once a run (judging and the lone-landing
+  // test both need them).
+  #once(key, read) {
+    if (!this.#seen.has(key)) this.#seen.set(key, read());
+    return this.#seen.get(key);
+  }
+  #seen = new Map();
+  checks(sha) { return this.#once(`checks:${sha}`, () => this.#checks(sha)); }
+  #checks(sha) {
     const result = spawnSync('gh', ['api', '--paginate', '--jq', '.check_runs[]', `repos/${this.repository}/commits/${sha}/check-runs?per_page=100`], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
     if (result.error || result.status !== 0) throw new Error(`could not read the checks of ${sha}`);
     return result.stdout.split('\n').filter(Boolean).map(line => JSON.parse(line));
@@ -107,7 +122,7 @@ class GitHubFacts {
     if (result.error || result.status !== 0 || !Number.isFinite(Date.parse(at))) throw new Error(`could not read when ${branch}'s head was committed`);
     return at;
   }
-  files(number) { return this.#api(`repos/${this.repository}/pulls/${number}/files?per_page=100`).map(file => file.filename); }
+  files(number) { return this.#once(`files:${number}`, () => this.#api(`repos/${this.repository}/pulls/${number}/files?per_page=100`).map(file => file.filename)); }
   mergeBase(base, head) {
     const result = spawnSync('gh', ['api', `repos/${this.repository}/compare/${base}...${head}`, '--jq', '.merge_base_commit.sha'], { encoding: 'utf8', windowsHide: true });
     if (result.error || result.status !== 0) throw new Error(`could not compare ${base}...${head}`);
@@ -259,14 +274,39 @@ function reviewFor(pull, facts, verdict, files, uatState, byFiles, tiers) {
   return { verdict: null, tier: byFiles, g2: `scripted carry (${isShard ? 'shard-timings' : 'generated-sync'}), no G2`, route: { scripted: true } };
 }
 
-// The open train pull requests: { pr, branch, base, head }, oldest first. A train is a pull request
-// from this repository (its head repository is `repository`) whose body holds the merge-train member
-// table; a fork's pull request with such a body is not a train here.
+// The open train pull requests: { pr, branch, base, head, aboard, closed }, oldest first, with
+// `aboard` the members its table holds and `closed` a failed boarding in its body (landing-route.cjs
+// failedBoarding). A train is a pull request from this repository (its head repository is
+// `repository`) whose body holds the merge-train member table; a fork's pull request with such a body
+// is not a train here.
 function openTrains(pulls, repository) {
   const here = String(repository || '').toLowerCase();
   return pulls.filter(pull => here && String(pull.head && pull.head.repo && pull.head.repo.full_name || '').toLowerCase() === here && mergeTrainMembers(pull.body))
-    .map(pull => ({ pr: pull.number, branch: pull.head && pull.head.ref, base: pull.base && pull.base.ref, head: pull.head && pull.head.sha }))
+    .map(pull => ({ pr: pull.number, branch: pull.head && pull.head.ref, base: pull.base && pull.base.ref, head: pull.head && pull.head.sha,
+      aboard: mergeTrainMembers(pull.body).length, closed: failedBoarding(pull.body) }))
     .sort((a, b) => a.pr - b.pr);
+}
+
+// Whether a required check (every check when none is required) has a latest run not finished at a
+// pull request's head. A check with no run there yet does not count, so a landing whose CI never
+// started holds nothing.
+function checksRunning(runs, required) {
+  const names = required.length ? required : [...new Set(runs.map(run => run.name))];
+  return names.some(name => {
+    const latest = runs.filter(run => run.name === name).sort((a, b) => Number(b.id || 0) - Number(a.id || 0))[0];
+    return Boolean(latest) && latest.status !== 'completed';
+  });
+}
+
+// The pull requests landing alone right now: open, not a draft, based on the default branch, not a
+// train and on no train, carrying its own version bump, with a required check still running at its
+// head. While one is in flight and no train is open, a train built on main now would fight it over
+// one version (landing-route.cjs WAIT_FOR).
+function loneLandings(pulls, facts, { branch, required, held, trains }) {
+  return pulls.filter(pull => !pull.draft && pull.base && pull.base.ref === branch && !held.has(pull.number)
+    && !trains.some(entry => entry.pr === pull.number) && !mergeTrainMembers(pull.body))
+    .filter(pull => checksRunning(facts.checks(pull.head && pull.head.sha), required) && facts.files(pull.number).includes(VERSION_FILE))
+    .map(pull => pull.number);
 }
 
 // The trains reached by stacking on `branch`, directly or through other stacked trains.
@@ -281,15 +321,6 @@ function stackedOn(trains, branch) {
   }
   reached.delete(branch);
   return trains.filter(entry => reached.has(entry.branch));
-}
-
-// The train new members stack onto: the newest open train no other open train is stacked on, and
-// the other chain ends, if any. { tip: null } when no train is open.
-function stackTip(trains) {
-  const bases = new Set(trains.map(entry => entry.base));
-  const ends = trains.filter(entry => !bases.has(entry.branch));
-  const tip = ends.length ? ends[ends.length - 1] : (trains[trains.length - 1] || null);
-  return { tip, others: ends.filter(entry => entry !== tip) };
 }
 
 // Open trains read from GitHub (or a --live file in find's format): for build's open-train check.
@@ -332,22 +363,26 @@ function find(cwd, options, maxMembers) {
   for (const number of named ? [...named].sort((a, b) => a - b) : []) {
     if (!pulls.some(pull => pull.number === number)) skipped.push(`#${number}: not an open pull request here`);
   }
-  // The queue: the last train takes joiners while it waits behind another, or, at the front, while
-  // main's checks run; otherwise the ready ones start the next train behind it.
+  // The owner's landing rule (landing-route.cjs): merge alone, start or join a train, stack the next
+  // train behind a closed one, or wait for a lone landing in flight.
   const running = mainRunning(facts.mainChecks(branch), required, { committedAt: facts.mainCommittedAt(branch) });
-  const open = Boolean(tip) && !options.nextTrain && (tip.base !== branch || running);
-  const aboard = open ? (mergeTrainMembers(pulls.find(pull => pull.number === tip.pr)?.body) || []).length : 0;
-  const room = Math.max(0, maxMembers - aboard);
-  const members = ready.slice(0, open ? room : maxMembers);
-  const later = ready.slice(members.length).map(member => `#${member.pr}`);
+  const lone = tip ? [] : loneLandings(pulls, facts, { branch, required, held, trains });
+  const plan = landingRoute({ branch, mainRunning: running, lone, trains, ready: ready.map(member => member.pr), maxMembers, nextTrain: Boolean(options.nextTrain) });
+  const members = ready.filter(member => plan.board.includes(member.pr));
+  const later = plan.later.map(pr => `#${pr}`);
   const state = running ? 'main\'s required checks are running' : 'main\'s required checks are done';
-  if (!members.length || (members.length < 2 && !tip && !running)) {
-    return { ok: true, written: false, ready: members.map(member => `#${member.pr}`), skipped, main_ci: running ? 'running' : 'done',
+  const mainCi = running ? 'running' : 'done';
+  if (plan.route === 'WAIT_FOR') {
+    return { ok: true, written: false, ready: later, skipped, main_ci: mainCi, landing: `#${plan.wait_for}`,
+      next: [`#${plan.wait_for} is landing alone (it carries its own version bump and its CI is running): ${later.join(', ')} start${later.length === 1 ? 's' : ''} the next train once it merges; run find again then`] };
+  }
+  if (!members.length || plan.route === 'LAND_ALONE') {
+    return { ok: true, written: false, ready: members.map(member => `#${member.pr}`), skipped, main_ci: mainCi,
       next: members.length ? [`merge #${members[0].pr} alone: one ready pull request makes no train while nothing is landing`]
         : later.length ? [`train #${tip.pr} is full: ${later.join(', ')} start${later.length === 1 ? 's' : ''} the next train behind it (find --next-train)`] : [] };
   }
   if (!options.out) throw new Error('--out is required');
-  if (open) {
+  if (plan.route === 'JOIN') {
     const join = { pr: tip.pr, branch: tip.branch, head: tip.head };
     fs.writeFileSync(options.out, `${JSON.stringify({ repository, join, members }, null, 2)}\n`);
     const next = [`join ${members.map(member => `#${member.pr}`).join(', ')} to train #${tip.pr} (${tip.branch} at ${tip.head.slice(0, 12)}; ${tip.base === branch ? `${state}, so it still takes joiners` : 'it waits behind another train'}): fetch it, then node repo/scripts/toolkit-merge-train.cjs join --manifest <train #${tip.pr}'s manifest> --add ${options.out}; push it (no force) and its CI runs again`];
@@ -360,7 +395,8 @@ function find(cwd, options, maxMembers) {
   const next = [];
   if (!onto && members.length === 1) next.push(`#${members[0].pr} starts a train on main: ${state}, so it does not land alone; later ready pull requests join it until they finish`);
   if (onto) {
-    if (!options.nextTrain) next.push(`train #${onto.pr} closed to joiners (${state}) and lands next: this starts the next train behind it`);
+    if (tip.closed && !options.nextTrain) next.push(`train #${onto.pr} had a failed boarding (its body records an ejected or conflicting member), so it takes no more joiners and lands with the rest: this starts the next train behind it`);
+    else if (!options.nextTrain) next.push(`train #${onto.pr} closed to joiners (${state}) and lands next: this starts the next train behind it`);
     next.push(`stack ${members.map(member => `#${member.pr}`).join(', ')} onto train #${onto.pr} (${onto.branch} at ${onto.head.slice(0, 12)}): fetch it, then build takes onto from this manifest`);
     if (others.length) next.push(`${others.map(entry => `#${entry.pr}`).join(', ')} ${others.length > 1 ? 'are' : 'is'} also open on a chain of its own: this train stacks onto the newest, #${onto.pr}`);
   }
