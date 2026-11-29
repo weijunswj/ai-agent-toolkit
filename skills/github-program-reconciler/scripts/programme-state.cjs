@@ -1165,8 +1165,8 @@ function setRows(doc, rows) {
   return { ...doc, private: { ...doc.private, rows: next } };
 }
 
-// The ROWS block of a task page with rows set, or null. Every row reads not started until the sweep
-// ticks rows from GitHub facts.
+// The ROWS block of a task page with rows set, or null, drawn from the states the sweep last saved
+// with the rows (rowFacts); a row with none reads not started.
 function renderRowsBlockBody(child) {
   const rows = child?.private?.rows;
   return rows ? rowsReader().rowsTableBody(rows, { repository: child.repository, task: child.issue }) : null;
@@ -5091,6 +5091,30 @@ class ProgrammeGraphReader {
     return out;
   }
 
+  // The newest hundred comments of each pull request in `numbers`, oldest first, with who wrote them
+  // (author_association): Map<number, comments>. One GraphQL request per 20 pull requests; a refused
+  // read or a missing pull request throws, so the caller decides nothing from half the facts. A G2
+  // verdict is among a pull request's newest comments.
+  prComments(numbers) {
+    const out = new Map();
+    const unique = [...new Set(numbers)].filter(number => isInt(number, 1));
+    for (let start = 0; start < unique.length; start += 20) {
+      const batch = unique.slice(start, start + 20);
+      const selection = batch.map(number => `p${number}: pullRequest(number:${number}) { number comments(last:100) { nodes { body authorAssociation createdAt updatedAt } } }`).join('\n');
+      const [owner, name] = this.repository.split('/');
+      const response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){${selection}}}`, variables: { owner, name } });
+      if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
+      const repo = response.json?.data?.repository;
+      if (response.status !== 200 || response.json?.errors?.length || !repo) throw ghFailure(response, 'Reading pull request comments');
+      for (const number of batch) {
+        const pr = repo[`p${number}`];
+        if (!pr || pr.number !== number || !Array.isArray(pr.comments?.nodes)) throw new ProgrammeError('PR_DISCOVERY_INCOMPLETE', `The comments of pull request ${number} were not returned.`);
+        out.set(number, pr.comments.nodes.map(node => ({ body: String(node.body || ''), author_association: node.authorAssociation, created_at: node.createdAt, updated_at: node.updatedAt })));
+      }
+    }
+    return out;
+  }
+
   restPullRequest(number) {
     const request = endpoint => {
       const response = this.transport.request('GET', `repos/${this.repository}/${endpoint}`);
@@ -5203,7 +5227,7 @@ class ProgrammeGraphReader {
       for (const comment of response.json) {
         const changed = comment.updated_at || comment.created_at;
         if (Number.isFinite(Date.parse(changed)) && (!newest || Date.parse(changed) > Date.parse(newest))) newest = changed;
-        all.push({ id: comment.id, user: comment.user, body: comment.body || '', created_at: comment.created_at });
+        all.push({ id: comment.id, user: comment.user, body: comment.body || '', created_at: comment.created_at, ...(comment.updated_at ? { updated_at: comment.updated_at } : {}), ...(comment.author_association ? { author_association: comment.author_association } : {}) });
       }
       if (response.json.length < 100) return { comments: all, newest };
     }
@@ -6189,9 +6213,10 @@ class Reconciler {
     }
     const closing = sweep ? sweep.closing : this.refreshFacts && !only ? this.closing.scan(parent,prGraph,this.now,excludedGraphPr) : null;
     const openPrs = sweep ? sweep.openPrs : this.refreshFacts && !only ? this.openPrFacts(parent, children, prGraph) : null;
+    const rowStates = this.rowFacts(parent, children, outcomes, prGraph, comments);
     if (closing && !sweep) this.pass.planning();
     this.pass.phaseAt('planning');
-    return { issues, subIssues, blockedBy, prs, outcomes, journals, references, comments, prPages, prHeads, prUpdated, discovery, additions, prGraph, closing, openPrs,
+    return { issues, subIssues, blockedBy, prs, outcomes, journals, references, comments, prPages, prHeads, prUpdated, discovery, additions, prGraph, closing, openPrs, rowStates,
       ...(sweep ? { sweep: { ...sweep.result, scoped } } : {}) };
   }
 
@@ -6466,7 +6491,9 @@ class Reconciler {
           const heads=own.filter(pr=>isSha(pr.head)).map(pr=>({pr:pr.number,head:pr.head})).sort((a,b)=>a.pr-b.pr);
           // The merged PRs with their bodies, for the rows line check (ROWS_UNTICKED); held for this pass only.
           const merged=own.filter(pr=>pr.state==='MERGED').map(pr=>({number:pr.number,merged_at:pr.merged_at,body:typeof pr.body==='string' ? pr.body : null}));
-          const result={complete:true,candidates,heads,merged}; discovery.set(number,result);
+          // Every PR of the task with its state and body, for the rows' ticks (rowFacts); this pass only.
+          const all=own.map(pr=>({number:pr.number,state:pr.state,merged_at:pr.merged_at||null,head:isSha(pr.head) ? pr.head : null,body:typeof pr.body==='string' ? pr.body : null}));
+          const result={complete:true,candidates,heads,merged,prs:all}; discovery.set(number,result);
           // A superseded PR: the task follows a newer PR that claims it (closing links and keyword
           // references, read this pass), by the rules in replacementPr. The issue read this pass also
           // counts, so a task closed in this same pass is already finished or retired.
@@ -6693,27 +6720,82 @@ class Reconciler {
   // and holds a readable rows line for the task settles it, as does an edited body. Train carriers are
   // left out (their members answer). A pass that did not read the task's PRs or comments decides
   // nothing: its open finding is carried as it stands.
+  // A PR's body: the one discovery read, else (a saved PR confirmed by number comes back without it)
+  // one REST read, kept for the pass. Null when it could not be read.
+  prBody(pr) {
+    if (typeof pr.body === 'string' && pr.body) return pr.body;
+    this.prBodies = this.prBodies || new Map();
+    if (!this.prBodies.has(pr.number)) {
+      let body = null;
+      try {
+        const response = this.reader.transport.request('GET', `repos/${this.binding.repository}/pulls/${pr.number}`);
+        if (response.status === 200) body = String(response.json?.body || '');
+      } catch (error) { if (STOPS_PASS.has(error.code)) throw error; }
+      this.prBodies.set(pr.number, body);
+    }
+    return this.prBodies.get(pr.number);
+  }
+
+  // Each set row's state from GitHub facts (programme-rows.cjs rowState), per task with rows:
+  // Map<issue, { <id>: { state, to? } }>. Facts: the task's PRs (discovery) with their bodies' `Rows:`
+  // claims and `Reverts` lines, the newest trusted G2 verdict of each merged PR that claims the task
+  // (prComments, one request per 20 PRs), and record lines on the task from accounts that can write
+  // here. A task whose discovery, a PR body, its comments or a verdict read is incomplete is left out,
+  // so it keeps the states it has (unknown never ticks or unticks a row).
+  rowFacts(parent, children, outcomes, prGraph, comments) {
+    const facts = new Map();
+    if (!prGraph) return facts;
+    const { prClaims, newestVerdict, rowState, rowRecords, revertsOf } = rowsReader();
+    const { WRITERS, carryFloor } = require('./g2-verdict.cjs');
+    const ready = new Map();
+    for (const outcome of outcomes) {
+      const rows = children.get(outcome.issue)?.doc?.private?.rows;
+      const seen = prGraph.discovery?.get(outcome.issue);
+      const said = comments.get(outcome.issue);
+      if (!rows || !seen?.complete || !Array.isArray(seen.prs) || !Array.isArray(said) || said.some(comment => !comment.author_association)) continue;
+      const prs = seen.prs.map(pr => ({ ...pr, body: this.prBody(pr) }));
+      if (prs.some(pr => pr.body === null)) continue;
+      ready.set(outcome.issue, { rows, comments: said, prs: prs.map(pr => ({ ...pr, claim: prClaims(pr.body, { parent: parent.parent_issue }).claims.get(outcome.issue) || null })) });
+    }
+    const merged = [...new Set([...ready.values()].flatMap(task => task.prs.filter(pr => pr.state === 'MERGED' && pr.claim && !pr.claim.none).map(pr => pr.number)))];
+    let verdicts = new Map();
+    if (merged.length && typeof this.reader?.prComments !== 'function') return facts;
+    if (merged.length) {
+      try { verdicts = this.reader.prComments(merged); } catch (error) { if (error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error; return facts; }
+    }
+    const { entriesFromComments } = require('./decision-history.cjs');
+    for (const [issue, task] of ready) {
+      if (task.prs.some(pr => pr.state === 'MERGED' && pr.claim && !pr.claim.none && !verdicts.has(pr.number))) continue;
+      const trusted = task.comments.filter(comment => WRITERS.includes(comment.author_association));
+      const records = rowRecords(entriesFromComments(issue, trusted, { repo: this.binding.repository, prefix: this.binding.record_prefix }).entries, issue);
+      const states = {};
+      for (const item of task.rows.items) {
+        const prs = task.prs.map(pr => ({ number: pr.number, state: pr.state, merged_at: pr.merged_at,
+          kind: pr.claim && !pr.claim.none ? pr.claim.items.find(entry => entry.id === item.id)?.kind || null : null,
+          verdict: pr.state === 'MERGED' ? newestVerdict(verdicts.get(pr.number), { carryFloor }) : null, reverts: revertsOf(pr.body, this.binding.repository) }));
+        const claiming = prs.filter(pr => pr.kind).map(pr => pr.number).slice(0, 20);
+        let found = rowState(item.id, { owner: item.slice === 'You', prs, records: records.get(item.id) || [] });
+        // A test row also ticks on its recorded result: a `You` row when the owner's UAT PASSED, a `UAT`
+        // row when the agent's did, at the head of a merged PR that claims it whole (DELTA-1).
+        const doc = children.get(issue)?.doc;
+        const tested = head => (item.slice === 'You' ? doc?.uat?.state === 'PASSED' && doc.uat.at_head === head : item.slice === 'UAT' && agentUatAt(doc, head) === 'PASSED');
+        const reopened = prs.some(pr => ['OPEN', 'DRAFT'].includes(pr.state) && pr.kind && pr.kind !== 'undo');
+        if (found.state === 'in work' && !reopened && task.prs.some(pr => pr.state === 'MERGED' && isSha(pr.head) && pr.claim && !pr.claim.none
+          && pr.claim.items.some(entry => entry.id === item.id && entry.kind === 'done') && tested(pr.head))) found = { state: 'done' };
+        states[item.id] = { ...found, ...(claiming.length ? { prs: claiming } : {}) };
+      }
+      facts.set(issue, states);
+    }
+    return facts;
+  }
+
   rowsUnticked(parent, outcome, observed, findings) {
     const { prClaims, recordSettles } = require('./programme-rows.cjs');
     const seen = observed.prGraph?.discovery?.get(outcome.issue);
     const carry = () => findings.push(...openFindings(parent.attention || []).filter(entry => entry.code === 'ROWS_UNTICKED' && entry.issue === outcome.issue)
       .map(entry => ({ code: entry.code, issue: entry.issue, detail: entry.detail })));
     if (!seen?.complete || !Array.isArray(seen.merged)) return carry();
-    // A saved PR confirmed by number comes back without its body: read it once in the pass.
-    this.prBodies = this.prBodies || new Map();
-    const bodyOf = pr => {
-      if (typeof pr.body === 'string' && pr.body) return pr.body;
-      if (!this.prBodies.has(pr.number)) {
-        let body = null;
-        try {
-          const response = this.reader.transport.request('GET', `repos/${this.binding.repository}/pulls/${pr.number}`);
-          if (response.status === 200) body = String(response.json?.body || '');
-        } catch (error) { if (STOPS_PASS.has(error.code)) throw error; }
-        this.prBodies.set(pr.number, body);
-      }
-      return this.prBodies.get(pr.number);
-    };
-    const due = seen.merged.filter(pr => Date.parse(pr.merged_at || '') >= ROWS_LINE_SINCE).map(pr => ({ ...pr, body: bodyOf(pr) }));
+    const due = seen.merged.filter(pr => Date.parse(pr.merged_at || '') >= ROWS_LINE_SINCE).map(pr => ({ ...pr, body: this.prBody(pr) }));
     if (due.some(pr => pr.body === null)) return carry();
     const unlined = due.filter(pr => { const { tasks, claims } = prClaims(pr.body, { parent: parent.parent_issue }); return tasks.includes(outcome.issue) && !claims.has(outcome.issue); });
     if (!unlined.length) return undefined;
@@ -6994,6 +7076,10 @@ class Reconciler {
     }
     const seen = observed.prGraph?.discovery.get(outcome.issue);
     child = notePrHeads(child, seen?.complete ? seen.heads : []);
+    // The rows' states this pass worked out from GitHub facts (rowFacts) are kept with the rows, so the
+    // table and the count draw the same whether or not a later pass can read the facts.
+    const states = observed.rowStates?.get(outcome.issue);
+    if (states && child.private?.rows) child.private = { ...child.private, rows: { ...child.private.rows, facts: { ...child.private.rows.facts, states } } };
     child = noteDoneWhen(child, issue);
     const journals = observed.journals?.get(outcome.issue) || null;
     if (!journals) return { doc: child, checks, journals, findings: [], holds: [] };
@@ -8272,10 +8358,15 @@ class Reconciler {
             const copy = plan.effects.find(entry => entry.kind === 'copy_child_lifecycle' && entry.target.issue === effect.target.issue);
             if (copy) doc = copyLifecycle(doc, copy);
             for (const key of fields) {
-              // Of `private`, the sweep writes only the PR heads and the DONE WHEN count; the rest stays
-              // as the controller left it.
+              // Of `private`, the sweep writes only the PR heads, the DONE WHEN count and the rows' states
+              // (only onto the rows it read: a set since planning keeps its own); the rest stays as the
+              // controller left it.
               if (key === 'private') {
                 if (desired.private?.pr_heads) doc.private = { ...doc.private, pr_heads: clone(desired.private.pr_heads) };
+                const states = desired.private?.rows?.facts?.states;
+                if (states && doc.private?.rows && doc.private.rows.record === desired.private.rows.record) {
+                  doc.private = { ...doc.private, rows: { ...doc.private.rows, facts: { ...doc.private.rows.facts, states: clone(states) } } };
+                }
                 if (desired.private?.done_when) doc.private = { ...doc.private, done_when: clone(desired.private.done_when) };
                 else if (doc.private?.done_when) { doc.private = { ...doc.private }; delete doc.private.done_when; }
                 continue;

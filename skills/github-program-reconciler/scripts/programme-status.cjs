@@ -17,7 +17,14 @@ const GENERATED = ['programme-trace intent=', 'programme-page-archive key=', '<!
 // DONE WHEN rows of a task page: { ticked, total, moved }, where a moved row is one whose text says
 // `moved to #<n>`, counted apart from the rest (ticked or not). Rows are read by the same walk as the
 // graph's Progress count (programme-child-rows.cjs), so the two never disagree on the total.
-function taskProgress(rows, body) {
+// A task with rows set (private.rows) counts them as the sweep last saved their states: done over rows
+// not dropped or moved, moved counted apart.
+function taskProgress(rows, body, set = null) {
+  if (set) {
+    const states = require('./programme-rows.cjs').storedStates(set);
+    const { done, counted } = require('./programme-rows.cjs').rowsCount(set, states);
+    return { ticked: done, total: counted, moved: set.items.filter(item => states.get(item.id)?.state === 'moved').length };
+  }
   const list = rows.doneWhenChecks(body);
   const moved = list.filter(row => MOVED.test(row.text)).length;
   const counted = list.filter(row => !MOVED.test(row.text));
@@ -156,7 +163,7 @@ class TaskStatusReader {
       status: outcome && doc ? state.statusCell(outcome, doc) : null,
       waiting: outcome && doc ? state.waitingCell(outcome, doc) : null,
       gate_from_state_only: Boolean(doc && !state.gateSessionRecorded(doc)),
-      progress: page ? taskProgress(this.rows, page.body) : null,
+      progress: doc?.private?.rows ? taskProgress(this.rows, '', doc.private.rows) : page ? taskProgress(this.rows, page.body) : null,
       next: doc?.next_action || null,
       owner_record: record ? { record: record.record, date: record.date, summary: record.summary, url: record.url, on: record.issue } : null,
       latest: latest ? { date: String(latest.created_at || '').slice(0, 10), line: firstLine(latest.body), url: latest.html_url || `https://github.com/${binding.repository}/issues/${issue}#issuecomment-${latest.id}` } : null,
