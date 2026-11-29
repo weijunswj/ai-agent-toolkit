@@ -5,6 +5,11 @@
 // repository, and holds no free text:
 // - a repository's open net findings: each one's ID, code, task, kind, state and times. `programme.cjs
 //   refresh` and `programme.cjs attention` write it after reading the parent document.
+// - its owner steps (programme-owner-steps.cjs): issue, kind, PR, head and the Toolkit version a test
+//   needs, with when the whole list was read (`owner_steps_as_of`). `attention` and refresh write the
+//   whole list; an accepted controller write on a task replaces that task's entries. A list that could
+//   not be read is `owner_steps: null` with a reason code, never an empty list. The key is optional, so
+//   an older Toolkit reading or rewriting the cache ignores or drops it, and the check says so.
 // - the gate sessions `programme.cjs gate-session` recorded from this computer, one file per
 //   assignment: the host sessions by hash and whether the close is recorded. Only an accepted result
 //   is written, so a refused command leaves nothing.
@@ -20,6 +25,8 @@ const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const STALE_MS = 60 * 60 * 1000;
 // At most this many open net findings are kept.
 const NET_LIMIT = 200;
+// At most this many owner steps are kept (one per task); a longer list is refused whole.
+const OWNER_STEP_LIMIT = 200;
 
 function cacheDir(deps = {}) {
   return deps.attentionDir || path.join(deps.home || os.homedir(), '.ai-agent-toolkit', 'user-state', 'programme-attention');
@@ -46,6 +53,36 @@ function netOf(value) {
   return out;
 }
 
+// The owner steps, when the list and every entry in it are well formed, else null: the whole list is
+// refused, never a part of it (a short list would read as fewer steps). Only the known fields are kept.
+const OWNER_KINDS = Object.freeze(['decision', 'uat', 'close_ok']);
+const SEMVER_TEXT = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/;
+const REASON = /^[A-Z][A-Z0-9_]{0,39}$/;
+const positive = value => Number.isSafeInteger(value) && value > 0;
+function ownerStepsOf(value) {
+  if (!Array.isArray(value) || value.length > OWNER_STEP_LIMIT) return null;
+  const out = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !OWNER_KINDS.includes(entry.kind)) return null;
+    if (!(entry.pr === null || positive(entry.pr)) || !(entry.at_head === null || (typeof entry.at_head === 'string' && /^[0-9a-f]{40}$/.test(entry.at_head)))) return null;
+    const version = typeof entry.needs === 'string' && (entry.needs === 'unknown' || SEMVER_TEXT.test(entry.needs));
+    if (!(entry.needs === null || (entry.kind === 'uat' && version))) return null;
+    out.push({ issue: entry.issue, kind: entry.kind, pr: entry.pr, at_head: entry.at_head, needs: entry.needs });
+  }
+  return out;
+}
+
+// The owner-steps part of a cache file as read: { owner_steps, owner_steps_unknown, owner_steps_as_of }.
+// owner_steps is the list, or null with owner_steps_unknown saying why: NOT_RECORDED (an older Toolkit
+// wrote the cache), MALFORMED, or the writer's own reason.
+function ownerStepsPart(value) {
+  if (!Object.hasOwn(value, 'owner_steps')) return { owner_steps: null, owner_steps_unknown: 'NOT_RECORDED', owner_steps_as_of: null };
+  const asOf = ISO(value.owner_steps_as_of) ? value.owner_steps_as_of : null;
+  if (value.owner_steps === null) return { owner_steps: null, owner_steps_unknown: REASON.test(String(value.owner_steps_unknown)) ? value.owner_steps_unknown : 'MALFORMED', owner_steps_as_of: asOf };
+  const steps = ownerStepsOf(value.owner_steps);
+  return steps && asOf ? { owner_steps: steps, owner_steps_unknown: null, owner_steps_as_of: asOf } : { owner_steps: null, owner_steps_unknown: 'MALFORMED', owner_steps_as_of: null };
+}
+
 // The cache, or null when there is none, it cannot be read or an earlier Toolkit wrote it.
 function readCache(repository, deps = {}) {
   const file = cacheFile(repository, deps);
@@ -54,7 +91,7 @@ function readCache(repository, deps = {}) {
     const value = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (!value || value.schema !== CACHE_SCHEMA || String(value.repository).toLowerCase() !== String(repository).toLowerCase() || !ISO(value.as_of)) return null;
     const net = netOf(value.net);
-    return net ? { ...value, net } : null;
+    return net ? { ...value, net, ...ownerStepsPart(value) } : null;
   } catch { return null; }
 }
 
@@ -65,14 +102,50 @@ function writeAtomically(file, value) {
   fs.renameSync(temp, file);
 }
 
-// Records what a run on this computer read: { complete, net }. Never throws: a cache that cannot be
-// written (or a malformed list) only means the turn-end check says it could not check the findings.
-function writeCache(repository, { complete, net }, deps = {}) {
+// The owner-steps keys to write: a list (refused whole when malformed), null with a reason, or, when
+// `ownerSteps` is undefined, what the cache already holds (ack and dispose change no owner step).
+function ownerStepsKeys(ownerSteps, ownerStepsUnknown, before, asOf) {
+  if (ownerSteps === undefined) {
+    if (!before || before.owner_steps_unknown === 'NOT_RECORDED') return {};
+    return { owner_steps: before.owner_steps, owner_steps_unknown: before.owner_steps_unknown, owner_steps_as_of: before.owner_steps_as_of };
+  }
+  const steps = ownerSteps === null ? null : ownerStepsOf(ownerSteps);
+  if (steps) return { owner_steps: steps, owner_steps_unknown: null, owner_steps_as_of: asOf };
+  return { owner_steps: null, owner_steps_unknown: ownerSteps === null && REASON.test(String(ownerStepsUnknown)) ? ownerStepsUnknown : 'MALFORMED', owner_steps_as_of: asOf };
+}
+
+// Records what a run on this computer read: { complete, net, ownerSteps, ownerStepsUnknown }. Never
+// throws: a cache that cannot be written (or a malformed net list) only means the turn-end check says
+// it could not check the findings.
+function writeCache(repository, { complete, net, ownerSteps, ownerStepsUnknown = null }, deps = {}) {
   const file = cacheFile(repository, deps);
   const kept = netOf(net);
   if (!file || !kept) return false;
   try {
-    writeAtomically(file, { schema: CACHE_SCHEMA, repository: String(repository).toLowerCase(), as_of: (deps.now || (() => new Date().toISOString()))(), complete: complete !== false, net: kept });
+    const asOf = (deps.now || (() => new Date().toISOString()))();
+    const owner = ownerStepsKeys(ownerSteps, ownerStepsUnknown, ownerSteps === undefined ? readCache(repository, deps) : null, asOf);
+    writeAtomically(file, { schema: CACHE_SCHEMA, repository: String(repository).toLowerCase(), as_of: asOf, complete: complete !== false, net: kept, ...owner });
+    return true;
+  } catch { return false; }
+}
+
+// Replaces one task's owner steps after an accepted controller write on it, keeping every other entry
+// where it stands (a new task's entries go last). Nothing is written when the cache holds no readable
+// list: the next `attention` or refresh writes a whole one. Never throws.
+function patchOwnerSteps(repository, issue, entries, deps = {}) {
+  const file = cacheFile(repository, deps);
+  const before = readCache(repository, deps);
+  const own = ownerStepsOf(entries);
+  if (!file || !before || !before.owner_steps || !positive(issue) || !own || own.some(entry => entry.issue !== issue)) return false;
+  const at = before.owner_steps.findIndex(entry => entry.issue === issue);
+  const rest = before.owner_steps.filter(entry => entry.issue !== issue);
+  const steps = at < 0 ? [...rest, ...own] : [...rest.slice(0, at), ...own, ...rest.slice(at)];
+  if (JSON.stringify(steps) === JSON.stringify(before.owner_steps)) return true;
+  const kept = ownerStepsOf(steps);
+  if (!kept) return false;
+  try {
+    const { owner_steps: _steps, owner_steps_unknown: _unknown, ...value } = before;
+    writeAtomically(file, { ...value, owner_steps: kept, owner_steps_unknown: null });
     return true;
   } catch { return false; }
 }
@@ -167,4 +240,4 @@ function readGateSessions(repository, deps = {}) {
   return records;
 }
 
-module.exports = Object.freeze({ CACHE_SCHEMA, NET_LIMIT, STALE_MS, START_GAP_MS, GATE_KEEP_MS, netOf, cacheDir, cacheFile, readCache, writeCache, claimBackgroundStart, ageText, gateSessionHash, readGateSessions, writeGateSession });
+module.exports = Object.freeze({ CACHE_SCHEMA, NET_LIMIT, OWNER_STEP_LIMIT, OWNER_KINDS, STALE_MS, START_GAP_MS, GATE_KEEP_MS, netOf, ownerStepsOf, cacheDir, cacheFile, readCache, writeCache, patchOwnerSteps, claimBackgroundStart, ageText, gateSessionHash, readGateSessions, writeGateSession });
