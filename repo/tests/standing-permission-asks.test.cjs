@@ -90,7 +90,7 @@ test('both safety-gates playbooks say when a merge guard is known to run, and as
 test('both merge-route playbooks point to the known-to-run line', () => {
   const pointer = /only where it is known to run \(safety-gates playbook, \*\*Known to run\*\*\); anywhere else, ask the merge question yourself/;
   assert.match(read('repo/docs/agent-playbooks/pr-review-and-ci.md'), new RegExp(`The merge hold waits for the owner's approval, in this order, ${pointer.source}:\\n`));
-  assert.match(read('skills/toolkit-playbooks/closing-comments.md'), new RegExp(`Let a merge guard ask for the merge ${pointer.source}\\.`));
+  assert.ok(read('skills/toolkit-playbooks/closing-comments.md').includes('Where a merge guard is known to run (safety-gates playbook, **Known to run**), let it ask for the merge; anywhere else, ask the merge question yourself.'));
 });
 
 test('both safety-gates playbooks carry the same procedure, every hard stop and every honour rule', () => {
