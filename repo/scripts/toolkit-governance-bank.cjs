@@ -1,8 +1,8 @@
 'use strict';
 
 // What `toolkit governance` (also `setup governance` and `refresh governance`) reads about one
-// repository, and how the owner's reply to it is taken. The guided questions
-// (toolkit-governance-guided.cjs) and the governance summary (toolkit-governance-summary.cjs) show it;
+// repository, and how the owner's reply to it is taken. The setup steps
+// (toolkit-governance-journey.cjs) and the governance summary (toolkit-governance-summary.cjs) show it;
 // this module keeps the parts both reuse: the rows Toolkit reads (governanceBankSpecs, whose reference
 // binds a reply to what was shown) and the one-use reply tickets.
 //
