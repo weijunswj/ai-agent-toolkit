@@ -76,6 +76,7 @@ A finding still `new` at least 24 hours after it last became new (`changed_at`) 
 - `scripts/programme-sweep.cjs`: the sweep's serial request budget (cap, reserve, GitHub's rate-limit signals). `scripts/programme-sweep-lease.cjs`: the lease that lets one sweep write at a time across computers and GitHub runners, and the record a pass leaves for the next. `scripts/programme-installation.cjs`: the cloud run's two App installation tokens, each reaching only its own repository.
 - `scripts/programme-checkpoint.cjs`: executor checkpoint journals, used by `bind`, `checkpoint` and the plugins' turn-end hook (`repo/scripts/toolkit-programme-checkpoint-hook.cjs`).
 - `scripts/programme-refresh-trigger.cjs`: the after-write refresh, run by the same hook script on the after-tool and turn-end events.
+- `scripts/programme-owner-steps.cjs`: the owner steps the Claude Code turn-end owed check reminds about (a decision, a test with the Toolkit version it needs, a close OK), read from programme state; `attention` and `refresh` write them to this computer's attention cache, and each accepted controller write on a task replaces that task's steps.
 - `scripts/decision-trace-audit.cjs`: the read-only decision-trace audit, for pages an older Toolkit wrote.
 - `scripts/decision-tags.cjs`: the one comment-tag parser (pure, no reads or writes).
 - `scripts/decision-history.cjs`: the read-only decision history G0 runs before planning a child.
@@ -166,7 +167,7 @@ One private JSON document per outcome (`issue-<n>.json`) and one for the parent 
 | `reconcile --apply [--issue <n>]` | State documents and GitHub, as planned; controller only |
 | `refresh` | The same full pass with the inventory, under the parent's current holder; any session in a governed checkout |
 | `inventory [--deadline-ms <n>]` | Nothing: every open issue in one class, with the inventory's findings |
-| `attention [--refresh] [--deadline-ms <n>]` | Nothing in GitHub (`--refresh` first runs `refresh`); prints the parent's attention findings and writes this computer's attention cache |
+| `attention [--refresh] [--deadline-ms <n>]` | Nothing in GitHub (`--refresh` first runs `refresh`); prints the parent's attention findings and writes this computer's attention cache (open net findings and owner steps) |
 | `handover --issue <n> [--gate G0\|G1\|G2\|controller] [--plan <url>] [--evidence <url>]... [--note <text>] [--apply]` | Without `--apply`, nothing (prints the file). With it, the task's handover file in the private store; any session, executors included, since it is evidence, not programme state |
 | `ack --finding <id> --next <step> [--due <time>]`, `dispose --finding <id> --reason <text>` | One attention finding's state; the promised step or the dispose reason goes to `private`; only the session holding the parent document |
 | `show [--parent \| --issue <n>] [--include-private]` | Nothing; sessions and `private` are redacted unless asked |

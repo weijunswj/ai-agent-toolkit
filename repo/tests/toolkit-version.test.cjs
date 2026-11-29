@@ -457,3 +457,29 @@ test('compareVersions orders versions by number and refuses anything else', () =
     assert.throws(() => compareVersions('3.9.0', bad), /Not a MAJOR\.MINOR\.PATCH version/, String(bad));
   }
 });
+
+test("1.7 the installed version a new chat loads: this account's own Claude app copy, or the running copy outside the app", (t) => {
+  const { installedToolkitVersion } = require('../scripts/toolkit-claude-account-copy.cjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-installed-version-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const LOCALAPPDATA = path.join(root, 'LocalAppData');
+  const copy = (account, organisation, version, id = 'plugin_toolkit') => {
+    const folder = path.join(LOCALAPPDATA, 'Claude-Data', 'claude_example', 'rpm', account, organisation);
+    fs.mkdirSync(path.join(folder, id, '.claude-plugin'), { recursive: true });
+    fs.writeFileSync(path.join(folder, 'manifest.json'), JSON.stringify({ plugins: [{ id, name: 'ai-agent-toolkit' }] }));
+    if (version !== null) fs.writeFileSync(path.join(folder, id, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'ai-agent-toolkit', version }));
+  };
+  const app = { LOCALAPPDATA, CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', CLAUDE_CODE_ACCOUNT_UUID: 'aaaaaaaa-0000-4000-8000-000000000001', CLAUDE_CODE_ORGANIZATION_UUID: 'bbbbbbbb-0000-4000-8000-000000000002' };
+  assert.equal(installedToolkitVersion(app, '3.213.6'), '', 'no account copy yet: not known, never the running copy');
+  // Another account's newer copy sits beside this account's: it is never the one this account loads.
+  copy('11111111', '22222222', '3.213.9');
+  copy('aaaaaaaa', 'bbbbbbbb', '3.213.1');
+  assert.equal(installedToolkitVersion(app, '3.213.6'), '3.213.1');
+  copy('aaaaaaaa', 'bbbbbbbb', '3.213.4');
+  assert.equal(installedToolkitVersion(app, '3.213.1'), '3.213.4', 'claude.ai synced a newer copy: a new chat loads it');
+  copy('aaaaaaaa', 'bbbbbbbb', null, 'plugin_unreadable');
+  assert.equal(installedToolkitVersion(app, '3.213.6'), '', 'this account\'s copy has no readable version');
+  assert.equal(installedToolkitVersion({ ...app, CLAUDE_CODE_ACCOUNT_UUID: '' }, '3.213.6'), '', 'no account id: not known');
+  assert.equal(installedToolkitVersion({ LOCALAPPDATA, CLAUDE_CODE_ENTRYPOINT: 'cli' }, '3.213.6'), '3.213.6', 'a terminal chat: the running copy');
+  assert.equal(installedToolkitVersion({ LOCALAPPDATA }, 'not a version'), '');
+});
