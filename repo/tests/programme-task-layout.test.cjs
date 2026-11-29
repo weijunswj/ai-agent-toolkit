@@ -209,9 +209,10 @@ test('the task status block is a PR GRAPH: PR title, number, status and merge co
   assert.ok(lines.includes('| PR Task | PR # | Status | Merged SHA |'));
   const rows = lines.filter(line => /^\|[^|\n]*(?:\\\|[^|\n]*)*\|#\d+\|/.test(line));
   assert.equal(rows[0], '|`Build the child page \\| slice`|#852|OPEN · G2 ACTIVE|-|', 'open PRs first, titled; the tracked one with its gate');
-  assert.equal(rows.length, 11, 'the open PR, then up to ten finished ones');
+  assert.equal(rows.length, 4, 'the open PR, then the last three finished ones');
   assert.equal(rows[1], `|\`Slice 0\`|#700|MERGED|[aaaaaaa](https://github.com/acme/app/commit/${SHA_A})|`);
-  assert.ok(lines.includes('Earlier: #690, #689'), 'older finished PRs collapse to one line');
+  assert.ok(lines.includes('<details><summary>Earlier: 9 PRs</summary>'), 'older finished PRs collapse to their count');
+  assert.ok(lines.includes('#697, #696, #695, #694, #693, #692, #691, #690, #689'), 'with every number in the fold');
   for (const gone of ['Next:', 'Release:', 'Review', '3.67.0', 'CI at head']) assert.equal(body.includes(gone), false, `${gone} lives in the handover file`);
   assert.match(state.renderChildBlockBody(child, OUTCOME), /^\|-\|#852\|/m, 'a PR whose title is not read yet shows -');
 });
@@ -241,7 +242,7 @@ test('the tracked PR\'s Status cell says who owes the UAT (the agent first) whil
   // A tracked PR only on the Earlier line: the same line carries them.
   const older = Array.from({ length: 11 }, (unused, index) => ({ number: 700 - index, state: 'MERGED', merge_sha: SHA_A }));
   const earlier = state.renderChildBlockBody(childDoc({ uat: { state: 'PENDING', at_head: null }, pr: { number: 690, state: 'MERGED', head: SHA_A, checks: null }, prs: older }), OUTCOME);
-  assert.match(earlier, /Earlier: #690\n\nTask: Agent UAT owed$/);
+  assert.match(earlier, /#691, #690\n\n<\/details>\n\nTask: Agent UAT owed$/);
   assert.doesNotMatch(state.renderChildBlockBody(childDoc({ prs: [{ number: 852, state: 'OPEN', merge_sha: null }] }), OUTCOME), /Task:/, 'nothing to carry, no line');
 });
 
@@ -252,7 +253,7 @@ test('an owed UAT recorded on a PR shown only on the Earlier line is named on th
   child.private = { ...child.private, pr_heads: [{ pr: 690, head: SHA_A }, { pr: 852, head: 'b'.repeat(40) }] };
   const body = state.renderChildBlockBody(child, OUTCOME);
   assert.match(body, /^\|-\|#852\|OPEN\|-\|$/m, 'the tracked PR does not carry a UAT recorded on another PR');
-  assert.match(body, /Earlier: #690\n\nTask: Agent UAT owed on PR #690$/);
+  assert.match(body, /#691, #690\n\n<\/details>\n\nTask: Agent UAT owed on PR #690$/);
 });
 
 test('a task page\'s AGENT CONTEXT links its handover file when the binding names a GitHub store', () => {
@@ -282,7 +283,7 @@ test('long PR titles are cut to 60 characters, so the PR GRAPH stays well inside
   const block = state.renderBlock(state.renderChildBlockBody(child, OUTCOME, titles), VERSION);
   assert.ok(block.length <= 2250, `the STATE block with its markers is ${block.length} characters`);
   const cells = block.split('\n').filter(line => /^\|[^|]*\|#\d+\|/.test(line)).map(line => line.split('|')[1]);
-  assert.equal(cells.length, 11);
+  assert.equal(cells.length, 4);
   for (const cell of cells) assert.ok(cell.length === 62 && cell.endsWith('...`'), cell);
   assert.equal(state.renderChildBlockBody(child, OUTCOME, new Map([[900, 'x'.repeat(60)]])).includes(`|\`${'x'.repeat(60)}\`|`), true, 'a 60-character title shows whole');
 });
@@ -439,6 +440,9 @@ test('a PR page over budget that merges or closes has its BODY_OVER_BUDGET resol
   assert.deepEqual(open(), [806, 902], 'the merged and the closed PR resolve; the task page and the open PR stay');
   f.reconciler().run({ apply: true });
   assert.deepEqual(open(), [806, 902], 'a resolved closed-PR finding does not come back');
+  f.github.prs.get(902).body = 'Trimmed to the CHANGE shape.\n\nRefs #807';
+  f.reconciler().run({ apply: true });
+  assert.deepEqual(open(), [806], 'an open PR trimmed under its budget resolves on the next pass');
 });
 
 // Only a PR page that is no longer open resolves this way: an open PR the pass no longer draws and a

@@ -316,6 +316,18 @@ test('red-first: a governed body that names a task with no rows line is refused;
   assert.deepEqual(prBody.lineProblems(`${GOOD}Refs #1599\n`, { toolkit: true }), [], 'an ungoverned repository has no rows rule');
 });
 
+// A body of 2,908 characters passed the check, and the PR page the board drew was about 3,400: the
+// check counted only the body, not the PATH and STATUS blocks the board adds for each task it names.
+test('red-first: a governed body under 3,000 that the board blocks would push over the budget is refused; one with room passes', () => {
+  const problems = (body) => prBody.lineProblems(body, { toolkit: true, governed: true, parent: 421 });
+  const named = (length) => pad(length).replace('Bump: patch\n', 'Bump: patch\nRows: 1\n\nRefs #1599\n');
+  const near = named(2900);
+  assert.ok(near.length < prBody.PR_PAGE_BUDGET);
+  assert.match(problems(near).join('\n'), /^the body is \d+ characters, and with the PATH and STATUS blocks the programme board adds for the tasks it names the page is at least \d+, at or over the 3000-character pull request page budget/);
+  assert.deepEqual(problems(named(2300)), [], 'room for the blocks passes');
+  assert.deepEqual(problems(pad(2900)), [], 'a body that names no task gets no blocks');
+});
+
 test('two tasks need one line each; a bare line, a malformed line, a line in a list or code, or a line for an unnamed task is refused', () => {
   const problems = body => prBody.lineProblems(`${GOOD}${body}`, { toolkit: true, governed: true, parent: 421 });
   assert.deepEqual(problems('Rows #1599: 2\nRows #1540: none\nRefs #1599, #1540\n'), []);

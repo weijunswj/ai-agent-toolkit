@@ -567,9 +567,24 @@ const PAGE_BUDGETS = Object.freeze({ parent: 10000, child: 4000, pr: 3000 });
 // BODY_OVER_BUDGET is raised only at 5 per cent over (parent 500, task 200, PR 150 characters), so a
 // page a few characters over raises nothing; the hard-limit codes keep their own thresholds.
 const budgetMargin = budget => Math.ceil(budget / 20);
-function pageBudgetFinding(number, body, budget) {
-  return body.length < budget + budgetMargin(budget) ? null
-    : { code: 'BODY_OVER_BUDGET', issue: number, diagnostics: bodySizeDiagnostics(body, budget), detail: `The page is ${body.length} characters, over its ${budget}-character budget` };
+// A task page's budget counts what a reader sees (`seen`): marker lines, one-line hidden comments and
+// hand-written top-level folds below AGENT CONTEXT (`<details>` to `</details>`) are left out. Text
+// above AGENT CONTEXT counts in full, folded or not, so a page cannot hide its task. The parent and PR
+// pages count every character, as toolkit-pr-body.cjs does.
+function pageBudgetFinding(number, body, budget, { seen = false } = {}) {
+  const counted = seen ? seenText(body).length : body.length;
+  return counted < budget + budgetMargin(budget) ? null
+    : { code: 'BODY_OVER_BUDGET', issue: number, diagnostics: bodySizeDiagnostics(body, budget), detail: `The page is ${counted} characters${seen ? ' as a reader sees it' : ''}, over its ${budget}-character budget` };
+}
+
+// The text of a task page a reader sees (see pageBudgetFinding).
+function seenText(body) {
+  const text = String(body || '').replace(/\r\n?/g, '\n');
+  const marker = /^[ \t]*<!--[^\n]*-->[ \t]*$/;
+  const traceEnd = text.search(new RegExp(`^<!-- AI-AGENT-TOOLKIT:${BLOCK_SOURCE}:END ${TRACE_BLOCK_NAME}\\b[^\\n]*$`, 'm'));
+  const above = traceEnd < 0 ? text : text.slice(0, traceEnd);
+  const below = traceEnd < 0 ? '' : text.slice(traceEnd).replace(/^<details>[\s\S]*?^<\/details>[ \t]*$/gm, '');
+  return `${above}${below}`.split('\n').filter(line => !marker.test(line)).join('\n');
 }
 const PAGE_CODES = SIZE_CODES;
 const BODY_SECTION_LIMIT = 5;
@@ -2911,12 +2926,12 @@ function renderPrNavBlockBody(chains, pr) {
 // The UAT states that leave a UAT still owed, whoever owes it.
 const OWED_UAT_STATES = Object.freeze(['PENDING', 'UAT_PARTIAL_REQUIRED', 'UAT_FULL_REQUIRED']);
 
-// The PR GRAPH of a task page: every open PR, then the latest finished ones, older ones on one line.
+// The PR GRAPH of a task page: every open PR, then the latest PR_GRAPH_FINISHED finished ones, then the older ones' count with their numbers in a fold.
 // A row is the PR's title (titleCell), its number, its status and its merge commit. The tracked PR's status cell also carries
 // the task's gate and, while a UAT is owed, `Agent UAT owed` or `Owner UAT owed` (uatOwer). With no PR yet, or no tracked PR
 // among the rows shown, one line under the graph carries them instead, so they always show. Review,
 // release and the next action are in the task's handover file.
-const PR_GRAPH_FINISHED = 10;
+const PR_GRAPH_FINISHED = 3;
 // Titles are cut to this many characters, so long titles cannot fill the page's budget.
 const PR_TITLE_SHOWN = 60;
 // A PR title as its PR GRAPH cell. Anyone who opens a PR writes its title, so it is shown as code:
@@ -2966,7 +2981,8 @@ function prGraphLines(child, titles = null, outcome = null) {
   const earlier = finished.slice(PR_GRAPH_FINISHED);
   return ['| PR Task | PR # | Status | Merged SHA |', '|---|---|---|---|',
     ...shown.map(pr => `|${titleCell(titles?.get(pr.number))}|#${pr.number}|${status(pr)}|${merged(pr)}|`),
-    ...(earlier.length ? ['', `Earlier: ${earlier.map(pr => `#${pr.number}`).join(', ')}`] : []),
+    // Older finished PRs: their count, with every number in a fold, so a long history never fills the page.
+    ...(earlier.length ? ['', `<details><summary>Earlier: ${earlier.length} PR${earlier.length === 1 ? '' : 's'}</summary>`, '', earlier.map(pr => `#${pr.number}`).join(', '), '', '</details>'] : []),
     ...(under.length ? ['', `Task: ${under.join(' · ')}`] : [])];
 }
 
@@ -5258,7 +5274,11 @@ class ProgrammeGraphReader {
       const issue = repository[`i${number}`];
       const { closing, timeline } = this.moreLinkPages(number, issue?.closedByPullRequestsReferences, issue?.timelineItems, spend);
       const complete = [closing, timeline].every(connection => connection?.pageInfo?.hasNextPage === false && Array.isArray(connection.nodes));
-      const nodes = complete ? [...closing.nodes, ...timeline.nodes.map(node => node?.source).filter(node => node?.__typename === 'PullRequest')] : [];
+      // A task's PRs are the ones that claim it: GitHub's closing links, and timeline PRs whose own body
+      // names the task with a reference keyword. A PR that only mentions the task (a cross-reference
+      // with no Refs or Closes line) is not its PR and never joins its PR GRAPH.
+      const nodes = complete ? [...closing.nodes, ...timeline.nodes.map(node => node?.source)
+        .filter(node => node?.__typename === 'PullRequest' && claimsIssue(node.body, number, node.number))] : [];
       // A merge train carries its members' work; the member PR, never the train, is the task's PR.
       const history = withoutCarriers(nodes.map(node => graphPr(node, this.repository)).filter(Boolean));
       const kept = new Set(history.map(pr => pr.number));
@@ -6382,6 +6402,9 @@ class Reconciler {
                 item=pr && graphPr({...pr,merged:pr.state==='MERGED',mergedAt:pr.merged_at,mergeCommit:{oid:pr.merge_sha},repository:{nameWithOwner:this.binding.repository}},this.binding.repository);
               }
               if (!item) throw new ProgrammeError('PR_DISCOVERY_INCOMPLETE','A saved PR history entry could not be confirmed.');
+              // A saved PR that only mentioned the task (an older Toolkit kept those) leaves the history,
+              // unless it is the tracked PR; one whose body was not read stays.
+              if (typeof item.body === 'string' && item.body && previous.number !== current?.number && !claimsIssue(item.body, number, item.number)) continue;
               history.push(item);
             }
           } catch(error) { incomplete([number],error); continue; }
@@ -7338,6 +7361,8 @@ class Reconciler {
       const drawn = settled ? page.body : upsertPrBlocks(page.body, renderBlock(bodies.nav, version, NAV_BLOCK_NAME), renderBlock(bodies.status, version));
       const over = pageBudgetFinding(pr, drawn, PAGE_BUDGETS.pr);
       if (over) findings.push({ ...over, kind: 'pr' });
+      // A page read now that fits its budget lets an earlier over-budget finding resolve, redrawn or not.
+      else (this.fitPrPages = this.fitPrPages || new Set()).add(pr);
       if (settled) continue;
       effects.push({ kind: 'replace_pr_nav', target: { issue: issues[0], pr, digest: blockDigest(bodies.nav), status: blockDigest(bodies.status) }, body: bodies.nav, status_body: bodies.status });
     }
@@ -7419,7 +7444,7 @@ class Reconciler {
       }
       if (reason && number !== parent.parent_issue && issue.state === 'open' && !issue.is_pull_request) findings.push({ code: 'PAGE_LAYOUT_HELD', issue: number, detail: `the page was not re-laid: ${reason}` });
       if (number !== parent.parent_issue && current && !move && ordered && traceCurrent && navCurrent && currentCurrent && !timeWillChange && issue.body.length < this.threshold) {
-        const settledOver = pageBudgetFinding(number, issue.body, PAGE_BUDGETS.child);
+        const settledOver = pageBudgetFinding(number, issue.body, PAGE_BUDGETS.child, { seen: true });
         if (settledOver) findings.push(settledOver);
         continue;
       }
@@ -7455,7 +7480,7 @@ class Reconciler {
         continue;
       }
       if (projected.nearLimit) findings.push({ code: 'BODY_NEAR_LIMIT', issue: number, diagnostics: bodySizeDiagnostics(projected.body, Math.min(SAFE_LIMIT, this.threshold)), detail: 'The projected page fits the hard limit but has lost its safe headroom' });
-      const overBudget = pageBudgetFinding(number, projected.body, number === parent.parent_issue ? PAGE_BUDGETS.parent : PAGE_BUDGETS.child);
+      const overBudget = pageBudgetFinding(number, projected.body, number === parent.parent_issue ? PAGE_BUDGETS.parent : PAGE_BUDGETS.child, { seen: number !== parent.parent_issue });
       if (overBudget) findings.push(overBudget);
       const archiveEffects = (projected.archive || []).filter(part => !parent.page_archive?.some(entry => entry.key === part.key && entry.digest === archiveTools().digest(part.body) && entry.comment_id));
       if (projected.noteUnsafe) findings.push({ code: 'ARCHIVE_SECTION_UNSAFE', issue: number, diagnostics: { reason: projected.noteUnsafe }, detail: 'The marked Archive section cannot be moved safely' });
@@ -7810,6 +7835,7 @@ class Reconciler {
     this.pass.planning();
     for (const effect of effects) effect.text = describeEffect(effect);
     const closedPrs = this.closedPrPages(parent, observed, only);
+    for (const pr of this.fitPrPages || []) closedPrs.add(pr);
     return { parent, parentSha: parentRead.sha, override: Boolean(parentRead.override), issueScoped: Boolean(only), children, observed, findings, effects, holds, resolutions, snapshot, closedPrs,
       complete: !only && !parentOverride && (!inventory || inventory.complete) && (!observed.prGraph || observed.prGraph.complete) && [...observed.discovery.values()].every(entry => entry.complete !== false)
         && [parent.parent_issue, ...parent.outcomes.map(outcome => outcome.issue)].filter(number => !this.scope || number === parent.parent_issue || this.scope.has(number)).every(number => Boolean(observed.issues.get(number)))
@@ -7901,8 +7927,8 @@ class Reconciler {
     const settledChildren = new Map([...plan.children].filter(([,entry])=>entry.doc).map(([number,entry])=>[number,entry.doc]));
     const writtenChildren = new Set();
     const verifiedBodies = new Set();
-    // A merged or closed PR's over-budget finding resolves on a complete pass (closedPrPages); a
-    // stopped plan carries no set and resolves nothing.
+    // A merged or closed PR's over-budget finding resolves on a complete pass (closedPrPages), and so does
+    // an open PR page read this pass that now fits (diffPrPages); a stopped plan carries no set.
     const closedPrs = plan.closedPrs instanceof Set ? plan.closedPrs : new Set();
     const sizeIds = new Set([...(plan.parent.attention || []), ...plan.findings]
       .filter(entry => PAGE_CODES.includes(entry.code)).map(entry => findingId('reconcile', entry.code, entry.issue)));
