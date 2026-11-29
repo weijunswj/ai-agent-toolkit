@@ -7,6 +7,8 @@
 // Anyone may read:
 //   reconcile [--issue <n>] [--parent-file <file>]   dry run
 //   show [--parent | --issue <n>] [--include-private]; show --session <id> alone shows that session's local binding
+//   status --issue <n>[,<n>...] | --open              read-only: each task's status, rows, next step, latest owner
+//                                                      record and newest comment, for any status answer to the owner
 //   init-parent --catalogue <file>                     validate a catalogue
 //   inventory [--deadline-ms <n>]                      classify every open issue (read-only)
 //   attention [--refresh] [--deadline-ms <n>]          the parent's attention findings; --refresh first runs
@@ -97,8 +99,8 @@ const { takeLock, lockState, lockMinutes, LOCK_STALE_MS, LOCK_ABANDONED_MS } = r
 const { ProgrammeError } = state;
 const VERSION_FILE = path.resolve(__dirname, '..', '..', '..', 'repo', 'contracts', 'toolkit-local-bridge', 'version.json');
 const COMMANDS = ['reconcile', 'refresh', 'show', 'init-parent', 'update-parent', 'takeover', 'claim', 'assign', 'reopen', 'interrupt', 'update', 'return', 'bind', 'checkpoint',
-  'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows'];
-const FLAGS = new Set(['--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--replace', '--queue']);
+  'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows', 'status'];
+const FLAGS = new Set(['--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--replace', '--queue', '--open']);
 const VALUES = new Set(['--budget-ms', '--issue', '--parent-file', '--catalogue', '--patch', '--role', '--model', '--effort', '--record', '--consume', '--verdict', '--session',
   '--prefix', '--repo-root', '--assignment', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session']);
 const EXECUTOR_COMMANDS = ['bind', 'checkpoint'];
@@ -123,6 +125,13 @@ function parseArgs(argv) {
     else if (args[key] !== undefined) throw usage(`${flag} was given more than once; give it once.`);
     else args[key] = value;
     index += 1;
+  }
+  // status reads one task, several (comma-separated) or every open task of the parent.
+  if (command === 'status' && args.issue !== undefined) {
+    const list = String(args.issue).split(',');
+    if (list.length > 50 || !list.every(item => /^\d+$/.test(item) && Number(item) >= 1 && Number.isSafeInteger(Number(item)))) throw usage('status --issue takes an issue number, or up to 50 of them comma-separated (1539,1546).');
+    args.issues = [...new Set(list.map(Number))];
+    delete args.issue;
   }
   if (args.issue !== undefined) {
     args.issue = /^\d+$/.test(args.issue) ? Number(args.issue) : NaN;
@@ -199,6 +208,11 @@ function parseArgs(argv) {
     needs(!args.apply || /^[0-9a-f]{64}$/.test(String(args['plan-digest'] || '')), 'migrate-state --apply needs --plan-digest <the plan digest its dry run printed>.');
     needs(args.apply || args['plan-digest'] === undefined, '--plan-digest goes with migrate-state --apply.');
   }
+  if (command === 'status') {
+    const extra = Object.keys(args).filter(key => !['command', 'issues', 'open', 'json', 'repo-root'].includes(key));
+    needs(!extra.length, `status takes only --issue, --open, --json and --repo-root (got --${extra[0]}); it reads and writes nothing.`);
+    needs(Boolean(args.issues) !== Boolean(args.open), 'status needs --issue <n>[,<n>...] or --open, not both.');
+  } else needs(!args.open, '--open goes with status.');
   if (command === 'done-when-rows') {
     const extra = Object.keys(args).filter(key => !['command', 'issue', 'apply', 'json', 'repo-root', 'session', 'controller', 'prefix'].includes(key));
     needs(!extra.length, `done-when-rows takes only --issue, --apply, --json, --repo-root and, with --apply, --session and --controller (got --${extra[0]}).`);
@@ -1053,6 +1067,14 @@ const commands = {
   ack(args, context, deps = {}) { return answer(args, context, deps, 'acknowledged'); },
   dispose(args, context, deps = {}) { return answer(args, context, deps, 'disposed'); },
 
+  // Read-only: the stored state, each task's page and comments, and the parent's comments once.
+  status(args, context) {
+    const reader = new (require('./programme-status.cjs').TaskStatusReader)({ state, store: context.store,
+      reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }), history: require('./decision-history.cjs'),
+      rows: require('./programme-child-rows.cjs'), isBot: require('./decision-trace-audit.cjs').isBot, binding: { ...context.binding, repository: context.repository } });
+    return reader.read({ issues: args.issues || null });
+  },
+
   show(args, context) {
     if (args.queue) return queueOf(context);
     const kind = args.issue ? 'child' : 'parent';
@@ -1710,6 +1732,7 @@ function finish(args, deps, out, opened = null) {
   else if (args.command === 'attention' && !args.json) out.write(formatAttention(result));
   else if (args.command === 'inventory' && !args.json) out.write(formatInventory(result));
   else if (args.command === 'show' && args.queue && !args.json) out.write(formatQueue(result));
+  else if (args.command === 'status' && !args.json) out.write(require('./programme-status.cjs').formatStatus(result));
   else if (args.command === 'takeover' && !args.json) out.write(takeoverRun.formatTakeover(result));
   else out.write(`${JSON.stringify(result, null, 2)}\n`);
   if (pass) return result.holds.length ? 1 : 0;
