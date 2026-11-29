@@ -200,29 +200,57 @@ function programmeFileState(slug, { run = ghRun } = {}) {
   } catch { return 'not-checked'; }
 }
 
-// The repositories this computer has read as governed (its merged-binding cache), each read again on
-// GitHub: [{ repository, state }], sorted; a repository that now reads off is left out.
-function governedRepositories({ registryOptions = {}, run = ghRun, known = null } = {}) {
-  let names = known;
-  if (!names) { try { names = require('./toolkit-governance-state.cjs').enabledRepositories(registryOptions); } catch { names = []; } }
-  return [...new Set(names.filter(name => SLUG.test(String(name))))].sort()
-    .map(repository => ({ repository, state: programmeFileState(repository, { run }) }))
-    .filter(entry => entry.state !== 'off');
+// The id a clone of `slug` has (toolkit-repository-identity.cjs), so what a turn-off by name records is
+// what `toolkit governance` reads in any clone of it.
+function repositoryIdOf(slug) {
+  return require('./toolkit-repository-identity.cjs').repositoryIdForCanonicalRemote(`https://github.com/${slug}`);
 }
 
-// The same turn-off as `toolkit governance off` for one repository by name: Toolkit's rulesets removed
-// and read back gone, then the one turn-off pull request (the proposal transport's publishOff). No local
-// no is written, since there may be no clone. { ok, pr: { number, url }, kept } or { ok: false, reason }.
-function turnOffByName(slug, { transport, rulesets = ghRulesets } = {}) {
+// The repositories this computer has read as governed (its merged-binding cache), each read again on
+// GitHub: [{ repository, state, unprotected? }], sorted; a repository that now reads off is left out.
+// `unprotected` is true where a turn-off here took Toolkit's rulesets off and none finished since.
+function governedRepositories({ registryOptions = {}, run = ghRun, known = null, records = null } = {}) {
+  let names = known;
+  if (!names) { try { names = require('./toolkit-governance-state.cjs').enabledRepositories(registryOptions); } catch { names = []; } }
+  const offHere = repository => { try { return records?.get(repositoryIdOf(repository))?.stage === 'unprotected'; } catch { return false; } };
+  return [...new Set(names.filter(name => SLUG.test(String(name))))].sort()
+    .map(repository => ({ repository, state: programmeFileState(repository, { run }) }))
+    .filter(entry => entry.state !== 'off')
+    .map(entry => (offHere(entry.repository) ? { ...entry, unprotected: true } : entry));
+}
+
+// The same turn-off as `toolkit governance off` for one repository by name: what would stop the pull
+// request stops it first, while nothing changed on GitHub (preflightOff's reads); Toolkit's rulesets
+// removed and read back gone; then the one turn-off pull request (publishOff), or the one a run before
+// opened, read back. No local no is written, since there may be no clone. With `records`
+// (TurnOffRecords), rulesets that came off with no pull request after them are noted `unprotected`, and
+// an opened one `pr`, so `toolkit governance` in a clone carries on from there. { ok, pr: { number, url },
+// kept, reused } or { ok: false, reason, unprotected }: `unprotected` when Toolkit's rulesets are off.
+function turnOffByName(slug, { transport, rulesets = ghRulesets, records = null } = {}) {
   if (!SLUG.test(String(slug))) return { ok: false, reason: 'not a repository name' };
+  const id = records ? repositoryIdOf(slug) : null;
+  const note = value => { if (records) { try { records.set(id, value); } catch { /* the result still says it */ } } };
+  const before = () => { try { return Boolean(records) && records.get(id)?.stage === 'unprotected'; } catch { return false; } };
+  let open;
+  try {
+    if (transport.canWrite && transport.canWrite(slug) === false) return { ok: false, unprotected: before(), reason: 'this account cannot write to it' };
+    open = transport.list(slug);
+  } catch (error) { return { ok: false, unprotected: before(), reason: `GitHub could not be read (${error.code || 'unavailable'})` }; }
+  if (!Array.isArray(open) || open.length > 1 || open.some(item => item.answer !== 'no')) return { ok: false, unprotected: before(), reason: 'another governance pull request is open on it' };
   const removed = removeRulesets(slug, rulesets);
-  if (!removed.ok && removed.reason !== 'plan-has-no-rulesets') return { ok: false, reason: `Toolkit's rulesets could not be removed (${removed.reason})` };
-  let published;
-  try { published = transport.publishOff(slug); } catch (error) { return { ok: false, reason: `the turn-off pull request could not be opened (${error.code || 'unavailable'})` }; }
+  if (removed.removed?.length) note({ stage: 'unprotected' });
+  const unprotected = Boolean(removed.removed?.length) || before();
+  if (!removed.ok && removed.reason !== 'plan-has-no-rulesets') return { ok: false, unprotected, reason: `Toolkit's rulesets could not be removed (${removed.reason})` };
+  // A turn-off pull request a run before opened is the one, never a second.
+  let published = open[0] ? { number: open[0].number, head: open[0].head, kept: [] } : null;
+  if (!published) {
+    try { published = transport.publishOff(slug); } catch (error) { return { ok: false, unprotected, reason: `the turn-off pull request could not be opened (${error.code || 'unavailable'})` }; }
+  }
   let read;
-  try { read = transport.read(slug, published.number); } catch (error) { return { ok: false, reason: `the turn-off pull request could not be read back (${error.code || 'unavailable'})` }; }
-  if (read.answer !== 'no' || read.head !== published.head) return { ok: false, reason: 'the turn-off pull request did not read back as opened' };
-  return { ok: true, pr: { number: read.number, url: read.url }, kept: published.kept || [] };
+  try { read = transport.read(slug, published.number); } catch (error) { return { ok: false, unprotected, reason: `the turn-off pull request could not be read back (${error.code || 'unavailable'})` }; }
+  if (read.answer !== 'no' || read.head !== published.head) return { ok: false, unprotected, reason: 'the turn-off pull request did not read back as opened' };
+  note({ stage: 'pr', pr: read.number, url: read.url });
+  return { ok: true, pr: { number: read.number, url: read.url }, kept: published.kept || [], reused: Boolean(open[0]) };
 }
 
 // ---- the cards ------------------------------------------------------------------------------------
@@ -316,5 +344,5 @@ class TurnOffRecords {
 
 module.exports = Object.freeze({
   BINDING, PLAIN_TEXT, RECORDS_BASENAME, STEPS, TOTAL, UNREADABLE, TurnOffRecords, candidateFiles, cardLines, dependabotEntries, ghRulesets, heading,
-  governedRepositories, installationsUrl, keptLines, mergedLine, offFiles, programmeFileState, removeApp, removeRulesets, removedAppLine, rulesetNames, runningLine, stepReference, toolkitText, turnOffByName,
+  governedRepositories, installationsUrl, keptLines, mergedLine, offFiles, programmeFileState, removeApp, repositoryIdOf, removeRulesets, removedAppLine, rulesetNames, runningLine, stepReference, toolkitText, turnOffByName,
 });

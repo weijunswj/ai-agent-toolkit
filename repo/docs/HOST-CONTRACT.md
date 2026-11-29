@@ -4,7 +4,7 @@ What the programme custody model needs from each supported host (Claude Code and
 
 ## Repository decision authority
 
-Both host entry points use the same repository decision and proposal service. The valid programme file read from origin's default branch decides on or off. Prompt ingestion captures only a run-bound accepted answer; the assigned agent publishes and reads back its decision pull request, then requests the owner's merge. Proposal heads, local answers and project memory supply no governance or merge authority. Unreachable GitHub allows ordinary work with a plain note, without governance effects or standing task auto-merge. See the closure tables in the [Bridge doc](TOOLKIT-LOCAL-BRIDGE.md).
+Both host entry points use the same repository decision and proposal service. The valid programme file read from origin's default branch decides on or off; with none, a no kept in the clone's own git folder keeps that clone off. Prompt ingestion captures only a run-bound accepted answer; the assigned agent publishes and reads back its decision pull request, then requests the owner's merge. Proposal heads, local answers and project memory supply no governance or merge authority. Unreachable GitHub allows ordinary work with a plain note, without governance effects or standing task auto-merge. See the closure tables in the [Bridge doc](TOOLKIT-LOCAL-BRIDGE.md).
 
 ## Who writes what
 

@@ -41,7 +41,7 @@ const governance = require('./toolkit-governance-state.cjs');
 const bindingCache = require('./toolkit-governance-binding.cjs');
 const { normaliseHost } = governance;
 const { MAX_DELIVERIES, deliveryHash, currentReceipts, deliveryReceipt } = require('./toolkit-projects-delivery.cjs');
-const { BankTickets, bankTicketContext, bankTicketCommand } = require('./toolkit-governance-bank.cjs');
+const { BankTickets, REMOVE_TURN_OFF, bankTicketContext, bankTicketCommand, removeTicketCommand } = require('./toolkit-governance-bank.cjs');
 const { programmeCommand } = require('./toolkit-user-state.cjs');
 
 // Earlier versions kept held messages in this file. Nothing is held now; the session-start hook
@@ -1419,6 +1419,12 @@ class ToolGate {
       // Sending the user's reply to Toolkit's governance questions, with this session's live ticket;
       // the command spends the ticket again as it runs. Any other answer is refused below.
       if (tool !== 'Monitor' && bankTicketCommand(text, sessionId, this.#bank)) return null;
+      // remove toolkit's turn-off takes Toolkit's rulesets off a repository and opens its turn-off pull
+      // request, so it runs only with the owner's own reply to its question and this session's live ticket.
+      if (tool !== 'Monitor' && removeTicketCommand(text, sessionId, this.#bank)) return null;
+      if (REMOVE_TURN_OFF.test(text)) {
+        return { deny: `Toolkit: a remove toolkit turn-off runs only as the exact command Toolkit gave this session with the owner's own reply to Turn governance off first? and its live ticket, on its own with nothing added. Nothing was turned off. Ask the owner that question with the removal list; never answer it for them. ${NEVER_OWNER}` };
+      }
       // Any other run of the answer script with an answer and a ticket (joined to another command,
       // from another session, through another script path) is refused, so a ticket is spent only
       // by the session it was given to, on its own.

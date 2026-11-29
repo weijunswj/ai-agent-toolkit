@@ -228,7 +228,7 @@ test('global rules hold the generic floor: precedence, entry routing, safety gat
     /Gate models, effort and route proof are in the gate rules/,
     /retry in a fresh session with a clearer request/,
     /A lower option may win when much better for one operation/,
-    /only origin's default-branch programme file decides GitHub governance on\/off on every computer/,
+    /origin's default-branch programme file decides GitHub governance on\/off on every computer, else a clone's own no keeps it off/,
     /No Git, non-GitHub, programme-bound stores and ignored \.tmp clones: off automatically/,
     /Undecided GitHub holds for yes\/no\/later, except verified read-only: continue/,
     /Read a repo map where one exists; keep one only where an ENABLED repository's governed rules ask/,
@@ -385,8 +385,8 @@ test('gate rules hold the gate mechanics every gate session reads on demand', ()
 test('governed rules hold only the GitHub governance parts: release lanes, records and evidence', () => {
   const text = readText(governedPath);
   for (const rule of [
-    /only the valid `\.github\/toolkit-programme\.json` merged on origin's default branch decides on\/off on every computer/,
-    /Pending proposals and local answers decide nothing/,
+    /the valid `\.github\/toolkit-programme\.json` merged on origin's default branch decides on\/off on every computer, else a clone's own no keeps it off/,
+    /Pending proposals decide nothing/,
     /Coding gates and delegation always apply from the user-level global rules and gate rules/,
     /read https:\/\/github\.com\/weijunswj\/ai-agent-toolkit\/blob\/main\/repo\/contracts\/agent-rules\/global-rules\.md before planning/,
     /load the `n8n-safety-router` skill before any n8n work/,
