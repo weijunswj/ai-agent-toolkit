@@ -585,11 +585,13 @@ function pageBudgetFinding(number, body, budget, { seen = false } = {}) {
 // The text of a task page a reader sees (see pageBudgetFinding).
 function seenText(body) {
   const text = String(body || '').replace(/\r\n?/g, '\n');
-  const marker = /^[ \t]*<!--[^\n]*-->[ \t]*$/;
+  // A line that is one whole hidden comment (a marker line too). Only the count reads it; nothing is
+  // removed from a page.
+  const marker = line => { const trimmed = line.trim(); return trimmed.startsWith('<!--') && trimmed.endsWith('-->') && trimmed.indexOf('-->') === trimmed.length - 3; };
   const traceEnd = text.search(new RegExp(`^<!-- AI-AGENT-TOOLKIT:${BLOCK_SOURCE}:END ${TRACE_BLOCK_NAME}\\b[^\\n]*$`, 'm'));
   const above = traceEnd < 0 ? text : text.slice(0, traceEnd);
   const below = traceEnd < 0 ? '' : text.slice(traceEnd).replace(/^<details>[\s\S]*?^<\/details>[ \t]*$/gm, '');
-  return `${above}${below}`.split('\n').filter(line => !marker.test(line)).join('\n');
+  return `${above}${below}`.split('\n').filter(line => !marker(line)).join('\n');
 }
 const PAGE_CODES = SIZE_CODES;
 const BODY_SECTION_LIMIT = 5;
