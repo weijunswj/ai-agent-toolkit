@@ -171,4 +171,147 @@ function revertsOf(body, repository = '') {
     .filter(match => !match[1] || match[1].toLowerCase() === own).map(match => Number(match[2]));
 }
 
-module.exports = Object.freeze({ parseRowsLine, rowsLines, namedTasks, prClaims, recordSettles, newestVerdict, verdictAgrees, rowState, rowRecords, revertsOf });
+// A task's rows, set once its scope is confirmed (programme.cjs rows, the #1540 plan 5.2): the child
+// document's `private.rows`, { record, set_at, taken, plan, items: [{ id, slice, text, waits, prs }] }.
+// `record` is the id of the comment that set them (a record comment on the task), `taken` the digest of
+// the hand-written DONE WHEN list they replace (doneWhenList; null when the page had none), `plan` an
+// optional link to the task's plan with its risk tier. An id is permanent: a later set keeps every id and
+// never gives one to another row. `slice` is short free text (`You` marks a row only the owner's own
+// record finishes); `waits` names issue numbers (`#1330`) or slices of this task; `prs` is only for PRs
+// merged before the `Rows:` line existed. `facts` is kept for the cache the sweep fills.
+const ROWS_MAX = 30;
+const ROW_TEXT_MAX = 300;
+const SLICE = /^[A-Za-z0-9][A-Za-z0-9 .+-]{0,23}$/;
+const TIERS = Object.freeze(['RISKY', 'NORMAL', 'LIGHT']);
+const ROWS_KEYS = Object.freeze(['record', 'set_at', 'taken', 'plan', 'items', 'facts']);
+const ITEM_KEYS = Object.freeze(['id', 'slice', 'text', 'waits', 'prs']);
+// Text that a page row must never carry: a hidden comment or marker, a device path or a session id.
+const ROW_TEXT_REFUSED = [[/<!--/, 'a hidden comment'], [/(?:^|[\s(])(?:[A-Za-z]:\\|\\\\|\/Users\/|\/home\/)/, 'a device path'], [/\bsession_[A-Za-z0-9]/i, 'a session id']];
+const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+const whole = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max;
+
+// The problems with a rows document, as text, empty when it is sound. `secret` says whether a text
+// looks like a secret (the caller's screen).
+function rowsProblems(rows, { secret = () => false } = {}) {
+  if (!isObject(rows)) return ['must be an object with record, set_at, taken and items'];
+  const problems = [];
+  const extra = Object.keys(rows).filter(key => !ROWS_KEYS.includes(key));
+  if (extra.length) problems.push(`has fields it does not know: ${extra.join(', ')}`);
+  if (!/^[1-9][0-9]{0,19}$/.test(String(rows.record ?? ''))) problems.push('record must be the id of the record comment that set the rows');
+  if (typeof rows.set_at !== 'string' || !Number.isFinite(Date.parse(rows.set_at))) problems.push('set_at must be a date and time');
+  if (rows.taken !== null && !/^[0-9a-f]{64}$/.test(String(rows.taken ?? ''))) problems.push('taken must be the SHA-256 of the DONE WHEN list the rows replaced, or null');
+  if (rows.plan !== undefined && rows.plan !== null && !(isObject(rows.plan) && Object.keys(rows.plan).every(key => ['url', 'tier'].includes(key))
+    && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:blob|tree)\/[^\s<>()]+$/.test(String(rows.plan.url || '')) && TIERS.includes(rows.plan.tier))) {
+    problems.push(`plan must be null or { url, tier }: a github.com file link and one of ${TIERS.join(', ')}`);
+  }
+  if (rows.facts !== undefined && !isObject(rows.facts)) problems.push('facts must be an object');
+  const items = Array.isArray(rows.items) ? rows.items : null;
+  if (!items || !items.length || items.length > ROWS_MAX) { problems.push(`items must list 1 to ${ROWS_MAX} rows`); return problems; }
+  const ids = items.map(item => item?.id);
+  if (new Set(ids).size !== ids.length) problems.push('row ids must be different');
+  const slices = new Set(items.map(item => item?.slice));
+  for (const [index, item] of items.entries()) {
+    const at = `row ${isObject(item) && whole(item.id, 1, 99) ? item.id : `at ${index + 1}`}`;
+    if (!isObject(item)) { problems.push(`${at} must be an object`); continue; }
+    const unknown = Object.keys(item).filter(key => !ITEM_KEYS.includes(key));
+    if (unknown.length) problems.push(`${at} has fields it does not know: ${unknown.join(', ')}`);
+    if (!whole(item.id, 1, 99)) problems.push(`${at}: id must be a whole number from 1 to 99`);
+    if (typeof item.slice !== 'string' || !SLICE.test(item.slice)) problems.push(`${at}: slice must be 1 to 24 letters, digits, spaces or . + -, starting with a letter or digit`);
+    const text = typeof item.text === 'string' ? item.text : '';
+    if (!text.trim() || text !== text.trim() || text.length > ROW_TEXT_MAX || /[\r\n]/.test(text)) problems.push(`${at}: text must be one line of 1 to ${ROW_TEXT_MAX} characters`);
+    for (const [pattern, what] of ROW_TEXT_REFUSED) if (pattern.test(text)) problems.push(`${at}: text holds ${what}`);
+    if (text && secret(text)) problems.push(`${at}: text looks like a secret`);
+    const waits = item.waits ?? [];
+    if (!Array.isArray(waits) || waits.length > 5 || new Set(waits).size !== waits.length
+      || !waits.every(wait => (typeof wait === 'string' && /^#[1-9][0-9]{0,8}$/.test(wait)) || (slices.has(wait) && wait !== item.slice))) {
+      problems.push(`${at}: waits must list at most 5 different issue numbers (#1330) or other slices of this task`);
+    }
+    const prs = item.prs ?? [];
+    if (!Array.isArray(prs) || prs.length > 10 || new Set(prs).size !== prs.length || !prs.every(pr => whole(pr, 1, 999999999))) problems.push(`${at}: prs must list at most 10 different PR numbers`);
+  }
+  return problems;
+}
+
+// The problems with setting `next` over the rows already set (`previous`, or null for the first set):
+// a later set needs a newer record (GitHub comment ids grow) and keeps every id it had.
+function rowsChangeProblems(previous, next) {
+  if (!previous) return [];
+  const problems = [];
+  if (!(BigInt(String(next.record)) > BigInt(String(previous.record)))) problems.push(`a change needs a record newer than the one that last set the rows (${previous.record})`);
+  const kept = new Set((next.items || []).map(item => item.id));
+  const gone = (previous.items || []).map(item => item.id).filter(id => !kept.has(id));
+  if (gone.length) problems.push(`row ids are permanent: ${gone.join(', ')} ${gone.length === 1 ? 'is' : 'are'} gone (drop a row with a record line, never by leaving it out)`);
+  return problems;
+}
+
+// The hand-written list in a task's DONE WHEN text: its top-level list items with their continuation
+// lines, as { items: [text], spans: [{ start, end }], digest } (digest null with no item). Items are read
+// at the top level only (markdownLines), so a list inside code or a fold is not the list. The digest is the
+// SHA-256 of the items' text with LF line endings and trailing spaces cut, one item a line block.
+function doneWhenList(text) {
+  const source = String(text ?? '');
+  const { lines } = layout.markdownLines(source);
+  const items = [];
+  let current = null;
+  for (const line of lines) {
+    const opens = line.top && /^ {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]/.test(line.text);
+    if (opens) { current = { start: line.start, end: line.end }; items.push(current); continue; }
+    if (current && (!line.top || !line.text.trim())) { if (line.text.trim()) current.end = line.end; continue; }
+    current = null;
+  }
+  const texts = items.map(span => source.slice(span.start, span.end).replace(/\r\n?/g, '\n').replace(/[ \t]+$/gm, '').replace(/\n+$/, ''));
+  const digest = texts.length ? require('node:crypto').createHash('sha256').update(texts.join('\n')).digest('hex') : null;
+  return { items: texts, spans: items, digest };
+}
+
+// The DONE WHEN text with its list (doneWhenList) taken out; the other words stay as written.
+// Blank lines left where the list was become one.
+function withoutDoneWhenList(text) {
+  const source = String(text ?? '');
+  const { spans } = doneWhenList(source);
+  if (!spans.length) return source;
+  let out = '', blank = false;
+  for (const line of layout.markdownLines(source).lines) {
+    if (spans.some(span => line.start >= span.start && line.start < span.end)) continue;
+    if (!line.text.trim()) { if (blank || !out) continue; blank = true; } else blank = false;
+    out += source.slice(line.start, line.end);
+  }
+  return out;
+}
+
+// Marks on the page, a word each in the machine lines.
+const MARKS = Object.freeze({ done: '✅', 'in work': '\u{1F527}', 'not started': '⬜', dropped: '⬜', moved: '➡️' });
+
+// The ROWS block body: the rows as a table (a mark and the id, the slice in bold and the text, the PRs),
+// then `<done> of <rows>` (dropped and moved rows not counted) and the plan and the record that set them.
+// `states` maps a row id to its rowState result; a row with none reads not started. `#n` references stay
+// as GitHub links them; a pipe in the text is escaped for the table.
+// Rows done and rows counted (dropped and moved rows are not counted), from the same states the table
+// draws.
+function rowsCount(rows, states = new Map()) {
+  let done = 0, counted = 0;
+  for (const item of rows.items) {
+    const found = states.get(item.id) || { state: 'not started' };
+    if (!['dropped', 'moved'].includes(found.state)) { counted += 1; if (found.state === 'done') done += 1; }
+  }
+  return { done, counted };
+}
+
+function rowsTableBody(rows, { states = new Map(), repository = '', task = null } = {}) {
+  const cell = value => String(value).replace(/\|/g, '\\|');
+  const lines = ['| Row | What | PRs |', '|---|---|---|'];
+  const { done, counted } = rowsCount(rows, states);
+  for (const item of rows.items) {
+    const found = states.get(item.id) || { state: 'not started' };
+    const waits = (item.waits || []).length ? ` · waits for ${item.waits.join(', ')}` : '';
+    const moved = found.state === 'moved' ? ` · moved to #${found.to}` : '';
+    const what = `**${cell(item.slice)}** ${cell(item.text)}${waits}${moved}`;
+    lines.push(`| ${MARKS[found.state] || MARKS['not started']} ${item.id} | ${found.state === 'dropped' ? `~~${what}~~` : what} | ${(item.prs || []).map(pr => `#${pr}`).join(', ')} |`);
+  }
+  const link = repository && task ? `[rows set](https://github.com/${repository}/issues/${task}#issuecomment-${rows.record})` : 'rows set';
+  const plan = rows.plan ? ` · [plan](${rows.plan.url}) · ${rows.plan.tier}` : '';
+  return [...lines, '', `${done} of ${counted}${plan} · ${link}`].join('\n');
+}
+
+module.exports = Object.freeze({ parseRowsLine, rowsLines, namedTasks, prClaims, recordSettles, newestVerdict, verdictAgrees, rowState, rowRecords, revertsOf,
+  ROWS_MAX, rowsProblems, rowsChangeProblems, doneWhenList, withoutDoneWhenList, rowsCount, rowsTableBody });

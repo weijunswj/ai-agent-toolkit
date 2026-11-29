@@ -42,6 +42,10 @@ function drift() {
 function childRows() {
   return require('./programme-child-rows.cjs');
 }
+// A task's rows (private.rows): checked when a child document is, drawn on its page.
+function rowsReader() {
+  return require('./programme-rows.cjs');
+}
 // A merged task's detail says how many DONE WHEN rows are still unchecked, for the controller's judgement.
 function uncheckedNote(body) {
   const count = childRows().uncheckedRows(body);
@@ -124,6 +128,7 @@ const TRACE_BLOCK_NAME = 'TRACE';
 const NAV_BLOCK_NAME = 'NAV';
 const CURRENT_BLOCK_NAME = 'CURRENT';
 const CONTEXT_BLOCK_NAME = 'CONTEXT';
+const ROWS_BLOCK_NAME = 'ROWS';
 // Index comments are cut below this size (GitHub's comment limit is 65,536 characters).
 const INDEX_COMMENT_LIMIT = 60000;
 // Cap notifying topic comments across the pass; larger traces use directory pages directly.
@@ -1119,6 +1124,7 @@ function validateChild(doc) {
     if (isObject(doc.private) && doc.private.done_when !== undefined) validateDoneWhen(errors, doc.private.done_when);
     if (isObject(doc.private) && doc.private.agent_uat !== undefined) validateAgentUat(errors, doc.private.agent_uat);
     if (isObject(doc.private) && doc.private.gate_sessions !== undefined) validateGateSessions(errors, doc.private.gate_sessions);
+    if (isObject(doc.private) && doc.private.rows !== undefined) errors.push(...rowsReader().rowsProblems(doc.private.rows, { secret: secretShaped }).map(problem => `private.rows ${problem}`));
     check(errors, doc.journals_seen === undefined || (isObject(doc.journals_seen)
       && Object.entries(doc.journals_seen).every(([name, blob]) => JOURNAL_FILE.test(name) && isSha(blob))), 'journals_seen must map journal file names to blob SHAs');
   }
@@ -1144,10 +1150,33 @@ function validateDoneWhen(errors, count) {
     'private.done_when must hold ticked and total, whole numbers with 0 <= ticked <= total and total at least 1');
 }
 
+// The task's rows set on its document (programme.cjs rows): refused when the rows are not sound or
+// the change drops an id or has no newer record (rowsChangeProblems). The cache of facts is kept.
+function setRows(doc, rows) {
+  const previous = doc.private?.rows || null;
+  const next = { ...rows, ...(previous?.facts ? { facts: previous.facts } : {}) };
+  const problems = [...rowsReader().rowsProblems(next, { secret: secretShaped }), ...rowsReader().rowsChangeProblems(previous, next)];
+  if (problems.length) throw new ProgrammeError('ROWS_REFUSED', `The rows were not set: ${problems.join('; ')}. Nothing was written.`);
+  return { ...doc, private: { ...doc.private, rows: next } };
+}
+
+// The ROWS block of a task page with rows set, or null. Every row reads not started until the sweep
+// ticks rows from GitHub facts.
+function renderRowsBlockBody(child) {
+  const rows = child?.private?.rows;
+  return rows ? rowsReader().rowsTableBody(rows, { repository: child.repository, task: child.issue }) : null;
+}
+
 // Counts the DONE WHEN rows on a task page this pass read (rowTicks) into private.done_when, or
 // removes the count when the page has none. A page the pass did not read completely keeps the
 // stored count.
 function noteDoneWhen(child, issue) {
+  // With rows set the count is the rows' (rowsCount), whatever the page shows.
+  if (child.private?.rows) {
+    const { done, counted } = rowsReader().rowsCount(child.private.rows);
+    child.private = { ...child.private, done_when: { ticked: done, total: Math.max(counted, 1) } };
+    return child;
+  }
   if (!issue || issue.is_pull_request || issue.complete === false || typeof issue.body !== 'string') return child;
   const { ticked, total } = childRows().rowTicks(issue.body).done_when;
   if (total) child.private = { ...child.private, done_when: { ticked, total } };
@@ -2051,6 +2080,10 @@ function applyPatch(kind, doc, patch, { writer = null, parentDoc = null } = {}) 
   const allowed = kind === 'parent' ? PATCHABLE_PARENT_FIELDS : PATCHABLE_CHILD_FIELDS;
   const refused = Object.keys(patch).filter(key => !allowed.includes(key));
   if (refused.length) throw new ProgrammeError('PATCH_REFUSED', `These fields cannot be patched: ${refused.join(', ')}. Allowed: ${allowed.join(', ')}.`);
+  // Rows are set only by the rows command, which checks the scope record and keeps ids permanent.
+  if (kind === 'child' && isObject(patch.private) && Object.hasOwn(patch.private, 'rows')) {
+    throw new ProgrammeError('PATCH_REFUSED', 'private.rows cannot be patched: set the rows with programme.cjs rows --issue <n> --file <rows> --record <comment id>.');
+  }
   if (kind === 'child' && !isDecisionHolder(parentDoc, writer)) {
     const records = Object.keys(patch).filter(key => CONTROLLER_CHILD_FIELDS.includes(key));
     const terminal = Object.hasOwn(patch, 'lifecycle') && (TERMINAL_LIFECYCLES.includes(patch.lifecycle) || TERMINAL_LIFECYCLES.includes(doc.lifecycle));
@@ -3180,6 +3213,17 @@ function removeTraceBlock(text) {
 }
 
 // The body with the trace block written: replaced in place, else added at the end of the body.
+// The body with the ROWS block replaced where it is. A page with no ROWS block yet gets one only when
+// it is laid out (the block goes under DONE WHEN, in place of the list it replaces).
+function replaceRowsBlock(text, rendered) {
+  const source = String(text || '');
+  const { block: found, error } = findStateBlock(source, ROWS_BLOCK_NAME);
+  if (error) throw new ProgrammeError('MANAGED_BLOCK_BROKEN', error);
+  if (!found) return source;
+  const eol = /\r\n/.test(source) ? '\r\n' : '\n';
+  return source.slice(0, found.start) + rendered.split('\n').join(eol) + source.slice(found.end);
+}
+
 function upsertTraceBlock(text, rendered) {
   const source = String(text || '');
   const eol = /\r\n/.test(source) ? '\r\n' : '\n';
@@ -6769,7 +6813,10 @@ class Reconciler {
       if (!inScope(outcome.issue)) continue;
       const body = String(issue.body || '').replace(/\r\n?/g, '\n');
       const wait = waits.get(outcome.issue);
-      if (wait && wait.agent_uat === 'PASSED' && !wait.after && wait.gate_live === false && wait.pr_state === 'MERGED' && doc && !keptOpen(doc)
+      // A task with rows set has no checkbox rows on its page: these page reads leave it out until the
+      // sweep reads its rows' state instead.
+      const rowsSet = Boolean(doc?.private?.rows);
+      if (wait && wait.agent_uat === 'PASSED' && !wait.after && wait.gate_live === false && wait.pr_state === 'MERGED' && doc && !keptOpen(doc) && !rowsSet
         && !issue.open_sub_issues && rows.sectionOf(body, rows.DONE_WHEN) && !rows.uncheckedRows(body)) {
         const head = isSha(wait.uat_head) ? wait.uat_head : wait.head;
         findings.push({ code: 'OWNER_OK_CLOSE', issue: outcome.issue, head, detail: `${wait.pr ? `PR #${wait.pr} merged, ` : ''}agent UAT PASSED${head ? ` at ${shortSha(head)}` : ''}, no gate open and every DONE WHEN row ticked: only the owner's OK to close is left` });
@@ -6785,7 +6832,7 @@ class Reconciler {
       }
       this.rowsUnticked(parent, outcome, observed, findings);
       const ticks = rows.rowTicks(body);
-      if (!ticks.done_when.total) {
+      if (!ticks.done_when.total && !rowsSet) {
         const read = rows.doneWhenRows(body);
         findings.push({ code: 'DONE_WHEN_ROWS_MISSING', issue: outcome.issue, detail: !read.heading ? 'the page has no DONE WHEN section'
           : read.plain.length ? `its DONE WHEN has ${read.plain.length} plain or numbered list row(s) and no checkbox row; done-when-rows --apply converts them`
@@ -7101,13 +7148,17 @@ class Reconciler {
   }
 
   // `titles` maps a PR number to the title this pass read; a PR it did not read keeps the title its
-  // task page already shows, so a pass that reads no titles changes no page.
+  // task page already shows, so a pass that reads no titles changes no page. A task with rows set also
+  // gets its ROWS block, kept in `this.rowsBlocks` with the digest of the list it replaces.
   renderAll(parent, children, issues, comments, titles = new Map()) {
     const outcomes = new Map(parent.outcomes.map(outcome => [outcome.issue, outcome]));
     const blocks = new Map([[parent.parent_issue, renderParentBlockBody(parent, children, issues, comments)]]);
+    this.rowsBlocks = new Map();
     for (const child of children.values()) {
       const shown = new Map([...pageTitles(issues?.get(child.issue)?.body), ...titles]);
       blocks.set(child.issue, renderChildBlockBody(child, outcomes.get(child.issue), shown));
+      const rows = renderRowsBlockBody(child);
+      if (rows) this.rowsBlocks.set(child.issue, { body: rows, taken: child.private.rows.taken });
     }
     return blocks;
   }
@@ -7296,25 +7347,30 @@ class Reconciler {
     const build = () => {
       const traceBody = this.traceBodyFor(number, comments);
       let layoutHold = null;
+      const rows = this.rowsBlocks?.get(number) || null;
       if (layout.relay) {
-        // A task page: PATH, then TASK, then the other generated blocks, then everything else.
+        // A task page: PATH, then TASK (its rows under DONE WHEN), then the other generated blocks, then everything else.
         try {
-          const laid = pageLayout().layoutTaskPage(source, [[NAV_BLOCK_NAME, navBody], [BLOCK_NAME, stateBody], [TRACE_BLOCK_NAME, traceBody]].filter(([, body]) => body), version, { archiveLink: this.pageCopyLink(number) });
-          assertBlocksReadBack(laid.body, [[NAV_BLOCK_NAME, navBody], [BLOCK_NAME, stateBody], [TRACE_BLOCK_NAME, traceBody]], `#${number}`);
+          const generated = [[NAV_BLOCK_NAME, navBody], [BLOCK_NAME, stateBody], [TRACE_BLOCK_NAME, traceBody], [ROWS_BLOCK_NAME, rows?.body]];
+          const laid = pageLayout().layoutTaskPage(source, generated.filter(([, body]) => body), version, { archiveLink: this.pageCopyLink(number), rowsTaken: rows?.taken ?? null });
+          assertBlocksReadBack(laid.body, generated, `#${number}`);
           return { body: laid.body, traceBody, moved: false, relaid: true, moves: laid.moves };
         } catch (error) {
           if (error.code !== 'PAGE_LAYOUT_HELD') throw error;
           layoutHold = error.reason;
         }
       }
-      const withCurrent = currentBody ? upsertCurrentBlock(source, renderBlock(currentBody, version, CURRENT_BLOCK_NAME), this.placementFor(number).after_section) : source;
+      // A held page keeps its ROWS block where it is, drawn again; one with none gets none here.
+      const placedRows = rows && findStateBlock(source, ROWS_BLOCK_NAME).block ? rows.body : null;
+      const withRows = placedRows ? replaceRowsBlock(source, renderBlock(placedRows, version, ROWS_BLOCK_NAME)) : source;
+      const withCurrent = currentBody ? upsertCurrentBlock(withRows, renderBlock(currentBody, version, CURRENT_BLOCK_NAME), this.placementFor(number).after_section) : withRows;
       const withState = layout.context ? upsertParentStateBlock(withCurrent, renderBlock(stateBody, version), this.placementFor(number))
         : upsertStateBlock(withCurrent, renderBlock(stateBody, version), this.placementFor(number));
       const withNav = navBody ? upsertNavBlock(withState.body, renderBlock(navBody, version, NAV_BLOCK_NAME)) : withState.body;
       const withContext = layout.context ? upsertContextBlock(withNav, renderBlock(layout.context, version, CONTEXT_BLOCK_NAME)) : withNav;
       const withTrace = traceBody ? upsertTraceBlock(withContext, renderBlock(traceBody, version, TRACE_BLOCK_NAME)) : removeTraceBlock(withContext);
       const body = assertBlocksReadBack(withTrace,
-        [[CURRENT_BLOCK_NAME, currentBody], [BLOCK_NAME, stateBody], [NAV_BLOCK_NAME, navBody], [CONTEXT_BLOCK_NAME, layout.context], [TRACE_BLOCK_NAME, traceBody]], `#${number}`);
+        [[CURRENT_BLOCK_NAME, currentBody], [BLOCK_NAME, stateBody], [NAV_BLOCK_NAME, navBody], [CONTEXT_BLOCK_NAME, layout.context], [TRACE_BLOCK_NAME, traceBody], [ROWS_BLOCK_NAME, placedRows]], `#${number}`);
       return { body, traceBody, moved: withState.moved, ...(layoutHold ? { layoutHold } : {}) };
     };
     const full = build();
@@ -7417,6 +7473,11 @@ class Reconciler {
       }
       const currentCurrent = !currentBody || (Boolean(summary.block) && normalizeBlockBody(summary.block.body) === normalizeBlockBody(currentBody) && !summary.block.tampered);
       const navCurrent = !navBody || (Boolean(nav.block) && normalizeBlockBody(nav.block.body) === normalizeBlockBody(navBody) && !nav.block.tampered);
+      // A task with rows set shows them in its ROWS block; a page whose block is missing, edited or old is redrawn.
+      const rows = this.rowsBlocks?.get(number) || null;
+      const shownRows = number === parent.parent_issue ? { block: null, error: null } : findStateBlock(issue.body, ROWS_BLOCK_NAME);
+      if (shownRows.error) { findings.push({ code: 'MANAGED_BLOCK_BROKEN', issue: number, detail: shownRows.error }); continue; }
+      const rowsCurrent = rows ? Boolean(shownRows.block) && normalizeBlockBody(shownRows.block.body) === normalizeBlockBody(rows.body) && !shownRows.block.tampered : !shownRows.block;
       const comments = observed.comments.get(number) || [];
       const placement = this.placementFor(number);
       let current = block && normalizeBlockBody(block.body) === normalizeBlockBody(body) && !block.tampered;
@@ -7438,12 +7499,12 @@ class Reconciler {
       let reason = relay.reason;
       if (relay.relay) {
         try {
-          pageLayout().layoutTaskPage(issue.body, [[NAV_BLOCK_NAME, navBody], [BLOCK_NAME, body], [TRACE_BLOCK_NAME, traceBody]].filter(([, text]) => text), version, { archiveLink: this.pageCopyLink(number) });
+          pageLayout().layoutTaskPage(issue.body, [[NAV_BLOCK_NAME, navBody], [BLOCK_NAME, body], [TRACE_BLOCK_NAME, traceBody], [ROWS_BLOCK_NAME, rows?.body]].filter(([, text]) => text), version, { archiveLink: this.pageCopyLink(number), rowsTaken: rows?.taken ?? null });
           ordered = pageLayout().inOrder(issue.body);
         } catch (error) { if (error.code !== 'PAGE_LAYOUT_HELD') throw error; reason = error.reason; }
       }
       if (reason && number !== parent.parent_issue && issue.state === 'open' && !issue.is_pull_request) findings.push({ code: 'PAGE_LAYOUT_HELD', issue: number, detail: `the page was not re-laid: ${reason}` });
-      if (number !== parent.parent_issue && current && !move && ordered && traceCurrent && navCurrent && currentCurrent && !timeWillChange && issue.body.length < this.threshold) {
+      if (number !== parent.parent_issue && current && !move && ordered && traceCurrent && navCurrent && rowsCurrent && currentCurrent && !timeWillChange && issue.body.length < this.threshold) {
         const settledOver = pageBudgetFinding(number, issue.body, PAGE_BUDGETS.child, { seen: true });
         if (settledOver) findings.push(settledOver);
         continue;
@@ -7452,6 +7513,7 @@ class Reconciler {
       if (!current || move) findings.push({ code: 'PROJECTION_STALE', issue: number, detail: !block ? 'no state block yet' : block.tampered ? 'the block was edited by hand' : current ? 'the block is not in its place on the page' : 'the block differs from the state documents' });
       if (!traceCurrent) findings.push({ code: 'TRACE_STALE', issue: number, detail: !traceBody ? 'an old DECISIONS block is still on the page' : !traced.block ? 'no DECISIONS block yet' : traced.block.tampered ? 'the DECISIONS block was edited by hand' : 'the DECISIONS block differs from the comments (an old comment trace is replaced here)' });
       if (!navCurrent) findings.push({ code: 'PROJECTION_STALE', issue: number, detail: nav.block ? 'the parent and task links differ from the state' : 'no parent and task links yet' });
+      if (!rowsCurrent) findings.push({ code: 'PROJECTION_STALE', issue: number, detail: !rows ? 'a ROWS block is on the page, but the task has no rows set' : shownRows.block ? 'the rows differ from the state' : 'no ROWS block yet' });
       if (!currentCurrent) findings.push({ code: 'PROJECTION_STALE', issue: number, detail: summary.block ? 'the CURRENT summary differs from the state documents' : 'no CURRENT summary yet' });
       const indexFault = number === parent.parent_issue ? decisionIndexFault(number, comments, this.binding.repository) : null;
       if (indexFault) findings.push(indexFault);
@@ -9178,7 +9240,7 @@ module.exports = Object.freeze({
   REFRESH_MARK,
   newParent, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, reopenGate, interruptGate,
   recordReturn, consumeReturn, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, queueOrder, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
-  evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, uatOwer, agentUatUnstarted, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
+  evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, uatOwer, agentUatUnstarted, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,
   SECRET_SHAPES, screenSecrets, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, findingId, foldAttention, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, findingText, attentionDigest, bodySizeDiagnostics,
   RefreshBudget, REFRESH_BUDGET_MS, PASS_BUDGETS, PAGE_RESERVE_MS, END_RESERVE_MS, AGAIN_RESERVE_MS, validatePassDiagnostics,

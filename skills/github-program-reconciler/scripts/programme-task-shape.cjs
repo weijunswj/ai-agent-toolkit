@@ -31,13 +31,15 @@ function shapeProblems(body) {
   }
   const { specs } = split;
   const problems = [];
+  // A ROWS block (the task's rows, set by the rows command) is its DONE WHEN rows.
   for (const part of REQUIRED) {
+    if (part === 'DONE WHEN' && split.rows) continue;
     const text = specs.get(part)?.text || '';
     if (!text.trim()) problems.push(`no ${part} part`);
     else if (text.includes(NOT_WRITTEN)) problems.push(`${part} is not written yet`);
   }
   const doneWhen = specs.get('DONE WHEN')?.text || '';
-  if (doneWhen.trim() && !doneWhen.includes(NOT_WRITTEN) && !LIST_ROW.test(doneWhen)) problems.push('DONE WHEN has no rows');
+  if (!split.rows && doneWhen.trim() && !doneWhen.includes(NOT_WRITTEN) && !LIST_ROW.test(doneWhen)) problems.push('DONE WHEN has no rows');
   if (!hasNearest(body)) problems.push('no `Nearest child:` line');
   return problems;
 }
