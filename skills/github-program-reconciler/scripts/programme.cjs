@@ -84,6 +84,7 @@ const { spawnSync } = require('node:child_process');
 const state = require('./programme-state.cjs');
 const checkpoint = require('./programme-checkpoint.cjs');
 const attentionCache = require('./programme-attention-cache.cjs');
+const ownerStepsReader = require('./programme-owner-steps.cjs');
 const { SweepNotes, replaceOwnedNote } = require('./programme-sweep-notes.cjs');
 const { SweepRequests, passCap } = require('./programme-sweep.cjs');
 const { SweepLease, RELEASE_TRIES } = require('./programme-sweep-lease.cjs');
@@ -653,13 +654,32 @@ function showAttention(parentDoc, args, deps) {
 }
 
 // This computer's attention cache, for the turn-end owed check: the open net findings, oldest first,
-// IDs, codes and times only. Tests that bring their own GitHub (an origin URL) write it only to a
-// folder they name.
-function cacheAttention(context, parentDoc, complete, deps = {}) {
+// IDs, codes and times only, and, when `docs` (childDocsOf) is given, every owner step. Without `docs`
+// (ack, dispose) the owner steps already cached stay. The cloud sweep writes no owner steps: no check
+// there reads its cache, so its request budget is not spent on them. Tests that bring their own GitHub
+// (an origin URL) write it only to a folder they name.
+function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
   if (!parentDoc || (deps.originUrl && !deps.attentionDir)) return;
   const net = state.openFindings(parentDoc.attention).filter(entry => state.NET_CODES.has(entry.code)).reverse().slice(0, attentionCache.NET_LIMIT)
     .map(entry => ({ id: entry.id, code: entry.code, issue: entry.issue ?? null, kind: state.KIND_CODES.has(entry.code) ? entry.kind ?? null : null, state: entry.state, changed_at: entry.changed_at, due: entry.due ?? null }));
-  attentionCache.writeCache(context.repository, { complete, net }, deps);
+  const owner = !docs || context.lease?.host === 'cloud' ? {}
+    : docs.map ? { ownerSteps: ownerStepsReader.ownerSteps({ parent: parentDoc, docs: docs.map, versionAt: versionAt(context, deps) }) }
+      : { ownerSteps: null, ownerStepsUnknown: docs.unknown || 'CHILDREN_UNREADABLE' };
+  attentionCache.writeCache(context.repository, { complete, net, ...owner }, deps);
+}
+
+// The Toolkit version each owed UAT needs, read at its head; heads the cache already read are not read again.
+function versionAt(context, deps) {
+  return ownerStepsReader.versionReader({ transport: context.transport, repository: context.repository, previous: attentionCache.readCache(context.repository, deps)?.owner_steps });
+}
+
+// After an accepted controller write on one task, that task's owner steps in the cache, from the
+// document just written: a recorded decision or UAT result clears its step at once, and a new one shows
+// at once. A cache with no readable list is left for the next `attention` or refresh.
+function cacheOwnerStep(context, parentDoc, issue, result, deps = {}) {
+  if (deps.rehearsal || (deps.originUrl && !deps.attentionDir) || !result?.doc || !attentionCache.readCache(context.repository, deps)?.owner_steps) return;
+  const steps = ownerStepsReader.ownerSteps({ parent: parentDoc, docs: new Map([[issue, result.doc]]), versionAt: versionAt(context, deps) });
+  attentionCache.patchOwnerSteps(context.repository, issue, steps, deps);
 }
 
 // The gate session entry an accepted gate-session left, kept for the turn-end owed check as above.
@@ -922,7 +942,8 @@ const commands = {
     if (report.sweep) context.sweepOutcome = { changedSince: report.sweep.noWrite ? null : report.sweep.changedComplete ? context.requests?.serverStart || null : report.sweep.changedCursor || null, completeAt: report.sweep.board_time,
       complete: report.sweep.complete && !report.holds.length, noWrite: report.sweep.noWrite, reason: report.sweep.reason, read: report.sweep.read ?? 0, left: report.sweep.left ?? 0 };
     if (context.requests) report.metrics = `Sweep: requests=${context.requests.count}, cap=${context.requests.cap}, tasks read=${report.sweep?.read ?? 0}, queue left=${report.sweep?.left ?? 0}, complete=${context.sweepOutcome?.complete ? 'yes' : 'no'}`;
-    cacheAttention(context, context.store.read('parent', context.binding.parent_issue).doc, inventory.complete, deps);
+    const latest = context.store.read('parent', context.binding.parent_issue).doc;
+    cacheAttention(context, latest, inventory.complete, deps, latest && context.lease?.host !== 'cloud' ? childDocsOf(context, latest) : null);
     if (orders) report.orders = orders;
     return report;
   },
@@ -938,7 +959,8 @@ const commands = {
   // The parent's attention findings, newest first; the local cache is written too.
   attention(args, context, deps = {}) {
     const parentDoc = readParent(context);
-    cacheAttention(context, parentDoc, true, deps);
+    const docs = childDocsOf(context, parentDoc);
+    cacheAttention(context, parentDoc, true, deps, docs);
     // Work-queue findings lead, longest-stalled first; the rest stay newest first.
     const listed = [...state.workQueue(parentDoc.attention), ...state.openFindings(parentDoc.attention).filter(entry => !state.WORK_QUEUE_CODES.has(entry.code))];
     const closeDue = parentDoc.private?.close_due || {};
@@ -952,7 +974,6 @@ const commands = {
       ...(entry.diagnostics ? { diagnostics: entry.diagnostics } : {}) }));
     // The stale-work net's callout: net findings unanswered for 4 hours (new that long, or past due).
     const callout = state.netCallout(parentDoc.attention, nowText(deps));
-    const docs = childDocsOf(context, parentDoc);
     return { repository: context.repository, parent_issue: parentDoc.parent_issue, read_at: nowText(deps), ...storedAttention(parentDoc, deps), findings: open, callout: { count: callout.count, entries: callout.entries }, ...ownerWaitsOf(parentDoc, docs), ...openPrsOf(context, parentDoc, docs, deps) };
   },
 
@@ -1165,6 +1186,7 @@ const commands = {
         return next && markJournalsSeen(next, files);
       },
     });
+    cacheOwnerStep(context, parentDoc, args.issue, result, deps);
     return { ...writeResult('child', args.issue, result, writer), ...gateDropsResult(sessionsDropped), attention };
   },
 
@@ -1181,6 +1203,7 @@ const commands = {
       sessionsDropped = gateSessionDrops(doc, next);
       return markJournalsSeen(next, files);
     } });
+    cacheOwnerStep(context, parentDoc, args.issue, result, deps);
     return { ...writeResult('child', args.issue, result, writer), ...gateDropsResult(sessionsDropped) };
   },
 
@@ -1202,13 +1225,14 @@ const commands = {
       next_action: args.closed ? 'Controller: the next pass resolves its CLOSE_DUE finding' : 'Controller: once the gate is finished and its report stored, archive its session and run gate-session --closed' };
   },
 
-  interrupt(args, context) {
+  interrupt(args, context, deps = {}) {
     const parentDoc = readParent(context);
     const outcome = outcomeFor(parentDoc, args.issue);
     const writer = requireGateWriter(context, parentDoc, context.store.read('child', args.issue).doc, outcome);
     const files = context.store.listJournals(args.issue);
     const result = context.store.mutate('child', args.issue, { writer, parentDoc,
       change: doc => markJournalsSeen(state.interruptGate(doc, { reason: args.reason }), files) });
+    cacheOwnerStep(context, parentDoc, args.issue, result, deps);
     return writeResult('child', args.issue, result, writer);
   },
 
@@ -1219,6 +1243,7 @@ const commands = {
     const patch = args.patchValue !== undefined ? args.patchValue : readJsonFile(args.patch, 'patch');
     const attention = TERMINAL.includes(patch?.lifecycle) ? showAttention(parentDoc, args, deps) : null;
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => state.applyPatch('child', doc, patch, { writer, parentDoc }) });
+    cacheOwnerStep(context, parentDoc, args.issue, result, deps);
     return { ...writeResult('child', args.issue, result, writer), ...(attention ? { attention } : {}) };
   },
 
@@ -1237,6 +1262,7 @@ const commands = {
       change = doc => state.consumeReturn(doc, { returnId: args.consume, verdict: args.verdict, writer, parentDoc, liveHead: head, review, reason: args.reason ?? null, now });
     }
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change });
+    cacheOwnerStep(context, parentDoc, args.issue, result, deps);
     return { ...writeResult('child', args.issue, result, writer), ...(attention ? { attention } : {}) };
   },
 

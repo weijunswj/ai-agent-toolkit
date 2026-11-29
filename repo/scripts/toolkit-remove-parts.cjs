@@ -401,7 +401,8 @@ class CodexHookStatePart {
     const after = Buffer.from(found.text, 'utf8');
     const old = this.#parse(before), next = this.#parse(after);
     const byHand = `remove the [hooks.state."${PLUGIN_ID}:..."] tables by hand`;
-    if (!old.ok || !next.ok) return { result: 'kept', reason: old.kind === 'parser-unavailable' || next.kind === 'parser-unavailable' ? `Python 3.11 or later is needed to check the edit; ${byHand}` : `the file did not parse as expected; ${byHand}` };
+    const noPython = [old, next].find(read => !read.ok && read.kind === 'parser-unavailable');
+    if (!old.ok || !next.ok) return { result: 'kept', reason: noPython ? `${require('./codex-delegation-common.cjs').pythonUnavailableReason(noPython, 'to check the edit')}; ${byHand}` : `the file did not parse as expected; ${byHand}` };
     if (JSON.stringify(withoutHookStates(old.doc, planned)) !== JSON.stringify(withoutHookStates(next.doc, []))) return { result: 'kept', reason: `taking the tables out would change other settings; ${byHand}` };
     const backupDir = path.join(this.#home, '.ai-agent-toolkit', 'backups', 'remove-toolkit', this.#now().toISOString().replace(/[:.]/g, '-'));
     fs.mkdirSync(backupDir, { recursive: true });
