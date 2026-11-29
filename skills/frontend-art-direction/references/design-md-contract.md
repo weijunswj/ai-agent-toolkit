@@ -20,7 +20,7 @@ Tokens can sit in YAML front matter at the top of the file (between two `---` li
 
 `colors`, `typography`, `rounded` and `spacing` may hold nested sub-maps. Groups only organise tokens. Each token flattens to a dot path, such as `colors.light.surface` for a `surface` token inside a `light` group, and that path is its name.
 
-- A flat key and a grouped key that name the same token, such as `colors.primary-light` and `colors.primary.light`, are an error, as are duplicate token paths. Report the conflict rather than picking one.
+- A flat key and a grouped key that flatten to the same CSS custom property name, such as `colors.primary-light` and `colors.primary.light` (both `--color-primary-light`), are an error, as are duplicate token paths. Report the conflict rather than picking one.
 - A reference may point into a group, such as `{colors.light.surface}`, but never at a group itself, such as `{colors.light}`.
 - `light` and `dark` are recommended group names for theme modes, and `sm`, `md`, `lg` and `xl` for breakpoints. They are not reserved, so any name is valid.
 

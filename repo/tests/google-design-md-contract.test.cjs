@@ -77,7 +77,7 @@ test('Google DESIGN reference documents grouped tokens', () => {
   assert.match(section, /`colors`, `typography`, `rounded` and `spacing` may hold nested sub-maps/);
   assert.match(section, /Groups only organise tokens/);
   assert.match(section, /Each token flattens to a dot path, such as `colors\.light\.surface`/);
-  assert.match(section, /A flat key and a grouped key that name the same token, such as `colors\.primary-light` and `colors\.primary\.light`, are an error/);
+  assert.match(section, /A flat key and a grouped key that flatten to the same CSS custom property name, such as `colors\.primary-light` and `colors\.primary\.light` \(both `--color-primary-light`\), are an error/);
   assert.match(section, /as are duplicate token paths/);
   assert.match(section, /A reference may point into a group, such as `\{colors\.light\.surface\}`, but never at a group itself/);
   assert.match(section, /`light` and `dark` are recommended group names for theme modes, and `sm`, `md`, `lg` and `xl` for breakpoints/);
