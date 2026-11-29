@@ -24,6 +24,8 @@ const { parseTomlDocument } = require('../scripts/codex-delegation-common.cjs');
 const ROOT = path.resolve(__dirname, '..', '..');
 const SCRIPT = path.join(ROOT, 'repo', 'scripts', 'toolkit-env.cjs');
 const TOML_AVAILABLE = parseTomlDocument(Buffer.from('a = 1\n')).ok === true;
+// The line of # above and below the edit file's status.
+const FRAME = '#'.repeat(60);
 
 
 
@@ -105,10 +107,10 @@ test('apply saves nothing when a line is wrong, and names the line without its v
   const text = fs.readFileSync(file, 'utf8');
   assert.match(text, /^# Status: NOT SAVED \(\d\d:\d\d UTC\)\. Fix the lines below, then save again\.\r?\n#  > line \d+: /m, 'the file says why at the top, line by line');
   for (const secret of [value, spaced, based, 'bad_name_here', 'postgres']) assert.ok(!text.split(/\r?\n/).filter((line) => line.startsWith('#')).join('\n').includes(secret));
-  // Without its header, the status block is added at the top and its numbers count the file as written.
+  // Without its status block, the block is added at the top and its numbers count the file as written.
   save(file, 'not a line\n');
   assert.equal((await run('apply')).code, 1);
-  assert.match(fs.readFileSync(file, 'utf8'), /^# Status: NOT SAVED .*Fix the line below, then save again\.\r?\n#  > line 3: not NAME=value\r?\nnot a line\n$/);
+  assert.match(fs.readFileSync(file, 'utf8'), new RegExp(String.raw`^${FRAME}\n# Status: NOT SAVED .*Fix the line below, then save again\.\n#  > line 6: not NAME=value\n${FRAME}\n\nnot a line\n$`));
 });
 
 test('a new edit after done builds a fresh file from the store and wipes the old one, which is never reused', async (t) => {
@@ -340,8 +342,8 @@ test('a comment that looks like a key or token stops apply and is reported by li
     fs.writeFileSync(file, [comment, `COOLIFY_SWOOSHZ_MCP_TOKEN=${value}`, ''].join('\n'));
     const refused = await run('apply');
     assert.equal(refused.code, 1, comment);
-    // The status line and its one note go on top of a file without a header: the comment is now line 3.
-    assert.match(refused.stderr, /line 3: this comment looks like it may hold a key or token/);
+    // The framed status block (frame, status, one note, frame, blank line) goes on top of a file without one: the comment is now line 6.
+    assert.match(refused.stderr, /line 6: this comment looks like it may hold a key or token/);
     assert.doesNotMatch(refused.stdout + refused.stderr, new RegExp(value));
     assert.doesNotMatch(refused.stdout + refused.stderr, /ghp_/);
   }
@@ -391,7 +393,7 @@ test('a 100 KB commented line is refused promptly before screening its contents'
   const refused = await run('apply');
   assert.ok(performance.now() - started < 1000, 'oversized comments must return promptly');
   assert.equal(refused.code, 1);
-  assert.match(refused.stderr, /line 3: this comment looks like it may hold a key or token/);
+  assert.match(refused.stderr, /line 6: this comment looks like it may hold a key or token/);
   assert.equal(store.writes, 0);
   assert.equal(fs.existsSync(paths.manifest), false);
 });
@@ -437,7 +439,7 @@ test('layout refusals are atomic and disclose only line numbers across adversari
     fs.writeFileSync(file, `# Safe section\r\n\r\n${comment}\r\nX1_TEST_NEW_KEY=${value}\r\n`);
     const refused = await run('apply');
     assert.equal(refused.code, 1, label);
-    assert.match(refused.stderr, /line 5: this comment looks like it may hold a key or token/, 'line 3, below the new status line and its note');
+    assert.match(refused.stderr, /line 8: this comment looks like it may hold a key or token/, 'line 3, below the new framed status block and its note');
     assert.ok(!(refused.stdout + refused.stderr).includes(comment), 'a refusal must not repeat comment content');
     assert.ok(!(refused.stdout + refused.stderr).includes(value), 'a refusal must not repeat a value');
     assert.equal(store.writes, 0, 'a refused layout must not save even valid assignments');
@@ -520,9 +522,9 @@ test('duplicate keys and oversized values are refused without repeating any line
   fs.writeFileSync(editFile(paths), `X1_TEST_DUPLICATE_KEY=${value}\r\nX1_TEST_DUPLICATE_KEY=${value}\r\nX1_TEST_OVERSIZED_KEY=${'x'.repeat(2561)}\r\n`);
   const refused = await run('apply');
   assert.equal(refused.code, 1);
-  // Below the new status line and its two notes.
-  assert.match(refused.stderr, /line 5: the key name appears more than once/);
-  assert.match(refused.stderr, /line 6: value too long/);
+  // Below the new framed status block and its two notes.
+  assert.match(refused.stderr, /line 8: the key name appears more than once/);
+  assert.match(refused.stderr, /line 9: value too long/);
   for (const text of [value, 'X1_TEST_DUPLICATE_KEY', 'X1_TEST_OVERSIZED_KEY']) assert.ok(!refused.stderr.includes(text));
   assert.equal(store.writes, 0);
   assert.equal(fs.existsSync(paths.manifest), false);
@@ -1072,15 +1074,9 @@ test('edit tells a person the PowerShell line to apply, and an agent to say done
   assert.match(opened.stdout, /When finished, close the tab and run: node ".*toolkit-env\.cjs" apply$/m);
   assert.doesNotMatch(opened.stdout, /say "done"|toolkit env apply/);
   assert.match(opened.stdout, /each save is applied within a few seconds/);
-  const header = fs.readFileSync(editFile(person.paths), 'utf8');
-  assert.match(header, /^# When you are finished, save, close this tab, then tell your agent "done", or in PowerShell run: node ".*toolkit-env\.cjs" apply\r?$/m);
-  assert.match(header, /^# Toolkit env: your keys, with their real values \(edit [0-9a-f]{16}\)\./m);
-  assert.match(header, /^# Close any older Toolkit env tab/m);
-  assert.doesNotMatch(header, /toolkit env (apply|remove)/);
   const agent = harness(t, { values: { X1_TEST_KEPT_KEY: sentinel() }, environment: { CLAUDECODE: '1' } });
   const asked = await agent.run('edit');
   assert.match(asked.stdout, /When finished, close the tab and say "done" \(or run toolkit env apply\)\./);
-  assert.match(fs.readFileSync(editFile(agent.paths), 'utf8'), /in PowerShell run: node ".*toolkit-env\.cjs" apply/, 'the file is read by the person either way');
   const unwatched = harness(t, { values: { X1_TEST_KEPT_KEY: sentinel() }, startHelper: () => false });
   assert.match((await unwatched.run('edit')).stdout, /your saves are applied when you finish/);
   const none = harness(t, {});
@@ -1089,15 +1085,74 @@ test('edit tells a person the PowerShell line to apply, and an agent to say done
   assert.match(unknown.stderr, /That is not a toolkit env command\. Run node ".*toolkit-env\.cjs" help for help\./);
 });
 
+test('edit opens the file with only its status between two lines of #, then a blank line and the keys; the chat says the rest', async (t) => {
+  for (const environment of [{}, { CLAUDECODE: '1' }]) {
+    const value = sentinel();
+    const h = harness(t, { values: { X1_TEST_KEPT_KEY: value }, environment });
+    const opened = await h.run('edit');
+    assert.equal(fs.readFileSync(editFile(h.paths), 'utf8'), [FRAME, '# Status: nothing saved from this tab yet.', FRAME, '', `X1_TEST_KEPT_KEY=${value}`, ''].join(os.EOL));
+    assert.match(opened.stdout, /^Keep the file to yourself: while its tab is open, extensions and apps that can read open tabs \(such as AI assistants\) can see your values\.$/m);
+    assert.match(opened.stdout, /then save: each save is applied within a few seconds\.$/m);
+    assert.match(opened.stdout, /^When finished, close the tab and (say "done"|run: node ".*toolkit-env\.cjs" apply)/m);
+    assert.doesNotMatch(opened.stdout, new RegExp(value));
+    // Asked again while the edit is open: the same tab, and the same note.
+    const again = await h.run('edit');
+    assert.match(again.stdout, /this is the same tab/);
+    assert.match(again.stdout, /^Keep the file to yourself: /m);
+  }
+});
+
+test('every status rewrite keeps one framed block at the top; its frame and blank line are never kept as comments', async (t) => {
+  const value = sentinel();
+  const h = harness(t, { values: { X1_TEST_KEPT_KEY: value } });
+  await h.run('edit');
+  const file = editFile(h.paths);
+  const lines = () => fs.readFileSync(file, 'utf8').split(/\r?\n/);
+  const time = String.raw`\(\d\d:\d\d UTC\)`;
+  // An empty line is skipped and named under the status, by its line in the file as written.
+  save(file, `${fs.readFileSync(file, 'utf8')}X1_TEST_LATER_KEY=\n`);
+  await h.run('edit');
+  let now = lines();
+  assert.equal(now[0], FRAME);
+  assert.match(now[1], new RegExp(String.raw`^# Status: saved ${time}\. Skipped the empty line below\.$`));
+  assert.equal(now[2], '#  > line 7: X1_TEST_LATER_KEY has no value, so it was skipped: nothing stored or changed for it');
+  assert.deepEqual(now.slice(3), [FRAME, '', `X1_TEST_KEPT_KEY=${value}`, 'X1_TEST_LATER_KEY=', '']);
+  // A refused save replaces that block: still two frames, the note counts the file as written.
+  save(file, `${fs.readFileSync(file, 'utf8')}not a line\n`);
+  await h.run('edit');
+  now = lines();
+  assert.match(now[1], new RegExp(String.raw`^# Status: NOT SAVED ${time}\. Fix the line below, then save again\.$`));
+  assert.equal(now[2], '#  > line 8: not NAME=value');
+  assert.equal(now[7], 'not a line');
+  assert.equal(now.filter((line) => line === FRAME).length, 2);
+  // The owner deletes only the status line and adds their own line of # lower down: the frames left at
+  // the top become the block again, and the owner's line stays theirs.
+  const later = sentinel();
+  save(file, [FRAME, FRAME, '', `X1_TEST_KEPT_KEY=${value}`, FRAME, '# my section', `X1_TEST_LATER_KEY=${later}`, ''].join('\n'));
+  await h.run('edit');
+  now = lines();
+  assert.equal(now[0], FRAME);
+  assert.match(now[1], new RegExp(String.raw`^# Status: saved ${time}\.$`));
+  assert.deepEqual(now.slice(2), [FRAME, '', `X1_TEST_KEPT_KEY=${value}`, FRAME, '# my section', `X1_TEST_LATER_KEY=${later}`, '']);
+  assert.equal((await h.run('apply')).code, 0);
+  assert.deepEqual(JSON.parse(fs.readFileSync(h.paths.manifest, 'utf8')).layout, ['X1_TEST_KEPT_KEY', FRAME, '# my section', 'X1_TEST_LATER_KEY']);
+  await h.run('edit');
+  assert.deepEqual(fs.readFileSync(editFile(h.paths), 'utf8').split(/\r?\n/).slice(0, 4), [FRAME, '# Status: nothing saved from this tab yet.', FRAME, '']);
+});
+
 test('apply never adopts the header of this or an earlier version as a comment', async (t) => {
+  // The instruction lines of the header Toolkit 3.213 and earlier wrote, which a tab open across an
+  // update still holds.
   const oldHeader = [
-    '# Toolkit env: your keys. Values are never shown here.',
-    '# To change a key, replace <unchanged> with the new value (no quotes).',
-    '# To add a key, add a line NAME=value. Names look like PROVIDER_SOLUTION_PURPOSE.',
-    '# Leaving <unchanged>, a blank value or a deleted line changes nothing.',
-    '# To remove a key, use: toolkit env remove NAME',
+    '# Toolkit env: your keys, with their real values (edit 0011223344556677). Keep this file to yourself.',
+    '# While this tab is open, extensions and apps that can read open tabs (such as AI assistants) can see these values.',
+    '# Close any older Toolkit env tab: only this newest one is saved.',
+    '# Change a value, add a NAME=value line, or delete a line to remove that key. No quotes; spaces at either end are dropped.',
+    '# Each save applies changes and additions within a few seconds, and a deleted line removes its key on that save. A save that would remove every key is not applied.',
+    '# A line showing <kept: ...> holds a value one line cannot show exactly; leave it, and it stays as it is.',
     '# Your own # comment and section lines are kept (never put a key or token in one).',
-    '# Save and close this file, then tell your agent "done" (or run: toolkit env apply).',
+    '# When you are finished, save, close this tab, then tell your agent "done", or in PowerShell run: node "C:\\Users\\Test User\\toolkit-env.cjs" apply',
+    '# Status: nothing saved from this tab yet.',
   ];
   const fresh = harness(t, { values: { X1_TEST_KEPT_KEY: sentinel() } });
   await fresh.run('edit');
@@ -1156,7 +1211,7 @@ test('apply saves the value right after a byte order mark, and trims spaces arou
   assert.equal(store.peek('X1_TEST_BOM_KEY'), value);
   assert.equal(store.peek('X1_TEST_SPACE_KEY'), spaced);
   await run('edit');
-  assert.match(fs.readFileSync(editFile(paths), 'utf8'), /No quotes; spaces at either end are dropped/);
+  assert.deepEqual(bodyOf(fs.readFileSync(editFile(paths), 'utf8')), [`X1_TEST_BOM_KEY=${value}`, `X1_TEST_SPACE_KEY=${spaced}`], 'the next tab shows the value without the spaces');
 });
 
 test('apply overwrites the edit file with zeros before deleting it', async (t) => {
@@ -1403,7 +1458,7 @@ test('a save that would remove every key is not applied, and the store stays exa
   save(file, '');
   assert.match((await h.run('apply')).stderr, /would remove every key/);
   assert.equal(storeImage(h), before);
-  assert.match(fs.readFileSync(file, 'utf8'), new RegExp(String.raw`^# Status: NOT SAVED \(\d\d:\d\d UTC\)\. ${refusal}\r?\n$`), 'a deleted status line comes back at the top');
+  assert.match(fs.readFileSync(file, 'utf8'), new RegExp(String.raw`^${FRAME}\r?\n# Status: NOT SAVED \(\d\d:\d\d UTC\)\. ${refusal}\r?\n${FRAME}\r?\n\r?\n$`), 'a deleted status block comes back at the top, framed');
 });
 
 test('keys changed elsewhere while the tab is open stop the whole save, by name only', async (t) => {

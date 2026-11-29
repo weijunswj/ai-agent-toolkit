@@ -54,6 +54,31 @@ test('the global rule names the options, the owner-only grant, the hard-stop lim
   assert.match(rules, /Only the owner's recorded answer grants, never a hard stop; edit permissions only on the owner's ask \(safety-gates playbook\)\./);
 });
 
+// The merge hard stop (and every shipped line like it) lets the owner's yes to a merge guard's
+// question stand in for the agent's own merge ask only where a guard is "known to run". With no
+// definition, an agent that saw the hold refuse once on a fail-open host (Codex skips a hook that
+// crashes, times out or lost trust), or that merges through a browser no guard sees, skipped the
+// ask, so a merge could land with no owner OK. The definition sits beside the hard stop it limits.
+test('both safety-gates playbooks say when a merge guard is known to run, and ask on fail-open hosts and browser merges', () => {
+  for (const rel of PLAYBOOKS) {
+    const text = section(read(rel));
+    const hardStops = text.slice(text.indexOf('### Hard stops'), text.indexOf('### Check the ledger first'));
+    const known = hardStops.split('\n').filter(line => line.startsWith('**Known to run:**'));
+    assert.equal(known.length, 1, `${rel}: one known-to-run line in the hard stops`);
+    const [line] = known;
+    // Confirmed in this chat on this host, never carried over from an earlier sighting.
+    assert.match(line, /only where this chat shows it/, rel);
+    assert.match(line, /even one seen earlier/, rel);
+    // A host that refuses the call when its guard fails, and only for a merge call the guard holds.
+    assert.match(line, /the host refuses a call when its guard fails \(Claude Code, on this computer or in the cloud, with Toolkit's hooks loaded in this chat, shown by a Toolkit hook note or refusal in this chat\)/, rel);
+    assert.match(line, /the merge is a call the guard holds \(a pull request merge through `gh pr` or `gh api`, or a connector's merge tool\)/, rel);
+    // The fail-open host case and the browser case both end in the agent's own merge question.
+    assert.match(line, /Where hooks fail open \(Codex skips a hook that crashes, times out or lost trust\) or are off or absent/, rel);
+    assert.match(line, /a merge through a browser, GitHub's Merge button or computer use/, rel);
+    assert.match(line, /no guard is known to run, even one seen earlier: ask the merge question yourself\.$/, rel);
+  }
+});
+
 test('both safety-gates playbooks carry the same procedure, every hard stop and every honour rule', () => {
   const [toolkit, portable] = PLAYBOOKS.map(rel => section(read(rel)));
   assert.equal(portable, toolkit);
