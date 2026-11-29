@@ -8,7 +8,7 @@ Before a risky action, verify that explicit approval is bound to the exact actio
 
 The evidence-store line of the Toolkit-governed rules is the standing approval for that store: writes, deletions and merges there need no further approval.
 
-Toolkit no longer creates, updates or starts scheduled tasks on a computer: the cloud runs the programme sweep, footer cleaning and shard timings. No standing approval covers a Windows task command. Removing Toolkit's old tasks goes through `remove toolkit`, whose plan the owner confirms.
+Toolkit no longer creates, updates or starts its own machinery tasks on a computer: the cloud runs the programme sweep, footer cleaning and shard timings. A scheduled task the owner approved for a controller is not one of them. No standing approval covers a Windows task command. Removing Toolkit's old tasks goes through `remove toolkit`, whose plan the owner confirms.
 
 Bind each approval to the exact owner, action, target, resources, effects, recipient, conditions, expiry, revocation state, and recorded outcome. An unchanged, unexpired, unrevoked approval remains valid for the same still-pending action when only the turn, worker, chat, or transport changes. Assignment, custody, capability, and native permission remain separate; an approval, receipt, or prose cannot supply missing native permission. A changed or new action, revoked or expired approval, or recorded outcome that leaves further work unapproved requires fresh approval or host confirmation before that additional effect. Words like `continue`, `next`, `apply`, or `do it` stay within the approved scope.
 
