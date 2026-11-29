@@ -54,7 +54,9 @@ test('A2-2: first sweep flags three kinds without posts; stories resolve; repeat
 test('A2-2 A2-10: after 24 hours facts stay waiting; a later story resolves without editing facts',()=>{
   const f=fixture(); f.close('pr',20); f.close('pr',21,{merged:false}); f.close('issue',22); f.run();
   f.advance(24); f.github.calls=[]; const report=f.run(); assert.equal(f.facts().length,3); assert.equal(f.gaps().length,3);
-  assert.equal(report.writes.github,f.github.calls.filter(c=>['POST','PATCH'].includes(c.method) && c.path!=='graphql' && !c.path.includes('/contents/')).length);
+  // GitHub writes to the governed repository; the state store's own commits are state writes.
+  const store=`repos/${f.github.storeRepository.toLowerCase()}/`;
+  assert.equal(report.writes.github,f.github.calls.filter(c=>['POST','PATCH'].includes(c.method) && c.path!=='graphql' && !c.path.includes('/contents/') && !c.path.toLowerCase().startsWith(store)).length);
   assert.match(f.facts().find(c=>c.issue===20).body,/aaaaaaa.*[\s\S]*not recorded/i);
   assert.match(f.facts().find(c=>c.issue===21).body,/reason not recorded/);
   assert.match(f.facts().find(c=>c.issue===22).body,/completed/);
