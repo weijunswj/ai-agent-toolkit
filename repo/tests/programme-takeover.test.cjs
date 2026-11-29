@@ -169,6 +169,7 @@ const ACTIVITY = [
   ['a pass history commit', fx => fx.commit('sweep-history.json', 'programme sweep: pass history'), false],
   ['a journal', fx => fx.commit('journal/issue-423/g1--0123456789abcdef.json', 'programme journal: issue-423 g1--0123456789abcdef.json seq 2'), false],
   ['a handover file', fx => fx.commit('handover/issue-423.md', 'programme handover: issue-423.md'), false],
+  ['a refresh pass commit carrying only the parent handover file', fx => fx.commit('handover/issue-421.md', `programme state: pass: handover/issue-421.md [skip ci]${state.REFRESH_MARK}`), false],
   ['a handover file saved with the store command', fx => fx.commit('handover/issue-423.md', 'evidence: the G1 handover'), false],
   ['the controller settings', fx => fx.commit('controller-settings.json', 'lanes: two'), false],
   ['a page copy', fx => fx.commit('page-copies/issue-423-x.md', 'programme page copy: issue-423 abc'), false],
