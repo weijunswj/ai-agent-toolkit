@@ -527,7 +527,7 @@ class TakeoverRun {
     if (!facts.toolkit.main || !facts.toolkit.controller_blob) hold('TOOLKIT_UNREADABLE', `Toolkit main or its CONTROLLER.md could not be read (${facts.toolkit.reason}), so the record cannot name what this controller is bound to.`);
     const { doc } = this.store.read('parent', this.parent);
     if (!doc) {
-      hold('STATE_MISSING', `No parent state for #${this.parent} yet: run toolkit governance in the repository to finish setup.`);
+      hold('STATE_MISSING', `No parent state document for #${this.parent} yet. The appointed controller creates and holds it with init-parent --apply --controller; there is nothing to take over.`);
       return facts;
     }
     facts.attention = this.attention(doc);
