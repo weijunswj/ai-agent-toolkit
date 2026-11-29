@@ -111,7 +111,7 @@ const CHECK_STATES = ['GREEN', 'PENDING', 'RED', 'UNKNOWN'];
 const UAT_STATES = ['NOT_REQUIRED', 'PENDING', 'PASSED', 'UAT_RETAINED', 'UAT_PARTIAL_REQUIRED', 'UAT_FULL_REQUIRED'];
 const REVIEW_STATES = ['NOT_STARTED', 'IN_REVIEW', 'PASSED', 'NOT_PASSED'];
 const REVIEW_VERDICTS = ['PASSED', 'NOT_PASSED'];
-const EFFECT_KINDS = ['attach', 'reparent', 'detach', 'reorder', 'replace_block', 'post_index_comment', 'post_archive_comment', 'edit_archive_comment', 'replace_pr_nav', 'set_parent_state', 'post_parent_repair', 'post_closing_backstop'];
+const EFFECT_KINDS = ['attach', 'reparent', 'detach', 'reorder', 'replace_block', 'post_index_comment', 'post_archive_comment', 'edit_archive_comment', 'replace_pr_nav', 'set_parent_state', 'post_parent_repair', 'post_closing_backstop', 'freeze_page'];
 const EFFECT_STATES = ['IN_FLIGHT', 'DONE', 'UNKNOWN'];
 // Fields that never count towards a document's content digest or revision: the revision itself,
 // observation timestamps, pending effects (an intent write must not make the rendered state stale),
@@ -485,6 +485,7 @@ const FINDING_CODES = Object.freeze({
   ROWS_UNTICKED: { source: 'reconcile', queue: true, next_action: 'Controller: say which rows each merged PR named here settled, in a record comment on the task that names the PR and says `Rows #<task>: <row ids>` or `Rows #<task>: none`, or edit the PR body; it resolves on the next pass' },
   CLOSED_ROWS_UNTICKED: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: this task closed as completed with a DONE WHEN or ROWS checkbox row unticked: tick each row its merged PRs delivered, tick a row moved to another task with where it went (moved to #n), or reopen the task for the rest. It resolves once every row is ticked' },
   ROWS_CLAIM: { source: 'reconcile', net: true, next_action: 'Controller: a PR claims a row of this task that it does not have or that is dropped, or merged claiming a row its newest G2 verdict does not list. Have its builder fix the Rows line, or settle the row with a record line on the task. It resolves once the claims read clean' },
+  FREEZE_HELD: { source: 'reconcile', net: true, next_action: 'Controller: a day after this task closed its page is not frozen, for the reason the finding names. Clear that reason (close the gate, record the UAT, add a Plan in short paragraph to the closing story), and the next pass freezes it' },
   ROWS_EDITED: { source: 'reconcile', next_action: 'Controller: the rows table on this page was edited by hand and was drawn again from the state. Change rows only with the rows command, then dispose of this finding' },
   DONE_WHEN_ROWS_MISSING: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: this open task page has no DONE WHEN checkbox rows, so the programme graph shows no Progress count for it. Plain or numbered rows: convert them with the done-when-rows command, --issue <n> --apply (dry run first, without --apply). No DONE WHEN, or no list rows: write the rows the task must meet as `- [ ]` checkboxes under a `## DONE WHEN` heading. It resolves once the page has one' },
   // One per finished gate assignment (kind = its assignment ID) whose host session is still open.
@@ -5694,6 +5695,8 @@ function recordDetached(doc, targets, at) {
 }
 // Detaches per pass, so a first run over a long backlog spreads its writes over several passes.
 const DETACH_PER_PASS = 25;
+// Frozen at close: at most this many pages a pass (the #1540 plan 5.6).
+const FREEZE_PER_PASS = 10;
 
 class GitHubMutator {
   setIssueState(number, state, { binding, expected, fence }) {
@@ -6004,6 +6007,7 @@ function checkLifecycleObservation(observed, fresh) {
 }
 
 const EFFECT_TEXT = {
+  freeze_page: effect => `Freeze the closed task page #${effect.target.issue}: write it whole with its RECORD part and the mark, its present page saved first`,
   set_parent_state: effect => `${effect.target.state === 'open' ? 'Reopen' : 'Complete'} the programme parent #${effect.target.issue} from every native descendant's state`,
   post_parent_repair: effect => `Report the repaired parent closure on #${effect.target.issue}`,
   create_state: effect => `Create the state document for #${effect.target.issue}`,
@@ -6048,7 +6052,7 @@ function describeEffect(effect) {
 function holdScope(kind) {
   if (kind === 'post_closing_backstop') return 'closing';
   if (kind === 'set_parent_state' || kind === 'post_parent_repair') return 'lifecycle';
-  if (['replace_block', 'post_index_comment', 'post_archive_comment', 'edit_archive_comment'].includes(kind)) return 'body';
+  if (['replace_block', 'post_index_comment', 'post_archive_comment', 'edit_archive_comment', 'freeze_page'].includes(kind)) return 'body';
   if (kind === 'replace_pr_nav') return 'pr';
   if (kind === 'attach' || kind === 'reparent' || kind === 'detach' || kind === 'reorder') return 'links';
   return 'all';
@@ -6096,7 +6100,10 @@ class Reconciler {
     }
   }
 
-  constructor({ store, reader, mutator, binding, writer = null, toolkitVersion = null, threshold = DEFAULT_THRESHOLD, now = null, refreshFacts = false, pass = null, readCache = null }) {
+  // `frozenReadersSince` is the first release that reads frozen pages (programme-freeze.cjs
+  // FROZEN_READERS_SINCE): pages are frozen only once the binding's min_toolkit is at or above it.
+  constructor({ store, reader, mutator, binding, writer = null, toolkitVersion = null, threshold = DEFAULT_THRESHOLD, now = null, refreshFacts = false, pass = null, readCache = null, frozenReadersSince = undefined }) {
+    this.frozenReadersSince = frozenReadersSince === undefined ? freezer().FROZEN_READERS_SINCE : frozenReadersSince;
     this.store = store;
     // The clock attention findings are dated by (the store's clock dates only its own commits).
     this.now = now || (() => new Date().toISOString());
@@ -6824,6 +6831,62 @@ class Reconciler {
       facts.set(issue, { states, problems });
     }
     return facts;
+  }
+
+  // Closed task pages frozen at close (programme-freeze.cjs): at most FREEZE_PER_PASS a pass, each from
+  // the page as drawn now, once nothing can still need it open (freezeReasons) and every Toolkit that
+  // may run here reads frozen pages. A day after the close, a reason with no finding of its own raises
+  // FREEZE_HELD naming it. A task whose comments or PR comments this pass did not read decides nothing.
+  diffFreeze(parent, docs, observed, only, effects, findings) {
+    const f = freezer();
+    const readersReady = Boolean(this.frozenReadersSince && this.binding.min_toolkit && !versionNewer(this.frozenReadersSince, this.binding.min_toolkit));
+    if (only || !this.refreshFacts || !readersReady) return;
+    const { STORY } = require('./closing-comments.cjs');
+    const { entriesFromComments } = require('./decision-history.cjs');
+    const { WRITERS } = require('./g2-verdict.cjs');
+    let planned = 0;
+    for (const outcome of parent.outcomes) {
+      if (this.scope && !this.scope.has(outcome.issue)) continue;
+      const issue = observed.issues.get(outcome.issue);
+      const doc = docs.get(outcome.issue);
+      const comments = observed.comments.get(outcome.issue);
+      if (!issue || issue.is_pull_request || issue.state !== 'closed' || !doc || frozenTask(issue, doc) || !Array.isArray(comments)) continue;
+      const closedAt = Date.parse(issue.closed_at || '');
+      const story = comments.filter(comment => Date.parse(comment.created_at) >= closedAt && String(comment.body || '').includes(STORY)).at(-1)?.body ?? null;
+      const tracked = doc.pr?.number && ['OPEN', 'DRAFT'].includes(observed.prs.get(outcome.issue)?.state) ? [doc.pr.number] : [];
+      const reasons = f.freezeReasons({ readersReady, closed: true, completed: String(issue.state_reason || '').toLowerCase() === 'completed', closedAt: issue.closed_at, now: this.now(),
+        lifecycle: doc.lifecycle, openPrsRead: observed.prGraph?.openComplete !== false, openPrs: [...new Set([...(observed.references.get(outcome.issue) || []), ...tracked])],
+        liveGate: LIVE_GATE_STATES.includes(doc.gate?.state), closeDue: findings.some(entry => entry.code === 'CLOSE_DUE' && entry.issue === outcome.issue),
+        owedUat: OWED_UAT_STATES.includes(doc.uat?.state), pending: effects.some(effect => effect.target?.issue === outcome.issue) || (doc.pending_effects || []).some(effect => effect.state !== 'DONE'),
+        story, rowsLeft: doc.private?.rows ? rowsReader().rowsLeft(doc.private.rows).map(item => item.id) : [] });
+      const held = reasons.filter(reason => !f.OWN_FINDING.includes(reason.kind));
+      const day = Number.isFinite(closedAt) && Date.parse(this.now()) - closedAt >= f.FREEZE_AFTER_HOURS * 3600000;
+      if (reasons.length) {
+        if (day && held.length) findings.push({ code: 'FREEZE_HELD', issue: outcome.issue, detail: held.map(reason => reason.text).join('; ') });
+        continue;
+      }
+      if (planned >= FREEZE_PER_PASS) continue;
+      // The RECORD part: each PR with its newest trusted G2 verdict line, the plan in short, the decision
+      // records, the UAT and the closing story.
+      let verdicts;
+      try { verdicts = (doc.prs || []).length && typeof this.reader.prComments === 'function' ? this.reader.prComments(doc.prs.map(pr => pr.number)) : new Map(); }
+      catch (error) { if (error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error; continue; }
+      const verdictLine = number => (verdicts.get(number) || []).filter(comment => WRITERS.includes(comment.author_association) && /^Toolkit-G2: /.test(comment.body))
+        .sort((a, b) => Date.parse(a.updated_at || a.created_at) - Date.parse(b.updated_at || b.created_at)).at(-1)?.body.split(/\r?\n/, 1)[0] || null;
+      const trusted = comments.filter(comment => WRITERS.includes(comment.author_association));
+      const decisions = entriesFromComments(outcome.issue, trusted, { repo: this.binding.repository, prefix: this.binding.record_prefix }).entries
+        .filter(entry => entry.record && entry.tag).map(entry => ({ date: entry.date, record: entry.record, summary: entry.summary, url: entry.url }));
+      const storyText = String(story).split(/\r?\n/).filter(line => !line.includes(STORY)).join('\n').trim();
+      const rendered = f.renderFrozen({ task: outcome.issue, chain: this.chainFor(parent, outcome.issue), page: issue.body, secret: secretShaped,
+        record: { prs: (doc.prs || []).map(pr => ({ ...pr, verdict: verdictLine(pr.number) })), planInShort: f.PLAN_IN_SHORT.exec(storyText)?.[1] || null, decisions,
+          uat: doc.uat?.state ? `UAT: ${doc.uat.state}${isSha(doc.uat.at_head) ? ` at ${shortSha(doc.uat.at_head)}` : ''}` : null, story: storyText } });
+      if (rendered.refused) {
+        if (day) findings.push({ code: 'FREEZE_HELD', issue: outcome.issue, detail: rendered.refused });
+        continue;
+      }
+      effects.push({ kind: 'freeze_page', target: { issue: outcome.issue, digest: sha256(issue.body), sha: f.markOf(rendered.body).sha }, body: rendered.body });
+      planned += 1;
+    }
   }
 
   // ROWS_CLAIM for each task with rows whose claims this pass read; a task it could not read keeps its
@@ -7785,6 +7848,10 @@ class Reconciler {
             && (!target.nav || (nav && blockDigest(nav.body) === target.nav))
             && (!target.context || Boolean(findStateBlock(issue.body, CONTEXT_BLOCK_NAME).block && blockDigest(findStateBlock(issue.body, CONTEXT_BLOCK_NAME).block.body) === target.context))
             && (!target.current || Boolean(findStateBlock(issue.body, CURRENT_BLOCK_NAME).block && blockDigest(findStateBlock(issue.body, CURRENT_BLOCK_NAME).block.body) === target.current))) : null;
+        } else if (effect.kind === 'freeze_page') {
+          // Done when the page ends with the intended mark; not done while it is the page it was planned from.
+          const issue = observed.issues.has(target.issue) ? observed.issues.get(target.issue) : this.reader.issue(target.issue);
+          done = issue ? (freezer().markOf(issue.body)?.sha === target.sha ? true : sha256(issue.body) === target.digest ? false : null) : null;
         } else if (effect.kind === 'replace_pr_nav') {
           const page = this.reader.issue(target.pr);
           const nav = page ? findStateBlock(page.body, NAV_BLOCK_NAME).block : undefined;
@@ -8065,6 +8132,7 @@ class Reconciler {
     this.diffStaleNet(parent, desiredDocs, observed, only, findings);
     this.diffOpenPrs(parent, desiredDocs, observed, findings);
     this.diffCloseDue(parent, desiredDocs, observed, only, findings);
+    this.diffFreeze(parent, desiredDocs, observed, only, effects, findings);
     if (!only) this.diffDrift(parent, projected, observed, effects, findings, holds);
     const legacy = parent.outcomes.filter(outcome => LEGACY_CLASSES.includes(outcome.class) && (!only || outcome.issue === only));
     if (legacy.length) findings.push({ code: 'CLASS_LEGACY', issue: parent.parent_issue, patch: legacyMigrationPatch(parent),
@@ -8971,6 +9039,30 @@ class Reconciler {
     redrawing = true;
     renderPages(true);
     redrawing = false;
+
+    // Frozen pages: each written whole once nothing can still need it open, its present page saved and
+    // read back first; a page changed since planning waits for the next pass.
+    for (const effect of plan.effects.filter(entry => entry.kind === 'freeze_page')) {
+      if (this.pass.stop()) break;
+      const number = effect.target.issue;
+      if (isHeld(`#${number}`, 'body')) { record(effect, 'SKIPPED', 'held earlier in this pass'); continue; }
+      withIntent(effect, () => {
+        const latest = this.reader.issue(number);
+        if (!latest || latest.state !== 'closed' || sha256(latest.body) !== effect.target.digest) return { outcome: 'NOT_DONE', code: 'BODY_MOVED', detail: 'the page changed since planning; the next pass plans it again' };
+        try { guard(); this.store.savePageCopy(number, latest.body); }
+        catch (error) {
+          if (!error.code || STOPS_PASS.has(error.code)) throw error;
+          return { outcome: 'NOT_DONE', code: 'PAGE_COPY_FAILED', detail: `the copy of the page could not be saved (${error.code}); nothing was written` };
+        }
+        guard();
+        const response = this.mutator.writeBody(number, effect.body);
+        const after = this.reader.issue(number);
+        if (after && after.body === effect.body) return { outcome: 'DONE' };
+        if (!okStatus(response.status) && after && sha256(after.body) === effect.target.digest) return { outcome: 'NOT_DONE', detail: `GitHub answered ${response.status}` };
+        return { outcome: 'UNKNOWN', detail: 'the frozen page did not read back exactly as written' };
+      });
+    }
+    flush();
 
     phase('links', plan.effects.filter(entry => ['attach', 'reparent'].includes(entry.kind)).length + Math.min(DETACH_PER_PASS, plan.effects.filter(entry => entry.kind === 'detach').length));
     // 2. Native parent links, read back on both sides.
