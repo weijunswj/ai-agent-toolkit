@@ -1062,3 +1062,13 @@ test('red: in a cloud session a store that answers 403 or 404 says the check wai
   });
   assert.match(fx.run(['attention'], { transport: open, environment: { CLAUDE_CODE_REMOTE: 'true' } }, { json: false }).result, /because it is not private\. Choose a private repository/);
 });
+
+// The next step of a work-queue finding is read to the controller each turn, so it stays at most 300
+// characters. The guard is a function over a finding-code table, run here on the real one.
+test('a work-queue finding code whose next step is over 300 characters is refused, naming the code; every real queue code fits', () => {
+  const long = { ...state.FINDING_CODES, LONG_QUEUE_CODE: { source: 'reconcile', queue: true, next_action: 'x'.repeat(301) }, LONG_REPORT_CODE: { source: 'reconcile', next_action: 'y'.repeat(400) } };
+  assert.deepEqual(state.findingCodeProblems(long), ['LONG_QUEUE_CODE: its next step is 301 characters, over the 300-character limit for a work-queue finding']);
+  assert.deepEqual(state.findingCodeProblems({ EDGE: { source: 'reconcile', queue: true, next_action: 'z'.repeat(300) } }), [], '300 characters is allowed');
+  assert.deepEqual(state.findingCodeProblems(state.FINDING_CODES), []);
+  assert.ok(Object.values(state.FINDING_CODES).some(row => row.queue === true), 'the real table has work-queue codes to check');
+});
