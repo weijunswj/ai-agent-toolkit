@@ -128,7 +128,7 @@ test('an off the owner chose stays off: a later setup keeps it and a refresh ask
 
   const again = await answer(['yes']);
   // Nothing is left to set (3.5 is the owner's off), so the owner's terminal shows the one line and asks nothing.
-  assert.equal(again.written, 'Toolkit setup: nothing to change. Say setup toolkit again to change a setting.\n');
+  assert.equal(again.written, 'Toolkit setup: nothing to change. To see or change a setting, say show setup settings.\n');
   assert.equal(again.prompts.length, 0, 'no question is asked');
   applyAnswers(again.args);
   assert.equal(agentsMd(home.read()), undefined, 'a later yes leaves it off');
@@ -160,7 +160,7 @@ test('no changes nothing, and a refresh with a row still unset asks the one ques
 
 // One run with stdin piped in (not a terminal), in a child process so its stdin is real; returns what it printed
 // and the settings it wrote. The child reads the same temporary folders through the environment.
-function pipedRun(input) {
+function pipedRun(input, flags = []) {
   const { spawnSync } = require('node:child_process');
   const code = [
     `const core = require(${JSON.stringify(require.resolve('../scripts/setup-toolkit-core.cjs'))});`,
@@ -168,7 +168,7 @@ function pipedRun(input) {
     `const { ClaudeSubagentDepthSetting } = require(${JSON.stringify(require.resolve('../scripts/toolkit-claude-subagent-depth.cjs'))});`,
     'const base = core.documentationFixtureState();',
     "const current = { ...base, antigravity: { installed: false, copies: false }, agentProfile: { supported: true, topology: 'root-only' }, claudeSubagentDepth: new ClaudeSubagentDepthSetting().inspect(), claudeSettings: new ClaudeUserSettings().inspect(), claudePluginInstall: { installed: true, enabled: true, recordCurrent: true, version: '1.0.0', runningRoot: base.managed.currentPath }, nativePlugin: { status: 'fresh', manifest_version: '1.0.0' } };",
-    "const args = core.parseArgs(['--execute', '--profile', 'auto-main', '--host', 'claude-code']);",
+    `const args = core.parseArgs(['--execute', '--profile', 'auto-main', '--host', 'claude-code', ...${JSON.stringify(flags)}]);`,
     "let written = '';",
     "core.answerSetupQuestionBank(args, current, { isTTY: false, write(text) { written += text; return true; } })",
     "  .then((result) => { core.applyClaudeSubagentDepth(args); core.applyClaudeUserSettings(args); process.stdout.write(JSON.stringify({ written, source: result.answer_source, asked: result.answers_initially_required, sent: result.answers_supplied_by_complete_stdin })); })",
@@ -184,9 +184,9 @@ test('with every setting already set, setup asks nothing and keeps them; a piped
   const before = home.read();
   const run = await answer([]);
   assert.equal(run.prompts.length, 0, 'no question in a terminal');
-  assert.equal(run.result.answer_source, 'nothing to approve');
-  // In the owner's own terminal with nothing left to set, the answer is one line and no tables (under 25 words).
-  assert.equal(run.written, 'Toolkit setup: nothing to change. Say setup toolkit again to change a setting.\n');
+  assert.equal(run.result.answer_source, 'nothing to change');
+  // With nothing left to set, the answer is one line and no tables (under 25 words), naming how to see them.
+  assert.equal(run.written, 'Toolkit setup: nothing to change. To see or change a setting, say show setup settings.\n');
   assert.ok(run.written.trim().split(/\s+/).length < 25, 'under 25 words');
   assert.doesNotMatch(run.written, /\||Bank reference|Toolkit setup - no questions/, 'no bank and no table');
   assert.doesNotMatch(run.written, /could not read|does not have|reply with its number/i);
@@ -195,13 +195,19 @@ test('with every setting already set, setup asks nothing and keeps them; a piped
   applyAnswers(run.args);
   assert.deepEqual(home.read(), before, 'nothing changed');
 
+  // In an agent's chat (stdin piped, not a terminal) it is the same one line, with no bank and no table.
   const empty = pipedRun('');
   assert.equal(empty.error, undefined, 'an empty pipe keeps every row');
-  assert.equal(empty.source, 'nothing to approve');
-  assert.match(empty.written, /keeps them all as they are\. To change one, reply with its number and choice, for example 3\.5=B/);
+  assert.equal(empty.source, 'nothing to change');
+  assert.equal(empty.written, 'Toolkit setup: nothing to change. To see or change a setting, say show setup settings.\n');
   assert.deepEqual([empty.asked, empty.sent], [false, false], 'an empty pipe sent no answer');
   assert.deepEqual(home.read(), before);
-  const reference = /Bank reference: (\S+)/.exec(empty.written)[1];
+  // Show setup settings: the bank, with its reference, so a change can be sent.
+  const shown = pipedRun('', ['--show-settings']);
+  assert.equal(shown.source, 'nothing to approve');
+  assert.match(shown.written, /keeps them all as they are\. To change one, reply with its number and choice, for example 3\.5=B/);
+  assert.deepEqual(home.read(), before);
+  const reference = /Bank reference: (\S+)/.exec(shown.written)[1];
   const change = pipedRun(`${reference}: 3.5=off\n`);
   assert.equal(change.source, 'user-approved listed changes only');
   assert.deepEqual([change.asked, change.sent], [false, true]);
