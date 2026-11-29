@@ -319,7 +319,7 @@ test('a refused save lists each problem under the status line, by its line numbe
   assert.equal((await h.run('apply')).code, 1);
   const bare = fs.readFileSync(file, 'utf8');
   assert.deepEqual(details(bare), [{ line: lineOf(bare, 'not a line'), why: 'not NAME=value' }]);
-  assert.equal(lineOf(bare, 'not a line'), 3);
+  assert.equal(lineOf(bare, 'not a line'), 6, 'below the framed status block and its blank line');
   assert.equal(h.store.removes, 0);
 });
 

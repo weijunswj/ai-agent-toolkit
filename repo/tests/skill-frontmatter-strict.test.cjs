@@ -12,8 +12,14 @@ const test = require('node:test');
 const validator = require('../scripts/validate-toolkit.cjs');
 const surfaceAudit = require('../scripts/audit-published-surfaces.cjs');
 const { copyRepo } = require('./validate-toolkit-test-support.cjs');
+const hostile = require('./support/hostile-inputs.cjs');
 
 const { yamlScalarText } = surfaceAudit;
+
+// Characters JavaScript's trimStart() strips that YAML reads as text, never as indentation. Built from
+// their code points so this file holds no raw invisible characters.
+const UNICODE_SPACES = [0xa0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009, 0x200a, 0x202f, 0x205f, 0x3000, 0xfeff];
+const codeName = (point) => `U+${point.toString(16).toUpperCase().padStart(4, '0')}`;
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const read = (rel) => fs.readFileSync(path.join(repoRoot, rel), 'utf8').replace(/\r\n/g, '\n');
@@ -63,7 +69,22 @@ test('the strict check accepts the YAML shapes skill files use', () => {
     'interface:\n  display_name: Name\n  primary_color: \'#1D4ED8\'\n\n# a whole-line comment\npolicy:\n  products:\n    - codex\n    - chatgpt\n  allow_implicit_invocation: true',
     'url: https://example.com/a#b',
     'description: Caf\u00e9 \u{1F600} na\u00efve\u00a0text \ufeff\u2027\u202a\ud7ff\ue000\ufffd\u{10FFFF}',
-    'description: "\\uD7FF \\uE000 \\U0000D7FF \\U0000E000 \\U0001F680 \\U0010FFFF \\x85 \\N \\t"'
+    'description: "\\uD7FF \\uE000 \\U0000D7FF \\U0000E000 \\U0001F680 \\U0010FFFF \\x85 \\N \\t"',
+    // Boundaries: only a value that is exactly = or << is refused; a YAML 1.1 date needs two-digit
+    // months and days or a time; a binary or hex number with a digit is a number; a key may be 1,024
+    // characters long.
+    'description: = b',
+    'description: <<x',
+    'description: 2026-1-1',
+    'description: 2026-01-01x',
+    'description: 0b',
+    'description: 0b_1',
+    'description: 0x_1F',
+    'description: 0_',
+    // Only trailing spaces are trimmed: YAML reads a trailing no-break space as part of the value.
+    `description: =${String.fromCodePoint(0xa0)}`,
+    `${'k'.repeat(1024)}: v`,
+    `interface:\n  ${'k'.repeat(1024)}: v`
   ];
   for (const text of ok) assert.deepEqual(validator.strictYamlFindings(text), [], text);
 });
@@ -123,7 +144,34 @@ test('the strict check refuses what strict YAML parsers refuse or read different
     ['description: "\\uD800"', /^line 1: value is not one double-quoted string/],
     ['description: "\\uDFFF"', /^line 1: value is not one double-quoted string/],
     ['description: "\\U0000D800"', /^line 1: value is not one double-quoted string/],
-    ['description: "\\U0000DFFF"', /^line 1: value is not one double-quoted string/]
+    ['description: "\\U0000DFFF"', /^line 1: value is not one double-quoted string/],
+    // Boundaries: lowercase surrogate escapes, a one-digit \x escape, the last control characters
+    // below space and below U+00A0, and " #" with no space after it.
+    ['description: "\\udc00"', /^line 1: value is not one double-quoted string/],
+    ['description: "\\udbff\\udfff"', /^line 1: value is not one double-quoted string/],
+    ['description: "\\U0000dc00"', /^line 1: value is not one double-quoted string/],
+    ['description: "\\x4"', /^line 1: value is not one double-quoted string/],
+    ['description: a\x1fb', /^line 1: holds the character U\+001F/],
+    ['description: a\x9fb', /^line 1: holds the character U\+009F/],
+    ['description: text #x', /^line 1: value holds " #"/],
+    // Trailing spaces are not part of a plain value.
+    ['description: =   ', /^line 1: value is "=", which YAML 1\.1 reads as a special tag/],
+    // Keys past 1,024 characters, which strict parsers refuse.
+    [`${'k'.repeat(1025)}: v`, /^line 1: has a key of 1025 characters; strict YAML allows at most 1024 in a key, so shorten it/],
+    [`interface:\n  ${'k'.repeat(1025)}:\n    a: b`, /^line 2: has a key of 1025 characters/],
+    // Plain values YAML 1.1 reads as a date (PyYAML refuses an impossible one) or as a binary or hex
+    // number with no digits (PyYAML refuses it).
+    ['description: 2026-13-01', /^line 1: value looks like a date, which YAML 1\.1 reads as a timestamp/],
+    ['description: 2026-02-30', /^line 1: value looks like a date/],
+    ['description: 2026-01-01', /^line 1: value looks like a date/],
+    ['description: 2026-01-01T25:00:00', /^line 1: value looks like a date/],
+    ['description: 2026-1-1 10:00:00', /^line 1: value looks like a date/],
+    ['description: 2026-01-01 10:00:00.5 +25', /^line 1: value looks like a date/],
+    ['policy:\n  - 2026-13-01', /^line 2: value looks like a date/],
+    ['description: 0b_', /^line 1: value is a YAML 1\.1 binary or hex number with no digits/],
+    ['description: 0x_', /^line 1: value is a YAML 1\.1 binary or hex number with no digits/],
+    ['description: +0b__', /^line 1: value is a YAML 1\.1 binary or hex number with no digits/],
+    ['policy:\n  - +0x_', /^line 2: value is a YAML 1\.1 binary or hex number with no digits/]
   ];
   for (const [text, expected] of cases) {
     const findings = validator.strictYamlFindings(text);
@@ -131,6 +179,59 @@ test('the strict check refuses what strict YAML parsers refuse or read different
     assert.match(findings[0], expected, text);
   }
   assert.deepEqual(validator.strictYamlFindings('description: a: b', 5), ['line 5: value holds ": ", which strict YAML reads as a nested key; quote the value with double quotes']);
+});
+
+test('the strict check counts only spaces as indentation and names any other leading space character', () => {
+  for (const point of UNICODE_SPACES) {
+    const space = String.fromCodePoint(point);
+    const reason = `is indented with ${codeName(point)}, which YAML reads as text, not indentation; indent with spaces only`;
+    // Each line, then the same text with the character replaced by spaces (or removed), which passes.
+    for (const [text, line, spaces] of [
+      [`interface:\n  a: 1\n${space} b: 2\n  c: 3`, 3, ' '],
+      [`interface:\n${space} display_name: X`, 2, ' '],
+      [`interface:\n  a: 1\n  ${space}b: 2`, 3, ''],
+      [`policy:\n  products:\n  ${space}- codex`, 3, ' '],
+      [`${space}name: x`, 1, ''],
+      [`name: x\n${space}\ndescription: y`, 2, ''],
+      [`name: x\n${space}# note\ndescription: y`, 2, '']
+    ]) {
+      assert.deepEqual(validator.strictYamlFindings(text), [`line ${line}: ${reason}`], JSON.stringify(text));
+      assert.deepEqual(validator.strictYamlFindings(text.split(space).join(spaces)), [], `${JSON.stringify(text)} indented with spaces`);
+    }
+  }
+});
+
+test('the strict check refuses the shared hostile YAML shapes, except those every strict parser loads as written', () => {
+  const placed = (shape) => (shape.place === 'start' ? `${shape.text}name: x`
+    : shape.place === 'end' ? `name: x\n${shape.text}`
+      : shape.place === 'name' ? `name: ${shape.text}` : shape.text);
+  const accepts = (text, shape) => (shape.bytes
+    ? validator.strictSkillYamlFileFindings('skills/x/agents/openai.yaml', shape.bytes)
+    : validator.strictYamlFindings(placed(shape))).length === 0;
+  hostile.expectDefaultDeny(assert, accepts, hostile.cases(hostile.FAMILIES, ['yaml']), {
+    // Each loads in strict parsers with the meaning written: quoted strings and their escapes, nulls,
+    // a deeper indent, a Unicode space before # (YAML reads it as text, so there is no comment), plain
+    // numbers, booleans and long or many lines. The check is that a file loads, not what type a value has.
+    allow: [
+      'doubled-single-quote', 'escape-N-in-value', 'escape-underscore-in-value', 'escape-L-in-value', 'escape-P-in-value', 'escape-backslash-in-value',
+      'null-~', 'null-null', 'null-Null', 'null-NULL', 'odd-indent', 'nbsp-before-comment', 'em-space-before-comment',
+      'name-yaml-number', 'name-yaml-boolean', 'name-doubled-single-quote', 'name-expression-braces-in-string',
+      'name-expression-then-literal-expression', 'name-quoted-with-spaces', 'name-letter-case', 'long-line', 'space-run', 'many-short-lines'
+    ]
+  });
+  // A real metadata file in every line-break shape, with a byte order mark and with tab indents: a
+  // file read turns CRLF into LF and drops a leading byte order mark, as YAML does; the rest are refused.
+  const real = read('skills/toolkit-env/agents/openai.yaml');
+  hostile.expectDefaultDeny(assert, (text) => validator.strictSkillYamlFileFindings('skills/toolkit-env/agents/openai.yaml', Buffer.from(text, 'utf8')).length === 0,
+    hostile.variants(real), { allow: ['crlf', 'bom'] });
+  assert.notDeepEqual(validator.strictYamlFindings(hostile.indent(real, 2)), [], 'a whole file indented is refused');
+});
+
+test('the strict check takes linear time on large inputs', () => {
+  for (const shape of hostile.cases(['large-input'])) {
+    const result = hostile.timing((text) => validator.strictYamlFindings(text), shape.build);
+    assert.ok(result.ok, `${shape.id}: ${result.message}`);
+  }
 });
 
 test('Toolkit frontmatter readers see the text inside the quotes', () => {
@@ -156,6 +257,13 @@ test('the validator command checks every skill file set, naming each file and li
   edit('skills/github-program-reconciler/agents/openai.yaml', (text) => text.replace(/^interface:\n/, 'interface:\n\t# a tab-indented comment\n'));
   edit('repo/contracts/third-party/n8n-io-skills/skills/n8n-loops-official/SKILL.md', setDescription('Use for loops: batches and pages.'));
   edit('repo/contracts/claude-projects/web-controller-projects/SKILL.md', (text) => text.replace(/^---\n[\s\S]*?\n---\n/, ''));
+  edit('skills/toolkit-env/agents/openai.yaml', (text) => text.replace(/^  display_name:/m, `${String.fromCodePoint(0xa0)} display_name:`));
+  // A byte that is not UTF-8 (0xC3 0x28), which strict parsers refuse and a UTF-8 read turns into U+FFFD.
+  const skill = path.join(cwd, 'skills/toolkit-env/SKILL.md');
+  const bytes = fs.readFileSync(skill);
+  const at = bytes.indexOf('description: ') + 'description: '.length;
+  assert.ok(at > 'description: '.length, 'toolkit-env SKILL.md has a description line');
+  fs.writeFileSync(skill, Buffer.concat([bytes.subarray(0, at), Buffer.from([0xc3, 0x28]), bytes.subarray(at)]));
   const result = spawnSync(process.execPath, [path.join(cwd, 'repo/scripts/validate-toolkit.cjs'), '--workspace', cwd], { cwd, encoding: 'utf8', timeout: 60000 });
   assert.ifError(result.error);
   assert.equal(result.status, 1, result.stdout + result.stderr);
@@ -163,6 +271,8 @@ test('the validator command checks every skill file set, naming each file and li
     /skills\/toolkit-setup\/SKILL\.md line 3: holds a tab \(U\+0009\)/,
     /skills\/github-program-reconciler\/agents\/openai\.yaml line 2: holds a tab \(U\+0009\)/,
     /repo\/contracts\/third-party\/n8n-io-skills\/skills\/n8n-loops-official\/SKILL\.md line 3: value holds ": "/,
-    /repo\/contracts\/claude-projects\/web-controller-projects\/SKILL\.md has no frontmatter block between --- lines/
+    /repo\/contracts\/claude-projects\/web-controller-projects\/SKILL\.md has no frontmatter block between --- lines/,
+    /skills\/toolkit-env\/agents\/openai\.yaml line 2: is indented with U\+00A0, which YAML reads as text, not indentation; indent with spaces only/,
+    /skills\/toolkit-env\/SKILL\.md is not valid UTF-8 text; save it as UTF-8/
   ]) assert.match(result.stderr, expected);
 });

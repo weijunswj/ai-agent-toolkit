@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
+const { copyCheckout } = require('./support/checkout-copy.cjs');
 
 // Every temp folder a test makes is removed after the file's tests, also when they fail.
 const tempFolders = [];
@@ -76,20 +77,7 @@ function parseFrontMatter(text) {
 }
 
 function copyToolkitWorkspace(prefix = 'n8n-shim-sync-') {
-  const target = tempFolder(prefix);
-  fs.cpSync(repoRoot, target, {
-    recursive: true,
-    filter(source) {
-      const rel = path.relative(repoRoot, source).replace(/\\/g, '/');
-      return !(
-        rel === '.git' || rel.startsWith('.git/') ||
-        rel === 'node_modules' || rel.startsWith('node_modules/') ||
-        rel === '.tmp' || rel.startsWith('.tmp/') ||
-        rel === '_dist' || rel.startsWith('_dist/')
-      );
-    }
-  });
-  return target;
+  return copyCheckout(tempFolder(prefix));
 }
 
 function runShimSync(workspace, args = []) {

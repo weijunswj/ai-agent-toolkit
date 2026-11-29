@@ -79,8 +79,8 @@ function editFiles(paths) {
   try { return fs.readdirSync(paths.editDir).filter((name) => name.endsWith('.env')); } catch { return []; }
 }
 
-// The lines of an edit file below its header.
-function bodyOf(text) { return text.split(/\r?\n/).filter((line) => line && !/^# (Toolkit env|While this tab|Close any|Change a value|Each save|A line showing|Your own|When you are|Status:)/.test(line) && !line.startsWith('#  > ')); }
+// The lines of an edit file below its status block (a line of #, the status and its notes, a line of #).
+function bodyOf(text) { return text.split(/\r?\n/).filter((line) => line && line !== '#'.repeat(60) && !line.startsWith('# Status:') && !line.startsWith('#  > ')); }
 
 function clockAt(iso = '2026-10-31T09:00:00.000Z') { return { ms: Date.parse(iso) }; }
 
