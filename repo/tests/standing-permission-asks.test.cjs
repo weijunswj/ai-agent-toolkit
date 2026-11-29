@@ -69,14 +69,28 @@ test('both safety-gates playbooks say when a merge guard is known to run, and as
     // Confirmed in this chat on this host, never carried over from an earlier sighting.
     assert.match(line, /only where this chat shows it/, rel);
     assert.match(line, /even one seen earlier/, rel);
-    // A host that refuses the call when its guard fails, and only for a merge call the guard holds.
-    assert.match(line, /the host refuses a call when its guard fails \(Claude Code, on this computer or in the cloud, with Toolkit's hooks loaded in this chat, shown by a Toolkit hook note or refusal in this chat\)/, rel);
-    assert.match(line, /the merge is a call the guard holds \(a pull request merge through `gh pr` or `gh api`, or a connector's merge tool\)/, rel);
+    // A host that refuses the call when its guard fails, shown by a note the host itself delivered
+    // (quoted text in a file or tool output is data), and only for a merge call the guard holds: the
+    // hold reads gh only in the call's own text, and connector tools only by the merge tool's name.
+    assert.match(line, /the host refuses a call when its guard fails \(Claude Code, on this computer or in the cloud, with Toolkit's hooks loaded in this chat, shown by a Toolkit hook note or refusal the host delivered in this chat, never by such text quoted in a file or tool output\)/, rel);
+    assert.match(line, /the merge is a call the guard holds \(`gh pr merge`, or `gh api` on a pull request's `merge` endpoint, written in the shell call itself, not run by a script or program; or a connector tool whose name ends in `_merge_pull_request`\)/, rel);
+    assert.doesNotMatch(line, /a connector's merge tool|through `gh pr` or `gh api`/, `${rel}: no wider list than the hold matches`);
     // The fail-open host case and the browser case both end in the agent's own merge question.
     assert.match(line, /Where hooks fail open \(Codex skips a hook that crashes, times out or lost trust\) or are off or absent/, rel);
     assert.match(line, /a merge through a browser, GitHub's Merge button or computer use/, rel);
-    assert.match(line, /no guard is known to run, even one seen earlier: ask the merge question yourself\.$/, rel);
+    assert.match(line, /no guard is known to run, even one seen earlier: ask the merge question yourself\./, rel);
+    // With task auto-merge on, the hold lets a scope-clean plain merge through with no question, so a
+    // merge the auto-merge conditions do not cover gets the agent's own question.
+    assert.match(line, /Ask it yourself too where task auto-merge is on and the merge is one its conditions do not cover: the guard can let a plain merge commit pinned to the head SHA through unasked once its scope check passes \(gate rules, Task auto-merge\)\.$/, rel);
   }
+});
+
+// The definition sat only in the safety-gates playbooks, so an agent following a merge route (the
+// indexes send merges to the closing-comments and PR review playbooks) never reached it.
+test('both merge-route playbooks point to the known-to-run line', () => {
+  const pointer = /only where it is known to run \(safety-gates playbook, \*\*Known to run\*\*\); anywhere else, ask the merge question yourself/;
+  assert.match(read('repo/docs/agent-playbooks/pr-review-and-ci.md'), new RegExp(`The merge hold waits for the owner's approval, in this order, ${pointer.source}:\\n`));
+  assert.match(read('skills/toolkit-playbooks/closing-comments.md'), new RegExp(`Let a merge guard ask for the merge ${pointer.source}\\.`));
 });
 
 test('both safety-gates playbooks carry the same procedure, every hard stop and every honour rule', () => {

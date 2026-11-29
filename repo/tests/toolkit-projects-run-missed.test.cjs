@@ -238,3 +238,41 @@ test('a missed fire is listed until a check that listed it is finished, and a la
   const caughtUp = nudge({ last_fired_at: '2026-11-18T02:10:04Z', stamps: ['20261118T001200Z', '20261118T021200Z', '20261118T025000Z'] });
   assert.deepEqual(missed('2026-11-18T02:55:00Z', [caughtUp]), []);
 });
+
+// The hourly nudge is a ping: its own stamp is written before the check runs, so step 10 lists it
+// beside `own_run`. Counted as two runs, the pair answered this run's fire and the newest older
+// missed one, so the nudge's own newest miss was never listed and two misses in a row showed as one.
+test('the checking run counts once when its own stamp is listed beside own_run', () => {
+  const nudge = extra => task({ created_at: '2026-11-18T00:00:00Z', last_fired_at: '2026-11-18T03:10:04Z', ...extra });
+  // 08:10 Singapore (00:10Z) ran, 09:10 (01:10Z) left no stamp, and this 10:10 run checks at 02:35Z.
+  assert.deepEqual(missed('2026-11-18T02:35:00Z', [nudge({ stamps: ['20261118T001200Z', '20261118T023500Z'], own_run: '2026-11-18T02:35:00Z' })]),
+    ['Hourly nudge 2026-11-18T01:10Z (fired, no stamp)']);
+  // The same run named to the millisecond is still the run its stamp names.
+  assert.deepEqual(missed('2026-11-18T02:35:00Z', [nudge({ stamps: ['20261118T001200Z', '20261118T023500Z'], own_run: '2026-11-18T02:35:00.400Z' })]),
+    ['Hourly nudge 2026-11-18T01:10Z (fired, no stamp)']);
+  // Two misses in a row (01:10Z and 02:10Z) are both listed, so "two in a row" can be seen.
+  assert.deepEqual(missed('2026-11-18T03:35:00Z', [nudge({ stamps: ['20261118T001200Z', '20261118T033500Z'], own_run: '2026-11-18T03:35:00Z' })]),
+    ['Hourly nudge 2026-11-18T01:10Z (fired, no stamp)', 'Hourly nudge 2026-11-18T02:10Z (fired, no stamp)']);
+  // Left out, as before, the own time still answers this run's fire.
+  assert.deepEqual(missed('2026-11-18T03:35:00Z', [nudge({ stamps: ['20261118T001200Z'], own_run: '2026-11-18T03:35:00Z' })]).length, 2);
+});
+
+// "Already reported" was assumed for every task, so a task the finished check never covered (stopped
+// then resumed, added to the SCHEDULED TASKS line later, or held as unknown then) had its older
+// missed fires only counted, never listed.
+test('a fire counts as already reported only for a task the finished check covered', () => {
+  const done = run => ({ relayed: `relayed ${run}`, done: `done ${run}` });
+  // The nudge's 02:35Z check is finished; this check runs at 03:35Z.
+  const nudge = task({ created_at: '2026-11-18T00:00:00Z', last_fired_at: '2026-11-18T03:10:04Z', stamps: ['20261118T001200Z', '20261118T011200Z', '20261118T023500Z'],
+    receipts: { '20261118T001200Z': done('20261118T001200Z'), '20261118T011200Z': done('20261118T011200Z'), '20261118T023500Z': done('20261118T023500Z') }, own_run: '2026-11-18T03:35:00Z' });
+  // Two other hourly tasks miss their 01:10Z fire. One had a run finished before that check; the other had none.
+  const other = (name, receipts) => task({ name, created_at: '2026-11-18T00:00:00Z', last_fired_at: '2026-11-18T03:10:04Z', stamps: ['20261118T001300Z', '20261118T021300Z', '20261118T031300Z'], receipts });
+  const covered = other('Covered', { '20261118T001300Z': done('20261118T001300Z'), '20261118T021300Z': done('20261118T021300Z') });
+  const unseen = other('Unseen', {});
+  const result = check({ now: '2026-11-18T03:35:00Z', tasks: [nudge, covered, unseen] });
+  assert.deepEqual(result.missed.map(entry => `${entry.task} ${entry.at}`), ['Unseen 2026-11-18T01:10Z'], 'a task with no run finished by then keeps its fire listed');
+  assert.equal(result.earlier, 1, 'the covered task\'s fire was in the finished report');
+  // A finished run of its own after that check does not show the check covered it.
+  const after = other('After', { '20261118T031300Z': done('20261118T031300Z') });
+  assert.deepEqual(missed('2026-11-18T03:35:00Z', [nudge, after]), ['After 2026-11-18T01:10Z (fired, no stamp)']);
+});

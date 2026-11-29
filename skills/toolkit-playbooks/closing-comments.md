@@ -1,6 +1,6 @@
 # Closing comments
 
-Read when closing, merging or asking the owner to merge a PR or issue. Whoever closes the item or asks for the merge stays subscribed and posts the story when the merged or closed event arrives. This duty applies in every repository; it grants no merge or close permission.
+Read when closing, merging or asking the owner to merge a PR or issue. Whoever closes the item or asks for the merge stays subscribed and posts the story when the merged or closed event arrives. This duty applies in every repository; it grants no merge or close permission. Let a merge guard ask for the merge only where it is known to run (safety-gates playbook, **Known to run**); anywhere else, ask the merge question yourself.
 
 ## Post the story
 

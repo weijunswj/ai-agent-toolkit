@@ -1,0 +1,7 @@
+### Fixed
+
+- The programme sweep now raises `CLOSED_ROWS_UNTICKED` for a task closed as completed while a DONE WHEN or ROWS checkbox row is still unticked, however it closed (a `Closes` merge on any route, or by hand). Before, only open tasks were checked, so a task could show COMPLETED with Progress 0/4. The finding is never disposed: tick each row its merged PRs delivered, tick a moved row with where it went, or reopen the task.
+- The Projects run check counts the hourly nudge's own run once when its own stamp is listed beside `own_run`, so its newest missed fire is listed and two misses in a row show as two.
+- The Projects run check treats a missed fire as already reported only for a task the finished check covered (one of the task's own runs was finished by then); a task stopped then resumed, added later or held as unknown keeps its fires listed.
+- The safety-gates playbook's "known to run" line matches what the merge guard holds: a Toolkit hook note the host delivered (not quoted text), `gh pr merge` or a `gh api` merge written in the shell call itself, and connector tools named `..._merge_pull_request`. It also says to ask the merge question yourself when task auto-merge is on and would let a merge its conditions do not cover through unasked. The PR review and closing-comments playbooks now point to it.
+- The 3.213.4 notes left out a new key: `toolkit governance status --json` reports `governed_rules_missing: true` when governance is on and the governed rules file is absent.
