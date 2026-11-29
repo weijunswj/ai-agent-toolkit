@@ -268,6 +268,37 @@ test('red: a session start inside an ENABLED repository shows no attention or st
   assert.deepEqual(world.started, { refresh: [], stale: [] }, 'no background job from session start');
 });
 
+// C7, I15: "No controller yet" only from a fresh attention cache whose read of the parent found setup's
+// reserved holder; a real holder, an unheld parent, no cache, an unreadable or a stale one say nothing.
+test('session start says No controller yet only from a fresh read that found setup\'s holder (C7)', t => {
+  const world = cloudProgrammeWorld(t);
+  const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
+  const LINE = 'No controller yet: type controller takeover in a new chat to keep this repository\'s programme.';
+  const file = path.join(world.programmeDeps.attentionDir, 'example-owner--governed.json');
+  const write = (holder, asOf = '2026-11-22T09:30:00.000Z') => {
+    fs.rmSync(file, { force: true });
+    assert.equal(cache.writeCache('example-owner/governed', { complete: true, net: [], holder }, { attentionDir: world.programmeDeps.attentionDir, now: () => asOf }), true);
+  };
+  const said = () => world.start(world.repo, {}).includes(LINE);
+  write('setup');
+  assert.equal(said(), true, 'fresh, setup holds the parent');
+  for (const holder of ['controller', 'unheld']) { write(holder); assert.equal(said(), false, holder); }
+  write('setup', '2026-11-22T08:00:00.000Z');
+  assert.equal(said(), false, 'a read over an hour old says nothing');
+  write('setup', '2026-11-22T11:00:00.000Z');
+  assert.equal(said(), false, 'a read from the future says nothing');
+  // No cache, a damaged one, one an earlier Toolkit wrote without the holder, or a made-up holder.
+  fs.rmSync(file, { force: true });
+  assert.equal(said(), false, 'no cache');
+  fs.writeFileSync(file, '{damaged');
+  assert.equal(said(), false, 'damaged');
+  write(null);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).parent_holder, undefined);
+  assert.equal(said(), false, 'no holder recorded');
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), as_of: '2026-11-22T09:30:00.000Z', parent_holder: 'toolkit-setup' }));
+  assert.equal(said(), false, 'only the known kinds count, never a session name');
+});
+
 test('a cloud session with no repository at or under its start folder gets no governance text', (t) => {
   const ctx = scratch(t);
   fs.mkdirSync(path.join(ctx.root, 'empty'));

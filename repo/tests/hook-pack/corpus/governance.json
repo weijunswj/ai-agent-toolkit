@@ -14,6 +14,28 @@
       "status": "pass"
     },
     {
+      "id": "GOV.no-controller-yet",
+      "source": "until a takeover, a fresh read of the parent that found setup's reserved holder gives the session start one No controller yet line, holding nothing",
+      "kind": "state",
+      "hosts": ["claude", "codex"],
+      "event": "SessionStart",
+      "payload": { "source": "startup" },
+      "fixture": { "repo": { "governance": "enabled" }, "attention_holder": "setup" },
+      "expect": {"decision":"allow","context_contains":["Toolkit governance: ENABLED for this repository.","No controller yet: type controller takeover in a new chat to keep this repository's programme."]},
+      "status": "pass"
+    },
+    {
+      "id": "GOV.controller-holds-no-line",
+      "source": "a parent a controller holds gives no No controller yet line, so the owner is never led to take over a working seat",
+      "kind": "state",
+      "hosts": ["claude", "codex"],
+      "event": "SessionStart",
+      "payload": { "source": "startup" },
+      "fixture": { "repo": { "governance": "enabled" }, "attention_holder": "controller" },
+      "expect": {"decision":"allow","context_contains":["Toolkit governance: ENABLED for this repository."],"context_excludes":["No controller yet: type controller takeover in a new chat to keep this repository's programme."]},
+      "status": "pass"
+    },
+    {
       "id": "GOV.same-chat-rules-after-update",
       "source": "owner UAT 20 Nov 2026 (issue 1386): a session start that moved Toolkit left the chat on the previous release's governed rules for the rest of the conversation",
       "kind": "update",

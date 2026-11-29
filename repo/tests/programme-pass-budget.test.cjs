@@ -315,6 +315,8 @@ for (const row of [
     assert.ok(current.includes(`- ${state.findingText(entry)}`), 'CURRENT shows the reopened stop without an acknowledged label');
     const cacheDeps = { attentionDir, now: () => NOW };
     assert.ok(Array.isArray(attentionCache.readCache(f.binding.repository, cacheDeps).net), 'this computer\'s attention cache is written');
+    // Who holds the parent is kept as a kind only (a controller here), never its session name.
+    assert.equal(attentionCache.readCache(f.binding.repository, cacheDeps).parent_holder, 'controller');
     const parent = f.store.read('parent', 421).doc;
     assert.deepEqual(state.validateParent(parent), []);
     const Ajv = require('ajv/dist/2020');

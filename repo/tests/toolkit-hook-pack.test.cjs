@@ -139,6 +139,8 @@ test('a row with a wrong shape is refused with the reason', () => {
     [row({ host_session: 'arbitrary' }), /host_session must be one of/],
     [row({ fixture: { gate_role: 'G3' } }), /gate_role is one of G0, G1, G2/],
     [row({ postcondition: 'handoff-maybe' }), /unknown postcondition/],
+    // The parent's holder in the attention cache is one of its known kinds, never a session name.
+    ...[[{ repo: { governance: 'enabled' }, attention_holder: 'toolkit-setup' }], [{ repo: { governance: 'undecided' }, attention_holder: 'setup' }]].map(([fixture]) => [row({ fixture }), /fixture\.attention_holder needs an enabled repository and is setup, controller or unheld/]),
     // The retired handoff snapshot's fixture keys and postconditions are refused like any unknown one.
     [row({ fixture: { handoff_off: 'file' } }), /fixture has unknown key handoff_off/],
     [row({ fixture: { repo: { governance: 'enabled' }, handoff: { session: 'checked', memory: 'moved' } } }), /fixture has unknown key handoff/],
