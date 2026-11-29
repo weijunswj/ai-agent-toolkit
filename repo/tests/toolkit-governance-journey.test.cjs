@@ -46,7 +46,7 @@ const READS = [
   // Step 2 (J7 to J10).
   ['store', 'use it', { value: 'use' }], ['store', '2A', { value: 'use' }], ['store', 'no store', { value: 'none' }], ['store', '2C', { value: 'none' }],
   ['store', `2B ${OWNER}/records`, { value: 'another', store: `${OWNER}/records` }], ['store', `${OWNER}/records`, { value: 'another', store: `${OWNER}/records` }],
-  ['store', `another ${OWNER}/records`, { value: 'another', store: `${OWNER}/records` }],
+  ['store', `another ${OWNER}/records`, { value: 'another', store: `${OWNER}/records` }], ['store', `Another ${OWNER}/records`, { value: 'another', store: `${OWNER}/records` }],
   ['store', '2B', /needs its name as owner\/name/], ['store', '2B not-a-repo', /not a repository name/], ['store', `2A ${OWNER}/records`, /not one of this step's answers/],
   ['store', '1A', /answers step 1, but this is step 2/], ['store', 'yes', /not one of this step's answers/],
   // Step 3 (J12, J13).
@@ -418,8 +418,8 @@ test('step 7 shows the one App command, says not done yet until the App reads ba
   const ctx = pastStep5(t);
   const seeds = [], starts = [];
   let body = 'Programme parent.';
-  const readers = { permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), parentHolder: () => (seeds.length ? 'toolkit-setup' : null),
-    parentSeed: (root, catalogue) => { seeds.push(catalogue); return { ok: true }; }, sweepStarter: slug => { starts.push(slug); return true; }, parentPageReader: () => body };
+  const readers = { permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), parentHolder: () => (seeds.length ? { holder: 'toolkit-setup' } : null),
+    parentSeed: (root, catalogue) => { seeds.push(catalogue); return { ok: true }; }, sweepStarter: slug => { starts.push(slug); return true; }, sweepRunReader: () => null, parentPageReader: () => body };
   const noApp = await setupRun(ctx, { ...readers, appReader: appAnswer(false) });
   assert.deepEqual(headings(noApp.out), [7]);
   assert.match(noApp.out, /^Run this in PowerShell, press Enter, click Create and Install on GitHub, then say done:$/m);
@@ -442,7 +442,7 @@ test('step 7 shows the one App command, says not done yet until the App reads ba
   assert.equal((drawn.out.match(/^\| Part \| What it does \| Status \| Where \|$/gm) || []).length, 1, 'one table');
   assert.match(drawn.out, /^\| Controller \| Keeps the parent issue and programme state \| Disabled \| Type controller takeover in a new chat \|$/m, 'setup names no controller');
   assert.deepEqual(journey.ownerTextProblems(drawn.out), []);
-  assert.equal(kept(ctx).drawn, 'done');
+  assert.deepEqual(kept(ctx), {}, 'drawn: the setup answers are forgotten');
   const after = await setupRun(ctx, { ...readers, appReader: appAnswer(true) });
   assert.doesNotMatch(after.out, /Step \d of 7|Governance is set up for/, 'set up once: later runs show the summary');
 });
@@ -450,8 +450,8 @@ test('step 7 shows the one App command, says not done yet until the App reads ba
 test('a parent a controller already holds is left as it is: nothing written or started, and its controller is named (C1)', async t => {
   const ctx = pastStep5(t);
   const seeds = [], starts = [];
-  const drawn = await setupRun(ctx, { permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), appReader: appAnswer(true), parentHolder: () => 'desk-controller-2',
-    parentSeed: (root, catalogue) => { seeds.push(catalogue); return { ok: true }; }, sweepStarter: slug => { starts.push(slug); return true; }, parentPageReader: () => DRAWN });
+  const drawn = await setupRun(ctx, { permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), appReader: appAnswer(true), parentHolder: () => ({ holder: 'desk-controller-2' }),
+    parentSeed: (root, catalogue) => { seeds.push(catalogue); return { ok: true }; }, sweepStarter: slug => { starts.push(slug); return true }, sweepRunReader: () => null, parentPageReader: () => DRAWN });
   assert.equal(drawn.code, 0, drawn.out);
   assert.deepEqual([seeds, starts], [[], []]);
   assert.match(drawn.out, /^\| Controller \| Keeps the parent issue and programme state \| Enabled \| desk-controller-2 \|$/m);
@@ -459,11 +459,97 @@ test('a parent a controller already holds is left as it is: nothing written or s
 
 test('step 7 stops when the parent state cannot be written or GitHub cannot be read, and never draws on a guess', async t => {
   const ctx = pastStep5(t);
-  const base = { permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), appReader: appAnswer(true), sweepStarter: () => true, parentPageReader: () => DRAWN };
+  const base = { permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), appReader: appAnswer(true), sweepStarter: () => true, sweepRunReader: () => null, parentPageReader: () => DRAWN };
   const refused = await setupRun(ctx, { ...base, parentHolder: () => null, parentSeed: () => ({ ok: false, code: 'PASS_RUNNING' }) });
   assert.equal(refused.code, 2);
   assert.match(refused.out, /^Stopped: the parent's programme state could not be written \(PASS_RUNNING\)\. Fix: say toolkit governance again in a moment\.$/m);
   const unread = await setupRun(ctx, { ...base, parentHolder: () => { throw new Error('offline'); }, parentSeed: () => ({ ok: true }) });
   assert.match(unread.out, /^Stopped: GitHub could not be read just now, so the parent state was not checked\./m);
-  assert.notEqual(kept(ctx).drawn, 'done');
+  assert.equal(kept(ctx).protection, 'done', 'not drawn: the setup answers are kept');
+});
+
+test('a first sweep that finishes without drawing the parent stops with its run and starts again next time; one still going says running (J34)', async t => {
+  const ctx = pastStep5(t);
+  const starts = [];
+  let run = null;
+  const readers = { permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), appReader: appAnswer(true), parentHolder: () => ({ holder: 'toolkit-setup' }),
+    parentSeed: () => ({ ok: true }), sweepStarter: slug => { starts.push(slug); return true; }, sweepRunReader: () => run, parentPageReader: () => 'Programme parent.' };
+  const now = () => new Date().toISOString();
+  const first = await setupRun(ctx, readers);
+  assert.match(first.out, /^Running: the first sweep is drawing parent issue #3./m);
+  run = { status: 'in_progress', conclusion: '', url: 'https://github.com/example-owner/example-repo/actions/runs/7', created_at: now() };
+  const going = await setupRun(ctx, readers);
+  assert.equal(going.code, 0);
+  assert.match(going.out, /^Running: the first sweep is drawing parent issue #3./m);
+  for (const conclusion of ['failure', 'success']) {
+    run = { status: 'completed', conclusion, url: 'https://github.com/example-owner/example-repo/actions/runs/7', created_at: now() };
+    const done = await setupRun(ctx, readers);
+    assert.equal(done.code, 2, done.out);
+    assert.match(done.out, new RegExp(`^Stopped: the first sweep finished \\(${conclusion}\\) without drawing parent issue #3 \\(https://github\\.com/example-owner/example-repo/actions/runs/7\\)\\. Fix: open that run, fix what its warning names, then say toolkit governance to start it again\\.$`, 'm'));
+    assert.deepEqual(journey.ownerTextProblems(done.out), []);
+    assert.equal(kept(ctx).sweep_started, undefined, 'the next run starts a fresh sweep');
+    const again = await setupRun(ctx, readers);
+    assert.match(again.out, /^Running: the first sweep is drawing parent issue #3./m);
+  }
+  assert.equal(starts.length, 3, 'started once at first, then once after each finished run');
+  // An older run, before this sweep started, is not this sweep's: running until the wait ends.
+  run = { status: 'completed', conclusion: 'failure', url: 'https://github.com/example-owner/example-repo/actions/runs/6', created_at: new Date(Date.now() - 86400000).toISOString() };
+  assert.match((await setupRun(ctx, readers)).out, /^Running: /m);
+  // No run listed within the wait: stopped, and started again next time.
+  new journey.JourneyRecords({ registryOptions: ctx.registryOptions }).keep(ctx.id, { sweep_started: new Date(Date.now() - (journey.SWEEP_WAIT_MINUTES + 1) * 60000).toISOString() });
+  run = null;
+  const none = await setupRun(ctx, readers);
+  assert.equal(none.code, 2);
+  assert.match(none.out, /^Stopped: no sweep run started in 15 minutes, so parent issue #3 was not drawn\. Fix: say toolkit governance to start it again\.$/m);
+  assert.equal(kept(ctx).sweep_started, undefined);
+  // A finished run whose drawing landed just after the first page read: drawn after all.
+  await setupRun(ctx, readers);
+  let reads = 0;
+  run = { status: 'completed', conclusion: 'success', url: 'https://github.com/example-owner/example-repo/actions/runs/8', created_at: now() };
+  const late = await setupRun(ctx, { ...readers, parentPageReader: () => (reads++ ? DRAWN : 'Programme parent.') });
+  assert.equal(late.code, 0, late.out);
+  assert.match(late.out, /^Done: the App is set up and the first sweep drew parent issue #3\.$/m);
+});
+
+test('answers from a setup since turned off are forgotten: setup starts again at step 1 with the turn-back-on card', async t => {
+  const ctx = pastStep5(t);
+  const file = path.join(ctx.repo, '.github', 'toolkit-programme.json');
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), governance: 'disabled' }));
+  recordMerged(ctx.repo, { registryPath: ctx.registryOptions.registryPath, commit: commitFixture(ctx.repo) });
+  assert.equal(governance.governanceState(ctx.repo, ctx.registryOptions).state, 'DISABLED');
+  assert.equal(kept(ctx).merged, ctx.commit, 'the earlier setup\'s answers are still here');
+  const shown = await setupRun(ctx, {});
+  assert.deepEqual(headings(shown.out), [1], shown.out);
+  assert.doesNotMatch(shown.out, /your answers to steps 1 to 3/);
+  assert.deepEqual(journey.parseStep(STEP.governance, 'turn it back on', { disabled: true }), { value: 'yes' });
+  assert.deepEqual(kept(ctx), {});
+});
+
+test('a repository governed before setup wrote the parent state gets it from setup: steps 6 and 7 run, the state is written once, then the summary (M3)', async t => {
+  const ctx = merged(t);
+  new journey.JourneyRecords({ registryOptions: ctx.registryOptions }).forget(ctx.id);
+  finishing.clear(ctx.registryOptions, ctx.id);
+  const seeds = [], starts = [];
+  let body = 'Programme parent.';
+  const readers = { permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), appReader: appAnswer(true), parentHolder: () => (seeds.length ? { holder: 'toolkit-setup' } : null),
+    parentSeed: (root, catalogue) => { seeds.push(catalogue); return { ok: true }; }, sweepStarter: slug => { starts.push(slug); return true; }, sweepRunReader: () => null, parentPageReader: () => body };
+  const first = await setupRun(ctx, readers);
+  assert.equal(first.code, 0, first.out);
+  assert.deepEqual(headings(first.out), [7], 'its finish is done, so setup goes on at step 7');
+  assert.deepEqual([seeds, starts], [[{ outcomes: [] }], ['example-owner/example-repo']]);
+  const parts = require(path.join(scripts, 'toolkit-governance-parts.cjs'));
+  assert.deepEqual(parts.saved(ctx.registryOptions, ctx.id).parent, { state: 'present' }, 'the readiness parent part reads present once written');
+  body = DRAWN;
+  const drawn = await setupRun(ctx, readers);
+  assert.match(drawn.out, /^Done: the App is set up and the first sweep drew parent issue #3\.$/m);
+  assert.equal((drawn.out.match(/^\| Part \| What it does \| Status \| Where \|$/gm) || []).length, 1);
+  const after = await setupRun(ctx, readers);
+  assert.doesNotMatch(after.out, /Step \d of 7/);
+  assert.match(after.out, /^\| Parent issue \| Tracks every task as a sub-issue, drawn by the sweep \| Enabled \| #3 \|$/m);
+  assert.deepEqual([seeds.length, starts.length], [1, 1]);
+  // The same repository with its finish still pending runs step 5 first.
+  const pending = merged(t);
+  new journey.JourneyRecords({ registryOptions: pending.registryOptions }).forget(pending.id);
+  const fromFive = await setupRun(pending, { ...readers, parentHolder: () => null });
+  assert.ok(headings(fromFive.out).includes(5), fromFive.out);
 });

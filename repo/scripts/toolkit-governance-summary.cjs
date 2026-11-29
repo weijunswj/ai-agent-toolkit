@@ -465,7 +465,12 @@ function summaryRows(facts) {
   else if (store.state === 'usable') rows.push(['Evidence store', DOES.store, 'Enabled', `${store.repository} (private)${folder ? `, state/${folder[1]}/${folder[2]}/` : ''}`]);
   else rows.push(['Evidence store', DOES.store, 'Disabled', storeWhy ? `${store.repository} ${storeWhy}` : `${store.repository} (not checked)`]);
   const parents = facts.parents || [];
-  rows.push(['Parent issue', DOES.parent, parents.length ? 'Enabled' : 'Disabled', parents.length ? parents.map(issue => `#${issue}`).join(', ') : 'None yet']);
+  // A parent with no programme state yet (facts.controller null) is not drawn by the sweep.
+  const listedParents = parents.map(issue => `#${issue}`).join(', ');
+  if (parents.length && facts.controller === null) {
+    rows.push(['Parent issue', DOES.parent, 'Disabled', `${listedParents}: no programme state yet`]);
+    steps.push({ part: 'Parent issue', text: `${listedParents} has no programme state yet, so the sweep cannot draw it. Say toolkit governance to finish setup, which writes it.` });
+  } else rows.push(['Parent issue', DOES.parent, parents.length ? 'Enabled' : 'Disabled', parents.length ? listedParents : 'None yet']);
   rows.push(['Controller', DOES.controller, ...controllerCell(facts.controller)]);
   const task = facts.task || {};
   const auto = task.auto_merge === 'after-gates';
@@ -555,11 +560,14 @@ function summaryRows(facts) {
   return { rows, steps, details, waiting };
 }
 
-// The Controller row from the parent's holder: undefined where it is not read here, the holder's name
-// once one holds the parent, else no controller. 'toolkit-setup' is the reserved setup holder, which
-// counts as no controller (programme-state.cjs names it SETUP_HOLDER, added by a separate slice).
-function controllerCell(holder) {
-  if (holder === undefined) return ['Disabled', 'Not read here yet'];
+// The Controller row from the parent document (programme.cjs ownerParentHolder): undefined where it is
+// not read here, null with no parent state yet (a takeover would find nothing to take), else { holder }:
+// the holder's name once one holds the parent, else no controller. 'toolkit-setup' is the reserved setup
+// holder (programme-state.cjs SETUP_HOLDER), which counts as no controller.
+function controllerCell(parent) {
+  if (parent === undefined) return ['Disabled', 'Not read here yet'];
+  if (parent === null) return ['Disabled', 'Say toolkit governance to finish setup first'];
+  const holder = parent?.holder;
   if (typeof holder === 'string' && holder && holder !== 'toolkit-setup') return ['Enabled', holder];
   return ['Disabled', 'Type controller takeover in a new chat'];
 }

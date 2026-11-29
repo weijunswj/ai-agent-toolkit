@@ -443,7 +443,7 @@ class ProgrammeSweepAction {
     // then may the footer step edit posts. A pass that saved nothing, whose save did not read back,
     // that held without a landed save, that a newer Toolkit's board held, or that stopped at the limit
     // refreshed nothing.
-    if (!limited && !wroteNothing(result.report) && !saveUnverified(result.report) && refreshLanded(result.report)) try { this.output('refreshed', 'true'); } catch { /* footer cleaning skips with its warning */ }
+    if (!limited && !wroteNothing(result.report) && !saveUnverified(result.report) && refreshLanded(result.report)) try { this.output('refreshed', 'true'); } catch { /* refreshed stays unset, so the footer step does not run */ }
     // At GitHub's hourly App limit, footer cleaning skips this run: its reads would spend the margin.
     if (limited) try { this.output('at_limit', 'true'); } catch { /* footer cleaning runs; the margin still holds */ }
     const now = this.nowMs();
