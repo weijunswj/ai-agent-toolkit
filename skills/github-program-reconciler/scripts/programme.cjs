@@ -347,7 +347,9 @@ function requireGitHubGovernance(repoRoot, online = null, { args = null, readine
       let held = null;
       try {
         const ready = require('../../../repo/scripts/toolkit-governance-ready.cjs');
-        const result = readiness ? readiness(current) : ready.readiness(current);
+        const found = readiness ? readiness(current) : ready.readiness(current);
+        // init-parent writes the parent state the parent part waits for, so that part never holds it.
+        const result = args.command === 'init-parent' ? ready.without(found, 'parent') : found;
         if (ready.holdFor('programme-write', result) === 'refuse') held = ready.heldLine(result, `programme ${args.command}`);
       } catch { held = null; }
       if (held) throw new ProgrammeError('GOVERNANCE_NOT_READY', held, { governance: current.state });
@@ -607,12 +609,12 @@ function ownerDoneWhenBackfill(root, { apply = false } = {}, deps = {}) {
   return runDoneWhenBackfill(openContext({ command: 'done-when-rows', 'repo-root': root, ...(apply ? { apply: true } : {}) }, deps), { apply });
 }
 
-// The parent document's holder, for the governance summary's Controller row: the holding session's
-// name, or null when there is no parent document yet. Read only.
+// The parent document, for governance setup and the summary's Controller row: { holder } with the
+// holding session's name (null when unheld), or null when there is no parent document yet. Read only.
 function ownerParentHolder(root, deps = {}) {
   const context = openContext({ command: 'show', parent: true, 'repo-root': root }, deps);
   const { doc } = context.store.read('parent', context.binding.parent_issue);
-  return doc?.fence?.holder_session || null;
+  return doc ? { holder: doc.fence?.holder_session || null } : null;
 }
 
 function readParent(context) {

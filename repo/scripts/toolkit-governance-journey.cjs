@@ -204,6 +204,16 @@ function appLines(app, { command, shown = false } = {}) {
     'Run this in PowerShell, press Enter, click Create and Install on GitHub, then say done:', '```powershell', command, '```'] };
 }
 
+// Step 7 while the first sweep runs, and once a finished sweep left the parent undrawn (its run linked).
+function sweepLines(parent, run = null) {
+  if (!run) return [`Running: the first sweep is drawing parent issue #${parent}. Say toolkit governance again in a few minutes.`];
+  const where = run.url ? ` (${run.url})` : '';
+  return [stoppedLine(run.missing ? `no sweep run started in ${SWEEP_WAIT_MINUTES} minutes, so parent issue #${parent} was not drawn` : `the first sweep finished${run.conclusion ? ` (${run.conclusion})` : ''} without drawing parent issue #${parent}${where}`,
+    run.missing ? 'say toolkit governance to start it again' : 'open that run, fix what its warning names, then say toolkit governance to start it again')];
+}
+// How long setup waits for the first sweep's run to be listed before it starts another.
+const SWEEP_WAIT_MINUTES = 15;
+
 // Step 7's done line, once the first sweep drew the parent page.
 function drawnLine(parent) { return `Done: the App is set up and the first sweep drew parent issue #${parent}.`; }
 
@@ -232,14 +242,14 @@ function stepReference(repositoryId, step, lines) {
 const RECORDS_BASENAME = 'governance-journey.v1.json';
 const RECORDS_SCHEMA = 'toolkit.governance-journey.v1';
 const MAX_RECORDS = 32;
-const VALUES = Object.freeze({ governance: ['yes'], task_auto_merge: ['on', 'off'], protection: ['done'], drawn: ['done'] });
+const VALUES = Object.freeze({ governance: ['yes'], task_auto_merge: ['on', 'off'], protection: ['done'] });
 const SHOWN = Object.freeze(['permissions', 'app']);
 
 // One record per repository id: { governance: 'yes', store: { repository, named, created }, task_auto_merge,
 // merged (the setup pull request's merge commit, read back), protection ('done' once step 5 read back),
 // tasks (the controller's CI tasks step 5 filed: { issue, first }), shown (steps 6 and 7 shown once),
-// sweep_started (step 7 started the first sweep), drawn ('done' once the parent page reads back drawn),
-// at }. Never a token, a path outside user state, or anything GitHub returned. An unreadable or
+// sweep_started (when step 7 started the first sweep, an ISO time), at }. The record is forgotten once
+// the parent reads back drawn, when governance is turned off, and when it reads off after the merge. Never a token, a path outside user state, or anything GitHub returned. An unreadable or
 // damaged file reads as no answers, so the steps are asked again rather than guessed.
 class JourneyRecords {
   #file; #now;
@@ -276,10 +286,9 @@ class JourneyRecords {
     if (VALUES.task_auto_merge.includes(entry.task_auto_merge)) out.task_auto_merge = entry.task_auto_merge;
     if (/^[0-9a-f]{40}$/.test(String(entry.merged || ''))) out.merged = entry.merged;
     if (VALUES.protection.includes(entry.protection)) out.protection = entry.protection;
-    if (VALUES.drawn.includes(entry.drawn)) out.drawn = entry.drawn;
     if (Array.isArray(entry.shown)) out.shown = SHOWN.filter(step => entry.shown.includes(step));
     if (Array.isArray(entry.tasks)) out.tasks = entry.tasks.filter(task => task && Number.isSafeInteger(task.issue) && task.issue > 0).slice(0, 50).map(task => ({ issue: task.issue, first: task.first === true }));
-    if (entry.sweep_started === true) out.sweep_started = true;
+    if (typeof entry.sweep_started === 'string' && Number.isFinite(Date.parse(entry.sweep_started))) out.sweep_started = entry.sweep_started;
     return out;
   }
 
@@ -291,6 +300,10 @@ class JourneyRecords {
     this.#write(data);
     return true;
   }
+
+  // This record's clock: the time now as an ISO string, and how long ago an ISO time was (Infinity when unreadable).
+  stamp() { return this.#now().toISOString(); }
+  since(iso) { const at = Date.parse(iso || ''); return Number.isFinite(at) ? this.#now().getTime() - at : Infinity; }
 
   // Whether a setup run kept an answer for this repository within the last `windowMs`: the session-start
   // background finish leaves the repository to that run, which runs the finish itself at step 5.
@@ -345,5 +358,5 @@ function ownerTextProblems(text) {
 
 module.exports = Object.freeze({
   STEPS, STEP, TOTAL, STORE_NAME, AnswerError, JourneyRecords, RECORDS_BASENAME,
-  appLines, cardLines, choices, currentStep, doneLine, drawnLine, heading, mergedLines, permissionsLines, ownerTextProblems, parseStep, protectionLines, pullRequestLines, stepReference, stoppedLine,
+  SWEEP_WAIT_MINUTES, appLines, cardLines, choices, currentStep, doneLine, drawnLine, heading, mergedLines, permissionsLines, ownerTextProblems, parseStep, protectionLines, pullRequestLines, stepReference, stoppedLine, sweepLines,
 });

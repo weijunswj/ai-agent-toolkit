@@ -28,6 +28,7 @@ const parts = require('../scripts/toolkit-governance-parts.cjs');
 
 const BOUND = { state: 'ENABLED', programme_records_bind: true, root: '/fixture', repository_id: 'repo-1', repository: SLUG };
 const USABLE = { repository: STORE, state: 'usable' };
+const DRAWN = { state: 'present' };
 // Each state of PLAN 4.2 as (governance state, saved parts, this computer's permissions, min_toolkit).
 const STATES = {
   U: [{ state: 'UNDECIDED' }, null, PERMISSIONS.never, HOLD_FROM],
@@ -35,7 +36,7 @@ const STATES = {
   D: [{ state: 'DISABLED' }, null, PERMISSIONS.never, HOLD_FROM],
   N: [BOUND, { app: APP.missing, store: USABLE }, PERMISSIONS.current, HOLD_FROM],
   K: [BOUND, { app: null, store: null }, PERMISSIONS.current, HOLD_FROM],
-  R: [BOUND, { app: APP.found, store: USABLE }, PERMISSIONS.drift, HOLD_FROM],
+  R: [BOUND, { app: APP.found, store: USABLE, parent: DRAWN }, PERMISSIONS.drift, HOLD_FROM],
   L: [BOUND, { app: APP.missing, store: USABLE }, PERMISSIONS.never, '3.137.0'],
 };
 const judge = name => {
@@ -71,7 +72,7 @@ test('RM-1 the closure matrix: every action in every state, for every role', () 
   assert.throws(() => ready.holdFor('merge-everything', judge('N')), /unknown action/);
 });
 
-test('RM-2 only parts that are gone hold: App, store or permissions never set up; drift and unknown never do', () => {
+test('RM-2 only parts that are gone hold: App, store or permissions never set up, or no parent state; drift and unknown never do', () => {
   const cases = [
     ['App missing', { app: APP.missing, store: USABLE }, PERMISSIONS.current, ['app']],
     ['App partly set up', { app: { variable: 'found', secret: 'missing' }, store: USABLE }, PERMISSIONS.current, ['app']],
@@ -79,7 +80,10 @@ test('RM-2 only parts that are gone hold: App, store or permissions never set up
     ['store missing', { app: APP.found, store: { repository: STORE, state: 'missing' } }, PERMISSIONS.current, ['store']],
     ['store read-only', { app: APP.found, store: { repository: STORE, state: 'read-only' } }, PERMISSIONS.current, ['store']],
     ['permissions never set up', { app: APP.found, store: USABLE }, PERMISSIONS.never, ['permissions']],
-    ['all three', { app: APP.missing, store: { repository: STORE, state: 'missing' } }, PERMISSIONS.never, ['app', 'store', 'permissions']],
+    ['parent has no programme state', { app: APP.found, store: USABLE, parent: { state: 'missing' } }, PERMISSIONS.current, ['parent']],
+    ['all four', { app: APP.missing, store: { repository: STORE, state: 'missing' }, parent: { state: 'missing' } }, PERMISSIONS.never, ['app', 'store', 'permissions', 'parent']],
+    ['parent state present', { app: APP.found, store: USABLE, parent: DRAWN }, PERMISSIONS.current, []],
+    ['parent not read yet', { app: APP.found, store: USABLE }, PERMISSIONS.current, []],
     ['permissions drift', { app: APP.found, store: USABLE }, PERMISSIONS.drift, []],
     ['old permission lines only', { app: APP.found, store: USABLE }, { ...PERMISSIONS.never, stale: 3 }, []],
     ['App unread', { app: APP.unread, store: USABLE }, PERMISSIONS.current, []],
@@ -98,7 +102,7 @@ test('RM-2 only parts that are gone hold: App, store or permissions never set up
   const cloud = ready.readiness(BOUND, {}, { parts: { app: APP.found, store: USABLE }, store: STORE, permissions: () => PERMISSIONS.never, minToolkit: HOLD_FROM, environment: { GITHUB_ACTIONS: 'true' } });
   assert.equal(cloud.ready, true);
   // A reader that throws is unknown, never missing.
-  const thrown = ready.readiness(BOUND, {}, { parts: { app: APP.found, store: USABLE }, store: STORE, permissions: () => { throw new Error('boom'); }, minToolkit: HOLD_FROM, environment: {} });
+  const thrown = ready.readiness(BOUND, {}, { parts: { app: APP.found, store: USABLE, parent: DRAWN }, store: STORE, permissions: () => { throw new Error('boom'); }, minToolkit: HOLD_FROM, environment: {} });
   assert.deepEqual([thrown.ready, thrown.unknown], [true, ['permissions']]);
   // Refusal text: what waits, each part and its step, nothing changed, saves still work.
   const line = ready.heldLine(judge('N'), 'programme update');
@@ -176,6 +180,15 @@ test('RM-4 programme writes refuse while not ready; reads still run; an older pr
   const held = chokeRepo(t, HOLD_FROM);
   for (const command of ['update', 'claim', 'gate-session', 'refresh', 'bind', 'handover']) assert.equal(open(held.repo, command), 'GOVERNANCE_NOT_READY', command);
   for (const command of ['show', 'inventory', 'attention']) assert.equal(open(held.repo, command), 'TRANSPORT_REACHED', `${command} still reads`);
+  // init-parent writes the parent state the parent part waits for, so that part alone never holds it;
+  // every other write still waits for it.
+  const parentOnly = () => ready.readiness(BOUND, {}, { parts: { app: APP.found, store: USABLE, parent: { state: 'missing' } }, store: STORE, permissions: () => PERMISSIONS.current, minToolkit: HOLD_FROM, environment: {} });
+  const openWith = (command, readiness) => { try { programme.openContext({ command, apply: true, 'repo-root': held.repo }, { transport: reached, environment: {}, readiness }); return 'opened'; } catch (error) { return error.code; } };
+  assert.deepEqual(parentOnly().missing.map(item => item.part), ['parent']);
+  assert.notEqual(openWith('init-parent', parentOnly), 'GOVERNANCE_NOT_READY', 'init-parent is not held by the parent part');
+  assert.equal(openWith('update', parentOnly), 'GOVERNANCE_NOT_READY', 'other writes wait for the parent state');
+  const allMissing = () => ready.readiness(BOUND, {}, { parts: { app: APP.missing, store: USABLE, parent: { state: 'missing' } }, store: STORE, permissions: () => PERMISSIONS.current, minToolkit: HOLD_FROM, environment: {} });
+  assert.equal(openWith('init-parent', allMissing), 'GOVERNANCE_NOT_READY', 'another missing part still holds init-parent');
   const older = chokeRepo(t, '3.137.0');
   assert.equal(open(older.repo, 'update'), 'TRANSPORT_REACHED', 'an older programme file only warns');
   // The cloud sweep (G2 Low: its exemption was proved only on a test-only setting): the same held

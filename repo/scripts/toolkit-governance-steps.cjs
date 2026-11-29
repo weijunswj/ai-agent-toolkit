@@ -2,7 +2,7 @@
 
 // Governance setup step 7's effects on GitHub, through this computer's own sign-in: the parent's programme
 // state written once under setup's reserved holder (programme.cjs init-parent --apply --setup), the first
-// cloud sweep started, and the parent page read back. The setup CLI calls them only after the governance
+// cloud sweep started, its newest run read, and the parent page read back. The setup CLI calls them only after the governance
 // App reads back as set up; tests pass their own.
 
 const fs = require('node:fs');
@@ -36,6 +36,19 @@ function startSweep(slug) {
   return run.status === 0;
 }
 
+// The newest programme sweep run: { status, conclusion, url, created_at }, or null when none is listed or
+// it could not be read.
+function lastSweepRun(slug) {
+  if (!SLUG.test(String(slug))) return null;
+  const run = spawnSync(resolvePathExecutable('gh'), ['run', 'list', '--workflow', SWEEP_WORKFLOW, '-R', slug, '-L', '1', '--json', 'status,conclusion,url,createdAt'], { encoding: 'utf8', timeout: TIMEOUT_MS, windowsHide: true, shell: false });
+  if (run.status !== 0) return null;
+  let listed;
+  try { listed = JSON.parse(String(run.stdout || '[]')); } catch { return null; }
+  const newest = Array.isArray(listed) ? listed[0] : null;
+  if (!newest || typeof newest.status !== 'string') return null;
+  return { status: newest.status, conclusion: typeof newest.conclusion === 'string' ? newest.conclusion : '', url: typeof newest.url === 'string' ? newest.url : '', created_at: typeof newest.createdAt === 'string' ? newest.createdAt : '' };
+}
+
 // The parent issue's body, or null when it could not be read.
 function parentBody(slug, issue) {
   if (!SLUG.test(String(slug)) || !Number.isSafeInteger(issue) || issue < 1) return null;
@@ -43,4 +56,4 @@ function parentBody(slug, issue) {
   return run.status === 0 ? String(run.stdout || '') : null;
 }
 
-module.exports = Object.freeze({ seedParent, startSweep, parentBody });
+module.exports = Object.freeze({ seedParent, startSweep, lastSweepRun, parentBody });

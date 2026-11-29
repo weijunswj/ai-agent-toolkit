@@ -97,10 +97,11 @@ test('the Controller row reads who holds the parent document: Disabled with the 
     ctx.cli = { ...QUIET, parentHolder: () => { if (holder instanceof Error) throw holder; return holder; } };
     return tableOf((await run(ctx, ['setup'])).out).find(line => line.startsWith('| Controller |'));
   };
-  for (const holder of [null, 'toolkit-setup']) {
+  // (No parent document at all takes setup's steps instead, which write it: the journey test's legacy row.)
+  for (const holder of [{ holder: null }, { holder: 'toolkit-setup' }]) {
     assert.equal(await row(holder), '| Controller | Keeps the parent issue and programme state | Disabled | Type controller takeover in a new chat |', String(holder));
   }
-  assert.equal(await row('desk-controller-2'), '| Controller | Keeps the parent issue and programme state | Enabled | desk-controller-2 |');
+  assert.equal(await row({ holder: 'desk-controller-2' }), '| Controller | Keeps the parent issue and programme state | Enabled | desk-controller-2 |');
   // A read that fails is never shown as "no controller", which could lead the owner to take over a working seat.
   assert.doesNotMatch(await row(new Error('GitHub could not be read')), /Type controller takeover/);
 });
@@ -253,7 +254,7 @@ test('the summary after a GitHub Free finish says what is on and what GitHub Fre
     task: { auto_merge: 'after-gates', merge_train: 'on' }, requiredChecks: ['plain-text', 'personal-data'],
     finish: { on: ['the free dependency and security settings'], unavailable: ['the no-force-push ruleset', 'default-branch protection'], held: [] }, drift: null,
     files, permissions: { checked: true, app: 'Claude Code', missing: 0, stale: 0 }, app: { variable: 'found', secret: 'found' }, appCommand: 'x', copies: null, stale: null,
-    controller: null,
+    controller: { holder: null },
   };
   const text = summary.renderSummary(facts);
   assert.equal(text.split('\n')[0], '**Governance: on and ready.**');
@@ -1055,7 +1056,7 @@ const COMPLETE = Object.freeze({
   repository: SLUG, defaultBranch: 'main', store: { repository: 'toolkit-test-fixture/TRANSPORT-card', state: 'usable' }, parents: [1],
   task: { auto_merge: 'after-gates', merge_train: 'on' }, requiredChecks: ['plain-text'], finish: null, drift: null, files: ALL_FILES,
   permissions: { checked: true, app: 'Claude Code', missing: 0, stale: 0 }, app: { variable: 'found', secret: 'found' }, appCommand: null,
-  copies: null, doneWhen: null, stale: null, controller: null, unread: null, settings: settingsOf(CONFORMANT_BRANCH),
+  copies: null, doneWhen: null, stale: null, controller: { holder: null }, unread: null, settings: settingsOf(CONFORMANT_BRANCH),
 });
 const FIXTURES = {
   'a complete repository': COMPLETE,
@@ -1082,12 +1083,22 @@ for (const [name, facts] of Object.entries(FIXTURES)) {
 
 test('the Controller row is Disabled with the takeover words while no controller holds the parent, and Enabled with its name once one does', () => {
   for (const [controller, status, where] of [
-    [null, 'Disabled', 'Type controller takeover in a new chat'],
-    ['toolkit-setup', 'Disabled', 'Type controller takeover in a new chat'],
-    ['claude-code-desktop-controller-4', 'Enabled', 'claude-code-desktop-controller-4'],
+    [{ holder: null }, 'Disabled', 'Type controller takeover in a new chat'],
+    [{ holder: 'toolkit-setup' }, 'Disabled', 'Type controller takeover in a new chat'],
+    [{ holder: 'claude-code-desktop-controller-4' }, 'Enabled', 'claude-code-desktop-controller-4'],
+    // No parent document yet: a takeover would find nothing to take (programme-takeover STATE_MISSING).
+    [null, 'Disabled', 'Say toolkit governance to finish setup first'],
   ]) {
     assert.equal(rowOf(summary.renderSummary({ ...COMPLETE, controller }), 'Controller'), `| Controller | Keeps the parent issue and programme state | ${status} | ${where} |`, String(controller));
   }
+});
+
+test('a parent with no programme state yet is Disabled and is a step left, so the top line is never on and ready', () => {
+  const text = summary.renderSummary({ ...COMPLETE, controller: null });
+  assert.equal(rowOf(text, 'Parent issue'), `| Parent issue | Tracks every task as a sub-issue, drawn by the sweep | Disabled | #${COMPLETE.parents[0]}: no programme state yet |`);
+  assert.doesNotMatch(text.split('\n')[0], /on and ready/);
+  assert.match(text, /has no programme state yet, so the sweep cannot draw it\. Say toolkit governance to finish setup, which writes it\./);
+  assert.equal(rowOf(summary.renderSummary({ ...COMPLETE, controller: { holder: null } }), 'Parent issue'), `| Parent issue | Tracks every task as a sub-issue, drawn by the sweep | Enabled | #${COMPLETE.parents[0]} |`);
 });
 
 test('the top line is never on and ready beside a Disabled row that waits for the owner, and one line says what waits', () => {
