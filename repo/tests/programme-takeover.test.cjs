@@ -27,6 +27,45 @@ test('1 an unheld parent does not move without a record; a takeover appoints wit
   assert.deepEqual(fx.parentDoc().private, { takeovers: [{ comment_id: result.record.comment_id, from_epoch: 0 }] }, 'nobody is retired by an appointment');
 });
 
+test('P6 a takeover of a parent that setup held is an appointment: no stop proof, and toolkit-setup is never retired', () => {
+  const fx = fixture({ holder: { session: 'toolkit-setup', prefix: PREFIX } });
+  assert.deepEqual([fx.fence().epoch, fx.fence().holder_session], [1, 'toolkit-setup']);
+  const { result, error } = fx.takeover();
+  assert.equal(error, null, error?.message);
+  assert.deepEqual([fx.fence().epoch, fx.fence().holder_session, fx.fence().holder_prefix], [2, NEW, PREFIX]);
+  assert.equal(result.stop, null, 'an appointment reads no stop proof');
+  assert.match(fx.records()[0].body, /; epoch 1 to 2, appointment; setup held the parent; no controller had; next: /);
+  assert.deepEqual(fx.parentDoc().private, { takeovers: [{ comment_id: result.record.comment_id, from_epoch: 1 }] }, 'toolkit-setup is never in retired_holders');
+});
+
+test('P7 a parent a controller holds keeps its stop proof: a write just now refuses the takeover, and setup is no excuse', () => {
+  const fx = fixture();
+  fx.oldWrites();
+  const { error } = fx.takeover();
+  assert.ok(error, 'a controller who wrote just now has not stopped');
+  assert.deepEqual([fx.fence().epoch, fx.fence().holder_session], [1, controller.session]);
+  assert.equal(fx.records().length, 0, 'no record without a stop');
+});
+
+test('P8 after the appointment the new controller writes its first child and runs its first holder order; toolkit-setup is never retired', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'programme-takeover-'));
+  try {
+    const fx = fixture({ holder: { session: 'toolkit-setup', prefix: PREFIX } });
+    const took = fx.takeover();
+    assert.equal(took.error, null, took.error?.message);
+    const assigned = fx.run(['assign', '--issue', '423', '--role', 'G1', '--assignment', 'g1-a1', '--controller', '--session', NEW]);
+    assert.equal(assigned.error, null, assigned.error?.message);
+    const order = path.join(dir, 'order.json');
+    fs.writeFileSync(order, JSON.stringify({ schema: 'toolkit.programme-holder-order.v1', order_id: 'p8-order-1', parent_issue: 421, holder_session: NEW, epoch: 2,
+      expires_at: new Date(fx.github.clock + 60 * MINUTE).toISOString(), record: 'P8 test', ops: [{ command: 'update', issue: 423, patch: { next_action: 'Run the sandbox drill' } }] }));
+    const run = fx.run(['run-order', '--order', order, '--session', NEW, '--json'], { orderClock: () => fx.github.clock });
+    assert.equal(run.error, null, run.error?.message);
+    assert.deepEqual(run.result.results.map(entry => entry.outcome), ['WRITTEN'], 'the new controller order writes');
+    assert.equal(fx.other().read('child', 423).doc.next_action, 'Run the sandbox drill');
+    assert.ok(!(fx.parentDoc().private.retired_holders || []).includes('toolkit-setup'), 'toolkit-setup is never in retired_holders');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('I1 no other command moves the parent epoch', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'programme-takeover-'));
   try {
