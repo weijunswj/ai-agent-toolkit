@@ -493,7 +493,7 @@ test('a first sweep that finishes without drawing the parent stops with its run 
   }
   assert.equal(starts.length, 3, 'started once at first, then once after each finished run');
   // An older run, before this sweep started, is not this sweep's: running until the wait ends.
-  run = { status: 'completed', conclusion: 'failure', url: 'https://github.com/example-owner/example-repo/actions/runs/6', created_at: '2026-01-01T00:00:00.000Z' };
+  run = { status: 'completed', conclusion: 'failure', url: 'https://github.com/example-owner/example-repo/actions/runs/6', created_at: new Date(Date.now() - 86400000).toISOString() };
   assert.match((await setupRun(ctx, readers)).out, /^Running: /m);
   // No run listed within the wait: stopped, and started again next time.
   new journey.JourneyRecords({ registryOptions: ctx.registryOptions }).keep(ctx.id, { sweep_started: new Date(Date.now() - (journey.SWEEP_WAIT_MINUTES + 1) * 60000).toISOString() });
