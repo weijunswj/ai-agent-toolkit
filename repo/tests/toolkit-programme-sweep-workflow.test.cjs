@@ -39,7 +39,7 @@ test('workflow: after each push to main and by hand only (the gate and the follo
   assert.equal((text.match(/concurrency:/g) || []).length, 1, 'the follow-up job waits outside the group');
   assert.match(text, /timeout-minutes: 58/);
   for (const uses of text.match(/^\s+uses: \S+/gm)) assert.match(uses, /@[0-9a-f]{40}$/, `${uses.trim()} is pinned by commit`);
-  assert.equal((text.match(/actions\/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510/g) || []).length, 2);
+  assert.equal((text.match(/actions\/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc/g) || []).length, 2);
 });
 
 test('contract: mint permissions match the row', () => {
