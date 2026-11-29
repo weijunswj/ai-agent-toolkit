@@ -1,0 +1,4 @@
+### Changed
+
+- Governance setup now runs to its end: step 6 shows the one Toolkit permissions command and reads it back when you say done (or says "Not done yet"); step 7 shows the one Governance App command, reads the App back, then writes the parent's programme state once (held by setup's reserved holder until the first `controller takeover`, never a controller), starts the first sweep and reads the parent page back as drawn. Only then does setup say it is set up, with one table of every part, shown once. A CI fix that protection waits for goes first in the parent's queue. A parent a controller already holds is left as it is.
+- A missing parent state now points to `toolkit governance` to finish setup, in the sweep's warning, the hourly gate's red line, the takeover and the programme commands.

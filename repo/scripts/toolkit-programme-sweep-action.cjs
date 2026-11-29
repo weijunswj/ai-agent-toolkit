@@ -60,7 +60,7 @@ const PRIVATE_KEY_SECRET = 'TOOLKIT_GOVERNANCE_APP_PRIVATE_KEY';
 const BINDING_PATH = Object.freeze(['.github', 'toolkit-programme.json']);
 const BINDING_LIMIT = 64 * 1024;
 // The scheduled pass's own kill; the workflow stops the job three minutes after it.
-const { RESET_WAIT_MS, NO_PARENT_STATE, INIT_PARENT } = require('./toolkit-programme-sweep-gate.cjs');
+const { RESET_WAIT_MS, NO_PARENT_STATE, FINISH_SETUP } = require('./toolkit-programme-sweep-gate.cjs');
 const programmeState = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const RUN_TIMEOUT_MS = programmeState.PASS_BUDGETS.scheduled.killMs;
 const KILL_SLACK_MS = programmeState.PASS_BUDGETS.scheduled.killMs - programmeState.PASS_BUDGETS.scheduled.budgetMs;
@@ -126,7 +126,7 @@ function heldWarning(report) {
   if (!holds.length || !holds.every(hold => hold?.code === 'PARENT_STATE_MISSING')) return HELD_WARNING;
   // Only a plain issue number is echoed into the annotation.
   const parents = [...new Set(holds.map(hold => hold.target).filter(target => /^#[1-9][0-9]{0,9}$/.test(target || '')))];
-  return `Programme Sweep held: ${NO_PARENT_STATE} The controller creates it for ${parents.length ? parents.join(', ') : 'the parent issue'} with ${INIT_PARENT}; the next run retries.`;
+  return `Programme Sweep held: ${NO_PARENT_STATE} Setup writes it for ${parents.length ? parents.join(', ') : 'the parent issue'}: ${FINISH_SETUP}; the next run retries.`;
 }
 const NOTICES = Object.freeze({
   main_moved: 'Programme Sweep skipped: the default branch moved while this run was starting; the next run picks it up.',

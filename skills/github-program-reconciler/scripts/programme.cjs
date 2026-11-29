@@ -617,7 +617,7 @@ function ownerParentHolder(root, deps = {}) {
 
 function readParent(context) {
   const { doc } = context.store.read('parent', context.binding.parent_issue);
-  if (!doc) throw new ProgrammeError('PARENT_STATE_MISSING', `No parent state document for #${context.binding.parent_issue} yet. The appointed controller creates and holds it with init-parent --apply --controller; other sessions report this to the controller.`);
+  if (!doc) throw new ProgrammeError('PARENT_STATE_MISSING', `No parent state document for #${context.binding.parent_issue} yet: run toolkit governance in the repository to finish setup, which writes it once for the first controller takeover.`);
   return doc;
 }
 

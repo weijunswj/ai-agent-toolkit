@@ -108,7 +108,7 @@ class GovernanceCliError extends Error {
 }
 
 class ToolkitGovernanceCli {
-  #proposals; #proposalsLive; #pullOutcome; #stdout; #stderr; #ask; #confirm; #interactive; #cwd; #registryOptions; #discoveryGh; #refresh; #rulesetReader; #rulesetCreator; #stateRulesetCreator; #protectionReader; #protectionWriter; #ownRulesetWriter; #securityReader; #securityWriter; #securityFileWriter; #hookReader; #queueReader; #appReader; #switchTransport; #permissionsChecker; #environment; #adoptionWriter; #plainTextInstaller; #firstSweep; #weaknessTasks; #copiesReader; #doneWhen; #parentHolder;
+  #proposals; #proposalsLive; #pullOutcome; #stdout; #stderr; #ask; #confirm; #interactive; #cwd; #registryOptions; #discoveryGh; #refresh; #rulesetReader; #rulesetCreator; #stateRulesetCreator; #protectionReader; #protectionWriter; #ownRulesetWriter; #securityReader; #securityWriter; #securityFileWriter; #hookReader; #queueReader; #appReader; #switchTransport; #permissionsChecker; #environment; #adoptionWriter; #plainTextInstaller; #firstSweep; #weaknessTasks; #copiesReader; #doneWhen; #parentHolder; #parentSeed; #sweepStarter; #parentPageReader;
 
   // `ask(question)` resolves to the typed line; `interactive` says whether a person is at a
   // terminal. `registryOptions` ({ registryPath, testOnly: true }), `rulesetReader`,
@@ -121,7 +121,7 @@ class ToolkitGovernanceCli {
   // ticket is bound to) are for tests too, as are `firstSweep` (the finish's first-install sweep),
   // `copiesReader` (version => the release identity check's read of this computer's Toolkit copies) and
   // `doneWhenBackfill` ((root, { apply }) => the DONE WHEN backfill's result, toolkit-governance-done-when.cjs).
-  constructor({ stdout = process.stdout, stderr = process.stderr, ask = terminalAsk, confirm = null, interactive = isInteractiveTerminal(), cwd = process.cwd(), registryOptions = {}, discoveryGh = null, refresh = null, rulesetReader = null, rulesetCreator = null, stateRulesetCreator = null, protectionReader = null, protectionWriter = null, ownRulesetWriter = null, securityReader = null, securityWriter = null, securityFileWriter = null, hookReader = null, queueReader = null, proposalTransport = null, appReader = null , cloudWorkflows = null, switchTransport = null, permissionsChecker = null, environment = process.env, adoptionWriter = null, plainTextInstaller = null, firstSweep = null, weaknessTasks = null, copiesReader = null, doneWhenBackfill = null, parentHolder = null } = {}) {
+  constructor({ stdout = process.stdout, stderr = process.stderr, ask = terminalAsk, confirm = null, interactive = isInteractiveTerminal(), cwd = process.cwd(), registryOptions = {}, discoveryGh = null, refresh = null, rulesetReader = null, rulesetCreator = null, stateRulesetCreator = null, protectionReader = null, protectionWriter = null, ownRulesetWriter = null, securityReader = null, securityWriter = null, securityFileWriter = null, hookReader = null, queueReader = null, proposalTransport = null, appReader = null , cloudWorkflows = null, switchTransport = null, permissionsChecker = null, environment = process.env, adoptionWriter = null, plainTextInstaller = null, firstSweep = null, weaknessTasks = null, copiesReader = null, doneWhenBackfill = null, parentHolder = null, parentSeed = null, sweepStarter = null, parentPageReader = null } = {}) {
     const pulls = proposalTransport || (registryOptions.testOnly || process.env.TOOLKIT_GOVERNANCE_OFFLINE === '1' ? null : new GitHubProposalTransport());
     this.#proposals = new GovernanceProposals({ registryOptions, ...(cloudWorkflows ? { cloudWorkflows } : {}), transport: pulls });
     // The turn-on pull request's outcome, read before a post-merge finish (offline and in tests: unread).
@@ -163,6 +163,12 @@ class ToolkitGovernanceCli {
     // Who holds the parent document, for the summary's Controller row; not read offline or in tests without one.
     this.#parentHolder = parentHolder || (registryOptions.testOnly || process.env.TOOLKIT_GOVERNANCE_OFFLINE === '1' ? null
       : root => require('../../skills/github-program-reconciler/scripts/programme.cjs').ownerParentHolder(root));
+    // Setup step 7's writes and reads on GitHub (toolkit-governance-steps.cjs); none offline or in tests without them.
+    const live = !(registryOptions.testOnly || process.env.TOOLKIT_GOVERNANCE_OFFLINE === '1');
+    const steps = live ? require('./toolkit-governance-steps.cjs') : null;
+    this.#parentSeed = parentSeed || (steps ? steps.seedParent : null);
+    this.#sweepStarter = sweepStarter || (steps ? steps.startSweep : null);
+    this.#parentPageReader = parentPageReader || (steps ? steps.parentBody : null);
     this.#queueReader = queueReader || (root => require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs').queueSummary(root));
     // The Toolkit copies on this computer against a release (toolkit-release-identity.cjs); read only.
     this.#copiesReader = copiesReader || (version => new (require('./toolkit-release-identity.cjs').ReleaseIdentityCheck)({ environment: this.#environment }).check({ minVersion: version }));
@@ -566,7 +572,7 @@ class ToolkitGovernanceCli {
     if (answers === null) {
       if (json) { this.#print(true, { state: state.state, bank_reference: reference, questions: specs }, []); return BANK_SHOWN; }
       if (view.kind === 'line') { this.#print(false, {}, [...view.lines, '', BANK_UNREAD_AGENTS]); return view.code; }
-      if (view.kind === 'journey-run') return this.#runSteps(state, view.answers);
+      if (view.kind === 'journey-run') return this.#runSteps(state, view);
       const refused = this.#interactive ? this.#agentShell() : null;
       // An agent's shell is never the owner's terminal, whatever terminal it has: the questions are
       // shown as in any chat, and only the owner's own reply can answer them.
@@ -657,9 +663,13 @@ class ToolkitGovernanceCli {
   // a log of the view (governance review, 28 November 2026).
   #view({ state, specs, adoption, found, merged, read, switches, permissions, app, storeCheck, copies, doneWhen = null }) {
     if (state.state === 'ENABLED') {
-      // A setup run that made the setup pull request carries on at step 4 (read back) and step 5.
+      // A setup run that made the setup pull request carries on at step 4 (read back) until the parent is drawn.
       const answers = new journey.JourneyRecords({ registryOptions: this.#registryOptions }).answers(state.repository_id);
-      if (answers.governance === 'yes' && answers.task_auto_merge && answers.protection !== 'done') return { kind: 'journey-run', answers };
+      if (answers.governance === 'yes' && answers.task_auto_merge && answers.drawn !== 'done') {
+        return { kind: 'journey-run', answers, permissions: { ...permissions, app: permissions.app || governanceBank.APP_NAMES[permissions.host] }, app,
+          appCommand: state.repository ? governanceApp.setupCommand(state.repository, merged?.store?.repository || null) : null,
+          facts: () => ({ ...this.#summaryFacts({ state, specs, merged, read, switches, permissions, app, storeCheck, copies }), doneWhen }) };
+      }
       const facts = { ...this.#summaryFacts({ state, specs, merged, read, switches, permissions, app, storeCheck, copies }), doneWhen };
       let held = false;
       try { const result = require('./toolkit-governance-ready.cjs').readiness(state, this.#registryOptions); held = result.applies && !result.ready; } catch { held = false; }
@@ -777,36 +787,96 @@ class ToolkitGovernanceCli {
     }
   }
 
-  // Steps 4 and 5 after the setup pull request merged: step 4 read back (said once), then step 5, the
-  // post-merge finish (toolkit-governance-migration.cjs), in the foreground under the setup lock, so
-  // the session-start background finish leaves it to this run. The finish writes GitHub settings and
-  // the controller's CI tasks only, never programme state. Returns the exit code.
-  async #runSteps(state, answers) {
+  // Steps 4 to 7 after the setup pull request merged, each only once the one before reads back done:
+  // step 4 read back (said once); step 5, the post-merge finish (toolkit-governance-migration.cjs), in
+  // the foreground under the setup lock, so the session-start background finish leaves it to this run;
+  // step 6, Toolkit permissions, read back; step 7, the governance App, read back, then the parent drawn
+  // (#drawParent). Setup never appoints or names a controller. Returns the exit code.
+  async #runSteps(state, view) {
     const id = state.repository_id;
     const records = new journey.JourneyRecords({ registryOptions: this.#registryOptions });
+    let answers = view.answers;
     if (!answers.merged && state.merged?.commit) {
       records.keep(id, { merged: state.merged.commit });
       this.#print(false, {}, [...journey.mergedLines(state.merged.commit), '']);
     }
-    const lock = finishing.claim(this.#registryOptions, id);
-    if (!lock) {
-      this.#print(false, {}, [journey.heading(journey.STEP.protection), 'Running: another governance setup run is working here. Say toolkit governance again once it ends.', '', governanceBank.agentsAfterAnswer()]);
+    const parent = governance.mergedBinding(state.root, this.#registryOptions)?.parents?.[0]?.issue ?? null;
+    if (answers.protection !== 'done') {
+      const lock = finishing.claim(this.#registryOptions, id);
+      if (!lock) {
+        this.#print(false, {}, [journey.heading(journey.STEP.protection), 'Running: another governance setup run is working here. Say toolkit governance again once it ends.', '', governanceBank.agentsAfterAnswer()]);
+        return 0;
+      }
+      let step;
+      let outcome;
+      try {
+        const entry = finishing.entryFor(this.#registryOptions, id);
+        const sweep = this.#firstSweep || (this.#registryOptions.testOnly === true || process.env.TOOLKIT_GOVERNANCE_OFFLINE === '1' ? null : new FirstInstallSweep());
+        outcome = await this.#maintenance({ write: () => true }, sweep).finish(state.root || this.#cwd, { sweep: entry?.first_sweep === true });
+        if (outcome.result !== 'not-ready' && entry) finishing.record(this.#registryOptions, id, outcome, { shown: true });
+        step = journey.protectionLines(outcome, { parent });
+        // The controller's tasks step 5 filed, the ones a held setting waits for marked first, for the parent
+        // step 7 writes.
+        const tasks = (outcome.controller || []).filter(item => Number.isSafeInteger(item.task?.number)).map(item => ({ issue: item.task.number, first: Boolean(item.waits) }));
+        if (step.done) records.keep(id, { protection: 'done', tasks });
+      } finally { lock.release(); }
+      this.#print(false, {}, [...step.lines, '']);
+      if (!step.done) { this.#print(false, {}, [governanceBank.agentsAfterAnswer()]); return outcome.result === 'not-ready' ? 0 : 2; }
+      answers = records.answers(id);
+    }
+    // Step 6: read back each time; shown once, then "Not done yet" after a done that did not read back.
+    const six = journey.permissionsLines(view.permissions, { cloud: this.#cloud(), shown: (answers.shown || []).includes('permissions') });
+    if (!six.done) {
+      records.keep(id, { shown: [...new Set([...(answers.shown || []), 'permissions'])] });
+      this.#print(false, {}, [...six.lines, '', governanceBank.agentsSummary()]);
       return 0;
     }
-    let step;
-    let outcome;
-    try {
-      const entry = finishing.entryFor(this.#registryOptions, id);
-      const sweep = this.#firstSweep || (this.#registryOptions.testOnly === true || process.env.TOOLKIT_GOVERNANCE_OFFLINE === '1' ? null : new FirstInstallSweep());
-      outcome = await this.#maintenance({ write: () => true }, sweep).finish(state.root || this.#cwd, { sweep: entry?.first_sweep === true });
-      if (outcome.result !== 'not-ready' && entry) finishing.record(this.#registryOptions, id, outcome, { shown: true });
-      step = journey.protectionLines(outcome, { parent: governance.mergedBinding(state.root, this.#registryOptions)?.parents?.[0]?.issue ?? null });
-      if (step.done) records.keep(id, { protection: 'done' });
-    } finally { lock.release(); }
-    this.#print(false, {}, [...step.lines, '', step.done ? governanceBank.agentsAfterSetupStep() : governanceBank.agentsAfterAnswer()]);
-    return step.done || outcome.result === 'not-ready' ? 0 : 2;
+    if ((answers.shown || []).includes('permissions')) this.#print(false, {}, [...six.lines, '']);
+    // Step 7: the App read back, then the parent drawn.
+    const seven = journey.appLines(view.app, { command: view.appCommand, shown: (answers.shown || []).includes('app') });
+    if (!seven.done) {
+      if (!(answers.shown || []).includes('app')) records.keep(id, { shown: [...new Set([...(answers.shown || []), 'app'])] });
+      this.#print(false, {}, [...seven.lines, '', governanceBank.agentsSummary()]);
+      return 0;
+    }
+    return this.#drawParent(state, records, records.answers(id), parent, view);
   }
 
+  // Step 7 once the App reads back: the parent's programme state written once, only where none exists,
+  // under setup's reserved holder (programme.cjs init-parent --apply --setup), with the controller's tasks
+  // step 5 filed (those a held setting waits for first); a parent any controller holds is left as it is.
+  // Then the first sweep started, and the parent page read back as drawn. Drawn: the one final table.
+  #drawParent(state, records, answers, parent, view) {
+    const id = state.repository_id;
+    const head = journey.heading(journey.STEP.app);
+    const stop = (thing, fix) => { this.#print(false, {}, [head, journey.stoppedLine(thing, fix), '', governanceBank.agentsAfterAnswer()]); return 2; };
+    if (!Number.isSafeInteger(parent) || !this.#parentHolder || !this.#parentSeed || !this.#sweepStarter || !this.#parentPageReader) return stop('GitHub cannot be read or written from here, so the parent was not drawn', 'say toolkit governance where gh is signed in');
+    let holder;
+    try { holder = this.#parentHolder(state.root); } catch { return stop('GitHub could not be read just now, so the parent state was not checked', 'say toolkit governance again in a moment'); }
+    if (holder === null) {
+      const outcomes = (answers.tasks || []).sort((a, b) => Number(b.first) - Number(a.first)).map((task, index) => ({ issue: task.issue, class: 'COMMITTED', order: index + 1, ...(task.first ? { priority: 'P0' } : {}) }));
+      let seeded;
+      try { seeded = this.#parentSeed(state.root, { outcomes }); } catch { seeded = { ok: false }; }
+      if (!seeded?.ok && seeded?.code !== 'STATE_EXISTS') return stop(`the parent's programme state could not be written (${seeded?.code || 'no answer'})`, 'say toolkit governance again in a moment');
+    }
+    // A parent a controller holds is that controller's: nothing is written or started for it, only read.
+    const controllerHolds = typeof holder === 'string' && holder !== require('../../skills/github-program-reconciler/scripts/programme-state.cjs').SETUP_HOLDER;
+    if (!controllerHolds && !answers.sweep_started) {
+      let started;
+      try { started = this.#sweepStarter(state.repository); } catch { started = false; }
+      if (!started) return stop('the first sweep could not be started', 'say toolkit governance again in a moment');
+      records.keep(id, { sweep_started: true });
+    }
+    let body = null;
+    try { body = this.#parentPageReader(state.repository, parent); } catch { body = null; }
+    if (!/<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN /.test(String(body || ''))) {
+      this.#print(false, {}, [head, `Running: the first sweep is drawing parent issue #${parent}. Say toolkit governance again in a few minutes.`, '', governanceBank.agentsAfterAnswer()]);
+      return 0;
+    }
+    records.keep(id, { drawn: 'done' });
+    this.#print(false, {}, [head, journey.drawnLine(parent), '', ...summary.renderFinalTable(view.facts()), '', governanceBank.agentsAfterAnswer()]);
+    return 0;
+  }
   // Step 4: the one setup pull request, made with the answers kept for steps 1 to 3.
   #setupPullRequest(state, found) {
     const answers = new journey.JourneyRecords({ registryOptions: this.#registryOptions }).answers(state.repository_id);

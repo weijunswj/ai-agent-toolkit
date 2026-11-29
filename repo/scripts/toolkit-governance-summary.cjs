@@ -427,6 +427,13 @@ function fixResultLines(outcome) {
 
 const tableLines = rows => ['| Part | What it does | Status | Where |', '|---|---|---|---|', ...rows.map(([part, does, status, where]) => `| ${cell(part)} | ${cell(does)} | ${cell(status)} | ${cell(where)} |`)];
 
+// The table setup shows once at its end, after step 7 drew the parent: every part, then how to change one.
+function renderFinalTable(facts) {
+  const { rows } = summaryRows(facts);
+  return [`**Governance is set up for ${facts.repository}.**`, '', ...tableLines(rows.map(([part, does, status, where]) => [part, does, status, String(where).endsWith(LISTED_BELOW) ? String(where).slice(0, -LISTED_BELOW.length) : where])), '',
+    'To change something later, say: turn off governance, task auto-merge on or off, or change store.'];
+}
+
 // The one line a yes to the GitHub settings shows for its two rows, in place of a second table: the
 // rows' status now (Enabled or Disabled), as toolkit-governance.cjs #fixSettings prints it.
 const SETTINGS_PARTS = ['Branch protection and rulesets', 'Security settings'];
@@ -655,4 +662,4 @@ function parseChange(text, { copies = false, rows = false, update = false, fix =
   throw new AnswerError(`This was not read as a change: "${String(text || '').trim()}". Say turn off governance, task auto-merge on or off, or change store${asked}.`);
 }
 
-module.exports = Object.freeze({ DOES, FILES_TASKS, WHERE, branchRequiredChecks, summaryParts, finishRows, fixResultLines, mergedFiles, mergedOwnChecks, parseChange, programmeUpdate, programmeUpdateText, questionNumbers, renderSummary, settingsRows, settingsStatusLine, summaryRows, updateWords, withTasks });
+module.exports = Object.freeze({ DOES, FILES_TASKS, WHERE, branchRequiredChecks, summaryParts, finishRows, fixResultLines, mergedFiles, mergedOwnChecks, parseChange, programmeUpdate, programmeUpdateText, questionNumbers, renderFinalTable, renderSummary, settingsRows, settingsStatusLine, summaryRows, updateWords, withTasks });
