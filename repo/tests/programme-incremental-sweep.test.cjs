@@ -454,3 +454,71 @@ test('handover: a public state binding never puts the file on the public branch;
   const local = new state.Reconciler({ store: {}, reader: null, mutator: null, refreshFacts: false, binding: { parent_issue: 421, store: {} } });
   assert.equal(local.handoverName(), null, 'a pass that is not a refresh does not read the open PRs in full');
 });
+
+test('handover: another writer changing the parent during the save sets the file aside for one pass; the documents still land', t => {
+  const f = fixture(t, { count: 30 });
+  f.run();
+  for (const outcome of f.outcomes) Object.assign(f.github.issues.get(outcome.issue), { title: `Renamed ${outcome.issue}`, updated_at: f.tick() });
+  f.run({ requestCap: 100 });
+  assert.ok(f.parent().sweep.queue.length > 0, 'a cut pass left a queue, so the next pass changes the parent');
+  let raced = false;
+  f.github.intercept(call => {
+    if (raced || call.method !== 'PATCH' || !/\/git\/refs\/heads\//.test(call.path)) return undefined;
+    raced = true;
+    // The same field the pass changes, saved by another writer between the snapshot and the ref update.
+    const read = f.store.read('parent', 421);
+    const doc = JSON.parse(JSON.stringify(read.doc));
+    doc.sweep = { queue: doc.sweep.queue, failures: { ...doc.sweep.failures, 501: 1 } };
+    f.store.write('parent', 421, doc, read);
+    return undefined;
+  });
+  const result = f.run();
+  assert.equal(raced, true);
+  assert.equal(result.code, 0, JSON.stringify(result.report?.holds));
+  assert.deepEqual(result.report.handover && [result.report.handover.outcome, result.report.handover.reason], ['SKIPPED', 'the parent changed during the save']);
+  assert.ok(result.report.writes.state > 0, JSON.stringify(result.report.writes));
+});
+
+test('handover: a task another writer changed during the save is drawn as the commit holds it', t => {
+  const f = fixture(t, { count: 12 });
+  f.run(); f.run();
+  f.github.addPr(3000, { head: 'b'.repeat(40), body: 'Refs #507', branch: 'feature-507' });
+  f.github.prs.get(3000).updated_at = f.tick();
+  let raced = false;
+  f.github.intercept(call => {
+    if (raced || call.method !== 'PATCH' || !/\/git\/refs\/heads\//.test(call.path)) return undefined;
+    raced = true;
+    // The controller assigns G1 and moves the task to ACTIVE, the field the pass's own record also sets.
+    const read = f.store.read('child', 507);
+    const doc = state.assignGate(read.doc, { assignment: 'g1-507', role: 'G1', now: NOW });
+    doc.lifecycle = 'ACTIVE';
+    f.store.write('child', 507, doc, read);
+    return undefined;
+  });
+  const result = f.run();
+  assert.equal(raced, true);
+  // The task's own change is set aside and held for the controller (exit 1, as on main); the rest lands.
+  assert.deepEqual(result.report.holds.map(hold => `${hold.code} ${hold.target}`), ['STATE_CONFLICT #507']);
+  assert.equal(result.code, 1);
+  assert.match(f.github.files.get(HANDOVER).text, /^- #507 G1 ASSIGNED \(g1-507\)$/m);
+});
+
+test('handover: an earlier file the whole-file screen refuses is left alone, reported REFUSED, and the state still lands', t => {
+  const f = fixture(t, { count: 4 });
+  f.run();
+  const earlier = f.github.files.get(HANDOVER);
+  const planted = earlier.text.replace(/\n$/, '\n- Note: see C:\\Users\\someone\\notes.txt\n');
+  f.github.request('PUT', `repos/${f.github.storeRepository}/contents/${HANDOVER}`, { message: 'programme handover: issue-421.md', branch: 'main', sha: earlier.sha, content: Buffer.from(planted).toString('base64') });
+  f.github.addComment(421, { body: 'SCOPE\n---\nTEST-90 A new decision.' });
+  const parentSaves = () => f.github.commitRows.filter(row => row.files.includes('state/parent-421.json')).length;
+  const saved = parentSaves();
+  // Open for three days with no task, so the pass raises a finding and saves the parent.
+  f.github.addPr(3200, { head: 'e'.repeat(40), title: 'Another stray', body: 'Names no task.', createdAt: new Date(f.github.clock - 72 * HOUR).toISOString() });
+  const result = f.run();
+  assert.equal(result.code, 0);
+  assert.ok(f.parent().attention.some(entry => entry.code === 'PR_UNOWNED' && entry.issue === 3200), JSON.stringify(f.parent().attention.map(entry => entry.code)));
+  assert.equal(result.report.handover.outcome, 'REFUSED');
+  assert.match(result.report.handover.reason, /path on a computer/);
+  assert.equal(f.github.files.get(HANDOVER).text, planted);
+  assert.ok(parentSaves() > saved, 'the pass saved its state');
+});

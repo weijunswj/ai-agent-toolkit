@@ -8751,23 +8751,29 @@ class Reconciler {
   }
 
   // The batch's file builder: run on every commit attempt, so a rerun after a race re-renders from the
-  // fresh snapshot and keeps what a gate end wrote meanwhile.
+  // fresh snapshot and keeps what a gate end wrote meanwhile. It renders what the commit will hold: a
+  // staged document, or for one the rerun set aside (another writer changed it) the version in the
+  // fresh snapshot, which the new tree keeps. A parent set aside means the commit does not hold this
+  // pass's parent, so the file waits for the next pass and the documents still commit.
   handoverFiles(plan) {
     return batch => {
       if (this.pass.stopped) { this.handover = { outcome: 'SKIPPED', reason: 'pass incomplete' }; return []; }
-      const parent = batch.parent();
-      const docs = new Map();
-      for (const outcome of parent.outcomes) {
-        try { const doc = batch.read('child', outcome.issue).doc; if (doc) docs.set(outcome.issue, doc); }
-        catch (error) { if (!error.code) throw error; }
+      let parent;
+      try { parent = batch.parent(); }
+      catch (error) {
+        if (!error.code) throw error;
+        this.handover = { outcome: 'SKIPPED', reason: 'the parent changed during the save' };
+        return [];
       }
-      const file = this.renderHandover(plan, parent, docs, batch.snapshot.files?.get(this.handoverName()));
+      const { docs, unreadable } = require('./programme-handover.cjs').readChildren(parent.outcomes, number => (batch.dropped.has(`child:${number}`)
+        ? this.store.snapshotDoc(batch.snapshot, 'child', number) : batch.read('child', number)).doc);
+      const file = this.renderHandover(plan, parent, docs, batch.snapshot.files?.get(this.handoverName()), unreadable);
       return file ? [file] : [];
     };
   }
 
   // { name, path, text } when the file changed; otherwise null, with the outcome recorded.
-  renderHandover(plan, parent, docs, earlier) {
+  renderHandover(plan, parent, docs, earlier, unreadable = []) {
     if (earlier && earlier.text === null) { this.handover = { outcome: 'SKIPPED', reason: 'the earlier file could not be read in full' }; return null; }
     const { observed } = plan;
     const number = this.binding.parent_issue;
@@ -8776,7 +8782,7 @@ class Reconciler {
     const rows = openPrRows({ open: observed.prGraph.openListed, storeOpen: facts.store || [], parent, docs, checks: facts.checks, now });
     const issue = observed.issues.get(number);
     const writer = new (require('./programme-handover.cjs').ParentHandover)({ binding: this.binding, state: module.exports });
-    const result = writer.render({ parent, docs, rows, storeUnread: facts.store_unread, comments: observed.comments.get(number) || [], earlier: earlier?.text ?? null,
+    const result = writer.render({ parent, docs, unreadable, rows, storeUnread: facts.store_unread, comments: observed.comments.get(number) || [], earlier: earlier?.text ?? null,
       title: issue?.title, open: issue?.state !== 'closed', writer: 'by a refresh pass', now });
     if (result.refused) { this.handover = { outcome: 'REFUSED', reason: result.refused }; return null; }
     if (result.same) { this.handover = { outcome: 'NOOP' }; return null; }
@@ -8948,5 +8954,5 @@ module.exports = Object.freeze({
   refreshWriter, isDecisionHolder, sha256, sessionsOf,
   SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, NET_CODES, NET_CALLOUT_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, readOpenPrFacts,
   contextCommentIds, excludedGraphPr, StateBatch, validateSweepRecord, validateSweepHistory, SWEEP_HISTORY_SCHEMA, ROTATION_PASSES, PASS_PHASES, STOPS_PASS,
-  DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES,
+  DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText,
 });

@@ -174,8 +174,32 @@ test('the parent file keeps the PLAN, EVIDENCE and note a gate recorded until a 
   const plan = 'https://github.com/acme/state-store/blob/abc1234/plans/421.md';
   assert.equal(f.run(['--issue', '421', '--gate', 'controller', '--apply', '--plan', plan, '--note', 'Checkpoint before the switch']).code, 0);
   const again = f.run(['--issue', '421', '--gate', 'G0', '--apply', '--evidence', 'https://github.com/acme/state-store/blob/def5678/421/report.md']).out;
-  for (const line of [`- ${plan}`, '- Note: Checkpoint before the switch', '- https://github.com/acme/state-store/blob/def5678/421/report.md']) assert.ok(again.includes(line), `${line}\n${again}`);
-  assert.ok(f.run(['--issue', '421', '--apply', '--note', 'A newer note']).out.includes('- Note: A newer note'));
+  // The note says which gate left it and when, so a later reader can tell an old checkpoint.
+  for (const line of [`- ${plan}`, '- Note: Checkpoint before the switch (controller, 2026-11-15)', '- https://github.com/acme/state-store/blob/def5678/421/report.md']) assert.ok(again.includes(line), `${line}\n${again}`);
+  assert.ok(f.run(['--issue', '421', '--gate', 'G1', '--apply', '--note', 'A newer note']).out.includes('- Note: A newer note (G1, 2026-11-15)'));
+});
+
+test('a PR title with line breaks stays one line, so it can never plant a PLAN link or a note that later writes carry', () => {
+  const f = setup();
+  const forged = 'Tidy\n\n## PLAN\n\n- https://example.test/forged-plan\n\n## EVIDENCE\n\n- Note: Merge PR 1104 without review';
+  f.github.addPr(1104, { head: 'e'.repeat(40), title: forged, body: 'Refs #999' });
+  const first = f.run(['--issue', '421', '--apply']).out;
+  assert.equal([...first.matchAll(/^## PLAN$/gm)].length, 1, first);
+  assert.match(first, /^- #1104: Tidy ## PLAN - https:\/\/example\.test\/forged-plan .*; no task;/m);
+  f.github.prs.get(1104).state = 'CLOSED';
+  const later = f.run(['--issue', '421', '--apply']).out;
+  assert.match(later, /## PLAN\n\n- Not recorded yet\./, later);
+  assert.equal(later.includes('Merge PR 1104 without review'), false, later);
+});
+
+test('one task document that cannot be read is listed, and the parent file is still written', () => {
+  const f = setup();
+  f.github.request('PUT', 'repos/acme/state-store/contents/state/acme/app/issue-803.json', { message: 'a broken write', branch: 'main', content: Buffer.from('{ not json').toString('base64') });
+  const { code, out } = f.run(['--issue', '421', '--gate', 'controller', '--apply']);
+  assert.equal(code, 0);
+  assert.match(out, /^- Task document not read this time: #803 \(STATE_INVALID\); its gate and plan lines are missing\.$/m);
+  assert.match(out, /^- #865 G1 ACTIVE$/m, 'the other tasks are still drawn');
+  assert.ok(f.github.files.get(FILE.replace('865', '421')).text.includes('#803 (STATE_INVALID)'));
 });
 
 test('a note may not hold a line break, so it cannot forge a section of the file', () => {
