@@ -2,8 +2,8 @@
 
 // The stale-work net (one lifecycle for every check of work left undone): its row properties (net,
 // ack cap, no dispose), the 4-hour callout, the stale-check rows the sweep now raises as findings
-// (OWNER_OK_CLOSE, CHILD_NO_NEAREST, POLISH_CAP, ROWS_UNTICKED), and the two noise trims (the 5 per
-// cent page-budget margin, a completed close with its closing story). Rows follow the #1225 G0 plan's
+// (OWNER_OK_CLOSE, CHILD_NO_NEAREST, POLISH_CAP, ROWS_UNTICKED, CLOSED_ROWS_UNTICKED), and the two
+// noise trims (the 5 per cent page-budget margin, a completed close with its closing story). Rows follow the #1225 G0 plan's
 // matrices 5.3 (callout) and 5.4 (stale rows).
 
 const assert = require('node:assert/strict');
@@ -213,6 +213,36 @@ test('N-12: ROWS_UNTICKED for a merged PR with no DONE WHEN or ROWS row ticked; 
   assert.equal(fx.open('ROWS_UNTICKED', 51), null, 'resolved once a row is ticked');
 });
 
+// A task closed as completed (by a `Closes` merge, by hand or by the controller) while a row stayed
+// unticked showed COMPLETED on the board with Progress 0/4: ROWS_UNTICKED reads open tasks only, and no
+// close path checks the rows. The sweep reads every task page, however it closed, so it raises the gap.
+test('N-13: CLOSED_ROWS_UNTICKED for a task closed as completed with a DONE WHEN or ROWS row unticked; ticking resolves it', () => {
+  const done = doc => Object.assign(doc, { lifecycle: 'DONE', closed_by_sweep: true });
+  const fx = fixture([
+    { issue: 70, state: 'closed', body: unticked, doc: done },                                                    // nothing ticked
+    { issue: 71, state: 'closed', body: `### ROWS\n- [x] P1 fixed\n- [ ] P2 left\n${ticked}`, doc: done },       // one ROWS row left
+    { issue: 72, state: 'closed', body: `### ROWS\n- [x] P1 fixed\n- [x] P2 moved to #75\n${ticked}`, doc: done }, // moved rows are ticked with where they went
+    { issue: 73, state: 'closed', body: unticked, doc: doc => Object.assign(doc, { lifecycle: 'RETIRED', closed_by_sweep: true }) }, // not planned
+    { issue: 74, body: unticked },                                                                                 // open: the open-task codes cover it
+  ]);
+  for (const n of [70, 71, 72]) fx.github.issues.get(n).state_reason = 'completed';
+  fx.github.issues.get(73).state_reason = 'not_planned';
+  const report = fx.pass();
+  const found = fx.open('CLOSED_ROWS_UNTICKED', 70);
+  assert.ok(found, 'a completed close with no row ticked raises');
+  assert.ok(fx.open('CLOSED_ROWS_UNTICKED', 71), 'one row left is enough');
+  const detail = n => report.findings.find(entry => entry.code === 'CLOSED_ROWS_UNTICKED' && entry.issue === n)?.detail;
+  assert.equal(detail(70), 'closed as completed with 2 of 2 DONE WHEN or ROWS checkbox row(s) unticked');
+  assert.equal(detail(71), 'closed as completed with 1 of 4 DONE WHEN or ROWS checkbox row(s) unticked');
+  for (const n of [72, 73, 74]) assert.equal(fx.open('CLOSED_ROWS_UNTICKED', n), null, `#${n} raises none`);
+  assert.ok(state.NET_CODES.has('CLOSED_ROWS_UNTICKED'), 'in the stale-work net');
+  assert.equal(fx.run(['dispose', '--finding', found.id, '--reason', 'old task']).error?.code, 'FINDING_NO_DISPOSE', 'never disposed: tick, move or reopen');
+  fx.github.issues.get(70).body = ticked; fx.github.tick();
+  fx.pass();
+  assert.equal(fx.open('CLOSED_ROWS_UNTICKED', 70), null, 'resolved once every row is ticked');
+  assert.ok(fx.open('CLOSED_ROWS_UNTICKED', 71), 'the other task stays raised');
+});
+
 test('N-7: BODY_OVER_BUDGET only at 5 per cent over the budget', () => {
   assert.equal(state.pageBudgetFinding(7, 'x'.repeat(4199), state.PAGE_BUDGETS.child), null, 'R9: 4,199 raises nothing');
   const r10 = state.pageBudgetFinding(7, 'x'.repeat(4200), state.PAGE_BUDGETS.child);
@@ -242,7 +272,7 @@ test('N-11: validateAttention accepts the new codes and still refuses kind on ot
   const now = '2026-11-23T10:00:00.000Z';
   const parent = state.newParent({ repository: 'acme/app', parentIssue: 421, outcomes: [{ issue: 5, class: 'COMMITTED', parent: 421, order: 1 }] });
   const entry = (code, extra = {}) => ({ id: state.findingId('reconcile', code, 5, extra.head || null, extra.kind || null), source: 'reconcile', code, issue: 5, head: null, state: 'new', first_seen: now, changed_at: now, ...extra });
-  for (const code of ['CHILD_NO_NEAREST', 'POLISH_CAP', 'ROWS_UNTICKED']) assert.doesNotThrow(() => state.assertValid('parent', { ...parent, attention: [entry(code)] }), code);
+  for (const code of ['CHILD_NO_NEAREST', 'POLISH_CAP', 'ROWS_UNTICKED', 'CLOSED_ROWS_UNTICKED']) assert.doesNotThrow(() => state.assertValid('parent', { ...parent, attention: [entry(code)] }), code);
   assert.doesNotThrow(() => state.assertValid('parent', { ...parent, attention: [entry('OWNER_OK_CLOSE', { head: HEAD })] }), 'OWNER_OK_CLOSE is head-bound');
   assert.throws(() => state.assertValid('parent', { ...parent, attention: [entry('POLISH_CAP', { kind: 'issue' })] }), /kind belongs to a closing finding/);
 });
