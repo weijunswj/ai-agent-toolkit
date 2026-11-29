@@ -1,0 +1,118 @@
+'use strict';
+
+// The clean-up pass's write (#1599 slice 10, the #1540 plan 5.7 and its slice S6). An agent writes a
+// task page's hand-written text in the fixed shape from the page's own words; `shape` proves no word is
+// invented or dropped before it writes, saves the page as it was first, keeps the blocks and reads the
+// page back. What nobody has written yet is marked `Not written yet.` and listed for the owner.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const ROOT = process.env.A2A_SOURCE_ROOT || path.resolve(__dirname, '../..');
+const state = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-state.cjs'));
+const cli = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme.cjs'));
+const order = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-holder-order.cjs'));
+const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
+
+const controller = { session: 'controller-1', prefix: 'INT-TK421-' };
+const temps = [];
+const tmp = () => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shape-')); temps.push(dir); return dir; };
+test.after(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true }); });
+
+// An older page: bold labels, a checkbox list, notes of its own.
+const OLD = '**The problem:** pages differ, so nobody reads status from one.\n\n**The fix:** one shape.\n\n## Done when\n\n- [ ] Every page has the parts\n- [x] The filing command exists\n\n## Notes\n\nKeep these words.\n';
+// The same words in the fixed shape; IF WE SKIP is not written yet.
+const SHAPED = '# TASK\n\n## WHY\n\n### PROBLEM\n\npages differ, so nobody reads status from one.\n\n### FIX\n\none shape.\n\n### IF WE SKIP\n\nNot written yet.\n\n## DONE WHEN\n\n- Every page has the parts\n- The filing command exists\n\nNearest child: Not written yet.\n\n## Notes\n\nKeep these words.\n';
+
+function fixture({ open = true } = {}) {
+  const repository = 'acme/app';
+  const github = new FakeGitHub({ repository, store: 'acme/state-store' });
+  const binding = state.validateBinding({
+    schema: state.SCHEMA.bindingV2, repository, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
+    store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'],
+  });
+  const catalogue = [{ issue: 30, class: 'COMMITTED', parent: 421, order: 1 }];
+  github.addIssue(421, { body: '## CURRENT\n' });
+  github.addIssue(30, { parent: 421, body: OLD, state: open ? 'open' : 'closed' });
+  const store = new state.StateStore({ transport: github, store: binding.store, now: () => new Date(github.clock).toISOString(), toolkitVersion: '3.9.0' });
+  store.write('parent', 421, state.claimDocument(state.newParent({ repository, parentIssue: 421, outcomes: catalogue }), controller, {}), { sha: null, previous: null });
+  store.write('child', 30, { ...state.newChild({ repository, outcome: catalogue[0] }), lifecycle: 'ACTIVE' }, { sha: null, previous: null });
+  const fx = { github, store };
+  fx.page = () => github.issues.get(30).body;
+  fx.deps = () => ({ transport: github, binding, originUrl: 'https://github.com/acme/app.git', repoRoot: tmp(), toolkitVersion: '3.9.0', lockFile: path.join(tmp(), 'pass.lock'),
+    attentionDir: tmp(), environment: {}, now: () => new Date(github.clock).toISOString(), stdout: { write: text => { fx.output += text; } }, stderr: { write: () => {} } });
+  fx.shape = (text, extra = []) => {
+    const file = path.join(tmp(), 'page.md');
+    fs.writeFileSync(file, text);
+    fx.output = '';
+    try { cli.main(['shape', '--issue', '30', '--file', file, ...extra, '--json'], fx.deps()); return { result: JSON.parse(fx.output.split(/\n(?=\{)/).at(-1)), error: null }; }
+    catch (error) { return { result: null, error }; }
+  };
+  fx.write = text => fx.shape(text, ['--session', controller.session, '--controller']);
+  fx.pass = () => new state.Reconciler({ store, reader: new state.ProgrammeGraphReader({ transport: github, repository }), mutator: new state.GitHubMutator({ transport: github, repository }),
+    binding, writer: state.refreshWriter(store.read('parent', 421).doc), toolkitVersion: '3.9.0', refreshFacts: true, now: () => new Date(github.clock).toISOString() }).run({ apply: true });
+  return fx;
+}
+
+test('red-first: an older page is brought to the fixed shape from its own words, saved first, with its blocks kept and the missing part listed', () => {
+  const fx = fixture();
+  fx.pass();
+  const before = fx.page();
+  const dry = fx.shape(SHAPED, ['--dry-run']);
+  assert.equal(dry.error, null, dry.error?.message);
+  assert.equal(dry.result.outcome, 'DRY_RUN');
+  assert.equal(fx.page(), before, 'a dry run writes nothing');
+  const done = fx.write(SHAPED);
+  assert.equal(done.error, null, done.error?.message);
+  assert.equal(done.result.outcome, 'DONE');
+  assert.deepEqual(done.result.not_written, ['IF WE SKIP is not written yet', 'the Nearest child line is not written yet']);
+  assert.ok(fx.github.calls.some(call => call.method === 'PUT' && call.path.includes(`page-copies/issue-30/${state.sha256(before)}`)), 'the page as it was is saved first');
+  const page = fx.page();
+  assert.match(page, /BEGIN NAV[\s\S]*# TASK\n\n## WHY\n\n### PROBLEM\n\npages differ[\s\S]*BEGIN STATE[\s\S]*BEGIN TRACE/, 'laid out in the fixed order with its blocks');
+  assert.ok(page.includes('## Notes\n\nKeep these words.'), 'the notes are kept');
+  // The checkboxes became bullets, so the next pass updates the DONE WHEN count and redraws the state
+  // block once; then the page settles.
+  fx.pass();
+  assert.deepEqual(fx.pass().effects.filter(effect => effect.target?.issue === 30).map(effect => effect.kind), [], 'the shaped page settles');
+  assert.ok(fx.page().includes('### PROBLEM\n\npages differ'), 'and keeps its shape');
+});
+
+test('a word added or dropped is refused, naming it, and nothing is written', () => {
+  const fx = fixture();
+  const before = fx.page();
+  const added = fx.write(SHAPED.replace('one shape.', 'one fixed shape.'));
+  assert.equal(added.error?.code, 'SHAPE_REFUSED');
+  assert.match(added.error.message, /words added: fixed/);
+  const dropped = fx.write(SHAPED.replace('Keep these words.', 'Keep these.'));
+  assert.match(dropped.error?.message || '', /words dropped: [^;]*words\./);
+  const heading = fx.write(SHAPED.replace('## Notes\n\n', ''));
+  assert.match(heading.error?.message || '', /words dropped: Notes/, 'a hand-written heading is words too');
+  assert.equal(fx.page(), before);
+});
+
+test('a part neither written nor marked `Not written yet.` is refused', () => {
+  const fx = fixture();
+  const result = fx.write(SHAPED.replace('### IF WE SKIP\n\nNot written yet.\n\n', ''));
+  assert.equal(result.error?.code, 'SHAPE_REFUSED');
+  assert.match(result.error.message, /still lacks: no IF WE SKIP part/);
+});
+
+test('only an open task page of this programme is shaped, and only by the parent holder', () => {
+  const closed = fixture({ open: false });
+  assert.match(closed.write(SHAPED).error?.message || '', /only an open task page is shaped/);
+  const fx = fixture();
+  assert.equal(fx.shape(SHAPED).error?.code, 'USAGE', 'a write without --controller is refused before it reads');
+});
+
+test('a holder order carries the shape write with the page text inline', () => {
+  const fx = fixture();
+  const make = ops => ({ schema: order.SCHEMA, order_id: 'order-shape', parent_issue: 421, holder_session: controller.session, epoch: fx.store.read('parent', 421).doc.fence.epoch,
+    expires_at: new Date(fx.github.clock + 3600000).toISOString(), record: 'INT-TK421-1', ops });
+  assert.throws(() => order.validateOrder({ ...make([{ command: 'shape', issue: 30, page: '' }]), expires_at: new Date(Date.now() + 3600000).toISOString() }), /page as text/);
+  const file = path.join(tmp(), 'order.json');
+  fs.writeFileSync(file, JSON.stringify(make([{ command: 'shape', issue: 30, page: SHAPED }])));
+  fx.output = '';
+  cli.main(['run-order', '--order', file, '--session', controller.session, '--json'], { ...fx.deps(), orderClock: () => fx.github.clock });
+  assert.match(fx.page(), /### PROBLEM\n\npages differ/, fx.output);
+});

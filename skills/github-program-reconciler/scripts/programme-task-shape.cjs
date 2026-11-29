@@ -16,6 +16,8 @@ const layout = require('./programme-page-layout.cjs');
 const REQUIRED = Object.freeze(['PROBLEM', 'FIX', 'IF WE SKIP', 'DONE WHEN']);
 const NOT_WRITTEN = 'Not written yet.';
 const NOT_PLANNED = 'Not planned yet.';
+// The Nearest child line on a page brought to the shape whose task never named one.
+const NEAREST_NOT_WRITTEN = `Nearest child: ${NOT_WRITTEN}`;
 const NEAREST = /^Nearest child:[ \t]*\S/;
 const LIST_ROW = /^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+\S/m;
 // GitHub's closing words before an issue reference. A task page closes nothing; only a PR does.
@@ -36,10 +38,10 @@ function shapeProblems(body) {
     if (part === 'DONE WHEN' && split.rows) continue;
     const text = specs.get(part)?.text || '';
     if (!text.trim()) problems.push(`no ${part} part`);
-    else if (text.includes(NOT_WRITTEN)) problems.push(`${part} is not written yet`);
+    else if (text.replace(NEAREST_NOT_WRITTEN, '').includes(NOT_WRITTEN)) problems.push(`${part} is not written yet`);
   }
   const doneWhen = specs.get('DONE WHEN')?.text || '';
-  if (!split.rows && doneWhen.trim() && !doneWhen.includes(NOT_WRITTEN) && !LIST_ROW.test(doneWhen)) problems.push('DONE WHEN has no rows');
+  if (!split.rows && doneWhen.trim() && !doneWhen.replace(NEAREST_NOT_WRITTEN, '').includes(NOT_WRITTEN) && !LIST_ROW.test(doneWhen)) problems.push('DONE WHEN has no rows');
   if (!hasNearest(body)) problems.push('no `Nearest child:` line');
   return problems;
 }
@@ -81,4 +83,32 @@ function taskPage(spec, { screen = () => [] } = {}) {
   return { body };
 }
 
-module.exports = Object.freeze({ REQUIRED, NOT_WRITTEN, NOT_PLANNED, shapeProblems, hasNearest, taskPage });
+// The clean-up pass's proof (the #1540 plan 5.7): a page's hand-written text brought to the fixed shape
+// keeps every word and adds none. Words are compared as a multiset: the words of each line, without its
+// list, checkbox, heading or quote marks and without bold marks, so a checkbox list may become bullets
+// and a bold label a heading. Heading lines and label-only lines may differ (they are the fixed parts),
+// and the new text may add only `Not written yet.` lines (`Nearest child: Not written yet.` for that line). `before` and `after` are hand-written text
+// (the page with its generated blocks cut out). Returns { added, dropped }: the words in each.
+// The names of the shape's parts, as a heading or a bold label writes them: the fixed parts, not words
+// of the task. Any other heading or label keeps its words.
+const PART_NAME = '(?:TASK|WHAT|WHY|(?:THE )?PROBLEM|(?:THE )?FIX|IF WE SKIP(?: IT)?|DONE WHEN|NOT IN SCOPE|PLAN|MORE)';
+const PART_HEADING = new RegExp(`^ {0,3}#{1,6}[ \\t]+${PART_NAME}[:.]?[ \\t]*#*[ \\t]*$`, 'i');
+const PART_LABEL = new RegExp(`^\\*\\*${PART_NAME}:?\\*\\*:?[ \\t]*`, 'i');
+function words(text) {
+  const out = [];
+  for (const raw of String(text ?? '').replace(/\r\n?/g, '\n').split('\n')) {
+    if (PART_HEADING.test(raw) || raw.trim() === NOT_WRITTEN || raw.trim() === NEAREST_NOT_WRITTEN) continue;
+    const line = raw.replace(/^ {0,3}#{1,6}[ \t]+/, '').replace(/^[ \t]*(?:>[ \t]?)*/, '').replace(/^(?:[-*+]|\d{1,9}[.)])[ \t]+/, '').replace(/^\[[ xX]\][ \t]*/, '')
+      .replace(PART_LABEL, '').replace(/\*\*/g, '');
+    out.push(...line.split(/\s+/).filter(Boolean));
+  }
+  return out;
+}
+function wordProof(before, after) {
+  const count = list => list.reduce((map, word) => map.set(word, (map.get(word) || 0) + 1), new Map());
+  const [old, now] = [count(words(before)), count(words(after))];
+  const diff = (a, b) => [...a].flatMap(([word, n]) => Array(Math.max(0, n - (b.get(word) || 0))).fill(word));
+  return { added: diff(now, old), dropped: diff(old, now) };
+}
+
+module.exports = Object.freeze({ REQUIRED, NOT_WRITTEN, NOT_PLANNED, NEAREST_NOT_WRITTEN, shapeProblems, hasNearest, taskPage, wordProof });

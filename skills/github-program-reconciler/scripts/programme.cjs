@@ -102,7 +102,7 @@ const { takeLock, lockState, lockMinutes, LOCK_STALE_MS, LOCK_ABANDONED_MS } = r
 const { ProgrammeError } = state;
 const VERSION_FILE = path.resolve(__dirname, '..', '..', '..', 'repo', 'contracts', 'toolkit-local-bridge', 'version.json');
 const COMMANDS = ['reconcile', 'refresh', 'show', 'init-parent', 'update-parent', 'takeover', 'claim', 'assign', 'reopen', 'interrupt', 'update', 'return', 'bind', 'checkpoint',
-  'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows', 'status', 'file', 'rows'];
+  'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows', 'status', 'file', 'rows', 'shape'];
 const FLAGS = new Set(['--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--replace', '--queue', '--open', '--turn-end']);
 const VALUES = new Set(['--budget-ms', '--issue', '--parent-file', '--catalogue', '--patch', '--role', '--model', '--effort', '--record', '--consume', '--verdict', '--session',
   '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session']);
@@ -217,7 +217,12 @@ function parseArgs(argv) {
     needs(args.title && args.file, 'file needs --title <text> and --file <task spec>.');
     needs(!(args.out && args['dry-run']), 'file takes --out or --dry-run, not both.');
     needs(args.under === undefined || /^[1-9][0-9]*$/.test(args.under), '--under must be an issue number.');
-  } else needs(args.title === undefined && (args.file === undefined || command === 'rows') && args.out === undefined && args.under === undefined, '--title, --file, --out and --under go with file (--file with rows too).');
+  } else needs(args.title === undefined && (args.file === undefined || ['rows', 'shape'].includes(command)) && args.out === undefined && args.under === undefined, '--title, --file, --out and --under go with file (--file with rows too).');
+  if (command === 'shape') {
+    const extra = Object.keys(args).filter(key => !['command', 'issue', 'file', 'dry-run', 'controller', 'session', 'prefix', 'json', 'repo-root'].includes(key));
+    needs(!extra.length, `shape takes only --issue, --file, --dry-run, --controller, --session, --json and --repo-root (got --${extra[0]}).`);
+    needs(args.issue !== undefined && args.file, 'shape needs --issue <n> and --file <the shaped hand-written text>.');
+  }
   if (command === 'rows') {
     const extra = Object.keys(args).filter(key => !['command', 'issue', 'file', 'record', 'dry-run', 'controller', 'session', 'prefix', 'json', 'repo-root'].includes(key));
     needs(!extra.length, `rows takes only --issue, --file, --record, --dry-run, --controller, --session, --json and --repo-root (got --${extra[0]}).`);
@@ -240,7 +245,7 @@ function parseArgs(argv) {
 // but it is not listed: it carries no decision of its own (see commands.refresh).
 function isWrite(args) {
   if (['reconcile', 'init-parent', 'migrate-state', 'takeover', 'done-when-rows'].includes(args.command)) return Boolean(args.apply);
-  if (args.command === 'rows') return !args['dry-run'];
+  if (['rows', 'shape'].includes(args.command)) return !args['dry-run'];
   return ['update-parent', 'claim', 'assign', 'reopen', 'interrupt', 'update', 'return', 'ack', 'dispose', 'mark-archive', 'gate-session'].includes(args.command);
 }
 
@@ -1110,6 +1115,51 @@ const commands = {
     const after = reader.issue(args.issue);
     if (!after || after.body !== next) throw new ProgrammeError('BODY_READBACK_MISMATCH', `#${args.issue} did not read back as written. The page as it was is saved at ${copy.path} in the private store.`);
     return { outcome: 'DONE', issue: args.issue, copy: copy.path, next_action: 'The next complete sweep moves the marked notes.' };
+  },
+
+  // The clean-up pass's one write to a task page's hand-written text (the #1540 plan 5.7): --file holds
+  // the page's hand-written text brought to the fixed shape, written from its own words. Refused when a
+  // word is added or dropped (programme-task-shape.cjs wordProof), when the result lacks a part not
+  // marked `Not written yet.`, for a page that is not an open task page of this programme, or when the
+  // page changed since it was read. The page as it is is saved to the private store first, then written
+  // with its blocks as they are, and read back. --dry-run checks everything and writes nothing.
+  shape(args, context, deps = {}) {
+    const text = args.pageValue !== undefined ? String(args.pageValue) : fs.readFileSync(args.file, 'utf8');
+    const parentDoc = readParent(context);
+    if (!args['dry-run']) requireParentHolder(context, parentDoc);
+    const refuse = why => new ProgrammeError('SHAPE_REFUSED', `#${args.issue} was not shaped: ${why}. Nothing was written.`);
+    if (!(parentDoc.outcomes || []).some(outcome => outcome.issue === args.issue)) throw refuse('it is not a task of this programme');
+    const reader = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository });
+    const page = reader.issue(args.issue);
+    if (!page || typeof page.body !== 'string') throw new ProgrammeError('ISSUE_MISSING', `#${args.issue} could not be read. Nothing was written.`);
+    if (page.is_pull_request || page.state !== 'open') throw refuse('only an open task page is shaped');
+    const layout = require('./programme-page-layout.cjs');
+    const shape = require('./programme-task-shape.cjs');
+    const proof = shape.wordProof(layout.withoutBlocks(page.body), text);
+    const listed = list => `${list.slice(0, 10).join(' ')}${list.length > 10 ? ` and ${list.length - 10} more` : ''}`;
+    if (proof.added.length || proof.dropped.length) {
+      throw refuse([proof.added.length ? `words added: ${listed(proof.added)}` : '', proof.dropped.length ? `words dropped: ${listed(proof.dropped)}` : ''].filter(Boolean).join('; '));
+    }
+    // The page's blocks as they are now, laid out around the new text.
+    const generated = layout.TASK_PAGE_BLOCKS.map(name => [name, state.findStateBlock(page.body, name).block?.body]).filter(([, body]) => body);
+    const rows = context.store.read('child', args.issue).doc?.private?.rows;
+    let body;
+    try { body = layout.layoutTaskPage(text, generated, context.version || '0.0.0', { rowsTaken: rows?.taken ?? null }).body; }
+    catch (error) { if (error.code !== 'PAGE_LAYOUT_HELD') throw error; throw refuse(`the text cannot be laid out: ${error.reason}`); }
+    const missing = shape.shapeProblems(body);
+    const open = missing.filter(problem => !/is not written yet$/.test(problem));
+    if (open.length) throw refuse(`the shaped page still lacks: ${open.join('; ')} (write the part, or mark it \`${shape.NOT_WRITTEN}\`)`);
+    const notWritten = [...missing.filter(problem => /is not written yet$/.test(problem)), ...(text.split(/\r?\n/).some(line => line.trim() === shape.NEAREST_NOT_WRITTEN) ? ['the Nearest child line is not written yet'] : [])];
+    if (body === page.body) return { outcome: 'NOOP', issue: args.issue, not_written: notWritten };
+    if (args['dry-run'] || deps.rehearsal) return { outcome: args['dry-run'] ? 'DRY_RUN' : 'WOULD_RUN', issue: args.issue, not_written: notWritten, ...(args['dry-run'] ? { body } : {}) };
+    const copy = context.store.savePageCopy(args.issue, page.body);
+    const latest = reader.issue(args.issue);
+    if (!latest || latest.body !== page.body) throw new ProgrammeError('BODY_MOVED', `#${args.issue} changed after it was read. Nothing was written; run the write again.`);
+    new state.GitHubMutator({ transport: context.transport, repository: context.repository }).writeBody(args.issue, body);
+    const after = reader.issue(args.issue);
+    if (!after || after.body !== body) throw new ProgrammeError('BODY_READBACK_MISMATCH', `#${args.issue} did not read back as written. The page as it was is saved at ${copy.path} in the private store.`);
+    return { outcome: 'DONE', issue: args.issue, copy: copy.path, not_written: notWritten,
+      next_action: notWritten.length ? 'Controller: ask the owner for the parts not written yet, in one list' : 'The page has the fixed shape' };
   },
 
   // The DONE WHEN backfill (programme-done-when-backfill.cjs): a dry run anyone may make, listing the
