@@ -7,6 +7,7 @@
 // Anyone may read:
 //   reconcile [--issue <n>] [--parent-file <file>]   dry run
 //   show [--parent | --issue <n>] [--include-private]; show --session <id> alone shows that session's local binding
+//   file --title <t> --file <spec> [--under <n>] [--out <f> | --dry-run]  files one task in the fixed page shape
 //   status --issue <n>[,<n>...] | --open | --turn-end read-only: each task's status, rows, next step, latest owner
 //                                                      record and newest comment, for any status answer to the owner;
 //                                                      --turn-end rechecks every NOW · BLOCKED task's blockers
@@ -101,10 +102,10 @@ const { takeLock, lockState, lockMinutes, LOCK_STALE_MS, LOCK_ABANDONED_MS } = r
 const { ProgrammeError } = state;
 const VERSION_FILE = path.resolve(__dirname, '..', '..', '..', 'repo', 'contracts', 'toolkit-local-bridge', 'version.json');
 const COMMANDS = ['reconcile', 'refresh', 'show', 'init-parent', 'update-parent', 'takeover', 'claim', 'assign', 'reopen', 'interrupt', 'update', 'return', 'bind', 'checkpoint',
-  'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows', 'status'];
+  'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows', 'status', 'file'];
 const FLAGS = new Set(['--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--replace', '--queue', '--open', '--turn-end']);
 const VALUES = new Set(['--budget-ms', '--issue', '--parent-file', '--catalogue', '--patch', '--role', '--model', '--effort', '--record', '--consume', '--verdict', '--session',
-  '--prefix', '--repo-root', '--assignment', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session']);
+  '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session']);
 const EXECUTOR_COMMANDS = ['bind', 'checkpoint'];
 const LANE_COMMANDS = ['assign', 'interrupt'];
 
@@ -210,6 +211,13 @@ function parseArgs(argv) {
     needs(!args.apply || /^[0-9a-f]{64}$/.test(String(args['plan-digest'] || '')), 'migrate-state --apply needs --plan-digest <the plan digest its dry run printed>.');
     needs(args.apply || args['plan-digest'] === undefined, '--plan-digest goes with migrate-state --apply.');
   }
+  if (command === 'file') {
+    const extra = Object.keys(args).filter(key => !['command', 'title', 'file', 'under', 'out', 'dry-run', 'json', 'repo-root'].includes(key));
+    needs(!extra.length, `file takes only --title, --file, --under, --out, --dry-run, --json and --repo-root (got --${extra[0]}).`);
+    needs(args.title && args.file, 'file needs --title <text> and --file <task spec>.');
+    needs(!(args.out && args['dry-run']), 'file takes --out or --dry-run, not both.');
+    needs(args.under === undefined || /^[1-9][0-9]*$/.test(args.under), '--under must be an issue number.');
+  } else needs(args.title === undefined && args.file === undefined && args.out === undefined && args.under === undefined, '--title, --file, --out and --under go with file.');
   if (command === 'status') {
     const extra = Object.keys(args).filter(key => !['command', 'issues', 'open', 'turn-end', 'json', 'repo-root'].includes(key));
     needs(!extra.length, `status takes only --issue, --open, --turn-end, --json and --repo-root (got --${extra[0]}); it reads and writes nothing.`);
@@ -501,6 +509,25 @@ function outcomeFor(parentDoc, issue) {
 
 // Why each queued task sits where it does (state.explainQueue), from the parent and children's
 // documents as they stand now. Read-only: nothing is written.
+// The open issue (not a pull request) whose title is `title`, compared trimmed and without case, or null.
+function openIssueTitled(request, title) {
+  const wanted = title.toLowerCase();
+  for (let page = 1; page <= 50; page += 1) {
+    const response = request('GET', `issues?state=open&per_page=100&page=${page}`);
+    if (response.status !== 200 || !Array.isArray(response.json)) throw new ProgrammeError('GH_FAILED', 'The open issues could not be read, so the task was not filed.');
+    const found = response.json.find(issue => !issue.pull_request && String(issue.title || '').trim().replace(/\s+/g, ' ').toLowerCase() === wanted);
+    if (found) return found.number;
+    if (response.json.length < 100) return null;
+  }
+  throw new ProgrammeError('GH_FAILED', 'Too many open issues to check for a duplicate title, so the task was not filed.');
+}
+
+// The parent issue number GitHub reports for an issue, or null.
+function parentOf(issue) {
+  const match = /\/issues\/(\d+)$/.exec(String(issue?.parent_issue_url || ''));
+  return match ? Number(match[1]) : null;
+}
+
 function queueOf(context) {
   const parentDoc = readParent(context);
   const snapshot = context.store.readSnapshot();
@@ -1088,6 +1115,40 @@ const commands = {
 
   ack(args, context, deps = {}) { return answer(args, context, deps, 'acknowledged'); },
   dispose(args, context, deps = {}) { return answer(args, context, deps, 'disposed'); },
+
+  // Files one task in the fixed page shape (programme-task-shape.cjs): checks the spec, refuses an
+  // open issue with the same title (so a lost reply never files twice), creates the issue, links it
+  // under the parent natively and reads both back. Writes no programme state. --out writes the checked
+  // page to a file instead (for a cloud session's connector); --dry-run prints it.
+  file(args, context) {
+    const shape = require('./programme-task-shape.cjs');
+    const { detectPrText } = require('../../secure-ci-cd/scripts/personal-data-guard.cjs');
+    const title = String(args.title).trim().replace(/\s+/g, ' ');
+    if (!title || title.length > 200) throw usage('--title must be 1 to 200 characters.');
+    const screen = text => {
+      const errors = [];
+      state.screenSecrets(errors, text, 'the task');
+      for (const finding of detectPrText(text, true)) errors.push(`the task holds personal data or an attribution line (${finding.rule})`);
+      return [...new Set(errors)];
+    };
+    const page = shape.taskPage(fs.readFileSync(args.file, 'utf8'), { screen: text => screen(`${title}\n${text}`) });
+    if (page.refused) throw new ProgrammeError('TASK_SHAPE', `The task was not filed: ${page.refused.join('; ')}.`);
+    const parent = args.under ? Number(args.under) : context.binding.parent_issue;
+    if (args.out) { fs.writeFileSync(args.out, page.body); return { mode: 'out', out: args.out, title, parent }; }
+    const request = (method, endpoint, body) => context.transport.request(method, `repos/${context.repository}/${endpoint}`, body);
+    const same = openIssueTitled(request, title);
+    if (same) throw new ProgrammeError('TASK_EXISTS', `#${same} is open with this title; it was not filed again. Extend that task, or give the new one its own title.`);
+    if (args['dry-run']) return { mode: 'dry-run', title, parent, body: page.body };
+    const created = request('POST', 'issues', { title, body: page.body });
+    if (created.status !== 201 || !Number.isSafeInteger(created.json?.number)) throw new ProgrammeError('GH_FAILED', `GitHub did not file the task (status ${created.status}); check for it by title before filing again.`);
+    const number = created.json.number;
+    const linked = request('POST', `issues/${parent}/sub_issues`, { sub_issue_id: created.json.id });
+    const back = request('GET', `issues/${number}`);
+    const sameBody = back.status === 200 && String(back.json?.body || '').replace(/\r\n/g, '\n') === page.body;
+    const under = linked.status === 201 || parentOf(back.json) === parent;
+    if (!sameBody || !under) throw new ProgrammeError('READ_BACK_FAILED', `#${number} was filed, but ${!sameBody ? 'its page did not read back as written' : `it is not linked under #${parent}`}; fix that by hand, never file it again.`);
+    return { mode: 'filed', issue: number, parent, url: created.json.html_url || null };
+  },
 
   // Read-only: the stored state, each task's page and comments, and the parent's comments once.
   status(args, context, deps = {}) {

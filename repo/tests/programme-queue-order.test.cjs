@@ -151,7 +151,7 @@ test('the LATER band and its batch alarm are gone: a planned-only graph raises n
   assert.ok(!f.rows().some(([, status]) => /LATER|NOW · QUEUED/.test(status)));
 });
 
-for (const [code, issue] of [['BATCH_NEXT', 1], ['QUEUED_BUT_MOVING', 2]]) test(`a stored ${code} finding from an older Toolkit still reads, is never listed as open, and the next write drops it`, () => {
+for (const [code, issue] of [['BATCH_NEXT', 1], ['QUEUED_BUT_MOVING', 2], ['CHILD_NO_NEAREST', 2]]) test(`a stored ${code} finding from an older Toolkit still reads, is never listed as open, and the next write drops it`, () => {
   const f = fixture([{ issue: 2 }]);
   f.run();
   const read = f.store.read('parent', 1);
