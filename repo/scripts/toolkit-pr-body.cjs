@@ -49,6 +49,7 @@ const { detectPrText } = require('../../skills/secure-ci-cd/scripts/personal-dat
 const { uatVerdict } = require('./toolkit-auto-merge-eligible.cjs');
 const { validateBinding, bindingEnabled, renderBlock, renderPrNavBlockBody, renderPrStatusBlockBody, NAV_BLOCK_NAME } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { prClaims, namedTasks } = require('../../skills/github-program-reconciler/scripts/programme-rows.cjs');
+const { withoutBlocks } = require('../../skills/github-program-reconciler/scripts/programme-page-layout.cjs');
 
 const GUARD = path.join(__dirname, '..', '..', 'skills', 'secure-ci-cd', 'scripts', 'personal-data-guard.cjs');
 const ATTRIBUTION = Object.freeze(['PDG-AI-FOOTER', 'PDG-AI-SESSION-LINK', 'PDG-AI-MARKER']);
@@ -116,10 +117,12 @@ function cleanBody(text) {
 function lineProblems(body, { toolkit, governed = false, parent = null }) {
   const problems = [];
   if (governed) problems.push(...prClaims(body, { parent }).problems);
-  const drawn = governed ? body.length + boardBlocks(body, parent) : body.length;
-  if (governed && drawn >= PR_PAGE_BUDGET) problems.push(drawn === body.length
-    ? `the body is ${body.length} characters, at or over the ${PR_PAGE_BUDGET}-character pull request page budget the programme board checks: trim it to the CHANGE shape`
-    : `the body is ${body.length} characters, and with the PATH and STATUS blocks the programme board adds for the tasks it names the page is at least ${drawn}, at or over the ${PR_PAGE_BUDGET}-character pull request page budget: trim it to the CHANGE shape`);
+  // A body copied from the live page already holds the board's blocks; they are counted once, as redrawn.
+  const own = governed ? withoutBlocks(body, [NAV_BLOCK_NAME, 'STATE']) : body;
+  const drawn = governed ? own.length + boardBlocks(own, parent) : body.length;
+  if (governed && drawn >= PR_PAGE_BUDGET) problems.push(drawn === own.length
+    ? `the body is ${own.length} characters, at or over the ${PR_PAGE_BUDGET}-character pull request page budget the programme board checks: trim it to the CHANGE shape`
+    : `the body is ${own.length} characters without the board's blocks, and with the PATH and STATUS blocks the programme board adds for the tasks it names the page is at least ${drawn}, at or over the ${PR_PAGE_BUDGET}-character pull request page budget: trim it to the CHANGE shape`);
   const uat = uatVerdict(body);
   if (!uat.mergeable) {
     problems.push(uat.state === 'absent'
