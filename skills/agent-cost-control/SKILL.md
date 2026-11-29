@@ -32,7 +32,7 @@ Read this before starting any subagent, helper agent or spawned thread: once per
 - **Cheaper, or approved:** cheaper means a lower tier at any effort short of the maximum, or the same tier at a lower effort. Anything else (the same route, a higher tier or effort, any maximum effort, or a launch that inherits your route) needs approval first, from the person or session that assigned your work, or the user. Say why it is worth the cost.
 - **Nesting:** a subagent that starts another applies the same test against its own route, so work only gets cheaper going down. A helper given no launch tool stays a leaf.
 - **Host checks:** a host may require this section to be read before a launch, and may ask before any launch that is not cheaper, or refuse it where nobody is there to answer; follow the fix its message names.
-- **In a gate run nothing is asked:** a planning or build session, one a launcher marked or whose first message is a brief with `Gate:` and `Route:` lines, has a launch that is not cheaper refused, so do that work yourself. Review sessions start no helpers.
+- **In a gate run nothing is asked:** a planning or build session, one a launcher marked or, on Claude Code in a governed repository, one whose first message declares a gate (a `Gate:` line naming one, with a `Route:` line outside a Projects relay), has a launch that is not cheaper refused, so do that work yourself. Review sessions start no helpers.
 
 ## Raising and lowering
 

@@ -30,17 +30,28 @@ function readInput() {
 }
 
 // The gate the session's brief declares (G0, G1, G2 or DESIGN_CHALLENGE), read as the gate route
-// check reads it (toolkit-gate-route.cjs): the first prompt's `Gate:` line, with its `Route:` line
-// outside a Projects spawn relay. Desktop gate sessions a controller starts with start_session carry
-// no launcher marker, only this brief (owner pick 1A on #1466). A brief that cannot be read declares
-// nothing, so an unreadable transcript never turns a session into a gate run or out of one.
+// check reads it (toolkit-gate-route.cjs parseBrief and declaredGate): a first prompt's `Gate:` line
+// naming a gate, with any `Route:` line, or inside a Projects spawn relay the note's Gate line alone.
+// Desktop gate sessions a controller starts with start_session carry no launcher marker, only this
+// brief (owner pick 1A on #1466). A brief that cannot be read declares nothing, so an unreadable
+// transcript never turns a session into a gate run or out of one. A brief reader that cannot load is
+// a hook failure, not "no gate": it throws, and the failure path decides.
 function briefGate(input) {
   const file = typeof input?.transcript_path === 'string' ? input.transcript_path : '';
   if (!file) return null;
+  const route = require('./toolkit-gate-route.cjs');
   try {
-    const route = require('./toolkit-gate-route.cjs');
     return route.declaredGate(route.parseBrief(route.readTranscript(file, { brief: true, served: false }).brief));
   } catch { return null; }
+}
+
+// The failure path's gate: the brief's, or, when the brief reader itself cannot load, UNKNOWN in a
+// governed repository (whether this is a gate run cannot be told, and a gate run must refuse), so the
+// launch is refused there. Accepted gap: if the governance reader is broken too, it stays an ask.
+function failureGate(input) {
+  try { return briefGate(input); } catch {
+    try { return governedRepo().governedRepo(input?.cwd, process.env).governed ? 'UNKNOWN' : null; } catch { return null; }
+  }
 }
 
 // A Toolkit gate run: a session a Toolkit launcher started, which sets a launcher marker, or one
@@ -61,7 +72,7 @@ function decision(input, options = {}) {
   if (!toolName) {
     const environment = options.environment || process.env;
     if (gateRun(environment)) return UNREADABLE_DENIAL;
-    return briefGate(input) && (options.governance || governedRepo().governedRepo(input.cwd, environment)).governed ? UNREADABLE_DENIAL : {};
+    return (options.governance || governedRepo().governedRepo(input.cwd, environment)).governed && briefGate(input) ? UNREADABLE_DENIAL : {};
   }
   if (!/^(Agent|Task)$/.test(toolName)) return {};
   const taskPin = options.task_profile_sha256 || process.env.TOOLKIT_CLAUDE_TASK_PROFILE_SHA256;
@@ -120,14 +131,16 @@ const CHECK_FAILED_DENIAL = Object.freeze({ hookSpecificOutput: Object.freeze({ 
   permissionDecisionReason: 'Toolkit could not check this helper launch safely; do the work in this session.' }) });
 
 // After a decision failure, refuse only what a working hook could refuse: an Agent/Task call, or
-// one whose tool name is unreadable, in a gate run (launcher-marked or brief-declared; governance was
-// not read, so a gate brief counts even where it would not); elsewhere a subagent's call gets the plain
-// one-layer reason, since the profile that could lift it was not read, and a main-session call gets
-// Claude Code's permission prompt, since the cost check could not show the launch is cheaper.
+// one whose tool name is unreadable, in a gate run (launcher-marked or brief-declared) or where a
+// broken brief reader leaves that unknown in a governed repository (failureGate; governance is read
+// only then, so a readable gate brief counts even where it would not); elsewhere a subagent's call
+// gets the plain one-layer reason, since the profile that could lift it was not read, and a
+// main-session call gets Claude Code's permission prompt, since the cost check could not show the
+// launch is cheaper.
 function outputAfterFailure(input) {
   const toolName = String(input?.tool_name || input?.toolName || '');
   if (toolName && !/^(Agent|Task)$/.test(toolName)) return {};
-  if (gateRun(process.env, briefGate(input))) return toolName ? CHECK_FAILED_DENIAL : UNREADABLE_DENIAL;
+  if (gateRun(process.env, failureGate(input))) return toolName ? CHECK_FAILED_DENIAL : UNREADABLE_DENIAL;
   return input?.agent_id ? ONE_LAYER_DENIAL : toolName ? COULD_NOT_CHECK_ASK : {};
 }
 
