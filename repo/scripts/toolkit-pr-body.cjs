@@ -48,6 +48,7 @@ const { spawnSync } = require('node:child_process');
 const { detectPrText } = require('../../skills/secure-ci-cd/scripts/personal-data-guard.cjs');
 const { uatVerdict } = require('./toolkit-auto-merge-eligible.cjs');
 const { validateBinding, bindingEnabled } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+const { prClaims } = require('../../skills/github-program-reconciler/scripts/programme-rows.cjs');
 
 const GUARD = path.join(__dirname, '..', '..', 'skills', 'secure-ci-cd', 'scripts', 'personal-data-guard.cjs');
 const ATTRIBUTION = Object.freeze(['PDG-AI-FOOTER', 'PDG-AI-SESSION-LINK', 'PDG-AI-MARKER']);
@@ -109,9 +110,12 @@ function cleanBody(text) {
   return { body: body ? `${bare(body)}\n` : '', removed };
 }
 
-// The hand-fix problems in a cleaned body, apart from the personal-data guard's own findings.
-function lineProblems(body, { toolkit, governed = false }) {
+// The hand-fix problems in a cleaned body, apart from the personal-data guard's own findings. Where the
+// repository is governed, every task the body names with Closes or Refs, other than the programme parent
+// (`parent`), needs its one `Rows:` line (programme-rows.cjs); the rows are not looked up here.
+function lineProblems(body, { toolkit, governed = false, parent = null }) {
   const problems = [];
+  if (governed) problems.push(...prClaims(body, { parent }).problems);
   if (governed && body.length >= PR_PAGE_BUDGET) problems.push(`the body is ${body.length} characters, at or over the ${PR_PAGE_BUDGET}-character pull request page budget the programme board checks (it adds its own blocks too): trim it to the CHANGE shape`);
   const uat = uatVerdict(body);
   if (!uat.mergeable) {
@@ -151,15 +155,17 @@ function gitRoot(cwd) {
 }
 
 // Whether the programme file turns governance on, read as the programme sweep reads it (validateBinding,
-// then bindingEnabled, as loadBinding does). A missing, unreadable, invalid or switched-off file is not
-// governed, so the page budget applies only where the board checks it.
+// then bindingEnabled, as loadBinding does), and its parent issue: { governed, parent }. A missing,
+// unreadable, invalid or switched-off file is not governed, so the page budget and the rows lines apply
+// only where the board checks them.
 function programmeGoverned(root) {
   const file = path.join(root, PROGRAMME_FILE);
-  if (!fs.existsSync(file)) return false;
+  if (!fs.existsSync(file)) return { governed: false, parent: null };
   try {
     const text = fs.readFileSync(file, 'utf8');
-    return bindingEnabled(validateBinding(JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text)));
-  } catch { return false; }
+    const binding = validateBinding(JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text));
+    return bindingEnabled(binding) ? { governed: true, parent: Number.isSafeInteger(binding.parent_issue) ? binding.parent_issue : null } : { governed: false, parent: null };
+  } catch { return { governed: false, parent: null }; }
 }
 
 // Words as a plain list: "a", "a and b", "a, b and c".
@@ -221,15 +227,15 @@ function main(argv, { cwd = process.cwd(), stdout = process.stdout, stderr = pro
   const guard = guardFindings(root, title, body, guardScript);
   if (guard.code === 2) { stderr.write('The personal-data guard could not scan the title and body, so the body is not known to pass. Run it from the repository folder with a readable guard config.\n'); return 2; }
   const toolkit = fs.existsSync(path.join(root, TOOLKIT_MARKER));
-  const governed = programmeGoverned(root);
+  const { governed, parent } = programmeGoverned(root);
   const problems = [
-    ...lineProblems(body, { toolkit, governed }),
+    ...lineProblems(body, { toolkit, governed, parent }),
     ...guard.findings.map(finding => `the personal-data guard blocks ${finding} (place, class, rule): edit that line`),
     ...(guard.unread ? ['the personal-data guard blocked the title or body, but its report could not be read: run its pr mode directly to see why'] : []),
   ];
   const ok = problems.length === 0;
   const notes = toolkit ? bumpNotes(body, root) : [];
-  const checked = ['the personal-data guard', 'the UAT line rule', ...(toolkit ? ['the Bump line rule'] : []), ...(governed ? ['the page budget'] : [])];
+  const checked = ['the personal-data guard', 'the UAT line rule', ...(toolkit ? ['the Bump line rule'] : []), ...(governed ? ['the page budget', 'the rows lines'] : [])];
   if (json) {
     stdout.write(`${JSON.stringify({ ok, out, removed, problems, notes, guard_config: guard.config }, null, 2)}\n`);
   } else {

@@ -467,7 +467,7 @@ const FINDING_CODES = Object.freeze({
   OWNER_OK_CLOSE: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: the task\'s PR merged, its agent UAT PASSED, no gate is open and every DONE WHEN row is ticked, so only the owner\'s OK to close is left: put "reply ok to close" for it in your next ask to the owner and ack this finding, then close the task with its closing comment on the owner\'s OK' },
   PAGE_SHAPE: { source: 'reconcile', net: true, next_action: 'Controller: this task page lacks a fixed part (the detail names it). Write PROBLEM, FIX, IF WE SKIP, DONE WHEN rows and a `Nearest child:` line from the task\'s own words, mark what nobody wrote as `Not written yet.` and ask the owner; new tasks are filed with the file command of the reconciler' },
   POLISH_CAP: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: the polish task is full (8 rows) or over its cap (more rows, or more than one polish task open): ship it as one PR and open a fresh one, or move rows out until it is under the cap and only one polish task is open' },
-  ROWS_UNTICKED: { source: 'reconcile', net: true, next_action: 'Controller: a PR on this task merged, but none of its DONE WHEN or ROWS checkbox rows is ticked: tick each row a merged PR delivered, so the done-when read counts them' },
+  ROWS_UNTICKED: { source: 'reconcile', queue: true, next_action: 'Controller: say which rows each merged PR named here settled, in a record comment on the task that names the PR and says `Rows #<task>: <row ids>` or `Rows #<task>: none`, or edit the PR body; it resolves on the next pass' },
   CLOSED_ROWS_UNTICKED: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: this task closed as completed with a DONE WHEN or ROWS checkbox row unticked: tick each row its merged PRs delivered, tick a row moved to another task with where it went (moved to #n), or reopen the task for the rest. It resolves once every row is ticked' },
   DONE_WHEN_ROWS_MISSING: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: this open task page has no DONE WHEN checkbox rows, so the programme graph shows no Progress count for it. Plain or numbered rows: convert them with the done-when-rows command, --issue <n> --apply (dry run first, without --apply). No DONE WHEN, or no list rows: write the rows the task must meet as `- [ ]` checkboxes under a `## DONE WHEN` heading. It resolves once the page has one' },
   // One per finished gate assignment (kind = its assignment ID) whose host session is still open.
@@ -518,6 +518,9 @@ const NET_CALLOUT_HOURS = 4;
 // A task opened within this many days with no `Nearest child:` line raises PAGE_SHAPE; older
 // tasks are left alone, so turning the check on does not flag every old task at once.
 const NEAREST_WINDOW_DAYS = 7;
+// PRs merged from this day on need their rows line (the day the PR-body check shipped), so turning
+// ROWS_UNTICKED's new meaning on flags no PR merged before it.
+const ROWS_LINE_SINCE = Date.parse('2026-12-01T00:00:00Z');
 // The fixed page parts are checked for tasks opened on or after the day the check shipped, so turning
 // it on flags no old page; the one-time clean-up brings those into shape, and its last slice removes
 // this date (the #1540 plan, S7).
@@ -5845,7 +5848,8 @@ function graphPr(pr, repository) {
   const head = typeof pr.head === 'string' ? pr.head : pr.head?.sha || pr.headRefOid || pr.head_sha || null;
   return {number:pr.number, state:state === 'DRAFT' ? 'OPEN' : state, merge_sha:merged ? mergeSha : null,
     merged_at:pr.mergedAt || pr.merged_at || null, head, train:pr.train === undefined ? trainRows(pr.body) : pr.train,
-    ...(typeof pr.title === 'string' && pr.title.trim() ? { title: pr.title.trim() } : {})};
+    ...(typeof pr.title === 'string' && pr.title.trim() ? { title: pr.title.trim() } : {}),
+    ...(typeof pr.body === 'string' ? { body: pr.body } : {})};
 }
 
 function prHistory(entries) {
@@ -6388,7 +6392,9 @@ class Reconciler {
           const candidates=mergedSelection(own.filter(pr=>pr.state==='MERGED').map(pr=>({number:pr.number,merged_at:pr.merged_at})));
           // Each PR's head as read now, so an owed UAT can be matched to its PR later (notePrHeads).
           const heads=own.filter(pr=>isSha(pr.head)).map(pr=>({pr:pr.number,head:pr.head})).sort((a,b)=>a.pr-b.pr);
-          const result={complete:true,candidates,heads}; discovery.set(number,result);
+          // The merged PRs with their bodies, for the rows line check (ROWS_UNTICKED); held for this pass only.
+          const merged=own.filter(pr=>pr.state==='MERGED').map(pr=>({number:pr.number,merged_at:pr.merged_at,body:typeof pr.body==='string' ? pr.body : null}));
+          const result={complete:true,candidates,heads,merged}; discovery.set(number,result);
           // A superseded PR: the task follows a newer PR that claims it (closing links and keyword
           // references, read this pass), by the rules in replacementPr. The issue read this pass also
           // counts, so a task closed in this same pass is already finished or retired.
@@ -6609,6 +6615,45 @@ class Reconciler {
     }
   }
 
+  // ROWS_UNTICKED (work queue, INT-TK421-1427): a PR that names this task with Closes or Refs merged on
+  // or after ROWS_LINE_SINCE with no rows line for it (programme-rows.cjs), raised on the first pass that
+  // sees the merge. A record comment on the task (a record ID of the binding's prefix) that names the PR
+  // and holds a readable rows line for the task settles it, as does an edited body. Train carriers are
+  // left out (their members answer). A pass that did not read the task's PRs or comments decides
+  // nothing: its open finding is carried as it stands.
+  rowsUnticked(parent, outcome, observed, findings) {
+    const { prClaims, recordSettles } = require('./programme-rows.cjs');
+    const seen = observed.prGraph?.discovery?.get(outcome.issue);
+    const carry = () => findings.push(...openFindings(parent.attention || []).filter(entry => entry.code === 'ROWS_UNTICKED' && entry.issue === outcome.issue)
+      .map(entry => ({ code: entry.code, issue: entry.issue, detail: entry.detail })));
+    if (!seen?.complete || !Array.isArray(seen.merged)) return carry();
+    // A saved PR confirmed by number comes back without its body: read it once in the pass.
+    this.prBodies = this.prBodies || new Map();
+    const bodyOf = pr => {
+      if (typeof pr.body === 'string' && pr.body) return pr.body;
+      if (!this.prBodies.has(pr.number)) {
+        let body = null;
+        try {
+          const response = this.reader.transport.request('GET', `repos/${this.binding.repository}/pulls/${pr.number}`);
+          if (response.status === 200) body = String(response.json?.body || '');
+        } catch (error) { if (STOPS_PASS.has(error.code)) throw error; }
+        this.prBodies.set(pr.number, body);
+      }
+      return this.prBodies.get(pr.number);
+    };
+    const due = seen.merged.filter(pr => Date.parse(pr.merged_at || '') >= ROWS_LINE_SINCE).map(pr => ({ ...pr, body: bodyOf(pr) }));
+    if (due.some(pr => pr.body === null)) return carry();
+    const unlined = due.filter(pr => { const { tasks, claims } = prClaims(pr.body, { parent: parent.parent_issue }); return tasks.includes(outcome.issue) && !claims.has(outcome.issue); });
+    if (!unlined.length) return undefined;
+    const comments = observed.comments.get(outcome.issue);
+    if (!comments) return carry();
+    const { entriesFromComments } = require('./decision-history.cjs');
+    const records = entriesFromComments(outcome.issue, comments, { repo: this.binding.repository, prefix: this.binding.record_prefix }).entries.filter(entry => entry.record);
+    const open = unlined.filter(pr => !records.some(entry => recordSettles(entry.text, { task: outcome.issue, pr: pr.number })));
+    if (open.length) findings.push({ code: 'ROWS_UNTICKED', issue: outcome.issue, detail: `merged PR ${open.map(pr => `#${pr.number}`).join(', ')} names this task with no rows line` });
+    return undefined;
+  }
+
   // Blocked tasks are rechecked on every pass (INT-TK421-1425). For each NOW · BLOCKED task that lists
   // blockers (programme-blockers.cjs clauses): UNBLOCKED (work queue) when every entry is readable and
   // met, so the controller resumes it in the next free lane; BLOCKED_RECHECK (net, acked for at most a
@@ -6715,11 +6760,8 @@ class Reconciler {
         const several = polish.length > 1 ? `${polish.length} polish tasks open (${polish.map(row => `#${row.outcome.issue}`).join(', ')})` : null;
         if (state || several) findings.push({ code: 'POLISH_CAP', issue: outcome.issue, detail: [state ? `${state}: ${count} rows (${under}), cap ${rows.POLISH_CAP}` : null, several].filter(Boolean).join('; ') });
       }
-      const merged = [...new Set([doc?.pr, ...(doc?.prs || [])].filter(pr => pr?.state === 'MERGED' && isInt(pr.number, 1)).map(pr => pr.number))];
+      this.rowsUnticked(parent, outcome, observed, findings);
       const ticks = rows.rowTicks(body);
-      if (merged.length && !ticks.ticked && ticks.unticked) {
-        findings.push({ code: 'ROWS_UNTICKED', issue: outcome.issue, detail: `PR ${merged.map(number => `#${number}`).join(', ')} merged, but none of its ${ticks.unticked} DONE WHEN or ROWS checkbox row(s) is ticked` });
-      }
       if (!ticks.done_when.total) {
         const read = rows.doneWhenRows(body);
         findings.push({ code: 'DONE_WHEN_ROWS_MISSING', issue: outcome.issue, detail: !read.heading ? 'the page has no DONE WHEN section'

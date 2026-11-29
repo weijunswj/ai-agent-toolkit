@@ -1,0 +1,123 @@
+'use strict';
+
+// The `Rows:` line (INT-TK421-1427, the #1540 plan 5.1): a PR names the DONE WHEN rows it settles; a PR
+// that merges naming a task with no such line raises ROWS_UNTICKED on the pass that sees the merge,
+// until a record comment on the task settles it. The reader is default-deny. Driven through the real
+// reconcile pass on the in-memory GitHub.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const ROOT = process.env.A2A_SOURCE_ROOT || path.resolve(__dirname, '../..');
+const state = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-state.cjs'));
+const cli = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme.cjs'));
+const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
+const hostile = require('./support/hostile-inputs.cjs');
+const holder = { session: 'fixture-controller', prefix: 'TEST-' };
+const SHA = 'a'.repeat(40);
+const HOUR = 3600 * 1000;
+const epoch = Date.parse('2026-12-02T00:00:00Z');
+const temps = [];
+test.after(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true }); });
+const rows = () => require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-rows.cjs'));
+const PAGE = '# TASK\n\n## DONE WHEN\n\n- [x] Row one\n- [ ] Row two\n';
+
+// Task #2 (started) with merged PRs: `prs` is [{ number, body, mergedAt }].
+function fixture(prs) {
+  const github = new FakeGitHub({ repository: 'example.test/app', store: 'example.test/store' });
+  const binding = { schema: state.SCHEMA.binding, repository: github.repository, parent_issue: 1, record_prefix: 'TEST-', writer_prefix: 'TEST-',
+    store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, required_checks: ['validate'] };
+  const outcomes = [{ issue: 2, label: 'Task 2', class: 'COMMITTED', parent: 1, order: 1 }];
+  github.addIssue(1);
+  github.addIssue(2, { parent: 1, body: PAGE, createdAt: '2026-11-20T00:00:00Z' });
+  let now = epoch;
+  const clock = () => new Date(now).toISOString();
+  const store = new state.StateStore({ transport: github, store: binding.store, now: clock });
+  store.write('parent', 1, state.claimDocument(state.newParent({ repository: binding.repository, parentIssue: 1, outcomes }), holder, {}), { sha: null, previous: null });
+  const doc = state.newChild({ repository: binding.repository, outcome: outcomes[0] });
+  doc.lifecycle = 'ACTIVE';
+  store.write('child', 2, doc, { sha: null, previous: null });
+  for (const pr of prs) github.addPr(pr.number, { head: SHA, body: pr.body, merged: true, mergedAt: pr.mergedAt || new Date(epoch - HOUR).toISOString() });
+  const pass = () => new state.Reconciler({ store, binding, writer: state.refreshWriter(store.read('parent', 1).doc), refreshFacts: true,
+    reader: new state.ProgrammeGraphReader({ transport: github, repository: binding.repository }),
+    mutator: new state.GitHubMutator({ transport: github, repository: binding.repository }), toolkitVersion: '3.55.1', now: clock }).run({ apply: true });
+  const open = () => state.openFindings(store.read('parent', 1).doc.attention || []).filter(entry => entry.code === 'ROWS_UNTICKED').map(entry => entry.issue);
+  return { github, binding, store, pass, open, clock, time: ms => { now = ms; } };
+}
+
+test('red-first: a merged PR that names the task with no rows line raises ROWS_UNTICKED on the pass that sees the merge, though a row is ticked', () => {
+  const f = fixture([{ number: 22, body: 'Refs #2' }]);
+  const report = f.pass();
+  assert.deepEqual(f.open(), [2]);
+  assert.match(report.findings.find(entry => entry.code === 'ROWS_UNTICKED').detail, /^merged PR #22 names this task with no rows line$/);
+  assert.equal(state.FINDING_CODES.ROWS_UNTICKED.queue, true, 'a work-queue finding, raised at once');
+});
+
+test('a rows line, Rows: none, or a PR merged before the line was asked for raises nothing', () => {
+  for (const prs of [[{ number: 22, body: 'Rows: 2\nRefs #2' }], [{ number: 22, body: 'Rows: none\nCloses #2' }],
+    [{ number: 22, body: 'Refs #2', mergedAt: '2026-11-29T00:00:00Z' }], [{ number: 22, body: 'Rows #2: 1 (part)\nRows #9: none\nRefs #2, #9' }]]) {
+    const f = fixture(prs);
+    f.pass();
+    assert.deepEqual(f.open(), [], JSON.stringify(prs));
+  }
+});
+
+test('a record comment that names the PR and says which rows it settled resolves the finding on the next pass', () => {
+  const f = fixture([{ number: 22, body: 'Refs #2' }, { number: 23, body: 'Refs #2' }]);
+  f.pass();
+  assert.deepEqual(f.open(), [2]);
+  f.github.addComment(2, { body: 'TEST-50 GATE-RECORD: PR #22 settled no row\n\nRows #2: none\n', createdAt: new Date(epoch + HOUR).toISOString() });
+  f.time(epoch + 2 * HOUR);
+  const report = f.pass();
+  assert.match(report.findings.find(entry => entry.code === 'ROWS_UNTICKED').detail, /^merged PR #23 names/, 'only the unsettled PR is left');
+  f.github.addComment(2, { body: 'TEST-51 GATE-RECORD: PR #23 finished row two\n\nRows: 2\n', createdAt: new Date(epoch + 3 * HOUR).toISOString() });
+  f.time(epoch + 4 * HOUR);
+  f.pass();
+  assert.deepEqual(f.open(), []);
+});
+
+test('a comment without a record ID, or one that names another PR, settles nothing', () => {
+  const f = fixture([{ number: 22, body: 'Refs #2' }]);
+  f.github.addComment(2, { body: 'PR #22 settled nothing.\n\nRows #2: none\n', createdAt: new Date(epoch + HOUR).toISOString() });
+  f.github.addComment(2, { body: 'TEST-52 GATE-RECORD: PR #221 settled nothing\n\nRows #2: none\n', createdAt: new Date(epoch + HOUR).toISOString() });
+  f.time(epoch + 2 * HOUR);
+  f.pass();
+  assert.deepEqual(f.open(), [2]);
+});
+
+test('status --turn-end lists an open ROWS_UNTICKED until it is answered', () => {
+  const f = fixture([{ number: 22, body: 'Refs #2' }]);
+  f.pass();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rows-turn-end-')); temps.push(dir);
+  let out = '';
+  const deps = { transport: f.github, binding: f.binding, originUrl: 'https://github.com/example.test/app.git', repoRoot: dir, toolkitVersion: '3.55.1',
+    lockFile: path.join(dir, 'pass.lock'), attentionDir: path.join(dir, 'attention'), stateCheckpointDir: path.join(dir, 'checkpoints'), environment: {}, now: f.clock, stdout: { write: text => { out += text; } } };
+  assert.equal(cli.main(['status', '--turn-end'], deps), 0);
+  assert.match(out, /^Open findings to answer: ROWS_UNTICKED #2$/m);
+});
+
+test('the reader: every form it takes, record-only kinds only on records, and nothing else', () => {
+  const { parseRowsLine } = rows();
+  assert.deepEqual(parseRowsLine('Rows: 5, 6 (part), 7 (undo)'), { task: null, none: false, items: [{ id: 5, kind: 'done' }, { id: 6, kind: 'part' }, { id: 7, kind: 'undo' }] });
+  assert.deepEqual(parseRowsLine('Rows #1599: none'), { task: 1599, none: true, items: [] });
+  assert.deepEqual(parseRowsLine('Rows #1599: 7 (moved #1256), 8 (dropped)', { record: true }), { task: 1599, none: false, items: [{ id: 7, kind: 'moved', to: 1256 }, { id: 8, kind: 'dropped' }] });
+  for (const line of ['Rows: 7 (moved #1256)', 'Rows: 8 (dropped)']) assert.equal(parseRowsLine(line), null, `${line} only in a record`);
+  const near = ['rows: 5', 'Rows 5', 'Rows:5', 'Rows: 05', 'Rows: 0', 'Rows: 100', 'Rows: 5,6', 'Rows: 5, 5', 'Rows: 5 (Part)', 'Rows: none, 5', 'Rows: ', 'Rows #0: 5', 'Rows # 5: 1',
+    'Rows: five', 'Rows: 5.', `Rows: 5${String.fromCodePoint(0x200b)}`, `Rows: ${String.fromCodePoint(0xff15)}`, 'Rows: 5 (moved #0)', 'Rows: 5\nRows: 6', null];
+  for (const line of near) assert.equal(parseRowsLine(line, { record: true }), null, JSON.stringify(line));
+  hostile.expectDefaultDeny(assert, text => parseRowsLine(text, { record: true }) !== null, hostile.cases(hostile.FAMILIES, ['text']));
+  hostile.expectDefaultDeny(assert, text => rows().prClaims(`${text}\nRefs #2`, { parent: 1 }).claims.size > 0,
+    hostile.variants('Refs #2\n- Rows: 2').map(variant => ({ ...variant, family: 'line-breaks' })));
+});
+
+test('a G2 verdict comment with its Rows line on the third line still reads as the verdict, and its carry line too', () => {
+  const g2 = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/g2-verdict.cjs'));
+  const carry = require(path.join(ROOT, 'repo/scripts/toolkit-review-carry.cjs'));
+  const route = 'Route: host-verified opus-5.5/high pin=owner-claude/REVIEW';
+  const comment = body => ({ author_association: 'OWNER', created_at: '2026-12-02T00:00:00Z', body });
+  const pass = g2.verdictFor([comment(`Toolkit-G2: PASS ${SHA} tier=RISKY\n${route}\nRows: 5, 6\n---\nevidence/g2/REPORT.md`)], SHA, { carryFloor: carry.carryFloor });
+  assert.deepEqual([pass.verdict, pass.tier, pass.route], ['PASS', 'RISKY', route]);
+  const fail = g2.verdictFor([comment(`Toolkit-G2: FAIL ${SHA} tier=RISKY\n${route}\nRows: none\nCarry: body-only uat=NOT_REQUIRED\n---\nreport`)], SHA, { carryFloor: carry.carryFloor });
+  assert.equal(fail.carry, 'NOT_REQUIRED');
+});
