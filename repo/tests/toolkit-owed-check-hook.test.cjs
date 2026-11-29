@@ -795,7 +795,8 @@ const installed = (fx, version) => { fx.deps.installedVersion = () => version; r
 const ownerFx = (t, version = '3.213.4') => installed(fixture(t).controller().writeTranscript().desktop(), version);
 // A plain file where the check's memory folder goes (in the fixture's own temp home), as O-14 does.
 const noMemory = fx => { const folder = path.join(fx.home, '.ai-agent-toolkit', 'user-state'); fs.mkdirSync(folder, { recursive: true }); fs.writeFileSync(path.join(folder, 'owed-check'), 'not a folder'); };
-const escape = text => text.replace(/[.()#]/g, '\\$&');
+// The owner's line is compared as text: the last line of the message, right after the note.
+const endsWithLine = (message, note) => { const lines = message.split('\n'); assert.equal(lines.at(-1), LINE); assert.match(lines.at(-2), note); };
 
 // The closure matrix of the G0 plan, one row each: chat and cache, step state, the expected result of
 // each turn end in order.
@@ -846,7 +847,7 @@ const OWNER_MATRIX = [
     r => { assert.equal(r.outcome, 'BLOCK'); assert.match(r.output.reason, /in a chat the owner did not start it cannot, so name each in every message to the owner/); },
     r => assert.deepEqual(r, { outcome: 'SHOWN', output: null })]],
   ['H12 no memory file: the note and the owner line, never a stop', fx => { owners(fx, [UAT_STEP]); noMemory(fx); }, [
-    r => { assert.equal(r.outcome, 'NO_MEMORY'); assert.equal(r.output.decision, undefined); assert.match(r.output.systemMessage, new RegExp(`could not be saved[^\\n]*\\n${escape(LINE)}$`)); }]],
+    r => { assert.equal(r.outcome, 'NO_MEMORY'); assert.equal(r.output.decision, undefined); endsWithLine(r.output.systemMessage, /could not be saved/); }]],
   ['H15 no scheduler is read: with the Projects tasks paused the line still shows', fx => { owners(fx, [UAT_STEP]); fx.deps.env = { ...fx.deps.env, TOOLKIT_PROJECTS_TASKS: 'paused' }; fx.run(); }, [
     r => assert.equal(r.output.systemMessage, LINE)]],
   ['H16 more than twelve runnable steps: twelve lines and how many more', fx => {
