@@ -1143,8 +1143,10 @@ const commands = {
     // The page's blocks as they are now, laid out around the new text.
     const generated = layout.TASK_PAGE_BLOCKS.map(name => [name, state.findStateBlock(page.body, name).block?.body]).filter(([, body]) => body);
     const rows = context.store.read('child', args.issue).doc?.private?.rows;
+    // The blocks carry the Toolkit version that drew them; without it, nothing is written (as for the sweep).
+    if (!context.version) throw new ProgrammeError('TOOLKIT_VERSION_UNKNOWN', `The Toolkit version could not be read, so #${args.issue} was not shaped. Nothing was written.`);
     let body;
-    try { body = layout.layoutTaskPage(text, generated, context.version || '0.0.0', { rowsTaken: rows?.taken ?? null }).body; }
+    try { body = layout.layoutTaskPage(text, generated, context.version, { rowsTaken: rows?.taken ?? null }).body; }
     catch (error) { if (error.code !== 'PAGE_LAYOUT_HELD') throw error; throw refuse(`the text cannot be laid out: ${error.reason}`); }
     const missing = shape.shapeProblems(body);
     const open = missing.filter(problem => !/is not written yet$/.test(problem));
