@@ -242,6 +242,10 @@ const agentsAfterAnswer = () => 'Agents: this line is for you alone. Show the ow
 // asked about: an agent that found them running asked its own merge question (28 November 2026).
 const agentsAfterTurnOn = number => `Agents: this line is for you alone. Show the owner the lines above exactly as printed, leaving out this line. Then, in this same turn: wait for the checks of pull request #${number} in one wait, in the background where your app has one (gh pr checks ${number} --watch --interval 30), and ask the owner nothing meanwhile. When they pass, merge it with gh pr merge ${number} --merge and do what Toolkit's merge hold says: the owner approves the merge there, never you. After it has merged, run node "${script()}" setup and show its output as printed: it reads the merge back and runs step 5. Only if a check fails, the merge is refused for a reason other than Toolkit's merge card, or the owner does not approve, tell them in one line and stop. Never merge any other way, and never run a command shown to the owner.`;
 
+// After the turn-off pull request was opened (toolkit-governance-turnoff.cjs): its checks, its merge
+// through the merge hold, then the App step.
+const agentsAfterTurnOff = number => `Agents: this line is for you alone. Show the owner the lines above exactly as printed, leaving out this line. Then, in this same turn: wait for the checks of pull request #${number} in one wait, in the background where your app has one (gh pr checks ${number} --watch --interval 30), and ask the owner nothing meanwhile. When they pass, merge it with gh pr merge ${number} --merge and do what Toolkit's merge hold says: the owner approves the merge there, never you. After it has merged, run node "${script()}" off and show its output as printed: it reads the merge back and shows step 2. Only if a check fails, the merge is refused for a reason other than Toolkit's merge card, or the owner does not approve, tell them in one line and stop. Never merge any other way, and never run a command shown to the owner.`;
+
 // Under a setup step (toolkit-governance-journey.cjs).
 const agentsJourney = () => 'Agents: this line is for you alone. Put the step above in your closing message as printed, leaving out this line, and end your turn; how its question shows (text, a card or the end-of-turn box) is the app\'s choice. The reply, typed or tapped, comes back to you with a one-use ticket: send it as that ticket says. Never answer for them, and never show the step again after they reply.';
 
@@ -454,5 +458,5 @@ function bankTicketCommand(text, sessionId, tickets) {
 
 module.exports = Object.freeze({
   APP_NAMES, BANK_HOST, TICKETS_BASENAME, BankTickets, governanceBankSpecs, bankReference, shownParts, changedParts,
-  agentsAfterAnswer, agentsAfterTurnOn, agentsJourney, agentsSummary, bankTicketContext, bankTicketCommand,
+  agentsAfterAnswer, agentsAfterTurnOff, agentsAfterTurnOn, agentsJourney, agentsSummary, bankTicketContext, bankTicketCommand,
 });

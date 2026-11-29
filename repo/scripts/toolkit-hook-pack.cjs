@@ -58,7 +58,7 @@ const POSTCONDITIONS = Object.freeze(['no-local-decision-write']);
 // The session id every row's hook calls carry (unless the payload sets one).
 const HOOK_SESSION_ID = 'hook-pack';
 const HOST_SESSIONS = Object.freeze(['matching', 'mismatching', 'empty']);
-const ROW_KEYS = new Set(['id', 'source', 'kind', 'hosts', 'event', 'payload', 'fixture', 'fault', 'expect', 'expect_by_host', 'status', 'known_bad_on', 'lane', 'added', 'issue', 'note', 'steps', 'host_session', 'postcondition']);
+const ROW_KEYS = new Set(['id', 'source', 'kind', 'hosts', 'event', 'payload', 'fixture', 'fault', 'expect', 'expect_by_host', 'status', 'known_bad_on', 'lane', 'added', 'issue', 'note', 'steps', 'host_session', 'postcondition', 'fixture_may_write']);
 const ID = /^[A-Z][A-Za-z0-9._-]*$/;
 // The plugin content the hooks can reach: both host manifests, the scripts and contracts, and the
 // skill scripts the hook modules load.
@@ -116,6 +116,9 @@ function rowErrors(row) {
   }
   if (!STATUSES.includes(row.status)) errors.push(`status must be ${STATUSES.join(' or ')}`);
   if (row.postcondition !== undefined && !POSTCONDITIONS.includes(row.postcondition)) errors.push('unknown postcondition');
+  // The files a row's hooks are meant to write in the fixture: only Toolkit's own files in the clone's git
+  // folder (a clone's own governance no); any other change to the fixture is still a problem.
+  if (row.fixture_may_write !== undefined && (!Array.isArray(row.fixture_may_write) || !row.fixture_may_write.length || row.fixture_may_write.some(name => typeof name !== 'string' || !/^\.git\/toolkit\/[a-z0-9][a-z0-9.-]*$/.test(name)))) errors.push('fixture_may_write lists only files under .git/toolkit/');
   if (row.status === 'known-bad') {
     if (typeof row.lane !== 'string' || !row.lane.trim()) errors.push('a known-bad row names the lane that fixes it');
     if (typeof row.added !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(row.added)) errors.push('a known-bad row gives the date it was added (YYYY-MM-DD)');
@@ -941,7 +944,11 @@ async function runRow(row, hosts, { roots, scratch }) {
   const results = [];
   try {
     for (const [index, host] of hosts.entries()) {
-      if (index) { fs.rmSync(fixture.home, { recursive: true, force: true }); fs.cpSync(pristine, fixture.home, { recursive: true }); }
+      if (index) {
+        fs.rmSync(fixture.home, { recursive: true, force: true }); fs.cpSync(pristine, fixture.home, { recursive: true });
+        // What the last host's hooks were meant to write in the fixture goes too, so each host starts the same.
+        for (const name of row.fixture_may_write || []) fs.rmSync(path.join(fixture.work, ...name.split('/')), { force: true });
+      }
       let observed;
       try { observed = await runOnHost(row, host, fixture, roots); } catch (error) { observed = { decision: 'error', problems: [`the runner failed: ${error.message}`], failed: [] }; }
       results.push({ host, observed });
@@ -988,7 +995,9 @@ async function runOnHost(row, host, fixture, roots) {
   const problems = [];
   if (row.postcondition === 'no-local-decision-write' && (fs.existsSync(decisionFile) ? fs.readFileSync(decisionFile, 'utf8') : null) !== oldDecision) problems.push('a local governance decision was written');
   const after = fixture.snapshot();
-  const changedFiles = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(file => before[file] !== after[file]);
+  const meant = (row.fixture_may_write || []).map(name => `work/${name}`);
+  const isMeant = file => meant.some(name => name === file || name.startsWith(`${file}/`));
+  const changedFiles = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(file => before[file] !== after[file] && !isMeant(file));
   if (changedFiles.length) problems.push(`a fixture file changed: ${changedFiles.join(', ')}`);
   if (!hooks.length) problems.push(`no ${host} hook matches this call`);
   return { ...combineDecisions(decisions), context: contexts.join('\n'), problems };

@@ -15,11 +15,18 @@
 // marker in any Task Scheduler folder (not only the folders this computer has on record), lists what
 // it would remove, and removes exactly that list after the owner's OK.
 //
-//   plan    read-only. Prints the list and a plan code that stands for exactly that list.
-//   apply   needs --confirm <plan code> from the plan the owner was shown. A list that changed since
-//           then gives a different code, and nothing is removed.
+//   plan      read-only. Prints the list and a plan code that stands for exactly that list, and the
+//             repositories this computer knows to have governance on (read again on GitHub), with the
+//             owner's question whether to turn governance off there first.
+//   turn-off  --repo <owner/name> --confirm <plan code>: the same turn-off as `toolkit governance off`
+//             (toolkit-governance-turnoff.cjs), for one repository the plan listed, after the owner
+//             chose it; its pull request merges only through Toolkit's merge card.
+//   apply     needs --confirm <plan code> from the plan the owner was shown. A list that changed since
+//             then gives a different code, and nothing is removed. --turn-off names the repositories
+//             the owner chose; apply holds while any of them still reads on.
 //
-// It never touches a repository, the env store or any key, or anything the owner made. App settings
+// It never touches a repository except a turn-off the owner chose, nor the env store or any key, nor
+// anything the owner made (a clone's own governance "no" in its git folder included). App settings
 // change only where Toolkit recorded its own value: Codex's project_doc_max_bytes line and helper
 // limit block in config.toml, and Claude Code's subagent limit in settings.json (backups first). Claude
 // Code's own settings that setup turned on (attribution, session messages, model switching, reading
@@ -51,7 +58,9 @@ const { HOST_LABELS } = require('./agent-host-markers.cjs');
 
 const SCHEMA = 'toolkit.remove-plan.v1';
 const USAGE = 'Usage: node repo/scripts/toolkit-remove.cjs plan --app codex|claude-code|all [--include <task id>,...] [--full] [--json]\n'
-  + '       node repo/scripts/toolkit-remove.cjs apply --confirm <plan code> --app codex|claude-code|all [--include <task id>,...] [--json]';
+  + '       node repo/scripts/toolkit-remove.cjs turn-off --repo <owner/name> --confirm <plan code> --app codex|claude-code|all [--include <task id>,...]\n'
+  + '       node repo/scripts/toolkit-remove.cjs apply --confirm <plan code> --app codex|claude-code|all [--include <task id>,...] [--turn-off <owner/name>,...] [--json]';
+const REPOSITORY = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
 const NEEDS_APP = 'remove needs --app: ask the owner first whether to remove Toolkit from only this app (--app codex or --app claude-code) or from every app (--app all). Nothing was planned or removed.';
 const APPS = Object.freeze(['codex', 'claude-code', 'all']);
 // The global rules file each app reads; Antigravity's is shared.
@@ -427,7 +436,16 @@ function describePlan(plan, { full = false } = {}) {
   if (plan.nothing) lines.push("Nothing of Toolkit's is left to remove.", '');
   if (removed.length) lines.push('**Removed**', ...removed, '');
   if (kept.length) lines.push('**Kept**', ...kept, '');
-  lines.push('**Never touched**', NEVER_TOUCHED);
+  const governed = (plan.governance || []).filter(entry => entry.state === 'on').map(entry => entry.repository);
+  const unchecked = (plan.governance || []).filter(entry => entry.state !== 'on').map(entry => entry.repository);
+  if (governed.length || unchecked.length) {
+    lines.push('**Governance**');
+    if (governed.length) lines.push(bullet('On', `${listOf(governed)}. Removing Toolkit leaves ${governed.length === 1 ? 'it' : 'each'} as it is, unless you turn governance off first: one pull request each for you to merge`));
+    if (unchecked.length) lines.push(bullet('Not checked', `${listOf(unchecked)} (GitHub could not be read just now)`));
+    if (governed.length) lines.push(`Turn governance off first? A. Turn off all, B. Choose which, C. Keep all on.`);
+    lines.push('');
+  }
+  lines.push('**Never touched**', governed.length ? NEVER_TOUCHED.replace('Your repositories,', 'Your repositories (unless you turn governance off above),') : NEVER_TOUCHED);
   lines.push(...ownerCommands(plan));
   if (!plan.nothing) lines.push('', 'Nothing changes until you say yes.');
   lines.push('', AGENT_LINE, ...agentPlanSteps(plan, { folded }));
@@ -455,6 +473,8 @@ function uninstallSteps(hosts) {
 function agentPlanSteps(plan, { folded }) {
   const app = `--app ${plan.app}${plan.include.length ? ` --include ${plan.include.join(',')}` : ''}`;
   const steps = [];
+  const governed = (plan.governance || []).filter(entry => entry.state === 'on');
+  if (governed.length) steps.push(`- Governance: ask the owner the Turn governance off first? question as its own question, with its three answers. For Turn off all, or each repository they choose, run turn-off --repo <owner/name> ${app} --confirm ${plan.code} and follow its agent steps; then add --turn-off with those repositories (comma-separated) to apply below. For Keep all on, turn nothing off.`);
   if (plan.plugins?.length) steps.push("- After the owner's yes, first:", ...uninstallSteps(plan.plugins).map(line => `  ${line}`));
   if (!plan.nothing) steps.push(`- Then run apply ${app} --confirm ${plan.code}. A list that changed gets a new code and removes nothing: run plan again and ask again.`);
   if (folded) steps.push(`- The full lists, when the owner asks: run plan ${app} --full.`);
@@ -511,6 +531,7 @@ function describeResult(result) {
   if (account) next.push(bullet('The Claude app', 'it still runs Toolkit from your claude.ai account until you remove it there (the step is above)'));
   if (!result.plugins?.length && !result.folder_kept) next.push(bullet('New session', 'start a new session in each app so nothing of Toolkit stays loaded'));
   if (!result.ok) next.push(bullet('Some steps failed', 'nothing else was changed; say `remove toolkit` again to see what is left'));
+  for (const name of result.turned_off || []) removed.push(bullet('Governance', `${name}: turned off, its turn-off pull request merged`));
   // A folder that waits for a plugin is still to remove, so nothing-left is not true then.
   const nothing = !removed.length && !failed.length && !result.folder_kept;
   const title = !result.ok ? '**Toolkit removal: some steps failed**' : result.folder_kept ? '**Toolkit removal: the Toolkit folder stays for now**' : '**Toolkit removal done**';
@@ -519,6 +540,8 @@ function describeResult(result) {
   if (removed.length) lines.push('**Removed**', ...removed, '');
   if (failed.length) lines.push('**Failed**', ...failed, '');
   kept.push(...sharedKeptLine(result.app, result.kept_for, result.shared_parts));
+  // One line per governed repository left on as it is (those turned off are under Removed).
+  for (const entry of (result.governance || []).filter(item => item.state === 'on')) kept.push(bullet('Governance', `${entry.repository}: stays on; its files and checks stay, only this computer's Toolkit went`));
   if (kept.length) lines.push('**Kept**', ...kept, '');
   lines.push('**Never touched**', NEVER_TOUCHED, '', '**Next**', ...next);
   const agent = [];
@@ -533,19 +556,41 @@ function describeResult(result) {
 
 function parseArgs(argv) {
   const [command, ...rest] = argv;
-  if (!['plan', 'apply'].includes(command)) throw new RemovalError(USAGE);
-  const args = { command, include: [], confirm: null, json: false, full: false, app: null };
+  if (!['plan', 'apply', 'turn-off'].includes(command)) throw new RemovalError(USAGE);
+  const args = { command, include: [], confirm: null, json: false, full: false, app: null, repo: null, turnOff: [] };
   for (let i = 0; i < rest.length; i += 1) {
     if (rest[i] === '--json') args.json = true;
     else if (rest[i] === '--full' && command === 'plan') args.full = true;
     else if (rest[i] === '--app' && rest[i + 1] && APPS.includes(rest[i + 1]) && !args.app) args.app = rest[++i];
     else if (rest[i] === '--include' && rest[i + 1]) args.include.push(...rest[++i].split(',').filter(Boolean));
-    else if (rest[i] === '--confirm' && rest[i + 1] && command === 'apply') args.confirm = rest[++i];
+    else if (rest[i] === '--confirm' && rest[i + 1] && command !== 'plan') args.confirm = rest[++i];
+    else if (rest[i] === '--repo' && rest[i + 1] && command === 'turn-off' && !args.repo) args.repo = rest[++i];
+    else if (rest[i] === '--turn-off' && rest[i + 1] && command === 'apply') args.turnOff.push(...rest[++i].split(',').filter(Boolean));
     else throw new RemovalError(USAGE);
   }
-  if (command === 'apply' && !/^[a-f0-9]{64}$/.test(args.confirm || '')) throw new RemovalError('apply needs --confirm <plan code> from the plan the owner was shown.');
+  if (command !== 'plan' && !/^[a-f0-9]{64}$/.test(args.confirm || '')) throw new RemovalError(`${command} needs --confirm <plan code> from the plan the owner was shown.`);
+  if (command === 'turn-off' && !REPOSITORY.test(args.repo || '')) throw new RemovalError('turn-off needs --repo owner/name, a repository the plan listed as governed.');
+  if (args.turnOff.some(name => !REPOSITORY.test(name))) throw new RemovalError('--turn-off takes owner/name repositories from the plan.');
   if (!args.app) throw new RemovalError(NEEDS_APP);
   return args;
+}
+
+// `turn-off`: one repository the plan the owner saw listed as governed, turned off the same way
+// `toolkit governance off` does (toolkit-governance-turnoff.cjs turnOffByName), its own merge card next.
+function turnOffOne(removal, args, governed, { log, deps, turnoff }) {
+  const plan = removal.plan();
+  if (args.confirm !== plan.code) throw new RemovalError('The list is not the one that was confirmed (it changed, or no plan code was given), so nothing was turned off. Run plan again and show the owner the new list.');
+  if (!governed.some(entry => entry.repository === args.repo && entry.state === 'on')) throw new RemovalError(`${args.repo} does not read as governed now, so nothing was turned off. Run plan again and show the owner the new list.`);
+  const transport = deps.transport || new (require('./toolkit-governance-proposal.cjs').GitHubProposalTransport)();
+  const result = turnoff.turnOffByName(args.repo, { transport, rulesets: deps.rulesets || turnoff.ghRulesets });
+  if (!result.ok) {
+    log(`Stopped: ${result.reason}. Fix: check that this account administers ${args.repo}, then run the same step again.`);
+    return 1;
+  }
+  for (const line of [`**Turn off governance for ${args.repo}**`, turnoff.runningLine(result.pr.url), ...turnoff.keptLines(result.kept), '', AGENT_LINE,
+    `- Wait for the checks of ${result.pr.url} in one background wait, then merge it with gh pr merge ${result.pr.number} --repo ${args.repo} --merge and do what Toolkit's merge hold says: the owner approves the merge there, never you. Ask nothing else meanwhile.`,
+    `- Once every chosen turn-off has merged, run apply with --turn-off and the same repositories; it holds while any still reads on.`]) log(line);
+  return 0;
 }
 
 // The rules owner for the given harnesses, kept to the ones setup manages; null means all of those.
@@ -569,7 +614,24 @@ function main(argv = process.argv.slice(2), deps = {}) {
       rules: deps.rules !== undefined ? deps.rules : defaultRules(environment),
       parts: deps.parts !== undefined ? deps.parts : parts.defaultParts({ environment, home }),
       plugins: deps.plugins !== undefined ? deps.plugins : () => parts.pluginState({ environment, home }) });
-    const output = args.command === 'plan' ? removal.plan() : removal.apply(args.confirm);
+    // The repositories whose governance is on that this computer knows of, read again on GitHub. They are
+    // not in the plan code: a turn-off between plan and apply changes them, and each step reads them live.
+    const turnoff = require('./toolkit-governance-turnoff.cjs');
+    // Read from the same home this removal removes from (another home only in an isolated test fixture).
+    const registryOptions = home === os.homedir() ? {} : { userHome: home, testOnly: true };
+    const governed = () => (deps.governed ? deps.governed() : turnoff.governedRepositories({ registryOptions }));
+    if (args.command === 'turn-off') return turnOffOne(removal, args, governed(), { log, deps, turnoff });
+    if (args.command === 'apply') {
+      // A chosen turn-off holds the removal until its pull request merged and the repository reads off.
+      const still = args.turnOff.filter(name => (deps.programmeFileState || turnoff.programmeFileState)(name) !== 'off');
+      if (still.length) {
+        removal.plan();
+        const held = { ok: false, held: still };
+        for (const line of args.json ? [JSON.stringify(held, null, 2)] : [`Held: governance still reads on for ${listOf(still)}, so nothing was removed. Merge ${still.length === 1 ? 'its' : 'each'} turn-off pull request first, then run apply again.`]) log(line);
+        return 1;
+      }
+    }
+    const output = args.command === 'plan' ? { ...removal.plan(), governance: governed() } : { ...removal.apply(args.confirm), governance: governed().filter(entry => !args.turnOff.includes(entry.repository)), turned_off: args.turnOff };
     for (const line of args.json ? [JSON.stringify(output, null, 2)] : args.command === 'plan' ? describePlan(output, { full: args.full }) : describeResult(output)) log(line);
     return args.command === 'apply' && !output.ok ? 1 : 0;
   } catch (error) {

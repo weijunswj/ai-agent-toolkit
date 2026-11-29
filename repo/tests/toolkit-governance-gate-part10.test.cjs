@@ -40,9 +40,9 @@ test('H-09: a damaged legacy file and a leftover in the retired held-messages pl
   fs.mkdirSync(path.join(ctx.heldPath, 'kept'), { recursive: true });
   const fresh = hold(ctx).decide({ cwd: repo, prompt: 'go', sessionId: 's1' });
   assert.ok(asksIn(fresh));
-  assert.match(hold(ctx).decide({ cwd: repo, prompt: 'toolkit governance disable', sessionId: 's1' }).context, /no is pending/);
+  assert.match(hold(ctx).decide({ cwd: repo, prompt: 'toolkit governance disable', sessionId: 's1' }).context, /kept in this copy of the repository only|DISABLED for this repository/);
   assert.deepEqual(fs.readdirSync(ctx.heldPath), ['kept']);
-  assert.equal(stateOf(ctx, repo).state, 'UNDECIDED');
+  assert.equal(stateOf(ctx, repo).state, 'DISABLED');
   fs.rmSync(ctx.heldPath, { recursive: true });
   // The hook turns any throw into a hold inside a repository, and into no decision outside one.
   const broken = { PromptHold: class { decide() { throw new Error('boom'); } }, ToolGate: class { decide() { throw new Error('boom'); } },
@@ -325,10 +325,11 @@ test('hosts: the Claude hook script asks once and records the answer end to end 
   assert.doesNotMatch(JSON.stringify(run('UserPromptSubmit', { cwd: repo, prompt: 'more', session_id: 's2' })), /Turn on GitHub governance/);
   // `decline` is the older word for `disable` and still answers.
   const answered = run('UserPromptSubmit', { cwd: repo, prompt: 'toolkit governance decline', session_id: 's1' });
-  assert.match(answered.hookSpecificOutput.additionalContext, /no is pending/);
+  assert.match(answered.hookSpecificOutput.additionalContext, /kept in this copy of the repository only|DISABLED for this repository/);
   assert.doesNotMatch(answered.hookSpecificOutput.additionalContext, /1\. go/);
-  assert.match(run('UserPromptSubmit', { cwd: repo, prompt: 'go', session_id: 's1' }).hookSpecificOutput.additionalContext, /no is pending/);
-  assert.match(run('SessionStart', { cwd: repo }).hookSpecificOutput.additionalContext, /not decided yet, so this repository counts as off/);
+  // Kept in this clone: no question again, and a new session reads it off.
+  assert.doesNotMatch(String(run('UserPromptSubmit', { cwd: repo, prompt: 'go', session_id: 's1' })?.hookSpecificOutput?.additionalContext || ''), /not decided yet/);
+  assert.match(run('SessionStart', { cwd: repo }).hookSpecificOutput.additionalContext, /Toolkit governance: DISABLED for this repository/);
   assert.equal(fs.existsSync(path.join(home, '.ai-agent-toolkit', 'user-state', 'repository-governance.v1.json')), false);
   // An unknown event name is a broken install and holds.
   const broken = childProcess.execFileSync(process.execPath, [path.join(scripts, 'toolkit-governance-hook.cjs'), '--event', 'Nope'],
@@ -377,7 +378,7 @@ test('hosts: the Codex helper hook lets prompts and tools through in an undecide
   assert.equal(noticeOf(contextOf(resumed)), gate.QUESTION.join('\n').replace('TRANSPORT-<repository name>', 'TRANSPORT-example-repo'));
   assert.equal(ticketOf(contextOf(resumed)), undefined);
   const homeRegistry = { registryPath: path.join(home, '.ai-agent-toolkit', 'user-state', 'repository-governance.v1.json'), testOnly: true };
-  assert.doesNotMatch(gate.sessionLine(repo, { registryOptions: homeRegistry, sessionId: 'codex-session' }), /is pending/);
+  assert.doesNotMatch(gate.sessionLine(repo, { registryOptions: homeRegistry, sessionId: 'codex-session' }), /is pending|DISABLED for this repository/);
   assert.equal(governance.governanceState(repo, homeRegistry).state, 'UNDECIDED');
   // The user's short reply to the question comes to the agent with a ticket, and the ticket records it.
   const reply = run({ hook_event_name: 'UserPromptSubmit', cwd: repo, session_id: 'codex-session', prompt: 'yes' });

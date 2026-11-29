@@ -139,6 +139,8 @@ test('a row with a wrong shape is refused with the reason', () => {
     [row({ host_session: 'arbitrary' }), /host_session must be one of/],
     [row({ fixture: { gate_role: 'G3' } }), /gate_role is one of G0, G1, G2/],
     [row({ postcondition: 'handoff-maybe' }), /unknown postcondition/],
+    // A row may name only Toolkit's own files in the clone's git folder as meant to be written there.
+    ...[['README.md'], ['.git/config'], ['.git/toolkit/../config'], [], '.git/toolkit/governance-no.v1.json'].map(fixture_may_write => [row({ fixture_may_write }), /fixture_may_write lists only files under \.git\/toolkit\//]),
     // The retired handoff snapshot's fixture keys and postconditions are refused like any unknown one.
     [row({ fixture: { handoff_off: 'file' } }), /fixture has unknown key handoff_off/],
     [row({ fixture: { repo: { governance: 'enabled' }, handoff: { session: 'checked', memory: 'moved' } } }), /fixture has unknown key handoff/],

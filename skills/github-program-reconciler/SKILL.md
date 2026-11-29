@@ -87,7 +87,7 @@ Everything runs through `gh` (resolved to its full executable path, never from t
 
 ## Binding
 
-Pending governance proposals and run receipts never permit programme writes. Only a fresh validated default-branch enabled binding does. An off decision is the minimal disabled programme file merged through a pull request; local answers and project memory never decide.
+Pending governance proposals and run receipts never permit programme writes. Only a fresh validated default-branch enabled binding does. Off is a merged pull request that deletes the programme file (an older disabled file still reads off), or, where no programme file was ever merged, a no kept in that clone's own git folder; project memory never decides.
 
 The governed repository holds `.github/toolkit-programme.json` (no secrets). It is the repository's own governance setting: only the copy merged on the default branch counts, on every computer, and a working tree, another branch or a fork's copy never does.
 

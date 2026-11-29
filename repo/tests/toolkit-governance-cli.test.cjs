@@ -209,18 +209,16 @@ test('H-07 (unit): without a terminal nothing is recorded', async (t) => {
   assert.equal(fs.existsSync(ctx.registryPath), false);
 });
 
-test('H-06 (unit): the terminal no is the answer itself: no second Enter, and nothing decides until its pull request merges', async (t) => {
+test('H-06 (unit): the terminal no is the answer itself: no second Enter, and with no programme file it is kept in this clone', async (t) => {
   const ctx = scratch(t);
   const repo = gitRepo(ctx, 'repo');
-  // No GitHub here, so the one off pull request cannot be published: exit 2, nothing decided locally.
   const result = await run(ctx, repo, ['disable'], { answer: 'no' });
-  assert.equal(result.code, 2);
+  assert.equal(result.code, 0, result.stderr + result.stdout);
   assert.deepEqual(result.asked, [], 'no Enter is asked');
-  assert.match(result.stderr, /Proposal publication is unverified[\s\S]*No local governance decision was written/);
-  assert.match(result.stderr, /The owner's no stays pending for this run/);
   assert.equal(fs.existsSync(ctx.registryPath), false);
+  assert.ok(fs.existsSync(governance.localNoPath(repo)));
   const status = await run(ctx, repo, ['status', '--json']);
-  assert.equal(JSON.parse(status.stdout).state, 'UNDECIDED');
+  assert.equal(JSON.parse(status.stdout).state, 'DISABLED');
 });
 
 test('one off route: the terminal no, a recorded no and the summary\'s turn off governance make the same one off pull request', async (t) => {
@@ -232,13 +230,18 @@ test('one off route: the terminal no, a recorded no and the summary\'s turn off 
     enable(ctx, repo);
     let open = [];
     const transport = { list: () => open, read: () => open[0], canWrite: () => true,
-      publish(repository, binding, files) { open = [proposalFor(binding.governance === 'disabled' ? 'no' : 'yes')]; transport.calls.push({ repository, binding, files }); return open[0]; }, calls: [] };
+      publish() { throw new Error('no turn-on here'); },
+      publishOff(repository) { open = [proposalFor('no')]; transport.calls.push({ repository, off: true }); return { number: 9, head: open[0].head, kept: [] }; }, calls: [] };
+    const rulesets = [];
+    const offRulesets = { list: () => ({ ok: true, rulesets: [{ id: 1, name: 'Toolkit: no force pushes' }] }), remove: (slug, id) => { rulesets.push([slug, id]); return { ok: true }; } };
     const stdout = sink(), stderr = sink();
     const replies = [];
     const cli = new ToolkitGovernanceCli({ cwd: repo, registryOptions: { registryPath: ctx.registryPath, testOnly: true, home: ctx.root, host: 'codex' }, interactive: true, environment: {},
       ask: async () => replies.shift() || '', confirm: async () => { throw new Error('a second Enter was asked'); }, stdout, stderr,
-      proposalTransport: transport, discoveryGh: () => ({ ok: false, reason: 'offline' }), refresh: () => ({ refreshed: false, error: 'offline' }),
+      proposalTransport: transport, offRulesets: { list: () => (rulesets.length ? { ok: true, rulesets: [] } : offRulesets.list()), remove: offRulesets.remove },
+      discoveryGh: () => ({ ok: false, reason: 'offline' }), refresh: () => ({ refreshed: false, error: 'offline' }),
       rulesetReader: PROTECTED, protectionReader: BRANCH_PROTECTED, securityReader: SECURE });
+    transport.rulesets = rulesets;
     return { ctx, repo, cli, transport, stdout, stderr, replies };
   };
   // The owner's own terminal.
@@ -251,42 +254,38 @@ test('one off route: the terminal no, a recorded no and the summary\'s turn off 
   const { run: cardRun } = new GovernanceProposals({ registryOptions: { registryPath: card.ctx.registryPath, testOnly: true } }).request(card.repo, 'no', { sessionId: 'host-session', epoch: 'c'.repeat(32) });
   assert.equal(await card.cli.main(['publish', '--run', cardRun]), 0, card.stderr.text() + card.stdout.text());
   published.card = card.transport.calls;
-  // The summary's turn off governance, said in the owner's terminal.
+  // The summary's turn off governance, said in the owner's terminal: its card, then Turn off.
   const bank = fixture();
-  bank.replies.push('turn off governance');
+  bank.replies.push('turn off governance', 'Turn off');
   assert.equal(await bank.cli.main(['setup']), 0, bank.stderr.text() + bank.stdout.text());
   published.bank = bank.transport.calls;
   for (const [route, calls] of Object.entries(published)) {
-    assert.equal(calls.length, 1, `${route}: one pull request`);
-    assert.deepEqual(calls[0].binding, { schema: 'toolkit.programme-binding.v2', repository: 'example-owner/example-repo', governance: 'disabled' }, route);
+    assert.deepEqual(calls, [{ repository: 'example-owner/example-repo', off: true }], `${route}: one turn-off pull request`);
   }
-  assert.deepEqual(published.card, published.terminal);
-  assert.deepEqual(published.bank, published.terminal);
+  // Each route took Toolkit's own ruleset off first.
+  for (const route of [terminal, card, bank]) assert.deepEqual(route.transport.rulesets, [['example-owner/example-repo', 1]]);
   for (const route of [terminal, card, bank]) assert.match(route.stdout.text(), /pull\/9/);
 });
 
-test('interactive no publishes the off proposal without a laptop decision, decline is an alias, and enable opens the bank', async t => {
+test('interactive no keeps the no in this clone with no pull request, decline is an alias, and enable opens the bank', async t => {
   const ctx = scratch(t), repo = gitRepo(ctx, 'repo');
-  for (const command of ['disable', 'decline']) {
-    let open = [], writes = 0;
-    const proposal = { repository: 'example-owner/example-repo', number: 1, head: 'a'.repeat(40), url: 'https://github.com/example-owner/example-repo/pull/1', state: 'open', answer: 'no' };
+  for (const [command, said] of [['disable', /^Governance stays off in this copy of the repository, and nothing was added to it\./m], ['decline', /^Already off in this copy of the repository\. Nothing was written\.$/m]]) {
+    let writes = 0;
     const stdout = sink(), stderr = sink();
     const cli = new ToolkitGovernanceCli({ cwd: repo, registryOptions: { registryPath: ctx.registryPath, testOnly: true },
       interactive: true, environment: {}, stdout, stderr,
-      proposalTransport: { list: () => open, publish() { writes++; open = [proposal]; return proposal; }, read: () => proposal } });
+      proposalTransport: { list: () => [], publish() { writes++; }, publishOff() { writes++; }, read: () => null } });
     assert.equal(await cli.main([command]), 0, stderr.text());
-    assert.match(stdout.text(), /decision pending[\s\S]*run its merge in the same turn/);
-    assert.equal(governance.governanceState(repo, { registryPath: ctx.registryPath, testOnly: true }).state, 'UNDECIDED');
-    assert.equal(writes, 1); assert.equal(fs.existsSync(ctx.registryPath), false);
+    assert.match(stdout.text(), said);
+    assert.equal(governance.governanceState(repo, { registryPath: ctx.registryPath, testOnly: true }).rule, 'L1');
+    assert.equal(writes, 0); assert.equal(fs.existsSync(ctx.registryPath), false);
     const status = JSON.parse((await run(ctx, repo, ['status', '--json'])).stdout);
-    assert.equal(status.pending.kind, 'published');
-    assert.match(status.pending.text, /run its merge in the same turn/);
-    assert.equal(status.state, 'UNDECIDED');
+    assert.equal(status.state, 'DISABLED');
     assert.equal(status.programme_records_bind, false);
-    assert.match((await run(ctx, repo, ['status'])).stdout, /decision pending[\s\S]*run its merge in the same turn/);
+    assert.match((await run(ctx, repo, ['status'])).stdout, /Off: you said no in this copy of the repository \(nothing committed\)\./);
   }
   // Yes in the owner's own terminal is the governance question bank, never a bare decision pull request.
-  const bank = await run(ctx, repo, ['enable', '--json']);
+  const bank = await run(ctx, gitRepo(ctx, 'asked-yes'), ['enable', '--json']);
   assert.equal(bank.code, 0, bank.stderr);
   const shown = JSON.parse(bank.stdout);
   // The answer itself turns governance on: its row says so, and task auto-merge is the question.
@@ -468,7 +467,7 @@ test('K-01: check exit codes and read-only behaviour', async (t) => {
   // A merged binding decides, so a local disable is refused; a merged disabled turns it off everywhere.
   const refusedDisable = await run(ctx, stale, ['disable']);
   assert.equal(refusedDisable.code, 2);
-  assert.match(refusedDisable.stderr, /pending|not published/i);
+  assert.match(refusedDisable.stderr, /^Stopped: GitHub cannot be written from here, so nothing was turned off\./m);
   recordMerged(stale, { registryPath: ctx.registryPath, text: JSON.stringify({ schema: 'toolkit.programme-binding.v2', repository: 'example-owner/example-repo', governance: 'disabled' }) });
   const ignored = await run(ctx, stale, ['check', '--json']);
   assert.equal(ignored.code, 0);

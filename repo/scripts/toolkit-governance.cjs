@@ -27,6 +27,7 @@ const hookCapability = require('./toolkit-hook-capability.cjs');
 const governanceApp = require('./toolkit-governance-app.cjs');
 const governanceBank = require('./toolkit-governance-bank.cjs');
 const journey = require('./toolkit-governance-journey.cjs');
+const turnoff = require('./toolkit-governance-turnoff.cjs');
 const { AnswerError } = journey;
 const summary = require('./toolkit-governance-summary.cjs');
 const cleanupRoute = require('./toolkit-governance-cleanup.cjs');
@@ -52,7 +53,7 @@ function publishError(error) {
     : `Proposal publication is unverified (${error.code || 'PROPOSAL_UNAVAILABLE'}). Check GitHub access and matching open proposals before retrying. No local governance decision was written.`);
 }
 
-const COMMANDS = Object.freeze(['status', 'discover', 'enable', 'disable', 'check', 'publish', 'security', 'migrate', 'setup', 'refresh', 'finish']);
+const COMMANDS = Object.freeze(['status', 'discover', 'enable', 'disable', 'check', 'publish', 'security', 'migrate', 'setup', 'refresh', 'finish', 'off']);
 // The exit code that means "the questions or summary are shown; stop and wait for the owner's reply",
 // as in setup toolkit. A shown step is finished, not a failure: the app would label any other exit Failed.
 const BANK_SHOWN = 0;
@@ -77,6 +78,7 @@ const CLOUD_BANK = `This is a cloud session, where Toolkit cannot check that a r
 const REPLY_AGAIN = 'Reply again with one answer for this step.';
 // After an answer that was already used, a reply that is not one (a bare ok or thanks) loses nothing.
 const ANSWER_USED = 'Your earlier answer was already used, and this reply changes nothing. Nothing more was written.';
+const LOCAL_NO_LINE = governance.LOCAL_NO_LINE;
 const CHANGE_ANOTHER = 'To change something, say turn off governance, task auto-merge on, task auto-merge off or change store.';
 // The reference the agent puts in front of the owner's answer, read off before the answer is parsed.
 const REFERENCE_PREFIX = /^\s*[0-9A-Za-z-]{16,19}\s*:\s*/;
@@ -88,6 +90,7 @@ const USAGE = `Usage: ${governance.governanceCommand('<status|discover|enable|di
   + `       ${governance.governanceCommand('publish --run <pending receipt>')}\n`
   + `       ${governance.governanceCommand('<setup|refresh> [--json]')} (setup one step at a time, or the summary where governance is on; refresh is the same)\n`
   + `       ${governance.governanceCommand('setup --answers "<reference>: <answer>" --ticket <owner reply ticket>')}\n`
+  + `       ${governance.governanceCommand('off')} (turn governance off one card at a time; its answers come back through setup --answers)\n`
   + `       ${governance.governanceCommand('migrate [--root <folder>]...')} (protection/security maintenance only; no local decisions)\n`
   + `       ${governance.governanceCommand('finish')} (right after the setup pull request merges; a later session start runs it otherwise)\n`;
 
@@ -108,7 +111,7 @@ class GovernanceCliError extends Error {
 }
 
 class ToolkitGovernanceCli {
-  #proposals; #proposalsLive; #pullOutcome; #stdout; #stderr; #ask; #confirm; #interactive; #cwd; #registryOptions; #discoveryGh; #refresh; #rulesetReader; #rulesetCreator; #stateRulesetCreator; #protectionReader; #protectionWriter; #ownRulesetWriter; #securityReader; #securityWriter; #securityFileWriter; #hookReader; #queueReader; #appReader; #switchTransport; #permissionsChecker; #environment; #adoptionWriter; #plainTextInstaller; #firstSweep; #weaknessTasks; #copiesReader; #doneWhen; #parentHolder; #parentSeed; #sweepStarter; #sweepRunReader; #parentPageReader;
+  #proposals; #proposalsLive; #pullOutcome; #stdout; #stderr; #ask; #confirm; #interactive; #cwd; #registryOptions; #discoveryGh; #refresh; #rulesetReader; #rulesetCreator; #stateRulesetCreator; #protectionReader; #protectionWriter; #ownRulesetWriter; #securityReader; #securityWriter; #securityFileWriter; #hookReader; #queueReader; #appReader; #switchTransport; #permissionsChecker; #environment; #adoptionWriter; #plainTextInstaller; #firstSweep; #weaknessTasks; #copiesReader; #doneWhen; #parentHolder; #parentSeed; #sweepStarter; #sweepRunReader; #parentPageReader; #offRulesets; #appRemover;
 
   // `ask(question)` resolves to the typed line; `interactive` says whether a person is at a
   // terminal. `registryOptions` ({ registryPath, testOnly: true }), `rulesetReader`,
@@ -121,7 +124,7 @@ class ToolkitGovernanceCli {
   // ticket is bound to) are for tests too, as are `firstSweep` (the finish's first-install sweep),
   // `copiesReader` (version => the release identity check's read of this computer's Toolkit copies) and
   // `doneWhenBackfill` ((root, { apply }) => the DONE WHEN backfill's result, toolkit-governance-done-when.cjs).
-  constructor({ stdout = process.stdout, stderr = process.stderr, ask = terminalAsk, confirm = null, interactive = isInteractiveTerminal(), cwd = process.cwd(), registryOptions = {}, discoveryGh = null, refresh = null, rulesetReader = null, rulesetCreator = null, stateRulesetCreator = null, protectionReader = null, protectionWriter = null, ownRulesetWriter = null, securityReader = null, securityWriter = null, securityFileWriter = null, hookReader = null, queueReader = null, proposalTransport = null, appReader = null , cloudWorkflows = null, switchTransport = null, permissionsChecker = null, environment = process.env, adoptionWriter = null, plainTextInstaller = null, firstSweep = null, weaknessTasks = null, copiesReader = null, doneWhenBackfill = null, parentHolder = null, parentSeed = null, sweepStarter = null, sweepRunReader = null, parentPageReader = null } = {}) {
+  constructor({ stdout = process.stdout, stderr = process.stderr, ask = terminalAsk, confirm = null, interactive = isInteractiveTerminal(), cwd = process.cwd(), registryOptions = {}, discoveryGh = null, refresh = null, rulesetReader = null, rulesetCreator = null, stateRulesetCreator = null, protectionReader = null, protectionWriter = null, ownRulesetWriter = null, securityReader = null, securityWriter = null, securityFileWriter = null, hookReader = null, queueReader = null, proposalTransport = null, appReader = null , cloudWorkflows = null, switchTransport = null, permissionsChecker = null, environment = process.env, adoptionWriter = null, plainTextInstaller = null, firstSweep = null, weaknessTasks = null, copiesReader = null, doneWhenBackfill = null, parentHolder = null, parentSeed = null, sweepStarter = null, sweepRunReader = null, parentPageReader = null, offRulesets = null, appRemover = null } = {}) {
     const pulls = proposalTransport || (registryOptions.testOnly || process.env.TOOLKIT_GOVERNANCE_OFFLINE === '1' ? null : new GitHubProposalTransport());
     this.#proposals = new GovernanceProposals({ registryOptions, ...(cloudWorkflows ? { cloudWorkflows } : {}), transport: pulls });
     // The turn-on pull request's outcome, read before a post-merge finish (offline and in tests: unread).
@@ -169,6 +172,9 @@ class ToolkitGovernanceCli {
     this.#parentSeed = parentSeed || (steps ? steps.seedParent : null);
     this.#sweepStarter = sweepStarter || (steps ? steps.startSweep : null);
     this.#sweepRunReader = sweepRunReader || (steps ? steps.lastSweepRun : null);
+    // The turn-off's GitHub writes (toolkit-governance-turnoff.cjs); none offline or in tests without them.
+    this.#offRulesets = offRulesets || (live ? turnoff.ghRulesets : null);
+    this.#appRemover = appRemover || (live ? slug => turnoff.removeApp(slug) : null);
     this.#parentPageReader = parentPageReader || (steps ? steps.parentBody : null);
     this.#queueReader = queueReader || (root => require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs').queueSummary(root));
     // The Toolkit copies on this computer against a release (toolkit-release-identity.cjs); read only.
@@ -226,12 +232,14 @@ class ToolkitGovernanceCli {
       if (command === 'security') return this.#security(json);
       if (command === 'finish') return await this.#finish(json);
       if (command === 'publish') return this.#publishPending(json, requestedRun);
+      if (command === 'off') return await this.#offCommand(json);
       if (command === 'setup' || command === 'refresh') {
         this.#turnOnNumber = null;
+        this.#turnOffNumber = null;
         const code = await this.#bank(json, answers, ticket);
         // Every output that follows an answer ends with the one Agents line: after the answer that
         // prepared the setup pull request, the steps that carry the setup through.
-        if (answers !== null) this.#stdout.write(`\n${this.#turnOnNumber ? governanceBank.agentsAfterTurnOn(this.#turnOnNumber) : governanceBank.agentsAfterAnswer()}\n`);
+        if (answers !== null) this.#stdout.write(`\n${this.#turnOnNumber ? governanceBank.agentsAfterTurnOn(this.#turnOnNumber) : this.#turnOffNumber ? governanceBank.agentsAfterTurnOff(this.#turnOffNumber) : governanceBank.agentsAfterAnswer()}\n`);
         return code;
       }
       return await this.#decide(command, json);
@@ -412,7 +420,13 @@ class ToolkitGovernanceCli {
     const pending = this.#proposals.pending(this.#cwd, { sessionId, epoch: new gate.SessionEpochs({ registryOptions: this.#registryOptions }).get(sessionId) });
     const run = requestedRun || (pending?.kind === 'preparing' ? pending.run : null);
     if (!run) throw new GovernanceCliError(pending?.text || 'No pending owner answer for this run. Ask the owner in this chat; an agent cannot answer for them.');
-    return this.#proposals.answerFor(this.#cwd, run) === 'no' ? this.#turnOff(json, run) : this.#publish(json, run);
+    // A recorded no (an earlier Toolkit's receipt) goes the one off route: kept in this clone where
+    // nothing is decided, or Toolkit's rulesets first and the one turn-off pull request where it is on.
+    if (this.#proposals.answerFor(this.#cwd, run) !== 'no') return this.#publish(json, run);
+    // Only a live receipt goes on: an expired one changes nothing on GitHub.
+    this.#proposals.prepare(this.#cwd, run);
+    const state = this.#state();
+    return state.state === 'ENABLED' ? this.#offPullRequest(state, { json, failures: this.#stderr, run }) : this.#prepareOff({ json, failures: this.#stderr });
   }
 
   // Publication uses only a live receipt from an accepted owner answer.
@@ -435,6 +449,11 @@ class ToolkitGovernanceCli {
     if (turnOn) this.#turnOnNumber = Number.isSafeInteger(result.proposal.number) ? result.proposal.number : null;
     // Setup step 4: the pull request and what its merge does, with one line only when a Toolkit copy on
     // this computer is too old to read the programme file it adds.
+    if (result.proposal?.answer === 'no') {
+      this.#offPublished = result.proposal;
+      this.#print(json, result, [turnoff.heading(turnoff.STEPS.pr), turnoff.runningLine(result.proposal.url), ...turnoff.keptLines(result.kept || [])]);
+      return 0;
+    }
     const stepLines = turnOn ? [...journey.pullRequestLines({ url: result.proposal.url, parent: binding?.parents?.[0]?.issue, checks: result.requiredChecks || [], sweep: Boolean(result.added?.includes('personal-data-guard')) }, { slug: result.proposal.repository }), ...(result.notes || []), ...this.#tooOldLine()] : null;
     this.#print(json, result, [...(stepLines || [result.text]), ...(result.warning ? [result.warning] : []), ...(switches && !turnOn ? [governance.taskSwitchVersionLine(), this.#copiesLine()] : []), ...this.#appLines(result.proposal, binding, app)]);
     return 0;
@@ -456,17 +475,12 @@ class ToolkitGovernanceCli {
       offline: !this.#appReader && (this.#registryOptions.testOnly === true || process.env.TOOLKIT_GOVERNANCE_OFFLINE === '1') };
   }
 
-  // The governance App steps that follow a published decision: setup for yes, removal for no. A yes
+  // The governance App steps that follow a published turn-on (a turn-off has its own App card). A yes
   // from the bank already covered the App: its status row said what is set, and the owner's setup
   // command follows the bank's other steps when it is needed, so nothing more is said here.
   #appLines(proposal, binding, app = null) {
-    if (proposal.answer === 'yes' && (app === 'setup' || app === 'keep')) return [];
-    const slug = proposal.repository;
-    const read = this.#appRead();
-    const state = governanceApp.presence(slug, read);
-    if (proposal.answer === 'yes') return governanceApp.setupLines(slug, binding?.store?.repository || null, state);
-    const others = governance.enabledRepositories(this.#registryOptions).filter(name => name.toLowerCase() !== slug.toLowerCase());
-    return governanceApp.removalLines(slug, state, others);
+    if (app === 'setup' || app === 'keep') return [];
+    return governanceApp.setupLines(proposal.repository, binding?.store?.repository || null, governanceApp.presence(proposal.repository, this.#appRead()));
   }
 
   // The repository's task auto-merge switch, as merged and read back on this computer. Once it is
@@ -572,7 +586,7 @@ class ToolkitGovernanceCli {
     const parts = governanceBank.shownParts(view.parts || []);
     if (answers === null) {
       if (json) { this.#print(true, { state: state.state, bank_reference: reference, questions: specs }, []); return BANK_SHOWN; }
-      if (view.kind === 'line') { this.#print(false, {}, [...view.lines, '', BANK_UNREAD_AGENTS]); return view.code; }
+      if (view.kind === 'line') { this.#print(false, {}, [...view.lines, '', view.agents || BANK_UNREAD_AGENTS]); return view.code; }
       if (view.kind === 'journey-run') return this.#runSteps(state, view);
       const refused = this.#interactive ? this.#agentShell() : null;
       // An agent's shell is never the owner's terminal, whatever terminal it has: the questions are
@@ -663,6 +677,9 @@ class ToolkitGovernanceCli {
   // each weakness it lists, so only code that prints the text calls it, never a spread, a JSON dump or
   // a log of the view (governance review, 28 November 2026).
   #view({ state, specs, adoption, found, merged, read, switches, permissions, app, storeCheck, copies, doneWhen = null }) {
+    // A turn-off in progress (toolkit-governance-turnoff.cjs) is carried on before anything else.
+    const off = this.#offView(state, app);
+    if (off) return off;
     if (state.state === 'ENABLED') {
       // The parent document, read once for the Controller row, the readiness parent part and setup.
       const parentDoc = this.#controllerFact(state);
@@ -816,6 +833,8 @@ class ToolkitGovernanceCli {
     if (view.seed) records.keep(id, answers);
     if (!answers.merged && state.merged?.commit) {
       records.keep(id, { merged: state.merged.commit });
+      // Governance is on now: this clone's own earlier no (rule L1) has nothing left to say.
+      if (state.root) { try { governance.forgetLocalNo(state.root); } catch { /* the merged file wins over it anyway */ } }
       this.#print(false, {}, [...journey.mergedLines(state.merged.commit), '']);
     }
     const parent = governance.mergedBinding(state.root, this.#registryOptions)?.parents?.[0]?.issue ?? null;
@@ -1104,6 +1123,7 @@ class ToolkitGovernanceCli {
   // The answer applied: a setup step, or a change after setup.
   #applyView(view, state, task, chosen, found) {
     if (view.kind === 'summary') return this.#applyChange(state, task, chosen, view.update, view.fix, view.table);
+    if (view.kind === 'off') return this.#applyOff(view, state, chosen);
     return this.#applyJourney(view, state, chosen, found);
   }
 
@@ -1122,6 +1142,10 @@ class ToolkitGovernanceCli {
   // The number of the setup pull request published in this run, for the Agents line that carries the
   // setup through its merge (main).
   #turnOnNumber = null;
+  // The number of the turn-off pull request published in this run, for its Agents line (main), and the
+  // pull request itself (#offPullRequest keeps where it stands).
+  #turnOffNumber = null;
+  #offPublished = null;
   // The scratch folder outside the checkout a turn-on renders its missing CI files into, for its
   // one pull request; removed when the answer is done. Never the owner's checkout.
   #rendered = null;
@@ -1187,7 +1211,7 @@ class ToolkitGovernanceCli {
   // A change the owner asked for after setup, in words (toolkit-governance-summary.cjs parseChange): at
   // most one pull request, which applies only after the owner merges it.
   #applyChange(state, task, chosen, update = null, fix = null, table = null) {
-    if (chosen.governance === 'off') return this.#prepareOff();
+    if (chosen.governance === 'off') return this.#askOff(state);
     if (chosen.fix === 'no') {
       this.#print(false, {}, ['GitHub settings: not changed. Nothing was written; Toolkit asks again next time.']);
       return 0;
@@ -1339,13 +1363,181 @@ class ToolkitGovernanceCli {
     const before = this.#state();
     // A turn-off ends this computer's setup answers for the repository: a later setup starts at step 1.
     if (before.repository_id) { try { new journey.JourneyRecords({ registryOptions: this.#registryOptions }).forget(before.repository_id); } catch { /* none kept */ } }
-    if (before.merged?.fresh && before.rule === 'M2') {
-      this.#print(json, { state: before.state, writes: 0 }, ['Already ' + before.state.toLowerCase() + ' on the default branch. Nothing was written.']);
+    if (before.merged?.fresh && ['M2', 'L1'].includes(before.rule)) {
+      this.#print(json, { state: before.state, writes: 0 }, [before.rule === 'L1' ? 'Already off in this copy of the repository. Nothing was written.' : 'Already ' + before.state.toLowerCase() + ' on the default branch. Nothing was written.']);
       return 0;
     }
+    // No programme file on the default branch: the no is kept in this copy of the repository only, and
+    // nothing is written to GitHub or added to the repository (rules L7, L13).
+    if (before.merged?.fresh && before.rule === 'R7') {
+      try { governance.writeLocalNo(before.root || this.#cwd); } catch (error) {
+        this.#print(json, { state: before.state, writes: 0, error: error.code || 'unwritten' }, [`Your no could not be kept in this copy of the repository (${error.code || 'unwritten'}), so nothing changed. Say it again in a moment.`]);
+        return 2;
+      }
+      this.#print(json, { state: 'DISABLED', writes: 0, kept: 'local' }, [LOCAL_NO_LINE]);
+      return 0;
+    }
+    // Only a repository that reads as on has anything to turn off; anything else is said, not guessed.
+    if (before.state !== 'ENABLED') {
+      this.#print(json, { state: before.state, writes: 0 }, ['GitHub could not be read just now, so Toolkit cannot tell whether governance is on here. Nothing changed. Say it again in a moment.']);
+      return 1;
+    }
     if (heading) this.#stderr.write(`${heading}\n`);
+    return this.#offPullRequest(before, { json, failures });
+  }
+
+  // The owner's Turn off: Toolkit's own rulesets removed and read back gone (so the pull request that
+  // deletes the workflows behind their required checks can merge), then the one turn-off pull request.
+  // `run` is a no already recorded for one run (publish --run); otherwise this answer records its own.
+  #offPullRequest(state, { json = false, failures = this.#stdout, run = null } = {}) {
+    const head = turnoff.heading(turnoff.STEPS.pr);
+    const stop = (thing, fix) => {
+      if (json) this.#print(true, { writes: 0, error: thing }, []);
+      else failures.write(`${[head, journey.stoppedLine(thing, fix)].join('\n')}\n`);
+      return 2;
+    };
+    if (!state.repository) return stop('this repository is not on GitHub', 'run it in a GitHub repository');
+    if (!this.#offRulesets) return stop('GitHub cannot be written from here, so nothing was turned off', 'say toolkit governance off where gh is signed in');
     const sessionId = 'owner-' + crypto.randomBytes(16).toString('hex'), epoch = crypto.randomBytes(16).toString('hex');
-    return this.#turnOff(json, this.#proposals.request(this.#cwd, 'no', { sessionId, epoch }).run, failures);
+    const answer = run || this.#proposals.request(this.#cwd, 'no', { sessionId, epoch }).run;
+    // What would stop the pull request stops the turn-off first, while nothing has changed on GitHub.
+    try {
+      this.#proposals.preflightOff(this.#cwd);
+      // The reads can end the receipt (its pull request closed): it must still be live.
+      this.#proposals.prepare(this.#cwd, answer);
+    } catch (error) { return this.#offFailed(json, answer, error, failures); }
+    let removed;
+    try { removed = turnoff.removeRulesets(state.repository, this.#offRulesets); } catch { removed = { ok: false, reason: 'unread', removed: [] }; }
+    // GitHub Free has no rulesets on a private repository: there are none to remove.
+    if (!removed.ok && removed.reason !== 'plan-has-no-rulesets') {
+      if (removed.removed?.length) this.#unprotected(state);
+      return stop(`Toolkit's rulesets could not be removed (${removed.reason})`, 'check that this account administers the repository, then say toolkit governance off again');
+    }
+    this.#offPublished = null;
+    const code = this.#turnOff(json, answer, failures);
+    const published = this.#offPublished;
+    if (code === 0 && published && state.repository_id) {
+      new turnoff.TurnOffRecords({ registryOptions: this.#registryOptions }).set(state.repository_id, { stage: 'pr', pr: published.number, url: published.url });
+      this.#turnOffNumber = Number.isSafeInteger(published.number) ? published.number : null;
+    } else if (code !== 0 && removed.removed?.length) this.#unprotected(state);
+    return code;
+  }
+
+  // Toolkit's rulesets came off but no turn-off pull request followed: the next run's card says so and
+  // offers to put them back.
+  #unprotected(state) {
+    if (state.repository_id) new turnoff.TurnOffRecords({ registryOptions: this.#registryOptions }).set(state.repository_id, { stage: 'unprotected' });
+  }
+
+  // The summary's "turn off governance" and `off`: the turn-off card, noted for the owner's next reply.
+  #askOff(state) {
+    new turnoff.TurnOffRecords({ registryOptions: this.#registryOptions }).set(state.repository_id, { stage: 'asked' });
+    const next = this.#offView(state, null);
+    if (!next) return 0;
+    this.#print(false, {}, [next.show()]);
+    this.#nextView = next;
+    return 0;
+  }
+
+  // `off`: the turn-off card where governance is on, step 1 of the setup where nothing is decided, one
+  // line where it is already off; a turn-off already under way carries on (#view).
+  async #offCommand(json) {
+    const state = this.#state();
+    const records = new turnoff.TurnOffRecords({ registryOptions: this.#registryOptions });
+    if (state.repository_id && !records.get(state.repository_id)) {
+      if (state.state === 'DISABLED') {
+        this.#print(json, { state: state.state, writes: 0 }, [`Governance is already off for ${state.repository || 'this repository'}. Nothing changed.`]);
+        return 0;
+      }
+      if (state.state === 'ENABLED') records.set(state.repository_id, { stage: 'asked' });
+    }
+    return this.#bank(json, null, null);
+  }
+
+  // The turn-off card or line for a turn-off under way here, or null. Reads where it stands: the card
+  // asked; its pull request open, merged (this clone keeps its no, then the App card) or closed unmerged
+  // (protection is off: put it back, or a new pull request); the App card, or its done line.
+  #offView(state, app) {
+    if (!state.repository_id) return null;
+    const records = new turnoff.TurnOffRecords({ registryOptions: this.#registryOptions });
+    const record = records.get(state.repository_id);
+    if (!record) return null;
+    const slug = state.repository || 'this repository';
+    const card = (step, lines, before = []) => {
+      const text = [...before, ...lines].join('\n');
+      return { kind: 'off', step, lines, show: () => text, parts: [[`Turn off governance: ${step.title}`, lines]],
+        reference: turnoff.stepReference(state.repository_id, step, lines), agents: governanceBank.agentsJourney(),
+        parse: reply => journey.parseStep(step, reply) };
+    };
+    const line = (lines, code = 0) => ({ kind: 'line', code, lines, agents: governanceBank.agentsAfterAnswer() });
+    if (record.stage === 'asked') {
+      if (state.state !== 'ENABLED') { records.forget(state.repository_id); return null; }
+      return card(turnoff.STEPS.pr, turnoff.cardLines(turnoff.STEPS.pr, { slug }));
+    }
+    if (record.stage === 'unprotected') {
+      if (state.state !== 'ENABLED') { records.forget(state.repository_id); return null; }
+      return card(turnoff.STEPS.closed, turnoff.cardLines(turnoff.STEPS.closed, { slug }));
+    }
+    if (record.stage === 'pr') {
+      let outcome = null;
+      try { outcome = this.#pullOutcome ? this.#pullOutcome(state.repository, record.pr) : null; } catch { outcome = null; }
+      const head = turnoff.heading(turnoff.STEPS.pr);
+      if (outcome === 'open') return { ...line([head, turnoff.runningLine(record.url || `pull request #${record.pr}`)]), agents: governanceBank.agentsAfterTurnOff(record.pr) };
+      if (outcome === 'closed') return card(turnoff.STEPS.closed, turnoff.cardLines(turnoff.STEPS.closed, { slug, url: record.url }));
+      if (outcome !== 'merged') return line([head, journey.stoppedLine('GitHub could not be read just now, so the turn-off pull request was not checked', 'say toolkit governance off again in a moment')], 1);
+      // Merged: read back only once the default branch reads off (no programme file, or an older disabled one).
+      if (!state.merged?.fresh || !['R7', 'L1', 'M2'].includes(state.rule)) return line([head, journey.stoppedLine('the default branch does not read as off yet', 'say toolkit governance off again in a moment')], 1);
+      try { governance.writeLocalNo(state.root || this.#cwd); } catch { /* asked once again next session; governance is off */ }
+      records.set(state.repository_id, { stage: 'app' });
+      return this.#offAppView(state, records, [head, turnoff.mergedLine(), ''], app, card, line);
+    }
+    return this.#offAppView(state, records, [], app, card, line);
+  }
+
+  // Step 2: the App card while its variable or secret is there, else its one done line.
+  #offAppView(state, records, before, app, card, line) {
+    const slug = state.repository || 'this repository';
+    const head = turnoff.heading(turnoff.STEPS.app);
+    const found = app || (state.repository ? governanceApp.presence(state.repository, this.#appRead()) : null);
+    if (!found || found.variable === 'unverified' || found.secret === 'unverified') return line([...before, head, journey.stoppedLine('GitHub could not be read just now, so the App was not checked', 'say toolkit governance off again in a moment')], 1);
+    if (found.variable === 'missing' && found.secret === 'missing') {
+      records.forget(state.repository_id);
+      return line([...before, head, `Done: no App on ${slug}.`]);
+    }
+    return card(turnoff.STEPS.app, turnoff.cardLines(turnoff.STEPS.app, { slug }), before);
+  }
+
+  // The owner's answer to a turn-off card.
+  async #applyOff(view, state, chosen) {
+    const records = new turnoff.TurnOffRecords({ registryOptions: this.#registryOptions });
+    const key = view.step.key;
+    if (key === 'off-pr') {
+      if (chosen.value === 'keep') { records.forget(state.repository_id); this.#print(false, {}, ['Kept on. Nothing changed.']); return 0; }
+      return this.#offPullRequest(state);
+    }
+    if (key === 'off-closed') {
+      if (chosen.value === 'off') return this.#offPullRequest(state);
+      // Keep on: the finish puts Toolkit's rulesets back, as it set them up.
+      const lock = finishing.claim(this.#registryOptions, state.repository_id);
+      if (!lock) { this.#print(false, {}, ['Another governance setup run is working here. Nothing was written.']); return 1; }
+      let outcome;
+      try { outcome = await this.#maintenance({ write: () => true }, null).finish(state.root || this.#cwd, { sweep: false }); } finally { lock.release(); }
+      if (outcome.result !== 'done') {
+        this.#print(false, {}, [journey.stoppedLine(`Toolkit's rulesets could not be put back (${outcome.reason || 'not finished'})`, 'say toolkit governance off again in a moment')]);
+        return 2;
+      }
+      records.forget(state.repository_id);
+      this.#print(false, {}, ['Done: Toolkit\'s rulesets are back on. Governance stays on.']);
+      return 0;
+    }
+    if (chosen.value === 'keep') { records.forget(state.repository_id); this.#print(false, {}, ['Done: kept.']); return 0; }
+    if (!this.#appRemover || !state.repository) { this.#print(false, {}, [journey.stoppedLine('GitHub cannot be written from here, so the App was not removed', 'say toolkit governance off where gh is signed in')]); return 2; }
+    let removed;
+    try { removed = this.#appRemover(state.repository); } catch { removed = { ok: false, reason: 'the App could not be removed' }; }
+    if (!removed.ok) { this.#print(false, {}, [journey.stoppedLine(removed.reason || 'the App could not be removed', 'check that this account administers the repository, then say toolkit governance off again')]); return 2; }
+    records.forget(state.repository_id);
+    this.#print(false, {}, [turnoff.removedAppLine(turnoff.installationsUrl(state.repository, governanceApp.ownerType(state.repository, this.#appRead())))]);
+    return 0;
   }
 
   // The one route that turns governance off: the bank's Turn off, the owner's own terminal and the
@@ -1355,15 +1547,19 @@ class ToolkitGovernanceCli {
   // unexpected error keeps its name (main).
   #turnOff(json, run, failures = this.#stderr) {
     try { return this.#publish(json, run); }
-    catch (error) {
-      if (!publishStopped(error)) throw error;
-      // Only where GitHub could not be read or written is the same recorded no published later as it is.
-      const retry = !PROPOSAL_ERRORS[error.code];
-      const lines = [publishError(error), ...(retry ? [`The owner's no stays pending for this run: once GitHub can be read, run ${CMD(`publish --run ${run}`)} to publish it.`] : [])];
-      if (json) this.#print(true, { pending: retry, run, error: error.code }, lines);
-      else failures.write(`${lines.join('\n')}\n`);
-      return 2;
-    }
+    catch (error) { return this.#offFailed(json, run, error, failures); }
+  }
+
+  // A turn-off that GitHub stopped: an error line on stderr, or the bank's stream. Only where GitHub could
+  // not be read or written is the same recorded no published later as it is; an unexpected error keeps
+  // its name (main).
+  #offFailed(json, run, error, failures) {
+    if (!publishStopped(error)) throw error;
+    const retry = !PROPOSAL_ERRORS[error.code];
+    const lines = [publishError(error), ...(retry ? [`The owner's no stays pending for this run: once GitHub can be read, run ${CMD(`publish --run ${run}`)} to publish it.`] : [])];
+    if (json) this.#print(true, { pending: retry, run, error: error.code }, lines);
+    else failures.write(`${lines.join('\n')}\n`);
+    return 2;
   }
 
   // Why an answer typed here would not be the owner's: a coding agent started this shell (the marker is

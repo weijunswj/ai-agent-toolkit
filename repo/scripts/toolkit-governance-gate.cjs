@@ -840,7 +840,7 @@ function ticketContext(repositories, ticket, card = null) {
 }
 
 // The confirmation question for one answer: what Toolkit would record, for which repositories.
-const ANSWER_EFFECTS = Object.freeze({ enable: 'start the guided setup that turns GitHub governance on', disable: 'prepare a pull request to turn GitHub governance off', 'not-now': 'leave GitHub governance undecided until next session' });
+const ANSWER_EFFECTS = Object.freeze({ enable: 'start the guided setup that turns GitHub governance on', disable: 'keep GitHub governance off in this copy of the repository, with nothing added to it', 'not-now': 'leave GitHub governance undecided until next session' });
 function confirmQuestion(repositories, command) {
   return `Toolkit will ${ANSWER_EFFECTS[command]} for ${repositoryNames(repositories)}. Is that right?`;
 }
@@ -930,7 +930,6 @@ const LATER_CONTEXT = 'The user answered "later" to the Toolkit GitHub governanc
 function enableContext() {
   return `The user answered yes to turning on Toolkit's GitHub governance. Nothing is written yet: Toolkit's guided setup comes next, with two more questions (evidence store, task auto-merge), and its one setup pull request is made by Toolkit's own script. Build nothing by hand (no programme file, rules files, parent issue or evidence store), and run no other governance subcommand. ${require('./toolkit-commands.cjs').bankGuide()} No store keeps governance off.`;
 }
-const ANSWERED_CONTEXT = 'Toolkit: the user answered the governance question. Its proposal is pending; governance stays as merged on the default branch.';
 
 // The one folder a reply ticket covers, named so the user knows which.
 function repositoryNames(repositories) { return repositories.map(item => path.basename(item.root) || item.root).join(', '); }
@@ -1347,15 +1346,12 @@ ${NEVER_OWNER}` };
       try { this.#bank.agree(sessionId, { epoch: marks.session, repositoryMark: marks.repository ?? null, repositoryId: verdict.state.repository_id }); } catch { /* asked again in the guided setup */ }
       return { action: 'pass', context: enableContext() };
     }
-    let decided;
-    try {
-      const proposals = new (require('./toolkit-governance-proposal.cjs').GovernanceProposals)({ registryOptions: this.#registryOptions, now: this.#now });
-      proposals.request(cwd, command === 'enable' ? 'yes' : 'no', { sessionId, epoch: marks.session });
-      decided = proposals.pending(cwd, { sessionId, epoch: marks.session });
-    } catch (error) {
+    // No is asked only where nothing is decided (no programme file): it is kept in this clone's own git
+    // folder (rule L1), with no proposal, no pull request and no file added to the repository.
+    try { governance.writeLocalNo(cwd, { now: new Date(this.#now()) }); } catch (error) {
       return { action: 'block', reason: `Toolkit: your answer could not be recorded (${codeOf(error)}), so nothing changed. Send it again, or run ${terminalCommand(command)} in your own terminal.` };
     }
-    return { action: 'pass', context: [decided.text, ANSWERED_CONTEXT].join('\n') };
+    return { action: 'pass', context: `Toolkit: the user answered no to the governance question. It is kept in this copy of the repository only: nothing was written to GitHub or added to the repository. Tell them in one line, as written: ${governance.LOCAL_NO_LINE}` };
   }
 }
 
