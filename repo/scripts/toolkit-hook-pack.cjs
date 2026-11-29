@@ -171,7 +171,8 @@ function fixtureErrors(fixture) {
       || typeof entry.age_hours !== 'number' || entry.age_hours < 0 || Object.keys(entry).some(key => !['code', 'state', 'age_hours', 'issue', 'kind'].includes(key))))) errors.push('fixture.attention_net needs an enabled repository and entries { code, state, age_hours, issue?, kind? }');
   if (fixture.attention_owner_steps !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || !Array.isArray(fixture.attention_owner_steps)
     || fixture.attention_owner_steps.some(entry => !entry || typeof entry !== 'object' || !Number.isInteger(entry.issue) || !['decision', 'uat', 'close_ok'].includes(entry.kind)
-      || Object.keys(entry).some(key => !['issue', 'kind', 'pr', 'needs'].includes(key))))) errors.push('fixture.attention_owner_steps needs an enabled repository and entries { issue, kind: decision|uat|close_ok, pr?, needs? }');
+      || (entry.merge !== undefined && !(entry.merge === true && entry.kind === 'decision'))
+      || Object.keys(entry).some(key => !['issue', 'kind', 'merge', 'pr', 'needs'].includes(key))))) errors.push('fixture.attention_owner_steps needs an enabled repository and entries { issue, kind: decision|uat|close_ok, merge?: true on a decision, pr?, needs? }');
   if (fixture.gate_records !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || !Array.isArray(fixture.gate_records)
     || fixture.gate_records.some(entry => !entry || typeof entry !== 'object' || !Number.isInteger(entry.issue) || typeof entry.assignment !== 'string' || typeof entry.session !== 'string'
       || Object.keys(entry).some(key => !['issue', 'assignment', 'session', 'closed'].includes(key))))) errors.push('fixture.gate_records needs an enabled repository and entries { issue, assignment, session, closed? }');
@@ -490,7 +491,7 @@ class Fixture {
       const cache = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-attention-cache.cjs'));
       const net = (spec.attention_net || []).map((entry, index) => ({ id: crypto.createHash('sha256').update(`${index}|${entry.code}`).digest('hex').slice(0, 12), code: entry.code,
         issue: entry.issue ?? null, kind: entry.kind ?? null, state: entry.state, changed_at: this.#now(entry.age_hours * 3600000).toISOString(), due: null }));
-      const ownerSteps = (spec.attention_owner_steps || []).map(entry => ({ issue: entry.issue, kind: entry.kind, pr: entry.pr ?? null, at_head: null, needs: entry.kind === 'uat' ? entry.needs ?? null : null }));
+      const ownerSteps = (spec.attention_owner_steps || []).map(entry => ({ issue: entry.issue, kind: entry.kind, ...(entry.merge ? { merge: true } : {}), pr: entry.pr ?? null, at_head: null, needs: entry.kind === 'uat' ? entry.needs ?? null : null }));
       cache.writeCache(repository, { complete: true, net, ownerSteps }, { home: this.home });
     }
     // Gate sessions programme.cjs accepted from this computer, as `gate-session` leaves them.

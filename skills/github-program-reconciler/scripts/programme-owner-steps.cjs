@@ -2,9 +2,11 @@
 
 // The owner steps the turn-end owed check (repo/scripts/toolkit-owed-check-hook.cjs) reminds the owner
 // about, read from what programme state already says (programme-state.cjs ownerWaits); nothing new is
-// stored in programme state. One entry per task waiting on the owner, with no free text:
-//   { issue, kind, pr, at_head, needs }
-//   kind     'decision': a gate or task waits on the owner's answer (a question, a card, a typed merge OK);
+// stored in programme state. One entry per task waiting on the owner, and one more for a merge held for
+// the owner's OK (mergeHeld), with no free text:
+//   { issue, kind, pr, at_head, needs } and, on a held merge only, merge: true
+//   kind     'decision': a gate or task waits on the owner's answer (a question, a card, a typed merge OK;
+//            with merge: true, the OK to merge the open PR at at_head);
 //            'uat': a test the owner owes, once the agent's UAT PASSED or found it owner-only;
 //            'close_ok': only the owner's OK to close is left (an open OWNER_OK_CLOSE finding).
 //   pr       the pull request number, or null: for uat and close_ok the PR that merged at at_head (owedPr).
@@ -33,16 +35,35 @@ function owedPr(child, head) {
   return child?.pr?.state === 'MERGED' && child.pr.number ? child.pr.number : null;
 }
 
+// A merge held for the owner's OK: the task waits on the owner (not a gate's question), its tracked PR is
+// open and every review verdict at its head passed, and no owner test is owed at that head (a test owed
+// before the merge is the step then). Programme state has no merge-hold field; this reads what the
+// controller records when it holds one (the finish page: the task WAITING_OWNER).
+function mergeHeld(child) {
+  const pr = child?.pr;
+  if (child?.lifecycle !== 'WAITING_OWNER' || child.gate?.state === 'WAITING_OWNER' || pr?.state !== 'OPEN' || !pr.number || !SHA.test(String(pr.head))) return false;
+  const verdicts = (child.review?.verdicts || []).filter(verdict => verdict?.head === pr.head);
+  if (child.review?.state !== 'PASSED' || !verdicts.length || !verdicts.every(verdict => verdict.verdict === 'PASSED')) return false;
+  return !(state.OWED_UAT_STATES.includes(child.uat?.state) && child.uat.at_head === pr.head);
+}
+
 // The owner steps of the tasks in `docs` (a Map of child documents), in Programme Graph order.
-// `versionAt(head)` gives a UAT's needs.
+// `versionAt(head)` gives a UAT's needs. A held merge is its own step (a decision with `merge: true`),
+// first on its task, and never folded into a test owed there: it shows even while the agent owes that
+// test, and replaces the plain decision the task's wait would give.
 function ownerSteps({ parent, docs, versionAt }) {
   const closeOk = new Set(state.openFindings(parent.attention).filter(entry => entry.code === 'OWNER_OK_CLOSE').map(entry => entry.issue));
-  // ownerWaits gives a full SHA or null for head, and an owner's UAT always has its full uat_head.
-  return state.ownerWaits(parent, docs).filter(wait => !wait.after).map(wait => {
-    if (wait.ask === 'decision') return { issue: wait.issue, kind: 'decision', pr: wait.pr, at_head: wait.head, needs: null };
-    const pr = owedPr(docs.get(wait.issue), wait.uat_head);
-    if (closeOk.has(wait.issue)) return { issue: wait.issue, kind: 'close_ok', pr, at_head: wait.uat_head, needs: null };
-    return { issue: wait.issue, kind: 'uat', pr, at_head: wait.uat_head, needs: versionAt(wait.uat_head) };
+  const waits = new Map(state.ownerWaits(parent, docs).map(wait => [wait.issue, wait]));
+  return state.graphOrder(parent, docs, new Map()).flatMap(({ issue }) => {
+    const child = docs.get(issue);
+    const held = mergeHeld(child) ? [{ issue, kind: 'decision', merge: true, pr: child.pr.number, at_head: child.pr.head, needs: null }] : [];
+    const wait = waits.get(issue);
+    if (!wait || wait.after) return held;
+    // ownerWaits gives a full SHA or null for head, and an owner's UAT always has its full uat_head.
+    if (wait.ask === 'decision') return held.length ? held : [{ issue, kind: 'decision', pr: wait.pr, at_head: wait.head, needs: null }];
+    const pr = owedPr(child, wait.uat_head);
+    if (closeOk.has(issue)) return [...held, { issue, kind: 'close_ok', pr, at_head: wait.uat_head, needs: null }];
+    return [...held, { issue, kind: 'uat', pr, at_head: wait.uat_head, needs: versionAt(wait.uat_head) }];
   });
 }
 

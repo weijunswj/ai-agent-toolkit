@@ -124,3 +124,42 @@ test('1.8c no history entry merged at the owed head and the tracked PR not merge
   const { parent, docs } = world({ 904: child => { owed(child, 1612); agent(child, 'PASSED'); nextSlice(child, [{ number: 1613, state: 'OPEN', merge_sha: null }]); } });
   assert.deepEqual(ownerSteps({ parent, docs, versionAt: () => '3.213.3' }).map(entry => [entry.kind, entry.pr, entry.at_head]), [['uat', null, MERGE]]);
 });
+
+// Added row 1: a merge held for the owner's OK (the task waits on the owner, its tracked PR is open and
+// passed review at its head) is its own step, `merge: true`, never folded into a test owed on the same task.
+const NEXT_HEAD = 'd'.repeat(40);
+const heldMerge = (child, { head = NEXT_HEAD, verdict = 'PASSED', state = 'OPEN' } = {}) => {
+  child.lifecycle = 'WAITING_OWNER';
+  child.prs = [{ number: 1612, state: 'MERGED', merge_sha: MERGE }];
+  Object.assign(child.pr, { number: 1613, state, head: NEXT_HEAD });
+  child.review = { state: verdict, verdicts: [{ reviewer: 'g2', head, verdict }] };
+};
+const MERGE_STEP = Object.freeze({ issue: 1602, kind: 'decision', merge: true, pr: 1613, at_head: NEXT_HEAD, needs: null });
+
+test('1.9a a held merge and a test owed on the same task are two steps: the merge OK first, the test as before', () => {
+  const { parent, docs } = world({ 1602: child => { owed(child, 1612); agent(child, 'PASSED'); heldMerge(child); } });
+  assert.deepEqual(ownerSteps({ parent, docs, versionAt: () => '3.213.9' }), [MERGE_STEP,
+    { issue: 1602, kind: 'uat', pr: 1612, at_head: MERGE, needs: '3.213.9' }]);
+});
+
+test('1.9b a held merge with no test owed is the merge OK, not a plain decision; with the agent still testing it still shows', () => {
+  const alone = world({ 1602: child => { heldMerge(child); } });
+  assert.deepEqual(ownerSteps({ ...alone, versionAt: () => '3.213.9' }), [MERGE_STEP]);
+  const testing = world({ 1602: child => { owed(child, 1612); heldMerge(child); } });
+  assert.deepEqual(ownerSteps({ ...testing, versionAt: () => '3.213.9' }), [MERGE_STEP], 'the agent owes the test, the owner owes the merge OK');
+});
+
+test('1.9c not a held merge: review not passed or at an older head, a draft, a gate question, or the owner\'s test at the PR head', () => {
+  const plain = { issue: 1602, kind: 'decision', pr: 1613, at_head: NEXT_HEAD, needs: null };
+  for (const shape of [{ verdict: 'NOT_PASSED' }, { head: PR_HEAD }]) {
+    const { parent, docs } = world({ 1602: child => { heldMerge(child, shape); } });
+    assert.deepEqual(ownerSteps({ parent, docs, versionAt: () => null }), [plain], JSON.stringify(shape));
+  }
+  const draft = world({ 1602: child => { heldMerge(child, { state: 'DRAFT' }); } });
+  assert.deepEqual(ownerSteps({ ...draft, versionAt: () => null }), [plain]);
+  const question = world({ 1602: child => { heldMerge(child); Object.assign(child.gate, { role: 'G2', state: 'WAITING_OWNER', assignment: { id: 'g2-x', role: 'G2' } }); } });
+  assert.deepEqual(ownerSteps({ ...question, versionAt: () => null }), [plain], 'a gate waiting on the owner asked a question');
+  const preMerge = world({ 1602: child => { heldMerge(child); Object.assign(child.uat, { state: 'PENDING', at_head: NEXT_HEAD }); agent(child, 'OWNER_ONLY', NEXT_HEAD); } });
+  assert.deepEqual(ownerSteps({ ...preMerge, versionAt: () => '3.213.9' }), [{ issue: 1602, kind: 'uat', pr: null, at_head: NEXT_HEAD, needs: '3.213.9' }],
+    'a test owed at the open PR head comes before its merge: the test is the step');
+});

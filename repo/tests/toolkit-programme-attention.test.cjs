@@ -1180,3 +1180,20 @@ test('1.4 and 1.5: attention writes every owner step with the version it needs, 
   const unread = cache.readCache('acme/app', { attentionDir: fx.attentionDir });
   assert.deepEqual([unread.owner_steps, unread.owner_steps_unknown, Array.isArray(unread.net)], [null, 'STATE_INVALID', true]);
 });
+test('1.10 owner steps: a held merge keeps merge: true on a decision; merge anywhere else, or any other value, refuses the list whole', () => {
+  const deps = { attentionDir: tmp() };
+  const merge = { issue: 1602, kind: 'decision', merge: true, pr: 1613, at_head: SHA_A, needs: null };
+  stepsCache(deps, { owner_steps: [merge, OWNER_STEP], owner_steps_unknown: null, owner_steps_as_of: '2026-11-29T00:00:00Z' });
+  assert.deepEqual(cache.readCache('acme/app', deps).owner_steps, [merge, OWNER_STEP]);
+  assert.deepEqual(cache.ownerStepsOf([{ ...merge, merge: undefined }]), [{ issue: 1602, kind: 'decision', pr: 1613, at_head: SHA_A, needs: null }], 'absent: a plain decision');
+  for (const [name, bad] of [['on a test', { ...OWNER_STEP, merge: true }], ['on a close OK', { ...merge, kind: 'close_ok' }], ['false', { ...merge, merge: false }], ['text', { ...merge, merge: 'true' }], ['number', { ...merge, merge: 1 }]]) {
+    assert.equal(cache.ownerStepsOf([bad, OWNER_STEP]), null, `refused whole: ${name}`);
+  }
+  const hostile = require('./support/hostile-inputs.cjs');
+  hostile.expectDefaultDeny(assert, value => cache.ownerStepsOf([{ ...merge, merge: value }]) !== null, hostile.shapes);
+  // Written by writeCache and patched by task, the field stays.
+  assert.equal(cache.writeCache('acme/app', { complete: true, net: [], ownerSteps: [merge] }, { ...deps, now: () => '2026-11-29T01:00:00Z' }), true);
+  assert.deepEqual(cache.readCache('acme/app', deps).owner_steps, [merge]);
+  assert.equal(cache.patchOwnerSteps('acme/app', 1602, [{ ...merge, at_head: SHA_A.replace(/^./, 'b') }], deps), true);
+  assert.equal(cache.readCache('acme/app', deps).owner_steps[0].merge, true);
+});
