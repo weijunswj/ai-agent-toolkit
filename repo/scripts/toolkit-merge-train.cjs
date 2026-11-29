@@ -1129,16 +1129,17 @@ function worktreeSteps(cwd, heads) {
 // through when task auto-merge is on and the scope holds nothing on the merge-authority list, whatever
 // the members' tiers or UAT.
 function landRoute(cwd, manifest, main, options) {
-  const reasons = [];
+  const { waitsForOwner } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
   const answer = governance.taskAutoMerge(cwd, options.registryOptions || {});
-  if (answer.auto_merge !== 'after-gates') reasons.push(`task auto-merge is off here (${answer.reason})`);
   const scope = autoMerge.eligibilityOf(cwd, main, options.head);
-  if (!scope) reasons.push('the train scope could not be read');
-  else for (const hit of scope.reasons) reasons.push(`${hit.path}: ${hit.why}`);
   const uat = autoMerge.uatVerdict(body(manifest));
-  if (!uat.mergeable) reasons.push(`the train UAT line is ${uat.state}${uat.problem ? ` (${uat.problem})` : ''}`);
   const risky = manifest.members.filter(member => member.tier === 'RISKY').map(member => `#${member.pr}`);
-  if (risky.length) reasons.push(`RISKY members wait for the owner's merge card: ${risky.join(', ')}`);
+  // The owner's merge card or the controller's own merge: one rule (landing-route.cjs waitsForOwner),
+  // plus what only a train can lack (a readable scope, a mergeable UAT line).
+  const reasons = [...waitsForOwner({ autoMerge: answer.auto_merge, autoMergeReason: answer.reason, scopeReasons: scope ? scope.reasons : [] }),
+    ...(scope ? [] : ['the train scope could not be read']),
+    ...(uat.mergeable ? [] : [`the train UAT line is ${uat.state}${uat.problem ? ` (${uat.problem})` : ''}`]),
+    ...waitsForOwner({ autoMerge: 'after-gates', risky })];
   const guardAsks = answer.auto_merge !== 'after-gates' || !scope || scope.reasons.length > 0;
   return { route: reasons.length ? 'owner' : 'auto', route_reasons: reasons, guardAsks };
 }

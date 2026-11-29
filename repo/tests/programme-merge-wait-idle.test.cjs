@@ -1,0 +1,136 @@
+'use strict';
+
+// A merge waiting for the owner's merge card holds nothing (owner decision INT-TK421-1445, #1430 row 6):
+// while a ready pull request waits only for the owner, a free lane takes the next unblocked queued task
+// and a task that waits on that pull request's task starts stacked on its branch. MERGE_WAIT_IDLE names
+// each lane or task left idle for that cause only, on a refresh pass. Red on the parent (67b33a5): no
+// check compared live gates with the lane count, and a task waiting on a pending owner merge was never
+// flagged (TASK_IDLE needs no moving PR).
+
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+const { controllerLanes } = require('../../skills/github-program-reconciler/scripts/programme.cjs');
+const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
+
+const START = Date.parse('2026-11-30T09:00:00Z');
+const iso = ms => new Date(ms).toISOString();
+const sha = character => character.repeat(40);
+const controller = { session: 'controller-1', prefix: 'INT-TK421-' };
+const check = (name, status, conclusion) => ({ __typename: 'CheckRun', name, status, conclusion, completedAt: status === 'COMPLETED' ? iso(START) : null, checkSuite: { app: { databaseId: 15368 } }, isRequired: false });
+const GREEN = [check('validate', 'COMPLETED', 'SUCCESS')];
+const SETTINGS_PATH = 'state/acme/app/controller-settings.json';
+
+// The controller settings file exactly as `toolkit-controller-settings.cjs set` writes it.
+function settingsText(lanes, repository = 'acme/app') {
+  const said = { at: '2026-11-28T18:41:07.945Z', owner_said: `limit to ${lanes} lanes` };
+  return `${JSON.stringify({ schema: 'toolkit.controller-settings.v1', repository, stack_profile: 'owner-claude', live_lanes: lanes,
+    placement: { default: 'remote_control' }, said: { live_lanes: said }, changes: [{ at: said.at, keys: ['live_lanes'], owner_said: said.owner_said }] }, null, 2)}\n`;
+}
+
+// Tasks: #1 to #<live> each run a live gate; #6 has PR #60, ready (G2 PASS, green); #9 is queued; #10 is
+// queued after #6.
+function fixture({ live = 3, lanes = 5, tier = 'RISKY', files = ['skills/example/scripts/a.cjs'], dependentGate = false, settings = true } = {}) {
+  const repository = 'acme/app';
+  const github = new FakeGitHub({ repository, store: 'acme/state-store' });
+  github.clock = START;
+  const binding = state.validateBinding({
+    schema: state.SCHEMA.bindingV2, repository, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
+    store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'],
+    task_prs: { auto_merge: 'after-gates' },
+  });
+  const numbers = [...Array.from({ length: live }, (_, i) => i + 1), 6, 9, 10];
+  const catalogue = numbers.map((issue, i) => ({ issue, class: 'COMMITTED', parent: 421, order: i + 1, ...(issue === 10 ? { after: [6] } : {}) }));
+  github.addIssue(421, { body: '## CURRENT\n' });
+  for (const issue of numbers) github.addIssue(issue, { parent: 421 });
+  const store = new state.StateStore({ transport: github, store: binding.store, now: () => iso(START), toolkitVersion: '3.9.0' });
+  store.write('parent', 421, state.claimDocument(state.newParent({ repository, parentIssue: 421, outcomes: catalogue }), controller, {}), { sha: null, previous: null });
+  const gate = id => ({ role: 'G1', state: 'ACTIVE', session_id: null, assignment: { id, role: 'G1' }, route: null, returns: [] });
+  for (const outcome of catalogue) {
+    const doc = state.newChild({ repository, outcome });
+    if (outcome.issue <= live) Object.assign(doc, { lifecycle: 'ACTIVE', gate: gate(`g1-${outcome.issue}`) });
+    if (outcome.issue === 6) Object.assign(doc, { lifecycle: 'ACTIVE', pr: { ...doc.pr, number: 60, state: 'OPEN', head: sha('6') } });
+    if (outcome.issue === 10 && dependentGate) Object.assign(doc, { lifecycle: 'ACTIVE', gate: gate('g1-10') });
+    store.write('child', outcome.issue, doc, { sha: null, previous: null });
+  }
+  github.addPr(60, { head: sha('6'), contexts: GREEN, branch: 'toolkit/6-work', body: 'Change.\n\nRefs #6', files, createdAt: iso(START - 3600000) });
+  github.addComment(60, { body: `Toolkit-G2: PASS ${sha('6')} tier=${tier}\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus`, association: 'OWNER' });
+  github.mainContexts = GREEN;
+  if (settings) github.files.set(SETTINGS_PATH, { text: settingsText(lanes), sha: sha('5') });
+  const fx = { github, store };
+  fx.parent = () => store.read('parent', 421).doc;
+  fx.pass = () => new state.Reconciler({ store, reader: new state.ProgrammeGraphReader({ transport: github, repository }), mutator: new state.GitHubMutator({ transport: github, repository }),
+    binding, writer: state.refreshWriter(fx.parent()), toolkitVersion: '3.9.0', refreshFacts: true, now: () => iso(START), lanes: controllerLanes(store, repository) }).run({ apply: true });
+  fx.open = code => (fx.parent().attention || []).filter(entry => entry.code === code && ['new', 'acknowledged'].includes(entry.state)).map(entry => entry.issue).sort((a, b) => a - b);
+  fx.detail = (report, issue) => report.findings.find(row => row.code === 'MERGE_WAIT_IDLE' && row.issue === issue)?.detail;
+  return fx;
+}
+
+test('S2b.1 a RISKY ready PR waits for the owner with 2 of 5 lanes free: the next unblocked queued task is named, at once', () => {
+  const fx = fixture();
+  const report = fx.pass();
+  assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [9, 10]);
+  assert.match(fx.detail(report, 9), /^2 of 5 lanes free \(3 live gates\) while #60 waits only for the owner's merge card: start #9, the next unblocked queued task, in a free lane; a pending owner merge holds nothing$/);
+  assert.ok(state.netCallout(fx.parent().attention, START).entries.some(row => row.code === 'MERGE_WAIT_IDLE'), 'called out at once');
+  assert.equal(state.FINDING_CODES.MERGE_WAIT_IDLE.ack_max_hours, 24, 'a deliberate pause may be acknowledged');
+});
+
+test('S2b.2 every lane in use: no free-lane finding', () => {
+  const fx = fixture({ live: 5 });
+  fx.pass();
+  assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [10], 'only the stacked dependent is named');
+});
+
+test('S2b.3 free lanes and queued work but no ready PR waiting for the owner: not this cause, nothing named', () => {
+  const fx = fixture({ tier: 'NORMAL', files: ['src/a.js'] });
+  fx.pass();
+  assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), []);
+});
+
+test('S2b.4 a task after the task whose PR waits for the owner is named, to start stacked on that PR\'s branch', () => {
+  const fx = fixture({ live: 5 });
+  const report = fx.pass();
+  assert.match(fx.detail(report, 10), /^waits on #6, whose PR #60 is ready and waits only for the owner's merge card \(RISKY members wait for the owner's merge card: #60\), and has no live gate: start its gate now, stacked on branch toolkit\/6-work \(its PR targets that branch and is retargeted to main once #60 lands\)$/);
+});
+
+test('S2b.5 that dependent task with a live gate is not named', () => {
+  const fx = fixture({ live: 5, dependentGate: true });
+  fx.pass();
+  assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), []);
+});
+
+test('S2b.6 unreadable controller settings raise nothing new and hold an open finding', () => {
+  const none = fixture({ settings: false });
+  none.pass();
+  assert.deepEqual(none.open('MERGE_WAIT_IDLE'), [], 'no settings file: nothing raised');
+  const fx = fixture();
+  fx.pass();
+  assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [9, 10]);
+  // A hand edit makes the file unreadable (default-deny): the open findings stay as they are.
+  fx.github.files.set(SETTINGS_PATH, { text: settingsText(5).replace('"live_lanes": 5', '"live_lanes": 5, "extra": 1'), sha: sha('7') });
+  fx.pass();
+  assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [9, 10], 'held while unread');
+  // Settings for another repository read as unread too.
+  fx.github.files.set(SETTINGS_PATH, { text: settingsText(5, 'acme/other'), sha: sha('8') });
+  fx.pass();
+  assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [9, 10]);
+});
+
+test('S2b.8 the controller rules say a pending owner merge holds no lane and dependants stack on its branch', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const read = rel => fs.readFileSync(path.join(__dirname, '..', '..', rel), 'utf8');
+  assert.match(read('repo/controller/principles.md'), /^- \*\*Finish fast:\*\* no lane idles, not for owner merges or trains\.$/m);
+  assert.match(read('repo/controller/roles-and-routes.md'), /A pending owner merge holds no lane; dependants stack on its branch, then retarget\./);
+});
+
+test('S2b.7 a ready NORMAL PR the controller merges itself (task auto-merge on, clean scope): no MERGE_WAIT_IDLE, LAND_DUE covers it', () => {
+  const fx = fixture({ tier: 'NORMAL', files: ['src/a.js'], live: 5 });
+  fx.pass();
+  assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), []);
+  assert.deepEqual(fx.open('LAND_DUE'), [60]);
+  // A scope on the merge-authority list waits for the owner, at any tier.
+  const listed = fixture({ tier: 'NORMAL', files: ['.github/workflows/ci.yml'], live: 5 });
+  listed.pass();
+  assert.deepEqual(listed.open('MERGE_WAIT_IDLE'), [10]);
+});
