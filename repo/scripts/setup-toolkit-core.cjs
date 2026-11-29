@@ -1390,7 +1390,7 @@ const copyFailure = (error) => (error?.code ? `file error ${error.code}` : error
 // refresh in another app never copies or records alongside them. The bridge is loaded only when locking.
 const setupRefreshLock = () => new SetupRefreshLock({ lock: refreshLock(() => require('./toolkit-local-bridge.cjs')) });
 // Printed under its row's label ("Toolkit skills in Antigravity:", "Official n8n skills:"), like a failed copy.
-const refreshHeld = (lock) => `a session start in another app was refreshing Toolkit's copies for over ${lock.waitSeconds} s, so setup wrote nothing; run setup again`;
+const refreshHeld = (lock) => `another Toolkit run was updating Toolkit's copies for over ${lock.waitSeconds} s, so setup wrote nothing; run setup again`;
 
 // Keeps Toolkit's copies of the official n8n skills current in this app's skills folder (and Antigravity's).
 // Toolkit only copies the skills: the n8n plugin is the owner's, in every app. Their record is shared with

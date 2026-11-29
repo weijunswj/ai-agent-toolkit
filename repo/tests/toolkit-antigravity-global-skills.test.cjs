@@ -383,7 +383,7 @@ test('the checkout commit is read from git files alone: loose or packed branch, 
 
 // Setup's two Antigravity writes take the refresh lock a session-start refresh takes: setup waits for a
 // refresh to finish, reports a lock that stays held and then writes nothing, and writes only while it holds
-// the lock. The holder is another process, as a session start in another app is.
+// the lock. The holder is another process, as another Toolkit run (a session start or a setup) is.
 const { spawn } = require('node:child_process');
 const { SetupRefreshLock } = require('../scripts/toolkit-antigravity-project-skills.cjs');
 const BRIDGE = path.join(repoRoot, 'repo', 'scripts', 'toolkit-local-bridge.cjs');
@@ -430,11 +430,11 @@ test("setup's Antigravity writes wait for a session start's refresh lock, report
   // Held for the whole wait: each write reports it and changes nothing, the owner's choice included.
   const short = new SetupRefreshLock({ homeDir: f.homeDir, lock: bridgeLock(), waitMs: 300 });
   const copy = (lock, owner = f.portable) => core.applyAntigravitySkills({ setupChoices: { antigravitySkills: 'copy' } }, owner, f.n8n, null, offRecord, lock);
-  const heldLine = /^not changed \(a session start in another app was refreshing Toolkit's copies for over 1 s, so setup wrote nothing; run setup again\)\.$/;
+  const heldLine = /^not changed \(another Toolkit run was updating Toolkit's copies for over 1 s, so setup wrote nothing; run setup again\)\.$/;
   assert.match(copy(short), heldLine);
   assert.match(core.applyAntigravitySkills({ setupChoices: { antigravitySkills: 'remove' } }, f.portable, f.n8n, null, offRecord, short), heldLine);
   assert.equal(core.installOfficialN8nSkills({ host: 'codex' }, f.n8n, null, short),
-    "not copied (a session start in another app was refreshing Toolkit's copies for over 1 s, so setup wrote nothing; run setup again).");
+    "not copied (another Toolkit run was updating Toolkit's copies for over 1 s, so setup wrote nothing; run setup again).");
   assert.equal(f.read('alpha', 'SKILL.md'), 'alpha v1\n');
   assert.equal(f.read('n8n-one-official', 'SKILL.md'), 'n8n v1\n');
   assert.ok(f.portable.hasCopies(), 'the remove answer removed nothing');
