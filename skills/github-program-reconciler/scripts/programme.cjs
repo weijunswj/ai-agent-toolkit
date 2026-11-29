@@ -1310,12 +1310,16 @@ const commands = {
     const record = entries.find(entry => entry.id === String(args.record));
     if (!record?.record) throw new ProgrammeError('ROWS_REFUSED', `Comment ${args.record} is not a record comment on #${args.issue} (a record ID with the prefix ${context.binding.record_prefix}, from an account that can write here). Nothing was written.`);
     const previous = doc.private?.rows || null;
+    const page = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }).issue(args.issue);
+    if (!page || typeof page.body !== 'string') throw new ProgrammeError('GH_FAILED', `#${args.issue} could not be read; nothing was written.`);
+    // A frozen page is never written while its issue is closed; reopen the task first.
+    if (page.state === 'closed' && (require('./programme-freeze.cjs').markOf(page.body) || doc.private?.frozen)) {
+      throw new ProgrammeError('ROWS_REFUSED', `#${args.issue} is closed and its page is frozen: reopen the task before setting its rows. Nothing was written.`);
+    }
     // The list the first set replaces, read from the page as it is now.
     let taken = previous ? previous.taken : null;
     let replaces = [];
     if (!previous) {
-      const page = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }).issue(args.issue);
-      if (!page || typeof page.body !== 'string') throw new ProgrammeError('GH_FAILED', `#${args.issue} could not be read; nothing was written.`);
       const done = require('./programme-page-layout.cjs').splitPage(page.body).specs.get('DONE WHEN');
       const list = require('./programme-rows.cjs').doneWhenList(done ? done.text : '');
       taken = list.digest;
