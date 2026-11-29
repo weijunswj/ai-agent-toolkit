@@ -24,6 +24,49 @@ function claudeAccountPluginFolders(environment = process.env) {
   return folders.sort();
 }
 
+const VERSION = /^\d+\.\d+\.\d+$/;
+function readJsonIfExists(file) {
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); }
+  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  return JSON.parse(text.replace(/^\uFEFF/, ''));
+}
+
+// The newest Toolkit version among the account copies in `folders` (account-plugin folders), or ''
+// when there is none.
+function claudeAccountToolkitVersion(folders) {
+  const { compareVersions } = require('./toolkit-version.cjs');
+  const versions = [];
+  for (const folder of folders) {
+    let manifest;
+    try { manifest = readJsonIfExists(path.join(folder, 'manifest.json')); } catch { continue; }
+    for (const plugin of Array.isArray(manifest?.plugins) ? manifest.plugins : []) {
+      if (plugin?.name !== 'ai-agent-toolkit' || typeof plugin.id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(plugin.id)) continue;
+      let pluginJson;
+      try { pluginJson = readJsonIfExists(path.join(folder, plugin.id, '.claude-plugin', 'plugin.json')); } catch { continue; }
+      if (VERSION.test(pluginJson?.version || '')) versions.push(pluginJson.version);
+    }
+  }
+  return versions.sort(compareVersions).pop() || '';
+}
+
+// The Toolkit version a new chat on this computer loads, so a check can say whether a test that needs
+// a version can run now. In the Claude desktop app (CLAUDE_CODE_ENTRYPOINT claude-desktop) that is the
+// copy in the signed-in account's own account-plugin folder, rpm\<first 8 characters of
+// CLAUDE_CODE_ACCOUNT_UUID>\<first 8 of CLAUDE_CODE_ORGANIZATION_UUID>: the app keeps other accounts'
+// copies beside it, so the newest of all folders may be one this account never loads. '' when that
+// folder or its copy cannot be read, never a guess. Anywhere else, `runningVersion`, the copy this chat
+// runs (a terminal or IDE chat may load a newer one when it starts again).
+function installedToolkitVersion(environment = process.env, runningVersion = '') {
+  if (environment.CLAUDE_CODE_ENTRYPOINT !== 'claude-desktop') return VERSION.test(String(runningVersion || '')) ? runningVersion : '';
+  const prefix = value => (/^[0-9a-f]{8}/i.exec(String(value || '')) || [''])[0].toLowerCase();
+  const account = prefix(environment.CLAUDE_CODE_ACCOUNT_UUID), organisation = prefix(environment.CLAUDE_CODE_ORGANIZATION_UUID);
+  if (!account || !organisation) return '';
+  const own = claudeAccountPluginFolders(environment)
+    .filter((folder) => path.basename(folder).toLowerCase() === organisation && path.basename(path.dirname(folder)).toLowerCase() === account);
+  return claudeAccountToolkitVersion(own);
+}
+
 const STEPS = Object.freeze([
   'On claude.ai, open Customize > Plugins, open the ai-agent-toolkit marketplace, check that Sync automatically is on, and click Check for updates.',
   'If it is still behind, remove only the ai-agent-toolkit plugin on claude.ai in a web browser (not the marketplace), and let it reinstall.',
@@ -54,4 +97,4 @@ function claudeAppCopyLine(accountVersion, localVersion) {
     : line;
 }
 
-module.exports = Object.freeze({ STEPS, STEPS_TEXT, claudeAccountPluginFolders, accountCopyBehind, claudeAppCopyLine });
+module.exports = Object.freeze({ STEPS, STEPS_TEXT, claudeAccountPluginFolders, claudeAccountToolkitVersion, installedToolkitVersion, accountCopyBehind, claudeAppCopyLine });
