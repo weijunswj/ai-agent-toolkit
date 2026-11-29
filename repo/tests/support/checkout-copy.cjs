@@ -20,4 +20,4 @@ function copyCheckout(target) {
   return target;
 }
 
-module.exports = { LEFT_OUT, checkoutCopyFilter, copyCheckout };
+module.exports = { checkoutCopyFilter, copyCheckout };

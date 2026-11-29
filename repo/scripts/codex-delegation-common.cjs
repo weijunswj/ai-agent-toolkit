@@ -170,11 +170,13 @@ function runTomlScript(script, bytes, { spawn = spawnSync, candidates = pythonCa
   const cacheKey = `${sha256(Buffer.from(script))}:${sha256(input)}`;
   if (TOML_PARSE_CACHE.has(cacheKey)) return JSON.parse(JSON.stringify(TOML_PARSE_CACHE.get(cacheKey)));
   const failures = [];
+  let timedOut = false;
   const deadline = now() + budgetMs;
   for (const candidate of candidates) {
     const remaining = deadline - now();
     if (remaining <= 0) {
       failures.push(`${candidate.command}: not tried, the ${budgetMs / 1000} s limit was used up`);
+      timedOut = true;
       break;
     }
     const result = spawn(candidate.command, [...candidate.args, '-I', '-c', script], {
@@ -188,6 +190,7 @@ function runTomlScript(script, bytes, { spawn = spawnSync, candidates = pythonCa
     if (result.error && result.error.code === 'ENOENT') continue;
     if (result.error && result.error.code === 'ETIMEDOUT') {
       failures.push(`${candidate.command}: did not finish within the ${budgetMs / 1000} s limit`);
+      timedOut = true;
       break;
     }
     if (result.error) {
@@ -207,11 +210,26 @@ function runTomlScript(script, bytes, { spawn = spawnSync, candidates = pythonCa
       failures.push(`${candidate.command}: TOML parser returned invalid JSON: ${cleanError(error)}`);
     }
   }
+  // A lookup that ran out of time found a Python that started, so its reason names the time limit,
+  // not a missing Python.
+  const reason = timedOut
+    ? `Python did not finish reading the Codex config within the ${budgetMs / 1000} s limit; try again when the computer is less busy`
+    : 'A Python runtime with the standard-library tomllib parser is required for safe Codex config inspection';
   return {
     ok: false,
     kind: 'parser-unavailable',
-    detail: `A Python runtime with the standard-library tomllib parser is required for safe Codex config inspection: ${failures.join('; ') || 'no usable Python command found'}`,
+    timedOut,
+    budgetMs,
+    detail: `${reason}: ${failures.join('; ') || 'no usable Python command found'}`,
   };
+}
+
+// The plain reason a failed lookup gives a reader, followed by what Python was needed for (such as
+// 'to check the edit'): the time limit when Python ran out of time, else the Python it needs.
+function pythonUnavailableReason(parsed, task) {
+  return parsed && parsed.timedOut
+    ? `Python did not finish within the ${(parsed.budgetMs || TOML_PARSE_BUDGET_MS) / 1000} s limit ${task}; try again when the computer is less busy`
+    : `Python 3.11 or later is needed ${task}`;
 }
 
 function parseTomlStructurally(bytes) {
@@ -249,6 +267,7 @@ module.exports = {
   parseTomlStructurally,
   parseTomlDocument,
   runTomlScript,
+  pythonUnavailableReason,
   TOML_PARSE_BUDGET_MS,
   helpersToTotalThreads,
   totalThreadsToHelpers,

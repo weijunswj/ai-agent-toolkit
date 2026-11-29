@@ -83,6 +83,9 @@ test('removal leaves config.toml alone without a TOML parser, after a change, or
   const [noPython] = make(() => ({ ok: false, kind: 'parser-unavailable' })).apply(items);
   assert.equal(noPython.result, 'kept');
   assert.match(noPython.reason, /Python 3\.11 or later.*by hand/);
+  const [slowPython] = make(() => ({ ok: false, kind: 'parser-unavailable', timedOut: true, budgetMs: 30000 })).apply(items);
+  assert.equal(slowPython.result, 'kept');
+  assert.match(slowPython.reason, /^Python did not finish within the 30 s limit to check the edit; try again.*by hand/);
   let call = 0;
   const [differs] = make(() => ({ ok: true, doc: { t: 'table', v: { model: { t: 'str', v: call++ ? 'b' : 'a' } } } })).apply(items);
   assert.equal(differs.result, 'kept');
