@@ -582,7 +582,10 @@ function seenText(body) {
   const text = String(body || '').replace(/\r\n?/g, '\n');
   // A line that is one whole hidden comment (a marker line too). Only the count reads it; nothing is
   // removed from a page.
-  const marker = line => { const trimmed = line.trim(); return trimmed.startsWith('<!--') && trimmed.endsWith('-->') && trimmed.indexOf('-->') === trimmed.length - 3; };
+  const marker = line => {
+    const trimmed = line.trim();
+    return trimmed.length >= 7 && trimmed.startsWith('<!--') && trimmed.endsWith('-->') && !trimmed.slice(4, -3).includes('-->');
+  };
   const traceEnd = text.search(new RegExp(`^<!-- AI-AGENT-TOOLKIT:${BLOCK_SOURCE}:END ${TRACE_BLOCK_NAME}\\b[^\\n]*$`, 'm'));
   const above = traceEnd < 0 ? text : text.slice(0, traceEnd);
   const below = traceEnd < 0 ? '' : text.slice(traceEnd).replace(/^<details>[\s\S]*?^<\/details>[ \t]*$/gm, '');
