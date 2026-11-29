@@ -453,3 +453,48 @@ test('the Codex size line counts the working repository\'s own AGENTS.md, and 0 
   fs.mkdirSync(plain);
   assert.equal(check(plain).repo_display, '~/plain/AGENTS.md');
 });
+
+test('the backup purge always keeps the newest backup and this run\'s own, removes older expired ones and touches nothing else', (t) => {
+  const NOW = new Date('2026-06-01T12:00:00.000Z');
+  const stamp = date => date.toISOString().replace(/[:.]/g, '-');
+  const daysAgo = days => stamp(new Date(NOW.getTime() - days * 24 * 60 * 60 * 1000));
+  const fresh = () => {
+    const h = home();
+    t.after(() => fs.rmSync(h.root, { recursive: true, force: true }));
+    return { h, root: path.join(h.root, '.ai-agent-toolkit', 'backups', 'global-rules') };
+  };
+  const seed = (root, names) => { for (const name of names) { fs.mkdirSync(path.join(root, name), { recursive: true }); fs.writeFileSync(path.join(root, name, 'claude-code-CLAUDE.md'), name); } };
+  const left = root => fs.readdirSync(root).sort();
+  const run = h => rules(h, { harnesses: ['claude-code'], now: () => NOW }).refresh();
+
+  // Only expired backups, and this run writes none (it creates the Claude Code file): the newest stays.
+  // A file with a backup's name, a folder with another name and one whose name is no real date are
+  // never touched, and none of them counts as the newest (the bad date lists first).
+  const quiet = fresh();
+  const [oldest, older, newest, namedFile] = [40, 20, 9, 8].map(daysAgo);
+  const badDate = '0000-99-99T00-00-00-000Z';
+  seed(quiet.root, [badDate, oldest, older, newest, 'notes']);
+  fs.writeFileSync(path.join(quiet.root, namedFile), 'not a backup folder');
+  const first = run(quiet.h);
+  assert.equal(first.status, 'updated');
+  assert.equal(first.backup_dir, null, 'this run wrote no backup');
+  assert.deepEqual(left(quiet.root), [badDate, newest, namedFile, 'notes'].sort());
+  assert.equal(read(path.join(quiet.root, newest, 'claude-code-CLAUDE.md')), newest, 'the newest backup is kept whole');
+  assert.ok(fs.existsSync(path.join(quiet.root, 'notes', 'claude-code-CLAUDE.md')));
+
+  // This run writes a backup: it is the newest, so an older expired one goes and one inside the window stays.
+  const busy = fresh();
+  const recent = daysAgo(2);
+  seed(busy.root, [older, recent]);
+  fs.mkdirSync(path.dirname(harnessFile('claude-code', busy.h.env)), { recursive: true });
+  fs.writeFileSync(harnessFile('claude-code', busy.h.env), '# Mine\n');
+  const second = run(busy.h);
+  assert.equal(second.backup_dir, path.join(busy.root, stamp(NOW)));
+  assert.deepEqual(left(busy.root), [recent, stamp(NOW)].sort());
+  assert.equal(read(path.join(second.backup_dir, 'claude-code-CLAUDE.md')), '# Mine\n');
+
+  // No backup folder at all: the purge does nothing and creates nothing.
+  const none = fresh();
+  assert.equal(run(none.h).status, 'updated');
+  assert.equal(fs.existsSync(none.root), false);
+});
