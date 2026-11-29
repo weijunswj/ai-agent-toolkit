@@ -7,18 +7,35 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync, spawn } = require('node:child_process');
 const readline = require('node:readline/promises');
+const ownerTerminal = require('./owner-terminal.cjs');
 const delegation = require('./codex-delegation-config.cjs');
+const { runtimeLabel } = require('./codex-delegation-state.cjs');
 const agentControl = require('./toolkit-agent-control.cjs');
 const processLaunch = require('./claude-process-launch.cjs');
 const { ClaudeSubagentDepthSetting, STATES: SUBAGENT_DEPTH_STATES } = require('./toolkit-claude-subagent-depth.cjs');
-const { ClaudeUserSettings, STATES: CLAUDE_SETTINGS_STATES } = require('./toolkit-claude-user-settings.cjs');
+const { ClaudeUserSettings, SETTINGS: CLAUDE_SETTINGS, STATES: CLAUDE_SETTINGS_STATES } = require('./toolkit-claude-user-settings.cjs');
+const { ClaudePluginRegistry } = require('./toolkit-claude-plugin-registry.cjs');
 const { OfficialN8nSkills, installSummary: n8nSkillsSummary } = require('./toolkit-n8n-official-skills.cjs');
-const { disableUserPlugin } = require('./setup-claude-toolkit-plugin.cjs');
 const { AntigravityGlobalSkills, globalCopySummary } = require('./toolkit-antigravity-project-skills.cjs');
-const { ClaudeHelperDefinitions } = require('./toolkit-claude-helper-agents.cjs');
-const { ToolkitInstallHealthCheck, STATUS: INSTALL_CHECK_STATUS } = require('./toolkit-install-health.cjs');
-const { ToolkitEnv } = require('./toolkit-env.cjs');
-const { GlobalRules, describeResult: describeGlobalRules } = require('./toolkit-global-rules.cjs');
+const { CodexHelperDefinitions, describeSetupResult: describeCodexHelpers } = require('./toolkit-codex-helper-agents.cjs');
+const { STATUS: INSTALL_CHECK_STATUS, claudeAccountToolkitVersion } = require('./toolkit-install-health.cjs');
+const { claudeAccountPluginFolders, claudeAppCopyLine } = require('./toolkit-claude-account-copy.cjs');
+const { CodexToolkitInstall, hookGaps, describeHookStates } = require('./toolkit-codex-install-state.cjs');
+const { GlobalRules } = require('./toolkit-global-rules.cjs');
+const { HOST_LABELS, detectAgentHost } = require('./agent-host-markers.cjs');
+const { legacyTaskAnswersPresent } = require('./toolkit-governance-state.cjs');
+const { defineCodexSetup } = require('./setup-core-codex.cjs');
+const { defineClaudeSetup, claudeSettingKey, CLAUDE_SETTING_KEYS } = require('./setup-core-claude.cjs');
+const { userStateDirectory } = require('./toolkit-user-state.cjs');
+const updateMarker = require('./toolkit-update-marker.cjs');
+const {
+  wizardChoice, resolvedQuestion, choiceValues, selectedChoice, spreadsheetChoiceReference,
+  questionBankApprovalPayload, questionBankSemanticIdentity, withPresentationMetadata, ensurePresentationMetadata,
+  choiceByPresentationReference, answerable, renderQuestionRows, renderCompactQuestionTable, renderQuestionBankHeader,
+  changedOnlyExample, isAllRecommendedAnswer, looksLikeConciseSubmission, parseConciseQuestionBankAnswer,
+  strongDefaultRow, STRONG_DEFAULT_STATES, pendingDefaults, unsetNotes, nothingToAsk, renderStrongDefaultBank, parseStrongDefaultAnswer, strongDefaultReply, approvalQuestion,
+  assertQuestionBankAnswerBinding,
+} = require('./toolkit-question-bank.cjs');
 
 const DEFAULT_REPO_BRANCH = 'main';
 const DEFAULT_REPO_REMOTE = 'https://github.com/weijunswj/ai-agent-toolkit';
@@ -31,6 +48,8 @@ const SETUP_PAUSED_FOR_QUESTION_BANK = 23;
 const SETUP_START_FOLDER_ENV = 'AI_AGENT_TOOLKIT_SETUP_START_FOLDER';
 // Setup finished its steps, but the install check found something a person must fix.
 const SETUP_ACTION_REQUIRED = 24;
+// Setup was started from one app but asked for the other app's questions; nothing was read or written.
+const SETUP_HOST_MISMATCH = 2;
 const QUESTION_BANK_BEGIN = '<!-- setup-toolkit-question-bank:begin -->';
 const QUESTION_BANK_COMPLETE = '<!-- setup-toolkit-question-bank:complete -->';
 const MANAGED_QUESTION_BANK_PROTOCOL = 'setup-toolkit-managed-question-bank-v2';
@@ -43,8 +62,6 @@ const MANAGED_BANK_MAX_BYTES = 1024 * 1024;
 const MANAGED_STDOUT_MAX_BYTES = MANAGED_BANK_MAX_BYTES + (256 * 1024);
 const MANAGED_STDERR_MAX_BYTES = 256 * 1024;
 const MANAGED_CONTROL_MAX_BYTES = 4096;
-const BANK_REFERENCE_ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
-const BANK_REFERENCE_PATTERN = /^[0-9A-HJKMNP-TV-Z]{4}(?:-[0-9A-HJKMNP-TV-Z]{4}){3}$/;
 
 function repoRootFromScript() {
   return path.resolve(__dirname, '..', '..');
@@ -108,18 +125,20 @@ function parseNonNegativeInteger(value, flagName) {
   return number;
 }
 
+const TASK_AUTO_MERGE_MOVED = "Task auto-merge now lives in each repository's governance; say refresh governance to see or change it.";
+
 function emptySetupChoices() {
   return {
     managedCheckout: '',
-    repoAutoUpdate: '',
     updateReports: '',
     updateReportRetention: '',
     codexDocLimit: '',
     codexPluginAutoRefresh: '',
     codexHelperCapacity: '',
+    codexPluginBehavior: '',
     claudeTopology: '',
     claudePluginBehavior: '',
-    claudeSettings: '',
+    ...Object.fromEntries(CLAUDE_SETTING_KEYS.map((key) => [key, ''])),
     antigravitySkills: ''
   };
 }
@@ -140,7 +159,6 @@ function parseArgs(argv = process.argv.slice(2)) {
     codexCli: '',
     hub: '',
     verifyClaudePlugin: false,
-    repoAutoUpdate: true,
     updateReports: true,
     updateReportRetentionDays: DEFAULT_UPDATE_REPORT_RETENTION_DAYS,
     updateReportRetentionDaysExplicit: false,
@@ -151,6 +169,7 @@ function parseArgs(argv = process.argv.slice(2)) {
     antigravityGlobalRules: false,
     explain: '',
     yesRecommended: false,
+    refresh: false,
     codexHelperCount: null,
     approveHighHelperCapacity: false,
     approveCodexConfigProposal: false,
@@ -158,6 +177,9 @@ function parseArgs(argv = process.argv.slice(2)) {
     setupChoices: emptySetupChoices()
   };
 
+  // --claude-settings answers all four Claude Code setting rows; --claude-setting <name>=<choice> wins for its row.
+  let claudeSettingsAll = '';
+  const claudeSettingOne = {};
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     const next = () => argv[++index] || '';
@@ -207,20 +229,22 @@ function parseArgs(argv = process.argv.slice(2)) {
     else if (arg.startsWith('--hub=')) args.hub = arg.slice('--hub='.length);
     else if (arg === '--verify-claude-plugin') args.verifyClaudePlugin = true;
     else if (arg === '--yes-recommended') args.yesRecommended = true;
+    else if (arg === '--refresh') args.refresh = true;
     else if (arg === '--codex-helper-capacity') {
       const choice = next().toLowerCase();
-      const normalized = { 'ram-safe': 'one-helper', advanced: 'custom' }[choice] || choice;
-      if (!['keep', 'one-helper', 'root-only', 'custom', 'migrate', 'remove', 'skip'].includes(normalized)) throw new Error(`Unsupported --codex-helper-capacity choice: ${choice}`);
+      // Legacy Skip answers write nothing, exactly like Keep current.
+      const normalized = { 'ram-safe': 'one-helper', advanced: 'custom', skip: 'keep' }[choice] || choice;
+      if (!['keep', 'one-helper', 'root-only', 'custom', 'migrate', 'remove'].includes(normalized)) throw new Error(`Unsupported --codex-helper-capacity choice: ${choice}`);
       args.setupChoices.codexHelperCapacity = normalized;
     } else if (arg === '--codex-delegation-control') {
       const legacyChoice = String(argv[++index] || '').toLowerCase();
-      const choice = { limit: 'one-helper', keep: 'keep', skip: 'skip' }[legacyChoice];
+      const choice = { limit: 'one-helper', keep: 'keep', skip: 'keep' }[legacyChoice];
       if (!choice) throw new Error(`Unsupported --codex-delegation-control choice: ${legacyChoice}`);
       args.setupChoices.codexHelperCapacity = choice;
     } else if (arg.startsWith('--codex-helper-capacity=')) {
       const choice = arg.slice('--codex-helper-capacity='.length).toLowerCase();
-      const normalized = { 'ram-safe': 'one-helper', advanced: 'custom' }[choice] || choice;
-      if (!['keep', 'one-helper', 'root-only', 'custom', 'migrate', 'remove', 'skip'].includes(normalized)) throw new Error(`Unsupported --codex-helper-capacity choice: ${choice}`);
+      const normalized = { 'ram-safe': 'one-helper', advanced: 'custom', skip: 'keep' }[choice] || choice;
+      if (!['keep', 'one-helper', 'root-only', 'custom', 'migrate', 'remove'].includes(normalized)) throw new Error(`Unsupported --codex-helper-capacity choice: ${choice}`);
       args.setupChoices.codexHelperCapacity = normalized;
     } else if (arg === '--codex-helper-count') {
       args.codexHelperCount = parseNonNegativeInteger(next(), arg);
@@ -233,13 +257,6 @@ function parseArgs(argv = process.argv.slice(2)) {
     } else if (arg === '--approve-codex-config-proposal') {
       args.approveCodexConfigProposal = true;
     }
-    else if (arg === '--write-repo-auto-update' || arg === '--enable-repo-auto-update') {
-      args.repoAutoUpdate = true;
-      args.setupChoices.repoAutoUpdate = 'enable';
-    } else if (arg === '--skip-repo-auto-update' || arg === '--disable-repo-auto-update') {
-      args.repoAutoUpdate = false;
-      args.setupChoices.repoAutoUpdate = 'disable';
-    } else if (arg === '--keep-repo-auto-update') args.setupChoices.repoAutoUpdate = 'keep';
     else if (arg === '--enable-update-reports') {
       args.updateReports = true;
       args.setupChoices.updateReports = 'enable';
@@ -285,7 +302,11 @@ function parseArgs(argv = process.argv.slice(2)) {
       if (!['root-only', 'broader-native', 'keep'].includes(choice)) throw new Error(`Unsupported --claude-topology choice: ${choice}`);
       args.setupChoices.claudeTopology = choice;
     }
-    else if (arg === '--claude-plugin-behavior') {
+    else if (arg === '--codex-plugin-behavior' || arg.startsWith('--codex-plugin-behavior=')) {
+      const choice = (arg === '--codex-plugin-behavior' ? next() : arg.slice('--codex-plugin-behavior='.length)).toLowerCase();
+      if (!['keep', 'instructions', 'install'].includes(choice)) throw new Error(`Unsupported --codex-plugin-behavior choice: ${choice}`);
+      args.setupChoices.codexPluginBehavior = choice;
+    } else if (arg === '--claude-plugin-behavior') {
       const choice = next().toLowerCase();
       if (!['keep', 'instructions', 'install'].includes(choice)) throw new Error(`Unsupported --claude-plugin-behavior choice: ${choice}`);
       args.setupChoices.claudePluginBehavior = choice;
@@ -296,7 +317,14 @@ function parseArgs(argv = process.argv.slice(2)) {
     } else if (arg === '--claude-settings' || arg.startsWith('--claude-settings=')) {
       const choice = (arg === '--claude-settings' ? next() : arg.slice('--claude-settings='.length)).toLowerCase();
       if (!['enable', 'disable', 'keep'].includes(choice)) throw new Error(`Unsupported --claude-settings choice: ${choice}`);
-      args.setupChoices.claudeSettings = choice;
+      claudeSettingsAll = choice;
+    } else if (arg === '--claude-setting' || arg.startsWith('--claude-setting=')) {
+      const pair = (arg === '--claude-setting' ? next() : arg.slice('--claude-setting='.length)).toLowerCase();
+      const [id, choice, ...rest] = pair.split('=');
+      if (rest.length) throw new Error(`Unsupported --claude-setting value: ${pair}`);
+      if (!CLAUDE_SETTINGS.some((spec) => spec.id === id)) throw new Error(`Unsupported --claude-setting name: ${id}`);
+      if (!['enable', 'disable', 'keep'].includes(choice)) throw new Error(`Unsupported --claude-setting choice: ${choice}`);
+      claudeSettingOne[id] = choice;
     } else if (arg === '--antigravity-skills' || arg.startsWith('--antigravity-skills=')) {
       const choice = (arg === '--antigravity-skills' ? next() : arg.slice('--antigravity-skills='.length)).toLowerCase();
       if (!['copy', 'remove', 'keep'].includes(choice)) throw new Error(`Unsupported --antigravity-skills choice: ${choice}`);
@@ -305,14 +333,40 @@ function parseArgs(argv = process.argv.slice(2)) {
     else throw new Error(`Unknown argument: ${arg}`);
   }
 
+  for (const spec of CLAUDE_SETTINGS) {
+    const choice = claudeSettingOne[spec.id] || claudeSettingsAll;
+    if (choice) args.setupChoices[claudeSettingKey(spec.id)] = choice;
+  }
   if (args.plan && args.execute) throw new Error('--plan and --execute cannot be used together');
-  if (argv.some((arg) => arg === '--explain' || arg.startsWith('--explain=')) && !args.explain) throw new Error('--explain needs a question number, for example --explain 1.5');
+  if (args.refresh) assertRefreshArgs(args);
+  if (argv.some((arg) => arg === '--explain' || arg.startsWith('--explain=')) && !args.explain) throw new Error('--explain needs a question number, for example --explain 1.2');
   if (!args.plan && !args.execute && !args.help && !args.verifyClaudePlugin) args.plan = true;
   args.repoRoot = path.resolve(args.repoRoot);
   args.repoBranch = args.repoBranch || DEFAULT_REPO_BRANCH;
   args.repoRemote = args.repoRemote || DEFAULT_REPO_REMOTE;
   if (!SUPPORTED_HOSTS.includes(args.host)) throw new Error(`Unsupported host: ${args.host}`);
   return args;
+}
+
+// The bank shown must match the app that started setup: a Codex chat never gets the Claude Code
+// questions (and their Claude settings writes), and the reverse. Only a clear marker from one app
+// decides; no markers, or both apps' markers, keep --host as given.
+function hostMismatch(args, environment = process.env) {
+  const detected = detectAgentHost(environment);
+  if (detected === 'unknown' || detected === args.host) return null;
+  const rest = [];
+  for (let index = 0; index < args.argv.length; index += 1) {
+    const arg = args.argv[index];
+    if (arg === '--host') index += 1;
+    else if (!arg.startsWith('--host=')) rest.push(arg);
+  }
+  const rerun = ['node', `"${path.join(__dirname, 'setup-toolkit.cjs')}"`, ...[...rest, ...(detected === 'codex' ? [] : ['--host', detected])]
+    .map((part) => (/^[\w./:=-]+$/.test(part) ? part : `"${part}"`))].join(' ');
+  // Names only the app that started setup: its chat never hears about the other app's questions.
+  return [
+    `SETUP STOPPED: setup was started from ${HOST_LABELS[detected]}, and this command is not the ${HOST_LABELS[detected]} setup. Nothing was changed.`,
+    `Run it again as: ${rerun}`
+  ].join('\n');
 }
 
 function relNodeCommand(relScript, extraArgs = []) {
@@ -322,7 +376,6 @@ function relNodeCommand(relScript, extraArgs = []) {
 function preferenceSummary(options) {
   const choices = options.setupChoices || emptySetupChoices();
   return {
-    repo_backed_auto_update: choices.repoAutoUpdate || 'question-required',
     host_native_plugin_cache_auto_refresh: options.host === 'codex'
       ? (choices.codexPluginAutoRefresh || 'question-required')
       : 'manual-verification-only',
@@ -343,7 +396,7 @@ function preferenceSummary(options) {
     write_meaningful_update_reports: choices.updateReports || 'question-required',
     update_report_open_behavior: 'action-required-only; successful reports stay closed',
     update_report_retention_days: choices.updateReportRetention || 'question-required',
-    raise_codex_instruction_limit: choices.codexDocLimit || 'question-required'
+    raise_codex_instruction_limit: choices.codexDocLimit || (options.host === 'codex' ? 'question-required' : 'keep')
   };
 }
 
@@ -367,23 +420,18 @@ function setupPlan(options = {}) {
   }
   if (reportArgs.length) reportArgs.push('--write', ...hubArgs);
 
-  const repoAutoArgs = [];
-  if (choices.repoAutoUpdate === 'enable') {
-    repoAutoArgs.push(
-      '--enable-repo-auto-update',
-      '--repo-path',
-      quote(repoRoot),
-      '--repo-branch',
-      repoBranch,
-      '--repo-remote',
-      quote(options.repoRemote || DEFAULT_REPO_REMOTE),
-      '--enable-auto-sync',
-      '--write',
-      ...hubArgs
-    );
-  } else if (choices.repoAutoUpdate === 'disable') {
-    repoAutoArgs.push('--disable-repo-auto-update', '--write', ...hubArgs);
-  }
+  // Automatic updates are always on: recording the managed checkout as the update source turns them on.
+  const repoAutoArgs = [
+    '--repo-path',
+    quote(repoRoot),
+    '--repo-branch',
+    repoBranch,
+    '--repo-remote',
+    quote(options.repoRemote || DEFAULT_REPO_REMOTE),
+    '--enable-auto-sync',
+    '--write',
+    ...hubArgs
+  ];
 
   return {
     name: 'setup toolkit',
@@ -406,7 +454,7 @@ function setupPlan(options = {}) {
       custom_override: Boolean(options.repoRootExplicit),
       purpose: 'single clean main checkout used as the default update source'
     },
-    checklist_explanation: '**Toolkit will use a dedicated clean `main` checkout as the single update source. Active Codex or Claude Code sessions may remain on PR branches, but plugin updates will not depend on those branches.**',
+    checklist_explanation: '**Toolkit will use a dedicated clean `main` checkout as the single update source. Active coding sessions may remain on PR branches, but plugin updates will not depend on those branches.**',
     preferences: preferenceSummary(options),
     question_bank: options.questionBank || [],
     steps: [
@@ -441,7 +489,11 @@ function setupPlan(options = {}) {
         id: 'claude_native_plugin_cache',
         title: 'Verify Claude Code native plugin metadata and report manual native refresh action if needed',
         commands: [relNodeCommand('repo/scripts/setup-toolkit.cjs', ['--verify-claude-plugin', '--host', 'claude-code', '--repo-root', quote(repoRoot)])]
-      }) : {
+      }) : ['keep', 'instructions'].includes(choices.codexPluginBehavior) ? {
+        id: 'codex_native_plugin_cache',
+        title: 'Leave the Codex native plugin as it is and report its state from the Codex files',
+        commands: []
+      } : {
         id: 'codex_native_plugin_cache',
         title: 'Verify and refresh only the Codex native plugin cache when stale',
         commands: [
@@ -463,7 +515,7 @@ function setupPlan(options = {}) {
         id: 'bridge_preferences',
         title: 'Persist repo update, update report, retention, and host cache preferences together',
         commands: [
-          ...(repoAutoArgs.length ? [relNodeCommand('repo/scripts/toolkit-local-bridge.cjs', repoAutoArgs)] : []),
+          relNodeCommand('repo/scripts/toolkit-local-bridge.cjs', repoAutoArgs),
           ...(reportArgs.length ? [relNodeCommand('repo/scripts/toolkit-local-bridge.cjs', reportArgs)] : []),
           ...(host === 'codex'
             && ['enable', 'disable'].includes(choices.codexPluginAutoRefresh)
@@ -477,7 +529,7 @@ function setupPlan(options = {}) {
       },
       {
         id: 'final_bridge_audit',
-        title: 'Run and parse the final bridge audit before any Codex config commitment',
+        title: 'Run and parse the final bridge audit before any app config commitment',
         commands: [relNodeCommand('repo/scripts/toolkit-local-bridge.cjs', ['--audit', ...hubArgs])]
       },
       {
@@ -486,7 +538,7 @@ function setupPlan(options = {}) {
           ? 'Apply the selected Codex helper-agent capacity as the final fallible setup operation'
           : 'Apply the selected Claude-only topology and admission profile as the final fallible setup operation',
         commands: host === 'codex' && ['migrate', 'one-helper', 'root-only', 'custom', 'remove'].includes(choices.codexHelperCapacity)
-          ? [`manage only the Toolkit-owned ${options.codexRuntime || RUNTIMES.UNKNOWN} helper-capacity block in ${delegation.codexConfigPath()}`]
+          ? [`manage only the Toolkit-owned ${runtimeLabel(options.codexRuntime || RUNTIMES.UNKNOWN)} helper-capacity block in ${delegation.codexConfigPath()}`]
           : (host === 'claude-code' ? [
               ...(choices.claudeTopology !== 'keep' ? ['write only the Claude Code profile under ~/.ai-agent-toolkit/agent-control/profiles/claude-code.json'] : []),
               ...(claudeSubagentDepthChoice(options) === 'enable' ? ['set the Toolkit-owned env.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH = "1" in the Claude Code user settings unless you set that key yourself'] : []),
@@ -502,19 +554,38 @@ function setupPlan(options = {}) {
   };
 }
 
+// refresh toolkit keeps every current answer, so it takes no answer of its own: a choice flag,
+// --yes-recommended, a proposal approval or a plan would give the run a second meaning.
+function assertRefreshArgs(args) {
+  const chosen = Object.entries(args.setupChoices).filter(([, value]) => value).map(([key]) => key);
+  const conflicts = [
+    ...(args.plan || args.explain ? ['--plan or --explain'] : []),
+    ...(args.yesRecommended ? ['--yes-recommended'] : []),
+    ...(args.approveCodexConfigProposal ? ['--approve-codex-config-proposal'] : []),
+    ...(args.approveHighHelperCapacity ? ['--approve-high-helper-capacity'] : []),
+    ...(args.codexHelperCount !== null ? ['--codex-helper-count'] : []),
+    ...(args.updateReportRetentionDaysExplicit ? ['--update-report-retention-days'] : []),
+    ...(chosen.length ? [`a setup choice flag (${chosen.join(', ')})`] : []),
+  ];
+  if (conflicts.length) throw new Error(`--refresh keeps every current answer and cannot be combined with ${conflicts.join(', ')}. Use setup toolkit to change an answer.`);
+  if (!args.execute) throw new Error('--refresh runs with --execute.');
+}
+
 function printHelp() {
   console.log([
     'AI Agent Toolkit setup orchestrator',
     '',
     'Default mode is --plan. The recommended setup entrypoint is:',
-    '  node "$env:USERPROFILE\\.ai-agent-toolkit\\source\\ai-agent-toolkit\\repo\\scripts\\setup-toolkit.cjs" --execute --profile auto-main',
+    '  node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/setup-toolkit.cjs" --execute --profile auto-main',
+    'Write <home folder> as the resolved path in forward slashes, with no environment variables and no cd,',
+    'so the line starts the same way in PowerShell and cmd.exe. Run it from the folder you are working in.',
     '  node repo/scripts/setup-toolkit.cjs --execute --profile auto-main  # bootstrap/fallback only when managed script is missing',
     '',
     'Common commands:',
     '  node repo/scripts/setup-toolkit.cjs --plan --json',
     '  node repo/scripts/setup-toolkit.cjs --execute --auto-main',
     '  node repo/scripts/setup-toolkit.cjs --execute --profile auto-main --yes-recommended',
-    '  node "$env:USERPROFILE\\.ai-agent-toolkit\\source\\ai-agent-toolkit\\repo\\scripts\\setup-toolkit.cjs" --execute --profile auto-main --host claude-code',
+    '  node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/setup-toolkit.cjs" --execute --profile auto-main --host claude-code',
     '',
     'Options:',
     '  --repo-root <path>           advanced override for managed Toolkit checkout source',
@@ -525,6 +596,8 @@ function printHelp() {
     '  --claude-cli <path>          explicit Claude Code CLI for native plugin setup',
     '  --hub <path>                 test override for Toolkit bridge hub',
     '  --yes-recommended           print and apply recommended choices for unanswered setup questions',
+    '  --refresh                   refresh toolkit: keep every current answer with no bank when the questions match',
+    '                               the last bank answered on this computer; any new or different question shows the bank',
     '  --codex-helper-capacity one-helper|root-only|keep|custom',
     '                               Codex only; choose one helper, no helpers, keep current, or a custom count',
     '  --codex-delegation-control limit',
@@ -537,9 +610,6 @@ function printHelp() {
     '                               approve an exact technical proposal that replaces user-owned effective helper controls',
     '  --managed-checkout keep|default|custom',
     '                               choose the managed checkout answer non-interactively',
-    '  --enable-repo-auto-update   enable repo-backed auto-update from the managed checkout',
-    '  --skip-repo-auto-update     disable repo-backed auto-update',
-    '  --keep-repo-auto-update     preserve repo-backed auto-update preference',
     '  --enable-update-reports     write meaningful update reports',
     '  --disable-update-reports    disable future meaningful update report writes',
     '  --keep-update-reports       preserve meaningful update report write preference',
@@ -562,14 +632,17 @@ function printHelp() {
     '                               leave stale Codex plugin cache refresh manual',
     '  --keep-codex-plugin-auto-refresh',
     '                               preserve Codex plugin cache auto-refresh preference',
+    '  --codex-plugin-behavior keep|instructions|install',
+    '                               Codex only; leave the Codex Toolkit plugin as it is, show the refresh commands, or verify and refresh it',
     '  --claude-topology root-only|broader-native|keep',
-    '                               Claude-only topology; root-only admits only the Toolkit G0/G1 helpers in Toolkit repos and sets the one-layer CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1 elsewhere',
+    '                               Claude-only topology; root-only admits only the Toolkit planning (G0) and build (G1) helpers in Toolkit repos and sets the one-layer CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1 elsewhere',
     '  --claude-plugin-behavior keep|instructions|install',
     '                               Claude Code only; verify/report, show native refresh instructions, or install/enable via claude plugin marketplace add + install --scope user',
-    '  --explain <ref>              print the full text of one setup question, for example --explain 1.5',
+    '  --explain <ref>              print the full text of one setup question, for example --explain 1.2',
     '  --claude-settings enable|disable|keep',
+    '                               Claude Code only; answer all four Claude Code user setting rows (hide AI credit, let other sessions wake this one, switch models without asking on a flag, read AGENTS.md) at once with Turn on (enable), Turn off (disable) or Keep current (keep); Turn off removes the line whoever added it, except the model-switch row, which writes false',
+    `  --claude-setting <name>=enable|disable|keep   answer one of those rows, overriding --claude-settings; names: ${CLAUDE_SETTINGS.map((spec) => spec.id).join(', ')}`,
     '  --antigravity-skills copy|remove|keep   copy Toolkit\'s portable skills into Antigravity\'s global skills folder',
-    '                               Claude Code only; set or remove Toolkit\'s recommended Claude Code user settings (attribution off, accept messages from your other sessions, ask before a model switch, read AGENTS.md); values you set yourself are kept',
     '  Antigravity uses portable workspace skills only; copy with toolkit-local-bridge.cjs --copy-antigravity-skills --antigravity-project-root <path> [--write]'
   ].join('\n'));
 }
@@ -606,9 +679,17 @@ function runCommand(label, command, args, options = {}) {
   if (result.status !== 0 && !options.allowFailure) {
     const stderr = options.capture ? result.stderr || '' : '';
     const stdout = options.capture ? result.stdout || '' : '';
-    throw new Error(`${label} failed with exit code ${result.status}${stderr || stdout ? `: ${(stderr || stdout).trim()}` : ''}`);
+    throw new Error(`${label} failed with exit code ${result.status}${stderr || stdout ? `: ${(stderr || stdout).trim()}` : ''}${gitFailureHint(command, result.status)}`);
   }
   return result;
+}
+
+// Git exits 128 when it cannot use a repository, which is what a Codex chat sandbox causes: setup
+// writes the managed checkout, ~/.codex and ~/.ai-agent-toolkit, all outside the chat's folder.
+function gitFailureHint(command, status) {
+  return command === 'git' && status === 128
+    ? ' If setup is running inside the Codex sandbox, git cannot use the Toolkit copy there: run setup outside the Codex sandbox (approve running the setup command outside it).'
+    : '';
 }
 
 function recordValidation(validationResults, command, status) {
@@ -821,6 +902,8 @@ async function runManagedQuestionBankChild(managedScript, managedRoot, argv, opt
     let timedOut = false;
     let earlyClassification = '';
     let settled = false;
+    let refreshKept = false;
+    const refreshRun = argv.includes('--refresh');
     let stdinBytes = 0;
     let stdinPausedForBackpressure = false;
     const stopStdinTransport = () => {
@@ -875,8 +958,28 @@ async function runManagedQuestionBankChild(managedScript, managedRoot, argv, opt
       if (!forwarded) failEarly('child-failure');
     });
 
+    // A silent refresh shows no bank: the child reports the kept answers instead, and waits for this
+    // acknowledgement before any write, as it waits after a bank.
+    const acknowledgeRefreshIfKept = () => {
+      let receipt = null;
+      try { receipt = JSON.parse(control.toString('utf8').split('\n')[0]); } catch { return false; }
+      if (receipt?.event !== REFRESH_KEPT_EVENT) return false;
+      const markers = [QUESTION_BANK_BEGIN, QUESTION_BANK_COMPLETE].some((marker) => stdout.includes(marker) || stderr.includes(marker));
+      if (!refreshRun || markers || receipt.protocol !== MANAGED_QUESTION_BANK_PROTOCOL || receipt.stream !== 'stdout'
+          || !Number.isSafeInteger(receipt.question_count) || receipt.question_count < 1) {
+        failEarly('invalid-control-receipt');
+        return true;
+      }
+      if (stdout.length) fs.writeSync(1, stdout);
+      forwarded = true;
+      refreshKept = true;
+      forwardOffset = stdout.length;
+      child.stdio[4].end(`${REFRESH_KEPT_ACKNOWLEDGEMENT}\n`);
+      return true;
+    };
     const acknowledgeIfComplete = () => {
       if (forwarded || !control.includes(0x0a)) return;
+      if (acknowledgeRefreshIfKept()) return;
       const inspected = inspectManagedBankOutput(stdout, stderr, control);
       if (!inspected.ok) {
         if (!inspected.pending) failEarly(inspected.classification);
@@ -925,6 +1028,14 @@ async function runManagedQuestionBankChild(managedScript, managedRoot, argv, opt
       stopStdinTransport();
       if (settled) return;
       settled = true;
+      if (refreshKept) {
+        if (timedOut) return reject(new Error(managedFailureMessage('timeout')));
+        if (earlyClassification) return reject(new Error(managedFailureMessage(earlyClassification)));
+        if (signal) return reject(new Error(managedFailureMessage('signal')));
+        if (stdout.includes(QUESTION_BANK_BEGIN) || stdout.includes(QUESTION_BANK_COMPLETE)) return reject(new Error(managedFailureMessage('invalid-control-receipt')));
+        if (status !== 0 && status !== SETUP_ACTION_REQUIRED) return reject(new Error(managedFailureMessage('child-failure')));
+        return resolve(status);
+      }
       const inspected = inspectManagedBankOutput(stdout, stderr, control);
       if (!forwarded && inspected.ok) {
         fs.writeSync(1, inspected.bank);
@@ -950,20 +1061,25 @@ async function runManagedQuestionBankChild(managedScript, managedRoot, argv, opt
   });
 }
 
-async function delegateToManagedSetupIfAvailable(args) {
-  if (!args.execute || args.repoRootExplicit) return null;
+// The one hand-off check for a run and a preview alike: the managed checkout's setup script, when it
+// exists, is not this script, is not already a hand-off and speaks the question-bank protocol. null
+// means this script does the work itself (no managed checkout yet, or this is the managed checkout).
+function managedSetupHandOff(args) {
+  if (args.repoRootExplicit) return null;
   const managedScript = defaultManagedSetupScriptPath();
-  const currentScript = path.resolve(__dirname, 'setup-toolkit.cjs');
-  if (!fs.existsSync(managedScript) || samePath(managedScript, currentScript)) return null;
-  if (Number(process.env[MANAGED_DELEGATION_DEPTH_ENV] || 0) > 0) {
-    throw new Error(managedFailureMessage('recursive-delegation'));
-  }
-
-  const activeRoot = repoRootFromScript();
+  if (!fs.existsSync(managedScript) || samePath(managedScript, path.resolve(__dirname, 'setup-toolkit.cjs'))) return null;
+  if (Number(process.env[MANAGED_DELEGATION_DEPTH_ENV] || 0) > 0) throw new Error(managedFailureMessage('recursive-delegation'));
   const managedRoot = defaultManagedSourcePath();
-  if (!verifyManagedProtocolIdentity(managedScript, managedRoot)) {
-    throw new Error(managedFailureMessage('invalid-managed-script-identity'));
-  }
+  if (!verifyManagedProtocolIdentity(managedScript, managedRoot)) throw new Error(managedFailureMessage('invalid-managed-script-identity'));
+  return { managedScript, managedRoot };
+}
+
+async function delegateToManagedSetupIfAvailable(args) {
+  if (!args.execute) return null;
+  const handOff = managedSetupHandOff(args);
+  if (!handOff) return null;
+  const { managedScript, managedRoot } = handOff;
+  const activeRoot = repoRootFromScript();
   console.log('# setup toolkit managed route');
   console.log(`Active worktree branch: ${branchForSummary(activeRoot)}`);
   console.log(`Active worktree commit: ${commitForSummary(activeRoot)}`);
@@ -976,6 +1092,23 @@ async function delegateToManagedSetupIfAvailable(args) {
 
   return runManagedQuestionBankChild(managedScript, managedRoot, args.argv,
     process.stdin.isTTY ? {} : { stdinSource: process.stdin });
+}
+
+// A preview (`--plan`, `--explain`) runs in the managed checkout too when there is one, so the bank it
+// shows comes from the same script, with the same reference, as the run that later accepts the answer.
+function delegatePlanToManagedSetupIfAvailable(args) {
+  if (!args.plan) return null;
+  const handOff = managedSetupHandOff(args);
+  if (!handOff) return null;
+  const { managedScript, managedRoot } = handOff;
+  const result = spawnSync(process.execPath, [managedScript, ...args.argv], {
+    cwd: managedRoot,
+    env: { ...process.env, [MANAGED_DELEGATION_DEPTH_ENV]: '1', [SETUP_START_FOLDER_ENV]: process.env[SETUP_START_FOLDER_ENV] || process.cwd() },
+    stdio: 'inherit',
+    windowsHide: true,
+  });
+  if (result.error) throw new Error(`Managed setup preview could not start: ${result.error.message}`);
+  return result.status === null ? 1 : result.status;
 }
 
 function scriptRootForReadOnlyProbe(args) {
@@ -1040,25 +1173,11 @@ function inspectManagedCheckout(args, audit) {
   };
 }
 
-function inspectCodexNativePluginState(args) {
-  const probeRoot = scriptRootForReadOnlyProbe(args);
-  const result = runCommand(
-    'node repo/scripts/setup-codex-toolkit-plugin.cjs --verify --json',
-    process.execPath,
-    setupCodexArgs({ ...args, repoRoot: probeRoot }, '--verify'),
-    { cwd: probeRoot, capture: true, timeout: 120000, allowFailure: true, quiet: true }
-  );
-  return {
-    status: result.status === 0 ? 'fresh' : 'needs-review',
-    detail: (result.status === 0 ? result.stdout : (result.stderr || result.stdout || '')).trim()
-  };
-}
-
 function printDelegationPreview(preview) {
   console.log('');
   console.log('# Codex helper-agent config preview');
   console.log(`Codex config path: ${preview.config_path}`);
-  console.log(`Effective runtime: ${preview.runtime}`);
+  console.log(`Effective runtime: ${runtimeLabel(preview.runtime)}`);
   console.log(`Before semantics: ${preview.before_semantics || preview.detail}`);
   console.log(`After semantics: ${preview.detail}`);
   console.log(`Requested helper agents: ${preview.helper_count}`);
@@ -1095,7 +1214,7 @@ function printDelegationRemovalPreview(preview) {
   console.log('');
   console.log('# Codex helper-limit removal preview');
   console.log(`Codex config path: ${preview.config_path}`);
-  console.log(`Effective runtime: ${preview.runtime}`);
+  console.log(`Effective runtime: ${runtimeLabel(preview.runtime)}`);
   console.log(`Before semantics: ${preview.before_semantics || preview.detail}`);
   console.log(`After semantics: ${preview.detail}`);
   console.log(`Exact affected keys: ${(preview.affected_keys || []).join(', ')}`);
@@ -1105,195 +1224,49 @@ function printDelegationRemovalPreview(preview) {
   console.log(`Exact restore command after the approved write (PowerShell): ${preview.restore_commands.powershell}`);
 }
 
-function selectedHelperCount(args, current) {
-  const choice = args.setupChoices.codexHelperCapacity;
-  if (choice === 'one-helper') return 1;
-  if (choice === 'root-only') return 0;
-  if (choice === 'custom') return args.codexHelperCount;
-  if (choice === 'migrate') return current.delegation.helper_count;
-  return null;
-}
-
-function needsPipedCodexProposalApproval(args, current) {
-  if (args.host !== 'codex' || args.approveCodexConfigProposal) return false;
-  const choice = args.setupChoices.codexHelperCapacity;
-  if (!['one-helper', 'root-only', 'custom', 'migrate', 'remove'].includes(choice)) return false;
-  const helperCount = selectedHelperCount(args, current);
-  if (choice === 'custom' && !Number.isSafeInteger(helperCount)) return false;
-  const previewOptions = {
-    runtime: current.runtime.runtime,
-    setupScriptPath: path.resolve(__dirname, 'setup-toolkit.cjs'),
-  };
-  const preview = choice === 'remove'
-    ? delegation.previewCodexDelegationRemoval(current.delegation.config_path || delegation.codexConfigPath(), previewOptions)
-    : delegation.previewCodexDelegation(current.delegation.config_path || delegation.codexConfigPath(), {
-        ...previewOptions,
-        helperCount,
-        allowUserOwnedReplacement: true,
-      });
-  return preview.selected_outcome_matches !== true
-    && ['preview', 'removal-preview'].includes(preview.status)
-    && preview.requires_user_confirmation === true;
-}
-async function confirmSelectedDelegationProposal(args, current, questionBank) {
-  const assertQuestionBankConsumed = () => {
-    if (questionBank.remaining_input.length) throw new Error('Setup question bank received unexpected extra non-empty input.');
-  };
-  if (args.host !== 'codex') {
-    assertQuestionBankConsumed();
-    return null;
-  }
-  const choice = args.setupChoices.codexHelperCapacity;
-  if (!['one-helper', 'root-only', 'custom', 'migrate', 'remove'].includes(choice)) {
-    assertQuestionBankConsumed();
-    return null;
-  }
-  if (current.delegation.status === 'migration-required' && choice !== 'migrate') {
-    throw new Error('Selected helper setting remains unapplied. The exact PR #237 legacy setting can only change through the explicit `migrate` choice; choose `migrate` or `keep`.');
-  }
-  if (choice === 'migrate' && (current.runtime.runtime !== RUNTIMES.V2 || current.delegation.status !== 'migration-required')) {
-    throw new Error('Selected helper setting remains unapplied. No exact Toolkit-managed PR #237 legacy setting is available to migrate; choose an ordinary helper setting or `keep`.');
-  }
-  const helperCount = selectedHelperCount(args, current);
-  const previewOptions = {
-    runtime: current.runtime.runtime,
-    setupScriptPath: path.resolve(__dirname, 'setup-toolkit.cjs'),
-  };
-  const preview = choice === 'remove'
-    ? delegation.previewCodexDelegationRemoval(current.delegation.config_path || delegation.codexConfigPath(), previewOptions)
-    : delegation.previewCodexDelegation(current.delegation.config_path || delegation.codexConfigPath(), {
-        ...previewOptions,
-        helperCount,
-        allowUserOwnedReplacement: true,
-      });
-  if (preview.selected_outcome_matches === true) {
-    assertQuestionBankConsumed();
-    args.codexDelegationPreview = preview;
-    return preview;
-  }
-  if (!['preview', 'removal-preview'].includes(preview.status)) {
-    throw new Error(`Selected helper setting remains unapplied. Required action: resolve the reported Codex configuration or runtime detection problem, then rerun setup. ${preview.detail || preview.status}`);
-  }
-  preview.before_semantics = current.delegation.detail;
-  if (choice === 'remove') printDelegationRemovalPreview(preview);
-  else printDelegationPreview(preview);
-  if (preview.requires_user_confirmation && !args.approveCodexConfigProposal) {
-    let answer = '';
-    if (questionBank.remaining_input.length) answer = String(questionBank.remaining_input.shift()).trim().toLowerCase();
-    else if (process.stdin.isTTY) {
-      const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-      try { answer = (await rl.question('Type apply to approve this exact Codex configuration proposal: ')).trim().toLowerCase(); }
-      finally { rl.close(); }
-    }
-    if (answer !== 'apply') {
-      throw new Error('Selected helper setting remains unapplied. Required action: review the exact technical proposal and answer `apply`, or pass --approve-codex-config-proposal.');
-    }
-    args.approveCodexConfigProposal = true;
-  }
-  assertQuestionBankConsumed();
-  args.codexDelegationPreview = preview;
-  return preview;
-}
-
 async function applyHostDelegationControl(args, current, nativeCache = {}) {
-  if (args.host === 'claude-code') {
-    const topology = resolveClaudeTopology(args, current);
-    const strict = topology === agentControl.TOPOLOGIES.ROOT_ONLY;
-    const installedEnforcement = nativeCache.restart_required !== true
-      && nativeCache.strict_enforcement_verified === true && nativeCache.trusted === true
-      && nativeCache.hook_active === true && agentControl.validActivationProof(nativeCache.activation_proof, {
-        pluginVersion: nativeCache.installed_version || nativeCache.version,
-        cachePath: nativeCache.cache_path,
-      });
-    if (strict && !installedEnforcement) {
-      const invalidated = agentControl.invalidateProfile('claude-code', 'Root-only remains the safe fallback while current native hook trust/activation or installed Toolkit bytes are unverified.');
-      return { ...invalidated, status: 'safe-root-only', changed: true, selected_strict_state_applied: false, client_scope: 'Claude-only Toolkit profile' };
-    }
-    const configured = agentControl.configureProfile('claude-code', {
-      topology,
-      capacity_mode: agentControl.CAPACITY_MODES.ROOT_ONLY,
-      enforcement_verified: strict,
-      activation_proof: nativeCache.activation_proof,
-      claude_cli: processLaunch.resolveClaudeCommandInput({
-        explicit: args.claudeCli,
-        persisted: current.agentProfile?.claude_cli,
-      }),
-    });
-    return { status: 'configured', ...configured, changed: true, selected_strict_state_applied: true, client_scope: 'Claude-only Toolkit profile' };
-  }
+  if (args.host === 'claude-code') return applyClaudeAgentControl(args, current, nativeCache);
   if (args.host !== 'codex') {
     return { status: 'unsupported', detail: 'No enforceable host topology profile is available; portable root-first launch gates still apply', client_scope: 'not applicable', changed: false };
   }
-  const choice = args.setupChoices.codexHelperCapacity;
-  const configPath = current.delegation.config_path || delegation.codexConfigPath();
-  const options = {
-    runtime: current.runtime.runtime,
-    helperCount: selectedHelperCount(args, current),
-    codexCommand: args.codexCli,
-    codexHome: delegation.defaultCodexHome(),
-    setupScriptPath: path.resolve(__dirname, 'setup-toolkit.cjs'),
-    allowUserOwnedReplacement: args.approveCodexConfigProposal,
+  return applyCodexDelegationControl(args, current);
+}
+
+// Codex's helper runtime as the form of Toolkit's own block in config.toml says: the V1 or V2 form
+// Toolkit wrote for that runtime, else unknown. Read from the file only, so the plan never starts
+// Codex; Codex itself is checked after the owner answers, and only for a helper change.
+function codexRuntimeFromConfig() {
+  const block = delegation.inspectCodexDelegationConfig(delegation.codexConfigPath(), RUNTIMES.UNKNOWN);
+  const runtime = { 'toolkit-managed-v1': RUNTIMES.V1, 'toolkit-managed-v2': RUNTIMES.V2 }[block.ownership] || RUNTIMES.UNKNOWN;
+  return {
+    runtime,
+    detector: "the form of Toolkit's helper block in config.toml",
+    from_config: true,
+    detail: runtime === RUNTIMES.UNKNOWN
+      ? 'No Toolkit helper block shows which helper feature Codex runs; setup checks with Codex after you answer.'
+      : `Toolkit's helper block in config.toml is the ${runtimeLabel(runtime)} form; setup checks with Codex after you answer.`,
   };
-  if (!['migrate', 'one-helper', 'root-only', 'custom', 'remove'].includes(choice)) return delegation.delegationResultForChoice(choice, configPath, options);
-  if (choice === 'migrate') options.helperCount = current.delegation.helper_count;
-  const preview = args.codexDelegationPreview;
-  if (preview?.selected_outcome_matches === true) {
-    const verifiedNoop = delegation.previewCodexDelegation(configPath, {
-      runtime: current.runtime.runtime,
-      helperCount: options.helperCount,
-      setupScriptPath: path.resolve(__dirname, 'setup-toolkit.cjs'),
-      allowUserOwnedReplacement: true,
-    });
-    if (verifiedNoop.selected_outcome_matches !== true) {
-      throw new Error('Selected helper setting remains unapplied. The previously matching user-owned Codex configuration changed before final verification; rerun setup.');
-    }
-    return verifiedNoop;
-  }
-  if (!preview || !['preview', 'removal-preview'].includes(preview.status) || !preview.approval_binding) {
-    throw new Error('Selected helper setting remains unapplied. Toolkit could not verify the approved Codex proposal. Rerun setup to receive a fresh proposal.');
-  }
-  options.backupGenerationId = preview.backup_generation_id;
-  options.approvedProposal = preview.approval_binding;
-  const effectiveChoice = ['one-helper', 'root-only', 'custom'].includes(choice) ? 'custom' : choice;
-  const result = await delegation.delegationResultForChoice(effectiveChoice, configPath, options);
-  if (result.status === 'approval-stale' || result.status === 'approval-invalid') throw new Error(result.detail);
-  if (choice === 'remove') {
-    if (result.status !== 'removed' || result.changed !== true) {
-      throw new Error(`Selected helper setting remains unapplied. Required action: resolve the reported Codex configuration problem and rerun setup. ${result.detail || result.status}`);
-    }
-    return result;
-  }
-  if (result.status !== 'configured' || result.helper_count !== options.helperCount) {
-    throw new Error(`Selected helper setting remains unapplied. Required action: resolve the reported Codex configuration problem and rerun setup. ${result.detail || result.status}`);
-  }
-  return result;
 }
 
-function inspectClaudeNativePluginStatePreApproval(args) {
-  const probeRoot = scriptRootForReadOnlyProbe(args);
-  try {
-    const manifest = readJsonFile(path.join(probeRoot, '.claude-plugin', 'plugin.json'));
-    return {
-      status: 'verification-deferred', current: false, enforcement_verified: false, strict_enforcement_verified: false,
-      manifest_version: manifest.version || 'unknown', expected_version: manifest.version || 'unknown',
-      detail: 'Source metadata inspected without launching Claude; installed/current/trust/hook/activation state is deferred until approval.',
-    };
-  } catch (error) {
-    return { status: 'invalid-source-metadata', current: false, enforcement_verified: false, strict_enforcement_verified: false, detail: error.message };
-  }
+// The helper settings in config.toml for that runtime. With no Toolkit block to show the runtime,
+// the reading is the form that has helper settings (V2 when both or neither do), and Codex is
+// checked after the answers.
+function codexDelegationFromConfig(runtime) {
+  const configPath = delegation.codexConfigPath();
+  if (runtime !== RUNTIMES.UNKNOWN) return delegation.inspectCodexDelegationConfig(configPath, runtime);
+  const [v1, v2] = [RUNTIMES.V1, RUNTIMES.V2].map((form) => delegation.inspectCodexDelegationConfig(configPath, form));
+  const reading = v1.status !== 'unconfigured' && v2.status === 'unconfigured' ? v1 : v2;
+  const detail = v1.status === 'unconfigured' && v2.status === 'unconfigured' ? 'No helper limit is set in config.toml.' : reading.detail;
+  return { ...reading, runtime, detail: `${detail} Setup checks which helper feature Codex runs after you answer.` };
 }
 
-async function collectCurrentState(args) {
+function collectCurrentState(args) {
   const audit = runBridgeAuditReadOnly(args);
   const runtime = args.host === 'codex'
-    ? await delegation.inspectCodexMultiAgentRuntime({
-        codexCommand: args.codexCli,
-        codexHome: delegation.defaultCodexHome(),
-        cwd: repoRootFromScript(),
-      })
+    ? codexRuntimeFromConfig()
     : { runtime: RUNTIMES.UNKNOWN, detector: 'not applicable', detail: 'Codex runtime detection is not applicable to this host.' };
   const delegationState = args.host === 'codex'
-    ? delegation.inspectCodexDelegationConfig(delegation.codexConfigPath(), runtime.runtime)
+    ? codexDelegationFromConfig(runtime.runtime)
     : { status: 'unsupported', detail: 'No enforceable host topology profile is available; portable root-first launch gates still apply', client_scope: 'not applicable' };
   const delegationMigrationPreview = args.host === 'codex' && delegationState.status === 'migration-required'
     ? delegation.previewCodexDelegation(delegationState.config_path, {
@@ -1303,18 +1276,23 @@ async function collectCurrentState(args) {
       })
     : null;
   const agentProfile = args.host === 'claude-code' ? agentControl.readProfile('claude-code') : agentControl.readProfile('codex');
+  const managed = inspectManagedCheckout(args, audit);
   return {
     audit,
     runtime,
-    managed: inspectManagedCheckout(args, audit),
+    managed,
     delegation: delegationState,
     delegationMigrationPreview,
     agentProfile,
     ...(args.host === 'claude-code' ? { claudeSubagentDepth: new ClaudeSubagentDepthSetting().inspect(), claudeSettings: new ClaudeUserSettings().inspect() } : {}),
-    antigravity: antigravityState(args),
+    antigravity: { ...antigravityState(args), ...(args.host === 'claude-code' ? { ownerOff: new SetupOwnerOffRecord().has('antigravity-skills') } : {}) },
     nativePlugin: args.host === 'claude-code'
       ? inspectClaudeNativePluginStatePreApproval(args)
-      : inspectCodexNativePluginState(args)
+      : { status: 'verification-deferred', detail: 'Read from the Codex files; the Codex plugin commands run only after you choose Install or refresh.' },
+    // Read from Claude Code's plugin registry files only; no Claude session is launched before approval.
+    ...(args.host === 'claude-code' ? { claudePluginInstall: claudePluginInstallState(new ClaudePluginRegistry()) } : {}),
+    // Read from the Codex files only, against the update source 1.1 recommends; Codex is not started.
+    ...(args.host === 'codex' ? { codexInstall: new CodexToolkitInstall({ managedRoot: recommendedUpdateSource({ managed }, args) }).read({ freshness: true }) } : {}),
   };
 }
 
@@ -1348,251 +1326,24 @@ function recommendedChoice(key, current, args) {
   if (key === 'managedCheckout') {
     return canPreserveManagedCheckout(current, args) && isStandardManagedCheckout(current) ? 'keep' : 'default';
   }
-  if (key === 'repoAutoUpdate') return 'enable';
   if (key === 'updateReports') return 'enable';
   if (key === 'codexDocLimit') return 'enable';
   if (key === 'updateReportRetention') return currentReportRetentionDays(current) === DEFAULT_UPDATE_REPORT_RETENTION_DAYS ? 'keep' : 'default';
   if (key === 'codexPluginAutoRefresh') return 'enable';
   if (key === 'codexHelperCapacity') {
     if (current.delegation?.status === 'migration-required') return 'keep';
-    return [RUNTIMES.V1, RUNTIMES.V2].includes(current.runtime?.runtime) && !['migration-required', 'unsupported'].includes(current.delegation?.status) && !/enablement is false or non-boolean/.test(current.delegation?.detail || '') ? 'one-helper' : 'keep';
+    // With no Toolkit block the file cannot show the runtime, but one helper suits V1 and V2 alike;
+    // Codex is checked after the answers.
+    const runtimeRead = current.runtime?.from_config === true || [RUNTIMES.V1, RUNTIMES.V2].includes(current.runtime?.runtime);
+    return runtimeRead && !['migration-required', 'unsupported'].includes(current.delegation?.status) && !/enablement is false or non-boolean/.test(current.delegation?.detail || '') ? 'one-helper' : 'keep';
   }
   if (key === 'claudeTopology') return 'root-only';
   if (key === 'claudePluginBehavior') return 'install';
-  if (key === 'claudeSettings') return 'enable';
+  if (key === 'codexPluginBehavior') return codexPluginUnchanged(current, args) ? 'keep' : 'install';
   if (key === 'antigravitySkills') return current.antigravity?.copies ? 'copy' : 'keep';
   return 'keep';
 }
 
-function wizardChoice(value, label, consequence) {
-  return { value, label, consequence };
-}
-
-function resolvedQuestion(definition) {
-  const recommendation = definition.recommendation;
-  if (!definition.id || !definition.key || !definition.title) throw new Error('Setup question metadata is incomplete.');
-  if (!definition.whatThisControls || !definition.current || !recommendation?.value
-      || !recommendation.outcome || !recommendation.reason) {
-    throw new Error(`Setup question ${definition.id} is missing required semantic metadata.`);
-  }
-  if (!Array.isArray(definition.choices) || !definition.choices.length
-      || definition.choices.some((choice) => !choice.value || !choice.label || !choice.consequence)) {
-    throw new Error(`Setup question ${definition.id} has a choice without a consequence.`);
-  }
-  if (!definition.choices.some((choice) => choice.value === recommendation.value)) {
-    throw new Error(`Setup question ${definition.id} recommends an unavailable choice.`);
-  }
-  return {
-    id: definition.id,
-    key: definition.key,
-    section: definition.section,
-    title: definition.title,
-    prompt: definition.prompt,
-    whatThisControls: definition.whatThisControls,
-    currentState: {
-      effectiveBehavior: definition.current,
-      verification: definition.currentVerification || 'verified',
-    },
-    recommendation: { ...recommendation },
-    choices: definition.choices.map((choice) => ({ ...choice })),
-    afterApplying: definition.afterApplying || '',
-    availability: definition.availability || { status: 'available', condition: 'Available for the detected setup state.' },
-    privacySafeFallback: definition.privacySafeFallback || 'The effective state could not be verified safely; setup will not guess or expose private configuration.',
-    selected: definition.selected,
-    // Compatibility aliases for existing consumers. Every alias is derived from
-    // the structured semantic fields above rather than maintained separately.
-    description: definition.whatThisControls,
-    current: definition.current,
-    recommended: recommendation.value,
-    recommended_outcome: recommendation.outcome,
-    recommendation_reason: recommendation.reason,
-  };
-}
-
-function choiceValues(spec) {
-  return spec.choices.map((choice) => choice.value);
-}
-
-function choiceLabel(spec, value) {
-  return spec.choices.find((choice) => choice.value === value)?.label || value || '(answer required)';
-}
-
-function selectedChoice(spec, value) {
-  return spec.choices.find((choice) => choice.value === value) || null;
-}
-
-function spreadsheetChoiceReference(index) {
-  if (!Number.isSafeInteger(index) || index < 1 || index > 702) {
-    throw new Error('Setup question choices exceed the supported A-ZZ presentation range.');
-  }
-  let value = index;
-  let reference = '';
-  while (value > 0) {
-    value -= 1;
-    reference = String.fromCharCode(65 + (value % 26)) + reference;
-    value = Math.floor(value / 26);
-  }
-  return reference;
-}
-
-function questionBankApprovalPayload(specs) {
-  const sectionMap = new Map();
-  for (const spec of specs) {
-    const sectionKey = `${spec.presentation.section_index}:${spec.presentation.section_id}`;
-    if (!sectionMap.has(sectionKey)) {
-      sectionMap.set(sectionKey, {
-        section_id: spec.presentation.section_id,
-        section_index: spec.presentation.section_index,
-        title: spec.section,
-        question_count: spec.presentation.question_count
-          || specs.filter((candidate) => candidate.section === spec.section).length,
-      });
-    }
-  }
-  return {
-    schema: 'ai-agent-toolkit.setup-question-bank-approval.v2',
-    host: specs[0]?.presentation?.host || 'unknown',
-    total_visible_section_count: specs[0]?.presentation?.total_visible_section_count || sectionMap.size,
-    total_visible_question_count: specs[0]?.presentation?.total_visible_question_count || specs.length,
-    sections: [...sectionMap.values()],
-    questions: specs.map((spec) => {
-      const recommendedChoice = selectedChoice(spec, spec.recommended);
-      const displayedSelection = spec.selected || spec.empty_input || '';
-      const displayedChoice = selectedChoice(spec, displayedSelection);
-      return {
-        id: spec.id,
-        key: spec.key,
-        section_id: spec.presentation.section_id,
-        section_index: spec.presentation.section_index,
-        question_index: spec.presentation.question_index,
-        question_ref: spec.presentation.question_ref,
-        section_title: spec.section,
-        title: spec.title,
-        what_this_controls: spec.whatThisControls,
-        current: {
-          effective_behavior: spec.currentState?.effectiveBehavior || spec.current,
-          displayed_text: spec.current,
-          verification: spec.currentState?.verification || 'unverified',
-        },
-        availability: {
-          status: spec.availability?.status || 'available',
-          condition: spec.availability?.condition || '',
-        },
-        recommendation: {
-          canonical_value: spec.recommended,
-          choice_ref: spec.presentation.recommended_choice_ref,
-          label: recommendedChoice?.label || '',
-          outcome: spec.recommended_outcome,
-          reason: spec.recommendation_reason,
-        },
-        choices: spec.choices.map((choice) => ({
-          presentation_ref: choice.presentation_ref,
-          canonical_value: choice.value,
-          label: choice.label,
-          consequence: choice.consequence,
-        })),
-        after_applying: spec.afterApplying,
-        displayed_selection: {
-          canonical_value: displayedSelection,
-          choice_ref: displayedChoice?.presentation_ref || '',
-          label: displayedChoice?.label || '',
-        },
-      };
-    }),
-  };
-}
-
-function questionBankSemanticIdentity(specs) {
-  return crypto.createHash('sha256').update(JSON.stringify(questionBankApprovalPayload(specs))).digest('hex');
-}
-
-function bankReferenceFromIdentity(identity) {
-  const bytes = Buffer.from(String(identity || ''), 'hex');
-  if (bytes.length !== 32) throw new Error('Setup question bank identity must be a SHA-256 digest.');
-  let bits = 0;
-  let bitCount = 0;
-  let compact = '';
-  for (const byte of bytes.subarray(0, 10)) {
-    bits = (bits << 8) | byte;
-    bitCount += 8;
-    while (bitCount >= 5) {
-      bitCount -= 5;
-      compact += BANK_REFERENCE_ALPHABET[(bits >>> bitCount) & 31];
-      bits &= (1 << bitCount) - 1;
-    }
-  }
-  return compact.match(/.{4}/g).join('-');
-}
-
-function normalizeBankReference(value) {
-  const normalized = String(value || '').trim().toUpperCase();
-  return BANK_REFERENCE_PATTERN.test(normalized) ? normalized : '';
-}
-
-function withPresentationMetadata(specs, host = specs[0]?.presentation?.host || 'unknown') {
-  const sections = [];
-  const sectionByName = new Map();
-  for (const spec of specs) {
-    if (!sectionByName.has(spec.section)) {
-      const section = {
-        id: spec.section.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''),
-        index: sections.length + 1,
-        title: spec.section,
-        question_count: 0,
-      };
-      sections.push(section);
-      sectionByName.set(spec.section, section);
-    }
-    sectionByName.get(spec.section).question_count += 1;
-  }
-  const seenBySection = new Map();
-  const presented = specs.map((spec) => {
-    const section = sectionByName.get(spec.section);
-    const questionIndex = (seenBySection.get(spec.section) || 0) + 1;
-    seenBySection.set(spec.section, questionIndex);
-    const choices = spec.choices.map((choice, index) => ({
-      ...choice,
-      presentation_ref: spreadsheetChoiceReference(index + 1),
-    }));
-    const recommendedChoice = choices.find((choice) => choice.value === spec.recommended);
-    return {
-      ...spec,
-      choices,
-      presentation: {
-        host,
-        section_id: section.id,
-        section_index: section.index,
-        question_index: questionIndex,
-        question_ref: `${section.index}.${questionIndex}`,
-        recommended_choice_ref: recommendedChoice.presentation_ref,
-        total_visible_section_count: sections.length,
-        total_visible_question_count: specs.length,
-      },
-    };
-  });
-  const bankIdentity = questionBankSemanticIdentity(presented);
-  const bankReference = bankReferenceFromIdentity(bankIdentity);
-  return presented.map((spec) => ({
-    ...spec,
-    presentation: { ...spec.presentation, bank_identity: bankIdentity, bank_reference: bankReference },
-  }));
-}
-
-function ensurePresentationMetadata(specs) {
-  // Presentation references are derived from the exact visible array. Always
-  // rebuild them so a caller that filters an already-presented bank cannot
-  // retain gaps or a stale bank identity.
-  return withPresentationMetadata(specs);
-}
-
-function choiceByPresentationReference(spec, reference) {
-  const normalized = String(reference || '').trim().toUpperCase();
-  return spec.choices.find((choice) => choice.presentation_ref === normalized) || null;
-}
-
-function choiceReference(spec, value) {
-  return selectedChoice(spec, value)?.presentation_ref || '';
-}
 
 function assertManagedCheckoutChoiceAvailable(args, specs) {
   const spec = specs.find((candidate) => candidate.key === 'managedCheckout');
@@ -1600,23 +1351,6 @@ function assertManagedCheckoutChoiceAvailable(args, specs) {
   if (selected && !choiceValues(spec).includes(selected)) {
     throw new Error(`${spec.title} must be one of: ${choiceValues(spec).join(', ')}`);
   }
-}
-
-// `keep` preserves only a supported current profile. A stale, unverifiable or retired
-// (Toolkit direct) profile reads as unsupported, so keep resolves it to root-only.
-function resolveClaudeTopology(args, current) {
-  const profile = current.agentProfile || agentControl.readProfile('claude-code');
-  const choice = args.setupChoices.claudeTopology || 'keep';
-  // Resolution rewrites keep to a concrete topology, so the depth effect is taken from the
-  // first (unresolved) answer only: keep leaves the depth setting as it is.
-  if (!args.claudeSubagentDepthChoice) args.claudeSubagentDepthChoice = SUBAGENT_DEPTH_FOR_TOPOLOGY[choice] || 'keep';
-  const kept = profile.supported === true
-    && [agentControl.TOPOLOGIES.ROOT_ONLY, agentControl.TOPOLOGIES.BROADER_NATIVE].includes(profile.topology);
-  const topology = choice === 'keep'
-    ? (kept ? profile.topology : agentControl.TOPOLOGIES.ROOT_ONLY)
-    : (choice === 'broader-native' ? agentControl.TOPOLOGIES.BROADER_NATIVE : agentControl.TOPOLOGIES.ROOT_ONLY);
-  args.setupChoices.claudeTopology = topology;
-  return topology;
 }
 
 function currentManagedSourceOutcome(current, args) {
@@ -1649,88 +1383,157 @@ function claudeSubagentDepthChoice(options) {
   return options.claudeSubagentDepthChoice || SUBAGENT_DEPTH_FOR_TOPOLOGY[options.setupChoices?.claudeTopology] || '';
 }
 
-// One line per managed Claude Code setting: set by Toolkit, set by you (kept), or not set.
-function claudeSettingsOutcome(entries) {
-  if (!Array.isArray(entries) || entries.length === 0) return 'The Claude Code user settings have not been read yet.';
-  if (entries.some((entry) => entry.state === CLAUDE_SETTINGS_STATES.UNREADABLE)) return `${entries[0].detail || 'The Claude Code user settings file could not be read.'} Toolkit will not change it.`;
-  const describe = (entry) => {
-    if (entry.state === CLAUDE_SETTINGS_STATES.TOOLKIT) return `${entry.label}: on (set by Toolkit).`;
-    if (entry.state === CLAUDE_SETTINGS_STATES.OWNER) return `${entry.label}: your own value is kept.`;
-    return `${entry.label}: not set.`;
-  };
-  return entries.map(describe).join(' ');
-}
-
-const N8N_SKILLS_PLUGIN = 'n8n-skills@n8n-io';
-
 // A file-system error names its code only, so no private path reaches the summary.
 const copyFailure = (error) => (error?.code ? `file error ${error.code}` : error.message);
 
 // Keeps Toolkit's copies of the official n8n skills current in this app's skills folder (and Antigravity's).
-// The n8n Skills plugin would load the same skills twice: after a good copy, Claude Code's user-scope
-// plugin is turned off; Codex has no supported switch, so the summary says how.
-function installOfficialN8nSkills(args, owner = new OfficialN8nSkills({ toolkitRoot: args.repoRoot, host: args.host, antigravity: antigravityState(args).copies }),
-  disablePlugin = (id) => disableUserPlugin(id, { claudeCli: args.claudeCli })) {
-  let summary;
-  try { summary = n8nSkillsSummary(owner.install()); }
-  catch (error) { return `not copied (${copyFailure(error)}).`; }
-  if (args.host !== 'claude-code') return `${summary}. If the n8n Skills plugin is installed, turn it off in the Codex app's plugin settings so the skills do not load twice.`;
-  try { return disablePlugin(N8N_SKILLS_PLUGIN) ? `${summary}. Turned off the n8n Skills plugin so the skills do not load twice.` : `${summary}.`; }
-  catch (error) { return `${summary}. Could not turn off the n8n Skills plugin (${error.message}); run \`claude plugin disable ${N8N_SKILLS_PLUGIN}\` so the skills do not load twice.`; }
+// Toolkit only copies the skills: the n8n plugin is the owner's, in every app.
+function installOfficialN8nSkills(args, owner = new OfficialN8nSkills({ toolkitRoot: args.repoRoot, host: args.host, antigravity: antigravityState(args).copies }), notice = null) {
+  try {
+    const result = owner.install();
+    notice?.addCopies(result);
+    return `${n8nSkillsSummary(result)}.`;
+  } catch (error) { return `not copied (${copyFailure(error)}).`; }
 }
 
 // Whether Antigravity is installed and whether Toolkit's copies of its skills are already there.
 function antigravityState(args, owner = new AntigravityGlobalSkills({ toolkitRoot: args.repoRoot })) {
-  try { return { installed: owner.installed(), copies: owner.hasCopies() }; }
-  catch { return { installed: false, copies: false }; }
+  let installed; let copies;
+  try { installed = owner.installed(); copies = owner.hasCopies(); }
+  catch { return { installed: false, copies: false, outOfDate: 0 }; }
+  if (!copies) return { installed, copies, outOfDate: 0 };
+  // Toolkit's copies that a copy run would change (ManagedSkillCopies.outOfDate). Reading the copies can
+  // fail (a link or an unreadable file); that never hides the copies: it shows as null, "could not check".
+  try { return { installed, copies, outOfDate: owner.outOfDate() }; } catch { return { installed, copies, outOfDate: null }; }
 }
 
 function antigravitySkillsOutcome(state) {
-  if (state?.copies) return "Toolkit's skills are in Antigravity's global skills folder.";
+  if (state?.copies && state.outOfDate === null) return "Toolkit's skills are in Antigravity's global skills folder; setup could not check whether they match this Toolkit version.";
+  if (state?.copies && state.outOfDate) return `Toolkit's skills are in Antigravity's global skills folder; ${state.outOfDate} of Toolkit's copies there are out of date or missing.`;
+  if (state?.copies) return "Toolkit's skills are in Antigravity's global skills folder and match this Toolkit version.";
   return "Toolkit's skills are not in Antigravity's global skills folder.";
+}
+
+// With Toolkit's copies there, the owner already chose "Copy and keep updated": that is the saved answer,
+// shown as Keep current, and it refreshes whatever is out of date. Session start does the same after each
+// Toolkit update.
+function antigravitySkillsRecommendation(state) {
+  if (!state?.copies) return { value: 'keep', outcome: 'Leave Antigravity unchanged.', reason: 'The copy is opt-in: choose it if you use Toolkit skills in Antigravity.' };
+  const reason = state.outOfDate === null ? 'You chose to copy them before; setup could not check whether they match this Toolkit version, so it refreshes them.'
+    : state.outOfDate ? `You chose to copy them before, and ${state.outOfDate} need refreshing; Keep current refreshes them.`
+      : 'You chose to copy them before, and they match this Toolkit version.';
+  return { value: 'copy', outcome: "Keep Toolkit's skills in Antigravity current.", reason };
+}
+
+// Remembers the setup rows the owner turned off, so a strong default never puts them back. Only rows whose
+// off leaves nothing on disk to read it from are kept here (Toolkit's skill copies in Antigravity); the Claude
+// Code settings keep their own off record. Holds row ids only, no paths or values.
+class SetupOwnerOffRecord {
+  #file;
+  constructor(file = path.join(userStateDirectory(), 'setup-owner-off.json')) { this.#file = file; }
+  #rows() {
+    try {
+      const record = JSON.parse(fs.readFileSync(this.#file, 'utf8'));
+      return record?.version === 1 && Array.isArray(record.off) ? record.off.filter((id) => typeof id === 'string') : [];
+    } catch { return []; }
+  }
+  has(id) { return this.#rows().includes(id); }
+  set(id, off) {
+    const rows = new Set(this.#rows());
+    if (rows.has(id) === off) return;
+    if (off) rows.add(id); else rows.delete(id);
+    if (!rows.size) { fs.rmSync(this.#file, { force: true }); return; }
+    fs.mkdirSync(path.dirname(this.#file), { recursive: true });
+    const temporary = `${this.#file}.${process.pid}.tmp`;
+    fs.writeFileSync(temporary, `${JSON.stringify({ version: 1, off: [...rows].sort() }, null, 2)}
+`);
+    fs.renameSync(temporary, this.#file);
+  }
 }
 
 function antigravitySkillsQuestion(args, current) {
   const outcome = antigravitySkillsOutcome(current.antigravity);
+  const copies = current.antigravity?.copies;
+  if (args.host === 'claude-code') return antigravityStrongDefaultRow(args, current, outcome, copies);
   return resolvedQuestion({
     id: 'antigravity-skills',
     key: 'antigravitySkills',
-    section: 'Other coding apps',
+    section: 'Toolkit in your coding apps',
     title: "Copy Toolkit's skills into Antigravity?",
     prompt: 'Antigravity skills choice',
-    whatThisControls: "Whether setup copies Toolkit's portable skills, and the official n8n skills Toolkit ships, into Antigravity's global skills folder (~/.gemini/config/skills) and keeps them current on each setup. Toolkit-only skills (setup, env, controller and programme tools) stay out. Folders you copied yourself are never changed.",
+    whatThisControls: "Whether setup copies Toolkit's portable skills, and the official n8n skills Toolkit ships, into Antigravity's global skills folder (~/.gemini/config/skills), where each session start and each setup keep them current. Toolkit-only skills (setup, env, controller and programme tools) stay out. Folders you copied yourself are never changed.",
     choices: [
-      wizardChoice('copy', 'Copy and keep current', "Copy Toolkit's portable skills and the official n8n skills into ~/.gemini/config/skills, update Toolkit's copies when they are out of date, and record them."),
-      ...(current.antigravity?.copies ? [wizardChoice('remove', "Remove Toolkit's copies", 'Delete only the skill folders Toolkit recorded there.')] : []),
+      wizardChoice('copy', 'Copy and keep updated', "Copy Toolkit's portable skills and the official n8n skills into ~/.gemini/config/skills, update Toolkit's copies when they are out of date, and record them."),
+      ...(copies ? [wizardChoice('remove', "Remove Toolkit's copies", 'Delete only the skill folders Toolkit recorded there.')] : []),
       wizardChoice('keep', 'Keep current', `Preserve this effective behavior: ${outcome}`),
     ],
-    recommendation: current.antigravity?.copies
-      ? { value: 'copy', outcome: "Keep Toolkit's skills in Antigravity current.", reason: 'You chose to copy them before, so setup keeps those copies up to date.' }
-      : { value: 'keep', outcome: 'Leave Antigravity unchanged.', reason: 'The copy is opt-in: choose it if you use Toolkit skills in Antigravity.' },
+    ...(copies ? { currentChoice: 'copy', keepAs: 'Keep copying them and keeping them current: setup refreshes any out-of-date copies after you answer, and session start does the same after each Toolkit update.' } : {}),
+    recommendation: antigravitySkillsRecommendation(current.antigravity),
     selected: args.setupChoices.antigravitySkills,
     current: outcome,
+    currentShort: !copies ? 'Not copied'
+      : current.antigravity.outOfDate === null ? 'Copied, kept updated, could not check'
+        : current.antigravity.outOfDate ? `Copied, kept updated, ${current.antigravity.outOfDate} to refresh` : 'Copied, kept updated',
     currentVerification: 'state-derived',
     afterApplying: 'Start a new Antigravity session to load changed skills.',
   });
 }
 
-// Applies the owner's answer for Toolkit's skills in Antigravity; keep changes nothing.
+// Claude Code setup copies Toolkit's skills into Antigravity by default once Antigravity is installed, unless the
+// owner turned the copy off before.
+function antigravityStrongDefaultRow(args, current, outcome, copies) {
+  const state = copies ? STRONG_DEFAULT_STATES.TOOLKIT_DEFAULT
+    : current.antigravity?.ownerOff ? STRONG_DEFAULT_STATES.OWNER_OFF : STRONG_DEFAULT_STATES.UNSET;
+  return strongDefaultRow({
+    id: 'antigravity-skills',
+    key: 'antigravitySkills',
+    section: 'Toolkit in your coding apps',
+    title: "Copy Toolkit's skills into Antigravity?",
+    prompt: 'Antigravity skills choice',
+    whatThisControls: "Whether setup copies Toolkit's portable skills, and the official n8n skills Toolkit ships, into Antigravity's global skills folder (~/.gemini/config/skills), where each session start and each setup keep them current. Toolkit-only skills (setup, env, controller and programme tools) stay out. Folders you copied yourself are never changed.",
+    choices: [
+      wizardChoice('copy', 'Copy and keep updated', "Copy Toolkit's portable skills and the official n8n skills into ~/.gemini/config/skills, update Toolkit's copies when they are out of date, and record them."),
+      copies ? wizardChoice('remove', "Remove Toolkit's copies", 'Delete only the skill folders Toolkit recorded there, and remember that you do not want them, so setup does not copy them again.')
+        : wizardChoice('remove', 'Do not copy', 'Copy nothing and remember that you do not want the copies, so setup does not copy them by default.'),
+      wizardChoice('keep', 'Keep current', `Preserve this effective behavior: ${outcome}`),
+    ],
+    ...(copies ? { currentChoice: 'copy', keepAs: 'Keep copying them and keeping them current: setup refreshes any out-of-date copies after you answer, and session start does the same after each Toolkit update.' }
+      : current.antigravity?.ownerOff ? { currentChoice: 'remove' } : {}),
+    defaultState: state,
+    defaultChoice: 'copy',
+    defaultOutcome: "Copy Toolkit's skills into Antigravity and keep them current.",
+    defaultReason: 'Antigravity is installed here, so Toolkit skills work there too.',
+    aliases: { on: 'copy', off: 'remove' },
+    selected: args.setupChoices.antigravitySkills,
+    current: current.antigravity?.ownerOff && !copies ? `${outcome} You chose not to copy them.` : outcome,
+    currentShort: copies ? (current.antigravity.outOfDate === null ? 'Copied, kept updated, could not check'
+      : current.antigravity.outOfDate ? `Copied, kept updated, ${current.antigravity.outOfDate} to refresh` : 'Copied, kept updated')
+      : current.antigravity?.ownerOff ? 'Not copied (you turned it off)' : 'Not copied',
+    currentVerification: 'state-derived',
+    afterApplying: 'Start a new Antigravity session to load changed skills.',
+  });
+}
+
+// Applies the owner's answer for Toolkit's skills in Antigravity; keep changes nothing. Copy and remove also
+// record the choice, so Claude Code's default never copies again after a remove.
 function applyAntigravitySkills(args, owner = new AntigravityGlobalSkills({ toolkitRoot: args.repoRoot }),
-  n8n = new OfficialN8nSkills({ toolkitRoot: args.repoRoot, host: args.host, antigravity: true })) {
+  n8n = new OfficialN8nSkills({ toolkitRoot: args.repoRoot, host: args.host, antigravity: true }), notice = null, offRecord = new SetupOwnerOffRecord()) {
   const choice = args.setupChoices.antigravitySkills || 'keep';
   try {
-    if (choice === 'copy') return `${globalCopySummary(owner.install())}.`;
+    if (choice !== 'keep') offRecord.set('antigravity-skills', choice === 'remove');
+    if (choice === 'copy') {
+      const result = owner.install();
+      notice?.addAntigravity(result.copied.length + (result.pruned?.length || 0));
+      return `${globalCopySummary(result)}.`;
+    }
     if (choice === 'remove') {
       // Toolkit's n8n skill copies in Antigravity go with them.
-      return `removed ${owner.remove().length + n8n.remove(n8n.antigravityTarget()).length} Toolkit skill folders.`;
+      const removed = owner.remove().length + n8n.remove(n8n.antigravityTarget()).length;
+      notice?.addAntigravity(removed);
+      return `removed ${removed} Toolkit skill folders.`;
     }
   } catch (error) { return `not changed (${copyFailure(error)}).`; }
   return '';
-}
-
-// Applies the owner's answer to the Toolkit-recommended Claude Code user settings; no answer changes nothing.
-function applyClaudeUserSettings(args, settings = new ClaudeUserSettings()) {
-  return settings.apply(args.setupChoices.claudeSettings || 'keep');
 }
 
 function claudeSubagentDepthOutcome(depth) {
@@ -1777,6 +1580,243 @@ function currentBooleanOutcome(value, enabledText, disabledText, unknownText) {
   return unknownText;
 }
 
+// Short current states for the bank's Current column; the full text stays in --explain and the reference.
+function shortOnOff(value, on = 'On', off = 'Off') {
+  if (value === true) return on;
+  if (value === false) return off;
+  return 'Unknown';
+}
+
+function shortUpdateSource(current, args) {
+  if (!current?.managed?.currentPath) return 'None yet';
+  if (!canPreserveManagedCheckout(current, args)) return 'Not usable';
+  return isStandardManagedCheckout(current) ? 'Dedicated update copy' : 'Custom copy';
+}
+
+function shortCodexHelpers(delegation) {
+  if (delegation?.status === 'configured' && Number.isInteger(delegation.helper_count)) {
+    const form = { 'toolkit-managed-v1': ' (V1 setting)', 'toolkit-managed-v2': ' (V2 setting)' }[delegation.ownership] || '';
+    return `${delegation.helper_count === 0 ? 'No helpers' : `${delegation.helper_count} helper${delegation.helper_count === 1 ? '' : 's'}`}${form}`;
+  }
+  if (delegation?.status === 'unconfigured') return 'Not set';
+  if (delegation?.status === 'migration-required') return 'Old Toolkit setting';
+  return 'Not verified';
+}
+
+// Gate runs admit only the Toolkit's own helpers whatever the choice, and Toolkit repos keep one
+// subagent layer outside them; the choice sets the rule only in other folders. The note names the
+// Claude Code limit only when it is not the one the choice expects.
+function shortClaudeTopology(profile, depth) {
+  const broader = profile?.topology === agentControl.TOPOLOGIES.BROADER_NATIVE;
+  const outsideGates = broader ? 'Toolkit repos: one subagent layer; elsewhere Claude Code\'s own rules' : 'elsewhere one subagent layer';
+  let note = ' (Claude Code limit unknown)';
+  if (depth?.state === SUBAGENT_DEPTH_STATES.TOOLKIT) note = broader ? ' (Toolkit\'s Claude Code limit of 1 still set)' : '';
+  else if (depth?.state === SUBAGENT_DEPTH_STATES.OWNER) note = ` (your Claude Code limit: ${depth.value})`;
+  else if (depth?.state === SUBAGENT_DEPTH_STATES.DEFAULT) note = broader ? '' : ' (Claude Code limit not set yet)';
+  return `Gates: Toolkit helpers only; ${outsideGates}${note}`;
+}
+
+function shortClaudePlugin(current) {
+  if (current.nativePlugin.status === 'fresh') return 'Current';
+  const install = current.claudePluginInstall;
+  if (install?.installed !== true) return 'Checked after you answer';
+  const state = install.enabled === false ? 'Off' : install.enabled === true ? 'On' : 'Installed';
+  const latest = current.nativePlugin.manifest_version;
+  const notes = [latest && latest !== install.version ? `${latest} available` : '', claudePluginRecordLag(install)].filter(Boolean);
+  return `${state}, ${install.version || 'version unknown'}${notes.length ? ` (${notes.join('; ')})` : ''}`;
+}
+
+// The on/off choice that reproduces a verified stored boolean; none when it is unverified.
+function booleanCurrentChoice(value) {
+  if (value === true) return 'enable';
+  if (value === false) return 'disable';
+  return '';
+}
+
+// A selection of a hidden choice (see foldedTwin) is applied as the shown one, which does the same thing.
+function foldTwinSelections(args, specs) {
+  for (const spec of specs) {
+    if (spec.folded_value && choiceForKey(args, spec.key) === spec.folded_value) assignChoice(args, spec.key, spec.folded_into);
+  }
+  return specs;
+}
+
+// The update source 1.1 recommends: the current one when it is kept, else the standard managed copy.
+function recommendedUpdateSource(current, args) {
+  return recommendedChoice('managedCheckout', current, args) === 'keep' ? current.managed.currentPath : defaultManagedSourcePath();
+}
+
+// Root-only is stored and the one-layer depth setting is already in place (set by Toolkit, or 1 set
+// by you), so choosing root-only would change nothing. Keep resolves to root-only here too, whether or
+// not the stored profile still verifies.
+function claudeRootOnlyUnchanged(profile, depth) {
+  return profile?.topology === agentControl.TOPOLOGIES.ROOT_ONLY
+    && (depth?.state === SUBAGENT_DEPTH_STATES.TOOLKIT || (depth?.state === SUBAGENT_DEPTH_STATES.OWNER && depth.value === '1'));
+}
+
+// The strong-default state of the Claude Code agents row: root-only with its depth setting is the Toolkit
+// default; broader native behaviour or a depth you set yourself is your own value; an unreadable depth setting
+// writes nothing.
+function claudeTopologyDefaultState(profile, depth) {
+  if (depth?.state === SUBAGENT_DEPTH_STATES.UNREADABLE) return STRONG_DEFAULT_STATES.UNREADABLE;
+  if (claudeRootOnlyUnchanged(profile, depth)) return STRONG_DEFAULT_STATES.TOOLKIT_DEFAULT;
+  if ((profile?.supported === true && profile.topology === agentControl.TOPOLOGIES.BROADER_NATIVE) || depth?.state === SUBAGENT_DEPTH_STATES.OWNER) return STRONG_DEFAULT_STATES.OWNER_VALUE;
+  return STRONG_DEFAULT_STATES.UNSET;
+}
+
+// What Claude Code's plugin registry and user settings say about Toolkit: installed, where it runs
+// from, the version of that folder, whether it is turned on, and whether Claude Code holds exactly
+// one install record. Claude Code runs Toolkit in place from the folder, so its manifest is the
+// version that runs; the record keeps the version and commit of its first install, which change
+// nothing (measured on Claude Code 2.1.310), so only a missing or duplicate record counts as a
+// change. Reads files only; no Claude session is launched.
+function claudePluginInstallState(registry) {
+  const install = registry.toolkitInstall();
+  let version = '';
+  if (install.installed) {
+    try { version = JSON.parse(fs.readFileSync(path.join(install.runningRoot, '.claude-plugin', 'plugin.json'), 'utf8').replace(/^﻿/, '')).version || ''; }
+    catch { version = ''; }
+  }
+  return {
+    installed: install.installed,
+    runningRoot: install.runningRoot,
+    version,
+    recordCurrent: Boolean(install.installed && install.records.length === 1),
+    enabled: registry.toolkitEnabled(),
+  };
+}
+
+// Toolkit is installed, turned on, runs in place from the update source 1.1 recommends, that folder is
+// at the version of the Toolkit copy setup reads, and Claude Code holds one install record for it, so
+// Install or refresh would find nothing to do.
+function claudePluginUnchanged(current, args) {
+  const install = current.claudePluginInstall;
+  return install?.installed === true && install.enabled === true && install.recordCurrent === true
+    && Boolean(install.version) && install.version === current.nativePlugin.manifest_version
+    && samePath(install.runningRoot, recommendedUpdateSource(current, args));
+}
+
+// Why Claude Code's install records need rewriting, in a few words.
+function claudePluginRecordLag(install) {
+  if (install.recordCurrent !== false) return '';
+  return 'Claude Code holds more than one install record for it';
+}
+
+function claudePluginCurrent(current, args) {
+  if (current.nativePlugin.status === 'fresh') return 'The Claude Code Toolkit plugin is current.';
+  if (current.nativePlugin.status === 'invalid-source-metadata') return 'Setup could not read the Claude Code plugin details in the Toolkit copy.';
+  const install = current.claudePluginInstall;
+  if (install?.installed === true) {
+    const state = install.enabled === false ? 'turned off' : install.enabled === true ? 'turned on' : 'on or off unknown';
+    const lag = claudePluginRecordLag(install);
+    return `Claude Code runs Toolkit ${install.version || '(version unknown)'} (${state}); this Toolkit copy is ${current.nativePlugin.manifest_version || 'unknown'}.${lag ? ` ${lag}, so Install or refresh rewrites it.` : ''}`;
+  }
+  return 'Setup checks the Claude Code Toolkit plugin after you answer, and installs or refreshes it only if needed.';
+}
+
+// Toolkit in Codex is turned on, exactly one version is installed, it is the version of the update
+// source 1.1 recommends and its files match that copy, Codex's marketplace runs from that source and
+// no earlier setup step is unfinished, so Install or refresh would find nothing to do.
+function codexPluginUnchanged(current, args) {
+  const install = current.codexInstall;
+  return install?.config === 'read' && install.plugin === 'on' && install.versions?.length === 1
+    && Boolean(install.version) && install.version === install.sourceVersion && install.cacheFresh === true
+    && !install.journalPending && Boolean(install.marketplacePath)
+    && samePath(install.marketplacePath, recommendedUpdateSource(current, args));
+}
+
+// Why Install or refresh is recommended, in a few words each.
+function codexPluginNotes(current, args) {
+  const install = current.codexInstall;
+  const notes = [];
+  if (install.older) notes.push(`${install.sourceVersion} available`);
+  else if (install.cacheFresh === false) notes.push('files differ from the update copy');
+  if (!install.marketplacePath) notes.push('no Toolkit marketplace in Codex');
+  else if (!samePath(install.marketplacePath, recommendedUpdateSource(current, args))) notes.push('runs from another folder');
+  if (install.journalPending) notes.push('an earlier setup step did not finish');
+  return notes;
+}
+
+const codexPluginWord = (install) => (install.plugin === 'on' ? 'On' : install.plugin === 'off' ? 'Off' : 'Installed');
+
+function shortCodexPlugin(current, args) {
+  const install = current.codexInstall;
+  if (install.config === 'unreadable') return 'Could not read';
+  if (!install.versions?.length) return 'Not installed';
+  if (install.versions.length > 1) return `${codexPluginWord(install)}, ${install.versions.length} versions installed`;
+  const notes = codexPluginNotes(current, args);
+  return `${codexPluginWord(install)}, ${install.version}${notes.length ? ` (${notes.join('; ')})` : ''}`;
+}
+
+function codexPluginCurrent(current, args) {
+  const install = current.codexInstall;
+  if (install.config === 'unreadable') return 'Setup could not read the Codex config.toml, so it cannot tell whether Codex has Toolkit turned on.';
+  if (!install.versions?.length) return 'Codex has no Toolkit plugin installed.';
+  const state = install.plugin === 'on' ? 'turned on' : install.plugin === 'off' ? 'turned off' : 'on or off unknown';
+  const runs = install.versions.length > 1
+    ? `Codex has ${install.versions.length} Toolkit versions installed (${install.versions.join(', ')}); the newest is ${install.version}`
+    : `Codex runs Toolkit ${install.version}`;
+  const notes = codexPluginNotes(current, args);
+  return `${runs} (${state}); the update copy has ${install.sourceVersion || 'no readable version'}.${notes.length ? ` Install or refresh is recommended: ${notes.join('; ')}.` : ''}`;
+}
+
+// The Toolkit hooks in Codex, from config.toml [hooks.state]; the owner turns them on in Codex.
+function codexHookCells(current, args) {
+  const install = current.codexInstall;
+  const refresh = recommendedChoice('codexPluginBehavior', current, args) === 'install'
+    ? ' Codex may ask you to review the hooks again after a refresh; check /hooks afterwards.' : '';
+  const keep = { short: '', full: '', recommended: `Nothing to do.${refresh}`.replace(/\.$/, '') };
+  if (install.config === 'unreadable') return { ...keep, short: 'Could not read', full: 'Setup could not read the Codex config.toml, so the Toolkit hook state is unknown.' };
+  if (!install.versions?.length) return { ...keep, short: 'Not installed', full: 'Codex has no Toolkit plugin installed, so no Toolkit hook runs.' };
+  if (install.plugin === 'off') return { ...keep, short: 'Plugin off', full: 'The Toolkit plugin is turned off in Codex, so no Toolkit hook runs.' };
+  if (install.hooks?.status !== 'read' || !install.hooks.entries.length) return { ...keep, short: 'No hooks file', full: 'The installed Toolkit plugin has no readable hooks file.' };
+  const { off, notReviewed, changed, unverified, total } = hookGaps(install.hooks);
+  const full = `Toolkit hooks in Codex: ${install.hooks.entries.map((entry) => `${entry.name} ${entry.state === 'not-reviewed' ? 'not reviewed' : entry.state}`).join('; ')}.`;
+  if (changed.length || unverified.length) {
+    const summary = describeHookStates(install.hooks);
+    return { short: changed.length ? 'Changed since approval' : 'Unverified', full, recommended: summary.message };
+  }
+  if (!off.length && !notReviewed.length) return { ...keep, short: `All ${total} on`, full };
+  const short = off.length === total ? `All ${total} off`
+    : notReviewed.length === total ? `All ${total} not reviewed`
+      : [off.length ? `Off: ${off.join(', ')}` : '', notReviewed.length ? `Not reviewed: ${notReviewed.join(', ')}` : ''].filter(Boolean).join('; ');
+  const names = [...off, ...notReviewed];
+  const list = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names.at(-1)}` : names[0];
+  return { short, full, recommended: `Turn them on in Codex: open /hooks and turn on ${list}.${refresh}`.replace(/\.$/, '') };
+}
+
+// Codex's project_doc_max_bytes as config.toml has it, against Toolkit's recorded answer, and the
+// answer that would change nothing: Raise it only when the record says raise and Toolkit's markers
+// hold 65536 or more; Leave it only when the record says leave and Toolkit has no block there.
+function codexDocLimitCells(current) {
+  const record = current.audit?.codex_doc_limit_enabled;
+  const install = current.codexInstall;
+  if (install?.config === 'unreadable') return { short: 'Could not read', currentChoice: '' };
+  const { value, toolkit } = install?.docLimit || { value: null, toolkit: false };
+  const leave = record === false && !toolkit ? 'disable' : '';
+  if (record === true && value !== 0 && (value === null || value < 65536)) return { short: `Record says raised; config has ${value ?? 32768}`, currentChoice: '' };
+  if (value === null) return { short: 'Left alone (32 KiB default)', currentChoice: leave };
+  if (value === 0) return { short: 'Project docs off (0)', currentChoice: leave };
+  if (toolkit) return { short: `Raised (${value})`, currentChoice: record === true && value >= 65536 ? 'enable' : '' };
+  return { short: `Yours (${value})`, currentChoice: leave };
+}
+
+// A report-only row: it shows Codex state the owner changes in Codex itself, takes no answer, has
+// no number or letters and shows as a status line. Only its place, title and what it controls are
+// bound into the bank identity, so a change in its Current text keeps the owner's answers.
+function reportOnlyRow({ id, key, section, title, whatThisControls, current, currentShort, recommendedText }) {
+  return {
+    id, key, section, title, whatThisControls, report_only: true,
+    currentState: { effectiveBehavior: current, verification: 'state-derived' },
+    recommendation: null, choices: [], recommended_text: recommendedText,
+    afterApplying: '', availability: { status: 'available', condition: 'Shown when Codex has a Toolkit home on this PC.' },
+    description: whatThisControls, current, current_short: currentShort,
+    recommended: '', recommended_outcome: recommendedText, recommendation_reason: 'Setup never edits this; you change it in Codex.',
+  };
+}
+
+const unanswered = (specs, args) => answerable(specs).filter((spec) => !choiceForKey(args, spec.key));
+
 function setupQuestionSpecs(args, current) {
   const managedRecommendation = recommendedChoice('managedCheckout', current, args);
   const managedCurrent = currentManagedSourceOutcome(current, args);
@@ -1784,8 +1824,15 @@ function setupQuestionSpecs(args, current) {
   const retentionCurrent = Number.isSafeInteger(retentionRaw) && retentionRaw > 0
     ? `Toolkit maintenance reports are currently kept for ${retentionRaw} day(s).`
     : `The saved retention duration could not be verified; the effective safe fallback is ${DEFAULT_UPDATE_REPORT_RETENTION_DAYS} days.`;
+  const docLimit = codexDocLimitCells(current);
+  const docLimitCurrent = `${currentBooleanOutcome(current.audit?.codex_doc_limit_enabled, "Toolkit's record says keep Codex's instruction limit raised.", "Toolkit's record says leave Codex's instruction limit alone.", "No choice is recorded, so Toolkit leaves Codex's instruction limit alone.")} Codex's config.toml: ${docLimit.short}.`;
+  // Claude Code setup shows every row as a strong default under one approval question; Codex keeps its
+  // questions as they are.
+  const claude = args.host === 'claude-code';
+  const row = (definition, strong) => (claude ? strongDefaultRow({ ...definition, ...strong }) : resolvedQuestion(definition));
+  const reportsEnabled = current.audit?.update_report_enabled;
   const specs = [
-    resolvedQuestion({
+    row({
       id: 'update-source',
       key: 'managedCheckout',
       section: 'Updates and reports',
@@ -1795,10 +1842,11 @@ function setupQuestionSpecs(args, current) {
       choices: [
         wizardChoice('default', 'Use the dedicated clean update copy', 'Create or reuse the standard managed checkout, verify its clean main branch, and make it the update source without moving or deleting another checkout.'),
         ...(canPreserveManagedCheckout(current, args)
-          ? [wizardChoice('keep', 'Keep the current update source', `Preserve this effective behavior: ${managedCurrent}`)]
+          ? [wizardChoice('keep', 'Keep current', `Preserve this effective behavior: ${managedCurrent}`)]
           : []),
         wizardChoice('custom', 'Choose another location', 'Create or reuse a clean Toolkit checkout at the approved location and make that location the managed update source; existing managed copies are not migrated or deleted.'),
       ],
+      currentChoice: canPreserveManagedCheckout(current, args) && isStandardManagedCheckout(current) ? 'default' : '',
       recommendation: {
         value: managedRecommendation,
         outcome: managedRecommendation === 'keep'
@@ -1808,6 +1856,7 @@ function setupQuestionSpecs(args, current) {
       },
       selected: args.setupChoices.managedCheckout,
       current: managedCurrent,
+      currentShort: shortUpdateSource(current, args),
       currentVerification: current?.managed?.currentPath && current?.managed?.exists ? 'state-derived' : 'unverified-or-absent',
       afterApplying: 'After final approval, setup will create or verify only the selected managed checkout and store it as Toolkit update state. The active project checkout is unchanged; no existing managed copy is moved or removed.',
       availability: {
@@ -1816,30 +1865,15 @@ function setupQuestionSpecs(args, current) {
           ? 'The current source is offered only because its configured path, Git state, cleanliness, branch, remote, and safe location all verify.'
           : 'Keep current is omitted because no configured source can be preserved safely; the default and custom choices remain available.',
       },
+    }, {
+      // A verified custom location is the owner's own choice and is kept.
+      defaultState: !canPreserveManagedCheckout(current, args) ? STRONG_DEFAULT_STATES.UNSET
+        : isStandardManagedCheckout(current) ? STRONG_DEFAULT_STATES.TOOLKIT_DEFAULT : STRONG_DEFAULT_STATES.OWNER_VALUE,
+      defaultChoice: 'default',
+      defaultOutcome: 'Use the standard dedicated clean managed copy.',
+      defaultReason: 'Separating update operations from active branches and uncommitted project work makes fetch, verification, and safe activation predictable.',
     }),
-    resolvedQuestion({
-      id: 'automatic-updates',
-      key: 'repoAutoUpdate',
-      section: 'Updates and reports',
-      title: 'Automatic updates',
-      prompt: 'Automatic Toolkit updates choice',
-      whatThisControls: 'Whether Toolkit checks the managed update source when a supported coding app starts. Any update still has to be fetched, fast-forwarded, validated, and safely activated before enabled integrations use it.',
-      choices: [
-        wizardChoice('enable', 'Turn on', 'Store automatic maintenance as enabled so trusted startup maintenance checks for, verifies, and safely activates clean updates.'),
-        wizardChoice('disable', 'Turn off', 'Disable startup update checks and automatic hub synchronization; manual `setup toolkit` or explicit maintenance remains available.'),
-        wizardChoice('keep', 'Keep current', `Preserve this effective behavior: ${currentBooleanOutcome(current.audit?.repo_auto_update?.enabled, 'Automatic startup update checks are on.', 'Automatic startup update checks are off; manual setup remains available.', 'The automatic-update state could not be verified; setup will not claim that startup updates are active.')}`),
-      ],
-      recommendation: {
-        value: recommendedChoice('repoAutoUpdate', current, args),
-        outcome: 'Turn on clean, verified automatic updates.',
-        reason: 'Startup checks keep Toolkit current while the clean-checkout, expected-remote, fast-forward, and validation gates protect active work.',
-      },
-      selected: args.setupChoices.repoAutoUpdate,
-      current: currentBooleanOutcome(current.audit?.repo_auto_update?.enabled, 'Automatic startup update checks are on.', 'Automatic startup update checks are off; manual setup remains available.', 'The automatic-update state could not be verified; setup will not claim that startup updates are active.'),
-      currentVerification: typeof current.audit?.repo_auto_update?.enabled === 'boolean' ? 'verified' : 'unverified',
-      afterApplying: 'This changes Toolkit maintenance state and future trusted SessionStart behavior; it does not directly edit native host configuration and does not require a restart by itself.',
-    }),
-    resolvedQuestion({
+    row({
       id: 'update-reports',
       key: 'updateReports',
       section: 'Updates and reports',
@@ -1851,17 +1885,25 @@ function setupQuestionSpecs(args, current) {
         wizardChoice('disable', 'Do not keep reports', 'Stop creating normal Toolkit maintenance reports; concise failure or safety status still appears when action is required.'),
         wizardChoice('keep', 'Keep current', `Preserve this effective behavior: ${currentBooleanOutcome(current.audit?.update_report_enabled, 'Meaningful maintenance reports are kept; only action-required reports open automatically.', 'Maintenance reports are disabled.', 'The saved report setting could not be verified; the effective default is to keep meaningful reports.')}`),
       ],
+      currentChoice: booleanCurrentChoice(current.audit?.update_report_enabled),
       recommendation: {
         value: recommendedChoice('updateReports', current, args),
         outcome: 'Keep meaningful reports; open only reports that require action.',
         reason: 'A short-lived, privacy-safe record makes failed or safety-blocked maintenance diagnosable without making routine success noisy.',
       },
       selected: args.setupChoices.updateReports,
+      currentShort: shortOnOff(current.audit?.update_report_enabled),
       current: currentBooleanOutcome(current.audit?.update_report_enabled, 'Meaningful maintenance reports are kept; only action-required reports open automatically.', 'Maintenance reports are disabled.', 'The saved report setting could not be verified; the effective default is to keep meaningful reports.'),
       currentVerification: typeof current.audit?.update_report_enabled === 'boolean' ? 'verified' : 'defaulted',
       afterApplying: 'This changes Toolkit report state only. It does not change native host configuration, and no restart is required.',
+    }, {
+      defaultState: reportsEnabled === true ? STRONG_DEFAULT_STATES.TOOLKIT_DEFAULT : reportsEnabled === false ? STRONG_DEFAULT_STATES.OWNER_OFF : STRONG_DEFAULT_STATES.UNSET,
+      defaultChoice: 'enable',
+      defaultOutcome: 'Keep meaningful reports; open only reports that require action.',
+      defaultReason: 'A short-lived, privacy-safe record makes failed or safety-blocked maintenance diagnosable without making routine success noisy.',
+      aliases: { on: 'enable', off: 'disable' },
     }),
-    resolvedQuestion({
+    row({
       id: 'report-retention',
       key: 'updateReportRetention',
       section: 'Updates and reports',
@@ -1873,6 +1915,7 @@ function setupQuestionSpecs(args, current) {
         wizardChoice('custom', 'Choose another duration', 'Use the approved positive day count for future Toolkit report cleanup; no unrelated logs or project files are considered.'),
         wizardChoice('keep', 'Keep current', `Preserve this effective behavior: ${retentionCurrent}`),
       ],
+      currentChoice: retentionRaw === DEFAULT_UPDATE_REPORT_RETENTION_DAYS ? 'default' : '',
       recommendation: {
         value: recommendedChoice('updateReportRetention', current, args),
         outcome: currentReportRetentionDays(current) === DEFAULT_UPDATE_REPORT_RETENTION_DAYS
@@ -1882,8 +1925,15 @@ function setupQuestionSpecs(args, current) {
       },
       selected: args.setupChoices.updateReportRetention,
       current: retentionCurrent,
+      currentShort: Number.isSafeInteger(retentionRaw) && retentionRaw > 0 ? `${retentionRaw} days` : `Unknown (${DEFAULT_UPDATE_REPORT_RETENTION_DAYS} days)`,
       currentVerification: Number.isSafeInteger(retentionRaw) && retentionRaw > 0 ? 'verified' : 'defaulted',
       afterApplying: 'The approved duration is stored in Toolkit state. Eligible Toolkit maintenance-report cleanup runs during the approved setup and future maintenance; unrelated files are never included.',
+    }, {
+      defaultState: retentionRaw === DEFAULT_UPDATE_REPORT_RETENTION_DAYS ? STRONG_DEFAULT_STATES.TOOLKIT_DEFAULT
+        : Number.isSafeInteger(retentionRaw) && retentionRaw > 0 ? STRONG_DEFAULT_STATES.OWNER_VALUE : STRONG_DEFAULT_STATES.UNSET,
+      defaultChoice: 'default',
+      defaultOutcome: 'Use a seven-day retention window.',
+      defaultReason: 'Seven days normally preserves enough troubleshooting context while limiting accumulation of maintenance-only reports.',
     }),
     resolvedQuestion({
       id: 'codex-instruction-limit',
@@ -1895,41 +1945,53 @@ function setupQuestionSpecs(args, current) {
       choices: [
         wizardChoice('enable', 'Raise it', 'Raise a lower value to 65536 now and keep it there at later Codex session starts; every change prints a line and writes an update report.'),
         wizardChoice('disable', 'Leave it', 'Do not raise it; if Toolkit raised it earlier, put the previous value back. Setup still reports the combined size.'),
-        wizardChoice('keep', 'Keep current', `Preserve this effective behavior: ${currentBooleanOutcome(current.audit?.codex_doc_limit_enabled, "Toolkit keeps Codex's instruction limit raised.", "Toolkit leaves Codex's instruction limit alone.", "No choice is recorded, so Toolkit leaves Codex's instruction limit alone.")}`),
+        wizardChoice('keep', 'Keep current', `Preserve this effective behavior: ${docLimitCurrent}`),
       ],
+      // Read from config.toml: the record alone can disagree with the file Codex reads.
+      currentChoice: docLimit.currentChoice,
       recommendation: {
         value: recommendedChoice('codexDocLimit', current, args),
         outcome: "Raise Codex's instruction limit to 65536.",
         reason: 'Repository rules reach Codex whole; the change is one marked line that is backed up and reversible.',
       },
       selected: args.setupChoices.codexDocLimit,
-      current: currentBooleanOutcome(current.audit?.codex_doc_limit_enabled, "Toolkit keeps Codex's instruction limit raised.", "Toolkit leaves Codex's instruction limit alone.", "No choice is recorded, so Toolkit leaves Codex's instruction limit alone."),
-      currentVerification: typeof current.audit?.codex_doc_limit_enabled === 'boolean' ? 'verified' : 'defaulted',
+      currentShort: docLimit.short,
+      current: docLimitCurrent,
+      currentVerification: current.codexInstall?.config === 'unreadable' ? 'unverified' : 'state-derived',
       afterApplying: 'This stores your choice in Toolkit state and, on a yes, edits `~/.codex/config.toml` at the end of setup. Start a new Codex session to use the new limit.',
     }),
   ];
 
   if (args.host === 'codex') {
     const v1 = current.runtime?.runtime === RUNTIMES.V1;
-    if (args.setupChoices.codexHelperCapacity === 'migrate' && current.delegation?.status !== 'migration-required') throw new Error('Selected helper setting remains unapplied. No exact Toolkit-managed legacy setting is available to migrate; choose an ordinary helper setting or keep.');
+    // Toolkit's V1 block on a Codex that now runs V2 needs migrating; the plan reads only the block,
+    // so migration is offered and checked with Codex after the answers.
+    const migrateAfterCheck = current.runtime?.from_config === true && current.delegation?.ownership === 'toolkit-managed-v1';
+    if (args.setupChoices.codexHelperCapacity === 'migrate' && current.delegation?.status !== 'migration-required' && !migrateAfterCheck) throw new Error('Selected helper setting remains unapplied. No exact Toolkit-managed legacy setting is available to migrate; choose an ordinary helper setting or keep.');
     if (v1 && (args.setupChoices.codexHelperCapacity === 'root-only' || (args.setupChoices.codexHelperCapacity === 'custom' && args.codexHelperCount !== null && args.codexHelperCount < 1))) throw new Error('Codex cannot limit helpers to zero; choose one helper or a custom number of at least 1. Setup wrote nothing.');
     specs.push(resolvedQuestion({
       id: 'codex-helper-capacity', key: 'codexHelperCapacity', section: 'Computer performance',
       title: 'Codex helper capacity', prompt: 'Codex helper capacity choice',
       whatThisControls: 'How many helpers the main Codex session can open; helpers cannot start helpers under Toolkit rules. ' + (v1 ? 'Codex cannot limit helpers to zero; choose one helper or a custom number.' : 'Root-only is an explicit opt-out.'),
       choices: [
-        wizardChoice('one-helper', 'One helper', 'Allow one helper for G0/G1 evidence gathering and validation.'),
-        ...(!v1 ? [wizardChoice('root-only', 'No helpers', 'Explicitly opt out of helpers.')] : []),
+        wizardChoice('one-helper', 'One helper', 'Allow one helper for planning (G0) and build (G1) evidence gathering and validation.'),
+        ...(!v1 ? [wizardChoice('root-only', 'No helpers', current.runtime?.runtime === RUNTIMES.UNKNOWN
+          ? 'Explicitly opt out of helpers. Checked with Codex after you answer: Codex V1 (multi_agent) cannot limit helpers to zero, and then setup writes nothing.'
+          : 'Explicitly opt out of helpers.')] : []),
         wizardChoice('custom', 'Choose a number', v1 ? 'Choose a whole helper count of at least 1; more than one needs RAM-risk approval.' : 'Choose a non-negative helper count; more than one needs RAM-risk approval.'),
         wizardChoice('keep', 'Keep current', `Preserve this effective behavior: ${current.delegation?.detail || 'Helper capacity has not been verified.'}`),
         ...(current.delegation?.status === 'migration-required' ? [wizardChoice('migrate', 'Migrate legacy setting', 'Preview and approve migration of the exact Toolkit legacy block.')] : []),
+        ...(migrateAfterCheck ? [wizardChoice('migrate', 'Migrate legacy setting', 'If Codex now runs the V2 (multi_agent_v2) helper feature, checked with Codex after you answer, preview and approve moving the V1 Toolkit block to it; otherwise setup stops before writing.')] : []),
         ...(String(current.delegation?.ownership || '').startsWith('toolkit-') ? [wizardChoice('remove', 'Remove Toolkit setting', 'Remove only the owned block after approval.')] : []),
-        wizardChoice('skip', 'Skip', 'Write no helper setting this run.'),
       ],
+      // One helper is already configured for the known runtime, so setup would leave config.toml as
+      // it is either way. With the runtime unknown, the same file can still need a change.
+      currentChoice: current.runtime?.runtime !== RUNTIMES.UNKNOWN && current.delegation?.status === 'configured' && current.delegation?.helper_count === 1 ? 'one-helper' : '',
       recommendation: { value: recommendedChoice('codexHelperCapacity', current, args), outcome: recommendedChoice('codexHelperCapacity', current, args) === 'one-helper' ? 'Allow one helper.' : 'Keep the current configuration.', reason: recommendedChoice('codexHelperCapacity', current, args) === 'one-helper' ? 'G0 and G1 leads need helpers for independent work.' : 'This state needs an explicit compatibility or repair choice before helper settings can change.' },
       selected: args.setupChoices.codexHelperCapacity,
       current: current.delegation?.detail || 'Helper capacity has not been verified.',
-      currentVerification: current.runtime?.runtime === RUNTIMES.UNKNOWN ? 'unverified' : 'verified',
+      currentShort: shortCodexHelpers(current.delegation),
+      currentVerification: current.runtime?.runtime === RUNTIMES.UNKNOWN ? 'unverified' : (current.runtime?.from_config ? 'state-derived' : 'verified'),
       afterApplying: 'Setup presents any required replacement proposal before writing, backs up config.toml, and asks Codex to load it. Fully restart Codex and complete one successful turn.',
     }));
     specs.push(resolvedQuestion({
@@ -1938,83 +2000,127 @@ function setupQuestionSpecs(args, current) {
       section: 'Computer performance',
       title: 'Codex Toolkit maintenance',
       prompt: 'Codex plugin maintenance choice',
-      whatThisControls: 'Whether trusted Codex startup maintenance may refresh the installed Toolkit plugin cache from the verified managed source. It does not give Codex permission to update Claude Code.',
+      whatThisControls: 'Whether trusted Codex startup maintenance may refresh the installed Toolkit plugin cache from the verified managed source.',
       choices: [
         wizardChoice('enable', 'Turn on', 'Enable future native Toolkit cache refresh when maintenance detects stale or incompatible files.'),
         wizardChoice('disable', 'Turn off', 'Disable future automatic cache refresh; the installed Toolkit plugin is not uninstalled, and manual `setup toolkit` repair or refresh remains available.'),
         wizardChoice('keep', 'Keep current', `Preserve this effective behavior: ${currentBooleanOutcome(current.audit?.codex_plugin_auto_refresh_enabled, 'Automatic Codex Toolkit maintenance is on.', 'Automatic Codex Toolkit maintenance is off; the installed plugin remains in place.', 'The automatic Codex maintenance preference could not be verified; setup will not claim that it is active.')}`),
       ],
+      currentChoice: booleanCurrentChoice(current.audit?.codex_plugin_auto_refresh_enabled),
       recommendation: {
         value: recommendedChoice('codexPluginAutoRefresh', current, args),
         outcome: 'Turn on native Toolkit cache refresh and safe Windows hook maintenance.',
         reason: 'Keeping the installed cache aligned with the verified managed source avoids stale setup behavior after Toolkit updates.',
       },
       selected: args.setupChoices.codexPluginAutoRefresh,
+      currentShort: shortOnOff(current.audit?.codex_plugin_auto_refresh_enabled),
       current: currentBooleanOutcome(current.audit?.codex_plugin_auto_refresh_enabled, 'Automatic Codex Toolkit maintenance is on.', 'Automatic Codex Toolkit maintenance is off; the installed plugin remains in place.', 'The automatic Codex maintenance preference could not be verified; setup will not claim that it is active.'),
       currentVerification: typeof current.audit?.codex_plugin_auto_refresh_enabled === 'boolean' ? 'verified' : 'unverified',
-      afterApplying: 'The approved setup always verifies the current native Toolkit plugin. If files change, setup may update the Codex plugin cache and Windows hook launchers; then open `/hooks` in the Codex app and trust the updated Toolkit hooks. Turning maintenance off only changes future Toolkit state and does not uninstall the plugin.',
+      afterApplying: 'This is about later Codex session starts; "Keep Toolkit available in Codex?" decides what this run does to the plugin. If maintenance refreshes the plugin cache and Windows hook launchers, open `/hooks` in the Codex app and turn the updated Toolkit hooks on. Turning maintenance off only changes future Toolkit state and does not uninstall the plugin.',
     }));
+    if (current.codexInstall?.present) {
+      const unchanged = codexPluginUnchanged(current, args);
+      const notes = codexPluginNotes(current, args);
+      specs.push(resolvedQuestion({
+        id: 'codex-toolkit-plugin',
+        key: 'codexPluginBehavior',
+        section: 'Toolkit in your coding apps',
+        title: 'Keep Toolkit available in Codex?',
+        prompt: 'Codex Toolkit choice',
+        whatThisControls: 'Whether setup verifies and refreshes the Toolkit plugin in Codex this run, only shows the commands, or leaves it as it is. This row is read from the Codex files; any plugin checks run only after you answer, including when Keep current retains the install check.',
+        choices: [
+          wizardChoice('install', 'Install or refresh', 'Run the Codex plugin commands to verify Toolkit in Codex, and refresh its cache from the update copy when it is missing, off, older or different.'),
+          wizardChoice('instructions', 'Show instructions only', 'Make no plugin change and show the Codex plugin commands to run yourself.'),
+          wizardChoice('keep', 'Keep current', `Make no plugin change and run no Codex command this run: ${codexPluginCurrent(current, args)}`),
+        ],
+        // Keep the install action under Keep current: a later update-source answer can change the
+        // required marketplace binding, so the plugin and source must still be checked after answers.
+        currentChoice: unchanged ? 'install' : '',
+        keepAs: 'Keep it installed. Setup checks it against the update source chosen above after you answer, and refreshes it or corrects its marketplace binding only if needed.',
+        recommendation: unchanged
+          ? { value: 'keep', outcome: 'Leave the Codex plugin as it is.', reason: 'Codex already runs the current Toolkit from the update copy, so a refresh would change nothing.' }
+          : { value: 'install', outcome: 'Verify and refresh the Toolkit plugin in Codex.', reason: notes.length ? `Codex does not run the current Toolkit from the update copy: ${notes.join('; ')}.` : 'Codex does not run the current Toolkit from the update copy.' },
+        selected: args.setupChoices.codexPluginBehavior,
+        current: codexPluginCurrent(current, args),
+        currentShort: shortCodexPlugin(current, args),
+        currentVerification: current.codexInstall.config === 'unreadable' ? 'unverified' : 'state-derived',
+        afterApplying: 'If the plugin files change, fully restart Codex, then open `/hooks` and turn the Toolkit hooks on; Codex may ask you to review them again.',
+      }));
+      const hooks = codexHookCells(current, args);
+      specs.push(reportOnlyRow({
+        id: 'codex-toolkit-hooks',
+        key: 'codexHooks',
+        section: 'Toolkit in your coding apps',
+        title: 'Toolkit hooks in Codex',
+        whatThisControls: "Whether Codex runs each Toolkit hook. Codex keeps this in ~/.codex/config.toml ([hooks.state]) and you change it in Codex's /hooks; setup only reports it and never edits it. A hook that is off, not reviewed or changed since approval does not run. A missing bundle fingerprint is unverified. Hold Codex gate launches until the hook check passes.",
+        current: hooks.full,
+        currentShort: hooks.short,
+        recommendedText: hooks.recommended,
+      }));
+    }
   } else {
     const activeProfile = current.agentProfile || agentControl.readProfile('claude-code');
     const topologyCurrent = `Current topology: ${activeProfile.topology || 'root-only'}. ${claudeSubagentDepthOutcome(current.claudeSubagentDepth)} ${claudeHookNormalFolderOutcome(activeProfile.topology)}`;
-    specs.push(resolvedQuestion({
+    specs.push(strongDefaultRow({
       id: 'claude-agent-topology',
       key: 'claudeTopology',
       section: 'Computer performance',
       title: 'How should Claude Code use agents?',
       prompt: 'Claude Code agent topology choice',
-      whatThisControls: 'How Claude Code may use agents. In Toolkit-governed repositories the installed Toolkit hook admits only the main session and the Toolkit G0/G1 leaf helpers. Elsewhere the limit is one layer: the main session may start subagents; subagents never start another. For this Toolkit sets `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` in your Claude Code user settings (read by Claude Code 2.1.217 or later; project, local or managed settings can override it in a folder) and records that it owns that value. Broader native behaviour permits native agent behavior outside Toolkit control. Governed V3 workers use only the registry-pinned launcher.',
+      whatThisControls: 'How Claude Code may use agents. In Toolkit-governed repositories the installed Toolkit hook admits only the main session and the Toolkit planning (G0) and build (G1) leaf helpers. Elsewhere the limit is one layer: the main session may start subagents; subagents never start another. For this Toolkit sets `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` in your Claude Code user settings (read by Claude Code 2.1.217 or later; project, local or managed settings can override it in a folder) and records that it owns that value. Broader native behaviour permits native agent behavior outside Toolkit control. Governed workers use only the Toolkit worker launcher pinned in the stack registry.',
       choices: [
-        wizardChoice('root-only', 'Toolkit repos: main session + Toolkit G0/G1 helpers only. Elsewhere: one layer of subagents.', 'In Toolkit-governed repositories admit only the Toolkit G0/G1 leaf helpers. Also set the Toolkit-owned `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` in the Claude Code user settings, which holds Claude Code 2.1.217 or later to one layer of subagents unless project, local or managed Claude settings override it in a folder; a value you set yourself is kept as it is.'),
+        wizardChoice('root-only', 'Toolkit repos: main session + Toolkit planning and build helpers only. Elsewhere: one layer of subagents.', 'In Toolkit-governed repositories admit only the Toolkit planning (G0) and build (G1) leaf helpers. Also set the Toolkit-owned `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` in the Claude Code user settings, which holds Claude Code 2.1.217 or later to one layer of subagents unless project, local or managed Claude settings override it in a folder; a value you set yourself is kept as it is.'),
         wizardChoice('broader-native', 'Broader native behaviour', 'Permit native Claude agent behavior outside Toolkit control and its resource guarantees. Outside Toolkit repos Claude Code\'s own defaults apply: a Toolkit-set `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` is removed (a value you set yourself is kept), and the Toolkit hook no longer refuses a subagent that starts another.'),
         wizardChoice('keep', 'Keep current', `Preserve this effective behavior: ${topologyCurrent} Stale, unverifiable or retired topology state falls back safely to root-only, and the subagent depth setting is left as it is.`),
       ],
-      recommendation: {
-        value: recommendedChoice('claudeTopology', current, args),
-        outcome: 'Toolkit repos: main session + Toolkit G0/G1 helpers only. Elsewhere: one layer of subagents.',
-        reason: 'Root-only is the verified default: outside Toolkit repos the Claude Code user setting CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1 holds Claude Code 2.1.217 or later to one layer, the Toolkit hook refuses the same nested launches as a backstop, and governed workers use the registry-pinned V3 launcher.',
-      },
+      // Root-only and its depth setting are already in place. Setup resolves keep to root-only after the
+      // answers anyway, so root-only is the one kept under the Keep current label.
+      currentChoice: claudeRootOnlyUnchanged(activeProfile, current.claudeSubagentDepth) ? 'root-only' : '',
+      keepAs: 'Keep root-only: Toolkit repos admit only the main session and the Toolkit planning and build helpers; elsewhere one layer of subagents. Both settings are already in place, so nothing changes.',
       selected: args.setupChoices.claudeTopology,
       current: topologyCurrent,
+      currentShort: shortClaudeTopology(activeProfile, current.claudeSubagentDepth),
       // Read from the stored profile and the Claude Code user settings; setup does not test the hook itself.
       currentVerification: current.claudeSubagentDepth && current.claudeSubagentDepth.state !== SUBAGENT_DEPTH_STATES.UNREADABLE ? 'state-derived' : 'unverified',
       afterApplying: 'A changed choice updates the Claude Toolkit profile and the one Toolkit-owned `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` key in the Claude Code user settings (`settings.json` in your Claude Code config folder). Start a new Claude Code session before relying on it. Claude Code 2.1.217 or later reads the depth setting; earlier versions ignore it.',
+      defaultState: claudeTopologyDefaultState(activeProfile, current.claudeSubagentDepth),
+      unreadableNote: activeProfile.supported === true ? '' : "Toolkit's own agent profile is still set to root-only, because no saved one can be used.",
+      defaultChoice: 'root-only',
+      defaultOutcome: 'Toolkit repos: main session + Toolkit planning and build helpers only. Elsewhere: one layer of subagents.',
+      defaultReason: 'Root-only is the verified default: outside Toolkit repos the Claude Code user setting CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1 holds Claude Code 2.1.217 or later to one layer, the Toolkit hook refuses the same nested launches as a backstop, and governed workers use the Toolkit worker launcher pinned in the stack registry.',
     }));
-    specs.push(resolvedQuestion({
+    specs.push(strongDefaultRow({
       id: 'claude-toolkit-plugin',
       key: 'claudePluginBehavior',
-      section: 'Other coding apps',
+      section: 'Toolkit in your coding apps',
       title: 'Keep Toolkit available in Claude Code?',
       prompt: 'Claude Code Toolkit choice',
-      whatThisControls: 'Whether Claude Code installs or refreshes its own Toolkit plugin, shows manual instructions, or preserves current plugin state. This never changes Codex.',
+      whatThisControls: 'Whether Claude Code installs or refreshes its own Toolkit plugin, shows manual instructions, or preserves current plugin state.',
       choices: [wizardChoice('install', 'Install or refresh', 'Use Claude Code native plugin commands to verify and refresh its Toolkit cache when needed.'), wizardChoice('instructions', 'Show instructions only', 'Make no native plugin change and report the manual Claude Code action required.'), wizardChoice('keep', 'Keep current', 'Preserve the currently detected Claude Code plugin behavior and state.')],
-      recommendation: { value: recommendedChoice('claudePluginBehavior', current, args), outcome: 'Let Claude Code install or refresh its own Toolkit plugin.', reason: 'Native host commands keep cache identity, version, and hooks aligned without cross-host mutation.' },
+      // Toolkit is installed, turned on and current, running in place from the update copy. Install or
+      // refresh then only checks it, and re-enables or refreshes it if that check still finds a gap keep
+      // would leave, so it is the one kept under the Keep current label.
+      currentChoice: claudePluginUnchanged(current, args) ? 'install' : '',
+      keepAs: 'Keep it installed. Setup checks it after you answer and changes something only if that check finds it disabled or out of date.',
       selected: args.setupChoices.claudePluginBehavior,
-      current: current.nativePlugin.status === 'fresh' ? 'The Claude Code Toolkit plugin is current.' : 'The Claude Code Toolkit plugin may need attention.',
+      current: claudePluginCurrent(current, args),
+      currentShort: shortClaudePlugin(current),
       afterApplying: 'If native plugin files change, start a new Claude Code session (close sessions opened before the update) and complete any native trust or activation steps reported by setup.',
+      // Installed and turned on is the Toolkit default; keeping it means keeping it current, so a copy left
+      // behind by an update is refreshed without asking.
+      defaultState: pluginKeptInstalled({ key: 'claudePluginBehavior' }, current) ? STRONG_DEFAULT_STATES.TOOLKIT_DEFAULT : STRONG_DEFAULT_STATES.UNSET,
+      keptValue: claudePluginUnchanged(current, args) ? 'keep' : 'install',
+      defaultChoice: 'install',
+      defaultOutcome: 'Let Claude Code install or refresh its own Toolkit plugin.',
+      defaultReason: 'Native host commands keep cache identity, version, and hooks aligned without cross-host mutation.',
     }));
-    specs.push(resolvedQuestion({
-      id: 'claude-recommended-settings',
-      key: 'claudeSettings',
-      section: 'Other coding apps',
-      title: "Use Toolkit's recommended Claude Code settings?",
-      prompt: 'Claude Code settings choice',
-      whatThisControls: 'Four values in your Claude Code user settings (settings.json in your Claude Code config folder): no AI attribution lines in commits and pull requests ("attribution": false); messages from your other Claude sessions, such as a Claude Projects coordinator, wake this one ("crossSessionInbound": "accept"; messages still cannot approve actions or change settings); pause and ask before switching models when a request is flagged ("switchModelsOnFlag": false); and read AGENTS.md as well as CLAUDE.md (Project instructions: "claude-md-and-agents-md", Claude Code 2.1.285 or later). A value you set yourself is never changed.',
-      choices: [
-        wizardChoice('enable', 'Turn on', 'Set each of the four values that is not set yet and record that Toolkit owns it. Values you set yourself stay as they are.'),
-        wizardChoice('disable', 'Turn off', 'Remove only the values Toolkit set and still match what it recorded. Values you set yourself stay as they are.'),
-        wizardChoice('keep', 'Keep current', `Preserve this effective behavior: ${claudeSettingsOutcome(current.claudeSettings)}`),
-      ],
-      recommendation: { value: recommendedChoice('claudeSettings', current, args), outcome: 'Turn on the four recommended Claude Code settings.', reason: 'They keep AI attribution out of your commits and pull requests, let a Projects coordinator wake laptop threads, keep a flagged request on the model you chose, and make Claude Code read the repository\'s AGENTS.md.' },
-      selected: args.setupChoices.claudeSettings,
-      current: claudeSettingsOutcome(current.claudeSettings),
-      currentVerification: Array.isArray(current.claudeSettings) && current.claudeSettings.length && current.claudeSettings.every((entry) => entry.state !== CLAUDE_SETTINGS_STATES.UNREADABLE) ? 'state-derived' : 'unverified',
-      afterApplying: 'Start a new Claude Code session so it reads the changed settings.',
-    }));
+    specs.push(...claudeSettingQuestions(args, current));
   }
+  // Both apps offer the Antigravity copy: it is one folder on this computer, whichever app sets it up.
   if (current.antigravity?.installed || current.antigravity?.copies) specs.push(antigravitySkillsQuestion(args, current));
+  foldTwinSelections(args, answerable(specs));
 
-  return withPresentationMetadata(specs.map((spec) => ({
+  return withPresentationMetadata(specs.filter((spec) => args.host === 'codex' || spec.key !== 'codexDocLimit').map((spec) => ({
     ...spec,
     recommended_value: spec.recommended,
     selected_value: spec.selected,
@@ -2029,130 +2135,29 @@ function clonedSetupArgs(args) {
   };
 }
 
+// The plan's view of setup: `bank` is the question bank exactly as a real run shows it (same rows,
+// same reference), so a preview's reference is the one the run accepts; `specs` and `args` are that
+// bank with every open answer taken as recommended, for the step list and the generated docs.
 function plannedQuestionBank(args, current) {
   const planned = clonedSetupArgs(args);
   const initialSpecs = setupQuestionSpecs(planned, current);
   assertManagedCheckoutChoiceAvailable(planned, initialSpecs);
-  for (const spec of initialSpecs) {
-    if (!choiceForKey(planned, spec.key)) assignChoice(planned, spec.key, spec.recommended);
-  }
+  for (const spec of unanswered(initialSpecs, planned)) assignChoice(planned, spec.key, spec.recommended);
   if (planned.host === 'claude-code') resolveClaudeTopology(planned, current);
   const resolvedSpecs = setupQuestionSpecs(planned, current);
   assertManagedCheckoutChoiceAvailable(planned, resolvedSpecs);
   return {
     args: planned,
+    bank: initialSpecs,
     specs: resolvedSpecs.map((spec) => ({ ...spec, empty_input: spec.recommended })),
   };
 }
 
-// The full text of each question; `onlyRef` limits it to one question, numbered as in the whole bank.
-function renderQuestionRows(specs, onlyRef = '') {
-  specs = ensurePresentationMetadata(specs);
-  const lines = [];
-  let section = '';
-  for (const spec of specs) {
-    if (onlyRef && spec.presentation.question_ref !== onlyRef) continue;
-    if (spec.section !== section) {
-      if (lines.length) lines.push('');
-      section = spec.section;
-      lines.push(`## ${spec.presentation.section_index}. ${section}`, '');
-    }
-    lines.push(`### ${spec.presentation.question_ref} ${spec.title}`);
-    lines.push('');
-    lines.push(`**What this controls:** ${spec.whatThisControls}`);
-    lines.push('');
-    lines.push(`**Current:** ${spec.current}`);
-    lines.push('');
-    lines.push(`**Verification:** ${spec.currentState?.verification || 'unverified'}`);
-    lines.push('');
-    lines.push(`**Recommended:** ${spec.presentation.recommended_choice_ref} - ${choiceLabel(spec, spec.recommended)}`);
-    lines.push('');
-    lines.push(`**Recommended outcome:** ${spec.recommended_outcome}`);
-    lines.push('');
-    lines.push(`**Why:** ${spec.recommendation_reason}`);
-    lines.push('');
-    lines.push('**Choices:**', '');
-    for (const choice of spec.choices) lines.push(`- **${choice.presentation_ref}. ${choice.label}** - ${choice.consequence}`);
-    if (spec.afterApplying) lines.push('', `**After applying:** ${spec.afterApplying}`);
-    const selectedValue = spec.selected || spec.empty_input || '';
-    lines.push('');
-    lines.push(`**Selected:** ${selectedValue
-      ? `${choiceReference(spec, selectedValue)} - ${choiceLabel(spec, selectedValue)}`
-      : '(answer required)'}`);
-    lines.push('', '---', '');
-  }
-  return lines.join('\n').trimEnd();
-}
+const EXPLAIN_HINT = 'For the full text of a question, say "explain 1.2" (or run setup with --explain 1.2).';
 
-// Table cells hold one line: backslashes and pipes are escaped and line breaks become spaces.
-const tableCell = (text) => String(text || '').replace(/\r?\n/g, ' ').replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
-
-// The bank as one compact table: the question, what is true now, the recommended choice and its
-// effect, and the other choices. The full text of a question is shown only on request.
-function renderCompactQuestionTable(specs, markdown = true) {
-  specs = ensurePresentationMetadata(specs);
-  const recommended = (spec) => `${spec.presentation.recommended_choice_ref}. ${choiceLabel(spec, spec.recommended)}: ${spec.recommended_outcome}`;
-  const others = (spec) => spec.choices.filter((choice) => choice.value !== spec.recommended).map((choice) => `${choice.presentation_ref}. ${choice.label}`);
-  const selected = (spec) => (spec.selected ? `${choiceReference(spec, spec.selected)}. ${choiceLabel(spec, spec.selected)}` : '');
-  const lines = [];
-  let section = '';
-  for (const spec of specs) {
-    if (spec.section !== section) {
-      section = spec.section;
-      const heading = `${spec.presentation.section_index}. ${section}`;
-      if (markdown) lines.push('', `## ${heading}`, '', '| # | Question | Now | Recommended | Other choices |', '|---|---|---|---|---|');
-      else lines.push('', heading, '='.repeat(heading.length));
-    }
-    if (!markdown) {
-      lines.push('', `${spec.presentation.question_ref} ${spec.title}`, `  Now: ${spec.current}`, `  Recommended: ${recommended(spec)}`);
-      const rest = others(spec);
-      // One choice per line, so each alternative reads on its own.
-      if (rest.length) lines.push('  Other choices:', ...rest.map((choice) => `    ${choice}`));
-      if (spec.selected) lines.push(`  Selected: ${selected(spec)}`);
-      continue;
-    }
-    const rest = others(spec).map(tableCell).join('<br>') || '-';
-    const chosen = spec.selected ? `<br>Selected: ${tableCell(selected(spec))}` : '';
-    lines.push(`| ${spec.presentation.question_ref} | ${tableCell(spec.title)} | ${tableCell(spec.current)} | ${tableCell(recommended(spec))}${chosen} | ${rest} |`);
-  }
-  return lines;
-}
-
-const EXPLAIN_HINT = 'For the full text of a question, say "explain 1.5" (or run setup with --explain 1.5).';
-
-// The bank's heading and reference; the reference documentation also lists a quick index (the bank's
-// own table already shows every question).
-function renderQuestionBankHeader(specs, markdown = true, quickIndex = true) {
-  const questionCount = specs[0]?.presentation.total_visible_question_count || 0;
-  const sectionCount = specs[0]?.presentation.total_visible_section_count || 0;
-  const heading = `Toolkit setup choices - ${questionCount} questions across ${sectionCount} sections`;
-  const bankReference = specs[0]?.presentation.bank_reference || '';
-  const lines = [markdown ? `# ${heading}` : heading, '', `Bank reference: ${bankReference}`, ''];
-  if (!quickIndex) return lines;
-  lines.push('Quick index', '');
-  for (const spec of specs) {
-    lines.push(`${spec.presentation.question_ref} ${spec.title} - Recommended: ${spec.presentation.recommended_choice_ref} - ${choiceLabel(spec, spec.recommended)}`);
-  }
-  lines.push('');
-  return lines;
-}
-
-function changedOnlyExample(specs) {
-  const preferred = ['automatic-updates', 'update-reports'];
-  const picked = preferred.map((id) => specs.find((spec) => spec.id === id)).filter(Boolean);
-  for (const spec of specs) {
-    if (picked.length >= 2) break;
-    if (!picked.includes(spec)) picked.push(spec);
-  }
-  picked.sort((left, right) => specs.indexOf(left) - specs.indexOf(right));
-  return picked.map((spec) => {
-    const replacement = spec.choices.find((choice) => choice.value !== spec.recommended) || spec.choices[0];
-    return `${spec.presentation.question_ref}=${replacement.presentation_ref}`;
-  }).join(', ');
-}
 
 function buildNonTtyAnswerPlan(specs, args) {
-  const unresolved = specs.filter((spec) => !choiceForKey(args, spec.key));
+  const unresolved = unanswered(specs, args);
   const unresolvedIds = new Set(unresolved.map((spec) => spec.id));
   const byId = new Map(specs.map((spec) => [spec.id, spec]));
   const questions = unresolved.map((spec, index) => ({
@@ -2258,8 +2263,7 @@ function approvedDetailSummary(entry, args) {
 }
 
 function renderAnswerGuide(specs, markdown = true, mode = 'non-tty', options = {}) {
-  const example = changedOnlyExample(specs);
-  const bankReference = specs[0]?.presentation.bank_reference || '';
+  const example = changedOnlyExample(specs, ['update-reports']);
   if (mode === 'tty') {
     return [
       'After this complete bank, enter either:',
@@ -2312,23 +2316,34 @@ function renderAnswerGuide(specs, markdown = true, mode = 'non-tty', options = {
       'No setup-question stdin is required or read before setup continues to the approval summary.',
     ];
   }
-  const lines = [
-    'Reply with the displayed bank reference and either:',
+  return [
+    'Reply with either:',
     '',
-    markdown ? `- \`${bankReference}: all recommended\`` : `  - ${bankReference}: all recommended`,
-    markdown ? `- only your changes, for example: \`${bankReference}: ${example}\`` : `  - only your changes, for example: ${bankReference}: ${example}`,
+    markdown ? '- `all recommended`' : '  - all recommended',
+    markdown ? `- only your changes, for example: \`${example}\`` : `  - only your changes, for example: ${example}`,
     '',
     'Anything you do not list takes its recommendation.',
   ];
-  return lines;
+}
+
+// Claude Code's bank: one approval question over strong-default rows, the same text in a terminal and in chat
+// apart from the table form.
+const isStrongDefaultBank = (specs) => specs.some((spec) => spec.strong_default);
+function renderStrongDefaultSetupBank(specs, markdown) {
+  // With every setting answered by a flag, or none left to set, there is no question, so the reply line
+  // is left out (the bank's own summary says how to change one row).
+  const pending = pendingDefaults(specs).length;
+  const reply = answerable(specs).every((spec) => spec.selected) || !pending ? [] : [strongDefaultReply(pending), ''];
+  return [QUESTION_BANK_BEGIN, ...renderStrongDefaultBank(specs, { markdown }), '', EXPLAIN_HINT, '', ...reply, QUESTION_BANK_COMPLETE, ''].join('\n');
 }
 
 function renderSetupQuestionBankTerminal(specs, options = {}) {
   specs = ensurePresentationMetadata(specs);
+  if (isStrongDefaultBank(specs)) return renderStrongDefaultSetupBank(specs, false);
   const lines = [
     QUESTION_BANK_BEGIN,
     ...renderQuestionBankHeader(specs, false, false),
-    'Review every visible choice before setup writes anything.',
+    'Review every visible choice before setup changes any settings.',
     ...renderCompactQuestionTable(specs, false),
     '',
     EXPLAIN_HINT,
@@ -2341,10 +2356,11 @@ function renderSetupQuestionBankTerminal(specs, options = {}) {
 
 function renderSetupQuestionBank(specs, options = {}) {
   specs = ensurePresentationMetadata(specs);
+  if (isStrongDefaultBank(specs)) return renderStrongDefaultSetupBank(specs, true);
   return [
     QUESTION_BANK_BEGIN,
     ...renderQuestionBankHeader(specs, true, false),
-    'Review every visible choice before setup writes anything.',
+    'Review every visible choice before setup changes any settings.',
     '',
     ...renderCompactQuestionTable(specs, true),
     '',
@@ -2367,7 +2383,7 @@ function setupQuestionClaudeDocumentationSpecs() {
     ...documentationFixtureState(),
     agentProfile: { supported: true, topology: agentControl.TOPOLOGIES.ROOT_ONLY },
     claudeSubagentDepth: { state: SUBAGENT_DEPTH_STATES.DEFAULT },
-    claudeSettings: [],
+    claudeSettings: CLAUDE_SETTINGS.map((spec) => ({ id: spec.id, label: spec.label, state: CLAUDE_SETTINGS_STATES.DEFAULT })),
   };
   return plannedQuestionBank(parseArgs(['--plan', '--host', 'claude-code']), current).specs;
 }
@@ -2386,7 +2402,6 @@ function documentationFixtureState() {
       remote: DEFAULT_REPO_REMOTE,
     },
     audit: {
-      repo_auto_update: { enabled: true },
       update_report_enabled: true,
       update_report_retention_days: DEFAULT_UPDATE_REPORT_RETENTION_DAYS,
       codex_doc_limit_enabled: true,
@@ -2396,6 +2411,12 @@ function documentationFixtureState() {
     antigravity: { installed: true, copies: false },
     delegation: { status: 'configured', ownership: 'toolkit-managed-v2', helper_count: 0, detail: 'documentation fixture' },
     nativePlugin: { status: 'fresh' },
+    // Codex runs the update copy's Toolkit (an example version) with every hook on.
+    codexInstall: {
+      present: true, config: 'read', plugin: 'on', versions: ['1.0.0'], version: '1.0.0', sourceVersion: '1.0.0', older: false,
+      marketplacePath: managedPath, cacheFresh: true, journalPending: false, docLimit: { value: 65536, toolkit: true },
+      hooks: { status: 'read', entries: ['Session start updates', 'Prompt check', 'Shell and agent check', 'File edit check', 'Checkpoint after tool use', 'Checkpoint at stop'].map((name) => ({ name, state: 'on' })) },
+    },
   };
 }
 
@@ -2416,9 +2437,14 @@ function renderSetupQuestionDocumentation(specs = setupQuestionDocumentationSpec
     '',
     '# Claude Code setup questions',
     '',
-    'Setup run with `--host claude-code` shows this bank instead, for the same representative state with a supported root-only Claude profile and no subagent depth setting yet. Answers use the same format as above.',
+    'Setup run with `--host claude-code` asks one question instead, for the same representative state with a supported root-only Claude profile, no subagent depth setting and no Claude Code settings yet. Every row below is a strong default: a yes applies the Toolkit default to each row not set yet and keeps every other row as it is; no changes nothing; a change such as `3.5=off` sets one row, and a row you do not list keeps its current value unless you also say yes. An off you chose is remembered, so setup never turns it back on by default. `refresh toolkit` asks only when a row has no value yet.',
     '',
-    ...renderQuestionBankHeader(claudeSpecs, false),
+    // The bank as a run with no setup flags shows it; the planned specs below carry the plan's selections.
+    ...renderStrongDefaultBank(claudeSpecs.map((spec) => ({ ...spec, selected: '' })), { markdown: true }).map((line) => line.replace(/^(#+) /, '$1# ')),
+    '',
+    strongDefaultReply(pendingDefaults(claudeSpecs.map((spec) => ({ ...spec, selected: '' }))).length),
+    '',
+    '## Claude Code rows in full',
     '',
     renderQuestionRows(claudeSpecs),
     '',
@@ -2468,29 +2494,29 @@ function emitCompleteQuestionBank(specs, options = {}) {
 
 function assignChoice(args, key, choice) {
   if (key === 'managedCheckout') args.setupChoices.managedCheckout = choice;
-  else if (key === 'repoAutoUpdate') args.setupChoices.repoAutoUpdate = choice;
   else if (key === 'updateReports') args.setupChoices.updateReports = choice;
   else if (key === 'updateReportRetention') args.setupChoices.updateReportRetention = choice;
   else if (key === 'codexDocLimit') args.setupChoices.codexDocLimit = choice;
   else if (key === 'codexPluginAutoRefresh') args.setupChoices.codexPluginAutoRefresh = choice;
   else if (key === 'codexHelperCapacity') args.setupChoices.codexHelperCapacity = choice;
+  else if (key === 'codexPluginBehavior') args.setupChoices.codexPluginBehavior = choice;
   else if (key === 'claudeTopology') args.setupChoices.claudeTopology = choice;
   else if (key === 'claudePluginBehavior') args.setupChoices.claudePluginBehavior = choice;
-  else if (key === 'claudeSettings') args.setupChoices.claudeSettings = choice;
+  else if (CLAUDE_SETTING_KEYS.includes(key)) args.setupChoices[key] = choice;
   else if (key === 'antigravitySkills') args.setupChoices.antigravitySkills = choice;
 }
 
 function choiceForKey(args, key) {
   if (key === 'managedCheckout') return args.setupChoices.managedCheckout;
-  if (key === 'repoAutoUpdate') return args.setupChoices.repoAutoUpdate;
   if (key === 'updateReports') return args.setupChoices.updateReports;
   if (key === 'updateReportRetention') return args.setupChoices.updateReportRetention;
   if (key === 'codexDocLimit') return args.setupChoices.codexDocLimit;
   if (key === 'codexPluginAutoRefresh') return args.setupChoices.codexPluginAutoRefresh;
   if (key === 'codexHelperCapacity') return args.setupChoices.codexHelperCapacity;
+  if (key === 'codexPluginBehavior') return args.setupChoices.codexPluginBehavior;
   if (key === 'claudeTopology') return args.setupChoices.claudeTopology;
   if (key === 'claudePluginBehavior') return args.setupChoices.claudePluginBehavior;
-  if (key === 'claudeSettings') return args.setupChoices.claudeSettings;
+  if (CLAUDE_SETTING_KEYS.includes(key)) return args.setupChoices[key];
   if (key === 'antigravitySkills') return args.setupChoices.antigravitySkills;
   return '';
 }
@@ -2517,139 +2543,16 @@ async function readNonInteractiveStdin() {
   return Buffer.concat(chunks, total).toString('utf8');
 }
 
-function looksLikeConciseQuestionBankAnswer(value) {
-  const text = String(value || '').trim();
-  return /all\s+recommended/i.test(text) || /^\d+\.\d+\s*=/.test(text);
-}
-
-function looksLikeConciseSubmission(value) {
-  const text = String(value || '').trim();
-  if (/^all\s+recommended(?:\s*$|\s*,)/i.test(text) || /^\d+\.\d+\s*=/.test(text)) return true;
-  const envelope = text.match(/^[^:\s]+\s*:\s*([\s\S]+)$/);
-  return Boolean(envelope && (/^all\s+recommended(?:\s*$|\s*,)/i.test(envelope[1].trim())
-    || /^\d+\.\d+\s*=/.test(envelope[1].trim())));
-}
-
-function parseConciseQuestionBankAnswer(input, specs, options = {}) {
-  const text = String(input || '').trim();
-  if (!text) return null;
-  const expectedReference = specs[0]?.presentation.bank_reference || '';
-  const requireBankReference = options.requireBankReference !== false;
-  let suppliedReference = expectedReference;
-  let answerText = text;
-  if (requireBankReference) {
-    const envelope = text.match(/^([^:\s]+)\s*:\s*([\s\S]+)$/);
-    if (!envelope) {
-      if (looksLikeConciseQuestionBankAnswer(text)) {
-        throw new Error(`Concise setup answers require the displayed bank reference. Reply with ${expectedReference}: followed by all recommended or indexed changes.`);
-      }
-      return null;
-    }
-    // A drive-letter path or another canonical line-by-line value may contain
-    // a colon. Treat it as an approval envelope only when the payload is
-    // recognizably one of the bounded concise answer modes.
-    if (!looksLikeConciseQuestionBankAnswer(envelope[2])) return null;
-    suppliedReference = normalizeBankReference(envelope[1]);
-    if (!suppliedReference) throw new Error('Setup question bank reference is malformed or truncated; copy the complete displayed reference and retry before any setup write.');
-    if (suppliedReference !== expectedReference) throw new Error('Setup question bank reference is stale or belongs to a different rendered bank; review the current bank and answer with its displayed reference.');
-    answerText = envelope[2].trim();
-  } else {
-    const optionalEnvelope = text.match(/^([^:\s]+)\s*:\s*([\s\S]+)$/);
-    if (optionalEnvelope) {
-      const normalized = normalizeBankReference(optionalEnvelope[1]);
-      if (!normalized || normalized !== expectedReference) {
-        throw new Error('Setup question bank reference does not match this live rendered bank.');
-      }
-      suppliedReference = normalized;
-      answerText = optionalEnvelope[2].trim();
-    }
-  }
-  if (/^all\s+recommended$/i.test(answerText)) {
-    return {
-      mode: 'all-recommended',
-      binding_mode: requireBankReference ? 'displayed-reference' : 'same-process',
-      bank_reference: suppliedReference,
-      bank_identity: specs[0]?.presentation.bank_identity || questionBankSemanticIdentity(specs),
-      selections: specs.map((spec) => ({
-        question_id: spec.id,
-        question_ref: spec.presentation.question_ref,
-        choice_ref: spec.presentation.recommended_choice_ref,
-        canonical_value: spec.recommended,
-      })),
-    };
-  }
-  if (/all\s+recommended/i.test(answerText)) {
-    throw new Error('Setup question bank answer mixes or malforms the all recommended mode.');
-  }
-  if (!/^\d+\.\d+\s*=\s*[A-Za-z]{1,2}(?:\s*,\s*\d+\.\d+\s*=\s*[A-Za-z]{1,2})*$/.test(answerText)) {
-    if (/\d+\.\d+\s*=/.test(answerText)) {
-      throw new Error('Setup question bank changed-only answer has malformed separators or mixed answer modes.');
-    }
-    return null;
-  }
-  const byReference = new Map(specs.map((spec) => [spec.presentation.question_ref, spec]));
-  const seen = new Set();
-  const overrides = [];
-  for (const token of answerText.split(',')) {
-    const match = token.trim().match(/^(\d+\.\d+)\s*=\s*([A-Za-z]{1,2})$/);
-    if (!match) throw new Error('Setup question bank changed-only answer has malformed separators.');
-    const [, questionRef, rawChoiceRef] = match;
-    if (seen.has(questionRef)) throw new Error(`Setup question bank answer repeats question reference ${questionRef}.`);
-    seen.add(questionRef);
-    const spec = byReference.get(questionRef);
-    if (!spec) throw new Error(`Setup question bank answer references unavailable question ${questionRef}.`);
-    const choice = choiceByPresentationReference(spec, rawChoiceRef);
-    if (!choice) throw new Error(`Setup question bank answer references unavailable choice ${rawChoiceRef.toUpperCase()} for ${questionRef}.`);
-    overrides.push({
-      question_id: spec.id,
-      question_ref: questionRef,
-      choice_ref: choice.presentation_ref,
-      canonical_value: choice.value,
-    });
-  }
-  const byQuestionId = new Map(overrides.map((selection) => [selection.question_id, selection]));
-  return {
-    mode: 'recommended-except',
-    binding_mode: requireBankReference ? 'displayed-reference' : 'same-process',
-    bank_reference: suppliedReference,
-    bank_identity: specs[0]?.presentation.bank_identity || questionBankSemanticIdentity(specs),
-    selections: specs.map((spec) => byQuestionId.get(spec.id) || ({
-      question_id: spec.id,
-      question_ref: spec.presentation.question_ref,
-      choice_ref: spec.presentation.recommended_choice_ref,
-      canonical_value: spec.recommended,
-    })),
-  };
-}
-
-function assertQuestionBankAnswerBinding(parsed, specs) {
-  const currentIdentity = specs[0]?.presentation.bank_identity || questionBankSemanticIdentity(specs);
-  const currentReference = specs[0]?.presentation.bank_reference || bankReferenceFromIdentity(currentIdentity);
-  if (!parsed || parsed.bank_identity !== currentIdentity || parsed.bank_reference !== currentReference) {
-    throw new Error('Setup question bank answer does not match the exact rendered bank.');
-  }
-  if (parsed.selections.length !== specs.length) {
-    throw new Error('Setup question bank answer does not cover the exact rendered bank.');
-  }
-  for (let index = 0; index < specs.length; index += 1) {
-    const spec = specs[index];
-    const selection = parsed.selections[index];
-    const choice = selectedChoice(spec, selection.canonical_value);
-    if (selection.question_id !== spec.id
-        || selection.question_ref !== spec.presentation.question_ref
-        || !choice
-        || choice.presentation_ref !== selection.choice_ref) {
-      throw new Error('Setup question bank answer contains stale or inconsistent presentation references.');
-    }
-  }
-}
 
 function resolveDisplayedChoiceAnswer(spec, answer) {
   const normalized = String(answer || '').trim();
   if (!normalized) return spec.recommended;
+  // Preserve old typed Skip answers after removing the duplicate helper choice.
+  if (spec.key === 'codexHelperCapacity' && normalized.toLowerCase() === 'skip') return 'keep';
   const presented = choiceByPresentationReference(spec, normalized);
   if (presented) return presented.value;
   const canonical = spec.choices.find((choice) => choice.value.toLowerCase() === normalized.toLowerCase());
+  if (!canonical && spec.folded_value === normalized.toLowerCase()) return spec.folded_into;
   return canonical?.value || normalized.toLowerCase();
 }
 
@@ -2665,7 +2568,7 @@ async function promptForChoice(spec, lines, rl) {
   for (;;) {
     const range = `${spec.choices[0].presentation_ref}-${spec.choices.at(-1).presentation_ref}`;
     const answer = await rl.question(`${spec.presentation.question_ref} ${spec.title} [${range}] (letter or canonical value; Enter=${spec.presentation.recommended_choice_ref}; "all recommended" for the rest): `);
-    if (/^all\s+recommended$/i.test(String(answer).trim())) return ALL_RECOMMENDED_REST;
+    if (isAllRecommendedAnswer(answer)) return ALL_RECOMMENDED_REST;
     const resolved = resolveDisplayedChoiceAnswer(spec, answer);
     if (choiceValues(spec).includes(resolved)) return resolved;
     console.log(`${spec.title} must be one of: ${choiceValues(spec).join(', ')}. Enter a displayed letter or canonical value.`);
@@ -2679,7 +2582,7 @@ async function promptForTTYCommand(specs, rl) {
     try {
       const parsed = parseConciseQuestionBankAnswer(answer, specs, { requireBankReference: false });
       if (parsed) return parsed;
-      console.log('Enter exactly "all recommended", indexed changes such as 1.2=B, or press Enter for one-at-a-time questions.');
+      console.log('Enter "all recommended", indexed changes such as 1.2=B, 3.1=D, or press Enter for one-at-a-time questions.');
     } catch (error) {
       console.log(`${error.message} Correct the concise answer or press Enter for one-at-a-time questions.`);
     }
@@ -2715,15 +2618,16 @@ async function promptForHelperCount(lines, rl) {
   }
 }
 
-async function requireHighHelperCapacityApproval(args, lines, rl) {
+// An answer file (the agent passes on the owner's chat approval) answers `approve`; in the owner's own
+// terminal it is a fresh Enter (owner-terminal.cjs), with no readline open on stdin at the time.
+async function requireHighHelperCapacityApproval(args, lines, confirm = ownerTerminal.pressEnter) {
   if (args.codexHelperCount <= 1 || args.approveHighHelperCapacity) return;
   console.log('WARNING: More than one helper may exhaust RAM, slow or freeze this PC, and stop useful work.');
   if (lines) {
     const answer = nextNonEmptyLine(lines).toLowerCase();
     if (answer !== 'approve') throw new Error('Custom helper counts above one require the exact approval answer `approve`');
-  } else {
-    const answer = (await rl.question('Type approve to accept the RAM risk for this persistent capacity change: ')).trim().toLowerCase();
-    if (answer !== 'approve') throw new Error('Custom helper counts above one require the exact approval answer `approve`');
+  } else if (await confirm(`accept the RAM risk of ${args.codexHelperCount} helpers`) !== true) {
+    throw new Error('Custom helper counts above one need your Enter at the RAM prompt, or --approve-high-helper-capacity after your OK in chat');
   }
   args.approveHighHelperCapacity = true;
 }
@@ -2767,7 +2671,7 @@ async function consumeNonTtyAnswerPlan(answerPlan, specs, args, lines) {
     } else if (entry.detail_type === 'codex-helper-count') {
       args.codexHelperCount = await promptForHelperCount(lines, null);
     } else if (entry.detail_type === 'codex-helper-risk-approval') {
-      await requireHighHelperCapacityApproval(args, lines, null);
+      await requireHighHelperCapacityApproval(args, lines);
     } else {
       throw new Error(`Unsupported setup answer-plan detail type: ${entry.detail_type}`);
     }
@@ -2775,7 +2679,6 @@ async function consumeNonTtyAnswerPlan(answerPlan, specs, args, lines) {
 }
 
 function effectiveChoiceSummary(args, current, spec, value) {
-  if (spec.key === 'repoAutoUpdate') return args.repoAutoUpdate ? 'enable' : 'disable';
   if (spec.key === 'updateReports') return args.updateReports ? 'enable' : 'disable';
   if (spec.key === 'updateReportRetention') return `${args.updateReportRetentionDays} days`;
   if (spec.key === 'codexDocLimit') return args.codexDocLimit ? 'enable' : 'disable';
@@ -2783,23 +2686,337 @@ function effectiveChoiceSummary(args, current, spec, value) {
   return value;
 }
 
+// refresh toolkit answers every row with its displayed A. Keep current, with no bank, when the questions
+// match the last bank answered on this computer. The saved record holds each row's question shape (a
+// hash of its id, title and choice names) and the recommendation it showed: no setting values, paths
+// or keys. A row is new or different when it has no saved shape, its shape changed, it has no Keep
+// current choice, or it now recommends a change it did not recommend when last answered. A changed
+// Current text alone (a version number) never counts, and a removed question never brings the bank back.
+const REFRESH_SHAPE_FILE = 'setup-question-shapes.json';
+const REFRESH_SHAPE_VERSION = 1;
+const KEEP_CURRENT_LABEL = 'Keep current';
+const REFRESH_KEPT_EVENT = 'refresh-kept-current';
+const REFRESH_KEPT_ACKNOWLEDGEMENT = 'refresh-kept-current-visible';
+
+function refreshShapePath(options = {}) {
+  return options.refreshShapePath || path.join(userStateDirectory(), REFRESH_SHAPE_FILE);
+}
+
+function keepCurrentChoice(spec) {
+  const first = spec.choices?.[0];
+  return first && first.label === KEEP_CURRENT_LABEL ? first : null;
+}
+
+// Keeping an installed, turned-on plugin current means keeping it installed at the update copy's
+// version, so after a Toolkit update its row is answered Install or refresh, as Keep current does
+// once the plugin matches the copy. A plugin that is missing or turned off is a real change: the bank asks.
+function pluginKeptInstalled(spec, current) {
+  if (spec.key === 'codexPluginBehavior') return current.codexInstall?.config === 'read' && current.codexInstall?.plugin === 'on';
+  if (spec.key === 'claudePluginBehavior') return current.claudePluginInstall?.installed === true && current.claudePluginInstall?.enabled === true;
+  return false;
+}
+
+function refreshRowAnswer(spec, current) {
+  const keep = keepCurrentChoice(spec);
+  if (!keep) return { value: '', recommendation: spec.recommended };
+  if (spec.recommended === keep.value) return { value: keep.value, recommendation: KEEP_CURRENT_LABEL };
+  if (spec.recommended === 'install' && pluginKeptInstalled(spec, current)) return { value: 'install', recommendation: KEEP_CURRENT_LABEL };
+  return { value: keep.value, recommendation: spec.recommended };
+}
+
+// Keep current's own presence and a folded twin change with the current state, so the shape leaves them out.
+function refreshRowShape(spec) {
+  const names = new Set(spec.choices.map((choice) => choice.value));
+  if (spec.folded_value) names.add(spec.folded_value);
+  names.delete('keep');
+  return crypto.createHash('sha256').update(JSON.stringify({ id: spec.id, title: spec.title, choices: [...names].sort() })).digest('hex');
+}
+
+function readRefreshShapes(host, options = {}) {
+  let text;
+  try { text = fs.readFileSync(refreshShapePath(options), 'utf8'); } catch (error) { return { status: error.code === 'ENOENT' ? 'missing' : 'unreadable', hosts: {} }; }
+  try {
+    const record = JSON.parse(text);
+    const hosts = record?.hosts;
+    if (record?.version !== REFRESH_SHAPE_VERSION || !hosts || typeof hosts !== 'object' || Array.isArray(hosts)) throw new Error('shape');
+    const rows = hosts[host]?.rows;
+    if (rows === undefined) return { status: 'missing', hosts };
+    if (!rows || typeof rows !== 'object' || Array.isArray(rows)) throw new Error('shape');
+    for (const row of Object.values(rows)) {
+      if (!/^[a-f0-9]{64}$/.test(String(row?.shape || '')) || typeof row.recommendation !== 'string') throw new Error('shape');
+    }
+    return { status: 'read', hosts, rows };
+  } catch { return { status: 'unreadable', hosts: {} }; }
+}
+
+function refreshDecision(specs, current, host, options = {}) {
+  const saved = readRefreshShapes(host, options);
+  const answers = [];
+  const differences = [];
+  for (const spec of answerable(specs)) {
+    const answer = refreshRowAnswer(spec, current);
+    const savedRow = saved.rows?.[spec.id];
+    answers.push({ spec, value: answer.value });
+    let reason = '';
+    if (!answer.value) reason = 'it has no Keep current choice';
+    else if (!savedRow) reason = 'it is new';
+    else if (savedRow.shape !== refreshRowShape(spec)) reason = 'its question or choices changed';
+    else if (answer.recommendation !== KEEP_CURRENT_LABEL && answer.recommendation !== savedRow.recommendation) reason = 'setup now recommends a change';
+    if (reason && saved.status === 'read') differences.push({ spec, reason });
+  }
+  return { silent: saved.status === 'read' && differences.length === 0, saved: saved.status, answers, differences };
+}
+
+function refreshShapeRows(specs, current) {
+  return Object.fromEntries(answerable(specs).map((spec) => [spec.id, {
+    shape: refreshRowShape(spec),
+    recommendation: refreshRowAnswer(spec, current).recommendation,
+  }]));
+}
+
+// Saved after an answered bank (setup or refresh), so the next refresh compares with what was answered.
+function saveRefreshShapes(rows, host, options = {}) {
+  const file = refreshShapePath(options);
+  const existing = readRefreshShapes(host, options);
+  if (existing.status === 'read' && JSON.stringify(existing.rows) === JSON.stringify(rows)) return false;
+  const record = { version: REFRESH_SHAPE_VERSION, hosts: { ...existing.hosts, [host]: { rows } } };
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const temporary = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(temporary, `${JSON.stringify(record, null, 2)}\n`);
+  fs.renameSync(temporary, file);
+  return true;
+}
+
+function refreshDifferenceNote(decision) {
+  if (decision.saved !== 'read') {
+    return [
+      '',
+      `Refresh: no saved answers to compare with on this computer (${decision.saved === 'unreadable' ? 'the saved record could not be read' : 'none saved yet'}), so the bank appears this once.`,
+      'Answer it as for setup toolkit. Later refreshes keep your current answers with no bank while the questions stay the same.',
+    ].join('\n');
+  }
+  return [
+    '',
+    'Refresh: the bank appears because these questions are new or different since you last answered:',
+    ...decision.differences.map(({ spec, reason }) => `- ${spec.presentation?.question_ref || ''} ${spec.title}: ${reason}.`.replace('-  ', '- ')),
+    'Answer it as for setup toolkit.',
+  ].join('\n');
+}
+
+function emitRefreshKeptNotice(text, questionCount, options = {}) {
+  const managed = process.env[MANAGED_PROTOCOL_ENV] === MANAGED_QUESTION_BANK_PROTOCOL;
+  if (options.write) options.write(text);
+  else if (managed) fs.writeSync(1, text);
+  else process.stdout.write(text);
+  if (!managed) return;
+  fs.writeSync(3, `${JSON.stringify({ protocol: MANAGED_QUESTION_BANK_PROTOCOL, event: REFRESH_KEPT_EVENT, stream: 'stdout', question_count: questionCount })}\n`);
+  if (fs.readFileSync(4, 'utf8').trim() !== REFRESH_KEPT_ACKNOWLEDGEMENT) {
+    throw new Error('Managed refresh acknowledgement was not received.');
+  }
+}
+
+// The silent refresh: every row takes the answer refreshDecision chose, the same choices a reply of
+// A on every row would make, and setup goes on exactly as after that reply.
+function keepCurrentAnswers(args, current, specs, decision, options = {}) {
+  for (const { spec, value } of decision.answers) assignChoice(args, spec.key, value);
+  const kept = decision.answers.length;
+  emitRefreshKeptNotice([
+    '',
+    '## Refresh',
+    `No questions changed since you last answered, so refresh kept your current answers on all ${kept} questions, with no bank.`,
+    'To change an answer, say setup toolkit.',
+    '',
+  ].join('\n'), kept, options);
+  const confirmedSpecs = setupQuestionSpecs(args, current);
+  assertManagedCheckoutChoiceAvailable(args, confirmedSpecs);
+  const before = answerable(specs).map((spec) => `${spec.id}:${refreshRowShape(spec)}`).join('|');
+  const after = answerable(confirmedSpecs).map((spec) => `${spec.id}:${refreshRowShape(spec)}`).join('|');
+  if (before !== after) throw new Error('Setup questions changed during refresh; run refresh toolkit again.');
+  applySetupChoices(args, current);
+  console.log('Answers kept by refresh before writes:');
+  for (const spec of answerable(confirmedSpecs)) {
+    const value = choiceForKey(args, spec.key);
+    const choice = selectedChoice(spec, value);
+    if (!choice) throw new Error(`Refresh answer is unavailable for ${spec.id}.`);
+    console.log(`- ${spec.presentation.question_ref} ${spec.title}: ${choice.label} (canonical: ${choice.value}; effective: ${effectiveChoiceSummary(args, current, spec, value)})`);
+  }
+  return {
+    appeared: false,
+    answers_initially_required: false,
+    answers_supplied_by_complete_stdin: false,
+    answers_prompted_interactively: false,
+    stopped_for_answers: false,
+    answer_source: 'refresh kept current answers',
+    remaining_input: [],
+    render_attempts: 0,
+    refresh: 'kept-current',
+    refresh_shapes: refreshShapeRows(specs, current),
+  };
+}
+
+// The bank's rows exactly as shown, with the choices the answer selected, so a bank that changed between
+// showing and approving is refused.
+function assertBankUnchanged(rendered, displayedSpecs, confirmedSpecs, args) {
+  const displayedById = new Map(displayedSpecs.map((spec) => [spec.id, spec]));
+  const confirmedAsDisplayed = withPresentationMetadata(confirmedSpecs.map((spec) => {
+    const displayed = displayedById.get(spec.id);
+    return { ...spec, selected: displayed?.selected, empty_input: displayed?.empty_input, presentation: undefined };
+  }), displayedSpecs[0]?.presentation?.host || args.host);
+  if (rendered.bank_identity !== confirmedAsDisplayed[0]?.presentation.bank_identity) {
+    throw new Error('Setup question bank changed between rendering and approval.');
+  }
+}
+
+function printConfirmedChoices(args, current, confirmedSpecs, heading) {
+  console.log('');
+  console.log(heading);
+  for (const spec of answerable(confirmedSpecs)) {
+    const value = choiceForKey(args, spec.key);
+    const choice = selectedChoice(spec, value);
+    if (!choice || choice.value !== value) throw new Error(`Setup question bank canonical value is inconsistent for ${spec.id}.`);
+    const effective = effectiveChoiceSummary(args, current, spec, value);
+    console.log(`- ${spec.presentation.question_ref} ${spec.title}: ${choice.presentation_ref} - ${choice.label} (canonical: ${choice.value}; effective: ${effective}) - ${choice.consequence}`);
+    if (spec.afterApplying) console.log(`  After applying: ${spec.afterApplying}`);
+  }
+}
+
+// The terminal prompt: the same approval question as the bank, for the same count of pending settings.
+const strongDefaultPrompt = (specs) => `${approvalQuestion(pendingDefaults(specs).length)} Enter yes, no, or changes such as 3.5=off: `;
+
+async function promptForStrongDefaultAnswer(specs, rl, fixed) {
+  for (;;) {
+    const reply = await rl.question(strongDefaultPrompt(specs));
+    // An empty reply is not a yes; stop rather than ask again forever (a closed terminal keeps answering empty).
+    if (!String(reply ?? '').trim()) throw new Error('Setup question bank requires an answer: enter yes, no, or changes such as 3.5=off.');
+    try {
+      const parsed = parseStrongDefaultAnswer(reply, specs, { requireBankReference: false, fixed });
+      if (parsed) return parsed;
+      console.log('Enter yes, no, or changes such as 3.5=off.');
+    } catch (error) {
+      console.log(`${error.message} Correct the answer and try again.`);
+    }
+  }
+}
+
+// Claude Code setup: one approval question over strong-default rows (toolkit-question-bank.cjs). A refresh asks
+// only when a row has no value yet; otherwise it keeps every row as it is, with no bank. A no writes nothing.
+// Setup asks nothing either when no row is left to set: it shows the tables, takes a piped change such as
+// 3.5=off if one is sent, and otherwise keeps every row as it is. A row it could not read is never asked about,
+// because a yes would write nothing there; setup and refresh say which rows those are. The rows' own states
+// decide a refresh, so this path saves no question shapes.
+async function answerStrongDefaultBank(args, current, options = {}) {
+  const isTTY = options.isTTY === undefined ? process.stdin.isTTY === true : options.isTTY === true;
+  const specs = setupQuestionSpecs(args, current);
+  assertManagedCheckoutChoiceAvailable(args, specs);
+  const open = unanswered(specs, args);
+  const fixed = (spec) => !open.includes(spec);
+  const pending = pendingDefaults(open);
+  const base = { answers_initially_required: pending.length > 0, stopped_for_answers: false, remaining_input: [] };
+  if (args.refresh && !pending.length) {
+    for (const spec of open) assignChoice(args, spec.key, spec.recommended);
+    const notes = unsetNotes(specs, (spec) => `${spec.presentation.question_ref} ${spec.title.replace(/\?$/, '')}`);
+    emitRefreshKeptNotice(['', '## Refresh',
+      `No setting needs your approval, so refresh kept your current answers${notes.length ? '' : ` on all ${answerable(specs).length} settings`}, with no question.`,
+      ...notes, 'To change a setting, say setup toolkit.', ''].join('\n'), answerable(specs).length, options);
+    resolveClaudeTopology(args, current);
+    const confirmedSpecs = setupQuestionSpecs(args, current);
+    assertManagedCheckoutChoiceAvailable(args, confirmedSpecs);
+    applySetupChoices(args, current);
+    printConfirmedChoices(args, current, confirmedSpecs, 'Answers kept by refresh before writes:');
+    return { ...base, appeared: false, answers_supplied_by_complete_stdin: false, answers_prompted_interactively: false,
+      answer_source: 'refresh kept current answers', render_attempts: 0, refresh: 'kept-current' };
+  }
+  const rendered = emitCompleteQuestionBank(specs, {
+    render: (rows) => (isTTY ? renderSetupQuestionBankTerminal(rows) : renderSetupQuestionBank(rows)),
+    ...(options.write ? { write: options.write } : {}),
+  });
+  if (args.refresh) {
+    console.log(['', 'Refresh: setup asks because these settings have no value yet:',
+      ...pending.map((spec) => `- ${spec.presentation.question_ref} ${spec.title}`), 'Answer it as for setup toolkit.'].join('\n'));
+  }
+  let answer = null;
+  let answerSource = 'explicit flags';
+  let prompted = false;
+  let fromStdin = false;
+  if (args.yesRecommended) {
+    answerSource = 'user-approved yes-recommended';
+    for (const spec of open) assignChoice(args, spec.key, spec.recommended);
+    console.log('--yes-recommended selected; setup will apply the Setup applies column before writing.');
+  } else if (open.length && !pending.length) {
+    // Nothing to approve, so no question: a terminal is not prompted, and a piped reply counts only when the
+    // owner sent a change (an empty one keeps every row as it is).
+    answerSource = 'nothing to approve';
+    if (!isTTY) {
+      const piped = await readNonInteractiveStdin();
+      if (piped.split(/\r?\n/).filter((line) => line.trim()).length > 1) throw new Error('Setup question bank received unexpected extra non-empty input.');
+      if (piped.trim()) {
+        fromStdin = true;
+        answer = parseStrongDefaultAnswer(piped, specs, { fixed });
+        if (!answer) throw new Error('Setup did not read that change: reply with the bank reference and a change such as 3.5=off.');
+        answerSource = { 'apply-defaults': 'user-approved defaults', 'changes-only': 'user-approved listed changes only', declined: 'user declined' }[answer.mode];
+      }
+    }
+    if (!answer) {
+      for (const spec of open) assignChoice(args, spec.key, spec.recommended);
+      console.log(nothingToAsk(specs).sentence.replace('so setup asks nothing', 'so setup asked nothing'));
+    }
+  } else if (open.length) {
+    if (isTTY) {
+      const rl = options.createReadlineInterface ? options.createReadlineInterface() : readline.createInterface({ input: process.stdin, output: process.stdout });
+      prompted = true;
+      try { answer = await promptForStrongDefaultAnswer(specs, rl, fixed); } finally { rl.close(); }
+    } else {
+      fromStdin = true;
+      const piped = await readNonInteractiveStdin();
+      // The reply is one line: a second non-empty line is refused before any write, as the base rule did.
+      if (piped.split(/\r?\n/).filter((line) => line.trim()).length > 1) throw new Error('Setup question bank received unexpected extra non-empty input.');
+      answer = parseStrongDefaultAnswer(piped, specs, { fixed });
+      if (!answer) throw new Error('Setup question bank requires an answer: reply yes, no or changes such as 3.5=off, after the bank reference.');
+    }
+    answerSource = { 'apply-defaults': 'user-approved defaults', 'changes-only': 'user-approved listed changes only', declined: 'user declined' }[answer.mode];
+  }
+  const result = { ...base, appeared: true, answers_supplied_by_complete_stdin: fromStdin, answers_prompted_interactively: prompted,
+    answer_source: answerSource, render_attempts: rendered.attempts, ...(args.refresh ? { refresh: 'bank-shown' } : {}) };
+  if (answer?.mode === 'declined') return { ...result, declined: true };
+  if (answer) {
+    assertQuestionBankAnswerBinding(answer, specs);
+    for (const selection of answer.selections) assignChoice(args, specs.find((spec) => spec.id === selection.question_id).key, selection.canonical_value);
+  }
+  for (const [flag, needed] of [['--repo-root <path>', args.setupChoices.managedCheckout === 'custom' && !args.repoRootExplicit],
+    ['--update-report-retention-days <days>', args.setupChoices.updateReportRetention === 'custom' && !args.updateReportRetentionDaysExplicit]]) {
+    if (needed) throw new Error(`That choice needs a value: run setup again with ${flag}.`);
+  }
+  resolveClaudeTopology(args, current);
+  const confirmedSpecs = setupQuestionSpecs(args, current);
+  assertManagedCheckoutChoiceAvailable(args, confirmedSpecs);
+  assertBankUnchanged(rendered, specs, confirmedSpecs, args);
+  applySetupChoices(args, current);
+  printConfirmedChoices(args, current, confirmedSpecs, 'Setup choices confirmed before writes:');
+  return result;
+}
+
 async function answerSetupQuestionBank(args, current, options = {}) {
+  if (args.host === 'claude-code') return answerStrongDefaultBank(args, current, options);
   const isTTY = options.isTTY === undefined ? process.stdin.isTTY === true : options.isTTY === true;
   const initialSpecs = setupQuestionSpecs(args, current);
   assertManagedCheckoutChoiceAvailable(args, initialSpecs);
-  const initialMissingCount = initialSpecs.filter((spec) => !choiceForKey(args, spec.key)).length;
+  let refreshHeld = null;
+  if (args.refresh) {
+    const decision = refreshDecision(initialSpecs, current, args.host, options);
+    if (decision.silent) return keepCurrentAnswers(args, current, initialSpecs, decision, options);
+    refreshHeld = decision;
+  }
+  const initialMissingCount = unanswered(initialSpecs, args).length;
   let answerSource = initialMissingCount ? (isTTY ? 'interactive' : 'stdin') : 'explicit flags';
   let completeStdinConsumed = false;
 
   if (args.yesRecommended) {
     answerSource = 'user-approved yes-recommended';
-    for (const spec of initialSpecs) {
-      if (!choiceForKey(args, spec.key)) assignChoice(args, spec.key, spec.recommended);
-    }
+    for (const spec of unanswered(initialSpecs, args)) assignChoice(args, spec.key, spec.recommended);
   }
 
   let specs = setupQuestionSpecs(args, current);
-  let missing = specs.filter((spec) => !choiceForKey(args, spec.key));
+  let missing = unanswered(specs, args);
   let needsCustomPath = args.setupChoices.managedCheckout === 'custom' && !args.repoRootExplicit;
   let needsRetentionDetails = args.setupChoices.updateReportRetention === 'custom' && !args.updateReportRetentionDaysExplicit;
   let needsHelperDetails = args.setupChoices.codexHelperCapacity === 'custom'
@@ -2808,7 +3025,7 @@ async function answerSetupQuestionBank(args, current, options = {}) {
   const needsCodexProposalInput = !isTTY && needsPipedCodexProposalApproval(args, current);
   const conciseAllowed = !args.yesRecommended
     && initialMissingCount > 0
-    && initialMissingCount === initialSpecs.length;
+    && initialMissingCount === answerable(initialSpecs).length;
   const nonTtyAnswerMode = !needsPromptedAnswers
     ? 'non-tty-resolved'
     : (conciseAllowed ? 'non-tty' : 'non-tty-line-by-line');
@@ -2831,6 +3048,7 @@ async function answerSetupQuestionBank(args, current, options = {}) {
       }),
     ...(options.write ? { write: options.write } : {}),
   });
+  if (refreshHeld) console.log(refreshDifferenceNote(refreshHeld));
 
   const rawStdin = (needsPromptedAnswers || needsCodexProposalInput) && !isTTY
     ? await readNonInteractiveStdin()
@@ -2838,11 +3056,15 @@ async function answerSetupQuestionBank(args, current, options = {}) {
   let lines = rawStdin === null ? null : rawStdin.split(/\r?\n/);
   let approvedBankAnswer = null;
   let rl = null;
+  // Set whenever a question interface opens on this terminal. The RAM Enter prompt closes it (rl becomes
+  // null) before it asks, so the summary reads this flag rather than rl.
+  let promptedAtTerminal = false;
 
-  if (isTTY && missing.length && initialMissingCount === initialSpecs.length) {
+  if (isTTY && missing.length && initialMissingCount === answerable(initialSpecs).length) {
     rl = options.createReadlineInterface
       ? options.createReadlineInterface()
       : readline.createInterface({ input: process.stdin, output: process.stdout });
+    promptedAtTerminal = true;
     const conciseAnswer = await promptForTTYCommand(specs, rl);
     if (conciseAnswer) {
       assertQuestionBankAnswerBinding(conciseAnswer, specs);
@@ -2855,7 +3077,7 @@ async function answerSetupQuestionBank(args, current, options = {}) {
         ? 'interactive all recommended'
         : 'interactive recommended except listed changes';
       specs = setupQuestionSpecs(args, current);
-      missing = specs.filter((spec) => !choiceForKey(args, spec.key));
+      missing = unanswered(specs, args);
       needsCustomPath = args.setupChoices.managedCheckout === 'custom' && !args.repoRootExplicit;
       needsRetentionDetails = args.setupChoices.updateReportRetention === 'custom' && !args.updateReportRetentionDaysExplicit;
       needsHelperDetails = args.setupChoices.codexHelperCapacity === 'custom'
@@ -2881,7 +3103,7 @@ async function answerSetupQuestionBank(args, current, options = {}) {
       completeStdinConsumed = true;
       lines = [];
       specs = setupQuestionSpecs(args, current);
-      missing = specs.filter((spec) => !choiceForKey(args, spec.key));
+      missing = unanswered(specs, args);
       needsCustomPath = args.setupChoices.managedCheckout === 'custom' && !args.repoRootExplicit;
       needsRetentionDetails = args.setupChoices.updateReportRetention === 'custom' && !args.updateReportRetentionDaysExplicit;
       needsHelperDetails = args.setupChoices.codexHelperCapacity === 'custom'
@@ -2902,7 +3124,7 @@ async function answerSetupQuestionBank(args, current, options = {}) {
     await consumeNonTtyAnswerPlan(nonTtyAnswerPlan, displayedSpecs, args, lines);
     completeStdinConsumed = true;
     specs = setupQuestionSpecs(args, current);
-    missing = specs.filter((spec) => !choiceForKey(args, spec.key));
+    missing = unanswered(specs, args);
     needsCustomPath = args.setupChoices.managedCheckout === 'custom' && !args.repoRootExplicit;
     needsRetentionDetails = args.setupChoices.updateReportRetention === 'custom' && !args.updateReportRetentionDaysExplicit;
     needsHelperDetails = args.setupChoices.codexHelperCapacity === 'custom'
@@ -2923,6 +3145,7 @@ async function answerSetupQuestionBank(args, current, options = {}) {
     rl = options.createReadlineInterface
       ? options.createReadlineInterface()
       : readline.createInterface({ input: process.stdin, output: process.stdout });
+    promptedAtTerminal = true;
   }
   try {
     for (const [position, spec] of missing.entries()) {
@@ -2943,9 +3166,14 @@ async function answerSetupQuestionBank(args, current, options = {}) {
     }
     if (args.setupChoices.codexHelperCapacity === 'custom') {
       if (args.codexHelperCount === null) args.codexHelperCount = await promptForHelperCount(lines, rl);
-      await requireHighHelperCapacityApproval(args, lines, rl);
+      if (rl && args.codexHelperCount > 1 && !args.approveHighHelperCapacity) { rl.close(); rl = null; }
+      await requireHighHelperCapacityApproval(args, lines, options.confirm);
     }
     if (args.setupChoices.managedCheckout === 'custom' && !args.repoRootExplicit) {
+      if (!lines && !rl) {
+        rl = options.createReadlineInterface ? options.createReadlineInterface() : readline.createInterface({ input: process.stdin, output: process.stdout });
+        promptedAtTerminal = true;
+      }
       args.repoRoot = await promptForCustomPath(lines, rl);
       args.repoRootExplicit = true;
     }
@@ -2955,29 +3183,12 @@ async function answerSetupQuestionBank(args, current, options = {}) {
 
   if (lines) completeStdinConsumed = true;
 
-  if (args.host === 'claude-code') resolveClaudeTopology(args, current);
   const confirmedSpecs = setupQuestionSpecs(args, current);
   assertManagedCheckoutChoiceAvailable(args, confirmedSpecs);
-  const displayedById = new Map(displayedSpecs.map((spec) => [spec.id, spec]));
-  const confirmedAsDisplayed = withPresentationMetadata(confirmedSpecs.map((spec) => {
-    const displayed = displayedById.get(spec.id);
-    return { ...spec, selected: displayed?.selected, empty_input: displayed?.empty_input, presentation: undefined };
-  }), displayedSpecs[0]?.presentation?.host || args.host);
   if (approvedBankAnswer) assertQuestionBankAnswerBinding(approvedBankAnswer, displayedSpecs);
-  if (rendered.bank_identity !== confirmedAsDisplayed[0]?.presentation.bank_identity) {
-    throw new Error('Setup question bank changed between rendering and approval.');
-  }
+  assertBankUnchanged(rendered, displayedSpecs, confirmedSpecs, args);
   applySetupChoices(args, current);
-  console.log('');
-  console.log('Setup choices confirmed before writes:');
-  for (const spec of confirmedSpecs) {
-    const value = choiceForKey(args, spec.key);
-    const choice = selectedChoice(spec, value);
-    if (!choice || choice.value !== value) throw new Error(`Setup question bank canonical value is inconsistent for ${spec.id}.`);
-    const effective = effectiveChoiceSummary(args, current, spec, value);
-    console.log(`- ${spec.presentation.question_ref} ${spec.title}: ${choice.presentation_ref} - ${choice.label} (canonical: ${choice.value}; effective: ${effective}) - ${choice.consequence}`);
-    if (spec.afterApplying) console.log(`  After applying: ${spec.afterApplying}`);
-  }
+  printConfirmedChoices(args, current, confirmedSpecs, 'Setup choices confirmed before writes:');
   const approvedPlanDetails = nonTtyAnswerPlan?.details.filter((entry) => detailPlanEntrySelected(entry, args)) || [];
   for (const entry of approvedPlanDetails) {
     const owner = entry.question_ref ? `${entry.question_ref} ${entry.question_title}` : 'Advanced compatibility selection';
@@ -2985,18 +3196,20 @@ async function answerSetupQuestionBank(args, current, options = {}) {
   }
   if (!nonTtyAnswerPlan && args.setupChoices.codexHelperCapacity === 'custom') {
     console.log(`- Custom Codex helper count: ${args.codexHelperCount}`);
-    console.log(`- Total MultiAgentV2 session threads including the main agent: ${args.codexHelperCount + 1}`);
+    console.log(`- Total Codex V2 (multi_agent_v2) session threads including the main agent: ${args.codexHelperCount + 1}`);
     console.log(`- RAM-risk approval for more than one helper: ${args.codexHelperCount > 1 ? (args.approveHighHelperCapacity ? 'approved' : 'missing') : 'not required'}`);
   }
   return {
     appeared: true,
     answers_initially_required: initialMissingCount > 0 || needsCustomPath || needsRetentionDetails || needsHelperDetails,
     answers_supplied_by_complete_stdin: completeStdinConsumed,
-    answers_prompted_interactively: Boolean(rl),
+    answers_prompted_interactively: promptedAtTerminal,
     stopped_for_answers: false,
     answer_source: answerSource || 'none',
     remaining_input: lines ? lines.filter((line) => String(line).trim()) : [],
     render_attempts: rendered.attempts,
+    ...(refreshHeld ? { refresh: 'bank-shown' } : {}),
+    refresh_shapes: refreshShapeRows(displayedSpecs, current),
   };
 }
 
@@ -3015,14 +3228,12 @@ function applySetupChoices(args, current) {
     args.repoRootExplicit = true;
   }
 
-  if (choices.repoAutoUpdate === 'keep') args.repoAutoUpdate = current.audit?.repo_auto_update?.enabled === true;
-  else args.repoAutoUpdate = choices.repoAutoUpdate === 'enable';
-
   if (choices.updateReports === 'keep') args.updateReports = current.audit?.update_report_enabled !== false;
   else args.updateReports = choices.updateReports === 'enable';
 
   // Raise Codex's limit only on a yes (or a kept yes); a no puts back a value Toolkit raised.
-  if (choices.codexDocLimit === 'keep') args.codexDocLimit = current.audit?.codex_doc_limit_enabled === true;
+  // Only Codex setup asks about Codex's limit; other hosts keep the stored choice.
+  if (choices.codexDocLimit === 'keep' || (!choices.codexDocLimit && args.host !== 'codex')) args.codexDocLimit = current.audit?.codex_doc_limit_enabled === true;
   else args.codexDocLimit = choices.codexDocLimit === 'enable';
   args.codexDocLimitMode = choices.codexDocLimit === 'disable' ? 'restore' : args.codexDocLimit ? 'raise' : 'report';
 
@@ -3037,6 +3248,62 @@ function applySetupChoices(args, current) {
   }
 
   args.repoRoot = path.resolve(args.repoRoot);
+}
+
+// Setup that runs from the checkout it just fast-forwarded keeps executing the scripts it loaded
+// before the update, and the Toolkit version it read when it started. When the update changed setup's
+// own scripts or the version source, this run stops before any plugin, settings or config step and
+// asks for one more run, which starts with the updated code and version.
+const SETUP_SELF_PATHS = Object.freeze(['repo/scripts', 'repo/contracts/toolkit-local-bridge/version.json']);
+function toolkitVersionAt(repoRoot, commit) {
+  const text = runGitCapture(repoRoot, ['show', `${commit}:repo/contracts/toolkit-local-bridge/version.json`], 'read the Toolkit version', true, true);
+  try {
+    const version = JSON.parse(text).version;
+    return /^\d+\.\d+\.\d+$/.test(version) ? version : '';
+  } catch {
+    return '';
+  }
+}
+
+function setupSelfUpdateRerun(args, managed, { beforeChoices = false } = {}) {
+  if (managed.update_action !== 'fast-forwarded' || !samePath(repoRootFromScript(), args.repoRoot)) return null;
+  const changed = runGitCapture(args.repoRoot, ['diff', '--name-only', managed.commit_before, managed.commit_after, '--', ...SETUP_SELF_PATHS],
+    'git diff --name-only (setup scripts)', false, true);
+  if (!changed) return null;
+  const from = toolkitVersionAt(args.repoRoot, managed.commit_before);
+  const to = toolkitVersionAt(args.repoRoot, managed.commit_after);
+  const when = beforeChoices ? 'before showing the choices' : 'after you answered the choices';
+  const plain = from && to && from !== to
+    ? `Setup updated itself from Toolkit ${from} to ${to} ${when}.`
+    : `Setup updated its own scripts${to ? ` (Toolkit ${to})` : ''} ${when}.`;
+  return [
+    '## Setup updated itself',
+    `Setup updated its Toolkit copy from ${managed.commit_before.slice(0, 7)} to ${managed.commit_after.slice(0, 7)}, and the update changed setup's own scripts.`,
+    plain,
+    ...(beforeChoices ? [
+      'This run stopped there, before showing the choices or changing anything else.',
+      'Run the same setup command again: it starts with the updated setup and shows the choices once.',
+    ] : [
+      'This run stopped there, before any plugin, settings or config step, so the older setup code changed nothing else.',
+      'Your earlier answers were for the older setup, so the next run shows the choices again.',
+      'Run the same setup command again: it starts with the updated setup and asks the setup questions again.',
+    ]),
+  ].join('\n');
+}
+
+// When setup runs straight from the managed copy that is recorded as the update source, setup makes
+// the same clean fast-forward the session start makes before it shows the choices, so the choices
+// come from the newest setup and the owner is not asked a second time after answering.
+// A delegated child, a plan or explain run, a missing copy, a copy on another branch, and a copy not
+// recorded as the update source keep the update after the answers.
+function updateBeforeChoices(args) {
+  if (!args.execute || Number(process.env[MANAGED_DELEGATION_DEPTH_ENV] || 0) > 0) return null;
+  if (!fs.existsSync(args.repoRoot) || !samePath(repoRootFromScript(), args.repoRoot)) return null;
+  const saved = runBridgeAuditReadOnly(args).repo_auto_update || {};
+  if (!saved.repo_path || !samePath(saved.repo_path, args.repoRoot)) return null;
+  if (runGitCapture(args.repoRoot, ['branch', '--show-current'], 'git branch --show-current', true, true) !== args.repoBranch) return null;
+  const managed = verifyAndUpdateTrustedRepo(args, null);
+  return { managed, rerun: setupSelfUpdateRerun(args, managed, { beforeChoices: true }) };
 }
 
 // The user's own clone of Toolkit (the folder setup was started from), when it is not the managed
@@ -3077,7 +3344,7 @@ function activeToolkitWarning(args) {
   if (!branch || branch === args.repoBranch) return '';
   return [
     `Active Toolkit worktree is on ${branch}, not ${args.repoBranch}.`,
-    'This is okay: the active Codex or Claude Code session may be on a PR branch.',
+    'This is okay: the active coding session may be on a PR branch.',
     `Toolkit updates will use the managed clean ${args.repoBranch} checkout instead: ${args.repoRoot}`
   ].join(' ');
 }
@@ -3105,6 +3372,17 @@ function cloneManagedCheckoutIfMissing(args) {
   return true;
 }
 
+// Runs fn, which moves the managed checkout's files (git switch, git merge), while holding the
+// bridge's update.tree-moving marker beside the hub snapshot (toolkit-update-marker.cjs), so a
+// session-start hook reading Toolkit in place waits instead of loading half-moved modules. A reader
+// that still holds after the wait stops setup with nothing moved.
+function whileManagedTreeMoves(args, fn, options = {}) {
+  const controlRoot = args.hub ? path.dirname(path.resolve(args.hub)) : updateMarker.defaultControlRoot();
+  const moved = updateMarker.whileTreeMoves(controlRoot, () => ({ value: fn() }), options);
+  if (!moved) throw new Error("another session start was still reading Toolkit's files after 15 seconds, so setup did not move them; run setup again");
+  return moved.value;
+}
+
 function verifyAndUpdateTrustedRepo(args, validationResults) {
   validateManagedSourcePath(args);
   const cloned = cloneManagedCheckoutIfMissing(args);
@@ -3117,7 +3395,7 @@ function verifyAndUpdateTrustedRepo(args, validationResults) {
     throw new Error(`Unexpected origin remote for managed Toolkit source checkout: ${remote}`);
   }
 
-  runCommand(`git switch ${args.repoBranch}`, 'git', ['switch', args.repoBranch], { cwd: args.repoRoot, timeout: 60000 });
+  whileManagedTreeMoves(args, () => runCommand(`git switch ${args.repoBranch}`, 'git', ['switch', args.repoBranch], { cwd: args.repoRoot, timeout: 60000 }));
   const branch = runGitCapture(args.repoRoot, ['branch', '--show-current'], 'git branch --show-current');
   if (branch !== args.repoBranch) throw new Error(`Expected managed source branch ${args.repoBranch}, found ${branch || '<detached>'}`);
 
@@ -3142,7 +3420,7 @@ function verifyAndUpdateTrustedRepo(args, validationResults) {
     allowFailure: true
   });
   if (ancestor.status !== 0) throw new Error(`Managed source checkout cannot fast-forward from ${headBefore} to ${fetchedCommit}`);
-  runCommand('git merge --ff-only FETCH_HEAD', 'git', ['merge', '--ff-only', 'FETCH_HEAD'], { cwd: args.repoRoot, timeout: 120000 });
+  whileManagedTreeMoves(args, () => runCommand('git merge --ff-only FETCH_HEAD', 'git', ['merge', '--ff-only', 'FETCH_HEAD'], { cwd: args.repoRoot, timeout: 120000 }));
   runManagedHookLightValidation(args, validationResults);
   const headAfter = runGitCapture(args.repoRoot, ['rev-parse', 'HEAD'], 'git rev-parse HEAD');
   return {
@@ -3158,12 +3436,6 @@ function verifyAndUpdateTrustedRepo(args, validationResults) {
 
 function nodeScriptArgs(relScript, extraArgs = []) {
   return [path.join(...relScript.split('/')), ...extraArgs];
-}
-
-function setupCodexArgs(args, mode) {
-  const extra = [mode, '--json', '--repo-root', args.repoRoot];
-  if (args.codexCli) extra.push('--codex-cli', args.codexCli);
-  return nodeScriptArgs('repo/scripts/setup-codex-toolkit-plugin.cjs', extra);
 }
 
 function parseJsonFromOutput(text) {
@@ -3245,66 +3517,6 @@ function defaultCodexPluginCachePath(version) {
   return path.join(os.homedir(), '.codex', 'plugins', 'cache', 'ai-agent-toolkit-local', 'ai-agent-toolkit', version);
 }
 
-function runCodexNativePluginSetup(args) {
-  const verifySummary = runNativePluginJsonPhase({
-    platform: 'Codex',
-    phase: 'verification',
-    label: 'node repo/scripts/setup-codex-toolkit-plugin.cjs --verify --json',
-    args: setupCodexArgs(args, '--verify'),
-    cwd: args.repoRoot,
-    timeout: 120000,
-    allowRefreshRequired: true
-  });
-  const expectedVersion = expectedToolkitVersion(args.repoRoot, 'codex');
-  if (verifySummary) {
-    const summary = verifySummary;
-    return {
-      status: 'already fresh',
-      installed: summary.installed === true,
-      enabled: summary.enabled === true,
-      current: summary.current === true,
-      cache_path: summary.cache_root || defaultCodexPluginCachePath(summary.version || expectedVersion),
-      expected_version: expectedVersion,
-      installed_version: summary.version || expectedVersion,
-      updated_this_run: false,
-      restart_required: false,
-      hook_trust_status: summary.hook_trust_status || 'verification-unavailable',
-      hook_execution_status: summary.hook_execution_status || 'verification unavailable; open `/hooks` in Codex',
-      hook_trust_action: summary.hook_trust_message || 'Open `/hooks` in Codex and review the current Toolkit SessionStart hook'
-    };
-  }
-  runNativePluginJsonPhase({
-    platform: 'Codex',
-    phase: 'mutation',
-    label: 'node repo/scripts/setup-codex-toolkit-plugin.cjs --write --json',
-    args: setupCodexArgs(args, '--write'),
-    cwd: args.repoRoot,
-    timeout: 180000
-  });
-  const summary = runNativePluginJsonPhase({
-    platform: 'Codex post-mutation',
-    phase: 'verification',
-    label: 'node repo/scripts/setup-codex-toolkit-plugin.cjs --verify --json',
-    args: setupCodexArgs(args, '--verify'),
-    cwd: args.repoRoot,
-    timeout: 120000
-  });
-  return {
-    status: 'refreshed',
-    installed: summary.installed === true,
-    enabled: summary.enabled === true,
-    current: summary.current === true,
-    cache_path: summary.cache_root || defaultCodexPluginCachePath(summary.version || expectedVersion),
-    expected_version: expectedVersion,
-    installed_version: summary.version || expectedVersion,
-    updated_this_run: true,
-    restart_required: true,
-    hook_trust_status: 'pending-review',
-    hook_execution_status: 'skipped until the current hook is reviewed and trusted',
-    hook_trust_action: 'Open `/hooks` in Codex, review and trust the current Toolkit SessionStart hook'
-  };
-}
-
 function readJsonFile(filePath) {
   try {
     return JSON.parse(fs.readFileSync(filePath, 'utf8'));
@@ -3313,55 +3525,8 @@ function readJsonFile(filePath) {
   }
 }
 
-function verifyClaudeNativePluginMetadata(args) {
-  const pluginPath = path.join(args.repoRoot, '.claude-plugin', 'plugin.json');
-  const hooksPath = path.join(args.repoRoot, '.claude-plugin', 'hooks', 'hooks.json');
-  if (!fs.existsSync(pluginPath)) throw new Error(`Missing Claude Code native plugin manifest: ${pluginPath}`);
-  if (!fs.existsSync(hooksPath)) throw new Error(`Missing Claude Code native plugin hooks: ${hooksPath}`);
-
-  const plugin = readJsonFile(pluginPath);
-  const hooks = readJsonFile(hooksPath);
-  if (plugin.name !== 'ai-agent-toolkit') throw new Error(`Unexpected Claude Code plugin name: ${plugin.name || '<missing>'}`);
-  if (plugin.skills !== './skills') throw new Error('Claude Code plugin manifest must load Toolkit skills from ./skills');
-  if (plugin.hooks !== './.claude-plugin/hooks/hooks.json') {
-    throw new Error('Claude Code plugin manifest must point hooks to ./.claude-plugin/hooks/hooks.json');
-  }
-
-  const sessionStart = hooks?.hooks?.SessionStart;
-  if (!Array.isArray(sessionStart) || !sessionStart.length) {
-    throw new Error('Claude Code plugin hooks must include a SessionStart hook');
-  }
-  const commands = sessionStart
-    .flatMap((entry) => Array.isArray(entry.hooks) ? entry.hooks : [])
-    .map((entry) => String(entry.command || ''));
-  const command = commands.find((value) => value.includes('toolkit-local-bridge.cjs')) || '';
-  if (!command) throw new Error('Claude Code SessionStart hook must call toolkit-local-bridge.cjs');
-  for (const required of ['${CLAUDE_PLUGIN_ROOT}', '--hook', '--sync-enabled', '--write', '--sync-source claude-plugin']) {
-    if (!command.includes(required)) throw new Error(`Claude Code SessionStart hook command is missing ${required}`);
-  }
-  if (/--force-downgrade/.test(command)) {
-    throw new Error('Claude Code SessionStart hook must not force a downgrade');
-  }
-  const agentHookCommands = (hooks?.hooks?.PreToolUse || [])
-    .filter((entry) => /(?:^|\|)(?:Agent|Task)(?:\||$)/.test(String(entry?.matcher || '')))
-    .flatMap((entry) => Array.isArray(entry.hooks) ? entry.hooks : [])
-    .map((entry) => String(entry.command || ''));
-  if (!agentHookCommands.some((value) => value.includes('${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-claude-agent-hook.cjs'))) {
-    throw new Error('Claude Code plugin hooks must block native Agent launches through toolkit-claude-agent-hook.cjs');
-  }
-  console.log('Claude Code native plugin metadata verified.');
-  console.log('If Claude Code reports the Toolkit plugin is missing, stale, disabled, or untrusted, refresh it through Claude Code native plugin UI/flow. Codex will not mutate Claude Code plugin cache.');
-  return {
-    status: 'metadata present',
-    manifest_path: pluginPath,
-    expected_version: expectedToolkitVersion(args.repoRoot, 'claude-code'),
-    manifest_version: plugin.version || 'unknown',
-    updated_this_run: false,
-    restart_required: false,
-    hook_trust_action: 'follow Claude Code native plugin trust prompts if shown'
-  };
-}
-
+// Claude Code installs show no hook trust prompt (seen on 2.1.304 to 2.1.309), so setup asks for none.
+const CLAUDE_HOOK_TRUST_ACTION = 'none: Claude Code has no separate trust step for plugin hooks; an enabled plugin\'s hooks run in sessions started after it is installed';
 
 function verifyCurrentClaudeNativeEnforcement(args) {
   const metadata = verifyClaudeNativePluginMetadata(args);
@@ -3380,12 +3545,6 @@ function verifyCurrentClaudeNativeEnforcement(args) {
   } catch (error) {
     return { ...metadata, status: 'invalid', current: false, enforcement_verified: false, detail: error.message };
   }
-}
-function setupClaudeArgs(args, mode) {
-  const extra = [mode, '--json', '--repo-root', args.repoRoot];
-  if (mode === '--write') extra.push('--scope', 'user');
-  if (args.claudeCli) extra.push('--claude-cli', args.claudeCli);
-  return nodeScriptArgs('repo/scripts/setup-claude-toolkit-plugin.cjs', extra);
 }
 
 // Static fallbacks match the helper's one precedence-selected CLI probe and
@@ -3412,82 +3571,6 @@ function claudeSetupBudgets(claudeCli = '') {
     // Fall through to the static fallback budgets below.
   }
   return { verify: CLAUDE_SETUP_VERIFY_TIMEOUT_FALLBACK_MS, write: CLAUDE_SETUP_WRITE_TIMEOUT_FALLBACK_MS };
-}
-
-function runClaudeNativePluginSetup(args) {
-  const budgets = claudeSetupBudgets(args.claudeCli);
-  const verifySummary = runNativePluginJsonPhase({
-    platform: 'Claude',
-    phase: 'verification',
-    label: 'node repo/scripts/setup-claude-toolkit-plugin.cjs --verify --json',
-    args: setupClaudeArgs(args, '--verify'),
-    cwd: args.repoRoot,
-    timeout: budgets.verify,
-    allowRefreshRequired: true
-  });
-  const expectedVersion = expectedToolkitVersion(args.repoRoot, 'claude-code');
-  const manifestPath = path.join(args.repoRoot, '.claude-plugin', 'plugin.json');
-  if (verifySummary) {
-    const summary = verifySummary;
-    return {
-      status: 'already fresh',
-      manifest_path: manifestPath,
-      expected_version: expectedVersion,
-      manifest_version: summary.version || expectedVersion,
-      installed_version: summary.version || expectedVersion,
-      scope: summary.scope || 'user',
-      current: summary.current === true,
-      enforcement_verified: summary.enforcement_verified === true,
-      strict_enforcement_verified: summary.strict_enforcement_verified === true,
-      installed_current: summary.installed_current === true,
-      enabled: summary.enabled === true,
-      source_path: summary.source_path || '',
-      cache_path: summary.cache_path || '',
-      trusted: summary.trusted === true,
-      hook_active: summary.hook_active === true,
-      activation_proof: summary.activation_proof || null,
-      updated_this_run: false,
-      restart_required: false,
-      hook_trust_action: 'follow Claude Code native plugin trust prompts if shown'
-    };
-  }
-  runNativePluginJsonPhase({
-    platform: 'Claude',
-    phase: 'mutation',
-    label: 'node repo/scripts/setup-claude-toolkit-plugin.cjs --write --json --scope user',
-    args: setupClaudeArgs(args, '--write'),
-    cwd: args.repoRoot,
-    timeout: budgets.write
-  });
-  const summary = runNativePluginJsonPhase({
-    platform: 'Claude post-mutation',
-    phase: 'verification',
-    label: 'node repo/scripts/setup-claude-toolkit-plugin.cjs --verify --json',
-    args: setupClaudeArgs(args, '--verify'),
-    cwd: args.repoRoot,
-    timeout: budgets.verify
-  });
-  return {
-    status: summary.current === true ? 'installed this run' : 'install not verified',
-    manifest_path: manifestPath,
-    expected_version: expectedVersion,
-    manifest_version: summary.version || expectedVersion,
-    installed_version: summary.version || expectedVersion,
-    scope: summary.scope || 'user',
-    current: summary.current === true,
-    enforcement_verified: summary.enforcement_verified === true,
-    strict_enforcement_verified: summary.strict_enforcement_verified === true,
-    installed_current: summary.installed_current === true,
-    enabled: summary.enabled === true,
-    source_path: summary.source_path || '',
-    cache_path: summary.cache_path || '',
-    trusted: summary.trusted === true,
-    hook_active: summary.hook_active === true,
-    activation_proof: summary.activation_proof || null,
-    updated_this_run: true,
-    restart_required: true,
-    hook_trust_action: 'approve the Claude Code plugin trust prompt when Claude Code prompts'
-  };
 }
 
 function runClaudeNativePluginVerify(args) {
@@ -3536,29 +3619,21 @@ function runBridgeWrite(args, label, extraArgs) {
 
 function writeBridgePreferences(args) {
   const choices = args.setupChoices || emptySetupChoices();
-  if (choices.repoAutoUpdate === 'enable') {
-    runBridgeWrite(
-      args,
-      'node repo/scripts/toolkit-local-bridge.cjs repo/update preferences --write',
-      [
-        '--enable-repo-auto-update',
-        '--repo-path',
-        args.repoRoot,
-        '--repo-branch',
-        args.repoBranch,
-        '--repo-remote',
-        args.repoRemote,
-        '--enable-auto-sync',
-        '--write'
-      ]
-    );
-  } else if (choices.repoAutoUpdate === 'disable') {
-    runBridgeWrite(
-      args,
-      'node repo/scripts/toolkit-local-bridge.cjs repo/update preferences --write',
-      ['--disable-repo-auto-update', '--write']
-    );
-  }
+  // Automatic updates are always on: recording the managed checkout as the update source turns them on.
+  runBridgeWrite(
+    args,
+    'node repo/scripts/toolkit-local-bridge.cjs repo/update preferences --write',
+    [
+      '--repo-path',
+      args.repoRoot,
+      '--repo-branch',
+      args.repoBranch,
+      '--repo-remote',
+      args.repoRemote,
+      '--enable-auto-sync',
+      '--write'
+    ]
+  );
 
   const reportArgs = ['--disable-update-report-open'];
   if (choices.updateReports === 'enable') reportArgs.push('--enable-update-reports');
@@ -3677,17 +3752,11 @@ function printValidationSummary(validationResults) {
   }
 }
 
-// Applies the depth effect of the owner's topology answer to the Claude Code user settings.
-// Root-only writes, broader-native removes only Toolkit's value; keep or no answer changes nothing.
-function applyClaudeSubagentDepth(args, setting = new ClaudeSubagentDepthSetting()) {
-  return setting.apply(args.claudeSubagentDepthChoice || 'keep');
-}
-
-// safe-root-only is Toolkit's expected default whenever setup records no verified hook activation;
-// Claude Code 2.1.306 reports none, so it is not a failure and is never called verified.
+// safe-root-only is Toolkit's safe default whenever setup could not verify the installed hook this
+// run; it is not a failure and is never called verified.
 function profileOutcomeSummary(delegation) {
   if (delegation.status === 'safe-root-only') {
-    return 'safe-root-only: root-only, Toolkit\'s safe default. Setup recorded no verified hook activation (current Claude Code versions do not report one), so the Toolkit hook keeps root-only. This is expected; no action is needed.';
+    return 'safe-root-only: root-only, Toolkit\'s safe default. Setup could not verify the installed Toolkit hook this run (it was just installed, a setting turns hooks off, or its agent hook did not answer a test launch), so the Toolkit hook keeps root-only. This is safe; to verify it, run `setup toolkit` again in a new Claude Code session.';
   }
   return delegation.status || 'unchanged';
 }
@@ -3699,8 +3768,24 @@ function subagentDepthOutcomeSummary(result) {
   return result.changed ? `changed; ${effect}` : `unchanged; ${effect}`;
 }
 
+// The governance bank's permissions row, said the same way at the end of setup: Toolkit's own lines
+// and the other lines to review, with the owner's one command when Toolkit's lines are out of date.
+// No question is asked and nothing is written; it reads this computer's settings files only.
+function permissionsSummaryLines(host, check = (app) => require('./toolkit-permissions-cli.cjs').permissionsWithReview(process.cwd(), { host: app })) {
+  const app = host === 'codex' ? 'codex' : 'claude';
+  let found = null;
+  try { found = check(app); } catch { found = null; }
+  const name = app === 'codex' ? 'Codex' : 'Claude Code';
+  if (!found || found.checked !== true) return ['## Toolkit permissions', `Toolkit permissions (${name}): not checked; say toolkit permissions to see them.`, ''];
+  const outdated = found.missing > 0 || found.stale > 0;
+  const status = outdated ? [found.missing ? `${found.missing} missing` : '', found.stale ? `${found.stale} old` : ''].filter(Boolean).join(', ') : 'up to date';
+  const other = Number.isInteger(found.other) && found.other > 0 ? found.other : 0;
+  return ['## Toolkit permissions', `Toolkit permissions (${name}): Toolkit lines: ${status}${other ? `. Other lines: ${other} to review` : ''}.`,
+    ...(outdated ? [`To bring Toolkit's lines up to date, run this once in your own PowerShell or terminal (it shows the changes, backs up and waits for your Enter): ${found.update}`] : []),
+    ...(other ? ['Say review permissions to see the other lines; nothing changes unless you pick lines.'] : []), ''];
+}
+
 function printFinalSummary({ args, current, managed, localClone, nativeCache, delegation, subagentDepth, claudeSettings, n8nSkills, antigravitySkills, audit, questionBank, validationResults, installCheck }) {
-  const repo = audit?.repo_auto_update || {};
   const cleanup = audit?.update_report_cleanup || {};
   const active = activeWorktreeSummary(args);
   console.log('');
@@ -3731,12 +3816,16 @@ function printFinalSummary({ args, current, managed, localClone, nativeCache, de
   console.log(`Question bank stopped for answers: ${yesNo(questionBank?.stopped_for_answers)}`);
   console.log(`Question answer source: ${unknown(questionBank?.answer_source || 'none')}`);
   console.log(`Question bank render attempts: ${unknown(questionBank?.render_attempts)}`);
+  if (questionBank?.refresh === 'kept-current') {
+    const versionAt = (commit) => (commit && commit !== 'unknown' ? toolkitVersionAt(args.repoRoot, commit) : '') || 'unknown';
+    console.log(`Refresh: kept every current answer with no bank; Toolkit ${versionAt(managed.commit_before || current?.managed?.commit)} to ${versionAt(managed.commit_after || managed.commit)}.`);
+  }
   console.log(`Helper-agent capacity questions shown: ${yesNo(args.host === 'codex')}`);
   console.log('Preference writes before answers: no');
   console.log('');
   if (args.host === 'codex') {
   console.log('## Codex helper agents');
-  console.log(`Codex helper-agent runtime: ${unknown(current?.runtime?.runtime || delegation.runtime)}`);
+  console.log(`Codex helper-agent runtime: ${unknown(runtimeLabel(current?.runtime?.runtime || delegation.runtime))}`);
   console.log(`Runtime detection: ${unknown(current?.runtime?.detector)}`);
   console.log(`Normal helper capacity: ${Number.isSafeInteger(delegation.helper_count)
     ? `${delegation.helper_count} helper agent${delegation.helper_count === 1 ? '' : 's'}; ${delegation.total_threads || delegation.helper_count + 1} total session threads including the main agent (the root counts toward the total)`
@@ -3758,7 +3847,7 @@ function printFinalSummary({ args, current, managed, localClone, nativeCache, de
   console.log(`Helper-capacity outcome this run: ${delegationOutcomeSummary(args, delegation)}`);
   console.log(`Configuration changed this run: ${yesNo(delegation.changed === true)}`);
   if (delegation.load_check) console.log(delegation.load_check.detail);
-  console.log(`PR #237 legacy block migrated: ${yesNo(delegation.migrated_legacy_block === true)}`);
+  console.log(`Old Toolkit helper block migrated: ${yesNo(delegation.migrated_legacy_block === true)}`);
   console.log(`Malformed historical Toolkit marker material repaired: ${yesNo(delegation.repaired_malformed_toolkit_material === true)}`);
   console.log(`Official V2 boolean enablement migrated to configured table: ${yesNo(delegation.migrated_v2_boolean_enablement === true)}`);
   console.log('Codex config path: <Codex user configuration>');
@@ -3777,19 +3866,21 @@ function printFinalSummary({ args, current, managed, localClone, nativeCache, de
   } else {
     console.log('## Claude Code agent topology');
     console.log(`Selected topology: ${unknown(delegation.topology)}`);
-    console.log('Governed V3 workers: launched only by the registry-pinned V3 launcher under an authorised controller');
-    console.log('Native, built-in, team, plugin, user-created, and third-party workers: blocked at the installed hook in Toolkit-governed repositories when root-only (only the Toolkit G0/G1 leaf helpers are admitted); outside Toolkit control when broader-native');
+    console.log('Governed workers: launched only by the Toolkit worker launcher pinned in the stack registry, under an authorised controller');
+    console.log('Native, built-in, team, plugin, user-created, and third-party workers: blocked at the installed hook in Toolkit-governed repositories when root-only (only the Toolkit planning (G0) and build (G1) leaf helpers are admitted); outside Toolkit control when broader-native');
     console.log(`Profile outcome this run: ${profileOutcomeSummary(delegation)}`);
     console.log(`One-layer subagent setting this run: ${subagentDepthOutcomeSummary(subagentDepth)}`);
     if (claudeSettings) console.log(`Claude Code settings this run: ${claudeSettingsOutcome(claudeSettings)}${claudeSettings.some((entry) => entry.changed) ? ' Start a new Claude Code session to use them.' : ''}`);
     console.log(`Normal folders: ${normalFolderOutcomeSummary(delegation, subagentDepth)}`);
     console.log('');
   }
+  for (const line of permissionsSummaryLines(args.host)) console.log(line);
   if (n8nSkills) console.log(`Official n8n skills: ${n8nSkills}\n`);
   if (antigravitySkills) console.log(`Toolkit skills in Antigravity: ${antigravitySkills}\n`);
   if (localClone) console.log(`Your local Toolkit clone: ${localCloneSummary(localClone)}\n`);
-  console.log('## Codex native plugin');
+  // Each host's summary reports only its own native plugin.
   if (args.host === 'codex') {
+    console.log('## Codex native plugin');
     console.log('Codex plugin cache path: <Codex Toolkit cache>');
     console.log(`Codex expected Toolkit version: ${unknown(nativeCache.expected_version)}`);
     console.log(`Codex installed Toolkit version: ${unknown(nativeCache.installed_version)}`);
@@ -3799,48 +3890,87 @@ function printFinalSummary({ args, current, managed, localClone, nativeCache, de
     console.log(`Codex plugin status: ${unknown(nativeCache.status)}`);
     console.log(`Codex plugin updated this run: ${yesNo(nativeCache.updated_this_run === true)}`);
     console.log(`Codex: open /hooks and trust the updated Toolkit hooks: ${yesNo(nativeCache.restart_required === true)}`);
-    console.log(`Codex hook trust status: ${unknown(nativeCache.hook_trust_status || 'verification-unavailable')}`);
-    console.log(`Codex hook execution status: ${unknown(nativeCache.hook_execution_status || 'verification unavailable; open /hooks in Codex')}`);
-    console.log(`Codex hook trust action: Open /hooks and verify the enabled Toolkit SessionStart hook belongs to the installed ai-agent-toolkit plugin at version ${unknown(nativeCache.installed_version || nativeCache.expected_version)}. ${unknown(nativeCache.hook_trust_action || '')}`);
-  } else {
-    console.log('Codex plugin status: not checked for this host');
-    console.log('Codex plugin mutation: no');
+    if (nativeCache.status === 'instructions only') {
+      console.log('Codex plugin instructions: no plugin change was made. To refresh it, say "refresh toolkit" in Codex, or run node "<managed-toolkit-checkout>/repo/scripts/setup-codex-toolkit-plugin.cjs" --write --json --repo-root "<managed-toolkit-checkout>".');
+    }
+    // Read from config.toml [hooks.state]; setup never edits it.
+    console.log(`Codex hook trust status: ${unknown(nativeCache.hook_trust_status)}`);
+    console.log(`Codex hook execution status: ${unknown(nativeCache.hook_execution_status)}`);
+    console.log(`Codex hook trust action: ${unknown(nativeCache.hook_trust_action)}`);
+    console.log('');
   }
-  console.log('');
-  console.log('## Claude Code native plugin');
   if (args.host === 'claude-code') {
+    console.log('## Claude Code native plugin');
     console.log('Claude plugin manifest path: <managed-toolkit-checkout>/.claude-plugin/plugin.json');
     console.log(`Claude expected Toolkit version: ${unknown(nativeCache.expected_version)}`);
     console.log(`Claude manifest Toolkit version: ${unknown(nativeCache.manifest_version)}`);
     console.log(`Claude plugin status: ${unknown(nativeCache.status)}`);
     if (nativeCache.scope) console.log(`Claude plugin install scope: ${nativeCache.scope}`);
-    console.log(`Claude plugin updated this run: ${yesNo(nativeCache.updated_this_run === true)}`);
+    console.log(`Claude Code in a terminal: ${unknown(nativeCache.manifest_version)} (runs from this PC's Toolkit folder)`);
+    console.log(`Claude app: ${claudeAppCopyLine(claudeAccountToolkitVersion(claudeAccountPluginFolders()), nativeCache.manifest_version)}`);
     console.log(`Claude new session needed: ${yesNo(nativeCache.restart_required === true)}`);
     console.log(`Claude hook trust action: ${unknown(nativeCache.hook_trust_action || 'none')}`);
-  } else {
-    console.log('Claude plugin status: not checked for this host');
-    console.log('Claude plugin mutation: no; Codex setup does not mutate Claude Code plugin cache.');
+    console.log('');
   }
-  console.log('');
   console.log('## Bridge state');
-  console.log(`Repo auto-update enabled: ${yesNo(repo.enabled === true || args.repoAutoUpdate === true)}`);
-  console.log('Repo auto-update path: <managed-toolkit-checkout>');
-  console.log(`Repo auto-update status: ${args.repoAutoUpdate ? unknown(repo.last_status || 'configured') : 'disabled'}`);
+  console.log('Automatic updates: on, from the managed checkout; Toolkit updates itself at each session start, and `remove toolkit` is the only way to stop it.');
   console.log(`Update report writes enabled: ${args.updateReports}`);
-  console.log(`Codex instruction limit kept raised: ${yesNo(args.codexDocLimit === true)}`);
+  if (args.host === 'codex') console.log(`Codex instruction limit kept raised: ${yesNo(args.codexDocLimit === true)}`);
   console.log('Update report opening behavior: action-required reports open automatically; successful reports stay closed');
   console.log(`Update report/log retention days: ${args.updateReportRetentionDays}`);
   console.log('Update report/log directory: <Toolkit update-report directory>');
   console.log(`Update report cleanup deleted count: ${cleanup.deleted_count ?? 0}`);
   console.log(`Update report cleanup error count: ${cleanup.error_count ?? 0}`);
   console.log('');
-  console.log('## Antigravity portable skills');
-  console.log('Setup question "Copy Toolkit\'s skills into Antigravity?" manages the global copy in ~/.gemini/config/skills. For one project only, copy into <project>/.agents/skills:');
-  console.log('Command: node repo/scripts/toolkit-local-bridge.cjs --copy-antigravity-skills --antigravity-project-root <project> [--write]');
-  console.log('');
+  if (args.host === 'codex') {
+    console.log('## Antigravity portable skills');
+    console.log('Setup question "Copy Toolkit\'s skills into Antigravity?" manages the global copy in ~/.gemini/config/skills. For one project only, copy into <project>/.agents/skills:');
+    console.log('Command: node repo/scripts/toolkit-local-bridge.cjs --copy-antigravity-skills --antigravity-project-root <project> [--write]');
+    console.log('');
+  }
   console.log('## Validation');
   printValidationSummary(validationResults);
   if (installCheck) printInstallCheck(installCheck);
+}
+
+// Apps whose open sessions keep using the old Toolkit skill files or rules after this run changed
+// them (Codex, for one, keeps the old plugin folder's skill paths). Setup ends with one line that
+// names each such app, and prints nothing when this run changed none.
+function newSessionAntigravityTarget(args) {
+  try { return new OfficialN8nSkills({ toolkitRoot: args.repoRoot, host: args.host }).antigravityTarget(); } catch { return null; }
+}
+
+const NEW_SESSION_APP_ORDER = Object.freeze(['Claude Code', 'Codex', 'Antigravity']);
+class NewSessionNotice {
+  #host; #antigravityTarget; #apps = new Set();
+  constructor(host, { antigravityTarget = null } = {}) { this.#host = host; this.#antigravityTarget = antigravityTarget; }
+  #add(app) { if (app) this.#apps.add(app); return this; }
+  // Codex reports a refresh as updated_this_run; Claude Code reports an install as restart_required.
+  addNativePlugin(cache) {
+    const changed = this.#host === 'codex' ? cache?.updated_this_run === true : cache?.restart_required === true;
+    return changed ? this.#add(HOST_LABELS[this.#host]) : this;
+  }
+  addGlobalRules(result) { return result?.status === 'updated' ? this.#add(HOST_LABELS[this.#host]) : this; }
+  // Claude Code's install check refreshes its global rules and helper definitions and marks a write updated.
+  addInstallCheck(result) {
+    return (result?.checks || []).some((check) => check.updated === true) ? this.#add(HOST_LABELS[this.#host]) : this;
+  }
+  addAntigravity(changedCount) { return changedCount > 0 ? this.#add('Antigravity') : this; }
+  // A skill-copy result: only copied, pruned or removed folders count; current and hand copies do not.
+  addCopies(result) {
+    for (const row of [...(result?.copied || []), ...(result?.pruned || []), ...(result?.antigravityRemoved || [])]) {
+      this.#add(this.#antigravityTarget && row?.target === this.#antigravityTarget ? 'Antigravity' : HOST_LABELS[this.#host]);
+    }
+    return this;
+  }
+  apps() { return NEW_SESSION_APP_ORDER.filter((app) => this.#apps.has(app)); }
+  lines() {
+    const apps = this.apps();
+    if (!apps.length) return [];
+    const named = apps.length === 1 ? apps[0] : `${apps.slice(0, -1).join(', ')} and ${apps.at(-1)}`;
+    return ['## Start a new session',
+      `Start a new session in ${named}, and close sessions opened before this run: this run changed Toolkit skill files or rules, and open sessions keep using the old ones.`];
+  }
 }
 
 const INSTALL_CHECK_WORDS = Object.freeze({ 'passed': 'passed', 'restart-required': 'new session needed', 'action-required': 'action required' });
@@ -3856,49 +3986,28 @@ function printInstallCheck(result) {
   }
 }
 
-// The Toolkit global rules for every harness setup manages, rendered from the managed checkout.
+// The Toolkit global rules for the app this setup runs in (plus Antigravity when managed), rendered
+// from the managed checkout. The other app refreshes its own file at its own session start.
 // Codex's instruction limit follows the owner's answer to the setup question.
 function setupGlobalRules(args) {
   return new GlobalRules({ toolkitRoot: args.repoRoot, retentionDays: args.updateReportRetentionDays,
-    harnesses: GlobalRules.setupHarnesses({ antigravity: args.antigravityGlobalRules }), codexDocLimit: args.codexDocLimitMode || 'report' });
+    harnesses: GlobalRules.setupHarnesses({ antigravity: args.antigravityGlobalRules, host: args.host }), codexDocLimit: args.codexDocLimitMode || 'report',
+    workingFolder: process.env[SETUP_START_FOLDER_ENV] || process.cwd() });
 }
 
-// Codex setup has no install check, so it installs and reports the global rules directly.
-function runCodexGlobalRules(args) {
+// Codex setup refreshes installed Toolkit helper agents to the stack each names and reports them.
+function runCodexHelperAgents(args) {
   let result;
-  try { result = setupGlobalRules(args).refresh(); }
-  catch (error) { result = { status: 'held', files: [], covered: [], backup_dir: null, detail: error.message }; }
+  const definitions = new CodexHelperDefinitions({ repositoryRoot: args.repoRoot });
+  // After `remove toolkit`, its reinstall note names the helper stack to put back.
+  const restored = require('./toolkit-reinstall-note.cjs').restoreHelpersLine('codex', definitions);
+  try { result = definitions.refresh(); }
+  catch (error) { result = { status: 'held', detail: error.message }; }
   console.log('');
-  console.log('## Global rules');
-  const lines = describeGlobalRules(result);
-  for (const line of lines.length ? lines : [`held: ${result.detail}`]) console.log(line);
+  console.log('## Toolkit helpers');
+  if (restored) console.log(restored);
+  for (const line of describeCodexHelpers(result, '<managed-toolkit-checkout>')) console.log(line);
   return result;
-}
-
-// The last setup step on Claude Code: checks what this run installed, refreshing stale Toolkit
-// helper definitions, and returns the result the summary and exit code report.
-function runClaudeInstallCheck(args, nativeCache, delegation) {
-  const check = new ToolkitInstallHealthCheck({
-    toolkitRoot: args.repoRoot,
-    expectedVersion: expectedToolkitVersion(args.repoRoot, 'claude-code'),
-    hubPath: path.resolve(args.hub || path.join(os.homedir(), '.ai-agent-toolkit', 'current')),
-    helperDefinitions: new ClaudeHelperDefinitions({ repositoryRoot: args.repoRoot, retentionDays: args.updateReportRetentionDays }),
-    globalRules: setupGlobalRules(args),
-    depthSetting: new ClaudeSubagentDepthSetting(),
-    envHealth: ToolkitEnv.forUser(),
-    syncedSkillsDir: path.join(process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'skills', 'synced'),
-  });
-  const installed = ['already fresh', 'installed this run'].includes(nativeCache.status);
-  return check.run({
-    plugin: {
-      installed,
-      current: installed && nativeCache.current === true,
-      running_copy: nativeCache.source_path || '',
-      updated_this_run: nativeCache.updated_this_run === true,
-    },
-    topology: delegation.topology || null,
-    projectDirectories: [path.join(process.cwd(), '.claude', 'agents')],
-  });
 }
 
 // One approved setup execution: collects current state and answers, verifies the
@@ -3913,6 +4022,8 @@ class ToolkitSetupExecution {
     this.#current = await collectCurrentState(args);
     args.codexRuntime = this.#current.runtime.runtime;
     this.#questionBank = await answerSetupQuestionBank(args, this.#current);
+    if (args.host === 'codex') this.#current = await detectCodexRuntimeAfterApproval(args, this.#current);
+    if (this.#questionBank.declined) return;
     await confirmSelectedDelegationProposal(args, this.#current, this.#questionBank);
   }
 
@@ -3924,15 +4035,44 @@ class ToolkitSetupExecution {
 
   #nativePluginSetup() {
     const args = this.#args;
-    if (args.host !== 'claude-code') return runCodexNativePluginSetup(args);
+    if (args.host !== 'claude-code') {
+      // With no Codex home the question is not shown, and setup installs as before.
+      const choice = args.setupChoices.codexPluginBehavior || 'install';
+      if (choice === 'install') return runCodexNativePluginSetup(args);
+      return codexPluginFromFiles(args, choice === 'keep' ? 'kept' : 'instructions only');
+    }
     return args.setupChoices.claudePluginBehavior === 'install' ? runClaudeNativePluginSetup(args) : verifyCurrentClaudeNativeEnforcement(args);
   }
 
   async execute() {
     const args = this.#args;
+    const early = updateBeforeChoices(args);
+    if (early?.rerun) {
+      console.log(early.rerun);
+      return SETUP_ACTION_REQUIRED;
+    }
     await this.#collectAndAnswer();
+    if (this.#questionBank.declined) {
+      if (early?.managed.update_action === 'fast-forwarded') {
+        console.log(`Setup changed none of your settings: you answered no. Before the question, setup fast-forwarded the Toolkit checkout from ${early.managed.commit_before.slice(0, 7)} to ${early.managed.commit_after.slice(0, 7)}. Say setup toolkit again to apply the defaults or change a setting.`);
+      } else {
+        console.log('Nothing changed: you answered no, so setup changed none of your settings. Say setup toolkit again to apply the defaults or change a setting.');
+      }
+      return 0;
+    }
     this.#announcePlan();
-    const managed = verifyAndUpdateTrustedRepo(args, this.#validationResults);
+    let managed = verifyAndUpdateTrustedRepo(args, this.#validationResults);
+    const rerun = setupSelfUpdateRerun(args, managed);
+    if (rerun) {
+      console.log(rerun);
+      return SETUP_ACTION_REQUIRED;
+    }
+    // The summary reports the update made before the choices, not the later "already up to date".
+    if (early?.managed.update_action === 'fast-forwarded' && managed.update_action === 'already up to date') {
+      managed = { ...managed, commit_before: early.managed.commit_before, update_action: 'fast-forwarded' };
+    }
+    // The old per-app answer grants nothing now; it is removed once a repository's switch is read back.
+    if (legacyTaskAnswersPresent()) console.log(TASK_AUTO_MERGE_MOVED);
     const localClone = fastForwardLocalClone(args);
     // The owned V1 zero cap prevents Codex's plugin CLI from loading config.
     // Apply only this already-approved repair before invoking that CLI; ordinary
@@ -3952,17 +4092,57 @@ class ToolkitSetupExecution {
     const subagentDepth = args.host === 'claude-code' ? applyClaudeSubagentDepth(args) : null;
     const claudeSettings = args.host === 'claude-code' ? applyClaudeUserSettings(args) : null;
     // The Antigravity answer first: the n8n skills reach Antigravity only when Toolkit's skills are there.
-    const antigravitySkills = applyAntigravitySkills(args);
-    const n8nSkills = installOfficialN8nSkills(args);
+    const notice = new NewSessionNotice(args.host, { antigravityTarget: newSessionAntigravityTarget(args) }).addNativePlugin(nativeCache);
+    const antigravitySkills = applyAntigravitySkills(args, undefined, undefined, notice);
+    const n8nSkills = installOfficialN8nSkills(args, undefined, notice);
     const installCheck = args.host === 'claude-code' ? runClaudeInstallCheck(args, nativeCache, delegation) : null;
+    // Saved only once the answers are applied: a run that stops earlier (such as the self-update rerun) leaves
+    // the next refresh to ask again rather than keep answers that never took effect. Claude Code saves none.
+    if (this.#questionBank.refresh_shapes) saveRefreshShapes(this.#questionBank.refresh_shapes, args.host);
     printFinalSummary({ args, current: this.#current, managed, localClone, nativeCache, delegation, subagentDepth, claudeSettings, n8nSkills, antigravitySkills, audit,
       questionBank: this.#questionBank, validationResults: this.#validationResults, installCheck });
+    for (const line of [...leftoverTaskLines(), ...cloudSweepSkipLines()]) console.log(line);
     const globalRules = args.host === 'claude-code' ? null : runCodexGlobalRules(args);
-    return installCheck?.status === INSTALL_CHECK_STATUS.ACTION || globalRules?.status === 'held' ? SETUP_ACTION_REQUIRED : 0;
+    const codexHelpers = args.host === 'claude-code' ? null : runCodexHelperAgents(args);
+    notice.addGlobalRules(globalRules).addInstallCheck(installCheck);
+    const closing = notice.lines();
+    if (closing.length) console.log(['', ...closing].join('\n'));
+    return installCheck?.status === INSTALL_CHECK_STATUS.ACTION || globalRules?.status === 'held' || codexHelpers?.status === 'held' ? SETUP_ACTION_REQUIRED : 0;
   }
 }
 
 async function execute(args){return new ToolkitSetupExecution(args).execute();}
+
+// Toolkit no longer creates, updates or offers scheduled tasks on this computer: the cloud runs
+// those jobs. Setup reads only the task registry (no Task Scheduler call) and names Toolkit tasks a
+// computer still has on record, once, with the command that removes them. Tasks the owner adopted
+// are theirs and never listed. A registry that cannot be read prints nothing.
+function leftoverTaskLines({ home = os.homedir(), platform = process.platform, registry = require('./toolkit-tasks.cjs') } = {}) {
+  if (platform !== 'win32') return [];
+  let read;
+  try { read = registry.readRegistry(home); } catch { return []; }
+  if (read?.status !== 'ok' || !Array.isArray(read.tasks)) return [];
+  const left = read.tasks.filter(entry => entry?.host === 'windows' && !entry.adopted);
+  if (!left.length) return [];
+  return [`Scheduled tasks: ${left.length} old Toolkit task${left.length === 1 ? ' is' : 's are'} still recorded on this computer. The cloud runs these jobs now, and setup no longer changes them. Say "remove toolkit" to uninstall Toolkit from this computer after your OK; the old tasks go with it once no app keeps Toolkit.`];
+}
+
+// Record 808: with no computer sweep, setup names each governed repository this computer knows that
+// the cloud sweep skips, one line per repository and reason it can tell offline (public state, an
+// evidence store under another owner). The governance App and the sweep workflow need GitHub, so the
+// last line points at the check that reads them. Cached bindings only; an unreadable cache prints nothing.
+function cloudSweepSkipLines({ bindings = () => require('./toolkit-governance-state.cjs').enabledBindings(), skipReason = (binding) => require('./toolkit-governance-conformance.cjs').cloudSweepSkipReason(binding) } = {}) {
+  let known;
+  try { known = bindings(); } catch { return []; }
+  if (!Array.isArray(known) || !known.length) return [];
+  const lines = [];
+  for (const binding of known) {
+    const reason = skipReason(binding);
+    if (reason) lines.push(`Cloud sweep: ${binding.repository} is skipped because ${reason.why}. ${reason.fix}; until then run ${require('./toolkit-user-state.cjs').programmeCommand('refresh')} there by hand.`);
+  }
+  lines.push('Cloud sweep: to check the governance App and the sweep workflow too, ask your agent to check governance in each governed repository.');
+  return lines;
+}
 
 // Toolkit supports Windows computers only. Linux stays a build machine: CI runners set CI=true, and the
 // setup tests run there. Every other platform stops here, before any host install or settings write.
@@ -3980,6 +4160,10 @@ async function main(argv = process.argv.slice(2), options = {}) {
   const restoreIndex = argv.indexOf(RESTORE_FLAG);
   const restoreInline = argv.find((arg) => arg.startsWith(`${RESTORE_FLAG}=`));
   if (restoreIndex >= 0 || restoreInline) {
+    // Recovery is a dedicated command, never a fast path around setup's read-only modes.
+    const dedicated = (argv.length === 2 && restoreIndex === 0 && !argv[1].startsWith('-'))
+      || (argv.length === 1 && Boolean(restoreInline));
+    if (!dedicated) throw new Error(`${RESTORE_FLAG} runs on its own with one backup metadata path`);
     const metadataPath = restoreInline
       ? restoreInline.slice(`${RESTORE_FLAG}=`.length)
       : String(argv[restoreIndex + 1] || '');
@@ -3997,19 +4181,26 @@ async function main(argv = process.argv.slice(2), options = {}) {
     runClaudeNativePluginVerify(args);
     return 0;
   }
+  const mismatch = hostMismatch(args, options.environment || process.env);
+  if (mismatch) {
+    console.error(mismatch);
+    return SETUP_HOST_MISMATCH;
+  }
   const delegatedCode = await delegateToManagedSetupIfAvailable(args);
   if (delegatedCode !== null) return delegatedCode;
+  const delegatedPlan = delegatePlanToManagedSetupIfAvailable(args);
+  if (delegatedPlan !== null) return delegatedPlan;
   if (args.plan) {
     const current = await collectCurrentState(args);
     args.codexRuntime = current.runtime.runtime;
     const planned = plannedQuestionBank(args, current);
     if (args.explain) {
-      const text = renderQuestionRows(planned.specs, args.explain);
+      const text = renderQuestionRows(planned.bank, args.explain);
       if (!text) throw new Error(`No setup question ${args.explain} in this bank.`);
-      console.log(`Bank reference: ${ensurePresentationMetadata(planned.specs)[0]?.presentation.bank_reference || ''} (${args.host})\n\n${text}`);
+      console.log(`Bank reference: ${ensurePresentationMetadata(planned.bank)[0]?.presentation.bank_reference || ''} (${args.host})\n\n${text}`);
       return 0;
     }
-    printPlan(setupPlan({ ...planned.args, questionBank: planned.specs }), args.json);
+    printPlan(setupPlan({ ...planned.args, questionBank: planned.bank }), args.json);
     return 0;
   }
   return execute(args);
@@ -4032,13 +4223,39 @@ if (require.main === module) {
     });
 }
 
+// Host lanes (setup-core-codex.cjs, setup-core-claude.cjs) receive the core helpers they use.
+const {
+  selectedHelperCount, needsPipedCodexProposalApproval, confirmSelectedDelegationProposal,
+  applyCodexDelegationControl, detectCodexRuntimeAfterApproval, codexPluginFromFiles,
+  runCodexNativePluginSetup, runCodexGlobalRules
+} = defineCodexSetup({
+  RUNTIMES, defaultCodexPluginCachePath, expectedToolkitVersion, nodeScriptArgs,
+  printDelegationPreview, printDelegationRemovalPreview, runNativePluginJsonPhase, setupGlobalRules
+});
+const {
+  inspectClaudeNativePluginStatePreApproval, resolveClaudeTopology, claudeSettingsOutcome,
+  claudeSettingQuestions, applyClaudeUserSettings, applyClaudeSubagentDepth, applyClaudeAgentControl, setupClaudeArgs,
+  runClaudeNativePluginSetup, verifyClaudeNativePluginMetadata, runClaudeInstallCheck
+} = defineClaudeSetup({
+  CLAUDE_HOOK_TRUST_ACTION, SUBAGENT_DEPTH_FOR_TOPOLOGY, claudeSetupBudgets,
+  expectedToolkitVersion, nodeScriptArgs, readJsonFile, resolvedQuestion, runNativePluginJsonPhase,
+  scriptRootForReadOnlyProbe, setupGlobalRules, unknown, wizardChoice
+});
+
 module.exports = {
   assertSupportedComputer,
+  NewSessionNotice,
+  leftoverTaskLines,
+  permissionsSummaryLines,
+  cloudSweepSkipLines,
+  gitFailureHint,
   nativePluginRebindFailure,
   installOfficialN8nSkills,
   applyAntigravitySkills,
   antigravityState,
   fastForwardLocalClone,
+  whileManagedTreeMoves,
+  verifyAndUpdateTrustedRepo,
   DEFAULT_REPO_BRANCH,
   DEFAULT_REPO_REMOTE,
   DEFAULT_UPDATE_REPORT_RETENTION_DAYS,
@@ -4046,6 +4263,8 @@ module.exports = {
   CODEX_AGENT_MAX_DEPTH,
   SETUP_PAUSED_FOR_QUESTION_BANK,
   SETUP_ACTION_REQUIRED,
+  SETUP_HOST_MISMATCH,
+  hostMismatch,
   QUESTION_BANK_BEGIN,
   QUESTION_BANK_COMPLETE,
   MANAGED_QUESTION_BANK_PROTOCOL,
@@ -4058,16 +4277,21 @@ module.exports = {
   configureCodexDelegation: delegation.configureCodexDelegation,
   applyHostDelegationControl,
   applyClaudeSubagentDepth,
+  applyClaudeUserSettings,
   parseArgs,
   setupQuestionSpecs,
   documentationFixtureState,
   withPresentationMetadata,
   buildNonTtyAnswerPlan,
   questionBankApprovalPayload,
+  questionBankSemanticIdentity,
   spreadsheetChoiceReference,
   parseConciseQuestionBankAnswer,
   assertQuestionBankAnswerBinding,
   answerSetupQuestionBank,
+  refreshDecision,
+  refreshShapeRows,
+  saveRefreshShapes,
   resolveDisplayedChoiceAnswer,
   renderSetupQuestionBank,
   renderQuestionRows,
@@ -4075,9 +4299,12 @@ module.exports = {
   renderSetupQuestionBankTerminal,
   renderSetupQuestionDocumentation,
   setupQuestionDocumentationSpecs,
+  setupQuestionClaudeDocumentationSpecs,
   emitCompleteQuestionBank,
   runManagedQuestionBankChild,
   plannedQuestionBank,
+  applySetupChoices,
+  claudePluginInstallState,
   setupPlan,
   canPreserveManagedCheckout,
   main

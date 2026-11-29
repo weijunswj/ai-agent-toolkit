@@ -1,0 +1,590 @@
+#!/usr/bin/env node
+'use strict';
+
+// Turn-end (Stop) owed check for Claude Code: the controller's session in a governed repository is
+// stopped once, with the exact steps, when this turn leaves owed work behind:
+// - findings due: open programme findings new for 4 hours or more (at once for those due the same turn:
+//   a pull request ready to board a train while a landing is in flight, a bot's pull request), or
+//   acknowledged past their due time, from this computer's attention cache;
+// - gate sessions due: open CLOSE_DUE findings (a finished gate whose session close is not recorded);
+// - finished side sessions: sessions this one started in the Claude desktop app that are not archived,
+//   not running, have every pull request merged or closed and no step waiting on the owner;
+// - gate records owed: a gate this session launched with no `programme.cjs gate-session` record, and an
+//   archived gate session whose close is not recorded. A record is what programme.cjs accepted, read
+//   from this computer's own cache (programme-attention-cache.cjs), never the words of a command. A
+//   gate held at its first turn (HELD_LINE) owes its record only once it was sent its go-ahead.
+// It reads only local files (no git, gh or network) and stops a turn only when the list has an entry it
+// has not shown this session before.
+//
+// Who counts as the controller is decided the same in every Claude Code entry point (desktop app, CLI in
+// a terminal, IDE extensions, headless): no variable the host sets decides it, only this session's
+// transcript (its own rows show it acted as the controller, see scanTranscript; its first message is not
+// a gate brief) and Toolkit's own launcher marks (toolkit-governed-repo.cjs LAUNCHER_MARKERS). For a
+// controller's session, CLAUDE_CODE_HOST_SESSION_ID finds the desktop app's session files; they add the
+// finished side sessions section (which can stop a turn by itself) and drop launch records owed for
+// sessions the app shows archived. Without them that part is skipped and the rest still runs.
+// It never stops a turn when the host says this stop already follows a hook block. Anything it cannot
+// read is one visible note and never a block.
+//
+// Separately, any governed local chat (not only the controller's) gets one line to the owner at its first
+// turn end while this computer's Toolkit permission lines are out of date (permissionsNote); never a stop.
+//
+// Codex is not covered: it runs toolkit-programme-checkpoint-hook.cjs alone at turn end, which never
+// prints; its session start carries the permissions line.
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const SCRIPTS = path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts');
+const STATE_SCHEMA = 'toolkit.owed-check.v1';
+const BINDING_FILE = path.join('.github', 'toolkit-programme.json');
+const CLAUDE_SESSION = /^local_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const PR_STATES = new Set(['OPEN', 'MERGED', 'CLOSED']);
+// A transcript larger than this is not scanned (one note instead), so the hook stays inside its timeout.
+const TRANSCRIPT_MAX_BYTES = 256 * 1024 * 1024;
+// How much of the end of another chat's transcript is read to see when it last went on.
+const TAIL_BYTES = 1024 * 1024;
+// Desktop session files read per turn end, at most; past it the check says it stopped early.
+const SESSION_FILES_MAX = 5000;
+const LIST_LIMIT = 12;
+// A launch record is owed right after the launch, so launches older than LAUNCH_WINDOW_MS are not
+// checked (an older one predates the check or was settled long ago); archives are checked for a week.
+const LAUNCH_WINDOW_MS = 24 * 60 * 60 * 1000;
+const ARCHIVE_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+const oneLine = (text, max = 80) => String(text ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
+const sha = text => crypto.createHash('sha256').update(text).digest('hex');
+
+function boundRepository(root) {
+  try { return String(JSON.parse(fs.readFileSync(path.join(root, BINDING_FILE), 'utf8').replace(/^﻿/, '')).repository || ''); }
+  catch { return ''; }
+}
+
+// ---- transcript ----------------------------------------------------------------------------------
+
+function toolText(content) {
+  if (typeof content === 'string') return content;
+  return Array.isArray(content) ? content.map(part => (part && typeof part.text === 'string' ? part.text : '')).join('\n') : '';
+}
+
+// Whether a shell call runs programme.cjs with --controller: `node <...>/programme.cjs ... --controller`
+// as a command it executes, with the script or the flags written out or held in a variable the same call
+// sets. A command that only mentions them (a search, a commit message, a file it writes, --help) does
+// not count. Accepted gaps, each toward silence: a script file that runs it, a variable set in a loop, by
+// `export`, as an array or as a PowerShell splat, a PowerShell variable whose path holds a space, a node
+// flag that takes a value, and `cmd //c`. A controller that launched a gate counts without this.
+function runsAsController(name, command) {
+  if (!/programme\.cjs/.test(command) || !/--controller\b/.test(command)) return false;
+  const { scriptCommands, scriptContext } = require('./toolkit-shell-call.cjs');
+  let commands;
+  try { commands = scriptCommands(command, scriptContext({ tool_name: name, tool_input: { command } })); } catch { return false; }
+  const variables = new Map();
+  const split = words => words.join(' ').split(/\s+/).map(word => word.replace(/^["']+|["']+$/g, '')).filter(Boolean);
+  for (const { words, sourceWords = [] } of commands) {
+    // NAME=value (bash), or $name = value and $name=value (PowerShell).
+    const assignment = /^\$?([A-Za-z_]\w*)(?:=(.*))?$/s.exec(sourceWords[0] || '');
+    if (assignment && (assignment[2] !== undefined || sourceWords[1] === '=')) {
+      variables.set(assignment[1], split(assignment[2] ? [assignment[2], ...sourceWords.slice(1)] : sourceWords.slice(sourceWords[1] === '=' ? 2 : 1)));
+    }
+    const run = words.flatMap(word => {
+      const variable = /^\$(?:\{(\w+)\}|(\w+))$/.exec(word);
+      return (variable && variables.get(variable[1] || variable[2])) || [word];
+    });
+    if (!/(?:^|[\\/])node(?:\.exe)?$/i.test(run[0] || '')) continue;
+    const script = run.findIndex((word, index) => index > 0 && !word.startsWith('-'));
+    if (script < 0 || !/(?:^|[\\/])programme\.cjs$/.test(run[script])) continue;
+    const flags = run.slice(script + 1);
+    if (flags.includes('--controller') && !flags.includes('--help')) return true;
+  }
+  return false;
+}
+
+// Whether the chat with this session id went on after `sinceMs`, read from its own transcript beside
+// this one. False when that transcript is gone or cannot be read.
+function wentOn(file, sessionId, sinceMs) {
+  if (!/^[0-9a-f-]{36}$/i.test(sessionId)) return false;
+  const tail = require('./toolkit-transcript-tail.cjs').readTail(path.join(path.dirname(file), `${sessionId}.jsonl`), TAIL_BYTES);
+  return (tail ? tail.entries : []).some(row => (row.type === 'user' || row.type === 'assistant') && !row.isSidechain && Date.parse(row.timestamp) > sinceMs);
+}
+
+// A brief line, labelled as the Gate and Route lines are, that holds the started session at its first turn:
+// `First turn: reply only READY, then stop.` Any other wording holds nothing, so its record is owed.
+const HELD_LINE = /^[ \t]*(?:[-*][ \t]+)?(?:\*\*)?first turn:.*$/im;
+const heldBrief = brief => /\bREADY\b/.test((HELD_LINE.exec(brief) || [''])[0]);
+
+// The session a message was sent to: its id, the name or title the app gave it, or that title with the
+// `[ref]` the agent listing adds. A message with no text (a bare idle subscription) sends nothing on.
+function messageTarget(name, input) {
+  if (/(?:^|__)send_message$/.test(name)) return String(input.session_id || '');
+  return /(?:^|__)SendMessage$/.test(name) && String(input.message || '').trim() ? String(input.to || '').replace(/ \[[0-9a-f]+\]$/, '') : '';
+}
+
+// What this session's own transcript rows show: whether it acted as the controller (a gate it launched,
+// or programme.cjs run with --controller), the gate sessions it launched, when a held one was sent its
+// go-ahead, and the sessions it archived. Calls the host refused (is_error) do not count.
+//
+// Rows Claude Code copied from another chat do not count:
+// - a file copy (the desktop app's Fork, /btw and forked side sessions) keeps the other chat's sessionId;
+// - a branch rewrites sessionId and writes forkedFrom on every copied row;
+// - a continuation under a new id (the desktop app's rewind of a chat, or a CLI resume with
+//   --fork-session) rewrites sessionId and names the old id in requestSessionId on assistant rows. The
+//   rows do not say which it was, so they count as this chat's own unless a chat they name went on after
+//   this one began; then none of them counts. Accepted gaps, one wrong stop of one chat each: a terminal
+//   `/fork` or --fork-session copy, or a desktop side chat the owner rewinds, counts while the
+//   controller's chat idles; such a copy in another project folder or worktree counts for good, because
+//   the old transcript is not beside it.
+// A resume after a restart, and a compaction, keep the session id, so those rows are the chat's own.
+function scanTranscript(file, sessionId, nowMs = Date.now()) {
+  const out = { controller: false, launches: [], archived: [] };
+  const size = fs.statSync(file).size;
+  if (size > TRANSCRIPT_MAX_BYTES) throw Object.assign(new Error('too large'), { note: 'this session\'s transcript is too large to scan' });
+  const lines = fs.readFileSync(file, 'utf8').split('\n');
+  const errors = new Set();
+  const calls = [];
+  const results = new Map();
+  // When this chat itself began: its first assistant row that was not carried over.
+  let beganMs = null;
+  for (const line of lines) {
+    const began = beganMs === null && line.includes('"type":"assistant"') && line.includes(sessionId) && !line.includes('"requestSessionId"');
+    if (!began && !/start_session|Started session|archive_session|SendMessage|send_message|--controller|"is_error":true|\\"success\\":\s*false/.test(line)) continue;
+    let row;
+    try { row = JSON.parse(line); } catch { continue; }
+    if (!row || row.isSidechain || row.forkedFrom !== undefined || (typeof row.sessionId === 'string' && row.sessionId !== sessionId)) continue;
+    const from = typeof row.requestSessionId === 'string' && row.requestSessionId !== sessionId ? row.requestSessionId : null;
+    if (began && row.type === 'assistant') beganMs = Date.parse(row.timestamp);
+    const content = row.message?.content;
+    if (!Array.isArray(content)) continue;
+    for (const part of content) {
+      if (!part || typeof part !== 'object') continue;
+      if (part.type === 'tool_use') calls.push({ ...part, at: Date.parse(row.timestamp), from });
+      else if (part.type === 'tool_result') {
+        if (part.is_error === true) errors.add(part.tool_use_id);
+        results.set(part.tool_use_id, toolText(part.content));
+      }
+    }
+  }
+  const { parseBrief, declaredGate } = require('./toolkit-gate-route.cjs');
+  const copied = [...new Set(calls.map(call => call.from).filter(Boolean))].some(from => wentOn(file, from, beganMs ?? nowMs));
+  for (const call of calls) {
+    if (errors.has(call.id) || (call.from && copied)) continue;
+    const name = String(call.name || '');
+    const input = call.input && typeof call.input === 'object' ? call.input : {};
+    const age = Number.isFinite(call.at) ? nowMs - call.at : Infinity;
+    if (/(?:^|__)start_session$/.test(name)) {
+      // The brief as the started session reads it. A proposal nobody started is not a launch, nor is a
+      // cloud start, whose result names no session of this app (accepted gap).
+      const brief = [input.context === 'fork' ? null : input.background, input.prompt].filter(text => typeof text === 'string').join('\n\n');
+      const gate = declaredGate(parseBrief(brief));
+      const started = /\(session_id: (local_[0-9a-f-]{36})(?:, name: ([^)\n]+))?/.exec(results.get(call.id) || '');
+      if (!gate || !started) continue;
+      out.controller = true;
+      if (CLAUDE_SESSION.test(started[1])) out.launches.push({ session: started[1], gate, title: oneLine(input.title), names: [started[1], started[2], input.title].filter(Boolean), held: heldBrief(brief), age });
+    } else if (/(?:^|__)(?:SendMessage|send_message)$/.test(name)) {
+      if (/^\s*\{"success":\s*false/.test(results.get(call.id) || '')) continue;
+      const target = messageTarget(name, input);
+      // The first message after the launch is the go-ahead, and the day to record in starts there.
+      for (const launch of out.launches) if (launch.held && target && launch.names.includes(target)) Object.assign(launch, { held: false, age });
+    } else if (/(?:^|__)archive_session$/.test(name)) {
+      if (age <= ARCHIVE_WINDOW_MS && CLAUDE_SESSION.test(String(input.session_id))) out.archived.push(input.session_id);
+    } else if (!out.controller && /^(?:Bash|PowerShell)$/.test(name) && typeof input.command === 'string' && runsAsController(name, input.command)) {
+      out.controller = true;
+    }
+  }
+  out.launches = out.launches.filter(launch => launch.age <= LAUNCH_WINDOW_MS);
+  return out;
+}
+
+// ---- desktop session files ---------------------------------------------------------------------
+
+// The Claude desktop app's session files: <LOCALAPPDATA>/Claude-Data/claude_<account>/claude-code-sessions/<a>/<b>/local_<id>.json.
+function sessionFiles(env, deps) {
+  const base = path.join(deps.localAppData || env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Claude-Data');
+  const files = [];
+  const list = dir => { try { return fs.readdirSync(dir, { withFileTypes: true }); } catch { return []; } };
+  for (const account of list(base)) {
+    if (!account.isDirectory() || !/^claude_/.test(account.name)) continue;
+    const sessions = path.join(base, account.name, 'claude-code-sessions');
+    for (const a of list(sessions)) {
+      if (!a.isDirectory()) continue;
+      for (const b of list(path.join(sessions, a.name))) {
+        if (!b.isDirectory()) continue;
+        for (const entry of list(path.join(sessions, a.name, b.name))) {
+          if (entry.isFile() && /^local_.*\.json$/.test(entry.name)) files.push(path.join(sessions, a.name, b.name, entry.name));
+        }
+      }
+    }
+  }
+  return files;
+}
+
+const FORMAT_NOTE = 'the Claude desktop app\'s session files are not in the format this check knows, so finished side sessions were not checked';
+
+// Sessions this one started that look finished: not archived, every pull request merged or closed, the
+// last turn's summary current, and nothing waiting on the owner. A session with no pull request is left
+// to the programme's CLOSE_DUE finding and never guessed. Also which of them are archived, and which
+// went on past their first turn.
+function finishedSideSessions(self, env, deps) {
+  const files = sessionFiles(env, deps);
+  const none = note => ({ due: [], archived: new Set(), movedOn: new Set(), note });
+  if (files.length > SESSION_FILES_MAX) return none(`there are over ${SESSION_FILES_MAX} desktop session files, so finished side sessions were not checked`);
+  const ownFile = files.find(file => path.basename(file) === `${self}.json`);
+  if (!ownFile) return none('this session\'s own file was not found among the Claude desktop app\'s session files, so finished side sessions were not checked');
+  let own;
+  try { own = JSON.parse(fs.readFileSync(ownFile, 'utf8')); } catch { return none(FORMAT_NOTE); }
+  if (own?.sessionId !== self || typeof own.isArchived !== 'boolean' || !Number.isFinite(own.createdAt)) return none(FORMAT_NOTE);
+  const due = [];
+  const archived = new Set();
+  const movedOn = new Set();
+  for (const file of files) {
+    if (file === ownFile) continue;
+    // A file last written before this session started cannot be a session it started.
+    try { if (fs.statSync(file).mtimeMs < own.createdAt) continue; } catch { continue; }
+    let text;
+    try { text = fs.readFileSync(file, 'utf8'); } catch { continue; }
+    if (!text.includes(self)) continue;
+    let doc;
+    try { doc = JSON.parse(text); } catch { continue; }
+    if (doc?.spawnedFrom?.sessionId !== self) continue;
+    if (typeof doc.isArchived !== 'boolean' || (doc.prs !== undefined && !Array.isArray(doc.prs)) || !CLAUDE_SESSION.test(String(doc.sessionId))) return none(FORMAT_NOTE);
+    if (doc.isArchived) archived.add(doc.sessionId);
+    // Past its first turn: a second turn ended, or a message came after the first one did.
+    if (doc.completedTurns >= 2 || (doc.completedTurns >= 1 && doc.latestUserFrameAt > doc.lastTurnEdgeAt)) movedOn.add(doc.sessionId);
+    // autoArchiveExempt: the owner asked the app to keep this session.
+    if (doc.isArchived || doc.autoArchiveExempt === true || !Array.isArray(doc.prs) || !doc.prs.length) continue;
+    if (doc.prs.some(pr => !PR_STATES.has(pr?.state))) return none(FORMAT_NOTE);
+    if (doc.prs.some(pr => pr.state === 'OPEN')) continue;
+    const summary = doc.postTurnSummary;
+    if (!summary || typeof summary !== 'object' || doc.postTurnSummaryFor !== doc.lastAssistantUuid) continue;
+    if (summary.status_category === 'blocked' || String(summary.needs_action || '').trim()) continue;
+    if (doc.turnWrapUp?.needsUser === true || doc.interruptedAwaitingPerson) continue;
+    // Running: a user message arrived after the last turn ended.
+    if (!(Number(doc.lastTurnEdgeAt) >= Number(doc.latestUserFrameAt || 0))) continue;
+    due.push({ session: doc.sessionId, title: oneLine(doc.spawnedFrom.title || doc.title), prs: doc.prs.map(pr => Number(pr.prNumber)).filter(Number.isInteger) });
+  }
+  return { due, archived, movedOn, note: null };
+}
+
+// ---- the owed list ---------------------------------------------------------------------------------
+
+// A controller's turn end keeps this computer's attention cache fresh: with no cache, or one over an
+// hour old, it starts `programme.cjs refresh` in the background, at most once per 15 minutes per
+// repository. Never in a cloud session (its GitHub link may not reach the programme store, and its
+// machine is thrown away), and never where governance reads are switched off (a test run) unless a
+// starter is given. True when a refresh started.
+function startRefresh({ root, repository, cache, cacheModule, env, deps }) {
+  const nowMs = deps.nowMs ?? Date.now();
+  if (cache && nowMs - Date.parse(cache.as_of) <= cacheModule.STALE_MS) return false;
+  if (env.CLAUDE_CODE_REMOTE === 'true') return false;
+  if (!deps.startRefresh && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return false;
+  if (!cacheModule.claimBackgroundStart(repository, { ...deps, now: () => new Date(nowMs).toISOString() })) return false;
+  try {
+    (deps.startRefresh || require(path.join(SCRIPTS, 'programme-refresh-trigger.cjs')).startRefresh)(root, deps);
+    return true;
+  } catch { return false; }
+}
+
+function owedList({ repository, transcript, cache, cacheModule, refreshing = false, self, env, deps }) {
+  const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
+  const command = args => require('./toolkit-user-state.cjs').programmeCommand(args, { userHome: deps.home });
+  const attention = command('attention');
+  const nowMs = deps.nowMs ?? Date.now();
+  const items = [];
+  const notes = [];
+  if (!cache || !Array.isArray(cache.net)) {
+    notes.push(`the attention cache for ${repository} is missing or older than this check, so findings due were not checked (${refreshing ? 'a refresh has started in the background' : `run ${attention} to refresh it`})`);
+  } else {
+    const callout = state.netCallout(cache.net.filter(entry => entry.code !== 'CLOSE_DUE'), nowMs);
+    for (const entry of callout.entries) {
+      items.push({ key: `finding:${entry.id}:${entry.state}`, section: 'findings',
+        text: `${entry.code} on ${entry.ref} (${entry.id}), ${entry.state === 'overdue' ? `acknowledged and ${entry.hours} h past its due time` : `new for ${entry.hours} h`}` });
+    }
+    for (const entry of cache.net) {
+      if (entry.code !== 'CLOSE_DUE') continue;
+      const overdue = entry.state === 'acknowledged' && state.netCallout([entry], nowMs).count > 0;
+      if (entry.state !== 'new' && !overdue) continue;
+      items.push({ key: `close:${entry.id}`, section: 'close',
+        text: `assignment ${entry.kind || '(unknown)'} on #${entry.issue} (finding ${entry.id})` });
+    }
+  }
+  let archived = new Set();
+  let movedOn = new Set();
+  if (self) {
+    const side = finishedSideSessions(self, env, deps);
+    ({ archived, movedOn } = side);
+    if (side.note) notes.push(side.note);
+    for (const entry of side.due) {
+      items.push({ key: `side:${entry.session}`, section: 'side',
+        text: `${entry.title || '(no title)'}: session_id ${entry.session}${entry.prs.length ? `, PR ${entry.prs.map(n => `#${n}`).join(', ')} merged or closed` : ''}` });
+    }
+  }
+  const owing = transcript && (transcript.launches.length || transcript.archived.length);
+  const recorded = owing ? cacheModule.readGateSessions(repository, deps) : [];
+  if (recorded === null) notes.push('the gate sessions recorded on this computer could not be read, so gate launches and closes were not checked');
+  else if (transcript) {
+    for (const launch of transcript.launches) {
+      // A session still held at its first turn owes no record yet, and one already archived none any more.
+      if ((launch.held && !movedOn.has(launch.session)) || archived.has(launch.session)) continue;
+      if (recorded.some(record => record.sessions.includes(cacheModule.gateSessionHash(launch.session)))) continue;
+      items.push({ key: `record:${launch.session}`, section: 'record', text: `${launch.gate} "${launch.title || '(no title)'}": session_id ${launch.session}` });
+    }
+    // Only an assignment whose current session was archived owes a close, not one that went on in another.
+    const gone = new Set(transcript.archived.map(session => cacheModule.gateSessionHash(session)));
+    for (const { assignment, sessions, closed } of recorded) {
+      if (closed || !gone.has(sessions.at(-1))) continue;
+      items.push({ key: `closed:${assignment}`, section: 'closed', text: `assignment ${assignment} (its session was archived)` });
+    }
+  }
+  return { items, notes, command };
+}
+
+// Each section's step; `command` builds a runnable programme.cjs line (the shared helper).
+const CLOSED = '--issue <n> --assignment <id> --closed';
+const SECTIONS = Object.freeze({
+  findings: { title: 'Findings due', step: command => `Answer each as the parent's holder: fix it, or run ${command('ack --finding <id> --next "<step>"')} or ${command('dispose --finding <id> --reason "<why>"')} (${command('attention')} lists them).` },
+  close: { title: 'Gate sessions due to close', step: command => `Run ${command('attention')} for each session, archive it with the app's archive_session tool (never this session), then run ${command(`gate-session ${CLOSED}`)}.` },
+  side: { title: 'Finished side sessions, not archived', step: () => 'Archive each with the app\'s archive_session tool once its report is stored; one whose work goes on stays open, with no message about it.' },
+  record: { title: 'Gate launches with no gate-session record', step: command => `Record each: ${command('gate-session --issue <n> --assignment <id> --host claude-code --host-session <session_id>')}. If it answers STALE_ASSIGNMENT, the assignment predates session records and needs nothing more.` },
+  closed: { title: 'Archived gate sessions with no close record', step: command => `Record each: ${command(`gate-session ${CLOSED}`)}.` },
+});
+
+function reasonText(items, notes, command, cacheAge = null) {
+  // The owner reads none of this (INT-TK421-1365): a stop that changes nothing for them ends with no message.
+  const lines = ['Toolkit owed check: this turn leaves work owed. Do each owed item now, or record the reason it waits. If nothing needs the owner, end the turn with no message to them; write to the owner only for a step or decision that is theirs. Never repeat your last message or ask its question again.'];
+  for (const [section, spec] of Object.entries(SECTIONS)) {
+    const rows = items.filter(item => item.section === section);
+    if (!rows.length) continue;
+    // Findings come from the attention cache; an old cache may list findings already answered.
+    const asOf = cacheAge && (section === 'findings' || section === 'close') ? `, from the attention cache as of ${cacheAge} ago` : '';
+    lines.push('', `${spec.title} (${rows.length}${asOf}):`, ...rows.slice(0, LIST_LIMIT).map(item => `- ${item.text}`));
+    if (rows.length > LIST_LIMIT) lines.push(`- and ${rows.length - LIST_LIMIT} more`);
+    lines.push(spec.step(command));
+  }
+  if (notes.length) lines.push('', ...notes.map(note => `Toolkit could not read everything: ${note}.`));
+  lines.push('', 'This check stops a turn again only when an entry is added to this list.');
+  return lines.join('\n');
+}
+
+// ---- per-session memory --------------------------------------------------------------------------
+
+function stateFile(sessionId, deps) {
+  const hash = require(path.join(SCRIPTS, 'programme-checkpoint.cjs')).sessionHash(sessionId);
+  return path.join(deps.home || os.homedir(), '.ai-agent-toolkit', 'user-state', 'owed-check', `${hash}.json`);
+}
+
+function readState(file) {
+  try {
+    const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+    return value && value.schema === STATE_SCHEMA ? value : null;
+  } catch { return null; }
+}
+
+function writeState(file, value) {
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const temp = `${file}.${process.pid}.tmp`;
+    fs.writeFileSync(temp, `${JSON.stringify({ schema: STATE_SCHEMA, ...value })}\n`, { mode: 0o600 });
+    fs.renameSync(temp, file);
+    return true;
+  } catch { return false; }
+}
+
+// ---- entry -----------------------------------------------------------------------------------------
+
+// ---- permissions line ------------------------------------------------------------------------------
+
+// Once per chat, at its first turn end in a governed repository on this computer: while this computer's
+// Toolkit permission lines for Claude Code are missing or old, one line to the owner (a systemMessage,
+// never a block; only the owner can add them). The session start gives the agent the same fact
+// (toolkit-governance-gate.cjs permissionsLine); this reaches the owner even when the agent did not pass it
+// on (INT-TK421-1360). A stamp per chat, saved before the line is shown, makes every later turn end return
+// before anything is read; a stamp that cannot be saved shows nothing, so the line never repeats. Cloud
+// sessions are not checked, and any failure drops the line.
+function permissionsNote(input, deps = {}) {
+  try {
+    const env = deps.env || process.env;
+    if (!input || typeof input !== 'object' || (input.hook_event_name !== undefined && input.hook_event_name !== 'Stop')) return null;
+    if (env.CLAUDE_CODE_REMOTE === 'true') return null;
+    const sessionId = typeof input.session_id === 'string' && input.session_id.trim() ? input.session_id : null;
+    if (!sessionId) return null;
+    const stamp = `${stateFile(sessionId, deps).replace(/\.json$/, '')}.permissions`;
+    if (fs.existsSync(stamp)) return null;
+    const root = require(path.join(SCRIPTS, 'programme-refresh-trigger.cjs')).governedRoot(input.cwd);
+    if (!root || !require(path.join(SCRIPTS, 'programme-checkpoint.cjs')).githubGovernanceOn(root, deps)) return null;
+    fs.mkdirSync(path.dirname(stamp), { recursive: true });
+    fs.writeFileSync(stamp, '', { flag: 'wx', mode: 0o600 });
+    pruneStamps(path.dirname(stamp), deps.nowMs ?? Date.now());
+    const found = (deps.permissions || (where => require('./toolkit-permissions.cjs').permissionsState(where, { host: 'claude' })))(root);
+    if (!found || found.checked !== true || !(found.missing > 0 || found.stale > 0)) return null;
+    // Never set up here, where the readiness hold applies (toolkit-governance-ready.cjs): governance waits.
+    if (permissionsHold(root, found, deps)) {
+      return `Toolkit permissions: ${found.app || 'Claude Code'}'s Toolkit permission lines are not set up on this computer, so governance here is held until they are: programme records, gate records and task auto-merge wait. Say toolkit permissions for the one command that sets them up.`;
+    }
+    const what = [found.missing > 0 ? `${found.missing} missing` : '', found.stale > 0 ? `${found.stale} old` : ''].filter(Boolean).join(', ');
+    return `Toolkit permissions: ${found.app || 'Claude Code'}'s Toolkit permission lines on this computer are out of date (${what}). Say toolkit permissions for the one command that brings them up to date; nothing waits on it.`;
+  } catch { return null; }
+}
+
+// Whether this computer's permissions are the part that holds governance at `root`: never set up, and
+// the readiness hold applies there. Any failure reads as no hold.
+function permissionsHold(root, found, deps = {}) {
+  try {
+    const ready = require('./toolkit-governance-ready.cjs');
+    const state = (deps.governanceState || (where => require('./toolkit-governance-state.cjs').governanceState(where)))(root);
+    // The readiness reads it may be given (merged min_toolkit, saved parts, store) pass through as given.
+    const given = Object.fromEntries(['minToolkit', 'parts', 'store'].filter(key => deps[key] !== undefined).map(key => [key, deps[key]]));
+    const result = ready.readiness(state, {}, { ...given, permissions: () => found, environment: deps.env || process.env });
+    return result.applies && result.missing.some(item => item.part === 'permissions');
+  } catch { return false; }
+}
+
+// Stamps of chats older than a month are removed when a new chat writes its own, so they never pile up;
+// a month-old chat that resumes gets the line once more.
+const STAMP_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+function pruneStamps(folder, nowMs) {
+  try {
+    for (const name of fs.readdirSync(folder)) {
+      if (!name.endsWith('.permissions')) continue;
+      const file = path.join(folder, name);
+      try { if (nowMs - fs.statSync(file).mtimeMs > STAMP_KEEP_MS) fs.rmSync(file, { force: true }); } catch { /* the next new chat tries again */ }
+    }
+  } catch { /* nothing to prune */ }
+}
+
+// ---- slow-CI line ---------------------------------------------------------------------------------
+
+// A session a Toolkit launcher started (a gate, a pinned helper or task profile): nobody reads it.
+function launched(env) {
+  const { LAUNCHER_MARKERS } = require('./toolkit-governed-repo.cjs');
+  return LAUNCHER_MARKERS.some(name => String(env[name] || '').trim());
+}
+
+// Whether the owner started this chat, so a line meant for them lands where they read it. Not when a
+// Toolkit launcher started it, nor when the Claude desktop app started it from another session
+// (start_session or a side chat: its own session file names spawnedFrom), whose turn ends and first
+// reply only the session that started it sees. A terminal or IDE chat (no desktop session id) is the
+// owner's. A desktop session whose own file cannot be found or read is unknown and counts as not the
+// owner's, so the line waits for a chat that is. It walks the desktop session folders, so callers ask
+// only when a line is waiting.
+function ownerStartedChat(env, deps = {}) {
+  if (launched(env)) return false;
+  const self = String(env.CLAUDE_CODE_HOST_SESSION_ID || '');
+  if (!CLAUDE_SESSION.test(self)) return true;
+  const own = sessionFiles(env, deps).find(file => path.basename(file) === `${self}.json`);
+  if (!own) return false;
+  try {
+    const doc = JSON.parse(fs.readFileSync(own, 'utf8'));
+    return doc?.sessionId === self && !doc.spawnedFrom;
+  } catch { return false; }
+}
+
+// The daily slow-CI line (toolkit-slow-ci.cjs) for the owner at turn end, in any local chat in a
+// repository with a github.com origin, governed or not: given once per new result, whichever comes
+// first, this or a session start; never a block. It reads this computer's record only and may start
+// the day's check in the background. Cloud sessions and sessions a launcher started read nothing; a
+// side session leaves a waiting line for a chat the owner started (ownerStartedChat). Any failure
+// drops the line.
+function slowCiNote(input, deps = {}) {
+  try {
+    const env = deps.env || process.env;
+    if (!input || typeof input !== 'object' || (input.hook_event_name !== undefined && input.hook_event_name !== 'Stop')) return null;
+    if (env.CLAUDE_CODE_REMOTE === 'true' || typeof input.cwd !== 'string' || !input.cwd || launched(env)) return null;
+    const slowCi = require('./toolkit-slow-ci.cjs');
+    const record = deps.slowCi || new slowCi.SlowCiRecord({ environment: env });
+    const pending = record.peek(input.cwd);
+    if (!pending) return null;
+    // A result with no finding is saved as shown with no line, in any chat.
+    if (!pending.note) { pending.markShown(); return null; }
+    return ownerStartedChat(env, deps) && pending.markShown() ? slowCi.turnEndLine(pending.note) : null;
+  } catch { return null; }
+}
+
+// The owed check, with the permissions and slow-CI lines added to whatever it says.
+function check(input, deps = {}) {
+  const result = owedCheck(input, deps);
+  const lines = [permissionsNote(input, deps), slowCiNote(input, deps)].filter(Boolean);
+  if (!lines.length) return result;
+  const output = { ...(result.output || {}) };
+  output.systemMessage = [output.systemMessage, ...lines].filter(Boolean).join('\n');
+  return { ...result, output };
+}
+
+// Returns { output } (the JSON the host reads, or null to stay silent) and an outcome for tests.
+function owedCheck(input, deps = {}) {
+  const env = deps.env || process.env;
+  if (!input || typeof input !== 'object') return { outcome: 'NO_INPUT', output: null };
+  if (input.hook_event_name !== undefined && input.hook_event_name !== 'Stop') return { outcome: 'NOT_STOP', output: null };
+  if (input.stop_hook_active === true) return { outcome: 'ALREADY_BLOCKED', output: null };
+  // A session a Toolkit launcher started (a gate, a pinned helper or task profile) is an executor.
+  const { LAUNCHER_MARKERS } = require('./toolkit-governed-repo.cjs');
+  if (LAUNCHER_MARKERS.some(name => String(env[name] || '').trim())) return { outcome: 'EXECUTOR', output: null };
+  const sessionId = typeof input.session_id === 'string' && input.session_id.trim() ? input.session_id : null;
+  if (!sessionId) return { outcome: 'NO_SESSION', output: null };
+  const root = require(path.join(SCRIPTS, 'programme-refresh-trigger.cjs')).governedRoot(input.cwd);
+  if (!root) return { outcome: 'NOT_GOVERNED', output: null };
+  const repository = boundRepository(root);
+  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) return { outcome: 'NOT_GOVERNED', output: null };
+  if (!require(path.join(SCRIPTS, 'programme-checkpoint.cjs')).githubGovernanceOn(root, deps)) return { outcome: 'NOT_GOVERNED', output: null };
+  const notes = [];
+  let transcript = null;
+  const transcriptPath = typeof input.transcript_path === 'string' && input.transcript_path ? input.transcript_path : null;
+  if (transcriptPath) {
+    const route = require('./toolkit-gate-route.cjs');
+    // A gate session (its first message is a gate brief) is never stopped by this check.
+    try {
+      const brief = route.readTranscript(transcriptPath, { brief: true, served: false }).brief;
+      if (route.declaredGate(route.parseBrief(brief))) return { outcome: 'GATE', output: null };
+    } catch { /* an unreadable brief is caught by the scan below */ }
+    try { transcript = scanTranscript(transcriptPath, sessionId, deps.nowMs ?? Date.now()); } catch (error) { notes.push(error.note || 'this session\'s transcript could not be read, so gate launches and records were not checked'); }
+  } else {
+    notes.push('the host gave no transcript, so gate launches and records were not checked');
+  }
+  // Only a session that acted as the controller is stopped; a transcript that could not be read is
+  // reported once as a note, never a block.
+  if (transcript && !transcript.controller) return { outcome: 'NOT_CONTROLLER', output: null };
+  const hostSession = String(env.CLAUDE_CODE_HOST_SESSION_ID || '');
+  const self = CLAUDE_SESSION.test(hostSession) ? hostSession : null;
+  const cacheModule = require(path.join(SCRIPTS, 'programme-attention-cache.cjs'));
+  const cache = cacheModule.readCache(repository, deps);
+  const refreshing = startRefresh({ root, repository, cache, cacheModule, env, deps });
+  const owed = transcript ? owedList({ repository, transcript, cache, cacheModule, refreshing, self, env, deps }) : { items: [], notes: [], command: null };
+  owed.notes.unshift(...notes);
+  const file = stateFile(sessionId, deps);
+  const previous = readState(file);
+  // Entries are remembered by hash only. A shorter list (owed work done) never stops the turn again.
+  const keys = owed.items.map(item => sha(item.key).slice(0, 16)).sort();
+  const shown = new Set(Array.isArray(previous?.keys) ? previous.keys : []);
+  const noteDigest = sha(owed.notes.join('\n'));
+  const added = keys.some(key => !shown.has(key));
+  const notesChanged = owed.notes.length > 0 && previous?.notes !== noteDigest;
+  const remembered = writeState(file, { keys, notes: noteDigest });
+  // Without its memory this check would stop every later turn with the same list, so it only notes.
+  if (added && !remembered) {
+    return { outcome: 'NO_MEMORY', output: { systemMessage: `Toolkit owed check: ${owed.items.length} entries owed, but its memory file could not be saved, so the turn was not stopped. Run ${owed.command('attention')} for the findings.` } };
+  }
+  if (added) {
+    const ageMs = cache ? (deps.nowMs ?? Date.now()) - Date.parse(cache.as_of) : 0;
+    const cacheAge = ageMs > cacheModule.STALE_MS ? cacheModule.ageText(ageMs) : null;
+    return { outcome: 'BLOCK', output: { decision: 'block', reason: reasonText(owed.items, owed.notes, owed.command, cacheAge) } };
+  }
+  if (notesChanged) {
+    return { outcome: 'NOTE', output: { systemMessage: owed.notes.map(note => `Toolkit could not read everything for the owed check: ${note}.`).join('\n') } };
+  }
+  return { outcome: owed.items.length ? 'SHOWN' : 'NOTHING_OWED', output: null };
+}
+
+function main(deps = {}) {
+  try {
+    const raw = deps.stdin !== undefined ? deps.stdin : fs.readFileSync(0, 'utf8');
+    const result = check(JSON.parse(raw || '{}'), deps);
+    if (result.output) (deps.stdout || process.stdout).write(`${JSON.stringify(result.output)}\n`);
+  } catch {
+    // Unreadable input or a broken module: nothing to check against, and nothing may block.
+  }
+  return 0;
+}
+
+if (require.main === module) process.exitCode = main();
+
+module.exports = Object.freeze({ check, main, ownerStartedChat, scanTranscript, finishedSideSessions, owedList, reasonText, STATE_SCHEMA });

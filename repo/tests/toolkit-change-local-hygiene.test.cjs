@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const { controllerFiles, controllerText } = require('./support/controller-text.cjs');
 const root = path.resolve(__dirname, '..', '..');
 const read = rel => fs.readFileSync(path.join(root, rel), 'utf8');
 const LAW = '**Change-local hygiene:** in each change, check affected direct, indirect, dynamic, generated, test, documentation and external consumers. Remove superseded code, routes, exports, settings, dependencies, fallbacks and references in the same change. Keep a compatibility path only with a verified current consumer, a safety or recovery reason, an owner, a removal trigger and a focused test; never discard active or unknown recovery effects. Record brief removal and retention evidence with the normal tests. This is part of the change, not an extra gate or a whole-repository audit.';
@@ -14,18 +15,18 @@ function assertChangeLocalLaw(contents) {
 
 test('generic change-local hygiene law is in the global rules and the controller law', () => {
   assertChangeLocalLaw(read('repo/contracts/agent-rules/global-rules.md'));
-  assert.match(read('repo/CONTROLLER.md'), /Change-local hygiene law \(generic and prospective\)/);
-  assert.match(read('repo/docs/TOOLKIT-V3.md'), /Owner-approved Core hygiene amendment/);
+  assert.match(controllerText(), /Change-local hygiene law \(generic and prospective\)/);
+  assert.match(read('repo/docs/TOOLKIT-DELIVERY.md'), /every change follows the global change-local hygiene law/);
   assert.throws(() => assertChangeLocalLaw(read('repo/contracts/agent-rules/global-rules.md').replace(LAW, '')),
     'missing hygiene rule must fail');
 });
 
 test('current Claude hook cannot steer an agent to the retired direct launcher', () => {
-  // The hook delegates its refusals to the named-helper policy; neither may steer to the retired launcher.
-  const hook = read('repo/scripts/toolkit-claude-agent-hook.cjs') + read('repo/scripts/toolkit-claude-helper-policy.cjs');
+  // The hook delegates its gate-run refusals to the helper policy and the cost check; none may steer to the retired launcher.
+  const hook = read('repo/scripts/toolkit-claude-agent-hook.cjs') + read('repo/scripts/toolkit-claude-helper-policy.cjs') + read('repo/scripts/toolkit-claude-agent-route.cjs');
   assert.doesNotMatch(hook, /Use repo\/scripts\/toolkit-agent-control\.cjs launch/);
-  assert.match(hook, /allows only the toolkit-g0-helper and toolkit-g1-helper agents/);
-  const stale = hook.replace('allows only the toolkit-g0-helper and toolkit-g1-helper agents',
+  assert.match(hook, /in a gate run a helper must be cheaper than the lead/);
+  const stale = hook.replace('in a gate run a helper must be cheaper than the lead',
     'Use repo/scripts/toolkit-agent-control.cjs launch');
   assert.match(stale, /Use repo\/scripts\/toolkit-agent-control\.cjs launch/,
     'mutation demonstrates that the forbidden old steering would be detected');
@@ -52,15 +53,8 @@ const RETIRED_HELPERS = {
   "repo/scripts/source-watch-advisory-targets.cjs": [
     "optionalString"
   ],
-  "repo/scripts/toolkit-trusted-ci-repository-protection-workflow.cjs": [
-    "isSafeText",
-    "isSha"
-  ],
   "repo/scripts/toolkit-v3-helper-guard.cjs": [
     "defaultQualification"
-  ],
-  "repo/scripts/toolkit-control-plane/control-plane-kernel.cjs": [
-    "contextRootMatches"
   ]
 };
 test('removed unreferenced helpers do not return in current runtime modules', () => {
@@ -71,7 +65,7 @@ test('removed unreferenced helpers do not return in current runtime modules', ()
       assert.doesNotMatch(source, pattern, rel + ': dead helper ' + name);
     }
   }
-  assert.doesNotMatch(read('repo/docs/TOOLKIT-V3.md'), /PR #513.*is the current V3 proposal continuation/);
+  assert.doesNotMatch(read('repo/docs/TOOLKIT-DELIVERY.md'), /PR #513.*is the current V3 proposal continuation/);
 });
 
 // The Toolkit direct (`toolkit-direct`) launcher is retired (Web decision 28), and the run093
@@ -110,8 +104,8 @@ test('retired direct-launcher routes, settings and setup choices do not return t
 });
 
 test('current documentation and skills no longer teach the retired direct launcher', () => {
-  const docs = ['README.md', 'repo/docs/HOW-TO-USE.md', 'repo/docs/FOR_AI_AGENTS.md', 'repo/docs/TOOLKIT-LOCAL-BRIDGE.md', 'repo/docs/TOOLKIT-V3.md',
-    'repo/ARCHITECTURE.md', 'repo/CONTROLLER.md', 'skills/toolkit-setup/SKILL.md'];
+  const docs = ['README.md', 'repo/docs/HOW-TO-USE.md', 'repo/docs/FOR_AI_AGENTS.md', 'repo/docs/TOOLKIT-LOCAL-BRIDGE.md', 'repo/docs/TOOLKIT-DELIVERY.md',
+    'repo/ARCHITECTURE.md', ...controllerFiles(), 'skills/toolkit-setup/SKILL.md'];
   for (const rel of docs) for (const phrase of RETIRED_DOC_PHRASES) assert.doesNotMatch(read(rel), phrase, `${rel}: ${phrase}`);
   assert.match(read('skills/toolkit-setup/SKILL.md'), /`toolkit-direct`\) worker and checker topology is retired/);
   assert.match(read('repo/docs/TOOLKIT-LOCAL-BRIDGE.md'), /### Retired Toolkit Direct Launcher/);

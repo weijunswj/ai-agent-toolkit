@@ -1,14 +1,27 @@
 {
-  "schema": "toolkit.programme-binding.v1",
+  "schema": "toolkit.programme-binding.v2",
   "repository": "weijunswj/ai-agent-toolkit",
-  "parent_issue": 421,
-  "record_prefix": "INT-TK421-",
-  "writer_prefix": "INT-TK421-",
+  "governance": "enabled",
+  "min_toolkit": "3.137.0",
+  "parent_lifecycle": { "reopen_incomplete": true, "complete_when_children_closed": true },
+  "detach_finished_children": true,
+  "parents": [
+    { "issue": 421, "record_prefix": "INT-TK421-", "writer_prefix": "INT-TK421-" }
+  ],
   "store": {
     "kind": "github",
     "repository": "weijunswj/TRANSPORT-ai-agent-toolkit",
     "branch": "main",
     "path": "state/weijunswj/ai-agent-toolkit/"
   },
-  "required_checks": ["validate"]
+  "required_checks": ["validate"],
+  "dependency_updates": {
+    "auto_merge": "patch-minor",
+    "github_actions": "owner"
+  },
+  "projection": {
+    "after_section": "CURRENT",
+    "replace_section": "Programme index"
+  },
+  "task_prs": { "auto_merge": "after-gates" }
 }

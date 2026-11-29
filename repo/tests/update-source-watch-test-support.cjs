@@ -13,9 +13,10 @@ const repoRoot = path.resolve(__dirname, '..', '..');
 const helperPath = path.join(repoRoot, 'repo', 'scripts', 'update-source-watch-review-branch.sh');
 const branchName = 'source-watch/review-active-third-party-updates';
 const reportPath = 'repo/source-watch/reviews/active-third-party-updates.md';
-const bashPath = process.platform === 'win32'
-  ? ['C:\\Program Files\\Git\\bin\\bash.exe', 'C:\\Program Files\\Git\\usr\\bin\\bash.exe'].find((candidate) => fs.existsSync(candidate)) || 'bash'
-  : 'bash';
+// On Windows, Git Bash's launcher (bin\bash.exe), which puts Git's tool folders on PATH; the bare
+// usr\bin\bash.exe would not.
+const gitBashLauncher = 'C:\\Program Files\\Git\\bin\\bash.exe';
+const bashPath = process.platform === 'win32' && fs.existsSync(gitBashLauncher) ? gitBashLauncher : 'bash';
 
 function git(cwd, args, options = {}) {
   return execFileSync('git', args, {
@@ -40,20 +41,21 @@ function bashPathValue(value) {
   return `/${resolved[0].toLowerCase()}${resolved.slice(2).replace(/\\/g, '/')}`;
 }
 
-function bashSearchPath() {
-  if (process.platform !== 'win32') return process.env.PATH;
-  const result = spawnSync(bashPath, ['-lc', 'printf "%s" "$PATH"'], { encoding: 'utf8' });
-  if (result.status !== 0) throw new Error(result.stderr || 'Unable to read Git Bash PATH');
-  return result.stdout;
-}
-
-// The git the wrappers hand off to, as Git Bash itself finds it. On Windows, where.exe can return
-// C:\Program Files\Git\bin\git.exe, which cygpath maps to /bin/git.exe, a path Git Bash cannot
-// run because its /bin is usr\bin; asking bash avoids that translation.
-function realGitPath() {
+// The helper's bash gets this process's PATH, never a login shell's: Git Bash's launcher
+// (bin\bash.exe) already puts Git's own tool folders first. A login shell runs Git Bash's whole
+// profile and starts more processes on every helper run; on a busy Windows runner one ended after
+// 7.7 s with a failing status and no message.
+//
+// The git the wrappers hand off to, as Git Bash itself finds it, looked up once per test file. On
+// Windows, where.exe can return C:\Program Files\Git\bin\git.exe, which cygpath maps to /bin/git.exe,
+// a path Git Bash cannot run because its /bin is usr\bin; asking bash avoids that translation.
+function findRealGit() {
   if (process.platform === 'win32') {
-    const result = spawnSync(bashPath, ['-lc', 'command -v git'], { encoding: 'utf8' });
-    if (result.status !== 0 || !result.stdout.trim()) throw new Error(result.stderr || 'Git Bash cannot find git');
+    const result = spawnSync(bashPath, ['-c', 'command -v git'], { encoding: 'utf8', env: { PATH: process.env.PATH } });
+    if (result.status !== 0 || !result.stdout.trim()) {
+      const cause = result.error ? `, ${result.error.message}` : '';
+      throw new Error(`Git Bash cannot find git (status ${result.status}, signal ${result.signal}${cause}): ${result.stderr || 'no message'}`);
+    }
     return result.stdout.trim();
   }
   return execFileSync('which', ['git'], { encoding: 'utf8' })
@@ -61,6 +63,8 @@ function realGitPath() {
     .map((line) => line.trim())
     .find(Boolean);
 }
+const REAL_GIT = findRealGit();
+const realGitPath = () => REAL_GIT;
 
 function writeFile(filePath, content) {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -82,6 +86,8 @@ function makeFixture(t, reportText = 'review report\n') {
   git(bare, ['init', '--bare']);
   git(bare, ['config', 'receive.autogc', 'false']);
   git(bare, ['config', 'gc.auto', '0']);
+  // Mirrors the repository ruleset that blocks force-pushes on every branch.
+  git(bare, ['config', 'receive.denyNonFastForwards', 'true']);
   git(work, ['init', '--initial-branch=main']);
   configureGit(work);
   writeFile(path.join(work, 'README.md'), 'trusted main\n');
@@ -111,24 +117,31 @@ function cloneBranchSource(fixture, name) {
   return source;
 }
 
+// Creates the notification branch from trusted main. `content` may be an array, which makes one
+// report-only commit per entry, oldest first.
 function createRemoteReportBranch(fixture, content, mutate = null, options = {}) {
   const source = cloneBranchSource(fixture, 'branch-source');
   git(source, ['switch', '-c', branchName, 'origin/main']);
-  writeFile(path.join(source, reportPath), content);
-  if (mutate) mutate(source);
-  git(source, ['add', '--all']);
-  const staged = git(source, ['diff', '--cached', '--name-status']).trim();
-  if (!staged && !options.emptyCommit) {
-    throw new Error(`report fixture was not staged (${content}): ${git(source, ['status', '--short'])}`);
-  }
-  git(source, options.emptyCommit
-    ? ['commit', '--allow-empty', '-m', 'Create report-only notification branch']
-    : ['commit', '-m', 'Create report-only notification branch']);
+  const contents = Array.isArray(content) ? content : [content];
+  contents.forEach((entry, index) => {
+    const last = index === contents.length - 1;
+    writeFile(path.join(source, reportPath), entry);
+    if (last && mutate) mutate(source);
+    git(source, ['add', '--all']);
+    const staged = git(source, ['diff', '--cached', '--name-status']).trim();
+    if (!staged && !(last && options.emptyCommit)) {
+      throw new Error(`report fixture was not staged (${entry}): ${git(source, ['status', '--short'])}`);
+    }
+    git(source, last && options.emptyCommit
+      ? ['commit', '--allow-empty', '-m', 'Create report-only notification branch']
+      : ['commit', '-m', 'Create report-only notification branch']);
+  });
   if (options.executable) {
     const reportBlob = git(source, ['hash-object', '-w', reportPath]).trim();
     git(source, ['update-index', '--add', '--cacheinfo', `100755,${reportBlob},${reportPath}`]);
     git(source, ['commit', '--amend', '--no-edit']);
   }
+  if (options.extraCommit) options.extraCommit(source);
   git(source, ['push', 'origin', `HEAD:${branchName}`]);
   return gitSha(source, 'HEAD');
 }
@@ -255,6 +268,7 @@ function makeGitRaceWrapper(fixture, mode, competitorSha = '') {
   const wrapperDir = path.join(fixture.root, `wrapper-${mode}`);
   fs.mkdirSync(wrapperDir, { recursive: true });
   const counter = path.join(wrapperDir, 'counter');
+  const pushLog = path.join(wrapperDir, 'pushes.log');
   const script = `#!/usr/bin/env bash
 set -euo pipefail
 real_git="${'${SOURCE_WATCH_REAL_GIT}'}"
@@ -262,6 +276,7 @@ counter="${'${SOURCE_WATCH_COUNTER}'}"
 mode="${'${SOURCE_WATCH_RACE_MODE}'}"
 remote_git_dir="${'${SOURCE_WATCH_REMOTE_GIT_DIR}'}"
 competitor_sha="${'${SOURCE_WATCH_COMPETITOR_SHA:-}'}"
+push_log="${'${SOURCE_WATCH_PUSH_LOG}'}"
 count=0
 if [[ "${'${1:-}'}" == 'ls-remote' ]]; then
   if [[ -f "$counter" ]]; then count="$(cat "$counter")"; fi
@@ -285,8 +300,14 @@ if [[ "${'${1:-}'}" == 'ls-remote' ]]; then
     "$real_git" --git-dir "$remote_git_dir" update-ref -d "refs/heads/${'${BRANCH}'}"
   fi
 fi
-if [[ "${'${1:-}'}" == 'push' && ("$mode" == 'absent-competitor' || "$mode" == 'push-competitor') ]]; then
-  "$real_git" --git-dir "$remote_git_dir" update-ref "refs/heads/${'${BRANCH}'}" "$competitor_sha"
+if [[ "${'${1:-}'}" == 'push' ]]; then
+  # Every push is logged. The competitor moves the branch only before the first push, so a
+  # fallback that deletes and re-pushes would leave a visible trace instead of being masked.
+  printf '%s\n' "$*" >> "$push_log"
+  if [[ ("$mode" == 'absent-competitor' || "$mode" == 'push-competitor') && ! -f "$push_log.moved" ]]; then
+    : > "$push_log.moved"
+    "$real_git" --git-dir "$remote_git_dir" update-ref "refs/heads/${'${BRANCH}'}" "$competitor_sha"
+  fi
 fi
 exec "$real_git" "$@"
 `;
@@ -295,7 +316,11 @@ exec "$real_git" "$@"
   fs.chmodSync(wrapperPath, 0o755);
   return {
     wrapperDir,
+    pushes() {
+      return fs.existsSync(pushLog) ? fs.readFileSync(pushLog, 'utf8').trim().split('\n').filter(Boolean) : [];
+    },
     env: {
+      SOURCE_WATCH_PUSH_LOG: bashPathValue(pushLog),
       SOURCE_WATCH_REAL_GIT: bashPathValue(realGitPath()),
       SOURCE_WATCH_COUNTER: bashPathValue(counter),
       SOURCE_WATCH_RACE_MODE: mode,
@@ -315,7 +340,7 @@ function runHelper(fixture, options = {}) {
     cwd: fixture.work,
     encoding: 'utf8',
     env: {
-      PATH: bashSearchPath(),
+      PATH: process.env.PATH,
       SOURCE_WATCH_HELPER: bashPathValue(helperPath),
       ...(wrapper ? { SOURCE_WATCH_WRAPPER_PATH: bashPathValue(wrapper.wrapperDir) } : {}),
       BRANCH: branchName,
@@ -346,7 +371,6 @@ module.exports = Object.freeze({
   git,
   gitSha,
   bashPathValue,
-  bashSearchPath,
   realGitPath,
   writeFile,
   configureGit,

@@ -1,0 +1,274 @@
+'use strict';
+
+// The merge train finder picks ready pull requests from GitHub facts (here a --live file) and writes
+// the manifest build takes; it reads only, and every refusal names its reason.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const train = require('../scripts/toolkit-merge-train.cjs');
+const finder = require('../scripts/toolkit-merge-train-finder.cjs');
+const { fixture } = require('./support/merge-train-fixture.cjs');
+
+const sha = n => String(n).repeat(40).slice(0, 40);
+const at = minutes => new Date(Date.UTC(2026, 10, 15, 0, minutes)).toISOString();
+// Route stamps (toolkit-gate-route.cjs): the G2 one is the verdict's second line, the G1 one a body line.
+const G2_STAMP = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
+const G1_STAMP = 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER';
+const verdict = (head, { result = 'PASS', tier = 'NORMAL', who = 'OWNER', when = 1, route = G2_STAMP } = {}) => ({
+  body: `Toolkit-G2: ${result} ${head} tier=${tier}\n${route === null ? '' : `${route}\n`}---\nReport: evidence/g2.md`, author_association: who, created_at: at(when), html_url: `https://example.test/c/${head.slice(0, 4)}-${when}`,
+});
+const green = [{ id: 1, name: 'validate', status: 'completed', conclusion: 'success' }];
+const pull = (number, extra = {}) => ({
+  number, draft: false, base: { ref: 'main' }, head: { sha: sha(number) },
+  body: `Change ${number}.\n\n${G1_STAMP}\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #${number + 100}`, ...extra,
+});
+
+// A ready pull request: PASS at its head, green checks, Bump and UAT lines, no version file.
+function ready(number, extra = {}) {
+  return { pull: pull(number, extra.pull), comments: extra.comments || [verdict(sha(number))], checks: extra.checks || green, files: extra.files || ['b.txt'] };
+}
+
+function facts(f, entries, more = {}) {
+  const file = path.join(f.root, 'facts.json');
+  fs.writeFileSync(file, JSON.stringify({
+    default_branch: 'main',
+    pulls: [...entries.map(entry => entry.pull), ...(more.pulls || [])],
+    comments: Object.fromEntries(entries.map(entry => [entry.pull.number, entry.comments])),
+    checks: Object.fromEntries(entries.map(entry => [entry.pull.head.sha, entry.checks])),
+    files: Object.fromEntries(entries.map(entry => [entry.pull.number, entry.files])),
+  }));
+  return file;
+}
+
+const find = (f, live, out = path.join(f.root, 'found.json')) => ({ result: train.run(['find', '--out', out, '--live', live], f.repo, f.opts), out });
+
+test('verdicts: only an exact first line from a writer counts, and the newest for the head wins', () => {
+  const head = sha(7);
+  assert.equal(finder.verdictFor([verdict(head)], head).verdict, 'PASS');
+  assert.equal(finder.verdictFor([verdict(head, { who: 'CONTRIBUTOR' })], head), null, 'a non-writer is ignored');
+  assert.equal(finder.verdictFor([verdict(head, { who: 'NONE' })], head), null);
+  assert.equal(finder.verdictFor([{ ...verdict(head), body: `Looks good.\nToolkit-G2: PASS ${head} tier=NORMAL` }], head), null, 'not the first line');
+  assert.equal(finder.verdictFor([verdict(sha(8))], head), null, 'another head');
+  assert.equal(finder.verdictFor([verdict(head, { when: 1 }), verdict(head, { result: 'FAIL', when: 2 })], head).verdict, 'FAIL');
+  assert.equal(finder.verdictFor([verdict(head, { result: 'FAIL', when: 1 }), verdict(head, { tier: 'RISKY', when: 2 })], head).tier, 'RISKY');
+  assert.deepEqual(finder.missingChecks([{ id: 1, name: 'validate', status: 'completed', conclusion: 'success' }, { id: 2, name: 'validate', status: 'completed', conclusion: 'failure' }], ['validate']), ['validate'], 'the latest run counts');
+  assert.deepEqual(finder.packChanges('x\n## Pack changes\n\n- row-1: why\n- row-2: why\n\n## Next\n- not this'), ['- row-1: why', '- row-2: why']);
+});
+
+test('Pack changes stop at the body lines after them, so a train body never copies a member UAT, Bump or programme block', () => {
+  // A real member body shape (a G1 body on 24 November 2026): the Pack changes section runs straight
+  // into the UAT, Agent UAT, Bump and Refs lines and the programme-state block, with no heading.
+  const body = [
+    '## CHECKED', '', '- Tests pass.', '',
+    '## Pack changes', '',
+    '9 CARD rows added; one changed:', '',
+    '- `MERGE.card-agent-merge-question-task-auto-merge`: question shortened under 120 characters so the new length rule does not refuse it; what it tests is unchanged.', '',
+    'UAT: NOT_REQUIRED (nothing for the owner to run: the agent asks in its closing message instead)',
+    'Agent UAT: OWED (after merge, fresh desktop chat on the installed build: text then card refused, card first shown)', '',
+    'Bump: minor', '', 'Refs #1467', '',
+    '<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN STATE v2 toolkit=3.169.0 sha256=8bf66b9efd45 -->',
+    '<!-- programme-pr-status pr=1482 -->', '# STATUS', '', '#1467: Gate G1 ASSIGNED',
+    '<!-- AI-AGENT-TOOLKIT:programme-state:END STATE -->',
+  ].join('\r\n');
+  assert.deepEqual(finder.packChanges(body), ['9 CARD rows added; one changed:', '- `MERGE.card-agent-merge-question-task-auto-merge`: question shortened under 120 characters so the new length rule does not refuse it; what it tests is unchanged.']);
+  for (const stop of ['Route: host-verified opus-5.5/high pin=owner-claude/BUILDER', 'Tier: RISKY', 'Closes #12', '<!-- note -->']) {
+    assert.deepEqual(finder.packChanges(`## Pack changes\n\n- row-1: why\n${stop}\n- not this`), ['- row-1: why'], stop);
+  }
+});
+
+test('a verdict never lowers a tier: the risk-tier list of the changed files wins when it is higher', t => {
+  const f = fixture(t);
+  const live = facts(f, [
+    ready(1, { comments: [verdict(sha(1), { tier: 'LIGHT' })], files: ['.github/workflows/ci.yml', 'repo/scripts/toolkit-merge-hold.cjs'] }),
+    ready(2, { comments: [verdict(sha(2), { tier: 'RISKY' })], files: ['README.md'] }),
+  ]);
+  const { result, out } = find(f, live);
+  assert.equal(result.written, true);
+  const tiers = JSON.parse(fs.readFileSync(out, 'utf8')).members.map(member => [member.pr, member.tier]);
+  assert.deepEqual(tiers, [[1, 'RISKY'], [2, 'RISKY']]);
+});
+
+test('an edited verdict counts from its edit', () => {
+  const head = sha(7);
+  const passEditedLater = { ...verdict(head, { when: 1 }), updated_at: at(5) };
+  assert.equal(finder.verdictFor([passEditedLater, verdict(head, { result: 'FAIL', when: 3 })], head).verdict, 'PASS');
+  assert.equal(finder.verdictFor([verdict(head, { when: 1 }), verdict(head, { result: 'FAIL', when: 3 })], head).verdict, 'FAIL');
+});
+
+test('find writes the manifest of ready pull requests, oldest first, that build takes as it is', t => {
+  const f = fixture(t);
+  const live = facts(f, [ready(3, { pull: { body: 'Three.\n\nRoute: launcher-attested opus-5.5/high pin=owner-claude/BUILDER, self-check unavailable\nBump: minor\nUAT: OWNER_TEST_NEEDED (try it)\n\nCloses #30\n\n## Pack changes\n\n- row-9: changed' } }), ready(2, { comments: [verdict(sha(2), { tier: 'RISKY' })] })]);
+  const { result, out } = find(f, live);
+  assert.equal(result.written, true, JSON.stringify(result));
+  const manifest = JSON.parse(fs.readFileSync(out, 'utf8'));
+  assert.equal(manifest.repository, 'example/repo');
+  assert.deepEqual(manifest.members.map(member => member.pr), [2, 3]);
+  assert.deepEqual(manifest.members[0], { pr: 2, head: sha(2), g2: `https://example.test/c/${sha(2).slice(0, 4)}-1`, tier: 'RISKY', bump: 'patch', uat: 'UAT: NOT_REQUIRED (internal)', links: ['Refs #102'] });
+  assert.equal(manifest.members[0].owner_ok, undefined, 'a RISKY member keeps the owner gate');
+  assert.deepEqual([manifest.members[1].bump, manifest.members[1].uat, manifest.members[1].links, manifest.members[1].pack_changes], ['minor', 'UAT: OWNER_TEST_NEEDED (try it)', ['Closes #30'], ['- row-9: changed']]);
+  assert.deepEqual(train.checkManifest(manifest).members.length, 2, 'build accepts it');
+});
+
+test('find skips each unready pull request with its reason', t => {
+  const f = fixture(t);
+  const live = facts(f, [
+    ready(1), ready(2),
+    ready(10, { pull: { draft: true } }),
+    ready(11, { pull: { base: { ref: 'toolkit-train/one' } } }),
+    ready(12, { comments: [verdict(sha(99))] }),
+    ready(13, { comments: [verdict(sha(13), { when: 1 }), verdict(sha(13), { result: 'FAIL', when: 2 })] }),
+    ready(14, { comments: [verdict(sha(14), { who: 'CONTRIBUTOR' })] }),
+    ready(15, { checks: [{ id: 1, name: 'validate', status: 'in_progress', conclusion: null }] }),
+    ready(16, { checks: [] }),
+    ready(17, { pull: { body: 'No lines.\n\nUAT: NOT_REQUIRED (x)' } }),
+    ready(18, { pull: { body: 'Two.\n\nBump: patch\nBump: minor\nUAT: NOT_REQUIRED (x)' } }),
+    ready(19, { pull: { body: 'No UAT.\n\nBump: patch' } }),
+    ready(20, { files: ['repo/contracts/toolkit-local-bridge/version.json'] }),
+    ready(21, { pull: { body: 'Free text.\n\nBump: patch\nUAT: laptop paste check done' } }),
+  ]);
+  const { result, out } = find(f, live);
+  assert.deepEqual(result.ready, ['#1', '#2']);
+  const reasons = Object.fromEntries(result.skipped.map(line => line.split(': ').map((part, index, all) => (index ? all.slice(1).join(': ') : part)).slice(0, 2)));
+  assert.equal(reasons['#10'], 'a draft');
+  assert.match(reasons['#11'], /based on toolkit-train\/one, not main/);
+  assert.match(reasons['#12'], /no review verdict comment for its head/);
+  assert.match(reasons['#13'], /newest verdict .* is FAIL/);
+  assert.match(reasons['#14'], /no review verdict comment/);
+  assert.match(reasons['#15'], /required checks not green: validate/);
+  assert.match(reasons['#16'], /required checks not green: validate/);
+  assert.match(reasons['#17'], /exactly one Bump: line \(has 0\)/);
+  assert.match(reasons['#18'], /exactly one Bump: line \(has 2\)/);
+  assert.match(reasons['#19'], /^no UAT: line the auto-merge check accepts \(missing\)$/);
+  assert.match(reasons['#21'], /^no UAT: line the auto-merge check accepts \(invalid: the verdict must be NOT_REQUIRED, OWNER_TEST_NEEDED or PASSED, in capitals\)$/);
+  assert.match(reasons['#20'], /carries its own version bump/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')).members.map(member => member.pr), [1, 2]);
+});
+
+// An open train pull request: its body holds the member table, as `body` writes it.
+const trainBody = (...members) => `## Merge train\n\n| Member | Reviewed head | Tier | Bump | Review |\n|---|---|---|---|---|\n${members.map(n => `| #${n} | \`${sha(n)}\` | NORMAL | patch | x |\n`).join('')}`;
+const openTrain = (number, branch, base, ...members) => ({ number, draft: false, base: { ref: base }, head: { sha: sha(number), ref: branch, repo: { full_name: 'example/repo' } }, body: trainBody(...members) });
+
+test('find leaves out pull requests an open train holds, stacks the rest onto it, caps at six and writes nothing for one alone', t => {
+  const f = fixture(t);
+  let live = facts(f, [1, 2, 3, 4, 5, 6, 7, 8, 9].map(n => ready(n)), { pulls: [openTrain(50, 'toolkit/train-50', 'main', 1, 2)] });
+  let { result, out } = find(f, live);
+  assert.deepEqual(result.ready, ['#3', '#4', '#5', '#6', '#7', '#8']);
+  assert.ok(result.skipped.includes('#1: already on an open train'), result.skipped.join('\n'));
+  // The 23 November miss: three trains built on main beside an open one. find now stacks onto it.
+  const manifest = JSON.parse(fs.readFileSync(out, 'utf8'));
+  assert.deepEqual(manifest.onto, { pr: 50, branch: 'toolkit/train-50', head: sha(50) });
+  assert.deepEqual(result.onto, manifest.onto);
+  assert.equal(manifest.members.length, 6);
+  // Main's checks are done (none listed), so train #50 is closed to joiners: the next train starts behind it.
+  assert.deepEqual(result.next, ['train #50 closed to joiners (main\'s required checks are done) and lands next: this starts the next train behind it', `stack #3, #4, #5, #6, #7, #8 onto train #50 (toolkit/train-50 at ${sha(50).slice(0, 12)}): fetch it, then build takes onto from this manifest`, 'board the next train with #9']);
+  assert.equal(train.checkManifest(manifest).onto.pr, 50, 'build accepts it');
+
+  // One ready pull request with an open train stacks too: one bump and one owner ask, not two.
+  live = facts(f, [ready(3)], { pulls: [openTrain(50, 'toolkit/train-50', 'main', 1, 2)] });
+  const one = path.join(f.root, 'one.json');
+  ({ result } = find(f, live, one));
+  assert.equal(result.written, true, JSON.stringify(result));
+  assert.deepEqual(JSON.parse(fs.readFileSync(one, 'utf8')).members.map(member => member.pr), [3]);
+  assert.equal(JSON.parse(fs.readFileSync(one, 'utf8')).onto.pr, 50);
+
+  live = facts(f, [ready(4), ready(5, { checks: [] })]);
+  const lone = path.join(f.root, 'lone.json');
+  ({ result } = find(f, live, lone));
+  assert.deepEqual([result.written, result.ready, result.next], [false, ['#4'], ['merge #4 alone: one ready pull request makes no train while nothing is landing']]);
+  assert.equal(fs.existsSync(lone), false);
+  assert.equal(result.onto, undefined);
+});
+
+test('find stacks onto the end of a train chain, and onto the newest when two chains are open', t => {
+  const f = fixture(t);
+  // #51 is stacked on #50 (its pull request targets #50's branch): it waits behind #50, so it is the
+  // last train in the queue and new members join it.
+  let live = facts(f, [ready(3), ready(4)], { pulls: [openTrain(50, 'toolkit/train-50', 'main', 1), openTrain(51, 'toolkit/train-51', 'toolkit/train-50', 2)] });
+  let { result, out } = find(f, live);
+  assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')).join, { pr: 51, branch: 'toolkit/train-51', head: sha(51) });
+  assert.equal(result.next.length, 1, result.next.join('\n'));
+  // Two trains built on main side by side: stack onto the newest and name the other.
+  live = facts(f, [ready(3), ready(4)], { pulls: [openTrain(50, 'toolkit/train-50', 'main', 1), openTrain(52, 'toolkit/train-52', 'main', 2)] });
+  ({ result, out } = find(f, live));
+  assert.equal(JSON.parse(fs.readFileSync(out, 'utf8')).onto.pr, 52);
+  assert.ok(result.next.includes('#50 is also open on a chain of its own: this train stacks onto the newest, #52'), result.next.join('\n'));
+  // Only a train pull request from this repository counts: a fork's body with the member table
+  // (this repository is public) neither takes onto nor holds a member back.
+  const fork = { ...openTrain(60, 'toolkit/train-60', 'main', 3), head: { sha: sha(60), ref: 'toolkit/train-60', repo: { full_name: 'someone/fork' } } };
+  const gone = { ...openTrain(61, 'toolkit/train-61', 'main', 4), head: { sha: sha(61), ref: 'toolkit/train-61', repo: null } };
+  live = facts(f, [ready(3), ready(4)], { pulls: [fork, gone] });
+  ({ result, out } = find(f, live));
+  assert.deepEqual([result.ready, JSON.parse(fs.readFileSync(out, 'utf8')).onto], [['#3', '#4'], undefined]);
+  assert.deepEqual(finder.openTrains([fork, gone, openTrain(50, 'a', 'main', 1)], 'Example/Repo').map(entry => entry.pr), [50], 'owner/name compares without case');
+  // A train with no readable head branch cannot be stacked onto: find says so instead of guessing.
+  live = facts(f, [ready(3), ready(4)], { pulls: [{ ...openTrain(50, 'toolkit/train-50', 'main', 1), head: { sha: sha(50), repo: { full_name: 'example/repo' } } }] });
+  assert.throws(() => find(f, live), /open train #50 has no readable head branch and SHA/);
+  assert.deepEqual(finder.stackedOn(finder.openTrains([openTrain(50, 'a', 'main', 1), openTrain(51, 'b', 'a', 2), openTrain(52, 'c', 'b', 3), openTrain(53, 'd', 'main', 4)], 'example/repo'), 'a').map(entry => entry.pr), [51, 52]);
+});
+
+test('find --pr judges only the named pull requests and writes the ready ones, so a train holds the owner-approved members', t => {
+  const f = fixture(t);
+  // The 24 November miss: seven ready, the owner approved the newest four, find wrote the oldest six.
+  let live = facts(f, [1, 2, 3, 4, 5, 6, 7].map(n => ready(n)));
+  let out = path.join(f.root, 'named.json');
+  let result = train.run(['find', '--out', out, '--live', live, '--pr', '7,5,4,6'], f.repo, f.opts);
+  assert.equal(result.written, true, JSON.stringify(result));
+  assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')).members.map(member => member.pr), [4, 5, 6, 7]);
+  assert.deepEqual([result.ready, result.skipped], [['#4', '#5', '#6', '#7'], []], 'unnamed pull requests are not judged or listed');
+  // A named pull request that is not ready, or not open, is reported with its reason and left out.
+  live = facts(f, [ready(1), ready(2), ready(3, { checks: [] })]);
+  out = path.join(f.root, 'named-2.json');
+  result = train.run(['find', '--out', out, '--live', live, '--pr', '2,3,9,1'], f.repo, f.opts);
+  assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')).members.map(member => member.pr), [1, 2]);
+  assert.deepEqual(result.skipped, ['#3: required checks not green: validate', '#9: not an open pull request here']);
+  // Named past the cap: the first six board, the rest go to the next train.
+  live = facts(f, [1, 2, 3, 4, 5, 6, 7, 8].map(n => ready(n)));
+  result = train.run(['find', '--out', path.join(f.root, 'named-3.json'), '--live', live, '--pr', '1,2,3,4,5,6,7,8'], f.repo, f.opts);
+  assert.deepEqual(result.next, ['board the next train with #7, #8']);
+  for (const bad of ['', '7,,5', 'x', '7,7', '0']) {
+    assert.throws(() => train.run(['find', '--out', out, '--live', live, '--pr', bad], f.repo, f.opts), /--pr for find takes pull request numbers separated by commas, each once/, JSON.stringify(bad));
+  }
+});
+
+test('find refuses where trains are off, like build', t => {
+  const f = fixture(t);
+  f.governed({ merge_train: 'off' });
+  assert.throws(() => find(f, facts(f, [ready(1), ready(2)])), /merge trains are off here \(repository-off\)/);
+  const cli = f.cli('find', '--out', path.join(f.root, 'x.json'), '--live', facts(f, [ready(1), ready(2)]));
+  assert.equal(cli.status, 1);
+});
+
+test('route stamps: an off-pin stamp never boards, and a RISKY pull request needs both stamps verified or attested', t => {
+  const f = fixture(t);
+  const bodyWith = (number, stamp) => `Change ${number}.\n\n${stamp === null ? '' : `${stamp}\n`}Bump: patch\nUAT: NOT_REQUIRED (internal)`;
+  const live = facts(f, [
+    ready(1), ready(2, { comments: [verdict(sha(2), { tier: 'RISKY' })] }),
+    // The 15 November miss: a G2 at medium effort against the xhigh pin.
+    ready(3, { comments: [verdict(sha(3), { route: 'Route: host-verified opus-5.5/medium pin=owner-claude/opus' })] }),
+    ready(4, { pull: { body: bodyWith(4, 'Route: host-verified opus-5.5/xhigh pin=owner-claude/BUILDER') } }),
+    ready(5, { comments: [verdict(sha(5), { route: 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER' })] }),
+    ready(6, { comments: [verdict(sha(6), { tier: 'RISKY', route: 'Route: UNVERIFIED' })] }),
+    ready(7, { comments: [verdict(sha(7), { tier: 'RISKY', route: null })] }),
+    ready(8, { comments: [verdict(sha(8), { tier: 'RISKY' })], pull: { body: bodyWith(8, null) } }),
+    ready(9, { comments: [verdict(sha(9), { route: 'Route: UNVERIFIED' })], pull: { body: bodyWith(9, null) } }),
+    ready(10, { pull: { body: bodyWith(10, `${G1_STAMP}\nRoute: UNVERIFIED`) } }),
+    // A retired owner override stamp is off the pin, so a non-registry model never boards, NORMAL or RISKY.
+    ready(11, { comments: [verdict(sha(11), { tier: 'RISKY' })], pull: { body: bodyWith(11, 'Route: host-verified deepseek-v4/high pin=owner-claude/BUILDER override=rec-990') } }),
+    ready(13, { pull: { body: bodyWith(13, 'Route: host-verified deepseek-v4/high pin=owner-claude/BUILDER override=cmsg_FAKE123') } }),
+    ready(12, { comments: [verdict(sha(12), { route: 'Route: host-verified opus-5.5/xhigh' })] }),
+  ]);
+  const { result } = find(f, live);
+  assert.deepEqual(result.ready, ['#1', '#2', '#9', '#12']);
+  const reasons = Object.fromEntries(result.skipped.map(line => [line.split(':')[0], line.slice(line.indexOf(': ') + 2)]));
+  assert.match(reasons['#3'], /G2 route stamp is off the stack-registry pin: Route: host-verified opus-5.5\/medium/);
+  assert.match(reasons['#4'], /G1 route stamp is off the stack-registry pin/);
+  assert.match(reasons['#5'], /G2 route stamp is off the stack-registry pin/, 'a builder pin does not stand in for the reviewer');
+  assert.match(reasons['#6'], /RISKY pull request needs a verified or launcher-attested G2 route stamp \(unverified\)/);
+  assert.match(reasons['#7'], /RISKY pull request needs a verified or launcher-attested G2 route stamp \(missing\)/);
+  assert.match(reasons['#8'], /RISKY pull request needs a verified or launcher-attested G1 route stamp \(missing\)/);
+  assert.match(reasons['#10'], /2 route stamp lines/);
+  assert.match(reasons['#11'], /G1 route stamp is off the stack-registry pin: .*override=rec-990/);
+  assert.match(reasons['#13'], /G1 route stamp is off the stack-registry pin: .*override=cmsg_FAKE123/);
+  assert.equal(finder.verdictFor([verdict(sha(1))], sha(1)).route, G2_STAMP);
+});

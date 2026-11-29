@@ -45,7 +45,10 @@ test('Claude managed stale refresh captures write JSON and emits only the saniti
   assert.match(result.stdout, /Claude native plugin verification: current source identity was not established; approved refresh is required\./);
   assert.match(result.stdout, /Claude plugin manifest path: <managed-toolkit-checkout>/);
   assert.match(result.stdout, /Claude plugin status: installed this run/);
-  assert.match(result.stdout, /Claude plugin updated this run: yes/);
+  // Setup names both Claude copies and never says it updated the Claude app.
+  assert.match(result.stdout, /^Claude Code in a terminal: \d+\.\d+\.\d+ \(runs from this PC's Toolkit folder\)$/m);
+  assert.match(result.stdout, /^Claude app: no claude\.ai copy found on this PC$/m);
+  assert.doesNotMatch(result.stdout, /Claude plugin updated this run/);
   assert.equal(fs.existsSync(path.join(fixture.setupRepo, 'CLAUDE_PLUGIN_REFRESHED')), true);
   assertPrivateHelperOutputAbsent(result, fixture);
 });
@@ -66,6 +69,8 @@ test('Codex managed stale refresh captures write JSON and emits only the sanitiz
   assert.match(result.stdout, /Codex plugin cache path: <Codex Toolkit cache>/);
   assert.match(result.stdout, /Codex plugin status: refreshed/);
   assert.match(result.stdout, /Codex plugin updated this run: yes/);
+  // An open Codex session keeps the old plugin folder's skill paths, so setup ends by saying so.
+  assert.match(result.stdout, /\n## Start a new session\nStart a new session in Codex, and close sessions opened before this run: this run changed Toolkit skill files or rules, and open sessions keep using the old ones\.\n$/);
   assert.equal(fs.existsSync(path.join(fixture.setupRepo, 'CODEX_PLUGIN_REFRESHED')), true);
   assertPrivateHelperOutputAbsent(result, fixture);
 });

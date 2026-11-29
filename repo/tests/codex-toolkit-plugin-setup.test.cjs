@@ -10,6 +10,7 @@ const test = require('node:test');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const setup = require('../scripts/setup-codex-toolkit-plugin.cjs');
+const { controllerFiles } = require('./support/controller-text.cjs');
 
 function tmpRoot() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'codex-toolkit-plugin-'));
@@ -28,11 +29,11 @@ function writeJson(filePath, value) {
   fs.writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
 }
 
-function copyPath(sourcePath, targetPath) {
+function copyPath(sourcePath, targetPath, { materialiseSkills = false } = {}) {
   if (!fs.existsSync(sourcePath)) return;
   const stat = fs.statSync(sourcePath);
   if (stat.isDirectory()) {
-    if (path.basename(sourcePath) === 'skills') {
+    if (path.basename(sourcePath) === 'skills' && !materialiseSkills) {
       try {
         fs.mkdirSync(path.dirname(targetPath), { recursive: true });
         fs.symlinkSync(sourcePath, targetPath, process.platform === 'win32' ? 'junction' : 'dir');
@@ -48,19 +49,19 @@ function copyPath(sourcePath, targetPath) {
   }
 }
 
-function copyPackageFingerprint(sourceRoot, cacheRoot) {
+function copyPackageFingerprint(sourceRoot, cacheRoot, options = {}) {
   for (const relPath of setup.CACHE_FINGERPRINT_PATHS) {
     copyPath(path.join(sourceRoot, ...relPath.split('/')), path.join(cacheRoot, ...relPath.split('/')));
   }
   for (const relDir of setup.CACHE_FINGERPRINT_DIRS) {
-    copyPath(path.join(sourceRoot, ...relDir.split('/')), path.join(cacheRoot, ...relDir.split('/')));
+    copyPath(path.join(sourceRoot, ...relDir.split('/')), path.join(cacheRoot, ...relDir.split('/')), options);
   }
 }
 
 function writeInstalledCache(codexHome, options = {}) {
   const version = options.version || setup.EXPECTED_TOOLKIT_VERSION;
   const root = path.join(codexHome, 'plugins', 'cache', 'ai-agent-toolkit-local', 'ai-agent-toolkit', version);
-  copyPackageFingerprint(repoRoot, root);
+  copyPackageFingerprint(repoRoot, root, { materialiseSkills: options.readableBundle === true });
   if (process.platform === 'win32') setup.prepareInstalledSessionStart(root);
   if (version !== setup.EXPECTED_TOOLKIT_VERSION) {
     const manifestPath = path.join(root, '.codex-plugin', 'plugin.json');
@@ -99,6 +100,17 @@ function writeCodexConfig(codexHome, options = {}) {
   }
   if (options.trustedHook !== false) {
     lines.push('[trusted_hooks]', `${JSON.stringify(trustedHookPath)} = true`, '');
+  }
+  // Codex's own record of each Toolkit hook: 'on' or 'off' for every hook in the plugin's hooks file.
+  if (options.hookStates) {
+    const contentHash = require('../scripts/toolkit-codex-install-state.cjs').pluginBundleFingerprint(path.join(codexHome, 'plugins/cache/ai-agent-toolkit-local/ai-agent-toolkit', options.version || setup.EXPECTED_TOOLKIT_VERSION));
+    const hooks = JSON.parse(fs.readFileSync(path.join(repoRoot, '.codex-plugin', 'hooks', 'hooks.json'), 'utf8')).hooks;
+    for (const [event, groups] of Object.entries(hooks)) {
+      groups.forEach((group, groupIndex) => group.hooks.forEach((_hook, hookIndex) => {
+        const key = `ai-agent-toolkit@ai-agent-toolkit-local:.codex-plugin/hooks/hooks.json:${event.replace(/([a-z])([A-Z])/g, '$1_$2').toLowerCase()}:${groupIndex}:${hookIndex}`;
+        lines.push(`[hooks.state.${JSON.stringify(key)}]`, `trusted_hash = "sha256:${'a'.repeat(64)}"`, `trusted_content_hash = "${contentHash}"`, `enabled = ${options.hookStates === 'on'}`, '');
+      }));
+    }
   }
   fs.mkdirSync(codexHome, { recursive: true });
   fs.writeFileSync(path.join(codexHome, 'config.toml'), `${lines.join('\n')}\n`, 'utf8');
@@ -459,9 +471,15 @@ function runSetupWrite(codexHome, fakeCodexPath, options = {}) {
       CODEX_TOOLKIT_CODEX_PLUGIN_ADD_POLL_MS: '50'
     },
     encoding: 'utf8',
-    timeout: options.timeout || 10000,
+    // Slow Windows runners have needed more than 10 s here; a kill leaves status null, so allow a minute.
+    timeout: options.timeout || 60000,
     windowsHide: true
   });
+}
+
+// The whole result for an assertion message, so a killed or failed spawn is diagnosable.
+function describeRun(result) {
+  return `status=${result.status} signal=${result.signal} error=${result.error ? result.error.message : 'none'}\n${result.stdout}\n${result.stderr}`;
 }
 
 function runSetupVerify(codexHome, fakeCodexPath, extraEnv = {}) {
@@ -510,6 +528,22 @@ test('Codex SessionStart verifier rejects the old direct bridge command and inco
   assert.match(errors, /startup, resume, clear, and compact/);
   assert.match(errors, /exact portable Toolkit launcher shape/);
   assert.match(errors, /must not call toolkit-local-bridge\.cjs directly/);
+});
+
+test('installed cache freshness covers every controller page the core lists', () => {
+  const cache = path.join(tmpRoot(), 'codex-cache');
+  copyPackageFingerprint(repoRoot, cache);
+  if (process.platform === 'win32') setup.prepareInstalledSessionStart(cache);
+  assert.deepEqual(setup.verifyInstalledCacheFreshness(cache, repoRoot), []);
+  for (const rel of controllerFiles(repoRoot)) {
+    const file = path.join(cache, ...rel.split('/'));
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${fs.readFileSync(path.join(repoRoot, ...rel.split('/')), 'utf8')} `);
+    const errors = setup.verifyInstalledCacheFreshness(cache, repoRoot);
+    assert.ok(errors.some((error) => error.endsWith(`installed plugin cache is stale for repo file: ${rel}`)), `${rel}: ${errors.join('; ')}`);
+    fs.copyFileSync(path.join(repoRoot, ...rel.split('/')), file);
+  }
+  assert.deepEqual(setup.verifyInstalledCacheFreshness(cache, repoRoot), []);
 });
 
 test('Windows SessionStart preparation installs strict launcher metadata without touching Claude cache', { skip: process.platform !== 'win32' }, () => {
@@ -621,10 +655,8 @@ test('Windows hooks freshness rejects every non-command cache difference after l
   setup.prepareInstalledSessionStart(codexCache);
   const hooksPath = path.join(codexCache, '.codex-plugin', 'hooks', 'hooks.json');
   const hooks = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
-  hooks.hooks.PostToolUse = [{
-    matcher: 'Bash',
-    hooks: [{ type: 'command', command: 'stale-command' }]
-  }];
+  // A difference the hook checks do not cover: only the cache comparison can catch it.
+  hooks.hooks.PostToolUse[0].matcher = 'Bash';
   writeJson(hooksPath, hooks);
 
   const errors = setup.verifyInstalledCacheFreshness(codexCache, repoRoot).join('\n');
@@ -641,8 +673,8 @@ test('installed hooks keep the portable command and add commandWindows to both h
   const helper = installed.hooks.PreToolUse[0].hooks[0];
   assert.equal(session.command, setup.sourceSessionStartCommand());
   assert.equal(helper.command, setup.sourceHelperHookCommand());
-  assert.equal(session.commandWindows, `${powershellPath} -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "\${PLUGIN_ROOT}/repo/scripts/toolkit-codex-session-start.ps1"`);
-  assert.equal(helper.commandWindows, `${powershellPath} -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "\${PLUGIN_ROOT}/repo/scripts/toolkit-codex-helper-hook.ps1"`);
+  assert.equal(session.commandWindows, `${powershellPath} -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "\${PLUGIN_ROOT}/repo/scripts/toolkit-codex-session-start.ps1" ; exit $LASTEXITCODE`);
+  assert.equal(helper.commandWindows, `${powershellPath} -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "\${PLUGIN_ROOT}/repo/scripts/toolkit-codex-helper-hook.ps1" ; exit $LASTEXITCODE`);
   const source = JSON.parse(fs.readFileSync(path.join(repoRoot, '.codex-plugin', 'hooks', 'hooks.json'), 'utf8'));
   assert.equal(JSON.stringify(source).includes('commandWindows'), false);
   assert.equal(setup.CACHE_FINGERPRINT_PATHS.includes(setup.HELPER_HOOK_POWERSHELL_REL_PATH), true);
@@ -805,7 +837,9 @@ test('Codex Toolkit plugin setup verifier rejects install-time auth policy from 
 
 test('Codex Toolkit verifier falls back to config and cache when CLI list omits installed plugin', () => {
   const codexHome = tmpRoot();
-  const cacheRoot = writeInstalledCache(codexHome);
+  // A readable bundle is required to distinguish unreviewed hooks from an unverified install.
+  // Other fixture cases keep the fast skills link; this one exercises the real bundle fingerprint.
+  const cacheRoot = writeInstalledCache(codexHome, { readableBundle: true });
   writeCodexConfig(codexHome, { trustedHook: true });
 
   const state = setup.evaluateCodexToolkitPluginState({ installed: [], available: [] }, {
@@ -816,9 +850,10 @@ test('Codex Toolkit verifier falls back to config and cache when CLI list omits 
 
   assert.equal(state.ok, true);
   assert.equal(state.verificationMethod, 'config-cache-fallback');
-  assert.equal(state.hookTrustStatus, 'verification-unavailable');
-  assert.match(state.hookTrustMessage, /Open `\/hooks` in Codex/);
-  assert.match(state.hookTrustMessage, /review and trust the current Toolkit `SessionStart` hook/);
+  // No [hooks.state] entry yet: every hook is not reviewed and is named, or Codex skips the ones never turned on.
+  assert.equal(state.hookTrustStatus, 'not-reviewed');
+  assert.equal(state.hookTrustMessage, 'Open `/hooks` in Codex and turn on: Session start updates, Prompt check, Shell and agent check, File edit check, Checkpoint after tool use, Checkpoint at stop. Codex skips a Toolkit hook that is off or not reviewed.');
+  assert.equal(state.hookExecutionStatus, 'skipped: Session start updates, Prompt check, Shell and agent check, File edit check, Checkpoint after tool use, Checkpoint at stop');
   assert.equal(state.installed.enabled, true);
   assert.equal(path.resolve(state.installed.source.path), path.resolve(repoRoot));
   assert.equal(path.resolve(state.cacheRoot), path.resolve(cacheRoot));
@@ -879,22 +914,43 @@ test('Codex Toolkit fallback accepts a verbatim-prefixed marketplace source for 
   assert.deepEqual(state.errors, []);
 });
 
-test('Codex Toolkit fallback does not infer hook trust from config text', () => {
-  const codexHome = tmpRoot();
-  writeInstalledCache(codexHome);
-  writeCodexConfig(codexHome, { trustedHook: false });
-
-  const state = setup.evaluateCodexToolkitPluginState({ installed: [], available: [] }, {
-    codexHome,
-    repoRoot,
-    allowConfigCacheFallback: true
-  });
-
-  assert.equal(state.ok, true);
-  assert.equal(state.verificationMethod, 'config-cache-fallback');
-  assert.equal(state.hookTrustStatus, 'verification-unavailable');
-  assert.match(state.hookTrustMessage, /Open `\/hooks` in Codex/);
-  assert.match(state.hookTrustMessage, /verification (?:is )?unavailable/i);
+test('Codex Toolkit hook state comes from Codex approval and the installed bundle', () => {
+  const evaluate = (options) => {
+    const codexHome = tmpRoot();
+    const cacheRoot = writeInstalledCache(codexHome);
+    // Most setup fixtures link skills for speed. Codex bundle approval rejects links, so this
+    // approval fixture needs the real files, just as a native plugin installation does.
+    const skills = path.join(cacheRoot, 'skills');
+    if (fs.lstatSync(skills).isSymbolicLink()) {
+      if (process.platform === 'win32') fs.rmdirSync(skills); else fs.unlinkSync(skills);
+      fs.cpSync(path.join(repoRoot, 'skills'), skills, { recursive: true });
+    }
+    writeCodexConfig(codexHome, options);
+    if (options.changed) fs.writeFileSync(path.join(codexHome, 'plugins/cache/ai-agent-toolkit-local/ai-agent-toolkit', setup.EXPECTED_TOOLKIT_VERSION, 'updated.txt'), 'updated');
+    if (options.unverified) {
+      const file = path.join(codexHome, 'config.toml');
+      fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/^trusted_content_hash.*\n/gm, ''));
+    }
+    const before = fs.readFileSync(path.join(codexHome, 'config.toml'));
+    const state = setup.evaluateCodexToolkitPluginState({ installed: [], available: [] }, { codexHome, repoRoot, allowConfigCacheFallback: true });
+    assert.ok(fs.readFileSync(path.join(codexHome, 'config.toml')).equals(before), 'hooks.state is never edited');
+    return state;
+  };
+  // Other config text never counts as trust.
+  assert.equal(evaluate({ trustedHook: true }).hookTrustStatus, 'not-reviewed');
+  const on = evaluate({ trustedHook: false, hookStates: 'on' });
+  assert.equal(on.ok, true);
+  assert.deepEqual([on.hookTrustStatus, on.hookTrustMessage, on.hookExecutionStatus], ['on', 'All 6 Toolkit hooks are on in Codex.', 'running']);
+  const off = evaluate({ trustedHook: false, hookStates: 'off' });
+  assert.equal(off.hookTrustStatus, 'off');
+  assert.match(off.hookTrustMessage, /^Open `\/hooks` in Codex and turn on: Session start updates, Prompt check/);
+  const changed = evaluate({ hookStates: 'on', changed: true });
+  assert.equal(changed.hookTrustStatus, 'changed');
+  assert.match(changed.hookTrustMessage, /review and approve/);
+  assert.equal(changed.hookExecutionStatus, 'skipped: plugin contents changed');
+  const unverified = evaluate({ hookStates: 'on', unverified: true });
+  assert.equal(unverified.hookTrustStatus, 'unverified');
+  assert.equal(unverified.hookExecutionStatus, 'unknown');
 });
 
 test('Codex Toolkit verification route reports bare Windows alias access denied with remediation', { skip: process.platform !== 'win32' }, async () => {
@@ -931,9 +987,11 @@ test('Codex Toolkit Windows alias detection helper recognizes Access denied fall
   assert.equal(setup.isWindowsAppsAliasAccessDenied(candidate, 'some other error'), false);
 });
 
-test('Codex Toolkit verify-only human output keeps trust verification unavailable without config inference', () => {
+test('Codex Toolkit verify-only human output reports the hook state Codex recorded', () => {
   const codexHome = tmpRoot();
-  writeInstalledCache(codexHome);
+  // A readable bundle is required to distinguish unreviewed hooks from an unverified install.
+  // Other fixture cases keep the fast skills link; this one exercises the real bundle fingerprint.
+  writeInstalledCache(codexHome, { readableBundle: true });
   writeCodexConfig(codexHome);
   const fakeCodex = writeFakeHangingCodex(codexHome);
 
@@ -941,16 +999,14 @@ test('Codex Toolkit verify-only human output keeps trust verification unavailabl
 
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
   assert.match(result.stdout, /verified by config\/cache fallback/i);
-  assert.match(result.stdout, /Hook trust status: verification-unavailable/);
-  assert.match(result.stdout, /Hook execution status: verification unavailable; open `\/hooks` in Codex/);
+  assert.match(result.stdout, /Hook trust status: not-reviewed/);
+  assert.match(result.stdout, /Hook execution status: skipped: Session start updates, Prompt check, Shell and agent check, File edit check, Checkpoint after tool use, Checkpoint at stop/);
   assert.match(result.stdout, /\*\*Next Steps:\*\*/);
   assert.match(result.stdout, /Verify the enabled Toolkit `SessionStart` hook belongs to the installed `ai-agent-toolkit` plugin/);
   assert.match(result.stdout, /installed plugin-cache copy/);
   assert.match(result.stdout, /not the managed Git checkout/);
   assert.doesNotMatch(result.stdout, /Review and trust.*only if it runs:/);
-  assert.match(result.stdout, /Hook trust verification is unavailable from supported non-interactive Codex inspection/i);
-  assert.match(result.stdout, /Open `\/hooks` in Codex/i);
-  assert.match(result.stdout, /review and trust the current Toolkit `SessionStart` hook/i);
+  assert.match(result.stdout, /Open `\/hooks` in Codex and turn on: Session start updates, Prompt check, Shell and agent check, File edit check, Checkpoint after tool use, Checkpoint at stop\./);
   assert.match(result.stdout, /applies to Codex only/i);
   assert.match(result.stdout, /Claude Code does not need Codex hook approval/i);
   assert.match(result.stdout, /Codex must not install or update Claude Code/i);
@@ -970,8 +1026,9 @@ test('Codex Toolkit isolated CODEX_HOME smoke command is documented', () => {
   assert.match(bridgeDoc, /SessionStart/);
   assert.match(bridgeDoc, /Real Codex Host UAT/i);
   assert.match(bridgeDoc, /list the branches/i);
-  assert.match(bridgeDoc, /proceed without Toolkit repo-local rules/i);
-  assert.match(bridgeDoc, /alter a managed block/i);
+  assert.match(bridgeDoc, /lists the branches without asking about repository rules/i);
+  assert.match(bridgeDoc, /session start shows one leftover note for it/i);
+  assert.doesNotMatch(bridgeDoc, /proceed without Toolkit repo-local rules/i);
 });
 
 test('Codex Toolkit --write succeeds when plugin add installs then times out', () => {
@@ -1026,20 +1083,21 @@ test('Codex cache fingerprints include every new installed setup dependency and 
 test('Codex Toolkit --write human output reports the changed hook with JSON-aligned pending review state', () => {
   const jsonHome = tmpRoot();
   const jsonResult = runSetupWrite(jsonHome, writeFakeHangingCodex(jsonHome));
-  assert.equal(jsonResult.status, 0, `${jsonResult.stdout}\n${jsonResult.stderr}`);
+  assert.equal(jsonResult.status, 0, describeRun(jsonResult));
   const summary = JSON.parse(jsonResult.stdout);
 
   const humanHome = tmpRoot();
   const humanResult = runSetupWrite(humanHome, writeFakeHangingCodex(humanHome), { json: false });
 
-  assert.equal(humanResult.status, 0, `${humanResult.stdout}\n${humanResult.stderr}`);
+  assert.equal(humanResult.status, 0, describeRun(humanResult));
   assert.equal(summary.hook_trust_status, 'pending-review');
   assert.equal(summary.hook_execution_status, 'skipped until the current hook is reviewed and trusted');
   assert.match(humanResult.stdout, new RegExp(`Hook trust status: ${summary.hook_trust_status}`));
   assert.match(humanResult.stdout, new RegExp(`Hook execution status: ${summary.hook_execution_status}`));
   assert.match(humanResult.stdout, /Open `\/hooks` in Codex/);
-  assert.match(humanResult.stdout, /exact current Toolkit `SessionStart` hook must be reviewed and trusted/);
-  assert.match(humanResult.stdout, /Codex skips the hook until it is trusted/);
+  assert.match(humanResult.stdout, /exact current Toolkit hooks changed and are pending review/);
+  assert.match(humanResult.stdout, /review and trust the current Toolkit hooks \(`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse` and `Stop`\)/);
+  assert.match(humanResult.stdout, /Codex skips each hook until it is trusted/);
   assert.doesNotMatch(humanResult.stdout, /Hook trust status: verification-unavailable/);
 });
 

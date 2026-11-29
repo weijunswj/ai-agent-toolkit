@@ -1,0 +1,5 @@
+{
+  "schema": "toolkit-plain-references-baseline/v1",
+  "description": "References that were already in user-facing docs, skills and AI-facing instructions when repo/scripts/check-plain-references.cjs was added. Each is allowed up to its count until it is rewritten in plain English; new ones fail. This list only shrinks: rewrite an entry, then run the check with --prune-baseline. Never add entries.",
+  "allowed": []
+}

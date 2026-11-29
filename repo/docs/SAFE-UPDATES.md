@@ -17,8 +17,8 @@ Current scheduled notification flow:
 5. Query the GitHub API for the latest commit at the locked source ref.
 6. Read `repo/source-watch/advisory-targets.json` for separate advisory targets that are not yet normal SOURCE-LOCK-tracked source dependencies.
 7. Report advisory targets only when they are actionable: a reviewed-through cursor or compatibility baseline differs, a baseline is missing, or the target is explicitly marked `pending_action`.
-8. If no active third-party source changed and no advisory target is actionable, write a short summary and do not open a PR.
-9. If review is needed, write `repo/source-watch/reviews/active-third-party-updates.md` on the stable `source-watch/review-active-third-party-updates` branch and open or update `[source-watch] Review active source-watch updates`.
+8. If no active third-party source changed and no advisory target is actionable, write a short summary and do not open a PR. If the one notification PR the workflow opened is still open, close it unmerged with a short comment. The branch is kept, and a PR that anyone else opened is left alone.
+9. If review is needed, write `repo/source-watch/reviews/active-third-party-updates.md` on the stable `source-watch/review-active-third-party-updates` branch and open or update `[source-watch] Review active source-watch updates`. The branch only grows: a changed report becomes one new report-only commit on top of the branch, pushed without force, because the repository blocks force-pushes. A branch in any other shape is refused and nothing is pushed; close its PR and remove the branch with the owner's OK so the next run starts it fresh.
 10. The PR body and report must say that no source files, SOURCE-LOCK pins, advisory baselines, advisory tracking documents, review cursors, or upstream code were changed or executed, and that no auto-merge is allowed.
 
 Advisory target lifecycle:
@@ -56,6 +56,7 @@ Allowed scoped writes:
 
 - Local agent-rule generation may write generated source-side templates, root repo-local instruction shims, and published repo-local agent-rule template outputs.
 - No privileged generated-output writeback is part of the canonical topology. Review direct skill, contract, provenance, and root-instruction changes in the PR.
+- The re-bump workflow may push a version re-bump (version fields, generated stamps and the new changelog entry) to the owner's own open pull request branches after `main` moves. It writes nothing to `main`, and each re-bumped head still needs its own CI.
 - n8n sanitizer helpers may write ignored staging folders.
 - n8n sync helpers may write reviewed consumer repo workflow JSON plus ignored local `.tmp/**` and `.n8n-local/**`.
 
@@ -71,6 +72,8 @@ Current source-watch output is a review notification only. Advisory target entri
 - Full repo validation.
 - Labels such as `source-update` and `third-party-review`.
 - Review from `weijunswj` before merge.
+
+To refresh an active source lock after a reviewed notice, clone the upstream repository and run `node repo/scripts/refresh-source-lock.cjs --lock <SOURCE-LOCK.json> --clone <clone> --commit <full SHA>`. It reads the clone with git only and prints the plan; `--write` copies exact files byte for byte, moves their pins and the lock's commit, drops exclusions for files upstream removed, and lists new upstream files beside tracked ones as excluded, so adopting one stays a separate choice. It refuses `--write` while an exact or adapted file has gone upstream, and while an adapted file changed upstream until the adaptation is ported by hand and `--adapted-reviewed` confirms it. Then run `npm run audit:source-locks` and the skill's own tests.
 
 Active third-party source locks must use `source_lifecycle: "active"`, `source_role: "third_party_attribution_source"`, `source_update_policy: "manual_review_required"`, `public_attribution_required: true`, and a full 40-character `source_commit` SHA. Retired internal source locks are historical provenance only and are not scheduled-watch targets.
 
@@ -98,7 +101,7 @@ Optional AI review is advisory only. It can help summarize a diff, but it cannot
 
 GitHub Actions and Codex must not use source-watch as a source write mechanism. Scheduled source-watch may write only the review notification report and PR metadata. Optional AI review can check upstream notes, explain risk, produce a Codex review prompt, and recommend approve/reject/manual review. It must not apply changes or update advisory targets from the notification workflow.
 
-GitHub notifications depend on the user's notification settings. Any separately approved future updater work should request the right reviewer through normal GitHub review settings.
+GitHub notifications depend on the user's notification settings, so the controller does not rely on them: on each periodic run it picks up any open source-watch notification PR and starts each manual advisory review that is due (`last_reviewed_at` plus `review_cadence_days`). Any separately approved future updater work should request the right reviewer through normal GitHub review settings.
 
 ## Hard Rules
 

@@ -16,8 +16,8 @@ const schema = name => JSON.parse(fs.readFileSync(path.join(ROOT, 'repo', 'contr
 const writer = { session: 'session-one', prefix: 'INT-TK421-' };
 const other = { session: 'session-two', prefix: 'INT-TK421-' };
 const controller = { session: 'controller-1', prefix: 'INT-TK421-' };
-const heldParent = () => state.claimDocument(state.newParent({ repository: 'acme/app', parentIssue: 421, outcomes: [{ issue: 423, class: 'CORE', parent: 421, order: 1, lane: 'integration' }] }), controller, {});
-const outcome = { issue: 423, class: 'CORE', parent: 421, order: 1, lane: 'integration' };
+const heldParent = () => state.claimDocument(state.newParent({ repository: 'acme/app', parentIssue: 421, outcomes: [{ issue: 423, class: 'COMMITTED', parent: 421, order: 1, lane: 'integration' }] }), controller, {});
+const outcome = { issue: 423, class: 'COMMITTED', parent: 421, order: 1, lane: 'integration' };
 
 function child(overrides = {}) {
   return { ...state.newChild({ repository: 'acme/app', outcome }), ...overrides };
@@ -25,9 +25,10 @@ function child(overrides = {}) {
 
 test('the JSON schemas and the runtime validator agree on valid and invalid documents', () => {
   const ajv = new Ajv2020({ strict: false, allErrors: true });
-  const validateChild = ajv.compile(schema('child-state-v1.schema.json'));
+  const validateChild = ajv.compile(schema('child-state-v2.schema.json'));
   const validateParent = ajv.compile(schema('parent-state-v1.schema.json'));
-  const validateBinding = ajv.compile(schema('binding-v1.schema.json'));
+  const validateBindingV1 = ajv.compile(schema('binding-v1.schema.json'));
+  const validateBinding = ajv.compile(schema('binding-v2.schema.json'));
 
   const good = child({ candidate: { branch: 'feature', head: SHA_A, tree: SHA_B, base: SHA_B } });
   assert.equal(validateChild(good), true, JSON.stringify(validateChild.errors));
@@ -35,9 +36,65 @@ test('the JSON schemas and the runtime validator agree on valid and invalid docu
   const parent = state.newParent({ repository: 'acme/app', parentIssue: 421, outcomes: [outcome], releasePlan: { record: 'INT-TK421-058', comment_id: 5 } });
   assert.equal(validateParent(parent), true, JSON.stringify(validateParent.errors));
   assert.deepEqual(state.validateParent(parent), []);
+  for (const directory of [false, true]) {
+    const pending_effects = [{ intent_id: 'index-intent', kind: 'post_index_comment', state: 'UNKNOWN',
+      target: { issue: 421, tag: null, after: '10', ...(directory ? { directory: true } : {}), parts: [SHA_A + 'a'.repeat(24)] } }];
+    assert.equal(validateParent({ ...parent, pending_effects }), true, JSON.stringify(validateParent.errors));
+    assert.deepEqual(state.validateParent({ ...parent, pending_effects }), []);
+    assert.equal(validateChild({ ...good, pending_effects }), true, JSON.stringify(validateChild.errors));
+    assert.deepEqual(state.validateChild({ ...good, pending_effects }), []);
+  }
+  const backfilled = child({ lifecycle: 'DONE', pr: { number: 800, state: 'MERGED', head: SHA_A,
+    checks: { state: 'UNKNOWN', required_total: 0, required_passed: 0, at_head: SHA_A } } });
+  assert.equal(validateChild(backfilled), true, JSON.stringify(validateChild.errors));
+  assert.deepEqual(state.validateChild(backfilled), [], 'merged observations remain valid');
+  const missing = { ...parent, attention: state.foldAttention([], { source: 'reconcile', complete: true,
+    seen: ['COMPLETED_PR_MISSING', 'PR_DISCOVERY_INCOMPLETE'].map(code => ({ code, issue: 423 })), now: '2026-11-01T00:00:00Z' }) };
+  assert.equal(validateParent(missing), true, JSON.stringify(validateParent.errors));
+  assert.deepEqual(state.validateParent(missing), []);
   const binding = JSON.parse(fs.readFileSync(path.join(ROOT, '.github', 'toolkit-programme.json'), 'utf8'));
   assert.equal(validateBinding(binding), true, JSON.stringify(validateBinding.errors));
-  assert.equal(state.validateBinding(binding), binding);
+  const normalized = state.validateBinding(binding);
+  assert.deepEqual([normalized.parent_issue, normalized.record_prefix, normalized.writer_prefix], [binding.parents[0].issue, binding.parents[0].record_prefix, binding.parents[0].writer_prefix]);
+  // Version 1 is still read, as enabled with one parent.
+  // schedule_folder, parent_lifecycle, detach_finished_children, task_prs and min_toolkit are version 2 fields.
+  const { governance: _governance, parents: _parents, schedule_folder: _folder, parent_lifecycle: _lifecycle, detach_finished_children: _detach, task_prs: _taskPrs, min_toolkit: _minToolkit, ...rest } = binding;
+  const v1 = { ...rest, schema: state.SCHEMA.binding, parent_issue: 421, record_prefix: 'INT-TK421-', writer_prefix: 'INT-TK421-' };
+  assert.equal(validateBindingV1(v1), true, JSON.stringify(validateBindingV1.errors));
+  assert.equal(state.validateBinding(v1), v1);
+  const disabled = { schema: state.SCHEMA.bindingV2, repository: 'acme/app', governance: 'disabled' };
+  assert.equal(validateBinding(disabled), true);
+  assert.equal(state.bindingEnabled(state.validateBinding(disabled)), false);
+  for (const doc of [{ ...disabled, governance: 'enabled' }, { ...binding, parents: [] }, { ...binding, parents: [{ issue: 1, record_prefix: 'X', children: [2] }] }]) {
+    assert.equal(validateBinding(doc), false, JSON.stringify(doc).slice(0, 80));
+    assert.throws(() => state.validateBinding(doc), /is invalid/);
+  }
+  for (const parent_lifecycle of [{}, { reopen_incomplete: true }, { reopen_incomplete: 'yes', complete_when_children_closed: true }, { reopen_incomplete: true, complete_when_children_closed: true, all_repositories: true }]) {
+    assert.equal(validateBinding({ ...binding, parent_lifecycle }), false);
+    assert.throws(() => state.validateBinding({ ...binding, parent_lifecycle }), /invalid/);
+  }
+  // ci_shards (the retired parallel CI shards offer's answer) is still read and accepted, so a binding
+  // an older Toolkit wrote stays valid, but it is retired: every binding writer leaves it out.
+  assert.ok(state.RETIRED_BINDING_KEYS.includes('ci_shards'));
+  for (const ci_shards of [{ answer: 'yes' }, { answer: 'not-now', offered_at: '2026-11-14T18:00:00Z' }, { answer: 'never' }]) {
+    assert.equal(validateBinding({ ...binding, ci_shards }), true, JSON.stringify(ci_shards));
+    assert.deepEqual(state.validateBinding({ ...binding, ci_shards }).ci_shards, ci_shards);
+    assert.deepEqual(state.withoutRetiredKeys({ ...binding, ci_shards }), binding, `${JSON.stringify(ci_shards)}: a writer drops it`);
+    const text = `${JSON.stringify({ ...binding, ci_shards }, null, 2)}\n`;
+    assert.equal(state.withoutRetiredKeysText(text), `${JSON.stringify(binding, null, 2)}\n`, 'in the file\'s own layout, only its lines go');
+  }
+  for (const ci_shards of [{}, { answer: 'maybe' }, { answer: 'yes', shards: 4 }, { answer: 'yes', offered_at: 'yesterday' }, 'yes']) {
+    assert.equal(validateBinding({ ...binding, ci_shards }), false, JSON.stringify(ci_shards));
+    assert.throws(() => state.validateBinding({ ...binding, ci_shards }), /ci_shards/);
+  }
+  assert.throws(() => state.validateBinding({ ...v1, ci_shards: { answer: 'yes' } }), /invalid/, 'a version 1 binding carries no ci_shards');
+  const { parent_lifecycle: _policy, ...unboundLifecycle } = binding;
+  assert.equal(state.validateBinding(unboundLifecycle).parent_lifecycle, undefined, 'existing bindings acquire no lifecycle authority');
+  for (const kind of ['set_parent_state', 'post_parent_repair']) {
+    const doc = { ...parent, pending_effects: [{ intent_id: 'lifecycle-intent', kind, target: { issue: 421 }, state: 'UNKNOWN' }] };
+    assert.equal(validateParent(doc), true);
+    assert.deepEqual(state.validateParent(doc), []);
+  }
 
   const bad = [
     child({ candidate: { branch: 'x', head: 'abc1234', tree: null, base: null } }),
@@ -51,9 +108,9 @@ test('the JSON schemas and the runtime validator agree on valid and invalid docu
     assert.equal(validateChild(doc), false, `schema accepts ${JSON.stringify(doc).slice(0, 80)}`);
     assert.notDeepEqual(state.validateChild(doc), [], 'runtime accepts a document the schema refuses');
   }
-  const looped = state.newParent({ repository: 'acme/app', parentIssue: 1, outcomes: [{ issue: 2, class: 'CORE', parent: 3, order: 0 }, { issue: 3, class: 'CORE', parent: 2, order: 0 }] });
+  const looped = state.newParent({ repository: 'acme/app', parentIssue: 1, outcomes: [{ issue: 2, class: 'COMMITTED', parent: 3, order: 0 }, { issue: 3, class: 'COMMITTED', parent: 2, order: 0 }] });
   assert.match(state.validateParent(looped).join('\n'), /loop/);
-  const stranger = state.newParent({ repository: 'acme/app', parentIssue: 1, outcomes: [{ issue: 2, class: 'CORE', parent: 99, order: 0 }] });
+  const stranger = state.newParent({ repository: 'acme/app', parentIssue: 1, outcomes: [{ issue: 2, class: 'COMMITTED', parent: 99, order: 0 }] });
   assert.match(state.validateParent(stranger).join('\n'), /not the programme parent/);
   assert.throws(() => state.validateBinding({ ...binding, store: { ...binding.store, repository: binding.repository } }), /separate repository/);
   assert.throws(() => state.validateBinding({ ...binding, store: { ...binding.store, path: '../escape/' } }), /store.path/);
@@ -70,34 +127,135 @@ test('the content digest ignores the revision, timestamps and pending effects', 
   assert.equal(state.canonicalText({ b: 1, a: { d: 2, c: 3 } }), '{\n  "a": {\n    "c": 3,\n    "d": 2\n  },\n  "b": 1\n}\n');
 });
 
-test('reopen, resubmit and accept work in one session; return IDs are idempotent and conflicts refused (LIFE-1)', () => {
-  let doc = state.claimDocument(child(), writer, { role: 'G1' });
-  assert.equal(doc.fence.epoch, 1);
-  assert.equal(doc.gate.state, 'ACTIVE');
-  doc = state.submitReturn(doc, { returnId: 'r1', writer });
+test('reopen, resubmit and accept work under one assignment; return IDs are idempotent and conflicts refused (LIFE-1)', () => {
+  let doc = state.assignGate(child(), { assignment: 'g1-a1', role: 'G1' });
+  assert.deepEqual([doc.gate.state, doc.gate.assignment, doc.lifecycle], ['ASSIGNED', { id: 'g1-a1', role: 'G1' }, 'ACTIVE']);
+  assert.equal(state.assignGate(doc, { assignment: 'g1-a1', role: 'G1' }), null, 'issuing the same assignment again is a no-op');
+  assert.throws(() => state.assignGate(doc, { assignment: 'g1-a2', role: 'G1' }), { code: 'ASSIGNMENT_LIVE' });
+  assert.throws(() => state.recordReturn(doc, { returnId: 'r1', assignment: 'g1-old' }), { code: 'STALE_ASSIGNMENT' });
+  doc = state.recordReturn(doc, { returnId: 'r1', assignment: 'g1-a1', atHead: SHA_A });
   assert.equal(doc.gate.state, 'SUBMITTED');
-  assert.equal(state.submitReturn(doc, { returnId: 'r1', writer }), null, 'resubmitting the same return is a no-op');
+  assert.deepEqual(doc.gate.returns[0], { return_id: 'r1', verdict: null, consumed: false, epoch: 0, assignment: 'g1-a1', at_head: SHA_A, mode: 'toolkit_assisted' });
+  assert.equal(state.recordReturn(doc, { returnId: 'r1', assignment: 'g1-a1' }), null, 'recording the same return again is a no-op');
   const decide = { writer: controller, parentDoc: heldParent() };
-  assert.throws(() => state.consumeReturn(doc, { returnId: 'r1', verdict: 'ACCEPT', writer, parentDoc: decide.parentDoc }), { code: 'ROLE_REFUSED' }, 'the builder cannot accept its own return');
+  assert.throws(() => state.consumeReturn(doc, { returnId: 'r1', verdict: 'ACCEPT', writer, parentDoc: decide.parentDoc }), { code: 'ROLE_REFUSED' }, 'only the parent holder consumes a return');
   assert.throws(() => state.consumeReturn(doc, { returnId: 'r1', verdict: 'ACCEPT' }), { code: 'ROLE_REFUSED' });
   doc = state.consumeReturn(doc, { returnId: 'r1', verdict: 'REOPEN', ...decide });
   assert.equal(doc.gate.state, 'ACTIVE');
-  assert.equal(doc.gate.session_id, writer.session, 'REOPEN keeps the session');
-  assert.throws(() => state.submitReturn(doc, { returnId: 'r1', writer }), { code: 'RETURN_CONFLICT' });
-  doc = state.submitReturn(doc, { returnId: 'r2', writer });
-  doc = state.consumeReturn(doc, { returnId: 'r2', verdict: 'ACCEPT', ...decide });
+  assert.equal(doc.gate.assignment.id, 'g1-a1', 'REOPEN keeps the assignment');
+  assert.throws(() => state.recordReturn(doc, { returnId: 'r1', assignment: 'g1-a1' }), { code: 'RETURN_CONFLICT' });
+  doc = state.recordReturn(doc, { returnId: 'r2', assignment: 'g1-a1' });
+  assert.throws(() => state.consumeReturn(doc, { returnId: 'r2', verdict: 'ACCEPT', ...decide, liveHead: SHA_B }), { code: 'EVIDENCE_STALE' }, 'G1 needs G2 PASSED at the live head');
+  doc = state.applyPatch('child', doc, { review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: SHA_B, verdict: 'PASSED' }] } }, decide);
+  doc = state.consumeReturn(doc, { returnId: 'r2', verdict: 'ACCEPT', ...decide, liveHead: SHA_B });
   assert.equal(doc.gate.state, 'RETIRED');
   assert.equal(state.consumeReturn(doc, { returnId: 'r2', verdict: 'ACCEPT', ...decide }), null, 'consuming the same return twice is idempotent');
   assert.throws(() => state.consumeReturn(doc, { returnId: 'r2', verdict: 'REOPEN', ...decide }), { code: 'RETURN_CONFLICT' });
   assert.throws(() => state.consumeReturn(doc, { returnId: 'r9', verdict: 'ACCEPT', ...decide }), { code: 'RETURN_UNKNOWN' });
   assert.deepEqual(state.validateChild(doc), []);
 
-  // A return submitted before a takeover is stale.
-  let fenced = state.claimDocument(child(), writer, { role: 'G1' });
-  fenced = state.submitReturn(fenced, { returnId: 'old', writer });
-  fenced = state.claimDocument(fenced, other, { takeover: true });
-  assert.equal(fenced.fence.epoch, 2);
+  // A return recorded before a takeover of the child's fence is stale.
+  let fenced = state.recordReturn(state.assignGate(child(), { assignment: 'g1-b', role: 'G1' }), { returnId: 'old', assignment: 'g1-b' });
+  fenced = state.claimDocument(fenced, other, {});
+  assert.equal(fenced.fence.epoch, 1);
   assert.throws(() => state.consumeReturn(fenced, { returnId: 'old', verdict: 'ACCEPT', ...decide }), { code: 'STALE_RETURN' });
+});
+
+// Gate path ends (matrix B of the gate-records plan): every consume is logged with its time, a return
+// waiting on the owner takes the owner's answer once, and a G2 needs its verdict and closes older returns.
+const PASS_A = { verdict: 'PASS', head: SHA_A, link: 'https://github.com/acme/app/pull/540#issuecomment-1' };
+const FAIL_A = { verdict: 'FAIL', head: SHA_A, link: 'https://github.com/acme/app/pull/540#issuecomment-2' };
+
+test('a return consumed WAITING_OWNER takes the owner\'s answer once, as ACCEPT or REOPEN, on the newest return at the same epoch', () => {
+  const decide = { writer: controller, parentDoc: heldParent() };
+  const waiting = (role = 'G0') => state.consumeReturn(state.recordReturn(state.assignGate(child(), { assignment: 'a1', role }), { returnId: 'r1', assignment: 'a1' }),
+    { returnId: 'r1', verdict: 'WAITING_OWNER', ...decide, now: '2026-11-23T01:00:00.000Z' });
+  const doc = waiting();
+  assert.equal(doc.gate.state, 'WAITING_OWNER');
+  assert.equal(state.consumeReturn(doc, { returnId: 'r1', verdict: 'WAITING_OWNER', ...decide }), null, 'the same verdict again is a no-op');
+  assert.throws(() => state.consumeReturn(doc, { returnId: 'r1', verdict: 'ACCEPT', ...decide }), { code: 'USAGE' }, 'the owner\'s answer needs --reason');
+  const accepted = state.consumeReturn(doc, { returnId: 'r1', verdict: 'ACCEPT', reason: 'the owner picked option a', ...decide, now: '2026-11-23T02:00:00.000Z' });
+  assert.deepEqual([accepted.gate.state, accepted.gate.returns[0].consumed, accepted.gate.returns[0].verdict], ['RETIRED', true, 'ACCEPT']);
+  assert.deepEqual(accepted.private.gate_history, [
+    { assignment: 'a1', role: 'G0', ended: 'CONSUMED', return_id: 'r1', verdict: 'WAITING_OWNER', at: '2026-11-23T01:00:00.000Z' },
+    { assignment: 'a1', role: 'G0', ended: 'OWNER_ANSWERED', return_id: 'r1', verdict: 'ACCEPT', reason: 'the owner picked option a', at: '2026-11-23T02:00:00.000Z' }]);
+  assert.deepEqual(state.validateChild(accepted), []);
+  assert.throws(() => state.consumeReturn(accepted, { returnId: 'r1', verdict: 'REOPEN', reason: 'x', ...decide }), { code: 'RETURN_CONFLICT' }, 'an answered return is final');
+  const sentBack = state.consumeReturn(waiting(), { returnId: 'r1', verdict: 'REOPEN', reason: 'the owner wants another option', ...decide });
+  assert.deepEqual([sentBack.gate.state, sentBack.gate.returns[0].verdict, sentBack.private.gate_history.at(-1).ended], ['ACTIVE', 'REOPEN', 'OWNER_ANSWERED']);
+  assert.throws(() => state.consumeReturn(state.claimDocument(waiting(), other, {}), { returnId: 'r1', verdict: 'ACCEPT', reason: 'x', ...decide }), { code: 'STALE_RETURN' }, 'epoch moved');
+  assert.throws(() => state.consumeReturn(state.reopenGate(waiting(), { reason: 'continued by hand' }), { returnId: 'r1', verdict: 'ACCEPT', reason: 'x', ...decide }), { code: 'GATE_STATE' }, 'the gate no longer waits');
+  assert.throws(() => state.consumeReturn(waiting('G1'), { returnId: 'r1', verdict: 'ACCEPT', reason: 'x', ...decide, liveHead: SHA_A }), { code: 'EVIDENCE_STALE' }, 'a G1 answer still needs a G2 PASS at the live head');
+  assert.throws(() => state.consumeReturn(waiting('G2'), { returnId: 'r1', verdict: 'ACCEPT', reason: 'x', ...decide, review: null }), { code: 'EVIDENCE_MISSING' }, 'a G2 answer still needs its verdict');
+  // A first ACCEPT is logged with its time too: the acceptance time a later check reads.
+  const first = state.consumeReturn(state.recordReturn(state.assignGate(child(), { assignment: 'a2', role: 'G0' }), { returnId: 'r2', assignment: 'a2' }),
+    { returnId: 'r2', verdict: 'ACCEPT', ...decide, now: '2026-11-23T03:00:00.000Z' });
+  assert.deepEqual(first.private.gate_history, [{ assignment: 'a2', role: 'G0', ended: 'CONSUMED', return_id: 'r2', verdict: 'ACCEPT', at: '2026-11-23T03:00:00.000Z' }]);
+});
+
+test('a G2 return is accepted only with a trusted PASS at its head, recorded in review; a FAIL there only sends it back', () => {
+  const decide = { writer: controller, parentDoc: heldParent() };
+  const submitted = () => state.recordReturn(state.assignGate(child(), { assignment: 'g2-a1', role: 'G2' }), { returnId: 'g2-r1', assignment: 'g2-a1', atHead: SHA_A });
+  for (const [label, review] of [['no verdict', null], ['no verdict read', undefined], ['a PASS at an older head', { ...PASS_A, head: SHA_B }]]) {
+    assert.throws(() => state.consumeReturn(submitted(), { returnId: 'g2-r1', verdict: 'ACCEPT', ...decide, review }), { code: 'EVIDENCE_MISSING' }, label);
+  }
+  assert.throws(() => state.consumeReturn(submitted(), { returnId: 'g2-r1', verdict: 'ACCEPT', ...decide, review: FAIL_A }), { code: 'REVIEW_FAILED' });
+  const failed = state.consumeReturn(submitted(), { returnId: 'g2-r1', verdict: 'REOPEN', ...decide, review: FAIL_A });
+  assert.deepEqual([failed.gate.state, failed.review], ['ACTIVE', { state: 'NOT_PASSED', verdicts: [{ reviewer: 'g2-a1', head: SHA_A, verdict: 'NOT_PASSED' }] }]);
+  const plain = state.consumeReturn(submitted(), { returnId: 'g2-r1', verdict: 'REOPEN', ...decide, review: null });
+  assert.deepEqual([plain.gate.state, plain.review.verdicts], ['ACTIVE', []], 'a send-back with no verdict records none');
+  const passed = state.consumeReturn(submitted(), { returnId: 'g2-r1', verdict: 'ACCEPT', ...decide, review: PASS_A });
+  assert.deepEqual([passed.gate.state, passed.review], ['RETIRED', { state: 'PASSED', verdicts: [{ reviewer: 'g2-a1', head: SHA_A, verdict: 'PASSED' }] }]);
+  assert.deepEqual(state.validateChild(passed), []);
+  // A PASS after a FAIL at the same head replaces it, as the newest verdict decides on the PR.
+  const recheck = state.recordReturn(failed, { returnId: 'g2-r2', assignment: 'g2-a1', atHead: SHA_A });
+  assert.deepEqual(state.consumeReturn(recheck, { returnId: 'g2-r2', verdict: 'ACCEPT', ...decide, review: PASS_A }).review.verdicts, [{ reviewer: 'g2-a1', head: SHA_A, verdict: 'PASSED' }]);
+  assert.equal(state.consumeReturn(submitted(), { returnId: 'g2-r1', verdict: 'WAITING_OWNER', ...decide }).gate.state, 'WAITING_OWNER', 'a question needs no verdict');
+});
+
+test('a G2 ACCEPT closes every older builder return: a G1 return at the passed head as ACCEPT, any other as REOPEN', () => {
+  const decide = { writer: controller, parentDoc: heldParent() };
+  const reviewed = g1Head => {
+    let doc = state.recordReturn(state.assignGate(child(), { assignment: 'g1-a1', role: 'G1' }), { returnId: 'g1-r1', assignment: 'g1-a1', atHead: g1Head });
+    doc = state.assignGate(doc, { assignment: 'g2-a1', role: 'G2', supersede: true, reason: 'G2 follows G1' });
+    return state.recordReturn(doc, { returnId: 'g2-r1', assignment: 'g2-a1', atHead: SHA_A });
+  };
+  assert.throws(() => state.consumeReturn(reviewed(SHA_A), { returnId: 'g1-r1', verdict: 'ACCEPT', ...decide }), { code: 'STALE_ASSIGNMENT' }, 'a superseded return is not consumed by itself (unchanged)');
+  const accepted = state.consumeReturn(reviewed(SHA_A), { returnId: 'g2-r1', verdict: 'ACCEPT', ...decide, review: PASS_A, now: '2026-11-23T04:00:00.000Z' });
+  assert.deepEqual(accepted.gate.returns.map(entry => [entry.return_id, entry.consumed, entry.verdict]), [['g1-r1', true, 'ACCEPT'], ['g2-r1', true, 'ACCEPT']]);
+  assert.deepEqual(accepted.private.gate_history.filter(entry => entry.ended === 'CLOSED_BY_G2'),
+    [{ assignment: 'g1-a1', role: 'G1', ended: 'CLOSED_BY_G2', return_id: 'g1-r1', verdict: 'ACCEPT', at: '2026-11-23T04:00:00.000Z' }]);
+  assert.deepEqual(state.validateChild(accepted), []);
+  const other = state.consumeReturn(reviewed(SHA_B), { returnId: 'g2-r1', verdict: 'ACCEPT', ...decide, review: PASS_A });
+  assert.deepEqual(other.gate.returns.map(entry => [entry.return_id, entry.consumed, entry.verdict]), [['g1-r1', true, 'REOPEN'], ['g2-r1', true, 'ACCEPT']], 'a G1 return at another head is sent back');
+  const sentBack = state.consumeReturn(reviewed(SHA_A), { returnId: 'g2-r1', verdict: 'REOPEN', ...decide, review: null });
+  assert.equal(sentBack.gate.returns[0].consumed, false, 'only an ACCEPT closes older returns');
+});
+
+test('red-first: a blocker starting `Queued in NOW:` is an ordinary blocker: a gate start, a consume REOPEN and a reopen keep every blocker', () => {
+  const OLD_WAIT = 'Queued in NOW: one child at a time; starts when the gate lane frees (INT-TK421-1069)';
+  const ALL = [OLD_WAIT, 'Queued 1 - after Alpha2', 'waits for PR 1098'];
+  const decide = { writer: controller, parentDoc: heldParent() };
+  const started = state.assignGate(child({ blockers: ALL }), { assignment: 'g1-a1', role: 'G1' });
+  assert.deepEqual(started.blockers, ALL, 'assign keeps every blocker');
+  let doc = state.recordReturn(started, { returnId: 'r1', assignment: 'g1-a1' });
+  assert.deepEqual(state.consumeReturn(doc, { returnId: 'r1', verdict: 'REOPEN', ...decide }).blockers, ALL, 'a consume REOPEN too');
+  doc = state.consumeReturn(state.recordReturn(state.assignGate(child(), { assignment: 'g0-a1', role: 'G0' }), { returnId: 'g0-r1', assignment: 'g0-a1' }), { returnId: 'g0-r1', verdict: 'ACCEPT', ...decide });
+  doc.blockers = ALL;
+  assert.deepEqual(state.reopenGate(doc, { reason: 'a second G0', assignment: 'g0-a2' }).blockers, ALL, 'and reopen');
+  assert.equal(state.isLaneWait, undefined, 'no lane-wait reader is left');
+});
+
+test('after a G1 fix round a G2 recheck is a supersede, not a reopen: the reopen is refused', () => {
+  const decide = { writer: controller, parentDoc: heldParent() };
+  let doc = state.recordReturn(state.assignGate(child(), { assignment: 'g2-a1', role: 'G2' }), { returnId: 'g2-r1', assignment: 'g2-a1', atHead: SHA_A });
+  doc = state.consumeReturn(doc, { returnId: 'g2-r1', verdict: 'ACCEPT', ...decide, review: PASS_A });
+  doc = state.recordReturn(state.assignGate(doc, { assignment: 'g1-fix', role: 'G1' }), { returnId: 'g1-fix.r1', assignment: 'g1-fix', atHead: SHA_B });
+  assert.throws(() => state.reopenGate(doc, { reason: 'G2 recheck', assignment: 'g2-a2' }), { code: 'GATE_STATE' }, 'reopen --assignment works only on an accepted gate, and the G1 fix round is live');
+  const recheck = state.assignGate(doc, { assignment: 'g2-a2', role: 'G2', supersede: true, reason: 'G2 recheck follows the G1 fix round' });
+  assert.deepEqual([recheck.gate.role, recheck.gate.state, recheck.gate.assignment.id], ['G2', 'ASSIGNED', 'g2-a2']);
+  const skill = fs.readFileSync(path.join(ROOT, 'skills', 'github-program-reconciler', 'SKILL.md'), 'utf8').split('\n').find(line => line.startsWith('**Gates.**'));
+  assert.ok(skill.includes('(a second G0, a delta G2 or a G2 recheck with no G1 round between)'), 'the reconciler Gates line carries the qualifier');
 });
 
 test('claims and takeovers move the fence; stale writers are refused', () => {
@@ -115,8 +273,31 @@ test('claims and takeovers move the fence; stale writers are refused', () => {
   assert.throws(() => state.authoriseWrite('parent', parent, null, null), { code: 'WRITER_UNKNOWN' });
 });
 
+// A holder order refused with "candidate is missing head, tree, base": its patch sent those fields as
+// null, and a merge patch's null deletes a field. A field every candidate must carry takes null as its
+// value instead, and a refusal names the task whose document it is.
+test('a null in a patch sets a field the shape requires to null instead of deleting it', () => {
+  const doc = state.claimDocument(child(), writer, {});
+  const parentDoc = heldParent();
+  const tracked = state.applyPatch('child', doc, { candidate: { branch: 'b', head: SHA_A, tree: SHA_A, base: SHA_A } }, { writer, parentDoc });
+  const next = state.applyPatch('child', tracked, { candidate: { branch: 'other', head: null, tree: null, base: null } }, { writer, parentDoc });
+  assert.deepEqual(next.candidate, { branch: 'other', head: null, tree: null, base: null });
+  assert.doesNotThrow(() => state.assertValid('child', next));
+  const cleared = state.applyPatch('child', tracked, { uat: { state: null } }, { writer: controller, parentDoc });
+  assert.deepEqual(cleared.uat, { state: null, at_head: null });
+  const kept = state.applyPatch('child', { ...doc, private: { note: 'x', keep_open: { reason: 'r' } } }, { private: { keep_open: null } }, { writer, parentDoc });
+  assert.deepEqual(kept.private, { note: 'x' }, 'an optional field still goes on null');
+});
+
+test('a state refusal names the task whose document is invalid', () => {
+  const doc = state.claimDocument(child(), writer, {});
+  const broken = { ...doc, candidate: { branch: 'b' } };
+  assert.throws(() => state.assertValid('child', broken), error => error.code === 'STATE_INVALID'
+    && error.message.includes(`#${doc.issue}`) && /candidate is missing head, tree, base/.test(error.message));
+});
+
 test('patches touch only the holder fields, and only the controller records acceptance', () => {
-  const doc = state.claimDocument(child(), writer, { role: 'G1' });
+  const doc = state.claimDocument(child(), writer, {});
   const parentDoc = heldParent();
   const own = state.applyPatch('child', doc, { next_action: 'Run G2', blockers: ['owner UAT'], candidate: { branch: 'b', head: SHA_A }, lifecycle: 'WAITING_OWNER' }, { writer, parentDoc });
   assert.equal(own.next_action, 'Run G2');
@@ -126,7 +307,10 @@ test('patches touch only the holder fields, and only the controller records acce
     assert.throws(() => state.applyPatch('child', doc, patch), { code: 'ROLE_REFUSED' }, 'no writer means no controller');
   }
   assert.throws(() => state.applyPatch('child', { ...doc, lifecycle: 'DONE' }, { lifecycle: 'ACTIVE' }, { writer, parentDoc }), { code: 'ROLE_REFUSED' }, 'nor reopen a finished outcome');
-  const next = state.applyPatch('child', doc, { uat: { state: 'PASSED', at_head: SHA_A }, lifecycle: 'DONE' }, { writer: controller, parentDoc });
+  // Agent UAT first: the controller's owner PASS needs the agent's result at that head.
+  assert.throws(() => state.applyPatch('child', doc, { uat: { state: 'PASSED', at_head: SHA_A } }, { writer: controller, parentDoc }), { code: 'UAT_AGENT_FIRST' });
+  const next = state.applyPatch('child', doc, { uat: { state: 'PASSED', at_head: SHA_A }, lifecycle: 'DONE',
+    private: { agent_uat: { state: 'PASSED', at_head: SHA_A, evidence: 'evidence/agent-uat/REPORT.md' } } }, { writer: controller, parentDoc });
   assert.deepEqual(next.uat, { state: 'PASSED', at_head: SHA_A });
   assert.equal(next.lifecycle, 'DONE');
   assert.throws(() => state.applyPatch('child', doc, { pr: { number: 1 } }), { code: 'PATCH_REFUSED' });
@@ -158,18 +342,136 @@ test('checks are GREEN only when every required check passed at the exact head',
   assert.deepEqual([green.required_total, green.required_passed, green.at_head], [1, 1, SHA_A]);
 });
 
+test('with no readable time or app, a cancelled check run counts only when it is the check\'s only result at the head', () => {
+  const run = (name, conclusion, extra = {}) => ({ kind: 'CheckRun', name, status: 'COMPLETED', conclusion, required: false, ...extra });
+  const evaluate = (contexts) => state.evaluateChecks({ head: SHA_A, rollupOid: SHA_A, contexts, configured: ['validate'] });
+  const cancelled = run('validate', 'CANCELLED');
+  assert.equal(evaluate([cancelled]).state, 'RED', 'a check that was only ever cancelled never passed');
+  assert.equal(evaluate([cancelled, run('validate', 'CANCELLED')]).state, 'RED', 'two cancelled runs are still no result');
+  const replaced = evaluate([cancelled, run('validate', 'SUCCESS')]);
+  assert.equal(replaced.state, 'GREEN', 'a newer run that passed replaces a cancelled one');
+  assert.deepEqual([replaced.required_total, replaced.required_passed, replaced.failing], [1, 1, []]);
+  assert.equal(evaluate([run('validate', 'SUCCESS'), cancelled]).state, 'GREEN', 'with no readable time, list order does not matter');
+  assert.equal(evaluate([cancelled, run('validate', null, { status: 'IN_PROGRESS' })]).state, 'PENDING', 'a newer run still going is pending, not red');
+  assert.equal(evaluate([cancelled, run('validate', 'FAILURE')]).state, 'RED', 'a newer run that failed still fails');
+  assert.equal(evaluate([cancelled, run('validate', 'SUCCESS'), run('validate', 'FAILURE')]).state, 'RED', 'any real failure still fails');
+  assert.equal(evaluate([cancelled, run('validate', 'SKIPPED')]).state, 'UNKNOWN', 'a skipped run never makes GREEN');
+  assert.equal(evaluate([cancelled, run('other', 'SUCCESS')]).state, 'RED', 'another check never replaces a cancelled one');
+  assert.equal(evaluate([run('validate', 'CANCELLED', { status: 'IN_PROGRESS' }), run('validate', 'SUCCESS')]).state, 'PENDING', 'only a completed cancelled run is set aside');
+  const status = { kind: 'StatusContext', context: 'validate', state: 'ERROR', required: true };
+  assert.equal(evaluate([status, run('validate', 'SUCCESS')]).state, 'RED', 'a status error is never set aside');
+});
+
+// A required check's runs from one app, oldest first in each row: the newest result decides. GitHub
+// names a required check by its name and, optionally, the app that must set it (never a workflow),
+// so runs are grouped by app (two workflows of one app are the same input as one workflow's reruns:
+// the reader carries no workflow). A run with no readable time or app keeps the rule above.
+test('the newest result of a required check decides, per app, when every run has a readable time', () => {
+  const at = minute => `2026-11-15T10:${String(minute).padStart(2, '0')}:00Z`;
+  const run = (conclusion, minute, extra = {}) => ({ kind: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion, required: false, app: 15368, completed_at: at(minute), ...extra });
+  const going = (minute = null) => run(null, minute, { status: 'IN_PROGRESS', completed_at: null });
+  const evaluate = contexts => state.evaluateChecks({ head: SHA_A, rollupOid: SHA_A, contexts, configured: ['validate'] }).state;
+  const rows = [
+    ['failure, then success', [run('FAILURE', 1), run('SUCCESS', 2)], 'GREEN'],
+    ['success, then failure', [run('SUCCESS', 1), run('FAILURE', 2)], 'RED'],
+    ['success, then in progress', [run('SUCCESS', 1), going()], 'PENDING'],
+    ['failure, then in progress', [run('FAILURE', 1), going()], 'PENDING'],
+    ['success, then cancelled', [run('SUCCESS', 1), run('CANCELLED', 2)], 'RED'],
+    ['cancelled, then success', [run('CANCELLED', 1), run('SUCCESS', 2)], 'GREEN'],
+    ['cancelled only', [run('CANCELLED', 1)], 'RED'],
+    ['cancelled, then failure', [run('CANCELLED', 1), run('FAILURE', 2)], 'RED'],
+    ['failure, then skipped', [run('FAILURE', 1), run('SKIPPED', 2)], 'UNKNOWN'],
+    ['listed newest first', [run('SUCCESS', 2), run('FAILURE', 1)], 'GREEN'],
+    ['failure, then success, one run with no time', [run('FAILURE', 1), run('SUCCESS', 2, { completed_at: null })], 'RED'],
+    ['failure, then success, one run with no app', [run('FAILURE', 1), run('SUCCESS', 2, { app: null })], 'RED'],
+    ['failure, then success, every run with no app', [run('FAILURE', 1, { app: null }), run('SUCCESS', 2, { app: null })], 'RED'],
+    ['success and failure completed at the same time', [run('SUCCESS', 1), run('FAILURE', 1)], 'RED'],
+    ['two apps: older failure from one, newer success from another', [run('FAILURE', 1, { app: 1 }), run('SUCCESS', 2, { app: 2 })], 'RED'],
+    ['two apps: each newest passed', [run('FAILURE', 1, { app: 1 }), run('SUCCESS', 2, { app: 1 }), run('SUCCESS', 1, { app: 2 })], 'GREEN'],
+    ['a status context failure beside a newer passing run', [{ kind: 'StatusContext', context: 'validate', state: 'FAILURE', required: true }, run('SUCCESS', 2)], 'RED'],
+    ['a status context success beside a newer failing run', [{ kind: 'StatusContext', context: 'validate', state: 'SUCCESS', required: true }, run('SUCCESS', 1), run('FAILURE', 2)], 'RED'],
+  ];
+  for (const [name, contexts, expected] of rows) assert.equal(evaluate(contexts), expected, name);
+  const two = state.evaluateChecks({ head: SHA_A, rollupOid: SHA_A, configured: ['validate', 'lint'],
+    contexts: [run('FAILURE', 1), run('SUCCESS', 2), run('SUCCESS', 1, { name: 'lint' }), run('FAILURE', 2, { name: 'lint' })] });
+  assert.deepEqual([two.state, two.failing, two.required_passed], ['RED', ['lint'], 1], 'two checks: one passed by its newest run, one failed by its newest run');
+});
+
+// Every way the sweep reads a pull request's checks carries what the newest-result rule needs, so a
+// later edit cannot drop it silently: the time a run completed and the app that set it.
+test('both GraphQL check reads and the REST fallback carry each run\'s completion time and app', () => {
+  const node = { __typename: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', isRequired: true, completedAt: '2026-11-15T10:02:00Z', checkSuite: { app: { databaseId: 15368 } } };
+  const expected = { kind: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', state: null, required: true, app: 15368, completed_at: '2026-11-15T10:02:00Z' };
+  const pr = { number: 7, title: 't', body: '', state: 'OPEN', isDraft: false, merged: false, mergedAt: null, mergeCommit: null, headRefOid: SHA_A, baseRefName: 'main', mergeable: 'MERGEABLE',
+    commits: { nodes: [{ commit: { oid: SHA_A, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: [node] } } } }] } };
+  const queries = [];
+  const fields = /\.\.\. on CheckRun \{[^}]*\bcompletedAt\b[^}]*\bcheckSuite\s*\{\s*app\s*\{\s*databaseId\s*\}\s*\}/;
+  const single = new state.ProgrammeGraphReader({ repository: 'example.test/app', transport: { graphql: query => { queries.push(query); return { repository: { defaultBranchRef: { name: 'main' }, pullRequest: pr } }; } } });
+  assert.deepEqual(single.pullRequest(7).contexts, [expected]);
+  const batched = new state.ProgrammeGraphReader({ repository: 'example.test/app', transport: { request: (method, apiPath, body) => { queries.push(body.query); return { status: 200, json: { data: { repository: { defaultBranchRef: { name: 'main' }, p7: pr } } } }; } } });
+  assert.deepEqual(batched.pullRequests([7]).get(7).contexts, [expected]);
+  assert.equal(queries.length, 2);
+  for (const query of queries) assert.match(query, fields);
+  const rest = { 'pulls/7': { number: 7, title: 't', body: '', state: 'open', draft: false, merged: false, head: { sha: SHA_A }, base: { ref: 'main', repo: { default_branch: 'main' } }, mergeable: true },
+    [`commits/${SHA_A}/check-runs?per_page=100`]: { total_count: 1, check_runs: [{ name: 'validate', status: 'completed', conclusion: 'success', completed_at: '2026-11-15T10:02:00Z', app: { id: 15368, slug: 'github-actions' } }] },
+    [`commits/${SHA_A}/status`]: { total_count: 0, statuses: [] } };
+  const fallback = new state.ProgrammeGraphReader({ repository: 'example.test/app', transport: { request: (method, apiPath) => ({ status: 200, json: rest[apiPath.replace('repos/example.test/app/', '')] }) } });
+  const facts = fallback.restPullRequest(7);
+  assert.deepEqual(facts.contexts, [{ kind: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', required: false, app: 15368, completed_at: '2026-11-15T10:02:00Z' }],
+    'REST\'s lower-case states read as GraphQL spells them');
+  assert.equal(state.evaluateChecks({ head: facts.head, rollupOid: facts.rollupOid, contexts: facts.contexts, configured: ['validate'] }).state, 'GREEN', 'so a passing run read over REST can read GREEN');
+});
+
+// The PR reads carry no commit time: nothing reads it since the lane-wait detector went.
+test('both GraphQL PR reads ask for no commit time, and the PR they return carries none', () => {
+  const at = '2026-11-19T04:00:00Z';
+  const pr = oid => ({ number: 7, title: 't', body: '', state: 'OPEN', isDraft: false, merged: false, mergedAt: null, mergeCommit: null, headRefOid: SHA_A, baseRefName: 'main', mergeable: 'MERGEABLE',
+    commits: { nodes: [{ commit: { oid, committedDate: at, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: [] } } } }] } });
+  const queries = [];
+  const single = oid => new state.ProgrammeGraphReader({ repository: 'example.test/app', transport: { graphql: query => { queries.push(query); return { repository: { defaultBranchRef: { name: 'main' }, pullRequest: pr(oid) } }; } } });
+  const batched = oid => new state.ProgrammeGraphReader({ repository: 'example.test/app', transport: { request: (method, apiPath, body) => { queries.push(body.query); return { status: 200, json: { data: { repository: { defaultBranchRef: { name: 'main' }, p7: pr(oid) } } } }; } } });
+  assert.equal('head_committed_at' in single(SHA_A).pullRequest(7), false);
+  assert.equal('head_committed_at' in batched(SHA_A).pullRequests([7]).get(7), false);
+  for (const query of queries) assert.doesNotMatch(query, /committedDate/);
+  const rest = { 'pulls/7': { number: 7, title: 't', body: '', state: 'open', draft: false, merged: false, head: { sha: SHA_A }, base: { ref: 'main', repo: { default_branch: 'main' } }, mergeable: true },
+    [`commits/${SHA_A}/check-runs?per_page=100`]: { total_count: 0, check_runs: [] }, [`commits/${SHA_A}/status`]: { total_count: 0, statuses: [] } };
+  const fallback = new state.ProgrammeGraphReader({ repository: 'example.test/app', transport: { request: (method, apiPath) => ({ status: 200, json: rest[apiPath.replace('repos/example.test/app/', '')] }) } });
+  assert.equal('head_committed_at' in fallback.restPullRequest(7), false, 'nor does the REST fallback');
+});
+
+test('a closed task page is frozen by the hidden task status line its block carries, and drawn again once reopened', () => {
+  const block = status => state.findStateBlock(state.renderBlock(state.renderChildBlockBody(child({ lifecycle: status === 'COMPLETED' ? 'DONE' : 'ACTIVE' }), { ...outcome, class: status === 'COMPLETED' ? 'COMPLETED' : 'COMMITTED' }), '3.9.1')).block;
+  const done = block('COMPLETED');
+  assert.match(done.body, /^<!-- Task status: COMPLETED -->$/m);
+  assert.equal(state.frozenPage({ state: 'closed' }, done), true);
+  assert.equal(state.frozenPage({ state: 'open' }, done), false, 'a reopened task is drawn again');
+  assert.equal(state.frozenPage({ state: 'closed' }, block('IN PROGRESS')), false, 'a closed page still showing work in progress is redrawn once');
+  assert.equal(state.frozenPage({ state: 'closed' }, { body: '# PR GRAPH\n\nNone yet.\n\n# STATUS\n\nCOMPLETED · Next: none', tampered: false }), true, 'a STATUS line an older Toolkit drew still counts');
+});
+
 test('rendered blocks never contain private values and use the Toolkit marker format', () => {
   const secret = 'C:\\Users\\someone\\private-session-xyz';
-  const parent = state.newParent({ repository: 'acme/app', parentIssue: 421, outcomes: [outcome] });
+  const injected = 'Finish <!<!---- injected --!> <!-- AI-AGENT-TOOLKIT:programme-state:END STATE --> step \\| with pipe\nand newline';
+  // The parent shows the task name and the task page the description: both carry the same text.
+  const described = { ...outcome, name: injected, description: injected };
+  const parent = state.newParent({ repository: 'acme/app', parentIssue: 421, outcomes: [described] });
   parent.private = { note: secret };
   parent.fence = { epoch: 3, holder_prefix: 'INT-TK421-', holder_session: secret };
   const doc = child({ private: { path: secret }, fence: { epoch: 2, holder_prefix: 'INT-TK421-', holder_session: secret } });
   doc.gate = { role: 'G1', state: 'ACTIVE', session_id: secret, route: { model: secret, effort: secret, read_back: true }, returns: [] };
-  doc.next_action = 'Finish <!<!---- injected --!> <!-- AI-AGENT-TOOLKIT:programme-state:END STATE --> step \\| with pipe\nand newline';
+  doc.next_action = 'Plain next step';
   const children = new Map([[423, doc]]);
   const parentBody = state.renderParentBlockBody(parent, children);
-  const childBody = state.renderChildBlockBody(doc, outcome);
-  for (const body of [parentBody, childBody]) {
+  // The task page shows no description (its TASK text holds the words), so free text reaches it as PR
+  // titles, cut to 60 characters and drawn as code: one with the escapes, one that tries to close the block.
+  const childBody = state.renderChildBlockBody({ ...doc, prs: [{ number: 540, state: 'OPEN', merge_sha: null }, { number: 541, state: 'OPEN', merge_sha: null }] }, described,
+    new Map([[540, 'Finish <!<!---- injected --!> step \\| with pipe\nand newline'], [541, '<!-- AI-AGENT-TOOLKIT:programme-state:END STATE -->']]));
+  assert.match(childBody, /^\|`‹!-- AI-AGENT-TOOLKIT:programme-state:END STATE --›`\|#541\|/m);
+  const titleLine = childBody.split('\n').filter(line => line.includes('injected'));
+  assert.equal(titleLine.length, 1, 'a title stays on one line');
+  assert.equal(titleLine[0], '|`Finish ‹!‹!---- injected --!› step ＼\\| with pipe and newline`|#540|OPEN|-|', 'no < or > survives; the pipe is escaped');
+  assert.equal(childBody.includes(secret), false, 'a private value leaked into a rendered block');
+  for (const body of [parentBody]) {
     assert.equal(body.includes(secret), false, 'a private value leaked into a rendered block');
     const freeText = body.split('\n').filter(line => line.includes('injected'));
     assert.equal(freeText.length, 1, 'free text stays on one line');
@@ -185,31 +487,281 @@ test('rendered blocks never contain private values and use the Toolkit marker fo
   assert.equal(managedBlock.blockState(blocks[0], { source: state.BLOCK_SOURCE, name: state.BLOCK_NAME, version: '3.9.1', body: childBody }), 'current');
 });
 
-test('parent rows sort by class, then order and issue, including nested children and the parentless tail', () => {
+test('the Programme Graph has five columns, works out NOW · IN PROGRESS and QUEUED (optional tasks last), sorts each by order then child number, then COMPLETED by completion, then RETIRED, and flattens nesting', () => {
   const outcomes = [
-    { issue: 8, class: 'CORE', parent: 7, order: 9 },
-    { issue: 9, class: 'RETIRED', parent: 7, order: 0 },
-    { issue: 10, class: 'LATER', parent: 7, order: 0 },
-    { issue: 11, class: 'HARDENING', parent: 7, order: 0 },
+    { issue: 8, class: 'COMMITTED', parent: 7, order: 9, name: 'Shared host contract', description: 'One contract for both hosts' },
+    { issue: 9, class: 'RETIRED', parent: 7, order: 0, description: 'Old predecessor' },
+    { issue: 10, class: 'COMMITTED', parent: 7, order: 0 },
+    { issue: 11, class: 'COMMITTED', parent: 7, order: 0 },
     { issue: 12, class: 'COMPLETED', parent: 7, order: 0 },
     { issue: 13, class: 'OPTIONAL', parent: 7, order: 0 },
-    { issue: 15, class: 'CORE', parent: 7, order: 1 },
-    { issue: 14, class: 'CORE', parent: 7, order: 1 },
-    { issue: 16, class: 'RETIRED', parent: 8, order: 0 },
-    { issue: 17, class: 'CORE', parent: 8, order: 99 },
+    { issue: 15, class: 'COMMITTED', parent: 7, order: 1 },
+    { issue: 14, class: 'COMMITTED', parent: 7, order: 1 },
+    { issue: 16, class: 'COMMITTED', parent: 8, order: 0 },
+    { issue: 17, class: 'COMMITTED', parent: 8, order: 99 },
     { issue: 18, class: 'OPTIONAL', parent: null, order: 0 },
-    { issue: 20, class: 'CORE', parent: null, order: 1 },
-    { issue: 19, class: 'CORE', parent: null, order: 1 },
-    { issue: 21, class: 'CORE', parent: null, order: 0 },
+    { issue: 19, class: 'OPTIONAL', parent: 7, order: 0 },
+    { issue: 21, class: 'COMMITTED', parent: null, order: 0 },
   ];
   const parent = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes });
-  const body = state.renderParentBlockBody(parent, new Map());
-  const rows = body.split('\n').filter(line => line.startsWith('| #')).map(line => Number(/^\| #(\d+)/.exec(line)[1]));
-  assert.deepEqual(rows, [14, 15, 8, 17, 16, 11, 10, 13, 12, 9, 21, 19, 20, 18]);
+  const doc = (issue, changes = {}) => ({ ...state.newChild({ repository: 'acme/app', outcome: outcomes.find(entry => entry.issue === issue) }), ...changes });
+  const pr = (number, prState) => ({ number, state: prState, head: null, checks: { state: 'UNKNOWN', required_total: 0, required_passed: 0, at_head: null } });
+  const children = new Map([
+    [8, doc(8, { lifecycle: 'ACTIVE', release: 'Lane B', gate: { role: 'G1', state: 'ACTIVE', session_id: null, route: null, returns: [] }, pr: pr(549, 'DRAFT') })],
+    [9, doc(9, { completed_at: '2026-10-01T00:00:00Z', pr: pr(553, 'MERGED') })],
+    [10, doc(10, { release: 'Lane B' })],
+    [11, doc(11, { pr: pr(550, 'OPEN'), blockers: ['waits for #8'] })],
+    [12, doc(12)],
+    [14, doc(14, { pr: pr(551, 'CLOSED') })],
+    [16, doc(16, { lifecycle: 'DONE', completed_at: '2026-10-20T00:00:00Z', pr: pr(552, 'MERGED') })],
+    [17, doc(17, { lifecycle: 'WAITING_OWNER', release: 'Lane C' })],
+    [19, doc(19, { release: 'Lane C' })],
+  ]);
+  const issues = new Map([
+    [12, { title: 'X3 — External Operation Authority', closed_at: '2026-10-05T00:00:00Z' }],
+    [14, { title: 'Toolkit 3.11.0: per-repository governance states' }],
+    [15, { title: 'W2-A — Toolkit temporary-resource hygiene' }],
+  ]);
+  const body = state.renderParentBlockBody(parent, children, issues);
+  const lines = body.split('\n');
+  assert.equal(lines[1], '# PROGRAMME GRAPH');
+  assert.ok(lines.includes('| Task | Child # | Status | Waiting on | Last Updated (SGT) |'));
+  assert.equal(/CORE|HARDENING/.test(body), false, 'the old classes never show');
+  // Cells: Task (the name), Child # (`#n`), Status (a band in flight, QUEUED, COMPLETED or RETIRED), Waiting on, Last Updated.
+  const rows = lines.filter(line => /^\|[^|]*\|#\d+\|/.test(line)).map(line => line.slice(1, -1).split('|'));
+  const issueOf = row => /^#(\d+)$/.exec(row[1])[1];
+  assert.deepEqual(rows.map(row => Number(issueOf(row))), [8, 17, 10, 11, 21, 14, 15, 13, 18, 19, 12, 16, 9], 'NOW · IN PROGRESS by order, then one QUEUED band, blocked or planned, with optional tasks last, each by order and child number; finished oldest first');
+  assert.equal(/\bNEXT\b/.test(body), false, 'there is no Next group');
+  assert.equal(/OPTIONAL|LATER|NOW · QUEUED/.test(body), false, 'one QUEUED band: optional and blocked tasks show as QUEUED');
+  const statusOf = Object.fromEntries(rows.map(row => [`#${issueOf(row)}`, row[2]]));
+  for (const [issue, expected, why] of [
+    ['#11', 'QUEUED', 'an open PR, held by a blocker'],
+    ['#8', 'NOW · IN PROGRESS', 'a draft PR wins over a release'],
+    ['#10', 'QUEUED', 'a planned release does not change the group'],
+    ['#17', 'NOW · IN PROGRESS', 'waiting on the owner with no PR is still in progress'],
+    ['#19', 'QUEUED', 'an optional task with a release shows as QUEUED'],
+    ['#21', 'QUEUED', 'committed, no release'],
+    ['#14', 'QUEUED', 'a closed PR is not current work'],
+    ['#13', 'QUEUED', 'optional, no release'],
+    ['#12', 'COMPLETED', 'a finished row says so'],
+    ['#9', 'RETIRED', 'a retired row says so'],
+  ]) assert.equal(statusOf[issue], expected, `${issue}: ${why}`);
+  assert.deepEqual(rows[0], ['Shared host contract', '#8', 'NOW · IN PROGRESS', 'G1', '-'], 'the name, then the child number and the gate a task in progress waits on; PRs and description are on the task page');
+  assert.equal(body.includes('One contract for both hosts'), false);
+  assert.equal(/#549|#552|#553/.test(body), false, 'the parent names no PRs; each task page lists them');
+  assert.equal(rows[5][0], 'per-repository governance states', 'a release prefix is not part of the name');
+  assert.equal(rows[6][0], 'Toolkit temporary-resource hygiene', 'a code prefix is not part of the name');
+  assert.deepEqual(rows[12], ['#9', '#9', 'RETIRED', '-', '2026-10-01 08:00'], 'retired is its own group below COMPLETED');
+  assert.equal(children.get(9).pr.number, 553, 'rendering preserves historical state');
+  assert.deepEqual(rows[11].slice(1), ['#16', 'COMPLETED', '-', '2026-10-20 08:00'], 'a finished nested child goes down to COMPLETED');
+  assert.deepEqual(rows[1].slice(1), ['#17', 'NOW · IN PROGRESS', 'Owner: decision', '-']);
+  assert.deepEqual(rows[3].slice(1), ['#11', 'QUEUED', 'Blocked: waits for #8', '-'], 'a task in progress with a blocker is queued at its work-order place, after every task in flight');
+  assert.equal(rows[10][0], 'External Operation Authority');
+  assert.equal(body.includes('Roadmap') || body.includes('<details>'), false, 'one table, nothing else');
+});
+
+test('the Programme Graph sorts by status band (NOW · IN PROGRESS, QUEUED, COMPLETED, RETIRED); tasks marked last and optional tasks close the queue', () => {
+  const outcomes = [
+    { issue: 2, class: 'COMMITTED', parent: 7, order: 0 },
+    { issue: 3, class: 'COMMITTED', parent: 7, order: 1 },
+    { issue: 4, class: 'COMMITTED', parent: 7, order: 0, last: true },
+    { issue: 5, class: 'COMMITTED', parent: 7, order: 0, last: true },
+    { issue: 6, class: 'COMMITTED', parent: 7, order: 2 },
+    { issue: 8, class: 'OPTIONAL', parent: 7, order: 0 },
+    { issue: 9, class: 'COMMITTED', parent: 7, order: 0, last: true },
+    { issue: 10, class: 'OPTIONAL', parent: 7, order: 0, last: true },
+    { issue: 11, class: 'COMPLETED', parent: 7, order: 0 },
+    { issue: 12, class: 'RETIRED', parent: 7, order: 0 },
+  ];
+  const parent = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes });
+  const doc = (issue, changes) => ({ ...state.newChild({ repository: 'acme/app', outcome: outcomes.find(entry => entry.issue === issue) }), lifecycle: 'ACTIVE', ...changes });
+  const children = new Map([
+    [2, doc(2, { blockers: ['waits for #3'] })],
+    [3, doc(3)],
+    [4, doc(4)],
+    [5, doc(5, { blockers: ['waits for #4'] })],
+  ]);
+  const rows = state.renderParentBlockBody(parent, children, new Map()).split('\n').filter(line => /^\|[^|]*\|#\d+\|/.test(line)).map(line => line.slice(1, -1).split('|'));
+  const table = rows.map(row => `${row[1]} ${row[2]}`);
+  assert.deepEqual(table, [
+    '#4 NOW · IN PROGRESS',
+    '#3 NOW · IN PROGRESS',
+    '#2 QUEUED',
+    '#6 QUEUED',
+    '#5 QUEUED',
+    '#8 QUEUED',
+    '#9 QUEUED',
+    '#10 QUEUED',
+    '#11 COMPLETED',
+    '#12 RETIRED',
+  ], 'tasks in flight lead the queue, each band by order (last places only queued tasks); the queue puts tasks marked last and optional tasks last, by order');
+  const bands = ['NOW · IN PROGRESS', 'QUEUED', 'COMPLETED', 'RETIRED'];
+  const ranks = rows.map(row => bands.indexOf(row[2]));
+  assert.ok(ranks.every((rank, at) => rank >= 0 && (at === 0 || rank >= ranks[at - 1])), `the Status column never steps back a band: ${table.join(', ')}`);
+});
+
+test('the Programme Graph renders deterministic Singapore update times from task state and comments', () => {
+  const cases = [
+    { class: 'COMPLETED', completed_at: '2026-11-01T06:38:59Z', closed_at: '2026-11-02T00:00:00Z', expected: '2026-11-01 14:38' },
+    { class: 'COMPLETED', closed_at: '2026-10-31T16:30:00Z', expected: '2026-11-01 00:30' },
+    { class: 'RETIRED', completed_at: '2026-10-31T16:30:00Z', expected: '2026-11-01 00:30' },
+    { lifecycle: 'DONE', expected: '-' },
+    { lifecycle: 'RETIRED', expected: '-' },
+    { lifecycle: 'ACTIVE', written_at: '2026-11-01T06:38:59Z', expected: '2026-11-01 14:38' },
+    { lifecycle: 'ACTIVE', written_at: '2026-11-01T06:38:59Z', comments: [
+      { body: 'New update', created_at: '2026-11-01T07:01:00Z' },
+      { body: 'Older update', created_at: '2026-11-01T06:00:00Z' },
+    ], expected: '2026-11-01 15:01' },
+    { lifecycle: 'ACTIVE', written_at: '2026-10-31T16:30:00Z', comments: [
+      { body: 'Topic\n<!-- programme-trace intent=own-index -->', created_at: '2026-11-02T00:00:00Z' },
+      { body: 'Older update', created_at: '2026-10-31T15:00:00Z' },
+    ], expected: '2026-11-01 00:30' },
+    { lifecycle: 'ACTIVE', comments: [{ body: 'First update', created_at: '2026-10-31T16:30:00Z' }], expected: '2026-11-01 00:30' },
+    { lifecycle: 'ACTIVE', expected: '-' },
+    { class: 'COMMITTED', written_at: '2026-11-01T06:38:59Z', comments: [{ body: 'Queued', created_at: '2026-11-02T00:00:00Z' }], expected: '-' },
+    { class: 'OPTIONAL', written_at: '2026-11-01T06:38:59Z', comments: [{ body: 'Optional', created_at: '2026-11-02T00:00:00Z' }], expected: '-' },
+  ];
+  const outcomes = cases.map((entry, index) => ({ issue: index + 10, class: entry.class || 'COMMITTED', parent: 7, order: index }));
+  const parent = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes });
+  const children = new Map(outcomes.map((outcome, index) => {
+    const entry = cases[index];
+    return [outcome.issue, { ...state.newChild({ repository: 'acme/app', outcome }),
+      ...(entry.lifecycle ? { lifecycle: entry.lifecycle } : {}), ...(entry.completed_at ? { completed_at: entry.completed_at } : {}),
+      ...(entry.written_at ? { volatile: { written_at: entry.written_at } } : {}) }];
+  }));
+  const issues = new Map(outcomes.map((outcome, index) => [outcome.issue, { closed_at: cases[index].closed_at }]));
+  const comments = new Map(outcomes.map((outcome, index) => [outcome.issue, cases[index].comments || []]));
+  const render = () => state.renderBlock(state.renderParentBlockBody(parent, children, issues, comments), '3.9.1');
+  const body = render();
+  assert.equal(render(), body, 'the same input renders the same block twice');
+  for (const [index, outcome] of outcomes.entries()) {
+    const row = body.split('\n').find(line => line.split('|')[2] === `#${outcome.issue}`);
+    assert.equal(row.split('|')[5], cases[index].expected, `task #${outcome.issue}`);
+  }
+});
+
+test('a priority tie is named only among queued rows of one group', () => {
+  const outcomes = [
+    { issue: 2, class: 'COMMITTED', parent: 7, order: 1 },
+    { issue: 3, class: 'COMMITTED', parent: 7, order: 1 },
+    { issue: 4, class: 'COMMITTED', parent: 7, order: 1 },
+    { issue: 5, class: 'OPTIONAL', parent: 7, order: 1 },
+    { issue: 6, class: 'COMPLETED', parent: 7, order: 1 },
+    { issue: 8, class: 'COMMITTED', parent: 7, order: 2 },
+    { issue: 10, class: 'COMMITTED', parent: 7, order: 1 },
+  ];
+  const parent = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes });
+  const pr = { number: 9, state: 'OPEN', head: null, checks: { state: 'UNKNOWN', required_total: 0, required_passed: 0, at_head: null } };
+  const children = new Map([
+    [4, { ...state.newChild({ repository: 'acme/app', outcome: outcomes[2] }), pr }],
+    [10, { ...state.newChild({ repository: 'acme/app', outcome: outcomes[6] }), lifecycle: 'ACTIVE' }],
+  ]);
+  assert.deepEqual(state.orderTies(parent, children).map(tie => tie.map(outcome => outcome.issue)), [[2, 3]], 'two NOW rows sharing an order, optional and finished rows do not tie');
+  assert.deepEqual(state.orderTies(parent, new Map()).map(tie => tie.map(outcome => outcome.issue)), [[2, 3, 4, 10]]);
+});
+
+test('a queued outcome marked last sorts in the last step with optional ones, after every other queued outcome, even ones added after it', () => {
+  const ajv = new Ajv2020({ strict: false, allErrors: true });
+  const validateParent = ajv.compile(schema('parent-state-v1.schema.json'));
+  const outcomes = [
+    { issue: 2, class: 'COMMITTED', parent: 7, order: 1 },
+    { issue: 3, class: 'COMMITTED', parent: 7, order: 2, last: true },
+    { issue: 4, class: 'OPTIONAL', parent: 7, order: 3 },
+    { issue: 5, class: 'COMMITTED', parent: 7, order: 4 },
+    { issue: 6, class: 'COMPLETED', parent: 7, order: 5 },
+    { issue: 8, class: 'OPTIONAL', parent: 7, order: 0, last: true },
+  ];
+  const parent = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes });
+  assert.deepEqual(state.validateParent(parent), []);
+  assert.equal(validateParent(parent), true, JSON.stringify(validateParent.errors));
+  const rows = body => body.split('\n').filter(line => /^\|#\d+\|/.test(line)).map(line => Number(line.split('|')[1].slice(1)));
+  const current = body => state.renderCurrentBlockBody(body, new Map(), new Map());
+  const body = state.renderParentBlockBody(parent, new Map(), new Map());
+  assert.deepEqual(rows(body), [2, 5, 8, 3, 4, 6], 'other work first, then tasks marked last and optional tasks together by order, then finished rows');
+  assert.match(body, /Order: NOW · IN PROGRESS, NOW · AGENT UAT, NOW · CLOSE CHECK, then QUEUED in work order \(priority, then quick wins, then other work, then tasks marked last; a task follows the tasks it waits for\), then the latest 10 COMPLETED/);
+  assert.equal(rows(body)[0], 2, 'the top unpinned task leads, so it starts next');
+  assert.doesNotMatch(current(parent), /Start next/, 'CURRENT leaves what starts next to the graph');
+  // A task added later takes the next order and still lands before the pinned one.
+  const added = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes: [...outcomes, { issue: 9, class: 'COMMITTED', parent: 7, order: 6 }] });
+  assert.deepEqual(rows(state.renderParentBlockBody(added, new Map(), new Map())), [2, 5, 9, 8, 3, 4, 6]);
+  // Only the pinned task left: it leads. A finished pinned task sorts as finished.
+  const alone = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes: outcomes.filter(entry => [3, 6].includes(entry.issue)) });
+  assert.deepEqual(rows(state.renderParentBlockBody(alone, new Map(), new Map())), [3, 6]);
+  const done = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes: [{ issue: 3, class: 'COMPLETED', parent: 7, order: 2, last: true }, { issue: 2, class: 'COMMITTED', parent: 7, order: 9 }] });
+  const doneBody = state.renderParentBlockBody(done, new Map(), new Map());
+  assert.deepEqual(rows(doneBody), [2, 3]);
+  assert.match(doneBody, /then QUEUED in work order \(priority, then quick wins, then other work, then tasks marked last; a task follows the tasks it waits for\), then the latest 10 COMPLETED/);
+  // Rows marked last tie only with each other.
+  const ties = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes: [
+    { issue: 2, class: 'COMMITTED', parent: 7, order: 1 },
+    { issue: 3, class: 'COMMITTED', parent: 7, order: 1, last: true },
+    { issue: 4, class: 'COMMITTED', parent: 7, order: 2, last: true },
+    { issue: 5, class: 'COMMITTED', parent: 7, order: 2, last: true },
+  ] });
+  assert.deepEqual(state.orderTies(ties, new Map()).map(tie => tie.map(entry => entry.issue)), [[4, 5]]);
+  // Only true pins; anything else is refused by both validators.
+  for (const value of [false, 'yes', 1]) {
+    const bad = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes: [{ issue: 2, class: 'COMMITTED', parent: 7, order: 1, last: value }] });
+    assert.match(state.validateParent(bad).join('\n'), /outcomes\[0\]\.last must be true or left out/);
+    assert.equal(validateParent(bad), false);
+  }
+});
+
+test('older class names are read as COMMITTED and anything else is refused', () => {
+  for (const cls of ['CORE', 'HARDENING', 'LATER']) {
+    const parent = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes: [{ issue: 8, class: cls, parent: 7, order: 0 }] });
+    assert.deepEqual(state.validateParent(parent), [], `${cls} still reads`);
+    const body = state.renderParentBlockBody(parent, new Map(), new Map());
+    assert.match(body, /^\|#8\|#8\|QUEUED\|-\|-\|$/m, `${cls} shows as QUEUED with no release`);
+  }
+  const bad = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes: [{ issue: 8, class: 'NOW', parent: 7, order: 0 }] });
+  assert.match(state.validateParent(bad).join('\n'), /class must be one of COMMITTED, OPTIONAL, COMPLETED, RETIRED/, 'the bucket is never stored');
+});
+
+test('the generated CURRENT summary is slim: work in progress with its PR, gate and owner wait, then one attention line with the holds', () => {
+  const outcomes = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(issue => ({ issue, class: 'COMMITTED', parent: 7, order: issue, name: `Task ${issue}` }));
+  outcomes.push({ issue: 11, class: 'COMPLETED', parent: 7, order: 0, name: 'Done task' });
+  const parent = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes });
+  const doc = (issue, changes = {}) => ({ ...state.newChild({ repository: 'acme/app', outcome: outcomes.find(entry => entry.issue === issue) }), ...changes });
+  const pr = number => ({ number, state: 'OPEN', head: null, checks: { state: 'UNKNOWN', required_total: 0, required_passed: 0, at_head: null } });
+  const gate = role => ({ role, state: 'ACTIVE', session_id: null, route: null, returns: [] });
+  const children = new Map([
+    [1, doc(1, { lifecycle: 'ACTIVE', gate: gate('G1'), pr: pr(541), next_action: 'Finish the sweep' })],
+    [2, doc(2, { lifecycle: 'ACTIVE', gate: gate('G1'), pr: pr(543), uat: { state: 'PENDING', at_head: null } })],
+    [3, doc(3, { lifecycle: 'WAITING_OWNER' })],
+    [4, doc(4, { lifecycle: 'HOLD', gate: gate('G2'), blockers: ['needs the key'] })],
+    [5, doc(5, { lifecycle: 'ACTIVE', blockers: ['waits for #4'] })],
+    [11, doc(11, { lifecycle: 'DONE', blockers: ['an old blocker'] })],
+  ]);
+  const body = state.renderCurrentBlockBody(parent, children, new Map());
+  assert.equal(body, [
+    '# CURRENT',
+    '<!-- programme-current -->',
+    '_Generated from the programme state (revision 0). PROGRAMME GRAPH and AGENT CONTEXT follow._',
+    '',
+    '**In progress**',
+    '- #1 Task 1 · PR #541 · G1',
+    '- #2 Task 2 · PR #543 · G1 · then agent UAT on PR #543', // the active G1 is the current step; the owed UAT comes after it, the agent's first
+    '- #3 Task 3 · waiting on you: your decision',
+    '- #4 Task 4 · G2 · blocked: needs the key', // a blocker is not an owner step; the live gate keeps the task in flight
+    '',
+    '**Attention: clear** · Holds: 2 · Full list: `programme.cjs attention`',
+  ].join('\n'), 'queued work, blocked or not, and next actions show in the graph and on the task pages; a finished task is never a hold');
+  const idle = state.renderCurrentBlockBody(state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes: [] }), new Map());
+  assert.match(idle, /\*\*In progress\*\*\n- None\.\n\n\*\*Attention: clear\*\* · Holds: 0 · /);
+  assert.doesNotMatch(body + idle, /Start next|next: /);
+});
+
+test('a finished outcome takes the issue close time once, and the controller may set it', () => {
+  const outcomeDone = { issue: 459, class: 'COMPLETED', parent: 421, order: 1 };
+  const parentDoc = state.claimDocument(state.newParent({ repository: 'acme/app', parentIssue: 421, outcomes: [outcomeDone] }), controller, {});
+  const done = state.applyPatch('child', { ...state.newChild({ repository: 'acme/app', outcome: outcomeDone }), fence: parentDoc.fence }, { lifecycle: 'DONE', completed_at: '2026-10-23T10:00:00Z' }, { writer: controller, parentDoc });
+  assert.equal(done.completed_at, '2026-10-23T10:00:00Z');
+  assert.throws(() => state.assertValid('child', state.applyPatch('child', done, { completed_at: 'yesterday' }, { writer: controller, parentDoc })), /completed_at/);
 });
 
 test('a state block is replaced without touching the bytes around it', () => {
-  const before = 'Intro line\r\nwith CRLF\r\n\r\n';
+  const before = '# Title line\r\n\r\n';
   const after = '\r\n\r\n## Notes\r\nkept as is\r\n';
   const original = `${before}${state.renderBlock('old body', '3.8.0').split('\n').join('\r\n')}${after}`;
   const { body } = state.upsertStateBlock(original, state.renderBlock('new body', '3.9.1'));
@@ -220,11 +772,58 @@ test('a state block is replaced without touching the bytes around it', () => {
   assert.equal(found.tampered, false);
   const inserted = state.upsertStateBlock('Hand text', state.renderBlock('x', '3.9.1')).body;
   assert.ok(inserted.endsWith('\n\nHand text'));
+  const lowered = state.upsertStateBlock(`Hand text\n\n${state.renderBlock('x', '3.9.1')}\n`, state.renderBlock('x', '3.9.1'));
+  assert.equal(lowered.moved, true, 'with no title, a block below hand-written text moves to the top');
+  assert.equal(lowered.body, `${inserted}\n`);
   const twice = `${state.renderBlock('a', '3.9.1')}\n${state.renderBlock('b', '3.9.1')}`;
   assert.match(state.findStateBlock(twice).error, /duplicate/);
   assert.throws(() => state.upsertStateBlock(twice, state.renderBlock('c', '3.9.1')), { code: 'MANAGED_BLOCK_BROKEN' });
   const edited = state.renderBlock('original', '3.9.1').replace('\noriginal\n', '\nedited\n');
   assert.equal(state.findStateBlock(edited).block.tampered, true);
+});
+
+test('the block goes right after the CURRENT summary, else in place of the named section, after the status section, or under the title above its note, and moves to its place', () => {
+  const block = state.renderBlock('graph', '3.9.1');
+  const page = '# Programme\n\nIntro.\n\n## CURRENT\n\nLive now.\n\n## Delivery model\n\nText.\n\n## Programme index\n\n| old | table |\n\n## Parent completion\n\nDone when.\n';
+  const placement = { after_section: 'CURRENT', replace_section: 'Programme index' };
+  const replaced = state.upsertStateBlock(page, block, placement).body;
+  assert.equal(replaced, `# Programme\n\nIntro.\n\n## CURRENT\n\nLive now.\n\n## Delivery model\n\nText.\n\n${block}\n\n## Parent completion\n\nDone when.\n`);
+  assert.ok(state.upsertStateBlock(replaced, block, placement).body.includes(`Live now.\n\n${block}\n\n## Delivery model`), 'once the section is gone the block moves to its place under the status section');
+
+  const noIndex = page.replace('## Programme index\n\n| old | table |\n\n', '');
+  const afterCurrent = state.upsertStateBlock(noIndex, block, placement).body;
+  assert.ok(afterCurrent.includes(`Live now.\n\n${block}\n\n## Delivery model`));
+
+  const topped = `${block}\n\n${noIndex}`;
+  const moved = state.upsertStateBlock(topped, block, placement);
+  assert.equal(moved.moved, true, 'a block above its place moves down');
+  assert.equal(moved.body, afterCurrent);
+  assert.equal(state.upsertStateBlock(moved.body, block, placement).moved, false, 'and stays there');
+
+  const lower = noIndex.replace('Done when.\n', `Done when.\n\n${block}\n`);
+  const raised = state.upsertStateBlock(lower, block, placement);
+  assert.equal(raised.moved, true, 'a block placed lower by hand moves up to its place');
+  assert.equal(raised.body, afterCurrent);
+
+  // On the parent the graph sits right under the generated CURRENT summary, ahead of hand-written notes,
+  // and a hand-kept index it replaces is removed in the same pass.
+  const current = state.renderBlock('summary', '3.9.1', 'CURRENT');
+  const withSummary = `# Programme\n\n## CURRENT\n\n${current}\n\nLive now.\n\n## Programme index\n\n| old | table |\n\n## Parent completion\n\nDone when.\n`;
+  const parentPlacement = { ...placement, after_block: 'CURRENT' };
+  const graphed = state.upsertStateBlock(withSummary, block, parentPlacement).body;
+  assert.equal(graphed, `# Programme\n\n## CURRENT\n\n${current}\n\n${block}\n\nLive now.\n\n## Parent completion\n\nDone when.\n`);
+  assert.equal(state.upsertStateBlock(graphed, block, parentPlacement).moved, false, 'and settles');
+  const notesFirst = `# Programme\n\n## CURRENT\n\n${current}\n\nLive now.\n\n${block}\n\n## Parent completion\n\nDone when.\n`;
+  assert.equal(state.upsertStateBlock(notesFirst, block, parentPlacement).body, graphed, 'hand-written notes move below the graph, unchanged');
+
+  const child = '# Child title\n\n<!-- INT-X:CURRENT-DIRECTION:BEGIN -->\n> Direction note.\n<!-- INT-X:CURRENT-DIRECTION:END -->\n\nParent: #421\n\n## Status\n\nText.\n';
+  const childPlaced = child.replace('# Child title\n\n', `# Child title\n\n${block}\n\n`);
+  assert.equal(state.upsertStateBlock(`${block}\n\n${child}`, block).body, childPlaced, 'a task page puts its status right under the title, above the direction note');
+  const belowNote = child.replace('END -->\n\n', `END -->\n\n${block}\n\n`);
+  assert.equal(state.upsertStateBlock(belowNote, block).body, childPlaced, 'a status block below the note moves up');
+  assert.equal(state.upsertStateBlock('No title here.\n', block).body, `${block}\n\nNo title here.\n`);
+  const fenced = '```\n# not a title\n```\n# Real title\nBody.\n';
+  assert.ok(state.upsertStateBlock(fenced, block).body.includes(`# Real title\n\n${block}\n\nBody.`));
 });
 
 test('order moves reach the catalogue order and leave other sub-issues alone', () => {
@@ -276,6 +875,49 @@ test('gh and git resolve to a full .exe path, never from the working folder or a
   assert.throws(() => state.resolveExecutable('gh', { ...options, environment: { PATH: 'C:\\work;C:\\tools' } }), { code: 'EXECUTABLE_NOT_FOUND' });
 });
 
+test('the state store skips the push check only for the cloud sweep, whatever an installation read shows', () => {
+  const where = { repository: 'acme/state-store', branch: 'main', path: 'state/acme/app/' };
+  // An App installation token's repository read may omit `permissions` or report every value false.
+  const installationRead = permissions => {
+    const github = new FakeGitHub();
+    const request = github.request.bind(github);
+    github.request = (method, endpoint, ...rest) => {
+      const response = request(method, endpoint, ...rest);
+      if (method === 'GET' && endpoint === `repos/${where.repository}` && response.status === 200) {
+        const json = { ...response.json };
+        if (permissions === undefined) delete json.permissions; else json.permissions = permissions;
+        return { ...response, json };
+      }
+      return response;
+    };
+    return github;
+  };
+  const rows = [
+    // [repository read permissions, installationWrite, accepted]
+    [undefined, true, true],
+    [{ admin: false, maintain: false, push: false, triage: false, pull: false }, true, true],
+    [null, true, true],
+    [undefined, false, false],
+    [{ push: false }, false, false],
+    [{ push: true }, false, true],
+  ];
+  for (const [permissions, installationWrite, accepted] of rows) {
+    const store = new state.StateStore({ transport: installationRead(permissions), store: where, installationWrite });
+    if (accepted) assert.equal(store.verify(), true, JSON.stringify({ permissions, installationWrite }));
+    else assert.throws(() => store.verify(), { code: 'STATE_STORE_UNVERIFIED' }, JSON.stringify({ permissions, installationWrite }));
+  }
+  // The private and branch checks still apply to the cloud sweep.
+  const publicStore = new FakeGitHub({ storePrivate: false });
+  assert.throws(() => new state.StateStore({ transport: publicStore, store: where, installationWrite: true }).verify(), { code: 'STATE_STORE_UNVERIFIED' });
+  assert.throws(() => new state.StateStore({ transport: new FakeGitHub(), store: { ...where, branch: 'missing' }, installationWrite: true }).verify(), { code: 'STATE_STORE_UNVERIFIED' });
+  // openStore passes the flag through, and a computer pass never gets it.
+  const binding = { repository: 'acme/app', store: { kind: 'github', ...where } };
+  assert.equal(state.openStore({ transport: installationRead(undefined), binding, installationWrite: true }).verify(), true);
+  assert.throws(() => state.openStore({ transport: installationRead(undefined), binding }).verify(), { code: 'STATE_STORE_UNVERIFIED' });
+  // A non-boolean flag grants nothing.
+  assert.throws(() => new state.StateStore({ transport: installationRead(undefined), store: where, installationWrite: 'yes' }).verify(), { code: 'STATE_STORE_UNVERIFIED' });
+});
+
 test('the state store refuses a public or read-only store and never writes unchanged state', () => {
   for (const options of [{ storePrivate: false }, { storeWritable: false }]) {
     const github = new FakeGitHub(options);
@@ -299,6 +941,31 @@ test('the state store refuses a public or read-only store and never writes uncha
   assert.equal(changed.doc.revision, 2);
   assert.throws(() => store.write('child', 423, { ...changed.doc, next_action: 'Stale' }, { sha: created.sha, previous: changed.doc }), { code: 'STATE_CONFLICT' });
   assert.throws(() => store.write('child', 423, child({ next_action: 'Racing create' }), { sha: null, previous: null }), { code: 'STATE_CONFLICT' });
+});
+
+test('a branch read that lags behind a write neither fails the read-back nor the next compare-and-swap', () => {
+  const github = new FakeGitHub();
+  const store = new state.StateStore({ transport: github, store: { repository: 'acme/state-store', branch: 'main', path: 'state/acme/app/' } });
+  const parent = state.claimDocument(state.newParent({ repository: 'acme/app', parentIssue: 421, outcomes: [outcome] }), writer, {});
+  github.branchLag = true;
+  const created = store.write('child', 423, child(), { sha: null, previous: null });
+  assert.equal(created.outcome, 'WRITTEN', 'the read-back reads the new commit, not the lagging branch');
+  assert.equal(github.calls.at(-1).path.endsWith('?ref=c1'), true);
+  const first = store.mutate('child', 423, { writer, parentDoc: parent, change: doc => { doc.next_action = 'First'; return doc; } });
+  assert.equal(first.outcome, 'WRITTEN', 'a branch read showing nothing yet returns the version this process created');
+  const second = store.mutate('child', 423, { writer, parentDoc: parent, change: doc => { doc.next_action = 'Second'; return doc; } });
+  assert.equal(second.outcome, 'WRITTEN', 'a branch read showing the replaced version returns the written one, so its sha is current');
+  assert.equal(second.doc.next_action, 'Second');
+  github.branchLag = false;
+  assert.equal(github.readFile(store.docPath('child', 423)).next_action, 'Second');
+  assert.equal(store.read('child', 423).doc.next_action, 'Second');
+
+  // Another writer's version is never replaced by this process's own copy.
+  const filePath = store.docPath('child', 423);
+  const theirs = github.readFile(filePath);
+  theirs.blockers = ['theirs'];
+  github.putFile(filePath, theirs);
+  assert.deepEqual(store.read('child', 423).doc.blockers, ['theirs']);
 });
 
 test('a compare-and-swap conflict re-applies disjoint changes and holds overlapping ones or takeovers', () => {
@@ -340,4 +1007,40 @@ test('repository identity comes from origin and GitHub; the binding cannot overr
   assert.equal(state.originSlug('git@github.com:acme/app.git'), 'acme/app');
   assert.throws(() => state.bindRepository({ transport: github, originUrl: 'https://github.com/acme/app.git', binding: { repository: 'acme/other' } }), { code: 'REPO_IDENTITY_MISMATCH' });
   assert.throws(() => state.bindRepository({ transport: github, originUrl: 'https://gitlab.com/acme/app.git', binding }), { code: 'REPO_IDENTITY_MISMATCH' });
+  // One github.com test, shared with the governance state: aliases and ssh.github.com count, Enterprise servers do not.
+  for (const [url, slug] of [
+    ['https://github.com/acme/app.git', 'acme/app'], ['git@github.com:acme/app.git', 'acme/app'], ['git@github-work:acme/app.git', 'acme/app'],
+    ['ssh://git@ssh.github.com:443/acme/app.git', 'acme/app'], ['https://token@github.com/acme/app', 'acme/app'],
+    ['https://github.example-corp.invalid/acme/app.git', null], ['git@github.example-corp.invalid:acme/app.git', null], ['https://gitlab.com/acme/app.git', null],
+  ]) assert.equal(state.originSlug(url), slug, url);
+});
+
+test('a moved block trims only blank lines, keeping a line break and an indent at the join', () => {
+  const page = `# Title\n\nline with a break  \n\n${state.renderBlock('x', '3.9.1')}\n\n    indented code\n`;
+  const { body, moved } = state.upsertStateBlock(page, state.renderBlock('x', '3.9.1'));
+  assert.equal(moved, true);
+  assert.equal(body, `# Title\n\n${state.renderBlock('x', '3.9.1')}\n\nline with a break  \n\n    indented code\n`);
+});
+
+test('a replaced last section ends at the next managed block, keeping the trace and the text after it', () => {
+  const trace = state.renderBlock('trace', '3.9.1', state.TRACE_BLOCK_NAME);
+  const page = `# Title\n\n## Programme index\nold list\n\n${trace}\n\n[i1]: https://example.com/\n`;
+  const { body } = state.upsertStateBlock(page, state.renderBlock('graph', '3.9.1'), { replace_section: 'Programme index' });
+  assert.equal(body, `# Title\n\n${state.renderBlock('graph', '3.9.1')}\n\n${trace}\n\n[i1]: https://example.com/\n`);
+});
+
+// The old lane-wait stamp (private.lane_wait) is no longer written; a stored one reads and the
+// controller's one clean-up order removes it with a private patch.
+test('a child write never stamps a lane wait, a stored stamp still reads, and a private patch removes it', () => {
+  const OLD_WAIT = 'Queued in NOW: one child at a time; starts when the gate lane frees (INT-TK421-1069)';
+  const at = '2026-11-19T03:00:00.000Z';
+  const base = state.claimDocument(child(), writer, {});
+  const written = state.stampChild({ ...base, blockers: [] }, { ...base, blockers: [OLD_WAIT], pr: { ...base.pr, number: 900, state: 'OPEN', head: SHA_A } }, at);
+  assert.equal('lane_wait' in written.private, false, 'no stamp is written');
+  const stored = { ...base, blockers: [OLD_WAIT], private: { ...base.private, lane_wait: { at, head: SHA_A } } };
+  assert.deepEqual(state.validateChild(stored), [], 'an older stamp still reads');
+  const cleared = state.applyPatch('child', stored, { blockers: [], private: { lane_wait: null } }, { writer, parentDoc: heldParent() });
+  assert.equal('lane_wait' in cleared.private, false);
+  assert.deepEqual(cleared.blockers, []);
+  assert.deepEqual(state.validateChild(cleared), []);
 });

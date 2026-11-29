@@ -79,6 +79,12 @@ class ManagedSkillCopies {
     return sourceFiles.every((rel) => normalized(fs.readFileSync(path.join(sourceDir, rel))) === normalized(fs.readFileSync(path.join(targetDir, rel))));
   }
 
+  // The folders Toolkit recorded as its own copies, as [{ target, skill }], read-only.
+  recorded() {
+    return Object.entries(this.#readLedger()).flatMap(([target, names]) => names.map((skill) => ({ target, skill })))
+      .sort((a, b) => `${a.target}/${a.skill}`.localeCompare(`${b.target}/${b.skill}`));
+  }
+
   // Whether Toolkit has copies recorded.
   hasCopies() { return Object.values(this.#readLedger()).some((names) => names.length); }
 
@@ -96,6 +102,16 @@ class ManagedSkillCopies {
       }
     }
     return rows;
+  }
+
+  // How many folders a copy run would change in this owner's folders: Toolkit's copies that are out of
+  // date, skills Toolkit added since, and Toolkit's copies of skills the source no longer has (a copy run
+  // removes those). Hand copies never count.
+  outOfDate() {
+    const targets = new Set(this.targets());
+    const names = new Set(this.skillNames());
+    const retired = this.recorded().filter((row) => targets.has(row.target) && !names.has(row.skill)).length;
+    return retired + this.inspect().filter((row) => row.state === 'stale' || row.state === 'missing').length;
   }
 
   // Copies missing and stale Toolkit-owned folders and removes Toolkit's copies of skills that are no

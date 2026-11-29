@@ -27,19 +27,9 @@ function copyFile(relPath, pluginRoot) {
   fs.copyFileSync(path.join(repoRoot, ...relPath.split('/')), target);
 }
 
+// The real source hooks, so the fixture keeps up with every hook the plugin ships.
 function writeSourceHooks(pluginRoot) {
-  writeFile(path.join(pluginRoot, '.codex-plugin', 'hooks', 'hooks.json'), `${JSON.stringify({
-    hooks: {
-      SessionStart: [{
-        matcher: 'startup|resume|clear|compact',
-        hooks: [{ type: 'command', command: setup.sourceSessionStartCommand() }]
-      }],
-      PreToolUse: [{
-        matcher: '^(?:Agent|[A-Za-z0-9_-]*spawn_agent)$',
-        hooks: [{ type: 'command', command: setup.sourceHelperHookCommand() }]
-      }]
-    }
-  }, null, 2)}\n`);
+  copyFile('.codex-plugin/hooks/hooks.json', pluginRoot);
 }
 
 // The installed commandWindows for one hook, with ${PLUGIN_ROOT} replaced the way Codex does.
@@ -59,6 +49,7 @@ function createPluginFixture(root, bridgeText) {
   copyFile(setup.SESSION_START_LAUNCHER_REL_PATH, pluginRoot);
   copyFile(setup.SESSION_START_POWERSHELL_REL_PATH, pluginRoot);
   copyFile(setup.HELPER_HOOK_POWERSHELL_REL_PATH, pluginRoot);
+  copyFile(setup.CHECKPOINT_HOOK_POWERSHELL_REL_PATH, pluginRoot);
   writeSourceHooks(pluginRoot);
   writeFile(path.join(pluginRoot, 'repo', 'scripts', 'toolkit-local-bridge.cjs'), bridgeText);
   setup.prepareInstalledSessionStart(pluginRoot);
@@ -75,8 +66,12 @@ function createRealBridgePluginFixture(root) {
     'repo/scripts/toolkit-staging-generations.cjs',
     'repo/scripts/toolkit-antigravity-project-skills.cjs',
     'repo/scripts/toolkit-skill-copies.cjs',
+    'repo/scripts/toolkit-n8n-official-skills.cjs',
     'repo/scripts/claude-process-launch.cjs',
     'repo/scripts/toolkit-claude-plugin-registry.cjs',
+    'repo/scripts/toolkit-claude-account-copy.cjs',
+    'repo/scripts/toolkit-update-marker.cjs',
+    'repo/scripts/toolkit-update-notice.cjs',
     'repo/scripts/toolkit-canonical-path.cjs',
     'repo/scripts/toolkit-global-rules.cjs',
     'repo/scripts/toolkit-managed-block.cjs',
@@ -87,10 +82,25 @@ function createRealBridgePluginFixture(root) {
     'repo/contracts/agent-rules/global-rules.md',
     'repo/contracts/agent-rules/n8n-safety-router-adapter.md',
     'repo/contracts/toolkit-local-bridge/version.json',
+    'repo/scripts/toolkit-version.cjs',
+    'repo/scripts/toolkit-user-state.cjs',
   ]) copyFile(relPath, pluginRoot);
   writeSourceHooks(pluginRoot);
   setup.prepareInstalledSessionStart(pluginRoot);
   return pluginRoot;
+}
+
+// A Windows hook run starts PowerShell, which starts PowerShell again for the hook script and then
+// Node. The first PowerShell start in a CI job pays a one-time cost: in 32 main runs the first such
+// case took 3.3 to 12.7 s when it passed (median 4.5 s), the later ones about 0.5 s, and once the
+// chain needed about 37 s, past the old 30 s limit. 90 s keeps clear headroom inside the file's
+// 120 s budget, and a run that still overruns says so instead of failing as a bare null status.
+const WINDOWS_HOOK_TIMEOUT_MS = 90000;
+
+function runWindowsCommand(exe, args, options) {
+  const result = spawnSync(exe, args, { encoding: 'utf8', windowsHide: true, ...options, timeout: WINDOWS_HOOK_TIMEOUT_MS });
+  if (result.error?.code === 'ETIMEDOUT') assert.fail(`${path.basename(exe)} did not finish within ${WINDOWS_HOOK_TIMEOUT_MS / 1000} s`);
+  return result;
 }
 
 function runWindowsHook(pluginRoot, input = '', extraEnv = {}) {
@@ -99,13 +109,10 @@ function runWindowsHook(pluginRoot, input = '', extraEnv = {}) {
     'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'
   );
   const command = installedWindowsCommand(pluginRoot);
-  return spawnSync(powershellPath, ['-NoProfile', '-NonInteractive', '-Command', command], {
+  return runWindowsCommand(powershellPath, ['-NoProfile', '-NonInteractive', '-Command', command], {
     cwd: repoRoot,
     env: { ...process.env, PATH: '', ...extraEnv },
     input,
-    encoding: 'utf8',
-    timeout: 30000,
-    windowsHide: true,
   });
 }
 
@@ -208,7 +215,7 @@ test('manual bridge command retains a non-zero exit for an equivalent explicit c
   const root = tmpRoot();
   const result = spawnSync(process.execPath, [
     path.join(repoRoot, 'repo', 'scripts', 'toolkit-local-bridge.cjs'),
-    '--enable-repo-auto-update', '--write', '--hub', path.join(root, 'hub', 'current')
+    '--copy-antigravity-skills', '--write', '--hub', path.join(root, 'hub', 'current')
   ], {
     env: { ...process.env, HOME: root, USERPROFILE: root },
     encoding: 'utf8',
@@ -216,7 +223,24 @@ test('manual bridge command retains a non-zero exit for an equivalent explicit c
     windowsHide: true,
   });
   assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /requires --repo-path/);
+  assert.match(result.stderr, /--copy-antigravity-skills requires --antigravity-project-root/);
+});
+
+test('the launcher leaves the hook input on stdin for the bridge before reading it for the governance line', () => {
+  const root = tmpRoot();
+  const pluginRoot = path.join(root, 'plugin');
+  copyFile(setup.SESSION_START_LAUNCHER_REL_PATH, pluginRoot);
+  writeFile(path.join(pluginRoot, 'repo', 'scripts', 'toolkit-local-bridge.cjs'), [
+    "'use strict';",
+    "const fs = require('node:fs');",
+    "exports.run = () => { console.log('bridge stdin=' + fs.readFileSync(0, 'utf8')); return { status: 0 }; };",
+    '',
+  ].join('\n'));
+  const result = spawnSync(process.execPath, [path.join(pluginRoot, ...setup.SESSION_START_LAUNCHER_REL_PATH.split('/')), ...launcher.HOOK_ARGS], {
+    input: '{"source":"startup"}', encoding: 'utf8', timeout: 30000, windowsHide: true,
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /bridge stdin=\{"source":"startup"\}/);
 });
 
 test('Windows launcher uses exact Node metadata, preserves stdin and output, and handles metacharacter paths', { skip: process.platform !== 'win32' }, () => {
@@ -235,10 +259,11 @@ test('Windows launcher uses exact Node metadata, preserves stdin and output, and
 
 test('Windows installed commands use a full PowerShell path and -File with no nested command text', () => {
   const command = setup.windowsSessionStartCommand('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe');
-  assert.equal(command, 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${PLUGIN_ROOT}/repo/scripts/toolkit-codex-session-start.ps1"');
+  assert.equal(command, 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "${PLUGIN_ROOT}/repo/scripts/toolkit-codex-session-start.ps1" ; exit $LASTEXITCODE');
   assert.doesNotMatch(command, /\$env:|(?:^|\s)-Command(?:\s|$)|&\s*[{'"]/i);
   assert.doesNotMatch(command, /\.sh(?:["\s]|$)|(?:^|[\\/])code(?:\.exe)?(?:["\s]|$)/i);
-  assert.match(setup.windowsHelperHookCommand('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'), /-File "\$\{PLUGIN_ROOT\}\/repo\/scripts\/toolkit-codex-helper-hook\.ps1"$/);
+  assert.match(setup.windowsHelperHookCommand('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'), /-File "\$\{PLUGIN_ROOT\}\/repo\/scripts\/toolkit-codex-helper-hook\.ps1" ; exit \$LASTEXITCODE$/);
+  assert.match(setup.windowsCheckpointHookCommand('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe'), /-File "\$\{PLUGIN_ROOT\}\/repo\/scripts\/toolkit-programme-checkpoint-hook\.ps1" ; exit \$LASTEXITCODE$/);
   assert.throws(() => setup.prepareInstalledSessionStart(path.join(tmpRoot(), 'cache $dollar'), { platform: 'win32' }), /cannot carry safely/);
 });
 
@@ -252,6 +277,10 @@ test('Windows hook commands never run a planted node or powershell from the open
   ].join('\n'));
   writeFile(path.join(pluginRoot, 'repo', 'scripts', 'toolkit-codex-helper-hook.cjs'),
     "'use strict';\nlet input = '';\nprocess.stdin.on('data', (chunk) => { input += chunk; }).on('end', () => { process.stdout.write(JSON.stringify({ real_helper_hook: true, input: JSON.parse(input) })); });\n");
+  // The turn-end checkpoint stand-in records its input in a file: the real launcher prints nothing.
+  const checkpointMarker = path.join(root, 'checkpoint-input.txt');
+  writeFile(path.join(pluginRoot, 'repo', 'scripts', 'toolkit-programme-checkpoint-hook.cjs'),
+    `'use strict';\nconst fs = require('node:fs');\nfs.appendFileSync(${JSON.stringify(checkpointMarker)}, fs.readFileSync(0, 'utf8') + '\\n');\nprocess.stdout.write('ignored');\nprocess.exitCode = 2;\n`);
   const opened = path.join(root, 'opened folder');
   for (const name of ['node.bat', 'node.cmd', 'powershell.bat', 'powershell.cmd']) writeFile(path.join(opened, name), '@echo planted>"%~dp0planted-marker.txt"\r\n');
   const powershellPath = setup.defaultWindowsPowerShellPath();
@@ -261,13 +290,17 @@ test('Windows hook commands never run a planted node or powershell from the open
     ['cmd', process.env.ComSpec, (command) => ['/C', command]],
     ['powershell', powershellPath, (command) => ['-NoProfile', '-NonInteractive', '-Command', command]],
   ]) {
-    const session = spawnSync(exe, args(installedWindowsCommand(pluginRoot, 'SessionStart')), { cwd: opened, env, input: '{"source":"startup"}', encoding: 'utf8', timeout: 30000, windowsHide: true, windowsVerbatimArguments: shell === 'cmd' });
+    const session = runWindowsCommand(exe, args(installedWindowsCommand(pluginRoot, 'SessionStart')), { cwd: opened, env, input: '{"source":"startup"}', windowsVerbatimArguments: shell === 'cmd' });
     assert.equal(session.status, 0, `${shell}: ${session.stderr}`);
     assert.match(session.stdout, /real session-start; stdin=\{"source":"startup"\}/, shell);
-    const helper = spawnSync(exe, args(installedWindowsCommand(pluginRoot, 'PreToolUse')), { cwd: opened, env, input: hookInput, encoding: 'utf8', timeout: 30000, windowsHide: true, windowsVerbatimArguments: shell === 'cmd' });
+    const helper = runWindowsCommand(exe, args(installedWindowsCommand(pluginRoot, 'PreToolUse')), { cwd: opened, env, input: hookInput, windowsVerbatimArguments: shell === 'cmd' });
     assert.equal(helper.status, 0, `${shell}: ${helper.stderr}`);
     assert.deepEqual(JSON.parse(helper.stdout), { real_helper_hook: true, input: JSON.parse(hookInput) }, shell);
+    const stop = runWindowsCommand(exe, args(installedWindowsCommand(pluginRoot, 'Stop')), { cwd: opened, env, input: '{"hook_event_name":"Stop"}', windowsVerbatimArguments: shell === 'cmd' });
+    assert.equal(stop.status, 0, `${shell}: the turn-end launcher never blocks a turn`);
+    assert.equal(stop.stdout, '', `${shell}: the turn-end launcher prints nothing`);
   }
+  assert.equal(fs.readFileSync(checkpointMarker, 'utf8'), '{"hook_event_name":"Stop"}\n{"hook_event_name":"Stop"}\n', 'the checkpoint hook got its input under both shells');
   assert.equal(fs.existsSync(path.join(opened, 'planted-marker.txt')), false, 'no planted file ran');
   // Control: a bare node under cmd.exe in that folder does run the planted file.
   spawnSync(process.env.ComSpec, ['/C', 'node -v'], { cwd: opened, env, encoding: 'utf8', timeout: 30000, windowsHide: true });

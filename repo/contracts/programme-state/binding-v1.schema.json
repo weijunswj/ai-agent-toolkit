@@ -27,6 +27,29 @@
       "type": "array",
       "description": "Check names that count as required at the PR head, in addition to the checks GitHub marks required. With none of either, checks are never GREEN.",
       "items": { "type": "string", "minLength": 1 }
+    },
+    "paid_security": {
+      "enum": ["off", "on"],
+      "deprecated": true,
+      "description": "Deprecated. Toolkit never turns on a GitHub feature that needs billing: off or on is accepted and ignored, so older bindings stay valid; any other value is invalid."
+    },
+    "dependency_updates": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "How Dependabot updates are merged. Setting auto_merge to patch-minor is the owner's standing permission for this repository: Dependabot patch and minor updates merge (merge commit) once every required check passes, and only while the default branch requires at least one check. Major updates, updates to a 0.x version, and updates someone else pushed to always wait for the owner. Only the binding merged on the default branch counts.",
+      "properties": {
+        "auto_merge": { "enum": ["off", "patch-minor"], "description": "off (the default): every update waits for the owner. patch-minor: patch and minor updates merge on green." },
+        "github_actions": { "enum": ["auto-merge", "owner"], "description": "With auto_merge patch-minor: owner (the default) keeps GitHub Actions updates, which change workflow files, for the owner; auto-merge treats them like the rest." }
+      }
+    },
+    "projection": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Where the Programme Graph goes on the parent issue page. Without it, the graph goes under the title. Child pages always put their block under the title and its marked note.",
+      "properties": {
+        "after_section": { "type": "string", "minLength": 1, "description": "Heading text of the section the graph follows, for example CURRENT." },
+        "replace_section": { "type": "string", "minLength": 1, "description": "Heading text of a hand-kept section the graph replaces when it is still on the page, for example Programme index. The section is removed in the same body write." }
+      }
     }
   }
 }

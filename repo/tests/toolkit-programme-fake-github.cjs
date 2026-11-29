@@ -4,11 +4,28 @@
 // reconciler makes and copies the behaviour measured against a real sandbox repository on
 // 2026-10-23: sub-issue ids (not numbers), 422 for a second parent without replace_parent or a
 // duplicate, 422 for a reorder without an anchor, 409 for a stale Contents sha, 422 for a create
-// over an existing file, and a new commit even for an identical Contents PUT.
+// over an existing file, and a new commit even for an identical Contents PUT. A Contents GET on a
+// folder lists its files, `commits?path=` gives the commits that changed a file or a folder, newest
+// first (id, date, message and author; `author=` filters), and comments carry their issue URL, author
+// and creation time; the repository-wide comment list can be read newest first. `activity` lists the
+// merges `addMerge` recorded. `toolkitMain` is Toolkit's own default branch. With `branchLag` on, a
+// Contents read of the branch serves the files as of the commit before the latest one, as the real
+// API did on 2026-10-23 right after a write; a read at a commit sha is always exact.
 
 const crypto = require('node:crypto');
 
 const blobSha = text => crypto.createHash('sha1').update(`blob ${Buffer.byteLength(text)}\0${text}`).digest('hex');
+// GitHub's create-tree answer: the new root tree's own entries. A nested path shows only as its
+// top-level folder (a tree entry), so a caller cannot read a nested blob id from it.
+const topLevelEntries = (entries, sha) => {
+  const seen = new Map();
+  for (const entry of entries) {
+    const [head, ...rest] = entry.path.split('/');
+    seen.set(head, rest.length ? { path: head, type: 'tree', sha: crypto.createHash('sha1').update(`tree-${sha}-${head}`).digest('hex') }
+      : { path: head, type: 'blob', sha: blobSha(entry.content) });
+  }
+  return [...seen.values()];
+};
 const ok = (status, json) => ({ status, json });
 
 class FakeGitHub {
@@ -23,17 +40,35 @@ class FakeGitHub {
     this.issues = new Map();
     this.files = new Map();
     this.prs = new Map();
+    // The store's open pull requests as its REST list shows them: { number, title?, draft?, created_at }.
+    this.storePulls = [];
+    this.issuePrLinks = new Map();
     this.commits = 0;
+    this.snapshots = new Map();
+    this.branchLag = false;
     this.clock = Date.UTC(2026, 9, 23, 0, 0, 0);
     this.calls = [];
     this.hooks = [];
     this.nextId = 9000;
+    this.commitRows = [];
+    this.committer = null;
+    this.merges = [];
+    this.toolkitMain = { sha: '1'.repeat(40), blob: '2'.repeat(40), version: '3.9.0' };
+    this.comments = new Map();
+    this.commentSequence = 0;
+    this.login = 'owner';
+    this.sweepHead = crypto.createHash('sha1').update('initial fake state').digest('hex');
+    this.sweepTrees = new Map(); this.sweepCommits = new Map(); this.sweepSequence = 0;
+    this.snapshots.set(this.sweepHead, new Map());
   }
 
   tick() { this.clock += 1000; return new Date(this.clock).toISOString(); }
 
-  addIssue(number, { title = `Issue ${number}`, body = '', state = 'open', parent = null, blockedBy = [] } = {}) {
-    const issue = { number, id: this.nextId++ * 1000 + number, title, body, state, parent: null, subs: [], blockedBy, updated_at: this.tick() };
+  // An issue opened 30 days before the clock unless createdAt says otherwise.
+  addIssue(number, { title = `Issue ${number}`, body = '', state = 'open', parent = null, blockedBy = [], labels = [], createdAt = null } = {}) {
+    const updated = this.tick();
+    const issue = { number, id: this.nextId++ * 1000 + number, title, body, state, parent: null, subs: [], blockedBy, labels, created_at: createdAt || new Date(this.clock - 30 * 24 * 3600 * 1000).toISOString(), updated_at: updated };
+    if (state === 'closed') issue.closed_at = this.tick();
     this.issues.set(number, issue);
     if (parent) this.link(parent, number);
     return issue;
@@ -48,22 +83,49 @@ class FakeGitHub {
     this.issues.get(parent).updated_at = this.tick();
   }
 
-  addPr(number, { head, state = 'OPEN', isDraft = false, merged = false, contexts = [], rollupOid = head, hasNextPage = false, branch = null } = {}) {
-    this.prs.set(number, { number, head, state, isDraft, merged, contexts, rollupOid, hasNextPage, branch });
+  addPr(number, { head, state = 'OPEN', isDraft = false, merged = false, mergedAt = merged ? this.tick() : null, contexts = [], rollupOid = head, hasNextPage = false, branch = null, body = '', base = 'main', title = undefined, author = undefined, headRepository = undefined, createdAt = new Date(this.clock).toISOString() } = {}) {
+    this.prs.set(number, { number, head, state, isDraft, merged, mergedAt, createdAt, contexts, rollupOid, hasNextPage, branch, body, base, ...(title === undefined ? {} : { title }),
+      ...(author === undefined ? {} : { author }), ...(headRepository === undefined ? {} : { headRepository }) });
+  }
+
+  // A comment on an issue, as `login` posted it; `created_at` defaults to the fake clock.
+  addComment(issue, { body, login = this.login, createdAt = this.tick(), type = 'User', association = 'OWNER' } = {}) {
+    const id = 7000000000 + ++this.commentSequence;
+    this.comments.set(id, { id, issue, body, login, type, association, created_at: createdAt });
+    // On GitHub a new comment moves the issue's update time to the comment's own time.
+    const target = this.issues.get(issue);
+    if (target && Date.parse(createdAt) > Date.parse(target.updated_at)) target.updated_at = createdAt;
+    return id;
+  }
+
+  // An issue's comments as the REST list shows them, oldest first.
+  commentsOf(issue) {
+    return [...this.comments.values()].filter(comment => comment.issue === issue)
+      .map(comment => ({ id: comment.id, user: { login: comment.login, type: comment.type || 'User' }, author_association: comment.association || 'OWNER', body: comment.body, created_at: comment.created_at, updated_at: comment.updated_at || comment.created_at }));
   }
 
   // A hook runs before every call and may answer it: (call) => response | undefined.
   intercept(hook) { this.hooks.push(hook); }
 
+  // A pull request merged to the default branch, as the repository activity list shows it.
+  addMerge({ login = this.login, at = this.tick(), ref = `refs/heads/${this.branch}`, type = 'pr_merge' } = {}) {
+    const id = 5000 + this.merges.length;
+    this.merges.push({ id, activity_type: type, ref, actor: { login }, timestamp: at, after: crypto.createHash('sha1').update(`merge-${id}`).digest('hex') });
+    return id;
+  }
+
   // Writes to the governed repository (issues and links), not to the state store.
-  mutations() { return this.calls.filter(call => call.method !== 'GET' && call.path !== 'graphql' && !call.path.includes('/contents/')).length; }
+  mutations() { return this.calls.filter(call => call.method !== 'GET' && call.path !== 'graphql' && !call.path.includes('/contents/')
+    && !call.path.toLowerCase().startsWith(`repos/${this.storeRepository.toLowerCase()}/`)).length; }
 
   issueJson(issue) {
+    if (issue.state === 'closed' && !issue.closed_at) issue.closed_at = issue.updated_at;
     return {
-      number: issue.number, id: issue.id, title: issue.title, body: issue.body, state: issue.state, state_reason: null,
-      updated_at: issue.updated_at,
+      number: issue.number, id: issue.id, url: `https://api.github.com/repos/${this.repository}/issues/${issue.number}`, title: issue.title, body: issue.body, state: issue.state, state_reason: issue.state_reason || null, closed_at: issue.closed_at || null,
+      created_at: issue.created_at, updated_at: issue.updated_at, comments: [...this.comments.values()].filter(comment => comment.issue === issue.number).length,
       parent_issue_url: issue.parent ? `https://api.github.com/repos/${this.repository}/issues/${issue.parent}` : null,
       issue_dependencies_summary: { total_blocked_by: issue.blockedBy.length },
+      sub_issues_summary: { total: issue.subs.length, completed: issue.subs.filter(n => this.issues.get(n)?.state === 'closed').length },
     };
   }
 
@@ -76,7 +138,10 @@ class FakeGitHub {
       const answer = hook(call, this);
       if (answer) return answer;
     }
-    return this.route(method, path, call.body);
+    // Every GitHub response carries the server's time.
+    const answer = this.route(method, path, call.body);
+    if (answer && typeof answer === 'object' && !answer.headers) Object.defineProperty(answer, 'headers', { value: { date: new Date(this.clock).toUTCString() }, enumerable: false });
+    return answer;
   }
 
   graphql(query, variables) {
@@ -94,16 +159,131 @@ class FakeGitHub {
       return repo ? ok(200, repo) : ok(404, { message: 'Not Found' });
     }
     if ((match = /^repos\/([^/]+\/[^/]+)\/branches\/(.+)$/.exec(path))) {
-      return decodeURIComponent(match[2]) === this.branch ? ok(200, { name: this.branch }) : ok(404, { message: 'Branch not found' });
+      // In this fake a commit's tree has the commit's own id.
+      return decodeURIComponent(match[2]) === this.branch ? ok(200, { name: this.branch, commit: { sha: this.sweepHead, commit: { tree: { sha: this.sweepHead } } } }) : ok(404, { message: 'Branch not found' });
+    }
+    if (/^repos\/[^/]+\/[^/]+\/git\/trees$/.test(path) && method === 'POST') {
+      const files = new Map(this.snapshots.get(body.base_tree) || []);
+      for (const entry of body.tree) files.set(entry.path, { text: entry.content, sha: blobSha(entry.content) });
+      const sha = crypto.createHash('sha1').update(`tree-${++this.sweepSequence}`).digest('hex');
+      this.sweepTrees.set(sha, files);
+      return ok(201, { sha, tree: topLevelEntries(body.tree, sha) });
+    }
+    if (/^repos\/[^/]+\/[^/]+\/git\/commits$/.test(path) && method === 'POST') {
+      const sha = crypto.createHash('sha1').update(`commit-${++this.sweepSequence}`).digest('hex');
+      const files = this.sweepTrees.get(body.tree);
+      this.snapshots.set(sha, files); this.sweepCommits.set(sha, body);
+      return ok(201, { sha });
+    }
+    if (/^repos\/[^/]+\/[^/]+\/git\/refs\/heads\//.test(path) && method === 'PATCH') {
+      if (body.force || !this.sweepCommits.get(body.sha)?.parents.includes(this.sweepHead)) return ok(422, { message: 'Reference moved' });
+      const before = this.files;
+      this.files = new Map(this.snapshots.get(body.sha)); this.commits++;
+      this.snapshots.set(`c${this.commits}`, new Map(this.files)); this.sweepHead = body.sha;
+      this.touched(before, body.sha, this.sweepCommits.get(body.sha)?.message || '');
+      return ok(200, { object: { sha: body.sha } });
+    }
+    if ((match = /^repos\/[^/]+\/[^/]+\/git\/blobs\/([0-9a-f]{40})$/.exec(path)) && method === 'GET') {
+      for (const files of [this.files, ...this.snapshots.values()]) for (const entry of files.values()) {
+        if (entry.sha === match[1]) return ok(200, { sha: entry.sha, encoding: 'base64', content: Buffer.from(entry.text, 'utf8').toString('base64') });
+      }
+      return ok(404, { message: 'Not Found' });
+    }
+    if ((match = /^repos\/[^/]+\/[^/]+\/compare\/([0-9a-f]{40})\.\.\.([0-9a-f]{40})$/.exec(path)) && method === 'GET') {
+      const ancestors = sha => { const seen = new Set(); const walk = at => { if (!at || seen.has(at)) return; seen.add(at); for (const parent of this.sweepCommits.get(at)?.parents || []) walk(parent); }; walk(sha); return seen; };
+      const [base, head] = [match[1], match[2]];
+      return ok(200, { status: base === head ? 'identical' : ancestors(head).has(base) ? 'ahead' : ancestors(base).has(head) ? 'behind' : 'diverged' });
+    }
+    if (path === 'user' && method === 'GET') return ok(200, { login: this.login });
+    if ((match = /^repos\/weijunswj\/ai-agent-toolkit\/(commits\/main|contents\/repo\/CONTROLLER\.md)$/.exec(path)) && method === 'GET') {
+      return ok(200, { sha: match[1] === 'commits/main' ? this.toolkitMain.sha : this.toolkitMain.blob });
+    }
+    if (path === 'repos/weijunswj/ai-agent-toolkit/contents/repo/contracts/toolkit-local-bridge/version.json' && method === 'GET') {
+      return ok(200, { sha: this.toolkitMain.blob, encoding: 'base64', content: Buffer.from(JSON.stringify({ version: this.toolkitMain.version })).toString('base64') });
     }
     if ((match = /^repos\/([^/]+\/[^/]+)\/contents\/(.+)$/.exec(path))) return this.contents(method, decodeURIComponent(match[2]), body, params);
+    if ((match = /^repos\/([^/]+\/[^/]+)\/commits$/.exec(path)) && method === 'GET' && this.repos.has(match[1].toLowerCase())) return this.commitList(params);
+    if (path.toLowerCase() === `repos/${this.storeRepository.toLowerCase()}/pulls` && method === 'GET') {
+      const page = Number(params.get('page') || 1);
+      return ok(200, this.storePulls.slice((page - 1) * 100, page * 100));
+    }
     if (!(match = /^repos\/([^/]+\/[^/]+)\/(.+)$/.exec(path)) || match[1].toLowerCase() !== this.repository.toLowerCase()) return ok(404, { message: 'Not Found' });
     const rest = match[2];
+    if (rest === 'issues' && method === 'GET') {
+      const page = Number(params.get('page') || 1);
+      const since = params.get('since');
+      const rows = [...this.issues.values()].filter(issue => (params.get('state') === 'all' || issue.state === params.get('state')) && (!since || Date.parse(issue.updated_at) >= Date.parse(since)))
+        .map(issue => this.issueJson(issue));
+      // GitHub lists pull requests among the issues; a fixture PR shows once it has an update time.
+      if (params.get('state') === 'all') for (const pr of this.prs.values()) {
+        if (pr.updated_at && (!since || Date.parse(pr.updated_at) >= Date.parse(since))) rows.push({ number: pr.number, title: pr.title || `PR ${pr.number}`, body: pr.body || '', updated_at: pr.updated_at, pull_request: { url: '' } });
+      }
+      rows.sort((a,b) => Date.parse(b.updated_at)-Date.parse(a.updated_at) || b.number-a.number);
+      if (params.get('direction') === 'asc') rows.reverse();
+      return ok(200, rows.slice((page-1)*100,page*100));
+    }
+    if ((match = /^pulls\/(\d+)$/.exec(rest)) && method === 'GET') {
+      const pr=this.prs.get(Number(match[1]));
+      return pr ? ok(200,{number:pr.number,title:pr.title || '',body:pr.body,state:pr.merged || pr.state==='CLOSED' ? 'closed':'open',
+        closed_at:pr.closedAt || pr.mergedAt || null,merged_at:pr.mergedAt,merge_commit_sha:pr.merged ? pr.head:null,
+        user:{login:pr.author || 'fixture-owner'},head:{ref:pr.branch || '',repo:pr.headRepository===null ? null : {full_name:pr.headRepository || this.repository}}}) : ok(404,{});
+    }
+    if (rest === 'issues/comments' && method === 'GET') {
+      const size = Number(params.get('per_page') || 30);
+      const page = Number(params.get('page') || 1);
+      const rows = [...this.comments.values()].sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id - b.id);
+      if (params.get('direction') === 'desc') rows.reverse();
+      return ok(200, rows.slice((page - 1) * size, page * size).map(comment => ({ ...this.commentsOf(comment.issue).find(row => row.id === comment.id),
+        issue_url: `https://api.github.com/repos/${this.repository}/issues/${comment.issue}` })));
+    }
+    if (rest === 'activity' && method === 'GET') {
+      return ok(200, this.merges.filter(row => (!params.get('ref') || row.ref === params.get('ref')) && (!params.get('actor') || row.actor.login === params.get('actor')))
+        .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp)).slice(0, Number(params.get('per_page') || 30)));
+    }
+    if ((match = /^issues\/comments\/(\d+)$/.exec(rest)) && ['GET', 'PATCH'].includes(method)) {
+      const comment = this.comments.get(Number(match[1]));
+      if (!comment) return ok(404, { message: 'Not Found' });
+      // An edited comment moves its issue's update time too, as on GitHub.
+      if (method === 'PATCH') {
+        comment.body = body.body; comment.updated_at = this.tick();
+        const target = this.issues.get(comment.issue);
+        if (target) target.updated_at = comment.updated_at;
+      }
+      return ok(200, { id: comment.id, body: comment.body, created_at: comment.created_at, updated_at: comment.updated_at || comment.created_at, user: { login: comment.login },
+        issue_url: `https://api.github.com/repos/${this.repository}/issues/${comment.issue}` });
+    }
     if ((match = /^issues\/(\d+)$/.exec(rest))) {
       const issue = this.issues.get(Number(match[1]));
+      const pr = !issue && this.prs.get(Number(match[1]));
+      if (pr) {
+        // A pull request read or edited through the issues API, as GitHub allows.
+        if (method === 'PATCH') { pr.body = body.body; pr.updated_at = this.tick(); }
+        return ok(200, { number: pr.number, id: pr.number, title: `PR ${pr.number}`, body: pr.body, state: pr.state === 'OPEN' || pr.state === 'DRAFT' ? 'open' : 'closed',
+          state_reason: null, closed_at: null, updated_at: pr.updated_at || null, pull_request: { url: '' }, parent_issue_url: null, issue_dependencies_summary: { total_blocked_by: 0 } });
+      }
       if (!issue) return ok(404, { message: 'Not Found' });
-      if (method === 'PATCH') { issue.body = body.body; issue.updated_at = this.tick(); }
+      if (method === 'PATCH') {
+        if (body.body !== undefined) issue.body = body.body;
+        if (body.state !== undefined) { issue.state = body.state; issue.state_reason = body.state_reason || null; }
+        issue.updated_at = this.tick();
+      }
       return ok(200, this.issueJson(issue));
+    }
+    if ((match = /^issues\/(\d+)\/events$/.exec(rest))) {
+      const issue = this.issues.get(Number(match[1])) || this.prs.get(Number(match[1]));
+      const page = Number(params.get('page') || 1);
+      return issue ? ok(200, (issue.events || []).slice((page - 1) * 100, page * 100)) : ok(404, {});
+    }
+    if ((match = /^issues\/(\d+)\/comments$/.exec(rest))) {
+      const issue = this.issues.get(Number(match[1])) || this.prs.get(Number(match[1]));
+      if (!issue) return ok(404, { message: 'Not Found' });
+      if (method === 'POST') {
+        const id = this.addComment(issue.number, { body: body.body });
+        return ok(201, this.commentsOf(issue.number).find(comment => comment.id === id));
+      }
+      const page = Number(params.get('page') || 1);
+      const since = params.get('since');
+      return ok(200, this.commentsOf(issue.number).filter(comment => !since || Date.parse(comment.updated_at) >= Date.parse(since)).slice((page - 1) * 100, page * 100));
     }
     if ((match = /^issues\/(\d+)\/sub_issues$/.exec(rest))) {
       const parent = this.issues.get(Number(match[1]));
@@ -123,6 +303,16 @@ class FakeGitHub {
       this.link(parent.number, child.number);
       return ok(201, this.issueJson(parent));
     }
+    if ((match = /^issues\/(\d+)\/sub_issue$/.exec(rest)) && method === 'DELETE') {
+      const parent = this.issues.get(Number(match[1]));
+      const child = this.byId(body.sub_issue_id);
+      if (!parent || !child || child.parent !== parent.number) return ok(404, { message: 'Not Found' });
+      parent.subs = parent.subs.filter(n => n !== child.number);
+      child.parent = null;
+      child.updated_at = this.tick();
+      parent.updated_at = this.tick();
+      return ok(200, this.issueJson(parent));
+    }
     if ((match = /^issues\/(\d+)\/sub_issues\/priority$/.exec(rest)) && method === 'PATCH') {
       const parent = this.issues.get(Number(match[1]));
       const child = this.byId(body.sub_issue_id);
@@ -140,6 +330,19 @@ class FakeGitHub {
       const issue = this.issues.get(Number(match[1]));
       return ok(200, issue.blockedBy.map(n => this.issueJson(this.issues.get(n))));
     }
+    if (rest === 'pulls' && !params.get('head')) {
+      const page = Number(params.get('page') || 1);
+      const closed = params.get('state') === 'closed';
+      const listed = [...this.prs.values()].filter(pr => closed ? pr.merged || pr.state === 'CLOSED' : !pr.merged && (pr.state === 'OPEN' || pr.state === 'DRAFT'));
+      const updated = pr => pr.updated_at || pr.mergedAt || pr.closedAt || '2026-11-08T00:00:00Z';
+      if (params.get('sort') === 'updated') listed.sort((a,b) => Date.parse(updated(b))-Date.parse(updated(a)) || b.number-a.number);
+      else if (closed) listed.sort((a, b) => b.number - a.number);
+      return ok(200, listed.slice((page - 1) * 100, page * 100).map(pr => ({ number: pr.number, title: pr.title || '', body: pr.body, draft: pr.isDraft,
+        state: pr.merged || pr.state === 'CLOSED' ? 'closed' : 'open', closed_at: pr.mergedAt || pr.closedAt || '2026-11-08T00:00:00Z',
+        created_at: pr.createdAt, updated_at: updated(pr), head: {ref: pr.branch || '', sha: pr.head, repo: pr.headRepository === null ? null : { full_name: pr.headRepository || this.repository }},
+        user: { login: pr.author || 'fixture-owner' }, merge_commit_sha: pr.merged ? pr.head : null,
+        merged_at: pr.mergedAt, base: { repo: { full_name: this.repository } } })));
+    }
     if (rest === 'pulls') {
       const branch = (params.get('head') || '').split(':')[1];
       return ok(200, [...this.prs.values()].filter(pr => pr.branch === branch).map(pr => ({ number: pr.number, state: pr.state === 'OPEN' ? 'open' : 'closed' })));
@@ -150,9 +353,24 @@ class FakeGitHub {
   contents(method, filePath, body, params) {
     const file = this.files.get(filePath);
     if (method === 'GET') {
-      if (params.get('ref') && params.get('ref') !== this.branch) return ok(404, { message: 'No commit found for the ref' });
-      if (!file) return ok(404, { message: 'Not Found' });
-      return ok(200, { sha: file.sha, encoding: 'base64', content: Buffer.from(file.text, 'utf8').toString('base64') });
+      const ref = params.get('ref') || this.branch;
+      const files = ref === this.branch
+        ? (this.branchLag && this.commits > 0 ? this.snapshots.get(`c${this.commits - 1}`) || new Map() : this.files)
+        : this.snapshots.get(ref);
+      if (!files) return ok(404, { message: 'No commit found for the ref' });
+      const found = files.get(filePath);
+      if (!found) {
+        const prefix = `${filePath.replace(/\/$/, '')}/`;
+        const entries = [...files].filter(([name]) => name.startsWith(prefix) && !name.slice(prefix.length).includes('/'))
+          .map(([name, entry]) => ({ type: 'file', name: name.slice(prefix.length), path: name, sha: entry.sha }));
+        return entries.length ? ok(200, entries) : ok(404, { message: 'Not Found' });
+      }
+      return ok(200, { sha: found.sha, encoding: 'base64', content: Buffer.from(found.text, 'utf8').toString('base64') });
+    }
+    if (method === 'DELETE') {
+      if (!file) return ok(404, {});
+      if (body.sha !== file.sha) return ok(409, {});
+      this.files.delete(filePath); this.commit(body.message); return ok(200, {});
     }
     if (method === 'PUT') {
       if (body.branch !== this.branch) return ok(404, { message: `Branch ${body.branch} not found` });
@@ -161,17 +379,44 @@ class FakeGitHub {
       if (!file && body.sha) return ok(404, { message: 'Not Found' });
       const text = Buffer.from(body.content, 'base64').toString('utf8');
       this.files.set(filePath, { text, sha: blobSha(text) });
-      this.commits += 1;
+      this.tick();
+      this.commit(body.message);
       return ok(file ? 200 : 201, { content: { sha: blobSha(text) }, commit: { sha: `c${this.commits}` } });
     }
     return ok(405, { message: 'Method not allowed' });
   }
 
   // Writes a state file directly, as another writer would.
-  putFile(filePath, doc) {
+  putFile(filePath, doc, message = 'a write by hand') {
     const text = `${JSON.stringify(doc, null, 2)}\n`;
     this.files.set(filePath, { text, sha: blobSha(text) });
+    this.tick();
+    this.commit(message);
+  }
+
+  commit(message = '') {
+    const before = this.snapshots.get(`c${this.commits}`) || new Map();
     this.commits += 1;
+    this.snapshots.set(`c${this.commits}`, new Map(this.files));
+    this.sweepHead = crypto.createHash('sha1').update(`contents-${this.commits}-${++this.sweepSequence}`).digest('hex');
+    this.snapshots.set(this.sweepHead, new Map(this.files));
+    this.touched(before, this.sweepHead, message);
+  }
+
+  // One row per commit, with every file it added, changed or removed, by `committer` (or the signed-in
+  // account).
+  touched(before, sha, message) {
+    const files = [...new Set([...before.keys(), ...this.files.keys()])].filter(file => before.get(file)?.sha !== this.files.get(file)?.sha);
+    this.commitRows.push({ sha, message, files, login: this.committer || this.login, date: new Date(this.clock).toISOString() });
+  }
+
+  // The commits that changed a path (a file, or anything under a folder), newest first.
+  commitList(params) {
+    const path = params.get('path') || '';
+    const size = Number(params.get('per_page') || 30);
+    const page = Number(params.get('page') || 1);
+    const rows = this.commitRows.filter(row => row.files.some(file => file === path || file.startsWith(`${path.replace(/\/$/, '')}/`)) && (!params.get('author') || row.login === params.get('author'))).reverse();
+    return ok(200, rows.slice((page - 1) * size, page * size).map(row => ({ sha: row.sha, commit: { message: row.message, committer: { date: row.date } }, author: { login: row.login } })));
   }
 
   readFile(filePath) {
@@ -179,14 +424,101 @@ class FakeGitHub {
     return file ? JSON.parse(file.text) : null;
   }
 
+  // The inventory's paged open-issues query: issues only (no pull request), 100 a page, each with its
+  // native parent and label names. `labels` on an issue lists its label names.
+  inventoryRoute(body) {
+    const open = [...this.issues.values()].filter(issue => issue.state === 'open').sort((a, b) => a.number - b.number);
+    const start = body.variables.after ? Number(body.variables.after) : 0;
+    const page = open.slice(start, start + 100);
+    const nodes = page.map(issue => {
+      const parent = issue.parent ? this.issues.get(issue.parent) : null;
+      return { __typename: 'Issue', number: issue.number, state: 'OPEN',
+        parent: parent ? { number: parent.number, state: parent.state.toUpperCase(), repository: { nameWithOwner: this.repository } } : null,
+        labels: { nodes: (issue.labels || []).map(name => ({ name })) } };
+    });
+    const hasNextPage = start + 100 < open.length;
+    return ok(200, { data: { repository: { issues: { pageInfo: { hasNextPage, endCursor: hasNextPage ? String(start + 100) : null }, nodes } } } });
+  }
+
   graphqlRoute(body) {
+    if (body.query.includes('stateSnapshot')) {
+      const split = body.variables.directory.indexOf(':');
+      const files = this.snapshots.get(body.variables.directory.slice(0, split));
+      const prefix = body.variables.directory.slice(split + 1).replace(/\/$/, '') + '/';
+      const entries = [...(files || [])].filter(([file]) => file.startsWith(prefix) && !file.slice(prefix.length).includes('/'))
+        .map(([file, entry]) => ({ name: file.slice(prefix.length), oid: entry.sha, type: 'blob', object: { text: entry.text, isTruncated: false } }));
+      return ok(200, { data: { repository: { snapshot: entries.length ? { entries } : null } } });
+    }
+    // The boarding read: the default branch's head, when it was committed (mainCommittedAt, else long
+    // ago) and its checks (mainHead, mainContexts), and each
+    // pull request's head, base, draft flag, newest twenty comments and checks.
+    if (/p\d+: pullRequest/.test(body.query) && body.query.includes('comments(last:20)')) {
+      const repository = { defaultBranchRef: { name: 'main', target: { oid: this.mainHead || 'f'.repeat(40), committedDate: this.mainCommittedAt || '2026-01-01T00:00:00Z', statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: this.mainContexts || [] } } } } };
+      for (const match of body.query.matchAll(/p(\d+): pullRequest/g)) {
+        const pr = this.prs.get(Number(match[1]));
+        repository[`p${match[1]}`] = pr ? { number: pr.number, isDraft: pr.isDraft, headRefOid: pr.head, baseRefName: pr.base || 'main',
+          comments: { nodes: this.commentsOf(pr.number).slice(-20).map(comment => ({ body: comment.body, authorAssociation: comment.author_association, createdAt: comment.created_at, updatedAt: comment.updated_at })) },
+          commits: { nodes: [{ commit: { oid: pr.rollupOid, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: pr.hasNextPage }, nodes: pr.contexts } } } }] } } : null;
+      }
+      return ok(200, { data: { repository } });
+    }
+    if (/p\d+: pullRequest/.test(body.query)) {
+      const repository = { defaultBranchRef: { name: 'main' } };
+      for (const match of body.query.matchAll(/p(\d+): pullRequest/g)) repository[`p${match[1]}`] = this.graphqlRoute({ query: `pullRequest { title }`, variables: { number: Number(match[1]) } }).json.data.repository.pullRequest;
+      return ok(200, { data: { repository } });
+    }
+    if (/issues\(states: OPEN/.test(body.query)) return this.inventoryRoute(body);
+    if (/closedByPullRequestsReferences/.test(body.query)) {
+      const repository = {};
+      const node = value => typeof value === 'object' ? value : (() => {
+        const pr = this.prs.get(value);
+        return { __typename: 'PullRequest', number: value, title: pr?.title || '', body: pr?.body || '', state: pr?.state || 'OPEN', merged: pr?.merged || false, mergedAt: pr?.mergedAt || null,
+          mergeCommit: pr?.merged ? {oid:pr.head} : null, repository: { nameWithOwner: this.repository } };
+      })();
+      const includeClosed=/includeClosedPrs:\s*true/.test(body.query) || body.variables?.includeClosedPrs===true;
+      const fields=[...body.query.matchAll(/(i\d+): issue\(number: (\d+)\)/g)].map(([,alias,number])=>[alias,Number(number)]);
+      if (/(?<!more: )issue\(number:\s*\$number\)/.test(body.query)) fields.push(['issue',body.variables.number]);
+      // A follow-up page of one issue's links, from the cursors the last page returned.
+      if (/more: issue\(number:\s*\$number\)/.test(body.query)) fields.push(['more',body.variables.number]);
+      // One connection page of 100. A list longer than that pages with a cursor; a `...Truncated`
+      // link stands for a list GitHub will not page further, so it has no cursor.
+      const page = (list, after, truncated) => {
+        const start = after ? Number(after) : 0;
+        const more = list.length > start + 100;
+        return { pageInfo: { hasNextPage: Boolean(truncated) || more, endCursor: more && !truncated ? String(start + 100) : null }, slice: list.slice(start, start + 100) };
+      };
+      for (const [alias, number] of fields) {
+        const links = this.issuePrLinks.get(Number(number)) || {};
+        const cursors = alias === 'more' ? body.variables : {};
+        const closing = page(links.closing || [], cursors.closingAfter, links.closingTruncated);
+        const timeline = page(links.timeline || [], cursors.timelineAfter, links.timelineTruncated);
+        repository[alias] = this.issues.has(Number(number)) ? {
+          closedByPullRequestsReferences: { pageInfo: closing.pageInfo, nodes: closing.slice.map(node).filter(pr=>includeClosed || (!pr.merged && pr.state==='OPEN')) },
+          timelineItems: { pageInfo: timeline.pageInfo, nodes: timeline.slice.map(value => ({ source: node(value) })) },
+        } : null;
+      }
+      return ok(200, { data: { repository } });
+    }
     const pr = this.prs.get(body.variables.number);
     if (!pr) return ok(200, { data: { repository: { pullRequest: null } } });
-    return ok(200, { data: { repository: { pullRequest: {
-      number: pr.number, state: pr.merged ? 'MERGED' : pr.state, isDraft: pr.isDraft, merged: pr.merged, headRefOid: pr.head, baseRefName: 'main', mergeable: 'MERGEABLE',
+    return ok(200, { data: { repository: { defaultBranchRef: { name: 'main' }, pullRequest: {
+      // Like GitHub, a field is returned only when the query asks for it.
+      number: pr.number, ...(/\btitle\b/.test(body.query) ? { title: pr.title || '' } : {}), body: pr.body || '', state: pr.merged ? 'MERGED' : pr.state, isDraft: pr.isDraft, merged: pr.merged, headRefOid: pr.head, baseRefName: pr.base || 'main', mergeable: 'MERGEABLE',
+      mergedAt: pr.mergedAt, mergeCommit: pr.merged ? {oid:pr.head} : null,
       commits: { nodes: [{ commit: { oid: pr.rollupOid, statusCheckRollup: { state: 'SUCCESS', contexts: { pageInfo: { hasNextPage: pr.hasNextPage }, nodes: pr.contexts } } } }] },
     } } } });
   }
 }
 
-module.exports = { FakeGitHub, blobSha };
+// A child whose gate the controller assigned and, optionally, whose return it recorded and consumed.
+// A G1 acceptance first records a G2 review PASSED at `head`, the live PR head it is checked against;
+// a G2 consume is judged by a trusted PASS verdict at `head`, as the command line reads it from the PR.
+function gatedChild(state, doc, { role = 'G1', assignment = `${role.toLowerCase()}-a1`, returnId = null, verdict = null, writer = null, parentDoc = null, head = 'c'.repeat(40) } = {}) {
+  let next = state.assignGate(doc, { assignment, role });
+  if (returnId) next = state.recordReturn(next, { returnId, assignment });
+  if (verdict === 'ACCEPT' && role === 'G1') next = state.applyPatch('child', next, { review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head, verdict: 'PASSED' }] } }, { writer, parentDoc });
+  if (verdict) next = state.consumeReturn(next, { returnId, verdict, writer, parentDoc, liveHead: head, review: { verdict: 'PASS', head, link: `verdict for ${head}` } });
+  return next;
+}
+
+module.exports = { FakeGitHub, blobSha, gatedChild, topLevelEntries };

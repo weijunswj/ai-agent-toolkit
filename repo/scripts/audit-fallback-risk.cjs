@@ -33,7 +33,6 @@ const skippedDirs = new Set(['.git', 'node_modules', '_dist', 'dist', 'coverage'
 const defaultScanTargets = [
   'AGENTS.md',
   'CLAUDE.md',
-  '.agents/rules/00-agent-toolkit-bootstrap.md',
   'repo/contracts/agent-rules',
   'repo/docs/agent-playbooks',
   'skills'
@@ -193,6 +192,30 @@ function formatReport(result) {
   return `${lines.join('\n')}\n`;
 }
 
+// Under GitHub Actions each finding is also an annotation on its file and line, so a warning shows
+// on the pull request instead of only inside the Validate log. Exit codes are unchanged.
+function annotation(item) {
+  const clean = value => String(value).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+  const property = value => clean(value).replace(/:/g, '%3A').replace(/,/g, '%2C');
+  return `::${item.severity === 'error' ? 'error' : 'warning'} file=${property(item.path)},line=${item.line},title=Fallback risk::${clean(`matched "${item.matched}" (${item.phrase}) - ${item.reason}`)}`;
+}
+
+// GitHub shows at most 10 warning and 10 error annotations from one step and drops the rest without
+// a word. Past that, each severity keeps 9 file annotations and a 10th that says how many more the
+// log holds, errors first, so a long report never hides its overflow.
+const ANNOTATIONS_PER_SEVERITY = 10;
+function annotations(findings) {
+  const lines = [];
+  for (const severity of ['error', 'warning']) {
+    const items = findings.filter(item => (item.severity === 'error' ? 'error' : 'warning') === severity);
+    if (items.length <= ANNOTATIONS_PER_SEVERITY) { lines.push(...items.map(annotation)); continue; }
+    const shown = ANNOTATIONS_PER_SEVERITY - 1;
+    lines.push(...items.slice(0, shown).map(annotation));
+    lines.push(`::${severity} title=Fallback risk::${items.length - shown} more fallback risk ${severity}s are not shown here (GitHub shows 10 per step); the audit log in this step lists all ${items.length}.`);
+  }
+  return lines;
+}
+
 function main() {
   const args = process.argv.slice(2);
   const targets = targetArgs(args);
@@ -204,11 +227,16 @@ function main() {
   } else {
     process.stdout.write(formatReport(result));
   }
+  if (process.env.GITHUB_ACTIONS === 'true' && !args.includes('--json')) {
+    for (const line of annotations(result.findings)) process.stdout.write(`${line}\n`);
+  }
   if (result.errors.length) process.exitCode = 1;
 }
 
 if (require.main === module) main();
 
 module.exports = {
+  annotation,
+  annotations,
   auditFallbackRisk
 };

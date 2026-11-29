@@ -38,11 +38,17 @@
         "properties": {
           "issue": { "type": "integer", "minimum": 1 },
           "label": { "type": "string", "minLength": 1 },
-          "class": { "enum": ["CORE", "HARDENING", "LATER", "OPTIONAL", "COMPLETED", "RETIRED"] },
+          "class": { "enum": ["COMMITTED", "OPTIONAL", "COMPLETED", "RETIRED", "CORE", "HARDENING", "LATER"], "description": "What the owner decided: committed, optional, completed or retired. The graph band (in flight or queued) is worked out from the task's PR, gate and blockers, never stored. CORE, HARDENING and LATER are older names kept only for migration: read as COMMITTED and sorted like any other task, reported as CLASS_LEGACY with a migration patch, and never added by a write." },
           "parent": { "type": ["integer", "null"], "minimum": 1, "description": "Expected native parent: the programme parent or another outcome. Null means no native parent is expected." },
-          "order": { "type": "integer", "minimum": 0, "description": "Position within the outcome's class among the expected parent's sub-issues, lowest first; ties use issue number." },
+          "order": { "type": "integer", "minimum": 0, "description": "The hand order and tie-break: the Programme Graph and native sub-issue order put tasks in flight first, each band by order, then one queue in work order (priority, then size S, then all other work, then last or class OPTIONAL), each step by order, lowest first, then issue number, with after moving a task below what it waits for. Finished outcomes sort by completion time." },
           "lane": { "type": "string", "minLength": 1 },
-          "owner_prefix": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,40}$" }
+          "owner_prefix": { "type": "string", "pattern": "^[A-Za-z0-9._-]{1,40}$" },
+          "name": { "type": "string", "minLength": 1, "description": "The task name shown in the Task column. Without it, the issue title is shown without a leading code or release." },
+          "description": { "type": "string", "minLength": 1, "description": "One short line saying what the task is supposed to achieve. Shown on the task page." },
+          "last": { "const": true, "description": "Marks a queued outcome to go last: it joins the last step of the queue with optional outcomes, after every other queued outcome whatever its order, so outcomes added later still sort before it. Leave it out for an ordinary outcome; it cannot go with priority." },
+          "priority": { "enum": ["P0", "P1"], "description": "Priority work: the first step of the queue, P0 before P1, then size S, M, L, unsized. Leave it out for normal work; it cannot go with last or class OPTIONAL." },
+          "size": { "enum": ["S", "M", "L"], "description": "The controller's size judgement after evaluating the task; no rule derives it. Size S puts a task that is not priority or last in the quick step of the queue; an unsized task counts as all other work." },
+          "after": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "integer", "minimum": 1 }, "description": "Hard dependencies: catalogued tasks, never the task itself, that this task waits for. A queued task moves to just after its last queued prerequisite; one in flight, finished or not queued is already met. Tasks that wait for each other in a loop keep their place and raise DEPENDENCY_CYCLE." }
         }
       }
     },
@@ -54,13 +60,163 @@
         "required": ["intent_id", "kind", "target", "state"],
         "properties": {
           "intent_id": { "type": "string", "minLength": 1 },
-          "kind": { "enum": ["attach", "reparent", "reorder", "replace_block"] },
-          "target": { "type": "object" },
+          "kind": { "enum": ["attach", "reparent", "detach", "reorder", "replace_block", "post_index_comment", "post_archive_comment", "edit_archive_comment", "replace_pr_nav", "set_parent_state", "post_parent_repair", "post_closing_backstop"] },
+          "target": { "type": "object", "description": "Index comment intents name issue, tag, after and parts (SHA-256 page digests with the intent ID removed); directory: true identifies topic directory pages. Both kinds carry decision-trace-index, directories also decision-trace-directory. Pages stay below 60000 characters including headers. Directory lines link decisions directly or older topic indexes on the same issue; directories never link directories. Generated pages are strict, with at most two index hops and 1024 generated indexes. Hand-made indexes without an intent retain one-hop reading: foreign and missing references are ignored and index-to-index references are not followed. Foreign links never cover local comments. At most five topic comments are planned across the pass; larger traces use directory pages directly without speculative topic posts. Partial verified sets settle as NOT_DONE and are adopted before paging the remaining links; mismatched or duplicate pages stay UNKNOWN. Older intents without parts use their part/total metadata." },
           "state": { "enum": ["IN_FLIGHT", "DONE", "UNKNOWN"] }
+        },
+        "allOf": [{
+          "if": { "properties": { "kind": { "enum": ["post_archive_comment", "edit_archive_comment"] } } },
+          "then": { "properties": { "target": { "$ref": "#/$defs/archiveTarget" } } }
+        }, {
+          "if": { "properties": { "kind": { "const": "post_archive_comment" } } },
+          "then": { "properties": { "target": { "properties": { "comment_id": { "type": "null" }, "before": { "type": "null" } } } } }
+        }, {
+          "if": { "properties": { "kind": { "const": "edit_archive_comment" } } },
+          "then": { "properties": { "target": { "properties": { "key": { "pattern": "^graph-" }, "comment_id": { "type": "integer" }, "before": { "type": "string" } } } } }
+        }]
+      }
+    },
+    "page_archive": {
+      "description": "Public archive registry, outside the revision digest. A note entry (kind note, no group) is one never-edited comment holding hand-written text the owner marked under one `## Archive` line; it names the saved page copy, is listed under AGENT CONTEXT once moved, keeps its link if its comment later changes, and is withdrawn (never linked or reused) when the marked text changed before the cut. The rest describes graph entries. Only comments posted under the authenticated login and read back exactly receive an id. Graph rows hide only after verification. Unchanged comments remain verified across logins, but only the current author can edit. Keep at most 32 excluded ids in untrusted_ids, retaining the registered id if rejected and the newest others. Superseded ids from another login are excluded quietly. untrusted_before permanently excludes unregistered candidates at or below the highest dropped id; verified registered ids remain trusted unless explicitly rejected. Older larger lists compact on exclusion. Changed, foreign or missing comments detach and receive fresh verified replacements. No comment is deleted.",
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["key", "kind", "group", "title", "comment_id", "login", "digest", "state"],
+        "properties": {
+          "key": { "type": "string", "pattern": "^(graph-(retired|completed|queued|now|optional|later)-[1-9][0-9]*|note-[0-9a-f]{12}-[1-9][0-9]*)$" },
+          "kind": { "enum": ["graph", "note"] },
+          "group": { "enum": ["RETIRED", "COMPLETED", "QUEUED", "NOW", "OPTIONAL", "LATER", null], "description": "The graph group: RETIRED, COMPLETED, QUEUED or NOW. OPTIONAL and LATER parts are from before the one queue; a parent that still lists one keeps it and redraws it empty." },
+          "copy": { "type": "string", "pattern": "^[0-9a-f]{64}$", "description": "Notes only: SHA-256 of the whole page saved to the private store (page-copies) before the marked text could move." },
+          "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "comment_id": { "type": ["integer", "null"], "minimum": 1 },
+          "login": { "type": ["string", "null"], "minLength": 1 },
+          "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "state": { "enum": ["pending", "moved", "withdrawn"] },
+          "untrusted_before": { "type": "integer", "minimum": 1 },
+          "untrusted_ids": { "type": "array", "minItems": 1, "uniqueItems": true, "items": { "type": "integer", "minimum": 1 } }
+        },
+        "allOf": [
+          { "if": { "properties": { "comment_id": { "type": "null" } } }, "then": { "properties": { "login": { "type": "null" }, "state": { "const": "pending" } } }, "else": { "properties": { "login": { "type": "string" } } } },
+          { "if": { "properties": { "kind": { "const": "note" } } },
+            "then": { "required": ["copy"], "properties": { "key": { "pattern": "^note-" }, "group": { "type": "null" } } },
+            "else": { "not": { "required": ["copy"] }, "properties": { "key": { "pattern": "^graph-" }, "group": { "type": "string" }, "state": { "enum": ["pending", "moved"] } } } },
+          {"if": {"properties": {"group": {"const": "RETIRED"}}}, "then": {"properties": {"key": {"pattern": "^graph-retired-"}}}},
+          {"if": {"properties": {"group": {"const": "COMPLETED"}}}, "then": {"properties": {"key": {"pattern": "^graph-completed-"}}}},
+          {"if": {"properties": {"group": {"const": "QUEUED"}}}, "then": {"properties": {"key": {"pattern": "^graph-queued-"}}}},
+          {"if": {"properties": {"group": {"const": "OPTIONAL"}}}, "then": {"properties": {"key": {"pattern": "^graph-optional-"}}}},
+          {"if": {"properties": {"group": {"const": "LATER"}}}, "then": {"properties": {"key": {"pattern": "^graph-later-"}}}},
+          {"if": {"properties": {"group": {"const": "NOW"}}}, "then": {"properties": {"key": {"pattern": "^graph-now-"}}}}
+        ]
+      }
+    },
+    "attention": {
+      "description": "Findings the controller must answer, kept beyond the run that saw them. A complete run adds and resolves only its source's findings; size refusals also record on single-issue passes and resolve only after a complete verified redraw. Only the parent's holder acknowledges (with a next step and a due time) or disposes, with the next step or dispose reason kept in private.attention_notes. Not part of the revision digest.",
+      "type": "array",
+      "maxItems": 700,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "source", "code", "issue", "head", "state", "first_seen", "changed_at"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[0-9a-f]{12}$", "description": "First 12 hex characters of sha256 of source|code|issue|head, with |kind appended for closing findings and store pull requests." },
+          "source": { "enum": ["reconcile", "inventory"] },
+          "code": { "enum": ["ISSUE_MISSING", "NATIVE_PARENT_UNEXPECTED", "NATIVE_CHILD_UNKNOWN", "DEPENDENCY_IMPLIES_PARENT", "PR_HEAD_MOVED", "CHECKS_RED", "READY_TO_CLOSE", "CHILD_STATE_CONFLICT", "CLOSED_WITHOUT_ACCEPTANCE", "CHILD_REOPENED", "CHILD_ADDED", "PR_WITHOUT_TASK", "CLOSING_COMMENT_MISSING", "MANAGED_BLOCK_BROKEN", "BODY_TOO_LARGE", "PAGE_LAYOUT_HELD", "BODY_NEAR_LIMIT", "BODY_OVER_BUDGET", "ARCHIVE_COMMENT_UNTRUSTED", "ARCHIVE_SECTION_UNSAFE", "PASS_STOPPED", "TRACE_UNLINKED", "TRACE_SUPERSEDED_UNMARKED", "TASK_IDLE", "TASK_MERGED_OPEN", "PR_UNTRACKED", "COMPLETED_PR_MISSING", "PR_DISCOVERY_INCOMPLETE", "RETURN_CAPTURED", "STALE_ASSIGNMENT", "JOURNAL_ERROR", "JOURNAL_INVALID", "CLASS_LEGACY", "ORDER_TIE", "DEPENDENCY_CYCLE", "DUPLICATE_HIERARCHY", "NEEDS_PLACEMENT", "CLOSED_PARENT_OPEN_CHILD", "INVENTORY_INCOMPLETE", "ATTENTION_FULL", "SWEEP_TASK_UNREADABLE", "STATE_BRANCH_BUSY", "GRAPHQL_REFUSED", "SWEEP_STUCK", "CLOUD_LAYOUT_STALE", "CHILD_NOT_NATIVE", "BLOCKS_MISSING", "BLOCK_BEHIND", "PR_NAV_MISSING", "NEXT_ACTION_STALE", "AGENT_UAT_UNSTARTED", "OWNER_OK_CLOSE", "CHILD_NO_NEAREST", "POLISH_CAP", "ROWS_UNTICKED", "DONE_WHEN_ROWS_MISSING", "CLOSE_DUE", "PR_UNOWNED", "PR_RED_UNOWNED", "BOT_PR_OPEN", "TRAIN_BOARD_DUE"], "description": "The fixed runtime code table; older readers refuse new codes." },
+          "issue": { "type": ["integer", "null"], "minimum": 1 },
+          "head": { "type": ["string", "null"], "pattern": "^[0-9a-f]{40}$" },
+          "kind": { "enum": ["pr", "issue", "store"] },
+          "state": { "enum": ["new", "acknowledged", "resolved", "disposed"] },
+          "first_seen": { "type": "string", "minLength": 1 },
+          "changed_at": { "type": "string", "minLength": 1 },
+          "due": { "type": "string", "minLength": 1, "description": "When an acknowledgement's promised next step is due; past it the finding is new again and waiting on the owner." },
+          "diagnostics": { "oneOf": [{ "$ref": "#/$defs/bodySizeDiagnostics" }, { "$ref": "#/$defs/passStoppedDiagnostics" }, { "$ref": "#/$defs/archiveTrustDiagnostics" }, { "$ref": "#/$defs/archiveSectionDiagnostics" }] }
+        },
+        "allOf": [{"if":{"properties":{"code":{"const":"CLOSING_COMMENT_MISSING"}}},"then":{"required":["kind"],"properties":{"kind":{"enum":["pr","issue"]}}},"else":{"if":{"properties":{"code":{"const":"PR_UNOWNED"}}},"then":{"properties":{"kind":{"const":"store"}}},"else":{"not":{"required":["kind"]}}}}],
+        "if": { "properties": { "code": { "enum": ["BODY_TOO_LARGE", "BODY_NEAR_LIMIT", "BODY_OVER_BUDGET"] } } },
+        "then": { "required": ["diagnostics"], "properties": { "diagnostics": { "$ref": "#/$defs/bodySizeDiagnostics" } } },
+        "else": {
+          "if": { "properties": { "code": { "const": "PASS_STOPPED" } } },
+          "then": { "required": ["diagnostics"], "properties": { "diagnostics": { "$ref": "#/$defs/passStoppedDiagnostics" } } },
+          "else": {
+            "if": { "properties": { "code": { "const": "ARCHIVE_COMMENT_UNTRUSTED" } } },
+            "then": { "required": ["diagnostics"], "properties": { "diagnostics": { "$ref": "#/$defs/archiveTrustDiagnostics" } } },
+            "else": {
+              "if": { "properties": { "code": { "const": "ARCHIVE_SECTION_UNSAFE" } } },
+              "then": { "required": ["diagnostics"], "properties": { "diagnostics": { "$ref": "#/$defs/archiveSectionDiagnostics" } } },
+              "else": { "not": { "required": ["diagnostics"] } }
+            }
+          }
         }
       }
     },
-    "private": { "type": "object" },
-    "volatile": { "type": "object" }
+    "private": { "type": "object", "description": "Private sidecar facts. detached_children lists every finished task the reconciler detached from its native parent: { issue, parent, at }, newest last." },
+    "volatile": { "type": "object" },
+    "sweep": {
+      "type": "object", "additionalProperties": false, "required": ["queue", "failures"],
+      "description": "The programme sweep's saved queue: tasks still to read, in order, and consecutive read failures per task.",
+      "properties": {
+        "queue": { "type": "array", "uniqueItems": true, "items": { "type": "integer", "minimum": 1 } },
+        "failures": { "type": "object", "propertyNames": { "pattern": "^[1-9][0-9]*$" }, "additionalProperties": { "type": "integer", "minimum": 1 } }
+      }
+    }
+  },
+  "$defs": {
+    "archiveTarget": {
+      "type": "object", "additionalProperties": false,
+      "required": ["issue", "key", "comment_id", "login", "before", "digest"],
+      "properties": {
+        "issue": { "type": "integer", "minimum": 1 },
+        "key": { "type": "string", "pattern": "^(graph-(retired|completed|queued|now|optional|later)-[1-9][0-9]*|note-[0-9a-f]{12}-[1-9][0-9]*)$" },
+        "comment_id": { "type": ["integer", "null"], "minimum": 1 },
+        "login": { "type": "string", "minLength": 1 },
+        "before": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$" },
+        "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    },
+    "archiveSectionDiagnostics": {
+      "description": "Why the notes under the one `## Archive` line stayed on the page: a fixed reason, never note text.",
+      "type": "object", "additionalProperties": false, "required": ["reason"],
+      "properties": { "reason": { "enum": ["two_markers", "marker_nested", "open_fence", "open_comment", "open_html", "ambiguous_markup", "underlined_heading", "control_character", "link_definition_split", "part_too_large", "secret_like", "comment_not_exact"] } }
+    },
+    "archiveTrustDiagnostics": {
+      "type": "object", "additionalProperties": false, "required": ["reason"],
+      "properties": { "reason": { "enum": ["changed", "foreign", "missing", "duplicate"] }, "copy": { "description": "For an archived note: the SHA-256 name of the saved page copy that still holds it.", "type": "string", "pattern": "^[0-9a-f]{64}$" } }
+    },
+    "bodySizeDiagnostics": {
+      "description": "Disjoint UTF-16 span lengths matching the redraw limit, with fixed labels and hand-written section numbers only. No page text. The largest five spans plus remainder equal projected_total; required_reduction gets strictly below threshold.",
+      "type": "object", "additionalProperties": false,
+      "required": ["projected_total", "threshold", "required_reduction", "largest_sections", "remainder"],
+      "properties": {
+        "projected_total": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "threshold": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+        "required_reduction": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "remainder": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "largest_sections": {
+          "type": "array", "minItems": 1, "maxItems": 5,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["kind", "section", "size"],
+            "properties": {
+            "kind": { "enum": ["CURRENT", "STATE", "CONTEXT", "TRACE", "NAV", "hand_written"] },
+              "section": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+              "size": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+            },
+            "if": { "properties": { "kind": { "const": "hand_written" } } },
+            "then": { "properties": { "section": { "minimum": 1 } } },
+            "else": { "properties": { "section": { "const": 0 } } }
+          }
+        }
+      }
+    },
+    "passStoppedDiagnostics": {
+      "description": "Progress counters and fixed labels only; no page or task text. The runtime also enforces total >= done.",
+      "type": "object", "additionalProperties": false,
+      "required": ["cause", "phase", "done", "total", "started_at"],
+      "properties": {
+        "cause": { "enum": ["time_limit", "interrupted"] },
+        "phase": { "enum": ["planning", "state", "page", "links", "order", "pr_links", "task_pages", "lifecycle", "closing", "unknown"] },
+        "done": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "total": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+        "started_at": { "type": "string", "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(?:\\.\\d{3})?Z$" }
+      }
+    }
   }
 }

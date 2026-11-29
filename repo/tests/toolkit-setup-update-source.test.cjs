@@ -12,7 +12,7 @@ function auditState(repoPath) {
     update_report_open_enabled: false,
     update_report_retention_days: 7,
     codex_plugin_auto_refresh_enabled: false,
-    repo_auto_update: { enabled: false, last_status: 'configured', repo_path: repoPath },
+    repo_auto_update: { enabled: Boolean(repoPath), last_status: 'configured', repo_path: repoPath },
     targets: {
       opencode: { detected: false, enabled: false, synced: false },
       ag2: { detected: false, enabled: false, synced: false },
@@ -156,7 +156,7 @@ test('valid custom Update source keep preserves its configured checkout through 
     '--repo-remote', origin, '--yes-recommended', '--codex-helper-capacity', 'keep',
   ], { env, timeout: 300000 });
   assert.equal(result.status, 0, result.stderr || result.stdout);
-  assert.match(result.stdout, /1\.1 Update source: B - Keep the current update source[\s\S]*Preserve this effective behavior: Toolkit uses a separate clean custom checkout/i);
+  assert.match(result.stdout, /1\.1 Update source: A - Keep current[\s\S]*Preserve this effective behavior: Toolkit uses a separate clean custom checkout/i);
   assert.match(result.stdout, /Managed checkout path: <managed-toolkit-checkout>/);
   const leakedLines = result.stdout.split(/\r?\n/).filter((line) => line.includes(setupRepo)).map((line) => line.replaceAll(setupRepo, '<managed-toolkit-checkout>'));
   assert.deepEqual(leakedLines, []);
@@ -177,8 +177,9 @@ test('valid standard Update source keep remains available and preserves the stan
     '--yes-recommended', '--codex-helper-capacity', 'keep',
   ], { env, timeout: 300000 });
   assert.equal(result.status, 0, result.stderr || result.stdout);
-  assert.match(result.stdout, /\| 1\.1 \| Update source \|[^\n]*\| B\. Keep the current update source: Keep using the verified dedicated clean managed copy/i);
-  assert.match(result.stdout, /1\.1 Update source: B - Keep the current update source[\s\S]*Preserve this effective behavior: Toolkit uses the dedicated clean managed copy/i);
+  // The standard copy is what the default choice would set up, so only one Keep current is offered.
+  assert.match(result.stdout, /\| 1\.1 \| Update source \|[^\n]*\| A\. Keep current<br>Selected: A\. Keep current \| B\. Choose another location \|/i);
+  assert.match(result.stdout, /1\.1 Update source: A - Keep current[\s\S]*Preserve this effective behavior: Toolkit uses the dedicated clean managed copy/i);
   assert.match(result.stdout, /Managed checkout path: <managed-toolkit-checkout>/);
   const leakedLines = result.stdout.split(/\r?\n/).filter((line) => line.includes(setupRepo)).map((line) => line.replaceAll(setupRepo, '<managed-toolkit-checkout>'));
   assert.deepEqual(leakedLines, []);

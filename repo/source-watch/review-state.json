@@ -13,10 +13,10 @@
       "repository": "google-labs-code/design.md",
       "ref": "main",
       "source_lock_path": "repo/source-watch/provenance/google-design-md/SOURCE-LOCK.json",
-      "reviewed_through_sha": "9bf8eae67128b6cc55ad9bf86665767deb4c11cd",
-      "reviewed_at": "2026-07-30",
-      "disposition": "SEPARATE_IMPLEMENTATION_PR_RECOMMENDED",
-      "owning_tracker": "#322"
+      "reviewed_through_sha": "679d3018869335b8ef7906b69fccfd4d48991d1b",
+      "reviewed_at": "2026-11-18",
+      "disposition": "NO_ACTION",
+      "owning_tracker": "#473"
     },
     {
       "target_key": "source-lock:repo/source-watch/provenance/n8n-io-skills",
@@ -24,10 +24,10 @@
       "repository": "n8n-io/skills",
       "ref": "main",
       "source_lock_path": "repo/source-watch/provenance/n8n-io-skills/SOURCE-LOCK.json",
-      "reviewed_through_sha": "27b6b9f429ac0be90cae764512dbc579d7107e95",
-      "reviewed_at": "2026-10-23",
+      "reviewed_through_sha": "626f50fdf2934116eea2c5469339e03d2d524e83",
+      "reviewed_at": "2026-11-13",
       "disposition": "NO_ACTION",
-      "owning_tracker": "#421"
+      "owning_tracker": "#473"
     },
     {
       "target_key": "source-lock:repo/source-watch/provenance/ui-ux-pro-max",
@@ -35,10 +35,10 @@
       "repository": "nextlevelbuilder/ui-ux-pro-max-skill",
       "ref": "main",
       "source_lock_path": "repo/source-watch/provenance/ui-ux-pro-max/SOURCE-LOCK.json",
-      "reviewed_through_sha": "d14efff8ed1faa4187f004f79926f428c8074ec7",
-      "reviewed_at": "2026-10-23",
+      "reviewed_through_sha": "e59ff376a41f7ca47b7541ad5c116495cbade3ee",
+      "reviewed_at": "2026-11-16",
       "disposition": "NO_ACTION",
-      "owning_tracker": "#323"
+      "owning_tracker": "#473"
     }
   ]
 }

@@ -13,29 +13,60 @@ Classify toolkit repo tasks before planning or editing. Read only the playbooks 
 5. If no special match applies, proceed baseline-only with `AGENTS.md` and this index.
 6. If a required playbook is missing, inaccessible, or conflicts with `AGENTS.md`, stop and report the issue.
 
+## Match: Controller Takeover
+
+Triggers: explicit controller appointment, "you are taking over as controller for <repo>", the typed `controller takeover`, relaunch or recovery. Executors keep their assigned brief.
+
+Read: [controller takeover](controller-takeover.md), including capability routes, relay proof and the connector guards. Run the generic journey before applicable harness extras.
+
 ## Match: Host Configuration Writes
 
 Triggers: any Toolkit code that writes host configuration, including Codex, Claude Code or future OpenCode support.
 
 Read: `repo/docs/agent-playbooks/host-config-writes.md`.
 
+## Match: Hook Design
+
+Triggers: adding a Toolkit hook, adding a rule inside an existing hook, or widening what a hook matches.
+
+Read: `repo/docs/agent-playbooks/hook-design.md`.
+
 ## Match: Model Safety Flags
 
 Triggers: a session or subagent switched to a fallback model by a safety classifier, or always-loaded wording that may trigger false safety flags.
 
-Read: `skills/repository-agent-rules/repo-local/docs/agent-playbooks/model-safety-flags.md`.
+Read: `skills/toolkit-playbooks/model-safety-flags.md`.
+
+## Match: Programme Decision Traces
+
+Triggers: G0 planning a programme child, governance first enabled on a repository with a programme, or writing a decision comment on a programme issue.
+
+Read: `skills/toolkit-playbooks/decision-trace.md`.
+
+## Match: Personal Data In Checks, Fixtures Or Evidence
+
+Triggers: personal or private data in checks, tests, fixtures, queries, logs or evidence, the personal-data guard, or reviewing a change for leaked personal data.
+
+Read: `skills/toolkit-playbooks/privacy-safe-checks.md`.
 
 ## Match: Invariant Models
 
 Triggers: a feature that touches authority, approvals, custody, state machines or host configuration (Codex, Claude Code or other app settings files).
 
-Read: `skills/repository-agent-rules/repo-local/docs/agent-playbooks/invariant-models.md`.
+Read: `skills/toolkit-playbooks/invariant-models.md`.
+
+## Match: Owner Terminal Steps
+
+Triggers: writing or changing a step the owner runs in their own terminal (a prompt, a confirmation or its printed lines).
+
+Read: `repo/scripts/owner-terminal.cjs` first; its header holds the rule.
 
 ## Docs By Task
 
 - Agent-instruction changes: `repo/docs/FOR_AI_AGENTS.md` and `repo/docs/SOURCE-OF-TRUTH.md`.
 - Skills, contracts or native plugin surfaces: also `repo/docs/PROJECT-MODULE-STANDARD.md` and `repo/docs/SURFACE-FIDELITY-AUDIT.md`.
 - Provenance or third-party source work: `repo/docs/RETIRED-SOURCE-PROVENANCE.md` and `repo/docs/THIRD-PARTY-SOURCE-NOTES.md`.
+- Programme custody, executor checkpoints or plugin hooks: `repo/docs/HOST-CONTRACT.md`.
 - Generated-output writeback or privileged workflows: `repo/docs/WRITE-SAFETY-MODEL.md` and `repo/docs/SAFE-UPDATES.md`.
 - Cleanup, retirement or human usage docs: `repo/docs/CLEANUP-POLICY.md`, `repo/docs/HOW-TO-USE.md` and `README.md`.
 
@@ -99,6 +130,8 @@ Stop before SSHing into a real server, deploying, restarting services, changing 
 
 ## Match: PR Review, CI, Or Merge-Readiness Work
 
+Closing, merging or asking the owner to merge a PR or issue: read [Closing comments](../../../skills/toolkit-playbooks/closing-comments.md).
+
 Triggers: PR review, CI status, merge readiness, test failure verification, diff analysis, PR feedback, check runs, workflow logs, or release readiness.
 
 Read: `repo/docs/agent-playbooks/pr-review-and-ci.md`.
@@ -107,9 +140,9 @@ Do not claim CI passed unless checked. Do not do reviews from metadata alone.
 
 ## Match: Test Speed, Runner Or Shards
 
-Triggers: slow tests or CI, `repo/scripts/run-tests.cjs`, the shard manifest `repo/contracts/ci/test-shards.json`, test jobs in `.github/workflows/validate.yml`, or test time budgets.
+Triggers: slow tests or CI, long or background commands, `repo/scripts/run-tests.cjs`, the shard manifest `repo/contracts/ci/test-shards.json`, test jobs in `.github/workflows/validate.yml`, test time budgets, or a `speed.shards` or `speed.shards-lopsided` finding.
 
-Read: `skills/repository-agent-rules/repo-local/docs/agent-playbooks/fast-tests-and-sharding.md` and the Test Shards section of `repo/docs/VALIDATION-STRATEGY.md`.
+Read: `skills/toolkit-playbooks/fast-tests-and-sharding.md` and the Test Shards section of `repo/docs/VALIDATION-STRATEGY.md`.
 
 ## Match: Project Completion Or Production-Readiness Audit Work
 
@@ -121,7 +154,7 @@ Only lightweight preflight is allowed before explicit confirmation. Stop before 
 
 ## Match: Risky Or Live-System Work
 
-Triggers: credentials, secrets, customer/private data, production behavior, external service writes, destructive commands, deployments, runtime state, live databases, auth/security settings, Docker, n8n live actions, SSH, or firewall changes.
+Triggers: governance decision merges, credentials, secrets, customer/private data, production behavior, external service writes, destructive commands, deployments, runtime state, live databases, auth/security settings, Docker, n8n live actions, SSH, or firewall changes.
 
 Read: `repo/docs/agent-playbooks/safety-gates.md`.
 

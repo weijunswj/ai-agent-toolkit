@@ -3,6 +3,7 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const { isUtf8 } = require('node:buffer');
 const { spawnSync } = require('node:child_process');
 const docContractSync = require('./sync-repo-doc-contract.cjs');
 const agentInstructionSync = require('./sync-agent-instruction-shims.cjs');
@@ -10,6 +11,8 @@ const sourceLockAudit = require('./audit-project-source-locks.cjs');
 const sourceWatchReviewState = require('./source-watch-review-state.cjs');
 const surfaceAudit = require('./audit-published-surfaces.cjs');
 const skillPortabilityAudit = require('./audit-skill-portability.cjs');
+const plainReferences = require('./check-plain-references.cjs');
+const versionAtMerge = require('./toolkit-version-at-merge.cjs');
 
 function workspaceRootFromArgs(args = process.argv.slice(2)) {
   for (let index = 0; index < args.length; index += 1) {
@@ -74,7 +77,7 @@ const skillProductMigrationEntryKeys = Object.freeze([
   'successor_ids',
   'transition_id'
 ]);
-const ignoredDirs = new Set(['.git', 'node_modules', '_dist', 'dist', 'coverage', '.tmp', '.n8n-local', '.n8n-production-cloudflare', '.to-sanitise', '.sanitised', '.n8n-workflow-backups', '.claude']);
+const ignoredDirs = new Set(['.git', 'node_modules', '_dist', 'dist', 'coverage', '.tmp', '.ai-agent-toolkit', '.n8n-local', '.n8n-production-cloudflare', '.to-sanitise', '.sanitised', '.n8n-workflow-backups', '.claude']);
 const allowedRootEntries = new Set([
   '.git', '.github', '.gitattributes', '.gitignore', '.codex-plugin', '.claude-plugin', '.claude', '.agents',
   'AGENTS.md', 'CLAUDE.md', 'README.md', 'package.json', 'package-lock.json', 'repo', 'skills'
@@ -90,19 +93,19 @@ const executablePrefixes = [
   'repo/scripts/', 'repo/tests/', '.github/workflows/',
   'skills/frontend-art-direction/tools/design-system-generator/scripts/',
   'skills/frontend-art-direction/tools/design-system-generator/tests/',
+  'skills/external-operation-preflight/scripts/',
   'skills/n8n-workflow-transport/templates/helper-scripts/import-export-sync/',
   'skills/n8n-workflow-transport/templates/helper-scripts/sanitizer/',
   'skills/n8n-safety-router/scripts/', 'skills/github-program-reconciler/scripts/', 'skills/n8n-environment-setup/templates/.n8n-local/',
   'skills/n8n-environment-setup/templates/.n8n-production-cloudflare/',
-  'skills/codex-ssh-hostinger-coolify-setup-maintainer/scripts/'
+  'skills/codex-ssh-hostinger-coolify-setup-maintainer/scripts/', 'skills/secure-ci-cd/scripts/',
+  'skills/host-observability/scripts/'
 ];
 const executableExtensions = new Set(['.ps1', '.cmd', '.bat', '.cjs', '.mjs', '.js', '.ts', '.tsx', '.py', '.sh']);
 const allowedTrackedTemplatePrefixes = [
   'skills/n8n-environment-setup/templates/.n8n-local/',
   'skills/n8n-environment-setup/templates/.n8n-production-cloudflare/'
 ];
-// This repository's shared Claude Code settings (WebFetch/WebSearch allow); local settings stay untracked.
-const allowedTrackedSharedSettings = new Set(['.claude/settings.json']);
 
 function slash(value) {
   return value.split(path.sep).join('/');
@@ -116,8 +119,13 @@ function existsRel(relPath) {
   return fs.existsSync(resolveRel(relPath));
 }
 
+// Text with no leading byte order mark and LF line ends.
+function normalText(text) {
+  return text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+}
+
 function readText(relPath) {
-  return fs.readFileSync(resolveRel(relPath), 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
+  return normalText(fs.readFileSync(resolveRel(relPath), 'utf8'));
 }
 
 function readJson(relPath) {
@@ -152,7 +160,7 @@ function parseFrontMatter(text) {
   const result = {};
   for (const line of normalized.slice(4, end).trim().split('\n')) {
     const match = line.match(/^([A-Za-z0-9_-]+):\s*(.*)$/);
-    if (match) result[match[1]] = match[2].trim();
+    if (match) result[match[1]] = surfaceAudit.yamlScalarText(match[2].trim());
   }
   return result;
 }
@@ -227,6 +235,133 @@ function validateSkills(errors) {
     const frontMatter = parseFrontMatter(readText(skillPath));
     if (!frontMatter?.name || !frontMatter.description) fail(errors, `${skillPath} missing frontmatter name or description`);
     if (frontMatter?.name !== path.posix.basename(skillDir)) fail(errors, `${skillPath} frontmatter name does not match its folder`);
+    if (/[<>]/.test(String(frontMatter?.description || '').replace(/^[>|][+-]?\d*$/, ''))) fail(errors, `${skillPath} description contains angle brackets; claude.ai rejects XML tags in skill descriptions and strips them`);
+  }
+  validateStrictSkillYaml(errors);
+}
+
+// Skill frontmatter and skill metadata must load in every host, and some (Antigravity among them) use a
+// strict YAML parser that refuses a file other hosts accept, such as a plain description holding ": ".
+// Toolkit carries no YAML library, so these files are held to a small subset that every strict YAML 1.1
+// or 1.2 parser accepts: valid UTF-8 text of `key: value` lines nested by spaces only (YAML reads a
+// no-break or other Unicode space as text, never as indentation), keys of at most 1,024 characters,
+// `- value` list items, blank lines and whole-line comments, holding only characters YAML prints (no
+// tab, control character or YAML 1.1 line break such as NEL). A value is a double-quoted string with
+// valid escapes (a \u escape names a whole character, never half of a surrogate pair), a single-quoted
+// string with '' for a quote, or a plain value that cannot be read as YAML syntax, a YAML 1.1 date or a
+// binary or hex number with no digits.
+const STRICT_YAML_CHARACTER = /[^\x20-\x7e\xa0-\u2027\u202a-\ud7ff\ue000-\ufffd\u{10000}-\u{10ffff}]/u;
+const STRICT_YAML_DOUBLE = /^"(?:[^"\\]|\\(?:[0abtnvfre "\\\t N_LP]|x[0-9A-Fa-f]{2}|u(?![Dd][89A-Fa-f])[0-9A-Fa-f]{4}|U(?:0000(?![Dd][89A-Fa-f])[0-9A-Fa-f]{4}|000[1-9A-Fa-f][0-9A-Fa-f]{4}|0010[0-9A-Fa-f]{4})))*"$/;
+const STRICT_YAML_SINGLE = /^'(?:[^']|'')*'$/;
+const STRICT_YAML_INDICATOR = /^[-?:,[\]{}#&*!|>'"%@`]/;
+// YAML 1.1's timestamp and its binary and hex integers with only underscores, as PyYAML resolves them.
+const STRICT_YAML_DATE = /^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{4}-[0-9]{1,2}-[0-9]{1,2}(?:[Tt]|[ \t]+)[0-9]{1,2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]*)?(?:[ \t]*(?:Z|[-+][0-9]{1,2}(?::[0-9]{2})?))?)$/;
+const STRICT_YAML_EMPTY_NUMBER = /^[-+]?0[bx]_+$/;
+const STRICT_YAML_KEY_LIMIT = 1024;
+const STRICT_YAML_QUOTE_HINT = 'quote the value with double quotes';
+
+function strictYamlValueProblem(value) {
+  if (value.startsWith('"')) return STRICT_YAML_DOUBLE.test(value) ? null : 'is not one double-quoted string with valid escapes and nothing after it';
+  if (value.startsWith("'")) return STRICT_YAML_SINGLE.test(value) ? null : "is not one single-quoted string with '' for each quote and nothing after it";
+  if (STRICT_YAML_INDICATOR.test(value)) return `starts with the YAML character ${value[0]}; ${STRICT_YAML_QUOTE_HINT}`;
+  if (value === '=' || value === '<<') return `is "${value}", which YAML 1.1 reads as a special tag; ${STRICT_YAML_QUOTE_HINT}`;
+  if (STRICT_YAML_DATE.test(value)) return `looks like a date, which YAML 1.1 reads as a timestamp and PyYAML refuses when the date or time is impossible; ${STRICT_YAML_QUOTE_HINT}`;
+  if (STRICT_YAML_EMPTY_NUMBER.test(value)) return `is a YAML 1.1 binary or hex number with no digits, which PyYAML refuses; ${STRICT_YAML_QUOTE_HINT}`;
+  if (value.includes(': ')) return `holds ": ", which strict YAML reads as a nested key; ${STRICT_YAML_QUOTE_HINT}`;
+  if (value.endsWith(':')) return `ends with ":", which strict YAML reads as a nested key; ${STRICT_YAML_QUOTE_HINT}`;
+  if (value.includes(' #')) return `holds " #", which YAML reads as the start of a comment; ${STRICT_YAML_QUOTE_HINT}`;
+  return null;
+}
+
+// Findings for one YAML document, each `line <n>: <reason>`; firstLine is the file line of text's first line.
+function strictYamlFindings(text, firstLine = 1) {
+  const findings = [];
+  const levels = [];
+  let open = { line: 0 };
+  text.split('\n').forEach((raw, index) => {
+    const line = firstLine + index;
+    const finding = (reason) => findings.push(`line ${line}: ${reason}`);
+    // A line that cannot be placed ends any open block, so one mistake gives one finding.
+    const unplaced = (reason) => { open = null; return finding(reason); };
+    const character = STRICT_YAML_CHARACTER.exec(raw)?.[0];
+    if (character) {
+      const code = `U+${character.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}`;
+      return unplaced(character === '\t'
+        ? `holds a tab (${code}), which strict YAML refuses in indentation and reads as a separator after ":" or "-"; use spaces, or write \\t inside double quotes`
+        : `holds the character ${code}, which strict YAML refuses or reads as a line break; delete it, or write it as an escape inside double quotes`);
+    }
+    if (/^ *(?:#.*)?$/.test(raw)) return;
+    // Only spaces indent; trailing spaces are trimmed by a loop, as a / +$/ search is quadratic on a long run.
+    const indent = /^ */.exec(raw)[0].length;
+    const space = /^\s/u.exec(raw.slice(indent))?.[0];
+    if (space) return unplaced(`is indented with U+${space.codePointAt(0).toString(16).toUpperCase().padStart(4, '0')}, which YAML reads as text, not indentation; indent with spaces only`);
+    let end = raw.length;
+    while (end > indent && raw[end - 1] === ' ') end -= 1;
+    const body = raw.slice(indent, end);
+    const item = /^-(?:[ ]+(.*))?$/.exec(body);
+    const entry = item ? null : /^([A-Za-z0-9_][A-Za-z0-9_-]*):(?:[ ]+(.*))?$/.exec(body);
+    if (!item && !entry) return unplaced('is not a `key: value` line or a `- value` list item');
+    if (entry && entry[1].length > STRICT_YAML_KEY_LIMIT) finding(`has a key of ${entry[1].length} characters; strict YAML allows at most ${STRICT_YAML_KEY_LIMIT} in a key, so shorten it`);
+    const parent = levels.at(-1);
+    if (open && (!parent || indent > parent.indent)) {
+      if (!parent && indent > 0) return unplaced('is indented, but nothing above it opens a block');
+      levels.push({ indent, list: Boolean(item), keys: new Set() });
+    } else {
+      if (open) findings.push(`line ${open.line}: has no value and no indented block under it; give it a value`);
+      open = null;
+      while (levels.length && indent < levels.at(-1).indent) levels.pop();
+      if (!levels.length || levels.at(-1).indent !== indent) return finding('is indented to a depth no earlier line uses');
+    }
+    open = null;
+    const level = levels.at(-1);
+    if (level.list !== Boolean(item)) return finding('mixes list items and keys at one depth');
+    const value = (item ? item[1] : entry[2]) || '';
+    if (entry) {
+      if (level.keys.has(entry[1])) finding(`repeats the key ${entry[1]}`);
+      level.keys.add(entry[1]);
+      if (!value) {
+        open = { line };
+        return undefined;
+      }
+    } else if (!value) return finding('is an empty list item; give it a value');
+    const problem = strictYamlValueProblem(value);
+    if (problem) finding(`value ${problem}`);
+    return undefined;
+  });
+  if (open && open.line) findings.push(`line ${open.line}: has no value and no indented block under it; give it a value`);
+  return findings;
+}
+
+// The frontmatter of a Markdown file read by readText (no BOM, LF line ends) as { text, firstLine }, or
+// null when it has none: the lines between an opening `---` first line and the next line that is exactly `---`.
+function frontMatterBlock(text) {
+  const lines = text.split('\n');
+  if (lines[0] !== '---') return null;
+  const end = lines.indexOf('---', 1);
+  return end === -1 ? null : { text: lines.slice(1, end).join('\n'), firstLine: 2 };
+}
+
+function strictSkillYamlFiles() {
+  const skills = skillDirs().flatMap((dir) => [`${dir}/SKILL.md`, `${dir}/agents/openai.yaml`]).filter(existsRel);
+  const contracts = ['repo/contracts/third-party', 'repo/contracts/claude-projects']
+    .flatMap((dir) => walk(resolveRel(dir)))
+    .filter((entry) => entry.dirent.isFile() && entry.dirent.name === 'SKILL.md')
+    .map((entry) => entry.relPath);
+  return [...skills, ...contracts.sort()];
+}
+
+// Findings for one skill YAML file from its bytes: a Markdown file's frontmatter, any other file whole.
+function strictSkillYamlFileFindings(relPath, bytes) {
+  if (!isUtf8(bytes)) return ['is not valid UTF-8 text; save it as UTF-8'];
+  const text = normalText(bytes.toString('utf8'));
+  const block = relPath.endsWith('.md') ? frontMatterBlock(text) : { text, firstLine: 1 };
+  if (!block) return ['has no frontmatter block between --- lines'];
+  return strictYamlFindings(block.text, block.firstLine);
+}
+
+function validateStrictSkillYaml(errors) {
+  for (const relPath of strictSkillYamlFiles()) {
+    for (const finding of strictSkillYamlFileFindings(relPath, fs.readFileSync(resolveRel(relPath)))) fail(errors, `${relPath} ${finding}; strict YAML hosts such as Antigravity refuse this file`);
   }
 }
 
@@ -272,8 +407,15 @@ function validationCommandTargets(command) {
     .map((candidate) => candidate.raw);
 }
 
+// One validation run reads the topology policy once; it checks hundreds of review fields.
+let runTopologyPolicy;
+
+function topologyPolicy() {
+  return runTopologyPolicy === undefined ? surfaceAudit.validTopologyScopePolicy() : runTopologyPolicy;
+}
+
 function retiredSkillCreationReviewFinding(value) {
-  const [atom] = surfaceAudit.detectRetiredTopologyAtoms(value);
+  const [atom] = surfaceAudit.detectRetiredTopologyAtoms(value, topologyPolicy());
   return atom ? { message: atom.message, family: atom.family, atomId: atom.id } : null;
 }
 
@@ -604,10 +746,19 @@ function validateSkillSafetyMatrix(errors) {
   }
 }
 
-// The Packaging table says where each skill ships. Internal skills match the Antigravity copier's list,
-// which is what keeps them out of the portable copy; both native plugins carry every skill.
+// The Packaging table says where each skill ships. repo/contracts/skill-publication.json is the one
+// record of skill classes: each row's class and the Antigravity copier's Toolkit-only list (what keeps
+// those skills out of the portable copy) must follow it; both native plugins carry every skill.
 function validateSkillPackagingTable(errors, matrixPath, section) {
-  const { INTERNAL_SKILLS } = require('./toolkit-antigravity-project-skills.cjs');
+  // The checked workspace's own copier, so a copied workspace is judged on its own files.
+  const { INTERNAL_SKILLS } = require(path.join(root, 'repo', 'scripts', 'toolkit-antigravity-project-skills.cjs'));
+  const contractRel = 'repo/contracts/skill-publication.json';
+  let classes = {};
+  try {
+    classes = JSON.parse(fs.readFileSync(path.join(root, contractRel), 'utf8').replace(/^\uFEFF/, '')).skills || {};
+  } catch (error) {
+    fail(errors, `${contractRel} could not be read for the Packaging check: ${error.message}`);
+  }
   const header = section.split('\n').find((line) => line.startsWith('| Skill |'));
   const columns = ['Skill', 'Class', 'Claude Code plugin', 'Codex plugin', 'Antigravity copy'];
   if (!header || JSON.stringify(header.split('|').slice(1, -1).map((cell) => cell.trim())) !== JSON.stringify(columns)) {
@@ -619,19 +770,25 @@ function validateSkillPackagingTable(errors, matrixPath, section) {
   const names = rows.map((row) => row.name).sort();
   const current = skillDirs().map((rel) => path.basename(rel)).sort();
   if (JSON.stringify(names) !== JSON.stringify(current)) fail(errors, `${matrixPath} Packaging table must cover current skills exactly once`);
-  const internal = rows.filter((row) => row.cells[1] === 'internal').map((row) => row.name).sort();
-  if (JSON.stringify(internal) !== JSON.stringify([...INTERNAL_SKILLS].sort())) fail(errors, `${matrixPath} Packaging internal skills must match toolkit-antigravity-project-skills.cjs`);
+  const toolkitClass = Object.keys(classes).filter((name) => classes[name]?.class === 'toolkit').sort();
+  if (JSON.stringify(toolkitClass) !== JSON.stringify([...INTERNAL_SKILLS].sort())) {
+    fail(errors, `repo/scripts/toolkit-antigravity-project-skills.cjs Toolkit-only list must match the toolkit class in ${contractRel}`);
+  }
+  for (const row of rows) {
+    const expected = classes[row.name]?.class;
+    if (row.cells[1] !== expected) fail(errors, `${matrixPath} Packaging row for ${row.name} says ${row.cells[1]} but ${contractRel} says ${expected || 'nothing'}`);
+  }
   for (const row of rows) {
     const portable = row.cells[1] === 'portable';
-    if (!portable && row.cells[1] !== 'internal') fail(errors, `${matrixPath} Packaging row for ${row.name} has an invalid class`);
+    if (!portable && row.cells[1] !== 'toolkit') fail(errors, `${matrixPath} Packaging row for ${row.name} has an invalid class`);
     if (row.cells[2] !== 'Yes' || row.cells[3] !== 'Yes' || row.cells[4] !== (portable ? 'Yes' : 'No')) fail(errors, `${matrixPath} Packaging row for ${row.name} has the wrong hosts`);
   }
 }
 
 function validateReadmeSkillTable(errors) {
   const readme = readText('README.md');
-  // Windows is the only supported computer OS (#532); the README says so right under its title.
-  if (!/^# AI Agent Toolkit\n\n\*\*Supported OS:\*\* Windows\b/.test(readme)) fail(errors, 'README must open with the "**Supported OS:** Windows" line under its title');
+  // Windows is the only supported computer OS; the README says so right after its title and one-paragraph intro.
+  if (!/^# AI Agent Toolkit\n\n[^#*\n][^\n]*\n\n\*\*Supported OS:\*\* Windows\b/.test(readme)) fail(errors, 'README must open with its title, a one-paragraph intro, then the "**Supported OS:** Windows" line');
   const section = markdownSection(readme, 'Skills');
   const rows = [...section.matchAll(/^\|\s*\[([^\]]+)\]\(skills\/([^/)]+)\/\)\s*\|/gm)].map((match) => match[2]).sort();
   const current = skillDirs().map((rel) => path.basename(rel)).sort();
@@ -678,11 +835,28 @@ function validatePluginVersions(errors) {
     ['repo/scripts/codex-app-server.cjs', 'TOOLKIT_CLIENT_VERSION'],
     ['repo/scripts/toolkit-agent-control.cjs', 'CONTROL_VERSION']
   ];
+  // Runtime constants read the one version source (toolkit-version.cjs); a literal version here
+  // would drift from version.json on the next bump.
   for (const [rel, name] of constants) {
-    const match = readText(rel).match(new RegExp(`const\\s+${name}\\s*=\\s*['\"]([^'\"]+)['\"]`));
-    if (!match) fail(errors, `${rel} is missing ${name}`);
-    else if (match[1] !== version) fail(errors, `${rel} ${name} does not match ${version}`);
+    const text = readText(rel);
+    if (!/require\('\.\/toolkit-version\.cjs'\)/.test(text)) fail(errors, `${rel} must read its version from repo/scripts/toolkit-version.cjs`);
+    if (!new RegExp(`const\\s+${name}\\s*=\\s*TOOLKIT_VERSION;`).test(text)) fail(errors, `${rel} ${name} must be TOOLKIT_VERSION from repo/scripts/toolkit-version.cjs, not a literal`);
   }
+}
+
+// A branch keeps its base's version until merge time, then sets exactly the next one with its notes
+// folded (bump-version.cjs --next). CI passes the pull request base, or the previous main tip, as
+// DIFF_BASE; without one (a local run) only the changelog fragments are checked. A DIFF_BASE that is
+// not a commit here fails, as the whitespace check does, so the version check is never skipped.
+function validateVersionAgainstBase(errors) {
+  const base = String(process.env.DIFF_BASE || '').trim();
+  const verified = base && spawnSync('git', ['rev-parse', '--verify', '--quiet', `${base}^{commit}`], { cwd: root, encoding: 'utf8', windowsHide: true });
+  if (verified && verified.status !== 0) {
+    fail(errors, `DIFF_BASE ${base} is not a commit in this checkout, so the version check cannot run; fetch full history`);
+    return;
+  }
+  const commit = verified ? verified.stdout.trim() : '';
+  for (const problem of versionAtMerge.versionProblems({ workspace: root, base: commit })) fail(errors, problem);
 }
 
 function validateManagedSurfaces(errors) {
@@ -720,11 +894,10 @@ function validateContracts(errors) {
 
 function validateLegacyReferences(errors) {
   const excluded = new Set(['repo/scripts/validate-toolkit.cjs', 'repo/scripts/audit-published-surfaces.cjs']);
-  const scopePolicy = surfaceAudit.validTopologyScopePolicy();
+  const scopePolicy = topologyPolicy();
   for (const entry of listFiles()) {
     if (excluded.has(entry.relPath)) continue;
     if (!/\.(md|json|ya?ml|txt|cjs|mjs|js|ps1|cmd|sh|py)$/i.test(entry.relPath)) continue;
-    if (entry.relPath.endsWith('.n6.json')) continue;
     if (surfaceAudit.legacyReferenceAllowed(entry.relPath, scopePolicy)) continue;
     const text = fs.readFileSync(entry.fullPath, 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
     if (text.includes(`${legacyProjectToken}/`) || text.includes(legacyPublisherToken)) fail(errors, `${entry.relPath} references the retired project/publisher topology`);
@@ -774,13 +947,21 @@ function validateTrackedLocalRuntimeFiles(errors) {
   if (result.status !== 0) return;
   for (const rel of result.stdout.split('\0').filter(Boolean).map(slash)) {
     if (rel.split('/').some((segment) => ignoredDirs.has(segment))
-      && !allowedTrackedTemplatePrefixes.some((prefix) => rel.startsWith(prefix))
-      && !allowedTrackedSharedSettings.has(rel)) {
+      && !allowedTrackedTemplatePrefixes.some((prefix) => rel.startsWith(prefix))) {
       fail(errors, `Tracked local runtime file is not allowed: ${rel}`);
     }
   }
 }
 
+
+// User-facing docs, skills and instructions say what a reference means instead of linking GitHub issues or pull requests.
+function validatePlainReferences(errors) {
+  try {
+    const result = plainReferences.check(root);
+    for (const finding of result.failures) fail(errors, plainReferences.describeFailure(finding));
+    for (const entry of result.unusedKept) fail(errors, `kept term "${entry.text}" for ${entry.file} is no longer needed (it exempts nothing); remove it from kept_terms`);
+  } catch (error) { fail(errors, `Plain-references check could not run: ${error.message}`); }
+}
 
 function validateContinuousCoreSources(errors) {
   try {
@@ -798,6 +979,15 @@ function validateContinuousCoreSources(errors) {
 }
 
 function validate() {
+  runTopologyPolicy = surfaceAudit.validTopologyScopePolicy();
+  try {
+    return validateAll();
+  } finally {
+    runTopologyPolicy = undefined;
+  }
+}
+
+function validateAll() {
   const errors = [];
   validateRootTopology(errors);
   validateForbiddenFiles(errors);
@@ -808,11 +998,13 @@ function validate() {
   validateSkillSafetyMatrix(errors);
   validateReadmeSkillTable(errors);
   validatePluginVersions(errors);
+  validateVersionAgainstBase(errors);
   validateManagedSurfaces(errors);
   validateSourceWatch(errors);
   validateContracts(errors);
   validateContinuousCoreSources(errors);
   validateLegacyReferences(errors);
+  validatePlainReferences(errors);
   validateExecutables(errors);
   validateNoSecrets(errors);
   validateTrackedLocalRuntimeFiles(errors);
@@ -837,6 +1029,9 @@ module.exports = {
   parseFrontMatter,
   parseSkillRouting,
   skillDirs,
+  strictSkillYamlFileFindings,
+  strictYamlFindings,
+  validateStrictSkillYaml,
   validationCommandTargetFinding,
   validationCommandTargets,
   validate

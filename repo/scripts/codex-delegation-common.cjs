@@ -8,8 +8,9 @@ const { spawnSync } = require('node:child_process');
 
 const CODEX_AGENT_MAX_THREADS = 1;
 // agents.max_depth is not in OpenAI's Codex config reference or subagents page (read 2026-10-23);
-// Codex CLI 0.164 accepts max_depth = 1 and runs one helper under it (laptop check, 2026-10-23).
-// Depth 1 lets the root start helpers and stops helpers from starting their own.
+// Codex CLI 0.164 accepts max_depth = 1 and runs one helper under it (device check, 2026-10-23).
+// Depth 1 lets the root start helpers and stops helpers from starting their own (third-party
+// sources; not verified on a host).
 const CODEX_AGENT_MAX_DEPTH = 1;
 const CODEX_V2_RAM_SAFE_HELPERS = 1;
 const CODEX_DELEGATION_BEGIN = '# AI-AGENT-TOOLKIT:BEGIN CODEX-DELEGATION-LIMITS v1';
@@ -154,25 +155,41 @@ function pythonCandidates() {
   });
 }
 
+// The whole Python lookup shares one time budget. A first Python start on a busy machine can take
+// more than 10 s, and a fixed 10 s for each command read a working Python as missing; the budget is
+// no longer than the old worst case of three 10 s tries. A command that runs out of time is a Python
+// that started, so the lookup stops there instead of starting another one on the same busy machine.
+const TOML_PARSE_BUDGET_MS = 30000;
+
 // Runs a tomllib script over the given bytes with the first usable Python 3.11+ and returns its
 // JSON result, cached by script and input digest. Python runs isolated (-I: neither the working
 // folder nor the script folder on sys.path, no PYTHON* variables, no user site) from this Toolkit
 // folder, so a json.py or tomllib.py in the folder a coding app was opened in is never imported.
-function runTomlScript(script, bytes) {
+function runTomlScript(script, bytes, { spawn = spawnSync, candidates = pythonCandidates(), budgetMs = TOML_PARSE_BUDGET_MS, now = Date.now } = {}) {
   const input = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes || '');
   const cacheKey = `${sha256(Buffer.from(script))}:${sha256(input)}`;
   if (TOML_PARSE_CACHE.has(cacheKey)) return JSON.parse(JSON.stringify(TOML_PARSE_CACHE.get(cacheKey)));
   const failures = [];
-  for (const candidate of pythonCandidates()) {
-    const result = spawnSync(candidate.command, [...candidate.args, '-I', '-c', script], {
+  const deadline = now() + budgetMs;
+  for (const candidate of candidates) {
+    const remaining = deadline - now();
+    if (remaining <= 0) {
+      failures.push(`${candidate.command}: not tried, the ${budgetMs / 1000} s limit was used up`);
+      break;
+    }
+    const result = spawn(candidate.command, [...candidate.args, '-I', '-c', script], {
       cwd: __dirname,
       input,
       encoding: 'utf8',
       windowsHide: true,
-      timeout: 10000,
+      timeout: remaining,
       maxBuffer: 16 * 1024 * 1024,
     });
     if (result.error && result.error.code === 'ENOENT') continue;
+    if (result.error && result.error.code === 'ETIMEDOUT') {
+      failures.push(`${candidate.command}: did not finish within the ${budgetMs / 1000} s limit`);
+      break;
+    }
     if (result.error) {
       failures.push(`${candidate.command}: ${cleanError(result.error)}`);
       continue;
@@ -231,6 +248,8 @@ module.exports = {
   backupRoot,
   parseTomlStructurally,
   parseTomlDocument,
+  runTomlScript,
+  TOML_PARSE_BUDGET_MS,
   helpersToTotalThreads,
   totalThreadsToHelpers,
 };

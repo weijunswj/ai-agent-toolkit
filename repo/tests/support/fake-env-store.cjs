@@ -12,13 +12,18 @@ class FakeEnvStore {
     for (const [name, value] of Object.entries(values)) this.#values.set(name, value);
     this.#corruptReadBack = new Set(corruptReadBack);
     this.writes = 0;
+    this.reads = 0;
+    // Toolkit deletes, so a test can prove a command deleted nothing.
+    this.removes = 0;
   }
 
   get backend() { return 'Test store'; }
 
   list() { return [...this.#values.keys()].sort(); }
 
+  // reads counts value reads (read calls readAll), so a test can prove a command never read one.
   readAll(names) {
+    this.reads += 1;
     const out = new Map();
     for (const name of names.map(assertName)) {
       if (!this.#values.has(name)) continue;
@@ -34,7 +39,10 @@ class FakeEnvStore {
     this.writes += 1;
   }
 
-  remove(name) { return this.#values.delete(assertName(name)); }
+  removeForEditSave(name) { this.removes += 1; return this.#values.delete(assertName(name)); }
+
+  // A key the owner deletes by hand in Credential Manager: not a Toolkit delete.
+  dropByHand(name) { return this.#values.delete(name); }
 
   peek(name) { return this.#values.get(name); }
 }

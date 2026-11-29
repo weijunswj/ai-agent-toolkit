@@ -2,6 +2,7 @@ name: Validate
 
 on:
   pull_request:
+    types: [opened, edited, reopened, synchronize]
   push:
     branches:
       - main
@@ -9,12 +10,71 @@ on:
 permissions:
   contents: read
 
-# The test files run in shards on Linux and Windows (repo/contracts/ci/test-shards.json). The
-# validate job runs after every shard, also when one failed: its "Run validation" step runs the
-# repository checks and then proves from the shard summaries that each system ran every test file
-# once with no failure. A failed, cancelled or skipped shard fails it.
+# One run at a time for each pull request; every push keeps its own run. A new commit, an open or a
+# reopen cancels the run in progress, because the code changed. A title or body edit never cancels
+# it: the edit run waits and then runs, so the newest event always finishes last and a fixed body
+# still clears the required check. GitHub keeps one waiting run per group, so a burst of edits
+# runs once.
+concurrency:
+  group: validate-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event.action != 'edited' }}
+
+# The route job decides first (repo/scripts/ci-validate-route.cjs). A pull request title or body
+# edit is a light run when an earlier run of this workflow tested the same head: the same tested
+# merge commit (named in its summary artifacts), or an older merge of that head into a base commit
+# today's base contains when the base moved nothing that decides what the tests run (the required
+# check is not strict, so the pull request already stood on those results); every test and
+# hook-pack job passed in its newest attempt, and its summaries still kept. A light run skips the test and
+# hook-pack jobs and the gate job reuses that run's results. Every other event, and any doubt or
+# error, is a full run. The test files run in shards on Linux and Windows
+# (repo/contracts/ci/test-shards.json), and each summary records the commit it tested. The gate
+# job runs after every shard, also when one failed: its "Run validation" step runs the repository
+# checks, fails any test file over its time budget (check-test-durations.cjs), and then proves from
+# the shard summaries that each system ran every test file once with no failure on this run's
+# commit. A failed, cancelled or skipped shard fails it (a shard over its timeout counts as
+# cancelled). Each run attempt uploads its own summary artifact and the check keeps the newest
+# attempt of each shard, so re-running a failed shard can clear it. The tests-clock-ahead job runs
+# the test files that pin a calendar date with Node's clock 400 days ahead, so a test that only
+# passes near the date it pins fails now rather than months later. The hook-pack job runs the full
+# pack on Linux; hook-pack-windows runs it in groups of families. The personal-data job checks every
+# commit of the pull request or push, the commit messages, the branch name and the pull request
+# title and body for email addresses, phone numbers and WhatsApp links, and the title and body for
+# home-folder paths and AI attribution (values are never printed). The issue-closure job checks
+# live PR text and all commits against native descendant state. Both run on every event, light
+# runs included, so a fixed body clears them without a new commit. The required validate job
+# needs the gate, personal-data and issue-closure jobs and checks the shard summaries again; a
+# cancelled run reports it as cancelled, not failed.
 jobs:
+  route:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      mode: ${{ steps.route.outputs.mode }}
+      run_id: ${{ steps.route.outputs.run_id }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Choose a full or a light run
+        id: route
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node repo/scripts/ci-validate-route.cjs route
+
   tests-linux:
+    needs: [route]
+    if: ${{ !cancelled() && needs.route.outputs.mode != 'light' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
@@ -37,22 +97,25 @@ jobs:
         run: npm ci --ignore-scripts
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 
       - name: Run test shard
-        run: node repo/scripts/run-tests.cjs --shard ${{ matrix.shard }} --os linux --temp-root "${{ runner.temp }}/tests" --summary "${{ runner.temp }}/summary/test-summary-${{ matrix.shard }}.json"
+        run: node repo/scripts/run-tests.cjs --shard ${{ matrix.shard }} --os linux --temp-root "${{ runner.temp }}/tests" --summary "${{ runner.temp }}/summary/test-summary-${{ matrix.shard }}-attempt-${{ github.run_attempt }}.json"
 
       - name: Upload test summary
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: test-summary-${{ matrix.shard }}
-          path: ${{ runner.temp }}/summary/test-summary-${{ matrix.shard }}.json
+          name: test-summary-${{ matrix.shard }}-attempt-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/summary/test-summary-${{ matrix.shard }}-attempt-${{ github.run_attempt }}.json
           if-no-files-found: error
           retention-days: 7
 
   tests-windows:
+    needs: [route]
+    if: ${{ !cancelled() && needs.route.outputs.mode != 'light' }}
     runs-on: windows-latest
     timeout-minutes: 30
     strategy:
@@ -75,24 +138,105 @@ jobs:
         run: npm ci --ignore-scripts
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 
       - name: Run test shard
-        run: node repo/scripts/run-tests.cjs --shard ${{ matrix.shard }} --os windows --temp-root "${{ runner.temp }}/tests" --summary "${{ runner.temp }}/summary/test-summary-${{ matrix.shard }}.json"
+        run: node repo/scripts/run-tests.cjs --shard ${{ matrix.shard }} --os windows --temp-root "${{ runner.temp }}/tests" --summary "${{ runner.temp }}/summary/test-summary-${{ matrix.shard }}-attempt-${{ github.run_attempt }}.json"
 
       - name: Upload test summary
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: test-summary-${{ matrix.shard }}
-          path: ${{ runner.temp }}/summary/test-summary-${{ matrix.shard }}.json
+          name: test-summary-${{ matrix.shard }}-attempt-${{ github.run_attempt }}-${{ github.sha }}
+          path: ${{ runner.temp }}/summary/test-summary-${{ matrix.shard }}-attempt-${{ github.run_attempt }}.json
           if-no-files-found: error
           retention-days: 7
 
-  validate:
-    needs: [tests-linux, tests-windows]
-    if: ${{ always() }}
+  tests-clock-ahead:
+    needs: [route]
+    if: ${{ !cancelled() && needs.route.outputs.mode != 'light' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+
+      - name: Run the tests that pin a date with the clock 400 days ahead
+        run: node repo/scripts/run-tests.cjs --clock-ahead --clock-offset-days 400 --temp-root "${{ runner.temp }}/tests"
+
+  hook-pack:
+    needs: [route]
+    if: ${{ !cancelled() && needs.route.outputs.mode != 'light' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Run the hook pack
+        run: node repo/scripts/toolkit-hook-pack.cjs run --budget-seconds 360
+
+  hook-pack-windows:
+    needs: [route]
+    if: ${{ !cancelled() && needs.route.outputs.mode != 'light' }}
+    runs-on: windows-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        families: [attribution+issue-closure, closure-matrix, closure-shell, env-edit+merge-sequence+push+task-governance, fault+governance, merge]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Run the hook pack
+        run: node repo/scripts/toolkit-hook-pack.cjs run --family "${{ matrix.families }}" --budget-seconds 420
+
+  personal-data:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -107,15 +251,78 @@ jobs:
         with:
           node-version: 22
 
+      - name: Check for personal data
+        run: node skills/secure-ci-cd/scripts/personal-data-guard.cjs ci
+
+  issue-closure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Check current pull request closure references
+        if: ${{ github.event_name == 'pull_request' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node repo/scripts/toolkit-issue-closure.cjs
+
+  gate:
+    needs: [route, tests-linux, tests-windows, tests-clock-ahead, hook-pack, hook-pack-windows]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      legs_run_id: ${{ steps.legs.outputs.run_id }}
+      legs_reused: ${{ steps.legs.outputs.reused }}
+      legs_tested: ${{ steps.legs.outputs.tested }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Find the test legs
+        id: legs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROUTE_MODE: ${{ needs.route.outputs.mode }}
+          ROUTE_RUN_ID: ${{ needs.route.outputs.run_id }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: node repo/scripts/ci-validate-route.cjs legs
+
       - name: Download test summaries
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: test-summary-*
           path: ${{ runner.temp }}/test-summaries
           merge-multiple: true
+          run-id: ${{ steps.legs.outputs.run_id }}
+          github-token: ${{ steps.legs.outputs.reused == 'true' && github.token || '' }}
 
       - name: Set up Python
-        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 
@@ -124,7 +331,9 @@ jobs:
       - name: Run validation
         env:
           DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          TEST_LEGS: ${{ toJSON(needs) }}
+          TEST_LEGS: ${{ steps.legs.outputs.legs }}
+          TESTED_COMMIT: ${{ steps.legs.outputs.tested }}
+          PR_BODY: ${{ github.event.pull_request.body }}
         run: |
           node repo/scripts/sync-repo-doc-contract.cjs --check
           node repo/scripts/sync-agent-instruction-shims.cjs --check
@@ -136,4 +345,44 @@ jobs:
           node repo/scripts/run-design-tests.cjs
           node repo/scripts/generate-n8n-stack-launcher-flow.cjs --check
           node repo/scripts/check-diff-whitespace.cjs
+          node repo/scripts/check-test-durations.cjs --ci
+          node repo/scripts/toolkit-hook-pack.cjs check-expectations
+          node repo/scripts/check-script-references.cjs
+          node repo/scripts/check-hook-scope.cjs
+          node repo/scripts/run-tests.cjs --verify-ci "$RUNNER_TEMP/test-summaries" --legs gate
+
+  validate:
+    needs: [gate, personal-data, issue-closure]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+
+      - name: Download test summaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: test-summary-*
+          path: ${{ runner.temp }}/test-summaries
+          merge-multiple: true
+          run-id: ${{ needs.gate.outputs.legs_run_id || github.run_id }}
+          github-token: ${{ needs.gate.outputs.legs_reused == 'true' && github.token || '' }}
+
+      - name: Check every job passed
+        env:
+          TEST_LEGS: ${{ toJSON(needs) }}
+          TESTED_COMMIT: ${{ needs.gate.outputs.legs_tested }}
+        run: |
           node repo/scripts/run-tests.cjs --verify-ci "$RUNNER_TEMP/test-summaries"

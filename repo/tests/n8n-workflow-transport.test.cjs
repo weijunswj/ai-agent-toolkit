@@ -27,10 +27,19 @@ const compareCredentialsScript = path.join(scriptDir, 'compare-n8n-workflow-cred
 const sourceLockAuditScript = path.join(repoRoot, 'repo', 'scripts', 'audit-project-source-locks.cjs');
 const sanitizerScript = path.join(sanitizerDir, 'prepare-n8n-template.js');
 const { stripTemplate, findSuspiciousValues } = require(sanitizerScript);
+
+// Every temp folder a test makes is removed after the file's tests, also when they fail.
+const tempFolders = [];
+test.after(() => { for (const dir of tempFolders) fs.rmSync(dir, { recursive: true, force: true }); });
+function tempFolder(prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempFolders.push(dir);
+  return dir;
+}
 const sanitizerPs1 = path.join(sanitizerDir, 'sanitise-n8n-template.ps1');
 
 function tempDir() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'n8n-helper-test-'));
+  return tempFolder('n8n-helper-test-');
 }
 
 function writeJson(filePath, value) {
@@ -988,7 +997,12 @@ test('prepare-n8n-template.js sanitizes reusable config literals and expression 
     ],
   }));
 
-  const result = runNode(sanitizerScript, [inputPath, outputPath, '--quiet'], { cwd });
+  // The Pinecone expression keeps a URL the sanitiser cannot rewrite: without review the run fails.
+  const unreviewed = runNode(sanitizerScript, [inputPath, outputPath, '--quiet'], { cwd });
+  assert.equal(unreviewed.status, 2, unreviewed.stderr);
+  assert.match(unreviewed.stderr, /Expression may still contain URL at Resolve Pinecone Index Host/);
+
+  const result = runNode(sanitizerScript, [inputPath, outputPath, '--quiet', '--accept-warnings'], { cwd });
 
   assert.equal(result.status, 0, result.stderr);
   const prepared = JSON.parse(fs.readFileSync(outputPath, 'utf8'));
@@ -1051,7 +1065,11 @@ test('prepare-n8n-template.js keeps node names stable when replacing config lite
     },
   }));
 
-  const result = runNode(sanitizerScript, [inputPath, outputPath, '--quiet'], { cwd });
+  // Its node names look config-like on purpose: without review the run fails, with review it passes.
+  const unreviewed = runNode(sanitizerScript, [inputPath, outputPath, '--quiet'], { cwd });
+  assert.equal(unreviewed.status, 2, unreviewed.stderr);
+  assert.match(unreviewed.stderr, /Possible config-like stable metadata/);
+  const result = runNode(sanitizerScript, [inputPath, outputPath, '--quiet', '--accept-warnings'], { cwd });
 
   assert.equal(result.status, 0, result.stderr);
   const prepared = JSON.parse(fs.readFileSync(outputPath, 'utf8'));
@@ -1156,6 +1174,20 @@ test('prepare-n8n-template.js does not warn on normal workflow metadata names', 
   }), {});
 
   assert.equal(warnings.some((warning) => warning.includes('Possible config-like stable metadata')), false);
+});
+
+test('prepare-n8n-template.js treats config-like metadata as a finding to review, even with --quiet', () => {
+  const cwd = tempDir();
+  const inputPath = path.join(cwd, 'input.json');
+  const outputPath = path.join(cwd, 'out', 'template.json');
+  writeJson(inputPath, safeWorkflow({ name: 'Use example-workflow-index-rag template' }));
+
+  const quiet = runNode(sanitizerScript, [inputPath, outputPath, '--quiet'], { cwd });
+  assert.equal(quiet.status, 2, quiet.stderr);
+  assert.match(quiet.stderr, /Possible config-like stable metadata at workflow\.name/);
+
+  const accepted = runNode(sanitizerScript, [inputPath, outputPath, '--quiet', '--accept-warnings'], { cwd });
+  assert.equal(accepted.status, 0, accepted.stderr);
 });
 
 test('prepare-n8n-template.js warns on metadata config-like literals without rewriting node references', () => {
@@ -1346,6 +1378,524 @@ test('validate-n8n-workflows.cjs requires n8n-workflows unless prepared director
   assert.match(preparedImportResult.stdout, /\.tmp[\\/]n8n-live-import[\\/]safe\.live-import\.json/);
   assert.doesNotMatch(preparedImportResult.stdout, /unsafe\.live-compare\.json/);
   assert.doesNotMatch(preparedImportResult.stderr, /credentials\.id|real-looking webhookId|must have active: false/);
+});
+
+function personalDataWorkflow() {
+  return safeWorkflow({
+    nodes: [
+      {
+        id: 'http_1',
+        name: 'HTTP Request',
+        type: 'n8n-nodes-base.httpRequest',
+        typeVersion: 4,
+        position: [0, 0],
+        parameters: {
+          url: '=https://orders.acme-real.test/api/{{ $json.id }}',
+          sendTo: '={{ "ops.lead@acme-real.test" }}',
+        },
+      },
+    ],
+  });
+}
+
+test('validate-n8n-workflows.cjs fails a repo template with a real email or production URL and never prints the value', () => {
+  const cwd = tempDir();
+  writeJson(path.join(cwd, 'n8n-workflows', 'leaky.json'), personalDataWorkflow());
+
+  const result = runNode(validateScript, [], { cwd });
+
+  assert.notEqual(result.status, 0, 'personal data in a committed template is an error by default');
+  assert.match(result.stderr, /FAIL: n8n-workflows[\\/]leaky\.json contains 1 non-placeholder email\(s\) at nodes\.0\.parameters\.sendTo/);
+  assert.match(result.stderr, /FAIL: n8n-workflows[\\/]leaky\.json contains 1 production-looking URL\(s\) at nodes\.0\.parameters\.url/);
+  assert.doesNotMatch(result.stdout + result.stderr, /ops\.lead@acme-real\.test|orders\.acme-real\.test/, 'the log names the place, never the value');
+  assert.match(result.stderr, /allow the host in n8n-workflow-policy\.json allowedUrlHosts/);
+  assert.match(result.stderr, /allow the domain in n8n-workflow-policy\.json allowedEmailDomains/);
+});
+
+function urlWorkflow(parameters) {
+  return safeWorkflow({
+    nodes: [{ id: 'http_1', name: 'HTTP Request', type: 'n8n-nodes-base.httpRequest', typeVersion: 4, position: [0, 0], parameters }],
+  });
+}
+
+test('validate-n8n-workflows.cjs does not count an expression-built host as a production URL', () => {
+  const cwd = tempDir();
+  writeJson(path.join(cwd, 'n8n-workflows', 'expr.json'), urlWorkflow({
+    url: '=https://{{ $vars.API_HOST }}/v1/items',
+    other: '=https://{{$vars.API_HOST}}/v1/items',
+  }));
+
+  const result = runNode(validateScript, [], { cwd });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stderr, /production-looking URL/);
+});
+
+test('validate-n8n-workflows.cjs still fails a real host hidden next to an expression or in prose', () => {
+  const rows = [
+    '=https://prod.company.com?id={{ $json.id }}',
+    '=https://prod.company.com:{{ $env.PORT }}/v1',
+    '=https://{{ $env.U }}@prod.company.com/v1',
+    'https://prod.company.com:99999/v1',
+    'Prod at [https://prod.company.com] today',
+    'Use `https://prod.company.com` here',
+    '=https://prod.company.com/{{ $json.id }}',
+    '=https://{{ $json.sub }}.prod.company.com/api',
+    '=https://prod.company.com{{ $json.path }}',
+    'https://{{a}}.company.com/',
+  ];
+  for (const value of rows) {
+    const cwd = tempDir();
+    writeJson(path.join(cwd, 'n8n-workflows', 'probe.json'), urlWorkflow({ url: value }));
+    const result = runNode(validateScript, [], { cwd });
+    assert.notEqual(result.status, 0, `${value} must fail`);
+    assert.match(result.stderr, /contains 1 production-looking URL\(s\) at nodes\.0\.parameters\.url/, value);
+    assert.doesNotMatch(result.stdout + result.stderr, /prod\.company\.com/, `${value}: the log never prints the host`);
+  }
+  for (const value of ['https://{{a}}.example.com/', '=https://{{ $vars.API_HOST }}/v1']) {
+    const cwd = tempDir();
+    writeJson(path.join(cwd, 'n8n-workflows', 'probe.json'), urlWorkflow({ url: value }));
+    const result = runNode(validateScript, [], { cwd });
+    assert.equal(result.status, 0, `${value} has no private host: ${result.stderr}`);
+  }
+});
+
+test('validate-n8n-workflows.cjs checks URL literals quoted inside expressions and skips only run-time hosts', () => {
+  const cwd = tempDir();
+  writeJson(path.join(cwd, 'n8n-workflows', 'probe.json'), urlWorkflow({
+    single: "={{ 'https://crm.private.test/x' }}",
+    template: '={{ `https://crm.private.test/${$json.id}` }}',
+    double: '={{ $json.flag ? "https://crm.private.test/a" : "" }}',
+    joined: "={{ 'https://' + $env.HOST }}",
+    templated: '={{ `https://${$env.HOST}/v1` }}',
+    allowed: "={{ $json.url || 'https://api.openai.com/v1/models' }}",
+    nodeRef: "={{ $('HTTP Request').item.json.id }}",
+  }));
+
+  const result = runNode(validateScript, [], { cwd });
+
+  assert.notEqual(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stderr, /contains 3 production-looking URL\(s\) at nodes\.0\.parameters\.single, nodes\.0\.parameters\.template, nodes\.0\.parameters\.double\./);
+  assert.doesNotMatch(result.stdout + result.stderr, /crm\.private\.test/, 'the log never prints the host');
+});
+
+test('validate-n8n-workflows.cjs matches non-ASCII email domains and never treats a look-alike as allowed', () => {
+  const cwd = tempDir();
+  writeJson(path.join(cwd, 'n8n-workflows', 'probe.json'), urlWorkflow({
+    lookAlike: 'user@ex\u0430mple.com',
+    idn: 'ops@b\u00fccher.test',
+    allowed: 'user@example.com',
+    allowedUnicodeLocal: 'r\u00e9ception@example.com',
+  }));
+
+  const result = runNode(validateScript, [], { cwd });
+
+  assert.notEqual(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stderr, /contains 2 non-placeholder email\(s\) at nodes\.0\.parameters\.lookAlike, nodes\.0\.parameters\.idn\./);
+  assert.doesNotMatch(result.stdout + result.stderr, /ex\u0430mple|b\u00fccher|ops@|user@/, 'the log never prints the address');
+});
+
+test('validate-n8n-workflows.cjs checks the literal part of a host built partly at run time', () => {
+  const privateHost = ['crm', 'private', 'test'].join('.');
+  const cwd = tempDir();
+  writeJson(path.join(cwd, 'n8n-workflows', 'probe.json'), safeWorkflow({
+    nodes: [
+      {
+        id: 'http_1',
+        name: 'HTTP Request',
+        type: 'n8n-nodes-base.httpRequest',
+        typeVersion: 4,
+        position: [0, 0],
+        parameters: {
+          plain: 'https://${tenant}.' + privateHost + '/api',
+          plainSuffix: 'https://' + privateHost + '${path}',
+          template: '={{ `https://${$env.SUB}.' + privateHost + '/x` }}',
+          templateSuffix: '={{ `https://' + privateHost + '${$json.path}/t` }}',
+          expressionPrefix: '=https://{{ $json.sub }}.' + privateHost + '/api',
+          expressionSuffix: '=https://' + privateHost + '{{ $json.path }}',
+          runTimeOnly: 'https://${HOST}/x',
+          expressionOnly: '={{ $env.BASE_URL }}/v1',
+          allowedTail: 'https://api-${env}.example.com/v1',
+          allowedExpressionTail: '=https://{{ $json.sub }}.example.com/v1',
+          allowedPrefix: 'https://example.com${path}',
+        },
+      },
+      {
+        id: 'code_1',
+        name: 'Code',
+        type: 'n8n-nodes-base.code',
+        typeVersion: 2,
+        position: [200, 0],
+        parameters: { jsCode: 'const u = `https://${sub}.' + privateHost + '/v1`; return [{ json: { u } }];' },
+      },
+      {
+        id: 'code_2',
+        name: 'Code 2',
+        type: 'n8n-nodes-base.code',
+        typeVersion: 2,
+        position: [400, 0],
+        parameters: { jsCode: 'const u = `https://' + privateHost + '${route}/v2`; return [{ json: { u } }];' },
+      },
+    ],
+  }));
+
+  const result = runNode(validateScript, [], { cwd });
+
+  assert.notEqual(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stderr, /contains 8 production-looking URL\(s\) at nodes\.0\.parameters\.plain, nodes\.0\.parameters\.plainSuffix, nodes\.0\.parameters\.template, nodes\.0\.parameters\.templateSuffix, nodes\.0\.parameters\.expressionPrefix and 3 more\./);
+  assert.doesNotMatch(result.stdout + result.stderr, /crm\.private\.test/, 'the log never prints the host');
+});
+
+test('validate-n8n-workflows.cjs reads a run-time part with a space, call or quote as one piece of the host', () => {
+  const privateHost = ['crm', 'private', 'test'].join('.');
+  const codeNode = (id, x, jsCode) => ({ id, name: id, type: 'n8n-nodes-base.code', typeVersion: 2, position: [x, 0], parameters: { jsCode } });
+  const cwd = tempDir();
+  writeJson(path.join(cwd, 'n8n-workflows', 'probe.json'), safeWorkflow({
+    nodes: [
+      codeNode('spaced', 0, 'const u = `https://${ sub }.' + privateHost + '/a`; return [{ json: { u } }];'),
+      codeNode('nodeCall', 200, 'const u = `https://${$(\'Config\').item.json.sub}.' + privateHost + '/b`; return [{ json: { u } }];'),
+      codeNode('inputCall', 400, 'const u = `https://${$input.first().json.sub}.' + privateHost + '/c`; return [{ json: { u } }];'),
+      codeNode('runTimeOnly', 600, 'const u = `https://${ $env.HOST }/v1`; return [{ json: { u } }];'),
+      {
+        id: 'http_1',
+        name: 'HTTP Request',
+        type: 'n8n-nodes-base.httpRequest',
+        typeVersion: 4,
+        position: [800, 0],
+        parameters: {
+          spaced: '={{ `https://${ $json.sub }.' + privateHost + '/d` }}',
+          nodeCall: '={{ `https://${$(\'Config\').item.json.sub}.' + privateHost + '/e` }}',
+          allowedTail: '={{ `https://${ $json.sub }.example.com/v1` }}',
+        },
+      },
+    ],
+  }));
+
+  const result = runNode(validateScript, [], { cwd });
+
+  assert.notEqual(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stderr, /contains 5 production-looking URL\(s\) at nodes\.0\.parameters\.jsCode, nodes\.1\.parameters\.jsCode, nodes\.2\.parameters\.jsCode, nodes\.4\.parameters\.spaced, nodes\.4\.parameters\.nodeCall\./);
+  assert.doesNotMatch(result.stdout + result.stderr, /crm\.private\.test/, 'the log never prints the host');
+});
+
+test('validate-n8n-workflows.cjs reads a quoted literal at the top of a run-time part as host text', () => {
+  const privateHost = ['crm', 'private', 'test'].join('.');
+  const cwd = tempDir();
+  writeJson(path.join(cwd, 'n8n-workflows', 'probe.json'), safeWorkflow({
+    nodes: [
+      { id: 'code_1', name: 'Code', type: 'n8n-nodes-base.code', typeVersion: 2, position: [0, 0], parameters: { jsCode: 'const u = `https://${\'' + privateHost + '\'}/a`; return [{ json: { u } }];' } },
+      {
+        id: 'http_1',
+        name: 'HTTP Request',
+        type: 'n8n-nodes-base.httpRequest',
+        typeVersion: 4,
+        position: [200, 0],
+        parameters: {
+          expression: '={{ `https://${\'' + privateHost + '\'}/b` }}',
+          plain: 'https://${\'' + privateHost + '\'}/c',
+          doubleQuotes: 'https://${"' + privateHost + '"}/d',
+          nestedTemplate: '`https://${`' + privateHost + '`}/e`',
+          defaultAfterOr: '`https://${$env.HOST || \'' + privateHost + '\'}/f`',
+          ternary: '`https://${prod ? \'' + privateHost + '\' : \'api.example.com\'}/g`',
+          prefixThenRunTime: '`https://${\'crm.private.\' + tld}/h`',
+          expressionLiteral: "=https://{{ '" + privateHost + "' }}/i",
+          expressionDefault: "=https://{{ $env.HOST || '" + privateHost + "' }}/j",
+          runTimeOnly: '`https://${host}/api`',
+          callArgument: "`https://${$('Cfg').item.json.host}/v1`",
+          indexKey: "`https://${cfg['host']}/v1`",
+          allowedTernary: "`https://${eu ? 'eu.api.openai.com' : 'api.openai.com'}/v1`",
+          expressionAllowedTernary: "=https://{{ $json.eu ? 'eu.api.openai.com' : 'api.openai.com' }}/v1",
+          prefixAllowedTail: "`https://${'tenant-' + id}.example.com/v1`",
+        },
+      },
+    ],
+  }));
+
+  const result = runNode(validateScript, [], { cwd });
+
+  assert.notEqual(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stderr, /contains 10 production-looking URL\(s\) at nodes\.0\.parameters\.jsCode, nodes\.1\.parameters\.expression, nodes\.1\.parameters\.plain, nodes\.1\.parameters\.doubleQuotes, nodes\.1\.parameters\.nestedTemplate and 5 more\./);
+  assert.doesNotMatch(result.stdout + result.stderr, /crm\.private\.test/, 'the log never prints the host');
+});
+
+test('validate-n8n-workflows.cjs counts a URL once when a literal joined to code repeats it', () => {
+  const cwd = tempDir();
+  writeJson(path.join(cwd, 'n8n-workflows', 'probe.json'), urlWorkflow({
+    joined: "={{ 'https://crm.private.test/k/' + encodeURIComponent($json.id) }}",
+  }));
+
+  const result = runNode(validateScript, [], { cwd });
+
+  assert.notEqual(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stderr, /contains 1 production-looking URL\(s\) at nodes\.0\.parameters\.joined\./);
+  assert.doesNotMatch(result.stdout + result.stderr, /crm\.private\.test/, 'the log never prints the host');
+});
+
+test('validate-n8n-workflows.cjs reads grouped, nested and joined literals in a run-time part as host text', () => {
+  const privateHost = ['crm', 'private', 'test'].join('.');
+  const cwd = tempDir();
+  writeJson(path.join(cwd, 'n8n-workflows', 'probe.json'), safeWorkflow({
+    nodes: [
+      { id: 'code_1', name: 'Code', type: 'n8n-nodes-base.code', typeVersion: 2, position: [0, 0], parameters: { jsCode: "const u = `https://${('" + privateHost + "')}/a`; return [{ json: { u } }];" } },
+      {
+        id: 'http_1',
+        name: 'HTTP Request',
+        type: 'n8n-nodes-base.httpRequest',
+        typeVersion: 4,
+        position: [200, 0],
+        parameters: {
+          groupTernary: "`https://${(prod ? '" + privateHost + "' : 'api.example.com')}/b`",
+          groupDefault: "`https://${($env.HOST ?? '" + privateHost + "')}/c`",
+          plainGroup: "https://${('" + privateHost + "')}/d",
+          expressionGroup: "=https://{{ ($env.HOST || '" + privateHost + "') }}/e",
+          nestedTernary: "`https://${prod ? `${region}." + privateHost + "` : 'api.example.com'}/f`",
+          nestedOnly: "`https://${`${sub}." + privateHost + "`}/g`",
+          expressionNested: "=https://{{ $env.HOST || `${$json.sub}." + privateHost + "` }}/h",
+          splitJoined: "={{ 'https://' + $json.tenant + '." + privateHost + "/i' }}",
+          splitGroup: "={{ 'https://' + ($env.HOST || '" + privateHost + "') + '/j' }}",
+          splitLiterals: "${'https://' + '" + privateHost + "'}/k",
+          optionalChain: "`https://${cfg?.host ?? '" + privateHost + "'}/l`",
+          runTimeOnly: '`https://${host}/api`',
+          callArgument: "`https://${$('Cfg').item.json.host}/v1`",
+          indexKey: "`https://${cfg['host']}/v1`",
+          stringCall: "`https://${String('" + privateHost + "')}/v1`",
+          allowedGroupTernary: "`https://${(eu ? 'eu.api.openai.com' : 'api.openai.com')}/v1`",
+          comparison: "`https://${env === 'prod' ? 'api.example.com' : 'n8n.example.com'}/v1`",
+          tenantTail: "`https://${'tenant-' + id}.example.com/v1`",
+          emptyDefault: "https://${host || ''}/x",
+          expressionEmptyDefault: "=https://{{ $json.host || '' }}/x",
+          emptyTernary: "`https://${a ? host : ''}/x`",
+        },
+      },
+    ],
+  }));
+
+  const result = runNode(validateScript, [], { cwd });
+
+  assert.notEqual(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stderr, /contains 12 production-looking URL\(s\) at nodes\.0\.parameters\.jsCode, nodes\.1\.parameters\.groupTernary, nodes\.1\.parameters\.groupDefault, nodes\.1\.parameters\.plainGroup, nodes\.1\.parameters\.expressionGroup and 7 more\./);
+  assert.doesNotMatch(result.stdout + result.stderr, /crm\.private\.test/, 'the log never prints the host');
+});
+
+test('validate-n8n-workflows.cjs reads a + chain past arithmetic and unary operators that bind tighter', () => {
+  const privateHost = ['crm', 'private', 'test'].join('.');
+  const cwd = tempDir();
+  writeJson(path.join(cwd, 'n8n-workflows', 'probe.json'), safeWorkflow({
+    nodes: [
+      { id: 'code_1', name: 'Code', type: 'n8n-nodes-base.code', typeVersion: 2, position: [0, 0], parameters: { jsCode: "const u = `https://${'" + privateHost + "/items?offset=' + page * 50}`; return [{ json: { u } }];" } },
+      {
+        id: 'http_1',
+        name: 'HTTP Request',
+        type: 'n8n-nodes-base.httpRequest',
+        typeVersion: 4,
+        position: [200, 0],
+        parameters: {
+          plainMultiply: "https://${'" + privateHost + "/items?offset=' + page * 50}",
+          expressionMultiply: "={{ 'https://' + $json.tenant + '." + privateHost + "/items?offset=' + $json.page * 50 }}",
+          expressionDivide: "={{ 'https://' + $json.tenant + '." + privateHost + "/t?s=' + Date.now() / 1000 }}",
+          expressionModulo: "={{ 'https://' + $json.tenant + '." + privateHost + "/m?n=' + $json.n % 7 }}",
+          expressionNot: "={{ 'https://' + $json.tenant + '." + privateHost + "/f?off=' + !$json.off }}",
+          expressionNegate: "={{ 'https://' + $json.tenant + '." + privateHost + "/d?v=' + -$json.v }}",
+          multiplyNegated: "`https://${'" + privateHost + "/p?x=' + a * -b}`",
+          allowedMultiply: "={{ 'https://api.example.com/items?offset=' + $json.page * 50 }}",
+          binaryMinus: "={{ 'https://' + '" + privateHost + "/x?n=' + $json.a - 1 }}",
+          comparison: "={{ 'https://' + '" + privateHost + "/x' === $json.u ? 'https://api.example.com/v1' : '' }}",
+        },
+      },
+    ],
+  }));
+
+  const result = runNode(validateScript, [], { cwd });
+
+  assert.notEqual(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stderr, /contains 8 production-looking URL\(s\) at nodes\.0\.parameters\.jsCode, nodes\.1\.parameters\.plainMultiply, nodes\.1\.parameters\.expressionMultiply, nodes\.1\.parameters\.expressionDivide, nodes\.1\.parameters\.expressionModulo and 3 more\./);
+  assert.doesNotMatch(result.stdout + result.stderr, /crm\.private\.test/, 'the log never prints the host');
+});
+
+test('validate-n8n-workflows.cjs reads a large Code node with many run-time parts quickly', () => {
+  const cwd = tempDir();
+  const lines = Array.from({ length: 4000 }, (_, index) => 'const u' + index + " = `https://${a || 'api.example.com'}/${b || 'v1'}`;");
+  writeJson(path.join(cwd, 'n8n-workflows', 'probe.json'), safeWorkflow({
+    nodes: [{ id: 'code_1', name: 'Code', type: 'n8n-nodes-base.code', typeVersion: 2, position: [0, 0], parameters: { jsCode: lines.join('\n') + '\nreturn [];' } }],
+  }));
+
+  const started = Date.now();
+  const result = runNode(validateScript, [], { cwd });
+
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /result PASS/);
+  assert.ok(Date.now() - started < 20000, 'a 270 KB Code node is read in seconds, not minutes');
+});
+
+test('validate-n8n-workflows.cjs still accepts an allowed literal URL that holds a ${...} part', () => {
+  const allowedUrl = 'https://' + ['files', 'private', 'test'].join('.') + '/d/${body.id}/view';
+  const cwd = tempDir();
+  writeJson(path.join(cwd, 'n8n-workflow-policy.json'), { allowedLiteralValues: [allowedUrl] });
+  writeJson(path.join(cwd, 'n8n-workflows', 'probe.json'), urlWorkflow({
+    allowed: allowedUrl,
+    other: allowedUrl.replace('/view', '/edit'),
+  }));
+
+  const result = runNode(validateScript, [], { cwd });
+
+  assert.notEqual(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stderr, /contains 1 production-looking URL\(s\) at nodes\.0\.parameters\.other\./);
+});
+
+test('validate-n8n-workflows.cjs keeps its place in an expression after a regex literal or a comment', () => {
+  const cwd = tempDir();
+  const url = "'https://crm.private.test/x'";
+  writeJson(path.join(cwd, 'n8n-workflows', 'probe.json'), urlWorkflow({
+    regexQuote: `={{ $json.a.replace(/'/g, '') + ${url} }}`,
+    blockComment: `={{ /* it's */ ${url} }}`,
+    lineComment: `={{ $json.a // it's\n + ${url} }}`,
+    keywordRegex: `={{ (() => { return /'/.test($json.a) ? ${url} : '' })() }}`,
+    division: `={{ $json.a / 2 + ${url} }}`,
+    commentUrl: '={{ $json.a /* see https://crm.private.test/x */ }}',
+    allowed: "={{ $json.a.replace(/'/g, '') + 'https://api.openai.com/v1/models' }}",
+    divisionOnly: "={{ $json.total / $json.count + ' items' }}",
+  }));
+
+  const result = runNode(validateScript, [], { cwd });
+
+  assert.notEqual(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stderr, /production-looking URL\(s\) at nodes\.0\.parameters\.regexQuote, nodes\.0\.parameters\.blockComment, nodes\.0\.parameters\.lineComment, nodes\.0\.parameters\.keywordRegex, nodes\.0\.parameters\.division and 1 more\./);
+  assert.doesNotMatch(result.stdout + result.stderr, /crm\.private\.test/, 'the log never prints the host');
+});
+
+test('validate-n8n-workflows.cjs ends an email at a change of script after the domain', () => {
+  const email = (local, domain) => [local, domain].join('@');
+  const cwd = tempDir();
+  writeJson(path.join(cwd, 'n8n-workflows', 'probe.json'), urlWorkflow({
+    allowedThenJapanese: email('user', 'example.com') + 'まで',
+    privateThenJapanese: email('ops', 'crm.private.test') + 'まで',
+    lookAlikeThenJapanese: email('user', 'exаmple.com') + 'まで',
+    allowedThenLatin: email('user', 'example.comx'),
+    allowedThenJoinedPrivate: email('support', 'example.com') + 'または' + email('tanaka', 'crm.private.test'),
+    sentenceJoinedPrivate: '問い合わせは' + email('support', 'example.com') + 'または' + email('sato', 'crm.private.test') + 'へ',
+  }));
+
+  const result = runNode(validateScript, [], { cwd });
+
+  assert.notEqual(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stderr, /contains 5 non-placeholder email\(s\) at nodes\.0\.parameters\.privateThenJapanese, nodes\.0\.parameters\.lookAlikeThenJapanese, nodes\.0\.parameters\.allowedThenLatin, nodes\.0\.parameters\.allowedThenJoinedPrivate, nodes\.0\.parameters\.sentenceJoinedPrivate\./);
+  assert.doesNotMatch(result.stdout + result.stderr, /ops@|user@|support@|tanaka|sato@|exаmple|crm\.private\.test/, 'the log never prints the address');
+});
+
+test('validate-n8n-workflows.cjs does not cut an email when the cut-off text runs on into another address', () => {
+  const email = (local, domain) => [local, domain].join('@');
+  const allowed = email('support', 'example.com');
+  const privateDomain = ['crm', 'private', 'test'].join('.');
+  const cwd = tempDir();
+  writeJson(path.join(cwd, 'n8n-workflows', 'probe.json'), urlWorkflow({
+    underscore: allowed + 'または' + email('aoki_ops', privateDomain),
+    plus: allowed + 'または' + email('baba+x', privateDomain),
+    percent: allowed + 'または' + email('chiba%x', privateDomain),
+    oneLetterLabel: allowed + 'または' + email('doi.k', privateDomain),
+    dash: allowed + 'または' + email('endo-sato', privateDomain),
+    sentence: '問い合わせは' + allowed + 'または' + email('taro_yamada', privateDomain) + 'へ',
+    dottedOneLetters: allowed + 'または' + email('t.k_x', privateDomain),
+    cyrillicJoiner: allowed + 'или' + email('sato_k', privateDomain),
+    fullwidthAt: allowed + 'または' + 'fujii＠' + privateDomain,
+    allowedThenJapanese: allowed + 'まで',
+  }));
+
+  const result = runNode(validateScript, [], { cwd });
+
+  assert.notEqual(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stderr, /contains 9 non-placeholder email\(s\) at nodes\.0\.parameters\.underscore, nodes\.0\.parameters\.plus, nodes\.0\.parameters\.percent, nodes\.0\.parameters\.oneLetterLabel, nodes\.0\.parameters\.dash and 4 more\./);
+  assert.doesNotMatch(result.stdout + result.stderr, /support@|crm\.private\.test/, 'the log never prints the address');
+});
+
+test('validate-n8n-workflows.cjs still fails a credential in the user info or query of an allowed public host', () => {
+  const stripeKey = ['sk', 'live', 'Abc123Def456Ghi789Jkl012'].join('_');
+  const hubspotKey = ['0f1e2d3c', '4b5a', '4978', '8695', 'a4b3c2d1e0f9'].join('-');
+  for (const value of [
+    `https://${stripeKey}:@api.stripe.com/v1/charges`,
+    `https://api.hubapi.com/contacts/v1/lists?count=10&hapikey=${hubspotKey}`,
+    `https://api.openai.com/v1/models?api_key=${hubspotKey}`,
+  ]) {
+    const cwd = tempDir();
+    writeJson(path.join(cwd, 'n8n-workflows', 'probe.json'), urlWorkflow({ url: value }));
+    const result = runNode(validateScript, [], { cwd });
+    assert.notEqual(result.status, 0, `${value} must fail`);
+    assert.match(result.stderr, /production-looking URL\(s\) at nodes\.0\.parameters\.url/, value);
+    assert.doesNotMatch(result.stdout + result.stderr, new RegExp(`${stripeKey}|${hubspotKey}`), 'the log never prints the credential');
+  }
+  for (const value of ['=https://generativelanguage.googleapis.com/v1/models?key={{ $env.KEY }}', '=https://{{ $env.U }}@api.openai.com/v1/models']) {
+    const cwd = tempDir();
+    writeJson(path.join(cwd, 'n8n-workflows', 'probe.json'), urlWorkflow({ url: value }));
+    const result = runNode(validateScript, [], { cwd });
+    assert.equal(result.status, 0, `${value} carries no literal credential: ${result.stderr}`);
+  }
+});
+
+test('validate-n8n-workflows.cjs passes a vanilla OpenAI HTTP Request with no policy file and still fails a company host', () => {
+  const cwd = tempDir();
+  writeJson(path.join(cwd, 'n8n-workflows', 'openai.json'), urlWorkflow({
+    url: 'https://api.openai.com/v1/chat/completions',
+    docs: 'https://docs.n8n.io/integrations/',
+  }));
+  const vanilla = runNode(validateScript, [], { cwd });
+  assert.equal(vanilla.status, 0, vanilla.stderr);
+  assert.doesNotMatch(vanilla.stderr, /production-looking URL/);
+
+  writeJson(path.join(cwd, 'n8n-workflows', 'company.json'), urlWorkflow({ url: 'https://crm.acme-real.test/v1/leads' }));
+  const company = runNode(validateScript, [], { cwd });
+  assert.notEqual(company.status, 0, 'a private host is not on the built-in list');
+  assert.match(company.stderr, /company\.json contains 1 production-looking URL\(s\) at nodes\.0\.parameters\.url/);
+  assert.doesNotMatch(company.stderr, /openai\.json contains/);
+});
+
+test('validate-n8n-workflows.cjs allows a company host from the policy file and keeps the default and built-in hosts', () => {
+  const cwd = tempDir();
+  const workflowDir = path.join(cwd, 'n8n-workflows');
+  writeJson(path.join(workflowDir, 'api.json'), urlWorkflow({
+    url: 'https://crm.acme-real.test/v1/leads',
+    openai: 'https://api.openai.com/v1/chat/completions',
+    docs: 'https://n8n.example.com/callback',
+    contact: 'ops@example.com',
+  }));
+
+  const blocked = runNode(validateScript, [], { cwd });
+  assert.notEqual(blocked.status, 0, 'a company host is not allowed until the owner allows it');
+
+  writeJson(path.join(cwd, 'n8n-workflow-policy.json'), { allowedUrlHosts: ['acme-real.test'] });
+  const allowed = runNode(validateScript, [], { cwd });
+  assert.equal(allowed.status, 0, allowed.stderr);
+
+  // The live import validates the workflow folder by path from the repository root, as here.
+  const liveImportStyle = runNode(validateScript, [workflowDir], { cwd });
+  assert.equal(liveImportStyle.status, 0, liveImportStyle.stderr);
+  assert.doesNotMatch(liveImportStyle.stderr, /production-looking URL|non-placeholder email/, 'defaults and built-in hosts stay allowed');
+});
+
+test('validate-n8n-workflows.cjs keeps email and URL findings as warnings in prepared-import mode, still without the value', () => {
+  const cwd = tempDir();
+  const preparedDir = path.join(cwd, '.tmp', 'n8n-live-import');
+  writeJson(path.join(preparedDir, 'bound.live-import.json'), personalDataWorkflow());
+
+  const result = runNode(validateScript, ['--mode', 'prepared-import', preparedDir], { cwd });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /WARN: .*contains 1 non-placeholder email\(s\) at nodes\.0\.parameters\.sendTo/);
+  assert.doesNotMatch(result.stdout + result.stderr, /ops\.lead@acme-real\.test|orders\.acme-real\.test/);
+});
+
+test('prepare-n8n-template.js exits non-zero when a real email or URL remains, even with --quiet, unless --accept-warnings', () => {
+  const cwd = tempDir();
+  const inputPath = path.join(cwd, 'input.json');
+  const outputPath = path.join(cwd, 'out', 'template.json');
+  writeJson(inputPath, personalDataWorkflow());
+
+  const quiet = runNode(sanitizerScript, [inputPath, outputPath, '--quiet'], { cwd });
+  assert.notEqual(quiet.status, 0, 'a remaining real email or URL is not a pass');
+  assert.match(quiet.stderr, /Possible real email remains at /);
+  assert.match(quiet.stderr, /--accept-warnings/);
+  assert.equal(fs.existsSync(outputPath), true, 'the output is still written for review');
+
+  const accepted = runNode(sanitizerScript, [inputPath, outputPath, '--quiet', '--accept-warnings'], { cwd });
+  assert.equal(accepted.status, 0, accepted.stderr);
 });
 
 test('validate-n8n-workflows.cjs prepared-import mode still fails possible secrets', () => {
@@ -2029,7 +2579,7 @@ test('portable import plan rejects every duplicate live target before mutation o
   assert.notEqual(functionEnd, -1);
   assert.match(importText, /\$resolvedTargetPlans = @\(\)/);
   assert.match(importText, /\$resolvedTargetPlans \+= \[PSCustomObject\]@\{[\s\S]*TargetId = \$targetWorkflowId/);
-  assert.match(importText, /\$targetUniquenessBlockers = Get-PlannedTargetUniquenessBlockers \$resolvedTargetPlans/);
+  assert.match(importText, /\$targetUniquenessBlockers = @\(Get-PlannedTargetUniquenessBlockers \$resolvedTargetPlans\)/);
   assert.match(importText, /\$plannedImports = @\(\)/);
   if (!powerShell) return;
 
@@ -2234,7 +2784,6 @@ test('PowerShell n8n live helpers guard run-directory cleanup under .tmp', () =>
 
     if (label.includes('import helper')) {
       assert.match(text, /\[string\]\$PreparedDir = "\.tmp\/n8n-live-import"/, label);
-      assert.match(text, /\[string\]\$CredentialExportDir = "\.tmp\/n8n-live-credential-exports"/, label);
     } else {
       assert.match(text, /\[string\]\$ExportDir = "\.tmp\/n8n-live-exports"/, label);
     }
@@ -2427,7 +2976,6 @@ test('PowerShell n8n import and export scratch directories are rooted under reso
 
   assert.match(exportText, /\$ExportDirPath = Join-Path \$RepoRoot \$ExportDir/);
   assert.match(importText, /\$PreparedDirPath = Join-Path \$RepoRoot \$PreparedDir/);
-  assert.match(importText, /\$CredentialExportDirPath = Join-Path \$RepoRoot \$CredentialExportDir/);
 
   for (const [label, text] of [
     ['export helper', exportText],
@@ -2468,6 +3016,53 @@ test('PowerShell export resolves dedicated local workflow identity before any na
     const allLiveIndex = text.indexOf('$existingFiles = @($workflowFiles)');
     const nameGroupingGuard = text.indexOf('if (-not $workflowInfo.HasDedicatedIdentity)', allLiveIndex);
     assert.ok(allLiveIndex >= 0 && nameGroupingGuard > allLiveIndex, `${label}: AllLive name fallback must exclude dedicated identities`);
+  }
+});
+
+test('AllLive export names new files after the folder convention and checks clashes on full file names', { skip: !findPowerShell() }, () => {
+  const shell = findPowerShell();
+  const fixtureRoot = tempDir();
+  const harnessPath = path.join(fixtureRoot, 'all-live-naming-harness.ps1');
+  fs.writeFileSync(harnessPath, `
+$ErrorActionPreference = "Stop"
+$tokens = $null
+$errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile(${psSingleQuoted(path.join(sourceScriptDir, 'export-n8n-workflows-live.ps1'))}, [ref]$tokens, [ref]$errors)
+if ($errors.Count -gt 0) { throw $errors[0].Message }
+$functionNames = @("Get-SafeWorkflowFileBase", "Get-StableIdSuffix", "Get-WorkflowFileNameConvention", "Get-NewWorkflowFileName")
+$functions = @($ast.FindAll({
+  param($node)
+  $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $functionNames -contains $node.Name
+}, $true))
+if ($functions.Count -ne $functionNames.Count) { throw "AllLive naming functions not found" }
+foreach ($function in $functions) { Invoke-Expression $function.Extent.Text }
+function Plan-Names($ExistingNames, $NewWorkflows) {
+  $existing = @($ExistingNames | ForEach-Object { [PSCustomObject]@{ Name = $_ } })
+  $convention = Get-WorkflowFileNameConvention $existing
+  $used = @{}
+  foreach ($file in $existing) { $used[$file.Name] = $true }
+  return @($NewWorkflows | ForEach-Object { Get-NewWorkflowFileName $_ $convention $used })
+}
+$cd = [PSCustomObject]@{ name = "C D"; id = "cd-id" }
+[PSCustomObject]@{
+  Snake = Plan-Names @("a_b.workflow.json", "intake.workflow.json") @($cd)
+  Mixed = Plan-Names @("a_b.workflow.json", "x-y.json") @($cd)
+  Empty = Plan-Names @() @($cd)
+  Clash = Plan-Names @("x.workflow.json", "a_b.workflow.json") @([PSCustomObject]@{ name = "X"; id = "Id-9876543210" })
+  SameRun = Plan-Names @("a_b.workflow.json") @([PSCustomObject]@{ name = "Same"; id = "one1" }, [PSCustomObject]@{ name = "Same"; id = "two2" })
+} | ConvertTo-Json -Compress
+`, 'utf8');
+  try {
+    const result = spawnSync(shell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', harnessPath], { cwd: fixtureRoot, encoding: 'utf8' });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const parsed = JSON.parse(result.stdout.trim());
+    assert.deepEqual([].concat(parsed.Snake), ['c_d.workflow.json']);
+    assert.deepEqual([].concat(parsed.Mixed), ['c-d.json']);
+    assert.deepEqual([].concat(parsed.Empty), ['c-d.json']);
+    assert.deepEqual([].concat(parsed.Clash), ['x_id987654.workflow.json']);
+    assert.deepEqual([].concat(parsed.SameRun), ['same.workflow.json', 'same_two2.workflow.json']);
+  } finally {
+    fs.rmSync(fixtureRoot, { recursive: true, force: true });
   }
 });
 
@@ -3309,4 +3904,533 @@ test('should-import-n8n-workflow.cjs ignores tags by default consistently', () =
   }));
 
   assert.deepEqual(left, right);
+});
+
+// Cross-machine helper behaviour and current n8n 2.x export shapes. The 2.x fixture follows the n8n
+// workflow entity (active is deprecated in favour of activeVersionId) and the export:workflow command,
+// which merges the current draft from version history and adds versionMetadata.
+const cliWorkflowJsonScript = path.join(scriptDir, 'n8n-cli-workflow-json.cjs');
+const helperSetScript = path.join(scriptDir, 'n8n-helper-set.cjs');
+const cliWorkflowJson = require(cliWorkflowJsonScript);
+const helperSet = require(helperSetScript);
+const machineCheck = require(path.join(scriptDir, 'check-n8n-helper-machine.cjs'));
+const { riskyNodes, riskyNodeLines } = require(path.join(scriptDir, 'n8n-risky-nodes.cjs'));
+const portableWorkflow = require(path.join(scriptDir, 'n8n-portable-workflow.cjs'));
+const { isN8nImage } = require(path.join(scriptDir, 'resolve-n8n-docker-target.cjs'));
+const n8n2xExportPath = path.join(repoRoot, 'repo', 'tests', 'fixtures', 'n8n-cli', 'export-workflow-all-2x.json');
+
+function n8n2xExportText() {
+  return fs.readFileSync(n8n2xExportPath, 'utf8');
+}
+
+function n8n2xWorkflows() {
+  return JSON.parse(n8n2xExportText());
+}
+
+test('n8n CLI workflow lists are read from noisy, JSON-logged and plain output alike', () => {
+  const pretty = n8n2xExportText();
+  const noisy = [
+    'Permissions 0644 for n8n settings file /home/node/.n8n/config are too wide. This is ignored for now.',
+    'There are deprecations related to your environment variables. Please take the recommended actions to update your configuration:',
+    ' - N8N_RUNNERS_ENABLED -> Remove this environment variable; it is no longer needed.',
+    '[license SDK] Skipping renewal on init',
+    pretty.trimEnd(),
+    'Successfully exported 2 workflows.',
+  ].join('\r\n');
+  const jsonLogged = [
+    JSON.stringify({ level: 'warn', message: 'Some deprecation', metadata: {} }),
+    JSON.stringify({ level: 'info', message: JSON.stringify(n8n2xWorkflows()), metadata: { timestamp: 'now' } }),
+  ].join('\n');
+
+  for (const [label, text] of [['plain', pretty], ['noisy', noisy], ['json log lines', jsonLogged]]) {
+    const workflows = cliWorkflowJson.parseWorkflowList(text);
+    assert.deepEqual(workflows.map((workflow) => workflow.id), ['Wf2xDraftOnly01', 'Wf2xPublished01'], label);
+  }
+
+  assert.throws(() => cliWorkflowJson.parseWorkflowList('  \n'), (error) => error.code === 'N8N_CLI_OUTPUT_EMPTY');
+  assert.throws(() => cliWorkflowJson.parseWorkflowList('Error exporting workflows. See log messages for details.'), (error) => error.code === 'N8N_CLI_OUTPUT_UNREADABLE');
+  assert.throws(() => cliWorkflowJson.parseWorkflowList('[{"name":"no id"}]'), (error) => error.code === 'N8N_CLI_OUTPUT_UNREADABLE');
+});
+
+test('n8n 2.x publish state counts as live whether n8n reports active or a published version', () => {
+  const [draft, published] = n8n2xWorkflows();
+  assert.equal(cliWorkflowJson.isLive(draft), false);
+  assert.equal(cliWorkflowJson.isLive(published), true);
+  assert.equal(cliWorkflowJson.isLive({ ...published, active: false }), true, 'a published version is live even if the deprecated flag says otherwise');
+
+  // Fail closed: only `active: false` with no published version counts as unpublished.
+  const MISSING = Symbol('missing');
+  for (const active of [true, false, MISSING, 'true', 'false', null]) {
+    for (const activeVersionId of [MISSING, null, 'v1', '', 42]) {
+      const workflow = { id: 'Wf1', name: 'Imported' };
+      if (active !== MISSING) workflow.active = active;
+      if (activeVersionId !== MISSING) workflow.activeVersionId = activeVersionId;
+      const published = activeVersionId !== MISSING && activeVersionId !== null;
+      const expectedLive = active !== false || published;
+      const label = `active=${String(active)} activeVersionId=${String(activeVersionId)}`;
+      assert.equal(cliWorkflowJson.isPublished(workflow), published, label);
+      assert.equal(cliWorkflowJson.isLive(workflow), expectedLive, label);
+      assert.equal(cliWorkflowJson.workflowSummary(workflow).active, expectedLive, label);
+    }
+  }
+  assert.equal(cliWorkflowJson.isLive({ id: 'Wf1', name: 'Imported' }), true, 'a workflow with no readable state is treated as live');
+
+  const summary = cliWorkflowJson.workflowSummary(draft);
+  assert.deepEqual(summary, {
+    id: 'Wf2xDraftOnly01',
+    name: 'Draft only intake',
+    isArchived: false,
+    active: false,
+    published: false,
+    nodes: [
+      { name: 'When clicking Test workflow', type: 'n8n-nodes-base.manualTrigger' },
+      { name: 'Fetch items', type: 'n8n-nodes-base.httpRequest', credentials: true },
+      { name: 'Shape items', type: 'n8n-nodes-base.code' },
+    ],
+  });
+  assert.equal(cliWorkflowJson.workflowSummary(published).published, true);
+});
+
+test('n8n CLI workflow JSON helper writes live workflows without rewriting values', () => {
+  const cwd = tempDir();
+  const rawPath = path.join(cwd, 'raw.txt');
+  const storePath = path.join(cwd, 'store.json');
+  const summaryPath = path.join(cwd, 'summary.json');
+  const outPath = path.join(cwd, 'out', 'draft.json');
+  fs.writeFileSync(rawPath, `warning line\n${n8n2xExportText()}`, 'utf8');
+
+  let result = runNode(cliWorkflowJsonScript, ['list', '--input', rawPath, '--store', storePath, '--summary', summaryPath]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(JSON.parse(fs.readFileSync(summaryPath, 'utf8'))[1].active, true);
+
+  result = runNode(cliWorkflowJsonScript, ['write', '--store', storePath, '--id', 'Wf2xDraftOnly01', '--output', outPath]);
+  assert.equal(result.status, 0, result.stderr);
+  const written = fs.readFileSync(outPath, 'utf8');
+  assert.match(written, /"since": "2025-01-01T10:00:00\+02:00"/);
+  assert.match(written, /"updatedAt": "2026-10-20T09:15:00\.123Z"/);
+  assert.match(written, /"key": "lower",\s*"Key": "upper"/);
+  assert.deepEqual(JSON.parse(written), n8n2xWorkflows()[0]);
+
+  result = runNode(cliWorkflowJsonScript, ['write', '--store', storePath, '--id', 'missing', '--output', outPath]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /not uniquely present/);
+});
+
+test('PowerShell helpers read and write live workflow JSON through Node without changing dates or case-variant keys', { skip: findPowerShell() ? false : 'PowerShell not available' }, () => {
+  const shell = findPowerShell();
+  const root = tempDir();
+  const harnessPath = path.join(root, 'live-list-harness.ps1');
+  const outPath = path.join(root, 'draft.json');
+  const noisyOutput = `[license SDK] Skipping renewal on init\n${n8n2xExportText()}`;
+  fs.writeFileSync(path.join(root, 'noisy.txt'), noisyOutput, 'utf8');
+  fs.writeFileSync(harnessPath, `
+$ErrorActionPreference = "Stop"
+$tokens = $null
+$errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile(${psSingleQuoted(path.join(sourceScriptDir, 'export-n8n-workflows-live.ps1'))}, [ref]$tokens, [ref]$errors)
+if ($errors.Count -gt 0) { throw $errors[0].Message }
+$names = @("ConvertTo-NativeArgument", "Invoke-CapturedCommand", "Write-Utf8NoBomText", "Invoke-CliWorkflowJson", "Get-LiveWorkflowListDir", "Read-LiveWorkflowList", "Write-LiveWorkflowJsonFile", "Get-N8nCliLogArguments", "Remove-LiveWorkflowList", "Clear-StaleLiveWorkflowList", "Get-SafeLiveWorkflowListDir", "New-LiveWorkflowListToken", "Test-PathItemIsUnsafeLink")
+foreach ($function in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $names -contains $node.Name }, $true)) {
+  Invoke-Expression $function.Extent.Text
+}
+$RepoRoot = ${psSingleQuoted(root)}
+$HelperScriptDir = ${psSingleQuoted(sourceScriptDir)}
+$Container = "test-container"
+$staleDir = Get-LiveWorkflowListDir
+$hex = "0123456789abcdef0123456789abcdef"
+$killed = Join-Path $staleDir "999999999-$hex.workflows.json"
+$killedRaw = Join-Path $staleDir "999999999-$hex.n8n-output.txt"
+$legacy = Join-Path $staleDir "$hex.workflows.json"
+$running = Join-Path $staleDir "$PID-$hex.workflows.json"
+$reused = Join-Path $staleDir "$PID-fedcba9876543210fedcba9876543210.workflows.json"
+$otherDigits = Join-Path $staleDir ((-join ([char]0x0661, [char]0x0662, [char]0x0663)) + "-$hex.workflows.json")
+$other = Join-Path $staleDir "notes.txt"
+foreach ($file in @($killed, $killedRaw, $legacy, $running, $reused, $otherDigits, $other)) { Set-Content -LiteralPath $file -Value "[]" }
+(Get-Item -LiteralPath $reused).LastWriteTime = (Get-Date).AddDays(-30)
+Clear-StaleLiveWorkflowList
+Write-Output ("KILLED=" + (Test-Path -LiteralPath $killed) + "," + (Test-Path -LiteralPath $killedRaw) + " LEGACY=" + (Test-Path -LiteralPath $legacy) + " RUNNING=" + (Test-Path -LiteralPath $running) + " REUSED=" + (Test-Path -LiteralPath $reused) + " OTHERDIGITS=" + (Test-Path -LiteralPath $otherDigits) + " OTHER=" + (Test-Path -LiteralPath $other))
+Remove-Item -LiteralPath $running, $otherDigits, $other
+$lines = @((Get-Content -LiteralPath (Join-Path $RepoRoot "noisy.txt")) | Where-Object { $_ -ne "" })
+$live = Read-LiveWorkflowList ([PSCustomObject]@{ StdOut = $lines })
+Write-Output ("COUNT=" + $live.Count)
+Write-Output ("PUBLISHED=" + (@($live | Where-Object { $_.active -eq $true }) | ForEach-Object { $_.id }))
+Write-LiveWorkflowJsonFile $live[0] ${psSingleQuoted(outPath)}
+Write-Output ("LOGARGS=" + ((Get-N8nCliLogArguments) -join " "))
+Write-Output ("STORED=" + @(Get-ChildItem -LiteralPath (Get-LiveWorkflowListDir) -Filter "*.workflows.json").Count)
+Remove-LiveWorkflowList
+Write-Output ("LEFT=" + (Test-Path -LiteralPath (Join-Path $RepoRoot ".tmp/n8n-live-workflow-list")))
+`, 'utf8');
+
+  const result = spawnSync(shell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', harnessPath], { cwd: root, encoding: 'utf8', env: { ...process.env, TZ: 'Asia/Singapore' } });
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.match(result.stdout, /COUNT=2/);
+  assert.match(result.stdout, /PUBLISHED=Wf2xPublished01/);
+  assert.match(result.stdout, /LOGARGS=-e N8N_LOG_LEVEL=info -e N8N_LOG_OUTPUT=console -e N8N_LOG_FORMAT=text -e NO_COLOR=1/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(outPath, 'utf8')), n8n2xWorkflows()[0]);
+  assert.match(result.stdout, /KILLED=False,False LEGACY=False RUNNING=True REUSED=False OTHERDIGITS=True OTHER=True/, 'a killed run\'s files go at once, even when its process id now belongs to a later process; a running run\'s files and other files stay');
+  assert.match(result.stdout, /STORED=1/);
+  assert.match(result.stdout, /LEFT=False/, 'the stored live workflow list is removed when the run ends');
+});
+
+for (const linked of ['list folder', '.tmp']) test(`live workflow list clean-up never deletes or writes through a linked ${linked}`, { skip: findPowerShell() ? false : 'PowerShell not available' }, () => {
+  const shell = findPowerShell();
+  const root = tempDir();
+  const outside = tempDir();
+  const killedName = '999999999-0123456789abcdef0123456789abcdef.workflows.json';
+  // The planted file is two hours old, so neither an age rule nor a process check would keep it.
+  const killedDir = linked === '.tmp' ? path.join(outside, 'n8n-live-workflow-list') : outside;
+  fs.mkdirSync(killedDir, { recursive: true });
+  const killedPath = path.join(killedDir, killedName);
+  fs.writeFileSync(killedPath, '[]');
+  const old = Date.now() / 1000 - 7200;
+  fs.utimesSync(killedPath, old, old);
+  if (linked === '.tmp') {
+    fs.symlinkSync(outside, path.join(root, '.tmp'), 'junction');
+  } else {
+    fs.mkdirSync(path.join(root, '.tmp'), { recursive: true });
+    fs.symlinkSync(outside, path.join(root, '.tmp', 'n8n-live-workflow-list'), 'junction');
+  }
+  const harnessPath = path.join(root, 'link-harness.ps1');
+  fs.writeFileSync(harnessPath, `
+$ErrorActionPreference = "Stop"
+$tokens = $null
+$errors = $null
+foreach ($script in @(${psSingleQuoted(path.join(sourceScriptDir, 'export-n8n-workflows-live.ps1'))}, ${psSingleQuoted(path.join(sourceScriptDir, 'import-n8n-workflows-live.ps1'))})) {
+  $ast = [System.Management.Automation.Language.Parser]::ParseFile($script, [ref]$tokens, [ref]$errors)
+  if ($errors.Count -gt 0) { throw $errors[0].Message }
+  $names = @("Get-LiveWorkflowListDir", "Remove-LiveWorkflowList", "Clear-StaleLiveWorkflowList", "Get-SafeLiveWorkflowListDir", "Test-PathItemIsUnsafeLink")
+  foreach ($function in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $names -contains $node.Name }, $true)) {
+    Invoke-Expression $function.Extent.Text
+  }
+  $RepoRoot = ${psSingleQuoted(root)}
+  Clear-StaleLiveWorkflowList
+  Remove-LiveWorkflowList
+  $refused = $false
+  try { Get-LiveWorkflowListDir | Out-Null } catch { $refused = $_.Exception.Message -match "through a link" }
+  Write-Output ("KEPT=" + (Test-Path -LiteralPath ${psSingleQuoted(killedPath)}) + " REFUSED=" + $refused)
+}
+`, 'utf8');
+
+  const result = spawnSync(shell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', harnessPath], { cwd: root, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.equal((result.stdout.match(/KEPT=True REFUSED=True/g) || []).length, 2, result.stdout);
+});
+
+test('live import and export helpers keep workflow JSON out of PowerShell and pin n8n log settings', () => {
+  for (const name of ['export-n8n-workflows-live.ps1', 'import-n8n-workflows-live.ps1']) {
+    const text = readText(path.join(sourceScriptDir, name));
+    assert.doesNotMatch(text, /ConvertTo-Json -Depth 100/, name);
+    assert.doesNotMatch(text, /\$exportText \| ConvertFrom-Json/, name);
+    assert.doesNotMatch(text, /\$WorkflowFile\.FullName \| ConvertFrom-Json/, name);
+    assert.match(text, /@\("exec"\) \+ \(Get-N8nCliLogArguments\)/, name);
+    assert.match(text, /\nAssert-HelperSetReady\r?\n/, name);
+    assert.match(text, /No workflows with published versions found/, name);
+    assert.match(text, /\ntry \{\r?\nClear-StaleLiveWorkflowList\r?\nAssert-HelperSetReady\r?\n/, name);
+    assert.match(text, /\n\} finally \{\r?\n  Remove-LiveWorkflowList\r?\n\}\r?\n$/, name);
+  }
+  const importText = readText(path.join(sourceScriptDir, 'import-n8n-workflows-live.ps1'));
+  assert.match(importText, /postcondition is unpublished/);
+  assert.match(importText, /\$postconditionMatches\[0\]\.active -ne \$false/);
+});
+
+test('n8n container detection accepts the official image from either registry under any tag or digest', () => {
+  for (const image of [
+    'n8nio/n8n',
+    'n8nio/n8n:stable',
+    'n8nio/n8n:latest',
+    'n8nio/n8n:2.12.1',
+    'docker.n8n.io/n8nio/n8n',
+    'docker.n8n.io/n8nio/n8n:stable',
+    'docker.io/n8nio/n8n:1.123.4',
+    'n8nio/n8n@sha256:0000000000000000000000000000000000000000000000000000000000000000',
+    'docker.n8n.io/n8nio/n8n:stable@sha256:0000000000000000000000000000000000000000000000000000000000000000',
+  ]) {
+    assert.equal(isN8nImage(image), true, image);
+  }
+  for (const image of ['n8nio/runners', 'n8nio/n8n-custom', 'example/n8n', 'postgres:16', '', 'ghcr.io/n8nio/n8n', 'evil.example.test/n8nio/n8n:stable', 'localhost:5000/n8nio/n8n']) {
+    assert.equal(isN8nImage(image), false, image);
+  }
+});
+
+test('canonical Git export drops instance-only settings and n8n 2.x live fields but keeps the rest', () => {
+  const [draft, published] = n8n2xWorkflows();
+  const canonical = portableWorkflow.canonicalWorkflowForGit(draft);
+  for (const field of ['id', 'activeVersionId', 'versionId', 'versionCounter', 'versionMetadata', 'sourceWorkflowId', 'shared', 'createdAt', 'updatedAt', 'staticData', 'pinData', 'triggerCount']) {
+    assert.equal(Object.prototype.hasOwnProperty.call(canonical, field), false, field);
+  }
+  assert.deepEqual(canonical.settings, { executionOrder: 'v1', timezone: 'Asia/Singapore' });
+  assert.deepEqual(canonical.nodeGroups, []);
+  assert.equal(canonical.active, false);
+  assert.deepEqual(canonical.nodes[1].credentials, { httpHeaderAuth: { name: 'Items API' } });
+  assert.equal(portableWorkflow.canonicalWorkflowForGit(published).active, false);
+
+  const exported = portableWorkflow.canonicaliseExport({
+    liveWorkflow: draft,
+    workflowFile: 'n8n-workflows/draft-only-intake.json',
+    deploymentPolicy: { schemaVersion: 1, workflows: [] },
+  });
+  assert.deepEqual(exported.droppedSettings, ['errorWorkflow', 'availableInMCP']);
+  assert.deepEqual(exported.workflow.settings, { executionOrder: 'v1', timezone: 'Asia/Singapore' });
+  assert.equal(draft.settings.availableInMCP, true, 'the live workflow object is not mutated');
+});
+
+test('prepared imports keep the target\'s own MCP exposure and error workflow, and never carry a published version', () => {
+  const canonical = portableWorkflow.canonicalWorkflowForGit(safeWorkflow());
+  canonical.settings = { executionOrder: 'v1', availableInMCP: true, errorWorkflow: 'OtherInstanceId' };
+  const prepare = (liveWorkflow) => portableWorkflow.preparePortableWorkflow({
+    canonicalWorkflow: canonical,
+    workflowFile: 'n8n-workflows/safe.json',
+    credentialDeclarations: { schemaVersion: 1, workflows: [] },
+    credentialMetadata: [],
+    deploymentPolicy: { schemaVersion: 1, workflows: [] },
+    resourceBindings: { schemaVersion: 1, workflows: [] },
+    liveWorkflow,
+    targetWorkflowId: liveWorkflow ? liveWorkflow.id : undefined,
+  });
+
+  // New workflow: Git's values are left out and nothing is set.
+  let result = prepare(null);
+  assert.deepEqual(result.droppedSettings, ['errorWorkflow', 'availableInMCP']);
+  assert.deepEqual(result.keptTargetSettings, []);
+  assert.deepEqual(result.preparedWorkflow.settings, { executionOrder: 'v1' });
+  assert.equal(result.preparedWorkflow.active, false);
+
+  // Existing target: an import replaces the whole workflow, so the target's own values are carried.
+  const target = safeWorkflow({ id: 'wf_target', settings: { executionOrder: 'v1', availableInMCP: false, errorWorkflow: 'TargetErrorHandler' } });
+  result = prepare(target);
+  assert.deepEqual(result.droppedSettings, []);
+  assert.deepEqual(result.keptTargetSettings, ['errorWorkflow', 'availableInMCP']);
+  assert.deepEqual(result.preparedWorkflow.settings, { executionOrder: 'v1', availableInMCP: false, errorWorkflow: 'TargetErrorHandler' });
+
+  // Target with only one of them, and a target with no settings object at all.
+  result = prepare(safeWorkflow({ id: 'wf_target', settings: { availableInMCP: true } }));
+  assert.deepEqual(result.droppedSettings, ['errorWorkflow']);
+  assert.deepEqual(result.preparedWorkflow.settings, { executionOrder: 'v1', availableInMCP: true });
+  const noSettings = safeWorkflow({ id: 'wf_target' });
+  delete noSettings.settings;
+  result = prepare(noSettings);
+  assert.deepEqual(result.preparedWorkflow.settings, { executionOrder: 'v1' });
+
+  const prepared = prepare(target).preparedWorkflow;
+  portableWorkflow.validatePreparedWorkflow(prepared, { liveWorkflow: target });
+  assert.throws(() => portableWorkflow.validatePreparedWorkflow({ ...prepared, activeVersionId: 'v1' }, { liveWorkflow: target }), /published version/);
+  assert.throws(() => portableWorkflow.validatePreparedWorkflow({ ...prepared, settings: { ...prepared.settings, availableInMCP: true } }, { liveWorkflow: target }), /target's own MCP exposure/);
+  assert.throws(() => portableWorkflow.validatePreparedWorkflow({ ...prepared, settings: { executionOrder: 'v1', availableInMCP: false } }, { liveWorkflow: target }), /target's own error workflow/);
+  assert.throws(() => portableWorkflow.validatePreparedWorkflow({ ...prepared, settings: { availableInMCP: false } }), /target's own MCP exposure/, 'a new workflow never sets MCP exposure');
+});
+
+test('legacy prepared imports keep the target\'s own instance-only settings too', () => {
+  const cwd = tempDir();
+  const repoFile = path.join(cwd, 'n8n-workflows', 'safe.json');
+  const liveFile = path.join(cwd, '.tmp', 'live.json');
+  const outFile = path.join(cwd, '.tmp', 'safe.live-import.json');
+  writeJson(repoFile, safeWorkflow({ settings: { executionOrder: 'v1', availableInMCP: true, errorWorkflow: 'OtherInstanceId' } }));
+  writeJson(liveFile, safeWorkflow({ settings: { executionOrder: 'v1', availableInMCP: false } }));
+
+  let result = runNode(prepareScript, [repoFile, path.join(cwd, 'missing-bindings.json'), outFile, liveFile], { cwd });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(fs.readFileSync(outFile, 'utf8')).settings, { executionOrder: 'v1', availableInMCP: false });
+  assert.match(result.stdout, /kept the target's own availableInMCP; left out Git's errorWorkflow\. MCP exposure and the error workflow end up exactly as the target has them\./);
+
+  result = runNode(prepareScript, [repoFile, path.join(cwd, 'missing-bindings.json'), outFile], { cwd });
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(fs.readFileSync(outFile, 'utf8')).settings, { executionOrder: 'v1' });
+  assert.match(result.stdout, /left out Git's errorWorkflow, availableInMCP\. The new workflow gets no MCP exposure or error workflow\./);
+});
+
+test('validator reports risky nodes offline, flags instance-only settings and refuses published workflow files', () => {
+  const cwd = tempDir();
+  const workflowDir = path.join(cwd, 'n8n-workflows');
+  const [draft, published] = n8n2xWorkflows().map((workflow) => portableWorkflow.canonicalWorkflowForGit(workflow));
+  writeJson(path.join(workflowDir, 'draft.json'), { ...draft, settings: { ...draft.settings, errorWorkflow: 'Wf2xErrorHandler' } });
+  writeJson(path.join(workflowDir, 'digest.json'), published);
+
+  let result = runNode(validateScript, [], { cwd });
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.match(result.stderr, /WARN: .*draft\.json sets settings\.errorWorkflow/);
+  assert.match(result.stdout, /Review before any test or run: .*digest\.json has 2 node\(s\) to inspect\./);
+  assert.match(result.stdout, /Execute Command: "Read clock" \(n8n-nodes-base\.executeCommand\)/);
+  assert.match(result.stdout, /Read\/Write Files: "Save digest" \(n8n-nodes-base\.readWriteFile\) \[disabled\]/);
+  assert.match(result.stdout, /HTTP Request, Credentialed: "Fetch items"/);
+  assert.match(result.stdout, /Code: "Shape items"/);
+
+  result = runNode(validateScript, ['--fail-on-risky-nodes'], { cwd });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /--fail-on-risky-nodes is set/);
+
+  writeJson(path.join(workflowDir, 'digest.json'), { ...published, activeVersionId: 'published-version' });
+  result = runNode(validateScript, [], { cwd });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /carries a published version/);
+
+  const preparedDir = path.join(cwd, '.tmp', 'n8n-live-import');
+  writeJson(path.join(preparedDir, 'safe.live-import.json'), { ...portableWorkflow.canonicalWorkflowForGit(safeWorkflow()), settings: { availableInMCP: true } });
+  result = runNode(validateScript, ['--mode', 'prepared-import', preparedDir], { cwd });
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  assert.match(result.stdout, /carries settings\.availableInMCP; preparation checked it against the target/);
+});
+
+test('risky node report names each category the safety rules require', () => {
+  const [draft, published] = n8n2xWorkflows();
+  assert.deepEqual(riskyNodes(draft).map((node) => [node.name, node.reasons]), [
+    ['Fetch items', ['HTTP Request', 'Credentialed']],
+    ['Shape items', ['Code']],
+  ]);
+  assert.deepEqual(riskyNodes(published).map((node) => [node.name, node.reasons, node.disabled]), [
+    ['Read clock', ['Execute Command'], false],
+    ['Save digest', ['Read/Write Files'], true],
+  ]);
+  assert.deepEqual(riskyNodeLines('safe.json', riskyNodes(safeWorkflow())), []);
+
+  const agentTools = { nodes: [
+    { name: 'Call API tool', type: 'n8n-nodes-base.httpRequestTool' },
+    { name: 'Run code tool', type: '@n8n/n8n-nodes-langchain.toolCode' },
+    { name: 'Calculator', type: '@n8n/n8n-nodes-langchain.toolCalculator' },
+  ] };
+  assert.deepEqual(riskyNodes(agentTools).map((node) => [node.name, node.reasons]), [
+    ['Call API tool', ['HTTP Request']],
+    ['Run code tool', ['Code']],
+  ]);
+});
+
+test('sanitiser strips n8n 2.x live-only fields', () => {
+  const [draft] = n8n2xWorkflows();
+  const { workflow: template } = stripTemplate({ ...draft, parentFolder: { id: 'folder' }, parentFolderId: 'folder', activeVersion: { versionId: 'v' }, sourceWorkflowId: 'src' }, {});
+  for (const field of ['activeVersionId', 'activeVersion', 'parentFolder', 'parentFolderId', 'sourceWorkflowId', 'versionMetadata', 'versionId']) {
+    assert.equal(Object.prototype.hasOwnProperty.call(template, field), false, field);
+  }
+  assert.equal(Object.prototype.hasOwnProperty.call(template.settings, 'availableInMCP'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(template.settings, 'errorWorkflow'), false);
+});
+
+test('helper set stamp is current and every file it lists ships in the helper folder', () => {
+  const committed = JSON.parse(fs.readFileSync(path.join(scriptDir, helperSet.MANIFEST_NAME), 'utf8'));
+  assert.deepEqual(committed, helperSet.buildManifest(scriptDir), 'run: node n8n-helper-set.cjs write-manifest');
+  assert.equal(Object.prototype.hasOwnProperty.call(committed.files, 'README.md'), false);
+  for (const name of ['n8n-cli-workflow-json.cjs', 'n8n-helper-set.cjs', 'check-n8n-helper-machine.cjs', 'n8n-risky-nodes.cjs', 'n8n-portable-workflow.cjs']) {
+    assert.ok(committed.files[name], name);
+  }
+  const result = runNode(helperSetScript, ['check', '--dir', scriptDir]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /OK: Helper set [0-9a-f]{12} is complete and matches its stamp\./);
+});
+
+test('helper set check catches partial, mixed and old-Node copies but accepts either line ending', () => {
+  const copy = path.join(tempDir(), 'scripts');
+  fs.cpSync(scriptDir, copy, { recursive: true });
+  assert.equal(helperSet.checkSet(copy).status, 'OK');
+
+  const portablePath = path.join(copy, 'n8n-portable-workflow.cjs');
+  const original = fs.readFileSync(portablePath, 'utf8');
+  fs.writeFileSync(portablePath, original.replace(/\r?\n/g, '\r\n'));
+  assert.equal(helperSet.checkSet(copy).status, 'OK', 'CRLF checkout');
+
+  fs.writeFileSync(portablePath, `${original}\n// local edit\n`);
+  assert.equal(helperSet.checkSet(copy).status, 'FAIL');
+  assert.equal(helperSet.checkSet(copy, { allowLocalChanges: true }).status, 'CHANGED');
+  fs.writeFileSync(portablePath, original);
+
+  fs.writeFileSync(path.join(copy, 'import-member-forms-bounded.ps1'), 'Write-Host "repo-local"\n');
+  const withExtra = helperSet.checkSet(copy);
+  assert.equal(withExtra.status, 'OK');
+  assert.deepEqual(withExtra.extra, ['import-member-forms-bounded.ps1']);
+
+  fs.rmSync(path.join(copy, 'n8n-workflow-identity.cjs'));
+  const missing = helperSet.checkSet(copy);
+  assert.equal(missing.status, 'FAIL');
+  assert.deepEqual(missing.missing, ['n8n-workflow-identity.cjs']);
+  assert.match(helperSet.checkLines(missing).join('\n'), /Missing helper file\(s\): n8n-workflow-identity\.cjs/);
+
+  fs.rmSync(path.join(copy, helperSet.MANIFEST_NAME));
+  assert.match(helperSet.checkSet(copy).problems.join('\n'), /older or partial copy/);
+
+  assert.match(helperSet.checkSet(scriptDir, { nodeVersion: 'v16.20.2' }).problems.join('\n'), /Node\.js v16\.20\.2 is too old/);
+});
+
+test('helper refresh previews, copies only the stamped set and never deletes repository-local scripts', () => {
+  const consumer = path.join(tempDir(), 'n8n-workflows', 'scripts');
+  fs.mkdirSync(consumer, { recursive: true });
+  fs.writeFileSync(path.join(consumer, 'export-n8n-workflows-live.ps1'), 'old generation\n');
+  fs.writeFileSync(path.join(consumer, 'import-member-welcome-email-bounded.ps1'), 'repo-local\n');
+  fs.writeFileSync(path.join(consumer, helperSet.MANIFEST_NAME), JSON.stringify({
+    schemaVersion: 1,
+    kind: 'ai-agent-toolkit n8n import-export helpers',
+    setId: 'oldset',
+    files: { 'retired-helper.cjs': 'x' },
+  }));
+  fs.writeFileSync(path.join(consumer, 'retired-helper.cjs'), 'retired\n');
+  fs.writeFileSync(path.join(consumer, 'README.md'), 'Our own notes for these helpers.\n');
+
+  let result = runNode(helperSetScript, ['refresh', '--from', scriptDir, '--to', consumer]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /preview; rerun with --write/);
+  assert.match(result.stdout, /UPDATE: export-n8n-workflows-live\.ps1/);
+  assert.match(result.stdout, /ADD: n8n-portable-workflow\.cjs/);
+  assert.match(result.stdout, /KEEP: import-member-welcome-email-bounded\.ps1/);
+  assert.match(result.stdout, /UNUSED: retired-helper\.cjs/);
+  assert.match(result.stdout, /KEEP: README\.md \(repository copy kept/);
+  assert.equal(fs.readFileSync(path.join(consumer, 'export-n8n-workflows-live.ps1'), 'utf8'), 'old generation\n');
+
+  result = runNode(helperSetScript, ['refresh', '--from', scriptDir, '--to', consumer, '--write']);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(helperSet.checkSet(consumer).status, 'OK');
+  assert.equal(fs.readFileSync(path.join(consumer, 'import-member-welcome-email-bounded.ps1'), 'utf8'), 'repo-local\n');
+  assert.equal(fs.existsSync(path.join(consumer, 'retired-helper.cjs')), true);
+  assert.equal(fs.readFileSync(path.join(consumer, 'README.md'), 'utf8'), 'Our own notes for these helpers.\n');
+
+  // A stamp that names files outside its folder, or lists files the folder does not have, is refused.
+  const source = path.join(tempDir(), 'toolkit-helpers');
+  fs.cpSync(scriptDir, source, { recursive: true });
+  const stamp = JSON.parse(fs.readFileSync(path.join(source, helperSet.MANIFEST_NAME), 'utf8'));
+  fs.writeFileSync(path.join(source, helperSet.MANIFEST_NAME), JSON.stringify({ ...stamp, files: { ...stamp.files, '../outside.cjs': 'x' } }));
+  assert.throws(() => helperSet.planRefresh(source, consumer), /no valid n8n-helper-set\.json/);
+  assert.equal(helperSet.checkSet(source).status, 'FAIL');
+  fs.writeFileSync(path.join(source, helperSet.MANIFEST_NAME), JSON.stringify({ ...stamp, files: { ...stamp.files, 'extra-helper.cjs': stamp.files['n8n-helper-set.cjs'] } }));
+  assert.throws(() => helperSet.planRefresh(source, consumer), /does not match its own stamp/);
+});
+
+test('machine check reports each readiness item, one next step and no environment values beyond log settings', async () => {
+  const offline = await machineCheck.runChecks({ offline: true, targetArgs: [] }, {
+    platform: 'win32',
+    nodeVersion: 'v16.20.2',
+    run: (command) => (command === 'powershell' ? { status: 0, stdout: '5.1.19041.1\n', stderr: '' } : { status: 1, stdout: '', stderr: '' }),
+  });
+  assert.equal(offline.ok, false);
+  assert.equal(offline.checks.find((check) => check.name === 'Node.js').status, 'FAIL');
+  assert.equal(offline.checks.find((check) => check.name === 'Windows PowerShell').detail, '5.1.19041.1');
+  assert.match(offline.next, /Install Node\.js 18 or newer/);
+
+  const container = n8nContainer({ id: 'abc123abc123abc123', name: 'n8n-main', image: 'docker.n8n.io/n8nio/n8n:stable', project: 'stack', service: 'n8n' });
+  container.Config.Env = ['N8N_LOG_LEVEL=warn', 'N8N_LOG_FORMAT=json', 'N8N_ENCRYPTION_KEY=do-not-print-this', 'DB_POSTGRESDB_PASSWORD=do-not-print-either'];
+  const calls = [];
+  const live = await machineCheck.runChecks({ offline: false, targetArgs: [] }, {
+    platform: 'linux',
+    nodeVersion: 'v22.1.0',
+    run: (command, args) => {
+      calls.push([command, ...args].join(' '));
+      if (command === 'pwsh') return { status: 0, stdout: '7.4.6\n', stderr: '' };
+      if (args[0] === 'version') return { status: 0, stdout: '27.3.1\n', stderr: '' };
+      if (args[0] === 'compose') return { status: 0, stdout: 'abc123abc123abc123\n', stderr: '' };
+      if (args[0] === 'ps') return { status: 0, stdout: 'abc123abc123abc123\n', stderr: '' };
+      if (args[0] === 'inspect') return { status: 0, stdout: JSON.stringify([container]), stderr: '' };
+      if (args[0] === 'exec') return { status: 0, stdout: '2.12.1\n', stderr: '' };
+      return { status: 1, stdout: '', stderr: 'unexpected' };
+    },
+  });
+  assert.equal(live.ok, true, JSON.stringify(live, null, 2));
+  assert.match(live.checks.find((check) => check.name === 'n8n container').detail, /stack\/n8n -> n8n-main/);
+  assert.equal(live.checks.find((check) => check.name === 'n8n version').detail, '2.12.1');
+  const logCheck = live.checks.find((check) => check.name === 'n8n log settings');
+  assert.equal(logCheck.status, 'INFO');
+  assert.match(logCheck.detail, /N8N_LOG_LEVEL=warn, N8N_LOG_OUTPUT=\(default\), N8N_LOG_FORMAT=json/);
+  assert.doesNotMatch(JSON.stringify(live), /do-not-print/);
+  assert.ok(calls.every((call) => !/\b(import|export|publish|unpublish|restart|rm|stop|start)\b/.test(call)), calls.join('\n'));
+
+  const noDocker = await machineCheck.runChecks({ offline: false, targetArgs: [] }, {
+    platform: 'linux',
+    nodeVersion: 'v22.1.0',
+    run: (command) => (command === 'pwsh' ? { status: 0, stdout: '7.4.6\n', stderr: '' } : { status: 1, stdout: '', stderr: 'Cannot connect to the Docker daemon' }),
+  });
+  assert.equal(noDocker.ok, false);
+  assert.equal(noDocker.next, 'Start Docker, then rerun this check.');
 });

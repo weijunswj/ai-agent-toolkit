@@ -9,17 +9,32 @@
 //   node repo/scripts/run-tests.cjs --shard windows-2 --os windows   one CI shard
 //   node repo/scripts/run-tests.cjs --plan             the shards and their estimated times
 //   node repo/scripts/run-tests.cjs --verify-ci <dir>  the CI aggregate check over the leg summaries
+//                                                      (--legs gate: the gate job's check of the test jobs;
+//                                                      by default the validate job's check of its needs)
+//   node repo/scripts/run-tests.cjs --clock-ahead      the test files that pin a calendar date, with
+//                                                      Node's clock moved 400 days ahead
+//
+// --clock-offset-days <n> moves Node's clock n days ahead in the test processes (never in this
+// runner) through the test-clock-offset.cjs preload, for --clock-ahead or any named, --changed or
+// --all run, and records n in the summary as clock_offset_days. A moved run never counts toward
+// the CI shard check. A test that pins a date passes the same clock to everything that reads the
+// time, so it passes at any real date; the clock-ahead run proves that in CI.
 //
 // Every run gets its own scratch temp folder, <temp root>\<run id>, set as TEMP, TMP and TMPDIR for
 // the run and every child process. It is removed when the run finishes, also when tests fail.
-// The next run removes a folder an interrupted run left once it is more than a day old.
+// A run fails when its tests left anything behind in that folder, naming what they left.
+// Each run folder carries a marker file; the next run removes a marked folder an interrupted run
+// left once it is more than a day old, and only reports a run-* folder without the marker.
 // Write anything a run must keep with --summary or --report-durations to a path outside the run folder.
 // The temp root is %USERPROFILE%\t unless
 // --temp-root names another folder (CI passes the runner's temp folder); a folder directly under
 // a drive root is refused. On Windows the folder is used in its long form, never an 8.3 short name.
 // Options: --summary <file> writes the run's JSON summary,
 // --report-durations <file> writes seconds per file, --concurrency <n> (default 3), --base <ref>
-// for --changed (default origin/main).
+// for --changed (default origin/main). In GitHub Actions a shard summary records the commit the run
+// tested (GITHUB_SHA) as `commit`, and --verify-ci there accepts only summaries of the run's own commit,
+// or of TESTED_COMMIT when the gate's legs step names the older merge commit a light run reuses
+// (ci-validate-route.cjs checks that commit is this head merged into an ancestor of today's base).
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -29,17 +44,24 @@ const { spawnSync } = require('node:child_process');
 const shards = require('./ci-test-shards.cjs');
 
 const REPORTER = path.join(__dirname, 'test-summary-reporter.cjs');
+const CLOCK_PRELOAD = path.join(__dirname, 'test-clock-offset.cjs');
+const CLOCK_AHEAD_DAYS = 400;
 const DEFAULT_CONCURRENCY = 3;
 const STALE_RUN_AGE_MS = 24 * 60 * 60 * 1000;
-const USAGE = 'Usage: node repo/scripts/run-tests.cjs [--changed | --all | --shard <id> --os <linux|windows> | --plan | --verify-ci <dir> | <test file>...] [--temp-root <dir>] [--summary <file>] [--report-durations <file>] [--concurrency <n>] [--base <ref>]';
+// Written into every run folder this runner creates; the stale sweep removes only folders that carry it.
+const RUN_MARKER = '.toolkit-test-run';
+const RESULTS_FILE = 'test-results.jsonl';
+const USAGE = 'Usage: node repo/scripts/run-tests.cjs [--changed | --all | --shard <id> --os <linux|windows> | --clock-ahead | --plan | --verify-ci <dir> [--legs gate|validate] | <test file>...] [--clock-offset-days <n>] [--temp-root <dir>] [--summary <file>] [--report-durations <file>] [--concurrency <n>] [--base <ref>]';
+// The run modes a moved clock may go with: a shard run proves CI coverage, so it keeps the real clock.
+const CLOCK_MODES = new Set(['clock-ahead', 'files', 'changed', 'all']);
 
 class UsageError extends Error {}
 
 function parseArgs(argv) {
-  const options = { mode: null, files: [], concurrency: DEFAULT_CONCURRENCY, base: 'origin/main' };
-  const valued = new Set(['--shard', '--os', '--temp-root', '--summary', '--report-durations', '--concurrency', '--base', '--verify-ci']);
+  const options = { mode: null, files: [], concurrency: DEFAULT_CONCURRENCY, base: 'origin/main', clockOffsetDays: null };
+  const valued = new Set(['--shard', '--os', '--temp-root', '--summary', '--report-durations', '--concurrency', '--base', '--verify-ci', '--clock-offset-days', '--legs']);
   const setMode = (mode) => {
-    if (options.mode && options.mode !== mode) throw new UsageError(`Choose one of --changed, --all, --shard, --plan, --verify-ci or test files (got ${options.mode} and ${mode}).`);
+    if (options.mode && options.mode !== mode) throw new UsageError(`Choose one of --changed, --all, --shard, --clock-ahead, --plan, --verify-ci or test files (got ${options.mode} and ${mode}).`);
     options.mode = mode;
   };
   for (let index = 0; index < argv.length; index += 1) {
@@ -55,12 +77,20 @@ function parseArgs(argv) {
       else if (arg === '--report-durations') options.reportDurations = value;
       else if (arg === '--base') options.base = value;
       else if (arg === '--verify-ci') { setMode('verify-ci'); options.verifyDir = value; }
+      else if (arg === '--legs') {
+        if (!Object.hasOwn(shards.LEG_SETS, value)) throw new UsageError(`--legs is one of ${Object.keys(shards.LEG_SETS).join(', ')}.`);
+        options.legs = value;
+      }
       else if (arg === '--concurrency') {
         if (!/^[1-9][0-9]?$/.test(value)) throw new UsageError('--concurrency takes a whole number from 1 to 99.');
         options.concurrency = Number(value);
+      } else if (arg === '--clock-offset-days') {
+        if (!/^[1-9][0-9]{0,3}$/.test(value)) throw new UsageError('--clock-offset-days takes a whole number of days from 1 to 9999.');
+        options.clockOffsetDays = Number(value);
       }
     } else if (arg === '--all') setMode('all');
     else if (arg === '--changed') setMode('changed');
+    else if (arg === '--clock-ahead') setMode('clock-ahead');
     else if (arg === '--plan') setMode('plan');
     else if (arg === '--help' || arg === '-h') setMode('help');
     else if (arg.startsWith('--')) throw new UsageError(`Unknown option ${arg}.`);
@@ -69,6 +99,9 @@ function parseArgs(argv) {
   if (!options.mode) options.mode = 'changed';
   if (options.mode === 'shard' && !options.os) throw new UsageError('--shard needs --os linux or --os windows.');
   if (options.os && options.mode !== 'shard') throw new UsageError('--os goes with --shard.');
+  if (options.legs && options.mode !== 'verify-ci') throw new UsageError('--legs goes with --verify-ci.');
+  if (options.clockOffsetDays !== null && !CLOCK_MODES.has(options.mode)) throw new UsageError('--clock-offset-days goes with --clock-ahead, --changed, --all or test files.');
+  if (options.mode === 'clock-ahead' && options.clockOffsetDays === null) options.clockOffsetDays = CLOCK_AHEAD_DAYS;
   return options;
 }
 
@@ -80,12 +113,17 @@ function tempRootError(root) {
   return null;
 }
 
+// The system clock that folder times use. A test that builds a TestRun inside a clock-ahead run has a
+// moved Date; with Date.now() the stale sweep would see every live run folder as a day old and remove it.
+const wallClock = () => Math.round(performance.timeOrigin + performance.now());
+
 // One test run: owns its temp folder (removed when the run finishes), the node --test child and the summary it reports.
 class TestRun {
-  constructor({ root, system, tempRoot, env = process.env, spawn = spawnSync, now = () => Date.now(), stdio = 'inherit', out = process.stdout, err = process.stderr }) {
+  constructor({ root, system, tempRoot, clockOffsetDays = null, env = process.env, spawn = spawnSync, now = wallClock, stdio = 'inherit', out = process.stdout, err = process.stderr }) {
     this.root = root;
     this.system = system;
     this.tempRoot = path.resolve(tempRoot);
+    this.clockOffsetDays = clockOffsetDays;
     this.env = env;
     this.spawn = spawn;
     this.now = now;
@@ -93,6 +131,7 @@ class TestRun {
     this.out = out;
     this.err = err;
     this.folder = null;
+    this.leftBehind = [];
   }
 
   createFolder() {
@@ -102,11 +141,16 @@ class TestRun {
     // realpath.native gives the long form of every part, so tests never see an 8.3 short name.
     const longRoot = fs.realpathSync.native(this.tempRoot);
     const now = this.now();
+    // A link is not a directory entry here, so a run-* link is never followed or removed.
     for (const entry of fs.readdirSync(longRoot, { withFileTypes: true })) {
       if (!entry.isDirectory() || !entry.name.startsWith('run-')) continue;
       const folder = path.join(longRoot, entry.name);
       try {
         if (now - fs.statSync(folder).mtimeMs <= STALE_RUN_AGE_MS) continue;
+        if (!isMarker(path.join(folder, RUN_MARKER))) {
+          this.err.write(`Left ${folder} alone: it has no test-runner marker, so this runner did not make it. Delete it yourself if it is not needed.\n`);
+          continue;
+        }
         fs.rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
         if (!fs.existsSync(folder)) continue;
       } catch {}
@@ -114,17 +158,18 @@ class TestRun {
     }
     const stamp = new Date(now).toISOString().replace(/[-:]/g, '').replace(/\..*$/, '').replace('T', '-');
     this.folder = fs.mkdtempSync(path.join(longRoot, `run-${stamp}-`));
+    fs.writeFileSync(path.join(this.folder, RUN_MARKER), `${JSON.stringify({ created: new Date(now).toISOString(), pid: process.pid })}\n`);
     return this.folder;
   }
 
   removeFolder() {
     if (!this.folder) return true;
-    // Tests should clean up after themselves; whatever they left goes with the run folder, also when tests fail.
+    // Tests clean up after themselves; whatever they left is named, fails the run and goes with the
+    // run folder, also when tests fail.
     try {
-      let left = [];
-      try { left = fs.readdirSync(this.folder).filter((name) => name !== 'test-results.jsonl'); }
+      try { this.leftBehind = fs.readdirSync(this.folder).filter((name) => name !== RESULTS_FILE && name !== RUN_MARKER).sort(); }
       catch (error) { if (error.code !== 'ENOENT') throw error; }
-      if (left.length) this.out.write(`Removing ${left.length} temp item(s) tests left behind (${left.slice(0, 3).join(', ')}${left.length > 3 ? ', ...' : ''}).\n`);
+      if (this.leftBehind.length) this.err.write(`Tests left ${this.leftBehind.length} temp item(s) behind: ${this.leftBehind.join(', ')}. Each test removes what it makes (t.after or finally with fs.rmSync), so this run fails.\n`);
       fs.rmSync(this.folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
       if (!fs.existsSync(this.folder)) return true;
     } catch {}
@@ -137,18 +182,29 @@ class TestRun {
     // toolkit-test-temp-guard.cjs watches the real update-report folder; it lives under the
     // temp root the run started with, not the run's own folder.
     env.TOOLKIT_TEST_REAL_TEMP = this.env.TOOLKIT_TEST_REAL_TEMP || os.tmpdir();
+    // Fixture repositories name origins that do not exist: governance never reads the network in a
+    // test run (a credential helper asked about them leaves files in the run folder).
+    env.TOOLKIT_GOVERNANCE_OFFLINE = '1';
+    if (this.clockOffsetDays !== null) {
+      // Inside NODE_OPTIONS quotes a backslash escapes the next character, so Windows paths double it.
+      const preload = CLOCK_PRELOAD.replace(/[\\"]/g, (char) => `\\${char}`);
+      env.NODE_OPTIONS = [this.env.NODE_OPTIONS, `--require "${preload}"`].filter(Boolean).join(' ');
+      env.TOOLKIT_TEST_CLOCK_OFFSET_DAYS = String(this.clockOffsetDays);
+    }
     return env;
   }
 
-  // Runs the files and returns { exitCode, summary }. The run folder is removed in every case;
-  // a folder an interrupted run left is removed by the next run once it is a day old.
+  // Runs the files and returns { exitCode, summary }. The run folder is removed in every case and
+  // anything tests left in it fails the run; a marked folder an interrupted run left is removed by
+  // the next run once it is a day old.
   run(files, { concurrency = DEFAULT_CONCURRENCY, label = 'tests' } = {}) {
     this.createFolder();
     let exitCode = 1;
     let summary = null;
     try {
-      const results = path.join(this.folder, 'test-results.jsonl');
+      const results = path.join(this.folder, RESULTS_FILE);
       this.out.write(`Running ${files.length} test file(s) (${label}) in temp folder ${this.folder}, removed when the run finishes.\n`);
+      if (this.clockOffsetDays !== null) this.out.write(`Node's clock runs ${this.clockOffsetDays} days ahead in the test processes.\n`);
       const result = this.spawn(process.execPath, [
         '--test', `--test-concurrency=${concurrency}`,
         '--test-reporter=spec', '--test-reporter-destination=stdout',
@@ -158,12 +214,21 @@ class TestRun {
       if (result.error) throw result.error;
       exitCode = result.status === null ? 1 : result.status;
       summary = summarize(this.root, this.system, files, readResults(results), exitCode);
+      if (this.clockOffsetDays !== null) summary.clock_offset_days = this.clockOffsetDays;
       if (exitCode === 0 && summary.missing.length) exitCode = 1;
     } finally {
       if (!this.removeFolder() && exitCode === 0) exitCode = 1;
+      if (this.leftBehind.length && exitCode === 0) exitCode = 1;
     }
+    // The summary records the run's final result, leftovers and removal failures included.
+    if (summary) summary.exit_code = exitCode;
     return { exitCode, summary };
   }
+}
+
+function isMarker(file) {
+  try { return fs.lstatSync(file).isFile(); }
+  catch { return false; }
 }
 
 function readResults(file) {
@@ -175,7 +240,16 @@ function readResults(file) {
 
 function summarize(root, system, files, lines, exitCode) {
   const byFile = new Map();
-  for (const line of lines) if (line.file) byFile.set(shards.relativeTestFile(root, line.file), line);
+  const skippedByFile = new Map();
+  for (const line of lines) {
+    const skipped = line.skipped_test;
+    if (skipped) {
+      if (!skipped.file) continue;
+      const file = shards.relativeTestFile(root, skipped.file);
+      if (!skippedByFile.has(file)) skippedByFile.set(file, []);
+      skippedByFile.get(file).push({ name: skipped.name, kind: skipped.kind });
+    } else if (line.file) byFile.set(shards.relativeTestFile(root, line.file), line);
+  }
   const entries = [];
   const missing = [];
   for (const file of files.map((item) => shards.relativeTestFile(root, item))) {
@@ -191,6 +265,7 @@ function summarize(root, system, files, lines, exitCode) {
       todo: counts.todo || 0,
       cancelled: counts.cancelled || 0,
       seconds: Math.round((line.duration_ms || 0) / 100) / 10,
+      skipped_tests: skippedByFile.get(file) || [],
     });
   }
   return { schema: shards.SUMMARY_SCHEMA, system, exit_code: exitCode, node: process.version, files: entries, missing };
@@ -232,6 +307,24 @@ function readSummaries(dir) {
   return found;
 }
 
+// The commit a GitHub Actions run tested, or null outside one.
+function testedCommit(env = process.env) {
+  return env.GITHUB_ACTIONS === 'true' && /^[0-9a-f]{40}$/.test(env.GITHUB_SHA || '') ? env.GITHUB_SHA : null;
+}
+
+// The GitHub Actions run that measured a shard, or null outside one. A light run's gate reads another
+// run's summaries, and the duration check tells them from its own run's by this.
+function measuringRun(env = process.env) {
+  return env.GITHUB_ACTIONS === 'true' && /^[1-9]\d*$/.test(env.GITHUB_RUN_ID || '') ? env.GITHUB_RUN_ID : null;
+}
+
+// The commit --verify-ci requires the summaries to name: TESTED_COMMIT when the workflow passes the
+// legs step's choice, else the run's own.
+function verifyCommit(env = process.env) {
+  const own = testedCommit(env);
+  return own && /^[0-9a-f]{40}$/.test(env.TESTED_COMMIT || '') ? env.TESTED_COMMIT : own;
+}
+
 function verifyCi(root, options, out, err) {
   const manifest = shards.loadManifest(root);
   const discovered = shards.discoverTestFiles(root);
@@ -239,7 +332,12 @@ function verifyCi(root, options, out, err) {
   try { needs = JSON.parse(process.env.TEST_LEGS || 'null'); }
   catch { needs = null; }
   const summaries = fs.existsSync(options.verifyDir) ? readSummaries(options.verifyDir) : [];
-  const { errors, totals } = shards.verifyCiSummaries({ manifest, discovered, summaries, needs });
+  const requiredJobs = shards.LEG_SETS[options.legs || 'validate'];
+  let skipList = null;
+  try { skipList = shards.loadSkipList(root); }
+  catch (error) { skipList = null; err.write(`${shards.SKIPS_REL} could not be read: ${error.message}\n`); }
+  const { errors, totals } = shards.verifyCiSummaries({ manifest, discovered, summaries, needs, requiredJobs, commit: verifyCommit(), skipList });
+  errors.push(...shards.testFileErrors(root));
   errors.push(...shards.workflowErrors(fs.readFileSync(path.join(root, '.github', 'workflows', 'validate.yml'), 'utf8'), manifest));
   for (const system of Object.keys(totals)) {
     const total = totals[system];
@@ -283,6 +381,13 @@ function selectFiles(root, options, out) {
     if (unknown.length) throw new UsageError(`Not a test file in repo/tests: ${unknown.join(', ')}`);
     return { files: [...new Set(files)], label: 'named files' };
   }
+  if (options.mode === 'clock-ahead') {
+    const files = shards.dateBoundTestFiles(discovered, (file) => {
+      try { return fs.readFileSync(path.join(root, file), 'utf8'); }
+      catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+    });
+    return { files, label: `test files that pin a date, clock ${options.clockOffsetDays} days ahead` };
+  }
   const affected = shards.affectedTestFiles(changedPaths(root, options.base), discovered, (file) => fs.readFileSync(path.join(root, file), 'utf8'));
   for (const item of affected) out.write(`  ${item.file} (${item.reason})\n`);
   return { files: affected.map((item) => item.file), label: `changed since ${options.base}` };
@@ -294,6 +399,11 @@ function main(argv = process.argv.slice(2), { root = shards.ROOT, out = process.
     options = parseArgs(argv);
     if (options.mode === 'help') { out.write(`${USAGE}\n`); return 0; }
     if (options.mode === 'verify-ci') return verifyCi(root, options, out, err);
+    const fileErrors = shards.testFileErrors(root);
+    if (fileErrors.length) {
+      err.write(`Rename or remove these entries in repo/tests before running tests:\n- ${fileErrors.join('\n- ')}\n`);
+      return 1;
+    }
     if (options.mode === 'plan') return plan(root, out);
     const selection = selectFiles(root, options, out);
     if (!selection.files.length) {
@@ -303,10 +413,18 @@ function main(argv = process.argv.slice(2), { root = shards.ROOT, out = process.
     const system = shards.platformSystem();
     const manifest = shards.loadManifest(root);
     const durations = (manifest.durations_seconds || {})[system] || {};
-    const testRun = new TestRun({ root, system, tempRoot: options.tempRoot || path.join(os.homedir(), 't'), out, err });
+    const testRun = new TestRun({ root, system, tempRoot: options.tempRoot || path.join(os.homedir(), 't'), clockOffsetDays: options.clockOffsetDays, out, err });
     const { exitCode, summary } = testRun.run(shards.runOrder(selection.files, durations), { concurrency: options.concurrency, label: selection.label });
     if (summary) {
       if (selection.shard) summary.shard = selection.shard;
+      // GitHub Actions numbers each run attempt; the CI check keeps the newest summary of a shard.
+      const attempt = Number(process.env.GITHUB_RUN_ATTEMPT);
+      if (selection.shard && Number.isInteger(attempt) && attempt > 0) summary.run_attempt = attempt;
+      const runId = measuringRun();
+      if (selection.shard && runId) summary.run_id = runId;
+      // The commit the run tested, so a later run can reuse this summary only for the same code.
+      const commit = testedCommit();
+      if (selection.shard && commit) summary.commit = commit;
       out.write(`${totalsLine(summary)}\n`);
       if (summary.missing.length) err.write(`No result for ${summary.missing.join(', ')}: the file did not load.\n`);
       if (options.summary) writeJson(options.summary, summary);
@@ -328,6 +446,6 @@ function main(argv = process.argv.slice(2), { root = shards.ROOT, out = process.
   }
 }
 
-if (require.main === module) process.exitCode = main();
+if (require.main === module) Promise.resolve(main()).then((code) => { process.exitCode = code; });
 
-module.exports = Object.freeze({ TestRun, main, parseArgs, summarize, tempRootError });
+module.exports = Object.freeze({ CLOCK_AHEAD_DAYS, CLOCK_PRELOAD, RUN_MARKER, TestRun, main, parseArgs, summarize, tempRootError, measuringRun, testedCommit, verifyCommit });

@@ -13,15 +13,40 @@ try {
   if (-not (Test-Path -LiteralPath $runtimePath -PathType Leaf)) { throw "runtime metadata unavailable" }
   if (-not (Test-Path -LiteralPath $hookPath -PathType Leaf)) { throw "helper hook unavailable" }
 
-  $runtime = [System.IO.File]::ReadAllText($runtimePath) | ConvertFrom-Json
+  try { $runtime = [System.IO.File]::ReadAllText($runtimePath) | ConvertFrom-Json } catch { throw "runtime metadata unreadable" }
   if ([int]$runtime.schema -ne 1) { throw "runtime metadata schema is unsupported" }
   $nodeValue = [string]$runtime.node_path
   if (-not [System.IO.Path]::IsPathRooted($nodeValue)) { throw "Node path is not absolute" }
   $nodePath = [System.IO.Path]::GetFullPath($nodeValue)
   if (-not (Test-Path -LiteralPath $nodePath -PathType Leaf)) { throw "Node executable unavailable" }
 } catch {
-  [Console]::Error.WriteLine("Toolkit helper hook could not start ($($_.Exception.Message)). Run ``setup toolkit`` in Codex to repair the installed hook.")
-  exit 1
+  $reason = "Toolkit helper hook could not start ($($_.Exception.Message)). Run ``setup toolkit`` in Codex to repair the installed hook."
+  # Without Node no Toolkit check can run, so this launcher decides alone, before the guarded call starts.
+  # Codex blocks a PreToolUse call on exit 2 with the reason on stderr; any other failure lets the call run
+  # (hooks page, https://learn.chatgpt.com/docs/hooks.md, read 2026-10-23). A helper launch, or input that
+  # cannot be read, is blocked: the governance check cannot run. A shell command is blocked only when it
+  # could commit, push, close an issue, open, edit or merge a pull request in any gh spelling, call the GitHub API, start a host session or
+  # touch Toolkit's merge approvals: the commands the attribution check and the merge hold look at. This
+  # is a wider match than theirs, written to let none of theirs through. GUARDED in toolkit-shell-call.cjs
+  # holds the same list. Other shell commands run, and the
+  # non-zero exit shows Codex's hook failure notice.
+  $toolName = $null; $command = ''
+  try {
+    $request = [Console]::In.ReadToEnd() | ConvertFrom-Json
+    $toolName = [string]$request.tool_name
+    if ($null -ne $request.tool_input) { $command = [string]$request.tool_input.command + ' ' + [string]$request.tool_input.cmd }
+  } catch { $toolName = $null }
+  $guardedShell = $command -match '(?s)\bgit\b.*\b(?:commit|push)\b' -or $command -match '(?s)\bgh\b.*\bpr\b.*\b(?:create|new|edit|merge)\b' -or $command -match '(?s)\bgh\b.*\bissue\b.*\bclose\b' -or $command -match '(?s)\bgh\b.*\b(?:merge|sync|alias|api)\b' -or $command -match 'merge-approvals|user-state|TOOLKIT_HOST_SESSION|toolkit-(?:merge-hold|governance-hook|codex-helper-hook)' -or $command -match '\b(?:claude|codex)\b'
+  # The shell tool names Codex may report (toolkit-shell-call.cjs holds the same list).
+  $shellTool = $toolName -cmatch '^(?:Bash|PowerShell|Monitor|exec_command|shell|local_shell)$'
+  if ($shellTool -and -not $guardedShell) {
+    [Console]::Error.WriteLine($reason)
+    exit 1
+  }
+  $deny = @{ hookSpecificOutput = @{ hookEventName = 'PreToolUse'; permissionDecision = 'deny'; permissionDecisionReason = $reason } }
+  [Console]::Out.WriteLine(($deny | ConvertTo-Json -Compress -Depth 4))
+  [Console]::Error.WriteLine($reason)
+  exit 2
 }
 
 & $nodePath $hookPath

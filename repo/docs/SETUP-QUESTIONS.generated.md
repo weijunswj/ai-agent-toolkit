@@ -5,18 +5,19 @@ This reference uses a privacy-safe representative Codex state in which all curre
 
 Toolkit setup choices - 8 questions across 3 sections
 
-Bank reference: FBF9-VR40-CJ9D-J45M
+Bank reference: 0667-16DK-3DVP-6AY3
 
 Quick index
 
-1.1 Update source - Recommended: B - Keep the current update source
-1.2 Automatic updates - Recommended: A - Turn on
-1.3 Update reports - Recommended: A - Keep reports
-1.4 Report retention - Recommended: C - Keep current
-1.5 Raise Codex's instruction limit - Recommended: A - Raise it
-2.1 Codex helper capacity - Recommended: A - One helper
-2.2 Codex Toolkit maintenance - Recommended: A - Turn on
-3.1 Copy Toolkit's skills into Antigravity? - Recommended: B - Keep current
+1.1 Update source - Recommended: A - Keep current
+1.2 Update reports - Recommended: A - Keep current
+1.3 Report retention - Recommended: A - Keep current
+1.4 Raise Codex's instruction limit - Recommended: A - Keep current
+2.1 Codex helper capacity - Recommended: B - One helper
+2.2 Codex Toolkit maintenance - Recommended: A - Keep current
+3.1 Keep Toolkit available in Codex? - Recommended: A - Keep current
+3.2 Copy Toolkit's skills into Antigravity? - Recommended: A - Keep current
+Status (nothing to answer): Toolkit hooks in Codex: All 6 on. Nothing to do.
 
 
 ## 1. Updates and reports
@@ -29,7 +30,7 @@ Quick index
 
 **Verification:** state-derived
 
-**Recommended:** B - Keep the current update source
+**Recommended:** A - Keep current
 
 **Recommended outcome:** Keep using the verified dedicated clean managed copy.
 
@@ -37,43 +38,16 @@ Quick index
 
 **Choices:**
 
-- **A. Use the dedicated clean update copy** - Create or reuse the standard managed checkout, verify its clean main branch, and make it the update source without moving or deleting another checkout.
-- **B. Keep the current update source** - Preserve this effective behavior: Toolkit uses the dedicated clean managed copy for updates.
-- **C. Choose another location** - Create or reuse a clean Toolkit checkout at the approved location and make that location the managed update source; existing managed copies are not migrated or deleted.
+- **A. Keep current** - Preserve this effective behavior: Toolkit uses the dedicated clean managed copy for updates.
+- **B. Choose another location** - Create or reuse a clean Toolkit checkout at the approved location and make that location the managed update source; existing managed copies are not migrated or deleted.
 
 **After applying:** After final approval, setup will create or verify only the selected managed checkout and store it as Toolkit update state. The active project checkout is unchanged; no existing managed copy is moved or removed.
 
-**Selected:** B - Keep the current update source
+**Selected:** A - Keep current
 
 ---
 
-### 1.2 Automatic updates
-
-**What this controls:** Whether Toolkit checks the managed update source when a supported coding app starts. Any update still has to be fetched, fast-forwarded, validated, and safely activated before enabled integrations use it.
-
-**Current:** Automatic startup update checks are on.
-
-**Verification:** verified
-
-**Recommended:** A - Turn on
-
-**Recommended outcome:** Turn on clean, verified automatic updates.
-
-**Why:** Startup checks keep Toolkit current while the clean-checkout, expected-remote, fast-forward, and validation gates protect active work.
-
-**Choices:**
-
-- **A. Turn on** - Store automatic maintenance as enabled so trusted startup maintenance checks for, verifies, and safely activates clean updates.
-- **B. Turn off** - Disable startup update checks and automatic hub synchronization; manual `setup toolkit` or explicit maintenance remains available.
-- **C. Keep current** - Preserve this effective behavior: Automatic startup update checks are on.
-
-**After applying:** This changes Toolkit maintenance state and future trusted SessionStart behavior; it does not directly edit native host configuration and does not require a restart by itself.
-
-**Selected:** A - Turn on
-
----
-
-### 1.3 Update reports
+### 1.2 Update reports
 
 **What this controls:** Whether Toolkit keeps a privacy-safe maintenance report when an update, cache refresh, or safety stop produced meaningful information. Routine successful maintenance stays quiet; failures needing action may open automatically, and routine output does not print private absolute paths.
 
@@ -81,25 +55,24 @@ Quick index
 
 **Verification:** verified
 
-**Recommended:** A - Keep reports
+**Recommended:** A - Keep current
 
-**Recommended outcome:** Keep meaningful reports; open only reports that require action.
+**Recommended outcome:** Preserve this effective behavior: Meaningful maintenance reports are kept; only action-required reports open automatically.
 
 **Why:** A short-lived, privacy-safe record makes failed or safety-blocked maintenance diagnosable without making routine success noisy.
 
 **Choices:**
 
-- **A. Keep reports** - Create deduplicated reports for meaningful maintenance, keep successful reports closed, and automatically open only reports classified as requiring action.
+- **A. Keep current** - Preserve this effective behavior: Meaningful maintenance reports are kept; only action-required reports open automatically.
 - **B. Do not keep reports** - Stop creating normal Toolkit maintenance reports; concise failure or safety status still appears when action is required.
-- **C. Keep current** - Preserve this effective behavior: Meaningful maintenance reports are kept; only action-required reports open automatically.
 
 **After applying:** This changes Toolkit report state only. It does not change native host configuration, and no restart is required.
 
-**Selected:** A - Keep reports
+**Selected:** A - Keep current
 
 ---
 
-### 1.4 Report retention
+### 1.3 Report retention
 
 **What this controls:** How long Toolkit keeps only its own maintenance reports before best-effort cleanup. It does not modify project files, application logs, or unrelated operational logs.
 
@@ -107,7 +80,7 @@ Quick index
 
 **Verification:** verified
 
-**Recommended:** C - Keep current
+**Recommended:** A - Keep current
 
 **Recommended outcome:** Keep the effective seven-day retention window.
 
@@ -115,39 +88,37 @@ Quick index
 
 **Choices:**
 
-- **A. 7 days** - Use the seven-day retention window and remove only eligible Toolkit maintenance reports older than that window.
+- **A. Keep current** - Preserve this effective behavior: Toolkit maintenance reports are currently kept for 7 day(s).
 - **B. Choose another duration** - Use the approved positive day count for future Toolkit report cleanup; no unrelated logs or project files are considered.
-- **C. Keep current** - Preserve this effective behavior: Toolkit maintenance reports are currently kept for 7 day(s).
 
 **After applying:** The approved duration is stored in Toolkit state. Eligible Toolkit maintenance-report cleanup runs during the approved setup and future maintenance; unrelated files are never included.
 
-**Selected:** C - Keep current
+**Selected:** A - Keep current
 
 ---
 
-### 1.5 Raise Codex's instruction limit
+### 1.4 Raise Codex's instruction limit
 
 **What this controls:** Whether Toolkit keeps Codex's `project_doc_max_bytes` in `~/.codex/config.toml` at 65536, because Codex desktop has cut off the end of a repository's AGENTS.md at the 32 KiB default once the Toolkit global rules are installed. Toolkit edits only that one top-level line, inside its own markers, after a backup and a TOML parse check; it never changes 0 (project docs off) or a value of 65536 or more, and `toolkit-global-rules.cjs --remove` puts the previous value back.
 
-**Current:** Toolkit keeps Codex's instruction limit raised.
+**Current:** Toolkit's record says keep Codex's instruction limit raised. Codex's config.toml: Raised (65536).
 
-**Verification:** verified
+**Verification:** state-derived
 
-**Recommended:** A - Raise it
+**Recommended:** A - Keep current
 
-**Recommended outcome:** Raise Codex's instruction limit to 65536.
+**Recommended outcome:** Preserve this effective behavior: Toolkit's record says keep Codex's instruction limit raised. Codex's config.toml: Raised (65536).
 
 **Why:** Repository rules reach Codex whole; the change is one marked line that is backed up and reversible.
 
 **Choices:**
 
-- **A. Raise it** - Raise a lower value to 65536 now and keep it there at later Codex session starts; every change prints a line and writes an update report.
+- **A. Keep current** - Preserve this effective behavior: Toolkit's record says keep Codex's instruction limit raised. Codex's config.toml: Raised (65536).
 - **B. Leave it** - Do not raise it; if Toolkit raised it earlier, put the previous value back. Setup still reports the combined size.
-- **C. Keep current** - Preserve this effective behavior: Toolkit keeps Codex's instruction limit raised.
 
 **After applying:** This stores your choice in Toolkit state and, on a yes, edits `~/.codex/config.toml` at the end of setup. Start a new Codex session to use the new limit.
 
-**Selected:** A - Raise it
+**Selected:** A - Keep current
 
 ---
 
@@ -162,7 +133,7 @@ Quick index
 
 **Verification:** verified
 
-**Recommended:** A - One helper
+**Recommended:** B - One helper
 
 **Recommended outcome:** Allow one helper.
 
@@ -170,57 +141,80 @@ Quick index
 
 **Choices:**
 
-- **A. One helper** - Allow one helper for G0/G1 evidence gathering and validation.
-- **B. No helpers** - Explicitly opt out of helpers.
-- **C. Choose a number** - Choose a non-negative helper count; more than one needs RAM-risk approval.
-- **D. Keep current** - Preserve this effective behavior: documentation fixture
+- **A. Keep current** - Preserve this effective behavior: documentation fixture
+- **B. One helper** - Allow one helper for planning (G0) and build (G1) evidence gathering and validation.
+- **C. No helpers** - Explicitly opt out of helpers.
+- **D. Choose a number** - Choose a non-negative helper count; more than one needs RAM-risk approval.
 - **E. Remove Toolkit setting** - Remove only the owned block after approval.
-- **F. Skip** - Write no helper setting this run.
 
 **After applying:** Setup presents any required replacement proposal before writing, backs up config.toml, and asks Codex to load it. Fully restart Codex and complete one successful turn.
 
-**Selected:** A - One helper
+**Selected:** B - One helper
 
 ---
 
 ### 2.2 Codex Toolkit maintenance
 
-**What this controls:** Whether trusted Codex startup maintenance may refresh the installed Toolkit plugin cache from the verified managed source. It does not give Codex permission to update Claude Code.
+**What this controls:** Whether trusted Codex startup maintenance may refresh the installed Toolkit plugin cache from the verified managed source.
 
 **Current:** Automatic Codex Toolkit maintenance is on.
 
 **Verification:** verified
 
-**Recommended:** A - Turn on
+**Recommended:** A - Keep current
 
-**Recommended outcome:** Turn on native Toolkit cache refresh and safe Windows hook maintenance.
+**Recommended outcome:** Preserve this effective behavior: Automatic Codex Toolkit maintenance is on.
 
 **Why:** Keeping the installed cache aligned with the verified managed source avoids stale setup behavior after Toolkit updates.
 
 **Choices:**
 
-- **A. Turn on** - Enable future native Toolkit cache refresh when maintenance detects stale or incompatible files.
+- **A. Keep current** - Preserve this effective behavior: Automatic Codex Toolkit maintenance is on.
 - **B. Turn off** - Disable future automatic cache refresh; the installed Toolkit plugin is not uninstalled, and manual `setup toolkit` repair or refresh remains available.
-- **C. Keep current** - Preserve this effective behavior: Automatic Codex Toolkit maintenance is on.
 
-**After applying:** The approved setup always verifies the current native Toolkit plugin. If files change, setup may update the Codex plugin cache and Windows hook launchers; then open `/hooks` in the Codex app and trust the updated Toolkit hooks. Turning maintenance off only changes future Toolkit state and does not uninstall the plugin.
+**After applying:** This is about later Codex session starts; "Keep Toolkit available in Codex?" decides what this run does to the plugin. If maintenance refreshes the plugin cache and Windows hook launchers, open `/hooks` in the Codex app and turn the updated Toolkit hooks on. Turning maintenance off only changes future Toolkit state and does not uninstall the plugin.
 
-**Selected:** A - Turn on
+**Selected:** A - Keep current
 
 ---
 
 
-## 3. Other coding apps
+## 3. Toolkit in your coding apps
 
-### 3.1 Copy Toolkit's skills into Antigravity?
+### 3.1 Keep Toolkit available in Codex?
 
-**What this controls:** Whether setup copies Toolkit's portable skills, and the official n8n skills Toolkit ships, into Antigravity's global skills folder (~/.gemini/config/skills) and keeps them current on each setup. Toolkit-only skills (setup, env, controller and programme tools) stay out. Folders you copied yourself are never changed.
+**What this controls:** Whether setup verifies and refreshes the Toolkit plugin in Codex this run, only shows the commands, or leaves it as it is. This row is read from the Codex files; any plugin checks run only after you answer, including when Keep current retains the install check.
+
+**Current:** Codex runs Toolkit 1.0.0 (turned on); the update copy has 1.0.0.
+
+**Verification:** state-derived
+
+**Recommended:** A - Keep current
+
+**Recommended outcome:** Keep it installed. Setup checks it against the update source chosen above after you answer, and refreshes it or corrects its marketplace binding only if needed.
+
+**Why:** Codex already runs the current Toolkit from the update copy, so a refresh would change nothing.
+
+**Choices:**
+
+- **A. Keep current** - Keep it installed. Setup checks it against the update source chosen above after you answer, and refreshes it or corrects its marketplace binding only if needed.
+- **B. Show instructions only** - Make no plugin change and show the Codex plugin commands to run yourself.
+
+**After applying:** If the plugin files change, fully restart Codex, then open `/hooks` and turn the Toolkit hooks on; Codex may ask you to review them again.
+
+**Selected:** A - Keep current
+
+---
+
+### 3.2 Copy Toolkit's skills into Antigravity?
+
+**What this controls:** Whether setup copies Toolkit's portable skills, and the official n8n skills Toolkit ships, into Antigravity's global skills folder (~/.gemini/config/skills), where each session start and each setup keep them current. Toolkit-only skills (setup, env, controller and programme tools) stay out. Folders you copied yourself are never changed.
 
 **Current:** Toolkit's skills are not in Antigravity's global skills folder.
 
 **Verification:** state-derived
 
-**Recommended:** B - Keep current
+**Recommended:** A - Keep current
 
 **Recommended outcome:** Leave Antigravity unchanged.
 
@@ -228,42 +222,74 @@ Quick index
 
 **Choices:**
 
-- **A. Copy and keep current** - Copy Toolkit's portable skills and the official n8n skills into ~/.gemini/config/skills, update Toolkit's copies when they are out of date, and record them.
-- **B. Keep current** - Preserve this effective behavior: Toolkit's skills are not in Antigravity's global skills folder.
+- **A. Keep current** - Preserve this effective behavior: Toolkit's skills are not in Antigravity's global skills folder.
+- **B. Copy and keep updated** - Copy Toolkit's portable skills and the official n8n skills into ~/.gemini/config/skills, update Toolkit's copies when they are out of date, and record them.
 
 **After applying:** Start a new Antigravity session to load changed skills.
 
-**Selected:** B - Keep current
+**Selected:** A - Keep current
 
 ---
 
-Reply with the displayed bank reference and either:
+### Status (nothing to answer): Toolkit hooks in Codex
 
-- `FBF9-VR40-CJ9D-J45M: all recommended`
-- only your changes, for example: `FBF9-VR40-CJ9D-J45M: 1.2=B, 1.3=B`
+**What this controls:** Whether Codex runs each Toolkit hook. Codex keeps this in ~/.codex/config.toml ([hooks.state]) and you change it in Codex's /hooks; setup only reports it and never edits it. A hook that is off, not reviewed or changed since approval does not run. A missing bundle fingerprint is unverified. Hold Codex gate launches until the hook check passes.
+
+**Current:** Toolkit hooks in Codex: Session start updates on; Prompt check on; Shell and agent check on; File edit check on; Checkpoint after tool use on; Checkpoint at stop on.
+
+**Verification:** state-derived
+
+**What to do:** Nothing to do
+
+**Why:** Setup never edits this; you change it in Codex.
+
+---
+
+Reply with either:
+
+- `all recommended`
+- only your changes, for example: `1.1=B, 1.2=B`
 
 Anything you do not list takes its recommendation.
 
 # Claude Code setup questions
 
-Setup run with `--host claude-code` shows this bank instead, for the same representative state with a supported root-only Claude profile and no subagent depth setting yet. Answers use the same format as above.
+Setup run with `--host claude-code` asks one question instead, for the same representative state with a supported root-only Claude profile, no subagent depth setting and no Claude Code settings yet. Every row below is a strong default: a yes applies the Toolkit default to each row not set yet and keeps every other row as it is; no changes nothing; a change such as `3.5=off` sets one row, and a row you do not list keeps its current value unless you also say yes. An off you chose is remembered, so setup never turns it back on by default. `refresh toolkit` asks only when a row has no value yet.
 
-Toolkit setup choices - 9 questions across 3 sections
+## Toolkit setup - 1 question: Apply Toolkit's defaults to the 6 Claude Code settings that have no value yet? Your own values and offs stay.
 
-Bank reference: T19W-KZ0H-S62J-NF7T
+Bank reference: 8WCF-HG0N-9XCN-NQ68
 
-Quick index
+Setup applies the Toolkit default to 6 settings not set yet and keeps every other setting as it is.
 
-1.1 Update source - Recommended: B - Keep the current update source
-1.2 Automatic updates - Recommended: A - Turn on
-1.3 Update reports - Recommended: A - Keep reports
-1.4 Report retention - Recommended: C - Keep current
-1.5 Raise Codex's instruction limit - Recommended: A - Raise it
-2.1 How should Claude Code use agents? - Recommended: A - Toolkit repos: main session + Toolkit G0/G1 helpers only. Elsewhere: one layer of subagents.
-3.1 Keep Toolkit available in Claude Code? - Recommended: A - Install or refresh
-3.2 Use Toolkit's recommended Claude Code settings? - Recommended: A - Turn on
-3.3 Copy Toolkit's skills into Antigravity? - Recommended: B - Keep current
+### 1. Updates and reports
 
+| # | Setting | Current | Setup applies | Other choices |
+|---|---|---|---|---|
+| 1.1 | Update source | Dedicated update copy | A. Keep current | B. Choose another location |
+| 1.2 | Update reports | On | A. Keep current | B. Do not keep reports |
+| 1.3 | Report retention | 7 days | A. Keep current | B. Choose another duration |
+
+### 2. Computer performance
+
+| # | Setting | Current | Setup applies | Other choices |
+|---|---|---|---|---|
+| 2.1 | How should Claude Code use agents? | Gates: Toolkit helpers only; elsewhere one subagent layer (Claude Code limit not set yet) | B. Toolkit repos: main session + Toolkit planning and build helpers only. Elsewhere: one layer of subagents. (Toolkit default) | A. Keep current<br>C. Broader native behaviour |
+
+### 3. Toolkit in your coding apps
+
+| # | Setting | Current | Setup applies | Other choices |
+|---|---|---|---|---|
+| 3.1 | Keep Toolkit available in Claude Code? | Current | B. Install or refresh: Let Claude Code install or refresh its own Toolkit plugin. (Toolkit default) | A. Keep current<br>C. Show instructions only |
+| 3.2 | Claude Code setting: Hide AI credit in commits/PRs? | Off (Claude Code default) | B. Turn on: Sets "attribution": false in settings.json. (Toolkit default) | A. Keep current<br>C. Turn off |
+| 3.3 | Claude Code setting: Let other sessions wake this one? | Off (Claude Code default) | B. Turn on: Sets "crossSessionInbound": "accept" in settings.json. (Toolkit default) | A. Keep current<br>C. Turn off |
+| 3.4 | Claude Code setting: Switch models without asking on a flag? | On (Claude Code default) | A. Keep current | B. Turn off |
+| 3.5 | Claude Code setting: Read AGENTS.md (in all local repos) too? | Off (Claude Code default) | B. Turn on: Sets "instructionFiles": "claude-md-and-agents-md" in settings.json. (Toolkit default) | A. Keep current<br>C. Turn off |
+| 3.6 | Copy Toolkit's skills into Antigravity? | Not copied | B. Copy and keep updated: Copy Toolkit's skills into Antigravity and keep them current. (Toolkit default) | A. Keep current<br>C. Do not copy |
+
+Apply Toolkit's defaults to the 6 Claude Code settings that have no value yet? Your own values and offs stay. Reply yes to apply the Setup applies column, or no to change nothing. To change a setting, add its number and choice, for example 3.5=B (on and off work too); a setting you do not list keeps its current value unless you also say yes.
+
+## Claude Code rows in full
 
 ## 1. Updates and reports
 
@@ -275,51 +301,24 @@ Quick index
 
 **Verification:** state-derived
 
-**Recommended:** B - Keep the current update source
+**Recommended:** A - Keep current
 
-**Recommended outcome:** Keep using the verified dedicated clean managed copy.
+**Recommended outcome:** Keep it as it is.
 
-**Why:** Separating update operations from active branches and uncommitted project work makes fetch, verification, and safe activation predictable.
+**Why:** The Toolkit default is already in place.
 
 **Choices:**
 
-- **A. Use the dedicated clean update copy** - Create or reuse the standard managed checkout, verify its clean main branch, and make it the update source without moving or deleting another checkout.
-- **B. Keep the current update source** - Preserve this effective behavior: Toolkit uses the dedicated clean managed copy for updates.
-- **C. Choose another location** - Create or reuse a clean Toolkit checkout at the approved location and make that location the managed update source; existing managed copies are not migrated or deleted.
+- **A. Keep current** - Preserve this effective behavior: Toolkit uses the dedicated clean managed copy for updates.
+- **B. Choose another location** - Create or reuse a clean Toolkit checkout at the approved location and make that location the managed update source; existing managed copies are not migrated or deleted.
 
 **After applying:** After final approval, setup will create or verify only the selected managed checkout and store it as Toolkit update state. The active project checkout is unchanged; no existing managed copy is moved or removed.
 
-**Selected:** B - Keep the current update source
+**Selected:** A - Keep current
 
 ---
 
-### 1.2 Automatic updates
-
-**What this controls:** Whether Toolkit checks the managed update source when a supported coding app starts. Any update still has to be fetched, fast-forwarded, validated, and safely activated before enabled integrations use it.
-
-**Current:** Automatic startup update checks are on.
-
-**Verification:** verified
-
-**Recommended:** A - Turn on
-
-**Recommended outcome:** Turn on clean, verified automatic updates.
-
-**Why:** Startup checks keep Toolkit current while the clean-checkout, expected-remote, fast-forward, and validation gates protect active work.
-
-**Choices:**
-
-- **A. Turn on** - Store automatic maintenance as enabled so trusted startup maintenance checks for, verifies, and safely activates clean updates.
-- **B. Turn off** - Disable startup update checks and automatic hub synchronization; manual `setup toolkit` or explicit maintenance remains available.
-- **C. Keep current** - Preserve this effective behavior: Automatic startup update checks are on.
-
-**After applying:** This changes Toolkit maintenance state and future trusted SessionStart behavior; it does not directly edit native host configuration and does not require a restart by itself.
-
-**Selected:** A - Turn on
-
----
-
-### 1.3 Update reports
+### 1.2 Update reports
 
 **What this controls:** Whether Toolkit keeps a privacy-safe maintenance report when an update, cache refresh, or safety stop produced meaningful information. Routine successful maintenance stays quiet; failures needing action may open automatically, and routine output does not print private absolute paths.
 
@@ -327,25 +326,24 @@ Quick index
 
 **Verification:** verified
 
-**Recommended:** A - Keep reports
+**Recommended:** A - Keep current
 
-**Recommended outcome:** Keep meaningful reports; open only reports that require action.
+**Recommended outcome:** Keep it as it is.
 
-**Why:** A short-lived, privacy-safe record makes failed or safety-blocked maintenance diagnosable without making routine success noisy.
+**Why:** The Toolkit default is already in place.
 
 **Choices:**
 
-- **A. Keep reports** - Create deduplicated reports for meaningful maintenance, keep successful reports closed, and automatically open only reports classified as requiring action.
+- **A. Keep current** - Preserve this effective behavior: Meaningful maintenance reports are kept; only action-required reports open automatically.
 - **B. Do not keep reports** - Stop creating normal Toolkit maintenance reports; concise failure or safety status still appears when action is required.
-- **C. Keep current** - Preserve this effective behavior: Meaningful maintenance reports are kept; only action-required reports open automatically.
 
 **After applying:** This changes Toolkit report state only. It does not change native host configuration, and no restart is required.
 
-**Selected:** A - Keep reports
+**Selected:** A - Keep current
 
 ---
 
-### 1.4 Report retention
+### 1.3 Report retention
 
 **What this controls:** How long Toolkit keeps only its own maintenance reports before best-effort cleanup. It does not modify project files, application logs, or unrelated operational logs.
 
@@ -353,47 +351,20 @@ Quick index
 
 **Verification:** verified
 
-**Recommended:** C - Keep current
+**Recommended:** A - Keep current
 
-**Recommended outcome:** Keep the effective seven-day retention window.
+**Recommended outcome:** Keep it as it is.
 
-**Why:** Seven days normally preserves enough troubleshooting context while limiting accumulation of maintenance-only reports.
+**Why:** The Toolkit default is already in place.
 
 **Choices:**
 
-- **A. 7 days** - Use the seven-day retention window and remove only eligible Toolkit maintenance reports older than that window.
+- **A. Keep current** - Preserve this effective behavior: Toolkit maintenance reports are currently kept for 7 day(s).
 - **B. Choose another duration** - Use the approved positive day count for future Toolkit report cleanup; no unrelated logs or project files are considered.
-- **C. Keep current** - Preserve this effective behavior: Toolkit maintenance reports are currently kept for 7 day(s).
 
 **After applying:** The approved duration is stored in Toolkit state. Eligible Toolkit maintenance-report cleanup runs during the approved setup and future maintenance; unrelated files are never included.
 
-**Selected:** C - Keep current
-
----
-
-### 1.5 Raise Codex's instruction limit
-
-**What this controls:** Whether Toolkit keeps Codex's `project_doc_max_bytes` in `~/.codex/config.toml` at 65536, because Codex desktop has cut off the end of a repository's AGENTS.md at the 32 KiB default once the Toolkit global rules are installed. Toolkit edits only that one top-level line, inside its own markers, after a backup and a TOML parse check; it never changes 0 (project docs off) or a value of 65536 or more, and `toolkit-global-rules.cjs --remove` puts the previous value back.
-
-**Current:** Toolkit keeps Codex's instruction limit raised.
-
-**Verification:** verified
-
-**Recommended:** A - Raise it
-
-**Recommended outcome:** Raise Codex's instruction limit to 65536.
-
-**Why:** Repository rules reach Codex whole; the change is one marked line that is backed up and reversible.
-
-**Choices:**
-
-- **A. Raise it** - Raise a lower value to 65536 now and keep it there at later Codex session starts; every change prints a line and writes an update report.
-- **B. Leave it** - Do not raise it; if Toolkit raised it earlier, put the previous value back. Setup still reports the combined size.
-- **C. Keep current** - Preserve this effective behavior: Toolkit keeps Codex's instruction limit raised.
-
-**After applying:** This stores your choice in Toolkit state and, on a yes, edits `~/.codex/config.toml` at the end of setup. Start a new Codex session to use the new limit.
-
-**Selected:** A - Raise it
+**Selected:** A - Keep current
 
 ---
 
@@ -402,42 +373,42 @@ Quick index
 
 ### 2.1 How should Claude Code use agents?
 
-**What this controls:** How Claude Code may use agents. In Toolkit-governed repositories the installed Toolkit hook admits only the main session and the Toolkit G0/G1 leaf helpers. Elsewhere the limit is one layer: the main session may start subagents; subagents never start another. For this Toolkit sets `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` in your Claude Code user settings (read by Claude Code 2.1.217 or later; project, local or managed settings can override it in a folder) and records that it owns that value. Broader native behaviour permits native agent behavior outside Toolkit control. Governed V3 workers use only the registry-pinned launcher.
+**What this controls:** How Claude Code may use agents. In Toolkit-governed repositories the installed Toolkit hook admits only the main session and the Toolkit planning (G0) and build (G1) leaf helpers. Elsewhere the limit is one layer: the main session may start subagents; subagents never start another. For this Toolkit sets `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` in your Claude Code user settings (read by Claude Code 2.1.217 or later; project, local or managed settings can override it in a folder) and records that it owns that value. Broader native behaviour permits native agent behavior outside Toolkit control. Governed workers use only the Toolkit worker launcher pinned in the stack registry.
 
 **Current:** Current topology: root-only. CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH is not set in your Claude Code user settings, so Claude Code's own default applies. The Toolkit hook refuses nested launches in normal folders once this Toolkit version's plugin is installed and active.
 
 **Verification:** state-derived
 
-**Recommended:** A - Toolkit repos: main session + Toolkit G0/G1 helpers only. Elsewhere: one layer of subagents.
+**Recommended:** B - Toolkit repos: main session + Toolkit planning and build helpers only. Elsewhere: one layer of subagents.
 
-**Recommended outcome:** Toolkit repos: main session + Toolkit G0/G1 helpers only. Elsewhere: one layer of subagents.
+**Recommended outcome:** Toolkit repos: main session + Toolkit planning and build helpers only. Elsewhere: one layer of subagents.
 
-**Why:** Root-only is the verified default: outside Toolkit repos the Claude Code user setting CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1 holds Claude Code 2.1.217 or later to one layer, the Toolkit hook refuses the same nested launches as a backstop, and governed workers use the registry-pinned V3 launcher.
+**Why:** Root-only is the verified default: outside Toolkit repos the Claude Code user setting CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1 holds Claude Code 2.1.217 or later to one layer, the Toolkit hook refuses the same nested launches as a backstop, and governed workers use the Toolkit worker launcher pinned in the stack registry.
 
 **Choices:**
 
-- **A. Toolkit repos: main session + Toolkit G0/G1 helpers only. Elsewhere: one layer of subagents.** - In Toolkit-governed repositories admit only the Toolkit G0/G1 leaf helpers. Also set the Toolkit-owned `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` in the Claude Code user settings, which holds Claude Code 2.1.217 or later to one layer of subagents unless project, local or managed Claude settings override it in a folder; a value you set yourself is kept as it is.
-- **B. Broader native behaviour** - Permit native Claude agent behavior outside Toolkit control and its resource guarantees. Outside Toolkit repos Claude Code's own defaults apply: a Toolkit-set `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` is removed (a value you set yourself is kept), and the Toolkit hook no longer refuses a subagent that starts another.
-- **C. Keep current** - Preserve this effective behavior: Current topology: root-only. CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH is not set in your Claude Code user settings, so Claude Code's own default applies. The Toolkit hook refuses nested launches in normal folders once this Toolkit version's plugin is installed and active. Stale, unverifiable or retired topology state falls back safely to root-only, and the subagent depth setting is left as it is.
+- **A. Keep current** - Preserve this effective behavior: Current topology: root-only. CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH is not set in your Claude Code user settings, so Claude Code's own default applies. The Toolkit hook refuses nested launches in normal folders once this Toolkit version's plugin is installed and active. Stale, unverifiable or retired topology state falls back safely to root-only, and the subagent depth setting is left as it is.
+- **B. Toolkit repos: main session + Toolkit planning and build helpers only. Elsewhere: one layer of subagents.** - In Toolkit-governed repositories admit only the Toolkit planning (G0) and build (G1) leaf helpers. Also set the Toolkit-owned `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` in the Claude Code user settings, which holds Claude Code 2.1.217 or later to one layer of subagents unless project, local or managed Claude settings override it in a folder; a value you set yourself is kept as it is.
+- **C. Broader native behaviour** - Permit native Claude agent behavior outside Toolkit control and its resource guarantees. Outside Toolkit repos Claude Code's own defaults apply: a Toolkit-set `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` is removed (a value you set yourself is kept), and the Toolkit hook no longer refuses a subagent that starts another.
 
 **After applying:** A changed choice updates the Claude Toolkit profile and the one Toolkit-owned `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` key in the Claude Code user settings (`settings.json` in your Claude Code config folder). Start a new Claude Code session before relying on it. Claude Code 2.1.217 or later reads the depth setting; earlier versions ignore it.
 
-**Selected:** A - Toolkit repos: main session + Toolkit G0/G1 helpers only. Elsewhere: one layer of subagents.
+**Selected:** B - Toolkit repos: main session + Toolkit planning and build helpers only. Elsewhere: one layer of subagents.
 
 ---
 
 
-## 3. Other coding apps
+## 3. Toolkit in your coding apps
 
 ### 3.1 Keep Toolkit available in Claude Code?
 
-**What this controls:** Whether Claude Code installs or refreshes its own Toolkit plugin, shows manual instructions, or preserves current plugin state. This never changes Codex.
+**What this controls:** Whether Claude Code installs or refreshes its own Toolkit plugin, shows manual instructions, or preserves current plugin state.
 
 **Current:** The Claude Code Toolkit plugin is current.
 
 **Verification:** verified
 
-**Recommended:** A - Install or refresh
+**Recommended:** B - Install or refresh
 
 **Recommended outcome:** Let Claude Code install or refresh its own Toolkit plugin.
 
@@ -445,63 +416,141 @@ Quick index
 
 **Choices:**
 
-- **A. Install or refresh** - Use Claude Code native plugin commands to verify and refresh its Toolkit cache when needed.
-- **B. Show instructions only** - Make no native plugin change and report the manual Claude Code action required.
-- **C. Keep current** - Preserve the currently detected Claude Code plugin behavior and state.
+- **A. Keep current** - Preserve the currently detected Claude Code plugin behavior and state.
+- **B. Install or refresh** - Use Claude Code native plugin commands to verify and refresh its Toolkit cache when needed.
+- **C. Show instructions only** - Make no native plugin change and report the manual Claude Code action required.
 
 **After applying:** If native plugin files change, start a new Claude Code session (close sessions opened before the update) and complete any native trust or activation steps reported by setup.
 
-**Selected:** A - Install or refresh
+**Selected:** B - Install or refresh
 
 ---
 
-### 3.2 Use Toolkit's recommended Claude Code settings?
+### 3.2 Claude Code setting: Hide AI credit in commits/PRs?
 
-**What this controls:** Four values in your Claude Code user settings (settings.json in your Claude Code config folder): no AI attribution lines in commits and pull requests ("attribution": false); messages from your other Claude sessions, such as a Claude Projects coordinator, wake this one ("crossSessionInbound": "accept"; messages still cannot approve actions or change settings); pause and ask before switching models when a request is flagged ("switchModelsOnFlag": false); and read AGENTS.md as well as CLAUDE.md (Project instructions: "claude-md-and-agents-md", Claude Code 2.1.285 or later). A value you set yourself is never changed.
+**What this controls:** One value in your Claude Code user settings (settings.json in your Claude Code config folder): "attribution": false, so Claude Code adds no Co-Authored-By trailer, "Generated with Claude Code" line or claude.ai session link to your commits and pull requests (Claude Code 2.1.281 or later; earlier versions skip a settings file that holds it). If you set {"commit": "", "pr": "", "sessionUrl": false} yourself, that hides the same and counts as on. Turn off removes this one setting whoever added it; the other settings are not touched.
 
-**Current:** The Claude Code user settings have not been read yet.
+**Current:** No AI attribution in commits and pull requests: off (Claude Code default).
 
-**Verification:** unverified
+**Verification:** state-derived
 
-**Recommended:** A - Turn on
+**Recommended:** B - Turn on
 
-**Recommended outcome:** Turn on the four recommended Claude Code settings.
+**Recommended outcome:** Sets "attribution": false in settings.json.
 
-**Why:** They keep AI attribution out of your commits and pull requests, let a Projects coordinator wake laptop threads, keep a flagged request on the model you chose, and make Claude Code read the repository's AGENTS.md.
+**Why:** It keeps AI attribution out of your commits and pull requests.
 
 **Choices:**
 
-- **A. Turn on** - Set each of the four values that is not set yet and record that Toolkit owns it. Values you set yourself stay as they are.
-- **B. Turn off** - Remove only the values Toolkit set and still match what it recorded. Values you set yourself stay as they are.
-- **C. Keep current** - Preserve this effective behavior: The Claude Code user settings have not been read yet.
+- **A. Keep current** - Preserve this effective behavior: No AI attribution in commits and pull requests: off (Claude Code default).
+- **B. Turn on** - Sets "attribution": false in settings.json.
+- **C. Turn off** - Removes "attribution" from settings.json, whoever added it, so Claude Code uses its default. Claude Code then adds its Co-Authored-By trailer, Generated with Claude Code line and session link to your commits and pull requests again.
 
 **After applying:** Start a new Claude Code session so it reads the changed settings.
 
-**Selected:** A - Turn on
+**Selected:** B - Turn on
 
 ---
 
-### 3.3 Copy Toolkit's skills into Antigravity?
+### 3.3 Claude Code setting: Let other sessions wake this one?
 
-**What this controls:** Whether setup copies Toolkit's portable skills, and the official n8n skills Toolkit ships, into Antigravity's global skills folder (~/.gemini/config/skills) and keeps them current on each setup. Toolkit-only skills (setup, env, controller and programme tools) stay out. Folders you copied yourself are never changed.
+**What this controls:** One value in your Claude Code user settings (settings.json in your Claude Code config folder): "crossSessionInbound": "accept", so messages from your other Claude sessions, such as a Claude Projects coordinator, wake this one. Messages still cannot approve actions or change settings. Turn off removes this one setting whoever added it; the other settings are not touched.
+
+**Current:** Messages from your other Claude sessions wake this one: off (Claude Code default).
+
+**Verification:** state-derived
+
+**Recommended:** B - Turn on
+
+**Recommended outcome:** Sets "crossSessionInbound": "accept" in settings.json.
+
+**Why:** It lets a Projects coordinator wake Remote Control sessions on your computer.
+
+**Choices:**
+
+- **A. Keep current** - Preserve this effective behavior: Messages from your other Claude sessions wake this one: off (Claude Code default).
+- **B. Turn on** - Sets "crossSessionInbound": "accept" in settings.json.
+- **C. Turn off** - Removes "crossSessionInbound" from settings.json, whoever added it, so Claude Code uses its default.
+
+**After applying:** Start a new Claude Code session so it reads the changed settings.
+
+**Selected:** B - Turn on
+
+---
+
+### 3.4 Claude Code setting: Switch models without asking on a flag?
+
+**What this controls:** One value in your Claude Code user settings (settings.json in your Claude Code config folder): "switchModelsOnFlag": true (Claude Code's default when the line is missing) lets Claude Code switch models without asking when a request is flagged; false makes it pause and ask first. Turn on and Turn off each write this one value; the other settings are not touched.
+
+**Current:** Switch models without asking when a request is flagged: on (Claude Code default).
+
+**Verification:** state-derived
+
+**Recommended:** A - Keep current
+
+**Recommended outcome:** Keep it as it is.
+
+**Why:** Toolkit leaves this as it is by default.
+
+**Choices:**
+
+- **A. Keep current** - Preserve this effective behavior: Switch models without asking when a request is flagged: on (Claude Code default).
+- **B. Turn off** - Sets "switchModelsOnFlag": false in settings.json. Claude Code then pauses and asks before switching models when a request is flagged.
+
+**After applying:** Start a new Claude Code session so it reads the changed settings.
+
+**Selected:** A - Keep current
+
+---
+
+### 3.5 Claude Code setting: Read AGENTS.md (in all local repos) too?
+
+**What this controls:** One value in your Claude Code user settings (settings.json in your Claude Code config folder): "instructionFiles": "claude-md-and-agents-md" at pluginConfigs > cc-plugin-agents-md@builtin or agents-md@builtin > options in settings.json, so Claude Code reads AGENTS.md as well as CLAUDE.md, also in a repository with its own CLAUDE.md. Claude Code 2.1.285 or later reads it under cc-plugin-agents-md@builtin or agents-md@builtin, and 2.1.277 to 2.1.284 only under agents-md@builtin; setup writes cc-plugin-agents-md@builtin on 2.1.285 or later, agents-md@builtin on 2.1.277 to 2.1.284 or when it cannot tell the version, and nothing on an older version. Turn off removes this one setting whoever added it; the other settings are not touched.
+
+**Current:** Read AGENTS.md as well as CLAUDE.md: off (Claude Code default).
+
+**Verification:** state-derived
+
+**Recommended:** B - Turn on
+
+**Recommended outcome:** Sets "instructionFiles": "claude-md-and-agents-md" in settings.json.
+
+**Why:** It makes Claude Code read the repository's AGENTS.md.
+
+**Choices:**
+
+- **A. Keep current** - Preserve this effective behavior: Read AGENTS.md as well as CLAUDE.md: off (Claude Code default).
+- **B. Turn on** - Sets "instructionFiles": "claude-md-and-agents-md" in settings.json.
+- **C. Turn off** - Removes "instructionFiles" from settings.json, whoever added it, so Claude Code uses its default.
+
+**After applying:** Start a new Claude Code session so it reads the changed settings.
+
+**Selected:** B - Turn on
+
+---
+
+### 3.6 Copy Toolkit's skills into Antigravity?
+
+**What this controls:** Whether setup copies Toolkit's portable skills, and the official n8n skills Toolkit ships, into Antigravity's global skills folder (~/.gemini/config/skills), where each session start and each setup keep them current. Toolkit-only skills (setup, env, controller and programme tools) stay out. Folders you copied yourself are never changed.
 
 **Current:** Toolkit's skills are not in Antigravity's global skills folder.
 
 **Verification:** state-derived
 
-**Recommended:** B - Keep current
+**Recommended:** B - Copy and keep updated
 
-**Recommended outcome:** Leave Antigravity unchanged.
+**Recommended outcome:** Copy Toolkit's skills into Antigravity and keep them current.
 
-**Why:** The copy is opt-in: choose it if you use Toolkit skills in Antigravity.
+**Why:** Antigravity is installed here, so Toolkit skills work there too.
 
 **Choices:**
 
-- **A. Copy and keep current** - Copy Toolkit's portable skills and the official n8n skills into ~/.gemini/config/skills, update Toolkit's copies when they are out of date, and record them.
-- **B. Keep current** - Preserve this effective behavior: Toolkit's skills are not in Antigravity's global skills folder.
+- **A. Keep current** - Preserve this effective behavior: Toolkit's skills are not in Antigravity's global skills folder.
+- **B. Copy and keep updated** - Copy Toolkit's portable skills and the official n8n skills into ~/.gemini/config/skills, update Toolkit's copies when they are out of date, and record them.
+- **C. Do not copy** - Copy nothing and remember that you do not want the copies, so setup does not copy them by default.
 
 **After applying:** Start a new Antigravity session to load changed skills.
 
-**Selected:** B - Keep current
+**Selected:** B - Copy and keep updated
 
 ---

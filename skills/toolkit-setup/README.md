@@ -7,8 +7,8 @@ This README is only an install/identity note. Runtime guidance lives in `SKILL.m
 
 Routine setup routes through the host-aware orchestrator in the managed checkout when it exists:
 
-- Codex: `node "$env:USERPROFILE\.ai-agent-toolkit\source\ai-agent-toolkit\repo\scripts\setup-toolkit.cjs" --execute --profile auto-main`
-- Claude Code: append `--host claude-code` to the managed checkout command.
+- Codex: `node "<home folder>/.ai-agent-toolkit/source/ai-agent-toolkit/repo/scripts/setup-toolkit.cjs" --execute --profile auto-main`, with `<home folder>` written as the resolved path in forward slashes and no `$env:` or `%...%` variables, so the line starts the same way in PowerShell and `cmd.exe`. Run it from the chat's own folder; never `cd` first.
+- Claude Code: append `--host claude-code` to the managed checkout command. Codex never adds `--host`; setup stops before any question when `--host` names a different app from the one that started it.
 
 Use `node repo/scripts/setup-toolkit.cjs --execute --profile auto-main` from the active repo only as bootstrap/fallback when the managed checkout script is missing. After bootstrap creates the managed checkout, hand off to the managed checkout script.
 
@@ -16,7 +16,7 @@ Exit code `23` is an intentional pause only after the managed child emits exactl
 
 Managed delegation launches the child before waiting for non-TTY stdin EOF. It streams exact input bytes under a fixed limit; the child emits the bank before reading unresolved input and binds it to exact byte length, SHA-256, marker counts, and question count. The parent waits for and validates the exact bounded stdout payload regardless of control/stdout delivery order, forwards it once, and only then acknowledges visibility. Length/digest mismatch or oversized input, output, or metadata fails closed.
 
-**Toolkit will use a dedicated clean `main` checkout as the single update source. Active Codex or Claude Code sessions may remain on PR branches, but plugin updates will not depend on those branches.**
+**Toolkit will use a dedicated clean `main` checkout as the single update source. Active coding sessions may remain on PR branches, but plugin updates will not depend on those branches.**
 
 Codex and Claude Code native plugin handling is host-local; the Antigravity portable skills copy is an explicit opt-in.
 

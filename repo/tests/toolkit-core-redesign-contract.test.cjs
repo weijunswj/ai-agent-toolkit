@@ -7,6 +7,46 @@ const compiler=require('../scripts/toolkit-gate-contract-compiler.cjs');
 const {currentControllerFixture}=require('./support/current-controller-fixture.cjs');
 const clone=v=>JSON.parse(JSON.stringify(v));
 
+test('Ajv and the restricted evaluator agree on the one closed registry shape: exactly the two owner profiles',()=>{
+ const schema=compiler.contractSchema('stack-registry-v3.schema.json');
+ const validate=new Ajv2020({strict:false,allErrors:true}).compile(schema);
+ const current=compiler.contractSchema('stack-registry-v3.json');
+ const gatekeeper={provider:'anthropic',model:'sonnet-5.5',reasoning:'medium'};
+ const mixed=(id,withGatekeeper)=>r=>{r.profiles[id]={routes:clone(r.profiles['owner-gpt'].routes),reviewers:clone(r.profiles['owner-claude'].reviewers)};if(withGatekeeper)r.profiles[id].routes.GATEKEEPER=clone(gatekeeper);};
+ const cases=[['current two profiles',current,true]];
+ for(const [name,mutate] of [
+  ['unknown profile',r=>r.profiles.unknown=clone(r.profiles['owner-gpt'])],
+  ['missing GPT',r=>delete r.profiles['owner-gpt']],['missing Claude',r=>delete r.profiles['owner-claude']],
+  ['empty profiles',r=>r.profiles={}],['null profile',r=>r.profiles['owner-gpt']=null],
+  // Both names the removed mixed profile shipped under, in each shape it had.
+  ['removed mixed profile with a gatekeeper',mixed('claude-projects-stack',true)],
+  ['removed mixed profile without a gatekeeper',mixed('claude-projects-stack',false)],
+  ['older mixed name',mixed('owner-mixed',false)],
+  ['older mixed name with a gatekeeper',mixed('owner-mixed',true)],
+  ['earliest mixed name',mixed('owner-mixed-claude-gpt',false)],
+  ['missing routes',r=>delete r.profiles['owner-gpt'].routes],
+  ['missing role',r=>delete r.profiles['owner-gpt'].routes.BUILDER],
+  ['unknown role',r=>r.profiles['owner-gpt'].routes.REVIEW=clone(r.profiles['owner-gpt'].routes.BUILDER)],
+  ['foreign field',r=>r.profiles['owner-gpt'].automatic=true],
+  ['effort instead of reasoning',r=>{const x=r.profiles['owner-gpt'].routes.BUILDER;x.effort=x.reasoning;delete x.reasoning;}],
+  ['effort beside reasoning',r=>r.profiles['owner-gpt'].routes.BUILDER.effort='high'],
+  ['unsupported provider',r=>r.profiles['owner-gpt'].routes.BUILDER.provider='foreign'],
+  ['blank model',r=>r.profiles['owner-gpt'].routes.BUILDER.model=' '],
+  ['wrong reasoning',r=>r.profiles['owner-gpt'].routes.BUILDER.reasoning='low'],
+  ['empty reviewers',r=>r.profiles['owner-gpt'].reviewers=[]],
+  ['unknown reviewer',r=>r.profiles['owner-gpt'].reviewers[0].reviewer_id='foreign'],
+  ['reviewer extra field',r=>r.profiles['owner-gpt'].reviewers[0].fallback=true],
+  ['gatekeeper route on an owner profile',r=>r.profiles['owner-claude'].routes.GATEKEEPER=clone(gatekeeper)],
+  ['gatekeeper reviewer',r=>r.profiles['owner-claude'].reviewers=[{reviewer_id:'gatekeeper',...gatekeeper}]],
+  ['gatekeeper as a gate role',r=>r.profiles['owner-claude'].routes.G0=clone(gatekeeper)]
+ ]){const value=clone(current);mutate(value);cases.push([name,value,false]);}
+ for(const [name,value,expected] of cases){
+  assert.equal(validate(value),expected,`${name}: ${JSON.stringify(validate.errors)}`);
+  if(expected)assert.equal(compiler.checkCoreSchema(value,schema),true,name);
+  else assert.throws(()=>compiler.checkCoreSchema(value,schema),name);
+ }
+});
+
 test('the v2 decision schema agrees with the compiler; a compiled decision is a plan only',()=>{
  const {decision,observations}=currentControllerFixture();const ajv=new Ajv2020({strict:false,allErrors:true});
  const validate=ajv.compile(compiler.contractSchema('controller-decision-v2.schema.json'));
@@ -16,6 +56,25 @@ test('the v2 decision schema agrees with the compiler; a compiled decision is a 
  assert.equal(compiled.decision.accounting.debt.unknown_additional,true);
  const v1=clone(decision);v1.schema='toolkit.controller-decision.v1';
  assert.throws(()=>compiler.compileControllerDecision(v1,observations),'a superseded decision version is rejected');
+});
+
+test('both decision profile enums accept the two owner selections and reject removed or inferred names',()=>{
+ const decisionSchema=compiler.contractSchema('controller-decision-v2.schema.json');
+ const ir=compiler.contractSchema('gate-contract-ir-v3.schema.json');
+ // The retained nested IR decision is a structural contract, not an executable gate launcher.
+ for(const [name,schema,root] of [['decision',decisionSchema,decisionSchema],['nested IR',ir.properties.controller_decision,ir.properties.controller_decision]]){
+  const validate=new Ajv2020({strict:false,allErrors:true}).compile({...schema,$defs:root.$defs});
+  for(const id of ['owner-gpt','owner-claude']){
+   const {decision}=currentControllerFixture(id);
+   assert.equal(validate(decision),true,`${name}/${id}: ${JSON.stringify(validate.errors)}`);
+   assert.equal(compiler.checkCoreSchema(decision,schema,root),true);
+  }
+  for(const id of ['claude-projects-stack','owner-mixed','owner-mixed-claude-gpt','codex','claude-code','', 'unknown']){
+   const {decision}=currentControllerFixture('owner-gpt');decision.selection.profile_id=id;
+   assert.equal(validate(decision),false,`${name}/${id}`);
+   assert.throws(()=>compiler.checkCoreSchema(decision,schema,root));
+  }
+ }
 });
 
 test('closed decision and observation boundaries reject hostile descriptors with zero hooks',()=>{

@@ -30,6 +30,7 @@ const {
 } = require('./codex-delegation-common.cjs');
 const { structuralLayout } = require('./codex-delegation-layout.cjs');
 const {
+  runtimeLabel,
   RUNTIMES,
   tomlString,
   managedAssignmentBlock,
@@ -328,6 +329,57 @@ function previewCodexDelegation(configPath = codexConfigPath(), options = {}) {
   };
 }
 
+// config.toml without exactly the three tables the Codex plugin install writes for Toolkit: its
+// marketplace, its plugin entry and its hook records, matched on the whole table path. Any other table,
+// even one whose name holds "ai-agent-toolkit" (a project trust entry for a checkout of that name, an
+// MCP server), stays. Blank lines and trailing spaces are folded, so two files that differ only by those
+// tables compare equal.
+const TOOLKIT_MARKETPLACE = 'ai-agent-toolkit-local';
+const TOOLKIT_PLUGIN_ID = `ai-agent-toolkit@${TOOLKIT_MARKETPLACE}`;
+const TABLE_END = String.raw`\s*\]\s*(?:#.*)?$`;
+const INSTALL_TABLES = Object.freeze([
+  new RegExp(String.raw`^\s*\[\s*marketplaces\.(?:${TOOLKIT_MARKETPLACE}|"${TOOLKIT_MARKETPLACE}"|'${TOOLKIT_MARKETPLACE}')${TABLE_END}`),
+  new RegExp(String.raw`^\s*\[\s*plugins\.(["'])${TOOLKIT_PLUGIN_ID}\1${TABLE_END}`),
+  new RegExp(String.raw`^\s*\[\s*hooks\.state\.(["'])${TOOLKIT_PLUGIN_ID}:[^"'\]]*\1${TABLE_END}`),
+]);
+function withoutToolkitPluginTables(bytes) {
+  const kept = [];
+  let skipping = false;
+  for (const line of Buffer.from(bytes || '').toString('utf8').split(/\r?\n/)) {
+    if (/^\s*\[/.test(line)) skipping = INSTALL_TABLES.some((pattern) => pattern.test(line));
+    if (!skipping && line.trim()) kept.push(line.trimEnd());
+  }
+  return kept.join('\n');
+}
+
+// Whether a fresh proposal, read after config.toml changed, is the same edit the owner approved, on a
+// file that changed only by the Toolkit plugin's own tables. Setup's own plugin install writes those
+// after the owner answered; that changes the file, not the edit, so the approval carries over to the
+// fresh proposal. The edit must match too: the same helper outcome, the same keys, the same proposed
+// Toolkit block (or, for a removal, the same Toolkit block taken out) and the same need for a typed
+// confirmation. Any other change, by the owner or another program, is a new proposal.
+function sameApprovedProposal(approved, fresh) {
+  if (!approved || !fresh || approved.status !== fresh.status || !fresh.approval_binding) return false;
+  const before = approved.approval_binding?.snapshot, after = fresh.approval_binding.snapshot;
+  // Malformed input: a proposal without its snapshot is never carried over.
+  if (!before || !after) return false;
+  // A missing file has a snapshot with empty bytes, so a config.toml the plugin install created
+  // compares as empty before it.
+  if (withoutToolkitPluginTables(before.bytes) !== withoutToolkitPluginTables(after.bytes)) return false;
+  if (Boolean(approved.requires_user_confirmation) !== Boolean(fresh.requires_user_confirmation)) return false;
+  const edit = (proposal) => JSON.stringify({
+    runtime: proposal.approval_binding?.runtime,
+    helper_count: proposal.approval_binding?.helper_count,
+    affected_keys: proposal.affected_keys || [],
+    ownership: proposal.ownership || null,
+    repair: proposal.approval_binding?.repair_identity || null,
+    // A removal's proposed bytes are the whole file, so the Toolkit block it takes out is compared by
+    // its ownership, keys and helper count instead.
+    block: proposal.status === 'removal-preview' ? proposal.helper_count ?? null : proposal.approval_binding?.proposal_sha256,
+  });
+  return edit(approved) === edit(fresh);
+}
+
 function previewCodexDelegationRemoval(configPath = codexConfigPath(), options = {}) {
   const runtime = options.runtime || RUNTIMES.UNKNOWN;
   let snapshot;
@@ -403,6 +455,7 @@ async function inspectCodexMultiAgentRuntime(options = {}) {
         timeoutMs: options.timeoutMs,
         closeTimeoutMs: options.closeTimeoutMs,
         forceExitTimeoutMs: options.forceExitTimeoutMs,
+        settleWithoutExit: !options.repairProbe,
       });
       if (!Array.isArray(result?.data)) throw new Error('experimentalFeature/list did not return a feature-row array');
       const relevant = result.data.filter((feature) => feature?.name === 'multi_agent_v2' || feature?.name === 'multi_agent');
@@ -422,7 +475,7 @@ async function inspectCodexMultiAgentRuntime(options = {}) {
         detector: 'Codex app-server experimentalFeature/list',
         multi_agent_v2_enabled: v2 ? v2.enabled : null,
         multi_agent_v1_enabled: v1 ? v1.enabled : null,
-        detail: `${runtime} detected from effective app-server feature state.`,
+        detail: `${runtimeLabel(runtime)} detected from effective app-server feature state.`,
       };
     } catch (error) {
       failures.push(`${command}: ${cleanError(error)}`);
@@ -491,7 +544,7 @@ function configEdits(runtime, helperCount) {
       { keyPath: 'agents.max_depth', value: CODEX_AGENT_MAX_DEPTH, mergeStrategy: 'upsert' },
     ];
   }
-  throw new Error(`Helper capacity cannot be configured for runtime ${runtime}.`);
+  throw new Error(`Helper capacity cannot be configured for runtime ${runtimeLabel(runtime)}.`);
 }
 
 // Applies Codex's own config/batchWrite to a copy of the config in an isolated home and returns the
@@ -511,8 +564,8 @@ async function editWithCodexAppServer(originalBytes, options = {}) {
           method: 'config/batchWrite',
           params: { edits: options.edits || configEdits(options.runtime, options.helperCount) },
         }, {
-          // A fresh empty folder: on Windows a bare `codex` is otherwise looked up in the caller's
-          // working folder first.
+          // Resolve on PATH and unwrap npm shims without a shell; the isolated editor must exit
+          // before its temporary home can be read or removed.
           cwd: root,
           timeoutMs: options.timeoutMs,
           closeTimeoutMs: options.closeTimeoutMs,
@@ -652,7 +705,7 @@ function markToolkitProposal(configBytes, configPath, runtime, helperCount, orig
   const proposed = codexDelegationConfigState(configBytes, configPath, runtime);
   const expectedOwnership = runtime === RUNTIMES.V2 ? 'user-owned-compatible-v2' : 'user-owned-compatible-v1';
   if (proposed.status !== 'configured' || proposed.ownership !== expectedOwnership || proposed.helper_count !== helperCount) {
-    throw new Error(`Official Codex editor proposal must contain exactly the approved unmarked ${runtime} helper capacity before Toolkit markers can be added.`);
+    throw new Error(`Official Codex editor proposal must contain exactly the approved unmarked ${runtimeLabel(runtime)} helper capacity before Toolkit markers can be added.`);
   }
   assertProposalTextDelta(originalBytes, proposed, runtime, helperCount);
   const layout = proposed.layout;
@@ -715,14 +768,14 @@ function removeManagedBlockBytes(state) {
 }
 
 function migrateV2BooleanEnablement(state) {
-  if (state.ownership !== 'user-owned-compatible-v2-enable') throw new Error('No compatible MultiAgentV2 boolean enablement is available for migration.');
+  if (state.ownership !== 'user-owned-compatible-v2-enable') throw new Error('No compatible Codex V2 (multi_agent_v2) boolean enablement is available for migration.');
   const table = state.layout.featuresTables[0];
   const nextTable = state.layout.tables.find((entry) => entry.index > table.index);
   const assignment = state.layout.assignments.find((entry) => entry.index > table.index
     && (!nextTable || entry.index < nextTable.index)
     && entry.key.replace(/\s+/g, '') === 'multi_agent_v2'
     && entry.value.trim() === 'true');
-  if (!assignment) throw new Error('The compatible MultiAgentV2 boolean enablement could not be located exactly.');
+  if (!assignment) throw new Error('The compatible Codex V2 (multi_agent_v2) boolean enablement could not be located exactly.');
   const raw = state.text.slice(assignment.start, assignment.end);
   const eol = raw.endsWith('\r\n') ? '\r\n' : (raw.endsWith('\n') ? '\n' : '');
   const line = eol ? raw.slice(0, -eol.length) : raw;
@@ -902,7 +955,7 @@ async function configureCodexDelegation(configPath = codexConfigPath(), options 
     };
   }
   if (stagedState.status !== 'unconfigured' && !replaceUserOwned) {
-    return { ...initial, status: 'conflicting', changed: false, detail: `Toolkit-owned block removal did not produce an unconfigured ${runtime} proposal base: ${stagedState.detail}` };
+    return { ...initial, status: 'conflicting', changed: false, detail: `Toolkit-owned block removal did not produce an unconfigured ${runtimeLabel(runtime)} proposal base: ${stagedState.detail}` };
   }
   if (approvedProposal) {
     try {
@@ -1054,6 +1107,7 @@ module.exports = {
   inspectCodexMultiAgentRuntime,
   previewCodexDelegation,
   previewCodexDelegationRemoval,
+  sameApprovedProposal,
   cleanupTemporaryEditorDirectory,
   editWithCodexAppServer,
   appServerCandidates,

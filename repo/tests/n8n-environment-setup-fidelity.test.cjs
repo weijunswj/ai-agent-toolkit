@@ -56,7 +56,7 @@ test('n8n local setup retains its canonical runtime references and safety bounda
     assert.doesNotMatch(text, /(?:sk-[A-Za-z0-9_-]{20,}|AIza[0-9A-Za-z_-]{20,})/);
   }
   const skill = read('SKILL.md');
-  const rulesAdapter = fs.readFileSync(path.join(repoRoot, 'skills', 'n8n-safety-router', 'adapters', 'AGENTS.n8n-brief.template.md'), 'utf8');
+  const rulesAdapter = fs.readFileSync(path.join(repoRoot, 'repo', 'contracts', 'agent-rules', 'n8n-safety-router-adapter.md'), 'utf8');
   assert.match(rulesAdapter, /Do not run live n8n, Docker, import\/export, sync, activation, execution, publish\/unpublish, credential, deployment, or production actions without explicit current-turn approval/i);
   assert.match(skill, /Keep tokens, API keys, webhook secrets, tunnel tokens, `.env` values/i);
 });
@@ -78,4 +78,19 @@ test('n8n local setup has no retired pack manifest or project-module output', ()
   walk(skillRoot);
   assert.equal(files.some((relPath) => relPath.endsWith('/pack.json') || relPath === 'pack.json'), false);
   assert.equal(files.some((relPath) => relPath.includes(legacyProjectToken) || relPath.includes(legacyCuratedToken)), false);
+});
+
+test('a failed scheduled n8n backup alerts the owner on both schedules', () => {
+  const readme = read('templates/production-server-backups/README.md');
+  const service = readme.match(/# \/etc\/systemd\/system\/n8n-production-backup\.service\n[\s\S]*?```/);
+  assert.ok(service, 'the systemd service unit is shown');
+  assert.match(service[0], /^OnFailure=n8n-production-backup-failed\.service$/m, 'the backup unit names a failure alert unit');
+  assert.match(readme, /# \/etc\/systemd\/system\/n8n-production-backup-failed\.service/);
+  assert.match(readme, /systemctl start n8n-production-backup-failed\.service/, 'the alert is tested before the timer is trusted');
+  const cron = readme.match(/```cron\n([\s\S]*?)```/);
+  assert.ok(cron, 'the cron example is shown');
+  assert.match(cron[1], /^MAILTO=/m, 'cron mails its output to the owner');
+  assert.match(cron[1], /\|\| echo "n8n production backup FAILED/, 'a failed cron run prints a line so cron mails it');
+  assert.doesNotMatch(cron[1], /%/, 'cron treats % as a newline');
+  assert.match(readme, /the owner reads/i);
 });

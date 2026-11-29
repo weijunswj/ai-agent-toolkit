@@ -6,36 +6,50 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
-const { resolvePathExecutable } = require('./claude-process-launch.cjs');
+const { assertExecutableAvailable, directSpawnParts } = require('./claude-process-launch.cjs');
+const { TOOLKIT_VERSION } = require('./toolkit-version.cjs');
 const { CodexConfigLoadCheck } = require('./codex-config-load-check.cjs');
 const { captureCodexConfigSnapshot } = require('./codex-delegation-backup.cjs');
 const { backupRoot: codexBackupRoot } = require('./codex-delegation-common.cjs');
 
 const TOOLKIT_PLUGIN_NAME = 'ai-agent-toolkit';
 const TOOLKIT_MARKETPLACE_NAME = 'ai-agent-toolkit-local';
-const EXPECTED_TOOLKIT_VERSION = '3.9.1';
+const EXPECTED_TOOLKIT_VERSION = TOOLKIT_VERSION;
 const MARKETPLACE_REL_PATH = '.agents/plugins/marketplace.json';
 const SESSION_START_LAUNCHER_REL_PATH = 'repo/scripts/toolkit-codex-session-start.cjs';
 const SESSION_START_POWERSHELL_REL_PATH = 'repo/scripts/toolkit-codex-session-start.ps1';
 const SESSION_START_RUNTIME_REL_PATH = '.codex-plugin/session-start-runtime.json';
 const HELPER_HOOK_REL_PATH = 'repo/scripts/toolkit-codex-helper-hook.cjs';
 const HELPER_HOOK_POWERSHELL_REL_PATH = 'repo/scripts/toolkit-codex-helper-hook.ps1';
+const CHECKPOINT_HOOK_REL_PATH = 'repo/scripts/toolkit-programme-checkpoint-hook.cjs';
+const CHECKPOINT_HOOK_POWERSHELL_REL_PATH = 'repo/scripts/toolkit-programme-checkpoint-hook.ps1';
+const CHECKPOINT_HOOK_TIMEOUT_SECONDS = 30;
 const SESSION_START_ARGS = ['--hook', '--sync-enabled', '--write', '--sync-source', 'codex-plugin'];
 // Real `codex plugin list --json --available` catalogues exceed spawnSync's 1 MiB default (~3 MiB observed).
 const CODEX_JSON_MAX_OUTPUT_BYTES = 32 * 1024 * 1024;
 const CACHE_FINGERPRINT_PATHS = [
   "repo/contracts/toolkit-local-bridge/version.json",
+  "repo/scripts/toolkit-version.cjs",
   "repo/scripts/toolkit-antigravity-project-skills.cjs",
   "repo/scripts/toolkit-stack-selection.cjs",
   "repo/scripts/toolkit-claude-task-session.cjs",
   "repo/scripts/toolkit-v3-native-helper-adapter.cjs",
+  "repo/scripts/toolkit-v3-native-helper-adapter-claude.cjs",
+  "repo/scripts/toolkit-v3-native-helper-adapter-codex.cjs",
   "repo/scripts/toolkit-v3-helper-guard.cjs",
   "repo/scripts/toolkit-codex-helper-hook.cjs",
   "repo/scripts/toolkit-attribution-guard.cjs",
+  "repo/scripts/toolkit-push-check.cjs",
   "repo/scripts/toolkit-claude-agent-hook.cjs",
   "repo/scripts/toolkit-gate-contract-compiler.cjs",
-  "repo/scripts/toolkit-capability-registry.cjs",
+  "repo/scripts/toolkit-repository-identity.cjs",
+  "repo/scripts/toolkit-user-state.cjs",
+  "repo/scripts/toolkit-governance-proposal.cjs",
   "repo/CONTROLLER.md",
+  "repo/controller/principles.md",
+  "repo/controller/roles-and-routes.md",
+  "repo/controller/gates.md",
+  "repo/controller/evidence-and-finish.md",
   "repo/ARCHITECTURE.md",
   '.codex-plugin/plugin.json',
   '.codex-plugin/hooks/hooks.json',
@@ -48,8 +62,12 @@ const CACHE_FINGERPRINT_PATHS = [
   'repo/scripts/codex-delegation-layout.cjs',
   'repo/scripts/codex-delegation-state.cjs',
   'repo/scripts/setup-toolkit-core.cjs',
+  'repo/scripts/agent-host-markers.cjs',
+  'repo/scripts/setup-core-claude.cjs',
+  'repo/scripts/setup-core-codex.cjs',
   'repo/scripts/setup-toolkit.cjs',
   'repo/scripts/setup-codex-toolkit-plugin.cjs',
+  'repo/scripts/toolkit-codex-install-state.cjs',
   'repo/scripts/repo-ignore-hygiene.cjs',
   'repo/scripts/repo-local-backup.cjs',
   'repo/scripts/toolkit-agent-control.cjs',
@@ -63,12 +81,11 @@ const CACHE_FINGERPRINT_PATHS = [
   'repo/contracts/agent-rules/global-rules.md',
   'repo/contracts/agent-rules/n8n-safety-router-adapter.md',
   'repo/scripts/toolkit-staging-generations.cjs',
-  'repo/tests/toolkit-local-bridge-hook-light.test.cjs'
+  'repo/tests/toolkit-local-bridge-hook-light.test.cjs',
+  'repo/scripts/toolkit-programme-checkpoint-hook.cjs',
+  'repo/scripts/toolkit-programme-checkpoint-hook.ps1',
 ];
 const CACHE_FINGERPRINT_DIRS = [
-  "repo/contracts/control-plane-kernel",
-  "repo/contracts/repository-capability-registry",
-  "repo/scripts/toolkit-control-plane",
   "repo/contracts/controller-kernel",
   '.codex-plugin/assets',
   'skills'
@@ -128,12 +145,16 @@ function sourceHelperHookCommand() {
 // quotes and the script runs through -File, so the same text works in cmd.exe and PowerShell and neither
 // shell looks for node or powershell in the opened folder. Codex replaces ${PLUGIN_ROOT} before the shell
 // sees the command. A PowerShell path with spaces or quotes cannot be written this way, so setup stops.
+// Codex runs the command in the session shell, usually as `<PowerShell> -Command "<command>"`, and that
+// form turns any non-zero exit of the last program into 1 (PowerShell issue 13501). Codex blocks only on
+// exit 2, so the trailing `; exit $LASTEXITCODE` hands the launcher's own exit code back; under cmd.exe
+// the same words reach the launcher as unused script arguments, and cmd.exe already keeps the code.
 function windowsHookCommand(scriptRelPath, powershellPath = defaultWindowsPowerShellPath()) {
   const value = String(powershellPath);
   if (!path.win32.isAbsolute(value) || /[\s"'&|<>^%]/.test(value)) {
     throw new Error(`Toolkit can only write a Windows hook command for a PowerShell path without spaces or special characters: ${value}`);
   }
-  return `${value} -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "\${PLUGIN_ROOT}/${scriptRelPath}"`;
+  return `${value} -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "\${PLUGIN_ROOT}/${scriptRelPath}" ; exit $LASTEXITCODE`;
 }
 
 function windowsSessionStartCommand(powershellPath = defaultWindowsPowerShellPath()) {
@@ -144,12 +165,31 @@ function windowsHelperHookCommand(powershellPath = defaultWindowsPowerShellPath(
   return windowsHookCommand(HELPER_HOOK_POWERSHELL_REL_PATH, powershellPath);
 }
 
-// The installed copy keeps the portable command and adds commandWindows to both Toolkit hooks.
+function sourceCheckpointHookCommand() {
+  return `node "\${PLUGIN_ROOT}/${CHECKPOINT_HOOK_REL_PATH}"`;
+}
+
+function windowsCheckpointHookCommand(powershellPath = defaultWindowsPowerShellPath()) {
+  return windowsHookCommand(CHECKPOINT_HOOK_POWERSHELL_REL_PATH, powershellPath);
+}
+
+// The installed copy keeps the portable command and adds commandWindows to every Toolkit hook. The
+// governance question (UserPromptSubmit) runs the helper hook script, so it shares its launcher.
 function renderInstalledWindowsHooks(hooks, powershellPath) {
   const rendered = structuredClone(hooks);
   rendered.hooks.SessionStart[0].hooks[0].commandWindows = windowsSessionStartCommand(powershellPath);
-  rendered.hooks.PreToolUse[0].hooks[0].commandWindows = windowsHelperHookCommand(powershellPath);
+  for (const hook of helperScriptHooks(rendered)) hook.commandWindows = windowsHelperHookCommand(powershellPath);
+  if (rendered.hooks.Stop?.[0]?.hooks?.[0]) rendered.hooks.Stop[0].hooks[0].commandWindows = windowsCheckpointHookCommand(powershellPath);
+  // The after-tool programme refresh mark runs the same script as the turn-end hook, so it shares its launcher.
+  if (rendered.hooks.PostToolUse?.[0]?.hooks?.[0]) rendered.hooks.PostToolUse[0].hooks[0].commandWindows = windowsCheckpointHookCommand(powershellPath);
   return rendered;
+}
+
+// Every hook entry that runs the helper hook script: the helper PreToolUse group, the governance
+// PreToolUse group and the UserPromptSubmit governance question.
+function helperScriptHooks(hooks) {
+  const groups = [...(hooks?.hooks?.PreToolUse || []), ...(hooks?.hooks?.UserPromptSubmit || [])];
+  return groups.flatMap(group => group?.hooks || []).filter(hook => hook?.command === sourceHelperHookCommand());
 }
 
 // The source shape of the installed hooks: the same file with every commandWindows removed.
@@ -301,20 +341,50 @@ function verifySessionStartHook(hooksPath, options = {}) {
   if (/toolkit-local-bridge\.cjs/.test(command)) errors.push('SessionStart command must not call toolkit-local-bridge.cjs directly');
   const helperHook = hooks?.hooks?.PreToolUse?.[0]?.hooks?.[0];
   if (helperHook?.command !== sourceHelperHookCommand()) errors.push('PreToolUse helper hook must use the exact portable Toolkit command');
+  const promptHook = hooks?.hooks?.UserPromptSubmit?.[0]?.hooks?.[0];
+  if (promptHook?.command !== sourceHelperHookCommand()) errors.push('UserPromptSubmit governance hook must use the exact portable Toolkit command');
+  const governanceHook = hooks?.hooks?.PreToolUse?.[1]?.hooks?.[0];
+  if (governanceHook?.command !== sourceHelperHookCommand()) errors.push('PreToolUse governance hook must use the exact portable Toolkit command');
+  // The turn-end checkpoint hook: one command, never blocking, with a timeout above its own 20-second deadline.
+  const stop = hooks?.hooks?.Stop;
+  const checkpointHook = stop?.[0]?.hooks?.[0];
+  if (!Array.isArray(stop) || stop.length !== 1 || stop[0]?.hooks?.length !== 1 || checkpointHook?.type !== 'command') {
+    errors.push('Stop must include exactly one checkpoint command hook');
+  } else {
+    if (checkpointHook.command !== sourceCheckpointHookCommand()) errors.push('Stop checkpoint hook must use the exact portable Toolkit command');
+    if (checkpointHook.timeout !== CHECKPOINT_HOOK_TIMEOUT_SECONDS) errors.push(`Stop checkpoint hook timeout must be ${CHECKPOINT_HOOK_TIMEOUT_SECONDS} seconds`);
+    if (stop[0].matcher !== undefined) errors.push('Stop checkpoint hook takes no matcher');
+  }
+  // The after-tool hook only marks a GitHub write for the turn-end programme refresh.
+  const postToolUse = hooks?.hooks?.PostToolUse;
+  const markHook = postToolUse?.[0]?.hooks?.[0];
+  if (!Array.isArray(postToolUse) || postToolUse.length !== 1 || postToolUse[0]?.hooks?.length !== 1 || markHook?.type !== 'command') {
+    errors.push('PostToolUse must include exactly one programme refresh command hook');
+  } else if (markHook.command !== sourceCheckpointHookCommand()) {
+    errors.push('PostToolUse programme refresh hook must use the exact portable Toolkit command');
+  }
   const sessionWindows = sessionStart[0]?.hooks?.[0]?.commandWindows;
   const helperWindows = helperHook?.commandWindows;
+  const otherWindows = [promptHook?.commandWindows, governanceHook?.commandWindows];
+  const checkpointWindows = checkpointHook?.commandWindows;
+  const markWindows = markHook?.commandWindows;
   if (options.windows) {
     let expectedSession = '';
     let expectedHelper = '';
+    let expectedCheckpoint = '';
     try {
       expectedSession = windowsSessionStartCommand(options.powershellPath);
       expectedHelper = windowsHelperHookCommand(options.powershellPath);
+      expectedCheckpoint = windowsCheckpointHookCommand(options.powershellPath);
     } catch (error) {
       errors.push(error.message);
     }
     if (sessionWindows !== expectedSession) errors.push('SessionStart commandWindows must use the exact installed Windows launcher shape');
     if (helperWindows !== expectedHelper) errors.push('PreToolUse helper hook commandWindows must use the exact installed Windows launcher shape');
-  } else if (sessionWindows !== undefined || helperWindows !== undefined) {
+    if (otherWindows.some(value => value !== expectedHelper)) errors.push('governance hook commandWindows must use the exact installed Windows launcher shape');
+    if (checkpointWindows !== expectedCheckpoint) errors.push('Stop checkpoint hook commandWindows must use the exact installed Windows launcher shape');
+    if (markWindows !== expectedCheckpoint) errors.push('PostToolUse programme refresh hook commandWindows must use the exact installed Windows launcher shape');
+  } else if (sessionWindows !== undefined || helperWindows !== undefined || checkpointWindows !== undefined || markWindows !== undefined || otherWindows.some(value => value !== undefined)) {
     errors.push('the source hooks must not carry commandWindows; setup adds it to the installed copy only');
   }
   return errors;
@@ -633,11 +703,30 @@ function verifyLocalMarketplaceConfig(configText, repoRoot) {
   return { sourcePath, errors };
 }
 
-function detectHookTrustStatus() {
-  return {
-    status: 'verification-unavailable',
-    message: 'Hook trust verification is unavailable from supported non-interactive Codex inspection. Open `/hooks` in Codex, review and trust the current Toolkit `SessionStart` hook. Until it is trusted, Codex skips the hook.'
-  };
+// The hook events the user must trust in Codex `/hooks`, read from the plugin's own hooks file so the
+// list cannot drift from what setup installs. Codex records trust per hook and skips an untrusted one.
+const FALLBACK_HOOK_EVENTS = Object.freeze(['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop']);
+function trustedHookEvents(pluginRoot = repoRootFromScript()) {
+  try {
+    const events = Object.keys(readJson(path.join(pluginRoot, '.codex-plugin', 'hooks', 'hooks.json')).hooks || {});
+    return events.length ? events : [...FALLBACK_HOOK_EVENTS];
+  } catch {
+    return [...FALLBACK_HOOK_EVENTS];
+  }
+}
+function hookTrustList(pluginRoot) {
+  const names = trustedHookEvents(pluginRoot).map(name => `\`${name}\``);
+  return names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names.join('');
+}
+
+// Each Toolkit hook's on/off and review state, read from config.toml `[hooks.state]` against the
+// installed cache's hooks file. Read only: Toolkit never edits `hooks.state`.
+function detectHookTrustStatus(codexHome, cacheRoot) {
+  // Required here: the reader requires this file for its TOML helpers.
+  const { readToolkitHookStates, describeHookStates } = require('./toolkit-codex-install-state.cjs');
+  let configText = null;
+  try { configText = readConfigSnapshot(codexHome).text; } catch { configText = null; }
+  return describeHookStates(readToolkitHookStates(configText, cacheRoot));
 }
 
 function verifyInstalledCache(codexHome, expectedVersion = EXPECTED_TOOLKIT_VERSION, options = {}) {
@@ -729,7 +818,8 @@ function evaluateConfigCacheFallback(options = {}) {
     errors,
     verificationMethod: 'config-cache-fallback',
     hookTrustStatus: hookTrust.status,
-    hookTrustMessage: hookTrust.message
+    hookTrustMessage: hookTrust.message,
+    hookExecutionStatus: hookTrust.execution
   };
 }
 
@@ -756,6 +846,7 @@ function evaluateCodexToolkitPluginState(pluginList, options = {}) {
       verificationMethod: 'codex-cli-list',
       hookTrustStatus: hookTrust.status,
       hookTrustMessage: hookTrust.message,
+      hookExecutionStatus: hookTrust.execution,
       refusesDowngrade
     };
   }
@@ -785,6 +876,7 @@ function evaluateCodexToolkitPluginState(pluginList, options = {}) {
     verificationMethod: 'codex-cli-list',
     hookTrustStatus: hookTrust.status,
     hookTrustMessage: hookTrust.message,
+    hookExecutionStatus: hookTrust.execution,
     refusesDowngrade
   };
 }
@@ -842,11 +934,7 @@ function pluginAddPollMs() {
 }
 
 function codexSpawnParts(command, args) {
-  const isNodeScript = /\.(?:cjs|mjs|js)$/i.test(command);
-  return {
-    command: isNodeScript ? process.execPath : command,
-    args: isNodeScript ? [command, ...args] : args
-  };
+  return directSpawnParts(command, args, { label: 'Codex CLI', searchPastRefused: true });
 }
 
 function spawnCodex(command, args, options = {}) {
@@ -872,17 +960,21 @@ function commandCandidates(explicitCommand) {
   if (process.env.CODEX_TOOLKIT_CODEX_CLI) candidates.push(process.env.CODEX_TOOLKIT_CODEX_CLI);
   if (process.env.CODEX_CLI_PATH) candidates.push(process.env.CODEX_CLI_PATH);
   candidates.push(windowsAliasCliCandidate());
-  try { candidates.push(resolvePathExecutable('codex', { label: 'Codex CLI' })); } catch {}
+  try { candidates.push(process.platform === 'win32' ? assertExecutableAvailable('codex', { label: 'Codex CLI', searchPastRefused: true }) : 'codex'); } catch {}
   return [...new Set(candidates.filter(Boolean))];
 }
 
 function resolveCodexCommand(explicitCommand) {
   const failures = [];
   for (const command of commandCandidates(explicitCommand)) {
-    const result = spawnCodex(command, ['plugin', '--help'], {
-      encoding: 'utf8',
-      timeout: 10000
-    });
+    let parts;
+    try {
+      parts = codexSpawnParts(command, ['plugin', '--help']);
+    } catch (error) {
+      failures.push(formatWindowsAliasFailure(command, error.message));
+      continue;
+    }
+    const result = spawnSync(parts.command, parts.args, { encoding: 'utf8', timeout: 10000, windowsHide: true });
     if (result.status === 0 && /Manage Codex plugins/.test(`${result.stdout}${result.stderr}`)) {
       return { command, failures };
     }
@@ -1097,6 +1189,27 @@ function listToolkitCacheTree(base) {
   return entries.sort();
 }
 
+// Codex's own hook approval records for the Toolkit plugin's hooks: one
+// `[hooks.state."ai-agent-toolkit@ai-agent-toolkit-local:<hooks file>:<event>:<group>:<hook>"]` table
+// each. `codex plugin remove` leaves them behind. Returns their keys and the text without them; a
+// table runs from its header to the line before the next table header.
+const TOOLKIT_HOOK_STATE_HEADER = /^\s*\[\s*hooks\.state\.(["'])(ai-agent-toolkit@ai-agent-toolkit-local:[^"'\]]*)\1\s*\]\s*(?:#.*)?$/;
+function toolkitHookStateTables(configText) {
+  const keys = [];
+  const kept = [];
+  let skipping = false;
+  for (const line of String(configText || '').split(/(?<=\n)/)) {
+    const header = /^\s*\[/.test(line);
+    if (header) {
+      const match = line.replace(/\r?\n$/, '').match(TOOLKIT_HOOK_STATE_HEADER);
+      skipping = Boolean(match);
+      if (match) { keys.push(match[2]); continue; }
+    }
+    if (!skipping) kept.push(line);
+  }
+  return { keys, text: kept.join('') };
+}
+
 // Toolkit state proving that a Codex home already held an install: config naming the Toolkit
 // marketplace or plugin (enabled or disabled), an installed Toolkit entry in the native list, or
 // anything under the Toolkit marketplace cache. The native list hides a plugin whose marketplace is
@@ -1108,7 +1221,9 @@ function inspectResidualToolkitState(codexHome, pluginList = null) {
   const pluginConfig = inspectConfiguredPluginState(configText, pluginId());
   if (pluginConfig.status === 'enabled' || pluginConfig.status === 'disabled') {
     evidence.push(`Codex config still has [plugins."${pluginId()}"] (${pluginConfig.status})`);
-  } else if (configText.includes(TOOLKIT_MARKETPLACE_NAME)) {
+  // Codex's leftover hook approval records name the marketplace but say nothing about where it came
+  // from, so they are not install evidence; a fresh install reuses or replaces them.
+  } else if (toolkitHookStateTables(configText).text.includes(TOOLKIT_MARKETPLACE_NAME)) {
     evidence.push(`Codex config still names ${TOOLKIT_MARKETPLACE_NAME}`);
   }
   if (findInstalledEntry(pluginList)) evidence.push(`codex plugin list still reports ${pluginId()} as installed`);
@@ -1707,7 +1822,7 @@ async function main(argv = process.argv.slice(2), dependencies = {}) {
 
   const hookTrustStatus = pluginChanged ? 'pending-review' : state.hookTrustStatus;
   const hookTrustMessage = pluginChanged
-    ? 'The exact current Toolkit `SessionStart` hook changed and is pending review. Open `/hooks` in Codex; the exact current Toolkit `SessionStart` hook must be reviewed and trusted. Codex skips the hook until it is trusted.'
+    ? `The exact current Toolkit hooks changed and are pending review. Open \`/hooks\` in Codex and review and trust the current Toolkit hooks (${hookTrustList(options.repoRoot)}). Codex skips each hook until it is trusted.`
     : state.hookTrustMessage;
   const reportedState = { ...state, hookTrustStatus, hookTrustMessage };
   const summary = {
@@ -1721,7 +1836,7 @@ async function main(argv = process.argv.slice(2), dependencies = {}) {
     verification_method: state.verificationMethod,
     hook_trust_status: hookTrustStatus,
     hook_trust_message: hookTrustMessage,
-    hook_execution_status: pluginChanged ? 'skipped until the current hook is reviewed and trusted' : 'verification unavailable; open `/hooks` in Codex',
+    hook_execution_status: pluginChanged ? 'skipped until the current hook is reviewed and trusted' : state.hookExecutionStatus,
     marketplace_transition: transition,
     install_path: codexToolkitInstallCommands(options.repoRoot),
     next_steps: nextStepsForState(reportedState, options),
@@ -1742,21 +1857,6 @@ async function main(argv = process.argv.slice(2), dependencies = {}) {
   return 0;
 }
 
-if (require.main === module) {
-  main().then((code) => {
-    process.exitCode = code;
-  }, (error) => {
-    // The orchestrator withholds helper stderr; this one structured line carries only the reason
-    // code and the user's own current marketplace path, so setup can say what to do next.
-    if (error.code === 'MARKETPLACE_REBIND_REQUIRED' && process.argv.includes('--json')) {
-      console.log(JSON.stringify({ ok: false, reason_code: 'marketplace-rebind-required', current_source: error.currentSource }));
-    }
-    console.error(`FAIL: ${error.message}`);
-    process.exitCode = 1;
-  });
-}
-
-
 module.exports = {
   TOOLKIT_PLUGIN_NAME,
   TOOLKIT_MARKETPLACE_NAME,
@@ -1768,8 +1868,19 @@ module.exports = {
   SESSION_START_LAUNCHER_REL_PATH,
   SESSION_START_POWERSHELL_REL_PATH,
   SESSION_START_RUNTIME_REL_PATH,
+  CodexSetupJournal,
   codexToolkitInstallCommands,
+  compareSemver,
+  comparablePath,
+  defaultCodexHome,
   defaultWindowsPowerShellPath,
+  findTomlSection,
+  inspectConfiguredPluginState,
+  inspectResidualToolkitState,
+  toolkitHookStateTables,
+  localMarketplaceSection,
+  parseTomlSectionValues,
+  pluginId,
   evaluateCodexToolkitPluginState,
   evaluateMarketplaceBinding,
   findInstalledPluginEntries,
@@ -1790,7 +1901,27 @@ module.exports = {
   renderInstalledWindowsHooks,
   sourceHelperHookCommand,
   HELPER_HOOK_POWERSHELL_REL_PATH,
+  CHECKPOINT_HOOK_REL_PATH,
+  CHECKPOINT_HOOK_POWERSHELL_REL_PATH,
+  CHECKPOINT_HOOK_TIMEOUT_SECONDS,
+  sourceCheckpointHookCommand,
+  windowsCheckpointHookCommand,
   formatWindowsAliasFailure,
   isWindowsAppsAliasAccessDenied,
   main
 };
+
+// After the exports: the hook-state reader requires this file back for its TOML helpers.
+if (require.main === module) {
+  main().then((code) => {
+    process.exitCode = code;
+  }, (error) => {
+    // The orchestrator withholds helper stderr; this one structured line carries only the reason
+    // code and the user's own current marketplace path, so setup can say what to do next.
+    if (error.code === 'MARKETPLACE_REBIND_REQUIRED' && process.argv.includes('--json')) {
+      console.log(JSON.stringify({ ok: false, reason_code: 'marketplace-rebind-required', current_source: error.currentSource }));
+    }
+    console.error(`FAIL: ${error.message}`);
+    process.exitCode = 1;
+  });
+}

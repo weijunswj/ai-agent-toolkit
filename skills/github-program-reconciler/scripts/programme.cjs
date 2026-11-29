@@ -6,63 +6,212 @@
 //
 // Anyone may read:
 //   reconcile [--issue <n>] [--parent-file <file>]   dry run
-//   show [--parent | --issue <n>] [--include-private]
+//   show [--parent | --issue <n>] [--include-private]; show --session <id> alone shows that session's local binding
 //   init-parent --catalogue <file>                     validate a catalogue
+//   inventory [--deadline-ms <n>]                      classify every open issue (read-only)
+//   attention [--refresh] [--deadline-ms <n>]          the parent's attention findings; --refresh first runs
+//                                                      the refresh pass below
+//   trace <n>                                          the decision records on issue n (and on the parent)
 //
-// Only the appointed controller writes. Every write needs --controller and
-// --session <id>, and every write except creating the parent and a deliberate parent takeover also
-// needs that session to hold the parent document:
+// Any session, executors included, may write a task's handover file in the private store (evidence,
+// not programme state; programme-handover.cjs):
+//   handover --issue <n> [--gate <gate>] [--plan <url>] [--evidence <url>]... [--note <text>] [--apply]
+//
+// Any session in a governed checkout, executors included, may bring the pages up to date:
+//   refresh [--scheduled [--budget-ms <n>]]            the full reconcile --apply pass with the inventory,
+//                                                      written under the parent's current holder; it takes
+//                                                      no decision input. Ten minutes after a write; the
+//                                                      hourly sweep passes --scheduled for up to 50
+//
+// An executor session the controller assigned writes only its own checkpoint journal:
+//   bind --issue <n> --assignment <id> --session <id> [--model <m> --effort <e> [--route-read-back]]
+//   checkpoint --session <id> [--message-file <file>]  (the turn-end hook runs the same step)
+//
+// Only the appointed controller writes programme state. Every write below needs --controller and
+// --session <id>, and every write except creating the parent and a takeover also
+// needs that session to hold the parent document (a lane controller may assign and interrupt the one
+// child the catalogue delegates to its prefix):
 //   reconcile --apply [--issue <n>]
 //   init-parent --catalogue <file> --apply
 //   update-parent --patch <file>
-//   claim (--parent | --issue <n>) [--role G0|G1|G2] [--model <m> --effort <e> [--route-read-back]] [--takeover]
+//   takeover --session <new name> --surface <text> --next <text> [--owner-stop <the owner's words>] [--session-copy <folder>] [--apply]
+//                                                      without --apply, a dry run anyone may make: the facts, the stop
+//                                                      proof and the record it would post; with it, the record, then the
+//                                                      claim, both read back. Only this moves a parent's epoch
+//   claim --issue <n> --lane [--takeover]
+//   assign --issue <n> --role G0|G1|G2 --assignment <id> [--supersede --reason <text>]
+//   reopen --issue <n> --reason <text> [--assignment <new id>]
+//   interrupt --issue <n> --reason <text>
 //   update --issue <n> --patch <file>
-//   return --issue <n> (--submit <return-id> | --consume <return-id> --verdict ACCEPT|REOPEN)
+//   return --issue <n> (--record <return-id> --assignment <id> [--at-head <sha>] | --consume <return-id> --verdict ACCEPT|REOPEN|WAITING_OWNER)
+//   ack --finding <id> --next <step> [--due <time>]   acknowledge an attention finding: the step you will take and when
+//                                                      (24 hours ahead unless given, at most 72); past due it is new again and
+//                                                      waiting on the owner; never a work-queue one
+//   dispose --finding <id> --reason <text>             dispose of one; the reason stays in the private part
+//   mark-archive --issue <n> (--before <line> | --remove <link line> [--remove <link line> ...])
+//                                                      the parent or an open task page: put one `## Archive`
+//                                                      line above that line, or remove link lines nothing
+//                                                      uses, after saving a copy of the page; the next
+//                                                      complete sweep moves the marked notes
+//   done-when-rows [--issue <n>] --apply                turn the plain or numbered DONE WHEN rows of the
+//                                                      open task pages (or the one named) into unticked
+//                                                      checkboxes; without --apply, a dry run anyone may
+//                                                      make, listing those pages and the ones with no rows
+//
+// A controller that cannot run commands itself hands a session a holder order: the exact writes
+// above (never claim, takeover, init-parent or migrate-state), for the parent at its current epoch,
+// until a near expiry. That session runs only those writes, as the holder, and the parent's private
+// part logs the order, its digest and each write's outcome:
+//   run-order --order <file> --session <this session's own id> [--dry-run]
+//
+// Moving the documents to the public state branch (once per repository, before the binding gains
+// `state`): anyone may run the dry run; the apply is the controller's and asks for the owner's fresh Enter
+// in a terminal, in that run:
+//   migrate-state --dry-run                            print the public documents, sidecars and digests
+//   migrate-state --apply --plan-digest <digest>       create the branch from the dry run it names
+//
+// takeover, claim, assign, return --consume and an update that sets DONE or RETIRED first print the parent's
+// stored attention line (to standard error; in the JSON result as `attention`). They never refuse on it.
 //
 // The record prefix is the binding's writer prefix unless --prefix is given. --json prints JSON.
 
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const { spawnSync } = require('node:child_process');
 const state = require('./programme-state.cjs');
+const checkpoint = require('./programme-checkpoint.cjs');
+const attentionCache = require('./programme-attention-cache.cjs');
+const { SweepNotes, replaceOwnedNote } = require('./programme-sweep-notes.cjs');
+const { SweepRequests, passCap } = require('./programme-sweep.cjs');
+const { SweepLease, RELEASE_TRIES } = require('./programme-sweep-lease.cjs');
+// Issues changed up to this long before the predecessor started (by GitHub's clock) are read again.
+const SWEEP_OVERLAP_MS = 5 * 60 * 1000;
+const { ReadCache } = require('./programme-read-cache.cjs');
+const holderOrder = require('./programme-holder-order.cjs');
+const { OrderQueue } = require('./programme-order-queue.cjs');
+const takeoverRun = require('./programme-takeover.cjs');
+const { takeLock, lockState, lockMinutes, LOCK_STALE_MS, LOCK_ABANDONED_MS } = require('./programme-lock.cjs');
 
 const { ProgrammeError } = state;
 const VERSION_FILE = path.resolve(__dirname, '..', '..', '..', 'repo', 'contracts', 'toolkit-local-bridge', 'version.json');
-const COMMANDS = ['reconcile', 'show', 'init-parent', 'update-parent', 'claim', 'update', 'return'];
-const FLAGS = new Set(['--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller']);
-const VALUES = new Set(['--issue', '--parent-file', '--catalogue', '--patch', '--role', '--model', '--effort', '--submit', '--consume', '--verdict', '--session', '--prefix', '--repo-root']);
+const COMMANDS = ['reconcile', 'refresh', 'show', 'init-parent', 'update-parent', 'takeover', 'claim', 'assign', 'reopen', 'interrupt', 'update', 'return', 'bind', 'checkpoint',
+  'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows'];
+const FLAGS = new Set(['--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--replace', '--queue']);
+const VALUES = new Set(['--budget-ms', '--issue', '--parent-file', '--catalogue', '--patch', '--role', '--model', '--effort', '--record', '--consume', '--verdict', '--session',
+  '--prefix', '--repo-root', '--assignment', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session']);
+const EXECUTOR_COMMANDS = ['bind', 'checkpoint'];
+const LANE_COMMANDS = ['assign', 'interrupt'];
+
+const usage = message => new ProgrammeError('USAGE', message);
 
 function parseArgs(argv) {
   const [command, ...rest] = argv;
-  if (!COMMANDS.includes(command)) throw new ProgrammeError('USAGE', `Usage: programme.cjs <${COMMANDS.join('|')}> [options]`);
+  if (!COMMANDS.includes(command)) throw usage(`Usage: programme.cjs <${[...COMMANDS, 'trace', 'handover'].join('|')}> [options]`);
   const args = { command };
   for (let index = 0; index < rest.length; index += 1) {
     const flag = rest[index];
     if (FLAGS.has(flag)) { args[flag.slice(2)] = true; continue; }
-    if (!VALUES.has(flag)) throw new ProgrammeError('USAGE', `Unknown option: ${flag}`);
+    if (!VALUES.has(flag)) throw usage(`Unknown option: ${flag}`);
     const value = rest[index + 1];
-    if (value === undefined || value === '' || value.startsWith('--')) throw new ProgrammeError('USAGE', `${flag} needs a value`);
-    args[flag.slice(2)] = value;
+    if (value === undefined || value.trim() === '' || value.startsWith('--')) throw usage(`${flag} needs a value`);
+    const key = flag.slice(2);
+    // --remove may name several link lines, one per flag; any other value given twice is refused,
+    // never silently replaced by the last one.
+    if (flag === '--remove') args.remove = [...(args.remove || []), value];
+    else if (args[key] !== undefined) throw usage(`${flag} was given more than once; give it once.`);
+    else args[key] = value;
     index += 1;
   }
   if (args.issue !== undefined) {
     args.issue = /^\d+$/.test(args.issue) ? Number(args.issue) : NaN;
-    if (!Number.isSafeInteger(args.issue) || args.issue < 1) throw new ProgrammeError('USAGE', '--issue must be an issue number (1 or more).');
+    if (!Number.isSafeInteger(args.issue) || args.issue < 1) throw usage('--issue must be an issue number (1 or more).');
   }
+  if (command === 'refresh') {
+    const extra = Object.keys(args).filter(key => !['command', 'json', 'repo-root', 'scheduled', 'budget-ms'].includes(key));
+    if (extra.length) throw usage(`refresh takes no options but --json, --repo-root, --scheduled and --budget-ms: it always runs the full pass as the parent's current holder (got --${extra[0]}).`);
+    if (args['budget-ms'] !== undefined) {
+      if (!args.scheduled) throw usage('--budget-ms goes with refresh --scheduled.');
+      args['budget-ms'] = /^\d+$/.test(args['budget-ms']) ? Number(args['budget-ms']) : NaN;
+      if (!Number.isSafeInteger(args['budget-ms'])) throw usage('--budget-ms must be a whole number of milliseconds.');
+    }
+  }
+  if (args['deadline-ms'] !== undefined) {
+    args['deadline-ms'] = /^\d+$/.test(args['deadline-ms']) ? Number(args['deadline-ms']) : NaN;
+    if (!Number.isSafeInteger(args['deadline-ms']) || args['deadline-ms'] < 1000) throw usage('--deadline-ms must be a whole number of milliseconds, 1000 or more.');
+  }
+  for (const [name, allowed] of [['inventory', ['json', 'repo-root', 'deadline-ms']], ['attention', ['json', 'repo-root', 'refresh', 'deadline-ms']]]) {
+    const extra = command === name ? Object.keys(args).filter(key => key !== 'command' && !allowed.includes(key)) : [];
+    if (extra.length) throw usage(`${name} takes only ${allowed.map(key => `--${key}`).join(', ')} (got --${extra[0]}).`);
+  }
+  if (command === 'attention' && args['deadline-ms'] !== undefined && !args.refresh) throw usage('--deadline-ms goes with attention --refresh.');
+  if (command === 'run-order') {
+    const extra = Object.keys(args).filter(key => !['command', 'order', 'session', 'dry-run', 'json', 'repo-root'].includes(key));
+    if (extra.length) throw usage(`run-order takes only --order, --session, --dry-run, --json and --repo-root (got --${extra[0]}): the order names every write and runs it as the parent's holder.`);
+    if (!args.order || !args.session) throw usage('run-order needs --order <file> and --session <this session\'s own id>.');
+  } else if (args.order !== undefined) throw usage('--order goes with run-order.');
+  if (EXECUTOR_COMMANDS.includes(command) && args.controller) throw usage(`${command} is an executor command; the controller does not bind or checkpoint.`);
   if (isWrite(args) && !args.controller) {
-    throw new ProgrammeError('USAGE', 'Only the appointed controller writes programme state. Other sessions run reconcile (a dry run) or show and report to the controller.');
+    throw usage('Only the appointed controller writes programme state. Other sessions run reconcile (a dry run) or show and report to the controller; an executor the controller assigned records its work only in its own checkpoint journal (bind, then its turn-end hook).');
   }
+  const needs = (condition, message) => { if (!condition) throw usage(message); };
+  if (command === 'closing-comment') {
+    needs(Boolean(args.pr) !== (args.issue !== undefined), 'closing-comment needs exactly one of --pr N or --issue N.');
+    needs(args['body-file'], 'closing-comment needs --body-file F.');
+    needs(args.pr === undefined || /^[1-9][0-9]*$/.test(args.pr) && Number.isSafeInteger(Number(args.pr)), '--pr must be a positive PR number.');
+    needs(!Object.keys(args).some(key=>!['command','pr','issue','body-file','dry-run','force-another','json','repo-root'].includes(key)), 'Unsupported closing-comment option.');
+  } else needs(args.pr === undefined && args['body-file'] === undefined && !args['force-another'], 'Closing comment options belong only to closing-comment.');
+  if (command === 'show') needs(!(args.parent && args.issue !== undefined), 'show takes --parent or --issue <n>, not both.');
+  needs(!args.queue || (command === 'show' && args.issue === undefined && !args['include-private'] && !args.session), 'show --queue lists the queue of the parent and takes only --parent, --json and --repo-root.');
   if (command === 'claim') {
-    if (Boolean(args.parent) === (args.issue !== undefined)) throw new ProgrammeError('USAGE', 'claim needs --issue <n> or --parent.');
-    if (args.parent && args.role !== undefined) throw new ProgrammeError('USAGE', '--role cannot be used with --parent.');
+    needs(args.role === undefined, 'Gates are not claimed: the controller runs assign --issue <n> --role <gate> --assignment <id>.');
+    needs(!args.parent && args.issue !== undefined && args.lane, 'claim needs --issue <n> --lane: it takes one task for a lane controller. Controller: take the parent with takeover, and assign gates with assign.');
+  } else needs(!args.takeover && !args.lane, '--takeover and --lane go with claim --issue <n> --lane.');
+  if (command === 'takeover') {
+    const extra = Object.keys(args).filter(key => !['command', 'session', 'prefix', 'controller', 'surface', 'next', 'owner-stop', 'session-copy', 'apply', 'json', 'repo-root'].includes(key));
+    needs(!extra.length, `takeover takes only --session, --prefix, --controller, --surface, --next, --owner-stop, --session-copy, --apply, --json and --repo-root (got --${extra[0]}).`);
+  } else needs(args.surface === undefined && args['owner-stop'] === undefined && args['session-copy'] === undefined, '--surface, --owner-stop and --session-copy go with takeover.');
+  if (command === 'assign') {
+    needs(args.issue !== undefined && args.role && args.assignment, 'assign needs --issue <n>, --role G0|G1|G2 and --assignment <id>.');
+    needs(!args.reason || args.supersede, '--reason goes with --supersede on assign.');
   }
+  if (command === 'gate-session') {
+    needs(args.issue !== undefined && args.assignment && (Boolean(args.host) !== Boolean(args.closed)), 'gate-session needs --issue <n>, --assignment <id> and either --host <host> [--host-session <id>] (after the launch) or --closed (after the close).');
+  } else needs(!args.closed && !args.replace && args.host === undefined && args['host-session'] === undefined, '--host, --host-session, --closed and --replace go with gate-session.');
+  if (command === 'reopen' || command === 'interrupt') needs(args.issue !== undefined && args.reason, `${command} needs --issue <n> and --reason <text>.`);
+  if (command === 'return') {
+    needs(args.issue !== undefined && Boolean(args.record) !== Boolean(args.consume), 'return needs --issue <n> and either --record <id> --assignment <id> or --consume <id> --verdict ACCEPT|REOPEN|WAITING_OWNER.');
+    needs(!args.record || args.assignment, 'return --record needs --assignment <id>.');
+    needs(!args.consume || args.verdict, 'return --consume needs --verdict ACCEPT|REOPEN|WAITING_OWNER.');
+    needs(!args.reason || args.consume, '--reason goes with return --consume (the owner\'s answer to a return consumed WAITING_OWNER needs one).');
+  }
+  if (command === 'bind') {
+    needs(args.issue !== undefined && args.assignment && args.session, 'bind needs --issue <n>, --assignment <id> and --session <this session\'s own id>.');
+    needs(!args['route-read-back'] || (args.model && args.effort), '--route-read-back needs --model and --effort.');
+  }
+  if (command === 'checkpoint') needs(args.session, 'checkpoint needs --session <this session\'s own id>.');
+  if (command === 'ack') needs(args.finding && args.next && !args.reason, 'ack needs --finding <id> and --next <the step you will take> (and no --reason; dispose takes one); --due <time> is optional.');
+  needs(command === 'ack' || (args.due === undefined && (args.next === undefined || command === 'takeover')), '--next and --due go with ack (--next with takeover too).');
+  if (command === 'dispose') needs(args.finding && args.reason, 'dispose needs --finding <id> and --reason <text>.');
+  if (command === 'migrate-state') {
+    needs(Boolean(args['dry-run']) !== Boolean(args.apply), 'migrate-state needs --dry-run or --apply.');
+    needs(!args.apply || /^[0-9a-f]{64}$/.test(String(args['plan-digest'] || '')), 'migrate-state --apply needs --plan-digest <the plan digest its dry run printed>.');
+    needs(args.apply || args['plan-digest'] === undefined, '--plan-digest goes with migrate-state --apply.');
+  }
+  if (command === 'done-when-rows') {
+    const extra = Object.keys(args).filter(key => !['command', 'issue', 'apply', 'json', 'repo-root', 'session', 'controller', 'prefix'].includes(key));
+    needs(!extra.length, `done-when-rows takes only --issue, --apply, --json, --repo-root and, with --apply, --session and --controller (got --${extra[0]}).`);
+  }
+  if (args.finding !== undefined) needs(/^[0-9a-f]{12}$/.test(args.finding), '--finding takes the 12-character finding id that programme.cjs attention lists.');
   return args;
 }
 
-// Commands that write programme state or GitHub. Each one is the controller's.
+// Commands that write programme state or GitHub. Each one is the controller's. `refresh` also writes,
+// but it is not listed: it carries no decision of its own (see commands.refresh).
 function isWrite(args) {
-  if (args.command === 'reconcile' || args.command === 'init-parent') return Boolean(args.apply);
-  return ['update-parent', 'claim', 'update', 'return'].includes(args.command);
+  if (['reconcile', 'init-parent', 'migrate-state', 'takeover', 'done-when-rows'].includes(args.command)) return Boolean(args.apply);
+  return ['update-parent', 'claim', 'assign', 'reopen', 'interrupt', 'update', 'return', 'ack', 'dispose', 'mark-archive', 'gate-session'].includes(args.command);
 }
 
 function toolkitVersion(file = VERSION_FILE) {
@@ -70,15 +219,138 @@ function toolkitVersion(file = VERSION_FILE) {
   catch { return null; }
 }
 
+// reconcile --apply refuses while the lock is held (PASS_RUNNING). refresh leaves an "again" flag and
+// ends, and the owner runs one more refresh pass on the same store before it lets go, up to MAX_PASSES
+// in a row. If the owner fails or reaches the limit, the flag stays for the next refresh or sweep.
+const MAX_PASSES = 5;
+function defaultLockFile(repository = '') {
+  const key = crypto.createHash('sha256').update(String(repository).toLowerCase()).digest('hex').slice(0, 12);
+  return path.join(os.homedir(), '.ai-agent-toolkit', 'user-state', 'programme-refresh', `pass-${key}.lock`);
+}
+const againFile = file => `${file}.again`;
+const flagged = file => Boolean(file) && fs.existsSync(againFile(file));
+function setAgain(file) { fs.writeFileSync(againFile(file), `${new Date().toISOString()}\n`, { mode: 0o600 }); }
+function clearAgain(file) { try { fs.unlinkSync(againFile(file)); } catch { /* not set */ } }
+
+// Beside the lock, never inside it: a killed process leaves its last durable progress for the next
+// lock owner. Only that owner may replace or remove the note.
+class PassProgress {
+  constructor(file, lock) {
+    this.file = file ? `${file}.progress` : null;
+    this.lock = lock;
+    this.interrupted = null;
+    if (!this.file || !fs.existsSync(this.file)) return;
+    let note;
+    try { note = JSON.parse(fs.readFileSync(this.file, 'utf8')); }
+    catch { throw new ProgrammeError('PASS_PROGRESS_INVALID', 'The pass progress note is unreadable; preserve it for inspection before retrying.'); }
+    if (!note || typeof note !== 'object') throw new ProgrammeError('PASS_PROGRESS_INVALID', 'The pass progress note must be an object.');
+    const errors = [];
+    state.validatePassDiagnostics(errors, { cause: 'interrupted', phase: note.phase, done: note.done, total: note.total, started_at: note.started_at }, 'progress');
+    if (!note || Object.keys(note).some(key => !['token', 'started_at', 'phase', 'done', 'total', 'unreported'].includes(key))
+      || typeof note.token !== 'string' || !note.token || typeof note.unreported !== 'boolean' || errors.length) {
+      throw new ProgrammeError('PASS_PROGRESS_INVALID', 'The pass progress note is invalid; preserve it for inspection before retrying.');
+    }
+    if (note.unreported) this.interrupted = { cause: 'interrupted', phase: note.phase, done: note.done, total: note.total, started_at: note.started_at };
+  }
+  write(diagnostics) {
+    this.last = diagnostics;
+    if (!this.file) return;
+    if (!this.lock.owns()) throw new ProgrammeError('PASS_LOCK_LOST', 'The pass lost its lock before writing progress.');
+    // Preserve an interrupted predecessor until its finding has reached the attention document.
+    const d = this.interrupted || diagnostics;
+    const note = { token: this.lock.token, started_at: d.started_at, phase: d.phase, done: d.done, total: d.total, unreported: true };
+    const draft = `${this.file}.${this.lock.token}.draft`;
+    fs.writeFileSync(draft, `${JSON.stringify(note)}\n`, { mode: 0o600 });
+    replaceOwnedNote(draft, this.file, this.lock);
+  }
+  reported() { this.interrupted = null; this.onReported?.(); if (this.last) this.write(this.last); }
+  finish() {
+    if (this.file && this.lock.owns() && !this.interrupted) fs.rmSync(this.file, { force: true });
+  }
+}
+
 function readJsonFile(file, what) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); }
-  catch (error) { throw new ProgrammeError('USAGE', `The ${what} file could not be read as JSON: ${error.message}`); }
+  try { return JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, '')); }
+  catch (error) { throw usage(`The ${what} file could not be read as JSON: ${error.message}`); }
 }
 
 function runGit(gitPath, cwd, args) {
   const result = spawnSync(gitPath, args, { cwd, encoding: 'utf8', windowsHide: true, timeout: 30000 });
   if (result.error || result.status !== 0) throw new ProgrammeError('GIT_FAILED', `git ${args.join(' ')} failed: ${String(result.stderr || result.error?.message || '').trim()}`);
   return result.stdout.trim();
+}
+
+// Refuses unless the Toolkit governance state for the repository is ENABLED with programme records in
+// force (a fresh read of the binding merged on the default branch), and returns that merged binding:
+// only it names the store, parent, prefixes and required checks, never a working-tree copy an agent
+// can edit. The state module ships with the plugin; without it nothing can show the repository is
+// ENABLED, so the command refuses.
+class MergedSweepBindingReader {
+  constructor({ transport, repository, checkedOut = null, now = () => new Date() }) {
+    Object.assign(this, { transport, repository, checkedOut, now }); this.binding = null;
+  }
+  read(identity) {
+    const repo = this.transport.request('GET', `repos/${this.repository}`);
+    if (repo.status !== 200 || repo.json?.full_name?.toLowerCase() !== this.repository.toLowerCase() || typeof repo.json.default_branch !== 'string') throw new ProgrammeError('GOVERNANCE_STATE_UNAVAILABLE', 'The repository default branch could not be verified.');
+    const branch = repo.json.default_branch;
+    const current = this.transport.request('GET', `repos/${this.repository}/branches/${encodeURIComponent(branch)}`);
+    const head = current.json?.commit?.sha;
+    if (current.status !== 200 || !/^[0-9a-f]{40}$/.test(head || '')) throw new ProgrammeError('GOVERNANCE_STATE_UNAVAILABLE', 'The default branch head could not be verified.');
+    // The code this run checked out must be the binding's own commit.
+    if (this.checkedOut !== null && head !== this.checkedOut) throw new ProgrammeError('MAIN_MOVED', 'The default branch moved while this run was starting; the next run picks it up. Nothing was written.');
+    const file = this.transport.request('GET', `repos/${this.repository}/contents/.github/toolkit-programme.json?ref=${head}`);
+    if (![200, 404].includes(file.status) || file.status === 200 && file.json?.encoding !== 'base64') throw new ProgrammeError('GOVERNANCE_STATE_UNAVAILABLE', 'The merged binding could not be read.');
+    const text = file.status === 404 ? null : Buffer.from(file.json.content, 'base64').toString('utf8');
+    if (text && Buffer.byteLength(text) > 65536) throw new ProgrammeError('BINDING_INVALID', 'The merged binding exceeds its size limit.');
+    if (text) {
+      try {
+        const binding = state.validateBinding(JSON.parse(text));
+        if (state.bindingEnabled(binding) && binding.repository.toLowerCase() === this.repository.toLowerCase()) this.binding = binding;
+      } catch { /* The governance rule table receives the exact invalid bytes and refuses them. */ }
+    }
+    return { schema: 'toolkit.governance-binding-cache.v1', repository_id: identity.repository_id, remote: identity.remote.canonical,
+      default_branch: branch, commit: head, fetched_at: this.now().toISOString(), status: text === null ? 'absent' : 'present',
+      bytes_sha256: text === null ? null : crypto.createHash('sha256').update(text).digest('hex'), text, problem: null };
+  }
+}
+
+// The commands that write programme state from a computer while setup is not complete
+// (toolkit-governance-ready.cjs): every controller write, a computer's refresh, a run order that is
+// not a dry run, an executor's bind and the handover file. Reads, dry runs and the local checkpoint
+// (which queues instead) are not held.
+function heldUntilReady(args) {
+  if (!args) return false;
+  return isWrite(args) || ['refresh', 'bind', 'handover'].includes(args.command) || (args.command === 'run-order' && !args['dry-run']);
+}
+
+function requireGitHubGovernance(repoRoot, online = null, { args = null, readiness = null } = {}) {
+  let governance;
+  try { governance = require('../../../repo/scripts/toolkit-governance-state.cjs'); } catch {
+    throw new ProgrammeError('GOVERNANCE_STATE_UNAVAILABLE', 'The Toolkit governance state could not be read from this copy, so no programme command runs. Use a full Toolkit install.');
+  }
+  // A cloud runner has no binding cache: it reads the merged binding online, at the checked-out
+  // commit. The state module reads a failed read as no binding, so the reader's own stop (main
+  // moved, the binding unreadable) is kept and reported instead.
+  let readStop = null;
+  const mergedReader = identity => { try { return online.read(identity); } catch (error) { readStop = error; throw error; } };
+  const current = online ? new governance.GovernanceState({ mergedReader }).evaluate(repoRoot) : governance.governanceState(repoRoot);
+  if (current.state === 'ENABLED' && current.programme_records_bind) {
+    const merged = online ? online.binding : governance.mergedBinding(repoRoot);
+    // A computer's write waits while a part of the setup is gone (the cloud sweep runs only with the
+    // App and the store, and has no computer parts). Unknown parts never hold.
+    if (merged && !online && heldUntilReady(args)) {
+      let held = null;
+      try {
+        const ready = require('../../../repo/scripts/toolkit-governance-ready.cjs');
+        const result = readiness ? readiness(current) : ready.readiness(current);
+        if (ready.holdFor('programme-write', result) === 'refuse') held = ready.heldLine(result, `programme ${args.command}`);
+      } catch { held = null; }
+      if (held) throw new ProgrammeError('GOVERNANCE_NOT_READY', held, { governance: current.state });
+    }
+    if (merged) return merged;
+  }
+  if (readStop?.code) throw readStop;
+  throw new ProgrammeError('GITHUB_GOVERNANCE_OFF', `Toolkit's GitHub governance is ${current.state === 'ENABLED' ? (current.governed_rules_bind ? 'ENABLED, but the binding merged on the default branch was last read over 24 hours ago or not at all (run toolkit governance status online)' : 'ENABLED but incomplete (the binding is not merged on the default branch yet)') : current.state} for this repository, so no programme command runs. Nothing changed.`, { governance: current.state });
 }
 
 // Binds repository identity, the store and the writer. `deps` lets tests supply a transport and the
@@ -91,40 +363,391 @@ function openContext(args, deps = {}) {
     repoRoot = repoRoot || runGit(gitPath, process.cwd(), ['rev-parse', '--show-toplevel']);
     originUrl = originUrl || runGit(gitPath, repoRoot, ['remote', 'get-url', 'origin']);
   }
-  const binding = deps.binding || state.loadBinding(repoRoot);
-  const transport = deps.transport || new state.GitHubTransport({ ghPath: state.resolveExecutable('gh') });
+  // GitHub governance must be ENABLED with its materials in place; a DISABLED or undecided repository
+  // never runs programme commands, whatever files it carries. Tests that supply the origin own the state.
+  // Tests that supply the origin own the state and the binding.
+  const environment = deps.environment || process.env;
+  // The cloud sweep: refresh only, under two installation tokens, on the binding merged at the
+  // exact commit this run checked out.
+  const cloud = environment.GITHUB_ACTIONS === 'true' && environment.TOOLKIT_PROGRAMME_CLOUD_SWEEP === '1';
+  if (cloud && args.command !== 'refresh') throw new ProgrammeError('ROLE_REFUSED', 'The cloud sweep runs refresh only.');
+  const base = deps.transport || (cloud ? cloudTransport(environment) : new state.GitHubTransport({ ghPath: state.resolveExecutable('gh') }));
+  if (cloud && typeof base.verify === 'function') base.verify();
+  const online = cloud ? new MergedSweepBindingReader({ transport: base, repository: state.originSlug(originUrl), checkedOut: environment.GITHUB_SHA }) : null;
+  const merged = deps.originUrl ? null : requireGitHubGovernance(repoRoot, online, { args, readiness: deps.readiness || null });
+  const binding = deps.binding || merged || state.loadBinding(repoRoot);
+  if (cloud && binding.state) throw new ProgrammeError('CLOUD_PUBLIC_STATE', 'This repository keeps its state on a public branch; the cloud sweep does not run it yet.');
+  if (cloud && environment.STORE_REPOSITORY && environment.STORE_REPOSITORY.toLowerCase() !== binding.store.repository.toLowerCase()) {
+    throw new ProgrammeError('BINDING_INVALID', 'The evidence store the workflow signed in to is not the one the merged binding names.');
+  }
+  // A pass that holds the lock checks it still does, and renews it, before every GitHub request.
+  const privateRepo = `repos/${binding.store.repository.toLowerCase()}`;
+  const transport = deps.heartbeat ? Object.assign(Object.create(base), { request: (method, endpoint, body, options) => {
+    deps.heartbeat();
+    const send = requestOptions => base.request(method, endpoint, body, requestOptions);
+    return deps.sweepNotes ? deps.sweepNotes.request(method, endpoint, privateRepo, options, send) : send(options);
+  } }) : base;
   const repository = state.bindRepository({ transport, originUrl, binding });
   const version = deps.toolkitVersion === undefined ? toolkitVersion() : deps.toolkitVersion;
-  const store = new state.STORE_BACKENDS[binding.store.kind]({ transport, store: binding.store, now: deps.now, toolkitVersion: version });
+  const store = state.openStore({ transport, binding, now: deps.now, toolkitVersion: version, localCheckpoint: localCheckpoint(binding.repository, deps), installationWrite: cloud, cloudSession: environment.CLAUDE_CODE_REMOTE === 'true' });
   store.verify();
   // The session comes from --session only; an inherited environment never makes a session a writer.
   const writer = args.session ? { session: args.session, prefix: args.prefix || binding.writer_prefix } : null;
-  return { binding, transport, repository, store, writer, version };
+  return { binding, transport, repository, store, writer, version, repoRoot, now: deps.now, login: cloud ? environment.SWEEP_LOGIN : null };
+}
+
+// The two installation tokens the workflow minted, each for its own repository.
+function cloudTransport(environment) {
+  const { InstallationTransport } = require('./programme-installation.cjs');
+  return new InstallationTransport({ governed: environment.GITHUB_REPOSITORY, store: environment.STORE_REPOSITORY, governedToken: environment.GOVERNED_TOKEN,
+    storeToken: environment.STORE_TOKEN, login: environment.SWEEP_LOGIN, ghPath: state.resolveExecutable('gh'), environment });
 }
 
 function requireWriter(context) {
-  if (!context.writer) throw new ProgrammeError('WRITER_UNKNOWN', 'Controller writes need --session <the controller session id>.');
+  if (!context.writer) throw new ProgrammeError('WRITER_UNKNOWN', 'This write needs --session <this session\'s own id>.');
+  if (context.writer.by_hash === true) throw new ProgrammeError('ROLE_REFUSED', 'A refresh acts by the stored holder hash and carries no decision; only the controller\'s own session writes this.');
   return context.writer;
 }
 
-// Every controller write except creating the parent and a deliberate parent takeover needs the
+// This computer's copy of the public state branch's checkpoint. Tests that bring their own GitHub (an
+// origin URL) keep it only in a folder they name.
+const CHECKPOINT_CACHE_SCHEMA = 'toolkit.programme-state-checkpoint-cache.v1';
+function localCheckpoint(repository, deps = {}) {
+  if (deps.originUrl && !deps.stateCheckpointDir) return null;
+  const [owner, name] = String(repository || '').toLowerCase().split('/');
+  if (!owner || !name) return null;
+  const file = path.join(deps.stateCheckpointDir || path.join(deps.home || os.homedir(), '.ai-agent-toolkit', 'user-state', 'programme-state-checkpoint'), `${owner}--${name}.json`);
+  return {
+    read() {
+      try {
+        const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+        return value?.schema === CHECKPOINT_CACHE_SCHEMA && value.checkpoint ? value.checkpoint : null;
+      } catch { return null; }
+    },
+    // A copy that cannot be written only means this computer has none; the store's checkpoint counts.
+    write(checkpoint) {
+      try {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        const temp = `${file}.${process.pid}.tmp`;
+        fs.writeFileSync(temp, `${JSON.stringify({ schema: CHECKPOINT_CACHE_SCHEMA, checkpoint }, null, 2)}\n`, { mode: 0o600 });
+        fs.renameSync(temp, file);
+      } catch { /* the store's checkpoint stands */ }
+    },
+  };
+}
+
+// A writer whose prefix is not the binding's writer prefix is a lane controller.
+const isLane = (context, writer) => writer.prefix !== context.binding.writer_prefix;
+
+// Every controller write except creating the parent and a takeover needs the
 // writing session to hold the parent document.
 function requireParentHolder(context, parentDoc) {
   const writer = requireWriter(context);
-  if (!state.isHolder(parentDoc, writer)) throw new ProgrammeError('STALE_WRITER', state.parentRefusal(parentDoc));
-  return writer;
+  if (state.isHolder(parentDoc, writer)) return writer;
+  if (isLane(context, writer)) {
+    throw new ProgrammeError('ROLE_REFUSED', `A lane controller (${writer.prefix}) writes only the child the catalogue delegates to it, with assign and interrupt; every other write is the controller's.`);
+  }
+  throw new ProgrammeError('STALE_WRITER', state.parentRefusal(parentDoc));
 }
+
+// assign and interrupt: the parent's holder, or the lane controller holding a child delegated to it.
+function requireGateWriter(context, parentDoc, child, outcome) {
+  const writer = requireWriter(context);
+  if (state.isHolder(parentDoc, writer) || state.isLaneHolder(child, writer, outcome)) return writer;
+  return requireParentHolder(context, parentDoc);
+}
+
+// Agent UAT starts as each PR lands, in parallel with the gate lane: a new G0 or G1 assignment
+// (assign, or reopening an accepted gate) is refused while a landed task's agent UAT has not started
+// (state.unstartedAgentUats, which reads each flagged task again). Nothing is written. G2 never waits,
+// and a started UAT, however long, never blocks.
+function refuseUnstartedAgentUat(context, parentDoc, role) {
+  if (!['G0', 'G1'].includes(role)) return;
+  const waiting = state.unstartedAgentUats(parentDoc, issue => context.store.read('child', issue).doc);
+  if (!waiting.length) return;
+  const named = waiting.map(entry => `#${entry.issue} at ${entry.head.slice(0, 7)}`).join(', ');
+  throw new ProgrammeError('AGENT_UAT_UNSTARTED', `${role} not assigned: the agent UAT of ${named} has not started. Controller: start it now in its own lane, in parallel with the gate lane, and record its start (update --issue <n> --patch with private.agent_uat state STARTED, at_head <the full head> and where it runs), then assign again; or dispose --finding ${waiting.map(entry => entry.id).join(' / ')} --reason <why>. A started agent UAT never blocks.`);
+}
+
+// The gate session entries an assign or reopen pushed out past the list's limit.
+function gateSessionDrops(before, after) {
+  if (!after) return [];
+  const kept = new Set((after.private?.gate_sessions || []).map(entry => entry.assignment));
+  return (before?.private?.gate_sessions || []).map(entry => entry.assignment).filter(id => !kept.has(id));
+}
+const gateDropsResult = dropped => (dropped.length ? { dropped_gate_sessions: dropped, gate_sessions_note: `The gate session list keeps the newest ${state.GATE_SESSIONS_LIMIT}: ${dropped.join(', ')} left it, and their CLOSE_DUE findings resolve. Archive any of their sessions still open.` } : {});
 
 function outcomeFor(parentDoc, issue) {
   const outcome = parentDoc.outcomes.find(entry => entry.issue === issue);
-  if (!outcome) throw new ProgrammeError('USAGE', `#${issue} is not in the outcome catalogue of #${parentDoc.parent_issue}.`);
+  if (!outcome) throw usage(`#${issue} is not in the outcome catalogue of #${parentDoc.parent_issue}.`);
   return outcome;
+}
+
+// Why each queued task sits where it does (state.explainQueue), from the parent and children's
+// documents as they stand now. Read-only: nothing is written.
+function queueOf(context) {
+  const parentDoc = readParent(context);
+  const snapshot = context.store.readSnapshot();
+  const children = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc]));
+  return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, queue: state.explainQueue(parentDoc, children) };
+}
+
+function formatQueue(result) {
+  const { rows, cycles } = result.queue;
+  const lines = [`Queue of #${result.parent_issue} (state revision ${result.revision}), in work order: priority, then quick wins (size S), then other work, then tasks marked last; a task follows the tasks it waits for (after).`,
+    ...(rows.length ? rows.map(row => `${row.place}. #${row.issue} · ${row.step} · ${row.why}`) : ['No queued tasks.']),
+    ...cycles.map(loop => `Loop (after set aside, DEPENDENCY_CYCLE): ${loop.map(number => `#${number}`).join(', ')}`)];
+  return `${lines.join('\n')}\n`;
+}
+
+// The tasks waiting on the owner (state.ownerWaits), from the children's documents as they stand
+// now; nothing is stored. A child that cannot be read makes the list unknown, never short.
+function ownerWaitsOf(parentDoc, docs) {
+  return docs.map ? { owner_waits: state.ownerWaits(parentDoc, docs.map) } : { owner_waits: null, owner_waits_unknown: docs.unknown };
+}
+
+// Every child document from one snapshot, as `map`, or `unknown` with the code of the read that failed.
+function childDocsOf(context, parentDoc) {
+  try {
+    const snapshot = context.store.readSnapshot();
+    return { map: new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc])), unknown: null };
+  } catch (error) {
+    if (!error.code) throw error;
+    return { map: null, unknown: error.code };
+  }
+}
+
+// Every open pull request with its owner and next step, read live and never stored: the repository's
+// open list, the evidence store's, and the check results of those no task owns. An open list or a child
+// document that cannot be read makes the whole list unknown, never a short one; a store or check read
+// that failed is named beside it.
+function openPrsOf(context, parentDoc, docs, deps) {
+  if (!docs.map) return { open_prs: null, open_prs_unknown: docs.unknown };
+  try {
+    const reader = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository });
+    const open = reader.graphPullRequests('open', () => {});
+    const now = nowText(deps);
+    const facts = state.readOpenPrFacts({ reader, binding: context.binding, parent: parentDoc, docs: docs.map, open, now });
+    return { open_prs: state.openPrRows({ open, storeOpen: facts.store || [], parent: parentDoc, docs: docs.map, checks: facts.checks, now }),
+      ...(facts.store_unread ? { open_prs_store_unread: facts.store_unread } : {}), ...(facts.checks_unread ? { open_prs_checks_unread: facts.checks_unread } : {}) };
+  } catch (error) {
+    if (!error.code) throw error;
+    return { open_prs: null, open_prs_unknown: error.code };
+  }
+}
+
+// The cloud sweep's copy check: CLOUD_LAYOUT_STALE (the id state documents already store) when a refresh
+// from the Toolkit this sweep runs (its `.toolkit` checkout) would change any of this repository's
+// Toolkit copies: the rendered ones (the sweep and its gate), the ones copied as they are (the
+// personal data guard and dependency auto-merge), the vendored plain-text check, whether missing,
+// edited or older, or a retired copy still there (toolkit-cloud-workflows-refresh.cjs pending, the
+// same rows the refresh and the session start read). A rendered copy's path holding someone else's file raises it too, since the
+// refresh stops there. The sweep never changes workflows itself (its App holds no workflow permission);
+// a controller chat opens the refresh pull request (toolkit-cloud-workflows.cjs --refresh-pr). Local
+// reads only; a check that fails returns null (not checked), and the Toolkit's own repository is never
+// checked.
+function cloudLayoutFindings(context, deps = {}) {
+  if (deps.cloudLayoutFindings) return deps.cloudLayoutFindings(context);
+  try {
+    const toolkitRoot = path.resolve(__dirname, '..', '..', '..');
+    const workflows = require(path.join(toolkitRoot, 'repo', 'scripts', 'toolkit-cloud-workflows.cjs'));
+    const refresh = require(path.join(toolkitRoot, 'repo', 'scripts', 'toolkit-cloud-workflows-refresh.cjs'));
+    if (workflows.isToolkitCheckout(context.repoRoot)) return [];
+    const found = refresh.pending({ target: context.repoRoot, root: toolkitRoot, commit: workflows.toolkitHead(toolkitRoot), workflows });
+    return found.rows.length || found.unmanaged ? ['CLOUD_LAYOUT_STALE'] : [];
+  } catch { return null; }
+}
+
+// The backfill's plan, and with apply its writes, as one result. The caller decides who may apply.
+function runDoneWhenBackfill(context, { issue = null, apply = false } = {}) {
+  const { DoneWhenBackfill, planLines } = require('./programme-done-when-backfill.cjs');
+  const backfill = new DoneWhenBackfill({ transport: context.transport, repository: context.repository, parents: state.registeredParents(context.binding), store: context.store });
+  const plan = backfill.plan({ issue });
+  const result = { mode: apply ? 'apply' : 'dry-run', read: plan.read, pages: plan.pages.map(page => ({ issue: page.issue, title: page.title, rows: page.rows })),
+    missing: plan.missing, lines: planLines(plan) };
+  if (!apply) return { ...result, next_action: plan.pages.length ? 'The parent holder runs it again with --apply --controller --session <id>; the pages with no rows get DONE_WHEN_ROWS_MISSING for their controller.' : 'Nothing to convert.' };
+  return { ...result, ...backfill.apply(plan) };
+}
+
+// The backfill on the owner's own answer in the governance summary: the governed checkout at root,
+// opened as any programme command opens it, and an apply is held like any programme write while
+// setup is not complete. No parent holder is needed, because the owner's answer decides; the page
+// checks are the same.
+function ownerDoneWhenBackfill(root, { apply = false } = {}, deps = {}) {
+  return runDoneWhenBackfill(openContext({ command: 'done-when-rows', 'repo-root': root, ...(apply ? { apply: true } : {}) }, deps), { apply });
 }
 
 function readParent(context) {
   const { doc } = context.store.read('parent', context.binding.parent_issue);
-  if (!doc) throw new ProgrammeError('PARENT_STATE_MISSING', `No parent state document for #${context.binding.parent_issue} yet. The appointed controller creates and holds it with init-parent --apply; other sessions report this to the controller.`);
+  if (!doc) throw new ProgrammeError('PARENT_STATE_MISSING', `No parent state document for #${context.binding.parent_issue} yet. The appointed controller creates and holds it with init-parent --apply --controller; other sessions report this to the controller.`);
   return doc;
+}
+
+// The inventory of every open issue against the binding's registered parents and the primary
+// parent's catalogue. Read-only; zero model calls.
+function runInventory(context, parentDoc, deps = {}, deadlineMs = undefined) {
+  return new state.ProgrammeInventory({
+    transport: context.transport, repository: context.repository,
+    parents: state.registeredParents(context.binding), catalogue: (parentDoc?.outcomes || []).map(outcome => outcome.issue),
+    ...(deadlineMs ? { deadlineMs } : {}), ...(deps.inventoryClock ? { nowMs: deps.inventoryClock } : {}),
+    ...(context.pass ? { nowMs: deps.inventoryClock || context.pass.nowMs, deadlineMs: Math.max(1, Math.min(deadlineMs || state.INVENTORY_DEADLINE_MS, context.pass.left())) } : {}),
+  }).run();
+}
+
+const nowText = deps => (deps.now || (() => new Date().toISOString()))();
+
+// The stored attention line of a parent document, with how long ago that document was written.
+function storedAttention(parentDoc, deps = {}) {
+  const written = parentDoc.volatile?.written_at || null;
+  const age = written ? Date.parse(nowText(deps)) - Date.parse(written) : NaN;
+  return { line: state.attentionLine(parentDoc.attention, nowText(deps)), counts: state.attentionCounts(parentDoc.attention), as_of: written,
+    text: `${state.attentionLine(parentDoc.attention, nowText(deps))} (stored on #${parentDoc.parent_issue}${Number.isFinite(age) ? `, written ${attentionCache.ageText(age)} ago` : ''})` };
+}
+
+// Gate and finality commands show the stored line before they act, from the parent they already
+// read: no GitHub request of its own, and never a refusal.
+function showAttention(parentDoc, args, deps) {
+  const stored = storedAttention(parentDoc, deps);
+  if (!args.json) (deps.stderr || process.stderr).write(`${stored.text}\n`);
+  return { line: stored.line, counts: stored.counts, as_of: stored.as_of };
+}
+
+// This computer's attention cache, for the turn-end owed check: the open net findings, oldest first,
+// IDs, codes and times only. Tests that bring their own GitHub (an origin URL) write it only to a
+// folder they name.
+function cacheAttention(context, parentDoc, complete, deps = {}) {
+  if (!parentDoc || (deps.originUrl && !deps.attentionDir)) return;
+  const net = state.openFindings(parentDoc.attention).filter(entry => state.NET_CODES.has(entry.code)).reverse().slice(0, attentionCache.NET_LIMIT)
+    .map(entry => ({ id: entry.id, code: entry.code, issue: entry.issue ?? null, kind: state.KIND_CODES.has(entry.code) ? entry.kind ?? null : null, state: entry.state, changed_at: entry.changed_at, due: entry.due ?? null }));
+  attentionCache.writeCache(context.repository, { complete, net }, deps);
+}
+
+// The gate session entry an accepted gate-session left, kept for the turn-end owed check as above.
+function cacheGateSession(context, args, doc, deps = {}) {
+  if (deps.rehearsal || (deps.originUrl && !deps.attentionDir)) return;
+  const entry = (doc?.private?.gate_sessions || []).find(item => item.assignment === args.assignment);
+  if (entry) attentionCache.writeGateSession(context.repository, { issue: args.issue, assignment: entry.assignment, session: entry.session, closed: Boolean(entry.closed_at) }, deps);
+}
+
+const TERMINAL = ['DONE', 'RETIRED'];
+
+// ack and dispose: only the session holding the parent document answers a finding. A dispose reason
+// goes to the private part only.
+function answer(args, context, deps, answerState) {
+  const writer = requireWriter(context);
+  const parentDoc = readParent(context);
+  if (!state.isHolder(parentDoc, writer)) {
+    throw new ProgrammeError('ROLE_REFUSED', `Only the session holding the parent document of #${context.binding.parent_issue} answers an attention finding; ${state.parentRefusal(parentDoc)}`);
+  }
+  const result = context.store.mutate('parent', context.binding.parent_issue, { writer,
+    change: doc => state.answerFinding(doc, { id: args.finding, state: answerState, reason: args.reason || null, next: args.next || null, due: args.due || null, now: nowText(deps) }) });
+  if (!deps.rehearsal) cacheAttention(context, result.doc, true, deps);
+  const entry = (result.doc?.attention || []).find(item => item.id === args.finding);
+  const kept = result.outcome === 'NOOP' && answerState === 'acknowledged' && entry?.due
+    ? { note: `Already acknowledged until ${entry.due}; nothing changed. It can be answered again once that time passes.` } : {};
+  return { ...writeResult('parent', context.binding.parent_issue, result, writer), finding: args.finding, state: answerState, ...(entry?.due && answerState === 'acknowledged' ? { due: entry.due } : {}), ...kept,
+    attention: state.attentionLine(result.doc.attention, nowText(deps)) };
+}
+
+const STATE_BLOCK = Object.freeze({ kind: 'branch', branch: state.STATE_BRANCH, path: state.STATE_PATH });
+
+// A store that runs every write's content checks and keeps the result in memory: the same fence,
+// finding state, field limits and document validation as a real write, and nothing reaches GitHub.
+// It does not check the store's version token, privacy or branch, and logs no order run.
+function rehearsalStore(store) {
+  const staged = new Map();
+  const rehearsal = Object.create(store);
+  rehearsal.read = (kind, number) => {
+    const key = `${kind}:${number}`;
+    if (staged.has(key)) return { doc: JSON.parse(JSON.stringify(staged.get(key))), sha: store.read(kind, number).sha };
+    return store.read(kind, number);
+  };
+  rehearsal.write = (kind, number, next, { previous }) => {
+    if (previous && state.sameState(previous, next)) return { outcome: 'NOOP', doc: previous };
+    const doc = JSON.parse(JSON.stringify(next));
+    if (kind === 'child' && doc.schema === state.SCHEMA.child) { doc.schema = state.SCHEMA.childV2; if (doc.prs === undefined) doc.prs = []; }
+    doc.revision = previous ? previous.revision + (state.contentDigest(previous) === state.contentDigest(doc) ? 0 : 1) : Math.max(1, doc.revision || 0);
+    state.assertValid(kind, doc);
+    // The text the store would write, so a document a public branch refuses is refused here too.
+    store.storedText(kind, doc);
+    staged.set(`${kind}:${number}`, doc);
+    return { outcome: 'WOULD_WRITE', doc };
+  };
+  return rehearsal;
+}
+
+// The dry run of a holder order: each write not yet done runs against a rehearsal store, so a write
+// the apply would refuse is refused here with its code. Every write is tried; the apply stops at the first.
+function rehearseOrder(order, done, planned, holder, context, deps) {
+  const real = context.store;
+  const quiet = { ...deps, rehearsal: true, stderr: { write() { return true; } } };
+  context.store = rehearsalStore(real);
+  const ops = [];
+  try {
+    for (const [at, op] of order.ops.entries()) {
+      if (done.has(at)) { ops.push(planned[at]); continue; }
+      context.writer = holder;
+      try {
+        commands[op.command](holderOrder.opArgs(op, holder.session, context.binding.writer_prefix), context, quiet);
+        ops.push({ ...planned[at], status: 'WOULD_RUN' });
+      } catch (error) {
+        if (!error.code) throw error;
+        ops.push({ ...planned[at], status: 'REFUSED', code: error.code, detail: String(error.message).slice(0, 300) });
+      }
+    }
+  } finally { context.store = real; }
+  const refused = ops.filter(op => op.status === 'REFUSED');
+  return { ops, outcome: refused.length ? 'WOULD_STOP' : 'READY',
+    next_action: refused.length ? `The apply would stop at write ${refused[0].at} (${refused[0].code}). Ask the controller for a corrected order; nothing was written.`
+      : 'Every write passed its checks; run the same order without --dry-run.' };
+}
+
+// What migrate-state would write: the parent and every catalogued child the private store holds, each
+// as its public view, digest and sidecar. Any document that is not public-safe, or has an intent not
+// yet settled, is a problem that stops the apply.
+function migrationPlan(context, source) {
+  const parentRead = source.read('parent', context.binding.parent_issue);
+  if (!parentRead.doc) throw new ProgrammeError('PARENT_STATE_MISSING', `No parent state document for #${context.binding.parent_issue} in the private store, so there is nothing to move.`);
+  const parentDoc = parentRead.doc;
+  const reads = [['parent', parentDoc.parent_issue, parentRead],
+    ...parentDoc.outcomes.map(outcome => ['child', outcome.issue, source.read('child', outcome.issue)]).filter(([, , read]) => read.doc)];
+  const docs = reads.map(([kind, number, read]) => [kind, number, read.doc]);
+  const privateBlobs = Object.fromEntries(reads.map(([kind, number, read]) => [state.documentName(kind, number), read.sha]));
+  const sidecarDir = name => `${context.binding.store.path}private/${name}`;
+  const problems = [];
+  const sessions = docs.flatMap(([, , doc]) => state.sessionsOf(doc));
+  const documents = docs.map(([kind, number, doc]) => {
+    const name = state.documentName(kind, number);
+    if (doc.pending_effects.length) problems.push(`${name} has ${doc.pending_effects.length} intent(s) not yet settled; run reconcile --apply --controller first`);
+    let view = null;
+    try { view = state.publicView(kind, doc, sessions); } catch (error) { problems.push(`${name}: ${error.message}`); }
+    const text = view ? state.canonicalText(view) : null;
+    const sha256 = text ? state.sha256(text) : null;
+    return { kind, number, name, doc, view, text, sha256, revision: doc.revision, sidecar: sha256 ? `${sidecarDir(name)}/r${doc.revision}-${sha256.slice(0, 16)}.json` : null };
+  });
+  const digest = state.sha256(documents.map(entry => `${entry.name}:${entry.revision}:${entry.sha256 || 'invalid'}`).sort().join('\n'));
+  const branch = context.transport.request('GET', `repos/${context.repository}/branches/${encodeURIComponent(state.STATE_BRANCH)}`);
+  return { parentDoc, documents, problems, digest, privateBlobs, branchExists: branch.status === 200 };
+}
+
+// The owner's fresh Enter on this terminal (owner-terminal.cjs pressEnterSync). In a shell a coding
+// agent started, or without a terminal (a pipe), the prompt is never shown and nothing is written; a
+// pasted blank line never answers it.
+function confirmOwner(effect, deps = {}, summary = '') {
+  const environment = deps.environment || process.env;
+  let ownerTerminal; let markers;
+  try {
+    ownerTerminal = require('../../../repo/scripts/owner-terminal.cjs');
+    markers = require('../../../repo/scripts/agent-shell-markers.cjs').AGENT_SHELL_MARKERS;
+  } catch {
+    throw new ProgrammeError('NOT_CONFIRMED', 'This copy cannot tell an agent\'s shell from the owner\'s terminal, so the owner\'s Enter is not asked. Use a full Toolkit install. Nothing was written.');
+  }
+  const marker = markers.find(name => Boolean(environment[name]));
+  if (marker) throw new ProgrammeError('NOT_CONFIRMED', `This shell was started by a coding agent (${marker}), so the owner's Enter is not asked here. The owner runs this in their own terminal. Nothing was written.`);
+  if (deps.confirm) return deps.confirm(effect) === true;
+  if (!process.stdin.isTTY) throw new ProgrammeError('NOT_CONFIRMED', 'This step needs the owner\'s Enter in a terminal; run it yourself there. Nothing was written.');
+  if (summary) process.stderr.write(`${summary}\n`);
+  return ownerTerminal.pressEnterSync(effect, { environment });
 }
 
 function redact(doc) {
@@ -140,21 +763,298 @@ function writeResult(kind, number, result, writer) {
     epoch: result.doc?.fence?.epoch ?? null, acting: { prefix: writer.prefix, session: writer.session } };
 }
 
+// Marks every journal already in the store as read, so a handover never reports the previous
+// assignment's earlier checkpoints as late; only a checkpoint written after this point is.
+function markJournalsSeen(doc, files) {
+  if (!files.length) return doc;
+  doc.journals_seen = { ...(doc.journals_seen || {}), ...Object.fromEntries(files.map(file => [file.name, file.sha])) };
+  return doc;
+}
+
+// The live PR head for a G1 acceptance check; null when no PR is found.
+function liveHead(context, child) {
+  const reader = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository });
+  const number = child.pr.number || (child.candidate.branch ? reader.pullRequestForBranch(child.candidate.branch) : null);
+  return number ? reader.pullRequest(number)?.head || null : null;
+}
+
+// The verdict a G2 return is judged by: the newest `Toolkit-G2:` verdict comment on the task PR for the
+// head the return names (else the live PR head), from an account that can write here, read with the
+// merge train finder's own parser and trust rule. Null when there is no PR, head or such verdict.
+function g2Review(context, child, returnId) {
+  let finder;
+  try { finder = require('../../../repo/scripts/toolkit-merge-train-finder.cjs'); } catch {
+    throw new ProgrammeError('GOVERNANCE_STATE_UNAVAILABLE', 'This copy cannot read G2 verdicts, so a G2 return is not consumed. Use a full Toolkit install. Nothing was written.');
+  }
+  const reader = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository });
+  const number = child.pr.number || (child.candidate.branch ? reader.pullRequestForBranch(child.candidate.branch) : null);
+  if (!number) return null;
+  const named = child.gate.returns.find(entry => entry.return_id === returnId)?.at_head;
+  const head = /^[0-9a-f]{40}$/.test(String(named || '')) ? named : reader.pullRequest(number)?.head || null;
+  if (!head) return null;
+  const comments = [];
+  for (let page = 1; ; page += 1) {
+    const response = context.transport.request('GET', `repos/${context.repository}/issues/${number}/comments?per_page=100&page=${page}`);
+    if (response.status !== 200 || !Array.isArray(response.json)) throw new ProgrammeError('GH_FAILED', `Reading the comments of PR #${number} failed (HTTP ${response.status}); nothing was written.`);
+    comments.push(...response.json);
+    if (response.json.length < 100) break;
+    if (page >= 50) throw new ProgrammeError('GH_FAILED', `PR #${number} has more comments than this reader pages through; nothing was written.`);
+  }
+  const found = finder.verdictFor(comments, head);
+  return found ? { verdict: found.verdict, head, link: found.link } : null;
+}
+
+function makeReconciler(context) {
+  return new state.Reconciler({
+    store: context.store,
+    reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository, login: context.login || null }),
+    mutator: new state.GitHubMutator({ transport: context.transport, repository: context.repository }),
+    binding: context.binding, writer: context.writer, toolkitVersion: context.version,
+    refreshFacts: context.writer?.by_hash === true, now: context.now,
+    pass: context.pass, readCache: context.readCache || null,
+  });
+}
+
 const commands = {
   reconcile(args, context) {
-    if (args.apply) requireParentHolder(context, readParent(context));
-    if (args.apply && args['parent-file']) throw new ProgrammeError('USAGE', '--parent-file is for dry runs only.');
-    const reconciler = new state.Reconciler({
-      store: context.store,
-      reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }),
-      mutator: new state.GitHubMutator({ transport: context.transport, repository: context.repository }),
-      binding: context.binding, writer: context.writer, toolkitVersion: context.version,
-    });
+    if (args.apply) {
+      const parentDoc = readParent(context);
+      // refresh writes as the holder by its stored hash; any other apply needs the holder's own session.
+      if (context.writer?.by_hash !== true) requireParentHolder(context, parentDoc);
+      else if (!state.isHolder(parentDoc, context.writer)) throw new ProgrammeError('STALE_WRITER', state.parentRefusal(parentDoc));
+    }
+    if (args.apply && args['parent-file']) throw usage('--parent-file is for dry runs only.');
+    const reconciler = makeReconciler(context);
     const parentOverride = args['parent-file'] ? readJsonFile(args['parent-file'], 'parent') : null;
-    return reconciler.run({ apply: Boolean(args.apply), issue: args.issue ?? null, parentOverride });
+    return reconciler.run({ apply: Boolean(args.apply), issue: args.issue ?? null, parentOverride, inventory: args.inventory || null, queued: args.queued || null });
   },
 
+  // The same full pass as `reconcile --apply`, for any session in a governed checkout. It takes no
+  // session, patch or verdict: it writes under the session that holds the parent now, so it can only
+  // bring the pages and documents in line with what is already recorded and observed. Every decision
+  // (assign, return, update, claim) stays the controller's. After a takeover the guard stops it at its
+  // next effect, as it stops the controller's own pass.
+  // It also runs the inventory, so the inventory source's findings are recorded with the pass's own.
+  refresh(args, context, deps = {}) {
+    const parentDoc = readParent(context);
+    const { holder_session: session, holder_prefix: prefix } = parentDoc.fence;
+    if (!session || prefix !== context.binding.writer_prefix) {
+      throw new ProgrammeError('PARENT_UNHELD', `The parent document of #${context.binding.parent_issue} has no controller holding it, so there is no one to refresh for. Nothing changed; report this to the controller.`);
+    }
+    // The cloud sweep first runs the holder orders queued in the evidence store, inside its lease, so
+    // this same pass draws their writes. Once per run; the queue keeps what it could not finish.
+    const orders = context.lease?.host === 'cloud' && !context.ordersRan ? runQueuedOrders(context, deps) : null;
+    // Only the hash of the holder's session: enough to write as it, never to decide for it.
+    context.writer = state.refreshWriter(orders ? readParent(context) : parentDoc);
+    context.sweepNotes?.phaseAt('inventory');
+    let inventory;
+    // A request budget spent before the inventory finished leaves it incomplete; the pass then stops
+    // in planning and records that.
+    try { inventory = runInventory(context, parentDoc, deps, args['deadline-ms']); }
+    catch (error) {
+      if (error.code !== 'PASS_STOPPED' || !error.reason) throw error;
+      inventory = { complete: false, reason: error.reason, issues: [], findings: [{ code: 'INVENTORY_INCOMPLETE', issue: null }] };
+    }
+    // The pass reads what changed since its predecessor started, its saved queue and its rotation
+    // share; a parent without a saved queue reads every task once.
+    const lease = context.lease;
+    // The copy check runs on the cloud sweep alone (it compares the copies with the Toolkit that sweep
+    // runs); `layoutChecked` tells the reconcile whether this pass ran it, since only such a pass raises
+    // or resolves CLOUD_LAYOUT_STALE (programme-state.cjs planAttention holds it on any other).
+    const layout = lease?.host === 'cloud' ? cloudLayoutFindings(context, deps) : null;
+    const queued = lease ? {
+      since: parentDoc.sweep && lease.record.changed_since ? new Date(Date.parse(lease.record.changed_since) - SWEEP_OVERLAP_MS).toISOString() : null,
+      queue: parentDoc.sweep?.queue || [], pass: lease.record.pass, record: lease.record, findings: [...lease.findings(), ...(layout || [])], layoutChecked: Array.isArray(layout), host: lease.host,
+      // The board's stuck rule, counting this pass's own reads.
+      stuck: read => lease.stuck(read),
+      canRead: (pages, needsPage) => context.requests.canStartTask(pages, needsPage) && context.pass.left() > state.PAGE_RESERVE_MS + state.END_RESERVE_MS,
+      // Why reading stopped once canRead says no: the time left, or the request limit that binds.
+      pausedBy: () => (context.pass.left() > state.PAGE_RESERVE_MS + state.END_RESERVE_MS ? context.requests.bound() : 'time limit'),
+      settle: () => { context.requests.reading = false; },
+      // The lease's state commit window: it carries the progress and the renewed expiry.
+      lease: { open: () => lease.openBatch(context.store), entry: snapshot => lease.batchEntry(snapshot, context.pass.snapshot()), close: outcome => lease.closeBatch(outcome) },
+    } : null;
+    const report = commands.reconcile({ ...args, apply: true, inventory, queued }, context);
+    if (context.sweepNotes && report.reads) context.sweepNotes.reads = report.reads;
+    // A whole changed list moves the next pass's start to this pass's start; a list cut short moves it
+    // only to the update time it read up to, so the next pass carries on from there. A pass that saved
+    // nothing keeps the old start, so the next pass reads those changes again.
+    if (report.sweep) context.sweepOutcome = { changedSince: report.sweep.noWrite ? null : report.sweep.changedComplete ? context.requests?.serverStart || null : report.sweep.changedCursor || null, completeAt: report.sweep.board_time,
+      complete: report.sweep.complete && !report.holds.length, noWrite: report.sweep.noWrite, reason: report.sweep.reason, read: report.sweep.read ?? 0, left: report.sweep.left ?? 0 };
+    if (context.requests) report.metrics = `Sweep: requests=${context.requests.count}, cap=${context.requests.cap}, tasks read=${report.sweep?.read ?? 0}, queue left=${report.sweep?.left ?? 0}, complete=${context.sweepOutcome?.complete ? 'yes' : 'no'}`;
+    cacheAttention(context, context.store.read('parent', context.binding.parent_issue).doc, inventory.complete, deps);
+    if (orders) report.orders = orders;
+    return report;
+  },
+
+  // Read-only: every open issue in one class. It never adopts, links, labels or comments.
+  inventory(args, context, deps = {}) {
+    const parentDoc = context.store.read('parent', context.binding.parent_issue).doc;
+    const result = runInventory(context, parentDoc, deps, args['deadline-ms']);
+    const counts = Object.fromEntries(state.INVENTORY_CLASSES.map(name => [name, result.issues.filter(entry => entry.class === name).length]));
+    return { repository: context.repository, parents: state.registeredParents(context.binding), complete: result.complete, reason: result.reason, counts, issues: result.issues, findings: result.findings };
+  },
+
+  // The parent's attention findings, newest first; the local cache is written too.
+  attention(args, context, deps = {}) {
+    const parentDoc = readParent(context);
+    cacheAttention(context, parentDoc, true, deps);
+    // Work-queue findings lead, longest-stalled first; the rest stay newest first.
+    const listed = [...state.workQueue(parentDoc.attention), ...state.openFindings(parentDoc.attention).filter(entry => !state.WORK_QUEUE_CODES.has(entry.code))];
+    const closeDue = parentDoc.private?.close_due || {};
+    const open = listed.map(entry => ({ id: entry.id, state: entry.state, source: entry.source, code: entry.code, issue: entry.issue, head: entry.head,
+      ...(entry.kind ? { kind: entry.kind } : {}),
+      // A close-due finding names its gate's host session, from the parent's private part only.
+      ...(entry.code === 'CLOSE_DUE' ? { host: closeDue[entry.id]?.host ?? null, session: closeDue[entry.id]?.session ?? null } : {}),
+      first_seen: entry.first_seen, changed_at: entry.changed_at, next_action: state.FINDING_CODES[entry.code].next_action,
+      ...(entry.due ? { due: entry.due, overdue: state.ackOverdue(entry, Date.parse(nowText(deps))) } : {}),
+      ...(entry.due && parentDoc.private?.attention_notes?.[entry.id] ? { promised: parentDoc.private.attention_notes[entry.id] } : {}),
+      ...(entry.diagnostics ? { diagnostics: entry.diagnostics } : {}) }));
+    // The stale-work net's callout: net findings unanswered for 4 hours (new that long, or past due).
+    const callout = state.netCallout(parentDoc.attention, nowText(deps));
+    const docs = childDocsOf(context, parentDoc);
+    return { repository: context.repository, parent_issue: parentDoc.parent_issue, read_at: nowText(deps), ...storedAttention(parentDoc, deps), findings: open, callout: { count: callout.count, entries: callout.entries }, ...ownerWaitsOf(parentDoc, docs), ...openPrsOf(context, parentDoc, docs, deps) };
+  },
+
+  // The documents in the private store, moved to the public state branch. The dry run writes nothing;
+  // the apply needs the dry run's plan digest, the parent's holder and the owner's fresh Enter in this
+  // run, then writes the sidecars, one orphan commit and the checkpoint, reads every document back
+  // and prints the binding change. Readers keep the private store until that change is merged.
+  'migrate-state'(args, context, deps = {}) {
+    const target = new state.BranchStateStore({ transport: context.transport, binding: { ...context.binding, state: STATE_BLOCK }, now: deps.now, toolkitVersion: context.version, localCheckpoint: localCheckpoint(context.repository, deps) });
+    // A second move replaces the branch's documents only while nothing was written there since the
+    // first: writes that reached the private store before the binding pull request merged.
+    const moved = target.headSinceMove();
+    const plan = migrationPlan(context, target.private);
+    const names = moved ? [...new Set([...Object.keys(moved.files), ...Object.keys(plan.privateBlobs)])] : [];
+    const since = moved && names.some(name => moved.files[name] !== plan.privateBlobs[name]) ? moved.head : null;
+    if (context.binding.state && !since) throw new ProgrammeError('STATE_MIGRATED', `The merged binding already names the public state branch ${state.STATE_BRANCH}, and the private store has nothing newer to move (or the branch was written since the move); there is nothing to migrate.`);
+    const summary = { repository: context.repository, branch: state.STATE_BRANCH, path: state.STATE_PATH, plan_digest: plan.digest, branch_exists: plan.branchExists, again: Boolean(since),
+      documents: plan.documents.map(({ name, revision, sha256, sidecar, view }) => ({ name, revision, public_sha256: sha256, sidecar, ...(view ? { public: view } : {}) })),
+      problems: plan.problems };
+    if (!args.apply) return { mode: 'dry-run', ...summary };
+    const writer = requireParentHolder(context, plan.parentDoc);
+    if (args['plan-digest'] !== plan.digest) throw new ProgrammeError('MIGRATION_CHANGED', `The documents changed since the dry run (plan digest ${plan.digest}, not ${args['plan-digest']}). Nothing was written; run the dry run again.`);
+    if (plan.problems.length) throw new ProgrammeError('MIGRATION_HELD', `The migration stops before anything is written: ${plan.problems[0]}${plan.problems.length > 1 ? ` (and ${plan.problems.length - 1} more; the dry run lists them)` : ''}.`);
+    if (plan.branchExists && !since) throw new ProgrammeError('STATE_BRANCH_EXISTS', `The state branch ${state.STATE_BRANCH} already exists on ${context.repository} and has been written since its move; nothing was replaced.`);
+    const effects = `${since ? 'Move again onto' : 'Create'} ${state.STATE_BRANCH} on ${context.repository}: ${plan.documents.length} document(s); private sidecars in ${context.binding.store.repository}.`;
+    if (!confirmOwner(since ? 'move them' : 'create the branch', deps, effects)) throw new ProgrammeError('NOT_CONFIRMED', 'Not confirmed. Nothing was written.');
+    target.requirePrivateStore();
+    for (const entry of plan.documents) target.putSidecar(entry.name, entry.doc, entry.sha256);
+    const head = target.createCommit(plan.documents.map(entry => [`${state.STATE_PATH}${entry.name}.json`, entry.text]), `programme-state: ${since ? 'migrate again' : 'migrate'} ${plan.documents.length} document(s) [skip ci]`, since ? [since] : []);
+    target.checkpoint = target.readCheckpoint();
+    target.recordCheckpoint(Object.fromEntries(plan.documents.map(entry => [entry.name, { revision: entry.revision, sha256: entry.sha256 }])), head,
+      { replace: true, migrated: { head, files: plan.privateBlobs } });
+    // Read back through the new store: every fence, epoch, hold, answer, return and finding, one to one.
+    for (const entry of plan.documents) {
+      const back = target.read(entry.kind, entry.number).doc;
+      if (!back || state.canonicalText(back) !== state.canonicalText(entry.doc)) throw new ProgrammeError('STATE_READBACK_MISMATCH', `${entry.name} did not read back from the state branch as it is in the private store.`);
+    }
+    return { mode: 'apply', ...summary, documents: summary.documents.map(({ public: _public, ...rest }) => rest), head, acting: { prefix: writer.prefix, session: writer.session },
+      binding_change: { state: STATE_BLOCK },
+      until_merged: 'Until that pull request merges, stop the programme sweep and make no programme writes (claims, verdicts, acks, refresh): they still go to the private store. If any is made, the first read of the branch holds with STATE_MIGRATION_STALE; run migrate-state --dry-run and --apply again, which moves the newer documents while nothing has been written to the branch.',
+      next_action: context.binding.state ? 'Controller: the branch holds the newer documents again; turn the programme sweep back on.'
+        : 'Owner: merge a pull request that adds this state block to .github/toolkit-programme.json, with the programme sweep stopped until it merges; until then every reader keeps the private store.' };
+  },
+
+  // A holder order: the controller's own writes, named one by one, run as the parent's holder by the
+  // session the controller handed it to. The dry run checks it against the parent and writes nothing.
+  'run-order'(args, context, deps = {}) {
+    // The cloud sweep passes an order it read from the evidence store's queue as a value.
+    const clock = deps.orderClock || Date.now;
+    const order = holderOrder.validateOrder(args.orderValue !== undefined ? args.orderValue : readJsonFile(args.order, 'order'), { nowMs: clock });
+    const digest = holderOrder.orderDigest(order);
+    const prefix = context.binding.writer_prefix;
+    const parentDoc = readParent(context);
+    holderOrder.checkFence(order, parentDoc, prefix);
+    const logged = holderOrder.logEntry(parentDoc, order.order_id);
+    if (logged && logged.digest !== digest) throw new ProgrammeError('ORDER_CHANGED', `Holder order ${order.order_id} already ran with different contents (digest ${logged.digest.slice(0, 12)}). Nothing was written; a changed order needs a new order_id.`);
+    const done = new Set(logged?.done || []);
+    const planned = order.ops.map((op, at) => ({ at: at + 1, command: op.command, ...(op.issue ? { issue: op.issue } : {}), ...(op.finding ? { finding: op.finding } : {}), status: done.has(at) ? 'DONE_EARLIER' : 'PLANNED' }));
+    const summary = { order_id: order.order_id, digest, record: order.record, parent_issue: order.parent_issue, epoch: order.epoch, expires_at: order.expires_at };
+    const holder = { session: order.holder_session, prefix };
+    if (args['dry-run']) return { mode: 'dry-run', ...summary, ...rehearseOrder(order, done, planned, holder, context, deps) };
+    const by = checkpoint.sessionHash(args.session);
+    let entry = logged || { order_id: order.order_id, digest, record: order.record, by, started_at: nowText(deps), done: [], results: [] };
+    const log = next => {
+      entry = next;
+      context.writer = holder;
+      context.store.mutate('parent', context.binding.parent_issue, { writer: holder, change: doc => holderOrder.withLog(doc, entry) });
+    };
+    // The expiry is read again before every write, not only at the start: a run that meets the
+    // deadline makes no further write. Receipts for the writes before it are already in the log.
+    const expired = () => holderOrder.isExpired(order, clock);
+    if (!logged) {
+      if (expired()) throw holderOrder.expiredError(order);
+      log(entry);
+    }
+    const results = [];
+    for (const [at, op] of order.ops.entries()) {
+      if (done.has(at)) { results.push({ at: at + 1, command: op.command, outcome: 'DONE_EARLIER' }); continue; }
+      if (expired()) {
+        results.push({ at: at + 1, command: op.command, outcome: 'EXPIRED', code: 'ORDER_EXPIRED', detail: `The order expired at ${order.expires_at}, before this write.` });
+        return { mode: 'apply', ...summary, outcome: 'STOPPED', results, next_action: `Stopped at write ${at + 1} (${op.command}): the order expired at ${order.expires_at}. The writes before it stand and are logged; ask the controller for a fresh order for the rest.` };
+      }
+      // Each write runs as the holder, exactly as the controller would type it.
+      context.writer = holder;
+      let result;
+      try { result = commands[op.command](holderOrder.opArgs(op, holder.session, prefix), context, deps); }
+      catch (error) {
+        const failed = { at: at + 1, command: op.command, outcome: 'REFUSED', code: error.code || 'FAIL', detail: String(error.message).slice(0, 300) };
+        results.push(failed);
+        log({ ...entry, results: [...entry.results, failed].slice(-holderOrder.MAX_OPS), stopped_at: nowText(deps) });
+        return { mode: 'apply', ...summary, outcome: 'STOPPED', results, next_action: `Stopped at write ${at + 1} (${op.command}): ${failed.code}. Report this to the controller; a run of the same order continues from this write.` };
+      }
+      const ran = { at: at + 1, command: op.command, outcome: result?.outcome || 'DONE' };
+      results.push(ran);
+      done.add(at);
+      log({ ...entry, done: [...done].sort((a, b) => a - b), results: [...entry.results, ran].slice(-holderOrder.MAX_OPS), by });
+    }
+    log({ ...entry, finished_at: nowText(deps) });
+    return { mode: 'apply', ...summary, outcome: 'DONE', results, next_action: `Run ${require('../../../repo/scripts/toolkit-user-state.cjs').programmeCommand('refresh')} so the pages show these writes, then report the digest and results to the controller.` };
+  },
+
+  // The one write to a page's hand-written text (programme-page-archive markArchive): the parent's
+  // holder marks old notes for the next complete sweep to move, or removes link lines nothing uses.
+  // The page as it is is saved to the private store and read back first; the write re-reads the
+  // page and refuses on any change, then reads it back.
+  'mark-archive'(args, context, deps = {}) {
+    const parentDoc = readParent(context);
+    requireParentHolder(context, parentDoc);
+    if (!args.issue) throw usage('mark-archive needs --issue <n>.');
+    const remove = args.remove === undefined ? undefined : [].concat(args.remove);
+    const refuse = why => new ProgrammeError('ARCHIVE_MARK_REFUSED', `#${args.issue} was not marked: ${why}. Nothing was written.`);
+    const reader = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository });
+    const page = reader.issue(args.issue);
+    if (!page) throw new ProgrammeError('ISSUE_MISSING', `#${args.issue} could not be read. Nothing was written.`);
+    const parent = args.issue === context.binding.parent_issue;
+    if (page.is_pull_request) throw refuse('it is a pull request, whose description its builder keeps to the CHANGE shape');
+    if (!parent && !(parentDoc.outcomes || []).some(outcome => outcome.issue === args.issue)) throw refuse('it is not a task of this programme');
+    if (!parent && page.state !== 'open') throw refuse('a closed task page keeps its text');
+    const next = require('./programme-page-archive.cjs').markArchive(page.body, { before: args.before, remove }, { parent });
+    if (next === page.body) return { outcome: 'NOOP', issue: args.issue, detail: 'The page is already as asked.' };
+    if (deps.rehearsal) return { outcome: 'WOULD_RUN', issue: args.issue };
+    const copy = context.store.savePageCopy(args.issue, page.body);
+    const latest = reader.issue(args.issue);
+    if (!latest || latest.body !== page.body) throw new ProgrammeError('BODY_MOVED', `#${args.issue} changed after it was read. Nothing was written; run the write again.`);
+    new state.GitHubMutator({ transport: context.transport, repository: context.repository }).writeBody(args.issue, next);
+    const after = reader.issue(args.issue);
+    if (!after || after.body !== next) throw new ProgrammeError('BODY_READBACK_MISMATCH', `#${args.issue} did not read back as written. The page as it was is saved at ${copy.path} in the private store.`);
+    return { outcome: 'DONE', issue: args.issue, copy: copy.path, next_action: 'The next complete sweep moves the marked notes.' };
+  },
+
+  // The DONE WHEN backfill (programme-done-when-backfill.cjs): a dry run anyone may make, listing the
+  // pages it would convert and the ones with no rows to convert; --apply is the parent holder's write.
+  'done-when-rows'(args, context) {
+    if (args.apply) requireParentHolder(context, readParent(context));
+    return runDoneWhenBackfill(context, { issue: args.issue || null, apply: Boolean(args.apply) });
+  },
+
+  ack(args, context, deps = {}) { return answer(args, context, deps, 'acknowledged'); },
+  dispose(args, context, deps = {}) { return answer(args, context, deps, 'disposed'); },
+
   show(args, context) {
+    if (args.queue) return queueOf(context);
     const kind = args.issue ? 'child' : 'parent';
     const { doc, sha } = context.store.read(kind, args.issue || context.binding.parent_issue);
     if (!doc) throw new ProgrammeError('STATE_MISSING', `No state document for #${args.issue || context.binding.parent_issue}.`);
@@ -162,93 +1062,657 @@ const commands = {
   },
 
   'init-parent'(args, context) {
-    if (!args.catalogue) throw new ProgrammeError('USAGE', 'init-parent needs --catalogue <file>.');
+    if (!args.catalogue) throw usage('init-parent needs --catalogue <file>.');
     const catalogue = readJsonFile(args.catalogue, 'catalogue');
     const doc = state.newParent({ repository: context.repository, parentIssue: context.binding.parent_issue, outcomes: catalogue.outcomes || [], releasePlan: catalogue.release_plan || null });
     if (!args.apply) {
       const errors = state.validateParent(doc);
+      try { state.refuseNewLegacy(null, doc); } catch (error) { errors.push(error.message); }
       return { mode: 'dry-run', valid: !errors.length, errors, document: doc };
     }
+    state.refuseNewLegacy(null, doc);
     const writer = requireWriter(context);
-    if (context.store.read('parent', context.binding.parent_issue).doc) throw new ProgrammeError('STATE_EXISTS', 'The parent state document already exists. Only the appointed controller runs update-parent.');
+    if (context.store.read('parent', context.binding.parent_issue).doc) throw new ProgrammeError('STATE_EXISTS', 'The parent state document already exists. Only its holder, the appointed controller, changes it.');
     doc.fence = { epoch: 1, holder_prefix: writer.prefix, holder_session: writer.session };
     const result = context.store.write('parent', context.binding.parent_issue, doc, { sha: null, previous: null });
     return writeResult('parent', context.binding.parent_issue, result, writer);
   },
 
   'update-parent'(args, context) {
-    if (!args.patch) throw new ProgrammeError('USAGE', 'update-parent needs --patch <file>.');
+    if (!args.patch && args.patchValue === undefined) throw usage('update-parent needs --patch <file>.');
     const writer = requireParentHolder(context, readParent(context));
-    const patch = readJsonFile(args.patch, 'patch');
+    const patch = args.patchValue !== undefined ? args.patchValue : readJsonFile(args.patch, 'patch');
     const result = context.store.mutate('parent', context.binding.parent_issue, { writer, change: doc => state.applyPatch('parent', doc, patch) });
     return writeResult('parent', context.binding.parent_issue, result, writer);
   },
 
-  claim(args, context) {
+  // One controller takeover of the parent (programme-takeover.cjs); its context is opened there too.
+  takeover(args, context, deps = {}) {
+    return takeoverRun.takeover(args, context, { attention: doc => showAttention(doc, args, deps), git: deps.toolkitGit });
+  },
+
+  // A lane controller's fence on the one task the catalogue delegates to it.
+  claim(args, context, deps = {}) {
     const writer = requireWriter(context);
-    const route = args.model || args.effort ? { model: args.model || null, effort: args.effort || null, read_back: Boolean(args['route-read-back']) } : null;
-    const options = { takeover: Boolean(args.takeover), role: args.role || null, route };
-    if (args.parent) {
-      readParent(context);
-      const result = context.store.mutate('parent', context.binding.parent_issue, { writer, authorise: false, change: doc => state.claimDocument(doc, writer, options) });
-      return writeResult('parent', context.binding.parent_issue, result, writer);
-    }
     const parentDoc = readParent(context);
-    requireParentHolder(context, parentDoc);
+    const attention = showAttention(parentDoc, args, deps);
     const outcome = outcomeFor(parentDoc, args.issue);
     const result = context.store.mutate('child', args.issue, {
       writer, authorise: false, create: () => state.newChild({ repository: context.repository, outcome }),
-      change: doc => state.claimDocument(doc, writer, { ...options, parentDoc }),
+      change: doc => state.claimLane(doc, writer, outcome, { takeover: Boolean(args.takeover) }),
     });
+    return { ...writeResult('child', args.issue, result, writer), attention };
+  },
+
+  assign(args, context, deps = {}) {
+    const parentDoc = readParent(context);
+    const outcome = outcomeFor(parentDoc, args.issue);
+    const attention = showAttention(parentDoc, args, deps);
+    const current = context.store.read('child', args.issue).doc;
+    const writer = requireGateWriter(context, parentDoc, current, outcome);
+    // An assignment already issued (a repeated order) is not a new gate start.
+    if (current?.gate?.assignment?.id !== args.assignment) refuseUnstartedAgentUat(context, parentDoc, args.role);
+    const files = context.store.listJournals(args.issue);
+    let sessionsDropped = [];
+    const result = context.store.mutate('child', args.issue, {
+      writer, parentDoc, create: () => state.newChild({ repository: context.repository, outcome }),
+      change: doc => {
+        const next = state.assignGate(doc, { assignment: args.assignment, role: args.role, supersede: Boolean(args.supersede), reason: args.reason || null, now: nowText(deps) });
+        sessionsDropped = gateSessionDrops(doc, next);
+        return next && markJournalsSeen(next, files);
+      },
+    });
+    return { ...writeResult('child', args.issue, result, writer), ...gateDropsResult(sessionsDropped), attention };
+  },
+
+  reopen(args, context, deps = {}) {
+    const parentDoc = readParent(context);
+    const writer = requireParentHolder(context, parentDoc);
+    // Reopening an accepted gate opens a new assignment of its role; sending a return back does not.
+    const gate = context.store.read('child', args.issue).doc?.gate;
+    if (gate?.state === 'RETIRED') refuseUnstartedAgentUat(context, parentDoc, gate.role);
+    const files = context.store.listJournals(args.issue);
+    let sessionsDropped = [];
+    const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => {
+      const next = state.reopenGate(doc, { reason: args.reason, assignment: args.assignment || null, now: nowText(deps) });
+      sessionsDropped = gateSessionDrops(doc, next);
+      return markJournalsSeen(next, files);
+    } });
+    return { ...writeResult('child', args.issue, result, writer), ...gateDropsResult(sessionsDropped) };
+  },
+
+  // The controller records a gate's host session after the launch, or its close after archiving it.
+  // Same writers as assign: the parent's holder, or the lane holding this child.
+  'gate-session'(args, context, deps = {}) {
+    const parentDoc = readParent(context);
+    const outcome = outcomeFor(parentDoc, args.issue);
+    const writer = requireGateWriter(context, parentDoc, context.store.read('child', args.issue).doc, outcome);
+    // The calling session's own desktop ID is never in state, so it is added here: the controller
+    // runs this command, and a gate is never the session that records it.
+    const ownHostSession = (deps.environment || process.env).CLAUDE_CODE_HOST_SESSION_ID;
+    const controllerSessions = [parentDoc.fence?.holder_session, writer.session, ownHostSession, ...(Array.isArray(parentDoc.private?.retired_holders) ? parentDoc.private.retired_holders : [])];
+    const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => state.recordGateSession(doc, {
+      assignment: args.assignment, host: args.host || null, session: args['host-session'] || null, closed: Boolean(args.closed),
+      replace: Boolean(args.replace), reason: args.reason || null, now: nowText(deps), controllerSessions }) });
+    cacheGateSession(context, args, result.doc, deps);
+    return { ...writeResult('child', args.issue, result, writer),
+      next_action: args.closed ? 'Controller: the next pass resolves its CLOSE_DUE finding' : 'Controller: once the gate is finished and its report stored, archive its session and run gate-session --closed' };
+  },
+
+  interrupt(args, context) {
+    const parentDoc = readParent(context);
+    const outcome = outcomeFor(parentDoc, args.issue);
+    const writer = requireGateWriter(context, parentDoc, context.store.read('child', args.issue).doc, outcome);
+    const files = context.store.listJournals(args.issue);
+    const result = context.store.mutate('child', args.issue, { writer, parentDoc,
+      change: doc => markJournalsSeen(state.interruptGate(doc, { reason: args.reason }), files) });
     return writeResult('child', args.issue, result, writer);
   },
 
-  update(args, context) {
-    if (!args.issue || !args.patch) throw new ProgrammeError('USAGE', 'update needs --issue <n> and --patch <file>.');
+  update(args, context, deps = {}) {
+    if (!args.issue || (!args.patch && args.patchValue === undefined)) throw usage('update needs --issue <n> and --patch <file>.');
     const parentDoc = readParent(context);
     const writer = requireParentHolder(context, parentDoc);
-    const patch = readJsonFile(args.patch, 'patch');
+    const patch = args.patchValue !== undefined ? args.patchValue : readJsonFile(args.patch, 'patch');
+    const attention = TERMINAL.includes(patch?.lifecycle) ? showAttention(parentDoc, args, deps) : null;
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => state.applyPatch('child', doc, patch, { writer, parentDoc }) });
-    return writeResult('child', args.issue, result, writer);
+    return { ...writeResult('child', args.issue, result, writer), ...(attention ? { attention } : {}) };
   },
 
-  return(args, context) {
-    if (!args.issue || (!args.submit && !args.consume)) throw new ProgrammeError('USAGE', 'return needs --issue <n> and --submit <id> or --consume <id> --verdict ACCEPT|REOPEN.');
+  return(args, context, deps = {}) {
     const parentDoc = readParent(context);
     const writer = requireParentHolder(context, parentDoc);
-    const change = args.submit
-      ? doc => state.submitReturn(doc, { returnId: args.submit, writer, parentDoc })
-      : doc => state.consumeReturn(doc, { returnId: args.consume, verdict: args.verdict, writer, parentDoc });
+    const attention = args.consume ? showAttention(parentDoc, args, deps) : null;
+    let change;
+    if (args.record) {
+      change = doc => state.recordReturn(doc, { returnId: args.record, assignment: args.assignment, atHead: args['at-head'] || null });
+    } else {
+      const child = context.store.read('child', args.issue).doc;
+      const head = child && args.verdict === 'ACCEPT' && child.gate.role === 'G1' ? liveHead(context, child) : undefined;
+      const review = child && child.gate.role === 'G2' && ['ACCEPT', 'REOPEN'].includes(args.verdict) ? g2Review(context, child, args.consume) : undefined;
+      const now = nowText(deps);
+      change = doc => state.consumeReturn(doc, { returnId: args.consume, verdict: args.verdict, writer, parentDoc, liveHead: head, review, reason: args.reason ?? null, now });
+    }
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change });
-    return writeResult('child', args.issue, result, writer);
+    return { ...writeResult('child', args.issue, result, writer), ...(attention ? { attention } : {}) };
+  },
+
+  // An executor binds its own session to the controller's current assignment and opens its journal.
+  bind(args, context, deps) {
+    const hash = checkpoint.sessionHash(args.session);
+    const child = context.store.read('child', args.issue).doc;
+    if (!child) throw new ProgrammeError('STATE_MISSING', `#${args.issue} has no state document yet; the controller assigns the gate first.`);
+    const gate = child.gate;
+    if (gate.assignment?.id !== args.assignment || !['ASSIGNED', 'ACTIVE'].includes(gate.state)) {
+      throw new ProgrammeError('STALE_ASSIGNMENT', `Assignment ${args.assignment} is not open on #${args.issue} (current: ${gate.assignment?.id || 'none'}, ${gate.state || 'no gate'}). Report to the controller.`);
+    }
+    const files = context.store.listJournals(args.issue);
+    const elsewhere = files.filter(file => file.assignment === args.assignment && file.session_hash !== hash);
+    if (elsewhere.length || (gate.session_id && gate.session_id !== hash)) {
+      throw new ProgrammeError('DUPLICATE_SESSION', `Another session is already bound to assignment ${args.assignment}. Nothing was written; report to the controller.`);
+    }
+    const route = args.model || args.effort ? { model: args.model || null, effort: args.effort || null, read_back: Boolean(args['route-read-back']) } : null;
+    const facts = checkpoint.collectFacts(context.repoRoot, deps);
+    const name = `${args.assignment}--${hash}.json`;
+    const { doc: previous, sha } = context.store.readJournal(args.issue, name);
+    const next = previous
+      ? checkpoint.nextJournal(previous, { facts, route }).doc
+      : checkpoint.newJournal({ repository: context.repository, issue: args.issue, assignment: args.assignment, hash, route, facts });
+    const result = next ? context.store.writeJournal(args.issue, name, next, { sha, previous }) : { outcome: 'NOOP', doc: previous };
+    checkpoint.writeLocalBinding({ session_hash: hash, repository: context.repository, issue: args.issue, assignment: args.assignment,
+      repo_root: path.resolve(context.repoRoot), bound_at: (deps.now || (() => new Date().toISOString()))() }, deps);
+    return { journal: name, outcome: result.outcome, seq: result.doc?.seq ?? null, acting: { session_hash: hash, issue: args.issue, assignment: args.assignment } };
   },
 };
+
+// Commands that never open the repository context: a checkpoint reads only the local binding (and
+// writes the journal), and `show --session` reads only local files.
+const localCommands = {
+  checkpoint(args, deps) {
+    const message = args['message-file'] ? fs.readFileSync(args['message-file'], 'utf8') : null;
+    const result = checkpoint.runCheckpoint({ sessionId: args.session, message }, deps);
+    if (result.outcome === 'UNBOUND') throw new ProgrammeError('NOT_BOUND', 'This session is not bound to an assignment in a repository with the reconciler binding; nothing was written.');
+    return result;
+  },
+
+  show(args, deps) {
+    const hash = checkpoint.sessionHash(args.session);
+    const binding = checkpoint.readLocalBinding(hash, deps);
+    const errors = checkpoint.readErrors(hash, deps);
+    return { session_hash: hash, binding: binding ? { ...binding, repo_root: args['include-private'] ? binding.repo_root : '(redacted)' } : null, errors };
+  },
+};
+
+function formatBodyDiagnostics(d) {
+  if (!d) return [];
+  if (d.cause) return [`  ${d.cause}: stopped at ${d.phase.replace(/_/g, ' ')} (${d.done} of ${d.total} done); started ${d.started_at}. Run refresh again.`];
+  if (d.reason) return [`  Archive comment: ${d.reason.replace(/_/g, ' ')}.`];
+  const labels = { CURRENT: 'Generated CURRENT', STATE: 'Generated status or graph', CONTEXT: 'Generated agent context', TRACE: 'Generated DECISIONS or AGENT CONTEXT block', NAV: 'Generated navigation' };
+  return [`  UTF-16 units: projected ${d.projected_total}; threshold ${d.threshold}; reduce by ${d.required_reduction}.`,
+    ...d.largest_sections.map(part => `  ${part.kind === 'hand_written' ? `Hand-written section ${part.section}` : labels[part.kind]}: ${part.size}`),
+    `  Other sections and formatting remainder: ${d.remainder}`];
+}
 
 function formatReport(report) {
   const lines = [
     `Repository ${report.repository}, parent #${report.parent_issue}; state store ${report.store.repository} ${report.store.branch} ${report.store.path} (parent revision ${report.parent_revision ?? 'none'})`,
     `${report.mode === 'apply' ? 'Apply' : 'Dry run'}: ${report.summary}`,
   ];
-  if (report.findings.length) lines.push('', 'Findings', ...report.findings.map(finding => `- ${finding.code} #${finding.issue}: ${finding.detail}`));
-  if (report.close_list.length) lines.push('', 'Ready to close (the controller decides; nothing is closed automatically)', ...report.close_list.map(entry => `- #${entry.issue}: PR #${entry.pr}, head ${entry.head.slice(0, 7)}; ${entry.gate || 'unassigned gate'} ${entry.gate_accepted ? 'acceptance recorded' : 'not accepted'}; UAT: ${entry.uat || 'not recorded'}; review: ${entry.review || 'not recorded'}${entry.accepted ? '' : '; completion not accepted'}`));
+  if (report.findings.length) lines.push('', 'Findings', ...report.findings.flatMap(finding => [`- ${finding.code}${state.refText(finding)}: ${finding.detail}`, ...formatBodyDiagnostics(finding.diagnostics)]));
+  if (report.close_list.length) lines.push('', 'Ready to close (the controller closes each closable one as completed unless a criterion is still open; the reconciler never closes)', ...report.close_list.map(entry => `- #${entry.issue}: PR #${entry.pr}, head ${entry.head.slice(0, 7)}; ${entry.gate || 'unassigned gate'} ${entry.gate_accepted ? 'acceptance recorded' : 'not accepted'}; UAT: ${entry.uat || 'not recorded'}; review: ${entry.review || 'not recorded'}${entry.accepted ? '' : '; completion not accepted'}${entry.closable ? '; closable' : ''}`));
   if (report.mode === 'apply' && report.results.length) lines.push('', 'Effects', ...report.results.map(entry => `- ${entry.outcome}: ${entry.text}${entry.detail ? ` (${entry.detail})` : ''}`));
   else if (report.effects.length) lines.push('', 'Planned effects', ...report.effects.map((effect, index) => `${index + 1}. ${effect.text}`));
   if (report.recovered.length) lines.push('', 'Recovered from an earlier pass', ...report.recovered.map(entry => `- ${entry.outcome}: ${entry.kind} ${entry.number} intent ${entry.intent_id}`));
   if (report.holds.length) lines.push('', 'Holds', ...report.holds.map(hold => `- ${hold.code} ${hold.target}: ${hold.detail}`));
+  if (report.inventory) lines.push('', `Inventory: ${report.inventory.complete ? 'complete' : `INCOMPLETE (${report.inventory.reason})`}; ${Object.entries(report.inventory.counts).map(([name, count]) => `${name} ${count}`).join(', ')}`);
+  if (report.reads) lines.push('', `Reads: ${report.reads.rows} child issue(s) read from the parent's list; ${report.reads.reused} task(s) left to their turn, ${report.reads.reread} read on rotation; parent comments ${report.reads.bookmark === 'used' ? 'read from the bookmark' : report.reads.bookmark === 'full' ? 'read in full' : 'not read'}`);
+  if (report.closing && !report.closing.complete) lines.push('', `Closing scan: INCOMPLETE; ${report.closing.incomplete.length} item(s) remain unread for the next pass. ${report.closing.errors.join(' ')}`.trim());
+  if (report.attention) lines.push('', `${report.attention} (${require('../../../repo/scripts/toolkit-user-state.cjs').programmeCommand('attention')} lists them)`);
+  if (report.state_branch?.events.length) lines.push('', `State branch ${report.state_branch.branch}`, ...report.state_branch.events.map(event => `- ${event.code}: ${event.text}`));
   if (report.mode === 'apply') lines.push('', `Writes: ${report.writes.state} state, ${report.writes.github} GitHub`);
+  if (report.metrics) lines.push(report.metrics);
   lines.push('', `Next action: ${report.next_action}`);
   return `${lines.join('\n')}\n`;
 }
 
+// A session a Toolkit launcher started (a gate or a pinned helper) is an executor, whatever flags it
+// passes: it never writes programme state.
+const EXECUTOR_MARKERS = Object.freeze(['TOOLKIT_GATE_ROLE', 'TOOLKIT_NATIVE_HELPER_BINDING']);
+
+// `trace <n>`: the decision records on issue n (and, separately, on the parent), listed by topic with
+// the latest per topic live. Read-only; it runs the decision history against the checkout's origin.
+// The page bodies carry only one link to the newest record, so this is how agents read decisions.
+const TRACE_USAGE = 'Usage: programme.cjs trace <issue> [--full] [--edits] [--json] [--max <n>] [--repo-root <dir>]';
+function traceArgs(rest) {
+  const [issue, ...options] = rest;
+  if (!/^\d+$/.test(String(issue || '')) || Number(issue) < 1) throw usage(TRACE_USAGE);
+  const passed = [];
+  let repoRoot = null;
+  for (let index = 0; index < options.length; index += 1) {
+    const flag = options[index];
+    if (['--full', '--edits', '--json'].includes(flag)) passed.push(flag);
+    else if (flag === '--max' || flag === '--repo-root') {
+      const value = options[index + 1];
+      if (value === undefined || value.startsWith('--') || !value.trim()) throw usage(`${flag} needs a value. ${TRACE_USAGE}`);
+      if (flag === '--max') passed.push('--max', value); else repoRoot = value;
+      index += 1;
+    } else throw usage(`Unknown option: ${flag}. ${TRACE_USAGE}`);
+  }
+  return { issue: Number(issue), passed, repoRoot };
+}
+
+function traceCommand(rest, deps, out) {
+  const { issue, passed, repoRoot } = traceArgs(rest);
+  const originUrl = deps.originUrl || runGit(state.resolveExecutable('git'), repoRoot || deps.repoRoot || process.cwd(), ['remote', 'get-url', 'origin']);
+  const origin = state.originSlug(originUrl);
+  if (!origin) throw new ProgrammeError('REPO_IDENTITY_MISMATCH', 'The origin remote must name a github.com repository.');
+  const history = deps.decisionHistory || require('./decision-history.cjs');
+  return history.main(['--repo', origin, '--child', String(issue), ...passed], out, { gh: deps.gh });
+}
+
 function main(argv = process.argv.slice(2), deps = {}) {
   const out = deps.stdout || process.stdout;
+  if (argv[0] === 'trace') return traceCommand(argv.slice(1), deps, out);
+  // The task's handover file is evidence, not programme state, so executor sessions may write it too.
+  if (argv[0] === 'handover') return require('./programme-handover.cjs').command(argv.slice(1), deps, out, openContext);
   const args = parseArgs(argv);
-  const context = openContext(args, deps);
-  const result = commands[args.command](args, context);
-  if (args.command === 'reconcile' && !args.json) out.write(formatReport(result));
+  if (args.command === 'closing-comment') {
+    const repoRoot=args['repo-root'] || deps.repoRoot || process.cwd();
+    const originUrl=deps.originUrl || runGit(state.resolveExecutable('git'),repoRoot,['remote','get-url','origin']);
+    const origin=state.originSlug(originUrl);
+    if (!origin) throw new ProgrammeError('REPO_IDENTITY_MISMATCH','The origin remote must name a github.com repository.');
+    const transport=deps.transport || new state.GitHubTransport({ghPath:state.resolveExecutable('gh')});
+    const repository=state.bindRepository({transport,originUrl,binding:{repository:origin}});
+    const auth=transport.request('GET','user');
+    if (auth.status!==200 || !auth.json?.login) throw new ProgrammeError('GH_AUTH','Sign in with gh before posting a closing story.');
+    const owner=new (require('./closing-comments.cjs').ClosingComments)({transport,repository,screenSecrets:state.screenSecrets});
+    const result=owner.story({kind:args.pr ? 'pr':'issue',number:Number(args.pr || args.issue),body:fs.readFileSync(args['body-file'],'utf8'),dryRun:Boolean(args['dry-run']),force:Boolean(args['force-another'])});
+    out.write(`${JSON.stringify(result,null,2)}\n`);
+    return 0;
+  }
+  const environment = deps.environment || process.env;
+  const marker = EXECUTOR_MARKERS.find(name => typeof environment[name] === 'string' && environment[name] !== '');
+  if (marker && (isWrite(args) || (args.command === 'run-order' && !args['dry-run']))) {
+    throw usage(`This session was started by a Toolkit launcher (${marker}), so it is an executor: it never writes programme state, even with --controller. Run reconcile (a dry run) or show and report to the controller.`);
+  }
+  if ((args.command === 'reconcile' && args.apply) || args.command === 'refresh') return runPasses(args, deps, out);
+  if (args.command === 'attention') return attentionCommand(args, deps, out);
+  return finish(args, deps, out);
+}
+
+// attention, with --refresh first running the refresh pass (its report is not printed). It never says
+// "clear" from a read that failed: a GitHub that could not be read is "unknown".
+function attentionCommand(args, deps, out) {
+  let refreshed = null;
+  try {
+    if (args.refresh) {
+      const sink = { text: '', write(chunk) { this.text += chunk; return true; } };
+      const passArgs = { command: 'refresh', json: true, ...(args['repo-root'] ? { 'repo-root': args['repo-root'] } : {}), ...(args['deadline-ms'] ? { 'deadline-ms': args['deadline-ms'] } : {}) };
+      runPasses(passArgs, deps, sink);
+      // The last pass's holds are the ones still standing; they are printed and the exit code is 1, as
+      // plain refresh does.
+      const reports = sink.text.split(/\n(?=\{)/).map(text => { try { return JSON.parse(text); } catch { return null; } }).filter(Boolean);
+      const last = reports.at(-1) || null;
+      refreshed = last?.outcome === 'QUEUED' ? { outcome: 'QUEUED', reason: last.reason, holds: [] }
+        : { outcome: 'DONE', inventory_complete: last?.inventory?.complete ?? null, holds: last?.holds || [] };
+    }
+    const code = finish({ ...args, refreshed }, deps, out);
+    return refreshed?.holds?.length ? 1 : code;
+  } catch (error) {
+    const reason = error.code === 'GH_AUTH' ? 'gh not signed in' : `${error.code || 'FAIL'}: ${error.message}`;
+    out.write(args.json ? `${JSON.stringify({ line: `Attention: unknown (${error.code === 'GH_AUTH' ? 'gh not signed in' : error.code || 'FAIL'})`, reason }, null, 2)}\n`
+      : `Attention: unknown (${reason})\n`);
+    return 1;
+  }
+}
+
+// Outside text (a title, a job name, a stored next step) as one plain line of at most `limit` characters.
+function plainLine(text, limit) {
+  const line = String(text ?? '').replace(/[\s\u0000-\u001f\u007f-\u009f]+/g, ' ').trim();
+  return line.length > limit ? `${line.slice(0, limit - 3)}...` : line;
+}
+
+function formatOpenPrs(result) {
+  if (!result.open_prs) return result.open_prs_unknown ? [`Open PRs: unknown (${result.open_prs_unknown})`, ''] : [];
+  const now = Date.parse(result.read_at);
+  const lines = result.open_prs.map(row => {
+    const hours = Math.floor((now - Date.parse(row.opened_at)) / (60 * 60 * 1000));
+    const age = !Number.isFinite(hours) ? 'open time unread' : `open ${hours < 48 ? `${Math.max(0, hours)} h` : `${Math.floor(hours / 24)} d`}`;
+    return `- ${[`${row.where === 'store' ? `store PR ${row.number}` : `PR #${row.number}`} "${plainLine(row.title, 60)}"`, row.draft ? 'draft' : null, age,
+      `owner ${row.owner}${row.due ? ` until ${row.due}` : ''}`, row.owner === 'none' ? row.next : `next: ${plainLine(row.next || 'not recorded', 120)}`,
+      row.failing.length ? `failing: ${row.failing.map(name => plainLine(name, 60)).join(', ')}` : null].filter(Boolean).join(', ')}`;
+  });
+  return [`Open PRs (${result.open_prs.length})`, ...lines,
+    ...(result.open_prs_store_unread ? [`store pull requests not read (${result.open_prs_store_unread})`] : []),
+    ...(result.open_prs_checks_unread ? [`check results not read (${result.open_prs_checks_unread})`] : []), ''];
+}
+
+function formatAttention(result) {
+  const lines = [result.text];
+  if (result.refreshed?.outcome === 'QUEUED') lines.push(`Refresh queued: ${result.refreshed.reason}.`);
+  if (result.refreshed?.inventory_complete === false) lines.push('The inventory could not read every open issue this time (INVENTORY_INCOMPLETE).');
+  if (result.refreshed?.holds?.length) lines.push('', 'The refresh pass held', ...result.refreshed.holds.map(hold => `- ${hold.code} ${hold.target}: ${hold.detail}`), '');
+  // Stale-work net findings nobody answered for 4 hours lead: answer each this turn.
+  if (result.callout?.count) lines.push('', `Unanswered over ${state.NET_CALLOUT_HOURS} h (${result.callout.count}): answer each this turn`,
+    ...result.callout.entries.map(entry => `- ${entry.id} ${entry.code} ${entry.ref}: ${entry.state === 'overdue' ? `promise overdue ${entry.hours} h` : `new for ${entry.hours} h`}`), '');
+  // Work-queue findings first: each is a task on the graph that needs the controller's next step now.
+  const queue = result.findings.filter(entry => state.WORK_QUEUE_CODES.has(entry.code));
+  if (queue.length) lines.push('', 'Work queue (act on each now: a lane, a state change or a close; never ack)', ...queue.map(entry => `- ${entry.id}${entry.state === 'acknowledged' ? ' acknowledged' : ''} ${entry.code} #${entry.issue}: ${entry.next_action}`), '');
+  // Each task whose board cell asks something of the owner; the coordinator keeps each one in front of the owner until done.
+  if (result.owner_waits) lines.push(...(queue.length ? [] : ['']), `Owner waits (${result.owner_waits.length})`, ...result.owner_waits.map(wait => `- ${[`#${wait.issue} ${wait.ask}${wait.after ? ` after ${wait.after}` : ''}`,
+    wait.pr ? `PR #${wait.pr}` : null, wait.head ? wait.head.slice(0, 7) : null].filter(Boolean).join(' · ')}`), '');
+  else if (result.owner_waits_unknown) lines.push(...(queue.length ? [] : ['']), `Owner waits: unknown (${result.owner_waits_unknown})`, '');
+  lines.push(...formatOpenPrs(result));
+  for (const entry of result.findings.filter(item => !state.WORK_QUEUE_CODES.has(item.code))) {
+    lines.push(`- ${entry.id} ${entry.state} ${entry.code}${state.refText(entry)}${entry.head ? ` at ${entry.head.slice(0, 7)}` : ''}: ${entry.next_action}`);
+    if (entry.code === 'CLOSE_DUE') lines.push(`  Session: ${entry.session ? `${entry.host} ${entry.session}` : `${entry.host || 'host not recorded'}, no session ID recorded: find it by the assignment ID or title`}`);
+    if (entry.due) lines.push(`  ${entry.overdue ? 'OVERDUE: the step promised by' : 'Promised by'} ${entry.due}${entry.promised ? `: ${entry.promised}` : ''}`);
+    lines.push(...formatBodyDiagnostics(entry.diagnostics));
+  }
+  if (result.findings.length) lines.push('', 'The controller answers each new finding in this turn: fix it, or ack --finding <id> --next <step> [--due <time>], or dispose --finding <id> --reason <text>. An overdue promise goes to the owner once, with the exact step.');
+  return `${lines.join('\n')}\n`;
+}
+
+function formatInventory(result) {
+  const lines = [`Inventory of ${result.repository} (registered parents ${result.parents.map(number => `#${number}`).join(', ')}): ${result.complete ? 'complete' : `INCOMPLETE (${result.reason})`}`,
+    state.INVENTORY_CLASSES.map(name => `${name} ${result.counts[name]}`).join(', ')];
+  for (const name of ['NEEDS_PLACEMENT', 'OUTSIDE']) {
+    const entries = result.issues.filter(entry => entry.class === name);
+    if (entries.length) lines.push('', name, ...entries.map(entry => `- #${entry.number}${entry.reason ? `: ${entry.reason}` : ''}`));
+  }
+  if (result.findings.length) lines.push('', 'Findings (recorded by the next refresh)', ...result.findings.map(finding => `- ${finding.code}${finding.issue ? ` #${finding.issue}` : ''}`));
+  return `${lines.join('\n')}\n`;
+}
+
+// The holder orders queued in the private store, each run by run-order's own rules as the holder the
+// order names. The writer is left unset afterwards: the refresh sets its own.
+function runQueuedOrders(context, deps) {
+  context.ordersRan = true;
+  const environment = deps.environment || process.env;
+  const runId = /^[0-9]{1,20}$/.test(environment.GITHUB_RUN_ID || '') ? environment.GITHUB_RUN_ID : null;
+  const store = typeof context.store.private === 'object' ? context.store.private : context.store;
+  const queue = new OrderQueue({ store, session: `cloud-sweep-${runId || 'run'}`, runId, now: () => nowText(deps),
+    runOrder: ({ orderValue, session, dryRun }) => {
+      try { return commands['run-order']({ command: 'run-order', orderValue, session, ...(dryRun ? { 'dry-run': true } : {}) }, context, deps); }
+      finally { context.writer = null; }
+    } });
+  return queue.run();
+}
+
+// reconcile --apply and refresh hold the repository's pass lock. The owner runs one more refresh pass
+// for each change that came in while it ran, then lets go.
+function runPasses(args, deps, out) {
+  const pass = new state.RefreshBudget({ nowMs: deps.passClock || Date.now, budgetMs: deps.refreshBudgetMs ?? passBudgetMs(args) });
+  const beat = { fn: () => {} };
+  const notes = new SweepNotes({ clock: pass.nowMs });
+  // A refresh is a sweep: its requests are serial and budgeted, and it holds the shared lease.
+  const cloudEnvironment = deps.environment || process.env;
+  const cloudRun = cloudEnvironment.GITHUB_ACTIONS === 'true' && cloudEnvironment.TOOLKIT_PROGRAMME_CLOUD_SWEEP === '1';
+  const requests = args.command === 'refresh' ? new SweepRequests({ transport: deps.transport || (cloudRun ? cloudTransport(cloudEnvironment) : new state.GitHubTransport({ ghPath: state.resolveExecutable('gh') })), nowMs: pass.nowMs,
+    cap: deps.requestCap || sweepRequestCap(args, cloudEnvironment) }) : null;
+  if (requests) {
+    requests.reading = false;
+    // The limit that binds names the stop: the pass's own cap, or GitHub's hourly allowance.
+    requests.onLimit = (reason = 'request cap') => { if (!pass.stopped) { pass.stopped = pass.snapshot('time_limit'); pass.stopReason = reason; } };
+    // The last requests settle intents and release the lease: no more page work this process.
+    requests.onExhausted = () => { requests.onLimit(requests.bound()); pass.deadline = pass.nowMs(); };
+  }
+  const passDeps = { ...deps, ...(requests ? { transport: requests } : {}), heartbeat: () => beat.fn(), sweepNotes: notes };
+  const context = openContext(args, passDeps);
+  context.pass = pass;
+  context.requests = requests;
+  // Tests pass a pause that does not sleep; the lease waits for real otherwise.
+  context.leasePause = typeof deps.leasePause === 'function' ? deps.leasePause : null;
+  const environment = deps.environment || process.env;
+  const host = environment.GITHUB_ACTIONS === 'true' && environment.TOOLKIT_PROGRAMME_CLOUD_SWEEP === '1' ? 'cloud' : 'computer';
+  const file = deps.lockFile !== undefined ? deps.lockFile : (deps.originUrl ? null : defaultLockFile(context.binding.repository));
+  let lock = takeLock(file, deps);
+  if (!lock && args.command !== 'refresh') {
+    throw new ProgrammeError('PASS_RUNNING', `Another reconcile or refresh pass for ${context.binding.repository} is running on this computer (lock ${file}). Nothing changed; run again when it ends. A lock left by a pass that was killed is taken over once its process has ended, after a restart that this computer can tell from the boot id (Linux) or a lower uptime than the lock recorded (on Windows, a shutdown with Fast Startup is not a restart), or after 6 hours.`);
+  }
+  if (!lock) {
+    setAgain(file);
+    lock = takeLock(file, deps);
+    if (!lock) {
+      const minutes = lockMinutes(file, deps.nowMs);
+      const reason = `another pass for ${context.binding.repository} is running on this computer${minutes === null ? '' : ` (started ${minutes} min ago)`}, lock ${file}; it runs once more when it ends, so this change reaches the pages then (if that pass fails or a long burst reaches the limit, the next refresh or the hourly sweep does)`;
+      out.write(args.json ? `${JSON.stringify({ outcome: 'QUEUED', reason }, null, 2)}\n` : `Refresh queued: ${reason}.\n`);
+      return 0;
+    }
+  }
+  let code = 0;
+  let passes = 0;
+  while (lock) {
+    const held = lock;
+    let progress;
+    // Whether this run's note may record a stop: reconcile --apply from its start, a refresh only
+    // once it holds the lease (a pass that defers did no work and leaves no note).
+    let noteActive = false;
+    beat.fn = () => {
+      // The lease release is guarded by its own compare-and-swap on the holder, so it still goes out
+      // after this computer's lock was lost: that is how such a stop is recorded.
+      if (context.releasing) return;
+      if (!held.owns()) throw new ProgrammeError('PASS_LOCK_LOST', `Another pass took over the lock for ${context.binding.repository} while this one ran, so this pass stopped before its next GitHub request. The next refresh or the hourly sweep finishes the work.`);
+      held.beat();
+      const lease = context.lease;
+      if (!lease) return;
+      lease.check();
+      // A long scheduled pass keeps its lease; the renewal is saving work, not reading.
+      if (lease.dueForRenewal()) {
+        const reading = requests.reading;
+        requests.reading = false;
+        try { lease.renew(); } finally { requests.reading = reading; }
+      }
+    };
+    try {
+      progress = new PassProgress(file, held);
+      pass.progress = progress;
+      if (!requests) { noteActive = true; progress.write(pass.snapshot()); }
+      do {
+        // A pass that lost its lock before its first request must not clear a flag left for the new owner.
+        beat.fn();
+        clearAgain(file);
+        const passArgs = passes === 0 ? args : { command: 'refresh', json: args.json, 'repo-root': args['repo-root'] };
+        // Later passes reuse the same store, which remembers its own writes through GitHub's read lag.
+        if (passes > 0 && !args.json) out.write('\nA change came in during that pass, so the pages are refreshed once more.\n');
+        const measure = Boolean(file && passArgs.command === 'refresh');
+        if (passes) notes.begin();
+        notes.file = file;
+        notes.lock = held;
+        context.sweepNotes = pass.metrics = measure ? notes : null;
+        // The read copy belongs to the lock's owner, like the notes beside it.
+        context.readCache = measure ? new ReadCache({ file, lock: held, repository: context.binding.repository, parent: context.binding.parent_issue }) : null;
+        // A computer refresh leaves the lease to a cloud sweep that is queued or at work, so the
+        // cloud's full-budget pass completes instead of losing the lease to back-to-back computer
+        // passes; that pass reads this computer's change too.
+        if (requests && host === 'computer') {
+          const cloud = cloudSweepAtWork(context);
+          if (cloud.run) {
+            out.write(args.json ? `${JSON.stringify({ outcome: 'QUEUED', reason: 'the cloud sweep picks this up', cloud_run: cloud.run }, null, 2)}\n`
+              : `The cloud sweep picks this up: run ${cloud.run.id} is ${cloud.run.status}, so this refresh leaves the sweep lease to it and wrote nothing.\n`);
+            passes += 1;
+            break;
+          }
+          if (cloud.unread) (deps.stderr || process.stderr).write(`Cloud sweep check: the Actions read failed (${cloud.unread}), so this refresh runs as usual.\n`);
+        }
+        if (requests) {
+          const taken = takeLease(context, host, pass, progress);
+          if (!taken) {
+            const busy = context.busyLease || null;
+            out.write(args.json ? `${JSON.stringify({ outcome: 'QUEUED', reason: 'another sweep is running', ...(busy ? { holder: busy } : {}) }, null, 2)}\n` : `${busySweepText(busy)}\n`);
+            passes += 1;
+            break;
+          }
+          if (!noteActive) { noteActive = true; progress.write(pass.snapshot()); }
+        }
+        let failed = null;
+        let paused = false;
+        try { code = Math.max(code, finish(passArgs, deps, out, context)); }
+        catch (error) {
+          // GitHub's hourly count for the App was already at the safety margin: this pass saved nothing
+          // and the next run picks up where the last one stopped. That is a pause, not a failure.
+          if (requests && error.code === 'PASS_STOPPED' && error.reason === 'GitHub rate limit' && !context.sweepOutcome) {
+            paused = true;
+            context.sweepOutcome = { changedSince: null, complete: false, reason: 'GitHub rate limit', read: 0, left: null };
+          } else { failed = error; throw error; }
+        }
+        finally {
+          if (measure) notes.saveMetrics();
+          // An error stop goes to the local note when this computer's lock still owns it; otherwise
+          // (the cloud, or a lock another process took) the lease release carries it.
+          if (requests) releaseLease(context, pass, { error: failed, noteHolds: Boolean(file) && host === 'computer' && held.owns(), stderr: deps.stderr || process.stderr });
+        }
+        if (paused) {
+          out.write(args.json ? `${JSON.stringify({ outcome: 'PAUSED', reason: 'GitHub rate limit' }, null, 2)}\n` : 'Paused: GitHub\'s hourly limit is at the safety margin, so this pass read nothing; the next run picks up where the last one stopped.\n');
+          passes += 1;
+          progress.finish();
+          break;
+        }
+        passes += 1;
+        progress.finish();
+      } while (flagged(file) && passes < MAX_PASSES && !pass.stop(0) && pass.left() >= state.AGAIN_RESERVE_MS);
+    } catch (error) {
+      if (noteActive && held.owns()) progress?.write(pass.snapshot());
+      throw error;
+    } finally {
+      lock.release();
+    }
+    // A change can be flagged between the last check and the release: take the lock back for it.
+    lock = flagged(file) && passes < MAX_PASSES && !pass.stop(0) && pass.left() >= state.AGAIN_RESERVE_MS ? takeLock(file, deps) : null;
+  }
+  return code;
+}
+
+// The request cap of a refresh: by its host (the cloud sweep on GitHub, else a computer) and mode.
+function sweepRequestCap(args, environment) {
+  const cloud = environment.GITHUB_ACTIONS === 'true' && environment.TOOLKIT_PROGRAMME_CLOUD_SWEEP === '1';
+  return passCap({ host: cloud ? 'cloud' : 'computer', scheduled: args.command === 'refresh' && args.scheduled === true });
+}
+
+// The scheduled sweep has the scheduled budget, or less when its caller has less time left (never
+// under the after-write budget); anything else runs on the after-write budget.
+function passBudgetMs(args) {
+  const { scheduled, 'after-write': afterWrite } = state.PASS_BUDGETS;
+  if (args.command !== 'refresh' || !args.scheduled) return afterWrite.budgetMs;
+  return Math.max(afterWrite.budgetMs, Math.min(scheduled.budgetMs, args['budget-ms'] ?? scheduled.budgetMs));
+}
+
+// The line a refresh prints when another live sweep holds the lease: which host runs it, since when,
+// and when its lease ends at the latest, so the caller knows it is not stuck and when to try again.
+function busySweepText(busy) {
+  const where = busy ? ` on ${busy.host === 'cloud' ? 'the cloud runner' : 'a computer'}${busy.started_at ? `, started ${busy.started_at}` : ''}, lease until ${busy.expires_at}` : '';
+  return `Another sweep is running${where}, so this one wrote nothing. That sweep or the next one brings the board up to date; run refresh again after the lease ends if the board still looks out of date.`;
+}
+
+// The cloud Programme Sweep run that is queued, or running its refresh job, in the governed
+// repository: { run: { id, status } }, else { run: null }, with `unread` naming the HTTP status (or
+// "no reply") when GitHub could not say; the caller then runs as usual. No sweep workflow here (404)
+// is no run. A run still in progress past its refresh job is only its follow-up waiting, so its jobs
+// are read (a second request, only then) and it holds nothing back.
+const SWEEP_WORKFLOW = 'toolkit-programme-sweep.yml';
+const SWEEP_JOB = 'Refresh the programme';
+const RUN_WAITING = new Set(['queued', 'waiting', 'pending', 'requested']);
+function cloudSweepAtWork(context) {
+  const repository = context.binding.repository;
+  const read = route => {
+    try { return context.requests.request('GET', route); } catch (error) { if (state.STOPS_PASS.has(error.code)) throw error; return null; }
+  };
+  const unread = response => ({ run: null, unread: response?.status ? `HTTP ${response.status}` : 'no reply' });
+  const runs = read(`repos/${repository}/actions/workflows/${SWEEP_WORKFLOW}/runs?per_page=10&exclude_pull_requests=true`);
+  if (runs?.status === 404) return { run: null };
+  if (runs?.status !== 200 || !Array.isArray(runs.json?.workflow_runs)) return unread(runs);
+  for (const run of runs.json.workflow_runs) {
+    if (!Number.isSafeInteger(run?.id)) continue;
+    if (RUN_WAITING.has(run.status)) return { run: { id: run.id, status: run.status } };
+    if (run.status !== 'in_progress') continue;
+    const jobs = read(`repos/${repository}/actions/runs/${run.id}/jobs?per_page=20`);
+    if (jobs?.status !== 200 || !Array.isArray(jobs.json?.jobs)) return unread(jobs);
+    if (jobs.json.jobs.some(job => job?.name === SWEEP_JOB && job.status !== 'completed')) return { run: { id: run.id, status: run.status } };
+  }
+  return { run: null };
+}
+
+// Takes the lease for one pass with its request budget. The predecessor's stop the state does
+// not hold yet comes from the lease, unless this computer's own note already reports it.
+function takeLease(context, host, pass, progress) {
+  const requests = context.requests;
+  // The first pass keeps the requests that opened the repository and the store, so the whole run stays
+  // under the cap; a later pass in the same run starts a fresh budget.
+  if (context.leaseTaken) requests.count = 0;
+  context.leaseTaken = true;
+  requests.reading = false; requests.reason = null; requests.limited = false; requests.exhausted = false; requests.serverStart = null;
+  context.store.graphqlRefused = false;
+  const store = typeof context.store.private === 'object' ? context.store.private : context.store;
+  const lease = new SweepLease({ store, repository: context.binding.repository, host, nowMs: pass.nowMs, endsBy: pass.endsBy, ...(context.leasePause ? { pause: context.leasePause } : {}) });
+  context.busyLease = null;
+  if (!lease.acquire(pass.started_at)) { context.busyLease = lease.busy; return false; }
+  context.lease = lease;
+  context.sweepOutcome = null;
+  const stop = lease.unreported();
+  if (stop && (!progress.interrupted || progress.interrupted.started_at === stop.started_at)) {
+    if (!progress.interrupted) progress.interrupted = stop;
+    progress.onReported = () => { lease.reportedStop = true; };
+  }
+  requests.reading = true;
+  return true;
+}
+
+// Fixed reasons for a pass that ended with an error, by its code.
+function errorReason(error) {
+  if (error.code === 'PASS_LOCK_LOST') return 'another pass took over';
+  return /^GH_/.test(error.code || '') ? 'a GitHub request failed' : 'an error';
+}
+
+// Releases the lease with what this pass leaves for the next one: an error stop that no local note
+// holds is written here, so the next pass on either host reports it. A failed release only means
+// the lease expires on its own, by the pass's kill time.
+function releaseLease(context, pass, { error = null, noteHolds = false, stderr = process.stderr } = {}) {
+  const lease = context.lease;
+  context.lease = null;
+  if (!lease) return;
+  context.requests.reading = false;
+  const outcome = context.sweepOutcome || {};
+  context.releasing = true;
+  try {
+    const errorStop = error && !noteHolds ? pass.snapshot('interrupted') : null;
+    lease.release({ changedSince: error ? null : outcome.changedSince || null, completeAt: outcome.completeAt || null, complete: !error && Boolean(outcome.complete && outcome.completeAt),
+      stop: errorStop || (outcome.noWrite && pass.stopped ? { ...pass.stopped, cause: 'time_limit' } : null), reason: error ? errorReason(error) : outcome.reason || null,
+      busy: outcome.reason === 'state branch busy', graphqlRefused: Boolean(context.store.graphqlRefused || context.store.private?.graphqlRefused),
+      read: outcome.read || 0, left: outcome.left ?? null, history: !error });
+  } catch (releaseError) {
+    // The pass's own error is the one reported; a release that fails after it leaves the lease to expire.
+    if (!error && (!releaseError.code || ['STALE_WRITER', 'PASS_LOCK_LOST'].includes(releaseError.code))) throw releaseError;
+    lease.unreleased = lease.unreleased || { expires_at: null, failed: true };
+  } finally { context.releasing = false; }
+  // A release that never landed keeps the next sweep waiting until the lease runs out: say so, in a
+  // fixed line, so the run that ends here is not taken for a clean one.
+  if (lease.unreleased) stderr.write(`Sweep lease: ${lease.unreleased.failed ? 'a GitHub request of the release failed' :`the release did not land after ${RELEASE_TRIES} tries`}, so the lease ends on its own at ${lease.unreleased.expires_at || 'its expiry'}; the next sweep waits for it and reports this pass as stopped.\n`);
+}
+
+function finish(args, deps, out, opened = null) {
+  let result;
+  const local = args.command === 'checkpoint' || (args.command === 'show' && args.session && !args.parent && args.issue === undefined);
+  if (local) result = localCommands[args.command](args, deps);
+  else {
+    const context = opened || (args.command === 'takeover' ? takeoverRun.openTakeover(args, deps, openContext) : openContext(args, deps));
+    result = commands[args.command](args, context, deps);
+    // A restore, rebuild or recompute of the public state branch is reported with any command.
+    const events = typeof context.store?.stateBranch === 'function' && !result.state_branch ? context.store.stateBranch().events : [];
+    if (events.length) {
+      result = { ...result, state_branch: context.store.stateBranch() };
+      if (!args.json) for (const event of events) (deps.stderr || process.stderr).write(`State branch: ${event.code}: ${event.text}\n`);
+    }
+  }
+  const pass = args.command === 'reconcile' || args.command === 'refresh';
+  if (args.command === 'attention') result = { ...result, ...(args.refreshed ? { refreshed: args.refreshed } : {}) };
+  if (pass && !args.json) out.write(formatReport(result));
+  else if (args.command === 'attention' && !args.json) out.write(formatAttention(result));
+  else if (args.command === 'inventory' && !args.json) out.write(formatInventory(result));
+  else if (args.command === 'show' && args.queue && !args.json) out.write(formatQueue(result));
+  else if (args.command === 'takeover' && !args.json) out.write(takeoverRun.formatTakeover(result));
   else out.write(`${JSON.stringify(result, null, 2)}\n`);
-  if (args.command === 'reconcile') return result.holds.length ? 1 : 0;
-  return 0;
+  if (pass) return result.holds.length ? 1 : 0;
+  return args.command === 'done-when-rows' && result.outcome === 'PARTIAL' ? 1 : 0;
 }
 
 if (require.main === module) {
@@ -259,4 +1723,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = Object.freeze({ parseArgs, toolkitVersion, openContext, commands, formatReport, main });
+module.exports = Object.freeze({ ownerDoneWhenBackfill, cloudLayoutFindings, parseArgs, traceArgs, passBudgetMs, sweepRequestCap, toolkitVersion, takeLock, lockState, defaultLockFile, againFile, LOCK_STALE_MS, LOCK_ABANDONED_MS, MAX_PASSES, openContext, commands, localCommands, formatReport, main, MergedSweepBindingReader });

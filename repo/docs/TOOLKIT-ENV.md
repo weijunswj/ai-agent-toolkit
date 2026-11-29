@@ -2,7 +2,7 @@
 
 `toolkit env` keeps the API keys and tokens your coding apps use in this computer's own credential store, and feeds them to Claude Code and Codex when they need them. There is no plain-text key file, and no value ever goes through a chat, a log or a report.
 
-You can ask any agent in words ("edit my env", "what keys do I have", "remove the Coolify token"); the `toolkit-env` skill turns that into the commands below. The commands run from the managed Toolkit checkout:
+You can ask any agent in your own words ("show env", "let me see my keys", "I need to update my OpenAI key", "is my GitHub token set?"); the `toolkit-env` skill works out what you want and turns it into the commands below. The commands run from the managed Toolkit checkout. To run one yourself in PowerShell:
 
 ```powershell
 node "$env:USERPROFILE\.ai-agent-toolkit\source\ai-agent-toolkit\repo\scripts\toolkit-env.cjs" status
@@ -23,10 +23,62 @@ Key names look like `PROVIDER_SOLUTION_PURPOSE`, for example `COOLIFY_SWOOSHZ_MC
 | You want to | Command | What happens |
 |---|---|---|
 | See your keys | `status` | Names, which app entries use each, present or missing. Never a value, length or prefix. |
-| Change or add keys | `edit`, then `apply` | Notepad (or your default editor) opens a private file listing every key as `NAME=<unchanged>`. Type new values over `<unchanged>` or add `NAME=value` lines, save and close, then say "done" (or run `apply`). It prints `changed:` and `added:` lines and deletes the file. A blank value or a deleted line changes nothing. An edit file left unsaved for 30 minutes is deleted by the next command. |
-| Set one key | `set NAME` | Asks for the value with hidden input. Run it in your own terminal. |
-| Remove a key | `remove NAME` | Asks a yes/no that names the key first. |
+| See, change, add or remove keys | `edit`, then `apply` | A private file with your keys as `NAME=value` lines, like a `.env` file, opens in the app your computer uses for `.env` files. Each save is applied exactly within a few seconds: changed values replaced, new lines added, and a deleted line's key removed. See [Your keys in your editor](#your-keys-in-your-editor). When you are finished, close the tab and tell your agent "done", or run the `apply` line `edit` shows when the file opens. It lists what was changed, added and removed, by name, and deletes the file. |
+| Set one key | `set NAME` | Asks for the value with hidden input. Run it yourself in PowerShell, as shown above. |
+| See one value | `show NAME` or `show NAME --copy` | Shows the value once, or copies it to the clipboard, in a PowerShell window you opened yourself. See [Seeing a value](#seeing-a-value). |
+| Remove a key | `edit` | Delete the key's line and save: the key is removed on that save. The edit file is the only way Toolkit removes a key; no command does, and nothing else in Toolkit (setup, refresh, `remove toolkit`) ever deletes one. You can still delete a key by hand in Windows Credential Manager (entries named `ai-agent-toolkit/env/NAME`). |
 | Run a command-line tool with a key | `run --names NAME -- <tool> <args>` | Starts the tool with only those keys added to its environment. It refuses unknown names and the usual commands that print the whole environment (such as `env`, `printenv`, `set` or `Get-ChildItem env:`); it cannot catch every way a program can print a variable. Programs start directly, without a shell; on Windows, npm-installed tools run through the program their command script wraps, and other `.cmd` or `.bat` scripts are refused. |
+
+## Your keys in your editor
+
+`edit` writes a fresh private file from the store (or, while an edit is open, opens that same tab again), in your saved order with your own comment lines, and opens it in the app Windows uses for `.env` files (your choice in Settings > Apps > Default apps, or "Open with"). It opens through the Windows shell by full path, never through `cmd` or a bare program name; if no app is set, Windows asks which one to use. When that app is VS Code, VS Code Insiders, VSCodium or Cursor, Toolkit starts it by its own path with `--new-window`, so the file opens in a window with no folder, where workspace extensions and IDE links to agents do not attach. The app starts with system, folder and display variables only, so an agent's markers, session tokens and keys never reach a freshly started editor, its terminals or its extensions.
+
+- Change a value or add a `NAME=value` line. Type values without quotes; spaces at either end are dropped.
+- Save. A small helper started with the file applies changes and additions once the file has stopped changing for about a second and a half. It watches only that file, prints nothing and writes no log.
+- Delete a line to remove that key. The helper removes it on that save, with no question, and the `# Status:` line says "Removed: NAME". Type the line back and save to add the key again.
+- Leave a line empty (`NAME=`) to keep a place for a key you will fill in later. It is skipped: nothing is stored, a stored value stays as it is, the other lines are applied, and the next tab shows `NAME=` again. Delete the line when you no longer want the place kept.
+- When you are finished, close the tab and say "done" (or run `apply`). It applies a save not applied yet, deletes the file and lists what changed, added and removed, by name only, with any app entry that used a removed key.
+
+The file opens with only its status between two lines of `#`, then one blank line and your keys; how to save and the privacy note are said in chat when it opens. The status says what happened to a save that was refused or skipped a line: the `# Status:` line, then one `#  > line N: ...` note under it for each line it is about (key names and line numbers only, never a value; line numbers count the file as it is now). An ordinary save leaves the tab alone. Toolkit writes the status block back at the top if you delete it, and a line of `#` of your own anywhere else is kept as your comment.
+
+A save is applied whole or not at all. Nothing is saved, and the status block at the top of the file says why, when:
+
+- a line is not `NAME=value`, uses a key name twice, has a value in quotes or is too long, or a comment looks like a key;
+- the file was saved as UTF-16 (save it as UTF-8);
+- the save would remove every key (keep at least one key line; delete the last keys by hand in Windows Credential Manager);
+- a key changed elsewhere (`set`, an import, or straight in Credential Manager) while the tab was open. Ask for your keys again for a fresh tab, and copy your changes across: the refused tab is kept as an older tab, with your typed lines and a note naming the lines that differ, until your next "done".
+
+When Toolkit writes the status line, your editor may reload the file or say it changed; reload to see why. The edit's state keeps a hash of each listed value next to the file, never the value itself, so a change made outside Toolkit is caught too.
+
+A key added elsewhere while the tab is open is never removed by it. A value that one line cannot show exactly (a line break, spaces at either end, or wrapping quotes) appears as `<kept: change it with toolkit env set NAME>` and stays as it is.
+
+There is one edit tab at a time. Asking for your keys again while an edit is open opens that same tab again: a save not applied yet is applied first, and nothing you typed is replaced. A new file, showing what is stored now, is made only when no edit is open.
+
+Any other edit file, such as an ended tab your editor brought back, is an older tab, and a save in it is never applied. If its lines all match what is stored it is deleted. Otherwise Toolkit keeps it, with its editor copies, writes a `NOT SAVED` status block into it naming the lines that differ, and `status`, `edit` and "done" name those keys. Copy those lines into your current tab and save there. The older tab is deleted at the first "done" after one of those commands has shown it to you.
+
+The open edit's file is overwritten with zeros, then deleted, at "done" or 30 minutes after its last save. That 30-minute close applies a save not applied yet first; a tab whose last save was refused is kept as an older tab instead, so your typing is not lost.
+
+Editors can keep their own copies of what you type, so every "done" (and the 30-minute end) says to close the tab without saving, in words for the app the file opened in:
+
+- **VS Code, VS Code Insiders, VSCodium and Cursor** keep a Local History copy on each save and a backup of unsaved changes. When an edit ends (and when an older tab is wiped), Toolkit finds the copies of its own edit files in those apps' user data folders (`%APPDATA%\Code` and the like), overwrites each with zeros and deletes it, and says how many. It matches only the exact edit folder, touches nothing else and never changes the apps' settings. A running editor can write a new backup while the tab still has unsaved changes, so close it without saving. Extensions, including AI assistants, can read an open tab and may send its text elsewhere; Toolkit cannot clean that up, which is why the file opens in its own window and `edit` says so when it opens.
+- **Notepad** can keep its own copy of an open tab and bring it back after the file is deleted. Toolkit cannot reliably see Notepad's tab-restore data from an app's shell, so the note says how to stop it for good: Notepad > Settings > When Notepad starts > "Start new session". Toolkit never reads or changes Notepad's own files.
+- **Any other app** gets a plain note that it may keep its own copies.
+
+The Mac and Linux open commands (`open` and `xdg-open`) are written, but `toolkit env` stops before them because there is no key store there yet.
+
+## Seeing a value
+
+`show NAME` is for you, in a PowerShell window you open yourself. Run it as shown above, with `show NAME` at the end. It asks you to press Enter (Ctrl+C stops; a pasted blank line never answers it), then prints the value on its own line. Clear the window afterwards (`Clear-Host`) and never paste the value into a chat.
+
+`show NAME --copy` puts the value on the clipboard instead and prints nothing. Toolkit marks the copy so Windows clipboard history (Win+V) and clipboard sync across devices skip it where Windows honours that mark. It may still be kept, so clear it in Settings > System > Clipboard > Clear when you are done.
+
+`show` takes exactly one name; there is no way to show every value. Before it reads the store, it stops when:
+
+- it runs in a shell an agent started, a Terminal panel tab Claude opened in the desktop app included, because those carry the agent's environment (Claude Code, Codex or a tool that sets `AI_AGENT`) or the app's own mark of such a tab. The message gives you the line to run in your own PowerShell window. A Terminal panel tab you opened yourself is not refused, but an agent can read what a panel tab shows, so use your own PowerShell window;
+- it is not reading from and printing to a terminal (a pipe, or output sent to a file);
+- you do not press Enter at its prompt (Ctrl+C, or the input ends). It then prints "Not shown." and reads nothing.
+
+Nothing about `show` is written to the record, a log or a backup.
 
 ## Connecting an app
 
@@ -58,6 +110,8 @@ Comments over 200 characters are refused before screening. The screen refuses a 
 
 Existing layouts are checked again before use or writes. An unsafe record identifies each layout entry N (counting from 1) in the "layout" list of `~/.ai-agent-toolkit/env/manifest.json`, so you can remove or reword that list entry locally. N is not a JSON file line number.
 
-This screen cannot recognise every secret. A short password or a multi-word passphrase can look exactly like a heading and be saved as comment text. Never put a password, key or token in a comment. Retaining arbitrary comment text cannot guarantee that the layout is secret-free. The private edit file and a retired `.env` backup intentionally contain typed or original values and must be treated as sensitive.
+This screen cannot recognise every secret. A short password or a multi-word passphrase can look exactly like a heading and be saved as comment text. Never put a password, key or token in a comment. Retaining arbitrary comment text cannot guarantee that the layout is secret-free. The private edit file (while it is open, and any copy your editor keeps of its tab) and a retired `.env` backup intentionally contain real values and must be treated as sensitive. Agents are told never to open, read or search the edit folder.
 
-Values are protected at rest by your operating-system login, and no single plain file holds them all. Any program running as you, including an agent's shell command, can still ask the store for a value, so this is not isolation from the agent or other programs. The skill rules, `run`'s name list and the tests that check no value reaches output reduce that risk but do not remove it.
+In Claude Code, a Toolkit hook also refuses an agent's file reads, writes, searches and listings, and shell commands, that name the edit folder (`~/.ai-agent-toolkit/env/edit/`), an edit file (`env-edit-<id>.env`) or the env folder as a whole. Reading `~/.ai-agent-toolkit/env/manifest.json` (names only) and running `toolkit-env.cjs` still work, and so does editing a document that mentions the folder. It stops an agent's slip, not a determined program: a relative path after a folder change, a path built in a variable, a search started above the env folder, an editor's saved copies elsewhere and other tools that take a file path or a command (an MCP file tool or the desktop app's terminal tool, for example) are not caught. A shell command that only mentions the folder as text, such as a `grep` for it, is refused too; use the Grep tool for that. Codex has no such hook.
+
+Values are protected at rest by your operating-system login, and no single plain file holds them all. Any program running as you, including an agent's shell command, can still ask the store for a value, so this is not isolation from the agent or other programs. The skill rules, `run`'s name list and the tests that check no value reaches output reduce that risk but do not remove it. The same holds for `show`: its checks stop an agent reading a value through Toolkit by accident or on a casual request, not a determined program running as you. An agent that runs commands in a pseudo-terminal could pass the terminal check; the agent-shell check and the fresh Enter are what stop it.

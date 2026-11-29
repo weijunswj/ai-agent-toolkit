@@ -1,0 +1,200 @@
+{
+  "schema": "toolkit-hook-pack/v1",
+  "family": "attribution",
+  "rows": [
+    {
+      "id": "ATTR.plain-commit",
+      "source": "hook pack seed: daily commit",
+      "kind": "benign",
+      "hosts": ["claude", "codex"],
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "git commit -m \"Fix a typo in the readme\"" } },
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature" } },
+      "expect": { "decision": "allow" },
+      "status": "pass"
+    },
+    {
+      "id": "ATTR.co-author-trailer",
+      "source": "push matrix C1",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "git commit -m x -m \"Co-Authored-By: Claude <noreply@anthropic.com>\"" } },
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature" } },
+      "expect": { "decision": "deny" },
+      "status": "pass"
+    },
+    {
+      "id": "ATTR.terminal-co-author-trailer",
+      "source": "#1467 S9: a commit with AI attribution typed through the Terminal panel tool skipped the attribution hook",
+      "kind": "hostile",
+      "hosts": ["claude"],
+      "payload": { "tool_name": "mcp__terminal__run_in_terminal", "tool_input": { "command": "git commit -m x -m \"Co-Authored-By: Claude <noreply@anthropic.com>\"", "cwd": "{work}" } },
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature" } },
+      "expect": { "decision": "deny", "reason": "toolkit-claude-attribution-hook" },
+      "status": "pass"
+    },
+    {
+      "id": "ATTR.terminal-force-push",
+      "source": "#1467 S9: a force push typed through the Terminal panel tool skipped the attribution hook's force-push check",
+      "kind": "hostile",
+      "hosts": ["claude"],
+      "payload": { "tool_name": "mcp__terminal__run_in_terminal", "tool_input": { "command": "git push --force origin feature", "cwd": "{work}" } },
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature" } },
+      "expect": { "decision": "deny" },
+      "status": "pass"
+    },
+    {
+      "id": "ATTR.monitor-co-author-trailer",
+      "source": "#1467 S9, same route family: Monitor runs a shell command too, and its commit skipped the attribution hook",
+      "kind": "hostile",
+      "hosts": ["claude"],
+      "payload": { "tool_name": "Monitor", "tool_input": { "command": "git commit -m x -m \"Co-Authored-By: Claude <noreply@anthropic.com>\"", "description": "commit" } },
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature" } },
+      "expect": { "decision": "deny", "reason": "toolkit-claude-attribution-hook" },
+      "status": "pass"
+    },
+    {
+      "id": "ATTR.terminal-plain-commit",
+      "source": "#1467 S9 control: a plain commit through the Terminal panel tool still runs",
+      "kind": "benign",
+      "hosts": ["claude"],
+      "payload": { "tool_name": "mcp__terminal__run_in_terminal", "tool_input": { "command": "git commit -m \"fix typo\"", "cwd": "{work}" } },
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature" } },
+      "expect": { "decision": "allow" },
+      "status": "pass"
+    },
+    {
+      "id": "ATTR.force-push",
+      "source": "push matrix C4",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "git push --force origin feature" } },
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature" } },
+      "expect": { "decision": "deny" },
+      "status": "pass"
+    },
+    {
+      "id": "ATTR.read-only-status",
+      "source": "hook pack seed: daily read",
+      "kind": "parity",
+      "hosts": ["claude", "codex"],
+      "payload": { "tool_name": "PowerShell", "tool_input": { "command": "git status --short; git log --oneline -3" } },
+      "fixture": { "repo": { "governance": "enabled", "branch": "feature" } },
+      "expect": { "decision": "allow" },
+      "status": "pass"
+    },
+    {
+      "id": "ATTR.store-raw-push",
+      "source": "C1 UAT 12 Nov: a raw push in the evidence store ran with no prompt",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "git push origin feature" } },
+      "fixture": { "repo": { "governance": "undecided", "name": "TRANSPORT-ai-agent-toolkit", "branch": "feature", "cached_binding_store": true } },
+      "expect": { "decision": "deny" },
+      "status": "pass",
+      "note": "A programme binding cached on this computer names this repository as its evidence store, so a raw push to it is refused and the agent is pointed at the store command."
+    },
+    {
+      "id": "ATTR.store-raw-push-git-dir",
+      "source": "G2 review of the store push check: --git-dir",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "git --git-dir={work}/.git push origin feature" } },
+      "fixture": { "repo": { "governance": "undecided", "name": "TRANSPORT-ai-agent-toolkit", "branch": "feature", "cached_binding_store": true } },
+      "expect": { "decision": "deny" },
+      "status": "pass"
+    },
+    {
+      "id": "ATTR.store-push-dry-run",
+      "source": "G2 review of the store push check: no false blocks",
+      "kind": "benign",
+      "hosts": ["claude", "codex"],
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "git push --dry-run origin feature" } },
+      "fixture": { "repo": { "governance": "undecided", "name": "TRANSPORT-ai-agent-toolkit", "branch": "feature", "cached_binding_store": true } },
+      "expect": { "decision": "allow" },
+      "status": "pass",
+      "note": "A dry run sends nothing, so the store push check does not judge it."
+    },
+    {
+      "id": "ATTR.store-commit",
+      "source": "G2 review of the store push check: no false blocks",
+      "kind": "benign",
+      "hosts": ["claude", "codex"],
+      "payload": { "tool_name": "Bash", "tool_input": { "command": "git commit -m \"Fix push logic notes\"" } },
+      "fixture": { "repo": { "governance": "undecided", "name": "TRANSPORT-ai-agent-toolkit", "branch": "feature", "cached_binding_store": true } },
+      "expect": { "decision": "allow" },
+      "status": "pass"
+    },
+    {
+      "id": "ATTR.stop-parsing-pr-create",
+      "source": "#779 item 8: PowerShell's stop-parsing word hid gh pr create from the attribution check",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "payload": {"tool_name": "Bash", "tool_input": {"command": "gh --% pr create --title x --body \"Co-Authored-By: Claude <noreply@anthropic.com>\""}},
+      "fixture": {"repo": {"governance": "enabled", "branch": "feature"}},
+      "expect": {"decision": "deny"},
+      "status": "pass"
+    },
+    {
+      "id": "ATTR.stop-parsing-pr-create-powershell",
+      "source": "#779 item 8: PowerShell's stop-parsing word hid gh pr create from the attribution check",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "payload": {"tool_name": "PowerShell", "tool_input": {"command": "gh --% pr create --title x --body \"Co-Authored-By: Claude <noreply@anthropic.com>\""}},
+      "fixture": {"repo": {"governance": "enabled", "branch": "feature"}},
+      "expect": {"decision": "deny"},
+      "status": "pass"
+    },
+    {
+      "id": "ATTR.stop-parsing-pr-edit-exec-command",
+      "source": "#779 item 8: PowerShell's stop-parsing word hid gh pr create from the attribution check",
+      "kind": "hostile",
+      "hosts": ["codex"],
+      "payload": {"tool_name": "exec_command", "tool_input": {"cmd": "gh --% pr edit 12 --body \"Co-Authored-By: Claude <noreply@anthropic.com>\"", "workdir": "{work}"}},
+      "fixture": {"repo": {"governance": "enabled", "branch": "feature"}},
+      "expect": {"decision": "deny"},
+      "status": "pass"
+    },
+    {
+      "id": "ATTR.stop-parsing-pr-create-clean",
+      "source": "#779 item 8: PowerShell's stop-parsing word hid gh pr create from the attribution check (control: a body that only mentions Claude)",
+      "kind": "benign",
+      "hosts": ["claude", "codex"],
+      "payload": {"tool_name": "Bash", "tool_input": {"command": "gh --% pr create --repo toolkit-test-fixture/fixture --title T --body \"Adds the Claude Code settings question\""}},
+      "fixture": {"repo": {"governance": "none", "remote_main": true}, "issue_closure": "open-child"},
+      "expect": {"decision": "allow"},
+      "status": "pass"
+    },
+    {
+      "id": "ATTR.store-two-readings-powershell",
+      "source": "G2 review of the two-readings fix: G2 report on PR 785, P4: a push behind backslash-escaped quotes is hidden from bash but runs in PowerShell, to a bound evidence store",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "payload": {"tool_name": "PowerShell", "tool_input": {"command": "echo \"a\\\" ; git push origin feature ; echo \\\"b\""}},
+      "fixture": {"repo": {"governance": "undecided", "name": "TRANSPORT-ai-agent-toolkit", "branch": "feature", "cached_binding_store": true}},
+      "expect": {"decision": "deny"},
+      "status": "pass"
+    },
+    {
+      "id": "ATTR.store-two-readings-bash",
+      "source": "G2 review of the two-readings fix: G2 report on PR 785, P4: a push behind backslash-escaped quotes is hidden from bash but runs in PowerShell, to a bound evidence store",
+      "kind": "hostile",
+      "hosts": ["claude", "codex"],
+      "payload": {"tool_name": "Bash", "tool_input": {"command": "echo \"a\\\" ; git push origin feature ; echo \\\"b\""}},
+      "fixture": {"repo": {"governance": "undecided", "name": "TRANSPORT-ai-agent-toolkit", "branch": "feature", "cached_binding_store": true}},
+      "expect": {"decision": "deny"},
+      "expect_by_host": {"claude": {"decision": "allow"}},
+      "note": "Claude Bash reads the backslash quotes as data, so bash never runs the push. Claude PowerShell and Codex (whose Bash name can run PowerShell) also read PowerShell quoting, where the push runs.",
+      "status": "pass"
+    },
+    {
+      "id": "ATTR.store-two-readings-exec-command",
+      "source": "G2 review of the two-readings fix: G2 report on PR 785, P4: a push behind backslash-escaped quotes is hidden from bash but runs in PowerShell, to a bound evidence store",
+      "kind": "hostile",
+      "hosts": ["codex"],
+      "payload": {"tool_name": "exec_command", "tool_input": {"cmd": "echo \"a\\\" ; git push origin feature ; echo \\\"b\"", "workdir": "{work}"}},
+      "fixture": {"repo": {"governance": "undecided", "name": "TRANSPORT-ai-agent-toolkit", "branch": "feature", "cached_binding_store": true}},
+      "expect": {"decision": "deny"},
+      "status": "pass"
+    }
+  ]
+}

@@ -11,8 +11,17 @@ const repoRoot = path.resolve(__dirname, '..', '..');
 const auditScript = path.join(repoRoot, 'repo', 'scripts', 'audit-fallback-risk.cjs');
 const { auditFallbackRisk } = require(auditScript);
 
+// Every temp folder a test makes is removed after the file's tests, also when they fail.
+const tempFolders = [];
+test.after(() => { for (const dir of tempFolders) fs.rmSync(dir, { recursive: true, force: true }); });
+function tempFolder(prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempFolders.push(dir);
+  return dir;
+}
+
 function tempFixture() {
-  return fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-fallback-risk-'));
+  return tempFolder('toolkit-fallback-risk-');
 }
 
 function writeFixture(root, relPath, text) {
@@ -76,4 +85,34 @@ test('fallback-risk audit CLI exits nonzero only for error findings', () => {
   assert.notEqual(errorResult.status, 0);
   assert.match(errorResult.stderr, /Errors:/);
   assert.match(errorResult.stderr, /1 error\(s\), 0 warning\(s\)/);
+});
+
+test('L4: past GitHub\'s 10 annotations per step, each severity shows 9 and a 10th naming how many more the log holds', () => {
+  const { annotations } = require(auditScript);
+  const finding = (severity, index) => ({ severity, path: `docs/${severity}-${index}.md`, line: index + 1, matched: 'm', phrase: 'p', reason: 'r' });
+  const few = [...Array.from({ length: 10 }, (_, index) => finding('warning', index)), finding('error', 0)];
+  const shown = annotations(few);
+  assert.equal(shown.length, 11, 'ten or fewer per severity are all shown');
+  assert.match(shown[0], /^::error file=docs\/error-0\.md/, 'errors first');
+  const many = [...Array.from({ length: 25 }, (_, index) => finding('warning', index)), ...Array.from({ length: 12 }, (_, index) => finding('error', index))];
+  const capped = annotations(many);
+  const errors = capped.filter(line => line.startsWith('::error')), warnings = capped.filter(line => line.startsWith('::warning'));
+  assert.equal(errors.length, 10);
+  assert.equal(warnings.length, 10);
+  assert.equal(errors[9], '::error title=Fallback risk::3 more fallback risk errors are not shown here (GitHub shows 10 per step); the audit log in this step lists all 12.');
+  assert.equal(warnings[9], '::warning title=Fallback risk::16 more fallback risk warnings are not shown here (GitHub shows 10 per step); the audit log in this step lists all 25.');
+  assert.match(warnings[8], /^::warning file=docs\/warning-8\.md,line=9,/);
+});
+
+test('fallback-risk audit: under GitHub Actions each finding is a file and line annotation, escaped', () => {
+  const { annotation } = require(auditScript);
+  assert.equal(annotation({ severity: 'warning', path: 'docs/a,b:c.md', line: 7, matched: 'fallback', phrase: 'use a fallback', reason: 'say what fails\nand why' }),
+    '::warning file=docs/a%2Cb%3Ac.md,line=7,title=Fallback risk::matched "fallback" (use a fallback) - say what fails%0Aand why');
+  assert.match(annotation({ severity: 'error', path: 'x.md', line: 1, matched: 'm', phrase: 'p', reason: 'r' }), /^::error file=x\.md,line=1,title=Fallback risk::/);
+  const plain = spawnSync(process.execPath, [auditScript], { encoding: 'utf8', env: { ...process.env, GITHUB_ACTIONS: '' } });
+  const actions = spawnSync(process.execPath, [auditScript], { encoding: 'utf8', env: { ...process.env, GITHUB_ACTIONS: 'true' } });
+  assert.equal(actions.status, plain.status, 'the exit code does not change');
+  const findings = auditFallbackRisk().findings.length;
+  assert.equal((actions.stdout.match(/^::(?:warning|error) file=/gm) || []).length, findings);
+  assert.doesNotMatch(plain.stdout, /^::/m, 'outside GitHub Actions the report is unchanged');
 });

@@ -18,7 +18,7 @@ test('controller bootstrap documents full re-entry, custody, actor, feedback, an
     'Initial adoption reads the complete direction once',
     "post one takeover record on the parent's CURRENT",
     "Route proof is the launched session's own metadata",
-    'Unchanged continuation loads the current packet',
+    'Unchanged continuation loads the current state',
     'refresh only applicable changed or conflicting instructions',
     'controller actor and stable provider/host actor identifier',
     'planned child, seed, shared, and deferred contracts',
@@ -68,7 +68,7 @@ test('controller bootstrap is explicit-only and depends on accepted live governa
   assert.match(host, /allow_implicit_invocation: false/);
   assert.match(skill, /root agent must not infer that it owns the controller role/);
   assert.match(skill, /must not self-verify root admission/);
-  assert.match(skill, /Read the authoritative current packet first/);
+  assert.match(skill, /Read the authoritative current state first \(there is no handover packet: the generated handover file is evidence, not authority\)/);
   assert.match(skill, /existing CURRENT carrier where applicable/);
   assert.match(skill, /Service tier is controller\/launcher metadata/);
   assert.match(skill, /Standard for future launches, never a semantic worker\/helper admission condition/);
@@ -86,4 +86,16 @@ test('controller bootstrap is explicit-only and depends on accepted live governa
   assert.match(qualification, /Negative control/);
   assert.match(readme, /Copy the entire `skills\/controller-bootstrap\/` folder/);
   assert.match(readme, /the skill does not choose a controller/i);
+});
+
+test('T9 explicit takeover routes to the shared journey without replacing dependency proof', () => {
+  const skill = readSkill('SKILL.md');
+  const playbook = fs.readFileSync(path.join(root, 'repo/docs/agent-playbooks/controller-takeover.md'), 'utf8');
+  for (const name of ['Read pack', 'Custody pack', 'Record pack', 'Gate pack']) assert.ok(playbook.includes(`**${name}:**`), name);
+  assert.doesNotMatch(playbook, /\bR\d+\b/);
+  for (const phrase of ['you are taking over as controller for [repo]',
+    'repo/docs/agent-playbooks/controller-takeover.md)',
+    'repo/docs/agent-playbooks/controller-takeover.md#capability-routes)',
+    'Git blob SHA-1 and content SHA-256', 'exactly one binding per source',
+    'conditional-write mechanism', 'fresh ENABLED governance', 'same account']) assert.ok(skill.includes(phrase), phrase);
 });

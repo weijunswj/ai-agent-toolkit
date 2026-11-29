@@ -509,7 +509,153 @@ function Resolve-WorkflowDirPath {
 }
 
 function Test-MissingLiveWorkflow($CommandResult) {
-  return (($CommandResult.Output -join "`n") -match "No workflows found with specified filters")
+  return (($CommandResult.Output -join "`n") -match "No workflows found with specified filters|No workflows with published versions found")
+}
+
+function Get-N8nCliLogArguments {
+  # n8n prints export:workflow output through its own log. Pin the log settings for this one call so a
+  # container set to a quieter level, file-only output or JSON log lines still prints a readable list.
+  return @("-e", "N8N_LOG_LEVEL=info", "-e", "N8N_LOG_OUTPUT=console", "-e", "N8N_LOG_FORMAT=text", "-e", "NO_COLOR=1")
+}
+
+function Invoke-CliWorkflowJson([string[]]$Arguments, $FailureMessage) {
+  # Workflow JSON is parsed and written by Node only. PowerShell 6+ rewrites date-like strings in the
+  # machine's time zone and every edition rejects keys that differ only by case, so a PowerShell
+  # round trip could change or break a workflow depending on the machine.
+  $result = Invoke-CapturedCommand "node" (@((Join-Path $HelperScriptDir "n8n-cli-workflow-json.cjs")) + $Arguments)
+  if ($result.ExitCode -ne 0) {
+    throw "$FailureMessage`n$($result.Output -join "`n")"
+  }
+}
+
+function Get-LiveWorkflowListDir {
+  $tmpDir = Join-Path $RepoRoot ".tmp"
+  $listDir = Join-Path $tmpDir "n8n-live-workflow-list"
+  foreach ($path in @($tmpDir, $listDir)) {
+    if ((Test-Path -LiteralPath $path) -and (Test-PathItemIsUnsafeLink (Get-Item -LiteralPath $path -Force))) {
+      throw "Refusing to store the live workflow list through a link: $path. Remove the link and rerun."
+    }
+  }
+  New-Item -ItemType Directory -Force -Path $listDir | Out-Null
+  return $listDir
+}
+
+function Get-SafeLiveWorkflowListDir {
+  # Returns the list folder only when it exists and neither it nor .tmp is a link, so clean-up never
+  # deletes anything outside the repository's own folder.
+  $tmpDir = Join-Path $RepoRoot ".tmp"
+  $listDir = Join-Path $tmpDir "n8n-live-workflow-list"
+  if (-not (Test-Path -LiteralPath $listDir -PathType Container)) {
+    return $null
+  }
+  foreach ($path in @($tmpDir, $listDir)) {
+    if (Test-PathItemIsUnsafeLink (Get-Item -LiteralPath $path -Force)) {
+      return $null
+    }
+  }
+  return $listDir
+}
+
+function New-LiveWorkflowListToken {
+  # Each helper file name starts with this run's process id, so a later run can tell which files a
+  # killed run left behind.
+  return ("{0}-{1}" -f $PID, [guid]::NewGuid().ToString("N"))
+}
+
+function Read-LiveWorkflowList($CommandResult) {
+  $listDir = Get-LiveWorkflowListDir
+  $token = New-LiveWorkflowListToken
+  $rawPath = Join-Path $listDir "$token.n8n-output.txt"
+  $storePath = Join-Path $listDir "$token.workflows.json"
+  $summaryPath = Join-Path $listDir "$token.summary.json"
+  Write-Utf8NoBomText -Path $rawPath -Text (($CommandResult.StdOut -join "`n") + "`n")
+  try {
+    Invoke-CliWorkflowJson @("list", "--input", $rawPath, "--store", $storePath, "--summary", $summaryPath) "Could not read the live workflow list from container $Container."
+  } finally {
+    Remove-Item -LiteralPath $rawPath -Force -ErrorAction SilentlyContinue
+  }
+  if (-not [string]::IsNullOrWhiteSpace($script:LiveWorkflowStorePath) -and $script:LiveWorkflowStorePath -ne $storePath) {
+    Remove-Item -LiteralPath $script:LiveWorkflowStorePath -Force -ErrorAction SilentlyContinue
+  }
+  $script:LiveWorkflowStorePath = $storePath
+  try {
+    $summary = Get-Content -LiteralPath $summaryPath -Raw | ConvertFrom-Json
+  } finally {
+    Remove-Item -LiteralPath $summaryPath -Force -ErrorAction SilentlyContinue
+  }
+  return @($summary | Where-Object { $null -ne $_ })
+}
+
+function Remove-LiveWorkflowList {
+  # The stored list holds every live workflow, so this run removes it when it finishes or fails.
+  if (-not [string]::IsNullOrWhiteSpace($script:LiveWorkflowStorePath)) {
+    Remove-Item -LiteralPath $script:LiveWorkflowStorePath -Force -ErrorAction SilentlyContinue
+    $script:LiveWorkflowStorePath = $null
+  }
+  $listDir = Get-SafeLiveWorkflowListDir
+  if ($null -ne $listDir -and -not (Get-ChildItem -LiteralPath $listDir -Force | Select-Object -First 1)) {
+    Remove-Item -LiteralPath $listDir -Force -ErrorAction SilentlyContinue
+  }
+}
+
+function Clear-StaleLiveWorkflowList {
+  # A killed run (window closed, task killed, power loss) never reaches its finally block. The next run
+  # removes a helper file unless a process with its id is running and started before the file was
+  # written, so a reused process id does not keep a killed run's list. Older files with no process id
+  # go too. It touches only the helpers' own file names, and nothing when the folder or .tmp is a link.
+  $listDir = Get-SafeLiveWorkflowListDir
+  if ($null -eq $listDir) {
+    return
+  }
+  $helperFile = '^(?:([0-9]{1,9})-)?[0-9a-f]{32}\.(?:workflows\.json|n8n-output\.txt|summary\.json|file-summary\.json)$'
+  foreach ($file in @(Get-ChildItem -LiteralPath $listDir -File -Force)) {
+    if ($file.Name -notmatch $helperFile) {
+      continue
+    }
+    if ($Matches[1]) {
+      $owner = Get-Process -Id ([int]$Matches[1]) -ErrorAction SilentlyContinue
+      if ($null -ne $owner) {
+        # A start time that cannot be read keeps the file, as the owner may still be using it.
+        $started = $null
+        try { $started = $owner.StartTime.ToUniversalTime() } catch { }
+        if ($null -eq $started -or $started -le $file.LastWriteTimeUtc) {
+          continue
+        }
+      }
+    }
+    Remove-Item -LiteralPath $file.FullName -Force -ErrorAction SilentlyContinue
+  }
+}
+
+function Write-LiveWorkflowJsonFile($Workflow, $Path) {
+  Invoke-CliWorkflowJson @("write", "--store", $script:LiveWorkflowStorePath, "--id", [string]$Workflow.id, "--output", $Path) "Could not write the live workflow file $Path."
+}
+
+function Read-WorkflowFileSummary($Path) {
+  $summaryPath = Join-Path (Get-LiveWorkflowListDir) ("{0}.file-summary.json" -f (New-LiveWorkflowListToken))
+  try {
+    Invoke-CliWorkflowJson @("file-summary", "--input", $Path, "--summary", $summaryPath) "Workflow file $Path could not be read as one workflow JSON object."
+    return (Get-Content -LiteralPath $summaryPath -Raw | ConvertFrom-Json)
+  } finally {
+    Remove-Item -LiteralPath $summaryPath -Force -ErrorAction SilentlyContinue
+  }
+}
+
+function Assert-HelperSetReady {
+  if ($null -eq (Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1)) {
+    throw "N8N_HELPER_SET_INVALID: Node.js was not found on PATH. Install Node.js 18 or newer, then rerun."
+  }
+  $setCheck = Invoke-CapturedCommand "node" @((Join-Path $HelperScriptDir "n8n-helper-set.cjs"), "check", "--dir", $HelperScriptDir)
+  foreach ($line in $setCheck.Output) {
+    if ($line -match '^(FAIL|WARN|INFO|OK):\s*(.*)$') {
+      Write-Step $Matches[1] $Matches[2]
+    } else {
+      Write-Host $line
+    }
+  }
+  if ($setCheck.ExitCode -ne 0) {
+    throw "N8N_HELPER_SET_INVALID: this helper folder is not one complete, matching helper set. Run check-n8n-helper-machine.cjs for a full report."
+  }
 }
 
 function Assert-WorkflowIdentityStateReadable {
@@ -554,7 +700,7 @@ function Get-LocalWorkflowIdentity($WorkflowFile, $WorkflowName) {
 }
 
 function Read-RepoWorkflowInfo($WorkflowFile) {
-  $workflow = Get-Content -Raw -Path $WorkflowFile.FullName | ConvertFrom-Json
+  $workflow = Read-WorkflowFileSummary $WorkflowFile.FullName
   $canonicalWorkflowId = [string]$workflow.id
   $workflowName = [string]$workflow.name
   if ([string]::IsNullOrWhiteSpace($workflowName)) {
@@ -606,7 +752,7 @@ function Invoke-LivePreflight {
 }
 
 function Get-LiveWorkflows {
-  $arguments = @("exec", $Container, "n8n", "export:workflow", "--all", "--pretty")
+  $arguments = @("exec") + (Get-N8nCliLogArguments) + @($Container, "n8n", "export:workflow", "--all", "--pretty")
   if ($PublishedOnly) {
     $arguments += "--published"
   }
@@ -619,17 +765,7 @@ function Get-LiveWorkflows {
     throw "Failed to list live workflows from container $Container.`n$($result.Output -join "`n")"
   }
 
-  $exportText = ($result.StdOut -join "`n").Trim()
-  if ([string]::IsNullOrWhiteSpace($exportText)) {
-    return @()
-  }
-
-  $workflows = $exportText | ConvertFrom-Json
-  if ($workflows -isnot [array]) {
-    $workflows = @($workflows)
-  }
-
-  return @($workflows)
+  return @(Read-LiveWorkflowList $result)
 }
 
 function Get-RootWorkflowFiles($WorkflowDirPath, [bool]$RequireExisting) {
@@ -706,14 +842,14 @@ function Resolve-LiveMatch($RepoWorkflow, $LiveWorkflows) {
   return [PSCustomObject]@{ Status = "Archived"; Workflow = $null; Message = "Only archived live workflow(s) matched by name." }
 }
 
-function Get-SafeWorkflowFileBase($Name, $Id) {
-  $base = ([string]$Name).ToLowerInvariant() -replace '[^a-z0-9]+', '-'
-  $base = $base.Trim('-')
+function Get-SafeWorkflowFileBase($Name, $Id, [string]$Separator = "-") {
+  $base = ([string]$Name).ToLowerInvariant() -replace '[^a-z0-9]+', $Separator
+  $base = $base.Trim($Separator.ToCharArray())
   if ([string]::IsNullOrWhiteSpace($base)) {
     $base = "workflow"
   }
   if ($base.Length -gt 80) {
-    $base = $base.Substring(0, 80).Trim('-')
+    $base = $base.Substring(0, 80).Trim($Separator.ToCharArray())
   }
   if ([string]::IsNullOrWhiteSpace($base)) {
     $base = "workflow"
@@ -732,8 +868,37 @@ function Get-StableIdSuffix($Id) {
   return ([guid]::NewGuid().ToString("N")).Substring(0, 8)
 }
 
+# New AllLive files follow the folder's convention: the .workflow.json suffix when every existing
+# root file uses it, and "_" between words when some base name uses "_" and none uses "-".
+function Get-WorkflowFileNameConvention($ExistingFiles) {
+  $names = @($ExistingFiles | ForEach-Object { [string]$_.Name })
+  $suffix = ".json"
+  if ($names.Count -gt 0 -and @($names | Where-Object { $_ -notlike "*.workflow.json" }).Count -eq 0) {
+    $suffix = ".workflow.json"
+  }
+  $bases = @($names | ForEach-Object { $_.Substring(0, $_.Length - $suffix.Length) })
+  $separator = "-"
+  if (@($bases | Where-Object { $_.Contains("_") }).Count -gt 0 -and @($bases | Where-Object { $_.Contains("-") }).Count -eq 0) {
+    $separator = "_"
+  }
+  return [PSCustomObject]@{ Suffix = $suffix; Separator = $separator }
+}
+
+# Clashes compare full file names (case-insensitive), so x.workflow.json blocks a new x.workflow.json.
+function Get-NewWorkflowFileName($Workflow, $Convention, $UsedFileNames) {
+  $baseName = Get-SafeWorkflowFileBase $Workflow.name $Workflow.id $Convention.Separator
+  $idSuffix = Get-StableIdSuffix $Workflow.id
+  $fileName = "$baseName$($Convention.Suffix)"
+  while ($UsedFileNames.ContainsKey($fileName)) {
+    $baseName = "$baseName$($Convention.Separator)$idSuffix"
+    $fileName = "$baseName$($Convention.Suffix)"
+  }
+  $UsedFileNames[$fileName] = $true
+  return $fileName
+}
+
 function Write-LiveWorkflowExportFile($Workflow, $ExportFile) {
-  Write-Utf8NoBomText -Path $ExportFile -Text (($Workflow | ConvertTo-Json -Depth 100) + "`n")
+  Write-LiveWorkflowJsonFile $Workflow $ExportFile
 }
 
 $WorkflowDirPath = Resolve-WorkflowDirPath
@@ -781,8 +946,13 @@ if ($Mode -eq "RepoTrackedOnly") {
   Write-Host "Missing live     : Not used in AllLive mode."
 }
 
+# A run that finishes or fails, including on an error, removes its stored live workflow list in the
+# finally block below; a killed run's leftovers are removed by the next run's first step.
+try {
+Clear-StaleLiveWorkflowList
+Assert-HelperSetReady
 Assert-WorkflowIdentityStateReadable
-$workflowFiles = Get-RootWorkflowFiles $WorkflowDirPath ($Mode -eq "RepoTrackedOnly")
+$workflowFiles = @(Get-RootWorkflowFiles $WorkflowDirPath ($Mode -eq "RepoTrackedOnly"))
 if ($Mode -eq "RepoTrackedOnly" -and -not $workflowFiles) {
   throw "No root-level workflow JSON files found in $(Get-DisplayPath $WorkflowDirPath)."
 }
@@ -791,7 +961,7 @@ foreach ($workflowFile in $workflowFiles) {
   $repoWorkflowInfos += Read-RepoWorkflowInfo $workflowFile
 }
 Invoke-LivePreflight
-$liveWorkflows = Get-LiveWorkflows
+$liveWorkflows = @(Get-LiveWorkflows)
 Write-Step "LIVE" "Read $($liveWorkflows.Count) workflow(s) from live n8n."
 if ($PublishedOnly) {
   Write-Step "NOTE" "PublishedOnly is set. n8n may omit workflows with no published version."
@@ -948,9 +1118,10 @@ foreach ($workflowInfo in $repoWorkflowInfos) {
 
 $liveForExport = @($liveWorkflows | Where-Object { $IncludeArchived -or $_.isArchived -ne $true })
 $skippedArchived = $liveWorkflows.Count - $liveForExport.Count
-$usedBaseNames = @{}
+$fileNameConvention = Get-WorkflowFileNameConvention $existingFiles
+$usedFileNames = @{}
 foreach ($workflowFile in $existingFiles) {
-  $usedBaseNames[$workflowFile.BaseName] = $true
+  $usedFileNames[$workflowFile.Name] = $true
 }
 
 $plannedAllLive = @()
@@ -967,18 +1138,7 @@ foreach ($workflow in $liveForExport) {
   }
 
   if ($null -eq $targetFile) {
-    $baseName = Get-SafeWorkflowFileBase $workflow.name $workflow.id
-    if ($usedBaseNames.ContainsKey($baseName)) {
-      $baseName = "$baseName-$(Get-StableIdSuffix $workflow.id)"
-    }
-    while ($usedBaseNames.ContainsKey($baseName)) {
-      $baseName = "$baseName-$(Get-StableIdSuffix $workflow.id)"
-    }
-    $usedBaseNames[$baseName] = $true
-    $targetFile = Join-Path $WorkflowDirPath "$baseName.json"
-  } else {
-    $existingBaseName = [System.IO.Path]::GetFileNameWithoutExtension([System.IO.Path]::GetFileName([string]$targetFile))
-    $usedBaseNames[$existingBaseName] = $true
+    $targetFile = Join-Path $WorkflowDirPath (Get-NewWorkflowFileName $workflow $fileNameConvention $usedFileNames)
   }
 
   $targetBaseName = [System.IO.Path]::GetFileNameWithoutExtension([System.IO.Path]::GetFileName([string]$targetFile))
@@ -1067,3 +1227,6 @@ Write-Section "Next Action Steps"
 Write-Host "1. Review all workflow JSON changes before committing."
 Write-Host "2. Keep .n8n-local and .tmp uncommitted."
 Write-Host "3. Historical version export is intentionally unsupported by this helper."
+} finally {
+  Remove-LiveWorkflowList
+}

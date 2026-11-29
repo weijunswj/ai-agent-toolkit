@@ -7,6 +7,15 @@ const path = require('node:path');
 const test = require('node:test');
 const validator = require('../scripts/validate-toolkit.cjs');
 
+// Every temp folder a test makes is removed after the file's tests, also when they fail.
+const tempFolders = [];
+test.after(() => { for (const dir of tempFolders) fs.rmSync(dir, { recursive: true, force: true }); });
+function tempFolder(prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempFolders.push(dir);
+  return dir;
+}
+
 const repoRoot = path.resolve(__dirname, '..', '..');
 const routingPartial = path.join(
   repoRoot,
@@ -16,6 +25,21 @@ const routingPartial = path.join(
   'toolkit-skill-routing.md'
 );
 const routingCasesPath = path.join(repoRoot, 'repo', 'tests', 'fixtures', 'skill-routing-cases.json');
+
+test('T8 takeover appointment routes explicitly and a controller question remains excluded', () => {
+  const corpus = JSON.parse(fs.readFileSync(routingCasesPath, 'utf8'));
+  assert.deepEqual(corpus.controller_takeover_cases, [
+    { id: 'controller-takeover-positive', kind: 'positive', prompt: 'You are taking over as controller for example-org/example-repo.', expected: ['controller-bootstrap'], excluded: [] },
+    { id: 'controller-question-negative', kind: 'adversarial', prompt: 'What does a Toolkit controller do?', expected: [], excluded: ['controller-bootstrap'] },
+  ]);
+  const routing = fs.readFileSync(routingPartial, 'utf8');
+  const row = routing.split('\n').find(line => line.startsWith('| `controller-bootstrap` |'));
+  assert.ok(row.includes('you are taking over as controller for <repo>'));
+  assert.ok(row.includes('questions about controllers'));
+  assert.ok(row.includes('stack-registry-v3.json'));
+  assert.doesNotMatch(row, /ARCHITECTURE|v2 registry/);
+  assert.equal(corpus.invocation_modes['controller-bootstrap'], 'explicit');
+});
 
 function readText(filePath) {
   return fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
@@ -208,6 +232,7 @@ test('canonical behavioural routing corpus admits implicit discovery without pre
   const explicitProducts = [
     'codex-ssh-hostinger-coolify-setup-maintainer',
     'controller-bootstrap',
+    'host-observability',
     'release-readiness-audit'
   ];
 
@@ -440,8 +465,8 @@ test('markdown docs use markdown numbered steps instead of HTML or compressed st
 });
 
 test('markdown file walker skips symlinks and stays inside the selected root', (t) => {
-  const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-md-walk-root-'));
-  const externalRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-md-walk-external-'));
+  const fixtureRoot = tempFolder('toolkit-md-walk-root-');
+  const externalRoot = tempFolder('toolkit-md-walk-external-');
 
   fs.writeFileSync(path.join(fixtureRoot, 'safe.md'), '# Safe\n', 'utf8');
   fs.writeFileSync(path.join(externalRoot, 'secret.md'), '# External secret marker\n', 'utf8');
@@ -496,7 +521,7 @@ test('human setup docs cover platform-specific skill and rule setup fairly', () 
   assert.match(howToUse, /For normal human setup, keep the journey short/);
   assert.match(howToUse, /In Codex or Claude Code, open the repo and say `setup toolkit`, `refresh toolkit`, or plain `refresh`/);
   assert.match(howToUse, /manually approve the startup hook when Codex prompts/);
-  assert.match(howToUse, /Codex uses `node "\$env:USERPROFILE\\\.ai-agent-toolkit\\source\\ai-agent-toolkit\\repo\\scripts\\setup-toolkit\.cjs" --execute --profile auto-main`/);
+  assert.match(howToUse, /The agent runs the managed script by its resolved full path, `node "<home folder>\/\.ai-agent-toolkit\/source\/ai-agent-toolkit\/repo\/scripts\/setup-toolkit\.cjs" --execute --profile auto-main`, with the real home folder written in forward slashes and no environment variables/);
   assert.match(howToUse, /Claude Code appends `--host claude-code`/);
   assert.match(howToUse, /active repo only as bootstrap\/fallback|active repo.*bootstrap\/fallback/i);
   assert.match(howToUse, /Keep native plugin installs host-local: Codex must not install\/update Claude Code, and Claude Code must not install\/update Codex/);
@@ -521,7 +546,8 @@ test('human setup docs cover platform-specific skill and rule setup fairly', () 
   assert.match(howToUse, /\| Codex \| `<repo>\\\.agents\\skills\\<skill-name>\\`<br>`%USERPROFILE%\\\.agents\\skills\\<skill-name>\\` \| `AGENTS\.md` \|/);
   assert.match(howToUse, /\| Claude Code \| `<repo>\\\.claude\\skills\\<skill-name>\\`<br>`%USERPROFILE%\\\.claude\\skills\\<skill-name>\\` \| `AGENTS\.md`, `CLAUDE\.md` shim \|/);
   assert.match(howToUse, /\| OpenCode \| `<repo>\\\.opencode\\skills\\<skill-name>\\`[^\n]*\| `AGENTS\.md` \|/);
-  assert.match(howToUse, /\| Antigravity 2 \| `<workspace>\\\.agents\\skills\\<skill-name>\\` \(portable copy only; no native plugin\) \| `AGENTS\.md`, Antigravity 2 bootstrap \|/);
+  assert.match(howToUse, /\| Antigravity 2 \| `<workspace>\\\.agents\\skills\\<skill-name>\\` \(portable copy only; no native plugin\) \| `AGENTS\.md` \|/);
+  assert.doesNotMatch(howToUse, /bootstrap file into|Antigravity 2 bootstrap|00-agent-toolkit-bootstrap/, 'no install route puts an Antigravity bootstrap into a repository');
   assert.match(howToUse, /\*\*Choose any one supported Codex skill-folder location:\*\*/);
   assert.match(howToUse, /\*\*Choose any one supported Claude Code skill-folder location:\*\*/);
   assert.match(howToUse, /\*\*Choose any one supported OpenCode skill-folder location:\*\*/);
@@ -547,8 +573,8 @@ test('human setup docs cover platform-specific skill and rule setup fairly', () 
   assert.doesNotMatch(howToUse, /\.gemini\/antigravity\/skills\/<skill-name>\/SKILL\.md/);
   assert.doesNotMatch(howToUse, /<workspace-root>\/\.agent\/skills\/<skill-name>\/SKILL\.md/);
   assert.match(howToUse, /Antigravity 2 reads `AGENTS\.md` itself, so Toolkit installs no `GEMINI\.md` shim/);
-  assert.match(howToUse, /A repository opts into Toolkit governance with the governed block in its `AGENTS\.md`/);
-  assert.match(howToUse, /\[repo-local\/AGENTS\.managed\.template\.md\]\(\.\.\/\.\.\/skills\/repository-agent-rules\/repo-local\/AGENTS\.managed\.template\.md\)/);
+  assert.match(howToUse, /After the owner merges the enabled governance decision on origin's default branch, the installed Toolkit gives every session there the governed rules/);
+  assert.doesNotMatch(howToUse, /repo-local\/(?:AGENTS\.managed|antigravity-bootstrap)\.template\.md/, 'no install route copies the governed rules or bootstrap into a repository');
 
   // The README is the short front page; it links out for the detail above.
   assert.match(readme, /Open the folder in Codex or Claude Code and say `setup toolkit`/);
@@ -561,9 +587,9 @@ test('human setup docs cover platform-specific skill and rule setup fairly', () 
   assert.doesNotMatch(readme, /\[`(?:AGENTS|CLAUDE|GEMINI)\.template\.md`\]\(skills\/repository-agent-rules\/(?:AGENTS|CLAUDE|GEMINI)\.template\.md\)/);
 
   assert.match(aiRulesReadme, /\| Template \| Target \| When \|/);
-  assert.match(aiRulesReadme, /\| \[repo-local\/AGENTS\.managed\.template\.md\]\(repo-local\/AGENTS\.managed\.template\.md\) \| `AGENTS\.md` \| Always; the block is the opt-in \|/);
   assert.match(aiRulesReadme, /\| \[repo-local\/CLAUDE\.shim\.template\.md\]\(repo-local\/CLAUDE\.shim\.template\.md\) \| `CLAUDE\.md` \| Claude Code; exactly the line `@AGENTS\.md`, no markers \|/);
-  assert.match(aiRulesReadme, /\| \[repo-local\/antigravity-bootstrap\.template\.md\]\(repo-local\/antigravity-bootstrap\.template\.md\) \| `\.agents\/rules\/00-agent-toolkit-bootstrap\.md` \| Antigravity \|/);
+  // The governed block and Antigravity bootstrap are never installed into a repository any more.
+  assert.doesNotMatch(aiRulesReadme, /\| \[repo-local\/(?:AGENTS\.managed|antigravity-bootstrap)\.template\.md\]/);
   assert.match(aiRulesReadme, /\| Codex \| `<repo>\\\.agents\\skills\\<skill>\\`/);
   assert.match(aiRulesReadme, /\| Antigravity \| `<workspace>\\\.agents\\skills\\<skill>\\` \(portable skills copy only; no native plugin\) \|/);
   assert.doesNotMatch(aiRulesReadme, /GEMINI\.shim/);
@@ -594,14 +620,35 @@ test('root docs link n8n environment setup without marketplace-only plugin insta
   }
 });
 
-test('packaging table classes every skill and keeps internal skills out of the portable copy', () => {
+test('packaging table follows the skill classes and keeps Toolkit-own skills out of the portable copy', () => {
   const { INTERNAL_SKILLS } = require('../scripts/toolkit-antigravity-project-skills.cjs');
   const matrix = readText(path.join(repoRoot, 'repo', 'docs', 'SKILL-SAFETY-MATRIX.md'));
   const section = matrix.split('\n## Packaging\n')[1].split('\n## ')[0];
   assert.match(section, /^\| Skill \| Class \| Claude Code plugin \| Codex plugin \| Antigravity copy \|$/m);
-  const rows = [...section.matchAll(/^\|\s*\[[^\]]+\]\(\.\.\/\.\.\/skills\/([^/)]+)\/\)\s*\|\s*(portable|internal)\s*\|\s*Yes\s*\|\s*Yes\s*\|\s*(Yes|No)\s*\|$/gm)]
+  const rows = [...section.matchAll(/^\|\s*\[[^\]]+\]\(\.\.\/\.\.\/skills\/([^/)]+)\/\)\s*\|\s*(portable|toolkit)\s*\|\s*Yes\s*\|\s*Yes\s*\|\s*(Yes|No)\s*\|$/gm)]
     .map((match) => ({ name: match[1], cls: match[2], antigravity: match[3] }));
   assert.deepEqual(rows.map((row) => row.name).sort(), skillNames());
-  assert.deepEqual(rows.filter((row) => row.cls === 'internal').map((row) => row.name).sort(), [...INTERNAL_SKILLS].sort());
+  assert.deepEqual(rows.filter((row) => row.cls === 'toolkit').map((row) => row.name).sort(), [...INTERNAL_SKILLS].sort());
+  const contract = JSON.parse(readText(path.join(repoRoot, 'repo', 'contracts', 'skill-publication.json')));
+  for (const row of rows) assert.equal(row.cls, contract.skills[row.name].class, row.name);
   for (const row of rows) assert.equal(row.antigravity, row.cls === 'portable' ? 'Yes' : 'No', row.name);
+});
+
+test('every skill description keeps its trigger phrases where Codex shows them', () => {
+  // Codex desktop lists each skill with only about the first 200 characters of its description (a
+  // 13 November session cut every long one at 202 to 206). A quoted phrase or command past that point
+  // is never seen there, so `remove toolkit` once read as "computer, repository or governance?".
+  const SHOWN = 195;
+  const skillsRoot = path.join(repoRoot, 'skills');
+  for (const name of fs.readdirSync(skillsRoot)) {
+    const file = path.join(skillsRoot, name, 'SKILL.md');
+    if (!fs.existsSync(file)) continue;
+    // The description as hosts show it, without the YAML quotes some descriptions need.
+    const description = validator.parseFrontMatter(fs.readFileSync(file, 'utf8'))?.description;
+    assert.ok(description, `${name} has a description`);
+    assert.ok(description.length <= 1024, `${name} description ${description.length} characters`);
+    for (const match of description.matchAll(/"[^"]*"|`[^`]*`/g)) {
+      assert.ok(match.index + match[0].length <= SHOWN, `${name}: ${match[0]} ends at ${match.index + match[0].length}, past ${SHOWN}`);
+    }
+  }
 });

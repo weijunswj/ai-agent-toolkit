@@ -9,11 +9,23 @@ const { spawnSync } = require('node:child_process');
 const control = require('../scripts/toolkit-agent-control.cjs');
 const hook = require('../scripts/toolkit-claude-agent-hook.cjs');
 
+// Every temp folder a test makes is removed after the file's tests, also when they fail.
+const tempFolders = [];
+test.after(() => { for (const dir of tempFolders) fs.rmSync(dir, { recursive: true, force: true }); });
+function tempFolder(prefix) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempFolders.push(dir);
+  return dir;
+}
+// The Toolkit checkout counts as governed work here through the user's recorded yes, kept in a
+// scratch home this test process and its hooks use (the governed block and binding alone are not an answer).
+require('./toolkit-governed-fixture-support.cjs').recordEnabled(path.resolve(__dirname, '..', '..'));
+
 const SCRIPT = path.join(__dirname, '..', 'scripts', 'toolkit-agent-control.cjs');
 // The wire value of the retired Toolkit direct topology, as an older Toolkit stored it.
 const RETIRED_DIRECT = 'claude-toolkit-direct';
 
-function root() { return fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-agent-control-')); }
+function root() { return tempFolder('toolkit-agent-control-'); }
 function activationProof(overrides = {}) {
   return { schema: 3, source: 'claude-plugin-list', plugin_version: control.CONTROL_VERSION,
     cache_identity: 'a'.repeat(64), hook_sha256: 'b'.repeat(64), controller_sha256: 'c'.repeat(64), process_launch_sha256: 'e'.repeat(64), agent_hook_sha256: 'd'.repeat(64), ...overrides };
@@ -126,20 +138,23 @@ test('Codex and Claude profile state is isolated', () => {
   assert.equal(control.readProfile('claude-code', { root: work }).topology, control.TOPOLOGIES.BROADER_NATIVE);
 });
 
-test('the Claude hook denies native Agent under root-only and retired direct profiles and requires a routing binding for broader-native', async () => {
+test('the Claude hook denies a default Agent launch in a gate run under root-only, retired direct and unbound broader-native profiles', async () => {
+  // A Toolkit launcher marks a gate run; outside one the cost check decides, and with no transcript it asks.
+  const environment = { TOOLKIT_GATE_ROLE: 'G1' };
   const rootOnlyRoot = root();
   control.configureProfile('claude-code', rootOnly(), { root: rootOnlyRoot });
-  const denied = hook.decision({ tool_name: 'Agent' }, { root: rootOnlyRoot }).hookSpecificOutput;
+  assert.equal(hook.decision({ tool_name: 'Agent' }, { root: rootOnlyRoot, environment: {} }).hookSpecificOutput.permissionDecision, 'ask', 'no gate run');
+  const denied = hook.decision({ tool_name: 'Agent' }, { root: rootOnlyRoot, environment }).hookSpecificOutput;
   assert.equal(denied.permissionDecision, 'deny');
   assert.doesNotMatch(denied.permissionDecisionReason, /toolkit-agent-control|launch-spec|direct/i);
 
   const directRoot = root();
   writeProfile(directRoot, storedProfile({ topology: RETIRED_DIRECT, capacity_mode: control.CAPACITY_MODES.AUTO, enforcement: 'toolkit-launch-boundary' }));
-  assert.equal(hook.decision({ tool_name: 'Agent' }, { root: directRoot }).hookSpecificOutput.permissionDecision, 'deny');
+  assert.equal(hook.decision({ tool_name: 'Agent' }, { root: directRoot, environment }).hookSpecificOutput.permissionDecision, 'deny');
 
   const broaderRoot = root();
   control.configureProfile('claude-code', { topology: control.TOPOLOGIES.BROADER_NATIVE, capacity_mode: control.CAPACITY_MODES.ROOT_ONLY }, { root: broaderRoot });
-  assert.equal((await hook.decision({ tool_name: 'Agent' }, { root: broaderRoot })).hookSpecificOutput.permissionDecision, 'deny');
+  assert.equal((await hook.decision({ tool_name: 'Agent' }, { root: broaderRoot, environment })).hookSpecificOutput.permissionDecision, 'deny');
 });
 
 test('agent control is a profile library: no command runs and nothing is written', () => {
@@ -166,7 +181,7 @@ test('no launch-capable, core or retired-history API remains exported', () => {
   }
 });
 
-test('a Claude Agent hook call whose input cannot be read is refused in governed work and left alone elsewhere', () => {
+test('a Claude Agent hook call whose input cannot be read is refused in a gate run and left alone elsewhere', () => {
   // The hook runs only for the Agent|Task matcher, so unreadable input is an agent launch Toolkit cannot check.
   const HOOK = path.join(__dirname, '..', 'scripts', 'toolkit-claude-agent-hook.cjs');
   const CHECKOUT = path.resolve(__dirname, '..', '..');
@@ -180,15 +195,17 @@ test('a Claude Agent hook call whose input cannot be read is refused in governed
   };
   const READ_DENIAL = /^Toolkit could not read this agent launch, so it cannot check it; do the work in this session\.$/;
   try {
+    const gate = { ...clean, TOOLKIT_GATE_ROLE: 'G1' };
     for (const input of ['{ not json', 'null', '[]', '"Agent"', JSON.stringify({ hook_event_name: 'PreToolUse', tool_input: {} })]) {
-      const governed = call(input, CHECKOUT).hookSpecificOutput;
-      assert.equal(governed?.permissionDecision, 'deny', `governed: ${input}`);
-      assert.match(governed.permissionDecisionReason, READ_DENIAL);
+      const marked = call(input, CHECKOUT, gate).hookSpecificOutput;
+      assert.equal(marked?.permissionDecision, 'deny', `gate run: ${input}`);
+      assert.match(marked.permissionDecisionReason, READ_DENIAL);
+      assert.deepEqual(call(input, CHECKOUT), {}, `governed checkout, no gate run: ${input}`);
       assert.deepEqual(call(input, dir), {}, `normal folder: ${input}`);
-      assert.equal(call(input, dir, { ...clean, TOOLKIT_GATE_ROLE: 'G1' }).hookSpecificOutput?.permissionDecision, 'deny', `launcher marker: ${input}`);
+      assert.equal(call(input, dir, gate).hookSpecificOutput?.permissionDecision, 'deny', `launcher marker: ${input}`);
     }
-    // A readable input names its own working folder; it decides governance.
-    const named = call(JSON.stringify({ hook_event_name: 'PreToolUse', cwd: CHECKOUT }), dir).hookSpecificOutput;
+    // A readable input that names no tool is refused in a gate run wherever it runs.
+    const named = call(JSON.stringify({ hook_event_name: 'PreToolUse', cwd: CHECKOUT }), dir, gate).hookSpecificOutput;
     assert.equal(named?.permissionDecision, 'deny');
     assert.deepEqual(call(JSON.stringify({ tool_name: 'Read', cwd: CHECKOUT }), CHECKOUT), {}, 'other tools are untouched');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
@@ -197,47 +214,54 @@ test('a Claude Agent hook call whose input cannot be read is refused in governed
 test('a Claude hook whose decision modules cannot load still denies Agent and Task as a handled decision', () => {
   // Claude Code treats a hook process error (crash, non-zero exit other than 2) as non-blocking,
   // so a missing or broken module must surface as the hook's own deny, not as a crash.
-  // In governed work (here the Toolkit checkout) a missing decision module denies; without the shared
-  // predicate only a launcher marker gates, so ordinary work is never blocked by a broken install.
+  // In a gate run (a launcher marker, here in the Toolkit checkout) a missing decision module denies;
+  // without one nothing gates, so ordinary work is never blocked by a broken install.
+  // The test preload makes the named modules fail to load inside the real hook file.
   const HOOK = path.join(__dirname, '..', 'scripts', 'toolkit-claude-agent-hook.cjs');
+  const PRELOAD = path.join(__dirname, 'toolkit-test-module-blocker-preload.cjs');
+  const DECISION_MODULES = 'toolkit-agent-control.cjs,toolkit-v3-native-helper-adapter.cjs,toolkit-claude-helper-policy.cjs';
   const ONE_LAYER = /^Toolkit: a subagent can't start another agent \(one layer only\)\. Do the work in this subagent, or hand it back to the main session\.$/;
   const CHECKOUT = path.resolve(__dirname, '..', '..');
   const dir = root();
   const clean = { ...process.env, AI_AGENT_TOOLKIT_CONTROL_ROOT: dir };
   for (const key of ['TOOLKIT_GATE_ROLE', 'TOOLKIT_NATIVE_HELPER_BINDING', 'TOOLKIT_CLAUDE_TASK_PROFILE_SHA256']) delete clean[key];
-  const call = (file, input, env = clean) => spawnSync(process.execPath, [file], { input: JSON.stringify(input), encoding: 'utf8', windowsHide: true, env });
+  const call = (blockedModules, input, env = clean) => spawnSync(process.execPath, blockedModules ? ['--require', PRELOAD, HOOK] : [HOOK],
+    { input: JSON.stringify(input), encoding: 'utf8', windowsHide: true, env: blockedModules ? { ...env, TOOLKIT_TEST_BLOCKED_MODULES: blockedModules } : env });
+  const gate = { ...clean, TOOLKIT_GATE_ROLE: 'G1' };
   try {
-    const copy = path.join(dir, 'toolkit-claude-agent-hook.cjs'); fs.copyFileSync(HOOK, copy);
-    fs.copyFileSync(path.join(__dirname, '..', 'scripts', 'toolkit-governed-repo.cjs'), path.join(dir, 'toolkit-governed-repo.cjs'));
     for (const tool of ['Agent', 'Task']) {
-      const broken = call(copy, { tool_name: tool, hook_event_name: 'PreToolUse', cwd: CHECKOUT, tool_input: { subagent_type: 'toolkit-g1-helper' } });
+      const broken = call(DECISION_MODULES, { tool_name: tool, hook_event_name: 'PreToolUse', cwd: CHECKOUT, tool_input: { subagent_type: 'toolkit-g1-helper' } }, gate);
       assert.equal(broken.status, 0, broken.stderr);
       const output = JSON.parse(broken.stdout).hookSpecificOutput;
       assert.equal(output.permissionDecision, 'deny', tool);
       assert.match(output.permissionDecisionReason, /could not check this helper launch safely/);
     }
-    // Same boundary, intact modules: the named-helper policy decides.
-    const intact = call(HOOK, { tool_name: 'Agent', hook_event_name: 'PreToolUse', cwd: CHECKOUT, tool_input: {} });
+    // The governed checkout outside a gate run: a broken install refuses nothing, but the cost check
+    // cannot show the launch is cheaper, so the person is asked.
+    const ungated = call(DECISION_MODULES, { tool_name: 'Agent', hook_event_name: 'PreToolUse', cwd: CHECKOUT, tool_input: {} });
+    assert.equal(JSON.parse(ungated.stdout).hookSpecificOutput.permissionDecision, 'ask', 'no gate run');
+    // Same boundary, intact modules: the helper-route policy decides.
+    const intact = call(null, { tool_name: 'Agent', hook_event_name: 'PreToolUse', cwd: CHECKOUT, tool_input: {} }, gate);
     assert.equal(intact.status, 0, intact.stderr);
-    assert.match(JSON.parse(intact.stdout).hookSpecificOutput.permissionDecisionReason, /allows only the toolkit-g0-helper and toolkit-g1-helper agents/);
-    const outside = call(copy, { tool_name: 'Agent', hook_event_name: 'PreToolUse', cwd: dir, tool_input: {} });
-    assert.deepEqual(JSON.parse(outside.stdout), {}, 'ungoverned work is untouched by a broken install');
-    const nested = JSON.parse(call(copy, { tool_name: 'Agent', hook_event_name: 'PreToolUse', cwd: dir, agent_id: 'a1', agent_type: 'Explore', tool_input: {} }).stdout);
+    assert.match(JSON.parse(intact.stdout).hookSpecificOutput.permissionDecisionReason, /in a gate run a helper must be shown cheaper than the lead/);
+    const outside = call(DECISION_MODULES, { tool_name: 'Agent', hook_event_name: 'PreToolUse', cwd: dir, tool_input: {} });
+    assert.equal(JSON.parse(outside.stdout).hookSpecificOutput.permissionDecision, 'ask', 'ungoverned work is asked, not refused, by a broken install');
+    const nested = JSON.parse(call(DECISION_MODULES, { tool_name: 'Agent', hook_event_name: 'PreToolUse', cwd: dir, agent_id: 'a1', agent_type: 'Explore', tool_input: {} }).stdout);
     assert.equal(nested.hookSpecificOutput.permissionDecision, 'deny', 'a subagent launch stays refused when modules are missing');
     assert.match(nested.hookSpecificOutput.permissionDecisionReason, ONE_LAYER);
     // Intact modules outside governed work: a subagent launch gets the plain one-layer reason.
-    const nestedIntact = call(HOOK, { tool_name: 'Task', hook_event_name: 'PreToolUse', cwd: dir, agent_id: 'a1', agent_type: 'Explore', tool_input: {} });
+    const nestedIntact = call(null, { tool_name: 'Task', hook_event_name: 'PreToolUse', cwd: dir, agent_id: 'a1', agent_type: 'Explore', tool_input: {} });
     assert.equal(nestedIntact.status, 0, nestedIntact.stderr);
     assert.match(JSON.parse(nestedIntact.stdout).hookSpecificOutput.permissionDecisionReason, ONE_LAYER);
-    fs.rmSync(path.join(dir, 'toolkit-governed-repo.cjs'));
-    assert.deepEqual(JSON.parse(call(copy, { tool_name: 'Agent', cwd: CHECKOUT, tool_input: {} }).stdout), {}, 'no predicate and no launcher marker: no gate');
+    const withoutPredicate = `${DECISION_MODULES},toolkit-governed-repo.cjs`;
+    assert.equal(JSON.parse(call(withoutPredicate, { tool_name: 'Agent', cwd: CHECKOUT, tool_input: {} }).stdout).hookSpecificOutput.permissionDecision, 'ask', 'no predicate and no launcher marker: no gate, so the person is asked');
     // The module-failure path gives a subagent caller the same plain one-layer reason.
-    const failedNested = JSON.parse(call(copy, { tool_name: 'Agent', cwd: dir, agent_id: 'a1', tool_input: {} }).stdout).hookSpecificOutput;
+    const failedNested = JSON.parse(call(withoutPredicate, { tool_name: 'Agent', cwd: dir, agent_id: 'a1', tool_input: {} }).stdout).hookSpecificOutput;
     assert.equal(failedNested.permissionDecision, 'deny');
     assert.match(failedNested.permissionDecisionReason, ONE_LAYER);
-    const marked = JSON.parse(call(copy, { tool_name: 'Agent', cwd: CHECKOUT, tool_input: {} }, { ...clean, TOOLKIT_GATE_ROLE: 'G1' }).stdout);
+    const marked = JSON.parse(call(withoutPredicate, { tool_name: 'Agent', cwd: CHECKOUT, tool_input: {} }, { ...clean, TOOLKIT_GATE_ROLE: 'G1' }).stdout);
     assert.equal(marked.hookSpecificOutput.permissionDecision, 'deny', 'a launcher marker gates even without the predicate');
-    const other = call(copy, { tool_name: 'Read' });
+    const other = call(withoutPredicate, { tool_name: 'Read' });
     assert.deepEqual(JSON.parse(other.stdout), {}, 'other tools are untouched even when modules are missing');
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });

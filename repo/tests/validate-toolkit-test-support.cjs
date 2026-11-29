@@ -9,6 +9,8 @@ const os = require('node:os');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const { spawn, spawnSync } = require('node:child_process');
+const test = require('node:test');
+const { checkoutCopyFilter, copyCheckout } = require('./support/checkout-copy.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const validateScript = path.join(repoRoot, 'repo', 'scripts', 'validate-toolkit.cjs');
@@ -16,10 +18,13 @@ const legacyProjectToken = '_' + 'projects';
 const legacyCuratedToken = 'curated_' + 'output_for_ai';
 const publisherReferencePaths = [];
 const currentSkillIds = [
+  'agent-cost-control',
   'codex-ssh-hostinger-coolify-setup-maintainer',
   'controller-bootstrap',
+  'external-operation-preflight',
   'frontend-art-direction',
   'github-program-reconciler',
+  'host-observability',
   'local-ai-safety',
   'managed-app-foundation-review',
   'n8n-environment-setup',
@@ -31,6 +36,7 @@ const currentSkillIds = [
   'self-hosted-service-safety',
   'skill-product-review',
   'toolkit-env',
+  'toolkit-playbooks',
   'toolkit-setup',
   'windows-local-dev-services'
 ];
@@ -63,22 +69,14 @@ function readText(relPath, root = repoRoot) {
   return fs.readFileSync(path.join(root, relPath), 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
 }
 
-function copyFilter(source) {
-  const rel = path.relative(repoRoot, source).replace(/\\/g, '/');
-  return !(
-    rel === '.git' || rel.startsWith('.git/') ||
-    rel === 'node_modules' || rel.startsWith('node_modules/') ||
-    rel === '.tmp' || rel.startsWith('.tmp/') ||
-    rel === '.n8n-local' || rel.startsWith('.n8n-local/') ||
-    rel === '.n8n-workflow-backups' || rel.startsWith('.n8n-workflow-backups/') ||
-    rel === '_dist' || rel.startsWith('_dist/')
-  );
-}
+// Copies that a case does not remove itself go after the test file's tests, also when they fail.
+const copiedRepos = [];
+test.after(() => { for (const dir of copiedRepos) fs.rmSync(dir, { recursive: true, force: true }); });
 
 function copyRepo() {
   const target = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-validate-'));
-  fs.cpSync(repoRoot, target, { recursive: true, filter: copyFilter });
-  return target;
+  copiedRepos.push(target);
+  return copyCheckout(target);
 }
 
 function runValidate(cwd) {
@@ -99,7 +97,7 @@ async function validateEachCopy(items, prepare) {
       next += 1;
       const cwd = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'toolkit-validate-'));
       copies.push(cwd);
-      await fs.promises.cp(repoRoot, cwd, { recursive: true, filter: copyFilter });
+      await fs.promises.cp(repoRoot, cwd, { recursive: true, filter: checkoutCopyFilter });
       prepare(cwd, items[index]);
       results[index] = { item: items[index], result: await new Promise((resolve, reject) => {
         const child = spawn(process.execPath, [validateScript], { cwd });
@@ -142,9 +140,14 @@ function addSkillToCatalogs(cwd, skillName) {
 
   insertBefore(
     path.join(cwd, 'README.md'),
-    '\nHow risky each skill is',
+    "\n| Toolkit's own skill | Use |",
     `| [${skillName}](skills/${skillName}/) | Fixture catalog entry used to prove current-skill gate enforcement. |\n`
   );
+
+  const contractPath = path.join(cwd, 'repo', 'contracts', 'skill-publication.json');
+  const contract = JSON.parse(fs.readFileSync(contractPath, 'utf8'));
+  contract.skills[skillName] = { class: 'portable', reason: 'Fixture skill used to prove current-skill gate enforcement.' };
+  fs.writeFileSync(contractPath, `${JSON.stringify(contract, null, 2)}\n`, 'utf8');
 
   const matrixPath = path.join(cwd, 'repo', 'docs', 'SKILL-SAFETY-MATRIX.md');
   const matrix = fs.readFileSync(matrixPath, 'utf8').replace(/\r\n/g, '\n');

@@ -32,7 +32,7 @@ class StackRegistrySnapshot {
     if (ref.blob_sha1 !== null && blob !== ref.blob_sha1) reject('STACK_REGISTRY_BLOB_DRIFT');
     let registry;
     try { registry = JSON.parse(bytes); } catch { reject('STACK_REGISTRY_BYTES_INVALID'); }
-    // Only the current registry shape is accepted; a superseded registry is rejected here.
+    // Validate the one closed shape: exactly the two owner profiles.
     compiler().checkCoreSchema(registry, compiler().contractSchema('stack-registry-v3.schema.json'));
     for (const profile of Object.values(registry.profiles)) {
       const ids = new Set();

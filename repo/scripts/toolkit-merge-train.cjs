@@ -1,0 +1,1245 @@
+#!/usr/bin/env node
+'use strict';
+
+// Merge train: lands several reviewed pull requests with one version bump and one CI run.
+// Each member boards at the exact head its review passed, as its own merge commit, so its
+// commits and review stay its own. The train adds nothing else except one bump commit at the end,
+// made by the repository's bump command, and `verify` proves that before CI and again before the
+// merge. A member that does not merge cleanly is ejected, never hand-fixed. The script never
+// merges, pushes or writes to GitHub: `land` only checks, then names the train pull request and the
+// exact head the merging agent may merge, by the repository's normal merge route.
+//
+//   node repo/scripts/toolkit-merge-train.cjs find   --out <file> [--pr <n,n,...>] [--next-train] [--live <file>] [--json]   (toolkit-merge-train-finder.cjs)
+//   node repo/scripts/toolkit-merge-train.cjs build  --manifest <file> --branch <name> [--main <ref>] [--onto <ref> | --separate <reason>] [--live <file>] [--out <file>] [--json]
+//   node repo/scripts/toolkit-merge-train.cjs join   --manifest <train manifest> --add <find's manifest> [--main <ref>] [--out <file>] [--json]
+//   node repo/scripts/toolkit-merge-train.cjs catchup --manifest <file> --branch <train branch> [--main <ref>] [--out <file>] [--json]
+//   node repo/scripts/toolkit-merge-train.cjs verify --manifest <file> --head <ref> [--main <ref>] [--json]
+//   node repo/scripts/toolkit-merge-train.cjs body   --manifest <file> [--json]
+//   node repo/scripts/toolkit-merge-train.cjs split  --manifest <file> --out-prefix <path> [--json]
+//   node repo/scripts/toolkit-merge-train.cjs eject  --manifest <file> --branch <train branch> --pr <member PR> --reason <text> [--main <ref>] [--out <file>] [--json]
+//   node repo/scripts/toolkit-merge-train.cjs land   --manifest <file> --pr <train PR> --head <sha> [--main <ref>] [--live <file>] [--json]
+//
+// The manifest (JSON) lists the members in the order they board:
+//   { "repository": "owner/name",
+//     "bump_command": "node repo/scripts/bump-version.cjs --next {level} --base {base}",   (optional)
+//     "members": [ { "pr": 12, "head": "<40-hex SHA the review passed>", "g2": "<report link>",
+//                    "tier": "LIGHT|NORMAL|RISKY", "bump": "patch|minor|major|none",
+//                    "uat": "UAT: NOT_REQUIRED (...)", "links": ["Closes #34"],
+//                    "owner_ok": "<link to the owner's typed merge OK; RISKY members only>",
+//                    "pack_changes": ["<row id>: <why>", ...]   (optional: the member's own "Pack changes" lines) } ],
+//     "onto": { "pr": 40, "branch": "<train branch>", "head": "<40-hex train head>" } }   (optional: written by find)
+// build takes at most six members; body copies every member's pack_changes under one "## Pack changes".
+// With no bump_command, a repository holding repo/scripts/bump-version.cjs uses the line above and
+// any other repository takes no bump commit; "none" turns the bump off. The command runs without a
+// shell, with {level} as the highest member level and {base} as the main commit.
+//
+// build makes the train in a temporary worktree of its own and removes it after, so the checkout it is
+// run from stays on its own branch with its files as they are; it refuses a --branch checked out in any
+// worktree, that checkout included. It resets --branch to --onto (default
+// --main, default origin/main), merges each member head, ejects one that conflicts or is already on
+// main, then runs the bump command and commits the result. --onto another train's head combines new
+// members while that train waits on CI: such a stacked train takes no bump and cannot land until
+// the earlier train has merged. Trains stack by default: build takes the manifest's "onto" (find
+// writes it while a train pull request is open) as --onto, at the exact head find saw, and prints the
+// pull request base and the retarget line. A build on main reads the open train pull requests first
+// (gh api, or --live in find's format) and refuses while any is open, other than this branch's own
+// train and trains stacked on it, naming the train to stack onto; --separate "<reason>" builds on main
+// beside it on purpose and records the reason in the manifest. Then catchup --branch <the stacked train's branch>, in a temporary
+// worktree of its own like join, merges main in as one merge commit (no rebuild and no force-push), adds
+// the one bump and moves the branch forward; a main that does
+// not merge cleanly is refused, never hand-fixed. A stacked train that ejected a member (its head is
+// a recorded eject revert) still catches up; catchup drops the manifest's "stacked" and "onto". catchup
+// refuses, leaving the train as it was, when the result would not equal a fresh build (below). --out writes the boarded manifest, with the
+// ejected members and their reasons under "ejected", for catchup, verify, body and land.
+//
+// join adds the pull requests find wrote with "join" to that open train, without rewriting its branch, so
+// the train keeps its branch and pull request and its CI runs again: in a temporary worktree at the
+// train's head it reverts the train's bump (when it ends in one), merges each joiner at its reviewed
+// head, then bumps once at the level of every member, and moves the branch there (forward only, so the
+// push needs no force). The bump revert is recorded under "rebumps", which verify accepts. A joiner that
+// does not merge cleanly is dropped and boards no train for now: every later train carries this one's
+// content, so once this train lands its builder merges main into the joiner's branch and resolves the
+// conflict there, a delta review checks the resolution at the new head, and then it boards the next
+// train (CONFLICT_PATH); when none joins, the train is left as it was. It refuses a train that does not verify,
+// a branch checked out in any worktree, a branch here that is not at the head find saw, and a result
+// that would not equal a fresh build of every member on main.
+// eject takes a boarded member off a train that is already pushed, without rewriting its history,
+// so the train keeps its branch and pull request. In a temporary worktree of its own at --branch's head
+// (refused while that branch is checked out anywhere), it adds revert commits on top: when the train ends in its bump, first a revert of that bump, then a revert
+// of the member's boarding merge (`git revert -m 1`), then a fresh bump at the remaining members'
+// level. It moves the member to "ejected" with its boarding merge and every revert it made, and
+// writes the manifest back (or to --out). Only a result that holds moves the branch forward. It refuses, leaving the branch as it was, when a later
+// member is built on the ejected one (its head holds the ejected head; verify refuses that too) or
+// when a revert does not apply cleanly (a later member changes the same lines), or when the result
+// would not equal a fresh build (below): the revert would also undo content main holds. The ejected pull
+// request stays open: its commits are in the train, so GitHub would mark it merged if the train
+// landed with its head at any commit the train holds; land refuses that until its branch moves on or
+// it closes. It rejoins only a later train, after its branch merges main and reverts the eject
+// revert, with a fresh review: each boarding revert carries Train-Eject-Head and Train-Eject-PR
+// trailers, and build ejects (verify refuses) that same pull request while it holds the ejected head
+// without a commit reverting that eject revert. Other pull requests are not checked, since main
+// itself holds the ejected head once the train lands.
+//
+// verify walks the train's first-parent commits after main and refuses anything that is not a
+// member merge or a main catch-up merge whose tree equals Git's own clean merge, or a last bump
+// commit whose tree equals a fresh run of the bump command. Every member must board exactly once.
+// A train whose members need a bump must end in it.
+// It also accepts exactly the reverts recorded under "ejected": each must equal Git's own revert of
+// an earlier train commit (an ejected member's boarding merge, or a bump that a later bump replaced),
+// and every recorded revert must be there. Each bump is checked at the level of the members on board
+// when it was made.
+// Landing equivalence: whenever main is inside the train, the train's tree must equal a fresh build
+// of its current members on main (each reviewed head merged in manifest order, then one bump unless
+// the train is stacked). A revert keeps removing its content through later merges, so content that
+// reached main by another route (the member landing alone, a pull request built on it, an identical
+// change) would be deleted on landing; the check compares results, so no route needs listing. A
+// difference, or a member that does not merge cleanly onto main, refuses: rebuild the train on main.
+// The guarantee is for a merge onto the main it checked: land requires that main inside the train,
+// and governance's up-to-date check (P6, toolkit-governance-protection.cjs) makes GitHub refuse the
+// merge once main has moved, since a commit the train holds reaching main moves the merge base and
+// lets an eject revert delete it.
+// It also lists every file two or more members change ("overlap") and the review the train needs:
+// none when there is no overlap, else a delta review of the shared files.
+// Trains run only where governance is ENABLED and the merged binding's merge train switch
+// (`task_prs.merge_train`, no key meaning on) is on: find, build, catchup and land refuse otherwise, so
+// each ready pull request merges alone. They refuse too while the governance setup is not complete
+// (toolkit-governance-ready.cjs). verify, body, split and eject still check or unwind a train.
+// land refuses a stacked train, refuses while main's required checks are still running at main's head
+// (the train takes joiners until they finish, then lands; a required check with no run there yet counts
+// as running for ten minutes after main's head was committed; --live's "main_checks" lists those runs and
+// "main_committed_at" that time, none listed and no time meaning none running), re-runs verify, requires main to be inside the train (else main moved: rebuild), every
+// member's pull request open at its boarded head, the train pull request at --head and an owner OK
+// for every RISKY member. It re-reads each member's live body: a UAT line the auto-merge check calls
+// missing or invalid refuses, and so does a manifest line weaker than the live one (the manifest says
+// NOT_REQUIRED or PASSED while the body says OWNER_TEST_NEEDED), so a stale or hand-built manifest
+// never drops an owner test; a stricter manifest line only keeps a test owed. Then it names the pull
+// request and head to merge, with its route: `auto` when
+// the repository's task auto-merge switch is on, the train's scope and UAT line pass
+// toolkit-auto-merge-eligible.cjs at the train head and no member is RISKY; else `owner` (a merge
+// card), with the reasons. --live reads those pull request facts from a JSON file
+// ({"<number>": {"state": "OPEN", "head": "<sha>", "body": "<live body>"}}) instead of `gh api`
+// (REST); a member entry with no body is refused, never read as NOT_REQUIRED. A ready land says the
+// merge step plainly (merge_step). Route owner, where the merge guard asks: the agent runs the named
+// merge after giving its external effects, and the guard refuses it and shows its card; with no guard
+// known to run, or where task auto-merge would let the merge through with no card, the agent asks first
+// and runs it on the yes. The owner is never sent to click Merge on GitHub unless the guard cannot
+// record the answer. It also
+// lists the steps after the merge: the closing stories for the train and each member, the sessions to
+// archive (keeping those whose owner test is owed) and, for each worktree at the train or a member
+// head, the `git worktree remove` and `git branch -d` lines (worktrees a host made are left to it).
+//
+// Exit 0: done or ready. Exit 1: refused, with every reason. Exit 2: bad arguments or unreadable input.
+
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const governance = require('./toolkit-governance-state.cjs');
+const autoMerge = require('./toolkit-auto-merge-eligible.cjs');
+const finder = require('./toolkit-merge-train-finder.cjs');
+const residue = require('./workspace-residue-report.cjs');
+
+const SHA = /^[0-9a-f]{40}$/;
+const LEVELS = Object.freeze(['patch', 'minor', 'major']);
+const TIERS = Object.freeze(['LIGHT', 'NORMAL', 'RISKY']);
+const TOOLKIT_BUMP = 'node repo/scripts/bump-version.cjs --next {level} --base {base}';
+const UAT_LINE = /^UAT: (NOT_REQUIRED|OWNER_TEST_NEEDED|PASSED)\b/;
+const LINK_LINE = /^(Closes|Fixes|Resolves|Refs) #\d+$/;
+// Trailer on each boarding revert eject makes: the head it ejected, so later trains can tell a
+// rejoining member that has not restored its ejected change.
+const EJECT_TRAILER = 'Train-Eject-Head';
+const EJECT_PR_TRAILER = 'Train-Eject-PR';
+// A train holds at most this many members; the next ready PRs board the next train.
+const MAX_MEMBERS = 6;
+const COMMANDS = Object.freeze(['find', 'build', 'join', 'catchup', 'verify', 'body', 'split', 'land', 'eject']);
+// The commands that start, grow or land a train; the others only check or unwind one.
+const SWITCHED = Object.freeze(['find', 'build', 'join', 'catchup', 'land']);
+
+class TrainError extends Error {
+  constructor(message, code = 2) { super(message); this.code = code; }
+}
+
+function git(cwd, args, { allowFail = false } = {}) {
+  const result = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+  if (result.error) throw new TrainError(`git could not run: ${result.error.message}`);
+  if (result.status !== 0 && !allowFail) throw new TrainError(`git ${args.join(' ')} failed: ${(result.stderr || result.stdout).trim()}`);
+  return { status: result.status, stdout: (result.stdout || '').trim(), stderr: (result.stderr || '').trim() };
+}
+
+function safeRef(ref, name) {
+  if (typeof ref !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(ref) || ref.includes('..')) {
+    throw new TrainError(`${name} is not a plain ref: ${JSON.stringify(ref)}`);
+  }
+  return ref;
+}
+
+function resolve(cwd, ref, name) {
+  const out = git(cwd, ['rev-parse', '--verify', '--quiet', `${safeRef(ref, name)}^{commit}`], { allowFail: true });
+  if (out.status !== 0 || !SHA.test(out.stdout)) throw new TrainError(`${name} ${ref} is not a commit here; fetch it first`);
+  return out.stdout;
+}
+
+function isAncestor(cwd, older, newer) {
+  return git(cwd, ['merge-base', '--is-ancestor', older, newer], { allowFail: true }).status === 0;
+}
+
+// Git's own merge of two commits, without touching the work tree or index: the tree, or null on a conflict.
+function cleanMergeTree(cwd, first, second) {
+  const out = git(cwd, ['merge-tree', '--write-tree', '--no-messages', first, second], { allowFail: true });
+  if (out.status !== 0) return null;
+  const tree = out.stdout.split('\n')[0].trim();
+  return SHA.test(tree) ? tree : null;
+}
+
+function readManifest(file) {
+  let value;
+  try {
+    value = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, ''));
+  } catch (error) {
+    throw new TrainError(`manifest ${file} is not readable JSON: ${error.message}`);
+  }
+  return checkManifest(value);
+}
+
+function checkManifest(value) {
+  if (!value || typeof value !== 'object' || !Array.isArray(value.members) || value.members.length === 0) {
+    throw new TrainError('the manifest needs a non-empty "members" list');
+  }
+  if (value.repository !== undefined && !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(value.repository)) {
+    throw new TrainError(`"repository" must be owner/name, found ${JSON.stringify(value.repository)}`);
+  }
+  if (value.bump_command !== undefined && (typeof value.bump_command !== 'string' || !value.bump_command.trim())) {
+    throw new TrainError('"bump_command" must be a command line or "none"');
+  }
+  const seenPr = new Set();
+  const seenHead = new Set();
+  for (const member of value.members) {
+    const where = `member ${JSON.stringify(member && member.pr)}`;
+    if (!member || !Number.isInteger(member.pr) || member.pr <= 0) throw new TrainError(`${where}: "pr" must be a pull request number`);
+    if (seenPr.has(member.pr)) throw new TrainError(`${where} is listed twice`);
+    seenPr.add(member.pr);
+    if (!SHA.test(member.head || '')) throw new TrainError(`${where}: "head" must be the full 40-character SHA its review passed`);
+    if (seenHead.has(member.head)) throw new TrainError(`${where} shares its head with another member`);
+    seenHead.add(member.head);
+    if (typeof member.g2 !== 'string' || !member.g2.trim()) throw new TrainError(`${where}: "g2" must name its review PASS at that head`);
+    if (!TIERS.includes(member.tier)) throw new TrainError(`${where}: "tier" must be ${TIERS.join(', ')}`);
+    if (!['none', ...LEVELS].includes(member.bump)) throw new TrainError(`${where}: "bump" must be none, ${LEVELS.join(', ')}`);
+    if (typeof member.uat !== 'string' || !UAT_LINE.test(member.uat.trim()) || member.uat.includes('\n')) {
+      throw new TrainError(`${where}: "uat" must be its one UAT: line`);
+    }
+    if (member.links !== undefined && (!Array.isArray(member.links) || !member.links.every(line => typeof line === 'string' && LINK_LINE.test(line.trim())))) {
+      throw new TrainError(`${where}: "links" lines must each be "Closes #n", "Fixes #n", "Resolves #n" or "Refs #n"`);
+    }
+    if (member.pack_changes !== undefined && (!Array.isArray(member.pack_changes) || !member.pack_changes.every(line => typeof line === 'string' && line.trim() && !line.includes('\n')))) {
+      throw new TrainError(`${where}: "pack_changes" must be the member's own "Pack changes" lines, one string each`);
+    }
+    if (member.owner_ok !== undefined && (typeof member.owner_ok !== 'string' || !member.owner_ok.trim())) {
+      throw new TrainError(`${where}: "owner_ok" must link the owner's typed merge OK`);
+    }
+  }
+  if (value.stacked !== undefined && typeof value.stacked !== 'boolean') throw new TrainError('"stacked" must be true or false');
+  if (value.onto !== undefined) {
+    const onto = value.onto;
+    if (!onto || !Number.isInteger(onto.pr) || onto.pr <= 0 || !SHA.test(onto.head || '') || typeof onto.branch !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(onto.branch) || onto.branch.includes('..')) {
+      throw new TrainError('"onto" must name the open train to stack onto: { "pr": <number>, "branch": "<plain ref>", "head": "<full SHA>" }');
+    }
+  }
+  if (value.separate !== undefined && (typeof value.separate !== 'string' || !value.separate.trim() || value.separate.includes('\n'))) {
+    throw new TrainError('"separate" must be the one-line reason the train was built beside an open train');
+  }
+  if (value.join !== undefined) {
+    const join = value.join;
+    if (!join || !Number.isInteger(join.pr) || join.pr <= 0 || !SHA.test(join.head || '') || typeof join.branch !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(join.branch) || join.branch.includes('..')) {
+      throw new TrainError('"join" must name the open train to join: { "pr": <number>, "branch": "<plain ref>", "head": "<full SHA>" }');
+    }
+    if (value.onto !== undefined) throw new TrainError('a manifest either joins a train ("join") or starts one behind it ("onto"), not both');
+  }
+  checkEjected(value, seenPr);
+  checkRebumps(value);
+  return value;
+}
+
+// "rebumps" lists the bump reverts join made ([{ "commit", "of" }], full SHAs): to take a joiner after
+// its bump, a train reverts that bump and bumps again once the joiner is on board.
+function checkRebumps(value) {
+  if (value.rebumps === undefined) return;
+  if (!Array.isArray(value.rebumps)) throw new TrainError('"rebumps" must be a list');
+  const seen = new Set();
+  for (const revert of value.rebumps) {
+    if (!revert || !SHA.test(revert.commit || '') || !SHA.test(revert.of || '')) throw new TrainError('each "rebumps" entry needs "commit" and "of" as full SHAs');
+    if (seen.has(revert.commit) || seen.has(`of:${revert.of}`)) throw new TrainError(`rebump ${revert.commit.slice(0, 12)} is recorded twice`);
+    seen.add(revert.commit);
+    seen.add(`of:${revert.of}`);
+  }
+}
+
+// Every revert the manifest records, as { commit, of, entry }: eject's (entry is the ejected member)
+// and join's bump reverts (entry null).
+function recordedReverts(manifest) {
+  return [
+    ...boardedThenEjected(manifest).flatMap(entry => entry.reverts.map(revert => ({ ...revert, entry }))),
+    ...(manifest.rebumps || []).map(revert => ({ ...revert, entry: null })),
+  ];
+}
+
+// "ejected" lists members that left the train: by build (no "merge") or by eject after boarding
+// ("merge" is its boarding merge commit, "bump" its level, "reverts" every revert commit eject added for it).
+function checkEjected(value, memberPrs) {
+  if (value.ejected === undefined) return;
+  if (!Array.isArray(value.ejected)) throw new TrainError('"ejected" must be a list');
+  const seenCommit = new Set();
+  for (const entry of value.ejected) {
+    const where = `ejected ${JSON.stringify(entry && entry.pr)}`;
+    if (!entry || !Number.isInteger(entry.pr) || entry.pr <= 0) throw new TrainError(`${where}: "pr" must be a pull request number`);
+    if (typeof entry.head !== 'string' || !entry.head) throw new TrainError(`${where}: "head" must name the head it was ejected at`);
+    if (entry.merge === undefined && entry.reverts === undefined) continue;
+    if (memberPrs.has(entry.pr)) throw new TrainError(`${where} left this train after boarding: it rejoins only a later train`);
+    if (!SHA.test(entry.head)) throw new TrainError(`${where}: "head" must be a full SHA`);
+    if (!SHA.test(entry.merge || '')) throw new TrainError(`${where}: "merge" must be its boarding merge commit as a full SHA`);
+    if (!['none', ...LEVELS].includes(entry.bump)) throw new TrainError(`${where}: "bump" must keep its level, so the bump it rode in still checks`);
+    if (!Array.isArray(entry.reverts) || !entry.reverts.length) throw new TrainError(`${where}: "reverts" must list the revert commits eject made`);
+    for (const revert of entry.reverts) {
+      if (!revert || !SHA.test(revert.commit || '') || !SHA.test(revert.of || '')) throw new TrainError(`${where}: each revert needs "commit" and "of" as full SHAs`);
+      if (seenCommit.has(revert.commit) || seenCommit.has(`of:${revert.of}`)) throw new TrainError(`${where}: revert ${revert.commit.slice(0, 12)} is recorded twice`);
+      seenCommit.add(revert.commit);
+      seenCommit.add(`of:${revert.of}`);
+    }
+    if (!entry.reverts.some(revert => revert.of === entry.merge)) throw new TrainError(`${where}: no recorded revert undoes its boarding merge`);
+  }
+}
+
+// A member that left an earlier train after boarding has its old commits on `base`, reverted. Its
+// branch must restore them (merge main, then revert the eject revert) before it boards again, or
+// merging it brings only its new commits and silently leaves the ejected change reverted. Returns
+// one reason per eject revert on `base` of this same pull request that `head` holds the ejected
+// commits of but does not undo. Only the ejected pull request is checked: once the train lands,
+// main itself holds the ejected head, so every branch made from main would otherwise match.
+function unrestoredEjects(cwd, base, head, pr) {
+  const format = `--format=%H%x1f%(trailers:key=${EJECT_TRAILER},valueonly,separator=%x20)%x1f%(trailers:key=${EJECT_PR_TRAILER},valueonly,separator=%x20)`;
+  const listed = git(cwd, ['log', format, '--grep', `^${EJECT_PR_TRAILER}: #${pr}$`, base]).stdout;
+  const reasons = [];
+  for (const line of listed.split('\n').filter(Boolean)) {
+    const [revert, ejected, ejectedPr] = line.split('\x1f').map(part => part.trim());
+    if (!SHA.test(revert || '') || !SHA.test(ejected || '') || ejectedPr !== `#${pr}`) continue;
+    if (!isAncestor(cwd, ejected, head)) continue;
+    const restored = git(cwd, ['log', '-1', '--format=%H', '--fixed-strings', '--grep', `This reverts commit ${revert}`, head]).stdout;
+    if (!restored) reasons.push(`it holds ${ejected.slice(0, 12)}, ejected from an earlier train by ${revert.slice(0, 12)}, without restoring it: on its branch merge main, then git revert --no-edit ${revert}, and pass a fresh review`);
+  }
+  return reasons;
+}
+
+// Members that left the train after boarding, keyed by their ejected head.
+function boardedThenEjected(manifest) {
+  return (manifest.ejected || []).filter(entry => entry.merge);
+}
+
+// Git's own revert of `target` (its first parent as mainline) on top of `onto`: the tree, or null on a conflict.
+function cleanRevertTree(cwd, target, onto) {
+  const out = git(cwd, ['merge-tree', '--write-tree', '--no-messages', `--merge-base=${target}`, onto, `${target}^1`], { allowFail: true });
+  if (out.status !== 0) return null;
+  const tree = out.stdout.split('\n')[0].trim();
+  return SHA.test(tree) ? tree : null;
+}
+
+function trainLevel(members) {
+  return members.reduce((top, member) => (LEVELS.indexOf(member.bump) > LEVELS.indexOf(top) ? member.bump : top), 'none');
+}
+
+function trainTier(members) {
+  return members.reduce((top, member) => (TIERS.indexOf(member.tier) > TIERS.indexOf(top) ? member.tier : top), 'LIGHT');
+}
+
+function bumpArgv(cwd, manifest, level, base) {
+  let line = manifest.bump_command;
+  if (line === undefined) line = fs.existsSync(path.join(cwd, 'repo', 'scripts', 'bump-version.cjs')) ? TOOLKIT_BUMP : 'none';
+  if (line.trim() === 'none' || level === 'none') return null;
+  return line.trim().split(/\s+/).map(part => part.replaceAll('{level}', level).replaceAll('{base}', base));
+}
+
+function runBump(cwd, argv) {
+  const result = spawnSync(argv[0], argv.slice(1), { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, windowsHide: true });
+  if (result.error || result.status !== 0) {
+    throw new TrainError(`the bump command failed: ${result.error ? result.error.message : (result.stderr || result.stdout).trim()}`, 1);
+  }
+}
+
+function memberMessage(member) {
+  return `Merge train: board #${member.pr} at ${member.head.slice(0, 12)}`;
+}
+
+function build(cwd, manifest, options) {
+  const branch = safeRef(options.branch || '', '--branch');
+  if (manifest.members.length > MAX_MEMBERS) {
+    throw new TrainError(`a train holds at most ${MAX_MEMBERS} members; board the rest on the next train`, 1);
+  }
+  // The train is made in a temporary worktree (makeTrain), never in the caller's checkout, so the
+  // branch must not be checked out anywhere: git would refuse to move it there, or move it under that
+  // checkout's files.
+  const here = fs.realpathSync(git(cwd, ['rev-parse', '--show-toplevel']).stdout);
+  const holder = git(cwd, ['worktree', 'list', '--porcelain']).stdout.split('\n\n')
+    .map(block => ({ tree: (block.match(/^worktree (.+)$/m) || [])[1], ref: (block.match(/^branch (.+)$/m) || [])[1] }))
+    .find(entry => entry.ref === `refs/heads/${branch}` && entry.tree && fs.existsSync(entry.tree));
+  if (holder && fs.realpathSync(holder.tree) === here) throw new TrainError(`${branch} is checked out here; switch this checkout to another branch first (build makes the train in a temporary worktree of its own and leaves this checkout as it is)`);
+  if (holder) throw new TrainError(`${branch} is checked out in another worktree (${holder.tree}); pick another branch or free that checkout first`);
+  const main = resolve(cwd, options.main, '--main');
+  const separate = options.separate === undefined ? null : String(options.separate).trim();
+  if (options.separate !== undefined && (!separate || separate.includes('\n'))) throw new TrainError('--separate must say in one line why this train builds on main beside an open train');
+  if (separate && options.onto) throw new TrainError('--separate builds on main beside the open trains; drop --onto');
+  const { onto, train: under } = ontoOf(cwd, manifest, main, options, separate);
+  if (!isAncestor(cwd, main, onto)) throw new TrainError('--onto must contain main; rebuild the earlier train on main first');
+  const stacked = onto !== main;
+  if (!stacked && !separate) {
+    const beside = trainsBeside(cwd, manifest, branch, options);
+    if (beside.length) return { ok: false, branch, main, onto, stacked, boarded: [], ejected: [], problems: beside };
+  }
+  // A train built on main drops a stale "onto"; the reason a train runs beside an open one stays with it.
+  manifest = { ...manifest };
+  if (!stacked) delete manifest.onto;
+  if (separate) manifest.separate = separate;
+  return inScratchTree(cwd, onto, tree => makeTrain(cwd, tree, { manifest, options, branch, main, onto, stacked, separate, under }));
+}
+
+// The train itself, made in `tree` (a temporary worktree of `cwd`'s repository at `onto`): --branch
+// is reset there, each member merged and the bump committed. The branch keeps the result once the
+// worktree is removed.
+function makeTrain(cwd, tree, { manifest, options, branch, main, onto, stacked, separate, under }) {
+  git(tree, ['switch', '--quiet', '--force-create', branch, onto]);
+  const boarded = [];
+  const ejected = [];
+  for (const member of manifest.members) {
+    const head = git(tree, ['rev-parse', '--verify', '--quiet', `${member.head}^{commit}`], { allowFail: true });
+    if (head.status !== 0) { ejected.push({ ...member, reason: 'head not fetched here' }); continue; }
+    if (isAncestor(tree, member.head, 'HEAD')) { ejected.push({ ...member, reason: 'already on the train base' }); continue; }
+    const unrestored = unrestoredEjects(cwd, onto, member.head, member.pr);
+    if (unrestored.length) { ejected.push({ ...member, reason: unrestored.join('; ') }); continue; }
+    const merged = git(tree, ['-c', 'rerere.enabled=false', 'merge', '--no-ff', '--no-edit', '-m', memberMessage(member), member.head], { allowFail: true });
+    if (merged.status !== 0) {
+      git(tree, ['merge', '--abort'], { allowFail: true });
+      ejected.push({ ...member, reason: 'conflicts with the train; land it on its own or rejoin after a delta review of the resolution' });
+      continue;
+    }
+    boarded.push(member);
+  }
+  let bump = null;
+  const level = trainLevel(boarded);
+  if (boarded.length && !stacked) {
+    const argv = bumpArgv(cwd, manifest, level, main);
+    if (argv) {
+      try {
+        runBump(tree, argv);
+      } catch (error) {
+        git(tree, ['reset', '--quiet', '--hard', 'HEAD'], { allowFail: true });
+        git(tree, ['clean', '--quiet', '-fd'], { allowFail: true });
+        const out = { ...manifest, members: boarded, ejected: ejected.map(({ pr, head: sha, reason }) => ({ pr, head: sha, reason })), stacked: stacked || undefined };
+        if (options.out) fs.writeFileSync(options.out, `${JSON.stringify(out, null, 2)}\n`);
+        return {
+          ok: false, branch, head: git(tree, ['rev-parse', 'HEAD']).stdout, main, onto, stacked, level, bump: null,
+          boarded: boarded.map(member => member.pr), ejected: out.ejected, next: ejectedNext(out.ejected),
+          problems: [`${error.message}; a member that already carries its own version bump must hold main's version before it boards`],
+        };
+      }
+      git(tree, ['add', '--all']);
+      if (git(tree, ['diff', '--cached', '--quiet'], { allowFail: true }).status !== 0) {
+        git(tree, ['commit', '--quiet', '--no-verify', '-m', `Merge train: bump ${level} for ${boarded.map(member => `#${member.pr}`).join(', ')}`]);
+        bump = git(tree, ['rev-parse', 'HEAD']).stdout;
+      }
+    }
+  }
+  const head = git(tree, ['rev-parse', 'HEAD']).stdout;
+  const out = { ...manifest, members: boarded, ejected: ejected.map(({ pr, head: sha, reason }) => ({ pr, head: sha, reason })), stacked: stacked || undefined };
+  if (options.out) fs.writeFileSync(options.out, `${JSON.stringify(out, null, 2)}\n`);
+  return {
+    ok: boarded.length > 0, branch, head, main, onto, stacked, level, bump, boarded: boarded.map(member => member.pr), ejected: out.ejected,
+    ...(separate ? { separate } : {}), next: ejectedNext(out.ejected), steps: under && boarded.length ? stackSteps(under, branch, options) : [],
+  };
+}
+
+// The commit a build starts from: --onto, else the manifest's "onto" train head (find wrote it),
+// else main. --separate always builds on main. { onto, train } where train is the manifest's entry.
+function ontoOf(cwd, manifest, main, options, separate) {
+  if (separate || !manifest.onto) return { onto: resolve(cwd, options.onto || options.main, '--onto'), train: null };
+  const train = manifest.onto;
+  const here = git(cwd, ['rev-parse', '--verify', '--quiet', `${train.head}^{commit}`], { allowFail: true });
+  if (here.status !== 0) throw new TrainError(`train #${train.pr}'s head ${train.head.slice(0, 12)} is not here: git fetch origin ${train.branch}, then build again`);
+  if (options.onto && resolve(cwd, options.onto, '--onto') !== train.head) {
+    throw new TrainError(`--onto and the manifest's onto (train #${train.pr} at ${train.head.slice(0, 12)}) disagree: drop one`);
+  }
+  if (!isAncestor(cwd, main, train.head)) {
+    throw new TrainError(`train #${train.pr} at ${train.head.slice(0, 12)} does not contain main: if it landed, run find again; if it is still open (stacked on a train that landed), catch it up first (catchup --branch ${train.branch}), then run find again`, 1);
+  }
+  return { onto: train.head, train };
+}
+
+// Why a build on main would run beside an open train, or none. This branch's own train and trains
+// stacked on it do not count: rebuilding a train on main after main moved is how it catches up.
+function trainsBeside(cwd, manifest, branch, options) {
+  let trains;
+  try {
+    trains = finder.readOpenTrains(cwd, manifest.repository, options.live);
+  } catch (error) {
+    return [`could not check for open trains (${error.message}): build again online, or pass --separate "<reason>" to build on main beside any open train on purpose`];
+  }
+  const own = new Set([branch, ...finder.stackedOn(trains, branch).map(entry => entry.branch)]);
+  const beside = trains.filter(entry => !own.has(entry.branch));
+  if (!beside.length) return [];
+  const { tip } = finder.stackTip(beside);
+  const named = beside.map(entry => `#${entry.pr}`).join(', ');
+  return [`train ${named} ${beside.length > 1 ? 'are' : 'is'} open, so this train would run beside it and take a bump, a CI run and an owner ask of its own: stack onto #${tip.pr} instead (run find again, which writes onto, or git fetch origin ${tip.branch} and build with --onto ${tip.head}), or pass --separate "<reason>" to build beside it on purpose`];
+}
+
+// What to do with a train stacked on an open train: its pull request base, then the retarget.
+function stackSteps(train, branch, options) {
+  const manifest = options.out || options.manifest;
+  return [
+    `open this train's pull request against train #${train.pr}'s branch, not main: gh pr create --head ${branch} --base ${train.branch} (with the body from body)`,
+    `once train #${train.pr} lands: gh pr edit ${branch} --base main, then node repo/scripts/toolkit-merge-train.cjs catchup --manifest ${manifest} --branch ${branch}`,
+  ];
+}
+
+// Whether `branch` is checked out in any worktree of `cwd`'s repository: the worktree, or null.
+function checkedOut(cwd, branch) {
+  return git(cwd, ['worktree', 'list', '--porcelain']).stdout.split('\n\n')
+    .map(block => ({ tree: (block.match(/^worktree (.+)$/m) || [])[1], ref: (block.match(/^branch (.+)$/m) || [])[1] }))
+    .find(entry => entry.ref === `refs/heads/${branch}` && entry.tree && fs.existsSync(entry.tree)) || null;
+}
+
+function join(cwd, manifest, options) {
+  if (!options.add) throw new TrainError('--add is required: the manifest find wrote for the pull requests that join');
+  const add = readManifest(options.add);
+  if (!add.join) throw new TrainError(`${options.add} has no "join": find writes it while the last train in the queue takes joiners`);
+  const branch = safeRef(add.join.branch, 'join.branch');
+  if (manifest.repository && add.repository && manifest.repository.toLowerCase() !== add.repository.toLowerCase()) throw new TrainError('--add is for another repository than the train');
+  const aboard = new Set(manifest.members.map(member => member.pr));
+  const joiners = add.members.filter(member => !aboard.has(member.pr));
+  if (!joiners.length) throw new TrainError('every pull request in --add is already on this train', 1);
+  if (manifest.members.length + joiners.length > MAX_MEMBERS) throw new TrainError(`a train holds at most ${MAX_MEMBERS} members; this one has ${manifest.members.length}: the rest start the next train (find --next-train)`, 1);
+  const holder = checkedOut(cwd, branch);
+  if (holder) throw new TrainError(`${branch} is checked out in ${holder.tree}; switch that checkout to another branch first (join works in a temporary worktree of its own)`);
+  const start = resolve(cwd, add.join.head, 'join.head');
+  const local = git(cwd, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`], { allowFail: true });
+  if (local.status === 0 && local.stdout !== start) throw new TrainError(`${branch} here is at ${local.stdout.slice(0, 12)}, not the head find saw (${start.slice(0, 12)}): fetch it and run find again`, 1);
+  const main = resolve(cwd, options.main, '--main');
+  const checked = verify(cwd, manifest, { main: options.main, head: start, stackedNoBump: true });
+  if (!checked.ok) return { ok: false, branch, head: start, main, problems: ['the train does not verify at the head find saw, so nothing joined', ...checked.problems] };
+  return inScratchTree(cwd, start, tree => {
+    const commits = git(tree, ['rev-list', '--first-parent', '--parents', '-n', '1', 'HEAD']).stdout.split(/\s+/);
+    const recorded = new Set(recordedReverts(manifest).map(revert => revert.commit));
+    const bumped = commits.length === 2 && !recorded.has(commits[0]) && !isAncestor(tree, commits[0], main) ? commits[0] : null;
+    const made = [];
+    if (bumped) {
+      if (git(tree, ['-c', 'rerere.enabled=false', 'revert', '--no-commit', bumped], { allowFail: true }).status !== 0) {
+        return { ok: false, branch, head: start, main, problems: ['the train\'s bump does not revert cleanly, so nothing joined; rebuild the train on main with every member'] };
+      }
+      git(tree, ['commit', '--quiet', '--no-verify', '--allow-empty', '-m', `Merge train: revert the bump to take ${joiners.map(member => `#${member.pr}`).join(', ')} on board`]);
+      made.push({ commit: git(tree, ['rev-parse', 'HEAD']).stdout, of: bumped });
+    }
+    const joined = [];
+    const dropped = [];
+    for (const member of joiners) {
+      if (git(tree, ['rev-parse', '--verify', '--quiet', `${member.head}^{commit}`], { allowFail: true }).status !== 0) { dropped.push({ ...member, reason: 'head not fetched here' }); continue; }
+      if (isAncestor(tree, member.head, 'HEAD')) { dropped.push({ ...member, reason: 'already on the train' }); continue; }
+      const unrestored = unrestoredEjects(cwd, start, member.head, member.pr);
+      if (unrestored.length) { dropped.push({ ...member, reason: unrestored.join('; ') }); continue; }
+      const merged = git(tree, ['-c', 'rerere.enabled=false', 'merge', '--no-ff', '--no-edit', '-m', memberMessage(member), member.head], { allowFail: true });
+      if (merged.status !== 0) {
+        git(tree, ['merge', '--abort'], { allowFail: true });
+        dropped.push({ ...member, reason: JOIN_CONFLICT });
+        continue;
+      }
+      joined.push(member);
+    }
+    const nextFor = entries => entries.map(entry => (entry.reason === JOIN_CONFLICT
+      ? `#${entry.pr} conflicts with train ${branch}, so it is dropped and boards no train for now: ${CONFLICT_PATH(entry.pr)}`
+      : `#${entry.pr}: ${entry.reason}`));
+    if (!joined.length) return { ok: false, branch, head: start, main, joined: [], dropped: dropped.map(({ pr, head, reason }) => ({ pr, head, reason })), problems: ['no pull request joined, so the train is left as it was'], next: nextFor(dropped) };
+    const members = [...manifest.members, ...joined];
+    let bump = null;
+    if (!manifest.stacked) {
+      const level = trainLevel(members);
+      const argv = bumpArgv(cwd, manifest, level, main);
+      if (argv) {
+        try { runBump(tree, argv); } catch (error) { return { ok: false, branch, head: start, main, problems: [`${error.message}; nothing joined`] }; }
+        git(tree, ['add', '--all']);
+        if (git(tree, ['diff', '--cached', '--quiet'], { allowFail: true }).status !== 0) {
+          git(tree, ['commit', '--quiet', '--no-verify', '-m', `Merge train: bump ${level} for ${members.map(member => `#${member.pr}`).join(', ')}`]);
+          bump = git(tree, ['rev-parse', 'HEAD']).stdout;
+        }
+      }
+    }
+    const head = git(tree, ['rev-parse', 'HEAD']).stdout;
+    const out = { ...manifest, members, rebumps: [...(manifest.rebumps || []), ...made], ...(dropped.length ? { ejected: [...(manifest.ejected || []), ...dropped.map(({ pr, head: sha, reason }) => ({ pr, head: sha, reason }))] } : {}) };
+    if (!out.rebumps.length) delete out.rebumps;
+    const unequal = isAncestor(cwd, main, head) ? landingEquivalence(cwd, out, main, head) : [];
+    if (unequal.length) return { ok: false, branch, head: start, main, problems: ['nothing joined', ...unequal] };
+    git(cwd, ['branch', '--force', branch, head]);
+    fs.writeFileSync(options.out || options.manifest, `${JSON.stringify(out, null, 2)}\n`);
+    return {
+      ok: true, branch, head, main, joined: joined.map(member => member.pr), dropped: dropped.map(({ pr, head: sha, reason }) => ({ pr, head: sha, reason })), bump, reverts: made,
+      next: [`push ${branch} (no force: it only moved forward), run verify, then wait for CI; update the train pull request body from body`, ...nextFor(dropped)],
+    };
+  });
+}
+
+// The train branch catchup and eject work on: --branch, checked out in no worktree, at its head here.
+// They work in a temporary worktree of their own (inScratchTree) and move the branch forward only once
+// the result holds, so the checkout they run from stays on its own branch with its files as they are,
+// and a refusal leaves the branch as it was.
+function trainBranch(cwd, options, command) {
+  if (!options.branch) throw new TrainError(`--branch is required: the train branch ${command} works on`);
+  const branch = safeRef(options.branch, '--branch');
+  const holder = checkedOut(cwd, branch);
+  if (holder) throw new TrainError(`${branch} is checked out in ${holder.tree}; switch that checkout to another branch first (${command} works in a temporary worktree of its own)`);
+  const start = git(cwd, ['rev-parse', '--verify', '--quiet', `refs/heads/${branch}^{commit}`], { allowFail: true });
+  if (start.status !== 0 || !SHA.test(start.stdout)) throw new TrainError(`${branch} is not a branch here; fetch it first (git fetch origin ${branch}:${branch})`);
+  return { branch, start: start.stdout };
+}
+
+function catchup(cwd, manifest, options) {
+  const { branch, start } = trainBranch(cwd, options, 'catchup');
+  const main = resolve(cwd, options.main, '--main');
+  const missing = manifest.members.filter(member => !isAncestor(cwd, member.head, start)).map(member => `#${member.pr}`);
+  if (missing.length) throw new TrainError(`${branch} is not this train: ${missing.join(', ')} not on it`, 1);
+  if (isAncestor(cwd, main, start)) throw new TrainError('main is already inside the train; nothing to catch up', 1);
+  // A stacked train ends in a merge, or in a recorded eject revert once a member left it; a plain
+  // commit at the end is a bump, so the train is not stacked.
+  const [tip, ...tipParents] = git(cwd, ['rev-list', '--parents', '-n', '1', start]).stdout.split(/\s+/);
+  const recorded = new Set(recordedReverts(manifest).map(revert => revert.commit));
+  if (tipParents.length !== 2 && !recorded.has(tip)) {
+    throw new TrainError('the train already carries its bump: only a stacked train (built with --onto) catches up; rebuild this one on main', 1);
+  }
+  return inScratchTree(cwd, start, tree => {
+    const merged = git(tree, ['-c', 'rerere.enabled=false', 'merge', '--no-ff', '--no-edit', '-m', `Merge train: catch up with main at ${main.slice(0, 12)}`, main], { allowFail: true });
+    if (merged.status !== 0) {
+      git(tree, ['merge', '--abort'], { allowFail: true });
+      return { ok: false, branch, head: start, main, problems: ['main does not merge cleanly into the train: eject the clashing member (split or rebuild without it), never hand-fix'] };
+    }
+    const level = trainLevel(manifest.members);
+    let bump = null;
+    const argv = bumpArgv(cwd, manifest, level, main);
+    if (argv) {
+      // A catch-up merge with no bump after it would not verify, so a failed bump moves nothing.
+      try { runBump(tree, argv); } catch (error) { return { ok: false, branch, head: start, main, level, problems: [error.message] }; }
+      git(tree, ['add', '--all']);
+      if (git(tree, ['diff', '--cached', '--quiet'], { allowFail: true }).status !== 0) {
+        git(tree, ['commit', '--quiet', '--no-verify', '-m', `Merge train: bump ${level} for ${manifest.members.map(member => `#${member.pr}`).join(', ')}`]);
+        bump = git(tree, ['rev-parse', 'HEAD']).stdout;
+      }
+    }
+    const head = git(tree, ['rev-parse', 'HEAD']).stdout;
+    const unequal = landingEquivalence(cwd, manifest, main, head, true);
+    if (unequal.length) return { ok: false, branch, head: start, main, level, problems: ['nothing was caught up', ...unequal] };
+    git(cwd, ['branch', '--force', branch, head]);
+    // Caught up on main with its bump, the train is no longer stacked, so land no longer refuses it.
+    // The train it stacked onto has landed, so "onto" goes too: a later rebuild starts from main.
+    if ((manifest.stacked || manifest.onto) && (options.out || options.manifest)) {
+      const { stacked, onto, ...rest } = manifest;
+      fs.writeFileSync(options.out || options.manifest, `${JSON.stringify(rest, null, 2)}\n`);
+    }
+    return { ok: true, branch, head, main, level, bump };
+  });
+}
+
+function eject(cwd, manifest, options) {
+  if (!Number.isInteger(options.pr) || options.pr <= 0) throw new TrainError('--pr must be the member pull request to eject');
+  const reason = String(options.reason || '').trim();
+  if (!reason || reason.includes('\n')) throw new TrainError('--reason must say in one line why the member leaves the train');
+  const { branch, start } = trainBranch(cwd, options, 'eject');
+  const member = manifest.members.find(entry => entry.pr === options.pr);
+  if (!member) throw new TrainError(`#${options.pr} is not a member of this train`, 1);
+  const remaining = manifest.members.filter(entry => entry !== member);
+  const dependants = remaining.filter(entry => isAncestor(cwd, member.head, entry.head)).map(entry => `#${entry.pr}`);
+  if (dependants.length) {
+    return { ok: false, pr: options.pr, head: start, problems: [`${dependants.join(', ')} ${dependants.length > 1 ? 'are' : 'is'} built on #${member.pr}: a later member builds on it, so eject that member first`] };
+  }
+  if (!remaining.length) throw new TrainError(`#${options.pr} is the train's last member: close the train pull request instead`, 1);
+  const main = resolve(cwd, options.main, '--main');
+  const checked = verify(cwd, manifest, { main: options.main, head: start, stackedNoBump: true });
+  if (!checked.ok) return { ok: false, pr: options.pr, head: start, main, problems: [`${branch} does not verify as this train, so nothing was ejected`, ...checked.problems] };
+  const commits = git(cwd, ['rev-list', '--first-parent', '--reverse', '--parents', `${main}..${start}`]).stdout.split('\n').map(line => line.trim().split(/\s+/));
+  const board = commits.find(([, , second]) => second === member.head)[0];
+  const recorded = new Set(recordedReverts(manifest).map(revert => revert.commit));
+  const [lastCommit, ...lastParents] = commits[commits.length - 1];
+  const bump = lastParents.length === 1 && !recorded.has(lastCommit) ? lastCommit : null;
+  return inScratchTree(cwd, start, tree => {
+    const made = [];
+    // A refusal moves nothing: the branch stays at `start` and the scratch worktree goes.
+    const undo = (...problems) => ({ ok: false, pr: options.pr, head: start, main, problems });
+    const revert = (target, mainline, message) => {
+      const args = ['-c', 'rerere.enabled=false', 'revert', '--no-commit', ...(mainline ? ['-m', '1'] : []), target];
+      if (git(tree, args, { allowFail: true }).status !== 0) return false;
+      git(tree, ['commit', '--quiet', '--no-verify', '--allow-empty', '-m', message]);
+      made.push({ commit: git(tree, ['rev-parse', 'HEAD']).stdout, of: target });
+      return true;
+    };
+    // The bump is reverted first: it folded the member's notes, so the member cannot be reverted under it.
+    if (bump && !revert(bump, false, `Merge train: eject #${member.pr}, revert the bump to re-bump without it`)) {
+      return undo('the bump does not revert cleanly; rebuild the train instead');
+    }
+    if (!revert(board, true, `Merge train: eject #${member.pr} (${reason})\n\n${EJECT_TRAILER}: ${member.head}\n${EJECT_PR_TRAILER}: #${member.pr}`)) {
+      return undo(`#${member.pr}'s boarding does not revert cleanly: a later member changes the same lines, so eject that member first`);
+    }
+    let rebump = null;
+    if (bump) {
+      const level = trainLevel(remaining);
+      const argv = bumpArgv(cwd, manifest, level, main);
+      if (argv) {
+        try {
+          runBump(tree, argv);
+        } catch (error) {
+          return undo(`${error.message}; nothing was ejected`);
+        }
+        git(tree, ['add', '--all']);
+        if (git(tree, ['diff', '--cached', '--quiet'], { allowFail: true }).status !== 0) {
+          git(tree, ['commit', '--quiet', '--no-verify', '-m', `Merge train: bump ${level} for ${remaining.map(entry => `#${entry.pr}`).join(', ')}`]);
+          rebump = git(tree, ['rev-parse', 'HEAD']).stdout;
+        }
+      }
+    }
+    // Checked only while main is inside the train: otherwise main moved, and verify and land refuse anyway.
+    const head = git(tree, ['rev-parse', 'HEAD']).stdout;
+    const unequal = isAncestor(cwd, main, head) ? landingEquivalence(cwd, { ...manifest, members: remaining }, main, head) : [];
+    if (unequal.length) return undo('nothing was ejected', ...unequal);
+    git(cwd, ['branch', '--force', branch, head]);
+    const boardRevert = made.find(entry => entry.of === board).commit;
+    const out = {
+      ...manifest,
+      members: remaining,
+      ejected: [...(manifest.ejected || []), { pr: member.pr, head: member.head, bump: member.bump, reason, merge: board, reverts: made }],
+    };
+    fs.writeFileSync(options.out || options.manifest, `${JSON.stringify(out, null, 2)}\n`);
+    return {
+      ok: true,
+      pr: member.pr,
+      head,
+      main,
+      reverts: made,
+      bump: rebump,
+      members: remaining.map(entry => entry.pr),
+      next: `push ${branch} (no force), run verify and wait for CI; #${member.pr} stays open and must move off ${member.head.slice(0, 12)} or close before the train lands`,
+      rejoin: `after this train lands, on #${member.pr}'s branch: merge main, then git revert --no-edit ${boardRevert}, fix it and pass a fresh review; it boards a later train`,
+    };
+  });
+}
+
+// Runs `work` in a scratch worktree detached at `commit`, then removes it.
+function inScratchTree(cwd, commit, work) {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'merge-train-'));
+  const tree = path.join(scratch, 'tree');
+  try {
+    git(cwd, ['worktree', 'add', '--quiet', '--detach', tree, commit]);
+    try {
+      return work(tree);
+    } finally {
+      git(cwd, ['worktree', 'remove', '--force', tree], { allowFail: true });
+      git(cwd, ['worktree', 'prune'], { allowFail: true });
+    }
+  } finally {
+    fs.rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+function reproducesBump(cwd, manifest, commit, parent, level, main) {
+  const argv = bumpArgv(cwd, manifest, level, main);
+  if (!argv) return 'the train has no bump to make, so a plain commit is not allowed';
+  try {
+    return inScratchTree(cwd, parent, tree => {
+      runBump(tree, argv);
+      git(tree, ['add', '--all']);
+      const made = git(tree, ['write-tree']).stdout;
+      const recorded = git(cwd, ['rev-parse', `${commit}^{tree}`]).stdout;
+      return made === recorded ? '' : 'the last commit differs from a fresh run of the bump command';
+    });
+  } catch (error) {
+    return error instanceof TrainError ? error.message : String(error);
+  }
+}
+
+// The tree of a fresh build of the current members on `main`: each reviewed head merged in manifest
+// order (the order the train boarded them), then, with `bump`, one bump at their level against main.
+// A member that does not merge cleanly onto main is named instead.
+function freshBuildTree(cwd, manifest, main, bump) {
+  try {
+    return inScratchTree(cwd, main, tree => {
+      for (const member of manifest.members) {
+        const merged = git(tree, ['-c', 'rerere.enabled=false', '-c', 'commit.gpgsign=false', '-c', 'user.name=merge-train', '-c', 'user.email=merge-train@example.invalid',
+          'merge', '--no-ff', '--no-edit', '--no-verify', '-m', memberMessage(member), member.head], { allowFail: true });
+        if (merged.status !== 0) return { tree: null, reason: `#${member.pr} does not merge cleanly onto main` };
+      }
+      const argv = bump ? bumpArgv(cwd, manifest, trainLevel(manifest.members), main) : null;
+      if (argv) { runBump(tree, argv); git(tree, ['add', '--all']); }
+      return { tree: git(tree, ['write-tree']).stdout };
+    });
+  } catch (error) {
+    return { tree: null, reason: error.message };
+  }
+}
+
+// Landing equivalence (see the header): the problems, or none when `head`'s tree equals a fresh
+// build of the members on `main`. A stacked train has no bump until catchup, so its build takes none.
+function landingEquivalence(cwd, manifest, main, head, bump = !manifest.stacked) {
+  const fresh = freshBuildTree(cwd, manifest, main, bump);
+  if (!fresh.tree) return [`a fresh build of the members on main fails (${fresh.reason}): rebuild the train on main`];
+  const actual = git(cwd, ['rev-parse', `${head}^{tree}`]).stdout;
+  if (fresh.tree === actual) return [];
+  const files = git(cwd, ['diff-tree', '-r', '--name-only', fresh.tree, actual]).stdout.split('\n').filter(Boolean);
+  return [`the train differs from a fresh build of its members on main (${files.slice(0, 5).join(', ')}${files.length > 5 ? ', ...' : ''}): landing it would not equal merging those members on main, so it could undo merged work; rebuild the train on main`];
+}
+
+function verify(cwd, manifest, options) {
+  const main = resolve(cwd, options.main, '--main');
+  const head = resolve(cwd, options.head || '', '--head');
+  const problems = [];
+  const byHead = new Map(manifest.members.map(member => [member.head, member]));
+  const left = boardedThenEjected(manifest);
+  const leftByHead = new Map(left.map(entry => [entry.head, entry]));
+  const reverts = new Map(recordedReverts(manifest).map(revert => [revert.commit, revert]));
+  const seen = new Map();
+  const listed = git(cwd, ['rev-list', '--first-parent', '--reverse', '--parents', `${main}..${head}`]).stdout;
+  const commits = listed ? listed.split('\n').map(line => line.trim().split(/\s+/)) : [];
+  if (!commits.length) problems.push('the train holds nothing that main does not');
+  const level = trainLevel(manifest.members);
+  const position = new Map(commits.map(([commit], index) => [commit, index]));
+  const onBoard = new Map(); // boarding merge commit -> member or ejected entry, while it is not reverted
+  const plain = []; // bump commits, by index
+  const reverted = new Set();
+  const seenReverts = new Set();
+  commits.forEach(([commit, ...parents], index) => {
+    const short = commit.slice(0, 12);
+    if (parents.length === 2) {
+      const [first, second] = parents;
+      const member = byHead.get(second) || leftByHead.get(second);
+      if (!member && !isAncestor(cwd, second, main)) {
+        problems.push(`${short} merges ${second.slice(0, 12)}, which is neither a member's reviewed head nor main`);
+        return;
+      }
+      if (member) {
+        if (seen.has(member.pr)) problems.push(`#${member.pr} boards twice`);
+        seen.set(member.pr, commit);
+        onBoard.set(commit, member);
+        if (leftByHead.has(second) && member.merge !== commit) problems.push(`${short} boards ejected #${member.pr}, but its recorded boarding merge is ${member.merge.slice(0, 12)}`);
+      }
+      const clean = cleanMergeTree(cwd, first, second);
+      if (!clean) problems.push(`${short} is a merge Git cannot make cleanly: a hand-resolved conflict is not allowed`);
+      else if (clean !== git(cwd, ['rev-parse', `${commit}^{tree}`]).stdout) problems.push(`${short} differs from Git's own clean merge: the merge was edited`);
+      return;
+    }
+    if (parents.length > 2) { problems.push(`${short} merges more than two commits at once`); return; }
+    const revert = reverts.get(commit);
+    if (revert) {
+      seenReverts.add(commit);
+      const where = position.get(revert.of);
+      if (where === undefined || where >= index) { problems.push(`${short} reverts ${revert.of.slice(0, 12)}, which is not an earlier commit of this train`); return; }
+      if (reverted.has(revert.of)) { problems.push(`${short} reverts ${revert.of.slice(0, 12)} a second time`); return; }
+      const target = onBoard.get(revert.of);
+      if (target && target !== revert.entry) { problems.push(revert.entry ? `${short} reverts the boarding of #${target.pr}, but the revert is recorded for #${revert.entry.pr}` : `${short} reverts the boarding of #${target.pr}, but it is recorded as a bump revert`); return; }
+      if (!target && !plain.includes(where)) { problems.push(`${short} reverts ${revert.of.slice(0, 12)}, which is neither a boarding merge nor a bump`); return; }
+      reverted.add(revert.of);
+      onBoard.delete(revert.of);
+      const clean = cleanRevertTree(cwd, revert.of, parents[0]);
+      if (!clean) problems.push(`${short} is a revert Git cannot make cleanly: a hand-resolved revert is not allowed`);
+      else if (clean !== git(cwd, ['rev-parse', `${commit}^{tree}`]).stdout) problems.push(`${short} differs from Git's own revert of ${revert.of.slice(0, 12)}: the revert was edited`);
+      return;
+    }
+    plain.push(index);
+    // A bump is made at the level of the members on board at that point.
+    const reason = reproducesBump(cwd, manifest, commit, parents[0], trainLevel([...onBoard.values()]), main);
+    if (reason) problems.push(`${short}: ${reason}`);
+  });
+  const last = commits.length - 1;
+  for (const index of plain) {
+    if (index !== last && !reverted.has(commits[index][0])) {
+      problems.push(`${commits[index][0].slice(0, 12)} is a commit of its own inside the train: only member merges, recorded eject reverts and one last bump commit are allowed`);
+    }
+  }
+  for (const member of manifest.members) {
+    if (!seen.has(member.pr)) problems.push(`#${member.pr} at ${member.head.slice(0, 12)} is not on the train`);
+    for (const reason of unrestoredEjects(cwd, main, member.head, member.pr)) problems.push(`#${member.pr}: ${reason}`);
+    for (const entry of left) {
+      if (isAncestor(cwd, entry.head, member.head)) problems.push(`#${member.pr} is built on ejected #${entry.pr}: it cannot land without the change it was reviewed on; eject it too`);
+    }
+  }
+  for (const revert of manifest.rebumps || []) {
+    if (!seenReverts.has(revert.commit)) problems.push(`recorded bump revert ${revert.commit.slice(0, 12)} is not on the train`);
+  }
+  for (const entry of left) {
+    if (!reverted.has(entry.merge)) problems.push(`ejected #${entry.pr}: its boarding merge ${entry.merge.slice(0, 12)} is not reverted on the train`);
+    for (const revert of entry.reverts) {
+      if (!seenReverts.has(revert.commit)) problems.push(`ejected #${entry.pr}: recorded revert ${revert.commit.slice(0, 12)} is not on the train`);
+    }
+  }
+  // A train whose members need a bump must end in it, stacked or not: a stacked train runs catchup
+  // first. A train that ends in a member merge, a catch-up merge or an eject revert has none.
+  // eject's own pre-check (stackedNoBump) lets a stacked train through: it has no bump until catchup.
+  if (commits.length && !plain.includes(last) && bumpArgv(cwd, manifest, level, main) && !(options.stackedNoBump && manifest.stacked)) {
+    problems.push('the train has no bump commit: build it on main, or run catchup on a stacked train, before verify');
+  }
+  if (commits.length && isAncestor(cwd, main, head)) problems.push(...landingEquivalence(cwd, manifest, main, head));
+  const overlap = memberOverlap(cwd, manifest.members, main);
+  const review = overlap.length ? 'delta review of the shared files' : 'none: verify and green CI suffice';
+  return { ok: problems.length === 0, head, main, members: manifest.members.map(member => member.pr), level, overlap, review, problems };
+}
+
+// Files that two or more members change, each counted from where that member left main. A train
+// with none needs no review of its own once verify passes and CI is green; shared files get a
+// short delta review, because each member's review saw only its own change to them.
+function memberOverlap(cwd, members, main) {
+  const owners = new Map();
+  for (const member of members) {
+    const base = git(cwd, ['merge-base', main, member.head]).stdout;
+    const listed = git(cwd, ['diff', '--name-only', '-z', '--no-renames', base, member.head]).stdout;
+    for (const file of listed.split('\0').filter(Boolean)) owners.set(file, [...(owners.get(file) || []), member.pr]);
+  }
+  return [...owners].filter(([, prs]) => prs.length > 1).map(([file, prs]) => ({ file, members: prs })).sort((a, b) => a.file.localeCompare(b.file));
+}
+
+// What the merging agent does about each ejected member: it never just drops off the train.
+// What a joiner join dropped for conflicting with a train does next (the owner's rule): no train at
+// once, since every later train carries that train's content.
+const JOIN_CONFLICT = 'conflicts with the train';
+const CONFLICT_PATH = pr => `once this train lands, its builder merges main into #${pr}'s branch and resolves the conflict there, a delta review checks the resolution at the new head, then it boards the next train (node repo/scripts/toolkit-merge-train.cjs find --pr ${pr})`;
+
+function ejectedNext(ejected = []) {
+  return ejected.map(row => `#${row.pr}: ${row.reason === 'already on the train base' ? 'already landed; record it and drop it from the queue'
+    : row.reason === JOIN_CONFLICT ? CONFLICT_PATH(row.pr)
+      : 'land it on its own, or rejoin the next train once its review passes the head it boards at'} (${row.reason})`);
+}
+
+// The manifest's ejected rows as plain table cells (a pull request number, a full SHA, a fixed reason).
+function ejectedRows(manifest) {
+  if (!Array.isArray(manifest.ejected)) return [];
+  return manifest.ejected.filter(row => row && Number.isInteger(row.pr) && row.pr > 0)
+    .map(row => ({ pr: row.pr, head: SHA.test(row.head || '') ? row.head : 'unknown', reason: String(row.reason || 'no reason recorded').replace(/[|\r\n`]/g, ' ').slice(0, 200) }));
+}
+
+function body(manifest) {
+  const members = manifest.members;
+  const level = trainLevel(members);
+  const tests = members.filter(member => /^UAT: OWNER_TEST_NEEDED\b/.test(member.uat.trim()));
+  const uat = tests.length
+    ? `UAT: OWNER_TEST_NEEDED (each member's own test after the merge: ${tests.map(member => `#${member.pr}`).join(', ')})`
+    : `UAT: NOT_REQUIRED (no member needs an owner test: ${members.map(member => `#${member.pr}`).join(', ')})`;
+  const lines = [
+    '## Merge train',
+    '',
+    `Lands ${members.length} reviewed pull requests with one version bump and one CI run. Each member boarded at the exact head its review passed; the train adds only its own merge commits${level === 'none' ? '' : ' and one bump commit'}.`,
+    '',
+    '| Member | Reviewed head | Tier | Bump | Review |',
+    '|---|---|---|---|---|',
+    ...members.map(member => `| #${member.pr} | \`${member.head}\` | ${member.tier} | ${member.bump} | ${member.g2} |`),
+    '',
+    ...boardedThenEjected(manifest).flatMap(entry => [
+      `Ejected: #${entry.pr} at \`${entry.head.slice(0, 12)}\` (${entry.reason || 'no reason recorded'}); its boarding is reverted by \`${entry.reverts.find(revert => revert.of === entry.merge).commit.slice(0, 12)}\`, so it does not land with this train.`,
+      '',
+    ]),
+    `Tier: ${trainTier(members)}`,
+    level === 'none' ? 'Bump: none' : `Bump: ${level}`,
+    uat,
+    // The body check asks an owner-test body for its agent UAT line; each such member carries its own.
+    ...(tests.length ? [`Agent UAT: PASSED (each owner-test member's own line: ${tests.map(member => `#${member.pr}`).join(', ')})`] : []),
+    '',
+    // A Closes line would close its issue before the owner's test, which the issue-closure guard
+    // refuses; on such a train it becomes Refs, and the member's own Closes line closes the issue
+    // when the train lands, since GitHub treats the member as merged.
+    // Each link line names its member and that member's own UAT state, so the issue-closure guard
+    // and a reader can tell which member answers for the issue.
+    ...members.flatMap(member => {
+      const note = `member #${member.pr}, UAT: ${UAT_LINE.exec(member.uat.trim())[1]}`;
+      return (member.links || []).map(line => line.trim()).map(line => (tests.length && !/^Refs /.test(line)
+        ? `Refs ${line.replace(/^\S+ /, '')} (${note}; closed by #${member.pr}'s own closing line when the train lands)`
+        : `${line} (${note})`));
+    }),
+  ];
+  // Members that left after boarding have their own Ejected: line above; this table is for those that never boarded.
+  const ejected = ejectedRows({ ejected: (manifest.ejected || []).filter(row => !(row && row.merge)) });
+  if (ejected.length) {
+    lines.push('', '### Ejected', '', 'These did not board. The merging agent lands each on its own or rejoins it to the next train; none is left behind.', '',
+      '| Pull request | Head | Reason | Next step |', '|---|---|---|---|',
+      ...ejected.map(row => `| #${row.pr} | \`${row.head}\` | ${row.reason} | ${ejectedNext([row])[0].replace(/^#\d+: /, '').replace(/ \(.*\)$/, '')} |`));
+  }
+  // Hook-pack rows a member changed stay explained on the train, or the pack check fails it.
+  const pack = members.flatMap(member => (member.pack_changes || []).map(line => line.trim()));
+  if (pack.length) lines.push('', '## Pack changes', '', ...pack);
+  while (lines[lines.length - 1] === '') lines.pop();
+  return `${lines.join('\n')}\n`;
+}
+
+function split(manifest, prefix) {
+  if (manifest.members.length < 2) throw new TrainError('a train of one member cannot split; that member is the culprit', 1);
+  const half = Math.ceil(manifest.members.length / 2);
+  const halves = [manifest.members.slice(0, half), manifest.members.slice(half)];
+  const files = halves.map((members, index) => {
+    const file = `${prefix}-${index === 0 ? 'a' : 'b'}.json`;
+    fs.writeFileSync(file, `${JSON.stringify({ ...manifest, members, ejected: undefined }, null, 2)}\n`);
+    return { file, members: members.map(member => member.pr) };
+  });
+  return { ok: true, halves: files };
+}
+
+function livePr(repository, number, liveFile) {
+  if (liveFile) {
+    const facts = JSON.parse(fs.readFileSync(liveFile, 'utf8'))[String(number)];
+    if (!facts) throw new TrainError(`--live has no entry for #${number}`);
+    return { state: facts.state, head: facts.head, body: facts.body };
+  }
+  if (!repository) throw new TrainError('land needs "repository" in the manifest to read pull requests');
+  // REST, not `gh pr view`: some hosts (cloud sessions among them) refuse GitHub's GraphQL API.
+  const result = spawnSync('gh', ['api', `repos/${repository}/pulls/${number}`], { encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+  if (result.error || result.status !== 0) throw new TrainError(`could not read #${number}: ${result.error ? result.error.message : (result.stderr || '').trim()}`);
+  const value = JSON.parse(result.stdout);
+  return { state: value.merged ? 'MERGED' : String(value.state || '').toUpperCase(), head: value.head && value.head.sha, body: typeof value.body === 'string' ? value.body : '' };
+}
+
+// Whether main's CI is still running at `main`: 'running', 'done' or 'unread'. The required checks are
+// the merged binding's (every check run when it lists none); --live's "main_checks" list stands in
+// for GitHub's check runs at that commit and its "main_committed_at" for the commit's own time.
+function mainCiState(cwd, manifest, main, options) {
+  let runs;
+  let committedAt;
+  if (options.live) {
+    const live = JSON.parse(fs.readFileSync(options.live, 'utf8'));
+    runs = live.main_checks || [];
+    committedAt = live.main_committed_at || null;
+  } else {
+    const time = git(cwd, ['show', '-s', '--format=%cI', main], { allowFail: true });
+    if (time.status !== 0 || !Number.isFinite(Date.parse(time.stdout))) return 'unread';
+    committedAt = time.stdout;
+    if (!manifest.repository) return 'unread';
+    const result = spawnSync('gh', ['api', '--paginate', '--jq', '.check_runs[]', `repos/${manifest.repository}/commits/${main}/check-runs?per_page=100`], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+    if (result.error || result.status !== 0) return 'unread';
+    try { runs = result.stdout.split('\n').filter(Boolean).map(line => JSON.parse(line)); } catch { return 'unread'; }
+  }
+  const required = governance.mergedBinding(cwd, options.registryOptions || {})?.required_checks || [];
+  return finder.mainRunning(runs, required, { committedAt }) ? 'running' : 'done';
+}
+
+// The member's live UAT line, judged by the auto-merge check, against the line its manifest
+// carries into the train body. Strictness: OWNER_TEST_NEEDED above NOT_REQUIRED and PASSED.
+function memberUatProblem(member, facts) {
+  if (typeof facts.body !== 'string') throw new TrainError(`--live has no body for #${member.pr}: land reads each member's live UAT line and never takes a missing one as NOT_REQUIRED`);
+  const live = autoMerge.uatVerdict(facts.body);
+  if (live.state === 'absent') return `#${member.pr}: UAT verdict missing in its live body${live.problem ? ` (${live.problem})` : ''}: add its UAT: line, then rebuild the manifest from find`;
+  if (!live.mergeable) return `#${member.pr}: UAT verdict invalid: ${live.problem}; fix the line, then rebuild the manifest from find`;
+  const recorded = UAT_LINE.exec(member.uat.trim())[1];
+  if (live.state === 'OWNER_TEST_NEEDED' && recorded !== 'OWNER_TEST_NEEDED') {
+    return `#${member.pr}: the manifest records UAT ${recorded}, weaker than its live OWNER_TEST_NEEDED: rebuild the manifest from find so the owner's test stays owed`;
+  }
+  return null;
+}
+
+function land(cwd, manifest, options) {
+  if (!Number.isInteger(options.pr) || options.pr <= 0) throw new TrainError('--pr must be the train pull request number');
+  if (!SHA.test(options.head || '')) throw new TrainError('--head must be the train pull request head as a full SHA');
+  const checked = verify(cwd, manifest, options);
+  const problems = [...checked.problems];
+  if (manifest.stacked) problems.push('the train is stacked (built with --onto) and has no bump: catch it up on main first');
+  const mainCi = mainCiState(cwd, manifest, checked.main, options);
+  if (mainCi !== 'done') problems.push(mainCi === 'running'
+    ? `main's required checks are still running at ${checked.main.slice(0, 12)}: the train takes joiners until they finish (find, then join), then lands`
+    : `main's checks at ${checked.main.slice(0, 12)} could not be read: read them again, then land`);
+  if (!isAncestor(cwd, checked.main, checked.head)) problems.push('main moved since the train was built: rebuild it on main and rerun CI');
+  const train = livePr(manifest.repository, options.pr, options.live);
+  if (train.state !== 'OPEN') problems.push(`the train pull request #${options.pr} is ${train.state}`);
+  if (train.head !== options.head) problems.push(`the train pull request head is ${String(train.head).slice(0, 12)}, not ${options.head.slice(0, 12)}`);
+  for (const member of manifest.members) {
+    const facts = livePr(manifest.repository, member.pr, options.live);
+    if (facts.state !== 'OPEN') problems.push(`#${member.pr} is ${facts.state}`);
+    if (facts.head !== member.head) problems.push(`#${member.pr} moved to ${String(facts.head).slice(0, 12)} after boarding: eject it until its review passes the new head`);
+    if (member.tier === 'RISKY' && !member.owner_ok) problems.push(`#${member.pr} is RISKY and has no owner merge OK recorded`);
+    const uat = memberUatProblem(member, facts);
+    if (uat) problems.push(uat);
+  }
+  // An ejected member's commits stay in the train, reverted: GitHub marks its pull request merged
+  // when the train lands if its live head is any commit the train holds.
+  for (const entry of boardedThenEjected(manifest)) {
+    const facts = livePr(manifest.repository, entry.pr, options.live);
+    if (facts.state === 'OPEN' && SHA.test(facts.head || '') && isAncestor(cwd, facts.head, options.head)) {
+      problems.push(`ejected #${entry.pr} is still open at ${facts.head.slice(0, 12)}, which the train carries: GitHub would mark it merged; push its next commit or close it first`);
+    }
+  }
+  const { guardAsks, ...route } = problems.length ? {} : landRoute(cwd, manifest, checked.main, options);
+  const merge = problems.length ? null : { repository: manifest.repository || '', pr: options.pr, head: options.head, method: 'merge commit', ...route };
+  return {
+    ok: problems.length === 0,
+    pr: options.pr,
+    head: options.head,
+    members: checked.members,
+    problems,
+    merge,
+    ...(merge ? { merge_step: mergeStep(merge, guardAsks) } : {}),
+    steps: problems.length ? [] : afterLanding(cwd, manifest, options),
+  };
+}
+
+// The merge itself, said plainly. Route owner: the merge guard's own ask is the one ask, so the agent
+// runs the exact merge and follows the refusal. Where the guard may not ask (none known to run, or task
+// auto-merge on with nothing on the merge-authority list, which it lets through with no card), the agent
+// asks first and runs the merge on the owner's yes. The owner is never sent to click Merge on GitHub,
+// except where the guard cannot record the answer, and then the agent says why.
+function mergeStep(merge, guardAsks) {
+  const command = `gh pr merge ${merge.pr}${merge.repository ? ` --repo ${merge.repository}` : ''} --merge --match-head-commit ${merge.head}`;
+  if (merge.route === 'auto') return `run ${command} with no ask, then post one short notice: what landed, its effect and how to undo it`;
+  const ask = `ask the owner "Merge PR ${merge.pr}?" with its external effects and run it yourself on their yes`;
+  const step = guardAsks
+    ? `Where a merge guard is known to run, give its external effects, then run it yourself with no question of your own: the guard refuses it and asks the owner with its card (else the typed line it names). With no guard known to run, ${ask}`
+    : `Task auto-merge is on here, so the merge guard may let it through without asking: ${ask}`;
+  return `the merge is ${command}. ${step}. Never tell the owner to click Merge on GitHub: only where the guard cannot record their answer, say why and ask them to merge it there at ${merge.head.slice(0, 12)}`;
+}
+
+// The owed steps once the train has merged, so stories and clean-up are not forgotten: the closing
+// story on the train and each member, the sessions to archive, and the worktrees and branches left
+// at the train or a member head. It only prints lines; it removes nothing.
+function afterLanding(cwd, manifest, options) {
+  const all = manifest.members.map(member => `#${member.pr}`);
+  const owed = manifest.members.filter(member => /^UAT: OWNER_TEST_NEEDED\b/.test(member.uat.trim())).map(member => `#${member.pr}`);
+  const done = all.filter(pr => !owed.includes(pr));
+  const programme = path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts', 'programme.cjs');
+  const shown = path.relative(cwd, programme);
+  const command = (shown && !shown.startsWith('..') && !path.isAbsolute(shown) ? shown : programme).replace(/\\/g, '/');
+  const steps = [
+    `closing stories, once GitHub shows the merge: on train #${options.pr} and on each member (${all.join(', ')}), node ${command} closing-comment --pr <n> --body-file <story file> --dry-run, then the same without --dry-run (closing-comments playbook)`,
+    owed.length
+      ? `sessions: archive this train's lane${done.length ? ` and the finished gate sessions of ${done.join(', ')}` : ''}; keep ${owed.join(', ')}'s until the owner test passes`
+      : `sessions: archive this train's lane and the finished gate sessions of ${all.join(', ')}`,
+  ];
+  return [...steps, ...worktreeSteps(cwd, new Set([options.head, ...manifest.members.map(member => member.head)]))];
+}
+
+// The remove lines for each linked worktree whose commit is the train or a member head. Run from the
+// primary checkout once the merge is in; `git worktree remove` and `git branch -d` refuse unsaved or
+// unmerged work by themselves. Worktrees a host made are left to the host.
+function worktreeSteps(cwd, heads) {
+  const listed = git(cwd, ['worktree', 'list', '--porcelain'], { allowFail: true });
+  if (listed.status !== 0) return ['worktrees: could not list them here; check the lane worktrees by hand'];
+  const [primary, ...linked] = residue.parseWorktrees(listed.stdout);
+  if (!primary) return [];
+  const lines = [];
+  for (const entry of linked) {
+    if (!heads.has(entry.head)) continue;
+    const place = residue.placeOf(entry.path, primary.path);
+    if (place === 'Claude Code' || place === 'Codex') { lines.push(`worktree ${entry.path}: made by ${place}, left to its own clean-up`); continue; }
+    lines.push(`worktree: git -C "${primary.path}" worktree remove "${entry.path}"`);
+    if (entry.branch && !['main', 'master'].includes(entry.branch)) lines.push(`branch: git -C "${primary.path}" branch -d ${entry.branch}`);
+  }
+  return lines;
+}
+
+// How the named head may merge: `auto` on the repository's task auto-merge switch, or `owner` (a
+// merge card), with every reason. RISKY members keep the owner gate even with an OK recorded.
+// `guardAsks` is whether the merge guard refuses this merge for the owner's approval: it lets one
+// through when task auto-merge is on and the scope holds nothing on the merge-authority list, whatever
+// the members' tiers or UAT.
+function landRoute(cwd, manifest, main, options) {
+  const reasons = [];
+  const answer = governance.taskAutoMerge(cwd, options.registryOptions || {});
+  if (answer.auto_merge !== 'after-gates') reasons.push(`task auto-merge is off here (${answer.reason})`);
+  const scope = autoMerge.eligibilityOf(cwd, main, options.head);
+  if (!scope) reasons.push('the train scope could not be read');
+  else for (const hit of scope.reasons) reasons.push(`${hit.path}: ${hit.why}`);
+  const uat = autoMerge.uatVerdict(body(manifest));
+  if (!uat.mergeable) reasons.push(`the train UAT line is ${uat.state}${uat.problem ? ` (${uat.problem})` : ''}`);
+  const risky = manifest.members.filter(member => member.tier === 'RISKY').map(member => `#${member.pr}`);
+  if (risky.length) reasons.push(`RISKY members wait for the owner's merge card: ${risky.join(', ')}`);
+  const guardAsks = answer.auto_merge !== 'after-gates' || !scope || scope.reasons.length > 0;
+  return { route: reasons.length ? 'owner' : 'auto', route_reasons: reasons, guardAsks };
+}
+
+// Refuses a command that starts, grows or lands a train unless merge trains are on here.
+function requireTrains(cwd, options) {
+  const state = governance.mergeTrain(cwd, options.registryOptions || {});
+  if (state.on) {
+    // While a part of the governance setup is gone (toolkit-governance-ready.cjs), trains wait; the
+    // owner's own merge of each pull request does not. Unknown parts never hold.
+    let held = null;
+    try {
+      const ready = require('./toolkit-governance-ready.cjs');
+      const { result } = ready.readinessAt(cwd, options.registryOptions || {});
+      if (ready.holdFor('merge-train', result) === 'refuse') held = ready.heldLine(result, 'this merge train');
+    } catch { held = null; }
+    if (held) throw new TrainError(`${held} Merge each ready pull request alone with the owner's merge.`, 1);
+    return;
+  }
+  // Off by the merged binding (governance off or undecided, or the switch off): each PR merges alone.
+  // Anything else (a stale or missing read, an unreadable repository) may only need a fresh read.
+  const decided = ['repository-off'].includes(state.reason) || ['DISABLED', 'UNDECIDED'].includes(governance.governanceState(cwd, options.registryOptions || {}).state);
+  throw new TrainError(decided
+    ? `merge trains are off here (${state.reason}): they run only while governance is enabled and task_prs.merge_train is not off. Merge each ready pull request alone.`
+    : `merge trains could not be confirmed on here (${state.reason}): read it again online with ${governance.governanceCommand('status')}, then retry.`, 1);
+}
+
+function parseArgs(argv) {
+  const [command, ...rest] = argv;
+  if (!COMMANDS.includes(command)) throw new TrainError(`usage: toolkit-merge-train.cjs <${COMMANDS.join('|')}> --manifest <file> ...`);
+  const options = { command, main: 'origin/main', json: false };
+  const takes = new Set(['--manifest', '--branch', '--main', '--onto', '--out', '--head', '--out-prefix', '--pr', '--live', '--reason', '--separate', '--add']);
+  for (let index = 0; index < rest.length; index += 1) {
+    const arg = rest[index];
+    if (arg === '--json') { options.json = true; continue; }
+    if (arg === '--next-train' && command === 'find') { options.nextTrain = true; continue; }
+    if (!takes.has(arg) || index + 1 >= rest.length) throw new TrainError(`unknown or incomplete argument: ${arg}`);
+    const key = arg.slice(2).replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
+    options[key] = rest[++index];
+  }
+  if (!options.manifest && command !== 'find') throw new TrainError('--manifest is required');
+  // find takes the pull requests to consider (the owner-approved members); the other commands one number.
+  if (options.pr !== undefined && command === 'find') {
+    const named = String(options.pr).split(',').map(part => part.trim());
+    if (!named.every(part => /^[1-9]\d*$/.test(part)) || new Set(named).size !== named.length) {
+      throw new TrainError('--pr for find takes pull request numbers separated by commas, each once, for example --pr 12,34');
+    }
+    options.prs = named.map(Number);
+    delete options.pr;
+  } else if (options.pr !== undefined) options.pr = /^\d+$/.test(options.pr) ? Number(options.pr) : -1;
+  return options;
+}
+
+// `registryOptions` is only for tests (an isolated Toolkit user-state folder).
+function run(argv, cwd = process.cwd(), { registryOptions } = {}) {
+  const options = { ...parseArgs(argv), ...(registryOptions ? { registryOptions } : {}) };
+  if (SWITCHED.includes(options.command)) requireTrains(cwd, options);
+  if (options.command === 'find') {
+    try { return finder.find(cwd, options, MAX_MEMBERS); } catch (error) { throw new TrainError(error.message); }
+  }
+  const manifest = readManifest(options.manifest);
+  if (options.command === 'build') return build(cwd, manifest, options);
+  if (options.command === 'join') return join(cwd, manifest, options);
+  if (options.command === 'catchup') return catchup(cwd, manifest, options);
+  if (options.command === 'verify') return verify(cwd, manifest, options);
+  if (options.command === 'body') return { ok: true, body: body(manifest) };
+  if (options.command === 'split') {
+    if (!options.outPrefix) throw new TrainError('--out-prefix is required');
+    return split(manifest, options.outPrefix);
+  }
+  if (options.command === 'eject') return eject(cwd, manifest, options);
+  return land(cwd, manifest, options);
+}
+
+function print(result, json) {
+  if (json) { process.stdout.write(`${JSON.stringify(result, null, 2)}\n`); return; }
+  if (result.body) { process.stdout.write(result.body); return; }
+  const lines = [result.ok ? 'OK' : 'REFUSED'];
+  for (const [key, value] of Object.entries(result)) {
+    if (key === 'ok' || key === 'problems' || key === 'next' || key === 'steps' || key === 'merge_step' || value === undefined) continue;
+    lines.push(`${key}: ${typeof value === 'object' ? JSON.stringify(value) : value}`);
+  }
+  if (result.merge_step) lines.push(`Merge step: ${result.merge_step}`);
+  for (const problem of result.problems || []) lines.push(`- ${problem}`);
+  if ((result.next || []).length) lines.push('written' in result ? 'Next:' : 'Ejected, still owed:', ...result.next.map(line => `- ${line}`));
+  if ((result.steps || []).length) lines.push(result.merge ? 'After the merge:' : 'Next steps:', ...result.steps.map(line => `- ${line}`));
+  process.stdout.write(`${lines.join('\n')}\n`);
+}
+
+if (require.main === module) {
+  const json = process.argv.includes('--json');
+  try {
+    const result = run(process.argv.slice(2));
+    print(result, json);
+    process.exitCode = result.ok ? 0 : 1;
+  } catch (error) {
+    const code = error instanceof TrainError ? error.code : 2;
+    if (json) process.stdout.write(`${JSON.stringify({ ok: false, error: error.message }, null, 2)}\n`);
+    else process.stderr.write(`toolkit-merge-train: ${error.message}\n`);
+    process.exitCode = code;
+  }
+}
+
+module.exports = { MAX_MEMBERS, TOOLKIT_BUMP, TrainError, body, build, catchup, checkManifest, eject, ejectedNext, join, land, run, split, trainLevel, trainTier, verify };

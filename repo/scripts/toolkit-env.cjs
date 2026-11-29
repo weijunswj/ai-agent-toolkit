@@ -3,14 +3,19 @@
 
 // `toolkit env`: one place for the API keys and tokens your coding apps use, kept in this
 // computer's own credential store (see toolkit-env-store.cjs), never in a plain file, a chat or
-// a log. Shown to people as `toolkit env <command>`; run as
+// a log. Shown to agents as `toolkit env <command>` and to people as the full PowerShell line
+// (commandLine); run as
 //   node <Toolkit checkout>/repo/scripts/toolkit-env.cjs <command>
 //
 //   status                     key names, which apps use them, present or missing (never values)
-//   edit                       open a private file in Notepad (or the default editor) listing every key
-//   apply                      save what you typed in that file, delete it, refresh the apps
+//   edit                       open a private file listing every key as NAME=value in the app this
+//                              computer uses for .env files; each save is applied exactly: a changed
+//                              value replaced, a new line added, a deleted line's key removed
+//   apply                      "done": apply the last save, delete the file and the editor's saved
+//                              copies of it, report names only
+//   watch FILE                 (started by edit) the helper that applies each save of FILE
 //   set NAME                   save one value from a hidden prompt (or stdin)
-//   remove NAME                remove one key, after a yes/no that names it
+//   show NAME [--copy]         show one value (or copy it) in the owner's own terminal, never an agent's
 //   header NAME                print the {"Authorization":"Bearer <value>"} header an app asks for
 //   run --names A,B -- CMD     run CMD with only those keys added to its environment
 //   connect SERVER --name NAME point an MCP entry in Claude Code and Codex at the store
@@ -18,8 +23,14 @@
 //   import-codex-env           copy the keys in ~/.codex/.env into the store (the file is unchanged)
 //   retire-codex-env           move ~/.codex/.env into a private backup once nothing needs it
 //
-// Values exist only in the store, in the edit file while it is open, on the stdout of `header`,
-// and in the environment of the program `run` starts.
+// The edit file is the only way Toolkit deletes a key: a line deleted in a saved edit file. No command,
+// and nothing else in Toolkit (setup, refresh, remove toolkit, cleanup), deletes one. By hand in Windows
+// Credential Manager still works.
+//
+// Values exist only in the store, in the edit file while it is open (and the editor's own copies
+// of that tab, which Toolkit removes for VS Code-style editors at "done"), on the stdout of `header`,
+// in the environment of the program `run` starts, and in the owner's own terminal or clipboard
+// after `show`.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -28,21 +39,57 @@ const path = require('node:path');
 const readline = require('node:readline');
 const { spawn, spawnSync } = require('node:child_process');
 const processLaunch = require('./claude-process-launch.cjs');
+const ownerTerminal = require('./owner-terminal.cjs');
 const {
   EnvStoreError, MAX_VALUE_BYTES, PlatformStore, assertName, assertValue, nameProblem, supportReference,
 } = require('./toolkit-env-store.cjs');
+const editor = require('./toolkit-env-editor.cjs');
 const {
   ClaudeCodeFeeder, CodexFeeder, FeederError, HARNESSES, OPENCODE_SLOT, STATES, assertHeader, assertServer, helperCommand,
 } = require('./toolkit-env-feeders.cjs');
 
 const MANIFEST_SCHEMA = 'ai-agent-toolkit.env-manifest.v1';
 const EDIT_STALE_MS = 30 * 60 * 1000;
+const EDIT_STABLE_MS = 1500;
+const EDIT_TICK_MS = 500;
+// Still accepted in commented-out key lines of a stored layout (written by earlier versions).
 const UNCHANGED = '<unchanged>';
+// Shown instead of a value that one line of the edit file cannot hold exactly; the line keeps the value.
+const KEPT = /^<kept: change it with toolkit env set ([A-Za-z0-9_]+)>$/;
+// Line breaks some editor or parser honours beyond CRLF and LF, left inside a line after the split.
+const STRAY_BREAK = /[\r\v\f\u0085\u2028\u2029]/;
+// The edit file is named .env so it opens in the app this computer uses for .env files.
+const EDIT_FILE = /^env-edit-([0-9a-f]{16})\.env$/;
+const editFileName = (id) => `env-edit-${id}.env`;
+// Edit files of earlier versions (named .txt, or with another id form): never applied, only wiped.
+const ANY_EDIT_FILE = /^env-edit-[A-Za-z0-9-]+\.(?:env|txt)$/;
+const EDIT_STATE = 'session.json';
+const EDIT_RESULT = 'last-result.json';
+const EDIT_WATCH_LOCK = 'watch.lock';
+const EDIT_APPLY_LOCK = 'apply.lock';
+// Names-only record of older tabs whose typing is kept: { id: { hash, differs, shown } }.
+const EDIT_OLDER = 'older-tabs.json';
+// The notes under an edit file's status line, one per line the outcome is about, names only.
+const EDIT_NOTE_START = '#  > ';
+const MAX_EDIT_NOTES = 10;
+const EDIT_LOCK_CEILING_MS = 120 * 1000;
 const MAX_LAYOUT_LINES = 500;
 const MAX_COMMENT_CHARS = 200;
 const SCHEMES = new Set(['Bearer', 'none']);
 const DUMP_COMMANDS = new Set(['env', 'printenv', 'set', 'export', 'declare', 'typeset', 'compgen']);
 const SHELLS = new Set(['cmd', 'powershell', 'pwsh', 'bash', 'sh', 'zsh', 'dash', 'fish']);
+// Set (non-empty) in shells that a coding agent starts (agent-shell-markers.cjs holds the one list).
+const { AGENT_SHELL_MARKERS: AGENT_MARKERS } = require('./agent-shell-markers.cjs');
+
+function agentContext(environment) { return AGENT_MARKERS.some((name) => Boolean(environment[name])); }
+
+// The PowerShell line a person pastes to run this script: $env:USERPROFILE\... when the script is
+// under the home folder, else its absolute path. Never %USERPROFILE%, which PowerShell leaves as is.
+function personCommand(scriptPath, home, sub) {
+  const relative = path.relative(home, scriptPath);
+  const where = relative && !relative.startsWith('..') && !path.isAbsolute(relative) ? `$env:USERPROFILE\\${relative.replace(/\//g, '\\')}` : scriptPath;
+  return `node "${where}" ${sub}`;
+}
 
 class EnvError extends Error {
   constructor(message) { super(message); this.code = 'env-stopped'; }
@@ -116,6 +163,37 @@ function restrictToCurrentUser(target, folder, { platform = process.platform, en
   const powershell = path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
   const result = run(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(WINDOWS_PRIVATE_SCRIPT, 'utf16le').toString('base64')], {
     input: JSON.stringify({ path: Buffer.from(target, 'utf8').toString('base64'), folder }), encoding: 'utf8', windowsHide: true, timeout: 30000,
+  });
+  return !result.error && result.status === 0 && result.stdout === 'ok';
+}
+
+// Puts text on the Windows clipboard, marked so clipboard history and cloud sync skip it where
+// Windows honours the marks (best effort). The text arrives base64-encoded on stdin, never in argv.
+const WINDOWS_CLIPBOARD_SCRIPT = String.raw`
+$env:PSModulePath = [System.IO.Path]::Combine($PSHOME, 'Modules')
+$ErrorActionPreference = 'Stop'
+try {
+  Add-Type -AssemblyName System.Windows.Forms
+  $text = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd().Trim()))
+  $data = [System.Windows.Forms.DataObject]::new()
+  $data.SetData([System.Windows.Forms.DataFormats]::UnicodeText, $text)
+  $data.SetData('ExcludeClipboardContentFromMonitorProcessing', [System.IO.MemoryStream]::new([byte[]]@(0)))
+  $data.SetData('CanIncludeInClipboardHistory', [System.IO.MemoryStream]::new([byte[]]@(0, 0, 0, 0)))
+  $data.SetData('CanUploadToCloudClipboard', [System.IO.MemoryStream]::new([byte[]]@(0, 0, 0, 0)))
+  [System.Windows.Forms.Clipboard]::SetDataObject($data, $true)
+  [Console]::Out.Write('ok')
+} catch {
+  exit 3
+}
+`;
+
+// Returns false when the clipboard could not be set.
+function copyToClipboard(text, { platform = process.platform, environment = process.env, spawn: run = spawnSync } = {}) {
+  if (platform !== 'win32') return false;
+  const root = environment.SystemRoot || environment.SYSTEMROOT || 'C:\\Windows';
+  const powershell = path.win32.join(root, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const result = run(powershell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Sta', '-EncodedCommand', Buffer.from(WINDOWS_CLIPBOARD_SCRIPT, 'utf16le').toString('base64')], {
+    input: Buffer.from(text, 'utf8').toString('base64'), encoding: 'utf8', windowsHide: true, timeout: 30000,
   });
   return !result.error && result.status === 0 && result.stdout === 'ok';
 }
@@ -243,14 +321,14 @@ function checkedLayout(layout) {
 }
 
 // The names-only layout of env-file lines: comment lines, key names and single blank lines, in
-// order. Values are never kept. Lines in `skip` (the edit file's own header) are left out.
-// Returns { layout, refused: [line numbers of comments that look like a secret or are too long] }.
-function layoutOf(lines, { skip = new Set() } = {}) {
+// order. Values are never kept. Lines `skip(text, index)` matches (the edit file's status block) are
+// left out. Returns { layout, refused: [line numbers of comments that look like a secret or are too long] }.
+function layoutOf(lines, { skip = () => false } = {}) {
   const layout = [];
   const refused = [];
   lines.forEach((line, index) => {
     const text = line.trim();
-    if (skip.has(text)) return;
+    if (skip(text, index)) return;
     if (!text) { if (layout.length && layout.at(-1) !== '') layout.push(''); return; }
     if (text.startsWith('#')) {
       if (text.length > MAX_COMMENT_CHARS || secretLikeComment(text)) refused.push(index + 1);
@@ -264,21 +342,35 @@ function layoutOf(lines, { skip = new Set() } = {}) {
   return { layout: layout.slice(0, MAX_LAYOUT_LINES), refused };
 }
 
-// The edit file's body: the stored layout with each stored key as NAME=<unchanged>, then any stored
-// key the layout does not mention. Names in the layout that are no longer stored are left out.
-function editBody(names, layout = []) {
-  const stored = new Set(names);
+// A value one NAME=value line gives back exactly: no line breaks, no spaces at either end (they are
+// dropped when read), no wrapping quotes (refused when read) and not the kept marker itself.
+function fitsOnALine(value) {
+  return value !== '' && value === value.trim() && !/[\r\n\u2028\u2029]/.test(value) && !KEPT.test(value)
+    && !(value.length >= 2 && (value[0] === '"' || value[0] === "'") && value.at(-1) === value[0]);
+}
+
+function editLine(name, value) { return `${name}=${fitsOnALine(value) ? value : `<kept: change it with toolkit env set ${name}>`}`; }
+
+// The edit file's body: the stored layout with each stored key as NAME=value and each placeholder (a
+// name saved with an empty line, nothing stored) as NAME=, then any stored key or placeholder the
+// layout does not mention. Names in the layout that are neither are left out.
+function editBody(values, layout = [], placeholders = []) {
+  const empty = new Set(placeholders.filter((name) => !values.has(name)));
+  const line = (name) => (values.has(name) ? editLine(name, values.get(name)) : `${name}=`);
   const shown = new Set();
   const body = [];
   for (const entry of layout) {
     if (entry === '' || entry.startsWith('#')) body.push(entry);
-    else if (stored.has(entry) && !shown.has(entry)) { body.push(`${entry}=${UNCHANGED}`); shown.add(entry); }
+    else if ((values.has(entry) || empty.has(entry)) && !shown.has(entry)) { body.push(line(entry)); shown.add(entry); }
   }
   while (body.at(-1) === '') body.pop();
-  const rest = names.filter((name) => !shown.has(name));
+  const rest = [...values.keys(), ...empty].sort().filter((name) => !shown.has(name));
   if (rest.length && body.length) body.push('');
-  return [...body, ...rest.map((name) => `${name}=${UNCHANGED}`)];
+  return [...body, ...rest.map(line)];
 }
+
+// The names the record holds as placeholders: saved with an empty line, nothing stored.
+function placeholderNames(record) { return Object.keys(record.names).filter((name) => record.names[name]?.placeholder === true); }
 
 // Keeps a layout's comments and blank lines and only the key names that are stored.
 function storedLayout(layout, names) {
@@ -288,106 +380,307 @@ function storedLayout(layout, names) {
   return kept;
 }
 
-// The editor to open the edit file with, by full path: Windows looks for a bare program name in the
-// working folder first. Toolkit supports Windows computers only.
-function editorCommand(file, platform = process.platform, environment = process.env) {
-  if (platform !== 'win32') throw new EnvError(`toolkit env supports Windows only; this computer runs ${platform}.`);
-  const root = environment.SystemRoot || environment.SYSTEMROOT || 'C:\\Windows';
-  return [path.win32.join(root, 'System32', 'notepad.exe'), [file]];
-}
-
-function defaultOpener(file, platform = process.platform) {
-  const [command, args] = editorCommand(file, platform);
+// Opens the edit file in `app` (from editor.findEnvApp), by full path; see editor.editorCommand.
+function defaultOpener(file, app, platform = process.platform, environment = process.env) {
+  const [command, args] = editor.editorCommand(file, { platform, environment, app });
   return new Promise((resolve) => {
-    const child = spawn(command, args, { detached: true, stdio: 'ignore', windowsHide: false });
+    const child = spawn(command, args, { detached: true, stdio: 'ignore', windowsHide: false, env: editor.editorEnvironment(environment) });
     child.once('error', () => resolve(false));
     child.once('spawn', () => { child.unref(); resolve(true); });
   });
 }
 
-const EDIT_HEADER = [
-  '# Toolkit env: your keys. Values are never shown here.',
-  '# To change a key, replace <unchanged> with the new value (no quotes).',
-  '# To add a key, add a line NAME=value. Names look like PROVIDER_SOLUTION_PURPOSE.',
-  '# Leaving <unchanged>, a blank value or a deleted line changes nothing.',
-  '# To remove a key, use: toolkit env remove NAME',
-  '# Your own # comment and section lines are kept (never put a key or token in one).',
-  '# Save and close this file, then tell your agent "done" (or run: toolkit env apply).',
-];
+// Starts the helper that applies each save of an edit file: this script's `watch` command, given
+// the file's path only, detached, with no window, no output and no log.
+function defaultHelperStarter(file) {
+  const child = spawn(process.execPath, [__filename, 'watch', file], { detached: true, stdio: 'ignore', windowsHide: true });
+  child.once('error', () => {});
+  child.unref();
+  return true;
+}
 
-// The private edit file: create, open, read back, delete. One edit at a time; a file not saved
-// for 30 minutes is deleted by the next toolkit env command.
+// The edit file opens with its status block: a line of #, the status line (and, after a save that
+// needs the owner, a note per line under it), a second line of #, then one blank line before the keys.
+// How to save and the privacy note are said in chat when the file opens (see edit).
+const EDIT_STATUS_START = '# Status:';
+const EDIT_FRAME = '#'.repeat(60);
+const EDIT_STATUS_BLOCK = Object.freeze([EDIT_FRAME, `${EDIT_STATUS_START} nothing saved from this tab yet.`, EDIT_FRAME, '']);
+
+// The instruction lines Toolkit 3.213 and earlier wrote above the status line, by their fixed
+// beginnings. A tab open across the update still holds them, so they are dropped, never adopted as
+// the owner's comments. One-time clean-up: remove this list once no computer can still hold such a
+// tab (an open edit closes 30 minutes after its last save).
+const OLD_HEADER_STARTS = Object.freeze([
+  '# Toolkit env: your keys',
+  '# While this tab is open',
+  '# Close any older Toolkit env tab',
+  '# Change a value, add a NAME=value line',
+  '# Each save applies changes and additions',
+  '# A line showing <kept:',
+  '# Your own # comment and section lines are kept',
+  '# When you are finished, save',
+]);
+
+// Lines that are never the owner's, wherever they are: a status line, a note and an old instruction line.
+function isHeaderLine(text) {
+  return text.startsWith(EDIT_STATUS_START) || text.startsWith(EDIT_NOTE_START.trim()) || OLD_HEADER_STARTS.some((start) => text.startsWith(start));
+}
+
+// Where the status block is in `lines` (the file split at line ends): { start, end }, end exclusive,
+// both 0 when there is none. It is found by position, so the owner's own line of # elsewhere stays
+// theirs: the status line, the notes under it, a line of # right above and right below them, and the
+// blank line after. With no status line, lines of # at the very top are what is left of the block.
+function statusBlock(lines) {
+  const at = (index) => (index >= 0 && index < lines.length ? lines[index].trim() : null);
+  const status = lines.findIndex((line) => line.trim().startsWith(EDIT_STATUS_START));
+  let start = Math.max(status, 0);
+  let end = start;
+  if (status !== -1) {
+    end = status + 1;
+    while (end < lines.length && lines[end].startsWith(EDIT_NOTE_START)) end += 1;
+    if (at(start - 1) === EDIT_FRAME) start -= 1;
+    if (at(end) === EDIT_FRAME) end += 1;
+  } else while (end < 2 && at(end) === EDIT_FRAME) end += 1;
+  // The last element after a final line end is not a line.
+  if (end > start && end < lines.length - 1 && at(end) === '') end += 1;
+  return { start, end };
+}
+
+function sha256(bytes) { return crypto.createHash('sha256').update(bytes).digest('hex'); }
+
+// A hash of each listed key's stored value, kept with the edit's state, so a later save can tell a key
+// that changed outside Toolkit (which leaves no record) from one only this tab touched.
+function valueHashes(values) { return Object.fromEntries([...values].map(([name, value]) => [name, sha256(Buffer.from(value, 'utf8'))])); }
+
+function processAlive(pid) {
+  try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; }
+}
+
+function sleepSync(ms) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); }
+
+// Windows 11 Notepad can keep the text of an open tab in its own tab-restore data after the file is
+// deleted, and bring the tab back. Toolkit cannot reliably see that data from an app's shell, so every
+// end of an edit opened in Notepad says so.
+const NOTEPAD_COPY_NOTE = 'Close the Toolkit env tab in Notepad without saving: Notepad can keep its own copy of an open tab and bring it back. To stop that for good, set Notepad > Settings > When Notepad starts to "Start new session".';
+
+// What every end of an edit says, by the app the edit opened in (its program file name), and how
+// many saved copies of the edit file Toolkit removed from editors.
+function copyNotes(app, removed) {
+  const lines = [];
+  const label = editor.appLabel(app);
+  if (app === 'notepad.exe') lines.push(NOTEPAD_COPY_NOTE);
+  else if (label) lines.push(`Close the Toolkit env tab in ${label} without saving. Extensions in ${label}, such as AI assistants, could read the tab while it was open.`);
+  else lines.push('Close the Toolkit env tab without saving: your editor may keep its own copies of what you typed.');
+  if (removed) lines.push(`Removed ${removed} saved cop${removed === 1 ? 'y' : 'ies'} of the edit file from your editor's Local History and backups.`);
+  return lines;
+}
+
+// "its line for A differs", "its lines for A, B differ", or with no key names "some of its lines differ".
+function olderLines(names, one, many) {
+  if (!names.length) return `some of its lines ${many}`;
+  return names.length === 1 ? `its line for ${names[0]} ${one}` : `its lines for ${names.join(', ')} ${many}`;
+}
+
+// How to delete keys when the edit file cannot: the store is the owner's own Credential Manager.
+const BY_HAND = 'To remove the last keys, delete them by hand in Windows Credential Manager (Windows Credentials, entries named ai-agent-toolkit/env/NAME).';
+
+// The private edit folder: the open edit file, its names-only state (edit id, when it was made and
+// last saved, the key names it listed, a hash of the last content handled), the names-only result
+// of saves the helper applied, and the locks. One edit at a time: every new edit replaces the file.
 class EnvEditSession {
-  #directory; #opener; #now; #privateDirectory;
+  #directory; #opener; #now; #privateDirectory; #startHelper; #alive; #lockWaitMs;
 
-  constructor({ directory, opener = defaultOpener, now = () => new Date(), privateDirectory = ensurePrivateDirectory }) {
+  constructor({ directory, opener = defaultOpener, now = () => new Date(), privateDirectory = ensurePrivateDirectory, startHelper = () => false, alive = processAlive, lockWaitMs = 30000 }) {
     this.#directory = directory;
     this.#opener = opener;
     this.#now = now;
     this.#privateDirectory = privateDirectory;
+    this.#startHelper = startHelper;
+    this.#alive = alive;
+    this.#lockWaitMs = lockWaitMs;
   }
 
-  #files() {
+  get directory() { return this.#directory; }
+
+  #path(name) { return path.join(this.#directory, name); }
+
+  // Every edit file in the folder, of this version or an earlier one: { file, id } (id null for an earlier one).
+  files() {
     let names = [];
     try { names = fs.readdirSync(this.#directory); } catch { return []; }
-    return names.filter((name) => /^env-edit-[A-Za-z0-9-]+\.txt$/.test(name)).map((name) => {
-      const file = path.join(this.#directory, name);
-      return { file, modified: fs.statSync(file).mtimeMs };
-    }).sort((left, right) => right.modified - left.modified);
+    return names.filter((name) => ANY_EDIT_FILE.test(name)).sort()
+      .map((name) => ({ file: this.#path(name), id: EDIT_FILE.exec(name)?.[1] || null }));
   }
 
-  // Deletes edit files older than 30 minutes; returns how many.
-  sweepStale() {
-    const now = this.#now().getTime();
-    let removed = 0;
-    for (const entry of this.#files()) if (now - entry.modified > EDIT_STALE_MS) { this.discard(entry.file); removed += 1; }
-    return removed;
+  #readJson(name) {
+    try { return JSON.parse(fs.readFileSync(this.#path(name), 'utf8')); } catch { return null; }
   }
 
-  current() {
-    const files = this.#files();
-    if (files.length > 1) throw new EnvError('More than one edit file is open. Close Notepad, then run toolkit env apply for each, or wait 30 minutes and they are deleted.');
-    return files[0]?.file || null;
+  state() {
+    const state = this.#readJson(EDIT_STATE);
+    return state && typeof state.id === 'string' && EDIT_FILE.test(editFileName(state.id)) ? state : null;
   }
 
-  async open(names, { launch = true, layout = [] } = {}) {
-    let file = this.current();
-    const reused = Boolean(file);
-    if (!file) {
-      this.#privateDirectory(this.#directory);
-      file = path.join(this.#directory, `env-edit-${stamp(this.#now())}-${crypto.randomBytes(3).toString('hex')}.txt`);
-      fs.writeFileSync(file, `${[...EDIT_HEADER, ...editBody(names, layout)].join(os.EOL)}${os.EOL}`, { mode: 0o600, flag: 'wx' });
+  writeState(state) { writeJsonAtomically(this.#path(EDIT_STATE), state); }
+
+  clearState() { fs.rmSync(this.#path(EDIT_STATE), { force: true }); }
+
+  fileFor(id) { return this.#path(editFileName(id)); }
+
+  // The open edit file, or null.
+  currentFile() {
+    const state = this.state();
+    return state && fs.existsSync(this.fileFor(state.id)) ? this.fileFor(state.id) : null;
+  }
+
+  // Names-only results of saves not yet reported by "done".
+  result() { return this.#readJson(EDIT_RESULT); }
+
+  addResult({ changed = [], added = [], removed = [], notes = [] } = {}) {
+    const result = this.result() || { changed: [], added: [], removed: [], notes: [] };
+    const drop = (list, names) => list.filter((name) => !names.includes(name));
+    result.removed = drop(result.removed, [...added, ...changed]);
+    result.added = [...new Set([...drop(result.added, removed), ...added])].sort();
+    result.changed = [...new Set([...drop(result.changed, removed), ...changed])].filter((name) => !result.added.includes(name)).sort();
+    result.removed = [...new Set([...result.removed, ...removed])].filter((name) => !result.added.includes(name)).sort();
+    result.notes = [...new Set([...result.notes, ...notes])];
+    writeJsonAtomically(this.#path(EDIT_RESULT), result);
+  }
+
+  takeResult() {
+    const result = this.result();
+    fs.rmSync(this.#path(EDIT_RESULT), { force: true });
+    return result;
+  }
+
+  // Runs one save, edit or sweep at a time across the helper and commands.
+  // With no edit folder yet there is nothing to guard, and the folder is made private only by create.
+  // The lock holds { pid, started_at }. It is taken over only when that process has ended, or after
+  // EDIT_LOCK_CEILING_MS as a last resort (a save makes several Credential Manager calls of about a
+  // second each, so a live holder can need well over 15 seconds).
+  withLock(work) {
+    if (!fs.existsSync(this.#directory)) return work();
+    const lock = this.#path(EDIT_APPLY_LOCK);
+    const until = Date.now() + this.#lockWaitMs;
+    let handle;
+    for (;;) {
+      try { handle = fs.openSync(lock, 'wx'); break; }
+      catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+        let holder = null;
+        let age = 0;
+        try { age = Date.now() - fs.statSync(lock).mtimeMs; holder = JSON.parse(fs.readFileSync(lock, 'utf8')); } catch {}
+        const ended = Number.isInteger(holder?.pid) && !this.#alive(holder.pid);
+        if (ended || age > EDIT_LOCK_CEILING_MS) { fs.rmSync(lock, { force: true }); continue; }
+        if (Date.now() > until) throw Object.assign(new EnvError('Another toolkit env command is saving your keys right now. Try again in a moment.'), { busy: true });
+        sleepSync(50);
+      }
     }
-    const opened = launch ? await this.#opener(file) : false;
-    return { file, reused, opened };
+    fs.writeSync(handle, JSON.stringify({ pid: process.pid, started_at: new Date().toISOString() }));
+    try { return work(); }
+    finally { fs.closeSync(handle); fs.rmSync(lock, { force: true }); }
   }
 
-  // { values: Map, problems: [line text without values], layout }. Nothing is saved when problems exist.
-  read(file) {
-    const values = new Map();
+  // Writes a fresh edit file from `values` and records its state. The caller wipes any older file first.
+  create(values, { layout = [], placeholders = [], app = '' } = {}) {
+    this.#privateDirectory(this.#directory);
+    const id = crypto.randomBytes(8).toString('hex');
+    const file = this.fileFor(id);
+    const content = Buffer.from(`${[...EDIT_STATUS_BLOCK, ...editBody(values, layout, placeholders)].join(os.EOL)}${os.EOL}`, 'utf8');
+    fs.writeFileSync(file, content, { mode: 0o600, flag: 'wx' });
+    const at = this.#now();
+    this.writeState({ id, created_at: at.toISOString(), baseline_at: at.toISOString(), last_save_ms: at.getTime(), snapshot: [...values.keys()].sort(), hashes: valueHashes(values), handled: sha256(content), refused: false, app });
+    return { file, id };
+  }
+
+  // `app` is { program, name } from editor.findEnvApp.
+  async open(file, app) { return this.#opener(file, app); }
+
+  startHelper(file) {
+    try { return Boolean(this.#startHelper(file)); } catch { return false; }
+  }
+
+  // { entries: Map name -> { value, line, kept, empty }, problems: [{ line, why }] without values, layout }.
+  // An empty NAME= line is a placeholder entry (empty: true), not a problem. Nothing is saved when
+  // problems exist.
+  read(file, bytes = fs.readFileSync(file)) {
+    const entries = new Map();
     const problems = [];
-    let blank = 0;
-    const lines = fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '').split(/\r?\n/);
-    const { layout, refused } = layoutOf(lines, { skip: new Set(EDIT_HEADER) });
-    for (const line of refused) problems.push(`line ${line}: this comment looks like it may hold a key or token (or is over ${MAX_COMMENT_CHARS} characters); remove or reword it`);
+    // An editor's "UTF-16 LE/BE" encodings: every line would look wrong, so say what is wrong instead.
+    if (bytes.length >= 2 && ((bytes[0] === 0xff && bytes[1] === 0xfe) || (bytes[0] === 0xfe && bytes[1] === 0xff))) {
+      return { entries, problems: [{ line: null, why: 'the file is saved as UTF-16; save it again with Encoding UTF-8 (in Notepad File > Save as, in VS Code Save with Encoding)' }], layout: [], utf16: true };
+    }
+    const lines = bytes.toString('utf8').replace(/^﻿/, '').split(/\r?\n/);
+    const block = statusBlock(lines);
+    const { layout, refused } = layoutOf(lines, { skip: (text, index) => (index >= block.start && index < block.end) || isHeaderLine(text) });
+    for (const line of refused) problems.push({ line, why: `this comment looks like it may hold a key or token (or is over ${MAX_COMMENT_CHARS} characters); remove or reword it` });
     lines.forEach((line, index) => {
+      // A line break other than CRLF or LF (a lone CR, NEL, LS, PS, VT, FF) would hide the key line after
+      // it inside this line, so a save would delete that key: refuse the whole save instead (a comment
+      // line holding one is already refused by the comment screen above).
+      if (STRAY_BREAK.test(line)) {
+        if (!refused.includes(index + 1)) problems.push({ line: index + 1, why: 'holds a line break this file cannot use; save it again with Windows (CRLF) or Unix (LF) line ends' });
+        return;
+      }
       const text = line.trim();
       if (!text || text.startsWith('#')) return;
       const at = text.indexOf('=');
-      if (at <= 0) { problems.push(`line ${index + 1} is not NAME=value`); return; }
+      const problem = (why) => problems.push({ line: index + 1, why });
+      if (at <= 0) { problem('not NAME=value'); return; }
       const name = text.slice(0, at).trim();
       const value = text.slice(at + 1).trim();
-      const problem = nameProblem(name);
+      const invalid = nameProblem(name);
       // Never repeat text that is not a valid name: it may be part of a value.
-      if (problem) { problems.push(`line ${index + 1}: the text before = is not a valid key name (${problem})`); return; }
-      if (values.has(name)) { problems.push(`line ${index + 1}: the key name appears more than once`); return; }
-      if (value === UNCHANGED) return;
-      if (value === '' || value === '<remove>') { blank += 1; return; }
-      if (Buffer.byteLength(value, 'utf8') > MAX_VALUE_BYTES) { problems.push(`line ${index + 1}: value too long (max ${MAX_VALUE_BYTES} bytes)`); return; }
-      values.set(name, value);
+      if (invalid) { problem(`the text before = is not a valid key name (${invalid})`); return; }
+      if (entries.has(name)) { problem('the key name appears more than once'); return; }
+      if (value === '') { entries.set(name, { line: index + 1, empty: true }); return; }
+      const kept = KEPT.exec(value);
+      if (kept) { entries.set(name, { line: index + 1, kept: kept[1] }); return; }
+      // Quotes would be saved as part of the value; the refusal says to type it without them.
+      if (value.length >= 2 && (value[0] === '"' || value[0] === "'") && value.at(-1) === value[0]) { problem('remove the quotes around the value'); return; }
+      if (Buffer.byteLength(value, 'utf8') > MAX_VALUE_BYTES) { problem(`value too long (max ${MAX_VALUE_BYTES} bytes)`); return; }
+      entries.set(name, { value, line: index + 1 });
     });
-    return { values, problems, blank, layout };
+    problems.sort((a, b) => (a.line || 0) - (b.line || 0));
+    return { entries, problems, layout, utf16: false };
   }
+
+  // Replaces the file's status block (see statusBlock) and returns { hash, lineOf } for what was
+  // written; every other line is kept. `build()` gives { text, notes }, each note { line, why } with
+  // `line` counted in `checked` (or null). The block holds at most MAX_EDIT_NOTES notes, and every line
+  // number in it, and lineOf(n), count the file as written. A file whose status line was deleted gets
+  // the block at the top. Writes nothing, and returns null, when the file no longer holds `checked`
+  // (a newer save arrived; it is handled on its own).
+  writeStatus(file, build, checked) {
+    let current;
+    try { current = fs.readFileSync(file); } catch { return null; }
+    if (!current.equals(checked)) return null;
+    const content = current.toString('utf8');
+    const lines = content.split('\n');
+    const { start, end } = statusBlock(lines);
+    const cr = end === start ? (content.includes('\r\n') || !content ? os.EOL.replace('\n', '') : '') : (lines[start].endsWith('\r') ? '\r' : '');
+    const { text, notes = [] } = build();
+    const shown = notes.slice(0, MAX_EDIT_NOTES);
+    const more = notes.length - shown.length;
+    // A line of #, the status line, the notes, a line of # and a blank line.
+    const size = 4 + shown.length + (more ? 1 : 0);
+    // Lines up to the end of the old block stay where they are; every line after it moves by the change in size.
+    const lineOf = (n) => (n > end ? n + size - (end - start) : n);
+    const block = [
+      EDIT_FRAME,
+      `${EDIT_STATUS_START} ${text}`,
+      ...shown.map((note) => `${EDIT_NOTE_START}${note.line ? `line ${lineOf(note.line)}: ` : ''}${note.why}`),
+      ...(more ? [`${EDIT_NOTE_START}and ${more} more; "done" lists them all`] : []),
+      EDIT_FRAME,
+      '',
+    ].map((line) => `${line}${cr}`);
+    lines.splice(start, end - start, ...block);
+    const bytes = Buffer.from(lines.join('\n'), 'utf8');
+    fs.writeFileSync(file, bytes);
+    return { hash: sha256(bytes), lineOf };
+  }
+
+  hash(file) { try { return sha256(fs.readFileSync(file)); } catch { return null; } }
 
   // Overwrites the file before deleting it, so typed values do not linger in free disk space.
   discard(file) {
@@ -396,6 +689,27 @@ class EnvEditSession {
       fs.writeFileSync(file, Buffer.alloc(size));
     } catch {}
     fs.rmSync(file, { force: true });
+  }
+
+  // Older tabs whose typing is kept, by id: { hash, differs: [names], shown }. Names only.
+  olderTabs() {
+    const record = this.#readJson(EDIT_OLDER);
+    return record && typeof record === 'object' && !Array.isArray(record) ? record : {};
+  }
+
+  writeOlderTabs(record) {
+    if (Object.keys(record).length) writeJsonAtomically(this.#path(EDIT_OLDER), record);
+    else fs.rmSync(this.#path(EDIT_OLDER), { force: true });
+  }
+
+  // The helper's lock: { id, pid } of the one helper watching the folder.
+  watchLock() { return this.#readJson(EDIT_WATCH_LOCK); }
+
+  takeWatchLock(id, pid) { writeJsonAtomically(this.#path(EDIT_WATCH_LOCK), { id, pid }); }
+
+  releaseWatchLock(id, pid) {
+    const lock = this.watchLock();
+    if (lock && lock.id === id && lock.pid === pid) fs.rmSync(this.#path(EDIT_WATCH_LOCK), { force: true });
   }
 }
 
@@ -433,10 +747,24 @@ function listNames(names) { return names.length ? names.join(', ') : 'none'; }
 // The commands. Each returns { code, out: [lines], err: [lines] }; `header` and `run` write
 // directly. Every value-free message is safe to show; values never reach out or err.
 class ToolkitEnv {
-  #store; #manifest; #edit; #feeders; #paths; #ask; #askHidden; #commandFor; #platform; #spawnChild; #now;
+  #store; #manifest; #edit; #feeders; #paths; #ask; #askHidden; #askTerminal; #commandFor; #platform; #spawnChild; #now;
+  #environment; #scriptPath; #tty; #clipboard; #findApp; #cleanCopies;
 
   // commandFor(binding) is the helper command an MCP entry runs; it is recorded with each connection.
-  constructor({ store, manifest, editSession, feeders, paths, ask, askHidden, commandFor, platform = process.platform, spawnChild = spawn, now = () => new Date() }) {
+  // scriptPath is the script people are told to run. ask(question, effect) resolves to the answer:
+  // "yes" read from a pipe (the agent passes on the owner's chat answer), or "yes" for a fresh Enter
+  // in the owner's own terminal. askTerminal(effect) resolves true only on a fresh Enter in a
+  // terminal, never from a pipe. tty() says whether stdin and stdout are terminals, and clipboard(text) copies.
+  // findApp() gives the app that opens .env files ({ program, name }); cleanCopies({ keep }) removes
+  // editors' saved copies of edit files other than `keep` and returns how many. Both do nothing
+  // unless given (forUser gives the real ones).
+  constructor({
+    store, manifest, editSession, feeders, paths, ask, askHidden, askTerminal, commandFor, platform = process.platform, spawnChild = spawn, now = () => new Date(),
+    environment = process.env, scriptPath = __filename, tty = () => ({ stdin: Boolean(process.stdin.isTTY), stdout: Boolean(process.stdout.isTTY) }), clipboard = copyToClipboard,
+    findApp = () => ({ program: '', name: '' }), cleanCopies = () => 0,
+  }) {
+    this.#findApp = findApp;
+    this.#cleanCopies = cleanCopies;
     this.#store = store;
     this.#manifest = manifest;
     this.#edit = editSession;
@@ -444,27 +772,50 @@ class ToolkitEnv {
     this.#paths = paths;
     this.#ask = ask;
     this.#askHidden = askHidden;
+    this.#askTerminal = askTerminal;
     this.#commandFor = commandFor;
     this.#platform = platform;
     this.#spawnChild = spawnChild;
     this.#now = now;
+    this.#environment = environment;
+    this.#scriptPath = scriptPath;
+    this.#tty = tty;
+    this.#clipboard = clipboard;
   }
+
+  // How to name a command in a message: `toolkit env <sub>` for an agent (which runs the script
+  // itself), the full PowerShell line for a person in their own terminal.
+  commandLine(sub) {
+    return agentContext(this.#environment) ? `toolkit env ${sub}` : this.#personCommand(sub);
+  }
+
+  #personCommand(sub) { return personCommand(this.#scriptPath, this.#paths.home, sub); }
 
   // The real wiring for this user. The helper command always names the managed Toolkit checkout
   // (it survives updates), falling back to this copy only when no managed checkout is recorded.
   // The home folder comes from the given environment, so a test environment never reads real files.
-  static forUser({ environment = process.env, homeDir = (process.platform === 'win32' ? environment.USERPROFILE : environment.HOME) || os.homedir(), toolkitRoot, ask, askHidden, platform = process.platform } = {}) {
+  static forUser({ environment = process.env, homeDir = (process.platform === 'win32' ? environment.USERPROFILE : environment.HOME) || os.homedir(), toolkitRoot, ask, askHidden, askTerminal, platform = process.platform } = {}) {
     const paths = new EnvPaths({ homeDir, environment });
     let root = toolkitRoot;
     if (!root) {
       try { root = JSON.parse(fs.readFileSync(paths.hubState, 'utf8')).repo_path || ''; } catch {}
       if (!root || !fs.existsSync(path.join(root, 'repo', 'scripts', 'toolkit-env.cjs'))) root = path.resolve(__dirname, '..', '..');
     }
-    const commandFor = (binding) => helperCommand({ nodePath: process.execPath, scriptPath: path.join(root, 'repo', 'scripts', 'toolkit-env.cjs'), name: binding.name, header: binding.header, scheme: binding.scheme });
+    const scriptPath = path.join(root, 'repo', 'scripts', 'toolkit-env.cjs');
+    const commandFor = (binding) => helperCommand({ nodePath: process.execPath, scriptPath, name: binding.name, header: binding.header, scheme: binding.scheme });
+    const isEditFile = (name) => ANY_EDIT_FILE.test(name);
     return new ToolkitEnv({
+      environment,
+      scriptPath,
+      askTerminal,
+      findApp: () => editor.findEnvApp({ platform, environment }),
+      cleanCopies: ({ keep = [] } = {}) => editor.cleanEditorCopies({
+        editDir: paths.editDir, folders: editor.editorDataFolders({ platform, environment, homeDir }), isEditFile, keep, platform,
+      }),
+      clipboard: (text) => copyToClipboard(text, { platform, environment }),
       store: new PlatformStore({ platform }),
       manifest: new EnvManifest({ file: paths.manifest }),
-      editSession: new EnvEditSession({ directory: paths.editDir }),
+      editSession: new EnvEditSession({ directory: paths.editDir, startHelper: defaultHelperStarter, opener: (file, app) => defaultOpener(file, app, platform, environment) }),
       feeders: [
         new ClaudeCodeFeeder({ claudeJson: paths.claudeJson, commandFor }),
         new CodexFeeder({ codexHome: paths.codexHome, commandFor }),
@@ -478,10 +829,130 @@ class ToolkitEnv {
 
   #feeder(id) { return this.#feeders.find((feeder) => feeder.id === id); }
 
-  #sweep(out) {
-    const removed = this.#edit.sweepStale();
-    if (removed) out.push(`Deleted ${removed} unfinished edit file${removed === 1 ? '' : 's'} older than 30 minutes; nothing in ${removed === 1 ? 'it was' : 'them was'} saved.`);
+  // Settles every edit file but the open edit's, and closes an edit 30 minutes after its last save.
+  // An older tab (any other edit file, such as an ended tab an editor brought back) is never saved: when
+  // its lines all match the store it is wiped; otherwise its typing and its editor copies are kept, a
+  // note in it says it was not saved and which lines differ (once per save, so it never fights the
+  // editor), and it is wiped at the first "done" after a command showed it. A file of an earlier
+  // version is wiped. `report` is set by commands, whose output reaches the owner (the helper prints
+  // nothing, so it never counts as showing a tab); `done` by "done". Returns the lines to report.
+  #sweepEdits({ report = false, done = false } = {}) {
+    const lines = [];
+    const opened = this.#edit.state();
+    let state = opened;
+    let ended = null;
+    if (state && this.#now().getTime() - state.last_save_ms >= EDIT_STALE_MS) {
+      // The close applies a save not applied yet; a tab whose last save was refused is kept as an older tab.
+      const file = this.#edit.currentFile();
+      let kept = false;
+      if (file) {
+        kept = this.#edit.hash(file) !== state.handled || state.pending?.length ? !this.#applySave(file, state).ok : Boolean(state.refused);
+        if (!kept) { this.#edit.discard(file); ended = state; }
+      }
+      this.#edit.clearState();
+      state = null;
+      lines.push(`Closed your env edit 30 minutes after its last save${kept ? '; its last save was not applied, so the tab is kept as an older tab' : ''}.`);
+    }
+    const older = this.#edit.olderTabs();
+    const recorded = JSON.stringify(older);
+    const present = new Set();
+    let earlier = 0;
+    let earlierOpen = false;
+    let wiped = false;
+    for (const { file, id } of this.#edit.files()) {
+      if (id && id === state?.id) continue;
+      if (!id) {
+        // The open edit's own file under an earlier version's .txt name: an update in the middle of an edit.
+        if (opened && path.basename(file) === `env-edit-${opened.id}.txt`) earlierOpen = true;
+        else earlier += 1;
+        this.#edit.discard(file);
+        continue;
+      }
+      present.add(id);
+      const hash = this.#edit.hash(file);
+      let tab = older[id];
+      const saved = !tab || tab.hash !== hash;
+      if (saved || report) {
+        const read = this.#olderNotes(file);
+        // The store could not be read: leave the tab exactly as it is until the next try.
+        if (!read) continue;
+        const { notes } = read;
+        if (!notes.length) { this.#edit.discard(file); delete older[id]; wiped = true; continue; }
+        if (saved) {
+          const time = this.#now().toISOString().slice(11, 16);
+          // A UTF-16 file gets no note (UTF-8 text would garble it); the tab is still kept and reported.
+          const written = read.utf16 ? null : this.#edit.writeStatus(file, () => ({
+            text: `NOT SAVED (${time} UTC). This is an older Toolkit env tab: only your current tab is saved. Copy the lines below into it (ask your agent for your keys to open it), then close this tab. It is deleted at your next "done".`,
+            notes,
+          }), fs.readFileSync(file));
+          // A new save has not been shown yet.
+          tab = { hash: written?.hash || hash, shown: false };
+        }
+        tab.differs = [...new Set(notes.filter((note) => note.name).map((note) => note.name))].sort();
+        older[id] = tab;
+      }
+      if (done && tab.shown) {
+        this.#edit.discard(file);
+        delete older[id];
+        wiped = true;
+        lines.push(`Deleted an older Toolkit env tab you were shown; ${olderLines(tab.differs, 'was', 'were')} never saved.`);
+        continue;
+      }
+      if (report) {
+        lines.push(`An older Toolkit env tab was not saved: ${olderLines(tab.differs, 'differs', 'differ')} from what is stored. Copy ${tab.differs.length === 1 ? 'it' : 'them'} into your current tab and save there; the older tab is deleted at your next "done".`);
+        tab.shown = true;
+      }
+    }
+    for (const id of Object.keys(older)) if (!present.has(id)) delete older[id];
+    // Only a change is written: the helper runs this every half second.
+    if (JSON.stringify(older) !== recorded) this.#edit.writeOlderTabs(older);
+    if (earlier) lines.push(`Deleted ${earlier} edit file${earlier === 1 ? '' : 's'} from an earlier Toolkit version; nothing in ${earlier === 1 ? 'it was' : 'them was'} saved.`);
+    // The earlier version's helper may already have applied saves from the open edit's file; they are
+    // reported with the edit's other saves.
+    if (earlierOpen) lines.push(`Deleted your open edit file from an earlier Toolkit version; ${this.#edit.result() ? 'saves already applied from it are listed with your other saves, and nothing else in it was saved' : 'nothing in it was saved'}.`);
+    // Wiped files: their editor copies go too; the open tab's and kept older tabs' stay.
+    if (wiped || ended || earlier || earlierOpen) {
+      const removed = this.#cleanEditorCopies();
+      if (ended) lines.push(...copyNotes(ended.app, removed));
+      else if (removed) lines.push(`Removed ${removed} saved cop${removed === 1 ? 'y' : 'ies'} of older edit files from your editor's Local History and backups.`);
+    }
+    return lines;
   }
+
+  // An older tab's lines that hold typing not in the store, names and line numbers only: each key line
+  // whose value differs from the stored one, and each line that could not be read as a key. Null when
+  // the store cannot be read. Returns { notes, utf16 }.
+  #olderNotes(file) {
+    let parsed;
+    try { parsed = this.#edit.read(file); } catch { return null; }
+    const listed = [...parsed.entries].filter(([, entry]) => !entry.kept && !entry.empty);
+    let current;
+    try {
+      const stored = new Set(this.#store.list());
+      current = this.#store.readAll(listed.map(([name]) => name).filter((name) => stored.has(name)));
+    } catch { return null; }
+    const notes = [
+      ...listed.filter(([name, entry]) => current.get(name) !== entry.value).map(([name, entry]) => ({ name, line: entry.line, why: `${name} differs from what is stored` })),
+      ...parsed.problems.map((problem) => ({ line: problem.line, why: `not saved: ${problem.why}` })),
+    ].sort((a, b) => (a.line || 0) - (b.line || 0));
+    return { notes, utf16: parsed.utf16 };
+  }
+
+  // Never stops an edit: a copy that cannot be removed is left, and the count says what was. The
+  // open tab's copies and those of older tabs whose typing is kept are never removed.
+  #cleanEditorCopies() {
+    const keep = [this.#edit.currentFile(), ...Object.keys(this.#edit.olderTabs()).map((id) => this.#edit.fileFor(id))]
+      .filter((file) => file && fs.existsSync(file));
+    try { return this.#cleanCopies({ keep }) || 0; } catch { return 0; }
+  }
+
+  // A save of the open file that has not been applied: refused last time, changed since, or opened by an
+  // earlier version that only marked deleted lines (state.pending), so the file is applied again.
+  #unhandled(file, state) {
+    return Boolean(state.refused || state.pending?.length || this.#edit.hash(file) !== state.handled);
+  }
+
+  #sweep(out) { out.push(...this.#edit.withLock(() => this.#sweepEdits({ report: true }))); }
 
   // One line per app: current, or which entries need attention.
   #feederLines(record = this.#manifest.read()) {
@@ -492,7 +963,7 @@ class ToolkitEnv {
       const results = feeder.status(bindings);
       const off = results.filter((result) => result.state !== STATES.CURRENT);
       if (!off.length) lines.push(`${feeder.label}: current (${listNames(bindings.map((binding) => binding.server))}).`);
-      else lines.push(`${feeder.label}: ${off.map((result) => `${result.binding.server} ${result.state}`).join(', ')}. Run toolkit env connect ${off[0].binding.server} --name ${off[0].binding.name} to fix it.`);
+      else lines.push(`${feeder.label}: ${off.map((result) => `${result.binding.server} ${result.state}`).join(', ')}. Run ${this.commandLine(`connect ${off[0].binding.server} --name ${off[0].binding.name}`)} to fix it.`);
     }
     lines.push(`${OPENCODE_SLOT.label}: not supported yet.`);
     return lines;
@@ -505,54 +976,311 @@ class ToolkitEnv {
     const stored = this.#store.list();
     const names = [...new Set([...stored, ...Object.keys(record.names), ...record.bindings.map((binding) => binding.name)])].sort();
     out.push(`Toolkit env store: ${this.#store.backend}`);
-    out.push(names.length ? `${names.length} key${names.length === 1 ? '' : 's'}:` : 'No keys yet. Say "edit my env" or run toolkit env edit to add some.');
+    out.push(names.length ? `${names.length} key${names.length === 1 ? '' : 's'}:` : `No keys yet. Ask your agent to show your keys, or run ${this.commandLine('edit')} to add some.`);
     for (const name of names) {
       const users = record.bindings.filter((binding) => binding.name === name)
         .map((binding) => `${this.#feeder(binding.harness)?.label || binding.harness} (${binding.server})`);
-      out.push(`  ${name}: ${stored.includes(name) ? 'present' : 'missing'}${users.length ? `, used by ${users.join(', ')}` : ''}`);
+      const held = stored.includes(name) ? 'present' : record.names[name]?.placeholder === true ? 'no value yet (an empty line in your edit file)' : 'missing';
+      out.push(`  ${name}: ${held}${users.length ? `, used by ${users.join(', ')}` : ''}`);
     }
     out.push(...this.#feederLines(record));
+    const saved = this.#edit.result();
+    if (saved) out.push(...this.#resultLines(saved, 'Saved from the edit file since the last "done"'));
     out.push('Values are never shown.');
     return { code: 0, out, err: [] };
   }
 
+  // With an edit open, edit opens that same tab again: a save not applied yet is applied first, and
+  // nothing in the tab is replaced. Only with no edit open does it write a fresh file from the store,
+  // and when the open tab's last save was refused because keys changed elsewhere: that tab can never
+  // be saved, so it is kept as an older tab (its typing and editor copies stay, a note names its
+  // differing lines) and a fresh tab from the store opens beside it.
   async edit({ launch = true } = {}) {
     const out = [];
-    this.#sweep(out);
-    const names = this.#store.list();
-    const session = await this.#edit.open(names, { launch, layout: this.#manifest.read().layout });
-    const where = this.#paths.show(session.file);
-    if (!launch) out.push(`Edit file: ${session.file}`);
-    else if (session.opened) out.push(`${session.reused ? 'Reopened' : 'Opened'} ${where} with your ${names.length} key${names.length === 1 ? '' : 's'}.`);
-    else out.push(`Could not open an editor. Open this file yourself: ${session.file}`);
-    out.push('Type new values over <unchanged>, add NAME=value lines for new keys, then save and close it. Then say "done" (or run toolkit env apply).');
+    // Program file name only is kept; the full path is used for this one open.
+    let app = { program: '', name: '' };
+    if (launch) { try { app = this.#findApp() || app; } catch {} }
+    const created = this.#edit.withLock(() => {
+      out.push(...this.#sweepEdits({ report: true }));
+      let state = this.#edit.state();
+      const file = this.#edit.currentFile();
+      if (file) {
+        const refused = this.#edit.hash(file) !== state.handled || state.pending?.length ? !this.#applySave(file, state).ok : Boolean(state.refused);
+        if (refused && this.#edit.state()?.refused === 'conflict') {
+          this.#edit.clearState();
+          state = null;
+          out.push('Your last save was not applied because keys changed while that tab was open, so a fresh tab opens from what is stored.');
+          out.push(...this.#sweepEdits({ report: true }));
+        } else {
+          if (refused) out.push('Your last save was not applied; the tab says why at the top.');
+          // Opening it again counts as use: the 30-minute close counts from now.
+          this.#edit.writeState({ ...this.#edit.state(), last_save_ms: this.#now().getTime() });
+          return { file, again: true };
+        }
+      }
+      if (state) this.#edit.clearState();
+      out.push(...this.#resultLines(this.#edit.takeResult(), 'Saved from the earlier tab'));
+      const names = this.#store.list();
+      const values = this.#store.readAll(names);
+      const record = this.#manifest.read();
+      const made = this.#edit.create(values, { layout: record.layout, placeholders: placeholderNames(record), app: app.name });
+      return { ...made, count: values.size };
+    });
+    const watching = this.#edit.startHelper(created.file);
+    const opened = launch ? await this.#edit.open(created.file, app) : false;
+    const where = this.#paths.show(created.file);
+    const label = editor.appLabel(app.name);
+    if (!launch) out.push(`Edit file: ${created.file}`);
+    else if (opened && created.again) out.push(`Opening ${where} again: your edit is still open, so this is the same tab. Nothing in it was replaced; keep typing there.`);
+    else if (opened) out.push(`Opening ${where} with your ${created.count} key${created.count === 1 ? '' : 's'}${label ? ` in a new ${label} window` : ''}. If no window appears, open that file yourself. Close any older Toolkit env tab.`);
+    else out.push(`Could not open an editor. Open this file yourself: ${created.file}`);
+    if (launch && opened && !app.name) out.push('If Windows asks which app to use, pick your editor for .env files.');
+    // The file itself holds only its status and the keys, so this is where the owner hears it.
+    out.push('Keep the file to yourself: while its tab is open, extensions and apps that can read open tabs (such as AI assistants) can see your values.');
+    out.push(watching
+      ? 'Change a value, add a NAME=value line or delete a line to remove that key, then save: each save is applied within a few seconds.'
+      : 'Change a value, add a NAME=value line or delete a line to remove that key, then save: your saves are applied when you finish.');
+    out.push(agentContext(this.#environment) ? 'When finished, close the tab and say "done" (or run toolkit env apply).' : `When finished, close the tab and run: ${this.commandLine('apply')}`);
     return { code: 0, out, err: [] };
   }
 
-  apply() {
-    const out = [];
-    this.#sweep(out);
-    const file = this.#edit.current();
-    if (!file) return { code: 0, out: [...out, 'There is no open edit. Say "edit my env" (or run toolkit env edit) first.'], err: [] };
-    const { values, problems, blank, layout } = this.#edit.read(file);
-    if (problems.length) {
-      return { code: 1, out, err: ['Nothing was saved. Fix these lines in the edit file, save it, then apply again:', ...problems.map((problem) => `  ${problem}`), `Edit file: ${file}`] };
+  // "done": applies the last save if it was not applied yet, deletes the edit file and the editor's
+  // saved copies of it, and reports, by name only, everything the edit changed, added and removed.
+  async apply() {
+    return this.#edit.withLock(() => {
+      const ready = this.#applyLatest(this.#sweepEdits({ report: true, done: true }));
+      return ready.done || this.#finishEdit(ready.out, ready.file, ready.state);
+    });
+  }
+
+  // Inside the lock: the open edit with its last save applied, or { done: result } when there is
+  // nothing to finish or the save was refused.
+  #applyLatest(out) {
+    const state = this.#edit.state();
+    const file = this.#edit.currentFile();
+    if (!file) {
+      if (state) this.#edit.clearState();
+      const earlier = this.#edit.takeResult();
+      if (earlier) return { done: { code: 0, out: [...out, ...this.#resultLines(earlier, 'Saved'), ...this.#feederLines()], err: [] } };
+      return { done: { code: 0, out: [...out, `There is no open edit. Ask your agent to show your keys, or run ${this.commandLine('edit')} first.`], err: [] } };
     }
-    const result = this.#save(values);
-    this.#saveLayout(layout);
-    this.#edit.discard(file);
-    if (!result.changed.length && !result.added.length) out.push('No changes.');
-    if (result.changed.length) out.push(`changed: ${result.changed.join(', ')}`);
-    if (result.added.length) out.push(`added: ${result.added.join(', ')}`);
-    if (blank) out.push(`${blank} blank value${blank === 1 ? ' was' : 's were'} ignored. To remove a key, use toolkit env remove NAME.`);
-    out.push(...this.#feederLines());
-    return { code: 0, out, err: [] };
+    if (this.#unhandled(file, state)) {
+      const outcome = this.#applySave(file, state);
+      if (!outcome.ok) return { done: { code: 1, out, err: [...this.#refusalLines(outcome), `Edit file: ${file}`] } };
+    }
+    return { out, file, state: this.#edit.state() };
   }
 
-  // Records the edit file's layout (comments and the names that are stored), replacing the old one.
-  #saveLayout(layout) {
-    const names = this.#store.list();
-    this.#manifest.update((record) => { record.layout = storedLayout(layout, names); });
+  // Inside the lock: ends the open edit and reports it.
+  #finishEdit(out, file, state) {
+    this.#edit.discard(file);
+    this.#edit.clearState();
+    const removed = this.#cleanEditorCopies();
+    const result = this.#edit.takeResult();
+    return { code: 0, out: [...out, ...this.#resultLines(result, null), ...copyNotes(state.app, removed), ...this.#feederLines()], err: [] };
+  }
+
+  // The names-only lines for a result; `label` prefixes them when they report an earlier tab.
+  #resultLines(result, label) {
+    if (!result) return label ? [] : ['No changes.'];
+    const lines = [...result.notes];
+    const named = [['changed', result.changed], ['added', result.added], ['removed', result.removed]].filter(([, names]) => names.length);
+    if (!named.length) { if (!label) lines.push('No changes.'); return lines; }
+    for (const [kind, names] of named) lines.push(`${label ? `${label}, ` : ''}${kind}: ${names.join(', ')}`);
+    return lines;
+  }
+
+  // Line numbers are those of the file as its status block left it (outcome.lineOf).
+  #refusalLines(outcome) {
+    const lineOf = outcome.lineOf || ((line) => line);
+    if (outcome.problems) return ['Nothing was saved. Fix these lines in the edit file and save it again (then say "done"):', ...outcome.problems.map((problem) => `  ${problem.line ? `line ${lineOf(problem.line)}: ` : ''}${problem.why}`)];
+    if (outcome.conflicts) return [`Your keys changed while this tab was open, so nothing was saved: ${outcome.conflicts.join(', ')}. Ask for your keys again for a fresh tab, and copy your changes across from this one.`];
+    return [`Nothing was saved: this save would remove every key. Keep at least one key line. ${BY_HAND}`];
+  }
+
+  // The status block of a refused save: its status line, and a note for each line to fix.
+  #refusalBlock(outcome) {
+    const time = this.#now().toISOString().slice(11, 16);
+    if (outcome.problems) return { text: `NOT SAVED (${time} UTC). Fix the line${outcome.problems.length === 1 ? '' : 's'} below, then save again.`, notes: outcome.problems };
+    if (outcome.conflicts) return { text: `NOT SAVED (${time} UTC). These keys changed while this tab was open: ${outcome.conflicts.join(', ')}. Ask for your keys again for a fresh tab, and copy your changes across.` };
+    return { text: `NOT SAVED (${time} UTC). This save would remove every key. Keep at least one key line. ${BY_HAND}` };
+  }
+
+  // The status block of an applied save: what was removed, and a note for each empty line skipped.
+  #savedBlock(outcome) {
+    const time = this.#now().toISOString().slice(11, 16);
+    const skipped = outcome.skipped.length;
+    return {
+      text: `saved (${time} UTC).${outcome.removed.length ? ` Removed: ${outcome.removed.join(', ')}.` : ''}${skipped ? ` Skipped the empty line${skipped === 1 ? '' : 's'} below.` : ''}`,
+      notes: outcome.skipped.map(({ name, line }) => ({ line, why: `${name} has no value, so it was skipped: nothing stored or changed for it` })),
+    };
+  }
+
+  // Applies one save of the open edit file, whole or not at all, and records the outcome: on
+  // success the state moves on to what is now stored; on refusal the file's status block says why.
+  #applySave(file, state) {
+    const bytes = fs.readFileSync(file);
+    const outcome = this.#checkSave(file, state, bytes);
+    const now = this.#now();
+    if (!outcome.ok) {
+      const written = outcome.utf16 ? null : this.#edit.writeStatus(file, () => this.#refusalBlock(outcome), bytes);
+      outcome.lineOf = written?.lineOf;
+      // A conflict can never be saved from this tab, so the next edit opens a fresh one (see edit).
+      this.#edit.writeState({ ...state, refused: outcome.conflicts ? 'conflict' : true, handled: written?.hash || sha256(bytes), last_save_ms: now.getTime() });
+      return outcome;
+    }
+    // The status block is rewritten only when it has something to say (keys removed, empty lines
+    // skipped) or still shows an earlier refusal or notes, so an ordinary save leaves the open tab alone.
+    const written = outcome.removed.length || outcome.skipped.length || state.refused || state.notes || state.pending?.length
+      ? this.#edit.writeStatus(file, () => this.#savedBlock(outcome), bytes) : null;
+    // An earlier version's marks (pending) are settled by this save, so they are dropped.
+    const next = { ...state };
+    delete next.pending;
+    this.#edit.writeState({
+      ...next, baseline_at: outcome.at, snapshot: outcome.snapshot, hashes: outcome.hashes, refused: false,
+      notes: Boolean(written) && outcome.skipped.length > 0, handled: written?.hash || sha256(bytes), last_save_ms: now.getTime(),
+    });
+    this.#edit.addResult(outcome);
+    return outcome;
+  }
+
+  // Applies the save exactly, or says why none of it can be: changed values replaced, new lines added,
+  // and the key of each deleted line removed. A key listed when the tab was made (or last saved) that
+  // changed elsewhere since, or a key added elsewhere that the file also sets differently, is a
+  // conflict; only keys the tab listed can be removed. This is the one place Toolkit deletes a key.
+  // An empty NAME= line is skipped: a stored key keeps its value, and a name not stored is kept as a
+  // placeholder (in the record and the layout, so the next tab shows it again).
+  #checkSave(file, state, bytes) {
+    const parsed = this.#edit.read(file, bytes);
+    const problems = [...parsed.problems];
+    const stored = new Set(this.#store.list());
+    for (const [name, entry] of parsed.entries) {
+      if (entry.kept && (entry.kept !== name || !stored.has(name))) problems.push({ line: entry.line, why: 'a <kept: ...> line works only for the key it was written for; type the value instead' });
+    }
+    problems.sort((a, b) => (a.line || 0) - (b.line || 0));
+    if (problems.length) return { ok: false, problems, utf16: parsed.utf16 };
+    const skipped = [...parsed.entries].filter(([, entry]) => entry.empty).map(([name, entry]) => ({ name, line: entry.line }));
+    const snapshot = new Set(state.snapshot);
+    const record = this.#manifest.read();
+    const listed = [...parsed.entries.keys()];
+    const current = this.#store.readAll([...new Set([...listed, ...snapshot])].filter((name) => stored.has(name)));
+    const hashes = state.hashes || {};
+    const elsewhere = (name) => (record.names[name]?.updated_at || '') > state.baseline_at
+      || (name in hashes && current.has(name) && sha256(Buffer.from(current.get(name), 'utf8')) !== hashes[name]);
+    const writes = new Map();
+    const conflicts = [];
+    for (const [name, entry] of parsed.entries) {
+      if (entry.kept || entry.empty || current.get(name) === entry.value) continue;
+      if (snapshot.has(name) ? !stored.has(name) || elsewhere(name) : stored.has(name)) conflicts.push(name);
+      else writes.set(name, entry.value);
+    }
+    const removals = [...snapshot].filter((name) => !parsed.entries.has(name) && stored.has(name)).sort();
+    conflicts.push(...removals.filter(elsewhere));
+    if (conflicts.length) return { ok: false, conflicts: [...new Set(conflicts)].sort() };
+    // An emptied tab (select all, delete, save) removes every key it listed; a key added elsewhere
+    // meanwhile must not turn that into an allowed save.
+    if (removals.length && removals.length === [...snapshot].filter((name) => stored.has(name)).length) return { ok: false, removeAll: true };
+    if (writes.size) {
+      this.#store.writeAll(writes);
+      const after = this.#store.readAll([...writes.keys()]);
+      const failed = [...writes.keys()].filter((name) => after.get(name) !== writes.get(name)).sort();
+      if (failed.length) throw new EnvError(`The store did not keep ${failed.join(', ')}; check it with ${this.commandLine('status')}.`);
+    }
+    // A deleted line removes its key in this same save, after the writes have been read back.
+    for (const name of removals) this.#store.removeForEditSave(name);
+    const left = this.#store.list();
+    const stuck = removals.filter((name) => left.includes(name));
+    if (stuck.length) throw new EnvError(`The store did not remove ${stuck.join(', ')}; check it with ${this.commandLine('status')}.`);
+    const placeholders = skipped.map(({ name }) => name).filter((name) => !left.includes(name));
+    let at = '';
+    this.#manifest.update((current, now) => {
+      at = now;
+      this.#manifest.touch(current, [...writes.keys()], now);
+      for (const name of removals) delete current.names[name];
+      // A placeholder whose line was deleted is gone; one still empty stays.
+      for (const name of placeholderNames(current)) if (!left.includes(name) && !placeholders.includes(name)) delete current.names[name];
+      for (const name of placeholders) current.names[name] = { placeholder: true, added_at: current.names[name]?.added_at || now };
+      current.layout = storedLayout(parsed.layout, [...left, ...placeholders]);
+    });
+    const kept = listed.filter((name) => left.includes(name));
+    // App entries that read a removed key stop connecting; done says so, by name.
+    const notes = removals.flatMap((name) => {
+      const users = record.bindings.filter((binding) => binding.name === name)
+        .map((binding) => `${this.#feeder(binding.harness)?.label || binding.harness} (${binding.server})`);
+      return users.length ? [`${users.join(' and ')} will stop connecting until you add ${name} again.`] : [];
+    });
+    return {
+      ok: true,
+      notes,
+      at,
+      snapshot: kept.sort(),
+      // What each listed key now holds: this save's value, or the stored one it left alone.
+      hashes: valueHashes(new Map(kept.map((name) => [name, writes.has(name) ? writes.get(name) : current.get(name)]))),
+      changed: [...writes.keys()].filter((name) => stored.has(name)).sort(),
+      added: [...writes.keys()].filter((name) => !stored.has(name)).sort(),
+      removed: removals,
+      skipped,
+    };
+  }
+
+  // The helper behind every save: one per edit folder, watching only the open edit file. Each tick
+  // wipes older tabs, applies a save once the file has stopped changing for 1.5 seconds, and ends
+  // the edit 30 minutes after its last save. It prints nothing; results go to the edit folder.
+  editWatcher(file, { pid = process.pid, alive = processAlive } = {}) {
+    const resolved = path.resolve(String(file || ''));
+    const id = EDIT_FILE.exec(path.basename(resolved))?.[1];
+    if (!id || path.dirname(resolved) !== path.resolve(this.#edit.directory)) throw new EnvError('watch only follows a Toolkit env edit file in its own folder.');
+    let seen = '';
+    let since = 0;
+    const statKey = () => { try { const stat = fs.statSync(resolved); return `${stat.size}:${stat.mtimeMs}`; } catch { return null; } };
+    const release = () => { this.#edit.releaseWatchLock(id, pid); return false; };
+    return {
+      start: () => {
+        const lock = this.#edit.watchLock();
+        if (lock && lock.id === id && lock.pid !== pid && alive(lock.pid)) return false;
+        if (this.#edit.state()?.id !== id) return false;
+        this.#edit.takeWatchLock(id, pid);
+        seen = statKey() || '';
+        since = this.#now().getTime();
+        return true;
+      },
+      tick: () => {
+        const lock = this.#edit.watchLock();
+        if (!lock || lock.id !== id || lock.pid !== pid) return false;
+        try {
+          return this.#edit.withLock(() => {
+            const notes = this.#sweepEdits();
+            if (notes.length) this.#edit.addResult({ notes });
+            const state = this.#edit.state();
+            if (!state || state.id !== id) return release();
+            const key = statKey();
+            if (!key) return release();
+            const now = this.#now().getTime();
+            if (key !== seen) { seen = key; since = now; }
+            else if (now - since >= EDIT_STABLE_MS && this.#edit.hash(resolved) !== state.handled) this.#applySave(resolved, state);
+            return true;
+          });
+        } catch (error) {
+          // A command holding the lock for a moment: try again on the next tick.
+          if (error.busy) return true;
+          throw error;
+        }
+      },
+    };
+  }
+
+  // Runs the helper until its edit ends. Errors end it quietly: the next command sweeps the folder.
+  async watch(file) {
+    const watcher = this.editWatcher(file);
+    if (!watcher.start()) return 0;
+    await new Promise((resolve) => {
+      const timer = setInterval(() => {
+        let going = false;
+        try { going = watcher.tick(); } catch {}
+        if (!going) { clearInterval(timer); resolve(); }
+      }, EDIT_TICK_MS);
+    });
+    return 0;
   }
 
   // Writes only what differs, reads it back and records names.
@@ -564,7 +1292,7 @@ class ToolkitEnv {
       this.#store.writeAll(changes);
       const after = this.#store.readAll([...changes.keys()]);
       const failed = [...changes.keys()].filter((name) => after.get(name) !== changes.get(name));
-      if (failed.length) throw new EnvError(`The store did not keep ${failed.join(', ')}; check it with toolkit env status.`);
+      if (failed.length) throw new EnvError(`The store did not keep ${failed.join(', ')}; check it with ${this.commandLine('status')}.`);
       this.#manifest.update((record, at) => this.#manifest.touch(record, [...changes.keys()], at));
     }
     return {
@@ -585,31 +1313,33 @@ class ToolkitEnv {
     return { code: 0, out, err: [] };
   }
 
-  async remove(name) {
-    assertName(name);
-    const out = [];
-    this.#sweep(out);
-    if (!this.#store.list().includes(name)) return { code: 0, out: [...out, `${name} is not in the store; nothing to remove.`], err: [] };
-    const users = this.#manifest.read().bindings.filter((binding) => binding.name === name)
-      .map((binding) => `${this.#feeder(binding.harness)?.label || binding.harness} (${binding.server})`);
-    const warning = users.length ? ` ${users.join(' and ')} will stop connecting until you add it again.` : '';
-    const answer = String(await this.#ask(`Remove ${name} from the Toolkit env store?${warning} Type yes to remove it: `) || '').trim().toLowerCase();
-    if (answer !== 'yes' && answer !== 'y') return { code: 0, out: [...out, `Kept ${name}.`], err: [] };
-    this.#store.remove(name);
-    this.#manifest.update((record) => { delete record.names[name]; record.layout = (record.layout || []).filter((entry) => entry !== name); });
-    out.push(`removed: ${name}`);
-    out.push(...this.#feederLines());
-    return { code: 0, out, err: [] };
-  }
-
   // Prints exactly one JSON header object for the app that asked. Nothing else on stdout.
   header(name, { header = 'Authorization', scheme = 'Bearer' } = {}) {
     assertName(name);
     assertHeader(header);
     if (!SCHEMES.has(scheme)) throw new EnvError('The scheme is Bearer or none.');
     const value = this.#store.read(name);
-    if (value === undefined) throw new EnvError(`${name} is not in the Toolkit env store. Add it with toolkit env edit.`);
+    if (value === undefined) throw new EnvError(`${name} is not in the Toolkit env store. Add it with ${this.commandLine('edit')}.`);
     return JSON.stringify({ [header]: scheme === 'none' ? value : `${scheme} ${value}` });
+  }
+
+  // Shows one value to the owner in a terminal they opened themselves, or copies it. Every check
+  // runs before the store is read: one name, no agent marker, a real terminal on both ends, the key
+  // exists, and the owner presses a fresh Enter. Nothing about it is recorded.
+  async show(name, { copy = false } = {}) {
+    assertName(name);
+    if (agentContext(this.#environment)) {
+      throw new EnvError(`toolkit env show only runs in a PowerShell window you opened yourself, not through an agent or an app's built-in terminal. Open PowerShell and run: ${this.#personCommand(`show ${name}${copy ? ' --copy' : ''}`)}`);
+    }
+    const tty = this.#tty();
+    if (!tty.stdin || !tty.stdout) throw new EnvError('show needs a terminal you type into; it does not read from a pipe or print into a file.');
+    if (!this.#store.list().includes(name)) throw new EnvError(`${name} is not in the Toolkit env store.`);
+    if (await this.#askTerminal(`${copy ? 'copy' : 'show'} ${name} ${copy ? 'to the clipboard' : 'on screen'}`) !== true) return { code: 0, out: [copy ? 'Not copied.' : 'Not shown.'], err: [] };
+    const value = this.#store.read(name);
+    if (value === undefined) throw new EnvError(`${name} is not in the Toolkit env store.`);
+    if (!copy) return { code: 0, out: [value], err: ['Shown once. Clear the window when done (Clear-Host) and don\'t paste it into a chat.'] };
+    if (!this.#clipboard(value)) throw new EnvError('The value could not be put on the clipboard, so nothing was copied.');
+    return { code: 0, out: [], err: [`Copied ${name} to the clipboard. Windows clipboard history (Win+V) and clipboard sync across devices can keep a copy; clear it in Settings > System > Clipboard > Clear.`] };
   }
 
   // Starts the program with only the named keys added, and passes its exit code back.
@@ -642,7 +1372,7 @@ class ToolkitEnv {
     assertName(name);
     assertHeader(header);
     if (!SCHEMES.has(scheme)) throw new EnvError('The scheme is Bearer or none.');
-    if (!this.#store.list().includes(name)) throw new EnvError(`${name} is not in the Toolkit env store yet. Add it first with toolkit env edit or toolkit env set ${name}.`);
+    if (!this.#store.list().includes(name)) throw new EnvError(`${name} is not in the Toolkit env store yet. Add it first with ${this.commandLine('edit')} or ${this.commandLine(`set ${name}`)}.`);
     const wanted = harness ? harness.split(',').map((entry) => entry.trim()) : this.#feeders.map((feeder) => feeder.id);
     const unknown = wanted.filter((id) => !this.#feeder(id));
     if (unknown.length) throw new EnvError('--harness takes claude-code, codex or both, separated by a comma.');
@@ -662,8 +1392,8 @@ class ToolkitEnv {
     if (!plans.length) throw new EnvError('No app has an MCP entry with that name that Toolkit can connect. Check the name with claude mcp list or in the Codex config.');
     const changes = plans.flatMap((entry) => entry.plan.changes);
     if (changes.length) {
-      out.push('Toolkit will change:', ...changes.map((change) => `  ${change}`), 'A backup of each entry is kept, and toolkit env revoke --feeders puts them back.');
-      const answer = String(await this.#ask(`Connect ${server} to ${name} in ${plans.map((entry) => entry.feeder.label).join(' and ')}? Type yes to go ahead: `) || '').trim().toLowerCase();
+      out.push('Toolkit will change:', ...changes.map((change) => `  ${change}`), `A backup of each entry is kept, and ${this.commandLine('revoke --feeders')} puts them back.`);
+      const answer = String(await this.#ask(`Connect ${server} to ${name} in ${plans.map((entry) => entry.feeder.label).join(' and ')}?`, 'connect it') || '').trim().toLowerCase();
       if (answer !== 'yes' && answer !== 'y') return { code: 0, out: [...out, 'Nothing was changed.'], err: [] };
     }
     const backupDir = path.join(this.#paths.backupsDir, 'env-feeders', `${stamp(this.#now())}-${server}`);
@@ -695,7 +1425,7 @@ class ToolkitEnv {
     const bindings = record.bindings.filter((binding) => !server || binding.server === server);
     if (!bindings.length) return { code: 0, out: ['No connected MCP entries to put back.'], err: [] };
     const listed = bindings.map((binding) => `${this.#feeder(binding.harness)?.label || binding.harness} ${binding.server}`);
-    const answer = String(await this.#ask(`Put ${listed.join(', ')} back as they were before Toolkit connected them? Type yes to go ahead: `) || '').trim().toLowerCase();
+    const answer = String(await this.#ask(`Put ${listed.join(', ')} back as they were before Toolkit connected them?`, 'put them back') || '').trim().toLowerCase();
     if (answer !== 'yes' && answer !== 'y') return { code: 0, out: ['Nothing was changed.'], err: [] };
     const out = [];
     let restart = false;
@@ -724,32 +1454,32 @@ class ToolkitEnv {
     const claude = this.#feeder(HARNESSES.CLAUDE);
     let interim = [];
     try { interim = claude ? claude.interimHelperEntries() : []; } catch {}
-    const actions = interim.map((server) => `Claude Code's ${server} entry still uses the old helper that reads ~/.codex/.env. Connect it with toolkit env connect ${server} --name NAME, then delete that helper file.`);
+    const actions = interim.map((server) => `Claude Code's ${server} entry still uses the old helper that reads ~/.codex/.env. Connect it with ${this.commandLine(`connect ${server} --name NAME`)}, then delete that helper file.`);
     if (!this.#manifest.exists) {
       return interim.length ? { state: 'action', summary: 'An MCP entry still uses the old ~/.codex/.env helper.', actions } : { state: 'not-set-up', summary: 'not set up', actions: [] };
     }
     const record = this.#manifest.read();
     if (!record.bindings.length) {
-      const count = Object.keys(record.names).length;
+      const count = Object.keys(record.names).filter((name) => record.names[name]?.placeholder !== true).length;
       return { state: actions.length ? 'action' : 'passed', summary: `${this.#store.backend}, ${count} key${count === 1 ? '' : 's'} saved, no connected entries.`, actions };
     }
     let stored;
     try { stored = this.#store.list(); }
     catch (error) {
-      return { state: 'action', summary: `${this.#store.backend} could not be reached.`, actions: [...actions, error instanceof EnvStoreError ? error.message : 'Run toolkit env status to see why.'] };
+      return { state: 'action', summary: `${this.#store.backend} could not be reached.`, actions: [...actions, error instanceof EnvStoreError ? error.message : `Run ${this.commandLine('status')} to see why.`] };
     }
     const missing = [...new Set(record.bindings.map((binding) => binding.name).filter((name) => !stored.includes(name)))].sort();
-    if (missing.length) actions.push(`Connected entries need keys that are not in the store: ${missing.join(', ')}. Add them with toolkit env edit.`);
+    if (missing.length) actions.push(`Connected entries need keys that are not in the store: ${missing.join(', ')}. Add them with ${this.commandLine('edit')}.`);
     for (const binding of record.bindings) {
       const paths = /^"([^"]+)" "([^"]+)"/.exec(binding.command || '');
       if (paths && !(fs.existsSync(paths[1]) && fs.existsSync(paths[2]))) {
-        actions.push(`${this.#feeder(binding.harness)?.label || binding.harness} ${binding.server} points at a Node.js or Toolkit copy that moved. Run toolkit env connect ${binding.server} --name ${binding.name} again.`);
+        actions.push(`${this.#feeder(binding.harness)?.label || binding.harness} ${binding.server} points at a Node.js or Toolkit copy that moved. Run ${this.commandLine(`connect ${binding.server} --name ${binding.name}`)} again.`);
       }
     }
     for (const feeder of this.#feeders) {
       const bindings = record.bindings.filter((binding) => binding.harness === feeder.id);
       for (const result of bindings.length ? feeder.status(bindings) : []) {
-        if (result.state !== STATES.CURRENT) actions.push(`${feeder.label} ${result.binding.server} ${result.state}. Run toolkit env connect ${result.binding.server} --name ${result.binding.name} to fix it.`);
+        if (result.state !== STATES.CURRENT) actions.push(`${feeder.label} ${result.binding.server} ${result.state}. Run ${this.commandLine(`connect ${result.binding.server} --name ${result.binding.name}`)} to fix it.`);
       }
     }
     const summary = `${this.#store.backend}, ${stored.length} key${stored.length === 1 ? '' : 's'}, ${record.bindings.length} connected entr${record.bindings.length === 1 ? 'y' : 'ies'}`;
@@ -793,10 +1523,10 @@ class ToolkitEnv {
     out.push(`imported: ${toWrite.size} name${toWrite.size === 1 ? '' : 's'}${toWrite.size ? ` (${[...toWrite.keys()].sort().join(', ')})` : ''}`);
     if (already.length) out.push(`already in the store with the same value: ${already.sort().join(', ')}`);
     if (differs.length) out.push(`kept the store's value (it differs from the file): ${differs.sort().join(', ')}`);
-    if (notRule.length) out.push(`not imported, line${notRule.length === 1 ? '' : 's'} ${notRule.join(', ')}: the text before = is not a valid key name (names look like PROVIDER_SOLUTION_PURPOSE; check ${notRule.length === 1 ? 'it' : 'them'} in Notepad)`);
+    if (notRule.length) out.push(`not imported, line${notRule.length === 1 ? '' : 's'} ${notRule.join(', ')}: the text before = is not a valid key name (names look like PROVIDER_SOLUTION_PURPOSE; check ${notRule.length === 1 ? 'it' : 'them'} in your editor)`);
     if (empty.length) out.push(`not imported, empty value: ${empty.sort().join(', ')}`);
     if (tooLong.length) out.push(`not imported, value too long (max ${MAX_VALUE_BYTES} bytes): ${tooLong.sort().join(', ')}`);
-    if (skipped.length) out.push(`skipped lines: ${skipped.join(', ')} (not NAME=value; check them in Notepad before retiring the file)`);
+    if (skipped.length) out.push(`skipped lines: ${skipped.join(', ')} (not NAME=value; check them in your editor before retiring the file)`);
     out.push(...this.#adoptLayout(text));
     out.push(`${this.#paths.show(file)} was not changed.`);
     return { code: 0, out, err: [] };
@@ -827,14 +1557,14 @@ class ToolkitEnv {
     const skipped = [...parsed.skipped, ...parsed.entries.filter((entry) => nameProblem(entry.name)).map((entry) => entry.line)].sort((a, b) => a - b);
     const stored = this.#store.readAll(entries.map((entry) => entry.name));
     const notStored = entries.filter((entry) => stored.get(entry.name) !== entry.value).map((entry) => entry.name);
-    if (notStored.length) throw new EnvError(`Not retired. These keys in the file are not in the store with the same value: ${[...new Set(notStored)].sort().join(', ')}. Run toolkit env import-codex-env, or add them with toolkit env edit.`);
+    if (notStored.length) throw new EnvError(`Not retired. These keys in the file are not in the store with the same value: ${[...new Set(notStored)].sort().join(', ')}. Run ${this.commandLine('import-codex-env')}, or add them with ${this.commandLine('edit')}.`);
     const codex = this.#feeder(HARNESSES.CODEX);
     const references = codex ? codex.environmentReferences() : [];
     if (references.length) {
-      throw new EnvError(`Not retired. Codex still reads keys from its environment for: ${references.map((entry) => `${entry.server} (${entry.name})`).join(', ')}. Connect them first with toolkit env connect SERVER --name NAME.`);
+      throw new EnvError(`Not retired. Codex still reads keys from its environment for: ${references.map((entry) => `${entry.server} (${entry.name})`).join(', ')}. Connect them first with ${this.commandLine('connect SERVER --name NAME')}.`);
     }
     const note = skipped.length ? ` Lines ${skipped.join(', ')} are not NAME=value with a valid key name and were not imported; check them first.` : '';
-    const answer = String(await this.#ask(`Move ${this.#paths.show(file)} into a private backup folder?${note} Type yes to go ahead: `) || '').trim().toLowerCase();
+    const answer = String(await this.#ask(`Move ${this.#paths.show(file)} into a private backup folder?${note}`, 'move it') || '').trim().toLowerCase();
     if (answer !== 'yes' && answer !== 'y') return { code: 0, out: ['Nothing was changed.'], err: [] };
     const text = fs.readFileSync(file, 'utf8');
     const layoutLines = this.#adoptLayout(text);
@@ -874,10 +1604,11 @@ function dumpsEnvironment(command, args) {
 const USAGE = [
   'toolkit env keeps your API keys and tokens in this computer\'s credential store.',
   '  status                       list keys and which apps use them (values are never shown)',
-  '  edit                         open your keys in Notepad (or your default editor)',
-  '  apply                        save the edit, then delete the edit file',
+  '  edit                         open your keys as NAME=value lines in your .env editor; every save is applied,',
+  '                               and deleting a line removes that key (the only way to remove one)',
+  '  apply                        finish the edit: apply the last save, then delete the edit file',
   '  set NAME                     save one value from a hidden prompt',
-  '  remove NAME                  remove one key (asks first)',
+  '  show NAME [--copy]           show one value, or copy it, in a PowerShell window you opened yourself',
   '  connect SERVER --name NAME   connect an MCP entry in Claude Code and Codex to a key',
   '  revoke --feeders             put connected MCP entries back as they were',
   '  run --names A,B -- PROGRAM   run a program with only those keys in its environment',
@@ -902,9 +1633,9 @@ function takeFlag(args, flag) {
   return true;
 }
 
-function noExtra(args) {
+function noExtra(args, env) {
   // The extra text is not repeated: it may be a value typed in the wrong place.
-  if (args.length) throw new EnvError(`There ${args.length === 1 ? 'is 1 argument' : `are ${args.length} arguments`} too many. Never type a value on the command line; run toolkit env for help.`);
+  if (args.length) throw new EnvError(`There ${args.length === 1 ? 'is 1 argument' : `are ${args.length} arguments`} too many. Never type a value on the command line; run ${env.commandLine('help')} for help.`);
 }
 
 // Parses arguments and maps every failure to a plain message with a reference. No other work.
@@ -929,24 +1660,25 @@ class ToolkitEnvCli {
     try {
       const env = typeof this.#env === 'function' ? this.#env() : this.#env;
       switch (command) {
-        case 'status': noExtra(args); return this.#print(env.status());
-        case 'edit': { const launch = !takeFlag(args, '--no-open'); noExtra(args); return this.#print(await env.edit({ launch })); }
-        case 'apply': noExtra(args); return this.#print(env.apply());
-        case 'set': { const [name, ...extra] = args; noExtra(extra); return this.#print(await env.set(name)); }
-        case 'remove': { const [name, ...extra] = args; noExtra(extra); return this.#print(await env.remove(name)); }
+        case 'status': noExtra(args, env); return this.#print(env.status());
+        case 'edit': { const launch = !takeFlag(args, '--no-open'); noExtra(args, env); return this.#print(await env.edit({ launch })); }
+        case 'apply': noExtra(args, env); return this.#print(await env.apply());
+        case 'watch': { const [file, ...extra] = args; noExtra(extra, env); return await env.watch(file); }
+        case 'set': { const [name, ...extra] = args; noExtra(extra, env); return this.#print(await env.set(name)); }
+        case 'show': { const copy = takeFlag(args, '--copy'); const [name, ...extra] = args; noExtra(extra, env); return this.#print(await env.show(name, { copy })); }
         case 'header': {
           const header = takeOption(args, '--header') || 'Authorization';
           const scheme = takeOption(args, '--scheme') || 'Bearer';
-          const [name, ...extra] = args; noExtra(extra);
+          const [name, ...extra] = args; noExtra(extra, env);
           this.#stdout.write(env.header(name, { header, scheme }));
           return 0;
         }
         case 'run': {
           const split = args.indexOf('--');
-          if (split === -1) throw new EnvError('Usage: toolkit env run --names A,B -- PROGRAM [ARGS]');
+          if (split === -1) throw new EnvError(`Usage: ${env.commandLine('run --names A,B -- PROGRAM [ARGS]')}`);
           const before = args.slice(0, split);
           const names = String(takeOption(before, '--names') || '').split(',').map((name) => name.trim()).filter(Boolean);
-          noExtra(before);
+          noExtra(before, env);
           const [program, ...programArgs] = args.slice(split + 1);
           return await env.run(names, program, programArgs);
         }
@@ -955,19 +1687,19 @@ class ToolkitEnvCli {
           const harness = takeOption(args, '--harness') || '';
           const header = takeOption(args, '--header') || 'Authorization';
           const scheme = takeOption(args, '--scheme') || 'Bearer';
-          const [server, ...extra] = args; noExtra(extra);
+          const [server, ...extra] = args; noExtra(extra, env);
           return this.#print(await env.connect(server, { name, harness, header, scheme }));
         }
         case 'revoke': {
-          if (!takeFlag(args, '--feeders')) throw new EnvError('Usage: toolkit env revoke --feeders [--server NAME]');
+          if (!takeFlag(args, '--feeders')) throw new EnvError(`Usage: ${env.commandLine('revoke --feeders [--server NAME]')}`);
           const server = takeOption(args, '--server') || '';
-          noExtra(args);
+          noExtra(args, env);
           return this.#print(await env.revoke({ server }));
         }
-        case 'import-codex-env': noExtra(args); return this.#print(env.importCodexEnv());
-        case 'retire-codex-env': noExtra(args); return this.#print(await env.retireCodexEnv());
+        case 'import-codex-env': noExtra(args, env); return this.#print(env.importCodexEnv());
+        case 'retire-codex-env': noExtra(args, env); return this.#print(await env.retireCodexEnv());
         case undefined: case 'help': case '--help': this.#stdout.write(`${USAGE.join('\n')}\n`); return 0;
-        default: throw new EnvError('That is not a toolkit env command. Run toolkit env for help.');
+        default: throw new EnvError(`That is not a toolkit env command. Run ${env.commandLine('help')} for help.`);
       }
     } catch (error) {
       const reference = supportReference();
@@ -980,45 +1712,61 @@ class ToolkitEnvCli {
   }
 }
 
-// Reads one line; on a terminal the typed text is hidden (for values).
-function terminalReader(hidden) {
-  return (question) => new Promise((resolve) => {
+// The secret value (hidden): real input, so it stays typed. From a pipe it reads the whole input.
+function hiddenReader(question) {
+  return new Promise((resolve) => {
     if (!process.stdin.isTTY) {
       const chunks = [];
       process.stdin.on('data', (chunk) => chunks.push(chunk));
-      process.stdin.on('end', () => {
-        const text = Buffer.concat(chunks).toString('utf8');
-        resolve(hidden ? text.replace(/\r?\n$/, '') : text.split(/\r?\n/)[0]);
-      });
-      if (!hidden) process.stderr.write(question);
+      process.stdin.on('end', () => resolve(Buffer.concat(chunks).toString('utf8').replace(/\r?\n$/, '')));
       return;
     }
     const rl = readline.createInterface({ input: process.stdin, output: process.stderr, terminal: true });
-    if (hidden) {
-      rl._writeToOutput = (text) => { if (text.includes(question)) process.stderr.write(question); };
-    }
+    rl._writeToOutput = (text) => { if (text.includes(question)) process.stderr.write(question); };
     rl.question(question, (answer) => {
       rl.close();
-      if (hidden) process.stderr.write('\n');
+      process.stderr.write('\n');
       resolve(answer);
     });
   });
 }
 
+// A yes or no: the first line of a pipe (the agent passes on the owner's chat answer), or a fresh
+// Enter in the owner's own terminal (owner-terminal.cjs), which reads as "yes".
+function confirmReader(question, effect) {
+  if (process.stdin.isTTY) {
+    process.stderr.write(`${ownerTerminal.say(question, { stream: process.stderr })}\n`);
+    return ownerTerminal.pressEnter(effect).then((yes) => (yes ? 'yes' : ''));
+  }
+  return new Promise((resolve) => {
+    const chunks = [];
+    process.stdin.on('data', (chunk) => chunks.push(chunk));
+    process.stdin.on('end', () => resolve(Buffer.concat(chunks).toString('utf8').split(/\r?\n/)[0]));
+    process.stderr.write(`${question} (yes or no): `);
+  });
+}
+
+// A fresh Enter in a terminal only; it never reads a pipe.
+function terminalEnter(effect) {
+  if (!process.stdin.isTTY) return Promise.reject(new EnvError('show needs a terminal you type into; it does not read from a pipe or print into a file.'));
+  return ownerTerminal.pressEnter(effect);
+}
+
 if (require.main === module) {
-  const cli = new ToolkitEnvCli({ env: () => ToolkitEnv.forUser({ ask: terminalReader(false), askHidden: terminalReader(true) }) });
+  const cli = new ToolkitEnvCli({ env: () => ToolkitEnv.forUser({ ask: confirmReader, askHidden: hiddenReader, askTerminal: terminalEnter }) });
   cli.main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
 }
 
 module.exports = Object.freeze({
+  AGENT_MARKERS,
   EnvEditSession,
   EnvError,
   EnvManifest,
   EnvPaths,
   ToolkitEnv,
   ToolkitEnvCli,
+  copyToClipboard,
   dumpsEnvironment,
-  editorCommand,
   ensurePrivateDirectory,
   parseDotEnv,
 });

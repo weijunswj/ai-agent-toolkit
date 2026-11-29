@@ -249,6 +249,8 @@ function filenamePathSpans(source) {
   const tokenPattern = /[^\s`"'<>()[\]{}]+/gu;
   for (const match of source.matchAll(tokenPattern)) {
     let token = match[0];
+    // A path needs a slash, a dot or a scheme colon; most tokens are plain words and stop here.
+    if (!/[\\/.:]/.test(token)) continue;
     let trimLeft = 0;
     while (/^[,;:!?]/.test(token)) {
       token = token.slice(1);
@@ -268,15 +270,31 @@ function overlaps(span, spans) {
   return spans.some((candidate) => span.start < candidate.end && span.end > candidate.start);
 }
 
+// Blanks every character inside the spans except line breaks, in one pass over the spans in order.
 function maskSpans(source, spans) {
-  const chars = source.split('');
-  for (const span of spans) {
-    for (let index = span.start; index < span.end; index += 1) if (chars[index] !== '\n') chars[index] = ' ';
+  const ordered = [...spans].sort((left, right) => left.start - right.start);
+  let out = '';
+  let cursor = 0;
+  for (const span of ordered) {
+    const start = Math.max(span.start, cursor);
+    const end = Math.min(span.end, source.length);
+    if (end <= start) continue;
+    out += source.slice(cursor, start) + source.slice(start, end).replace(/[^\n]/g, ' ');
+    cursor = end;
   }
-  return chars.join('');
+  return out + source.slice(cursor);
 }
 
+// Every checked text tests the same aliases, so each alias's pattern is built once per process.
+const matcherPatterns = new Map();
+
 function matcherPattern(alias, matcherKind) {
+  const key = `${matcherKind}\u0000${alias}`;
+  if (!matcherPatterns.has(key)) matcherPatterns.set(key, buildMatcherPattern(alias, matcherKind));
+  return matcherPatterns.get(key);
+}
+
+function buildMatcherPattern(alias, matcherKind) {
   if (matcherKind === 'normalized-phrase') {
     const parts = normalizedAlias(alias, matcherKind).split(' ').map(escapeRegex);
     return new RegExp(`(?<![\\p{L}\\p{N}_])${parts.join('[\\s_-]+')}(?![\\p{L}\\p{N}_])`, 'giu');
@@ -384,6 +402,27 @@ function activeTopologyFinding(text, rel = '') {
   return activeTopologyFindings(text, rel)[0] || null;
 }
 
+// The text of a one-line YAML value: a double-quoted value loses its quotes and has its escapes read,
+// a single-quoted one loses its quotes and turns '' into ', and any other value stays as written. The
+// strict skill-YAML check in validate-toolkit.cjs refuses anything this does not read the same way as
+// a real YAML parser.
+const YAML_ESCAPES = Object.freeze({ 0: '\0', a: '\x07', b: '\b', t: '\t', '\t': '\t', n: '\n', v: '\v', f: '\f', r: '\r', e: '\x1b', ' ': ' ', '"': '"', '\\': '\\', N: '\x85', _: '\xa0', L: '\u2028', P: '\u2029' });
+
+function yamlScalarText(value) {
+  const text = String(value);
+  if (text.length >= 2 && text.startsWith("'") && text.endsWith("'")) return text.slice(1, -1).replace(/''/g, "'");
+  if (text.length >= 2 && text.startsWith('"') && text.endsWith('"')) {
+    return text.slice(1, -1).replace(/\\(x[0-9A-Fa-f]{2}|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|[\s\S])/g, (escape, code) => {
+      if (code.length > 1) {
+        const point = parseInt(code.slice(1), 16);
+        return point <= 0x10ffff ? String.fromCodePoint(point) : escape;
+      }
+      return Object.hasOwn(YAML_ESCAPES, code) ? YAML_ESCAPES[code] : escape;
+    });
+  }
+  return text;
+}
+
 function parseFrontMatter(text) {
   if (!text.startsWith('---\n')) return null;
   const end = text.indexOf('\n---', 4);
@@ -391,7 +430,7 @@ function parseFrontMatter(text) {
   const result = {};
   for (const line of text.slice(4, end).trim().split('\n')) {
     const match = line.match(/^([A-Za-z0-9_-]+):\s*(.*)$/);
-    if (match) result[match[1]] = match[2].trim();
+    if (match) result[match[1]] = yamlScalarText(match[2].trim());
   }
   return result;
 }
@@ -548,5 +587,6 @@ module.exports = {
   snapshot,
   validateTopologyScopePolicy,
   validTopologyScopePolicy,
-  validate
+  validate,
+  yamlScalarText
 };

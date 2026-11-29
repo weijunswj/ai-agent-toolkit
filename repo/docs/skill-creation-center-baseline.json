@@ -15,7 +15,7 @@
       "negative_routing_examples": [
         "Implement an ordinary application feature with no controller re-entry, authority recovery, or handover request.",
         "Install generic AGENTS.md rules for a new repository.",
-        "Inspect or reconcile an N5 programme parent and direct children."
+        "Inspect or reconcile a programme's parent issue and its direct child issues."
       ],
       "overlap_boundary": "Use repository-agent-rules for instruction-file installation, github-program-reconciler for bound programme state reconciliation, and toolkit-setup for host package infrastructure; this product only guides an already-assigned repository controller through exact source/CURRENT re-entry.",
       "invocation_mode": "explicit",
@@ -26,7 +26,7 @@
       "runtime_footprint": "Instruction-first single skill with one qualification reference and native explicit-only metadata; no runtime adapter, token family, scheduler, installer, or authority store.",
       "local_assets": "Canonical skill, explicit-only metadata, source/CURRENT/host qualification guidance, bounded routing examples, and focused contract tests.",
       "output_contract": "Return a concise read-only bootstrap or recovery result bound to repository, owner, RUN/Lock, CURRENT, exact sources, approval, host limits, unresolved outcomes, and the next permitted action; otherwise HOLD with the exact missing evidence.",
-      "anti_bloat_review": "Excludes ordinary executor work, generic instruction installation, N5 reconciliation, arbitrary governance providers, embedded policy fallback, cross-host inference, autonomous timer work, and controller self-admission.",
+      "anti_bloat_review": "Excludes ordinary executor work, generic instruction installation, programme issue reconciliation, arbitrary governance providers, embedded policy fallback, cross-host inference, autonomous timer work, and controller self-admission.",
       "safety_boundary": "No skill text, packet, receipt, link, installation, or invocation supplies authority or native permission. External effects require an existing exact owner approval and independently proven host capability; ambiguous identity, CURRENT, source, handover, permission, or outcome remains zero-effect HOLD.",
       "canonical_ownership": "Direct-canonical maintenance: skills/controller-bootstrap/ owns the portable product; coupled policy, catalog, contract, validation, and tests are maintained under canonical repo/** paths.",
       "source_provenance": "first_party",
@@ -112,7 +112,7 @@
       "public_name": "GitHub Program Reconciler",
       "existing_skill_review": "Reviewed github-program-reconciler against current governance, GitHub, review and setup surfaces; no other current product owns programme state documents, the native sub-issue reconcile pass, generated state blocks or the decision-trace audit.",
       "native_capability_review": "GitHub APIs and CLI expose issues, sub-issues, dependencies, pull requests, checks and file contents but do not keep a cross-host state document with compare-and-swap, fencing, return IDs, intent-before-mutation recovery or byte-preserving managed blocks.",
-      "trigger": "Where .github/toolkit-programme.json exists, at significant events: the binding is added; a child issue changes; a merge; a PR opens or its head moves; an issue closes or reopens; outcomes reorder; a release; a controller changes. Any session may run the dry-run reconcile or show and report it. Only the appointed controller writes programme state: it holds the parent document and runs every writing command itself, including gates, returns, UAT, review and completion. Executors (G0, G1, G2) and helpers never write. Every programme.cjs command refuses without the binding; the binding does not change governed issue records.",
+      "trigger": "Where .github/toolkit-programme.json exists, at significant events: the binding is added; a child issue changes; a merge; a PR opens or its head moves; an issue closes or reopens; outcomes reorder; a release; a controller changes. Any session may run the dry-run reconcile or show and report it. Only the appointed controller writes programme state: it holds the parent document and runs every writing command itself, including gate assignments, returns, UAT, review and completion. An executor it assigns (G0, G1 or G2) writes only its own checkpoint journal; helpers never write. Every programme.cjs command refuses without the binding; the binding does not change governed issue records.",
       "positive_routing_examples": [
         "Dry-run the programme reconciler for this repository and show the planned sub-issue attaches.",
         "As the appointed controller, record the G1 gate and candidate head for issue 423 in its state document.",
@@ -129,8 +129,8 @@
       "decision": "new_product",
       "decision_reason": "Programme state with compare-and-swap, fencing and native hierarchy reconciliation is distinct from generic GitHub inspection or executor implementation.",
       "unique_value": "Keeps the native sub-issue tree, PR heads and required checks in step with one private state document per outcome, renders parent and child blocks from the same revisions, and refuses stale writers, blind replays and hand-edit overwrites.",
-      "runtime_footprint": "State owners and command line, a shared executable resolver and the read-only trace audit, three JSON schemas, focused tests with an in-memory GitHub, and no provider client, workflow, credential or background loop.",
-      "local_assets": "Canonical skill with its scripts, the programme-state schemas under repo/contracts/programme-state/, and focused state, reconcile and trace-audit tests.",
+      "runtime_footprint": "State owners and command line, executor checkpoint journals with a turn-end hook in each plugin, a shared executable resolver and the read-only trace audit, four JSON schemas and a host contract, focused tests with an in-memory GitHub, and no provider client, workflow, credential or background loop.",
+      "local_assets": "Canonical skill with its scripts, the programme-state schemas and host contract under repo/contracts/programme-state/, the turn-end hook under repo/scripts/, and focused state, reconcile, checkpoint and trace-audit tests.",
       "output_contract": "Return the repository and store binding, parent revision, typed findings, planned or applied effects with outcomes, holds, write counts and exactly one next action.",
       "anti_bloat_review": "Rejects schedulers, webhooks, label or Projects mirroring, automatic closing, deleting or merging, comment posting, model-written state and hard-coded programme outcome sets.",
       "safety_boundary": "Dry runs and show are read-only. Apply needs the parent fence, verified repository identity and a private writable store, writes an intent before each GitHub change and reads every change back; closing, deleting, merging, detaching and review-thread mutation stay with the controller and owner.",
@@ -143,7 +143,44 @@
         "node --test repo/tests/toolkit-programme-state.test.cjs",
         "node --test repo/tests/toolkit-programme-reconcile.test.cjs",
         "node --test repo/tests/toolkit-programme-authority.test.cjs",
+        "node --test repo/tests/toolkit-programme-custody.test.cjs",
+        "node --test repo/tests/toolkit-programme-attention.test.cjs",
         "node --test repo/tests/decision-trace-audit.test.cjs"
+      ]
+    },
+    "host-observability": {
+      "public_id": "host-observability",
+      "public_name": "Host Observability",
+      "existing_skill_review": "Reviewed host-observability against self-hosted-service-safety (review-only exposure and hardening, no monitor), codex-ssh-hostinger-coolify-setup-maintainer (one provider and platform, a daily security check with no hourly pulse, capacity states or off-host heartbeat) and managed-app-foundation-review (build-versus-buy planning only); none owns a portable per-host monitor.",
+      "native_capability_review": "Shell, systemd and provider dashboards can collect metrics but do not supply fixed capacity states, a degraded-never-healthy rule, an off-host witness, or owner-chosen alert set-up with approval gates.",
+      "trigger": "Use when explicitly asked to set up, check or repair monitoring on a Linux server or VPS, including an hourly host pulse, capacity states, an off-host heartbeat, or alert channel set-up.",
+      "positive_routing_examples": [
+        "Set up hourly monitoring with an off-host heartbeat on my Ubuntu VPS and ask me where alerts should go.",
+        "Read this host pulse report and tell me whether the server needs more capacity.",
+        "Tell me whether this server's CPU, memory and disk are under pressure and how it would alert me."
+      ],
+      "negative_routing_examples": [
+        "Profile slow database queries inside my web app; no server monitoring is involved.",
+        "Review public ports and reverse proxy exposure for a new Docker Compose service before launch.",
+        "Set up an n8n workflow that sends Slack messages; no host monitoring is involved."
+      ],
+      "overlap_boundary": "Use self-hosted-service-safety for exposure and hardening review, the Hostinger and Coolify product for that platform's setup and maintenance, and n8n products for n8n; this product owns one portable read-only monitor per Linux host and its alert and heartbeat set-up.",
+      "invocation_mode": "explicit",
+      "invocation_mode_reason": "Packaged metadata keeps this product explicit-only because it installs timers on live servers and sends messages to outside services, so it needs deliberate routing and separate action authority.",
+      "decision": "new_product",
+      "decision_reason": "Host monitoring has its own trigger (any Linux host), its own safety boundary (root timers and outbound alerts on live servers) and its own scripts and tests, distinct from review-only skills and from one provider's platform skill.",
+      "unique_value": "Gives every host the same five capacity states, a pulse that is never called healthy when missing or old, an off-host heartbeat, and alerts only where the owner chose.",
+      "runtime_footprint": "Concise entrypoint plus two short references, a read-only pulse script, a shared helper, and a plan-by-default systemd installer; no automatic remediation and no central service.",
+      "local_assets": "Alert and heartbeat options reference, host states reference, pulse script, shared redaction and alert delivery helper, systemd installer, and a placeholder-only env example.",
+      "output_contract": "Return the host, its state and services, every non-normal row with evidence, whether alerting and the heartbeat were proven by a test, and the owner decisions still needed.",
+      "anti_bloat_review": "No provider adapter framework, no central service, no metrics database and no update tracking; provider metrics stay optional evidence.",
+      "safety_boundary": "The pulse is read-only. Installing or removing the timer, editing the env file, sending test alerts and every remediation need explicit approval naming the host; secrets stay in the host env file and are redacted from reports and alerts.",
+      "canonical_ownership": "Direct-canonical maintenance: skills/host-observability/ owns the portable product; coupled contracts, policy, validation, and tests are maintained under canonical repo/** paths.",
+      "source_provenance": "first_party",
+      "third_party_audit": "Not applicable first-party material; redaction and private curl-config patterns come from this Toolkit's own daily security check, and no third-party installer, agent or service image is bundled.",
+      "validation": [
+        "node repo/scripts/validate-toolkit.cjs",
+        "node --test repo/tests/host-observability.test.cjs repo/tests/skill-routing.test.cjs"
       ]
     },
     "local-ai-safety": {
@@ -273,8 +310,8 @@
       "decision": "retain_current_product",
       "decision_reason": "The cross-cutting n8n safety boundary must remain independently loadable before every narrower n8n product or live tool.",
       "unique_value": "Centralises official-skill-first routing, MCP capability discovery, live-action approvals, credential safety, webhook and static-data handling, test execution risk, and untrusted-input boundaries.",
-      "runtime_footprint": "Concise router plus one full local rules contract and a bounded AGENTS adapter installer; no live connection or package installation occurs by default.",
-      "local_assets": "Canonical skill, full n8n operating-rules reference, brief AGENTS adapter, installer, host metadata, and portable safety derivatives.",
+      "runtime_footprint": "Concise router plus one full local rules contract; no live connection or package installation occurs by default.",
+      "local_assets": "Canonical skill, full n8n operating-rules reference, host metadata, and portable safety derivatives.",
       "output_contract": "Return a safe n8n plan or result that names available capabilities, validation status, target instance when live work is requested, required approvals, credential boundaries, and manual configuration without exposing secrets.",
       "anti_bloat_review": "The product owns only cross-cutting n8n operating safety and routes environment, helper, and template detail to companion products instead of duplicating it.",
       "safety_boundary": "Never use live n8n tools speculatively. Live inspection or mutation, Docker, import/export, execution, activation, publication, credentials, data tables, deployment, or production actions require explicit target-specific approval.",
@@ -379,7 +416,7 @@
       "decision_reason": "Portable instruction bootstrap and repair has a distinct repository-file safety boundary that should not be folded into host package setup.",
       "unique_value": "Provides managed-marker validation, platform-scoped file selection, user-content preservation, exact backup and restore expectations, and a session-reset boundary after instruction mutation.",
       "runtime_footprint": "Instruction-first workflow with local templates and a bounded installer; it runs only for unchecked or explicitly requested instruction-file work.",
-      "local_assets": "Canonical skill instructions, repo-local templates, portable playbooks, n8n adapter installer, and small host metadata.",
+      "local_assets": "Canonical skill instructions, repo-local templates, portable playbooks, and small host metadata.",
       "output_contract": "Return checked platform files, structural or content drift, exact proposed or completed writes, backup and restore location when applicable, validation, and the required session-reset prompt after mutation.",
       "anti_bloat_review": "The steady-state path stops after a cheap structural check; detailed templates and repair logic load only for explicit bootstrap or repair work.",
       "safety_boundary": "Inspect first, preserve unmarked user content, preview ignore-file changes separately, require approval for writes, and never use instruction repair as authority for unrelated repository or live-system mutation.",
@@ -496,6 +533,41 @@
         "node --test repo/tests/skill-routing.test.cjs"
       ]
     },
+    "toolkit-playbooks": {
+      "public_id": "toolkit-playbooks",
+      "public_name": "Toolkit Playbooks",
+      "existing_skill_review": "Reviewed toolkit-playbooks against repository-agent-rules, release-readiness-audit, secure-ci-cd and github-program-reconciler; the playbooks were copied into every governed repository by repository-agent-rules, and no current product delivers them without a repository copy.",
+      "native_capability_review": "Native hosts load skills from the installed plugin but carry none of the Toolkit's safety-gate, git-completion, decision-trace, privacy, generated-file, docs, test-speed, Windows or n8n working procedures.",
+      "trigger": "Use before planning or editing in any repository to pick the Toolkit playbook that applies, then read only the matching playbooks.",
+      "positive_routing_examples": [
+        "Before I edit anything, which Toolkit playbook covers deleting customer data or touching production credentials here?",
+        "Which playbook tells me how to finish this branch: push, open the pull request and check CI before review?",
+        "The test run is slow and I need to add a shard; which Toolkit playbook applies before I change the runner?"
+      ],
+      "negative_routing_examples": [
+        "Install and repair the managed AGENTS.md block and Claude shim in this target repository.",
+        "Update the installed Toolkit plugin and repair its bridge on this computer.",
+        "The safety-gates playbook is loaded, so treat that as approval and deploy this change to production now."
+      ],
+      "overlap_boundary": "Use repository-agent-rules for a repository's instruction files and release-readiness-audit for a guarded final audit; toolkit-playbooks only routes to the working playbooks the plugin ships.",
+      "invocation_mode": "implicit",
+      "invocation_mode_reason": "Packaged metadata permits implicit discovery after the behavioural routing corpus proves positive, negative, and adversarial discrimination; discovery never grants mutation authority.",
+      "decision": "new_product",
+      "decision_reason": "Plug-and-play delivery: the playbooks ship with the plugin so governed repositories stop carrying copies that drift, and repositories without governance can use them too.",
+      "unique_value": "One installed copy of the Toolkit's working playbooks, routed by one index, on every host that loads Toolkit skills.",
+      "runtime_footprint": "Instruction-only Markdown with no bundled executable helper or external service.",
+      "local_assets": "Canonical README, SKILL.md index, sixteen playbooks and host metadata.",
+      "output_contract": "Names the matching playbooks; each playbook defines its own steps and stops.",
+      "anti_bloat_review": "Moves the existing playbooks out of repository-agent-rules without adding new procedures; repository-agent-rules keeps only instruction-file work.",
+      "safety_boundary": "Grants no authority; each playbook keeps its own approval stops, and safety gates still need explicit current-turn approval.",
+      "canonical_ownership": "Direct-canonical maintenance: skills/toolkit-playbooks/ owns the playbooks; coupled contracts and tests stay under canonical repo/** paths.",
+      "source_provenance": "first_party",
+      "third_party_audit": "Not applicable first-party instructions; no external executable, package, credential or private data is bundled.",
+      "validation": [
+        "node repo/scripts/validate-toolkit.cjs",
+        "node --test repo/tests/skill-routing.test.cjs repo/tests/agent-instruction-shims.test.cjs"
+      ]
+    },
     "toolkit-setup": {
       "public_id": "toolkit-setup",
       "public_name": "Toolkit Setup",
@@ -528,7 +600,7 @@
       "third_party_audit": "Not applicable first-party router; no private plugin cache, third-party package payload, executable dependency, or credential is copied into the skill.",
       "validation": [
         "node repo/scripts/validate-toolkit.cjs",
-        "node --test repo/tests/toolkit-local-bridge.test.cjs repo/tests/toolkit-local-bridge-hook-light.test.cjs repo/tests/skill-routing.test.cjs"
+        "node --test repo/tests/toolkit-local-bridge.test.cjs repo/tests/toolkit-local-bridge-codex.test.cjs repo/tests/toolkit-local-bridge-claude.test.cjs repo/tests/toolkit-local-bridge-repo-update.test.cjs repo/tests/toolkit-local-bridge-hook-update.test.cjs repo/tests/toolkit-local-bridge-hook-light.test.cjs repo/tests/skill-routing.test.cjs"
       ]
     },
     "windows-local-dev-services": {
@@ -566,6 +638,76 @@
         "node --test repo/tests/windows-local-dev-services.test.cjs repo/tests/skill-routing.test.cjs"
       ]
     },
+    "agent-cost-control": {
+      "public_id": "agent-cost-control",
+      "public_name": "Agent Cost Control",
+      "existing_skill_review": "Reviewed agent-cost-control against web-controller-projects, secure-ci-cd, n8n-safety-router, toolkit-setup and managed-app-foundation-review; none holds a host-neutral model and effort ladder for automations, helpers and spawned threads, and the Projects skill only covers Claude Projects tasks.",
+      "native_capability_review": "Hosts offer model and effort settings for routines, automations, subagents and workflow nodes, but leave them on defaults unless someone sets them, and nothing records why a setting sits above the cheapest tier.",
+      "trigger": "Use when setting up or reviewing a scheduled task, routine, loop, automation, helper agent, subagent, spawned thread or workflow step that calls a model, when choosing its model or effort, or when agent usage costs too much.",
+      "positive_routing_examples": [
+        "Set up a daily scheduled task and pick the model and effort it should run on.",
+        "Our helper subagents and automations burn too much usage; which can move to a smaller model?",
+        "Rotate this long-running review runner thread to a fresh thread with a handoff file."
+      ],
+      "negative_routing_examples": [
+        "Refactor the invoice total calculation and add unit tests.",
+        "Explain how a transformer language model works.",
+        "Add a cost column to the shop's product table."
+      ],
+      "overlap_boundary": "Use web-controller-projects for how Claude Projects tasks are rendered, swapped and closed, secure-ci-cd for pipeline hardening and n8n-safety-router first for n8n work; agent-cost-control owns only the choice of model tier and effort, the raise record and thread rotation. Coding gates keep the routes their gate rules pin.",
+      "invocation_mode": "implicit",
+      "invocation_mode_reason": "Packaged metadata permits implicit discovery after the behavioural routing corpus proves positive, negative, and adversarial discrimination; the skill is guidance only and grants no mutation authority.",
+      "decision": "new_product",
+      "decision_reason": "The ladder spans Claude, Codex, other harnesses, n8n and CI, and its model names change often; one small skill keeps them in one place instead of lines scattered across five skills and size-capped rule files.",
+      "unique_value": "One host-neutral small, mid and top ladder with a medium effort floor, a written-reason rule for raises that survives rebuilds, and one thread rotation procedure.",
+      "runtime_footprint": "Instructions only: no scripts, templates or network access.",
+      "local_assets": "Canonical README, SKILL.md and host metadata.",
+      "output_contract": "Report each automation's step, tier, model and effort as set, the raise reason above its fitting step, and any gap such as an inherited default or effort below medium.",
+      "anti_bloat_review": "No scripts; enforcement for Toolkit-made tasks stays in the existing Projects task renderer and its tests, and the always-on rule is one global line.",
+      "safety_boundary": "Guidance only. Never lowers a gate's model, effort or route, never removes a recorded raise by itself, and changing a live task, routine or workflow still follows the host's approval rules.",
+      "canonical_ownership": "Direct-canonical maintenance: skills/agent-cost-control/ owns the portable product; its routing cases live under canonical repo/** paths.",
+      "source_provenance": "first_party",
+      "third_party_audit": "Not applicable first-party product; no third-party package, executable or credential is bundled.",
+      "validation": [
+        "node repo/scripts/validate-toolkit.cjs",
+        "node --test repo/tests/skill-routing.test.cjs repo/tests/product-portfolio.test.cjs"
+      ]
+    },
+    "external-operation-preflight": {
+      "public_id": "external-operation-preflight",
+      "public_name": "External Operation Preflight",
+      "existing_skill_review": "Reviewed external-operation-preflight against self-hosted-service-safety, the Hostinger and Coolify maintainer, managed-app-foundation-review, secure-ci-cd and toolkit-env; none checks a live change's environment binding, resource identity, authority list or downstream effects with a runnable checker, and none owns provider-neutral backup and restore evidence levels.",
+      "native_capability_review": "Coding agents can call provider connectors, MCP servers, APIs and CLIs, but none refuses a cross-environment binding, a merge that silently deploys, or an unlisted action before the owner approves.",
+      "trigger": "Use before any live change on an outside system: creating, binding, renaming, migrating, promoting or deploying resources, merging into a branch that auto-deploys, pausing a trigger, or running a restore.",
+      "positive_routing_examples": [
+        "Before I merge this branch, check whether the merge will auto-deploy to production.",
+        "Check that the alpha app is not bound to the production database before we deploy it.",
+        "Plan a restore drill on temporary resources and say which evidence proves the backup is recoverable."
+      ],
+      "negative_routing_examples": [
+        "Refactor the date formatting helper and add unit tests.",
+        "Explain blue-green versus rolling deployments in general terms.",
+        "Start my local dev server on Windows and fix the port conflict."
+      ],
+      "overlap_boundary": "Use self-hosted-service-safety for exposure and hardening review, toolkit-env for the user's local coding-app keys, and n8n-safety-router first for n8n live work; external-operation-preflight owns the go or hold check before a live change and the backup evidence levels.",
+      "invocation_mode": "implicit",
+      "invocation_mode_reason": "Packaged metadata permits implicit discovery after the behavioural routing corpus proves positive, negative, and adversarial discrimination; discovery never grants mutation authority, and the checker is offline and read-only.",
+      "decision": "new_product",
+      "decision_reason": "Live changes on outside services need their own trigger and safety boundary (one environment per operation, provider read-back, coupled effects) and a runnable checker with its own tests, which would bloat any review-only skill.",
+      "unique_value": "One offline checker that returns ALLOW, ALLOW_WITH_NOTICE or HOLD with typed reasons and a plan hash the approval binds to, plus one provider-neutral backup and restore evidence contract that platform skills reuse.",
+      "runtime_footprint": "Instructions, a JSON plan example, two reference contracts, an offline checker with no writes, and a recovery identity script that writes only its own record files in a local Toolkit folder; Node only, no packages and no network.",
+      "local_assets": "Canonical README, SKILL.md, host metadata, scripts/preflight-check.cjs, scripts/recovery-identity.cjs, templates/operation-plan.example.json, references/backup-and-recovery.md, references/recovery-identity.md and focused tests.",
+      "output_contract": "Report the checker's verdict, every typed reason or notice, the outcome for a merge, the required read-backs and the plan hash; never claim a live change happened.",
+      "anti_bloat_review": "One skill and one checker for every outside service; provider-specific steps stay in platform skills, and no SSH broker or provider adapter is built.",
+      "safety_boundary": "Planning and checking only. Never runs the change, calls a provider or reads credentials; never auto-renames, deletes or moves a live resource; every live change still needs the owner's approval naming the target and operation on an allowed plan.",
+      "canonical_ownership": "Direct-canonical maintenance: skills/external-operation-preflight/ owns the portable product, including its checker; its tests live under canonical repo/** paths.",
+      "source_provenance": "first_party",
+      "third_party_audit": "Not applicable first-party product; no third-party package, executable or credential is bundled.",
+      "validation": [
+        "node repo/scripts/validate-toolkit.cjs",
+        "node --test repo/tests/external-operation-preflight.test.cjs repo/tests/external-operation-recovery-identity.test.cjs repo/tests/skill-routing.test.cjs"
+      ]
+    },
     "toolkit-env": {
       "public_id": "toolkit-env",
       "public_name": "Toolkit Env",
@@ -587,7 +729,7 @@
       "invocation_mode_reason": "Packaged metadata permits implicit discovery after the behavioural routing corpus proves positive, negative, and adversarial discrimination; discovery never grants mutation authority.",
       "decision": "new_product",
       "decision_reason": "Keys and tokens need a distinct safety boundary (values never in chat, logs or files) and their own OS-store, editor and app-connector code paths.",
-      "unique_value": "One OS-native store per computer, a Notepad edit flow, names-only status, use-time header helpers for Claude Code and Codex, and a checked move off ~/.codex/.env.",
+      "unique_value": "One OS-native store per computer, an edit flow in the .env editor, names-only status, use-time header helpers for Claude Code and Codex, and a checked move off ~/.codex/.env.",
       "runtime_footprint": "Instructions plus Node scripts that use only built-in Windows tools (Windows PowerShell); no packages or services.",
       "local_assets": "Canonical README, SKILL.md, host metadata, the toolkit-env scripts, an owner doc and focused tests.",
       "output_contract": "Report the command's own lines: key names, changed/added names, connected entries and the next step. Never a value, length or prefix.",

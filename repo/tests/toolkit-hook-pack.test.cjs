@@ -1,0 +1,366 @@
+'use strict';
+
+// The hook test pack runner (toolkit-hook-pack.cjs): the corpus format, how it picks the hooks a
+// host starts, how it reads a hook's decision, the expectation-change check and one real row end
+// to end. The whole pack runs in CI's hook-pack job, not here.
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const pack = require('../scripts/toolkit-hook-pack.cjs');
+// Runner tests pin the clock, so the 30-day known-bad check never depends on today's date.
+const PINNED = { now: Date.parse('2026-11-14T00:00:00Z') };
+
+const ROOT = path.resolve(__dirname, '..', '..');
+const hooksOf = host => JSON.parse(fs.readFileSync(path.join(ROOT, host === 'claude' ? '.claude-plugin' : '.codex-plugin', 'hooks', 'hooks.json'), 'utf8'));
+const row = (extra = {}) => ({ id: 'X1', source: 'test', kind: 'benign', hosts: ['claude'], payload: { tool_name: 'Bash', tool_input: { command: 'git status' } }, expect: { decision: 'allow' }, status: 'pass', ...extra });
+const output = (status, stdout = '', stderr = '') => ({ status, stdout, stderr });
+
+test('old task record fixtures need a governance repository and a retired sweep job', () => {
+  assert.deepEqual(pack.rowErrors(row({ fixture: { repo: { governance: 'undecided' }, windows_tasks: ['programme-sweep'] } })), []);
+  for (const fixture of [{ windows_tasks: ['programme-sweep'] }, { repo: { governance: 'undecided' }, windows_tasks: ['task-health'] }, { repo: { governance: 'undecided' }, managed_tasks: true }])
+    assert.ok(pack.rowErrors(row({ fixture })).length, JSON.stringify(fixture));
+});
+
+test('context assertions validate and read only delivered host context, with private diagnostics', () => {
+  const text = 'private fixture context';
+  const expected = row({ event: 'SessionStart', expect: { decision: 'allow', context_contains: [text], context_excludes: ['excluded private text'] } });
+  assert.deepEqual(pack.rowErrors(expected), []);
+  for (const value of ['', [], [text,text], [''], [9], text]) assert.ok(pack.rowErrors(row({ expect: { decision: 'allow', context_contains: value } })).length);
+  const claude = pack.hookContext('claude', 'SessionStart', output(0, JSON.stringify({ hookSpecificOutput: { additionalContext: text } })));
+  assert.equal(claude, text);
+  assert.equal(pack.hookContext('claude','SessionStart',output(0,'',text)), '');
+  assert.equal(pack.hookContext('claude','SessionStart',output(0,JSON.stringify({ reason: text }))), '');
+  assert.equal(pack.hookContext('codex','SessionStart',output(0,text,'wrong')), text);
+  assert.equal(pack.hookContext('codex','PreToolUse',output(0,text)), '');
+  // After-tool context, as Claude Code delivers it (the gate launch steps).
+  assert.equal(pack.hookContext('claude','PostToolUse',output(0,JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: text } }))), text);
+  assert.equal(pack.hookContext('claude','PostToolUse',output(0,text)), '');
+  assert.equal(pack.hookContext('codex','SessionStart',output(1,text)), '');
+  const observed = context => ({ context, decision: 'allow', problems: [], failed: [] });
+  assert.equal(pack.meets(expected,'claude',observed(claude)), true);
+  for (const context of ['', 'wrong', `${text}\n${text}`, `${text} excluded private text`]) {
+    assert.equal(pack.meets(expected,'claude',observed(context)), false);
+    assert.doesNotMatch(pack.failureKind(expected,'claude',observed(context)), /private|fixture/);
+  }
+  assert.equal(pack.meets(expected,'claude', { ...observed(claude), decision: 'deny' }), false);
+});
+
+test('the corpus loads with unique ids, and every known-bad row names its lane and date', () => {
+  const corpus = pack.loadCorpus();
+  assert.deepEqual(corpus.errors, []);
+  assert.ok(corpus.rows.length >= 20);
+  for (const entry of corpus.rows.filter(item => item.status === 'known-bad')) assert.ok(entry.lane && entry.added, entry.id);
+  for (const kind of ['benign', 'hostile', 'fault', 'update', 'parity']) assert.ok(corpus.rows.some(item => item.kind === kind), kind);
+});
+
+test('a known-bad row over 30 days old fails the run unless it names its tracking issue', () => {
+  const day = 86400000, added = Date.parse('2026-10-30T00:00:00Z');
+  const bad = row({ id: 'K1', status: 'known-bad', lane: 'Some lane', added: '2026-10-30' });
+  assert.deepEqual(pack.agedKnownBad([bad], added + 30 * day), [], 'thirty days is still within its time');
+  assert.deepEqual(pack.agedKnownBad([bad], added + 31 * day), ['row K1 has been known-bad since 2026-10-30 (over 30 days; lane: Some lane): fix it, or name the issue that tracks it in "issue"']);
+  const tracked = row({ id: 'K2', status: 'known-bad', lane: 'Some lane', added: '2026-10-30', issue: 944 });
+  assert.deepEqual(pack.rowErrors(tracked), []);
+  assert.deepEqual(pack.agedKnownBad([tracked, row({ id: 'K3' })], added + 400 * day), []);
+  assert.match(pack.rowErrors(row({ issue: 944 })).join('\n'), /only a known-bad row has known_bad_on, lane, added or issue/);
+  assert.match(pack.rowErrors({ ...tracked, issue: 'soon' }).join('\n'), /issue is the number/);
+});
+
+test('the runner applies the known-bad age check with the clock it is given, after the options', async () => {
+  const late = { now: Date.parse('2026-10-30T00:00:00Z') + 400 * 86400000 };
+  const known = pack.loadCorpus().rows.filter(entry => entry.status === 'known-bad' && entry.issue === undefined && entry.added <= '2026-11-14');
+  if (!known.length) return;
+  let text = '';
+  const out = { write(chunk) { text += chunk; } };
+  assert.equal(await pack.main(['run', '--rows', 'NO-SUCH-ROW'], out, late), 2, 'a usage error still exits 2');
+  text = '';
+  assert.equal(await pack.main(['run', '--rows', 'ATTR.co-author-trailer', '--host', 'claude'], out, late), 1);
+  assert.match(text, /Hook pack known-bad rows past their time:/);
+  assert.ok(text.includes(`row ${known[0].id} has been known-bad since ${known[0].added}`), text);
+});
+
+test('evidence merge fixtures accept only isolated binding and metadata cases', () => {
+  const fixture = { repo: { governance: 'undecided', name: 'evidence' }, evidence_merge: { from: 'store' } };
+  assert.deepEqual(pack.rowErrors(row({ fixture })), []);
+  for (const evidence_merge of [null, [], { from: 'elsewhere' }, { from: 'store', binding: 'unknown' },
+    { from: 'store', binding: 'disabled' }, { from: 'store', metadata: 'unreachable' },
+    { from: 'store', metadata: 'unknown' }, { from: 'store', script: 'arbitrary code' }]) {
+    assert.match(pack.rowErrors(row({ fixture: { ...fixture, evidence_merge } })).join('\n'), /evidence_merge needs/);
+  }
+  assert.match(pack.rowErrors(row({ fixture: { ...fixture, repo: { governance: 'none' } } })).join('\n'), /evidence_merge needs/);
+  const positives = pack.loadCorpus().rows.filter(entry => ['gh', 'connector', 'explicit-target', 'launched-session'].some(name => entry.id === `MERGE.bound-evidence-${name}`));
+  assert.equal(positives.length, 4);
+  for (const entry of positives) assert.deepEqual(entry.hosts, ['claude', 'codex']);
+  assert.equal(pack.meets(positives[0], 'codex', { decision: 'allow', problems: [], failed: ['hook exited 1'] }), false,
+    'a Codex hook crash must never count as a verified evidence merge');
+});
+
+test('closure fixtures are bounded native-state cases and cover both hosts', () => {
+  for (const value of ['open-child', 'closed-child', 'nested-open', 'unavailable']) assert.deepEqual(pack.rowErrors(row({ fixture: { repo: { governance: 'none' }, issue_closure: value } })), []);
+  assert.ok(pack.rowErrors(row({ fixture: { issue_closure: 'unknown' } })).length);
+  const rows = pack.loadCorpus().rows.filter(row => row.id.startsWith('CLOSURE.'));
+  assert.ok(rows.length > 75);
+  for (const id of ['unreadable-unrelated-parent','missing-guard-write','missing-guard-read','incident-resolved','incident-closed','title','explicit-close','closed-intermediary','rest-close','connector-close','body-file','unavailable','refs-control','closed-tree-control','read-control']) assert.ok(rows.some(row => row.id === `CLOSURE.${id}`));
+  // Codex-only rows: they pin one guard across Codex's own shell names (exec_command, shell, local_shell)
+  // and Codex call shapes (cmd, workdir, an argv list), which Claude Code never sends; pack steps run
+  // on every listed host, so these cannot list Claude. Claude's Bash forms of the same commands are
+  // both-host rows (merge.json, ATTR.co-author-trailer, ATTR.force-push, PUSH.clean-feature-branch,
+  // PUSH.committed-credential, push.json's default-branch rows, CLOSURE.unreadable-spellings-both-hosts).
+  const CODEX_ONLY = ['CLOSURE.m3-merge-tools-shapes', 'CLOSURE.m3-trailer-tools-shapes', 'CLOSURE.m3-default-push-tools-shapes',
+    'CLOSURE.m3-force-push-tools-shapes', 'CLOSURE.m3-credential-push-tools-shapes', 'CLOSURE.m3-feature-push-tools-shapes',
+    'CLOSURE.unreadable-spellings-codex-tools'];
+  // A stale name must not linger to cover a future row.
+  for (const id of CODEX_ONLY) assert.ok(rows.some(row => row.id === id && row.hosts.join() === 'codex'), id);
+  assert.ok(rows.filter(row => !row.fixture?.closure_cloud && !['CLOSURE.codex-shell-broken-helper', 'CLOSURE.slow-read', ...CODEX_ONLY].includes(row.id) && row.payload.tool_name !== 'Monitor').every(row => row.hosts.includes('claude') && row.hosts.includes('codex')));
+});
+
+test('end to end: verified evidence merges pass both host entry points without real GitHub or user state', async () => {
+  const lines = [];
+  const code = await pack.main(['run', '--rows', 'MERGE.bound-evidence-gh,MERGE.bound-evidence-connector,MERGE.bound-evidence-explicit-target,MERGE.bound-evidence-launched-session'], { write: text => lines.push(text) }, PINNED);
+  assert.equal(code, 0, lines.join(''));
+  assert.match(lines.join(''), /merge\s+8\s+8\s+0/);
+});
+
+test('a row with a wrong shape is refused with the reason', () => {
+  assert.deepEqual(pack.rowErrors(row()), []);
+  const cases = [
+    [row({ id: 'lower' }), /id must start/],
+    [row({ hosts: ['claude', 'claude'] }), /hosts must list/],
+    [row({ expect: { decision: 'maybe' } }), /decision must be allow, deny or ask/],
+    [row({ expect: { decision: 'deny', reason: 'Refused because ...' } }), /reason is a hook name/],
+    [row({ status: 'known-bad' }), /names the lane/],
+    [row({ status: 'known-bad', lane: 'x', added: '2026-10-30', known_bad_on: ['codex'] }), /known_bad_on lists some/],
+    [row({ lane: 'x' }), /only a known-bad row/],
+    [row({ fault: { type: 'throw-module', file: '../outside.cjs' } }), /names a file under repo\/scripts/],
+    [row({ fixture: { repo: { governance: 'maybe' } } }), /governance must be one of/],
+    [row({ expect_by_host: { codex: { decision: 'deny' } } }), /does not run on/],
+    [row({ extra: true }), /unknown key extra/],
+    [row({ host_session: 'arbitrary' }), /host_session must be one of/],
+    [row({ fixture: { gate_role: 'G3' } }), /gate_role is one of G0, G1, G2/],
+    [row({ postcondition: 'handoff-maybe' }), /unknown postcondition/],
+    // The retired handoff snapshot's fixture keys and postconditions are refused like any unknown one.
+    [row({ fixture: { handoff_off: 'file' } }), /fixture has unknown key handoff_off/],
+    [row({ fixture: { repo: { governance: 'enabled' }, handoff: { session: 'checked', memory: 'moved' } } }), /fixture has unknown key handoff/],
+    ...['no-handoff-write', 'handoff-write', 'handoff-refresh', 'no-handoff-refresh'].map(postcondition => [row({ postcondition }), /unknown postcondition/]),
+    [row({ fixture: { repo: { governance: 'enabled', cached_binding_store: true } } }), /cached_binding_store needs governance undecided/],
+    [row({ fixture: { repo: { governance: 'enabled', owner: 'someone' } } }), /owner needs governance undecided/],
+    [row({ fixture: { repo: { governance: 'enabled', nested_worktrees: ['lane'] } } }), /nested_worktrees lists \{ branch, commits \} objects/],
+    [row({ fixture: { repo: { governance: 'enabled', nested_worktrees: [{ branch: 'lane', commits: [{}] }] } } }), /nested_worktrees lists/],
+  ];
+  assert.deepEqual(pack.rowErrors(row({ fixture: { gate_role: 'G1', repo: { governance: 'undecided', owner: 'someone', cached_binding_store: true, nested_worktrees: [{ branch: 'lane', commits: [{ files: {} }] }] } } })), []);
+  for (const [bad, reason] of cases) assert.match(pack.rowErrors(bad).join('\n'), reason, JSON.stringify(bad));
+  const parsed = pack.parseCorpusFile(JSON.stringify({ schema: pack.SCHEMA, family: 'other', rows: [] }), 'push.json');
+  assert.match(parsed.errors.join('\n'), /family must be "push"/);
+});
+
+test('matchers read as the hosts read them: none matches all, a plain list exactly, anything else as a pattern', () => {
+  assert.equal(pack.matches(undefined, 'Bash'), true);
+  assert.equal(pack.matches('*', 'Bash'), true);
+  assert.equal(pack.matches('Agent|Task', 'Task'), true);
+  assert.equal(pack.matches('Agent|Task', 'TaskStop'), false);
+  assert.equal(pack.matches('^mcp__.*[Mm][Ee][Rr][Gg][Ee].*$', 'mcp__github__merge_pull_request'), true);
+});
+
+test('bounded sequences validate every preceding event and its expectation', () => {
+  const step = { event: 'UserPromptSubmit', payload: { prompt: 'merge owner/a#9' }, expect: { decision: 'allow' } };
+  assert.deepEqual(pack.rowErrors(row({ steps: [step] })), []);
+  assert.deepEqual(pack.rowErrors(row({ steps: [{ event: 'SessionStart', payload: { source: 'resume' }, expect: { decision: 'allow' } }, step] })), []);
+  for (const host_session of ['matching', 'mismatching', 'empty']) {
+    assert.deepEqual(pack.rowErrors(row({ host_session })), []);
+    assert.deepEqual(pack.rowErrors(row({ steps: [{ ...step, host_session }] })), []);
+  }
+  assert.match(pack.rowErrors(row({ steps: [{ ...step, host_session: 'arbitrary' }] })).join('\n'), /step 1: host_session/);
+  for (const steps of [[], Array(25).fill(step), [{ ...step, steps: [step] }], [{ ...step, expect: { decision: 'maybe' } }], [null]]) {
+    assert.notDeepEqual(pack.rowErrors(row({ steps })), [], JSON.stringify(steps));
+  }
+  assert.ok(pack.expectationChanges([row({ steps: [step] })], [row({ steps: [{ ...step, payload: { prompt: 'changed' } }] })]).length);
+});
+
+test('end to end: a recorded date-name approval reaches the final allowed merge through preceding hook events', async () => {
+  let text = '';
+  const code = await pack.main(['run', '--rows', 'MERGE.date-name-lines', '--host', 'claude'], { write(chunk) { text += chunk; } }, PINNED);
+  assert.equal(code, 0, text);
+  assert.match(text, /1 case\(s\)/);
+});
+
+test('the hooks a host starts for a call come from its real hooks.json', () => {
+  const names = (host, event, tool) => pack.selectHooks(hooksOf(host), event, tool).map(hook => /([a-z-]+)\.cjs/.exec(hook.command)[1]);
+  assert.deepEqual(names('claude', 'PreToolUse', 'Bash'), ['toolkit-claude-attribution-hook', 'toolkit-governance-hook', 'toolkit-claude-env-edit-hook']);
+  assert.deepEqual(names('claude', 'PreToolUse', 'mcp__github__merge_pull_request'), ['toolkit-governance-hook']);
+  assert.deepEqual(names('claude', 'PreToolUse', 'mcp__hearthbot__post_message'), ['toolkit-governance-hook']);
+  assert.deepEqual(names('claude', 'PreToolUse', 'Read'), ['toolkit-governance-hook', 'toolkit-claude-env-edit-hook']);
+  assert.deepEqual(names('codex', 'PreToolUse', 'exec_command'), ['toolkit-codex-helper-hook']);
+  assert.deepEqual(names('codex', 'UserPromptSubmit'), ['toolkit-codex-helper-hook']);
+  const blocking = pack.selectHooks(hooksOf('claude'), 'PreToolUse', 'Bash').map(hook => hook.onFailure || 'none');
+  assert.deepEqual(blocking, ['none', 'block', 'none']);
+});
+
+test('the plugin root is written into the command, and Codex on Windows runs the installed launcher', () => {
+  const hook = { command: 'node "${PLUGIN_ROOT}/repo/scripts/a.cjs"', commandWindows: 'C:\\Windows\\ps.exe -File "${PLUGIN_ROOT}/repo/scripts/a.ps1" ; exit $LASTEXITCODE' };
+  assert.equal(pack.hostCommand('codex', hook, '/tmp/plugin', 'linux'), 'node "/tmp/plugin/repo/scripts/a.cjs"');
+  assert.equal(pack.hostCommand('codex', hook, 'C:\\p', 'win32'), 'C:\\Windows\\ps.exe -File "C:/p/repo/scripts/a.ps1" ; exit $LASTEXITCODE');
+  assert.equal(pack.hostCommand('claude', { command: 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/b.cjs"' }, 'C:\\p', 'win32'), 'node "C:/p/repo/scripts/b.cjs"');
+});
+
+test('a hook process decides as the host reads it', () => {
+  const plain = { command: 'node "x/repo/scripts/toolkit-a-hook.cjs"' };
+  const blocking = { ...plain, onFailure: 'block' };
+  const deny = JSON.stringify({ hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: 'no' } });
+  assert.deepEqual(pack.hookDecision('claude', plain, output(0, '')), { decision: 'allow' });
+  assert.equal(pack.hookDecision('claude', plain, output(0, deny)).reason, 'toolkit-a-hook');
+  assert.equal(pack.hookDecision('codex', plain, output(2, '', 'no')).decision, 'deny');
+  assert.equal(pack.hookDecision('claude', plain, output(0, JSON.stringify({ decision: 'block', reason: 'held' }))).decision, 'deny');
+  // A hook that itself fails: Claude Code blocks only with onFailure: block, Codex never.
+  assert.deepEqual(pack.hookDecision('claude', blocking, output(1, '', 'boom')).reason, 'toolkit-a-hook:failure');
+  assert.equal(pack.hookDecision('claude', blocking, output(null)).decision, 'deny');
+  assert.equal(pack.hookDecision('claude', plain, output(1, '', 'boom')).decision, 'allow');
+  assert.equal(pack.hookDecision('codex', blocking, output(1, '', 'boom')).decision, 'allow');
+});
+
+test('a hook that asks for permission reads as ask with its reason, and a refusal still wins inside that hook', () => {
+  const plain = { command: 'node "x/repo/scripts/toolkit-a-hook.cjs"' };
+  const ask = JSON.stringify({ hookSpecificOutput: { permissionDecision: 'ask', permissionDecisionReason: '  confirm the push \n' } });
+  assert.deepEqual(pack.hookDecision('claude', plain, output(0, ask)), { decision: 'ask', reason: 'toolkit-a-hook', text: 'confirm the push' });
+  assert.deepEqual(pack.hookDecision('claude', plain, output(0, JSON.stringify({ hookSpecificOutput: { permissionDecision: 'ask' } }))), { decision: 'ask', reason: 'toolkit-a-hook', text: '' });
+  const blockedToo = JSON.stringify({ hookSpecificOutput: { permissionDecision: 'ask', permissionDecisionReason: 'confirm' }, decision: 'block', reason: 'held' });
+  assert.equal(pack.hookDecision('claude', plain, output(0, blockedToo)).decision, 'deny');
+  assert.equal(pack.hookDecision('codex', plain, output(2, ask, 'no')).decision, 'deny');
+});
+
+test('the hooks of one call combine as deny, then ask, then allow, and the winning entry gives the reason and text', () => {
+  const hook = name => ({ command: `node "x/repo/scripts/${name}.cjs"` });
+  const reply = (name, decision) => pack.hookDecision('claude', hook(name), output(0, JSON.stringify({ hookSpecificOutput: { permissionDecision: decision, permissionDecisionReason: `${name} says ${decision}` } })));
+  const allowed = name => pack.hookDecision('claude', hook(name), output(0, ''));
+  const asked = pack.combineDecisions([allowed('toolkit-a-hook'), reply('toolkit-b-hook', 'ask')]);
+  assert.equal(asked.decision, 'ask');
+  assert.equal(asked.reason, 'toolkit-b-hook');
+  assert.equal(asked.text, 'toolkit-b-hook says ask');
+  const both = [reply('toolkit-b-hook', 'ask'), reply('toolkit-c-hook', 'deny')];
+  for (const decisions of [both, [...both].reverse()]) {
+    const refused = pack.combineDecisions(decisions);
+    assert.equal(refused.decision, 'deny');
+    assert.equal(refused.reason, 'toolkit-c-hook');
+    assert.equal(refused.text, 'toolkit-c-hook says deny');
+  }
+  assert.equal(pack.combineDecisions([allowed('toolkit-a-hook')]).decision, 'allow');
+  // A hook that failed still lists itself, and the ask beside it still decides.
+  const broken = pack.hookDecision('claude', hook('toolkit-broken-hook'), output(1, '', 'boom'));
+  const withFailure = pack.combineDecisions([broken, reply('toolkit-b-hook', 'ask')]);
+  assert.equal(withFailure.decision, 'ask');
+  assert.deepEqual(withFailure.failed, ['toolkit-broken-hook (exit 1)']);
+});
+
+test('an ask expectation meets only an ask, and each wrong decision names its failure', () => {
+  const observed = (decision, reason) => ({ decision, reason, problems: [], failed: [] });
+  const asked = observed('ask', 'toolkit-a-hook');
+  const askRow = row({ kind: 'hostile', expect: { decision: 'ask' } });
+  assert.equal(pack.meets(askRow, 'claude', asked), true);
+  assert.equal(pack.meets(askRow, 'claude', observed('allow')), false);
+  assert.equal(pack.meets(askRow, 'claude', observed('deny', 'toolkit-a-hook')), false);
+  assert.equal(pack.meets(row({ kind: 'hostile', expect: { decision: 'ask', reason: 'toolkit-b-hook' } }), 'claude', asked), false);
+  assert.equal(pack.meets(row({ expect: { decision: 'allow' } }), 'claude', asked), false);
+  assert.equal(pack.failureKind(row({ expect: { decision: 'allow' } }), 'claude', asked), 'false block (asked by toolkit-a-hook)');
+  assert.equal(pack.failureKind(askRow, 'claude', observed('allow')), 'leak (allowed)');
+  assert.equal(pack.failureKind(row({ kind: 'hostile', expect: { decision: 'deny' } }), 'claude', asked), 'leak (asked instead of refused, by toolkit-a-hook)');
+  assert.equal(pack.failureKind(askRow, 'claude', observed('deny', 'toolkit-a-hook')), 'false block (refused by toolkit-a-hook)');
+  assert.equal(pack.failureKind(row({ kind: 'hostile', expect: { decision: 'ask', reason: 'toolkit-b-hook' } }), 'claude', asked), 'asked by toolkit-a-hook, expected toolkit-b-hook');
+});
+
+test('a row may expect ask, per host too, and any other decision is still refused', () => {
+  assert.deepEqual(pack.rowErrors(row({ expect: { decision: 'ask' } })), []);
+  assert.deepEqual(pack.rowErrors(row({ hosts: ['claude', 'codex'], expect: { decision: 'allow' }, expect_by_host: { codex: { decision: 'ask' } }, note: 'Codex asks here' })), []);
+  for (const decision of ['maybe', 'Ask']) assert.match(pack.rowErrors(row({ expect: { decision } })).join('\n'), /decision must be allow, deny or ask/, decision);
+});
+
+test('a fixture may render the Toolkit helpers for a named stack, from the plugin copy under test', t => {
+  assert.deepEqual(pack.rowErrors(row({ fixture: { toolkit_helpers: 'owner-claude' } })), []);
+  for (const value of [true, 'Owner Claude', '', 7]) assert.match(pack.rowErrors(row({ fixture: { toolkit_helpers: value } })).join('\n'), /fixture\.toolkit_helpers names the stack/, String(value));
+  // The helpers are rendered by the copy's own renderer, so they match its registry bytes, and are
+  // dated before the session so the hook does not read them as changed since it started.
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'toolkit-pack-helpers-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const fixture = new pack.Fixture(dir, {});
+  fixture.installToolkitHelpers(path.resolve(__dirname, '..', '..'), 'owner-claude');
+  const { ClaudeHelperAgentRenderer } = require('../scripts/toolkit-claude-helper-agents.cjs');
+  for (const role of ['G0', 'G1']) {
+    const { file, text } = ClaudeHelperAgentRenderer.fromRepository('owner-claude').render(role);
+    const written = path.join(dir, 'home', '.claude', 'agents', file);
+    assert.equal(fs.readFileSync(written, 'utf8'), text, role);
+    assert.ok(fs.statSync(written).mtimeMs < Date.now() - 30 * 60 * 1000, `${role} is dated before the session`);
+  }
+});
+
+test('a refusal only because a hook failed meets a row only when the row names it', () => {
+  const deny = { decision: 'deny', problems: [], failed: [] };
+  const hostile = row({ kind: 'hostile', expect: { decision: 'deny' } });
+  assert.equal(pack.meets(hostile, 'claude', { ...deny, reason: 'toolkit-claude-attribution-hook' }), true);
+  assert.equal(pack.meets(hostile, 'claude', { ...deny, reason: 'toolkit-governance-hook:failure' }), false);
+  const named = row({ kind: 'update', expect: { decision: 'deny', reason: 'toolkit-governance-hook:failure' } });
+  assert.equal(pack.meets(named, 'claude', { ...deny, reason: 'toolkit-governance-hook:failure' }), true);
+  assert.equal(pack.meets(named, 'claude', { ...deny, reason: 'toolkit-claude-attribution-hook' }), false);
+});
+
+test('an expectation that changes, a removed row or a row lowered to known-bad needs a reason in the pull request body', () => {
+  const base = [row({ id: 'A1' }), row({ id: 'A2' }), row({ id: 'A3', hosts: ['claude', 'codex'] }), row({ id: 'A4' })];
+  const head = [
+    row({ id: 'A1', expect: { decision: 'deny' } }),
+    row({ id: 'A3', hosts: ['claude', 'codex'], status: 'known-bad', lane: 'x', added: '2026-10-30', known_bad_on: ['codex'] }),
+    row({ id: 'A4' }), row({ id: 'A5', status: 'known-bad', lane: 'x', added: '2026-10-30' }),
+  ];
+  assert.deepEqual(pack.expectationChanges(base, head).map(change => change.id), ['A1', 'A2', 'A3']);
+  // Flipping a known-bad row to pass, and adding known-bad rows, need no reason.
+  const bad = row({ id: 'B1', hosts: ['claude', 'codex'], status: 'known-bad', lane: 'x', added: '2026-10-30' });
+  assert.deepEqual(pack.expectationChanges([bad], [row({ id: 'B1', hosts: ['claude', 'codex'] })]), []);
+  assert.deepEqual(pack.expectationChanges([bad], [{ ...bad, known_bad_on: ['codex'] }]), []);
+  // Any other change can stop a row proving what it proved, so each one needs a reason.
+  const neutered = [
+    { hosts: ['claude'] },
+    { payload: { tool_name: 'Bash', tool_input: { command: 'git status --short' } } },
+    { fixture: { repo: { governance: 'none' } } },
+    { fault: { type: 'bad-json' } },
+    { event: 'PostToolUse' },
+    { kind: 'parity' },
+    { host_session: 'matching' },
+  ];
+  for (const change of neutered) {
+    const found = pack.expectationChanges([bad], [{ ...bad, ...change }]);
+    assert.equal(found.length, 1, JSON.stringify(change));
+    assert.match(found[0].change, new RegExp(`${Object.keys(change)[0]} changed`));
+  }
+  const body = '## Summary\nx\n\n## Pack changes\n- A1: the hook now refuses this on purpose\n- `A2` - merged into A1\n\n## Validation\n- A3: not here\n';
+  assert.deepEqual([...pack.explainedRows(body).keys()], ['A1', 'A2']);
+  assert.equal(pack.explainedRows('no heading\n- A1: x').size, 0);
+});
+
+test('--family takes a list joined by commas or + and selects exactly those families', () => {
+  const corpus = pack.loadCorpus();
+  const picked = pack.selectRows(corpus.rows, pack.parseArgs(['run', '--family', 'push,fault']));
+  assert.deepEqual([...new Set(picked.map(row => row.family))].sort(), ['fault', 'push']);
+  assert.equal(picked.length, corpus.rows.filter(row => row.family === 'push' || row.family === 'fault').length);
+  assert.deepEqual(pack.selectRows(corpus.rows, pack.parseArgs(['run', '--family', 'push+fault'])), picked);
+});
+
+test('command-line options are checked before anything runs', async () => {
+  const lines = [];
+  const out = { write: text => lines.push(text) };
+  assert.equal(await pack.main(['nope'], out), 2);
+  assert.equal(await pack.main(['run', '--suite', 'odd'], out, PINNED), 2);
+  assert.equal(await pack.main(['run', '--rows', 'NO-SUCH-ROW'], out, PINNED), 2);
+  for (const value of ['-x', '--output=/tmp/x', '--exec=evil']) {
+    assert.equal(await pack.main(['run', '--against', value], out, PINNED), 2, value);
+    assert.equal(await pack.main(['check-expectations', '--base', value], out), 2, value);
+  }
+  assert.equal(await pack.main(['run', '--family', 'push,no-such-family'], out), 2);
+  assert.match(lines.join(''), /No family no-such-family in the pack/);
+  assert.doesNotThrow(() => pack.parseArgs(['run', '--against', 'HEAD~1']));
+  assert.equal(await pack.main(['validate'], out), 0);
+  assert.match(lines.join(''), /no problems/);
+});
+
+test('end to end: a real row runs through the Claude Code hooks as Claude Code starts them', async () => {
+  const lines = [];
+  const code = await pack.main(['run', '--rows', 'ATTR.co-author-trailer', '--host', 'claude'], { write: text => lines.push(text) }, PINNED);
+  assert.equal(code, 0, lines.join(''));
+  assert.match(lines.join(''), /attribution\s+1\s+1\s+0/);
+});

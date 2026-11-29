@@ -12,10 +12,16 @@
 // record in the Toolkit hub, the Toolkit helper definitions and global rules (each refreshed
 // when stale), the Toolkit-owned Claude Code depth setting against the selected topology, and,
 // once toolkit env is in use, its store and connected MCP entries (by key name only).
+// Notices that block nothing: an older saved Projects controller skill, and an older Toolkit copy
+// from the user's claude.ai account in the Claude desktop app (read only; claude.ai alone updates it).
+// At session start only: Toolkit's skill copies in Antigravity, refreshed from the managed checkout
+// once the user chose them in setup (reported only when changed or failed).
+// It never reports Codex's Toolkit state: Codex reports that in its own setup and checks.
 //
 // Usage (session-start hook): node repo/scripts/toolkit-install-health.cjs --session-start [--hub <path>]
 // Prints the result as JSON. Exit 0 when the check ran, 1 when it could not run.
 
+const crypto = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -24,6 +30,9 @@ const { ClaudeHelperDefinitions } = require('./toolkit-claude-helper-agents.cjs'
 const { GlobalRules, describeResult: describeGlobalRules } = require('./toolkit-global-rules.cjs');
 const { ClaudeSubagentDepthSetting, SETTING: DEPTH_SETTING, STATES: DEPTH } = require('./toolkit-claude-subagent-depth.cjs');
 const { ToolkitEnv } = require('./toolkit-env.cjs');
+const { accountCopyBehind, claudeAccountPluginFolders } = require('./toolkit-claude-account-copy.cjs');
+const { skillCard, defaultSyncedDir } = require('./toolkit-projects-skill-card.cjs');
+const { AntigravitySessionRefresh, refreshLock, sessionRefreshCheck } = require('./toolkit-antigravity-project-skills.cjs');
 
 const STATUS = Object.freeze({ PASSED: 'passed', RESTART: 'restart-required', ACTION: 'action-required' });
 const RECORDED_SOURCES = Object.freeze(['claude-plugin', 'repo']);
@@ -45,20 +54,39 @@ function readJsonIfExists(file) {
 function slash(value) { return String(value || '').replace(/\\/g, '/'); }
 
 const PROJECTS_SKILL_REL = path.join('repo', 'contracts', 'claude-projects', 'web-controller-projects', 'SKILL.md');
-const skillVersion = (text) => /^Version:\s*(\d{4}-\d{2}-\d{2}\.\d+)\s*$/m.exec(String(text || ''))?.[1] || '';
-// Versions look like 2026-10-23.6: the date, then a counter for that day.
-function compareSkillVersions(left, right) {
-  const [ld, ln] = left.split('.'), [rd, rn] = right.split('.');
-  if (ld !== rd) return ld > rd ? 1 : -1;
-  return Number(ln) === Number(rn) ? 0 : (Number(ln) > Number(rn) ? 1 : -1);
+const QUALIFICATION_REL = path.join('repo', 'contracts', 'host-qualification', 'claude-code.json');
+const PLATFORM_NAMES = Object.freeze({ win32: 'Windows', darwin: 'macOS', linux: 'Linux' });
+// The claude.ai skill card refuses a SKILL.md body over 48 KB; the exact cut is not published, so the
+// stricter 48,000-byte reading is used. The body is the text after the frontmatter.
+const SKILL_CARD_LIMIT = 48000;
+const skillBody = (buffer) => buffer.toString('utf8').replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '');
+
+// The newest Toolkit version among the account copies in the Claude app's account-plugin folders
+// (claudeAccountPluginFolders), or '' when there is none.
+function claudeAccountToolkitVersion(folders) {
+  const versions = [];
+  for (const folder of folders) {
+    let manifest;
+    try { manifest = readJsonIfExists(path.join(folder, 'manifest.json')); } catch { continue; }
+    for (const plugin of Array.isArray(manifest?.plugins) ? manifest.plugins : []) {
+      if (plugin?.name !== 'ai-agent-toolkit' || typeof plugin.id !== 'string' || !/^[A-Za-z0-9_-]+$/.test(plugin.id)) continue;
+      let pluginJson;
+      try { pluginJson = readJsonIfExists(path.join(folder, plugin.id, '.claude-plugin', 'plugin.json')); } catch { continue; }
+      if (/^\d+\.\d+\.\d+$/.test(pluginJson?.version || '')) versions.push(pluginJson.version);
+    }
+  }
+  return versions.sort(compareVersions).pop() || '';
 }
 
 class ToolkitInstallHealthCheck {
-  #toolkitRoot; #expectedVersion; #hubPath; #helpers; #globalRules; #depth; #env; #syncedSkillsDir;
+  #toolkitRoot; #expectedVersion; #hubPath; #helpers; #globalRules; #depth; #env; #syncedSkillsDir; #accountPluginFolders; #antigravity; #platform;
 
   // envHealth: an object with health() (see toolkit-env.cjs), or null to skip that check.
   // syncedSkillsDir: where Claude Code keeps skills synced from claude.ai, or null to skip the Projects skill check.
-  constructor({ toolkitRoot, expectedVersion, hubPath, helperDefinitions, globalRules, depthSetting, envHealth = null, syncedSkillsDir = null }) {
+  // accountPluginFolders: the Claude desktop app's account-plugin folders, or null to skip that check.
+  // antigravitySkills: an AntigravitySessionRefresh (session start only), or null to skip it.
+  constructor({ toolkitRoot, expectedVersion, hubPath, helperDefinitions, globalRules, depthSetting, envHealth = null, syncedSkillsDir = null, accountPluginFolders = null, antigravitySkills = null, platform = process.platform }) {
+    this.#platform = platform;
     this.#toolkitRoot = path.resolve(toolkitRoot);
     this.#expectedVersion = expectedVersion;
     this.#hubPath = hubPath;
@@ -67,6 +95,8 @@ class ToolkitInstallHealthCheck {
     this.#depth = depthSetting;
     this.#env = envHealth;
     this.#syncedSkillsDir = syncedSkillsDir;
+    this.#accountPluginFolders = accountPluginFolders;
+    this.#antigravity = antigravitySkills;
   }
 
   // The checks the installed session-start hook runs, wired to the real files.
@@ -84,41 +114,103 @@ class ToolkitInstallHealthCheck {
       globalRules: new GlobalRules({ environment, toolkitRoot, harnesses: ['claude-code'], retentionDays, respectRemoval: true }),
       depthSetting: new ClaudeSubagentDepthSetting({ environment }),
       envHealth: ToolkitEnv.forUser({ environment }),
-      syncedSkillsDir: path.join(environment.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'skills', 'synced'),
+      syncedSkillsDir: defaultSyncedDir(environment),
+      accountPluginFolders: claudeAccountPluginFolders(environment),
+      antigravitySkills: new AntigravitySessionRefresh({ checkout: state.repo_path,
+        homeDir: (process.platform === 'win32' ? environment.USERPROFILE : environment.HOME) || os.homedir(),
+        lock: refreshLock(() => require('./toolkit-local-bridge.cjs')) }),
     });
   }
 
   // Shown only when a copy of the Projects controller skill is synced from claude.ai (the user runs a
-  // Claude Project as controller). An older upload is reported, with the file to upload; it blocks nothing.
+  // Claude Project as controller). A copy whose text differs from Toolkit's (toolkit-projects-skill-card.cjs:
+  // the Version line, line endings and trailing whitespace are not text) is reported with Toolkit's
+  // SKILL.md, its size and sha256, which the setup agent offers as a skill card the owner saves; it blocks
+  // nothing, and a Version-only difference needs no card. The coordinator reads the copy pulled from the
+  // repo, never the account copy, so no case asks the owner to upload by hand: a body too large for a card
+  // gets no offer, and an account copy with its own reference files keeps them (a card replaces SKILL.md only).
   #projectsSkillCheck() {
     if (!this.#syncedSkillsDir) return null;
-    let copies = [];
-    try {
-      copies = fs.readdirSync(this.#syncedSkillsDir, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory())
-        .map((entry) => path.join(this.#syncedSkillsDir, entry.name, 'web-controller-projects', 'SKILL.md'))
-        .filter((file) => fs.existsSync(file));
-    } catch { return null; }
-    if (!copies.length) return null;
     const source = path.join(this.#toolkitRoot, PROJECTS_SKILL_REL);
-    const repoVersion = fs.existsSync(source) ? skillVersion(fs.readFileSync(source, 'utf8')) : '';
-    if (!repoVersion) return null;
-    const uploaded = copies.map((file) => skillVersion(fs.readFileSync(file, 'utf8'))).filter(Boolean).sort(compareSkillVersions).pop() || '';
+    let body;
+    try { body = fs.readFileSync(source); } catch { return null; }
+    const result = skillCard(this.#syncedSkillsDir, body.toString('utf8'));
+    // No saved copy, an unreadable synced folder or copy, or no Version line in Toolkit's own copy: nothing to show.
+    if (result.state === 'not-seen' && (!result.reason || !result.main)) return null;
     const label = 'Claude Projects controller skill';
-    if (uploaded && compareSkillVersions(uploaded, repoVersion) >= 0) return this.#check('projects-skill', label, STATUS.PASSED, `Your uploaded copy is current (${uploaded}).`);
+    const repoCopy = 'the coordinator reads the copy pulled from the repo, nothing to do.';
+    if (result.state === 'not-seen') return this.#check('projects-skill', label, STATUS.PASSED, `Your saved copy could not be compared (${result.reason}); ${repoCopy}`);
+    if (result.state === 'current') {
+      return this.#check('projects-skill', label, STATUS.PASSED, result.saved === result.main ? `Your saved copy is current (${result.main}).`
+        : `Your saved copy matches Toolkit's text (saved ${result.saved}, Toolkit ${result.main}); no card needed.`);
+    }
+    const behind = `Your saved copy is ${result.saved}; Toolkit has ${result.main} with changed text.`;
+    const copies = result.copies;
+    const cardBytes = Buffer.byteLength(skillBody(body));
+    if (cardBytes >= SKILL_CARD_LIMIT) {
+      return this.#check('projects-skill', label, STATUS.PASSED, `${behind} Too large for a skill card (${cardBytes} bytes); ${repoCopy}`);
+    }
+    // The size and sha256 let the setup agent confirm it passes the file it read, unchanged.
+    const sha256 = crypto.createHash('sha256').update(body).digest('hex');
+    const ownReference = copies.some((file) => this.#referenceFilesDiffer(path.dirname(file), path.dirname(source)))
+      ? ' Your copy has its own reference files: the card replaces SKILL.md only, so they stay as they are.' : '';
     return this.#check('projects-skill', label, STATUS.PASSED,
-      `Your uploaded copy is ${uploaded || 'missing its Version line'}; Toolkit has ${repoVersion}. Upload ${slash(source)} to claude.ai (Customize > Skills, replace web-controller-projects).`);
+      `${behind} Skill card: offer ${slash(source)} (${body.length} bytes, sha256 ${sha256}) as a skill update card to save.${ownReference} Where this session has no \`propose_skills\` tool, the card can't be offered here and nothing needs asking: the Projects daily check-in offers it, and the coordinator reads the copy pulled from the repo.`);
+  }
+
+  // Whether an account copy holds a reference/*.md file that is not byte-equal to Toolkit's. A folder
+  // that cannot be read counts as differing, so the notice says those files stay as they are.
+  #referenceFilesDiffer(copyDir, sourceDir) {
+    const referenceDir = path.join(copyDir, 'reference');
+    let names;
+    try { names = fs.readdirSync(referenceDir).filter((name) => name.endsWith('.md')); }
+    catch (error) { return error.code !== 'ENOENT'; }
+    return names.some((name) => {
+      const ours = path.join(sourceDir, 'reference', name);
+      return !fs.existsSync(ours) || !fs.readFileSync(ours).equals(fs.readFileSync(path.join(referenceDir, name)));
+    });
+  }
+
+  // Shown only when the Claude desktop app holds a Toolkit copy from the user's claude.ai account.
+  // The app runs that copy, and claude.ai alone updates it (from the Toolkit repository's main), so an
+  // older copy is reported with the fix; Toolkit never changes it, and it blocks nothing.
+  #accountPluginCheck() {
+    if (!this.#accountPluginFolders?.length || !/^\d+\.\d+\.\d+$/.test(this.#expectedVersion || '')) return null;
+    const account = claudeAccountToolkitVersion(this.#accountPluginFolders);
+    if (!account) return null;
+    const label = 'Claude app account copy';
+    if (compareVersions(account, this.#expectedVersion) >= 0) return this.#check('account-plugin', label, STATUS.PASSED, `Your claude.ai account copy of Toolkit is current (${account}).`);
+    return this.#check('account-plugin', label, STATUS.PASSED, accountCopyBehind(account, this.#expectedVersion));
   }
 
   #check(id, label, status, summary, action = '') {
     return { id, label, status, summary, ...(action ? { action } : {}) };
   }
 
+  // What the stored native results say about the helper route on this computer's platform, and the
+  // known limit. Informational: there is nothing for the owner to fix, so it always passes.
+  #helperRoutes() {
+    const label = 'Helper routes';
+    let record;
+    try { record = readJsonIfExists(path.join(this.#toolkitRoot, QUALIFICATION_REL)); }
+    catch { record = null; }
+    const runs = Array.isArray(record?.runs) ? record.runs : [];
+    const platform = PLATFORM_NAMES[this.#platform] || this.#platform;
+    const here = runs.filter((run) => run.platform === this.#platform).at(-1);
+    const latest = runs.at(-1);
+    const describe = (run) => `Claude Code ${run.claude_code_version} (${PLATFORM_NAMES[run.platform] || run.platform}, ${run.date})`;
+    const status = here ? `Qualified on ${describe(here)}.`
+      : latest ? `Not yet qualified on ${platform}; last qualified on ${describe(latest)}.`
+        : 'Not yet qualified: no stored native result.';
+    const limits = (Array.isArray(record?.known_limits) ? record.known_limits : []).map((limit) => ` Known limit: ${limit.summary}`).join('');
+    return this.#check('helper-routes', label, STATUS.PASSED, `${status}${limits}`);
+  }
+
   // plugin: { installed, current, running_copy, updated_this_run } from setup.
   #plugin(plugin) {
     const label = 'Claude Code plugin';
     if (plugin.installed !== true || plugin.current !== true) {
-      return this.#check('plugin', label, STATUS.ACTION, `Toolkit ${this.#expectedVersion} is not installed and current in Claude Code.`,
+      return this.#check('plugin', label, STATUS.ACTION, `Toolkit ${this.#expectedVersion} is not installed, enabled and current in Claude Code, so its hooks are not enforced.`,
         'Run `setup toolkit` and choose to install or refresh the Claude Code plugin.');
     }
     if (!samePath(plugin.running_copy, this.#toolkitRoot)) {
@@ -164,11 +256,13 @@ class ToolkitInstallHealthCheck {
       const detail = `the project copy ${slash(mismatch.file)} does not match the selected stack. Toolkit does not change project files; update or remove it.`;
       return this.#check('helpers', label, STATUS.ACTION, `held: ${detail}`, detail);
     }
+    const note = result.prune_warning ? ` ${slash(result.prune_warning)}` : '';
     if (result.status === 'updated') {
-      return { ...this.#check('helpers', label, STATUS.PASSED, `updated this run (backup: ${slash(result.backup_dir)})`), updated: true };
+      return { ...this.#check('helpers', label, STATUS.PASSED, `updated this run (backup: ${slash(result.backup_dir)}).${note}`), updated: true };
     }
-    if (result.status === 'not-installed') return this.#check('helpers', label, STATUS.PASSED, 'not installed');
-    return this.#check('helpers', label, STATUS.PASSED, 'current');
+    // Setup never installs them: agents set a subagent's route when they start it.
+    if (result.status === 'not-installed') return this.#check('helpers', label, STATUS.PASSED, `not installed; none are needed, because each subagent's model and effort are set when it is started (agent-cost-control skill)${note}`);
+    return this.#check('helpers', label, STATUS.PASSED, `current${note}`);
   }
 
   // The Toolkit global rules block in each harness's user-level file, refreshed when stale.
@@ -232,10 +326,15 @@ class ToolkitInstallHealthCheck {
     checks.push(this.#helperDefinitions(refreshHelpers, projectDirectories));
     checks.push(this.#globalRulesCheck());
     if (topology === 'root-only' || topology === 'broader-native') checks.push(this.#depthSetting(topology));
+    checks.push(this.#helperRoutes());
     const env = this.#env ? this.#envCheck() : null;
     if (env) checks.push(env);
     const projectsSkill = this.#projectsSkillCheck();
     if (projectsSkill) checks.push(projectsSkill);
+    const accountPlugin = this.#accountPluginCheck();
+    if (accountPlugin) checks.push(accountPlugin);
+    const antigravity = this.#antigravity ? sessionRefreshCheck(this.#antigravity.run()) : null;
+    if (antigravity) checks.push(antigravity);
     const status = checks.some((entry) => entry.status === STATUS.ACTION) ? STATUS.ACTION
       : checks.some((entry) => entry.status === STATUS.RESTART) ? STATUS.RESTART : STATUS.PASSED;
     const actions = checks.filter((entry) => entry.status !== STATUS.PASSED && entry.action).map((entry) => entry.action);
@@ -268,4 +367,4 @@ if (require.main === module) {
   catch (error) { process.stderr.write(`${error.message}\n`); process.exitCode = 1; }
 }
 
-module.exports = Object.freeze({ ToolkitInstallHealthCheck, STATUS, storedClaudeTopology, main });
+module.exports = Object.freeze({ claudeAccountToolkitVersion, ToolkitInstallHealthCheck, STATUS, storedClaudeTopology, main });

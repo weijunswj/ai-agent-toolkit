@@ -18,7 +18,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { StackRegistrySnapshot, CapturedStackBinding } = require('./toolkit-stack-selection.cjs');
 const { claudeNativeModel } = require('./toolkit-v3-native-helper-adapter.cjs');
-const { ROLES, roleSpec, roleInstructions } = require('./toolkit-claude-helper-spec.cjs');
+const { ROLES, roleSpec, roleInstructions, claudeUserAgentsDirectory } = require('./toolkit-claude-helper-spec.cjs');
 
 const MARKER = '<!-- ai-agent-toolkit:generated claude-helper-agent v1 -->';
 const REGISTRY_REL = 'repo/contracts/controller-kernel/stack-registry-v3.json';
@@ -43,10 +43,6 @@ function writeFileAtomically(file, text) {
   }
 }
 
-// The one owner of the Claude user agents directory: CLAUDE_CONFIG_DIR, else ~/.claude.
-function claudeUserAgentsDirectory(environment = process.env) {
-  return path.join(environment.CLAUDE_CONFIG_DIR || path.join(os.homedir(), '.claude'), 'agents');
-}
 function defaultBackupRoot() { return path.join(os.homedir(), '.ai-agent-toolkit', 'backups', 'claude-helper-agents'); }
 
 class ClaudeHelperAgentRenderer {
@@ -85,7 +81,7 @@ class ClaudeHelperAgentRenderer {
       `# ${spec.title}`,
       '',
       '## Binding',
-      `- Rendered from the Toolkit V3 stack registry \`${this.#reference.path}\` (SHA-256 \`${this.#binding.sourceDigest}\`) for the explicitly selected stack \`${selection.profile_id}\`, role ${role}.Subagent (\`${spec.registryRole}\`): ${route.provider} \`${route.model}\` at \`${route.reasoning}\` effort, native model \`${model}\`.`,
+      `- Rendered from the Toolkit stack registry \`${this.#reference.path}\` (SHA-256 \`${this.#binding.sourceDigest}\`) for the explicitly selected stack \`${selection.profile_id}\`, role ${role}.Subagent (\`${spec.registryRole}\`): ${route.provider} \`${route.model}\` at \`${route.reasoning}\` effort, native model \`${model}\`.`,
       '- The registry is the only source of this model and effort. If this file and the registry disagree, the registry governs: report the difference and stop. Run `setup toolkit` to refresh this file.',
       '- This file grants no permission, scope or execution authority. Native permissions, the caller\'s assignment and Toolkit hooks still apply.',
       '',
@@ -192,7 +188,8 @@ class ClaudeHelperDefinitions {
     return { status, agents_dir: dir, files: entries.map(publicEntry), project_overrides: projects, detail };
   }
 
-  // Rewrites the user-level files when they are stale; otherwise writes nothing. Always prunes old backups.
+  // Rewrites the user-level files when they are stale; otherwise writes nothing. Always prunes old backups;
+  // a prune failure is returned as prune_warning, since the definitions themselves are already settled.
   refresh() {
     const dir = claudeUserAgentsDirectory(this.#environment);
     const { entries, status, detail } = this.#assess(dir, []);
@@ -204,8 +201,20 @@ class ClaudeHelperDefinitions {
       const { backup_dir } = new AgentDirectoryInstaller(dir, files).apply(this.#backupRoot);
       result = { status: 'updated', backup_dir, files, detail: '' };
     }
-    this.#pruneBackups(result.backup_dir);
+    try { this.#pruneBackups(result.backup_dir); }
+    catch (error) { result.prune_warning = `Old helper backups in ${this.#backupRoot} could not be removed (${error.code || error.message}); the helpers themselves are fine.`; }
     return result;
+  }
+
+  // Installs the helpers for `stack` only when none are installed (for example after `remove toolkit`,
+  // whose reinstall note names the stack the owner chose before). Otherwise writes nothing.
+  install({ stack } = {}) {
+    const dir = claudeUserAgentsDirectory(this.#environment);
+    const assessed = this.#assess(dir, []);
+    if (assessed.status !== 'not-installed' || typeof stack !== 'string' || !stack) return { status: assessed.status, backup_dir: null, files: assessed.entries.map(publicEntry), detail: assessed.detail };
+    const renderer = ClaudeHelperAgentRenderer.fromRepository(stack, this.#repositoryRoot);
+    const { backup_dir } = new AgentDirectoryInstaller(dir, ['G0', 'G1'].map(role => renderer.render(role))).apply(this.#backupRoot);
+    return { status: 'installed', backup_dir, files: this.#assess(dir, []).entries.map(publicEntry), detail: '' };
   }
 
   #assess(dir, projectDirectories) {

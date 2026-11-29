@@ -1,7 +1,6 @@
 {
   "name": "ai-agent-toolkit",
-  "version": "3.9.1",
-  "description": "Source-first AI-agent toolkit with native Claude Code plugin metadata, English setup routing, opt-in repo auto-update, and portable Antigravity skills copying.",
+  "description": "Source-first AI-agent toolkit with native Claude Code plugin metadata, English setup routing, automatic repo-backed updates, and portable Antigravity skills copying.",
   "author": {
     "name": "weijunswj",
     "url": "https://github.com/weijunswj"
@@ -18,25 +17,5 @@
   ],
   "skills": "./skills",
   "hooks": "./.claude-plugin/hooks/hooks.json",
-  "interface": {
-    "displayName": "AI Agent Toolkit",
-    "shortDescription": "Source-first reusable agent skills with opt-in repo auto-update",
-    "longDescription": "Use AI Agent Toolkit for reusable source-traceable skills, repo-local agent rules, validation guidance, English setup routing, opt-in repo-backed updates, and portable Antigravity skills copying. Claude Code updates this package natively and never installs or updates Codex.",
-    "developerName": "weijunswj",
-    "category": "Developer Tools",
-    "capabilities": [
-      "Read",
-      "Write"
-    ],
-    "defaultPrompt": [
-      "Setup toolkit.",
-      "Refresh toolkit.",
-      "Audit the local Toolkit bridge state."
-    ],
-    "websiteURL": "https://github.com/weijunswj/ai-agent-toolkit",
-    "privacyPolicyURL": "https://github.com/weijunswj/ai-agent-toolkit",
-    "termsOfServiceURL": "https://github.com/weijunswj/ai-agent-toolkit",
-    "brandColor": "#2563EB",
-    "screenshots": []
-  }
+  "version": "3.213.3"
 }

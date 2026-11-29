@@ -68,6 +68,52 @@ test('the manifest check refuses overlaps, unknown files, missing or extra rest 
   assert.throws(() => shards.resolveShard(base, 'macos', 'linux-1', files), /Unknown system/);
 });
 
+test('discovery finds every *.test.cjs entry and every runner mode refuses one that would not run', (t) => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-test-names-'));
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  const tests = path.join(work, 'repo', 'tests');
+  fs.mkdirSync(tests, { recursive: true });
+  fs.writeFileSync(path.join(tests, 'good.test.cjs'), '');
+  fs.writeFileSync(path.join(tests, 'helper.cjs'), '');
+  assert.deepEqual(shards.discoverTestFiles(work), ['repo/tests/good.test.cjs']);
+  assert.deepEqual(shards.testFileErrors(work), []);
+
+  fs.writeFileSync(path.join(tests, '_x.test.cjs'), '');
+  fs.writeFileSync(path.join(tests, 'a b.test.cjs'), '');
+  fs.mkdirSync(path.join(tests, 'folder.test.cjs'));
+  // A junction on Windows (no admin right needed), a directory symlink elsewhere.
+  fs.symlinkSync(path.join(work, 'repo'), path.join(tests, 'link.test.cjs'), 'junction');
+  assert.deepEqual(shards.discoverTestFiles(work), ['repo/tests/_x.test.cjs', 'repo/tests/a b.test.cjs', 'repo/tests/good.test.cjs']);
+  const errors = shards.testFileErrors(work);
+  assert.equal(errors.length, 4);
+  assert.match(errors.join('\n'), /repo\/tests\/_x\.test\.cjs needs a name/);
+  assert.match(errors.join('\n'), /repo\/tests\/a b\.test\.cjs needs a name/);
+  assert.match(errors.join('\n'), /repo\/tests\/folder\.test\.cjs is not a regular file/);
+  assert.match(errors.join('\n'), /repo\/tests\/link\.test\.cjs is not a regular file/);
+
+  for (const args of [['--plan'], ['--all'], ['--changed'], ['--shard', 'linux-1', '--os', 'linux'], ['repo/tests/good.test.cjs']]) {
+    const out = sink();
+    const err = sink();
+    assert.equal(runner.main(args, { root: work, out, err }), 1, args.join(' '));
+    assert.match(err.text(), /Rename or remove these entries in repo\/tests[\s\S]*_x\.test\.cjs/, args.join(' '));
+  }
+  // The CI aggregate check reports them too, next to its other errors.
+  const err = sink();
+  const previous = process.env.TEST_LEGS;
+  fs.mkdirSync(path.join(work, 'repo', 'contracts', 'ci'), { recursive: true });
+  fs.mkdirSync(path.join(work, '.github', 'workflows'), { recursive: true });
+  fs.writeFileSync(path.join(work, 'repo', 'contracts', 'ci', 'test-shards.json'), JSON.stringify(MANIFEST));
+  fs.writeFileSync(path.join(work, '.github', 'workflows', 'validate.yml'), WORKFLOW);
+  try {
+    process.env.TEST_LEGS = '{}';
+    assert.equal(runner.main(['--verify-ci', path.join(work, 'none')], { root: work, out: sink(), err }), 1);
+  } finally {
+    if (previous === undefined) delete process.env.TEST_LEGS;
+    else process.env.TEST_LEGS = previous;
+  }
+  assert.match(err.text(), /link\.test\.cjs is not a regular file/);
+});
+
 // A tiny manifest and passing leg summaries for it, to mutate one fault at a time.
 function ciFixture() {
   const files = ['repo/tests/a.test.cjs', 'repo/tests/b.test.cjs', 'repo/tests/c.test.cjs'];
@@ -88,13 +134,18 @@ function ciFixture() {
       summary('linux', 'linux-2', ['repo/tests/b.test.cjs', 'repo/tests/c.test.cjs']),
       summary('windows', 'windows-1', files),
     ],
-    needs: { 'tests-linux': { result: 'success', outputs: {} }, 'tests-windows': { result: 'success', outputs: {} } },
+    // The gate job's legs (route left out); legsFor('validate') gives the validate job's needs.
+    needs: Object.fromEntries(shards.TEST_JOBS.map(job => [job, { result: 'success', outputs: {} }])),
   };
 }
 
+const legsFor = (set) => Object.fromEntries(shards.LEG_SETS[set].map(job => [job, { result: 'success', outputs: {} }]));
+const COMMIT = '0123456789abcdef0123456789abcdef01234567';
+const OTHER_COMMIT = 'fedcba9876543210fedcba9876543210fedcba98';
+
 test('the CI aggregate check passes only when every leg succeeded and covered every file once', () => {
   const good = ciFixture();
-  const ok = shards.verifyCiSummaries({ manifest: good.manifest, discovered: good.files, summaries: good.summaries, needs: good.needs });
+  const ok = shards.verifyCiSummaries({ manifest: good.manifest, discovered: good.files, summaries: good.summaries, needs: good.needs, requiredJobs: shards.TEST_JOBS });
   assert.deepEqual(ok.errors, []);
   assert.equal(ok.totals.linux.tests, 6);
   assert.equal(ok.totals.windows.files, 3);
@@ -102,9 +153,15 @@ test('the CI aggregate check passes only when every leg succeeded and covered ev
     ['a failed leg', (f) => { f.needs['tests-windows'].result = 'failure'; }, /tests-windows finished as failure/],
     ['a cancelled leg', (f) => { f.needs['tests-linux'].result = 'cancelled'; }, /finished as cancelled/],
     ['a skipped leg', (f) => { f.needs['tests-linux'].result = 'skipped'; }, /finished as skipped/],
+    ['a failed Windows pack family', (f) => { f.needs['hook-pack-windows'].result = 'failure'; }, /hook-pack-windows finished as failure/],
+    ['a skipped Windows pack family', (f) => { f.needs['hook-pack-windows'].result = 'skipped'; }, /hook-pack-windows finished as skipped/],
+    ['a cancelled Windows pack family', (f) => { f.needs['hook-pack-windows'].result = 'cancelled'; }, /hook-pack-windows finished as cancelled/],
+    ['a missing Windows pack result', (f) => { delete f.needs['hook-pack-windows']; }, /required job hook-pack-windows is missing/],
     ['no leg results', (f) => { f.needs = null; }, /results \(needs\) are missing/],
     ['a missing summary', (f) => { f.summaries.splice(1, 1); }, /linux shard linux-2 has no summary/],
     ['a summary reported twice', (f) => { f.summaries.push(clone(f.summaries[0])); }, /reported twice/],
+    ['a summary reported twice in one attempt', (f) => { f.summaries[0].run_attempt = 2; f.summaries.push(clone(f.summaries[0])); }, /reported twice/],
+    ['a newer attempt that failed', (f) => { f.summaries[0].run_attempt = 1; f.summaries.push({ ...clone(f.summaries[0]), run_attempt: 2, exit_code: 1 }); }, /linux-1 exited with 1/],
     ['an unknown shard', (f) => { f.summaries.push({ ...clone(f.summaries[0]), shard: 'linux-7' }); }, /linux-7 is not in the manifest/],
     ['a dropped file', (f) => { f.summaries[1].files.pop(); }, /no result for repo\/tests\/c\.test\.cjs/],
     ['a file run by the wrong shard', (f) => { f.summaries[0].files.push(clone(f.summaries[1].files[0])); }, /which the manifest gives to another shard/],
@@ -114,52 +171,417 @@ test('the CI aggregate check passes only when every leg succeeded and covered ev
     ['a non-zero leg exit', (f) => { f.summaries[0].exit_code = 1; }, /exited with 1/],
     ['an unknown summary schema', (f) => { f.summaries[0].schema = 'other'; }, /does not use toolkit-test-summary\/v1/],
     ['a new test file nobody ran', (f) => { f.files.push('repo/tests/d.test.cjs'); }, /d\.test\.cjs/],
+    ['a clock-ahead run in place of a shard', (f) => { f.summaries[1].clock_offset_days = 400; }, /moved 400 days ahead, so it does not count as a shard run[\s\S]*linux-2 has no summary/],
   ];
+  // A re-run shard: the failed first attempt is replaced by the passing second, in either order.
+  for (const order of [[0, 1], [1, 0]]) {
+    const rerun = ciFixture();
+    const failed = { ...clone(rerun.summaries[2]), run_attempt: 1, exit_code: 1 };
+    failed.files[1].failed = 1;
+    const passed = { ...clone(rerun.summaries[2]), run_attempt: 2 };
+    rerun.summaries.splice(2, 1, ...order.map(at => [failed, passed][at]));
+    assert.deepEqual(shards.verifyCiSummaries({ manifest: rerun.manifest, discovered: rerun.files, summaries: rerun.summaries, needs: rerun.needs, requiredJobs: shards.TEST_JOBS }).errors, [], `re-run order ${order}`);
+  }
   for (const [label, mutate, pattern] of cases) {
     const fixture = ciFixture();
     mutate(fixture);
-    const { errors } = shards.verifyCiSummaries({ manifest: fixture.manifest, discovered: fixture.files, summaries: fixture.summaries, needs: fixture.needs });
+    const { errors } = shards.verifyCiSummaries({ manifest: fixture.manifest, discovered: fixture.files, summaries: fixture.summaries, needs: fixture.needs, requiredJobs: shards.TEST_JOBS });
     assert.match(errors.join('\n'), pattern, label);
   }
 });
 
-test('the workflow drift guard accepts validate.yml and rejects each way to narrow or mask a test step', () => {
+test('the validate check needs the gate and both pull request text jobs, and every summary of the tested commit', () => {
+  assert.deepEqual(shards.LEG_SETS.validate, ['gate', 'personal-data', 'issue-closure']);
+  assert.deepEqual(shards.LEG_SETS.gate, ['tests-linux', 'tests-windows', 'tests-clock-ahead', 'hook-pack', 'hook-pack-windows']);
+  const check = (mutate, options = {}) => {
+    const fixture = ciFixture();
+    fixture.needs = legsFor('validate');
+    for (const summary of fixture.summaries) summary.commit = COMMIT;
+    mutate(fixture);
+    return shards.verifyCiSummaries({ manifest: fixture.manifest, discovered: fixture.files, summaries: fixture.summaries, needs: fixture.needs, commit: COMMIT, ...options }).errors.join('\n');
+  };
+  assert.equal(check(() => {}), '', 'the default set is the validate job\'s');
+  assert.equal(check(() => {}, { commit: null }), '', 'no commit given: outside CI the commit is not checked');
+  const cases = [
+    ['the gate failed', (f) => { f.needs.gate.result = 'failure'; }, /test job gate finished as failure/],
+    ['the gate skipped', (f) => { f.needs.gate.result = 'skipped'; }, /gate finished as skipped/],
+    ['the gate missing', (f) => { delete f.needs.gate; }, /required job gate is missing/],
+    ['personal-data failed (a bad body)', (f) => { f.needs['personal-data'].result = 'failure'; }, /personal-data finished as failure/],
+    ['issue-closure missing', (f) => { delete f.needs['issue-closure']; }, /required job issue-closure is missing/],
+    ['a summary of another commit', (f) => { f.summaries[1].commit = OTHER_COMMIT; }, /linux summary of shard linux-2 tested commit fedcba987654, not 0123456789ab[\s\S]*linux-2 has no summary/],
+    ['a summary with no commit', (f) => { delete f.summaries[2].commit; }, /windows summary of shard windows-1 tested commit unknown/],
+  ];
+  for (const [label, mutate, pattern] of cases) assert.match(check(mutate), pattern, label);
+  // The gate's legs never stand in for the validate job's needs, nor the other way round.
+  assert.match(check((f) => { f.needs = legsFor('gate'); }), /required job gate is missing/);
+  assert.match(check(() => {}, { requiredJobs: shards.LEG_SETS.gate }), /required job tests-linux is missing/);
+});
+
+test('in GitHub Actions a shard summary records the tested commit and --legs picks the job set', () => {
+  assert.equal(runner.testedCommit({ GITHUB_ACTIONS: 'true', GITHUB_SHA: COMMIT }), COMMIT);
+  assert.equal(runner.testedCommit({ GITHUB_SHA: COMMIT }), null, 'only inside GitHub Actions');
+  assert.equal(runner.testedCommit({ GITHUB_ACTIONS: 'true', GITHUB_SHA: 'main' }), null, 'only a full commit SHA');
+  // A light run that reuses an older merge commit's summaries checks them against that commit,
+  // named by the gate's legs step; outside GitHub Actions or with no valid SHA nothing changes.
+  assert.equal(runner.verifyCommit({ GITHUB_ACTIONS: 'true', GITHUB_SHA: COMMIT, TESTED_COMMIT: OTHER_COMMIT }), OTHER_COMMIT);
+  assert.equal(runner.verifyCommit({ GITHUB_ACTIONS: 'true', GITHUB_SHA: COMMIT, TESTED_COMMIT: '' }), COMMIT);
+  assert.equal(runner.verifyCommit({ GITHUB_ACTIONS: 'true', GITHUB_SHA: COMMIT, TESTED_COMMIT: 'main' }), COMMIT);
+  assert.equal(runner.verifyCommit({ GITHUB_SHA: COMMIT, TESTED_COMMIT: OTHER_COMMIT }), null);
+  assert.equal(runner.parseArgs(['--verify-ci', 'x', '--legs', 'gate']).legs, 'gate');
+  assert.equal(runner.parseArgs(['--verify-ci', 'x']).legs, undefined);
+  assert.throws(() => runner.parseArgs(['--verify-ci', 'x', '--legs', 'all']), /--legs is one of validate, gate/);
+  assert.throws(() => runner.parseArgs(['--all', '--legs', 'gate']), /--legs goes with --verify-ci/);
+});
+
+test('in GitHub Actions a shard summary records the run that measured it', () => {
+  // The duration check compares it with its own run, so a light run's reused times get no rerun advice.
+  assert.equal(runner.measuringRun({ GITHUB_ACTIONS: 'true', GITHUB_RUN_ID: '45059271334' }), '45059271334');
+  assert.equal(runner.measuringRun({ GITHUB_RUN_ID: '45059271334' }), null, 'only inside GitHub Actions');
+  for (const id of [undefined, '', 'abc', '0', '9.5', '-1']) assert.equal(runner.measuringRun({ GITHUB_ACTIONS: 'true', GITHUB_RUN_ID: id }), null, String(id));
+});
+
+test('a one-file shard run writes run_id into its summary only inside GitHub Actions, and a named-file run never does', (t) => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-run-id-'));
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(work, 'repo', 'tests'), { recursive: true });
+  fs.mkdirSync(path.join(work, 'repo', 'contracts', 'ci'), { recursive: true });
+  fs.writeFileSync(path.join(work, 'repo', 'tests', 'one.test.cjs'), "require('node:test')('passes', () => {});\n");
+  fs.writeFileSync(path.join(work, 'repo', 'contracts', 'ci', 'test-shards.json'), JSON.stringify({
+    schema: shards.MANIFEST_SCHEMA,
+    systems: { linux: { shards: [{ id: 'linux-1', rest: true }] }, windows: { shards: [{ id: 'windows-1', rest: true }] } },
+  }));
+  const system = shards.platformSystem();
+  // main reads the run's identity from process.env; NODE_TEST_CONTEXT is unset so the inner node --test is a fresh run.
+  const run = (args, vars) => {
+    const names = ['GITHUB_ACTIONS', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT', 'GITHUB_SHA', 'NODE_TEST_CONTEXT'];
+    const saved = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+    const file = path.join(work, `summary-${Math.random().toString(16).slice(2)}.json`);
+    try {
+      for (const name of names) delete process.env[name];
+      Object.assign(process.env, vars);
+      assert.equal(runner.main([...args, '--summary', file], { root: work, out: sink(), err: sink() }), 0, args.join(' '));
+    } finally {
+      for (const name of names) {
+        if (saved[name] === undefined) delete process.env[name];
+        else process.env[name] = saved[name];
+      }
+    }
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  };
+  const shardArgs = ['--shard', `${system}-1`, '--os', system];
+  const actions = { GITHUB_ACTIONS: 'true', GITHUB_RUN_ID: '123' };
+  const measured = run(shardArgs, actions);
+  assert.equal(measured.shard, `${system}-1`);
+  assert.deepEqual(measured.files.map((entry) => entry.file), ['repo/tests/one.test.cjs']);
+  assert.equal(measured.run_id, '123');
+  assert.equal(Object.hasOwn(run(shardArgs, { GITHUB_RUN_ID: '123' }), 'run_id'), false, 'outside GitHub Actions');
+  const named = run(['repo/tests/one.test.cjs'], actions);
+  assert.equal(Object.hasOwn(named, 'shard'), false);
+  assert.equal(Object.hasOwn(named, 'run_id'), false, 'a named-file run is not a shard run');
+});
+
+// The families each Windows hook-pack job runs, as validate.yml lists them.
+function windowsGroups(workflow) {
+  const job = workflow.split('\n  hook-pack-windows:\n')[1].split('\n  personal-data:\n')[0];
+  return /families: \[([^\]]+)\]/.exec(job)[1].split(', ').map(group => /^([a-z+-]+)$/.exec(group)[1]);
+}
+
+// The hook-pack README holds the one full list of the groups; every text about the jobs (the workflow
+// and the code comments included) must count the groups and families and name a joined group as they are.
+const HOOK_PACK_README = 'repo/tests/hook-pack/README.md';
+const HOOK_PACK_TEXTS = Object.freeze([HOOK_PACK_README, 'repo/docs/VALIDATION-STRATEGY.md', 'repo/ARCHITECTURE.md', 'repo/docs/agent-playbooks/hook-design.md', '.github/workflows/validate.yml', 'repo/scripts/ci-test-shards.cjs']);
+const NUMBER_WORDS = Object.freeze(['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten', 'eleven', 'twelve']);
+
+function hookPackTexts() {
+  return Object.fromEntries(HOOK_PACK_TEXTS.map(rel => [rel, fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'utf8')]));
+}
+
+// What is wrong with the groups: a family in no group or in two, a name that is no family, or a text
+// that lists or counts them differently.
+function windowsGroupProblems(groups, families, texts) {
+  const problems = [];
+  const grouped = groups.flatMap(group => group.split('+'));
+  for (const family of families) {
+    const count = grouped.filter(name => name === family).length;
+    if (count !== 1) problems.push(`${family} is in ${count} groups`);
+  }
+  for (const name of new Set(grouped)) if (!families.includes(name)) problems.push(`${name} is no family`);
+  const listed = /^- Windows groups: (.+)$/m.exec(texts[HOOK_PACK_README]);
+  const named = listed ? [...listed[1].matchAll(/`([^`]+)`/g)].map(match => match[1]) : [];
+  if (named.join(', ') !== groups.join(', ')) problems.push(`${HOOK_PACK_README} lists ${named.join(', ') || 'no groups'}`);
+  const counted = new RegExp(`\\b(${NUMBER_WORDS.join('|')}|\\d+)\\s+(?:Windows\\s+)?(?:hook-pack\\s+)?(families|groups)\\b`, 'gi');
+  for (const [rel, text] of Object.entries(texts)) {
+    for (const [phrase, number, noun] of text.matchAll(counted)) {
+      const value = NUMBER_WORDS.includes(number.toLowerCase()) ? NUMBER_WORDS.indexOf(number.toLowerCase()) : Number(number);
+      if (value !== (noun.toLowerCase() === 'groups' ? groups : families).length) problems.push(`${rel} says "${phrase.replace(/\s+/g, ' ')}"`);
+    }
+    for (const [name] of text.matchAll(/[a-z-]+(?:\+[a-z-]+)+/g)) {
+      if (!groups.includes(name) && name.split('+').every(part => families.includes(part))) problems.push(`${rel} names ${name}`);
+    }
+  }
+  return problems;
+}
+
+test('Windows hook pack groups cover every corpus host case exactly once, as the docs list them', () => {
+  const pack = require('../scripts/toolkit-hook-pack.cjs');
+  const corpus = pack.loadCorpus(ROOT);
+  assert.deepEqual(corpus.errors, []);
+  const groups = windowsGroups(WORKFLOW);
+  assert.equal(groups.length, 6, 'six Windows jobs');
+  const families = [...new Set(corpus.rows.map(row => row.family))].sort();
+  assert.deepEqual(windowsGroupProblems(groups, families, hookPackTexts()), []);
+  const cases = rows => rows.flatMap(row => row.hosts.map(host => `${row.id}:${host}`)).sort();
+  // The rows each job actually selects, through the script's own --family parsing.
+  const selected = groups.flatMap(group => pack.selectRows(corpus.rows, pack.parseArgs(['run', '--family', group])));
+  assert.deepEqual(cases(selected), cases(corpus.rows), 'same row and host pairs, with no duplicates or omissions');
+});
+
+test('the Windows group check names a missing, doubled or unknown family and a text that disagrees', () => {
+  const families = [...new Set(require('../scripts/toolkit-hook-pack.cjs').loadCorpus(ROOT).rows.map(row => row.family))].sort();
+  const groups = windowsGroups(WORKFLOW);
+  const texts = hookPackTexts();
+  const [family] = groups[0].split('+');
+  // The README follows each bad group list, so only the fault under test is left.
+  const withList = list => ({ ...texts, [HOOK_PACK_README]: texts[HOOK_PACK_README].replace(/^- Windows groups: .+$/m, `- Windows groups: ${list.map(group => `\`${group}\``).join(', ')}.`) });
+  const problems = (list, where = withList(list), known = families) => windowsGroupProblems(list, known, where);
+  const without = groups.map(group => group.split('+').filter(name => name !== family).join('+')).filter(Boolean);
+  assert.ok(problems(without).includes(`${family} is in 0 groups`), 'a family left out of the groups');
+  assert.ok(problems(groups, texts, [...families, 'new-family']).includes('new-family is in 0 groups'), 'a new corpus family no group runs');
+  assert.deepEqual(problems([...groups.slice(0, -1), `${groups.at(-1)}+${family}`]), [`${family} is in 2 groups`]);
+  assert.deepEqual(problems([...groups.slice(0, -1), `${groups.at(-1)}+not-a-family`]), ['not-a-family is no family']);
+  assert.deepEqual(problems(groups, withList([...groups].reverse())), [`${HOOK_PACK_README} lists ${[...groups].reverse().join(', ')}`]);
+  assert.deepEqual(problems(groups, { ...texts, [HOOK_PACK_README]: texts[HOOK_PACK_README].replace(/^- Windows groups: .+$/m, '') }), [`${HOOK_PACK_README} lists no groups`]);
+  for (const rel of HOOK_PACK_TEXTS) {
+    assert.deepEqual(problems(groups, { ...texts, [rel]: `${texts[rel]}\nThe four groups.\n` }), [`${rel} says "four groups"`]);
+    assert.deepEqual(problems(groups, { ...texts, [rel]: `${texts[rel]}\nThe nine\nWindows families.\n` }), [`${rel} says "nine Windows families"`]);
+    assert.deepEqual(problems(groups, { ...texts, [rel]: `${texts[rel]}\nThe closure-shell+push job.\n` }), [`${rel} names closure-shell+push`]);
+  }
+});
+
+// The pinned uses: text of an action as it stands in a workflow. Found at run time, so the tests
+// keep working on the live validate.yml after a Dependabot update changes its pins.
+function pinOf(workflow, action) {
+  const match = workflow.match(new RegExp(`${action}@[0-9a-f]{40} # v\\d+\\.\\d+\\.\\d+`));
+  assert.ok(match, `${action} is pinned in the workflow`);
+  return match[0];
+}
+
+// A stand-in commit SHA that differs from the one in a pin.
+function otherSha(pin) {
+  return pin.includes('@0123456789abcdef') ? 'fedcba9876543210fedcba9876543210fedcba98' : '0123456789abcdef0123456789abcdef01234567';
+}
+
+// Every pinned action of a workflow, in order of first use.
+function pinnedActions(workflow) {
+  return [...new Set([...workflow.matchAll(/^ {8}uses: ([^@\s]+)@/gm)].map((match) => match[1]))];
+}
+
+// The drift cases, run against the live workflow and against copies with updated pins.
+function assertDriftGuard(WORKFLOW) {
   assert.deepEqual(shards.workflowErrors(WORKFLOW, MANIFEST), []);
   const shardStep = 'node repo/scripts/run-tests.cjs --shard ${{ matrix.shard }} --os windows';
-  const verify = `          ${shards.VERIFY_COMMAND}`;
+  const verify = `          ${shards.GATE_VERIFY_COMMAND}`;
+  const finalVerify = `          ${shards.VERIFY_COMMAND}\n`;
+  const heavyIf = "    if: ${{ !cancelled() && needs.route.outputs.mode != 'light' }}\n";
+  const gateNeeds = 'needs: [route, tests-linux, tests-windows, tests-clock-ahead, hook-pack, hook-pack-windows]';
+  const validateNeeds = 'needs: [gate, personal-data, issue-closure]';
   const mutations = [
     ['a narrowed file list', WORKFLOW.replace(shardStep, 'node repo/scripts/run-tests.cjs repo/tests/skill-routing.test.cjs')],
     ['the runner replaced by node --test', WORKFLOW.replace(shardStep, 'node --test repo/tests/a.test.cjs')],
     ['a shard step that runs everything', WORKFLOW.replace(shardStep, 'node repo/scripts/run-tests.cjs --all')],
     ['a name filter', WORKFLOW.replace('--os linux', '--os linux --test-name-pattern=fast')],
     ['if: false on a step', WORKFLOW.replace('      - name: Run test shard\n', '      - name: Run test shard\n        if: false\n')],
-    ['; exit 0', WORKFLOW.replace('test-summary-${{ matrix.shard }}.json"\n', 'test-summary-${{ matrix.shard }}.json"; exit 0\n')],
-    ['|| true', WORKFLOW.replace('test-summary-${{ matrix.shard }}.json"\n', 'test-summary-${{ matrix.shard }}.json" || true\n')],
+    ['; exit 0', WORKFLOW.replace('test-summary-${{ matrix.shard }}-attempt-${{ github.run_attempt }}.json"\n', 'test-summary-${{ matrix.shard }}-attempt-${{ github.run_attempt }}.json"; exit 0\n')],
+    ['|| true', WORKFLOW.replace('test-summary-${{ matrix.shard }}-attempt-${{ github.run_attempt }}.json"\n', 'test-summary-${{ matrix.shard }}-attempt-${{ github.run_attempt }}.json" || true\n')],
     ['continue-on-error', WORKFLOW.replace('    timeout-minutes: 30\n', '    timeout-minutes: 30\n    continue-on-error: true\n')],
     ['a matrix include', WORKFLOW.replace('        shard: [linux-1, linux-2]\n', '        shard: [linux-1, linux-2]\n        include:\n          - shard: linux-1\n')],
     ['a matrix exclude', WORKFLOW.replace('        shard: [linux-1, linux-2]\n', '        shard: [linux-1, linux-2]\n        exclude:\n          - shard: linux-2\n')],
     ['a shard dropped from the matrix', WORKFLOW.replace('[windows-1, windows-2, windows-3, windows-4]', '[windows-1, windows-2, windows-3]')],
     ['fail-fast turned on', WORKFLOW.replace('fail-fast: false', 'fail-fast: true')],
     ['the leg timeout removed', WORKFLOW.replace('    timeout-minutes: 30\n', '')],
-    ['the aggregate no longer always runs', WORKFLOW.replace('    if: ${{ always() }}\n', '')],
-    ['the aggregate skipped on failure', WORKFLOW.replace('if: ${{ always() }}', 'if: ${{ success() }}')],
-    ['the aggregate not waiting for Windows', WORKFLOW.replace('needs: [tests-linux, tests-windows]', 'needs: [tests-linux]')],
+    ['the aggregate condition removed (a failed shard would skip it)', WORKFLOW.replace('\n    if: ${{ !cancelled() }}\n', '\n')],
+    ['the aggregate skipped on failure', WORKFLOW.replace('\n    if: ${{ !cancelled() }}\n', '\n    if: ${{ success() }}\n')],
+    ['the aggregate run in a cancelled run (a false failure)', WORKFLOW.replace('\n    if: ${{ !cancelled() }}\n', '\n    if: ${{ always() }}\n')],
+    ['a title or body edit cancels the run in progress', WORKFLOW.replace("  cancel-in-progress: ${{ github.event.action != 'edited' }}\n", '  cancel-in-progress: true\n')],
+    ['no new commit cancels the run in progress', WORKFLOW.replace("  cancel-in-progress: ${{ github.event.action != 'edited' }}\n", '  cancel-in-progress: false\n')],
+    ['a body edit no longer runs the checks', WORKFLOW.replace('types: [opened, edited, reopened, synchronize]', 'types: [opened, reopened, synchronize]')],
+    ['edit runs in their own group, racing the code run', WORKFLOW.replace("github.event_name == 'pull_request' && github.ref ||", "github.event_name == 'pull_request' && format('{0}-{1}', github.ref, github.event.action) ||")],
+    ['the gate not waiting for Windows', WORKFLOW.replace(gateNeeds, 'needs: [route, tests-linux, tests-clock-ahead, hook-pack]')],
+    ['the aggregate not waiting for the personal-data check', WORKFLOW.replace(validateNeeds, 'needs: [gate, issue-closure]')],
+    ['the gate not waiting for the clock-ahead run', WORKFLOW.replace(gateNeeds, 'needs: [route, tests-linux, tests-windows, hook-pack, hook-pack-windows]')],
+    ['the aggregate not waiting for the gate', WORKFLOW.replace(validateNeeds, 'needs: [personal-data, issue-closure]')],
+    ['the aggregate needing the test jobs directly (a light run would skip them)', WORKFLOW.replace(validateNeeds, 'needs: [gate, tests-linux, personal-data, issue-closure]')],
+    ['the aggregate condition removed', WORKFLOW.replace(`${validateNeeds}\n    if: \${{ !cancelled() }}\n`, `${validateNeeds}\n`)],
+    ['the aggregate run in a cancelled run', WORKFLOW.replace(`${validateNeeds}\n    if: \${{ !cancelled() }}\n`, `${validateNeeds}\n    if: \${{ always() }}\n`)],
+    ['the test jobs run only on a light run', WORKFLOW.split(heavyIf).join(heavyIf.replace("!= 'light'", "== 'light'"))],
+    ['one test job skipped on light runs no longer', WORKFLOW.replace(`  tests-windows:\n    needs: [route]\n${heavyIf}`, '  tests-windows:\n')],
+    ['a failed route job skipping the test jobs', WORKFLOW.split(heavyIf).join("    if: ${{ needs.route.outputs.mode != 'light' }}\n")],
+    ['the route job removed', WORKFLOW.replace(/\n  route:\n[\s\S]*?(?=\n  tests-linux:\n)/, '')],
+    ['the route job given write access', WORKFLOW.replace('      actions: read\n', '      actions: write\n')],
+    ['the route job running another script', WORKFLOW.replace('node repo/scripts/ci-validate-route.cjs route', 'node repo/scripts/other.cjs route')],
+    ['the gate legs not checked again', WORKFLOW.replace('node repo/scripts/ci-validate-route.cjs legs', 'node repo/scripts/ci-validate-route.cjs route')],
+    ['the gate check given another leg set', WORKFLOW.replace(' --legs gate', '')],
+    ['the gate legs taken from the route job', WORKFLOW.replace('          TEST_LEGS: ${{ steps.legs.outputs.legs }}\n', '          TEST_LEGS: ${{ needs.route.outputs.mode }}\n')],
+    ['the summary artifact no longer naming the tested commit', WORKFLOW.split('-attempt-${{ github.run_attempt }}-${{ github.sha }}\n').join('-attempt-${{ github.run_attempt }}\n')],
+    ['the validate summaries read from the route job', WORKFLOW.replace('          run-id: ${{ needs.gate.outputs.legs_run_id || github.run_id }}', '          run-id: ${{ needs.route.outputs.run_id }}')],
+    ['the validate summary check removed', WORKFLOW.replace(finalVerify, '')],
+    ['the validate summary check given the gate set', WORKFLOW.replace(finalVerify, `${verify}\n`)],
+    ['a condition on the validate step', WORKFLOW.replace('      - name: Check every job passed\n', "      - name: Check every job passed\n        if: ${{ github.event_name == 'push' }}\n")],
+    ['the clock-ahead job removed', WORKFLOW.replace(/\n  tests-clock-ahead:\n[\s\S]*?(?=\n  personal-data:\n)/, '')],
+    ['the clock-ahead run narrowed to one file', WORKFLOW.replace('--clock-ahead --clock-offset-days 400', 'repo/tests/skill-routing.test.cjs --clock-offset-days 400')],
+    ['the clock-ahead run moved one day only', WORKFLOW.replace('--clock-ahead --clock-offset-days 400', '--clock-ahead --clock-offset-days 1')],
+    ['a failed shard no longer uploads its summary', WORKFLOW.replace('        if: ${{ !cancelled() }}\n', '')],
+    ['the personal-data check narrowed to one mode', WORKFLOW.replace('personal-data-guard.cjs ci', 'personal-data-guard.cjs pr')],
+    ['the closure check removed', WORKFLOW.replace(/\n  issue-closure:\n[\s\S]*?(?=\n  gate:\n)/, '')],
+    ['the aggregate not waiting for closure safety', WORKFLOW.replace(validateNeeds, 'needs: [gate, personal-data]')],
+    ['the closure check given write permissions', WORKFLOW.replace('      issues: read', '      issues: write')],
+    ['the closure check skipped on PRs', WORKFLOW.replace("        if: ${{ github.event_name == 'pull_request' }}", "        if: ${{ github.event_name == 'push' }}")],
+    ['the personal-data check on a shallow clone', WORKFLOW.replace(/(\n  personal-data:\n[\s\S]*?)fetch-depth: 0/, '$1fetch-depth: 1')],
+    ['the personal-data job removed', WORKFLOW.replace(/\n  personal-data:\n[\s\S]*?(?=\n  issue-closure:\n)/, '')],
+    ['the personal-data job skipped on light runs', WORKFLOW.replace('  personal-data:\n', `  personal-data:\n    needs: [route]\n${heavyIf}`)],
+    ['the closure check skipped on light runs', WORKFLOW.replace('  issue-closure:\n', `  issue-closure:\n    needs: [route]\n${heavyIf}`)],
+    ['the hook pack job removed', WORKFLOW.replace(/\n  hook-pack:\n[\s\S]*?(?=\n  personal-data:\n)/, '')],
+    ['the hook pack dropped on Windows', WORKFLOW.replace('    runs-on: windows-latest\n    timeout-minutes: 15', '    runs-on: ubuntu-latest\n    timeout-minutes: 15')],
+    ['the Windows pack job removed', WORKFLOW.replace(/\n  hook-pack-windows:\n[\s\S]*?(?=\n  personal-data:\n)/, '')],
+    ['the closure matrix family dropped', WORKFLOW.replace(' closure-matrix,', '')],
+    ['the env edit family dropped', WORKFLOW.replace(' env-edit+merge-sequence+', ' merge-sequence+')],
+    ['the closure shell family dropped', WORKFLOW.replace(' closure-shell,', '')],
+    ['a Windows family dropped', WORKFLOW.replace(' fault+governance,', ' governance,')],
+    ['a Windows family duplicated', WORKFLOW.replace(', merge]', ', merge+push]')],
+    ['a Windows group dropped', WORKFLOW.replace(', merge]', ']')],
+    ['the Windows groups split back into one job per family', WORKFLOW.replace('attribution+issue-closure', 'attribution, issue-closure')],
+    ['the Windows group left unquoted for PowerShell', WORKFLOW.replace('--family "${{ matrix.families }}"', '--family ${{ matrix.families }}')],
+    ['a Windows family filter removed', WORKFLOW.replace(' --family "${{ matrix.families }}"', '')],
+    ['the Windows pack budget raised', WORKFLOW.replace(' --family "${{ matrix.families }}" --budget-seconds 420', ' --family "${{ matrix.families }}" --budget-seconds 480')],
+    ['the Windows pack made optional', WORKFLOW.replace('  hook-pack-windows:\n', '  hook-pack-windows:\n    continue-on-error: true\n')],
+    ['the gate not waiting for Windows families', WORKFLOW.replace(gateNeeds, 'needs: [route, tests-linux, tests-windows, tests-clock-ahead, hook-pack]')],
+    ['the hook pack budget removed', WORKFLOW.replace(' run --budget-seconds 360', ' run')],
+    ['the gate not waiting for the hook pack', WORKFLOW.replace(gateNeeds, 'needs: [route, tests-linux, tests-windows, tests-clock-ahead, hook-pack-windows]')],
     ['the summary check removed', WORKFLOW.replace(`\n${verify}`, '')],
     ['the summary check not last', WORKFLOW.replace(`\n${verify}`, '').replace('          node repo/scripts/validate-toolkit.cjs\n', `          node repo/scripts/validate-toolkit.cjs\n${verify}\n`)],
     ['the leg results not passed in', WORKFLOW.replace('          TEST_LEGS: ${{ toJSON(needs) }}\n', '')],
-    ['a step before Run validation', WORKFLOW.replace('      - name: Set up Python\n        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0\n        with:\n          python-version: \'3.12\'\n\n      # The one', '      - name: Set up Python\n        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0\n        with:\n          python-version: \'3.12\'\n\n      - name: Extra\n        run: echo hi\n\n      # The one')],
+    ['a step before Run validation', WORKFLOW.replace('          python-version: \'3.12\'\n\n      # The one', '          python-version: \'3.12\'\n\n      - name: Extra\n        run: echo hi\n\n      # The one')],
     ['a condition on the gate step', WORKFLOW.replace('      - name: Run validation\n', '      - name: Run validation\n        if: ${{ github.event_name == \'push\' }}\n')],
     ['an extra job', `${WORKFLOW}\n  extra:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo\n`],
-    ['a test job removed', WORKFLOW.replace(/\n  tests-windows:\n[\s\S]*?(?=\n  validate:\n)/, '')],
+    ['a test job removed', WORKFLOW.replace(/\n  tests-windows:\n[\s\S]*?(?=\n  tests-clock-ahead:\n)/, '')],
   ];
   for (const [label, mutated] of mutations) {
     assert.notEqual(mutated, WORKFLOW, `${label} must change the workflow`);
     assert.notDeepEqual(shards.workflowErrors(mutated, MANIFEST), [], `the drift guard must reject ${label}`);
   }
+  // The whole file is pinned, with only the gate command list read from it. Each of these is refused
+  // by the whole-file comparison or the plain command check, not only by the forbidden-pattern list.
+  const gateStep = '      - name: Run validation\n';
+  const firstCommand = '        run: |\n          node repo/scripts/sync-repo-doc-contract.cjs --check\n';
+  const validateMutations = [
+    ['a custom shell that drops bash -e', WORKFLOW.replace(gateStep, `${gateStep}        shell: bash {0}\n`)],
+    ['set +e before the gate commands', WORKFLOW.replace(firstCommand, firstCommand.replace('run: |\n', 'run: |\n          set +e\n'))],
+    ['|| echo on a gate command', WORKFLOW.replace('          node repo/scripts/validate-toolkit.cjs\n', '          node repo/scripts/validate-toolkit.cjs || echo skipped\n')],
+    ['; : after a gate command', WORKFLOW.replace('          node repo/scripts/audit-fallback-risk.cjs\n', '          node repo/scripts/audit-fallback-risk.cjs; :\n')],
+    ['two commands on one line', WORKFLOW.replace('          node repo/scripts/audit-fallback-risk.cjs\n', '          node repo/scripts/audit-fallback-risk.cjs; node repo/scripts/validate-toolkit.cjs\n')],
+    ['a gate command that is not a repository script', WORKFLOW.replace('          node repo/scripts/audit-fallback-risk.cjs\n', '          npx some-tool\n')],
+    ['a gate command with a shell expansion', WORKFLOW.replace('          node repo/scripts/audit-fallback-risk.cjs\n', '          node repo/scripts/audit-fallback-risk.cjs $(echo --skip)\n')],
+    ['the summary check run earlier as well', WORKFLOW.replace('          node repo/scripts/validate-toolkit.cjs\n', `          node repo/scripts/validate-toolkit.cjs\n${verify}\n`)],
+    ['an unnamed step before Run validation', WORKFLOW.replace(`      # The one gate list`, '      - run: echo hi\n\n      # The one gate list')],
+    ['the summaries not merged', WORKFLOW.replace('          merge-multiple: true', '          merge-multiple: false')],
+    ['the summaries downloaded elsewhere', WORKFLOW.replace('          path: ${{ runner.temp }}/test-summaries', '          path: ${{ runner.temp }}/other')],
+    ['a different download action', WORKFLOW.replace(pinOf(WORKFLOW, 'actions/download-artifact'), 'actions/download-artifact@v8')],
+    ['the diff base removed', WORKFLOW.replace('          DIFF_BASE: ${{ github.event.pull_request.base.sha || github.event.before }}\n', '')],
+    ['a shallow checkout in validate', WORKFLOW.replace(/(\n  validate:\n[\s\S]*?)fetch-depth: 0/, '$1fetch-depth: 1')],
+    ['an extra env value on the gate step', WORKFLOW.replace('          TEST_LEGS: ${{ toJSON(needs) }}\n', '          TEST_LEGS: ${{ toJSON(needs) }}\n          NODE_OPTIONS: --require ./x.cjs\n')],
+    // A column-0 comment does not end a job in YAML, so lines after it still belong to the step or job.
+    ['a comment, then a condition that skips the gate step', `${WORKFLOW}#\n        if: github.run_attempt == 0\n`],
+    ['a comment, then a quoted shell key', `${WORKFLOW}#\n        "shell": bash {0}\n`],
+    ['a comment, then an escaped shell key', `${WORKFLOW}#\n        "\\x73hell": bash {0}\n`],
+    ['a comment, then a job-level env value', `${WORKFLOW}#\n    env:\n      NODE_OPTIONS: --require ./x.cjs\n`],
+    ['a comment line between gate commands', WORKFLOW.replace('          node repo/scripts/validate-toolkit.cjs\n', '          node repo/scripts/validate-toolkit.cjs\n# note\n')],
+    ['a flow-style workflow default shell', WORKFLOW.replace('\njobs:\n', '\ndefaults: { run: { shell: "bash {0}" } }\njobs:\n')],
+    ['a block-style workflow default shell with a quoted key', WORKFLOW.replace('\njobs:\n', '\ndefaults:\n  run:\n    "shell": bash {0}\njobs:\n')],
+    ['a block-style workflow default shell', WORKFLOW.replace('\njobs:\n', '\ndefaults:\n  run:\n    shell: bash {0}\n\njobs:\n')],
+    ['a workflow-wide env value', WORKFLOW.replace('\njobs:\n', '\nenv:\n  NODE_OPTIONS: --require ./x.cjs\njobs:\n')],
+    ['wider permissions', WORKFLOW.replace('  contents: read\n', '  contents: write\n')],
+    ['another trigger', WORKFLOW.replace('  pull_request:\n', '  pull_request:\n  workflow_dispatch:\n')],
+  ];
+  for (const [label, mutated] of validateMutations) {
+    assert.notEqual(mutated, WORKFLOW, `${label} must change the workflow`);
+    const errors = shards.workflowErrors(mutated, MANIFEST);
+    assert.ok(errors.some((error) => !error.startsWith('validate.yml must not contain')), `the whole-file pin or the plain command check must reject ${label} (got: ${errors.join('; ') || 'nothing'})`);
+  }
+  // The forbidden-pattern list is a second line of defence and catches the usual spellings by itself.
+  for (const text of ['shell: bash {0}', '"shell": bash {0}', "{ 'shell': bash }"]) {
+    assert.match(shards.workflowErrors(`${WORKFLOW}# ${text}\n`, MANIFEST).join('\n'), /must not contain a shell: setting/, text);
+  }
+  for (const [label, text] of [['set +e', 'set +e'], ['|| echo', 'x || echo ok']]) {
+    assert.match(shards.workflowErrors(`${WORKFLOW}# ${text}\n`, MANIFEST).join('\n'), /must not contain/, label);
+  }
+  // A new gate check is one plain line in validate.yml and needs no change to the guard.
+  const added = WORKFLOW.replace('          node repo/scripts/check-diff-whitespace.cjs\n', '          node repo/scripts/check-diff-whitespace.cjs\n          node repo/scripts/new-check.cjs --check --root=repo/docs\n');
+  assert.notEqual(added, WORKFLOW);
+  assert.deepEqual(shards.workflowErrors(added, MANIFEST), []);
+  assert.deepEqual(shards.workflowErrors(WORKFLOW.replace(/\n/g, '\r\n'), MANIFEST), [], 'a CRLF checkout still matches');
   // A manifest shard that the workflow matrix does not run is drift too.
   const manifest = clone(MANIFEST);
   manifest.systems.linux.shards.splice(1, 0, { id: 'linux-9', files: [manifest.systems.linux.shards[0].files.pop()] });
   assert.match(shards.workflowErrors(WORKFLOW, manifest).join('\n'), /tests-linux job differs/);
+}
+
+// A pin update of the same action passes; nothing else on that line does.
+function assertPinUpdates(WORKFLOW) {
+  const pin = pinOf(WORKFLOW, 'actions/setup-python');
+  const newer = `actions/setup-python@${otherSha(pin)} # v7.2.0`;
+  const everywhere = WORKFLOW.split(pin).join(newer);
+  assert.deepEqual(shards.workflowErrors(everywhere, MANIFEST), [], 'every copy of the pin updated');
+  assert.deepEqual(shards.workflowErrors(WORKFLOW.replace(pin, newer), MANIFEST), [], 'one copy of the pin updated');
+  assert.deepEqual(shards.workflowErrors(everywhere.replace(/\n/g, '\r\n'), MANIFEST), [], 'a CRLF checkout with an update');
+  const rejected = [
+    ['a different action', 'evil/setup-python@0123456789abcdef0123456789abcdef01234567 # v7.2.0'],
+    ['a renamed action', 'actions/setup-pythons@0123456789abcdef0123456789abcdef01234567 # v7.2.0'],
+    ['a short SHA', 'actions/setup-python@0123456 # v7.2.0'],
+    ['a ref that is not hex', 'actions/setup-python@0123456789abcdef0123456789abcdef0123456z # v7.2.0'],
+    ['an upper-case SHA', 'actions/setup-python@0123456789ABCDEF0123456789ABCDEF01234567 # v7.2.0'],
+    ['a tag ref', 'actions/setup-python@v7 # v7.2.0'],
+    ['a branch ref', 'actions/setup-python@main'],
+    ['a removed version comment', 'actions/setup-python@0123456789abcdef0123456789abcdef01234567'],
+    ['a version comment that is not a version', 'actions/setup-python@0123456789abcdef0123456789abcdef01234567 # latest'],
+    ['text after the version comment', 'actions/setup-python@0123456789abcdef0123456789abcdef01234567 # v7.2.0 with: x'],
+  ];
+  for (const [label, line] of rejected) {
+    assert.match(shards.workflowErrors(WORKFLOW.replace(pin, line), MANIFEST).join('\n'), /differs from its pinned text/, label);
+  }
+  // A pin update does not excuse another edit beside it.
+  const unmerged = everywhere.replace('          merge-multiple: true', '          merge-multiple: false');
+  assert.match(shards.workflowErrors(unmerged, MANIFEST).join('\n'), /differs from its pinned text/, 'a pin update beside another edit');
+  const moved = WORKFLOW.replace(`        uses: ${pin}\n`, `          uses: ${newer}\n`);
+  assert.match(shards.workflowErrors(moved, MANIFEST).join('\n'), /differs from its pinned text/, 'a re-indented pin line');
+  const swapped = WORKFLOW.replace(`uses: ${pin}`, 'uses: actions/checkout@0123456789abcdef0123456789abcdef01234567 # v7.2.0');
+  assert.match(shards.workflowErrors(swapped, MANIFEST).join('\n'), /differs from its pinned text/, 'another action in place of a pinned one');
+}
+
+test('the workflow drift guard accepts validate.yml and rejects each way to narrow or mask a test step', () => {
+  assertDriftGuard(WORKFLOW);
+});
+
+test('the workflow drift guard accepts a Dependabot pin update of the same action and nothing else on that line', () => {
+  assertPinUpdates(WORKFLOW);
+});
+
+test('after a Dependabot update of any pinned action in validate.yml, the whole drift set still holds', () => {
+  const actions = pinnedActions(WORKFLOW);
+  for (const action of ['actions/checkout', 'actions/setup-node', 'actions/setup-python', 'actions/upload-artifact', 'actions/download-artifact']) {
+    assert.ok(actions.includes(action), `${action} is one of the pinned actions`);
+  }
+  const updated = (workflow, action) => {
+    const pin = pinOf(workflow, action);
+    return workflow.split(pin).join(`${action}@${otherSha(pin)} # v99.1.0`);
+  };
+  const variants = actions.map((action) => [action, updated(WORKFLOW, action)]);
+  variants.push(['every pinned action', actions.reduce(updated, WORKFLOW)]);
+  for (const [label, workflow] of variants) {
+    assert.notEqual(workflow, WORKFLOW, `${label} must change the workflow`);
+    assert.deepEqual(shards.workflowErrors(workflow, MANIFEST), [], label);
+    assertDriftGuard(workflow);
+    assertPinUpdates(workflow);
+  }
 });
 
 test('the runner refuses unknown shards, a shard for another system, mixed modes and a drive-root temp folder', () => {
@@ -184,6 +606,13 @@ test('the runner refuses unknown shards, a shard for another system, mixed modes
   result = run(['repo/tests/not-a-test.cjs']);
   assert.equal(result.code, 2);
   assert.match(result.text, /Not a test file/);
+  // The governed shard runner (a repository's own shard list) is retired: --repo-root is a usage
+  // error that names the valid options, and nothing runs.
+  for (const args of [['--repo-root', ROOT, '--check'], ['--repo-root', ROOT, '--shard', `${system}-1`, '--os', system]]) {
+    result = run(args);
+    assert.equal(result.code, 2, args.join(' '));
+    assert.match(result.text, /^Unknown option --repo-root\.\nUsage: node repo\/scripts\/run-tests\.cjs \[--changed \| --all \| --shard <id> --os <linux\|windows> /, args.join(' '));
+  }
   const fsRoot = path.parse(os.homedir()).root;
   assert.match(runner.tempRootError(fsRoot), /drive root/);
   assert.match(runner.tempRootError(path.join(fsRoot, 't')), /drive root/);
@@ -238,28 +667,147 @@ test('a run uses its own temp folder under the user profile, for every child, an
   assert.equal(fs.existsSync(fail.folder), false, 'the run folder is gone after a failing run');
 });
 
-test('the next run removes run folders an interrupted run left more than a day ago, and nothing else', (t) => {
+test('an explicit temp root reaches nested runners and grandchild fixtures without leftovers', (t) => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-explicit-temp-'));
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  const tempRoot = path.join(work, 'granted-temp');
+  const record = path.join(work, 'record.json');
+  const leaf = path.join(work, 'leaf.test.cjs');
+  const parent = path.join(work, 'parent.test.cjs');
+  const nestedRecord = path.join(work, 'nested.json');
+  fs.writeFileSync(leaf, [
+    "const test = require('node:test'), assert = require('node:assert/strict');",
+    "const fs = require('node:fs'), os = require('node:os'), path = require('node:path');",
+    "const { spawnSync } = require('node:child_process');",
+    "test('uses the granted temp folder', () => {",
+    "  const script = `const fs=require('node:fs'),os=require('node:os'),path=require('node:path'); const dir=fs.mkdtempSync(path.join(os.tmpdir(),'grandchild-')); fs.rmSync(dir,{recursive:true}); process.stdout.write(JSON.stringify({tmpdir:os.tmpdir(),TEMP:process.env.TEMP,TMP:process.env.TMP,TMPDIR:process.env.TMPDIR}));`;",
+    "  const child = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8', env: process.env });",
+    "  assert.equal(child.status, 0, child.stderr);",
+    "  fs.writeFileSync(process.env.RUN_TESTS_RECORD, JSON.stringify({ tmpdir: os.tmpdir(), TEMP: process.env.TEMP, TMP: process.env.TMP, TMPDIR: process.env.TMPDIR, child: JSON.parse(child.stdout) }));",
+    '});',
+  ].join('\n'));
+  fs.writeFileSync(parent, [
+    "const test = require('node:test'), assert = require('node:assert/strict');",
+    "const fs = require('node:fs'), os = require('node:os');",
+    `const runner = require(${JSON.stringify(require.resolve('../scripts/run-tests.cjs'))});`,
+    "test('runs a nested fixture', () => {",
+    "  const env = { ...process.env, RUN_TESTS_RECORD: process.env.NESTED_RECORD }; delete env.NODE_TEST_CONTEXT;",
+    `  const run = new runner.TestRun({ root: ${JSON.stringify(ROOT)}, system: ${JSON.stringify(shards.platformSystem())}, tempRoot: os.tmpdir(), env, stdio: 'ignore' });`,
+    `  assert.equal(run.run([${JSON.stringify(leaf)}], { concurrency: 1 }).exitCode, 0);`,
+    "  assert.equal(fs.existsSync(run.folder), false);",
+    "  const nested = JSON.parse(fs.readFileSync(process.env.NESTED_RECORD, 'utf8'));",
+    "  fs.writeFileSync(process.env.RUN_TESTS_RECORD, JSON.stringify({ outer: os.tmpdir(), folder: run.folder, nested }));",
+    '});',
+  ].join('\n'));
+  const env = { ...process.env, RUN_TESTS_RECORD: record, NESTED_RECORD: nestedRecord };
+  delete env.NODE_TEST_CONTEXT;
+  const run = new runner.TestRun({ root: ROOT, system: shards.platformSystem(), tempRoot, env, stdio: 'ignore', out: sink(), err: sink() });
+  assert.equal(runner.parseArgs(['--temp-root', tempRoot, 'repo/tests/ci-test-shards.test.cjs']).tempRoot, tempRoot);
+  const result = run.run([parent], { concurrency: 1 });
+  assert.equal(result.exitCode, 0);
+  const seen = JSON.parse(fs.readFileSync(record, 'utf8'));
+  assert.equal(seen.outer, run.folder);
+  assert.equal(path.dirname(run.folder), fs.realpathSync.native(tempRoot));
+  assert.equal(path.dirname(seen.folder), run.folder, 'the nested runner stays inside the outer run');
+  for (const key of ['tmpdir', 'TEMP', 'TMP', 'TMPDIR']) {
+    assert.equal(seen.nested[key], seen.folder, key);
+    assert.equal(seen.nested.child[key], seen.folder, `grandchild ${key}`);
+  }
+  assert.equal(fs.existsSync(run.folder), false);
+  assert.deepEqual(fs.readdirSync(tempRoot), [], 'no fixtures or run folders remain');
+});
+
+test('the next run removes marked run folders an interrupted run left more than a day ago, and nothing else', (t) => {
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-run-cleanup-'));
   t.after(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-run-elsewhere-'));
+  t.after(() => fs.rmSync(elsewhere, { recursive: true, force: true }));
   const now = Date.UTC(2026, 9, 23);
   const day = 24 * 60 * 60 * 1000;
   const old = path.join(tempRoot, 'run-old-xxxx');
   const recent = path.join(tempRoot, 'run-new-xxxx');
   const boundary = path.join(tempRoot, 'run-day-xxxx');
+  const unmarked = path.join(tempRoot, 'run-someone-else');
+  const markerFolder = path.join(tempRoot, 'run-marker-is-a-folder');
   const keep = path.join(tempRoot, 'keep-me');
+  const review = path.join(tempRoot, 'g2-589-52b6318');
   const file = path.join(tempRoot, 'run-file.txt');
-  for (const folder of [old, recent, boundary, keep]) fs.mkdirSync(folder);
+  const link = path.join(tempRoot, 'run-link-xxxx');
+  for (const folder of [old, recent, boundary, unmarked, markerFolder, keep, review]) fs.mkdirSync(folder);
+  for (const folder of [old, recent, boundary, elsewhere]) fs.writeFileSync(path.join(folder, runner.RUN_MARKER), '{}\n');
+  fs.mkdirSync(path.join(markerFolder, runner.RUN_MARKER));
+  fs.writeFileSync(path.join(elsewhere, 'precious.txt'), 'keep');
+  fs.symlinkSync(elsewhere, link, process.platform === 'win32' ? 'junction' : 'dir');
   fs.writeFileSync(file, 'keep');
-  for (const item of [old, keep, file]) fs.utimesSync(item, new Date(now - day - 1000), new Date(now - day - 1000));
+  const aged = new Date(now - day - 1000);
+  for (const item of [old, unmarked, markerFolder, keep, review, file, elsewhere]) fs.utimesSync(item, aged, aged);
+  fs.lutimesSync(link, aged, aged);
   fs.utimesSync(recent, new Date(now), new Date(now));
   fs.utimesSync(boundary, new Date(now - day), new Date(now - day));
-  const run = new runner.TestRun({ root: ROOT, system: shards.platformSystem(), tempRoot, now: () => now, out: sink(), err: sink() });
+  const err = sink();
+  const run = new runner.TestRun({ root: ROOT, system: shards.platformSystem(), tempRoot, now: () => now, out: sink(), err });
   const folder = run.createFolder();
-  assert.equal(fs.existsSync(old), false);
-  for (const item of [recent, boundary, keep, file, folder]) assert.equal(fs.existsSync(item), true, item);
+  assert.equal(fs.existsSync(old), false, 'a marked folder more than a day old is removed');
+  const kept = [recent, boundary, unmarked, markerFolder, keep, review, file, link, path.join(elsewhere, 'precious.txt'), folder];
+  for (const item of kept) assert.equal(fs.existsSync(item), true, item);
+  assert.equal(fs.lstatSync(path.join(folder, runner.RUN_MARKER)).isFile(), true, 'the new run folder carries the marker');
+  const reported = err.text();
+  for (const item of [unmarked, markerFolder]) assert.ok(reported.includes(`Left ${item} alone: it has no test-runner marker`), reported);
+  for (const item of [keep, review, file, link, recent, boundary]) assert.ok(!reported.includes(item), `${item} is not reported`);
   assert.equal(run.removeFolder(), true);
+  assert.deepEqual(run.leftBehind, [], 'the marker and results file are not counted as left behind');
   assert.equal(fs.existsSync(folder), false);
-  for (const item of [recent, boundary, keep, file]) assert.equal(fs.existsSync(item), true, item);
+  for (const item of kept.slice(0, -1)) assert.equal(fs.existsSync(item), true, item);
+});
+
+test('a run fails and names what its tests left behind, also when the tests failed', (t) => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-run-leftovers-'));
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  const leaky = path.join(work, 'leaky.test.cjs');
+  const leakyFail = path.join(work, 'leaky-fail.test.cjs');
+  const tidy = path.join(work, 'tidy.test.cjs');
+  const leak = (name, fail) => [
+    "const test = require('node:test');",
+    "const fs = require('node:fs');",
+    "const os = require('node:os');",
+    "const path = require('node:path');",
+    `test('leaves ${name}', () => { fs.mkdtempSync(path.join(os.tmpdir(), '${name}-'));${fail ? " throw new Error('expected failure');" : ''} });`,
+  ].join('\n');
+  fs.writeFileSync(leaky, leak('leaky-item', false));
+  fs.writeFileSync(leakyFail, leak('leaky-fail-item', true));
+  fs.writeFileSync(tidy, [
+    "const test = require('node:test');",
+    "const fs = require('node:fs');",
+    "const os = require('node:os');",
+    "const path = require('node:path');",
+    "test('cleans up', (t) => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tidy-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true })); });",
+  ].join('\n'));
+  const env = { ...process.env };
+  delete env.NODE_TEST_CONTEXT;
+  const make = (err) => new runner.TestRun({ root: ROOT, system: shards.platformSystem(), tempRoot: path.join(work, 'temp'), env, stdio: 'ignore', out: sink(), err });
+
+  const clean = make(sink());
+  assert.equal(clean.run([tidy], { concurrency: 1 }).exitCode, 0, 'nothing left: the run passes');
+  assert.deepEqual(clean.leftBehind, []);
+
+  const passErr = sink();
+  const passing = make(passErr);
+  const passed = passing.run([leaky], { concurrency: 1 });
+  assert.equal(passed.summary.files[0].failed, 0, 'the test itself passed');
+  assert.equal(passed.exitCode, 1, 'a passing run that left temp behind fails');
+  assert.equal(passed.summary.exit_code, 1, 'the summary records the failed result');
+  assert.equal(passing.leftBehind.length, 1);
+  assert.match(passing.leftBehind[0], /^leaky-item-/);
+  assert.match(passErr.text(), /Tests left 1 temp item\(s\) behind: leaky-item-/);
+  assert.equal(fs.existsSync(passing.folder), false, 'the leftover goes with the run folder');
+
+  const failErr = sink();
+  const failing = make(failErr);
+  const failed = failing.run([leakyFail], { concurrency: 1 });
+  assert.notEqual(failed.exitCode, 0);
+  assert.equal(failed.summary.files[0].failed, 1, 'the test failure is still reported');
+  assert.match(failErr.text(), /Tests left 1 temp item\(s\) behind: leaky-fail-item-/);
+  assert.equal(fs.existsSync(failing.folder), false);
 });
 
 test('a run folder that cannot be removed is reported without throwing', (t) => {
@@ -293,6 +841,119 @@ test('local runs pick the test files a change affects', () => {
   assert.deepEqual(shards.affectedTestFiles(['README.md'], discovered, (file) => texts[file]), []);
 });
 
+test('the clock-ahead run picks the test files that pin a date, in the file or in a repo/tests helper it loads', () => {
+  const texts = {
+    'repo/tests/iso.test.cjs': "const at = '2026-10-23T00:00:00Z';",
+    'repo/tests/utc.test.cjs': 'const at = Date.UTC(2026, 9, 23);',
+    'repo/tests/nested.test.cjs': "require('./support/clock.cjs');",
+    'repo/tests/support/clock.cjs': "module.exports = require('../fake-clock.cjs');",
+    'repo/tests/fake-clock.cjs': "module.exports = { clock: '2026-01-31' };",
+    'repo/tests/plain.test.cjs': "const version = '1.2.3'; const notADate = '2026-13-01'; const longer = '12026-01-01';",
+    'repo/tests/loads-a-test.test.cjs': "require('./iso.test.cjs');",
+    'repo/tests/outside.test.cjs': "require('../../repo/scripts/clock.cjs');",
+    'repo/scripts/clock.cjs': "const at = '2026-10-23';",
+    'repo/tests/missing-helper.test.cjs': "require('./gone.cjs');",
+    'repo/tests/loop.test.cjs': "require('./loop-a.cjs');",
+    'repo/tests/loop-a.cjs': "require('./loop-b.cjs');",
+    'repo/tests/loop-b.cjs': "require('./loop-a.cjs');",
+  };
+  const discovered = Object.keys(texts).filter((file) => file.endsWith('.test.cjs')).sort();
+  const picked = shards.dateBoundTestFiles(discovered, (file) => (file in texts ? texts[file] : null));
+  assert.deepEqual(picked, ['repo/tests/iso.test.cjs', 'repo/tests/nested.test.cjs', 'repo/tests/utc.test.cjs']);
+  // The live suite: the custody tests pin dates through the fake GitHub clock helper.
+  const live = shards.dateBoundTestFiles(DISCOVERED, (file) => {
+    try { return fs.readFileSync(path.join(ROOT, file), 'utf8'); }
+    catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  });
+  assert.ok(live.includes('repo/tests/toolkit-programme-custody.test.cjs'));
+  assert.ok(live.includes('repo/tests/toolkit-programme-refresh.test.cjs'));
+  assert.ok(live.length < DISCOVERED.length, 'files that pin no date are left out');
+});
+
+test('the runner takes --clock-ahead and --clock-offset-days only where a moved clock belongs', () => {
+  assert.equal(runner.CLOCK_AHEAD_DAYS, 400);
+  assert.deepEqual([runner.parseArgs(['--clock-ahead']).mode, runner.parseArgs(['--clock-ahead']).clockOffsetDays], ['clock-ahead', 400]);
+  assert.equal(runner.parseArgs(['--clock-ahead', '--clock-offset-days', '30']).clockOffsetDays, 30);
+  assert.equal(runner.parseArgs(['--clock-offset-days', '7', 'repo/tests/ci-test-shards.test.cjs']).clockOffsetDays, 7);
+  assert.equal(runner.parseArgs(['--all', '--clock-offset-days', '7']).clockOffsetDays, 7);
+  assert.equal(runner.parseArgs(['--clock-offset-days', '7']).mode, 'changed');
+  assert.equal(runner.parseArgs(['--all']).clockOffsetDays, null, 'other runs keep the real clock');
+  for (const args of [
+    ['--shard', 'linux-1', '--os', 'linux', '--clock-offset-days', '400'],
+    ['--plan', '--clock-offset-days', '400'],
+    ['--verify-ci', 'x', '--clock-offset-days', '400'],
+    ['--clock-ahead', '--all'],
+    ['--clock-ahead', '--clock-offset-days', '0'],
+    ['--clock-ahead', '--clock-offset-days', '1.5'],
+    ['--clock-ahead', '--clock-offset-days', '10000'],
+    ['--clock-ahead', '--clock-offset-days'],
+  ]) assert.throws(() => runner.parseArgs(args), (error) => error.constructor.name === 'UsageError', args.join(' '));
+});
+
+test('a moved run moves Node\'s clock in the test processes and their node children, never in the runner', (t) => {
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-run-clock-'));
+  t.after(() => fs.rmSync(work, { recursive: true, force: true }));
+  const record = path.join(work, 'record.json');
+  const probe = path.join(work, 'clock.test.cjs');
+  fs.writeFileSync(probe, [
+    "const test = require('node:test');",
+    "const fs = require('node:fs');",
+    "const { spawnSync } = require('node:child_process');",
+    "test('records the clocks it sees', () => {",
+    "  const child = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(Date.now()))'], { encoding: 'utf8' });",
+    "  const scrubbed = spawnSync(process.execPath, ['-e', 'process.stdout.write(String(Date.now()))'], { encoding: 'utf8', env: { ...process.env, TOOLKIT_TEST_CLOCK_OFFSET_DAYS: undefined } });",
+    '  fs.writeFileSync(process.env.RUN_TESTS_RECORD, JSON.stringify({',
+    '    real: Math.round(performance.timeOrigin + performance.now()), now: Date.now(), created: new Date().getTime(), called: Date.parse(Date()),',
+    "    fixed: new Date(0).getTime(), parsed: Date.parse('2026-01-01T00:00:00Z'), utc: Date.UTC(2026, 0, 1), isDate: new Date() instanceof Date,",
+    '    child: Number(child.stdout), scrubbed: Number(scrubbed.stdout), options: process.env.NODE_OPTIONS,',
+    '  }));',
+    '});',
+  ].join('\n'));
+  const env = { ...process.env, RUN_TESTS_RECORD: record, NODE_OPTIONS: '--max-old-space-size=2048' };
+  delete env.NODE_TEST_CONTEXT;
+  delete env.TOOLKIT_TEST_CLOCK_OFFSET_DAYS;
+  const day = 24 * 60 * 60 * 1000;
+  const slack = 10 * 60 * 1000;
+  const near = (value, expected, label) => assert.ok(Math.abs(value - expected) < slack, `${label}: ${value} is not near ${expected}`);
+  const before = Date.now();
+  const moved = new runner.TestRun({ root: ROOT, system: shards.platformSystem(), tempRoot: path.join(work, 'temp'), clockOffsetDays: 30, env, stdio: 'ignore', out: sink(), err: sink() });
+  const result = moved.run([probe], { concurrency: 1 });
+  assert.equal(result.exitCode, 0);
+  assert.equal(result.summary.clock_offset_days, 30, 'the summary records the offset');
+  const seen = JSON.parse(fs.readFileSync(record, 'utf8'));
+  for (const key of ['now', 'created', 'child']) near(seen[key] - seen.real, 30 * day, key);
+  near(seen.called - seen.real, 30 * day, 'Date() without new');
+  near(seen.scrubbed, seen.real, 'a child whose environment drops the offset keeps the real clock');
+  assert.deepEqual([seen.fixed, seen.parsed, seen.utc, seen.isDate], [0, 1767225600000, 1767225600000, true]);
+  assert.match(seen.options, /^--max-old-space-size=2048 --require ".+test-clock-offset\.cjs"$/, 'the preload is added after the NODE_OPTIONS already set');
+  // The runner itself keeps its clock: its run folder is named by the real date and its env is untouched.
+  near(Date.now(), before, 'the runner process');
+  const stamp = path.basename(moved.folder).match(/^run-(\d{8})-/)[1];
+  const real = new Date(seen.real).toISOString().slice(0, 10).replace(/-/g, '');
+  assert.equal(stamp, real, 'the run folder is named by the real date');
+  assert.equal(env.NODE_OPTIONS, '--max-old-space-size=2048');
+  assert.equal(env.TOOLKIT_TEST_CLOCK_OFFSET_DAYS, undefined);
+
+  const plain = new runner.TestRun({ root: ROOT, system: shards.platformSystem(), tempRoot: path.join(work, 'temp'), env, stdio: 'ignore', out: sink(), err: sink() });
+  const unmoved = plain.run([probe], { concurrency: 1 });
+  assert.equal(unmoved.exitCode, 0);
+  assert.equal('clock_offset_days' in unmoved.summary, false);
+  const again = JSON.parse(fs.readFileSync(record, 'utf8'));
+  near(again.now, again.real, 'a run without an offset');
+  assert.equal(again.options, '--max-old-space-size=2048');
+});
+
+test('the clock preload refuses an offset that is not a whole number of days', () => {
+  const { spawnSync } = require('node:child_process');
+  for (const value of ['abc', '0', '-1', '1.5', '10000', '']) {
+    const env = { ...process.env, TOOLKIT_TEST_CLOCK_OFFSET_DAYS: value };
+    delete env.NODE_OPTIONS;
+    const result = spawnSync(process.execPath, ['--require', runner.CLOCK_PRELOAD, '-e', ''], { env, encoding: 'utf8' });
+    assert.notEqual(result.status, 0, value);
+    assert.match(result.stderr, /TOOLKIT_TEST_CLOCK_OFFSET_DAYS must be a whole number of days/, value);
+  }
+});
+
 test('the duration check reports without a budget and fails files over a declared or raised budget', () => {
   const { checkDurations, readReport } = require('../scripts/check-test-durations.cjs');
   const report = readReport({ schema: 'toolkit-test-durations/v1', system: 'windows', files: { 'repo/tests/a.test.cjs': 50, 'repo/tests/b.test.cjs': 5 } });
@@ -311,6 +972,139 @@ test('the duration check reports without a budget and fails files over a declare
   assert.match(result.errors.join('\n'), /needs a recorded reason/);
   result = checkDurations([report], { seconds_per_file: { windows: -1 } });
   assert.match(result.errors.join('\n'), /must be a positive number/);
+});
+
+test('the CI duration check reads the downloaded shard summaries and never passes on none', (t) => {
+  const { ciReportFiles, main } = require('../scripts/check-test-durations.cjs');
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'durations-ci-'));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const sink = () => { let text = ''; return { write: (chunk) => { text += chunk; }, text: () => text }; };
+  assert.throws(() => ciReportFiles({}), /needs RUNNER_TEMP/);
+  assert.throws(() => ciReportFiles({ RUNNER_TEMP: temp }), /no shard summaries/);
+  let err = sink();
+  assert.equal(main(['--ci'], { out: sink(), err, env: { RUNNER_TEMP: temp } }), 2);
+  assert.match(err.text(), /could not run: no shard summaries/);
+  assert.equal(main(['--ci', 'extra.json'], { out: sink(), err: sink(), env: { RUNNER_TEMP: temp } }), 2);
+  const dir = path.join(temp, 'test-summaries');
+  fs.mkdirSync(dir);
+  const summary = (system, seconds) => ({ schema: shards.SUMMARY_SCHEMA, system, exit_code: 0, node: 'v22', files: [{ file: 'repo/tests/a.test.cjs', seconds }], missing: [] });
+  fs.writeFileSync(path.join(dir, 'test-summary-linux-1.json'), JSON.stringify(summary('linux', 1)));
+  fs.writeFileSync(path.join(dir, 'test-summary-windows-1.json'), JSON.stringify(summary('windows', 1)));
+  assert.deepEqual(ciReportFiles({ RUNNER_TEMP: temp }).map((file) => path.basename(file)), ['test-summary-linux-1.json', 'test-summary-windows-1.json']);
+  const out = sink();
+  assert.equal(main(['--ci'], { out, err: sink(), env: { RUNNER_TEMP: temp } }), 0);
+  assert.match(out.text(), /linux: 1 file\(s\) checked against \d+ s per file/);
+  fs.writeFileSync(path.join(dir, 'test-summary-windows-1.json'), JSON.stringify(summary('windows', 100000)));
+  err = sink();
+  assert.equal(main(['--ci'], { out: sink(), err, env: { RUNNER_TEMP: temp } }), 1);
+  assert.match(err.text(), /windows: repo\/tests\/a\.test\.cjs took 100000 s, over its \d+ s budget/);
+  // A re-run of the slow shard replaces its older attempt, as the shard check does.
+  const attempt = (number, seconds) => ({ ...summary('windows', seconds), shard: 'windows-1', run_attempt: number });
+  fs.writeFileSync(path.join(dir, 'test-summary-windows-1.json'), JSON.stringify(attempt(1, 100000)));
+  fs.writeFileSync(path.join(dir, 'test-summary-windows-1-attempt-2.json'), JSON.stringify(attempt(2, 1)));
+  assert.equal(main(['--ci'], { out: sink(), err: sink(), env: { RUNNER_TEMP: temp } }), 0);
+  fs.writeFileSync(path.join(dir, 'test-summary-windows-1-attempt-2.json'), JSON.stringify(attempt(2, 100000)));
+  fs.writeFileSync(path.join(dir, 'test-summary-windows-1.json'), JSON.stringify(attempt(1, 1)));
+  assert.equal(main(['--ci'], { out: sink(), err: sink(), env: { RUNNER_TEMP: temp } }), 1);
+});
+
+// A failed-only rerun skips a passing shard, so the duration check in the new attempt re-reads that
+// shard's older summary. The failure line then says so, since only a full rerun measures it again.
+// The summaries name the run that measured them (run 700 here unless a case says otherwise).
+const MEASURING_RUN = '700';
+function rerunCheck(t) {
+  const { main } = require('../scripts/check-test-durations.cjs');
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'durations-rerun-'));
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }));
+  const dir = path.join(temp, 'test-summaries');
+  fs.mkdirSync(dir);
+  const sink = () => { let text = ''; return { write: (chunk) => { text += chunk; }, text: () => text }; };
+  const summary = (number, seconds, extra) => ({ schema: shards.SUMMARY_SCHEMA, system: 'windows', exit_code: 0, node: 'v22', shard: 'windows-1', run_attempt: number, run_id: MEASURING_RUN, files: [{ file: 'repo/tests/a.test.cjs', seconds }], missing: [], ...extra });
+  return {
+    write: (number, seconds, extra = {}) => fs.writeFileSync(path.join(dir, `test-summary-windows-1-attempt-${number}.json`), JSON.stringify(summary(number, seconds, extra))),
+    run: (runAttempt, runId = MEASURING_RUN) => {
+      const out = sink();
+      const err = sink();
+      const env = { RUNNER_TEMP: temp };
+      if (runAttempt !== undefined) env.GITHUB_RUN_ATTEMPT = runAttempt;
+      if (runId !== null) env.GITHUB_RUN_ID = runId;
+      return { code: main(['--ci'], { out, err, env }), out: out.text(), err: err.text() };
+    },
+  };
+}
+const OVER_BUDGET_LINE = /^- windows: repo\/tests\/a\.test\.cjs took 100000 s, over its \d+ s budget$/m;
+
+test('the CI duration check says a failed-only rerun re-read a passing shard time and asks for a full rerun', (t) => {
+  const check = rerunCheck(t);
+  check.write(1, 100000);
+  const result = check.run('2');
+  assert.equal(result.code, 1);
+  assert.match(result.err, /^- windows: repo\/tests\/a\.test\.cjs took 100000 s, over its \d+ s budget; measured in attempt 1 of shard windows-1, which passed and was not run again: a failed-only rerun reads this same time; rerun all jobs$/m);
+});
+
+test('the CI duration check keeps the plain line when the slow time is from this attempt', (t) => {
+  const check = rerunCheck(t);
+  check.write(1, 100000);
+  // The summary is from this run attempt, or no usable run attempt is known.
+  for (const runAttempt of ['1', undefined, '', 'abc', '0', '1.5']) {
+    const result = check.run(runAttempt);
+    assert.equal(result.code, 1, String(runAttempt));
+    assert.match(result.err, OVER_BUDGET_LINE, String(runAttempt));
+  }
+  // A newer attempt of that shard ran again and is still over its budget.
+  check.write(2, 100000);
+  const result = check.run('2');
+  assert.equal(result.code, 1);
+  assert.match(result.err, OVER_BUDGET_LINE);
+});
+
+test('the CI duration check gives no rerun advice for times a light run reused from another run', (t) => {
+  // A light run's gate reads an earlier run's summaries; rerunning the light run, failed jobs or all,
+  // reuses that run again, so "rerun all jobs" would not measure anything again.
+  const check = rerunCheck(t);
+  check.write(1, 100000);
+  for (const runAttempt of ['2', '3']) {
+    const result = check.run(runAttempt, '900');
+    assert.equal(result.code, 1, runAttempt);
+    assert.match(result.err, OVER_BUDGET_LINE, runAttempt);
+  }
+  // A summary that names no run, or a check that knows no run of its own, keeps the plain line too.
+  for (const runId of [null, '', 'abc']) {
+    const result = check.run('2', runId);
+    assert.equal(result.code, 1, String(runId));
+    assert.match(result.err, OVER_BUDGET_LINE, String(runId));
+  }
+  check.write(1, 100000, { run_id: undefined });
+  const result = check.run('2');
+  assert.equal(result.code, 1);
+  assert.match(result.err, OVER_BUDGET_LINE);
+});
+
+test('the CI duration check never calls a failed shard summary passed', (t) => {
+  // A shard whose rerun was cancelled before it uploaded leaves its failed summary as the newest.
+  const check = rerunCheck(t);
+  check.write(1, 100000, { exit_code: 1 });
+  const result = check.run('2');
+  assert.equal(result.code, 1);
+  assert.match(result.err, OVER_BUDGET_LINE);
+});
+
+test('the CI duration check passes in a rerun attempt when every newest time is under budget', (t) => {
+  const check = rerunCheck(t);
+  check.write(1, 100000);
+  check.write(2, 1);
+  const result = check.run('2');
+  assert.equal(result.code, 0);
+  assert.match(result.out, /Test duration check passed\./);
+  assert.equal(result.err, '');
+});
+
+test('this repository declares a valid per-file budget for every system', () => {
+  // The CI duration check enforces it on each run's own times; recorded times can be from a slower run.
+  const { checkDurations } = require('../scripts/check-test-durations.cjs');
+  const manifest = shards.loadManifest(ROOT);
+  for (const system of shards.SYSTEMS) assert.equal(typeof manifest.budgets.seconds_per_file[system], 'number', system);
+  assert.deepEqual(checkDurations([], manifest.budgets).errors, []);
 });
 
 test('shard files run longest first and the estimate models the concurrency slots', () => {

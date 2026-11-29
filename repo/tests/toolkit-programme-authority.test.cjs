@@ -11,7 +11,7 @@ const path = require('node:path');
 const test = require('node:test');
 const Ajv2020 = require('ajv/dist/2020');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
-const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
+const { FakeGitHub, gatedChild } = require('./toolkit-programme-fake-github.cjs');
 
 const SHA_A = 'a'.repeat(40);
 const SHA_B = 'b'.repeat(40);
@@ -20,12 +20,23 @@ const successor = { session: 'controller-2', prefix: 'INT-TK421-' };
 const builder = { session: 'builder-1', prefix: 'INT-TK421-' };
 const green = name => ({ kind: 'CheckRun', name, status: 'COMPLETED', conclusion: 'SUCCESS', required: false });
 const CATALOGUE = [
-  { issue: 423, label: 'C2', class: 'CORE', parent: 421, order: 1 },
-  { issue: 467, label: 'Shared H', class: 'CORE', parent: 421, order: 2 },
-  { issue: 469, label: 'H1', class: 'CORE', parent: 467, order: 1 },
-  { issue: 470, label: 'H2', class: 'CORE', parent: 467, order: 2 },
-  { issue: 471, label: 'H3', class: 'CORE', parent: 467, order: 3 },
+  { issue: 423, label: 'C2', class: 'COMMITTED', parent: 421, order: 1 },
+  { issue: 467, label: 'Shared H', class: 'COMMITTED', parent: 421, order: 2 },
+  { issue: 469, label: 'H1', class: 'COMMITTED', parent: 467, order: 3 },
+  { issue: 470, label: 'H2', class: 'COMMITTED', parent: 467, order: 4 },
+  { issue: 471, label: 'H3', class: 'COMMITTED', parent: 467, order: 5 },
 ];
+
+test('T10 the playbook governed record is the record a takeover reads', () => {
+  const { binding } = setup();
+  const playbook = fs.readFileSync(path.join(__dirname, '../docs/agent-playbooks/controller-takeover.md'), 'utf8');
+  assert.ok(playbook.includes('**Record pack:**'), 'the named relay group still owns record and claim');
+  const sample = playbook.match(/^EXAMPLE-001 TAKEOVER:.*$/m)?.[0];
+  assert.ok(sample, 'the published example is the fixture, not a separately invented record');
+  const body = sample.replace('EXAMPLE-001', `${binding.writer_prefix}001`);
+  const { parseRecord } = require('../../skills/github-program-reconciler/scripts/programme-takeover.cjs');
+  assert.deepEqual(parseRecord(body, binding.writer_prefix), { unused: false, id: `${binding.writer_prefix}001`, controller: 'example-controller', from: 1, to: 2 });
+});
 
 function setup({ initialiseParent = true } = {}) {
   const repository = 'acme/app';
@@ -44,8 +55,8 @@ function setup({ initialiseParent = true } = {}) {
     mutator: new state.GitHubMutator({ transport: github, repository }), binding, writer: who, toolkitVersion: '3.9.1',
   });
   const parentDoc = () => store.read('parent', 421).doc;
-  const claimAsBuilder = () => store.mutate('child', 423, { writer: builder, authorise: false, create: () => state.newChild({ repository, outcome: CATALOGUE[0] }), change: doc => state.claimDocument(doc, builder, { role: 'G1' }) });
-  return { github, store, binding, reconciler, parentDoc, claimAsBuilder };
+  const assignG1 = () => store.mutate('child', 423, { writer: controller, parentDoc: parentDoc(), create: () => state.newChild({ repository, outcome: CATALOGUE[0] }), change: doc => state.assignGate(doc, { assignment: 'g1-a1', role: 'G1' }) });
+  return { github, store, binding, reconciler, parentDoc, assignG1 };
 }
 
 test('a takeover during a pass stops the old writer before its next GitHub or state write', () => {
@@ -62,8 +73,9 @@ test('a takeover during a pass stops the old writer before its next GitHub or st
   const writesAfter = github.calls.slice(takenAt).filter(call => call.method !== 'GET' && call.path !== 'graphql');
   assert.deepEqual(writesAfter.map(call => `${call.method} ${call.path}`), [], 'the old writer made no GitHub or store write after the takeover');
   // The interrupted attach is left IN_FLIGHT and the successor settles it by readback, without replay.
-  const inFlight = store.read('child', 423).doc.pending_effects;
-  assert.deepEqual(inFlight.map(effect => effect.state), ['IN_FLIGHT']);
+  const inFlight = store.read('parent', 421).doc.pending_effects;
+  assert.deepEqual(store.read('child', 423).doc.pending_effects, [], 'the parent owns the interrupted group');
+  assert.deepEqual(inFlight.map(effect => [effect.target.issue, effect.state]), CATALOGUE.map(outcome => [outcome.issue, 'IN_FLIGHT']), 'the whole attach group stays recoverable');
   const attachesBefore = github.calls.filter(call => call.method === 'POST' && call.body?.sub_issue_id === github.issues.get(423).id).length;
   const recovered = reconciler(successor).run({ apply: true });
   assert.ok(recovered.recovered.some(entry => entry.outcome === 'DONE'));
@@ -72,14 +84,17 @@ test('a takeover during a pass stops the old writer before its next GitHub or st
   assert.equal(reconciler(successor).run().summary, 'No changes');
 });
 
-test('an executor cannot accept its own return; the controller can', () => {
-  const { store, parentDoc, claimAsBuilder } = setup();
-  claimAsBuilder();
-  store.mutate('child', 423, { writer: builder, parentDoc: parentDoc(), change: doc => state.submitReturn(doc, { returnId: 'r1', writer: builder }) });
-  assert.throws(() => store.mutate('child', 423, { writer: builder, parentDoc: parentDoc(), change: doc => state.consumeReturn(doc, { returnId: 'r1', verdict: 'ACCEPT', writer: builder, parentDoc: parentDoc() }) }), { code: 'ROLE_REFUSED' });
+test('an executor can neither record nor accept a return in the child document; the controller can', () => {
+  const { github, store, parentDoc, assignG1 } = setup();
+  assignG1();
+  const commits = github.commits;
+  assert.throws(() => store.mutate('child', 423, { writer: builder, parentDoc: parentDoc(), change: doc => state.recordReturn(doc, { returnId: 'r1', assignment: 'g1-a1' }) }), { code: 'STALE_WRITER' });
+  store.mutate('child', 423, { writer: controller, parentDoc: parentDoc(), change: doc => state.recordReturn(doc, { returnId: 'r1', assignment: 'g1-a1' }) });
+  assert.throws(() => store.mutate('child', 423, { writer: builder, parentDoc: parentDoc(), change: doc => state.consumeReturn(doc, { returnId: 'r1', verdict: 'REOPEN', writer: builder, parentDoc: parentDoc() }) }), { code: 'STALE_WRITER' });
+  assert.equal(github.commits, commits + 1, 'only the controller\'s write reached the store');
   assert.equal(store.read('child', 423).doc.gate.state, 'SUBMITTED');
-  store.mutate('child', 423, { writer: controller, parentDoc: parentDoc(), change: doc => state.consumeReturn(doc, { returnId: 'r1', verdict: 'ACCEPT', writer: controller, parentDoc: parentDoc() }) });
-  assert.equal(store.read('child', 423).doc.gate.state, 'RETIRED');
+  store.mutate('child', 423, { writer: controller, parentDoc: parentDoc(), change: doc => state.consumeReturn(doc, { returnId: 'r1', verdict: 'REOPEN', writer: controller, parentDoc: parentDoc() }) });
+  assert.equal(store.read('child', 423).doc.gate.state, 'ACTIVE');
 });
 
 test('claim rejects missing, ambiguous and invalid targets before opening the store', () => {
@@ -93,6 +108,10 @@ test('claim rejects missing, ambiguous and invalid targets before opening the st
     ['--issue', '0', '--role', 'G1', '--takeover'],
     ['--parent', '--role', 'G1'],
     ['--parent', '--issue', '423'],
+    // The parent is never claimed: every form of the removed claim is refused as unknown usage.
+    ['--parent'], ['--parent', '--takeover'], ['--parent', '--takeover', '--controller'], ['--parent', '--lane', '--issue', '423', '--controller'],
+    ['--parent', '--takeover', '--takeover-' + 'record', '1', '--controller'], ['--issue', '423', '--lane', '--takeover-' + 'record', '1', '--controller'],
+    ['--issue', '423', '--controller'], ['--takeover', '--controller'],
     ['--issue', '-1'], ['--issue', '1.5'], ['--issue', '9007199254740992'],
   ]) {
     assert.throws(() => cli.main(['claim', ...args, '--session', builder.session], {
@@ -104,24 +123,43 @@ test('claim rejects missing, ambiguous and invalid targets before opening the st
   assert.deepEqual(store.read('parent', 421).doc, before, 'the parent and its epoch are unchanged');
 });
 
-test('a concurrent first G0 claim survives the controller applying a planned create_state', () => {
+test('no source, skill, doc or test names the removed parent claim or its record flag', () => {
+  const root = path.resolve(__dirname, '..', '..');
+  // Built here, so this test is not its own finding. The changelog keeps its history.
+  const removed = [new RegExp(['claim', '--parent'].join(' ')), new RegExp(['--takeover', 'record'].join('-')), new RegExp(['verify', 'TakeoverRecord'].join(''))];
+  const named = [];
+  const walk = dir => {
+    for (const entry of fs.readdirSync(path.join(root, dir), { withFileTypes: true })) {
+      const rel = `${dir}/${entry.name}`;
+      if (entry.isDirectory()) { if (rel !== 'repo/docs/changelog.d' && entry.name !== 'node_modules') walk(rel); continue; }
+      if (rel === 'repo/docs/CHANGELOG.md' || !/\.(?:cjs|mjs|js|json|md|yml|yaml|ps1|txt|toml)$/.test(entry.name)) continue;
+      const text = fs.readFileSync(path.join(root, rel), 'utf8');
+      for (const pattern of removed) if (pattern.test(text)) named.push(`${rel}: ${pattern}`);
+    }
+  };
+  for (const dir of ['skills', 'repo', '.github', '.claude-plugin', '.codex-plugin']) walk(dir);
+  for (const file of ['README.md', 'AGENTS.md', 'CLAUDE.md']) for (const pattern of removed) if (pattern.test(fs.readFileSync(path.join(root, file), 'utf8'))) named.push(`${file}: ${pattern}`);
+  assert.deepEqual(named, []);
+});
+
+test('an assignment the controller issues after planning survives applying a planned create_state', () => {
   const { store, reconciler, parentDoc } = setup();
   const pass = reconciler();
   const plan = pass.plan();
   const effect = plan.effects.find(entry => entry.kind === 'create_state' && entry.target.issue === 423);
   assert.ok(effect);
-  const claimed = store.mutate('child', 423, {
-    writer: builder, authorise: false, create: () => state.newChild({ repository: 'acme/app', outcome: CATALOGUE[0] }),
-    change: doc => state.claimDocument(doc, builder, { role: 'G0', parentDoc: parentDoc() }),
+  const assigned = store.mutate('child', 423, {
+    writer: controller, parentDoc: parentDoc(), create: () => state.newChild({ repository: 'acme/app', outcome: CATALOGUE[0] }),
+    change: doc => state.assignGate(doc, { assignment: 'g0-a1', role: 'G0' }),
   }).doc;
   const applied = pass.apply(plan);
   assert.deepEqual(applied.holds, []);
   const after = store.read('child', 423).doc;
   for (const key of ['gate', 'lifecycle', 'fence', 'candidate', 'release', 'next_action', 'private']) {
-    assert.deepEqual(after[key], claimed[key], `${key} survives apply`);
+    assert.deepEqual(after[key], assigned[key], `${key} survives apply`);
   }
   assert.deepEqual(after.pr, effect.doc.pr, 'observed PR fields are applied');
-  assert.doesNotThrow(() => state.submitReturn(after, { returnId: 'g0-r1', writer: builder, parentDoc: parentDoc() }));
+  assert.doesNotThrow(() => state.recordReturn(after, { returnId: 'g0-r1', assignment: 'g0-a1' }));
 });
 
 // Only the appointed controller writes. The matrix runs every CLI command, in every
@@ -146,10 +184,13 @@ test('only the appointed controller writes: every command x scenario x role', ()
   };
   const writes = [
     ['reconcile', '--apply'], ['init-parent', '--catalogue', catalogue, '--apply'], ['update-parent', '--patch', patches.parent],
-    ['claim', '--parent'], ['claim', '--parent', '--takeover'], ['claim', '--issue', '423', '--role', 'G1'],
-    ['claim', '--issue', '423', '--role', 'G1', '--takeover'], ['update', '--issue', '423', '--patch', patches.ordinary],
+    ['claim', '--parent'], ['claim', '--issue', '423', '--lane'], ['takeover', '--surface', 'test harness', '--next', 'read the map', '--apply'],
+    ['assign', '--issue', '423', '--role', 'G1', '--assignment', 'g1-new'], ['assign', '--issue', '423', '--role', 'G1', '--assignment', 'g1-new', '--supersede', '--reason', 'lost'],
+    ['reopen', '--issue', '423', '--reason', 'correction', '--assignment', 'g1-fix'], ['reopen', '--issue', '423', '--reason', 'correction'],
+    ['interrupt', '--issue', '423', '--reason', 'lost'], ['update', '--issue', '423', '--patch', patches.ordinary],
     ['update', '--issue', '423', '--patch', patches.uat], ['update', '--issue', '423', '--patch', patches.done],
-    ['return', '--issue', '423', '--submit', 'r9'], ['return', '--issue', '423', '--consume', 'r1', '--verdict', 'ACCEPT'],
+    ['return', '--issue', '423', '--record', 'r9', '--assignment', 'g1-a1'], ['return', '--issue', '423', '--consume', 'r1', '--verdict', 'ACCEPT'],
+    ['return', '--issue', '423', '--consume', 'r1', '--verdict', 'REOPEN'],
   ];
   const reads = [['reconcile'], ['reconcile', '--issue', '423'], ['show', '--parent'], ['show', '--issue', '423'], ['init-parent', '--catalogue', catalogue]];
   const scenarios = [
@@ -160,12 +201,12 @@ test('only the appointed controller writes: every command x scenario x role', ()
     { name: 'settled', child: true, settled: true },
   ];
   const others = [builder, successor, { session: 'reviewer-g2', prefix: 'INT-TK421-' }, { session: 'helper-1', prefix: 'INT-TK421-' }];
-  const inherent = args => (args[0] === 'init-parent' && args.includes('--apply')) || (args[0] === 'claim' && args.includes('--takeover') && args.includes('--parent'));
+  const inherent = args => (args[0] === 'init-parent' && args.includes('--apply')) || args[0] === 'takeover';
+  // A controller-only option or command may appear only in a sentence addressed to the controller.
   const addressed = text => {
-    assert.doesNotMatch(text, /--controller|--takeover|--consume|--verdict/, 'non-controller output names a controller-only option');
     for (const sentence of text.split(/\n|(?<=[.!?])\s+/)) {
-      if (!/--apply|init-parent|update-parent|claim --parent/.test(sentence)) continue;
-      assert.match(sentence, /(?:^|: )"?(?:Controller:|The appointed controller|Only the appointed controller)/, `not addressed to the controller: ${sentence}`);
+      if (!/--apply|--controller|--takeover|--consume|--verdict|init-parent|update-parent|takeover --/.test(sentence)) continue;
+      assert.match(sentence, /(?:^|: )"?(?:Controller:|The appointed controller|Only the appointed controller|The new controller)/, `not addressed to the controller: ${sentence}`);
     }
   };
   let cases = 0;
@@ -174,8 +215,7 @@ test('only the appointed controller writes: every command x scenario x role', ()
       const prepare = () => {
         const fixture = setup({ initialiseParent: scenario.parent !== false });
         if (scenario.child) {
-          let doc = state.claimDocument(state.newChild({ repository: 'acme/app', outcome: CATALOGUE[0] }), controller, { role: 'G1' });
-          doc = state.submitReturn(doc, { returnId: 'r1', writer: controller });
+          const doc = gatedChild(state, state.newChild({ repository: 'acme/app', outcome: CATALOGUE[0] }), { role: 'G1', returnId: 'r1' });
           fixture.store.write('child', 423, doc, { sha: null, previous: null });
         }
         if (scenario.hold) fixture.github.issues.get(421).body = 'x'.repeat(59990);
@@ -193,6 +233,7 @@ test('only the appointed controller writes: every command x scenario x role', ()
             const childBefore = scenario.child ? store.read('child', 423).doc : null;
             const calls = github.calls.length;
             const mutations = github.mutations();
+            const commits = github.commits;
             let output = '';
             let error = null;
             const argv = [...args, '--session', role.session, ...(flagged && isWrite ? ['--controller'] : []), ...(json ? ['--json'] : [])];
@@ -202,7 +243,7 @@ test('only the appointed controller writes: every command x scenario x role', ()
             const label = `${scenario.name} / ${role.session} / ${argv.join(' ')}`;
             cases += 1;
             if (role === controller) {
-              if (error) assert.ok(!['STALE_WRITER', 'ROLE_REFUSED', 'CLAIM_HELD', 'USAGE', 'WRITER_UNKNOWN'].includes(error.code), `${label}: ${error.code}`);
+              if (error && !(args[0] === 'claim' && args[1] === '--parent')) assert.ok(!['STALE_WRITER', 'ROLE_REFUSED', 'CLAIM_HELD', 'USAGE', 'WRITER_UNKNOWN'].includes(error.code), `${label}: ${error.code}`);
               continue;
             }
             if (isWrite && !flagged) {
@@ -211,6 +252,7 @@ test('only the appointed controller writes: every command x scenario x role', ()
             }
             if (isWrite) assert.ok(error, `${label}: a non-controller write succeeded`);
             assert.equal(github.mutations(), mutations, `${label}: GitHub changed`);
+            assert.equal(github.commits, commits, `${label}: the store changed`);
             if (parentBefore) assert.deepEqual(store.read('parent', 421).doc, parentBefore, `${label}: parent changed`);
             if (childBefore) assert.deepEqual(store.read('child', 423).doc, childBefore, `${label}: child changed`);
             addressed(output);
@@ -229,20 +271,20 @@ test('a stopped controller is told to stop and report, never to take the parent 
   const { github, store, binding, reconciler } = setup();
   github.intercept(call => {
     if (call.method === 'POST' && /\/sub_issues$/.test(call.path) && store.read('parent', 421).doc.fence.epoch === 1) {
-      store.mutate('parent', 421, { writer: successor, authorise: false, change: doc => state.claimDocument(doc, successor, { takeover: true }) });
+      store.mutate('parent', 421, { writer: successor, authorise: false, change: doc => ({ ...state.claimDocument(doc, successor, { takeover: true }), private: { retired_holders: [controller.session] } }) });
     }
     return undefined;
   });
   const messages = [];
   try { reconciler(controller).run({ apply: true }); } catch (error) { messages.push(error.message); }
   const deps = { transport: github, binding, originUrl: 'https://github.com/acme/app.git', repoRoot: __dirname, toolkitVersion: '3.9.1', stdout: { write() {} } };
-  for (const args of [['claim', '--parent'], ['reconcile', '--apply'], ['update-parent', '--patch', __filename]]) {
+  for (const args of [['takeover', '--surface', 'test harness', '--next', 'read the map', '--apply'], ['reconcile', '--apply'], ['update-parent', '--patch', __filename]]) {
     try { cli.main([...args, '--session', controller.session, '--controller'], deps); } catch (error) { messages.push(error.message); }
   }
   assert.equal(messages.length, 4);
   for (const message of messages) {
     assert.match(message, /A controller stopped by a takeover stops and reports to the owner\./);
-    assert.doesNotMatch(message, /--takeover|claim --parent/);
+    assert.doesNotMatch(message, /--takeover|takeover --apply|takeover --session/);
   }
 });
 
@@ -257,17 +299,21 @@ test('the controller can reopen an accepted gate for a correction, and acceptanc
   };
   const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'programme-reopen-'));
   try {
-    const branch = path.join(dir, 'branch.json');
-    fs.writeFileSync(branch, JSON.stringify({ candidate: { branch: 'feature' } }));
-    run(['claim', '--issue', '423', '--role', 'G1']);
-    run(['update', '--issue', '423', '--patch', branch]);
-    run(['return', '--issue', '423', '--submit', 'g1-r1']);
+    const patch = (name, value) => { const file = path.join(dir, `${name}.json`); fs.writeFileSync(file, JSON.stringify(value)); return file; };
+    github.addPr(540, { head: SHA_B, contexts: [green('validate')], branch: 'feature' });
+    run(['assign', '--issue', '423', '--role', 'G1', '--assignment', 'g1-a1']);
+    run(['update', '--issue', '423', '--patch', patch('branch', { candidate: { branch: 'feature' } })]);
+    run(['return', '--issue', '423', '--record', 'g1-r1', '--assignment', 'g1-a1']);
+    assert.throws(() => run(['return', '--issue', '423', '--consume', 'g1-r1', '--verdict', 'ACCEPT']), { code: 'EVIDENCE_STALE' }, 'no G2 verdict at the live head yet');
+    run(['update', '--issue', '423', '--patch', patch('review', { review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: SHA_B, verdict: 'PASSED' }] } })]);
     run(['return', '--issue', '423', '--consume', 'g1-r1', '--verdict', 'ACCEPT']);
     assert.equal(store.read('child', 423).doc.gate.state, 'RETIRED');
-    assert.equal(run(['claim', '--issue', '423', '--role', 'G1']).outcome, 'WRITTEN', 'claiming the accepted gate again starts a new activation');
-    assert.equal(store.read('child', 423).doc.gate.state, 'ACTIVE');
-    run(['return', '--issue', '423', '--submit', 'g1-r2']);
-    github.addPr(540, { head: SHA_B, merged: true, state: 'MERGED', contexts: [green('validate')], branch: 'feature' });
+    assert.throws(() => run(['assign', '--issue', '423', '--role', 'G1', '--assignment', 'g1-a2']), { code: 'GATE_STATE' }, 'an accepted gate is reopened, not assigned again');
+    assert.equal(run(['reopen', '--issue', '423', '--reason', 'G2 found a defect after acceptance', '--assignment', 'g1-a2']).outcome, 'WRITTEN');
+    assert.deepEqual([store.read('child', 423).doc.gate.state, store.read('child', 423).doc.gate.assignment.id], ['ASSIGNED', 'g1-a2']);
+    run(['return', '--issue', '423', '--record', 'g1-r2', '--assignment', 'g1-a2']);
+    github.prs.get(540).merged = true;
+    github.prs.get(540).state = 'MERGED';
     let report = reconciler().run();
     assert.deepEqual(report.close_list.map(entry => [entry.gate, entry.gate_accepted, entry.accepted]), [['G1', false, false]]);
     assert.ok(report.findings.some(finding => finding.code === 'CHILD_STATE_CONFLICT' && finding.issue === 423));
@@ -279,24 +325,63 @@ test('the controller can reopen an accepted gate for a correction, and acceptanc
   }
 });
 
+test('a G2 consume reads the newest trusted Toolkit-G2 verdict for its head from the task PR and records it in the same write', () => {
+  const cli = require('../../skills/github-program-reconciler/scripts/programme.cjs');
+  const { github, store, binding } = setup();
+  const run = args => {
+    let output = '';
+    cli.main([...args, '--session', controller.session, '--controller', '--json'], { transport: github, binding, originUrl: 'https://github.com/acme/app.git',
+      repoRoot: __dirname, toolkitVersion: '3.9.1', now: () => '2026-11-23T05:00:00.000Z', stdout: { write: text => { output += text; } } });
+    return JSON.parse(output);
+  };
+  const verdict = (word, head) => `Toolkit-G2: ${word} ${head} tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/REVIEWER`;
+  const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'programme-g2-verdict-'));
+  try {
+    const patch = (name, value) => { const file = path.join(dir, `${name}.json`); fs.writeFileSync(file, JSON.stringify(value)); return file; };
+    github.addPr(540, { head: SHA_B, contexts: [green('validate')], branch: 'feature' });
+    run(['assign', '--issue', '423', '--role', 'G2', '--assignment', 'g2-a1']);
+    run(['update', '--issue', '423', '--patch', patch('branch', { candidate: { branch: 'feature' } })]);
+    run(['return', '--issue', '423', '--record', 'g2-r1', '--assignment', 'g2-a1', '--at-head', SHA_B]);
+    const accept = () => run(['return', '--issue', '423', '--consume', 'g2-r1', '--verdict', 'ACCEPT']);
+    assert.throws(accept, { code: 'EVIDENCE_MISSING' }, 'no verdict on the PR');
+    github.addComment(540, { body: verdict('PASS', SHA_B), association: 'NONE' });
+    assert.throws(accept, { code: 'EVIDENCE_MISSING' }, 'a PASS from an account that cannot write here is ignored');
+    github.addComment(540, { body: verdict('PASS', SHA_A) });
+    assert.throws(accept, { code: 'EVIDENCE_MISSING' }, 'a PASS at another head is not this return\'s verdict');
+    github.addComment(540, { body: verdict('FAIL', SHA_B) });
+    assert.throws(accept, { code: 'REVIEW_FAILED' }, 'a FAIL at the head only sends it back');
+    assert.equal(store.read('child', 423).doc.gate.state, 'SUBMITTED', 'nothing written');
+    assert.equal(run(['return', '--issue', '423', '--consume', 'g2-r1', '--verdict', 'REOPEN']).outcome, 'WRITTEN');
+    assert.deepEqual(store.read('child', 423).doc.review, { state: 'NOT_PASSED', verdicts: [{ reviewer: 'g2-a1', head: SHA_B, verdict: 'NOT_PASSED' }] });
+    run(['return', '--issue', '423', '--record', 'g2-r2', '--assignment', 'g2-a1', '--at-head', SHA_B]);
+    github.addComment(540, { body: verdict('PASS', SHA_B) });
+    assert.equal(run(['return', '--issue', '423', '--consume', 'g2-r2', '--verdict', 'ACCEPT']).outcome, 'WRITTEN');
+    const doc = store.read('child', 423).doc;
+    assert.deepEqual([doc.gate.state, doc.review], ['RETIRED', { state: 'PASSED', verdicts: [{ reviewer: 'g2-a1', head: SHA_B, verdict: 'PASSED' }] }]);
+    assert.equal(doc.private.gate_history.at(-1).at, '2026-11-23T05:00:00.000Z', 'the consume is logged with its time');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('the close list shows evidence at an older head as STALE_HEAD', () => {
   const { github, store, reconciler, parentDoc } = setup();
   store.mutate('child', 423, { writer: controller, parentDoc: parentDoc(), create: () => state.newChild({ repository: 'acme/app', outcome: CATALOGUE[0] }), authorise: true,
     change: doc => {
-      let next = state.claimDocument(doc, controller, { role: 'G1' });
-      next = state.submitReturn(next, { returnId: 'r1', writer: controller });
-      next = state.consumeReturn(next, { returnId: 'r1', verdict: 'ACCEPT', writer: controller, parentDoc: parentDoc() });
-      return state.applyPatch('child', next, { candidate: { branch: 'feature' }, uat: { state: 'PASSED', at_head: SHA_A },
+      const next = gatedChild(state, doc, { role: 'G1', returnId: 'r1', verdict: 'ACCEPT', writer: controller, parentDoc: parentDoc(), head: SHA_A });
+      return state.applyPatch('child', next, { candidate: { branch: 'feature' }, uat: { state: 'PASSED', at_head: SHA_A }, private: { agent_uat: { state: 'PASSED', at_head: SHA_A, evidence: 'evidence/agent-uat/REPORT.md' } },
         review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: SHA_A, verdict: 'PASSED' }] } }, { writer: controller, parentDoc: parentDoc() });
     } });
   github.addPr(540, { head: SHA_B, merged: true, state: 'MERGED', contexts: [green('validate')], branch: 'feature' });
   const stale = reconciler().run().close_list[0];
   assert.match(stale.uat, /^PASSED \(STALE_HEAD, was aaaaaaa\)$/);
   assert.match(stale.review, /^PASSED \(STALE_HEAD\)$/);
+  assert.equal(stale.closable, false, 'UAT or review at an older head keeps the child open');
   github.prs.get(540).head = SHA_A;
   github.prs.get(540).rollupOid = SHA_A;
   const current = reconciler().run().close_list[0];
   assert.deepEqual([current.uat, current.review], ['PASSED', 'PASSED']);
+  assert.equal(current.closable, true);
 });
 
 test('sessions come from --session only, every --issue is 1 or more, and a dry run after an interrupted pass asks the controller to apply', () => {
@@ -306,6 +391,8 @@ test('sessions come from --session only, every --issue is 1 or more, and a dry r
     environment: { TOOLKIT_PROGRAMME_SESSION: controller.session }, stdout: { write() {} } };
   assert.throws(() => cli.main(['reconcile', '--apply', '--controller'], deps), { code: 'WRITER_UNKNOWN' }, 'an inherited session never writes');
   assert.throws(() => cli.parseArgs(['reconcile', '--apply', '--controller', '--session', '']), { code: 'USAGE' });
+  assert.throws(() => cli.parseArgs(['reconcile', '--apply', '--controller', '--session', '  ']), { code: 'USAGE' }, 'a whitespace-only session is refused');
+  assert.throws(() => cli.parseArgs(['bind', '--issue', '423', '--assignment', 'a', '--session', ' \t']), { code: 'USAGE' });
   for (const argv of [['show', '--issue', '0'], ['reconcile', '--issue', '0'], ['reconcile', '--issue', '-1'], ['show', '--issue', '1.5']]) {
     assert.throws(() => cli.parseArgs(argv), { code: 'USAGE' }, argv.join(' '));
   }
@@ -317,7 +404,7 @@ test('sessions come from --session only, every --issue is 1 or more, and a dry r
   } });
   const dry = reconciler().run();
   assert.deepEqual(dry.recovered.map(entry => entry.outcome), ['DONE']);
-  assert.match(dry.next_action, /^Controller: run reconcile --apply to clear 1 settled intent\(s\)$/);
+  assert.match(dry.next_action, /^Controller: run reconcile --apply --controller to clear 1 settled intent\(s\)$/);
   assert.equal(store.read('child', 423).doc.pending_effects.length, 1);
 });
 
@@ -329,18 +416,37 @@ test('binding documentation scopes opt-in to the reconciler while governed issue
       const text = read(file);
       assert.doesNotMatch(text, /(?:issue tracking|records|comments)[^.\n]*(?:off by default|opt-in)/i, file);
       assert.doesNotMatch(text, /Toolkit writes no issues, comments or records|without the binding it does nothing/i, file);
-      assert.match(text, /binding does not change the Toolkit-governed rules[^\n]*or their issue records/, file);
-      assert.match(text, /without that block get no governed issue writes/i, file);
-      assert.match(text, /every `programme\.cjs` command refuses without it/, file);
+      assert.match(text, /Toolkit-governed rules and their issue records apply where that file, merged on the default branch, turns governance on \(ENABLED\)/, file);
+      assert.match(text, /where it is not ENABLED get no governed issue writes/i, file);
+      assert.match(text, /programme state commands refuse without it/i, file);
+      assert.match(text, /closing-comment.*(?:any GitHub repository|governance is off)/, file);
     }
   }
 });
 
+test('governed issue writes follow the ENABLED programme file, never a governed block, in every reconciler summary', () => {
+  // Turn-on no longer writes a governed block, so a summary that keyed governed issue writes on the
+  // block would tell agents to skip them in every repository turned on since.
+  const read = file => fs.readFileSync(path.resolve(__dirname, '..', '..', file), 'utf8');
+  const files = ['skills/github-program-reconciler/SKILL.md', 'skills/github-program-reconciler/README.md', 'README.md',
+    'repo/contracts/agent-rules/toolkit-skill-routing.md', 'repo/docs/FOR_AI_AGENTS.md', 'repo/docs/SKILL-SAFETY-MATRIX.md'];
+  for (const file of files) {
+    const text = read(file);
+    assert.doesNotMatch(text, /without (?:that|the|the `TOOLKIT-GOVERNED-RULES`|the governed) block get no governed issue writes/i, file);
+    const lines = text.split('\n').filter(line => line.includes('no governed issue writes'));
+    assert.ok(lines.length, `${file} must say where governed issue writes stop`);
+    for (const line of lines) assert.match(line, /where it is not ENABLED get no governed issue writes/, file);
+  }
+});
+
 test('an executor cannot record its own UAT, review or completion', () => {
-  const { store, parentDoc, claimAsBuilder } = setup();
-  claimAsBuilder();
+  const { store, parentDoc, assignG1 } = setup();
+  assignG1();
   const patch = { lifecycle: 'DONE', uat: { state: 'PASSED', at_head: SHA_A }, review: { state: 'PASSED', verdicts: [{ reviewer: 'self', head: SHA_A, verdict: 'PASSED' }] } };
-  assert.throws(() => store.mutate('child', 423, { writer: builder, parentDoc: parentDoc(), change: doc => state.applyPatch('child', doc, patch, { writer: builder, parentDoc: parentDoc() }) }), { code: 'ROLE_REFUSED' });
+  assert.throws(() => store.mutate('child', 423, { writer: builder, parentDoc: parentDoc(), change: doc => state.applyPatch('child', doc, patch, { writer: builder, parentDoc: parentDoc() }) }), { code: 'STALE_WRITER' });
+  // Even a document it somehow held would refuse the acceptance records.
+  const held = state.claimDocument(store.read('child', 423).doc, builder, { takeover: true });
+  assert.throws(() => state.applyPatch('child', held, patch, { writer: builder, parentDoc: parentDoc() }), { code: 'ROLE_REFUSED' });
   const doc = store.read('child', 423).doc;
   assert.deepEqual([doc.lifecycle, doc.uat.state, doc.review.state], ['ACTIVE', null, null]);
 });
@@ -354,21 +460,21 @@ test('UAT or review evidence without its head is refused on write and rendered s
   assert.throws(() => write({ uat: { state: 'UAT_RETAINED', at_head: null } }), { code: 'STATE_INVALID' });
   assert.throws(() => write({ review: { state: 'PASSED', verdicts: [] } }), { code: 'STATE_INVALID' });
   assert.throws(() => write({ review: { state: 'NOT_PASSED' } }), { code: 'STATE_INVALID' });
-  write({ candidate: { branch: 'feature', head: SHA_A }, uat: { state: 'PASSED', at_head: SHA_A }, review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: SHA_A, verdict: 'PASSED' }] } });
+  write({ candidate: { branch: 'feature', head: SHA_A }, uat: { state: 'PASSED', at_head: SHA_A }, private: { agent_uat: { state: 'PASSED', at_head: SHA_A, evidence: 'evidence/agent-uat/REPORT.md' } }, review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: SHA_A, verdict: 'PASSED' }] } });
   reconciler().run({ apply: true });
-  assert.match(state.findStateBlock(github.issues.get(423).body).block.body, /UAT: PASSED; review: PASSED\n/);
+  assert.match(state.findStateBlock(github.issues.get(423).body).block.body, / · UAT: PASSED -->/);
   github.prs.get(540).head = SHA_B;
   github.prs.get(540).rollupOid = SHA_B;
   reconciler().run({ apply: true });
-  assert.match(state.findStateBlock(github.issues.get(423).body).block.body, /UAT: PASSED \(STALE_HEAD, was aaaaaaa\); review: PASSED \(STALE_HEAD\)/);
+  assert.match(state.findStateBlock(github.issues.get(423).body).block.body, / · UAT: PASSED \(STALE_HEAD, was aaaaaaa\) -->/);
 
   // Rendering stays safe even for a document that bypassed validation.
   const doc = { ...store.read('child', 423).doc, uat: { state: 'PASSED', at_head: null }, review: { state: 'PASSED', verdicts: [] } };
   const body = state.renderChildBlockBody(doc, CATALOGUE[0]);
-  assert.match(body, /UAT: PASSED \(STALE_HEAD, head not recorded\); review: PASSED \(STALE_HEAD, no verdict recorded\)/);
-  // A current-head verdict beside an older one is current.
+  assert.match(body, / · UAT: PASSED \(STALE_HEAD, head not recorded\) -->/);
+  // A pending UAT is owed at any head; review verdicts are in the handover file, not on the page.
   const mixed = { ...doc, uat: { state: 'PENDING', at_head: null }, review: { state: 'PASSED', verdicts: [{ reviewer: 'a', head: SHA_A, verdict: 'NOT_PASSED' }, { reviewer: 'a', head: SHA_B, verdict: 'PASSED' }] } };
-  assert.match(state.renderChildBlockBody(mixed, CATALOGUE[0]), /UAT: PENDING; review: PASSED\n/);
+  assert.match(state.renderChildBlockBody(mixed, CATALOGUE[0]), / · UAT: PENDING -->/);
 });
 
 test('a body hold skips only that issue\'s body, not its native link', () => {
@@ -409,7 +515,7 @@ test('secret-shaped values are refused anywhere in a state document or binding, 
 test('runtime validation matches the schemas on unknown and missing nested fields', () => {
   const ajv = new Ajv2020({ strict: false, allErrors: true });
   const schema = name => JSON.parse(fs.readFileSync(path.resolve(__dirname, '..', 'contracts', 'programme-state', name), 'utf8'));
-  const validateChild = ajv.compile(schema('child-state-v1.schema.json'));
+  const validateChild = ajv.compile(schema('child-state-v2.schema.json'));
   const validateParent = ajv.compile(schema('parent-state-v1.schema.json'));
   const base = () => state.newChild({ repository: 'acme/app', outcome: CATALOGUE[0] });
   const mutations = [
@@ -434,7 +540,7 @@ test('runtime validation matches the schemas on unknown and missing nested field
   const parent = state.newParent({ repository: 'acme/app', parentIssue: 421, outcomes: [{ ...CATALOGUE[0], note: 'x' }] });
   assert.equal(validateParent(parent), false);
   assert.notDeepEqual(state.validateParent(parent), []);
-  const missingParentKey = state.newParent({ repository: 'acme/app', parentIssue: 421, outcomes: [{ issue: 423, class: 'CORE', order: 1 }] });
+  const missingParentKey = state.newParent({ repository: 'acme/app', parentIssue: 421, outcomes: [{ issue: 423, class: 'COMMITTED', order: 1 }] });
   assert.equal(validateParent(missingParentKey), false);
   assert.notDeepEqual(state.validateParent(missingParentKey), []);
 });
@@ -444,7 +550,8 @@ test('without the opt-in binding the command line refuses before any GitHub call
   const github = new FakeGitHub();
   const dir = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'programme-unbound-'));
   try {
-    for (const argv of [['reconcile'], ['reconcile', '--apply', '--controller', '--session', 's'], ['show'], ['claim', '--issue', '1', '--controller', '--session', 's']]) {
+    for (const argv of [['reconcile'], ['reconcile', '--apply', '--controller', '--session', 's'], ['show'],
+      ['assign', '--issue', '1', '--role', 'G1', '--assignment', 'a', '--controller', '--session', 's'], ['bind', '--issue', '1', '--assignment', 'a', '--session', 's']]) {
       assert.throws(() => cli.main(argv, { transport: github, repoRoot: dir, originUrl: 'https://github.com/acme/app.git', stdout: { write() {} } }), { code: 'BINDING_MISSING' });
     }
     assert.equal(github.calls.length, 0, 'no GitHub call is made in a repository that has not opted in');
@@ -459,10 +566,11 @@ test('every custody surface says only the appointed controller writes', () => {
   const surfaces = {
     description: skill.split('description: ')[1].split('\n')[0],
     when: skill.split('## When to run')[1].split('## What ships')[0],
-    who: skill.split('**Who records what.**')[1].split('**Returns (LIFE-1).**')[0],
+    who: skill.split('**Who records what.**')[1].split('**Gates.**')[0],
     prompt: read('skills/github-program-reconciler/agents/openai.yaml').split('default_prompt: ')[1].split('\n')[0],
     readme: read('skills/github-program-reconciler/README.md'),
-    changelog: read('repo/docs/CHANGELOG.md').split('## 3.9.0')[1].split('## 3.8.0')[0],
+    changelog: read('repo/docs/CHANGELOG.md').split('## 3.10.0')[1].split('## 3.9.0')[0],
+    history: read('repo/docs/CHANGELOG.md').split('## 3.9.0')[1].split('## 3.8.0')[0],
     trigger: JSON.parse(read('repo/docs/skill-creation-center-baseline.json')).skill_creation_review['github-program-reconciler'].trigger,
   };
   for (const [name, text] of Object.entries(surfaces)) {
@@ -471,16 +579,45 @@ test('every custody surface says only the appointed controller writes', () => {
   }
   assert.match(surfaces.who, /A controller stopped by a takeover stops and reports to the owner/);
   assert.match(surfaces.who, /verifies that the previous writer stopped, posts its takeover record/);
+  assert.match(surfaces.who, /`takeover --session <new name>/);
+  // Executors write only their own journal; no surface says they never write at all.
+  for (const name of ['description', 'who', 'prompt', 'readme', 'trigger']) {
+    assert.match(surfaces[name], /writes only its own checkpoint journal/, name);
+    assert.doesNotMatch(surfaces[name], /Executors \(G0, G1, G2\)[^.]*never write/, name);
+  }
   assert.doesNotMatch(skill, /TOOLKIT_PROGRAMME_SESSION/);
 });
 
 test('user-facing reconciler text names no release numbers or roadmap', () => {
   const read = file => fs.readFileSync(path.resolve(__dirname, '..', '..', file), 'utf8');
-  for (const file of ['README.md', 'skills/github-program-reconciler/SKILL.md', 'skills/github-program-reconciler/README.md',
-    'skills/github-program-reconciler/agents/openai.yaml', 'skills/github-program-reconciler/scripts/programme.cjs',
-    'skills/github-program-reconciler/scripts/programme-state.cjs', 'repo/docs/SKILL-SAFETY-MATRIX.md', 'repo/docs/FOR_AI_AGENTS.md',
-    'repo/contracts/agent-rules/toolkit-skill-routing.md', 'repo/contracts/programme-state/binding-v1.schema.json']) {
-    const text = read(file).replace(/toolkit=\d+\.\d+\.\d+/g, '');
-    assert.doesNotMatch(text, /\bin \d+\.\d+\.\d+\b|this version|R5b custody|custody release/i, file);
+  // Release numbers (bare or "in/since x.y"), "this version" and roadmap labels. Managed-block markers
+  // (toolkit=x.y.z) and the reconciler's own version output are not prose.
+  const forbidden = [/\bv?\d+\.\d+\.\d+\b/, /\b(?:in|since|from|until) (?:version )?v?\d+\.\d+\b/i, /\bthis version\b/i, /\bR\d+[a-z]?(?:-\d+)?\b/, /\bcustody release\b/i, /\b(?:next|later|upcoming|future) release\b/i];
+  const prose = text => text.replace(/toolkit=\d+\.\d+\.\d+/g, '').replace(/toolkitVersion[^\n]*/g, '');
+  const whole = ['skills/github-program-reconciler/SKILL.md', 'skills/github-program-reconciler/README.md',
+    'skills/github-program-reconciler/agents/openai.yaml', 'repo/contracts/programme-state/binding-v1.schema.json',
+    'repo/contracts/programme-state/child-state-v1.schema.json', 'repo/contracts/programme-state/journal-v1.schema.json',
+    'repo/contracts/programme-state/host-contract-v1.json', 'repo/docs/HOST-CONTRACT.md'];
+  const texts = whole.map(file => [file, read(file)]);
+  // Shared files: only the reconciler's own row or paragraph is this skill's text.
+  const row = (file, marker) => {
+    const line = read(file).split('\n').find(text => text.includes(marker));
+    assert.ok(line, `${file} must mention ${marker}`);
+    return [file, line];
+  };
+  texts.push(row('README.md', 'github-program-reconciler'), row('repo/docs/SKILL-SAFETY-MATRIX.md', 'github-program-reconciler'),
+    row('repo/docs/FOR_AI_AGENTS.md', 'github-program-reconciler'), row('repo/contracts/agent-rules/toolkit-skill-routing.md', 'github-program-reconciler'));
+  texts.push(['skill-creation-center-baseline.json trigger', JSON.parse(read('repo/docs/skill-creation-center-baseline.json')).skill_creation_review['github-program-reconciler'].trigger]);
+  // Messages the command line prints: the quoted strings in its scripts.
+  for (const file of ['skills/github-program-reconciler/scripts/programme.cjs', 'skills/github-program-reconciler/scripts/programme-state.cjs',
+    'skills/github-program-reconciler/scripts/programme-checkpoint.cjs', 'repo/scripts/toolkit-programme-checkpoint-hook.cjs']) {
+    const strings = [...read(file).matchAll(/'((?:[^'\\\n]|\\.){12,})'|`((?:[^`\\]|\\.){12,})`/g)].map(match => match[1] || match[2]);
+    texts.push([`${file} messages`, strings.join('\n')]);
+  }
+  for (const [file, text] of texts) {
+    for (const pattern of forbidden) {
+      const found = prose(text).match(pattern);
+      assert.equal(found, null, `${file} has release or roadmap wording: "${found?.[0]}" in "${found ? found.input.slice(Math.max(0, found.index - 40), found.index + 40).replace(/\s+/g, ' ') : ''}"`);
+    }
   }
 });

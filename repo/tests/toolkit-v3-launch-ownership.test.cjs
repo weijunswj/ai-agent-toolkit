@@ -12,8 +12,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { capturedStack } = require('./support/captured-stack-fixture.cjs');
+const { controllerText } = require('./support/controller-text.cjs');
 const { HOST_ENTRIES, createHelperRouteGuard } = require('../scripts/toolkit-v3-helper-guard.cjs');
-const { createNativeHelperAdapter, resolveClaudeNativeState } = require('../scripts/toolkit-v3-native-helper-adapter.cjs');
+const { createNativeHelperAdapter, resolveClaudeNativeState, HostDialect } = require('../scripts/toolkit-v3-native-helper-adapter.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const h = s => crypto.createHash('sha256').update(s).digest('hex');
@@ -47,6 +48,17 @@ function manualClaudeRoot({ rootModel, rootEffort, environment = {} }) {
   } };
 }
 
+function manualGptStackCodexRoot({ rootModel, rootReasoning }) {
+  const captured = capturedStack('owner-gpt'), dispatches = [], state = hostState('codex_spawn_agent', captured);
+  const actualRootRoute = Object.freeze({ model:rootModel, reasoning:rootReasoning });
+  const adapter = createNativeHelperAdapter({ source_capture:captured.source_capture, selection:captured.selection,
+    entry_id:'codex_spawn_agent', helper_identity:'ai-agent-toolkit:g1-helper', timeout_ms:50,
+    observe_host_state:() => clone(state),
+    dispatch_native:request => { dispatches.push(request); return { first_model_request:'intercepted', task_effects:0 }; } });
+  return { captured, dispatches, actualRootRoute, invoke:() => adapter.invoke({ hook_event_name:'PreToolUse', tool_name:'spawn_agent',
+    session_id:'human-opened-codex-root', cwd:'owned', model:rootModel, tool_input:{subagent_type:'ai-agent-toolkit:g1-helper'} }) };
+}
+
 test('(a) a manually selected root with a non-recommended model or effort meets no stack-model blocker', async () => {
   const lead = capturedStack('owner-claude').selection.routes.BUILDER;
   assert.deepEqual([lead.model, lead.reasoning], ['opus-5.5', 'high'], 'the registry recommendation the owner may depart from');
@@ -74,7 +86,14 @@ test('(a) no Toolkit-shipped root entrypoint installs a root model or effort loc
     for (const entry of hooks.SessionStart) for (const hook of entry.hooks) {
       assert.doesNotMatch(hook.command, /--model|--effort|gate-session-launcher|EFFORT_LEVEL/, `${rel}: SessionStart ${hook.command}`);
     }
-    assert.deepEqual(Object.keys(hooks).sort(), ['PreToolUse', 'SessionStart'], `${rel}: only the reviewed hook events`);
+    for (const entry of hooks.PostToolUse) for (const hook of entry.hooks) {
+      assert.doesNotMatch(hook.command, /--model|--effort|gate-session-launcher|EFFORT_LEVEL/, `${rel}: PostToolUse ${hook.command}`);
+    }
+    for (const entry of hooks.Stop) for (const hook of entry.hooks) {
+      assert.doesNotMatch(hook.command, /--model|--effort|gate-session-launcher|EFFORT_LEVEL/, `${rel}: Stop ${hook.command}`);
+    }
+    for (const entry of hooks.UserPromptSubmit) for (const hook of entry.hooks) assert.doesNotMatch(hook.command, /--model|--effort|gate-session-launcher|EFFORT_LEVEL/, `${rel}: UserPromptSubmit`);
+    assert.deepEqual(Object.keys(hooks).sort(), ['PostToolUse', 'PreToolUse', 'SessionStart', 'Stop', 'UserPromptSubmit'], `${rel}: only the reviewed hook events`);
   }
   for (const rel of ['.claude-plugin/plugin.json', '.codex-plugin/plugin.json']) {
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
@@ -137,4 +156,110 @@ test('(e) no root route, however chosen, admits helper delegation from G2, a lea
     tool_input: { subagent_type: 'ai-agent-toolkit:g1-helper' } });
   assert.equal(nested.code, 'NATIVE_LEAF_CANNOT_DELEGATE');
   assert.equal(dispatches.length, 0);
+});
+
+test('synthetic captured sources resolve every non-helper role while documented host limits stay policy-only', () => {
+  const expected = {
+    'owner-gpt': {
+      DISCOVERY: { provider: 'openai', model: 'gpt-6.1-sol', reasoning: 'high' },
+      BUILDER: { provider: 'openai', model: 'gpt-6.1-sol', reasoning: 'high' },
+      DESIGN_CHALLENGE: { provider: 'openai', model: 'gpt-6.1-sol', reasoning: 'xhigh' },
+      G2: { reviewer_id: 'sol', provider: 'openai', model: 'gpt-6.1-sol', reasoning: 'xhigh' },
+    },
+    'owner-claude': {
+      DISCOVERY: { provider: 'anthropic', model: 'opus-5.5', reasoning: 'high' },
+      BUILDER: { provider: 'anthropic', model: 'opus-5.5', reasoning: 'high' },
+      DESIGN_CHALLENGE: { provider: 'anthropic', model: 'opus-5.5', reasoning: 'xhigh' },
+      G2: { reviewer_id: 'opus', provider: 'anthropic', model: 'opus-5.5', reasoning: 'xhigh' },
+    },
+  };
+  const hosts = ['codex', 'claude-code'];
+  const roles = ['DISCOVERY', 'BUILDER', 'DESIGN_CHALLENGE', 'G2'];
+  const expectedHostSupport = {
+    'owner-gpt': {
+      codex: { DISCOVERY: true, BUILDER: true, DESIGN_CHALLENGE: true, G2: true },
+      'claude-code': { DISCOVERY: false, BUILDER: false, DESIGN_CHALLENGE: false, G2: false },
+    },
+    'owner-claude': {
+      codex: { DISCOVERY: false, BUILDER: false, DESIGN_CHALLENGE: false, G2: false },
+      'claude-code': { DISCOVERY: true, BUILDER: true, DESIGN_CHALLENGE: true, G2: true },
+    },
+  };
+  const controller = controllerText();
+  const gateRules = fs.readFileSync(path.join(ROOT, 'repo', 'contracts', 'agent-rules', 'gate-rules.md'), 'utf8');
+  const delivery = fs.readFileSync(path.join(ROOT, 'repo', 'docs', 'TOOLKIT-DELIVERY.md'), 'utf8');
+
+  for (const [profile, roleRoutes] of Object.entries(expected)) {
+    const captured = capturedStack(profile);
+    assert.equal(captured.selection.profile_id, profile);
+    for (const host of hosts) for (const role of roles) {
+      const label = `${profile}/${host}/${role}`;
+      let resolved;
+      if (role === 'G2') {
+        const reviewers = captured.selection.reviewers.filter(member => member.reviewer_id === roleRoutes.G2.reviewer_id);
+        assert.equal(reviewers.length, 1, `${label}: source must contain exactly one matching reviewer`);
+        resolved = reviewers[0];
+      } else {
+        resolved = captured.selection.routes[role];
+      }
+      assert.deepEqual(resolved, roleRoutes[role], `${label}: source route resolution`);
+      assert.equal(HostDialect.for(host).supports(resolved), expectedHostSupport[profile][host][role],
+        `${label}: route compatibility only, not lead or G2 launch qualification`);
+    }
+  }
+
+  // There is no production lead/G2 launcher API here. These source checks preserve the written
+  // capability contract; they do not simulate a launch or qualify either native host.
+  assert.match(controller, /exact captured registry revision and pinned CURRENT selection/);
+  assert.match(controller, /No unavailable route authorises a model\/effort\/provider fallback/);
+  assert.match(gateRules, /Model and effort follow launch ownership/);
+  assert.match(gateRules, /a human's own choice .* advisory, not a blocker/);
+  assert.match(gateRules, /recorded as the actual route/);
+  assert.match(gateRules, /Every automation-launched .* exact pinned route/);
+  assert.match(controller, /G2 has no helpers/);
+  assert.match(delivery, /ships no mixed stack and does not supply automated cross-host gate launches/);
+  assert.match(delivery, /A gatekeeper is no registry role/);
+  assert.match(controller, /One gatekeeper per lane is a fresh session in the controller's harness on the mid tier at medium effort \(`agent-cost-control`\)\. It starts gate runs/);
+  assert.doesNotMatch(controller, /GATEKEEPER/);
+  assert.match(controller, /one blocking call \(no polling or progress posts\).*relays the report verbatim/);
+  assert.match(controller, /never judges findings, merges, closes, takes controller authority or a gate's verdict/);
+  assert.match(controller, /Every report includes a Route line naming actual model and effort/);
+  assert.match(controller, /gatekeeper may start the other harness's gate through that tool's CLI with model\/effort pinned; route proof comes from that CLI's own launch record/);
+  assert.match(controller, /This rule supplies no launcher or hook enforcement/);
+});
+
+test('synthetic GPT stack G2 requests cannot delegate through either host guard', async () => {
+  const captured = capturedStack('owner-gpt'), dispatches = [];
+  const hostCases = [
+    { host: 'codex', entryId: 'codex_spawn_agent' },
+    { host: 'claude-code', entryId: 'claude_parent_agent' },
+  ];
+
+  for (const { host, entryId } of hostCases) {
+    const guard = createHelperRouteGuard({ entry_id: entryId, source_capture: captured.source_capture, selection: captured.selection,
+      observe_host_state: () => clone(hostState(entryId, captured, 'G1')),
+      controlled_dispatch: request => { dispatches.push(request); return {}; } });
+    const result = await guard.invoke({ caller_role: 'G2', profile_id: 'owner-gpt', registry_revision: captured.selection.registry_digest,
+      helper_role: 'BUILDER_HELPER', helper_requested: true, route_overrides: {}, session_transition: 'fresh' });
+    assert.equal(result.code, 'CALLER_CANNOT_DELEGATE', `${host}: G2 cannot request helpers`);
+  }
+  assert.equal(dispatches.length, 0, 'both synthetic host observations refuse before controlled dispatch');
+});
+
+test('synthetic human-opened GPT stack Codex root choices remain advisory while the helper stays exact', async () => {
+  const recommended = { provider:'openai', model:'gpt-6.1-sol', reasoning:'high' };
+  for (const [rootModel, rootReasoning] of [['gpt-6.1-sol', 'low'], ['gpt-6-luna', 'max']]) {
+    const root = manualGptStackCodexRoot({ rootModel, rootReasoning });
+    assert.deepEqual(root.captured.selection.routes.BUILDER, recommended);
+    assert.deepEqual(root.actualRootRoute, { model:rootModel, reasoning:rootReasoning }, 'synthetic actual route chosen by the human');
+    const result = await root.invoke();
+    assert.equal(result.decision, 'ALLOW', `${rootModel}/${rootReasoning}: ${result.code}`);
+    assert.deepEqual(root.dispatches[0].route, root.captured.selection.routes.BUILDER_HELPER,
+      'the actual manually chosen root route does not loosen the pinned helper route');
+  }
+});
+
+test('the cost-control ladder carries the gatekeeper tier rule', () => {
+  const skill = fs.readFileSync(path.join(__dirname, '../../skills/agent-cost-control/SKILL.md'), 'utf8');
+  assert.match(skill, /\*\*A gatekeeper is on the ladder\.\*\* A session that only starts gate runs, waits and relays their reports is no gate: it runs at step 2 \(mid, medium\), never the small tier, and a raise needs its written reason\./);
 });

@@ -1,12 +1,25 @@
 'use strict';
-
 const test = require('node:test');
 const {
   assert, fs, path, spawnSync, repoRoot, script, tmpRoot, isolatedHomeEnv, writeFile, run, runTestGit, escapeRegExp,
   createGitBackedSetupRepo, createGitBackedRealSetupRepo, createFakeManagedSetupScript,
-  runWithUnclosedStdin, codexConfig, backupFiles
+  runWithUnclosedStdin, codexConfig, backupFiles, displayedBankReference
 } = require('./toolkit-setup-test-support.cjs');
+function runOwnManagedSetup(root, origin, managedPath) {
+  const managedScript = path.join(managedPath, 'repo', 'scripts', 'setup-toolkit.cjs');
+  return spawnSync(process.execPath, [managedScript, '--execute', '--profile', 'auto-main', '--repo-remote', origin, '--yes-recommended', '--skip-codex-plugin-auto-refresh'], {
+    cwd: managedPath, encoding: 'utf8', env: { ...process.env, ...isolatedHomeEnv(root) }, timeout: 300000, windowsHide: true
+  });
+}
+function pushToOrigin(setupRepo, rel, text) {
+  writeFile(path.join(setupRepo, ...rel.split('/')), text);
+  runTestGit(setupRepo, ['add', rel]);
+  runTestGit(setupRepo, ['commit', '-m', `update ${rel}`]);
+  runTestGit(setupRepo, ['push', 'origin', 'main']);
+  return runTestGit(setupRepo, ['rev-parse', 'HEAD']).trim();
+}
 
+// Split by complete test declarations to keep the per-file time budget.
 test('unsafe managed paths and local divergence still fail before writes', () => {
   const root = tmpRoot();
   const { origin, setupRepo } = createGitBackedSetupRepo(root);
@@ -38,25 +51,25 @@ test('Claude setup verifies only Claude metadata and never mutates Codex config'
   assert.equal(fs.existsSync(path.join(setupRepo, 'PLUGIN_SETUP.log')), false);
 });
 
+// Claude Code asks one question: piped input answers it with the displayed bank reference on one line, and a
+// second non-empty line is refused before any write. Empty piped lines are not an answer.
 test('Claude setup rejects extra non-empty piped input before every setup write', () => {
+  const claudeArgs = (repo) => ['--execute', '--host', 'claude-code', '--repo-root', repo.setupRepo, '--repo-remote', repo.origin];
   const validRoot = tmpRoot();
   const validRepo = createGitBackedSetupRepo(validRoot);
-  const valid = run([
-    '--execute', '--host', 'claude-code', '--repo-root', validRepo.setupRepo, '--repo-remote', validRepo.origin,
-  ], {
-    env: isolatedHomeEnv(validRoot),
-    input: Array(16).fill('').join('\n'),
-  });
+  const empty = run(claudeArgs(validRepo), { env: isolatedHomeEnv(validRoot), input: Array(16).fill('').join('\n') });
+  assert.equal(empty.status, 23, empty.stderr || empty.stdout);
+  const valid = run(claudeArgs(validRepo), { env: isolatedHomeEnv(validRoot), input: `${displayedBankReference(empty.stdout)}: yes\n` });
   assert.equal(valid.status, 0, valid.stderr || valid.stdout);
 
   const rejectedRoot = tmpRoot();
   const rejectedRepo = createGitBackedSetupRepo(rejectedRoot);
   const beforeStatus = runTestGit(rejectedRepo.setupRepo, ['status', '--porcelain']);
-  const rejected = run([
-    '--execute', '--host', 'claude-code', '--repo-root', rejectedRepo.setupRepo, '--repo-remote', rejectedRepo.origin,
-  ], {
+  const shown = run(claudeArgs(rejectedRepo), { env: isolatedHomeEnv(rejectedRoot), input: '' });
+  assert.equal(shown.status, 23, shown.stderr || shown.stdout);
+  const rejected = run(claudeArgs(rejectedRepo), {
     env: isolatedHomeEnv(rejectedRoot),
-    input: `${Array(16).fill('').join('\n')}\nunexpected`,
+    input: `${displayedBankReference(shown.stdout)}: yes\nunexpected`,
   });
   assert.equal(rejected.status, 1, rejected.stderr || rejected.stdout);
   assert.match(rejected.stderr, /Setup question bank received unexpected extra non-empty input\./);
@@ -67,80 +80,31 @@ test('Claude setup rejects extra non-empty piped input before every setup write'
   assert.equal(fs.existsSync(codexConfig(rejectedRoot)), false);
 });
 
-// Toolkit 3.3.0 removed the OpenCode and AG2 bridge targets: setup refuses their flags before any write.
-test('setup refuses the removed bridge-target flags before any write', () => {
+test('Claude setup refuses a change typed on a second piped line before any write', () => {
+  const claudeArgs = (repo) => ['--execute', '--host', 'claude-code', '--repo-root', repo.setupRepo, '--repo-remote', repo.origin];
   const root = tmpRoot();
-  const { origin, setupRepo } = createGitBackedSetupRepo(root);
-  for (const flag of [['--skip-target', 'opencode'], ['--disable-target', 'opencode'], ['--enable-target', 'ag2'],
-    ['--keep-target', 'opencode'], ['--opencode-project-root', root]]) {
-    const result = run(['--execute', '--repo-root', setupRepo, '--repo-remote', origin, '--yes-recommended',
-      '--skip-codex-plugin-auto-refresh', ...flag], { env: isolatedHomeEnv(root) });
-    assert.notEqual(result.status, 0, flag[0]);
-    assert.match(result.stderr + result.stdout, new RegExp(`Unknown argument: ${flag[0]}`), flag[0]);
-  }
-  assert.equal(fs.existsSync(path.join(root, '.ai-agent-toolkit', 'current')), false, 'nothing was written');
+  const repo = createGitBackedSetupRepo(root);
+  const shown = run(claudeArgs(repo), { env: isolatedHomeEnv(root), input: '' });
+  assert.equal(shown.status, 23, shown.stderr || shown.stdout);
+  const beforeStatus = runTestGit(repo.setupRepo, ['status', '--porcelain']);
+  const rejected = run(claudeArgs(repo), { env: isolatedHomeEnv(root), input: `${displayedBankReference(shown.stdout)}: yes\n3.5=off\n` });
+  assert.equal(rejected.status, 1, rejected.stderr || rejected.stdout);
+  assert.match(rejected.stderr, /Setup question bank received unexpected extra non-empty input\./);
+  assert.equal(fs.existsSync(path.join(root, '.claude', 'settings.json')), false, 'no Claude Code setting is written');
+  assert.equal(fs.existsSync(path.join(repo.setupRepo, 'CLAUDE_PLUGIN_SETUP.log')), false);
+  assert.equal(runTestGit(repo.setupRepo, ['status', '--porcelain']), beforeStatus);
+  assert.equal(fs.existsSync(codexConfig(root)), false);
 });
 
-test('setup docs claim no retired automatic admission and keep honest enforcement disclosure', () => {
-  const docs = [
-    'skills/toolkit-setup/SKILL.md',
-    'repo/docs/FOR_AI_AGENTS.md',
-    'repo/docs/HOW-TO-USE.md'
-  ];
-  for (const relPath of docs) {
-    const text = fs.readFileSync(path.join(repoRoot, relPath), 'utf8');
-    assert.match(text, /setup toolkit/i, relPath);
-    if (relPath === 'skills/toolkit-setup/SKILL.md') {
-      // V3 section 10: the lead owns setup decisions and default-delegates suitable separable work.
-      assert.match(text, /lead owns the interactive setup decisions and integration/i, relPath);
-      assert.match(text, /default-delegate suitable separable evidence gathering/i, relPath);
-    } else {
-      assert.match(text, /root agent alone|root-agent work|handled by the root agent alone|routine setup on the root agent/i, relPath);
-      assert.match(text, /must not spawn subagents|do not spawn subagents/i, relPath);
-    }
-    // The retired Toolkit direct launcher's automatic memory admission is no longer claimed.
-    assert.doesNotMatch(text, /limited automatically from verified available memory|automatically limits controlled children/i, relPath);
-    if (relPath !== 'skills/toolkit-setup/SKILL.md') assert.match(text, /root-only|root agent alone|root-agent work|handled by the root agent alone/i, relPath);
-    assert.match(text, /recommends one helper|recommendation is one helper/i, relPath);
-    assert.match(text, /policy-only|no native hard block|no invented host-level enforcement|cannot .*strict enforcement|unsupported .*enforcement|no Markdown-only path is called hard enforcement/i, relPath);
-    assert.doesNotMatch(text, /compatible with Codex Security|Codex Security compatible/i, relPath);
-  }
-  const bridge = fs.readFileSync(path.join(repoRoot, 'repo/docs/TOOLKIT-LOCAL-BRIDGE.md'), 'utf8');
-  assert.doesNotMatch(bridge, /compatible with Codex Security|Codex Security compatible/i);
-  assert.match(bridge, /executing `?SessionStart`? bridge in that installed cache/i);
-  assert.match(bridge, /managed checkout is only its refresh source/i);
-});
-
-test('generated Codex and Claude instruction surfaces preserve the compact host-neutral topology policy', () => {
-  const agents = fs.readFileSync(path.join(repoRoot, 'skills/repository-agent-rules/repo-local/AGENTS.managed.template.md'), 'utf8');
-  const global = fs.readFileSync(path.join(repoRoot, 'repo/contracts/agent-rules/global-rules.md'), 'utf8');
-  const claude = fs.readFileSync(path.join(repoRoot, 'skills/repository-agent-rules/repo-local/CLAUDE.shim.template.md'), 'utf8');
-  for (const pattern of [
-    /G0 must delegate suitable separable evidence gathering, and G1 suitable independent implementation or validation/,
-    /Only a G0 or G1 lead launches helpers; helpers never launch or ask for another agent, and G2 has none/,
-    /Keep model, effort, tier and route out of portable task prompts unless a runtime requires them/,
-  ]) assert.match(agents, pattern);
-  for (const pattern of [
-    /root session owns integration, validation, conflict resolution and final judgement/,
-    /isolated context and one minimal self-contained task/,
-    /Mutating siblings need disjoint files and scope; read-only siblings may investigate separable questions in parallel/,
-  ]) assert.match(global, pattern);
-  for (const text of [agents, global]) {
-    assert.doesNotMatch(text, /RAM|reservation|CPU|Children default|never use Fast|medium non-fast|special-worker|host-parity|profile\/capacity|ADMISSION_DENIED|worker-speedup|fork_turns/);
-  }
-  assert.equal(claude, '@AGENTS.md\n');
-  assert.doesNotMatch(claude, /multi_agent_v2|max_concurrent_threads_per_session|agents\.max_threads/);
-});
-
-test('Security policy never raises normal capacity or relabels sequential review as Deep Scan', () => {
-  const core = fs.readFileSync(path.join(repoRoot, 'repo/scripts/setup-toolkit-core.cjs'), 'utf8');
-  const delegation = fs.readFileSync(path.join(repoRoot, 'repo/scripts/codex-delegation-common.cjs'), 'utf8');
-  const docs = fs.readFileSync(path.join(repoRoot, 'repo/docs/TOOLKIT-LOCAL-BRIDGE.md'), 'utf8');
-  assert.match(delegation, /CODEX_V2_RAM_SAFE_HELPERS = 1/);
-  assert.doesNotMatch(delegation, /CODEX_V2_RAM_SAFE_HELPERS = [7-9]/);
-  assert.match(core, /normal global capacity is never raised automatically/i);
-  assert.match(core, /explicitly make a temporary global increase with exact backup, restart, restoration, and another restart/i);
-  assert.match(core, /A sequential custom review is not an official Deep Security Scan/i);
-  assert.match(docs, /No documented Codex Security scan-scoped capacity activation exists/i);
-  assert.match(docs, /explicitly approved temporary global increase with backup and restoration/i);
+test('a no to the Claude Code bank says setup changed none of your settings, and writes none', () => {
+  const claudeArgs = (repo) => ['--execute', '--host', 'claude-code', '--repo-root', repo.setupRepo, '--repo-remote', repo.origin];
+  const root = tmpRoot();
+  const repo = createGitBackedSetupRepo(root);
+  const shown = run(claudeArgs(repo), { env: isolatedHomeEnv(root), input: '' });
+  assert.equal(shown.status, 23, shown.stderr || shown.stdout);
+  const declined = run(claudeArgs(repo), { env: isolatedHomeEnv(root), input: `${displayedBankReference(shown.stdout)}: no\n` });
+  assert.equal(declined.status, 0, declined.stderr || declined.stdout);
+  assert.match(declined.stdout, /^Nothing changed: you answered no, so setup changed none of your settings\. Say setup toolkit again/m);
+  assert.doesNotMatch(declined.stdout, /fast-forwarded|wrote nothing/);
+  assert.equal(fs.existsSync(path.join(root, '.claude', 'settings.json')), false);
 });

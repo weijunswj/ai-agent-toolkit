@@ -375,6 +375,19 @@ class CodexDocLimit {
     return { state: 'managed', limit: DOC_LIMIT_TARGET, previous: before.previous, action: 'raised', backup, load_check: this.#lastLoadCheck };
   }
 
+  // What restore() would do, read-only, so a plan can show it before anything is written:
+  // 'restore' (the replaced line, or nothing, comes back), 'delete-file' (Toolkit created the file
+  // and nothing else is in it), 'held' (damaged markers; left alone) or 'none' (no Toolkit lines).
+  restorePlan() {
+    const read = readUserFile(this.#file);
+    if (read === null || read.text === null) return { action: 'none' };
+    const block = CodexDocLimit.#block(read.text);
+    if (!block) return { action: 'none' };
+    if (block.error) return { action: 'held', detail: block.error };
+    const updated = read.text.slice(0, block.start) + block.original + read.text.slice(block.end);
+    return { action: block.created && updated === '' ? 'delete-file' : 'restore', previous: block.previous };
+  }
+
   // Puts back the exact bytes Toolkit replaced (or nothing), and deletes the file when Toolkit
   // created it and nothing else is left.
   restore() {
@@ -413,7 +426,7 @@ class GlobalRules {
   // at all. --remove always puts the previous value back.
   constructor({ environment = process.env, toolkitRoot = TOOLKIT_ROOT, harnesses = ['claude-code', 'codex'],
     backupRoot, ledgerFile, retentionDays = 7, now = () => new Date(), respectRemoval = false, repoAgentsFile = null,
-    codexDocLimit = 'report', loadCheckOptions } = {}) {
+    codexDocLimit = 'report', loadCheckOptions, workingFolder = process.cwd() } = {}) {
     this.#respectRemoval = respectRemoval === true;
     if (!DOC_LIMIT_MODES.includes(codexDocLimit)) fail('GLOBAL_RULES_ARGUMENT', 'Unknown Codex limit mode: ' + codexDocLimit);
     this.#docLimitMode = codexDocLimit;
@@ -431,16 +444,18 @@ class GlobalRules {
     this.#files = [...new Set(harnesses)].map(harness => new GlobalRulesFile({ harness, file: harnessFile(harness, env), expected, backupDir: this.#backupDir, ledger }));
     if (harnesses.includes('codex')) {
       this.#docLimit = new CodexDocLimit({ file: path.join(path.dirname(harnessFile('codex', env)), 'config.toml'), backupDir: this.#backupDir, loadCheckOptions: loadCheckOptions || { environment: { ...process.env, ...env } } });
-      // The repository whose rules share Codex's budget: the git root of the working folder, else this Toolkit checkout.
-      const gitRoot = nearestGitRoot(process.cwd());
-      this.#repoAgents = repoAgentsFile || (gitRoot && fs.existsSync(path.join(gitRoot, 'AGENTS.md')) ? path.join(gitRoot, 'AGENTS.md') : path.join(toolkitRoot, 'AGENTS.md'));
+      // The rules that share Codex's budget: the AGENTS.md at the git root of the working folder, else in
+      // the folder itself; a repository without one counts 0 bytes, never another repository's file.
+      this.#repoAgents = repoAgentsFile || path.join(nearestGitRoot(workingFolder) || path.resolve(workingFolder), 'AGENTS.md');
     }
   }
 
-  // The harnesses setup manages: Claude Code and Codex always; Antigravity when enabled or
-  // when its file already carries the block.
-  static setupHarnesses({ environment = process.env, antigravity = false } = {}) {
-    const harnesses = ['claude-code', 'codex'];
+  // The harnesses setup manages: only the app setup runs in when `host` names it (each app keeps
+  // its own file current at its own session start), else Claude Code and Codex for a run that
+  // covers every app; plus Antigravity when enabled or when its file already carries the block.
+  static setupHarnesses({ environment = process.env, antigravity = false, host = null } = {}) {
+    if (host !== null && !['claude-code', 'codex'].includes(host)) fail('GLOBAL_RULES_HARNESS_UNKNOWN', `Unknown host: ${host}`);
+    const harnesses = host ? [host] : ['claude-code', 'codex'];
     if (antigravity) return [...harnesses, 'antigravity'];
     const text = readIfExists(harnessFile('antigravity', environment || {}));
     const carries = text !== null && findBlocks(text).blocks.some(block => block.name === BLOCK_NAME);
@@ -466,6 +481,12 @@ class GlobalRules {
       }
       return [files, limit];
     });
+  }
+
+  // What remove() would do to Codex's config.toml, read-only, with the file as shown to the owner;
+  // null when Codex is not one of this run's harnesses.
+  docLimitOnRemove() {
+    return this.#docLimit ? { ...this.#docLimit.restorePlan(), file: this.#display(this.#docLimit.file) } : null;
   }
 
   remove() {

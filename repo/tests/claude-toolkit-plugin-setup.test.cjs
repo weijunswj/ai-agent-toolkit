@@ -11,6 +11,7 @@ const test = require('node:test');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const setup = require('../scripts/setup-claude-toolkit-plugin.cjs');
+const { controllerFiles } = require('./support/controller-text.cjs');
 
 function tmpRoot() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'claude-toolkit-plugin-'));
@@ -55,7 +56,8 @@ function writeFakeClaude(stateDir, options = {}) {
     updateCount: 0,
     uninstallCount: 0,
     trusted: options.trusted === undefined ? true : options.trusted,
-    hooksActive: options.hooksActive === undefined ? true : options.hooksActive
+    hooksActive: options.hooksActive === undefined ? true : options.hooksActive,
+    cachePath: options.cachePath || ''
   });
   const failMarketplaceAdd = Boolean(options.failMarketplaceAdd);
   const failInstall = Boolean(options.failInstall);
@@ -192,7 +194,8 @@ if (args[0] === 'plugin' && args[1] === 'list') {
       enabled: true,
       scope: state.scope || 'user',
       source: { path: state.repoRoot },
-      installPath: state.repoRoot,
+      installPath: state.cachePath || state.repoRoot,
+      ...(state.cachePath ? { readFromFolder: state.repoRoot, folderVersion: state.version } : {}),
       trusted: state.trusted,
       hooksActive: state.hooksActive
     }
@@ -274,10 +277,24 @@ test('Claude Toolkit plugin SessionStart hook validator requires sync-source cla
       PreToolUse: [{
         matcher: 'Agent|Task',
         hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-claude-agent-hook.cjs"' }]
+      }],
+      Stop: [{
+        hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-programme-checkpoint-hook.cjs"', timeout: 30 },
+          { type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-owed-check-hook.cjs"', timeout: 30 }]
       }]
     }
   });
   assert.deepEqual(setup.verifySessionStartHook(hooksPath), []);
+  const withoutStop = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
+  delete withoutStop.hooks.Stop;
+  writeJson(hooksPath, withoutStop);
+  assert.match(setup.verifySessionStartHook(hooksPath).join('\n'), /Stop must have exactly two hooks/);
+  // The owed check alone, or the two in the other order, is refused too.
+  const swapped = JSON.parse(JSON.stringify(withoutStop));
+  swapped.hooks.Stop = [{ hooks: [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-owed-check-hook.cjs"', timeout: 30 },
+    { type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-programme-checkpoint-hook.cjs"', timeout: 30 }] }];
+  writeJson(hooksPath, swapped);
+  assert.match(setup.verifySessionStartHook(hooksPath).join('\n'), /Stop must have exactly two hooks/);
 
   writeJson(hooksPath, {
     hooks: {
@@ -482,26 +499,29 @@ test('claudeSpawnParts routes PATH-resolved bare Windows commands through an exp
   assert.equal(parts.windowsVerbatimArguments, true);
 });
 
-test('strict enforcement requires host-reported trust and active hooks bound to exact installed bytes', () => {
+test('the activation proof comes from the folder Claude Code runs: no hook blocker and a working agent hook there', () => {
+  // Claude Code reports no trust or hook-active state, so the list's own fields decide nothing.
   for (const options of [{ trusted: false }, { hooksActive: false }, { trusted: null }, { hooksActive: null }]) {
     const stateDir = tmpRoot();
     const result = runSetup('--verify', writeFakeClaude(stateDir, { initialInstalled: true, ...options }));
     assert.equal(result.status, 0, result.stderr);
-    const summary = JSON.parse(result.stdout);
-    assert.equal(summary.installed_current, true);
-    assert.equal(summary.strict_enforcement_verified, false);
-    assert.equal(summary.activation_proof, null);
+    assert.equal(JSON.parse(result.stdout).strict_enforcement_verified, true);
   }
 
+  // A local marketplace runs the plugin from readFromFolder; a stale cache copy does not matter.
   const stateDir = tmpRoot();
-  const result = runSetup('--verify', writeFakeClaude(stateDir, { initialInstalled: true }));
+  const cachePath = path.join(stateDir, 'stale-cache');
+  fs.mkdirSync(cachePath);
+  const result = runSetup('--verify', writeFakeClaude(stateDir, { initialInstalled: true, cachePath }));
   assert.equal(result.status, 0, result.stderr);
   const summary = JSON.parse(result.stdout);
   assert.equal(summary.trusted, true);
   assert.equal(summary.hook_active, true);
   assert.equal(summary.strict_enforcement_verified, true);
+  assert.equal(summary.cache_path, path.resolve(repoRoot));
   assert.equal(summary.activation_proof.plugin_version, expectedVersion());
   assert.equal(summary.activation_proof.schema, 3);
+  assert.equal(summary.activation_proof.cache_identity, crypto.createHash('sha256').update(path.resolve(repoRoot)).digest('hex'));
   for (const key of ['cache_identity', 'hook_sha256', 'controller_sha256', 'process_launch_sha256', 'agent_hook_sha256']) {
     assert.match(summary.activation_proof[key], /^[a-f0-9]{64}$/);
   }
@@ -509,15 +529,40 @@ test('strict enforcement requires host-reported trust and active hooks bound to 
   assert.equal(summary.activation_proof.process_launch_sha256, crypto.createHash('sha256').update(processLaunchBytes).digest('hex'));
 });
 
-test('plugin setup cannot manufacture native trust or hook activation', () => {
+test('plugin setup cannot claim hook activation when settings turn hooks off', () => {
   const stateDir = tmpRoot();
-  const fake = writeFakeClaude(stateDir, { initialInstalled: false, trusted: false, hooksActive: false });
-  const result = runSetup('--write', fake);
+  const fake = writeFakeClaude(stateDir, { initialInstalled: true, trusted: true, hooksActive: true });
+  writeJson(path.join(stateDir, '.claude', 'settings.json'), { disableAllHooks: true });
+  const result = runSetup('--verify', fake);
   assert.equal(result.status, 0, result.stderr);
   const summary = JSON.parse(result.stdout);
   assert.equal(summary.trusted, false);
   assert.equal(summary.hook_active, false);
   assert.equal(summary.strict_enforcement_verified, false);
+  assert.equal(summary.activation_proof, null);
+  assert.match(summary.warnings.join('\n'), /disableAllHooks, so Claude Code runs no hooks/);
+});
+
+test('hook blockers read user and managed settings, and a broken agent hook is not active', () => {
+  const root = tmpRoot();
+  const env = { HOME: root, USERPROFILE: root, CLAUDE_CONFIG_DIR: path.join(root, '.claude') };
+  const managedDirectory = path.join(root, 'managed');
+  assert.deepEqual(setup.hookBlockers({ env, managedDirectory }), []);
+  writeJson(path.join(managedDirectory, 'managed-settings.d', '10-hooks.json'), { allowManagedHooksOnly: true });
+  assert.match(setup.hookBlockers({ env, managedDirectory }).join('\n'), /allowManagedHooksOnly, so Claude Code may skip Toolkit's hooks/);
+  fs.writeFileSync(path.join(managedDirectory, 'managed-settings.json'), '{ not json');
+  assert.match(setup.hookBlockers({ env, managedDirectory }).join('\n'), /could not be read, so Toolkit cannot tell whether it turns hooks off/);
+
+  const runFolder = path.join(root, 'run');
+  fs.mkdirSync(path.join(runFolder, 'repo', 'scripts'), { recursive: true });
+  fs.writeFileSync(path.join(runFolder, 'repo', 'scripts', 'toolkit-claude-agent-hook.cjs'), 'process.stdout.write("{}\\n");\n');
+  const broken = setup.hookActivation({ enabled: true, readFromFolder: runFolder, installPath: repoRoot }, { env, managedDirectory: path.join(root, 'none') });
+  assert.equal(broken.hooks_allowed, true);
+  assert.equal(broken.hook_active, false);
+  assert.match(broken.reasons.join('\n'), /did not refuse a test launch/);
+  const working = setup.hookActivation({ enabled: true, installPath: repoRoot }, { env, managedDirectory: path.join(root, 'none') });
+  assert.equal(working.hook_active, true, working.reasons.join('\n'));
+  assert.equal(setup.hookActivation({ enabled: false, installPath: repoRoot }, { env }).hook_active, false);
 });
 
 test('claudeSpawnParts executes explicit Windows exe paths directly and rejects ambiguous executable input', () => {
@@ -964,14 +1009,39 @@ test('Claude Toolkit plugin setup rejects an unusable Claude CLI', () => {
   assert.match(result.stderr, /no usable claude code cli/i);
 });
 
-test('installed enforcement byte verification rejects missing and stale cache files', () => {
+// A package fixture with the actual canonical runtime, contracts and every controller page the
+// core lists, so a page added later is in the fixture without editing it.
+function enforcementCache() {
   const cache = tmpRoot();
-  // A package fixture contains the actual canonical runtime and contracts.
-  // Negative checks below independently remove/drift protected cache files.
-  for (const directory of ['repo/scripts','repo/contracts','.claude-plugin']) {
+  for (const directory of ['repo/scripts','repo/contracts','.claude-plugin','skills/github-program-reconciler/scripts','skills/secure-ci-cd/scripts']) {
     fs.cpSync(path.join(repoRoot,directory),path.join(cache,directory),{recursive:true});
   }
-  for(const file of ['repo/CONTROLLER.md','repo/ARCHITECTURE.md'])fs.copyFileSync(path.join(repoRoot,file),path.join(cache,file));
+  fs.mkdirSync(path.join(cache,'repo','controller'),{recursive:true});
+  for(const file of [...controllerFiles(repoRoot),'repo/ARCHITECTURE.md'])fs.copyFileSync(path.join(repoRoot,file),path.join(cache,file));
+  return cache;
+}
+
+test('installed enforcement byte verification covers every controller page the core lists', () => {
+  const cache = enforcementCache();
+  const evaluate = () => setup.evaluateClaudeToolkitPluginState(installedList({ installPath: cache }), { repoRoot });
+  assert.equal(evaluate().ok, true);
+  for (const rel of controllerFiles(repoRoot)) {
+    const file = path.join(cache, ...rel.split('/'));
+    fs.appendFileSync(file, ' ');
+    let state = evaluate();
+    assert.equal(state.ok, false, rel);
+    assert.ok(state.errors.includes(`installed plugin cache is stale for ${rel}`), `${rel}: ${state.errors.join('; ')}`);
+    fs.rmSync(file);
+    state = evaluate();
+    assert.ok(state.errors.includes(`installed plugin cache is missing ${rel}`), `${rel}: ${state.errors.join('; ')}`);
+    fs.copyFileSync(path.join(repoRoot, ...rel.split('/')), file);
+  }
+  assert.equal(evaluate().ok, true);
+});
+
+test('installed enforcement byte verification rejects missing and stale cache files', () => {
+  // Negative checks below independently remove/drift protected cache files.
+  const cache = enforcementCache();
   assert.equal(setup.evaluateClaudeToolkitPluginState(installedList({ installPath: cache }), { repoRoot }).ok, true);
   fs.appendFileSync(path.join(cache, '.claude-plugin', 'hooks', 'hooks.json'), ' ');
   let state = setup.evaluateClaudeToolkitPluginState(installedList({ installPath: cache }), { repoRoot });
@@ -1045,7 +1115,42 @@ test('a plugin list that reports another running folder or folder version is not
   versioned.installed[0].folderVersion = '0.0.1';
   state = setup.evaluateClaudeToolkitPluginState(versioned, { repoRoot });
   assert.equal(state.ok, false);
-  assert.match(state.errors.join('\n'), /runs ai-agent-toolkit@ai-agent-toolkit-local version 0\.0\.1/);
+  assert.match(state.errors.join('\n'), /ai-agent-toolkit@ai-agent-toolkit-local expected version \S+: 0\.0\.1/);
+  delete versioned.installed[0].folderVersion;
+  state = setup.evaluateClaudeToolkitPluginState(versioned, { repoRoot });
+  assert.equal(state.ok, false);
+  assert.match(state.errors.join('\n'), /does not list the version of the folder it runs/);
+});
+
+// Measured on Claude Code 2.1.310: a directory-marketplace plugin runs in place, a new version in
+// its folder takes effect without `claude plugin update`, and the install record keeps the version
+// and commit of its first install. Setup therefore never updates a plugin Claude Code runs in place.
+test('a plugin Claude Code runs in place from the managed checkout is current whatever its install record says', () => {
+  const list = installedList({ version: '2.3.0' });
+  list.installed[0].readFromFolder = repoRoot;
+  list.installed[0].folderVersion = expectedVersion();
+  let state = setup.evaluateClaudeToolkitPluginState(list, { repoRoot });
+  assert.deepEqual(state.errors, []);
+  assert.equal(state.ok, true);
+  assert.equal(state.canUpdateInPlace, false);
+
+  // The current list shape names no source path: the registry proves the marketplace folder, and
+  // the record's old version and commit no longer matter.
+  const pathLess = [{ id: `${setup.TOOLKIT_PLUGIN_NAME}@${setup.TOOLKIT_MARKETPLACE_NAME}`, version: '2.3.0', scope: 'user', enabled: true,
+    installPath: path.join(tmpRoot(), 'cache', '2.3.0'), readFromFolder: repoRoot, folderVersion: expectedVersion() }];
+  const registryState = {
+    knownMarketplaces: { [setup.TOOLKIT_MARKETPLACE_NAME]: { source: { source: 'directory', path: repoRoot } } },
+    installedPlugins: { plugins: { [pathLess[0].id]: [{ scope: 'user', version: '2.3.0', installPath: pathLess[0].installPath, gitCommitSha: 'b'.repeat(40) }] } },
+    repoCommit: 'a'.repeat(40)
+  };
+  state = setup.evaluateClaudeToolkitPluginState(pathLess, { repoRoot, registryState });
+  assert.deepEqual(state.errors, []);
+  assert.equal(state.ok, true);
+  assert.equal(state.sourceIdentity, 'claude-plugin-registry');
+
+  // The marketplace folder must still be the managed checkout.
+  state = setup.evaluateClaudeToolkitPluginState(pathLess, { repoRoot, registryState: { ...registryState, knownMarketplaces: {} } });
+  assert.equal(state.ok, false);
 });
 
 test('the one Claude plugin registry reader follows CLAUDE_CODE_PLUGIN_CACHE_DIR and needs a directory marketplace plus an install record', () => {
@@ -1065,6 +1170,18 @@ test('the one Claude plugin registry reader follows CLAUDE_CODE_PLUGIN_CACHE_DIR
   assert.equal(registry(override).isRunningCopy(repoRoot), false, 'only a local directory marketplace is a Toolkit-managed install');
   fs.writeFileSync(path.join(pluginsDir, 'known_marketplaces.json'), '{ not json');
   assert.match(registry(override).toolkitInstall().reason, /could not be read/);
+
+  // Whether Toolkit is turned on comes from the user settings in the config folder.
+  const settings = path.join(root, 'config', 'settings.json');
+  assert.equal(registry(override).toolkitEnabled(), null, 'no settings file');
+  writeJson(settings, { enabledPlugins: { [TOOLKIT_PLUGIN_ID]: true } });
+  assert.equal(registry(override).toolkitEnabled(), true);
+  writeJson(settings, { enabledPlugins: { [TOOLKIT_PLUGIN_ID]: false } });
+  assert.equal(registry(override).toolkitEnabled(), false);
+  writeJson(settings, { enabledPlugins: {} });
+  assert.equal(registry(override).toolkitEnabled(), null, 'not mentioned');
+  fs.writeFileSync(settings, '{ not json');
+  assert.equal(registry(override).toolkitEnabled(), null, 'unreadable');
 });
 
 

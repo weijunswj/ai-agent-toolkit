@@ -1,0 +1,1035 @@
+'use strict';
+
+// The one reader of a shell tool call, for every hook check that judges a git or gh command: the
+// governance gate, the merge hold and the attribution, force-push and push checks. Hosts shape a
+// shell call differently:
+//   - Claude Code sends Bash, PowerShell or Monitor with a string `command` and the session folder as
+//     the top-level `cwd`; its desktop app's Terminal panel tool (`mcp__terminal__run_in_terminal`)
+//     sends one command line and the tab's folder as `cwd`, typed into the user's own PowerShell, or
+//     the login shell of an SSH host, which the call does not say, so it is judged as an unknown shell
+//     (shellOf gives null, scriptContext an uncertain shell);
+//   - Codex documents Bash with a string `command`, but its shell and exec tools also carry `cmd`,
+//     an argument list, and `workdir`, the folder the command runs in, which can differ from `cwd`.
+//     Nested code-mode shell calls arrive as Bash, including when Codex uses PowerShell.
+//     This reader only inspects calls the host actually delivers to the hook.
+// ShellCall.from(input) reads all of these the same way:
+//   - text: a string `command` and a string `cmd` (both, a line apart, when both are given), or an
+//     argument list: the script of a shell wrapper (`bash -lc <script>`, `pwsh -Command <script>`,
+//     `cmd /c <script>`), else the words quoted so that shell parsing gives back the same words;
+//   - folder: `workdir`, else the tool's own `cwd`, else the top-level `cwd`, else this process's
+//     folder, a relative value resolved against the top-level `cwd`. `folders` lists only what the
+//     call itself names, so a caller can tell a Codex call that named no folder: its top-level `cwd`
+//     may not be where the command runs. shellPath() resolves every folder or file a command names
+//     the same way, Git Bash drive paths included;
+//   - unreadable: a shell call whose command or folder has a type no host sends, or that has no
+//     command at all. The checks cannot read it, so a call whose raw input could commit, push or open,
+//     edit or merge a pull request is refused (refusal()); any other unreadable call runs.
+
+const os = require('node:os');
+const path = require('node:path');
+
+// Every tool that runs a command line. A new one goes here and in the Claude attribution hook's
+// matcher; repo/tests/toolkit-shell-call.test.cjs fails when a known command tool is missing.
+const SHELL_TOOL_NAMES = Object.freeze(['Bash', 'PowerShell', 'Monitor', 'mcp__terminal__run_in_terminal', 'exec_command', 'shell', 'local_shell']);
+const SHELL_TOOLS = new RegExp(`^(?:${SHELL_TOOL_NAMES.join('|')})$`);
+const UNREADABLE = 'Toolkit could not read this shell command, so it was refused. Retry it; if this repeats, run `setup toolkit`.';
+// The same broad screen the launcher uses when a check cannot run (toolkit-codex-helper-hook.ps1):
+// git ... commit or push, gh ... pr ... create, new, edit or merge, gh ... issue ... close, and gh ... merge, sync, alias or api.
+const GUARDED = [/\bgit\b[\s\S]*\b(?:commit|push)\b/i, /\bgh\b[\s\S]*\bpr\b[\s\S]*\b(?:create|new|edit|merge)\b/i, /\bgh\b[\s\S]*\bissue\b[\s\S]*\bclose\b/i, /\bgh\b[\s\S]*\b(?:merge|sync|alias|api)\b/i];
+
+// A shell program at the start of an argument list, and the option that hands it a script.
+const POSIX_SHELL = /^(?:bash|sh|zsh|dash|ksh)$/;
+const POWERSHELL = /^(?:pwsh|powershell)$/;
+const SCRIPT_OPTION = { posix: /^-[A-Za-z]*c$/, powershell: /^-(?:c|co|com|comm|comma|comman|command)$/i, cmd: /^\/[ck]$/i };
+// Backslashes are quoted too: outside quotes, one before a space or quote escapes it.
+const PLAIN_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;
+// A command word that runs its quoted arguments as a further command line (bash -c "...",
+// pwsh -Command "...", eval "..."), which the checks read up to two levels deep.
+const SHELLS = /(?:^|[\\/])(?:bash|sh|zsh|dash|ksh|pwsh|powershell|cmd|eval|invoke-expression|iex)(?:\.exe)?$/i;
+
+// Read shell words in one pass: [{ words, offsets }] per command. Quotes protect separators; shell
+// escapes and both Bash and PowerShell line continuations stay inside the same command. Backslashes
+// in Windows paths stay.
+// A cmd script (`cmd: true`) has no backslash or backtick escapes, single quotes or # comments.
+// A command cut by an opening parenthesis is marked `opensGroup`: in PowerShell its next argument
+// is the group's value, which this reader does not see.
+function shellCommands(text, { powershell = false, uncertainShell = false, cmd = false } = {}) {
+  const commands = [];
+  let words = []; let offsets = []; let expanding = []; let expands = false; let word = ''; let started = false; let quote = ''; let offset = 0;
+  const finishWord = () => { if (started) { words.push(word); offsets.push(offset); expanding.push(expands); } word = ''; started = false; expands = false; };
+  const finishCommand = (opensGroup = false) => { finishWord(); if (words.length) commands.push(opensGroup ? { words, offsets, expanding, opensGroup } : { words, offsets, expanding }); words = []; offsets = []; expanding = []; };
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    const next = text[index + 1];
+    if (!started) offset = index;
+    if (!cmd && quote !== "'" && (char === '\\' && !powershell || char === '`')) {
+      // Preserve the generic reader's unquoted backslash while recording a literal dollar.
+      if (!quote && char === '\\' && next === '$') { word += '\\$'; expands ||= powershell || uncertainShell; started = true; index++; continue; }
+      if (next === '\n' || (next === '\r' && text[index + 2] === '\n')) {
+        index += next === '\r' ? 2 : 1;
+        continue;
+      }
+      if (next && (char === '`' || (quote === '"' ? '"\\$`'.includes(next) : /[\s"'\\;&|()]/.test(next)))) {
+        if (char === '\\' && next === '$' && (powershell || uncertainShell)) expands = true;
+        word += next; started = true; index += 1; continue;
+      }
+    }
+    if (quote !== "'" && char === '$' && next && (/[A-Za-z0-9_{(?!@#$*:-]/.test(next) || !quote && !/[\s;&|()]/.test(next) || (powershell || uncertainShell) && !/[\s'";&|()]/.test(next))) expands = true;
+    if (quote) {
+      if (char === quote) {
+        if (quote === "'" && next === "'") { word += char; index += 1; }
+        else quote = '';
+      } else word += char;
+      continue;
+    }
+    if (char === '"' || char === "'" && !cmd) { quote = char; started = true; continue; }
+    if (char === '#' && !started && !cmd) {
+      while (index + 1 < text.length && text[index + 1] !== '\n') index += 1;
+      continue;
+    }
+    if (char === ';' || char === '|' || char === '\n' || char === '(' || char === ')' || (char === '&' && next === '&')) {
+      finishCommand(char === '(');
+      if ((char === '|' || char === '&') && next === char) index += 1;
+    } else if (/\s/.test(char)) finishWord();
+    else { word += char; started = true; }
+  }
+  finishCommand();
+  return commands;
+}
+
+// The shared safe subset for a push checked without interpreting shell syntax: exactly one git
+// command, no substitutions anywhere (even quoted), and no unquoted operators or cmd variables.
+function plainGitLine(text) {
+  if (/\$[({]|`|[<>]\(/.test(text)) return false;
+  let quote = '';
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    const next = text[index + 1];
+    if (quote !== "'" && char === '\\' && next
+      && (quote === '"' ? '"\\$'.includes(next) : /[\s"'\\]/.test(next))) {
+      if (!quote && /[\r\n]/.test(next)) return false;
+      index += 1;
+      continue;
+    }
+    if (quote) {
+      if (char === quote) {
+        if (quote === "'" && next === "'") index += 1;
+        else quote = '';
+      }
+    } else if (char === '"' || char === "'") quote = char;
+    else if (/[;&|(){}\r\n]/.test(char) || (char === '%' && /^%[^%\s]+%/.test(text.slice(index)))) return false;
+  }
+  if (quote) return false;
+  const commands = shellCommands(text);
+  return commands.length === 1 && /(?:^|[\\/])git(?:\.exe)?$/i.test(commands[0].words[0]);
+}
+
+// A folder or file a shell command names, resolved against `base` as the shell would: a leading `~`
+// (alone, `~/` or `~\`) is the home folder in every shell. On Windows a Git Bash drive path
+// (`/c/Users/...`, `/cygdrive/c/...`, any drive letter) names that drive and `/tmp` the user's temp
+// folder, as Git Bash reads them; it is the shell behind Claude Code's Bash tool there. Node alone
+// would read `/c/Users` as a folder `c` on the current drive, which does not exist, and the checks
+// would look in the wrong place. A variable or command substitution (`$HOME`, `$(...)`,
+// `$env:USERPROFILE`) is left as written, so its folder is not found and a push from it is refused.
+function shellPath(base, value, { platform = process.platform, home = os.homedir(), temp = os.tmpdir() } = {}) {
+  const text = String(value);
+  const paths = platform === 'win32' ? path.win32 : path;
+  const tilde = /^~(?:[\\/](.*))?$/s.exec(text);
+  if (tilde) return paths.resolve(home, tilde[1] || '');
+  if (platform === 'win32') {
+    const drive = /^\/(?:cygdrive\/)?([A-Za-z])(?:\/(.*))?$/s.exec(text);
+    if (drive) return path.win32.resolve(`${drive[1].toUpperCase()}:\\`, drive[2] || '');
+    const tmp = /^\/tmp(?:\/(.*))?$/s.exec(text);
+    if (tmp) return path.win32.resolve(temp, tmp[1] || '');
+    return path.win32.resolve(base, text);
+  }
+  return path.resolve(base, text);
+}
+
+// Whether a folder a shell command names stands on its own, whatever folder the command starts in:
+// `~`, a rooted path (`/...`, which on Windows also covers Git Bash drive paths), a drive path
+// (`C:\...` or `C:/...`) or a network path (`\\server\...`), the last two on Windows only. A relative
+// path or a variable does not.
+function absoluteShellPath(value, { platform = process.platform } = {}) {
+  return (platform === 'win32' ? /^(?:~(?:[\\/]|$)|[\\/]|[A-Za-z]:[\\/])/ : /^(?:~(?:\/|$)|\/)/).test(String(value));
+}
+
+// A variable a command segment assigns a literal to, as [key, value]: PowerShell `$name = 'value'`,
+// whose names ignore case, or POSIX `name=value`, whose names keep it (`D` and `d` are two variables).
+// Anything else is null.
+function assignmentOf(words) {
+  if (words.length === 3 && /^\$[A-Za-z_][A-Za-z0-9_]*$/.test(words[0]) && words[1] === '=') return [`ps:${words[0].slice(1).toLowerCase()}`, words[2]];
+  const posix = words.length === 1 ? /^([A-Za-z_][A-Za-z0-9_]*)=(?:"([^"$`]*)"|'([^']*)'|([^\s"'$`]*))$/.exec(words[0]) : null;
+  return posix ? [`sh:${posix[1]}`, posix[2] ?? posix[3] ?? posix[4]] : null;
+}
+
+// Leading home variables: `$HOME` (`${HOME}` too) is the home folder in bash and PowerShell alike;
+// `$env:USERPROFILE`, `$env:HOME` and `%USERPROFILE%` only in PowerShell and cmd. Bash reads `$env` as
+// an unset variable, so such a word is not the home folder there.
+const HOME_EVERYWHERE = /^(?:\$HOME|\$\{HOME\})(?=$|[\\/])/;
+const HOME_WINDOWS = /^(?:\$env:USERPROFILE|\$env:HOME|%USERPROFILE%)(?=$|[\\/])/i;
+
+// Records an assignment (assignmentOf) in `variables`, noting a name assigned more than once.
+function assignVariable(variables, [key, value]) {
+  variables.set(key, { value, reassigned: variables.has(key) });
+}
+
+// A folder word as the shell would read it: a whole-word variable the same command assigned earlier,
+// and a leading home variable as `~` (shellPath resolves it). Names are read only as the shell that
+// runs the command reads them (`shell`: 'posix' or 'powershell', from shellOf): a POSIX name in its
+// exact case, a PowerShell name in any case, the last assignment winning. When the shell is not known
+// (null), a name assigned in both forms or more than once is left unread, so the folder stays the
+// literal word and the check fails closed; and the caller also judges the command a second time with
+// `shell` 'unset' (shellReadings), where every assigned name reads as empty, as it does in the shell
+// that cannot run the assignment, so the folder is the one the command is already in. The home
+// variables follow the same shells: a Windows-only one is the home folder in PowerShell and in the
+// unknown reading, a literal word in bash, and empty in the 'unset' reading.
+function folderWord(word, variables, shell = null) {
+  const name = /^\$(?:\{([A-Za-z_][A-Za-z0-9_]*)\}|([A-Za-z_][A-Za-z0-9_]*))$/.exec(word);
+  let value = word;
+  if (name) {
+    const posix = variables.get(`sh:${name[1] || name[2]}`);
+    const power = variables.get(`ps:${(name[1] || name[2]).toLowerCase()}`);
+    if (shell === 'posix') value = posix ? posix.value : word;
+    else if (shell === 'powershell') value = power ? power.value : word;
+    else if (shell === 'unset') value = posix || power ? '' : word;
+    else {
+      const found = [posix, power].filter(Boolean);
+      if (found.length === 1 && !found[0].reassigned) value = found[0].value;
+    }
+  }
+  value = String(value).replace(HOME_EVERYWHERE, '~');
+  if (HOME_WINDOWS.test(value)) {
+    if (shell === 'unset') return '';
+    if (shell !== 'posix') value = value.replace(HOME_WINDOWS, '~');
+  }
+  return value;
+}
+
+// The readings a check judges a command under: the known shell, or for an unknown one both the
+// variables as assigned and the variables as unset. A check refuses when any reading refuses.
+function shellReadings(shell) { return shell ? [shell] : [null, 'unset']; }
+
+// The shell a call runs in, when the host says: Claude Code's Bash tool runs bash and its PowerShell
+// tool PowerShell. Codex names no shell (its Bash tool may run PowerShell on Windows), so it is null,
+// and so is Claude's Terminal panel tool (PowerShell here, or an SSH host's login shell).
+function shellOf(input, host) {
+  if (host !== 'claude') return null;
+  const tool = input && (input.tool_name || input.toolName);
+  return tool === 'Bash' ? 'posix' : tool === 'PowerShell' ? 'powershell' : null;
+}
+
+function programName(word) {
+  return path.win32.basename(path.posix.basename(word)).replace(/\.exe$/i, '').toLowerCase();
+}
+
+// An argument list as one command line that shellCommands reads back word for word:
+// plain words as they are, others in single quotes with each quote doubled.
+function quoteWords(words) {
+  return words.map(word => (word && PLAIN_WORD.test(word) ? word : `'${word.replace(/'/g, "''")}'`)).join(' ');
+}
+
+// The command line an argument list runs.
+function argvText(words) {
+  const program = words.length ? programName(words[0]) : '';
+  const kind = POSIX_SHELL.test(program) ? 'posix' : POWERSHELL.test(program) ? 'powershell' : program === 'cmd' ? 'cmd' : null;
+  if (kind) {
+    for (let index = 1; index < words.length; index += 1) {
+      const word = words[index];
+      if (SCRIPT_OPTION[kind].test(word)) {
+        // POSIX shells can take more options and -- before the script. Later words are its
+        // arguments; PowerShell and cmd read the rest after their command option.
+        let start = index + 1;
+        if (kind === 'posix') {
+          while (start < words.length && /^[-+]/.test(words[start])) {
+            // Options with a separate value make the script boundary uncertain here.
+            if (/^(?:[-+][oO]|--(?:rcfile|init-file))$/.test(words[start])) return words.join(' ');
+            start += 1;
+          }
+        }
+        const script = kind === 'posix' ? words.slice(start, start + 1) : words.slice(start);
+        if (script.length && script[0]) return script.join(' ');
+        return words.join(' ');
+      }
+      if (!/^[-/]/.test(word)) break;
+    }
+  }
+  return kind ? words.join(' ') : quoteWords(words);
+}
+
+// Every key and string in the raw input, a line apart, with line continuations (\, a PowerShell
+// backtick or a cmd caret before a line break) joined, so the screen sees the words as a shell would:
+// a tab or a continued line still separates them. Past its depth or count bound the walk adds the
+// whole input as JSON with its escapes read as spaces, so nothing deeper goes unscreened.
+const MAX_SCREEN_DEPTH = 16;
+const MAX_SCREEN_ITEMS = 10000;
+function screenText(value) {
+  const parts = [];
+  let cut = false;
+  const walk = (item, depth) => {
+    if (parts.length >= MAX_SCREEN_ITEMS) { cut = true; return; }
+    if (typeof item === 'string') parts.push(item);
+    else if (typeof item === 'number' || typeof item === 'boolean') parts.push(String(item));
+    else if (item && typeof item === 'object') {
+      if (depth >= MAX_SCREEN_DEPTH) { cut = true; return; }
+      for (const [key, entry] of Object.entries(item)) {
+        if (!Array.isArray(item)) parts.push(key);
+        walk(entry, depth + 1);
+      }
+    }
+  };
+  walk(value, 0);
+  if (cut) { try { parts.push(JSON.stringify(value).replace(/\\[nrt]/g, ' ')); } catch { /* the parts read so far */ } }
+  return parts.join('\n').replace(/[\\`^]\r?\n/g, ' ');
+}
+
+function stringList(value) {
+  return Array.isArray(value) && value.every(item => typeof item === 'string');
+}
+
+class ShellCall {
+  #isShell; #text; #joined; #folder; #folders; #unreadable; #raw;
+
+  constructor({ isShell, text, joined, folder, folders, unreadable, raw }) {
+    this.#isShell = isShell; this.#text = text; this.#joined = joined; this.#folder = folder; this.#folders = folders; this.#unreadable = unreadable; this.#raw = raw;
+  }
+
+  static isShellTool(name) { return typeof name === 'string' && SHELL_TOOLS.test(name); }
+
+  // `shell: true` reads the call as a shell call whatever its tool name, for a caller that has
+  // already routed it as one.
+  static from(input, { cwd = process.cwd(), shell = false } = {}) {
+    const tool = input && (input.tool_name || input.toolName);
+    const args = input && (input.tool_input ?? input.toolInput);
+    const isShell = shell === true || ShellCall.isShellTool(tool);
+    const base = path.resolve(typeof input?.cwd === 'string' && input.cwd ? input.cwd : cwd);
+    const raw = screenText(args);
+    const named = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
+    let unreadable = isShell && (args === undefined || args === null ? false : named !== args);
+    const texts = [];
+    const joined = [];
+    for (const field of ['command', 'cmd']) {
+      const value = named[field];
+      if (value === undefined || value === null) continue;
+      if (typeof value === 'string') texts.push(value);
+      else if (stringList(value)) { texts.push(argvText(value)); joined.push(value.join(' ')); }
+      else unreadable = true;
+    }
+    const folders = [];
+    for (const field of ['workdir', 'cwd']) {
+      const value = named[field];
+      if (value === undefined || value === null || value === '') continue;
+      if (typeof value === 'string') folders.push(shellPath(base, value));
+      else unreadable = true;
+    }
+    if (isShell && !texts.length) unreadable = true;
+    return new ShellCall({ isShell, text: texts.join('\n'), joined: joined.join('\n'), folder: folders[0] || base, folders, unreadable: isShell && unreadable, raw });
+  }
+
+  get isShell() { return this.#isShell; }
+  // The command text every check reads ('' when there is none).
+  get text() { return this.#text; }
+  // Each argument list joined with plain spaces, unquoted (''), for a reader that also screens the
+  // words as they would read without quoting.
+  get joinedWords() { return this.#joined; }
+  // The folder the command runs in.
+  get folder() { return this.#folder; }
+  // Every folder the call itself names (workdir and the tool's cwd), resolved.
+  get folders() { return [...this.#folders]; }
+  get unreadable() { return this.#unreadable; }
+
+  // The refusal for an unreadable call whose raw input (every key and string in it) could commit,
+  // push, close an issue or touch a pull request, or ''.
+  refusal() {
+    if (!this.#unreadable) return '';
+    return GUARDED.some(pattern => pattern.test(this.#raw)) ? UNREADABLE : '';
+  }
+}
+
+// Default-deny closure reader: unknown positions containing guarded gh words are marked hidden.
+// Attached punctuation, stop-parsing and variable command words are read; documented data stays data.
+// This bounded word reader performs no expansion or execution and does not cover all shell syntax.
+function scriptContext(input, { host } = {}) {
+  const args = input?.tool_input ?? input?.toolInput ?? {};
+  const values = [args.command,args.cmd].filter(value => value != null);
+  const name = values.length === 1 && Array.isArray(values[0]) && typeof values[0][0] === 'string' ? programName(values[0][0]) : typeof args.shell === 'string' ? programName(args.shell) : '';
+  if (POWERSHELL.test(name)) return { powershell: true, uncertainShell: false };
+  if (POSIX_SHELL.test(name)) return { powershell: false, uncertainShell: false };
+  const tool = input?.tool_name || input?.toolName;
+  return { powershell: tool === 'PowerShell', uncertainShell: tool !== 'PowerShell' && tool !== 'Bash', codexBash: host === 'codex' && tool === 'Bash' };
+}
+const MOVES_TARGET = /(?:^|[\s;&|({])(?:cd|pushd|chdir|set-location|sl|push-location)\s|\bGH_REPO\s*=/i;
+const NUMBER_FIELDS = Object.freeze(['pr_number', 'pull_number', 'pullNumber', 'pull_request_number', 'number']);
+const GRAPHQL_OPERATION = /(?:^|__)(?:graphql|graphql_query|execute_graphql)$/i;
+function connectorTarget(args, numberFields = NUMBER_FIELDS) {
+  const given = args && typeof args === 'object' && !Array.isArray(args) ? args : {};
+  const has = key => Object.prototype.hasOwnProperty.call(given, key) && given[key] !== undefined;
+  let repository = null; let readable = true; let unclear = null;
+  if (has('repository_full_name')) {
+    if (typeof given.repository_full_name === 'string' && /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i.test(given.repository_full_name)) repository = given.repository_full_name;
+    else readable = false;
+  }
+  if (has('owner') || has('repo')) {
+    const pair = typeof given.owner === 'string' && typeof given.repo === 'string' && /^[a-z0-9_.-]+$/i.test(given.owner) && /^[a-z0-9_.-]+$/i.test(given.repo) ? `${given.owner}/${given.repo}` : null;
+    if (!pair) readable = false;
+    else if (repository && repository.toLowerCase() !== pair.toLowerCase()) unclear = 'repository';
+    else repository ||= pair;
+  }
+  if (!readable) repository = null;
+  const numbers = numberFields.filter(has).map(key => {
+    const value = given[key];
+    const number = typeof value === 'number' ? value : typeof value === 'string' && /^\d{1,10}$/.test(value) ? Number(value) : NaN;
+    return Number.isSafeInteger(number) && number > 0 ? number : null;
+  });
+  let pr = numbers.length && numbers.every(n => n !== null) ? numbers[0] : null;
+  if (pr !== null && numbers.some(n => n !== pr)) { unclear ||= 'pull request'; pr = null; }
+  return { repository, pr, unclear };
+}
+
+// An opener must occupy shell syntax, not a quoted example. A substitution has
+// its own quoting context even inside an outer double-quoted word.
+function documentOpening(line, state) {
+  const pattern = /<<(-?)\s*(?:(['"])([^'"\n]+)\2|(\\?)([A-Za-z_][\w.-]*))/y;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (state.quote !== "'" && (c === '\\' && !state.powershell || c === '`')) { i++; continue; }
+    if (state.quote !== "'" && c === '$' && line[i + 1] === '(') { state.frames.push({ quote: state.quote, depth: 1 }); state.quote = ''; i++; continue; }
+    if (state.quote) { if (c === state.quote) state.quote = ''; continue; }
+    if (c === '#' && (i === 0 || /[\s;&|{}()]/.test(line[i - 1]))) break;
+    if (c === '@' && /['"]/.test(line[i + 1] || '') && /^\s*$/.test(line.slice(i + 2))) return { here: { 1: line[i + 1], index: i } };
+    if (c === '<' && line[i + 1] === '<' && line[i - 1] !== '<' && line[i + 2] !== '<') {
+      pattern.lastIndex = i; const doc = pattern.exec(line); if (doc) return { doc };
+    }
+    if (c === "'" || c === '"') { state.quote = c; continue; }
+    if (state.frames.length && c === '(') state.frames.at(-1).depth++;
+    if (state.frames.length && c === ')' && --state.frames.at(-1).depth === 0) state.quote = state.frames.pop().quote;
+  }
+  return {};
+}
+
+// Read documents once by lines, preserving the command on both sides of the opener.
+function readScript(text, { powershell = false, interpolation = false, cmd = false, uncertainShell = false, codexBash = false, pipedOut = false } = {}) {
+  const docs = new Map(); const nested = [];
+  const lines = text.split(/\r?\n/); const lastExact = new Map(); const lastTabbed = new Map();
+  lines.forEach((line, i) => { lastExact.set(line, i); lastTabbed.set(line.replace(/^\t+/, ''), i); });
+  const parts = []; const documentState = { quote: '', frames: [], powershell };
+  for (let n = 0; n < lines.length; n++) {
+    let line = lines[n];
+    const { here, doc } = interpolation || cmd ? {} : documentOpening(line, documentState);
+    if (here || doc) {
+      const marker = here ? here[1] + '@' : doc[3] ?? doc[5];
+      if (((doc?.[1] ? lastTabbed : lastExact).get(marker) ?? -1) > n) {
+        let end = n + 1;
+        while (end < lines.length && (doc?.[1] ? lines[end].replace(/^\t+/, '') : lines[end]) !== marker) end++;
+        if (end < lines.length) {
+          const body = lines.slice(n + 1, end).map(value => doc?.[1] ? value.replace(/^\t+/, '') : value).join('\n');
+          const key = `__${here ? 'herestr' : 'heredoc'}_${docs.size}__`;
+          const literal = here ? here[1] === "'" || !/[$`]/.test(body) : Boolean(doc[2] || doc[4]) || !/[$`]/.test(body);
+          docs.set(key, { value: body, literal });
+          if (!literal) nested.push(...readScript(body, { powershell, interpolation: true }).nested);
+          if (here) line = line.slice(0, here.index) + `'${key}'`;
+          else {
+            const header = line.slice(0, doc.index) + ' ' + line.slice(doc.index + doc[0].length);
+            // Any shell on the header can consume this document, including pipelines and chains.
+            if (shellCommands(header).some(command => SHELLS.test(unwrap(command).words[0] || ''))) nested.push(body);
+            line = line.slice(0, doc.index) + ` ${key} ` + line.slice(doc.index + doc[0].length);
+          }
+          n = end;
+        }
+      }
+    }
+    parts.push(line);
+  }
+  const source = parts.join('\n');
+  const chunks = []; let prefixText = ''; let quote = ''; let unbalancedBlock = false; const blocks = [];
+  let noBlockComment = cmd; let bodyReadTo = -1; let noBody = false; const blanks = new Set();
+  // A data command's block stays data, unless the block sits in a parenthesised group or is a
+  // hash literal (@{...}), whose values PowerShell runs before the data command sees them.
+  // Where PowerShell may run it, a script block followed by member access ({...}.Invoke(),
+  // {...}?.Invoke()) or piped on to any further stage in the same statement runs too: a later stage
+  // can invoke it however it likes (| % Invoke, | Where-Object { $_.Invoke() }, | Out-String | iex).
+  // The statement ends at a `;`, a line break, `&`, `&&` or `||`; quoted text, comments, nested
+  // groups and an escaped line break do not end it, and PowerShell 7 carries a pipeline on to a next
+  // line that starts with `|`. Every statement in a group outputs to the group, so when the
+  // statement ends inside a group ((...), $(...), {...} run by ., &, % or Invoke-Command), the scan
+  // carries on after the group in the statement around it. A $(...) subexpression is read as its own
+  // text, so pipedOut says whether the statement around it pipes the subexpression's output on.
+  const scriptBlocks = powershell || uncertainShell || codexBash;
+  const escapes = c => !cmd && (c === '\\' && !powershell || c === '`');
+  // scanTo reads on from `from` to the first pipe, statement end or end of the enclosing group, as
+  // { kind: 'pipe' | 'end' | 'group', at }; with `statements` it reads past statement ends to the end
+  // of the enclosing group only. Each memo maps every position a scan passed to its result, so each
+  // position is read once per kind and the scans stay linear.
+  const statementScans = new Map(); const groupScans = new Map(); const pipedFrom = new Map();
+  const scanTo = (from, statements) => {
+    const memo = statements ? groupScans : statementScans; const visited = []; let q = ''; let found = { kind: 'end', at: source.length };
+    for (let j = from; j < source.length; j++) {
+      if (!q) { if (memo.has(j)) { found = memo.get(j); break; } visited.push(j); }
+      const c = source[j];
+      if (q !== "'" && escapes(c)) { j++; continue; }
+      if (q) { if (c === q) q = ''; continue; }
+      if (c === '"' || c === "'" && !cmd) { q = c; continue; }
+      if (c === '<' && source[j + 1] === '#') { const close = source.indexOf('#>', j + 2); if (close < 0) break; j = close + 1; continue; }
+      if (c === '#' && /[\s;&|{}()]/.test(source[j - 1] || ' ')) { while (j + 1 < source.length && source[j + 1] !== '\n') j++; continue; }
+      if (c === '(' || c === '{') { const close = balanced(j, c, c === '(' ? ')' : '}'); if (close < 0) break; j = close; continue; }
+      if (c === ')' || c === '}') { found = { kind: 'group', at: j }; break; }
+      if (statements) continue;
+      if (c === '|') { found = { kind: source[j + 1] === '|' ? 'end' : 'pipe', at: j }; break; }
+      if (c === '\n') { found = { kind: /^[ \t\r]*\|(?!\|)/.test(source.slice(j + 1, j + 256)) ? 'pipe' : 'end', at: j }; break; }
+      if (c === ';' || c === '&') { found = { kind: 'end', at: j }; break; }
+    }
+    for (const j of visited) memo.set(j, found);
+    return found;
+  };
+  // A block is piped on when its own statement pipes, or when a group around it ends and the
+  // statement around that group pipes, however many groups out.
+  const pipedOn = from => {
+    const visited = []; let piped = false;
+    for (let j = from; ; ) {
+      if (j >= source.length) { piped = pipedOut; break; }
+      if (pipedFrom.has(j)) { piped = pipedFrom.get(j); break; }
+      visited.push(j);
+      const statement = scanTo(j, false);
+      if (statement.kind === 'pipe') { piped = true; break; }
+      const group = statement.kind === 'group' ? statement : scanTo(statement.at + 1, true);
+      if (group.kind !== 'group') { piped = pipedOut; break; }
+      j = group.at + 1;
+    }
+    for (const j of visited) pipedFrom.set(j, piped);
+    return piped;
+  };
+  const invoked = end => scriptBlocks && (/^\??\./.test(source.slice(end + 1, end + 3)) || pipedOn(end + 1));
+  const runsGh = (prefix, body, at, end) => /\bgh\b/i.test(body) && (!DATA_COMMAND.test(programName(prefix.split(/\s/)[0])) || /\(/.test(prefix) || source[at - 1] === '@' || invoked(end));
+  const emit = value => { chunks.push(value); if (prefixText.length < 64) prefixText += value.slice(0, 64 - prefixText.length); };
+  const boundary = () => { prefixText = ''; };
+  const balanced = (start, open, close) => {
+    let count = 1; let q = '';
+    for (let j = start + 1; j < source.length; j++) {
+      const c = source[j];
+      if (q !== "'" && escapes(c)) { j++; continue; }
+      if (q) { if (c === q) q = ''; continue; }
+      if (c === '"' || c === "'" && !cmd) { q = c; continue; }
+      if (c === '#' && !cmd && /[\s;&|{}()]/.test(source[j - 1] || ' ')) { while (j + 1 < source.length && source[j + 1] !== '\n') j++; continue; }
+      if (c === open) count++;
+      if (c === close && --count === 0) return j;
+    }
+    return -1;
+  };
+  for (let i = 0; i < source.length; i++) {
+    const c = source[i];
+    if (blanks.has(i)) { emit(' '); continue; }
+    if (quote !== "'" && c === '$' && source[i + 1] === '(') {
+      const end = balanced(i + 1, '(', ')');
+      if (end < 0) { emit(source.slice(i)); break; }
+      const inner = source.slice(i + 2, end); nested.push(/\bgh\b/i.test(inner) && invoked(end) ? { text: inner, pipedOut: true } : inner);
+      const cat = /^\s*cat\s+(__heredoc_\d+__)\s*$/.exec(inner);
+      emit(cat ? `$(cat ${cat[1]})` : '$(__subst__)'); i = end; continue;
+    }
+    if (quote !== "'" && c === '`' && !powershell && !cmd) {
+      let end = i + 1;
+      while (end < source.length && source[end] !== '`') { if (source[end] === '\\') end++; end++; }
+      if (end < source.length) { nested.push(source.slice(i + 1, end)); emit('$(__subst__)'); i = end; continue; }
+    }
+    if (quote !== "'" && escapes(c)) { emit(c + (source[++i] || '')); continue; }
+    // Quotes in expanding document bodies are text, not shell quoting. Only their
+    // substitution spans execute; ordinary gh words in that text remain data.
+    if (interpolation) { emit(c); continue; }
+    if (quote) { if (c === quote) quote = ''; emit(c); continue; }
+    if (c === '"' || c === "'" && !cmd) { quote = c; emit(c); continue; }
+    // iex(...) and Invoke-Expression(...) run the group's string: read it as an argument.
+    if (c === '(' && (powershell || uncertainShell || codexBash) && /(?:^|[\s;&|{(=])(?:iex|invoke-expression)\s*$/i.test(chunks.slice(-24).join(''))) {
+      const end = balanced(i, '(', ')');
+      if (end > 0) { blanks.add(end); emit(' '); continue; }
+    }
+    if (c === '<' && source[i + 1] === '#' && !noBlockComment && (i === 0 || /[\s;&|{}]/.test(source[i - 1]))) { const close = source.indexOf('#>', i + 2); if (close >= 0) { emit(' '); i = close + 1; continue; } noBlockComment = true; }
+    if (c === '#' && !cmd && (i === 0 || /[\s;&|{}]/.test(source[i - 1]))) { while (i + 1 < source.length && source[i + 1] !== '\n') i++; continue; }
+    if (c === '{') {
+      if (unbalancedBlock) { emit(c); continue; }
+      const prefix = prefixText.trim();
+      const keyword = /^(?:for(?:each)?|while|until|if|elif|elseif|else|do|then|try|catch|finally|switch|function|filter|%|\.|foreach-object|invoke-command|icm|start-job|measure-command)(?:\b|\s|$)|^[\w-]+\s*\(\s*\)\s*$/i.test(prefix);
+      const attached = i > 0 && !/[\s;&|()}]/.test(source[i - 1]) && source[i - 1] !== '@' && !keyword;
+      if (attached) {
+        const end = balanced(i, '{', '}');
+        if (end < 0) { emit(source.slice(i)); break; }
+        if (source[i - 1] !== '$' && runsGh(prefix, source.slice(i + 1, end), i, end)) nested.push({ text: source.slice(i + 1, end), hidden: true });
+        emit(source.slice(i, end + 1)); i = end; continue;
+      }
+      if (!prefix || keyword || blocks.at(-1) === 'switch') {
+        blocks.push(/^switch\b/i.test(prefix) ? 'switch' : 'block'); emit(';'); boundary(); continue;
+      }
+      if (!powershell) { if (i > bodyReadTo && !noBody) { const end = balanced(i, '{', '}'); if (end < 0) noBody = true; else { bodyReadTo = end; if (runsGh(prefix, source.slice(i + 1, end), i, end)) nested.push({ text: source.slice(i + 1, end), hidden: true }); } } emit(c); continue; }
+      const end = balanced(i, '{', '}');
+      if (end < 0) { unbalancedBlock = true; emit(c); continue; }
+      if (runsGh(prefix, source.slice(i + 1, end), i, end)) nested.push({ text: source.slice(i + 1, end), hidden: true });
+      emit(" '__inert_block__' "); i = end; boundary(); continue;
+    }
+    if (c === '}' && blocks.length) { blocks.pop(); emit(';'); boundary(); continue; }
+    if (c === '&' && source[i + 1] !== '&' && source[i - 1] !== '&' && !/[<>]/.test(source[i - 1] || ' ') && source[i + 1] !== '>') { emit(';'); boundary(); continue; }
+    emit(c);
+    if (/[;|\n]/.test(c) || c === '&' && source[i - 1] === '&') boundary();
+  }
+  return { clean: chunks.join(''), docs, nested };
+}
+
+// Strip only the documented wrapper subset, keeping expansion flags aligned with words.
+function unwrap(command) {
+  let at = 0; let tight = null; let movesTarget = false; let hidden = false; let script; let scriptExpanding = false;
+  const word = i => tight !== null && i === 0 ? tight : command.words[at + i];
+  const drop = n => { at = Math.min(command.words.length, at + n); tight = null; };
+  let tightReads = 0;
+  for (;;) {
+    const before = (command.words.length - at);
+    while (/^(?:do|then|else|elif|if|while|until|!)$/i.test(word(0) || '')) drop(1);
+    const assignment = /^(?:\[[^\]]+\])*\$[\w:]+$/;
+    if (assignment.test(word(0) || '') && /^(?:=|\+=|-=|\*=|\/=|%=|\?\?=)$/.test(word(1) || '')) {
+      movesTarget ||= /GH_REPO$/i.test(word(0)); hidden = true; drop(2); continue;
+    }
+    const attachedValue = /^(?:=|\+=|-=|\*=|\/=|%=|\?\?=)(.+)$/s.exec(word(1) || '');
+    if (assignment.test(word(0) || '') && attachedValue) { movesTarget ||= /GH_REPO$/i.test(word(0)); hidden = true; drop(1); tight = attachedValue[1]; continue; }
+    const joined = /^(?:\[[^\]]+\])*\$([\w:]+)(?:\?\?=|[+*/%=-]?=)(.*)$/.exec(word(0) || '');
+    if (joined && tightReads++ < 8) { movesTarget ||= /GH_REPO$/i.test(joined[1]); hidden = true; if (joined[2]) tight = joined[2]; else drop(1); continue; }
+    while (/^(?:[A-Za-z_]\w*=|\$env:GH_REPO\s*=)/i.test(word(0) || '')) { if (/^(?:GH_REPO=|\$env:GH_REPO)/i.test(word(0))) movesTarget = true; drop(1); }
+    const name = programName(word(0) || '');
+    const valueFlags = { time: ['-f','-o'], sudo: ['-u','-g','-h','-p','-C','-T','-D','-R','-U'], doas: ['-u'], nice: ['-n'], timeout: ['-k','-s'], env: ['-u','--unset','-C','--chdir'], xargs: ['-I','-L','-n','-P','-d','-E','-s','-a','--replace','--max-lines','--max-args','--max-procs','--delimiter','--eof','--max-chars','--arg-file'], exec: ['-a'] };
+    if (name === 'command') { let i = 1; while (word(i)?.startsWith('-')) { if (word(i) === '-v' || word(i) === '-V') break; i++; } if (word(i) === '-v' || word(i) === '-V') break; }
+    if (['nohup','builtin','call','winpty','command','exec','time','sudo','doas','nice','timeout','env','xargs'].includes(name)) {
+      drop(1);
+      while ((command.words.length - at)) {
+        if (/^[A-Za-z_]\w*=/.test(word(0))) { if (/^GH_REPO=/.test(word(0))) movesTarget = true; drop(1); continue; }
+        if (word(0) === '--') { drop(1); break; }
+        const split = name === 'env' && /^(?:-[iv0]*S|--split-string(?==|$))=?(.*)$/s.exec(word(0));
+        if (split) { script = split[1] || word(1); scriptExpanding = Boolean(command.expanding[at + (split[1] ? 0 : 1)]); drop(split[1] ? 1 : 2); break; }
+        if (name === 'env' && /^(?:-C|--chdir)(?:=|$)/.test(word(0))) movesTarget = true;
+        if (!word(0).startsWith('-')) break;
+        const flag = word(0); drop(1);
+        if (valueFlags[name]?.includes(flag)) drop(1);
+      }
+      if (name === 'timeout' && (command.words.length - at)) drop(1);
+    }
+    if (before === (command.words.length - at)) break;
+  }
+  const rest = command.words.slice(at); if (tight !== null) rest[0] = tight;
+  return { words: rest, expanding: command.expanding.slice(at), movesTarget, hidden, script, scriptExpanding };
+}
+
+function wordText(command, i, docs = command.docs || new Map()) {
+  const value = command.words[i];
+  if (value === undefined) return { value };
+  const doc = /^(?:\$\(cat )?(__heredoc_\d+__|__herestr_\d+__)(?:\))?$/.exec(value);
+  if (doc) { const found = docs.get(doc[1]); return found?.literal ? { value: found.value } : { unresolved: true }; }
+  if (command.expanding?.[i] || /__(?:subst|inert_block|heredoc_\d+|herestr_\d+)__/.test(value)) return { unresolved: true };
+  return { value };
+}
+
+function stdinText(command) {
+  const documents = [...command.docs.values()];
+  if (documents.length !== 1 || !documents[0].literal || !command.unreadableInput) throw new Error('Stdin content cannot be inspected. Provide a literal heredoc or readable body file.');
+  return documents[0].value;
+}
+function fileIsGenerated(file, command, commands, index) {
+  const basename = String(file).replace(/\\/g, '/').split('/').at(-1);
+  if (file === '-' || /^\/dev\/(?:stdin|fd\/)/.test(file)) return 'stdin';
+  if (command.movesTarget && !/^(?:\/|[A-Za-z]:[\\/])/.test(file)) return 'moved';
+  return commands.some((earlier, j) => j !== index && (j < index || earlier.nested) && (earlier.allWords || earlier.words).some(word => word.includes(basename))) ? 'named' : false;
+}
+
+const DATA_COMMAND = /^(?:echo|printf|write-output|write-host|write-warning|write-error|write-verbose|grep|rg|select-string|cat|get-content|git|command)$/i;
+// Attached punctuation still runs gh; --name=gh is an option value.
+function attachedProgram(word) { return /^-[^{]*=/.test(word) ? word : word.slice(Math.max(word.lastIndexOf('{'), word.lastIndexOf('=')) + 1); }
+// POSIX gh refuses this word too. A quoted '--%' stays data.
+function dropStopParsing(command, raw) { const keep = command.words.map((word, i) => !(word === '--%' && raw.startsWith('--%', command.offsets[i]))); if (keep.every(Boolean)) return; for (const key of ['words', 'offsets', 'expanding']) command[key] = command[key].filter((_, i) => keep[i]); }
+function guardedGh(gh) { return gh && (gh.variable || gh.noun === 'api' || gh.noun === 'pr' && ['create','new','edit'].includes(gh.verb) || gh.noun === 'issue' && gh.verb === 'close'); }
+function startProcess(words, expanding, raw, offsets) {
+  let target; let argument; let argumentAt; let strict = true; let movesTarget = false;
+  const flags = /^(?:-Wait|-NoNewWindow|-PassThru|-UseNewEnvironment)$/i;
+  const values = /^(?:-WindowStyle|-WorkingDirectory|-RedirectStandardOutput|-RedirectStandardError|-RedirectStandardInput|-Verb)$/i;
+  for (let i = 1; i < words.length; i++) {
+    if (flags.test(words[i])) continue;
+    if (values.test(words[i])) { movesTarget ||= /^-WorkingDirectory$/i.test(words[i]); if (words[++i] === undefined) strict = false; continue; }
+    if (/^-FilePath$/i.test(words[i])) { if (target !== undefined) strict = false; target = words[++i]; continue; }
+    if (/^-ArgumentList$/i.test(words[i])) { if (argumentAt !== undefined) strict = false; argumentAt = ++i; argument = words[i]; continue; }
+    if (target === undefined && !words[i].startsWith('-')) target = words[i]; else strict = false;
+  }
+  const literalAt = i => {
+    if (i === undefined || expanding[i]) return false;
+    const match = /(?:'(?:[^']|'')*'|"[^"`$]*"|[^\s,'"`$@]+)/y; match.lastIndex = offsets[i];
+    const found = match.exec(raw); return Boolean(found && (found.index + found[0].length === raw.length || /\s/.test(raw[found.index + found[0].length])));
+  };
+  const hasGh = words.some(word => /(?:^|[\\/:\s,(@])gh(?:\.exe)?(?:$|\s)/i.test(word));
+  const gh = /(?:^|[\\/])gh(?:\.exe)?$/i.test(target || '');
+  const literal = strict && literalAt(argumentAt);
+  if (gh) return literal ? { script: `${target} ${argument}`, movesTarget } : { unreadableGh: true, movesTarget };
+  if (SHELLS.test(target || '') && argumentAt !== undefined) return literal ? { script: `${target} ${argument}`, movesTarget } : { unreadableGh: hasGh, movesTarget };
+  return { unreadableGh: !strict && hasGh, movesTarget };
+}
+
+// A -c script's positional parameters: $0 to $9, ${0} to ${9}, $@, $*, ${@} and ${*}.
+const POSITIONAL = /\$(?:\{([0-9@*])\}|([0-9@*]))/;
+const POSITIONALS = new RegExp(POSITIONAL.source, 'g');
+// Put a -c script's words in its positional slots. "$@" gives one quoted word per value, as the
+// shell does; every other slot is text in place, so the script's own quotes and spaces still decide
+// where words break. An escaped \$1 stays the text $1, for a -c script nested inside this one.
+// Every placement is charged to the budget its whole command text shares: one step and the larger
+// of the text it reads (the script and its words; a script of empty slots still reads all of it)
+// and the text it builds (a script that repeats a slot multiplies that word). null means the budget
+// ran out and nothing was built.
+const PLACED_SLOTS = /\\\$|"\$(?:\{@\}|@)"|\$(?:\{([0-9@*])\}|([0-9@*]))/g;
+function placePositional(script, values, budget) {
+  const list = values.slice(1);
+  const posixQuote = word => `'${word.replace(/'/g, `'\\''`)}'`;
+  const quotedList = () => list.length ? list.map(posixQuote).join(' ') : '""';
+  const slotText = (whole, braced, bare, size) => {
+    if (whole === '\\$') return size ? 1 : '$';
+    if (whole.startsWith('"')) return size ? quotedSize : quotedList();
+    const slot = braced ?? bare;
+    if (/\d/.test(slot)) { const value = values[Number(slot)] ?? ''; return size ? value.length : value; }
+    return size ? joinedSize : list.join(' ');
+  };
+  let quotedSize = 0; let joinedSize = 0;
+  if (budget) {
+    // Checked before the script is scanned, so a script of empty slots cannot rescan for free.
+    const read = values.reduce((sum, value) => sum + value.length + 1, script.length);
+    if (--budget.steps < 0 || budget.chars < read) return null;
+    quotedSize = list.length ? list.reduce((sum, word) => sum + word.length + 2 + (word.match(/'/g) || []).length * 3, list.length - 1) : 2;
+    joinedSize = list.reduce((sum, word) => sum + word.length, Math.max(list.length - 1, 0));
+    let size = script.length;
+    for (const match of script.matchAll(PLACED_SLOTS)) size += slotText(match[0], match[1], match[2], true) - match[0].length;
+    if ((budget.chars -= Math.max(read, size)) < 0) return null;
+  }
+  return script.replace(PLACED_SLOTS, (whole, braced, bare) => slotText(whole, braced, bare, false));
+}
+// Whether a -c script and its words could make gh once the words are put in place: gh in the
+// script or a word, a word that is a gh piece, or script text glued to a slot with g or h.
+function placementMayRunGh(script, extra) {
+  return /gh|g\$|\$\{?[0-9@*]\}?h/i.test(script) || extra.some(word => /gh/i.test(word) || writePieces(word).gh);
+}
+// A word that can be a piece of a guarded gh write once glued into a command: one of its parts is
+// gh (or a path to it), g or h, or two or more letters of a guarded noun or verb.
+const WRITE_WORDS = ['issue', 'close', 'pr', 'create', 'new', 'edit', 'api'];
+const GH_PIECE = /^(?:[^\\/]*[\\/])*(?:g|gh|h)(?:\.exe)?$/i;
+function writePieces(word) {
+  const parts = word.split(/[\s;&|()<>'"`]+/).filter(Boolean);
+  const gh = parts.some(part => GH_PIECE.test(part));
+  return { gh, piece: gh || parts.some(part => part.length > 1 && WRITE_WORDS.some(write => write.includes(part.toLowerCase()))) };
+}
+// Shell code can reorder a -c script's words before it expands them (set --, shift). Put the
+// words that can be pieces of a gh write in every slot order the script can see, keeping the other
+// words in their given order, and return each placed script once. The reads share one budget per
+// command text; null means the budget ran out, so the caller refuses.
+function reorderedPlacements(script, extra, budget, given) {
+  const slots = [...script.matchAll(POSITIONALS)].map(match => match[1] ?? match[2]);
+  const list = slots.some(slot => !/\d/.test(slot));
+  const pieces = extra.map(word => writePieces(word));
+  const relevant = extra.flatMap((word, i) => pieces[i].piece ? [i] : []);
+  if (!relevant.length || !(pieces.some(found => found.gh) || /gh|g\$|\$\{?[0-9@*]\}?h/i.test(script))) return [];
+  if (relevant.length > 6) return null;
+  const moved = new Set(relevant);
+  // Without $@ or $*, slots past the highest number the script names are never seen. A word can
+  // also leave the seen slots (shift), so each word takes a seen slot or none.
+  const seen = list ? extra.length : Math.min(extra.length, Math.max(...slots.map(Number)) + 1);
+  const others = extra.filter((_, i) => !moved.has(i));
+  const placed = new Set(); const order = new Array(seen).fill(null);
+  const visit = n => {
+    if (n === relevant.length) {
+      const values = []; let other = 0;
+      for (let at = 0; at < seen; at++) values.push(order[at] !== null ? extra[order[at]] : others[other++] ?? '');
+      if (list) values.push(...others.slice(other));
+      const text = placePositional(script, values, budget);
+      if (text === null) return false;
+      if (text !== given) placed.add(text);
+      return true;
+    }
+    for (let at = -1; at < seen; at++) {
+      if (at >= 0 && order[at] !== null) continue;
+      if (at >= 0) order[at] = relevant[n];
+      const going = visit(n + 1);
+      if (at >= 0) order[at] = null;
+      if (!going) return false;
+    }
+    return true;
+  };
+  return visit(0) ? [...placed] : null;
+}
+// A reading that runs a guarded gh write, other than a plain API read.
+function runsWrite(commands) {
+  return commands.some(command => {
+    if (command.unreadableGh) return true;
+    const gh = ghCommand(command.words);
+    if (!guardedGh(gh)) return false;
+    return gh.noun !== 'api' || !['GET', 'HEAD'].includes(writeFacts(command).method);
+  });
+}
+// Text that may hold a gh command's pieces: gh itself, a guarded noun, a character cast or a lone
+// quoted g. A built or substituted string that mentions none of these is not read as a gh command.
+const GH_PIECES = /\bgh\b|\b(?:issue|pr|api)\b|\[char\]|['"]g['"]/i;
+// PowerShell ways to make a script block from text: [scriptblock]::Create(...) and the
+// $ExecutionContext.InvokeCommand methods.
+const SCRIPT_FROM_TEXT = /scriptblock\]\s*::\s*create\b|\binvokecommand\s*\.\s*(?:invokescript|newscriptblock)\b/i;
+
+function scriptCommands(text, opts = {}) { return executableCommands(text, 0, opts); }
+// Readings where PowerShell may run the command: its own tool, an unknown shell, or Codex Bash.
+function powershellLike(context) { return Boolean(context.powershell || context.uncertainShell || context.codexBash); }
+// A here-string or heredoc a runner takes as its script is read as that script.
+function documentScript(script, docs) {
+  let expands = false;
+  const text = script.replace(/(?:\$\(cat )?(__(?:heredoc|herestr)_\d+__)\)?/g, (whole, key) => {
+    const found = docs.get(key); if (!found) return whole;
+    expands ||= !found.literal; return found.value;
+  });
+  return { text, expands };
+}
+function scriptWords(words, expanding) {
+  if (words.length === 1) return words[0];
+  return words.map((word,i) => expanding[i] ? '"' + word.replace(/["\\]/g, '\\$&') + '"' : quoteWords([word])).join(' ');
+}
+function executableCommands(text, depth = 0, context = {}) {
+  if (typeof text !== 'string' || text.length > 1024 * 1024 || depth > 4) {
+    if (typeof text === 'string' && !/\bgh\b/i.test(text)) return [];
+    throw new Error('Executable command read bound exceeded.');
+  }
+  // One budget for the reordered -c readings of this whole text, however deeply they nest.
+  if (!context.placements) context = { ...context, placements: { steps: 2048, chars: 2 * 1024 * 1024 } };
+  if (context.uncertainShell || context.cmd) text = text.replace(/\^\r?\n/g, ' ');
+  const { clean, docs, nested } = readScript(text, context);
+  // pipedOut belongs to this text alone, not to the scripts read inside it.
+  if (context.pipedOut) context = { ...context, pipedOut: false };
+  // Protect substitution sentinels from the generic tokenizer's parenthesis separators.
+  const substitutions = [];
+  const masked = clean.replace(/\$\((?:cat __heredoc_\d+__|__subst__)\)/g, value => { substitutions.push(value); return `__subword_${substitutions.length - 1}__`; });
+  let movesTarget = Boolean(context.movesTarget); const result = [];
+  // A script block made from text runs that text wherever it is invoked later; where PowerShell may
+  // run the command, text that may hold gh pieces is refused.
+  if (powershellLike(context) && SCRIPT_FROM_TEXT.test(text) && GH_PIECES.test(text)) {
+    result.push({ words: ['gh'], expanding: [false], allWords: [], docs, movesTarget, unreadableGh: true, unreadableReason: 'This command makes a script block from text ([scriptblock]::Create or InvokeCommand), so Toolkit cannot tell what it runs and it was refused. Write the gh command out in full.', hidden: true });
+  }
+  for (const command of shellCommands(masked, context)) {
+    dropStopParsing(command, masked);
+    command.words = command.words.map((word, i) => word.replace(/__subword_(\d+)__/g, (_, n) => { command.expanding[i] = true; return substitutions[n]; }));
+    if (context.outerExpansion) command.expanding = command.expanding.map((value,i) => value || /\$/.test(command.words[i]));
+    const unwrapped = unwrap(command); let { words, expanding } = unwrapped;
+    const hidden = Boolean(context.hidden || unwrapped.hidden);
+    const nextContext = { ...context, hidden };
+    movesTarget ||= unwrapped.movesTarget;
+    // PowerShell hash entries (@{a=gh ...}, @{a=iex '...'}) look like environment assignments but run
+    // their value: a value that starts gh, a runner or Start-Process is read as that command.
+    if (powershellLike(context)) {
+      const lead = command.words.length - words.length; let hashValue = false;
+      for (let at = 0; at < lead && !hashValue; at++) {
+        const value = /^[A-Za-z_][\w-]*=(.+)$/s.exec(command.words[at])?.[1];
+        if (!value) continue;
+        if (guardedGh(ghCommand([value, ...command.words.slice(at + 1, at + 8)]))) {
+          result.push({ words: [value, ...command.words.slice(at + 1)], expanding: command.expanding.slice(at), allWords: command.words, sourceWords: command.words, powershell: context.powershell, docs, movesTarget, hidden: true, offsets: command.offsets });
+          hashValue = true;
+        } else if (SHELLS.test(value) || /^(?:start-process|saps|start)$/i.test(programName(value))) {
+          result.push(...executableCommands(scriptWords([value, ...command.words.slice(at + 1)], command.expanding.slice(at)), depth + 1, { ...context, hidden: true, movesTarget }));
+          hashValue = true;
+        }
+      }
+      if (hashValue) continue;
+    }
+    if (unwrapped.script !== undefined) { result.push(...executableCommands(unwrapped.script, depth + 1, { ...nextContext, outerExpansion: context.outerExpansion || unwrapped.scriptExpanding, movesTarget })); continue; }
+    if (!words.length) { result.push({ words, expanding, allWords: command.words, sourceWords: command.words, powershell: context.powershell, docs, movesTarget, offsets: command.offsets }); continue; }
+    if (/^(?:for|foreach|done|fi|esac)$/i.test(words[0])) continue;
+    if (/^(?:export|unset)$/i.test(words[0]) && words.slice(1).some(word => /^GH_REPO(?:=|$)/.test(word))) movesTarget = true;
+    if (MOVES_TARGET.test(words[0] + ' ') || /^\$env:GH_REPO$/i.test(words[0])) movesTarget = true;
+    const program = programName(words[0]);
+    let script = null; let outerExpansion = Boolean(context.outerExpansion);
+    if (/^(?:start-process|saps|start)$/i.test(program)) {
+      const start = startProcess(words, expanding, masked, command.offsets.slice(command.words.length - words.length));
+      movesTarget ||= start.movesTarget;
+      if (start.unreadableGh) { result.push({ words: ['gh'], expanding: [false], allWords: words, docs, movesTarget, unreadableGh: true, hidden }); continue; }
+      script = start.script;
+    } else if (SHELLS.test(words[0])) {
+      const kind = POSIX_SHELL.test(program) ? 'posix' : POWERSHELL.test(program) ? 'powershell' : 'cmd';
+      const scriptOption = kind === 'posix' ? /^-[A-Za-z]*c[A-Za-z]*$/ : kind === 'powershell' ? /^(?:--?|\/)(?:c|co|com|comm|comma|comman|command|cwa|commandwithargs)(?::(.*))?$/is : /^\/[ck](.*)$/is;
+      const index = words.findIndex((word, i) => i > 0 && scriptOption.test(word));
+      const attachedScript = kind !== 'posix' && index >= 0 ? scriptOption.exec(words[index])[1] || '' : '';
+      let scriptAt = index + 1;
+      if (kind === 'posix' && index >= 0) while (words[scriptAt]?.startsWith('-')) { const flag = words[scriptAt++]; if (['-o','-O','--rcfile','--init-file'].includes(flag)) scriptAt++; }
+      const here = kind === 'posix' ? words.findIndex(word => word.startsWith('<<<')) : -1;
+      const expression = /^(?:eval|iex|invoke-expression)$/.test(program);
+      script = expression ? words.slice(1).join(' ') : index >= 0 ? (kind === 'posix' ? words[scriptAt] : [attachedScript, ...words.slice(index + 1)].filter(Boolean).join(' ')) : here >= 0 ? words[here].slice(3) || words[here + 1] : program === 'powershell' ? words.slice(1).join(' ') : null;
+      // Words after a POSIX -c script are its $0, $1 ...; "$0" "$@" runs them as a command.
+      if (kind === 'posix' && index >= 0) {
+        const extra = words.slice(scriptAt + 1); const at = extra.findIndex((_, n) => guardedGh(ghCommand(extra.slice(n, n + 8))));
+        // A gh command among the words is read as one, and the script is still read below: a read
+        // such as gh api user among the words must not stand in for the script.
+        if (at >= 0) result.push({ words: extra.slice(at), expanding: expanding.slice(scriptAt + 1 + at), allWords: words, sourceWords: command.words, powershell: context.powershell, docs, movesTarget, hidden: true, offsets: command.offsets });
+        // A single word ('$1' x 'gh issue close 1', eval "$1") can hold the whole command.
+        // ... or several words ($@, $*, $1 $2) can together: read them joined as well. These reads
+        // count against the placement budget too, since nested -c calls read their words again.
+        const refuseOverBudget = () => result.push({ words: ['gh'], expanding: [false], allWords: words, docs, movesTarget, unreadableGh: true, unreadableReason: 'This command\'s -c scripts put their words in place into more text than Toolkit reads, so it was refused. Run the gh command as its own command.', hidden: true });
+        if (extra.some(word => /\bgh\b/i.test(word))) {
+          const parts = [...extra, extra.join(' ')]; const placements = nextContext.placements;
+          if ((placements.chars -= parts.reduce((sum, part) => sum + part.length, 0)) < 0) { refuseOverBudget(); continue; }
+          for (const part of parts) result.push(...executableCommands(part, depth + 1, { ...nextContext, powershell: false, uncertainShell: false, codexBash: false, cmd: false, hidden: true, movesTarget }));
+        }
+        // A script that expands its positional parameters ($0 to $9, ${n}, $@, $*) can glue them
+        // together or to its own text: read the script with them put in place. It can also reorder
+        // them first (set --, shift): refuse when another order of the words that can be pieces of a
+        // gh write puts a guarded write in place. Words count only as whole words of the placed
+        // script, so gh inside "high" or "ghost" is not gh.
+        const body = words[scriptAt];
+        if (extra.length && typeof body === 'string' && POSITIONAL.test(body)) {
+          const posix = { ...nextContext, powershell: false, uncertainShell: false, codexBash: false, cmd: false, hidden: true, movesTarget };
+          const given = placePositional(body, extra, posix.placements);
+          if (given === null) { if (placementMayRunGh(body, extra)) { refuseOverBudget(); continue; } }
+          else result.push(...executableCommands(given, depth + 1, posix));
+          const reordered = given === null ? [] : reorderedPlacements(body, extra, posix.placements, given);
+          if (!reordered || reordered.some(text => runsWrite(executableCommands(text, depth + 1, posix)))) {
+            result.push({ words: ['gh'], expanding: [false], allWords: words, docs, movesTarget, unreadableGh: true, unreadableReason: 'This command\'s -c script can reorder the words after it (set --, shift) into a gh command that changes GitHub, or gives Toolkit more orders than it reads, so it was refused. Run the gh command as its own command.', hidden: true });
+            continue;
+          }
+        }
+      }
+      // iex with a string built by +, -f, -join, a method call, a cast or a $(...) substitution: the
+      // command text is not literal, so text that may hold gh pieces is refused.
+      const built = command.opensGroup || words.slice(1).some(word => word === '+' || /^-(?:f|format|join)$/i.test(word) || /::|^\[|\[char\]|__subst__/i.test(word));
+      if (powershellLike(context) && /^(?:iex|invoke-expression)$/.test(program) && built && GH_PIECES.test(command.opensGroup || words.slice(1).some(word => /__subst__/.test(word)) ? text : words.slice(1).join(' '))) {
+        result.push({ words: ['gh'], expanding: [false], allWords: words, docs, movesTarget, unreadableGh: true, unreadableReason: 'This command builds the text it runs with iex from joined, formatted or substituted strings, so Toolkit cannot tell what it runs and it was refused. Write the gh command out in full.', hidden });
+        continue;
+      }
+      outerExpansion ||= expression ? expanding.slice(1).some(Boolean) : index >= 0 ? kind === 'posix' ? Boolean(expanding[scriptAt]) : expanding.slice(attachedScript ? index : index + 1).some(Boolean) : here >= 0 ? Boolean(expanding[here] || expanding[here + 1]) : program === 'powershell' && expanding.slice(1).some(Boolean);
+    }
+    if (script) {
+      const knownShell = POSIX_SHELL.test(program) || POWERSHELL.test(program) || program === 'cmd';
+      const fromDocument = documentScript(script, docs); script = fromDocument.text; outerExpansion ||= fromDocument.expands;
+      const inner = executableCommands(script, depth + 1, { ...nextContext, cmd: program === 'cmd', powershell: POWERSHELL.test(program) ? true : knownShell ? false : context.powershell, uncertainShell: knownShell ? false : context.uncertainShell, codexBash: knownShell ? false : context.codexBash, outerExpansion, movesTarget });
+      result.push(...inner);
+      // PowerShell hands cmd.exe a script with legacy quoting, so embedded quotes may not quote there.
+      if (program === 'cmd' && powershellLike(context) && script.includes('"') && /\bgh\b/i.test(script)) result.push(...executableCommands(script.replace(/"/g, ' '), depth + 1, { ...nextContext, cmd: true, powershell: false, uncertainShell: false, codexBash: false, outerExpansion, movesTarget, hidden: true }));
+      if (/^(?:eval|iex|invoke-expression)$/.test(program) && inner.some(command => command.movesTarget)) movesTarget = true;
+      continue;
+    }
+    const allWords = [...words]; const kept = []; const keptFlags = [];
+    for (let i = 0; i < words.length; i++) {
+      if (/^__heredoc_\d+__$/.test(words[i]) && docs.has(words[i])) continue;
+      const redirect = /^(?:\d*>>?|\d*<|&>)/.exec(words[i]);
+      const offset = command.offsets[command.words.length - words.length + i];
+      if (redirect && masked.slice(offset, offset + redirect[0].length) === redirect[0]) { if (words[i] === redirect[0]) i++; continue; }
+      kept.push(words[i]); keptFlags.push(expanding[i] || context.powershell && words[i] === '{' && masked[offset] === '{');
+    }
+    const record = { words: kept, expanding: keptFlags, allWords, sourceWords: command.words, powershell: context.powershell, psLike: powershellLike(context), docs, movesTarget, hidden, unreadableInput: allWords.some(word => docs.has(word)), offsets: command.offsets };
+    // gh (...) or gh api (...): PowerShell passes the group's value as the next argument.
+    const grouped = command.opensGroup && powershellLike(context) && ghCommand(kept);
+    if (grouped && (!grouped.noun || ['pr','issue'].includes(grouped.noun) && !grouped.verb || guardedGh(grouped))) {
+      result.push({ ...record, words: ['gh'], expanding: [false], unreadableGh: true, unreadableReason: 'This gh command takes arguments from a parenthesised expression, so Toolkit cannot tell what it runs and it was refused. Write the gh command out in full.' });
+      continue;
+    }
+    result.push(record);
+    if (ghCommand(kept) || DATA_COMMAND.test(programName(kept[0] || ''))) continue;
+    for (let at = 0; at < kept.length; at++) {
+      const bare = attachedProgram(kept[at]); if (at === 0 && bare === kept[0]) continue;
+      if (guardedGh(ghCommand([bare, ...kept.slice(at + 1, at + 7)]))) { result.push({ ...record, words: [bare, ...kept.slice(at + 1)], expanding: keptFlags.slice(at), hidden: true }); break; }
+      if (SHELLS.test(bare) && (/^(?:eval|iex|invoke-expression|powershell)$/.test(programName(bare)) || kept.slice(at + 1, at + 5).some(word => /^(?:-[A-Za-z]*c[A-Za-z]*|--?command|\/[ck]|<<<)/i.test(word)))) {
+        result.push(...executableCommands(scriptWords([bare, ...kept.slice(at + 1)], keptFlags.slice(at)), depth + 1, { ...context, hidden: true, movesTarget })); break;
+      }
+    }
+  }
+  return [...result, ...nested.flatMap(script => executableCommands(typeof script === 'string' ? script : script.text, depth + 1, { ...context, hidden: context.hidden || script.hidden, pipedOut: Boolean(script.pipedOut), movesTarget }).map(command => ({ ...command, nested: true })))];
+}
+
+// closingReferences, when given, reads the closing references of PR text for the two-reading key
+// (the issue-closure decision passes it). Without it the key leaves PR text out; callers without it
+// refuse every guarded write anyway, since they run only when that decision is unavailable.
+function closureCommands(input, { host, closingReferences } = {}) {
+  const text = ShellCall.from(input).text; const context = scriptContext(input, { host });
+  const commands = executableCommands(text, 0, context);
+  if ((context.uncertainShell || context.codexBash) && /\\"/.test(text)) {
+    const alternate = executableCommands(text, 0, { ...context, powershell: true });
+    const writes = list => list.filter(command => command.unreadableGh || guardedGh(ghCommand(command.words))).map(command => writeKey(command, closingReferences));
+    const judged = new Set(writes(commands)); const other = writes(alternate);
+    // The judged reading must see every write the other reading runs: as many, and each one by the
+    // facts that decide closure (writeFacts). A write only the judged reading sees is judged as usual.
+    if (other.length > writes(commands).length || other.some(key => !judged.has(key))) throw Object.assign(new Error('The shell quoting around this GitHub write can be read two ways, so it was refused. Run the GitHub write as its own command, without backslash-escaped quotes around it.'), { complete: true });
+  }
+  return commands;
+}
+
+// What decides a guarded write's closure effect: noun, verb, repository and target (the issue or
+// PR number, or the API endpoint), the API method and the fields it sends, and the closing
+// references, UAT line and body files of PR text. Two readings of the same text compare these.
+function writeFacts(command, closingReferences) {
+  const gh = ghCommand(command.words);
+  let repository = gh.inherited || ''; const targets = []; let method = ''; const fields = []; const files = [];
+  const valueOf = (word, i, short, long) => word === short || word === long ? [gh.rest[i + 1] ?? '', i + 1] : [word.startsWith('--') ? word.slice(long.length + 1) : word.slice(word[2] === '=' ? 3 : 2), i];
+  for (let i = 0; i < gh.rest.length; i++) {
+    const word = gh.rest[i]; let value;
+    if (/^(?:-R|--repo)(?:$|=|(?<=^-R).)/.test(word)) [repository, i] = valueOf(word, i, '-R', '--repo');
+    else if (gh.noun === 'api' && /^(?:-X|--method)(?:$|=|(?<=^-X).)/.test(word)) [method, i] = valueOf(word, i, '-X', '--method');
+    else if (gh.noun === 'api' && /^(?:-[fF]|--(?:raw-)?field|--input)(?:$|=|(?<=^-[fF]).)/.test(word)) {
+      const long = /^--(?:raw-field|field|input)/.exec(word)?.[0] || word.slice(0, 2);
+      [value, i] = valueOf(word, i, word.slice(0, 2), long);
+      fields.push(long === '--input' ? `input=${value}` : value);
+    } else if (gh.noun === 'pr' && /^(?:-F|--body-file)(?:$|=|(?<=^-F).)/.test(word)) { [value, i] = valueOf(word, i, '-F', '--body-file'); files.push(value); }
+    else if (gh.noun === 'api' ? /^(?:https:\/\/api\.github\.com\/)?\/?(?:repos\/|graphql$)/.test(word) : /^#?\d+$/.test(word)) targets.push(word.replace(/^#/, ''));
+  }
+  const references = text => {
+    if (!closingReferences) return [];
+    try { return [...new Set(closingReferences(text, 'x/x').map(ref => `${ref.repository}#${ref.number}`))].sort(); } catch { return ['unreadable']; }
+  };
+  // Without -R, a folder change or GH_REPO before the write decides the repository, so a reading
+  // that moves the target names a different one than a reading that does not.
+  if (!repository && command.movesTarget) repository = '(moved)';
+  const facts = { noun: gh.noun, verb: gh.verb, repository: repository.toLowerCase(), target: targets[0] ?? null };
+  if (gh.noun === 'api') {
+    facts.method = (method || (fields.length ? 'POST' : 'GET')).toUpperCase();
+    facts.fields = fields.map(field => {
+      const [key, value = ''] = field.split(/=(.*)/s);
+      if (key === 'input' || value.startsWith('@')) return field;
+      if (key === 'state') return `state=${value.toLowerCase()}`;
+      if (key === 'title' || key === 'body') return `${key}:${references(value).join(',')}`;
+      if (key === 'query') return `query:${[...new Set(value.match(/\b(?:mutation|closeIssue|updateIssue|updatePullRequest|createPullRequest)\b/g) || [])].sort().join(',')}`;
+      return key;
+    }).sort();
+  } else if (gh.noun === 'pr') {
+    const text = gh.rest.join(' ');
+    facts.references = references(text);
+    facts.uat = /^[ \t]*UAT:[ \t]*(\S*)/m.exec(gh.rest.join('\n'))?.[1] ?? null;
+    facts.files = files;
+  }
+  return facts;
+}
+function writeKey(command, closingReferences) {
+  if (command.unreadableGh) return 'unreadable';
+  if (ghCommand(command.words).variable) return 'variable';
+  return JSON.stringify(writeFacts(command, closingReferences));
+}
+
+function ghCommand(words) {
+  if (!/(?:^|[\\/])gh(?:\.exe)?$/i.test(words[0] || '')) return null;
+  let i = 1; let inherited;
+  const repo = () => {
+    if (['-R','--repo'].includes(words[i])) { inherited = words[i + 1]; i += 2; return true; }
+    if (/^(?:-R.+|--repo=)/.test(words[i] || '')) { inherited = words[i].startsWith('--') ? words[i].slice(7) : words[i].slice(2); i++; return true; }
+    return false;
+  };
+  repo(); const noun = words[i++]; repo(); const verb = noun === 'api' ? null : words[i++];
+  const loose = word => /^@|\$/.test(word || '');
+  return { inherited, noun, verb, rest: words.slice(i), start: i, variable: loose(noun) || (noun === 'pr' || noun === 'issue') && loose(verb) };
+}
+function closureWriteCandidate(input, options = {}) {
+  const tool = input?.tool_name || '';
+  if (!ShellCall.isShellTool(tool)) return /(?:create|update|edit)_pull_request$|close_issue$/.test(tool) || /(?:issue_write|update_issue)$/.test(tool) && String(input?.tool_input?.state).toLowerCase() === 'closed' || GRAPHQL_OPERATION.test(tool);
+  return closureCommands(input, options).some(({ words, unreadableGh }) => {
+    if (unreadableGh) return true;
+    const gh = ghCommand(words); if (!gh) return false;
+    if (['--help','-h'].includes(gh.rest.at(-1)) && gh.rest.length === 1) return false;
+    return guardedGh(gh);
+  });
+}
+
+// ---- evidence store pushes ----------------------------------------------------------------------
+
+// The refusal text for a raw git push to an evidence store this computer has bound. The attribution
+// guard and the merge hold both show it, so an agent is pointed at the store command, never at a pull
+// request.
+const STORE_PUSH_MESSAGE = 'This is a raw git push to an evidence store this computer has bound. Store work goes through the store command, which checks the store, scans what it commits for secrets and pushes only the bound branch: node "<Toolkit folder>/repo/scripts/toolkit-store.cjs" save --store <store folder> --path <path in the store> --message <text> --repo-root <governed repository folder> (--repo-root can go when you run it from the governed repository; run toolkit governance status first if it reports a stale binding). A push the owner wants by hand runs in their own terminal.';
+
+// owner/name, lower case, from a github.com remote URL; null for anything else.
+function githubSlug(url) {
+  const match = /^(?:(?:https?|git):\/\/(?:[^@/\s]+@)?(?:www\.)?github\.com(?::\d+)?\/|(?:[^@/\s:]+@)?(?:ssh\.)?github\.com:(?!\d+\/)|ssh:\/\/(?:[^@/\s]+@)?(?:ssh\.)?github\.com(?::\d+)?\/)([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?$/i.exec(String(url || '').trim());
+  return match ? match[1].toLowerCase() : null;
+}
+
+module.exports = Object.freeze({ GUARDED_SCREEN: GUARDED, STORE_PUSH_MESSAGE, githubSlug, SHELLS, SHELL_TOOL_NAMES, SHELL_TOOLS, UNREADABLE, ShellCall, MOVES_TARGET, GRAPHQL_OPERATION, connectorTarget, closureCommands, executableCommands, scriptCommands, scriptContext, wordText, stdinText, fileIsGenerated, ghCommand, closureWriteCandidate, absoluteShellPath, argvText, assignVariable, assignmentOf, folderWord, plainGitLine, quoteWords, shellCommands, shellOf, shellPath, shellReadings });

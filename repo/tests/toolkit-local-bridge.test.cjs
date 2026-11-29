@@ -12,7 +12,6 @@ const {
   runRepoValidation,
   getRepoValidationLabels,
   openUpdateReport,
-  updateReportDir,
   cleanupUpdateReports,
   sanitizeOutputMessage,
   replaceDirectoryAtomically,
@@ -20,82 +19,43 @@ const {
   formatAgentRulesPreflight,
   toolkitSkillPayload,
   payloadChecksum,
-  updateReportSignature,
   classifyUpdateReport,
-  maybeWriteUpdateReport
+  maybeWriteUpdateReport,
+  printUpdateReportLine,
+  hookSkipLine,
+  recordHookSkip,
+  clearHookSkips,
+  pluginVersionRow
 } = require('../scripts/toolkit-local-bridge.cjs');
 const {
   CACHE_FINGERPRINT_PATHS,
-  prepareInstalledSessionStart,
-  sourceSessionStartCommand,
-  sourceHelperHookCommand,
-  windowsSessionStartCommand,
-  windowsHelperHookCommand,
-  verifyInstalledCacheFreshness
+  prepareInstalledSessionStart
 } = require('../scripts/setup-codex-toolkit-plugin.cjs');
-const { ClaudeHelperAgentRenderer } = require('../scripts/toolkit-claude-helper-agents.cjs');
 const {
   RECORD_PREFIX,
   createOwnedStagingGeneration
 } = require('../scripts/toolkit-staging-generations.cjs');
-
-const repoRoot = path.resolve(__dirname, '..', '..');
-const script = path.join(repoRoot, 'repo', 'scripts', 'toolkit-local-bridge.cjs');
-const expectedBridgeVersion = '3.9.1';
-
-function tmpRoot() {
-  const created = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-bridge-'));
-  return fs.realpathSync.native(created);
-}
-
-function run(args, options = {}) {
-  return spawnSync(process.execPath, [script, ...args], {
-    cwd: options.cwd || repoRoot,
-    encoding: 'utf8',
-    env: { ...process.env, ...(options.env || {}) },
-    timeout: options.timeout || 300000
-  });
-}
-
-function isolatedHomeEnv(root, extra = {}) {
-  return {
-    PATH: '',
-    USERPROFILE: root,
-    HOME: root,
-    LOCALAPPDATA: path.join(root, 'local-app-data'),
-    VIRTUAL_ENV: '',
-    CONDA_PREFIX: '',
-    UV_PYTHON: '',
-    ...extra
-  };
-}
-
-// The Claude hook maintains only the installed Toolkit copy: the one Claude Code's plugin
-// registry names. This records `runningRoot` there inside the isolated `root`, in the same
-// shape `claude plugin marketplace add` and `claude plugin install` write.
-function installToolkitCopy(root, runningRoot = repoRoot) {
-  const configDir = path.join(root, '.claude');
-  writeJson(path.join(configDir, 'plugins', 'known_marketplaces.json'), {
-    'ai-agent-toolkit-local': { source: { source: 'directory', path: runningRoot }, installLocation: runningRoot }
-  });
-  writeJson(path.join(configDir, 'plugins', 'installed_plugins.json'), {
-    version: 2,
-    plugins: {
-      'ai-agent-toolkit@ai-agent-toolkit-local': [{
-        scope: 'user',
-        version: expectedBridgeVersion,
-        installPath: path.join(configDir, 'plugins', 'cache', 'ai-agent-toolkit-local', 'ai-agent-toolkit', expectedBridgeVersion)
-      }]
-    }
-  });
-  return configDir;
-}
-
-// Environment for a Claude hook run in the isolated `root`: its Claude config folder is kept there too,
-// and the running Toolkit copy is this worktree, the one installToolkitCopy records by default.
-function claudeHookEnv(root, extra = {}) {
-  return isolatedHomeEnv(root, { CLAUDE_CONFIG_DIR: path.join(root, '.claude'), CLAUDE_PLUGIN_ROOT: repoRoot, ...extra });
-}
+const {
+  repoRoot,
+  script,
+  expectedBridgeVersion,
+  tmpRoot,
+  run,
+  isolatedHomeEnv,
+  installToolkitCopy,
+  claudeHookEnv,
+  readJson,
+  writeJson,
+  git,
+  writeFile,
+  writeDisabledHookHub,
+  completeCoreCacheFixture,
+  createMinimalToolkitSource,
+  readLatestReport,
+  commitAll,
+  createRepoAutoUpdateFixture,
+  currentCommit
+} = require('./support/toolkit-local-bridge-fixture.cjs');
 
 // Runs `fn` with this process's home, Claude config folder and Toolkit control root inside the
 // isolated `root`. An in-process bridge run then reads the isolated plugin registry, and the install
@@ -118,20 +78,12 @@ function withIsolatedClaudeHome(root, fn) {
   }
 }
 
-function readJson(filePath) {
-  return JSON.parse(fs.readFileSync(filePath, 'utf8'));
-}
-
 function repoSkillNames(root = repoRoot) {
   return fs.readdirSync(path.join(root, 'skills'), { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)
     .filter((name) => fs.existsSync(path.join(root, 'skills', name, 'SKILL.md')))
     .sort();
-}
-
-function expectedManagedSkillNames(root = repoRoot) {
-  return ['ai-agent-toolkit', ...repoSkillNames(root)].sort();
 }
 
 function targetSkillDirs(skillsRoot) {
@@ -155,39 +107,10 @@ function readPngSize(filePath) {
   };
 }
 
-function writeJson(filePath, value) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
-}
-
 function parseLastJson(stdout) {
   const start = stdout.indexOf('{');
   assert.notEqual(start, -1, stdout);
   return JSON.parse(stdout.slice(start));
-}
-
-function git(cwd, args) {
-  const result = spawnSync('git', args, {
-    cwd,
-    encoding: 'utf8',
-    env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1' },
-    timeout: 60000
-  });
-  assert.equal(
-    result.status,
-    0,
-    `git ${args.join(' ')} failed in ${cwd}\nstdout:\n${result.stdout}\nstderr:\n${result.stderr}`
-  );
-  return result.stdout.trim();
-}
-
-function currentBranch(repoPath) {
-  return git(repoPath, ['rev-parse', '--abbrev-ref', 'HEAD']);
-}
-
-function writeFile(filePath, text) {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  fs.writeFileSync(filePath, text, 'utf8');
 }
 
 function snapshotTree(root) {
@@ -213,67 +136,6 @@ function snapshotTree(root) {
 function ownedStagingArtifacts(parent) {
   if (!fs.existsSync(parent)) return [];
   return fs.readdirSync(parent).filter((name) => name.startsWith(RECORD_PREFIX) || name.startsWith('.staging-') || /^\..+\.staging-/.test(name));
-}
-
-function writeDisabledHookHub(hub) {
-  writeJson(path.join(hub, 'state.json'), {
-    schema_version: 1,
-    architecture_version: 2,
-    hub_version: expectedBridgeVersion,
-    auto_sync_enabled: false,
-    repo_path: repoRoot
-  });
-}
-
-const CORE_CACHE_FIXTURE_PATHS = Object.freeze([
-  'repo/contracts/toolkit-local-bridge/version.json',
-  'repo/scripts/toolkit-gate-contract-compiler.cjs',
-  'repo/scripts/toolkit-capability-registry.cjs',
-  'repo/contracts/agent-rules/global-rules.md',
-  'repo/contracts/agent-rules/n8n-safety-router-adapter.md',
-  'repo/CONTROLLER.md',
-  'repo/ARCHITECTURE.md',
-]);
-const CORE_CACHE_FIXTURE_DIRS = Object.freeze([
-  'repo/contracts/control-plane-kernel',
-  'repo/contracts/repository-capability-registry',
-  'repo/scripts/toolkit-control-plane',
-  'repo/contracts/controller-kernel',
-]);
-
-function completeCoreCacheFixture(repoPath, includeFiles = true) {
-  if (includeFiles) fs.cpSync(path.join(repoRoot,'repo/scripts'),path.join(repoPath,'repo/scripts'),{recursive:true,force:false});
-  for (const relPath of includeFiles ? CORE_CACHE_FIXTURE_PATHS : []) {
-    const target = path.join(repoPath, ...relPath.split('/'));
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.copyFileSync(path.join(repoRoot, ...relPath.split('/')), target);
-  }
-  for (const relPath of CORE_CACHE_FIXTURE_DIRS) {
-    fs.cpSync(path.join(repoRoot, ...relPath.split('/')),
-      path.join(repoPath, ...relPath.split('/')), { recursive: true });
-  }
-}
-
-function createMinimalToolkitSource(root, skills = { alpha: 'alpha v1\n', beta: 'beta v1\n' }) {
-  const repo = path.join(root, 'source-repo');
-  fs.mkdirSync(repo, { recursive: true });
-  git(repo, ['init']);
-  git(repo, ['checkout', '-B', 'main']);
-  configureGitUser(repo);
-  for (const [name, body] of Object.entries(skills)) {
-    writeFile(path.join(repo, 'skills', name, 'SKILL.md'), [
-      '---',
-      `name: ${name}`,
-      `description: ${name} fixture skill for Toolkit bridge tests`,
-      '---',
-      '',
-      body.trimEnd(),
-      ''
-    ].join('\n'));
-    writeFile(path.join(repo, 'skills', name, 'README.md'), `${name} readme\n`);
-  }
-  commitAll(repo, 'minimal toolkit skills');
-  return repo;
 }
 
 function createActiveNoTargetFixture(initialSource = 'codex-plugin') {
@@ -333,22 +195,6 @@ function runFixtureBridge(fixture, args) {
   }
 }
 
-function quoteCommandPart(value) {
-  assert.doesNotMatch(value, /"/, 'test command parts must not contain quotes');
-  return `"${value}"`;
-}
-
-function readLatestReport(hub) {
-  const state = readJson(path.join(hub, 'state.json'));
-  assert.ok(state.last_update_report_path, 'state should record latest update report path');
-  assert.equal(fs.existsSync(state.last_update_report_path), true, 'latest update report should exist');
-  return {
-    state,
-    reportPath: state.last_update_report_path,
-    text: fs.readFileSync(state.last_update_report_path, 'utf8')
-  };
-}
-
 function createLegacyDelegatedSyncFixture() {
   const root = tmpRoot();
   const sourceRepo = createMinimalToolkitSource(root, { alpha: 'alpha legacy v1\n' });
@@ -375,218 +221,6 @@ function createLegacyDelegatedSyncFixture() {
     last_repo_update_to_commit: toCommit
   });
   return { root, sourceRepo, hub, fromCommit, toCommit };
-}
-
-function configureGitUser(repoPath) {
-  git(repoPath, ['config', 'user.email', 'toolkit-test@example.invalid']);
-  git(repoPath, ['config', 'user.name', 'Toolkit Bridge Test']);
-  git(repoPath, ['config', 'core.autocrlf', 'false']);
-}
-
-function writeHookLightSmokeFixture(repoPath) {
-  writeFile(path.join(repoPath, 'repo', 'tests', 'toolkit-local-bridge-hook-light.test.cjs'), [
-    "'use strict';",
-    "const assert = require('node:assert/strict');",
-    "const test = require('node:test');",
-    "test('fixture bridge smoke test passes', () => assert.equal(true, true));",
-    ''
-  ].join('\n'));
-}
-
-function writeRepoToolkitFixture(repoPath, label) {
-  writeFile(path.join(repoPath, 'VERSION.txt'), `${label}\n`);
-  writeFile(path.join(repoPath, 'skills', 'fixture-skill', 'SKILL.md'), [
-    '---',
-    'name: fixture-skill',
-    `description: Fixture Toolkit skill for bridge repo source tests ${label}`,
-    '---',
-    '',
-    `# Fixture Skill ${label}`,
-    ''
-  ].join('\n'));
-  writeFile(path.join(repoPath, 'skills', 'fixture-skill', 'README.md'), `fixture ${label}\n`);
-  writeFile(path.join(repoPath, 'repo', 'scripts', 'validate-toolkit.cjs'), [
-    '#!/usr/bin/env node',
-    "'use strict';",
-    "if (process.env.TOOLKIT_BRIDGE_TEST_VALIDATE_FAIL === '1') {",
-    "  console.error('validation failed by fixture');",
-    '  process.exit(7);',
-    '}',
-    ''
-  ].join('\n'));
-  writeFile(path.join(repoPath, 'repo', 'tests', 'toolkit-local-bridge.test.cjs'), [
-    "'use strict';",
-    "const assert = require('node:assert/strict');",
-    "const test = require('node:test');",
-    "test('fixture bridge tests pass', () => assert.equal(true, true));",
-    ''
-  ].join('\n'));
-  writeHookLightSmokeFixture(repoPath);
-  writeFile(path.join(repoPath, 'repo', 'scripts', 'toolkit-local-bridge.cjs'), [
-    '#!/usr/bin/env node',
-    "'use strict';",
-    "const fs = require('node:fs');",
-    "const marker = process.env.TOOLKIT_BRIDGE_TEST_DELEGATE_MARKER;",
-    "if (marker) fs.appendFileSync(marker, `${JSON.stringify(process.argv.slice(2))}\\n`, 'utf8');",
-    "if (!process.argv.includes('--skip-repo-auto-update')) {",
-    "  console.error('missing recursion guard');",
-    '  process.exit(43);',
-    '}',
-    ''
-  ].join('\n'));
-  for (const name of [
-    'codex-delegation-backup.cjs',
-    'codex-config-load-check.cjs',
-    'codex-app-server.cjs',
-    'host-json-config-write.cjs',
-    'codex-delegation-common.cjs',
-    'codex-delegation-config.cjs',
-    'codex-delegation-layout.cjs',
-    'codex-delegation-state.cjs',
-    'setup-toolkit-core.cjs',
-    'repo-ignore-hygiene.cjs',
-    'repo-local-backup.cjs',
-    'toolkit-agent-control.cjs',
-    'claude-process-launch.cjs',
-    'toolkit-staging-generations.cjs'
-  ]) {
-    writeFile(path.join(repoPath, 'repo', 'scripts', name), "'use strict';\n");
-  }
-}
-
-function writeCodexPluginRefreshFixture(repoPath) {
-  writeFile(path.join(repoPath, '.codex-plugin', 'plugin.json'), JSON.stringify({
-    name: 'ai-agent-toolkit',
-    version: expectedBridgeVersion,
-    hooks: './.codex-plugin/hooks/hooks.json'
-  }, null, 2));
-  writeFile(path.join(repoPath, '.codex-plugin', 'assets', 'fixture.txt'), 'fixture asset\n');
-  writeFile(path.join(repoPath, '.codex-plugin', 'hooks', 'hooks.json'), `${JSON.stringify({
-    hooks: {
-      SessionStart: [
-        {
-          matcher: 'startup|resume|clear|compact',
-          hooks: [
-            {
-              type: 'command',
-              command: sourceSessionStartCommand()
-            }
-          ]
-        }
-      ],
-      PreToolUse: [
-        {
-          matcher: '^(?:Agent|[A-Za-z0-9_-]*spawn_agent)$',
-          hooks: [{ type: 'command', command: sourceHelperHookCommand() }]
-        }
-      ]
-    }
-  }, null, 2)}\n`);
-  for (const relPath of [
-    'repo/scripts/toolkit-codex-session-start.cjs',
-    'repo/scripts/toolkit-codex-session-start.ps1',
-  ]) {
-    const target = path.join(repoPath, ...relPath.split('/'));
-    fs.mkdirSync(path.dirname(target), { recursive: true });
-    fs.copyFileSync(path.join(repoRoot, ...relPath.split('/')), target);
-  }
-  completeCoreCacheFixture(repoPath);
-  writeFile(path.join(repoPath, 'repo', 'scripts', 'setup-toolkit.cjs'), [
-    '#!/usr/bin/env node',
-    "'use strict';",
-    ''
-  ].join('\n'));
-  writeFile(path.join(repoPath, 'repo', 'scripts', 'setup-codex-toolkit-plugin.cjs'), [
-    '#!/usr/bin/env node',
-    "'use strict';",
-    "const fs = require('node:fs');",
-    "const path = require('node:path');",
-    "const source = process.cwd();",
-    "const oldRoot = process.env.PLUGIN_ROOT;",
-    "if (!oldRoot) { console.error('missing PLUGIN_ROOT'); process.exit(9); }",
-    "const target = process.env.TOOLKIT_TEST_CODEX_NEW_CACHE || oldRoot;",
-    "fs.rmSync(oldRoot, { recursive: true, force: true });",
-    "fs.rmSync(target, { recursive: true, force: true });",
-    "fs.mkdirSync(path.dirname(target), { recursive: true });",
-    "fs.cpSync(source, target, {",
-    "  recursive: true,",
-    "  filter: (src) => !src.split(path.sep).includes('.git')",
-    "});",
-    "if (process.platform === 'win32') {",
-    "  const hooksPath = path.join(target, '.codex-plugin', 'hooks', 'hooks.json');",
-    "  const hooks = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));",
-    `  hooks.hooks.SessionStart[0].hooks[0].commandWindows = ${JSON.stringify(windowsSessionStartCommand())};`,
-    `  hooks.hooks.PreToolUse[0].hooks[0].commandWindows = ${JSON.stringify(windowsHelperHookCommand())};`,
-    "  fs.writeFileSync(hooksPath, JSON.stringify(hooks, null, 2) + '\\n');",
-    "  const runtimePath = path.join(target, '.codex-plugin', 'session-start-runtime.json');",
-    "  fs.writeFileSync(runtimePath, JSON.stringify({ schema: 1, node_path: process.execPath }, null, 2) + '\\n');",
-    "}",
-    "process.stdout.write(JSON.stringify({ ok: true, version: '9.9.9', cache_root: target }, null, 2));",
-    ''
-  ].join('\n'));
-}
-
-function writeRealBridgeDelegator(repoPath) {
-  writeFile(path.join(repoPath, 'repo', 'scripts', 'toolkit-local-bridge.cjs'), [
-    '#!/usr/bin/env node',
-    "'use strict';",
-    "const { spawnSync } = require('node:child_process');",
-    `const script = ${JSON.stringify(script)};`,
-    "const result = spawnSync(process.execPath, [script, ...process.argv.slice(2)], {",
-    "  cwd: process.cwd(),",
-    "  encoding: 'utf8',",
-    "  env: process.env,",
-    "  timeout: 15000",
-    "});",
-    "if (result.stdout) process.stdout.write(result.stdout);",
-    "if (result.stderr) process.stderr.write(result.stderr);",
-    "process.exit(result.status || 0);",
-    ''
-  ].join('\n'));
-}
-
-function commitAll(repoPath, message) {
-  git(repoPath, ['add', '.']);
-  git(repoPath, ['commit', '-m', message]);
-  return git(repoPath, ['rev-parse', 'HEAD']);
-}
-
-function createRepoAutoUpdateFixture() {
-  const root = tmpRoot();
-  const origin = path.join(root, 'origin.git');
-  const repo = path.join(root, 'repo');
-  const upstream = path.join(root, 'upstream');
-  git(root, ['init', '--bare', origin]);
-  fs.mkdirSync(repo, { recursive: true });
-  git(repo, ['init']);
-  git(repo, ['checkout', '-B', 'main']);
-  configureGitUser(repo);
-  writeRepoToolkitFixture(repo, 'initial');
-  const initialCommit = commitAll(repo, 'initial toolkit fixture');
-  git(repo, ['remote', 'add', 'origin', origin]);
-  git(repo, ['push', '-u', 'origin', 'main']);
-  git(root, ['--git-dir', origin, 'symbolic-ref', 'HEAD', 'refs/heads/main']);
-  git(root, ['clone', origin, upstream]);
-  configureGitUser(upstream);
-  return { root, origin, repo, upstream, initialCommit };
-}
-
-function pushRepoToolkitUpdate(fixture, label) {
-  writeRepoToolkitFixture(fixture.upstream, label);
-  const commit = commitAll(fixture.upstream, `update ${label}`);
-  git(fixture.upstream, ['push', 'origin', 'main']);
-  return commit;
-}
-
-function currentCommit(repoPath) {
-  return git(repoPath, ['rev-parse', 'HEAD']);
-}
-
-function reportPathFromOutput(stdout, hub) {
-  assert.match(String(stdout || ''), /^Toolkit local bridge sync complete\.$/m);
-  const reportPath = readJson(path.join(hub, 'state.json')).last_update_report_path;
-  assert.ok(reportPath, stdout);
-  return reportPath;
 }
 
 test('dry-run audit performs no writes and reports the requested settings', () => {
@@ -1416,8 +1050,6 @@ test('reconciliation rejects every unrelated command flag before mutation', () =
     ['--sync-enabled'],
     ['--enable-auto-sync'],
     ['--disable-auto-sync'],
-    ['--enable-repo-auto-update'],
-    ['--disable-repo-auto-update'],
     ['--repo-path', root],
     ['--repo-branch', 'main'],
     ['--repo-remote', 'https://example.invalid/repo'],
@@ -1553,6 +1185,9 @@ test('malformed lock JSON falls back to file mtime: fresh is respected, old is r
   // Freshly written malformed lock (for example a partial write from another
   // process) must not be recklessly removed.
   fs.writeFileSync(lockPath, '{ this is not json', 'utf8');
+  // Dated by Node's clock, which the clock-ahead run moves and file times do not.
+  const freshTime = new Date();
+  fs.utimesSync(lockPath, freshTime, freshTime);
   let result = run(['--hub', hub, '--write', '--enable-auto-sync'], { env: isolatedHomeEnv(root) });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /fresh Toolkit bridge lock/);
@@ -2664,7 +2299,7 @@ test('hook mode validation uses hook-light smoke validation and skips full bridg
   const fullSuiteValidation = getRepoValidationLabels();
   assert.equal(fullSuiteValidation.length, 2);
   assert.equal(fullSuiteValidation[0], 'node repo/scripts/validate-toolkit.cjs');
-  assert.equal(fullSuiteValidation[1], 'node --test repo/tests/toolkit-local-bridge.test.cjs');
+  assert.equal(fullSuiteValidation[1], 'node --test repo/tests/toolkit-local-bridge.test.cjs repo/tests/toolkit-local-bridge-codex.test.cjs repo/tests/toolkit-local-bridge-claude.test.cjs repo/tests/toolkit-local-bridge-repo-update.test.cjs repo/tests/toolkit-local-bridge-hook-update.test.cjs');
 
   const validation = runRepoValidation(path.join(fixture.repo), { hookMode: true });
   assert.equal(validation.status, 'passed');
@@ -2676,17 +2311,13 @@ test('hook mode validation uses hook-light smoke validation and skips full bridg
   );
 });
 
-test('agent-rules preflight accepts current managed blocks and ignores literal marker examples', () => {
+test('agent-rules preflight names a governed-rules copy as a leftover and ignores literal marker examples', () => {
   const root = tmpRoot();
   fs.mkdirSync(path.join(root, '.git'), { recursive: true });
   const nested = path.join(root, 'nested');
   fs.mkdirSync(nested, { recursive: true });
-  const agentsTemplate = fs.readFileSync(
-    path.join(repoRoot, 'skills', 'repository-agent-rules', 'repo-local', 'AGENTS.managed.template.md'),
-    'utf8'
-  );
   writeFile(path.join(root, 'AGENTS.md'), [
-    agentsTemplate,
+    managedAgentsTemplate(),
     '',
     'Marker examples:',
     '`<!-- AI-AGENT-TOOLKIT:<source-path>:BEGIN <BLOCK-NAME> v1 -->`',
@@ -2698,15 +2329,51 @@ test('agent-rules preflight accepts current managed blocks and ignores literal m
     { hook: true, syncSource: 'codex-plugin' },
     { targetRoot: nested, pluginRoot: repoRoot }
   );
-  assert.equal(result.status, 'ok');
+  // The installed Toolkit delivers the governed rules, so even a current copy is a leftover; the
+  // marker examples are not read as broken markers.
+  assert.equal(result.status, 'needs-attention');
   assert.equal(result.targetRoot, root);
-  assert.deepEqual(result.findings, []);
+  assert.deepEqual(result.findings.map((finding) => [finding.file, finding.kind]), [['AGENTS.md', 'leftover']]);
+  writeFile(path.join(root, 'AGENTS.md'), '# Project rules\n\nOur own.\n');
+  assert.equal(runAgentRulesPreflight({ hook: true, syncSource: 'codex-plugin' }, { targetRoot: nested, pluginRoot: repoRoot }).status, 'not-managed', 'a repository with only its own rules is quiet');
+});
+
+// The global rules carry the n8n rules, so the n8n block older setups copied into AGENTS.md is a
+// leftover of its own kind, named as such; with a governed-rules copy beside it the note stays general.
+test('agent-rules preflight names an older n8n block in AGENTS.md as an n8n rules copy', () => {
+  const source = 'repo/contracts/agent-rules/n8n-safety-router-adapter.md';
+  const n8nBlock = [
+    `<!-- AI-AGENT-TOOLKIT:${source}:BEGIN N8N-AGENT-RULES-ADAPTER v1 -->`,
+    '## n8n Safety Router',
+    'Load `n8n-safety-router` before n8n work.',
+    `<!-- AI-AGENT-TOOLKIT:${source}:END N8N-AGENT-RULES-ADAPTER -->`,
+  ].join('\n');
+  const rows = [
+    ['n8n block alone', ['# Project rules', '', n8nBlock, ''], 'carries an n8n rules copy'],
+    ['n8n block with a governed-rules copy', [managedAgentsTemplate(), '', n8nBlock, ''], 'carries a governed-rules copy'],
+  ];
+  for (const [label, lines, detail] of rows) {
+    const root = tmpRoot();
+    fs.mkdirSync(path.join(root, '.git'), { recursive: true });
+    writeFile(path.join(root, 'AGENTS.md'), lines.join('\n'));
+    const result = runAgentRulesPreflight({ hook: true, syncSource: 'codex-plugin' }, { targetRoot: root, pluginRoot: repoRoot });
+    assert.equal(result.status, 'needs-attention', label);
+    assert.deepEqual(result.findings.map((finding) => [finding.file, finding.kind, finding.detail]), [['AGENTS.md', 'leftover', detail]], label);
+  }
 });
 
 const NEVER_HALTING = /STOP|stop before repository work|ask the user/i;
 
+// The files a Toolkit source checkout is known by: none of them is an instruction template.
+function writeSourceCheckoutKeys(checkout, version) {
+  writeFile(path.join(checkout, 'repo', 'scripts', 'sync-agent-instruction-shims.cjs'), '// marker\n');
+  writeFile(path.join(checkout, 'repo', 'contracts', 'toolkit-local-bridge', 'version.json'), JSON.stringify({ version }));
+  writeFile(path.join(checkout, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'ai-agent-toolkit', version }));
+}
+
+// The AGENTS.md an older setup wrote: the governed rules block under the curated header.
 function managedAgentsTemplate() {
-  return fs.readFileSync(path.join(repoRoot, 'skills', 'repository-agent-rules', 'repo-local', 'AGENTS.managed.template.md'), 'utf8');
+  return require('./support/retired-instruction-copies.cjs').managedAgentsCopy();
 }
 
 // Runs the SessionStart hook in `cwd` with a hub outside the repository, so the
@@ -2715,13 +2382,92 @@ function runSessionStartHook(cwd, home, syncSource = 'codex-plugin') {
   const hub = path.join(home, 'hub', 'current');
   if (!fs.existsSync(path.join(hub, 'state.json'))) writeDisabledHookHub(hub);
   installToolkitCopy(home);
-  return run(['--hub', hub, '--hook', '--sync-enabled', '--write', '--sync-source', syncSource], {
+  // Repository updates have their own tests; this session start skips them (the flag the delegated
+  // sync uses), so it runs only the maintenance under test and never touches the recorded checkout.
+  return run(['--hub', hub, '--hook', '--sync-enabled', '--write', '--skip-repo-auto-update', '--sync-source', syncSource], {
     cwd,
     env: claudeHookEnv(home, { PATH: process.env.PATH, PLUGIN_ROOT: repoRoot })
   });
 }
 
 const DISABLED_LINE = 'Toolkit local bridge: auto-sync disabled; run node repo/scripts/toolkit-local-bridge.cjs --audit for status.\n';
+
+// What retired Toolkit features left on a computer. The controller handoff snapshot: its after-tool
+// hook's session files and lock, the store command's run record and per-computer folder records (all in
+// Toolkit's user-state folder), and the empty `~/.toolkit-handoff-off` a scheduled task's first step
+// made. The parallel CI shards offer: its memory of shard pull requests the owner closed.
+function plantRetiredUserState(home) {
+  const state = path.join(home, '.ai-agent-toolkit', 'user-state');
+  writeJson(path.join(state, 'handoff-sessions', '0123456789abcdef.json'), { started_at: 1, checked_at: 2, rows: [] });
+  writeJson(path.join(state, 'handoff-folders', 'record.json'), { files: [] });
+  writeJson(path.join(state, 'handoff-refresh.json'), { store: path.join(home, 'store'), repo_root: path.join(home, 'repo'), repository: 'acme/app' });
+  writeFile(path.join(state, 'handoff-refresh.lock'), '2026-11-21T18:07:00.000Z\n');
+  writeFile(path.join(home, '.toolkit-handoff-off'), '');
+  writeJson(path.join(state, 'ci-shards-closed.v1.json'), { schema: 'toolkit.ci-shards-closed.v1', answers: [] });
+  // Neighbours the clean-up never touches.
+  writeJson(path.join(state, 'keep.json'), { kept: true });
+  writeJson(path.join(state, 'ci-shards-closed.v1.json.notes'), { kept: true });
+  writeJson(path.join(state, 'handoff-sessions-notes', 'mine.json'), { kept: true });
+  writeFile(path.join(home, '.toolkit-handoff-off-notes'), '');
+  return state;
+}
+
+const RETIRED_STATE_NAMES = ['handoff-sessions', 'handoff-folders', 'handoff-refresh.json', 'handoff-refresh.lock', 'ci-shards-closed.v1.json'];
+
+test('a session start removes what retired features left (the handoff snapshot, the shard offer), and nothing else', async (t) => {
+  const cases = {
+    'Claude Code installed copy': (home, cwd) => runSessionStartHook(cwd, home, 'claude-plugin'),
+    'Codex plugin': (home, cwd) => runSessionStartHook(cwd, home, 'codex-plugin'),
+    // A cloud session runs a synced copy that does no other session-start maintenance.
+    'Claude Code cloud session': (home, cwd) => run(['--hook', '--sync-enabled', '--write', '--sync-source', 'claude-plugin'], {
+      cwd, env: claudeHookEnv(home, { PATH: process.env.PATH, CLAUDE_CODE_REMOTE: 'true' })
+    })
+  };
+  for (const [name, start] of Object.entries(cases)) {
+    await t.test(name, () => {
+      const home = tmpRoot();
+      const cwd = tmpRoot();
+      t.after(() => { fs.rmSync(home, { recursive: true, force: true }); fs.rmSync(cwd, { recursive: true, force: true }); });
+      const state = plantRetiredUserState(home);
+      const result = start(home, cwd);
+      assert.equal(result.status, 0, result.stderr);
+      for (const retired of RETIRED_STATE_NAMES) assert.equal(fs.existsSync(path.join(state, retired)), false, `${retired} is removed`);
+      assert.equal(fs.existsSync(path.join(home, '.toolkit-handoff-off')), false, 'the empty scheduled-session marker is removed');
+      assert.deepEqual(readJson(path.join(state, 'keep.json')), { kept: true });
+      assert.deepEqual(readJson(path.join(state, 'ci-shards-closed.v1.json.notes')), { kept: true });
+      assert.deepEqual(readJson(path.join(state, 'handoff-sessions-notes', 'mine.json')), { kept: true });
+      assert.equal(fs.existsSync(path.join(home, '.toolkit-handoff-off-notes')), true);
+      assert.doesNotMatch(`${result.stdout}${result.stderr}`, /handoff/i, 'the clean-up prints nothing');
+    });
+  }
+});
+
+test('the handoff clean-up leaves a non-empty marker and links alone, and never reaches through a link', (t) => {
+  const home = tmpRoot();
+  const cwd = tmpRoot();
+  const outside = tmpRoot();
+  t.after(() => { for (const dir of [home, cwd, outside]) fs.rmSync(dir, { recursive: true, force: true }); });
+  const state = path.join(home, '.ai-agent-toolkit', 'user-state');
+  writeJson(path.join(outside, 'sessions', 'theirs.json'), { theirs: true });
+  writeFile(path.join(outside, 'record.json'), '{}\n');
+  fs.mkdirSync(state, { recursive: true });
+  fs.symlinkSync(path.join(outside, 'sessions'), path.join(state, 'handoff-sessions'), 'junction');
+  let fileLink = true;
+  try { fs.symlinkSync(path.join(outside, 'record.json'), path.join(state, 'handoff-refresh.json'), 'file'); } catch { fileLink = false; /* no symlink right on this Windows account */ }
+  // A folder where a file name is expected, and a marker someone wrote text into.
+  writeJson(path.join(state, 'handoff-refresh.lock', 'inner.json'), { inner: true });
+  writeFile(path.join(home, '.toolkit-handoff-off'), 'my own notes\n');
+  const result = runSessionStartHook(cwd, home, 'claude-plugin');
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(readJson(path.join(outside, 'sessions', 'theirs.json')), { theirs: true }, 'nothing behind the folder link is removed');
+  assert.equal(fs.lstatSync(path.join(state, 'handoff-sessions')).isSymbolicLink() || fs.existsSync(path.join(state, 'handoff-sessions', 'theirs.json')), true, 'the folder link stays');
+  if (fileLink) {
+    assert.equal(fs.lstatSync(path.join(state, 'handoff-refresh.json')).isSymbolicLink(), true, 'the file link stays');
+    assert.equal(fs.readFileSync(path.join(outside, 'record.json'), 'utf8'), '{}\n');
+  }
+  assert.deepEqual(readJson(path.join(state, 'handoff-refresh.lock', 'inner.json')), { inner: true }, 'a folder under a file name stays');
+  assert.equal(fs.readFileSync(path.join(home, '.toolkit-handoff-off'), 'utf8'), 'my own notes\n', 'a marker with content stays');
+});
 
 test('SessionStart notice is silent outside Toolkit-managed git roots and writes nothing', async (t) => {
   const cases = {
@@ -2759,39 +2505,101 @@ test('SessionStart notice is silent outside Toolkit-managed git roots and writes
   }
 });
 
-test('SessionStart notice says repository rules from a newer Toolkit are authoritative, once, without writing', () => {
-  // Hub state records a newer Toolkit than the running copy, and the repository block differs.
+test('SessionStart notice names a vendored Toolkit check that is older or missing in an ENABLED repository, read-only', () => {
+  // A cleaned governed repository carries no Toolkit block at all; its checks are still compared.
   const root = tmpRoot();
   fs.mkdirSync(path.join(root, '.git'), { recursive: true });
-  writeFile(path.join(root, 'AGENTS.md'), managedAgentsTemplate().replace('Keep tests fast', 'Keep tests in newer wording'));
+  writeFile(path.join(root, 'AGENTS.md'), '# Project rules\n');
+  const installer = require('../../skills/secure-ci-cd/scripts/install-plain-text-check.cjs');
+  const copy = path.join(root, '.github', 'scripts', 'plain-text-check.cjs');
+  writeFile(copy, installer.vendoredText());
+  const options = { targetRoot: root, pluginRoot: repoRoot, state: {}, governanceEnabled: () => true };
+  assert.equal(runAgentRulesPreflight({ hook: true, syncSource: 'codex-plugin' }, options).status, 'ok', 'a current copy is quiet');
+  const source = fs.readFileSync(path.join(repoRoot, 'skills', 'secure-ci-cd', 'scripts', 'plain-text-check.cjs'), 'utf8');
+  writeFile(copy, installer.vendoredText(`${source}// an older copy\n`));
+  const before = snapshotTree(root);
+  const result = runAgentRulesPreflight({ hook: true, syncSource: 'codex-plugin' }, options);
+  assert.equal(result.status, 'needs-attention');
+  assert.deepEqual(result.findings.map((finding) => [finding.file, finding.kind]), [['.github/scripts/plain-text-check.cjs', 'repo-check']]);
+  const message = formatAgentRulesPreflight(result);
+  assert.match(message, /^Toolkit note: this repository's Toolkit checks \(\.github\/scripts\/plain-text-check\.cjs\) differ from the running Toolkit .*next step: refresh them with repository-agent-rules before this task ends\. No files were changed\.$/);
+  assert.doesNotMatch(message, NEVER_HALTING);
+  assert.deepEqual(snapshotTree(root), before);
+  const notGoverned = runAgentRulesPreflight({ hook: true, syncSource: 'codex-plugin' }, { ...options, governanceEnabled: () => false });
+  assert.notEqual(notGoverned.status, 'needs-attention', 'outside an ENABLED repository the vendored checks are not compared');
+  fs.rmSync(copy);
+  const missing = runAgentRulesPreflight({ hook: true, syncSource: 'codex-plugin' }, options);
+  assert.deepEqual(missing.findings.map((finding) => [finding.file, finding.detail]), [['.github/scripts/plain-text-check.cjs', 'missing']]);
+  assert.match(formatAgentRulesPreflight(missing), /Toolkit checks \(\.github\/scripts\/plain-text-check\.cjs\) are missing or differ from the running Toolkit /);
+  assert.notEqual(runAgentRulesPreflight({ hook: true, syncSource: 'codex-plugin' }, { ...options, governanceEnabled: () => false }).status, 'needs-attention', 'a missing copy is not noted outside an ENABLED repository');
+  writeFile(path.join(root, '.github', 'plain-text.json'), JSON.stringify({ off_reason: 'the owner switched it off for this repository' }));
+  assert.equal(runAgentRulesPreflight({ hook: true, syncSource: 'codex-plugin' }, options).status, 'ok', 'a check switched off with a recorded reason is not noted as missing');
+});
+
+test('SessionStart notice compares the vendored checks of an ENABLED repository that carries no Toolkit block', () => {
+  // Turn-on writes no governed block now, so a governed repository's own AGENTS.md (or none) must not
+  // switch the vendored-check comparison off, and its own instruction files are not compared.
+  const installer = require('../../skills/secure-ci-cd/scripts/install-plain-text-check.cjs');
+  const source = fs.readFileSync(path.join(repoRoot, 'skills', 'secure-ci-cd', 'scripts', 'plain-text-check.cjs'), 'utf8');
+  for (const syncSource of ['codex-plugin', 'claude-plugin']) {
+    for (const agents of ['# Project rules\n', null]) {
+      const root = tmpRoot();
+      fs.mkdirSync(path.join(root, '.git'), { recursive: true });
+      if (agents !== null) writeFile(path.join(root, 'AGENTS.md'), agents);
+      const copy = path.join(root, '.github', 'scripts', 'plain-text-check.cjs');
+      writeFile(copy, installer.vendoredText());
+      const label = `${syncSource}, ${agents === null ? 'no AGENTS.md' : 'own AGENTS.md'}`;
+      const options = { targetRoot: root, pluginRoot: repoRoot, state: {}, governanceEnabled: () => true };
+      const current = runAgentRulesPreflight({ hook: true, syncSource }, options);
+      assert.equal(current.status, 'ok', `${label}: a current copy is quiet and the repository's own files are not compared`);
+      writeFile(copy, installer.vendoredText(`${source}// an older copy\n`));
+      const before = snapshotTree(root);
+      // With no newer Toolkit known here, the checks are refreshed from the running copy.
+      const stale = runAgentRulesPreflight({ hook: true, syncSource }, options);
+      assert.equal(stale.status, 'needs-attention', label);
+      assert.equal(stale.direction, 'differs', label);
+      assert.deepEqual(stale.findings.map((finding) => [finding.file, finding.kind]), [['.github/scripts/plain-text-check.cjs', 'repo-check']], label);
+      assert.match(formatAgentRulesPreflight(stale), /^Toolkit note: this repository's Toolkit checks \(\.github\/scripts\/plain-text-check\.cjs\) differ from the running Toolkit .*next step: refresh them with repository-agent-rules before this task ends\. No files were changed\.$/, label);
+      // With a newer Toolkit on record the copy may be the newer one, so the note says to refresh
+      // Toolkit, never to rewrite the checks from the older running copy.
+      const newerOnRecord = runAgentRulesPreflight({ hook: true, syncSource }, { ...options, state: { bridge_versions_by_source: { [syncSource]: '99.0.0' } } });
+      assert.equal(newerOnRecord.direction, 'newer', label);
+      assert.deepEqual(newerOnRecord.findings.map((finding) => [finding.file, finding.kind]), [['.github/scripts/plain-text-check.cjs', 'repo-check']], label);
+      const newerMessage = formatAgentRulesPreflight(newerOnRecord);
+      assert.match(newerMessage, /^Toolkit note: this repository's Toolkit checks \(\.github\/scripts\/plain-text-check\.cjs\) may come from a newer Toolkit \(99\.0\.0\) than the running copy \(.+\); next step: refresh Toolkit \(setup toolkit\) before this task ends\. No files were changed\.$/, label);
+      assert.doesNotMatch(newerMessage, /repository-agent-rules|repository rules/, label);
+      assert.doesNotMatch(newerMessage, NEVER_HALTING, label);
+      assert.deepEqual(snapshotTree(root), before, `${label}: read-only`);
+      assert.equal(runAgentRulesPreflight({ hook: true, syncSource }, { ...options, governanceEnabled: () => false }).status, 'not-managed', `${label}: not governed and no block is not managed`);
+    }
+  }
+});
+
+test('SessionStart notice: a governed-rules copy is a leftover whatever Toolkit wrote it; a newer source checkout says to refresh Toolkit', () => {
+  // Hub state records a newer Toolkit than the running copy, and the repository still carries a copy.
+  const root = tmpRoot();
+  fs.mkdirSync(path.join(root, '.git'), { recursive: true });
+  writeFile(path.join(root, 'AGENTS.md'), managedAgentsTemplate().replace('Repository-wide CI', 'Repository CI in newer wording'));
   const state = { bridge_versions_by_source: { 'codex-plugin': '99.0.0' } };
   const result = runAgentRulesPreflight({ hook: true, syncSource: 'codex-plugin' }, { targetRoot: root, pluginRoot: repoRoot, state });
   assert.equal(result.status, 'needs-attention');
-  assert.equal(result.direction, 'newer');
   const message = formatAgentRulesPreflight(result);
   assert.equal(message.split('\n').length, 1);
   assert.doesNotMatch(message, NEVER_HALTING);
-  assert.match(message, /newer Toolkit \(99\.0\.0\) than the running copy/);
-  assert.match(message, /repository rules are authoritative/);
-  assert.match(message, /Refresh Toolkit when convenient/);
+  assert.match(message, /still carries Toolkit instruction copies \(AGENTS\.md\)/);
 
   // A Toolkit source checkout newer than the running copy is the same direction, even when current.
   const checkout = tmpRoot();
   fs.mkdirSync(path.join(checkout, '.git'), { recursive: true });
-  writeFile(path.join(checkout, 'skills', 'repository-agent-rules', 'repo-local', 'AGENTS.managed.template.md'), managedAgentsTemplate());
-  writeFile(path.join(checkout, 'repo', 'scripts', 'sync-agent-instruction-shims.cjs'), '// marker\n');
-  writeFile(path.join(checkout, 'repo', 'contracts', 'toolkit-local-bridge', 'version.json'), JSON.stringify({ version: '99.0.0' }));
+  writeSourceCheckoutKeys(checkout, '99.0.0');
   writeFile(path.join(checkout, 'AGENTS.md'), managedAgentsTemplate());
-  const pluginRoot = tmpRoot();
-  writeFile(path.join(pluginRoot, 'skills', 'repository-agent-rules', 'repo-local', 'AGENTS.managed.template.md'),
-    managedAgentsTemplate().replace('Finish fast', 'Finish in an older wording'));
-  const source = runAgentRulesPreflight({ hook: true, syncSource: 'codex-plugin' }, { targetRoot: checkout, pluginRoot });
+  const source = runAgentRulesPreflight({ hook: true, syncSource: 'codex-plugin' }, { targetRoot: checkout, pluginRoot: tmpRoot() });
   assert.equal(source.reference, 'source-checkout');
   assert.deepEqual(source.findings, []);
   assert.equal(source.direction, 'newer');
   assert.doesNotMatch(formatAgentRulesPreflight(source), NEVER_HALTING);
 
-  // Through the hook: one line on the first session, nothing on the next, no repository writes.
+  // Through the hook: one line on the first session and again on the next with its count, no repository writes.
   const home = tmpRoot();
   const hub = path.join(home, 'hub', 'current');
   writeJson(path.join(hub, 'state.json'), { schema_version: 1, architecture_version: 2, hub_version: expectedBridgeVersion,
@@ -2803,17 +2611,54 @@ test('SessionStart notice says repository rules from a newer Toolkit are authori
   assert.equal(first.status, 0, first.stderr);
   const notes = first.stdout.split('\n').filter((line) => line.startsWith('Toolkit note:'));
   assert.equal(notes.length, 1);
-  assert.match(notes[0], /newer Toolkit \(99\.0\.0\)/);
+  assert.match(notes[0], /still carries Toolkit instruction copies/);
   assert.doesNotMatch(first.stdout, NEVER_HALTING);
   const second = runSessionStartHook(root, home);
   assert.equal(second.status, 0, second.stderr);
-  assert.doesNotMatch(second.stdout, /Toolkit note/);
+  assert.match(second.stdout, /^Toolkit note: .+ \(Seen at 2 session starts since \d{4}-\d{2}-\d{2}\.\)$/m);
   assert.deepEqual(snapshotTree(root), before);
 });
 
-test('SessionStart notice offers a refresh for differing or broken repository blocks, once per finding, without writing', async (t) => {
+test('SessionStart notice: a Toolkit source checkout whose root AGENTS.md has no Toolkit block gets no note; its CLAUDE.md is still compared', () => {
+  // The installed Toolkit delivers the governed rules to the Toolkit checkout too, so its root
+  // AGENTS.md is all hand-written. Comparing it with the managed template said to regenerate it,
+  // which would put the block back.
+  const checkout = tmpRoot();
+  fs.mkdirSync(path.join(checkout, '.git'), { recursive: true });
+  writeFile(path.join(checkout, 'skills', 'repository-agent-rules', 'repo-local', 'CLAUDE.shim.template.md'), '@AGENTS.md\n');
+  writeSourceCheckoutKeys(checkout, '3.0.0');
+  writeFile(path.join(checkout, 'AGENTS.md'), '# AI Agent Toolkit Repo Rules\n\n## This Repository\n\nOwn rules.\n');
+  writeFile(path.join(checkout, 'CLAUDE.md'), '@AGENTS.md\n');
+  const before = snapshotTree(checkout);
+  const managedBy = [['hub state', { state: { repo_path: checkout }, governanceEnabled: () => false }], ['governance', { state: {}, governanceEnabled: () => true }]];
+  for (const syncSource of ['codex-plugin', 'claude-plugin']) {
+    for (const [label, managed] of managedBy) {
+      const result = runAgentRulesPreflight({ hook: true, syncSource }, { targetRoot: checkout, pluginRoot: repoRoot, runningVersion: '3.0.0', ...managed });
+      assert.equal(result.reference, 'source-checkout', `${syncSource}, ${label}`);
+      assert.deepEqual(result.findings, [], `${syncSource}, ${label}`);
+      assert.equal(result.status, 'ok', `${syncSource}, ${label}`);
+      assert.equal(formatAgentRulesPreflight(result), '', `${syncSource}, ${label}`);
+    }
+  }
+  // The one-line CLAUDE.md shim is still compared with its own template.
+  writeFile(path.join(checkout, 'CLAUDE.md'), '# Own notes\n');
+  const drift = runAgentRulesPreflight({ hook: true, syncSource: 'claude-plugin' }, { targetRoot: checkout, pluginRoot: repoRoot, runningVersion: '3.0.0', ...managedBy[0][1] });
+  assert.equal(drift.direction, 'drift');
+  assert.deepEqual([...new Set(drift.findings.map((finding) => finding.file))], ['CLAUDE.md']);
+  assert.match(formatAgentRulesPreflight(drift), /^Toolkit note: this Toolkit checkout's managed instruction blocks \(CLAUDE\.md\) differ from its own templates; next step: regenerate them/);
+  // Broken markers in it are regenerated too: the sync writes the whole file, so fixing it is no
+  // owner's choice there.
+  writeFile(path.join(checkout, 'CLAUDE.md'), '<!-- AI-AGENT-TOOLKIT:repo/contracts/agent-rules/repo-local/CLAUDE.shim.template.md:BEGIN CLAUDE.SHIM v2 toolkit=3.0.0 sha256=000000000000 -->\n@AGENTS.md\n');
+  const broken = runAgentRulesPreflight({ hook: true, syncSource: 'claude-plugin' }, { targetRoot: checkout, pluginRoot: repoRoot, runningVersion: '3.0.0', ...managedBy[0][1] });
+  assert.deepEqual([broken.direction, [...new Set(broken.findings.map((finding) => finding.kind))]], ['drift', ['broken-marker']]);
+  assert.match(formatAgentRulesPreflight(broken), /^Toolkit note: this Toolkit checkout's managed instruction blocks \(CLAUDE\.md\) differ from its own templates; next step: regenerate them with node repo\/scripts\/sync-agent-instruction-shims\.cjs --write before this task ends\. No files were changed\.$/);
+  writeFile(path.join(checkout, 'CLAUDE.md'), '@AGENTS.md\n');
+  assert.deepEqual(snapshotTree(checkout), before, 'read-only');
+});
+
+test('SessionStart notice offers a refresh for differing or broken repository blocks at every session start, counted per finding, without writing', async (t) => {
   const cases = [
-    { name: 'stale managed block', agents: managedAgentsTemplate().replace('Keep tests fast', 'Keep tests in edited wording') },
+    { name: 'stale managed block', agents: managedAgentsTemplate().replace('Repository-wide CI', 'Keep tests in edited wording') },
     { name: 'malformed managed block', agents: '<!-- AI-AGENT-TOOLKIT:repo/contracts/agent-rules/toolkit-governed-rules.md:BEGIN TOOLKIT-GOVERNED-RULES v2 toolkit=3.4.0 sha256=000000000000 -->\n# broken\n' }
   ];
   for (const fixture of cases) {
@@ -2828,9 +2673,27 @@ test('SessionStart notice offers a refresh for differing or broken repository bl
       const message = formatAgentRulesPreflight(direct);
       assert.equal(message.split('\n').length, 1);
       assert.doesNotMatch(message, NEVER_HALTING);
-      assert.match(message, /\(AGENTS\.md\) differ from the running Toolkit [0-9.]+ templates/);
-      assert.doesNotMatch(message, /are older/);
-      assert.match(message, /refresh them with repository-agent-rules when convenient/);
+      // A copy is a leftover, never one to refresh. Governance is not on here, so the note names the
+      // leftover scan, never the cleanup command (which refuses here), and asks nothing of this task.
+      if (fixture.name === 'stale managed block') {
+        assert.match(message, /still carries Toolkit instruction copies \(AGENTS\.md\) from an older setup\. Governance is not on here/);
+        assert.match(message, /toolkit-leftover-files\.cjs scan\) lists them, and removing them is the owner's choice; nothing is due in this task/);
+        assert.doesNotMatch(message, /toolkit-governance-cleanup|before this task ends/);
+        // Where governance is on, the note names the owner's governance answer and still asks nothing of
+        // this task.
+        const governed = formatAgentRulesPreflight(runAgentRulesPreflight({ hook: true, syncSource: 'codex-plugin' }, { targetRoot: root, pluginRoot: repoRoot, governanceEnabled: () => true }));
+        assert.match(governed, /\(AGENTS\.md\) that the installed Toolkit now delivers itself\. Removing them is the owner's choice: `refresh governance` shows them/);
+        assert.match(governed, /only the owner's answer to it removes them, for one cleanup pull request; nothing is due in this task/);
+        // The fixture has no plain-text check, which a governed repository carries: that part is due.
+        assert.match(governed, /nothing is due in this task\. Also, this repository's Toolkit checks \(\.github\/scripts\/plain-text-check\.cjs\) are missing or differ from/);
+        assert.doesNotMatch(governed, /broken Toolkit markers|toolkit-governance-cleanup/);
+        assert.doesNotMatch(governed, NEVER_HALTING);
+        // With a newer Toolkit on record the checks part says to refresh Toolkit, and the leftover part stays.
+        const newer = formatAgentRulesPreflight(runAgentRulesPreflight({ hook: true, syncSource: 'codex-plugin' }, { targetRoot: root, pluginRoot: repoRoot, governanceEnabled: () => true, state: { bridge_versions_by_source: { 'codex-plugin': '99.0.0' } } }));
+        assert.match(newer, /nothing is due in this task\. Also, this repository's Toolkit checks \(\.github\/scripts\/plain-text-check\.cjs\) are missing or may come from a newer Toolkit \(99\.0\.0\)/);
+        assert.match(newer, /next step: refresh Toolkit \(setup toolkit\) before this task ends\. No files were changed\.$/);
+      } else assert.equal(message, "Toolkit note: Toolkit markers in AGENTS.md are broken, so Toolkit cannot tell its text from the rest and leaves the file alone; fixing them by hand is the owner's choice, and nothing is due in this task. No files were changed.");
+      assert.doesNotMatch(message, /are older|refresh them with repository-agent-rules/);
       assert.match(message, /No files were changed/);
 
       const home = tmpRoot();
@@ -2838,13 +2701,14 @@ test('SessionStart notice offers a refresh for differing or broken repository bl
       const first = runSessionStartHook(root, home);
       assert.equal(first.status, 0, first.stderr);
       assert.equal(first.stdout, `${message}\n${DISABLED_LINE}`);
-      // Resume, compact or a new session with the same finding stays quiet.
+      // Resume, compact or a new session with the same finding shows it again, with its count.
       const again = runSessionStartHook(root, home);
-      assert.equal(again.stdout, DISABLED_LINE);
-      // A changed finding is new and is shown once.
+      assert.match(again.stdout, /^Toolkit note: .+ \(Seen at 2 session starts since \d{4}-\d{2}-\d{2}\.\)\n/);
+      // A changed finding starts its own count.
       fs.appendFileSync(path.join(root, 'AGENTS.md'), '\n<!-- AI-AGENT-TOOLKIT:x:BEGIN EXTRA v1 -->\n');
       const changed = runSessionStartHook(root, home);
       assert.match(changed.stdout, /^Toolkit note:/);
+      assert.doesNotMatch(changed.stdout, /Seen at/);
       const after = snapshotTree(root);
       assert.deepEqual(after.filter((entry) => !entry.startsWith('file:AGENTS.md:')), before.filter((entry) => !entry.startsWith('file:AGENTS.md:')));
       assert.equal(fs.existsSync(path.join(root, '_agent-toolkit-backups')), false);
@@ -2853,10 +2717,35 @@ test('SessionStart notice offers a refresh for differing or broken repository bl
   }
 });
 
+// Broken markers beside checks keep both parts, and a governed repository whose programme file
+// cannot be used (ERROR) is told what comes before the bank can ask about its copies.
+test('SessionStart notice: broken markers keep the checks part, and ERROR names the step before the bank', () => {
+  const root = tmpRoot();
+  fs.mkdirSync(path.join(root, '.git'), { recursive: true });
+  const preflight = (extra) => formatAgentRulesPreflight(runAgentRulesPreflight({ hook: true, syncSource: 'codex-plugin' }, { targetRoot: root, pluginRoot: repoRoot, runningVersion: '3.0.0', governanceEnabled: () => true, ...extra }));
+  const broken = "Toolkit markers in AGENTS.md are broken, so Toolkit cannot tell its text from the rest and leaves the file alone; fixing them by hand is the owner's choice, and nothing is due in this task.";
+  writeFile(path.join(root, 'AGENTS.md'), '<!-- AI-AGENT-TOOLKIT:repo/contracts/agent-rules/toolkit-governed-rules.md:BEGIN TOOLKIT-GOVERNED-RULES v2 toolkit=3.4.0 sha256=000000000000 -->\n# broken\n');
+  const withChecks = preflight({ governanceStateAt: () => ({ state: 'ENABLED', reason: null, minToolkit: null }) });
+  assert.equal(withChecks, `Toolkit note: ${broken} Also, this repository's Toolkit checks (.github/scripts/plain-text-check.cjs) are missing or differ from the running Toolkit 3.0.0; next step: refresh them with repository-agent-rules before this task ends. No files were changed.`);
+
+  writeFile(path.join(root, 'AGENTS.md'), `${managedAgentsTemplate()}\n# Own rules\n`);
+  const tooOld = preflight({ governanceStateAt: () => ({ state: 'ERROR', reason: 'toolkit-too-old', minToolkit: '99.0.0' }) });
+  assert.match(tooOld, /^Toolkit note: this repository still carries Toolkit instruction copies \(AGENTS\.md\) from an older setup\. Removing them is the owner's choice: its programme file needs a newer Toolkit than the running copy, so update Toolkit \(setup toolkit\) first; then `refresh governance` asks about them\. Nothing is due in this task\./);
+  // Its checks may come from that newer Toolkit, so the step is to refresh Toolkit, never to rewrite them.
+  assert.match(tooOld, /Also, this repository's Toolkit checks \(\.github\/scripts\/plain-text-check\.cjs\) are missing or may come from a newer Toolkit \(99\.0\.0\) than the running copy \(3\.0\.0\); next step: refresh Toolkit \(setup toolkit\) before this task ends\./);
+  assert.doesNotMatch(tooOld, /repository-agent-rules|\(Toolkit instruction copies\)/);
+  const unusable = preflight({ governanceStateAt: () => ({ state: 'ERROR', reason: 'merged-binding-invalid', minToolkit: null }) });
+  assert.match(unusable, /Removing them is the owner's choice: `refresh governance` shows them once the programme file can be used\. Nothing is due in this task\./);
+  assert.match(unusable, /refresh them with repository-agent-rules before this task ends/);
+  const enabled = preflight({ governanceStateAt: () => ({ state: 'ENABLED', reason: null, minToolkit: null }) });
+  assert.match(enabled, /`refresh governance` shows them \(Toolkit instruction copies\), and only the owner's answer to it removes them, for one cleanup pull request/);
+  for (const message of [withChecks, tooOld, unusable, enabled]) assert.doesNotMatch(message, NEVER_HALTING);
+});
+
 test('SessionStart notice ledger survives hub snapshot swaps when auto-sync is on', () => {
   const root = tmpRoot();
   fs.mkdirSync(path.join(root, '.git'), { recursive: true });
-  writeFile(path.join(root, 'AGENTS.md'), managedAgentsTemplate().replace('Keep tests fast', 'Keep tests in ledger swap wording'));
+  writeFile(path.join(root, 'AGENTS.md'), managedAgentsTemplate().replace('Repository-wide CI', 'Keep tests in ledger swap wording'));
   const home = tmpRoot();
   const hub = path.join(home, 'hub', 'current');
   writeJson(path.join(hub, 'state.json'), { schema_version: 1, architecture_version: 2, hub_version: expectedBridgeVersion, auto_sync_enabled: true, targets: {} });
@@ -2872,415 +2761,9 @@ test('SessionStart notice ledger survives hub snapshot swaps when auto-sync is o
   for (let session = 2; session <= 3; session += 1) {
     const again = hook();
     assert.equal(again.status, 0, again.stderr);
-    assert.doesNotMatch(again.stdout, /Toolkit note:/, `session ${session}`);
+    assert.match(again.stdout, new RegExp(`^Toolkit note: .+ \\(Seen at ${session} session starts since`, 'm'), `session ${session}: the count survives the swap`);
   }
   assert.equal(readJson(path.join(hub, 'state.json')).auto_sync_enabled, true);
-});
-
-
-test('Codex SessionStart hook adds no missing-rule notice for current AGENTS', () => {
-  const root = tmpRoot();
-  fs.mkdirSync(path.join(root, '.git'), { recursive: true });
-  const template = fs.readFileSync(
-    path.join(repoRoot, 'skills', 'repository-agent-rules', 'repo-local', 'AGENTS.managed.template.md'),
-    'utf8'
-  );
-  writeFile(path.join(root, 'AGENTS.md'), template);
-  const hub = path.join(root, '.test-home', 'hub', 'current');
-  writeDisabledHookHub(hub);
-
-  const result = run(['--hub', hub, '--hook', '--sync-enabled', '--write', '--sync-source', 'codex-plugin'], {
-    cwd: root,
-    env: isolatedHomeEnv(path.join(root, '.test-home'), {
-      PATH: process.env.PATH,
-      PLUGIN_ROOT: repoRoot
-    })
-  });
-
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout, 'Toolkit local bridge: auto-sync disabled; run node repo/scripts/toolkit-local-bridge.cjs --audit for status.\n');
-  assert.doesNotMatch(`${result.stdout}\n${result.stderr}`, /STOP: Root AGENTS\.md is missing|repo-local repository-agent-rules are not installed/);
-});
-
-test('agent-rules preflight checks Claude shim content in Claude hook mode', () => {
-  const templateDir = path.join(repoRoot, 'skills', 'repository-agent-rules', 'repo-local');
-  assert.equal(fs.readFileSync(path.join(templateDir, 'CLAUDE.shim.template.md'), 'utf8'), '@AGENTS.md\n');
-  const oldMarkedShim = [
-    '<!-- AI-AGENT-TOOLKIT:repo/contracts/agent-rules/repo-local/CLAUDE.shim.template.md:BEGIN CLAUDE.SHIM v2 toolkit=3.5.0 sha256=5bab3ffc1689 -->',
-    '# Claude Code Instructions',
-    '',
-    '@AGENTS.md',
-    '',
-    'Root `AGENTS.md` is canonical.',
-    '<!-- AI-AGENT-TOOLKIT:repo/contracts/agent-rules/repo-local/CLAUDE.shim.template.md:END CLAUDE.SHIM -->',
-    ''
-  ].join('\n');
-  const cases = [
-    ['@AGENTS.md\n', []],
-    ['@AGENTS.md\r\n', []],
-    ['# Our notes\n\n@AGENTS.md\n\nMore of our own text.\n', []],
-    [oldMarkedShim, ['CLAUDE.md:stale-block']],
-    ['@./AGENTS.md\n', ['CLAUDE.md:unmanaged']],
-    ['See `@AGENTS.md` for the rules.\n', ['CLAUDE.md:unmanaged']],
-    ['# Notes\n\n```text\n@AGENTS.md\n```\n', ['CLAUDE.md:unmanaged']],
-    ['@AGENTS.md\n<!-- AI-AGENT-TOOLKIT:other.md:BEGIN OTHER v2 toolkit=3.6.0 sha256=000000000000 -->\n', ['CLAUDE.md:broken-marker']]
-  ];
-  for (const [claudeText, expected] of cases) {
-    const root = tmpRoot();
-    fs.mkdirSync(path.join(root, '.git'), { recursive: true });
-    writeFile(path.join(root, 'AGENTS.md'), fs.readFileSync(path.join(templateDir, 'AGENTS.managed.template.md'), 'utf8'));
-    writeFile(path.join(root, 'CLAUDE.md'), claudeText);
-    const result = runAgentRulesPreflight(
-      { hook: true, syncSource: 'claude-plugin' },
-      { targetRoot: root, pluginRoot: repoRoot }
-    );
-    assert.deepEqual(result.findings.map((finding) => `${finding.file}:${finding.kind}`), expected, JSON.stringify(claudeText));
-    if (expected.length) assert.equal(result.status, 'needs-attention');
-  }
-});
-
-test('hook report is generated when repo auto-update fast-forwards and lists changed files', () => {
-  const fixture = createRepoAutoUpdateFixture();
-  const hub = path.join(fixture.root, 'hub', 'current');
-  const marker = path.join(fixture.root, 'delegate.log');
-  const updatedCommit = pushRepoToolkitUpdate(fixture, 'report-fast-forward');
-  let result = run([
-    '--hub', hub,
-    '--enable-repo-auto-update',
-    '--repo-path', fixture.repo,
-    '--repo-remote', fixture.origin,
-    '--enable-auto-sync',
-    '--enable-auto-sync',
-    '--write'
-  ], { env: isolatedHomeEnv(fixture.root, { PATH: process.env.PATH }) });
-  assert.equal(result.status, 0, result.stderr);
-
-  result = run(['--hub', hub, '--hook', '--sync-enabled', '--write', '--sync-source', 'codex-plugin'], {
-    env: isolatedHomeEnv(fixture.root, {
-      PATH: process.env.PATH,
-      TOOLKIT_BRIDGE_TEST_DELEGATE_MARKER: marker
-    })
-  });
-  assert.equal(result.status, 0, result.stderr);
-  const reportPath = reportPathFromOutput(result.stdout, hub);
-  const report = readLatestReport(hub);
-  assert.equal(path.resolve(report.reportPath), path.resolve(reportPath));
-  assert.match(report.text, /^# AI Agent Toolkit Update/m);
-  assert.match(report.text, new RegExp(`Toolkit updated to commit: \`${updatedCommit}\``));
-  assert.match(report.text, new RegExp(`Previous commit: \`${fixture.initialCommit}\``));
-  assert.match(report.text, /Running bridge source: `codex-plugin`/);
-  assert.equal(report.text.includes(`Running bridge version: \`${expectedBridgeVersion}\``), true);
-  assert.match(report.text, /Recorded repo version:/);
-  assert.match(report.text, /Recorded Codex plugin version:/);
-  assert.match(report.text, /Recorded Claude plugin version:/);
-  assert.match(report.text, /Hub reporting version:/);
-  assert.match(report.text, /Downgrade enforcement scope: `codex-plugin only`/);
-  assert.match(report.text, /- `VERSION\.txt`/);
-  assert.match(report.text, /- `skills\/fixture-skill\/SKILL\.md`/);
-  assert.match(report.text, /repo update status: `updated`/);
-  assert.match(report.text, /hook-light validation: `passed`/);
-  assert.match(report.text, /Skipped live n8n systems; not touched\./);
-});
-
-test('no-op repo auto-update hook with unchanged observed commit does not create a report', () => {
-  const fixture = createRepoAutoUpdateFixture();
-  const hub = path.join(fixture.root, 'hub', 'current');
-  let result = run([
-    '--hub', hub,
-    '--enable-repo-auto-update',
-    '--repo-path', fixture.repo,
-    '--repo-branch', 'main',
-    '--repo-remote', fixture.origin,
-    '--enable-auto-sync',
-    '--write'
-  ], { env: isolatedHomeEnv(fixture.root, { PATH: process.env.PATH }) });
-  assert.equal(result.status, 0, result.stderr);
-
-  result = run(['--hub', hub, '--hook', '--sync-enabled', '--write', '--sync-source', 'repo'], {
-    env: isolatedHomeEnv(fixture.root, { PATH: process.env.PATH })
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.doesNotMatch(result.stdout, /Toolkit local bridge sync complete\./);
-  let state = readJson(path.join(hub, 'state.json'));
-  assert.equal(state.last_update_report_path || '', '');
-  assert.equal(state.last_repo_update_status, 'up-to-date');
-  assert.equal(state.last_repo_update_to_commit, fixture.initialCommit);
-
-  result = run(['--hub', hub, '--hook', '--sync-enabled', '--write', '--sync-source', 'repo'], {
-    env: isolatedHomeEnv(fixture.root, { PATH: process.env.PATH })
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.doesNotMatch(result.stdout, /Toolkit local bridge sync complete\./);
-  state = readJson(path.join(hub, 'state.json'));
-  assert.equal(state.last_update_report_path || '', '');
-});
-
-test('hook report is generated when repo was already advanced before the hook run', () => {
-  const fixture = createRepoAutoUpdateFixture();
-  const hub = path.join(fixture.root, 'hub', 'current');
-  let result = run([
-    '--hub', hub,
-    '--enable-repo-auto-update',
-    '--repo-path', fixture.repo,
-    '--repo-branch', 'main',
-    '--repo-remote', fixture.origin,
-    '--enable-auto-sync',
-    '--write'
-  ], { env: isolatedHomeEnv(fixture.root, { PATH: process.env.PATH }) });
-  assert.equal(result.status, 0, result.stderr);
-
-  result = run(['--hub', hub, '--hook', '--sync-enabled', '--write', '--sync-source', 'repo'], {
-    env: isolatedHomeEnv(fixture.root, { PATH: process.env.PATH })
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(readJson(path.join(hub, 'state.json')).last_repo_update_to_commit, fixture.initialCommit);
-
-  const updatedCommit = pushRepoToolkitUpdate(fixture, 'already-advanced');
-  git(fixture.repo, ['fetch', 'origin', 'main']);
-  git(fixture.repo, ['merge', '--ff-only', 'FETCH_HEAD']);
-  assert.equal(currentCommit(fixture.repo), updatedCommit);
-
-  result = run(['--hub', hub, '--hook', '--sync-enabled', '--write', '--sync-source', 'repo'], {
-    env: isolatedHomeEnv(fixture.root, { PATH: process.env.PATH })
-  });
-  assert.equal(result.status, 0, result.stderr);
-  const report = readLatestReport(hub);
-  assert.match(result.stdout, /Toolkit local bridge sync complete\./);
-  assert.match(report.text, /Local repo was already advanced before this hook run\./);
-  assert.match(report.text, /Likely from a manual pull or another local Git update\./);
-  assert.match(report.text, /Configured branch: `main`/);
-  assert.match(report.text, new RegExp(`Configured remote: \`${fixture.origin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\``));
-  assert.match(report.text, new RegExp(`Previous observed commit: \`${fixture.initialCommit}\``));
-  assert.match(report.text, new RegExp(`Current commit: \`${updatedCommit}\``));
-  assert.match(report.text, /repo update status: `up-to-date`/);
-});
-
-test('hook report tells user to run setup toolkit when Codex native plugin cache is stale', () => {
-  const root = tmpRoot();
-  const sourceRepo = createMinimalToolkitSource(root, { alpha: 'alpha codex cache source\n' });
-  const stalePluginRoot = path.join(root, 'codex-cache', 'ai-agent-toolkit');
-  const hub = path.join(root, 'hub', 'current');
-
-  writeFile(path.join(stalePluginRoot, 'skills', 'alpha', 'SKILL.md'), 'old alpha cache\n');
-  let result = run([
-    '--hub', hub,
-    '--repo-path', sourceRepo,
-    '--write',
-    '--enable-auto-sync',
-    '--enable-auto-sync',
-    '--sync-source', 'codex-plugin'
-  ], { env: isolatedHomeEnv(root, { PATH: process.env.PATH }) });
-  assert.equal(result.status, 0, result.stderr);
-
-  result = run(['--hub', hub, '--hook', '--sync-enabled', '--write', '--sync-source', 'codex-plugin'], {
-    env: isolatedHomeEnv(root, {
-      PATH: process.env.PATH,
-      PLUGIN_ROOT: stalePluginRoot
-    })
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /Toolkit local bridge sync complete\./);
-
-  const report = readLatestReport(hub);
-  assert.match(report.text, /Codex native plugin cache: `stale`/);
-  assert.match(report.text, /Action needed: enable Codex plugin auto-refresh in setup, or run `setup toolkit`\./);
-  assert.match(report.text, /Enable Codex plugin auto-refresh|run `setup toolkit`/);
-  assert.match(report.state.last_update_report_signature, /^[a-f0-9]{64}$/);
-
-  result = run(['--hub', hub, '--hook', '--sync-enabled', '--write', '--sync-source', 'codex-plugin'], {
-    env: isolatedHomeEnv(root, {
-      PATH: process.env.PATH,
-      PLUGIN_ROOT: stalePluginRoot
-    })
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.doesNotMatch(result.stdout, /Toolkit local bridge sync complete\./);
-  const repeatedState = readJson(path.join(hub, 'state.json'));
-  assert.equal(repeatedState.last_update_report_path, report.reportPath);
-  assert.equal(repeatedState.last_update_report_signature, report.state.last_update_report_signature);
-});
-
-test('hook report does not ask to enable Codex auto-refresh when it is already enabled', () => {
-  const fixture = createRepoAutoUpdateFixture();
-  const root = fixture.root;
-  const sourceRepo = fixture.repo;
-  const stalePluginRoot = path.join(root, 'codex-cache', 'ai-agent-toolkit');
-  const hub = path.join(root, 'hub', 'current');
-
-  writeCodexPluginRefreshFixture(sourceRepo);
-  writeFile(path.join(stalePluginRoot, 'skills', 'alpha', 'SKILL.md'), 'old alpha cache\n');
-  let result = run([
-    '--hub', hub,
-    '--repo-path', sourceRepo,
-    '--write',
-    '--enable-auto-sync',
-    '--enable-codex-plugin-auto-refresh',
-    '--enable-auto-sync',
-    '--sync-source', 'codex-plugin'
-  ], { env: isolatedHomeEnv(root, { PATH: process.env.PATH }) });
-  assert.equal(result.status, 0, result.stderr);
-
-  result = run(['--hub', hub, '--hook', '--sync-enabled', '--write', '--sync-source', 'codex-plugin'], {
-    env: isolatedHomeEnv(root, {
-      PATH: process.env.PATH,
-      PLUGIN_ROOT: stalePluginRoot
-    })
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /Toolkit local bridge sync complete\./);
-
-  const report = readLatestReport(hub);
-  assert.match(report.text, /Action needed: none\./);
-  assert.match(report.text, /Codex plugin updated to 9\.9\.9\. It takes effect in your next Codex session\./);
-  assert.match(report.text, /Codex native plugin cache: `refreshed`/);
-  assert.doesNotMatch(report.text, /Enable Codex plugin auto-refresh/);
-  assert.doesNotMatch(report.text, /run `setup toolkit`/);
-});
-
-test('Codex auto-refresh across a version bump checks the newly installed cache folder', () => {
-  const fixture = createRepoAutoUpdateFixture();
-  const root = fixture.root;
-  const oldPluginRoot = path.join(root, 'codex-cache', 'ai-agent-toolkit', '3.6.0');
-  const newPluginRoot = path.join(root, 'codex-cache', 'ai-agent-toolkit', '3.7.0');
-  const hub = path.join(root, 'hub', 'current');
-
-  writeCodexPluginRefreshFixture(fixture.repo);
-  writeFile(path.join(oldPluginRoot, 'skills', 'alpha', 'SKILL.md'), 'old alpha cache\n');
-  let result = run([
-    '--hub', hub, '--repo-path', fixture.repo, '--write', '--enable-auto-sync',
-    '--enable-codex-plugin-auto-refresh', '--sync-source', 'codex-plugin'
-  ], { env: isolatedHomeEnv(root, { PATH: process.env.PATH }) });
-  assert.equal(result.status, 0, result.stderr);
-
-  result = run(['--hub', hub, '--hook', '--sync-enabled', '--write', '--sync-source', 'codex-plugin'], {
-    env: isolatedHomeEnv(root, { PATH: process.env.PATH, PLUGIN_ROOT: oldPluginRoot, TOOLKIT_TEST_CODEX_NEW_CACHE: newPluginRoot })
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(fs.existsSync(oldPluginRoot), false, 'the folder the hook ran from was replaced');
-  assert.equal(fs.existsSync(path.join(newPluginRoot, '.codex-plugin', 'plugin.json')), true);
-  const report = readLatestReport(hub);
-  assert.match(report.text, /Codex native plugin cache: `refreshed`/);
-  assert.match(report.text, /Codex plugin updated to 9\.9\.9\. It takes effect in your next Codex session\./);
-  assert.doesNotMatch(report.text, /refresh-failed|run `setup toolkit`/);
-});
-
-test('Claude hook reports the install check and never runs Codex refresh', () => {
-  const root = tmpRoot();
-  const hub = path.join(root, 'hub', 'current');
-  installToolkitCopy(root);
-  writeJson(path.join(hub, 'state.json'), {
-    schema_version: 1, architecture_version: 2, hub_version: '1.0.0', auto_sync_enabled: true, repo_path: repoRoot
-  });
-  const renderer = ClaudeHelperAgentRenderer.fromRepository('owner-claude', repoRoot);
-  const agents = path.join(root, '.claude', 'agents');
-  fs.mkdirSync(agents, { recursive: true });
-  const { file, text } = renderer.render('G0');
-  fs.writeFileSync(path.join(agents, file), text.replace(/SHA-256 `[0-9a-f]{64}`/, `SHA-256 \`${'0'.repeat(64)}\``));
-
-  const result = run(['--hub', hub, '--hook', '--sync-enabled', '--write', '--sync-source', 'claude-plugin'], {
-    env: claudeHookEnv(root, { PATH: process.env.PATH })
-  });
-  assert.equal(result.status, 0, result.stderr);
-  const report = readLatestReport(hub);
-  assert.match(report.text, /^## Install check$/m);
-  assert.doesNotMatch(report.text, /Claude Code native plugin cache/);
-  assert.doesNotMatch(report.text, /Codex native plugin cache/);
-  assert.doesNotMatch(report.text, /Codex plugin updated/);
-});
-
-test('hook auto-refreshes stale Codex native plugin cache only after setup opt-in', () => {
-  const fixture = createRepoAutoUpdateFixture();
-  const hub = path.join(fixture.root, 'hub', 'current');
-  const stalePluginRoot = path.join(fixture.root, 'codex-cache', 'ai-agent-toolkit');
-  writeCodexPluginRefreshFixture(fixture.repo);
-  const refreshedCommit = commitAll(fixture.repo, 'add codex plugin refresh fixture');
-  git(fixture.repo, ['push', 'origin', 'main']);
-  writeFile(path.join(stalePluginRoot, 'repo', 'scripts', 'toolkit-local-bridge.cjs'), '// stale bridge cache\n');
-
-  let result = run([
-    '--hub', hub,
-    '--enable-repo-auto-update',
-    '--repo-path', fixture.repo,
-    '--repo-branch', 'main',
-    '--repo-remote', fixture.origin,
-    '--enable-auto-sync',
-    '--enable-codex-plugin-auto-refresh',
-    '--write'
-  ], { env: isolatedHomeEnv(fixture.root, { PATH: process.env.PATH }) });
-  assert.equal(result.status, 0, result.stderr);
-
-  result = run(['--hub', hub, '--hook', '--sync-enabled', '--write', '--sync-source', 'codex-plugin'], {
-    env: isolatedHomeEnv(fixture.root, {
-      PATH: process.env.PATH,
-      PLUGIN_ROOT: stalePluginRoot
-    })
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /Toolkit local bridge sync complete\./);
-  assert.equal(currentCommit(fixture.repo), refreshedCommit);
-  assert.deepEqual(
-    verifyInstalledCacheFreshness(stalePluginRoot, fixture.repo),
-    [],
-    'auto-refresh should leave the installed plugin cache matching the trusted repo'
-  );
-
-  const report = readLatestReport(hub);
-  assert.match(report.text, /Codex plugin updated to 9\.9\.9\. It takes effect in your next Codex session\./);
-  assert.match(report.text, /Codex native plugin cache: `refreshed`/);
-  const state = readJson(path.join(hub, 'state.json'));
-  assert.equal(state.codex_plugin_auto_refresh_enabled, true);
-});
-
-test('Codex auto-refresh runs before a delegated hub sync failure', () => {
-  const fixture = createRepoAutoUpdateFixture();
-  const hub = path.join(fixture.root, 'hub', 'current');
-  const stalePluginRoot = path.join(fixture.root, 'codex-cache', 'ai-agent-toolkit');
-  writeFile(path.join(stalePluginRoot, 'repo', 'scripts', 'toolkit-local-bridge.cjs'), '// stale bridge cache\n');
-
-  let result = run([
-    '--hub', hub,
-    '--enable-repo-auto-update',
-    '--repo-path', fixture.repo,
-    '--repo-branch', 'main',
-    '--repo-remote', fixture.origin,
-    '--enable-auto-sync',
-    '--enable-codex-plugin-auto-refresh',
-    '--write'
-  ], { env: isolatedHomeEnv(fixture.root, { PATH: process.env.PATH }) });
-  assert.equal(result.status, 0, result.stderr);
-
-  writeCodexPluginRefreshFixture(fixture.upstream);
-  writeFile(path.join(fixture.upstream, 'repo', 'scripts', 'toolkit-local-bridge.cjs'), [
-    '#!/usr/bin/env node',
-    "'use strict';",
-    "console.error('Refusing downgrade: delegated fixture is intentionally older than hub state');",
-    'process.exit(42);',
-    ''
-  ].join('\n'));
-  git(fixture.upstream, ['add', '.']);
-  git(fixture.upstream, ['commit', '-m', 'refresh codex cache but fail delegated sync']);
-  git(fixture.upstream, ['push', 'origin', 'main']);
-
-  result = run(['--hub', hub, '--hook', '--sync-enabled', '--write', '--sync-source', 'codex-plugin'], {
-    env: isolatedHomeEnv(fixture.root, {
-      PATH: process.env.PATH,
-      PLUGIN_ROOT: stalePluginRoot
-    })
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /Toolkit local bridge sync complete\./);
-  assert.match(result.stdout, /delegated repo sync failed/);
-  assert.deepEqual(
-    verifyInstalledCacheFreshness(stalePluginRoot, fixture.repo),
-    [],
-    'auto-refresh should still update the Codex plugin cache before delegated sync failure is reported'
-  );
-
-  const report = readLatestReport(hub);
-  assert.match(report.text, /Codex plugin updated to 9\.9\.9\. It takes effect in your next Codex session\./);
-  assert.match(report.text, /Codex native plugin cache: `refreshed`/);
-  assert.match(report.text, /repo update status: `sync-delegation-failed`/);
-  assert.match(report.text, /warning\/error: `delegated repo sync failed:/);
 });
 
 test('active hook writes persist each source independently without requiring a report', () => {
@@ -3291,11 +2774,14 @@ test('active hook writes persist each source independently without requiring a r
   state.update_report_enabled = false;
   writeJson(path.join(fixture.hub, 'state.json'), state);
 
+  // Repository updates have their own tests; this session start skips them (the flag the delegated
+  // sync uses), so it runs only the maintenance under test and never touches the recorded checkout.
   let result = runFixtureBridge(fixture, [
     '--hub', fixture.hub,
     '--hook',
     '--sync-enabled',
     '--write',
+    '--skip-repo-auto-update',
     '--sync-source', 'claude-plugin'
   ]);
   assert.equal(result.status, 0);
@@ -3332,6 +2818,7 @@ test('active hook writes persist each source independently without requiring a r
     '--hook',
     '--sync-enabled',
     '--write',
+    '--skip-repo-auto-update',
     '--sync-source', 'repo',
     '--suppress-update-report'
   ]);
@@ -3347,6 +2834,7 @@ test('active hook writes persist each source independently without requiring a r
     '--hook',
     '--sync-enabled',
     '--write',
+    '--skip-repo-auto-update',
     '--sync-source', 'codex-plugin'
   ]);
   assert.equal(result.status, 0);
@@ -3365,6 +2853,7 @@ test('active hook writes persist each source independently without requiring a r
     '--hook',
     '--sync-enabled',
     '--write',
+    '--skip-repo-auto-update',
     '--sync-source', 'codex-plugin'
   ]);
   assert.equal(result.status, 0);
@@ -3379,6 +2868,7 @@ test('active hook writes persist each source independently without requiring a r
     '--hub', fixture.hub,
     '--hook',
     '--write',
+    '--skip-repo-auto-update',
     '--sync-source', 'claude-plugin'
   ]);
   assert.equal(result.status, 0);
@@ -3453,16 +2943,18 @@ test('disabled hook remains no-write and active lock contention reports an unper
   const hookEnv = claudeHookEnv(fixture.root, { TEMP: fixture.temp, TMP: fixture.temp, CLAUDE_PLUGIN_ROOT: fixture.sourceRepo });
   let state = readJson(path.join(fixture.hub, 'state.json'));
   state.auto_sync_enabled = false;
-  state.repo_auto_update_enabled = false;
   writeJson(path.join(fixture.hub, 'state.json'), state);
   const statePath = path.join(fixture.hub, 'state.json');
   const disabledBytes = fs.readFileSync(statePath);
+  // Repository updates have their own tests; these session starts skip them (the flag the delegated
+  // sync uses), so they run only the hub sync under test.
 
   let result = run([
     '--hub', fixture.hub,
     '--hook',
     '--sync-enabled',
     '--write',
+    '--skip-repo-auto-update',
     '--sync-source', 'claude-plugin'
   ], { env: fixture.env });
   assert.equal(result.status, 0, result.stderr);
@@ -3479,6 +2971,7 @@ test('disabled hook remains no-write and active lock contention reports an unper
     '--hook',
     '--sync-enabled',
     '--write',
+    '--skip-repo-auto-update',
     '--sync-source', 'claude-plugin'
   ], { env: fixture.env });
   assert.equal(result.status, 0, result.stderr);
@@ -3534,13 +3027,12 @@ test('suppressed legacy delegated repo sync does not write an update report', ()
   assert.equal(readJson(path.join(fixture.hub, 'state.json')).last_update_report_path || '', '');
 });
 
-test('enabling repo auto-update records repo path branch and remote in hub state', () => {
+test('setting the repo path records repo path branch and remote in hub state and turns repo auto-update on', () => {
   const fixture = createRepoAutoUpdateFixture();
   const hub = path.join(fixture.root, 'hub', 'current');
 
   const result = run([
     '--hub', hub,
-    '--enable-repo-auto-update',
     '--repo-path', fixture.repo,
     '--repo-branch', 'main',
     '--repo-remote', fixture.origin,
@@ -3556,290 +3048,11 @@ test('enabling repo auto-update records repo path branch and remote in hub state
   assert.equal(state.last_repo_update_status, 'configured');
 });
 
-test('hook mode does nothing when repo auto-update is disabled', () => {
-  const fixture = createRepoAutoUpdateFixture();
-  const hub = path.join(fixture.root, 'hub', 'current');
-  const marker = path.join(fixture.root, 'delegate.log');
-  writeJson(path.join(hub, 'state.json'), {
-    schema_version: 1,
-    architecture_version: 2,
-    hub_version: '2.0.0',
-    auto_sync_enabled: false,
-    repo_auto_update_enabled: false,
-    repo_path: fixture.repo,
-    repo_branch: 'main',
-    repo_remote: fixture.origin,
-    targets: {}
-  });
-
-  const result = run(['--hub', hub, '--hook', '--sync-enabled', '--write'], {
-    env: { TOOLKIT_BRIDGE_TEST_DELEGATE_MARKER: marker }
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(fs.existsSync(marker), false);
-  assert.equal(readJson(path.join(hub, 'state.json')).last_repo_update_status || '', '');
-});
-
-test('hook mode refuses a dirty repo before update and does not sync targets', () => {
-  const fixture = createRepoAutoUpdateFixture();
-  const hub = path.join(fixture.root, 'hub', 'current');
-  const marker = path.join(fixture.root, 'delegate.log');
-  let result = run([
-    '--hub', hub,
-    '--enable-repo-auto-update',
-    '--repo-path', fixture.repo,
-    '--repo-remote', fixture.origin,
-    '--enable-auto-sync',
-    '--enable-auto-sync',
-    '--write'
-  ], { env: isolatedHomeEnv(fixture.root, { PATH: process.env.PATH }) });
-  assert.equal(result.status, 0, result.stderr);
-  git(fixture.repo, ['checkout', '-b', 'feature-work']);
-  writeFile(path.join(fixture.repo, 'DIRTY.txt'), 'dirty\n');
-
-  result = run(['--hub', hub, '--hook', '--sync-enabled', '--write'], {
-    env: isolatedHomeEnv(fixture.root, {
-      PATH: process.env.PATH,
-      TOOLKIT_BRIDGE_TEST_DELEGATE_MARKER: marker
-    })
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(fs.existsSync(marker), false);
-  assert.equal(currentBranch(fixture.repo), 'feature-work');
-  const state = readJson(path.join(hub, 'state.json'));
-  assert.equal(state.last_repo_update_status, 'skipped');
-  assert.match(state.last_repo_update_error, /dirty/i);
-  const report = readLatestReport(hub);
-  assert.match(result.stdout, /Toolkit local bridge sync complete\./);
-  assert.match(report.text, /Repo: skipped \(configured Toolkit source checkout is dirty\)\./);
-  const repoPattern = fixture.repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  assert.match(report.text, new RegExp(`Action needed: the configured Toolkit source checkout \\(\`${repoPattern}\`\\) has uncommitted changes, so startup updates stay skipped until it is clean: commit or stash them there, or run \`setup toolkit\` to use a dedicated clean \`main\` checkout\\.`));
-  assert.doesNotMatch(report.text, /will retry on the next hook run/);
-  assert.match(report.text, new RegExp(`Configured repo path: \`${fixture.repo.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\``));
-  assert.match(report.text, /repo update status: `skipped`/);
-  assert.match(report.text, /warning\/error: `dirty working tree`/i);
-  assert.match(report.text, /Suggested fix: the configured Toolkit source checkout \(`[^`]+`\) has uncommitted changes, so startup updates stay skipped until it is clean/);
-});
-
-test('hook mode auto-switches a clean repo back to main before update and sync', () => {
-  const fixture = createRepoAutoUpdateFixture();
-  const hub = path.join(fixture.root, 'hub', 'current');
-  const marker = path.join(fixture.root, 'delegate.log');
-  let result = run([
-    '--hub', hub,
-    '--enable-repo-auto-update',
-    '--repo-path', fixture.repo,
-    '--repo-branch', 'main',
-    '--repo-remote', fixture.origin,
-    '--enable-auto-sync',
-    '--enable-auto-sync',
-    '--write'
-  ], { env: isolatedHomeEnv(fixture.root, { PATH: process.env.PATH }) });
-  assert.equal(result.status, 0, result.stderr);
-
-  git(fixture.repo, ['checkout', '-b', 'feature-work']);
-  assert.equal(currentBranch(fixture.repo), 'feature-work');
-
-  result = run(['--hub', hub, '--hook', '--sync-enabled', '--write'], {
-    env: isolatedHomeEnv(fixture.root, {
-      PATH: process.env.PATH,
-      TOOLKIT_BRIDGE_TEST_DELEGATE_MARKER: marker
-    })
-  });
-
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(currentBranch(fixture.repo), 'main');
-  assert.equal(fs.existsSync(marker), true);
-  const state = readJson(path.join(hub, 'state.json'));
-  assert.equal(state.last_repo_update_status, 'up-to-date');
-  assert.equal(state.last_repo_update_error || '', '');
-  const report = readLatestReport(hub);
-  assert.match(result.stdout, /Toolkit local bridge sync complete\./);
-  assert.match(report.text, /## TL;DR/);
-  assert.match(report.text, /Repo: auto-switched to `main`; already up to date\./);
-  assert.match(report.text, /Bridge action: auto-switched clean Toolkit repo from `feature-work` to `main`\./);
-});
-
-test('hook mode rejects a repo whose origin remote does not match configured remote', () => {
-  const fixture = createRepoAutoUpdateFixture();
-  const hub = path.join(fixture.root, 'hub', 'current');
-  const marker = path.join(fixture.root, 'delegate.log');
-  let result = run([
-    '--hub', hub,
-    '--enable-repo-auto-update',
-    '--repo-path', fixture.repo,
-    '--repo-remote', `${fixture.origin}-other`,
-    '--enable-auto-sync',
-    '--enable-auto-sync',
-    '--write'
-  ], { env: isolatedHomeEnv(fixture.root, { PATH: process.env.PATH }) });
-  assert.equal(result.status, 0, result.stderr);
-
-  result = run(['--hub', hub, '--hook', '--sync-enabled', '--write'], {
-    env: isolatedHomeEnv(fixture.root, {
-      PATH: process.env.PATH,
-      TOOLKIT_BRIDGE_TEST_DELEGATE_MARKER: marker
-    })
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(fs.existsSync(marker), false);
-  const state = readJson(path.join(hub, 'state.json'));
-  assert.equal(state.last_repo_update_status, 'skipped');
-  assert.match(state.last_repo_update_error, /remote/i);
-});
-
-test('hook mode performs a fast-forward repo update before delegating sync', () => {
-  const fixture = createRepoAutoUpdateFixture();
-  const hub = path.join(fixture.root, 'hub', 'current');
-  const marker = path.join(fixture.root, 'delegate.log');
-  const updatedCommit = pushRepoToolkitUpdate(fixture, 'fast-forward');
-  let result = run([
-    '--hub', hub,
-    '--enable-repo-auto-update',
-    '--repo-path', fixture.repo,
-    '--repo-remote', fixture.origin,
-    '--enable-auto-sync',
-    '--enable-auto-sync',
-    '--write'
-  ], { env: isolatedHomeEnv(fixture.root, { PATH: process.env.PATH }) });
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(currentCommit(fixture.repo), fixture.initialCommit);
-  const preUpdateState = readJson(path.join(hub, 'state.json'));
-  preUpdateState.bridge_versions_by_source.repo = '9.9.9';
-  preUpdateState.hub_version = '9.9.9';
-  writeJson(path.join(hub, 'state.json'), preUpdateState);
-
-  result = run(['--hub', hub, '--hook', '--sync-enabled', '--write', '--sync-source', 'codex-plugin'], {
-    env: isolatedHomeEnv(fixture.root, {
-      PATH: process.env.PATH,
-      TOOLKIT_BRIDGE_TEST_DELEGATE_MARKER: marker
-    })
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(currentCommit(fixture.repo), updatedCommit);
-
-  const delegateArgs = fs.readFileSync(marker, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
-  assert.equal(delegateArgs.length, 1);
-  assert.deepEqual(delegateArgs[0], [
-    '--sync-enabled',
-    '--write',
-    '--sync-source',
-    'repo',
-    '--hub',
-    hub,
-    '--skip-repo-auto-update',
-    '--suppress-update-report'
-  ]);
-  const state = readJson(path.join(hub, 'state.json'));
-  assert.equal(state.last_repo_update_status, 'updated');
-  assert.equal(state.bridge_versions_by_source.repo, '9.9.9');
-  assert.equal(state.bridge_versions_by_source['codex-plugin'], expectedBridgeVersion);
-  assert.equal(state.hub_version, '9.9.9');
-  assert.equal(state.last_repo_update_from_commit, fixture.initialCommit);
-  assert.equal(state.last_repo_update_to_commit, updatedCommit);
-});
-
-test('repo update failure does not sync targets', () => {
-  const fixture = createRepoAutoUpdateFixture();
-  const hub = path.join(fixture.root, 'hub', 'current');
-  const marker = path.join(fixture.root, 'delegate.log');
-  let result = run([
-    '--hub', hub,
-    '--enable-repo-auto-update',
-    '--repo-path', fixture.repo,
-    '--repo-remote', fixture.origin,
-    '--enable-auto-sync',
-    '--enable-auto-sync',
-    '--write'
-  ], { env: isolatedHomeEnv(fixture.root, { PATH: process.env.PATH }) });
-  assert.equal(result.status, 0, result.stderr);
-
-  writeFile(path.join(fixture.repo, 'LOCAL.txt'), 'local\n');
-  const localCommit = commitAll(fixture.repo, 'local divergence');
-  pushRepoToolkitUpdate(fixture, 'remote-divergence');
-
-  result = run(['--hub', hub, '--hook', '--sync-enabled', '--write'], {
-    env: isolatedHomeEnv(fixture.root, {
-      PATH: process.env.PATH,
-      TOOLKIT_BRIDGE_TEST_DELEGATE_MARKER: marker
-    })
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(currentCommit(fixture.repo), localCommit);
-  assert.equal(fs.existsSync(marker), false);
-  const state = readJson(path.join(hub, 'state.json'));
-  assert.equal(state.last_repo_update_status, 'skipped');
-  assert.match(state.last_repo_update_error, /fast-forward/i);
-});
-
-test('validation failure after update does not sync targets', () => {
-  const fixture = createRepoAutoUpdateFixture();
-  const hub = path.join(fixture.root, 'hub', 'current');
-  const marker = path.join(fixture.root, 'delegate.log');
-  const updatedCommit = pushRepoToolkitUpdate(fixture, 'validation-failure');
-  let result = run([
-    '--hub', hub,
-    '--enable-repo-auto-update',
-    '--repo-path', fixture.repo,
-    '--repo-remote', fixture.origin,
-    '--enable-auto-sync',
-    '--enable-auto-sync',
-    '--write'
-  ], { env: isolatedHomeEnv(fixture.root, { PATH: process.env.PATH }) });
-  assert.equal(result.status, 0, result.stderr);
-
-  result = run(['--hub', hub, '--hook', '--sync-enabled', '--write'], {
-    env: isolatedHomeEnv(fixture.root, {
-      PATH: process.env.PATH,
-      TOOLKIT_BRIDGE_TEST_DELEGATE_MARKER: marker,
-      TOOLKIT_BRIDGE_TEST_VALIDATE_FAIL: '1'
-    })
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(currentCommit(fixture.repo), updatedCommit);
-  assert.equal(fs.existsSync(marker), false);
-  const state = readJson(path.join(hub, 'state.json'));
-  assert.equal(state.last_repo_update_status, 'validation-failed');
-  assert.equal(state.last_repo_update_from_commit, fixture.initialCommit);
-  assert.equal(state.last_repo_update_to_commit, updatedCommit);
-  assert.match(state.last_repo_update_error, /validate-toolkit/i);
-  const report = readLatestReport(hub);
-  assert.match(result.stdout, /Toolkit local bridge sync complete\./);
-  assert.match(report.text, /repo update status: `validation-failed`/);
-  assert.match(report.text, /hook-light validation: `failed/);
-  assert.match(report.text, /- `VERSION\.txt`/);
-});
-
-test('skip repo auto-update guard prevents recursive repo update', () => {
-  const fixture = createRepoAutoUpdateFixture();
-  const hub = path.join(fixture.root, 'hub', 'current');
-  const marker = path.join(fixture.root, 'delegate.log');
-  writeJson(path.join(hub, 'state.json'), {
-    schema_version: 1,
-    architecture_version: 2,
-    hub_version: '2.0.0',
-    auto_sync_enabled: false,
-    repo_auto_update_enabled: true,
-    repo_path: path.join(fixture.root, 'missing-repo'),
-    repo_branch: 'main',
-    repo_remote: fixture.origin,
-    targets: {}
-  });
-
-  const result = run(['--hub', hub, '--hook', '--sync-enabled', '--write', '--skip-repo-auto-update'], {
-    env: { TOOLKIT_BRIDGE_TEST_DELEGATE_MARKER: marker }
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(fs.existsSync(marker), false);
-  assert.equal(readJson(path.join(hub, 'state.json')).last_repo_update_status || '', '');
-});
-
 test('audit output reports repo auto-update state and last status', () => {
   const fixture = createRepoAutoUpdateFixture();
   const hub = path.join(fixture.root, 'hub', 'current');
   let result = run([
     '--hub', hub,
-    '--enable-repo-auto-update',
     '--repo-path', fixture.repo,
     '--repo-branch', 'main',
     '--repo-remote', fixture.origin,
@@ -4023,6 +3236,47 @@ test('each restored hand edit gets its own report, even on the same Toolkit cont
     { id: 'global-rules', status: 'passed', updated: true, run, summary: 'Claude Code (~/.claude/CLAUDE.md): created' }] } });
   assert.equal(invoke(created('2026-10-22T11-00-00-000Z')).reportPath, 'restore-3.md');
   assert.equal(invoke(created('2026-10-22T12-00-00-000Z')).reportPath, 'restore-4.md');
+});
+
+test('an action-required report stays open and is named at every session start until a run clears it', () => {
+  const root = tmpRoot();
+  const base = { repo: { status: 'up-to-date' }, nativePluginCache: {}, installCheck: null };
+  const failing = { ...base, repo: { status: 'validation-failed' } };
+  let state = { update_report_enabled: true, last_update_report_signature: '', last_update_report_cleanup: {}, bridge_versions_by_source: {}, hub_version: '', update_report_retention_days: 7 };
+  const writes = [];
+  const invoke = (context, at) => {
+    const result = maybeWriteUpdateReport({
+      args: { hook: true, repoUpdateNow: false, openUpdateReport: false, suppressUpdateReport: false, syncSource: 'repo' },
+      hubPath: 'unused', state, checksum: 'fixture', context: { ...context, timestamp: at },
+      writeReport(markdown) { const file = path.join(root, `toolkit-update-2026111${writes.length}-010101.md`); writes.push(markdown); fs.writeFileSync(file, markdown); return file; },
+      openReport() { return { ok: true }; },
+    });
+    state = result.state;
+    return result;
+  };
+  const first = invoke(failing, '2026-11-14T01:00:00.000Z');
+  assert.equal(writes.length, 1);
+  assert.deepEqual({ cause: first.actionRequired.cause, sessions: first.actionRequired.sessions, since: first.actionRequired.since },
+    { cause: 'check hook-light validation', sessions: 1, since: '2026-11-14T01:00:00.000Z' });
+  const second = invoke(failing, '2026-11-14T02:00:00.000Z');
+  assert.equal(writes.length, 1, 'the same result writes no second report');
+  assert.equal(second.reportPath, '');
+  assert.equal(second.stateChanged, true, 'the count is saved');
+  assert.equal(second.actionRequired.sessions, 2);
+  const lines = [];
+  const log = console.log;
+  console.log = (line) => lines.push(line);
+  try { printUpdateReportLine({ hook: true }, second); } finally { console.log = log; }
+  assert.deepEqual(lines, ['Toolkit: action needed (2 session starts in a row since 2026-11-14): check hook-light validation. Update report: toolkit-update-20261110-010101.md in the Toolkit update-report folder. Tell the owner before other work.']);
+
+  const cleanup = cleanupUpdateReports({ reportDir: root, expectedDir: root, retentionDays: 1, nowMs: Date.now() + 30 * 24 * 60 * 60 * 1000, keepPaths: [state.open_action_report.path] });
+  assert.equal(cleanup.deleted_count, 0, 'cleanup keeps the open action-required report');
+  assert.ok(fs.existsSync(state.open_action_report.path));
+
+  const cleared = invoke(base, '2026-11-14T03:00:00.000Z');
+  assert.equal(cleared.stateChanged, true);
+  assert.equal(cleared.actionRequired, undefined);
+  assert.equal(state.open_action_report, null, 'a run that needs no action clears it');
 });
 
 test('update report cleanup deletes only old Toolkit-managed reports inside the report root', () => {
@@ -4225,22 +3479,46 @@ test('native plugin manifests and hooks are valid and policy-light', () => {
   assert.doesNotMatch(claudeCommand, /CODEX_PLUGIN_ROOT|CODEX_PLUGIN_DATA/);
   assert.match(claudeCommand, /--sync-enabled/);
   assert.match(claudeCommand, /--sync-source claude-plugin/);
-  assert.deepEqual(Object.keys(codexHooks.hooks).sort(), ['PreToolUse', 'SessionStart']);
-  // The Codex helper guard is the only PreToolUse entry; it guards spawn_agent, its Agent alias and the
+  assert.deepEqual(Object.keys(codexHooks.hooks).sort(), ['PostToolUse', 'PreToolUse', 'SessionStart', 'Stop', 'UserPromptSubmit']);
+  // The Codex helper guard is the first PreToolUse entry; it guards spawn_agent, its Agent alias and the
   // flattened namespaced MultiAgentV2 spawn names such as collaborationspawn_agent, and checks shell
-  // commands (Bash) for AI attribution in commits and pull requests.
-  assert.deepEqual(codexHooks.hooks.PreToolUse.map(entry => entry.matcher), ['^(?:Agent|[A-Za-z0-9_-]*spawn_agent|Bash)$']);
-  assert.match(codexHooks.hooks.PreToolUse[0].hooks[0].command, /toolkit-codex-helper-hook.cjs/);
-  assert.deepEqual(Object.keys(claudeHooks.hooks).sort(), ['PreToolUse', 'SessionStart']);
+  // commands (Bash) for AI attribution in commits and pull requests. The second entry and the
+  // UserPromptSubmit entry run the same script for the governance hold (#542).
+  assert.deepEqual(codexHooks.hooks.PreToolUse.map(entry => entry.matcher), ['^(?:Agent|[A-Za-z0-9_-]*spawn_agent|Bash|exec_command|shell|local_shell|PowerShell)$', '^(?:apply_patch|Edit|Write|mcp__.*)$']);
+  for (const entry of [...codexHooks.hooks.PreToolUse, ...codexHooks.hooks.UserPromptSubmit]) assert.match(entry.hooks[0].command, /toolkit-codex-helper-hook.cjs/);
+  assert.deepEqual(Object.keys(claudeHooks.hooks).sort(), ['PostToolUse', 'PreToolUse', 'SessionStart', 'Stop', 'UserPromptSubmit']);
   const claudeAgentHook = claudeHooks.hooks.PreToolUse[0];
   assert.equal(claudeAgentHook.matcher, 'Agent|Task');
   assert.match(claudeAgentHook.hooks[0].command, /\$\{CLAUDE_PLUGIN_ROOT\}\/repo\/scripts\/toolkit-claude-agent-hook\.cjs/);
-  assert.deepEqual(claudeHooks.hooks.PreToolUse.map(entry => entry.matcher), ['Agent|Task', 'Bash|PowerShell']);
+  assert.deepEqual(claudeHooks.hooks.PreToolUse.map(entry => entry.matcher), ['Agent|Task', 'Bash|PowerShell|Monitor|mcp__terminal__run_in_terminal', '^(?:Bash|PowerShell|Monitor|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|TaskStop|EnterWorktree|CronCreate|CronDelete|RemoteTrigger|ScheduleWakeup|SendMessage|Workflow|mcp__.*)$', '^(?!(?:Bash|PowerShell|Monitor|Edit|Write|MultiEdit|NotebookEdit|Agent|Task|TaskStop|EnterWorktree|CronCreate|CronDelete|RemoteTrigger|ScheduleWakeup|SendMessage|Workflow|mcp__.*)$)', '^mcp__ccd_session__start_session$', '^(?:Read|Write|Edit|MultiEdit|NotebookEdit|NotebookRead|Grep|Glob|LS|Bash|PowerShell|Monitor)$']);
+  // The gate launch check runs on the desktop app's start_session only, and fails open.
+  assert.deepEqual(claudeHooks.hooks.PreToolUse[4].hooks, [{ type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-claude-gate-launch-hook.cjs" --event PreToolUse', timeout: 10 }]);
   assert.match(claudeHooks.hooks.PreToolUse[1].hooks[0].command, /toolkit-claude-attribution-hook\.cjs/);
+  // The env edit guard, Claude Code only, last (toolkit-claude-env-edit-hook.test.cjs checks what it refuses).
+  assert.match(claudeHooks.hooks.PreToolUse[5].hooks[0].command, /toolkit-claude-env-edit-hook\.cjs/);
+  // The governance hook in two entries: state-changing tools (held if the hook cannot start) and the rest.
+  for (const index of [2, 3]) assert.match(claudeHooks.hooks.PreToolUse[index].hooks[0].command, /toolkit-governance-hook\.cjs" --event PreToolUse$/);
+  assert.deepEqual([claudeHooks.hooks.PreToolUse[2].hooks[0].onFailure, claudeHooks.hooks.PreToolUse[3].hooks[0].onFailure], ['block', undefined]);
+  assert.match(claudeHooks.hooks.UserPromptSubmit[0].hooks[0].command, /toolkit-governance-hook\.cjs" --event UserPromptSubmit$/);
   assert.equal(codexHooks.hooks.SessionEnd, undefined);
   assert.equal(claudeHooks.hooks.SessionEnd, undefined);
-  assert.equal(codexHooks.hooks.Stop, undefined);
-  assert.equal(claudeHooks.hooks.Stop, undefined);
+  // The turn-end hooks: the programme checkpoint (30-second timeout, no matcher) on both hosts, then on
+  // Claude Code only the owed check, which may stop a controller's turn.
+  const checkpointStop = root => ({ type: 'command', command: `node "\${${root}}/repo/scripts/toolkit-programme-checkpoint-hook.cjs"`, timeout: 30 });
+  assert.deepEqual(codexHooks.hooks.Stop, [{ hooks: [checkpointStop('PLUGIN_ROOT')] }]);
+  assert.deepEqual(claudeHooks.hooks.Stop, [{ hooks: [checkpointStop('CLAUDE_PLUGIN_ROOT'),
+    { type: 'command', command: 'node "${CLAUDE_PLUGIN_ROOT}/repo/scripts/toolkit-owed-check-hook.cjs"', timeout: 30 }] }]);
+  // The after-tool checkpoint hook runs the same script, only to mark a GitHub write for the turn-end
+  // programme refresh. Claude Code also reads the answer tapped on the governance card after the tool runs.
+  for (const [hooks, root, matcher] of [[codexHooks, 'PLUGIN_ROOT', '^(?:Bash|exec_command|shell|local_shell|PowerShell|mcp__.*[Gg][Ii][Tt][Hh][Uu][Bb].*)$'], [claudeHooks, 'CLAUDE_PLUGIN_ROOT', '^(?:Bash|PowerShell|mcp__.*[Gg][Ii][Tt][Hh][Uu][Bb].*)$']]) {
+    const checkpoint = { matcher, hooks: [{ type: 'command', command: `node "\${${root}}/repo/scripts/toolkit-programme-checkpoint-hook.cjs"`, timeout: 10 }] };
+    const card = { matcher: '^AskUserQuestion$', hooks: [{ type: 'command', command: `node "\${${root}}/repo/scripts/toolkit-governance-hook.cjs" --event PostToolUse`, timeout: 10 }] };
+    // Claude Code also checks what GitHub sent back for the cloud route's "Generated by Claude Code" footer.
+    const footer = { matcher, hooks: [{ type: 'command', command: `node "\${${root}}/repo/scripts/toolkit-github-footer-hook.cjs"`, timeout: 10 }] };
+    // Claude Code also prints the effort and record steps after a gate start (toolkit-claude-gate-launch-hook.cjs).
+    const launch = { matcher: '^mcp__ccd_session__start_session$', hooks: [{ type: 'command', command: `node "\${${root}}/repo/scripts/toolkit-claude-gate-launch-hook.cjs" --event PostToolUse`, timeout: 10 }] };
+    assert.deepEqual(hooks.hooks.PostToolUse, hooks === claudeHooks ? [card, checkpoint, footer, launch] : [checkpoint]);
+  }
   assert.doesNotMatch(`${codexCommand}\n${claudeCommand}`, /--enable-target|--force-downgrade/);
   assert.doesNotMatch(`${codexCommand}\n${claudeCommand}`, /\.sh(?:$|[\s"'])/i);
   assert.doesNotMatch(`${codexCommand}\n${claudeCommand}`, /(?:^|\s)(?:bash|bash\.exe)(?:\s|$)|[A-Z]:\\WINDOWS\\system32\\bash\.exe/i);
@@ -4255,10 +3533,11 @@ test('toolkit setup skill documents the end-to-end English setup journey', () =>
   for (const relPath of paths) {
     const text = fs.readFileSync(path.join(repoRoot, relPath), 'utf8');
     assert.match(text, /setup toolkit/i, relPath);
-    assert.match(text, /node "\$env:USERPROFILE\\\.ai-agent-toolkit\\source\\ai-agent-toolkit\\repo\\scripts\\setup-toolkit\.cjs"/, relPath);
+    assert.match(text, /Resolve the home folder yourself and run the managed script by its full path, in forward slashes inside double quotes/, relPath);
+    assert.match(text, /```text\r?\nnode "<home folder>\/\.ai-agent-toolkit\/source\/ai-agent-toolkit\/repo\/scripts\/setup-toolkit\.cjs" --execute --profile auto-main\r?\n```/, relPath);
     assert.doesNotMatch(text, /"%USERPROFILE%/, relPath);
     assert.doesNotMatch(text, /\$HOME\/\.ai-agent-toolkit/, relPath);
-    assert.match(text, /active repo command is bootstrap\/fallback only|active `repo\/scripts\/setup-toolkit\.cjs --execute --profile auto-main` as bootstrap\/fallback only|active repo only as bootstrap\/fallback/i, relPath);
+    assert.match(text, /active repo command is bootstrap\/fallback only/, relPath);
     assert.match(text, /append `--host claude-code`|with `--host claude-code`/i, relPath);
     assert.match(text, /Do not run an active stale verifier after managed setup|Verification after managed setup must use the managed checkout verifier/i, relPath);
     assert.match(text, /active worktree path and commit|active worktree path\/commit/i, relPath);
@@ -4266,7 +3545,7 @@ test('toolkit setup skill documents the end-to-end English setup journey', () =>
     assert.match(text, /dedicated clean `main` checkout as the single update source/, relPath);
     assert.match(text, /%USERPROFILE%\\\.ai-agent-toolkit\\source\\ai-agent-toolkit/, relPath);
     assert.doesNotMatch(text, /~\/\.ai-agent-toolkit\/source\/ai-agent-toolkit/, relPath);
-    assert.match(text, /separate from the active Codex or Claude Code worktree, plugin caches, `\.tmp` directories, and temporary marketplace checkouts/i, relPath);
+    assert.match(text, /separate from the active coding session's worktree, plugin caches, `\.tmp` directories, and temporary marketplace checkouts/i, relPath);
     assert.match(text, /complete compact bank|semantic wizard model/i, relPath);
     assert.match(text, /report auto-open is not an ordinary question|failure-only behavior/i, relPath);
     assert.match(text, /Omit host-specific rows when they have no practical effect/i, relPath);
@@ -4276,11 +3555,11 @@ test('toolkit setup skill documents the end-to-end English setup journey', () =>
     assert.ok(setupValidationBlock, relPath);
     assert.match(setupValidationBlock[1], /node --test repo\/tests\/toolkit-local-bridge-hook-light\.test\.cjs/, relPath);
     assert.doesNotMatch(setupValidationBlock[1], /node --test repo\/tests\/toolkit-local-bridge\.test\.cjs/, relPath);
-    assert.match(text, /Run `node --test repo\/tests\/toolkit-local-bridge\.test\.cjs` when the change affects bridge behavior/i, relPath);
+    assert.match(text, /Run `node --test repo\/tests\/toolkit-local-bridge\.test\.cjs repo\/tests\/toolkit-local-bridge-codex\.test\.cjs repo\/tests\/toolkit-local-bridge-claude\.test\.cjs repo\/tests\/toolkit-local-bridge-repo-update\.test\.cjs repo\/tests\/toolkit-local-bridge-hook-update\.test\.cjs` when the change affects bridge behavior/i, relPath);
     assert.match(text, /Codex native plugin/i, relPath);
     assert.match(text, /setup-codex-toolkit-plugin\.cjs/, relPath);
     assert.match(text, /\.claude-plugin\/plugin\.json/, relPath);
-    assert.match(text, /\$env:USERPROFILE\\\.codex\\plugins\\\.plugin-appserver\\codex\.exe/, relPath);
+    assert.match(text, /--codex-cli "<home folder>\/\.codex\/plugins\/\.plugin-appserver\/codex\.exe"` as a full path in forward slashes inside double quotes/, relPath);
     assert.match(text, /Do not use Codex to update Claude Code or Claude Code to update Codex/i, relPath);
     assert.match(text, /repo-backed auto-update/i, relPath);
     assert.match(text, /OpenCode is not a Toolkit target/i, relPath);
@@ -4295,7 +3574,7 @@ test('toolkit setup skill documents the end-to-end English setup journey', () =>
     assert.match(text, /Toolkit-managed update reports\/logs older than 7 days/i, relPath);
     assert.match(text, /Setup copies the official `n8n-io\/skills` folders as plain skills, so the `n8n-skills@n8n-io` plugin is not needed/i, relPath);
     assert.match(text, /pre-approval Claude(?: Code)? setup and plan discovery (?:start|launch) no Claude session/i, relPath);
-    assert.match(text, /The visible choices are `Toolkit repos: main session \+ Toolkit G0\/G1 helpers only\. Elsewhere: one layer of subagents\.`, `Broader native behaviour`, and `Keep current`/, relPath);
+    assert.match(text, /The visible choices are `Toolkit repos: main session \+ Toolkit planning and build helpers only\. Elsewhere: one layer of subagents\.`, `Broader native behaviour`, and `Keep current`/, relPath);
     assert.match(text, /`toolkit-direct`\) worker and checker topology is retired/, relPath);
     assert.match(text, /setup runs no worker or checker launch probes/i, relPath);
     assert.match(text, /restart-pending, stale, or failed verification leaves the safe root-only policy/i, relPath);
@@ -4323,26 +3602,6 @@ test('bridge docs document cache-first setup and release branch auto-update boun
   assert.match(text, /fully resolved on a machine only after the Codex cache and the managed checkout both have the fixed bridge/i);
   assert.match(text, /Codex: run `setup toolkit` in Codex/i);
   assert.match(text, /Claude Code: run `setup toolkit --host claude-code`/i);
-});
-
-test('Toolkit exposes a local Codex marketplace wrapper for supported plugin install', () => {
-  const marketplace = readJson(path.join(repoRoot, '.agents', 'plugins', 'marketplace.json'));
-  assert.equal(marketplace.name, 'ai-agent-toolkit-local');
-  assert.equal(marketplace.interface.displayName, 'AI Agent Toolkit local');
-  assert.equal(Array.isArray(marketplace.plugins), true);
-  assert.equal(marketplace.plugins.length, 1);
-  assert.deepEqual(marketplace.plugins[0], {
-    name: 'ai-agent-toolkit',
-    source: {
-      source: 'local',
-      path: '.'
-    },
-    policy: {
-      installation: 'AVAILABLE',
-      authentication: 'ON_USE'
-    },
-    category: 'Developer Tools'
-  });
 });
 
 test('bridge surfaces avoid private plugin caches, package installs, and command-per-bridge skills', () => {
@@ -4421,4 +3680,25 @@ test('the removed rule-refresh PR merge choice is gone: its flags are rejected a
   assert.equal('refresh_pr_auto_merge_enabled' in JSON.parse(audit.stdout), false);
   assert.equal(run(['--hub', hub, '--write', '--enable-update-reports'], { env }).status, 0);
   assert.equal('refresh_pr_auto_merge_enabled' in readJson(statePath), false);
+});
+
+test('a bridge hook that keeps stopping on an error counts the session starts and says to tell the owner', () => {
+  const root = tmpRoot();
+  const argv = ['--hook', '--hub', path.join(root, 'hub', 'current')];
+  assert.equal(hookSkipLine('boom', recordHookSkip(argv, '2026-11-14T01:00:00.000Z')), 'Toolkit local bridge hook skipped: boom');
+  const second = recordHookSkip(argv, '2026-11-15T01:00:00.000Z');
+  assert.deepEqual(second, { count: 2, since: '2026-11-14T01:00:00.000Z' });
+  assert.equal(hookSkipLine('boom', second), 'Toolkit local bridge hook skipped: boom (2 session starts in a row since 2026-11-14; tell the owner before other work)');
+  assert.ok(fs.existsSync(path.join(root, 'hub', 'hook-skips.json')), 'the count sits beside the hub snapshot directory');
+  clearHookSkips(argv);
+  assert.equal(fs.existsSync(path.join(root, 'hub', 'hook-skips.json')), false, 'a completed hook run clears it');
+  assert.deepEqual(recordHookSkip(argv, '2026-11-16T01:00:00.000Z'), { count: 1, since: '2026-11-16T01:00:00.000Z' });
+});
+
+test('an update report names only the triggering app\'s plugin version', () => {
+  const state = { bridge_versions_by_source: { 'codex-plugin': '3.1.0', 'claude-plugin': '3.2.0', repo: '3.3.0' } };
+  assert.deepEqual(pluginVersionRow('claude-plugin', state), ['- Recorded Claude plugin version: `3.2.0`']);
+  assert.deepEqual(pluginVersionRow('codex-plugin', state), ['- Recorded Codex plugin version: `3.1.0`']);
+  assert.deepEqual(pluginVersionRow('repo', state), [], 'a repo run names neither app');
+  assert.deepEqual(pluginVersionRow('claude-plugin', { bridge_versions_by_source: {} }), ['- Recorded Claude plugin version: `not recorded`']);
 });

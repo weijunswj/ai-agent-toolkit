@@ -1,11 +1,14 @@
 'use strict';
 
 require('./toolkit-test-temp-guard.cjs');
+// The config load check must ask a fixture, never a real Codex on this machine's PATH.
+require('./support/fake-codex-config-reader.cjs').useFakeConfigReader();
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+require('./support/fake-codex-isolation-guard.cjs').configReaderIsolationGuards(test);
 const block = require('../scripts/toolkit-managed-block.cjs');
 const { GlobalRules, globalRulesBlock, harnessFile, describeResult, BLOCK_NAME } = require('../scripts/toolkit-global-rules.cjs');
 
@@ -30,6 +33,20 @@ test('the marker format carries the version and a body digest, and detects hand 
   assert.equal(block.blockState({ ...found, body: 'line one\nedited' }, expected), 'tampered');
   assert.equal(block.blockState({ ...found, version: '9.9.8' }, expected), 'stale');
   assert.equal(block.blockState({ ...found, format: 1, version: null, digest: null }, expected), 'stale');
+  // A reader that applies a block only for its text (the Projects block) counts a marker version alone as current;
+  // a hand edit, an old format, another body or another source still is not.
+  const anyVersion = { anyVersion: true };
+  assert.equal(block.blockState({ ...found, version: '9.9.8' }, expected, anyVersion), 'current');
+  assert.equal(block.blockState({ ...found, body: 'line one\nedited' }, expected, anyVersion), 'tampered');
+  assert.equal(block.blockState({ ...found, format: 1, version: null, digest: null }, expected, anyVersion), 'stale');
+  assert.equal(block.blockState({ ...found, version: '9.9.8' }, { ...expected, body: 'line one\nline three' }, anyVersion), 'stale');
+  assert.equal(block.blockState({ ...found, version: '9.9.8' }, { ...expected, source: 'other.md' }, anyVersion), 'stale');
+  assert.equal(block.sameText(found, expected), true);
+  assert.equal(block.sameText({ ...found, version: '1.0.0', digest: '000000000000' }, expected), true, 'marker fields are not text');
+  assert.equal(block.sameText({ ...found, body: 'line one\r\nline two\r\n\r\n' }, expected), true, 'line endings and trailing blank lines');
+  assert.equal(block.sameText({ ...found, body: 'line one' }, expected), false);
+  assert.equal(block.sameText({ ...found, name: 'OTHER' }, expected), false);
+  assert.equal(block.sameText(undefined, expected), false);
   assert.deepEqual(block.findBlocks('<!-- AI-AGENT-TOOLKIT:a:BEGIN X v2 toolkit=1.0.0 sha256=000000000000 -->\nno end\n').errors, ['BEGIN X without END']);
   assert.equal(block.findBlocks('<!-- AI-AGENT-TOOLKIT:a:END X -->\n').errors.length, 1);
 });
@@ -371,8 +388,13 @@ test('config-dir overrides and Antigravity opt-in pick the files', () => {
   assert.equal(harnessFile('codex', env), path.join(h.root, 'codex-home', 'AGENTS.md'));
   assert.deepEqual(GlobalRules.setupHarnesses({ environment: env }), ['claude-code', 'codex']);
   assert.deepEqual(GlobalRules.setupHarnesses({ environment: env, antigravity: true }), ['claude-code', 'codex', 'antigravity']);
+  assert.deepEqual(GlobalRules.setupHarnesses({ environment: env, host: 'claude-code' }), ['claude-code'], 'setup in Claude Code manages only Claude Code');
+  assert.deepEqual(GlobalRules.setupHarnesses({ environment: env, host: 'codex' }), ['codex'], 'setup in Codex manages only Codex');
+  assert.deepEqual(GlobalRules.setupHarnesses({ environment: env, host: 'codex', antigravity: true }), ['codex', 'antigravity']);
+  assert.throws(() => GlobalRules.setupHarnesses({ environment: env, host: 'cursor' }), /Unknown host/);
   new GlobalRules({ environment: env, toolkitRoot: ROOT, harnesses: ['antigravity'] }).refresh();
   assert.deepEqual(GlobalRules.setupHarnesses({ environment: env }), ['claude-code', 'codex', 'antigravity'], 'a file carrying the block stays managed');
+  assert.deepEqual(GlobalRules.setupHarnesses({ environment: env, host: 'claude-code' }), ['claude-code', 'antigravity'], 'Antigravity stays managed alongside the active app');
   assert.throws(() => harnessFile('cursor', env), /Unknown harness/);
 });
 
@@ -412,4 +434,22 @@ test('a Toolkit marker that replaced a value without recording the line is held,
   assert.equal(rules(h, { harnesses: ['codex'] }).check().doc_limit.state, 'broken');
   assert.equal(rules(h, { harnesses: ['codex'] }).remove().doc_limit.action, 'held');
   assert.equal(read(config), text);
+});
+
+test('the Codex size line counts the working repository\'s own AGENTS.md, and 0 B when it has none', () => {
+  const h = home();
+  const repo = path.join(h.root, 'work', 'project');
+  fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+  fs.mkdirSync(path.join(repo, 'src'));
+  const check = workingFolder => rules(h, { harnesses: ['codex'], workingFolder, codexDocLimit: 'report' }).check().codex_budget;
+  // No AGENTS.md in the repository: never the Toolkit checkout's file in its place.
+  const none = check(path.join(repo, 'src'));
+  assert.equal(none.repo, 0);
+  assert.equal(none.repo_display, '~/work/project/AGENTS.md');
+  fs.writeFileSync(path.join(repo, 'AGENTS.md'), 'x'.repeat(1234));
+  assert.equal(check(path.join(repo, 'src')).repo, 1234);
+  // A folder outside any git repository counts its own AGENTS.md.
+  const plain = path.join(h.root, 'plain');
+  fs.mkdirSync(plain);
+  assert.equal(check(plain).repo_display, '~/plain/AGENTS.md');
 });

@@ -15,15 +15,19 @@ test('agent onboarding path exposes repo purpose and major navigation roots', ()
   const readme = readText('README.md');
   const agents = readText('AGENTS.md');
 
-  // The README is a short front page: supported OS, what it is, install, update, remove, skills, where the docs live.
+  // The README is a short front page: what it is, supported OS, install, update, remove, skills, where the docs live.
   const headings = [...readme.matchAll(/^## (.+)$/gm)].map((match) => match[1]);
   assert.deepEqual(headings.slice(0, 6), ['Install', 'Update', 'Remove', 'Skills', 'Where the docs live', 'Appendix: Source-of-Truth Contract']);
-  assert.equal(readme.split('\n')[2], '**Supported OS:** Windows 10 and 11. macOS and Linux computers are not supported. (Linux is still used for CI, cloud agent sessions and the remote servers some skills manage.)');
+  assert.match(readme.split('\n')[2], /^Skills and working rules for AI coding agents\. /);
+  assert.equal(readme.split('\n')[4], '**Supported OS:** Windows 10 and 11. macOS and Linux computers are not supported. (Linux is still used for CI, cloud agent sessions and the remote servers some skills manage.)');
   assert.match(readme, /Open the folder in Codex or Claude Code and say `setup toolkit`/);
   assert.match(readme, /say `refresh toolkit`/);
-  assert.match(readme, /`claude plugin uninstall ai-agent-toolkit@ai-agent-toolkit-local`/);
-  assert.match(readme, /`codex plugin remove ai-agent-toolkit@ai-agent-toolkit-local`/);
-  assert.match(readme, /toolkit-global-rules\.cjs" --remove/);
+  // Removal is one command; the README lists only what is left to the person and what stays on purpose.
+  const remove = readme.slice(readme.indexOf('## Remove'), readme.indexOf('## Skills'));
+  assert.match(remove, /Say `remove toolkit` in Claude Code or Codex/);
+  assert.match(remove, /\(repo\/docs\/TOOLKIT-LOCAL-BRIDGE\.md#remove-toolkit-from-this-computer\)/);
+  assert.match(remove, /\*\*Left for you:\*\*[^\n]*say `remove toolkit` again/);
+  assert.doesNotMatch(remove, /node "|--remove|--disable-auto-sync|%USERPROFILE%/);
   assert.match(readme, /\[Skill Safety Matrix\]\(repo\/docs\/SKILL-SAFETY-MATRIX\.md\)/);
   assert.match(readme, /\[How To Use\]\(repo\/docs\/HOW-TO-USE\.md#install-toolkit-skills\)/);
   assert.match(readme, /Maintainers start with \[AGENTS\.md\]\(AGENTS\.md\)/);
@@ -34,7 +38,10 @@ test('agent onboarding path exposes repo purpose and major navigation roots', ()
   assert.match(agents, /This repository is the canonical AI Agent Toolkit, and this file applies to it only: never copy it into another repository\./);
   assert.match(agents, /Keep this file short: it loads in every session here/);
   assert.match(agents, /add nothing merely for completeness/);
-  assert.match(agents, /Portable installs use \[`skills\/repository-agent-rules\/repo-local\/AGENTS\.managed\.template\.md`\]/);
+  // Nothing installs a copy of the governed rules any more: the installed Toolkit delivers them, here too.
+  assert.match(agents, /Governed repositories, this one included, get the Toolkit-governed rules from the installed Toolkit at session start, never from a copy in `AGENTS\.md`\./);
+  assert.doesNotMatch(agents, /Portable installs use|AGENTS\.managed\.template\.md/);
+  assert.match(agents, /Evidence custody follows the Toolkit-governed rules\./);
   assert.match(agents, /Setup or refresh: follow \[For AI Agents\]\(repo\/docs\/FOR_AI_AGENTS\.md\); run the managed checkout's setup script when it exists/);
 });
 
@@ -48,14 +55,16 @@ test('agent onboarding path keeps source-of-truth and validation anchors visible
   assert.match(contract, /`repo\/contracts\/\*\*` holds the machine contracts \(schemas, policies, fixtures, templates, agent-rule sources\)/);
   assert.match(contract, /`repo\/source-watch\/provenance\/\*\*\/SOURCE-LOCK\.json` holds only active third-party pins/);
   assert.match(contract, /One direct canonical tree: new skills go under `skills\/\*\*` after Skill Creation Center review, everything else under `repo\/\*\*`\./);
-  assert.match(contract, /`skills\/\*\*` is the canonical copyable product surface/);
+  assert.match(contract, /`skills\/\*\*` is the canonical product surface/);
+  assert.match(contract, /Toolkit's own skills ship in the plugin and are not for copying/);
+  assert.doesNotMatch(contract, /canonical copyable product surface/);
 
   assert.match(sourceOfTruth, /Direct canonical content lives in `skills\/\*\*` and `repo\/\*\*`; there is no second project or publisher tree\./);
   assert.match(sourceOfTruth, /Active third-party provenance under `repo\/source-watch\/provenance\/\*\*`\./);
   assert.match(readText('repo/docs/FOR_AI_AGENTS.md'), /Persistent status, report, implementation plan, handoff, operations, setup, CI\/CD, deployment, safety, and troubleshooting notes belong under an existing `docs\/` path/);
   assert.match(readText('repo/docs/FOR_AI_AGENTS.md'), /read the relevant docs and treat them as active context/i);
   assert.match(readText('repo/docs/FOR_AI_AGENTS.md'), /run the host-aware orchestrator from the managed checkout when that checkout exists/);
-  assert.match(readText('repo/docs/FOR_AI_AGENTS.md'), /\$env:USERPROFILE\\\.ai-agent-toolkit\\source\\ai-agent-toolkit\\repo\\scripts\\setup-toolkit\.cjs/);
+  assert.match(readText('repo/docs/FOR_AI_AGENTS.md'), /Run the managed script by its resolved full path: `node "<home folder>\/\.ai-agent-toolkit\/source\/ai-agent-toolkit\/repo\/scripts\/setup-toolkit\.cjs" --execute --profile auto-main`/);
   assert.doesNotMatch(readText('repo/docs/FOR_AI_AGENTS.md'), /POSIX|\$HOME\/\.ai-agent-toolkit/);
   assert.match(readText('repo/docs/FOR_AI_AGENTS.md'), /Use `node repo\/scripts\/setup-toolkit\.cjs --execute --profile auto-main` from the active repo only as bootstrap\/fallback/);
   assert.match(readText('repo/docs/FOR_AI_AGENTS.md'), /Verification after managed setup must use the managed checkout verifier/);

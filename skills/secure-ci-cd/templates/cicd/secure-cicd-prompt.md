@@ -15,8 +15,8 @@ Verify the following:
 7. You can inspect the current branch and git status.
 8. You can identify whether there are uncommitted changes.
 9. You can inspect existing GitHub Actions workflows, if any.
-10. You can prepare commits, but before committing you must pause, show the exact files, explain the risk, and ask for my approval.
-11. Before pushing, you must pause, name the branch and remote, explain what will happen, and ask for my approval.
+10. You can commit, push to a non-default branch and open or update its pull request without asking, since those steps are reversible; before any direct push to the default branch or force-push you must pause, name the branch and remote, explain the risk, and ask for my approval.
+11. Before merging, you must pause, name the pull request, explain what will happen, and ask for my approval; where a merge guard is known to run, its own question is that ask.
 12. Before deploying, you must pause, name the environment and deployment target, explain the risk, and ask for my approval.
 13. Before deleting files, rewriting history, rotating secrets, or performing destructive actions, you must pause, name the exact target/action, explain the risk, and ask for explicit approval.
 14. You must not expose, print, or commit secrets.
@@ -88,6 +88,7 @@ Default pipeline standard:
 - Prefer short-lived credentials or OIDC over long-lived cloud secrets when the target supports it.
 - Never hardcode credentials.
 - Never print secrets.
+- Design for delivery speed without dropping a gate: follow `ci-speed.md` beside this prompt (light runs for title and body edits, concurrency that cancels only stale runs, few enough jobs for the account's concurrent job cap, required checks that always report).
 
 Phase 1: Inspect the repository.
 
@@ -177,6 +178,7 @@ Add a security job that runs before build/test/deploy.
 
 Minimum security checks:
 - Secret scanning using a suitable scanner, preferably Gitleaks by default.
+- Personal-data scanning (email addresses, phone numbers, WhatsApp links) on every commit, commit message and pull request title and body, with this skill's guard (`scripts/install-personal-data-guard.cjs --workflow`) unless the owner declines; see `scripts/personal-data-guard.cjs explain`.
 - Dependency review where supported.
 - Static analysis or CodeQL where supported by the project language.
 - Docker image scanning if Docker is used.
@@ -270,7 +272,7 @@ CI workflow requirements:
 - Run security checks first.
 - Run lint if available.
 - Run tests if available.
-- Shard tests by default once the suite takes more than a few minutes: one manifest names the shards per operating system plus one `rest` shard that takes every unnamed test file, a matrix runs each shard with `fail-fast: false` and a timeout, and one final job `needs` every shard, runs with `if: ${{ always() }}`, and fails unless every shard succeeded and the shard summaries cover every discovered test file exactly once. Make that final job the required check, and add a drift-guard test that pins the test steps. On Windows, give each run its own long-form scratch temp folder under the runner's temp folder, removed when the run finishes, also on failure; save any report you need outside it first. Follow the repo's `docs/agent-playbooks/fast-tests-and-sharding.md` when it exists.
+- Shard tests by default once the suite takes more than a few minutes: one manifest names the shards per operating system plus one `rest` shard that takes every unnamed test file, a matrix runs each shard with `fail-fast: false` and a timeout, and one final job `needs` every shard, runs with `if: ${{ !cancelled() }}` (it still runs when a shard failed, and a cancelled run reports cancelled rather than a false failure), and fails unless every shard succeeded and the shard summaries cover every discovered test file exactly once. Make that final job the required check, and add a drift-guard test that pins the test steps. A run started only by a pull request title or body edit may skip the shards and reuse an earlier run's shard results, but only when that run tested the same merge commit (each shard summary records the commit it tested, and the final job checks it again); the checks that read the title and body always run, and any doubt runs everything. On Windows, give each run its own long-form scratch temp folder under the runner's temp folder, removed when the run finishes, also on failure; save any report you need outside it first. Follow the repository's own test-sharding guide when it has one.
 - Run build if available.
 - Fail safely if important commands fail.
 - Skip gracefully only when a command/tool truly does not exist.
@@ -283,7 +285,7 @@ Phase 5.5: Add privacy-safe deployment and AI-module observability baseline.
 Before enabling deployment, background AI enrichment, scheduled jobs, provider integrations, or notification delivery, document a privacy-safe observability baseline in `docs/ci-cd/CURRENT_CICD_STATUS.md` or the repo's existing operations/status document.
 
 Minimum deployment observability:
-- A daily PASS/WARN/FAIL rollup for CI health, deployment readiness, dependency/security checks, recent failed jobs, and pending manual approvals.
+- A daily PASS/WARN/FAIL rollup for CI health, deployment readiness, dependency/security checks, recent failed jobs, and pending manual approvals. The owner reads it in the alert channel the setup chose and acts the same day on a FAIL, or on a WARN three days running.
 - Metadata-only event allowlist for deployment events, health checks, smoke tests, rollback readiness, and alert decisions.
 - Owner-visible WARN/FAIL criteria that require human review before production deployment, provider changes, notification tests, or auto-retry behavior.
 - No provider calls, notification tests, production mutations, or auto-remediation from observability code unless I explicitly approve the exact target operation in the current turn.
@@ -293,7 +295,7 @@ Minimum AI-module observability when the app uses AI features:
 - A failure taxonomy such as blocked input, provider unavailable, timeout, rate limit, malformed output, validation failed, stale write skipped, and user approval required.
 - Safe output-shape diagnostics only; do not log raw prompts, uploads, model responses, customer content, secrets, auth headers, cookies, private connector data, payment data, or private files.
 - AI background work must be non-blocking where practical and stale-write guarded when it can update records.
-- AI observability must support daily PASS/WARN/FAIL review without exposing private payloads.
+- AI observability must support daily PASS/WARN/FAIL review without exposing private payloads, read and acted on as the deployment rollup is.
 
 Phase 6: Deployment planning.
 
@@ -378,7 +380,7 @@ After I approve the deployment plan:
 8. Update `docs/ci-cd/CURRENT_CICD_STATUS.md` with deployment status, required secrets, manual steps, and rollback notes.
 9. Never hardcode secrets.
 10. Never print secrets.
-11. Ask before pushing.
+11. Push only to a non-default branch; ask before any default-branch push or any push whose workflow deploys outside the approved plan.
 12. Ask before triggering production deployment.
 
 Phase 8: GitHub Secrets guidance.
@@ -444,24 +446,24 @@ Before committing:
 3. Confirm no secrets are included.
 4. Confirm .env and other unsafe files are ignored.
 5. Confirm `docs/ci-cd/CURRENT_CICD_STATUS.md` is created or updated.
-6. Ask me whether to commit.
+6. Commit without asking; a commit is reversible.
 
 Before pushing:
 1. Tell me which branch you will push to.
 2. Tell me whether this is the default branch or a setup branch.
 3. If it is the default branch, pause, explain why direct push is risky, and ask for explicit approval before pushing.
 4. Tell me what workflows will run after push.
-5. Ask me whether to push.
+5. Push a setup branch without asking; ask for the default branch (step 3) or when a workflow from step 4 deploys outside the approved plan.
 
 Pull request policy:
 1. Prefer opening a pull request instead of pushing directly to the default branch.
-2. If you can create the pull request, ask me before creating it.
+2. If you can create the pull request, open or update it without asking.
 3. If you cannot create the pull request, give me click-by-click instructions to create it in GitHub.
 4. Tell me that merge should happen only after required checks pass.
 5. Do not bypass failing checks.
 6. Do not force-merge.
 
-For commit, push, pull request creation, merge, or deploy actions, pause first, name the exact target/action, explain the risk, and ask for my approval.
+For merge, deploy, default-branch push, force-push, delete or secret actions, pause first, name the exact target/action, explain the risk, and ask for my approval; commits, setup-branch pushes and pull requests need no approval question.
 
 Phase 10: Final output.
 

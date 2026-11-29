@@ -6,6 +6,8 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync, spawn } = require('node:child_process');
+const { TOOLKIT_VERSION } = require('../scripts/toolkit-version.cjs');
+const { AGENT_HOST_MARKER_NAMES } = require('../scripts/agent-host-markers.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 const script = path.join(repoRoot, 'repo', 'scripts', 'setup-toolkit.cjs');
@@ -41,8 +43,14 @@ function isolatedHomeEnv(root) {
     LOCALAPPDATA: path.join(root, 'local-app-data'),
     VIRTUAL_ENV: '',
     CONDA_PREFIX: '',
-    UV_PYTHON: ''
+    UV_PYTHON: '',
+    // Blanked: setup stops when the app that started it differs from --host, and tests run inside both apps.
+    ...noHostMarkers()
   };
+}
+
+function noHostMarkers() {
+  return Object.fromEntries(AGENT_HOST_MARKER_NAMES.map((name) => [name, '']));
 }
 
 function writeFile(filePath, text) {
@@ -102,7 +110,7 @@ function run(args, options = {}) {
   return spawnSync(process.execPath, [script, ...withDocLimitAnswer(args, options)], {
     cwd: repoRoot,
     encoding: 'utf8',
-    env: { ...process.env, ...(options.env || {}) },
+    env: { ...process.env, ...noHostMarkers(), ...(options.env || {}) },
     input: options.input,
     timeout: options.timeout || 120000,
     windowsHide: true
@@ -128,10 +136,10 @@ function createMinimalSetupRepo(root, options = {}) {
     writeFile(path.join(root, rel), fs.readFileSync(path.join(repoRoot, rel), 'utf8'));
   }
   writeFile(path.join(root, '.claude-plugin', 'plugin.json'), JSON.stringify({
-    name: 'ai-agent-toolkit', version: '3.9.1', skills: './skills', hooks: './.claude-plugin/hooks/hooks.json'
+    name: 'ai-agent-toolkit', version: TOOLKIT_VERSION, skills: './skills', hooks: './.claude-plugin/hooks/hooks.json'
   }, null, 2));
   writeFile(path.join(root, '.codex-plugin', 'plugin.json'), JSON.stringify({
-    name: 'ai-agent-toolkit', version: '3.9.1', hooks: './.codex-plugin/hooks/hooks.json'
+    name: 'ai-agent-toolkit', version: TOOLKIT_VERSION, hooks: './.codex-plugin/hooks/hooks.json'
   }, null, 2));
   writeFile(path.join(root, '.claude-plugin', 'hooks', 'hooks.json'), JSON.stringify({
     hooks: {
@@ -141,6 +149,9 @@ function createMinimalSetupRepo(root, options = {}) {
   }, null, 2));
   writeFile(path.join(root, 'repo', 'scripts', 'setup-codex-toolkit-plugin.cjs'), [
     "'use strict';",
+    // Setup's Codex file reader requires this script for its TOML helpers; that require gets the
+    // real helpers, and only running it as a command is faked.
+    `if (require.main !== module) { module.exports = require(${JSON.stringify(path.join(repoRoot, 'repo', 'scripts', 'setup-codex-toolkit-plugin.cjs'))}); return; }`,
     "const fs = require('node:fs');",
     "const path = require('node:path');",
     "const write = process.argv.includes('--write');",
@@ -154,7 +165,7 @@ function createMinimalSetupRepo(root, options = {}) {
     "if (process.env.SETUP_FAKE_PLUGIN_FAILURE === '1') { console.error('synthetic plugin failure'); process.exit(1); }",
     "if (write) fs.appendFileSync(path.join(process.cwd(), 'PLUGIN_SETUP.log'), `${process.argv.slice(2).join(' ')}\\n`);",
     "if (process.env.SETUP_FAKE_CODEX_REFRESH_REQUIRED === '1' && !write && !fs.existsSync(refreshMarker)) { console.error('stale plugin fixture at ' + sourcePath); process.exit(1); }",
-    "const summary = { ok: true, version: '3.9.1', installed: true, enabled: true, current: true, source_path: sourcePath, cache_path: cachePath, cache_root: cachePath, installed_entry: { installPath: cachePath }, install_path: [sourcePath], hook_trust_status: 'verification-unavailable', hook_execution_status: 'verification unavailable; open /hooks in Codex', hook_trust_message: 'Hook trust verification unavailable; open /hooks in Codex and review the current Toolkit SessionStart hook' };",
+    "const summary = { ok: true, version: '" + TOOLKIT_VERSION + "', installed: true, enabled: true, current: true, source_path: sourcePath, cache_path: cachePath, cache_root: cachePath, installed_entry: { installPath: cachePath }, install_path: [sourcePath], hook_trust_status: 'verification-unavailable', hook_execution_status: 'verification unavailable; open /hooks in Codex', hook_trust_message: 'Hook trust verification unavailable; open /hooks in Codex and review the current Toolkit SessionStart hook' };",
     "if (write && process.env.SETUP_FAKE_CODEX_WRITE_FAILURE === '1') { process.stdout.write(JSON.stringify(summary)); console.error('write failed at ' + cachePath); process.exit(41); }",
     "if (write) fs.writeFileSync(refreshMarker, '1');",
     "process.stdout.write(JSON.stringify(summary));",
@@ -172,8 +183,8 @@ function createMinimalSetupRepo(root, options = {}) {
     "if (write) fs.appendFileSync(path.join(process.cwd(), 'CLAUDE_PLUGIN_SETUP.log'), `${process.argv.slice(2).join(' ')}\\n`);",
     "if (process.env.SETUP_FAKE_CLAUDE_REFRESH_REQUIRED === '1' && !write && !fs.existsSync(refreshMarker)) { console.error('stale plugin fixture at ' + sourcePath); process.exit(1); }",
     "const active = process.env.SETUP_FAKE_CLAUDE_ENFORCEMENT !== '0' && process.env.SETUP_FAKE_CLAUDE_TRUST !== '0';",
-    "const proof = active ? { schema: 3, source: 'claude-plugin-list', plugin_version: '3.9.1', cache_identity: crypto.createHash('sha256').update(path.resolve(cachePath)).digest('hex'), hook_sha256: 'b'.repeat(64), controller_sha256: 'c'.repeat(64), process_launch_sha256: 'e'.repeat(64), agent_hook_sha256: 'd'.repeat(64) } : null;",
-    "const summary = { ok: true, version: '3.9.1', scope: 'user', current: true, installed_current: true, enabled: true, strict_enforcement_verified: active, enforcement_verified: active, source_path: sourcePath, source_identity: 'claude-plugin-registry', cache_path: cachePath, installed_entry: { installPath: cachePath }, install_path: [sourcePath], trusted: process.env.SETUP_FAKE_CLAUDE_TRUST !== '0', hook_active: active, activation_proof: proof };",
+    "const proof = active ? { schema: 3, source: 'claude-plugin-list', plugin_version: '" + TOOLKIT_VERSION + "', cache_identity: crypto.createHash('sha256').update(path.resolve(cachePath)).digest('hex'), hook_sha256: 'b'.repeat(64), controller_sha256: 'c'.repeat(64), process_launch_sha256: 'e'.repeat(64), agent_hook_sha256: 'd'.repeat(64) } : null;",
+    "const summary = { ok: true, version: '" + TOOLKIT_VERSION + "', scope: 'user', current: true, installed_current: true, enabled: true, strict_enforcement_verified: active, enforcement_verified: active, source_path: sourcePath, source_identity: 'claude-plugin-registry', cache_path: cachePath, installed_entry: { installPath: cachePath }, install_path: [sourcePath], trusted: process.env.SETUP_FAKE_CLAUDE_TRUST !== '0', hook_active: active, activation_proof: proof };",
     "if (write && process.env.SETUP_FAKE_CLAUDE_WRITE_FAILURE === '1') { process.stdout.write(JSON.stringify(summary)); console.error('write failed at ' + cachePath); process.exit(42); }",
     "if (write) fs.writeFileSync(refreshMarker, '1');",
     "process.stdout.write(JSON.stringify(summary));",
@@ -232,15 +243,19 @@ function createGitBackedSetupRepo(root, options = {}) {
 }
 
 // The real setup scripts plus every local script they require, followed through require('./x.cjs').
+// The Codex plugin helper stays the fake one, which hands a require on to the real helpers, and the
+// bridge stays the fake one setup runs as a command (session start's Antigravity refresh requires the real
+// bridge only when it takes its lock, which setup never does).
+const FAKE_SCRIPTS = new Set(['repo/scripts/setup-codex-toolkit-plugin.cjs', 'repo/scripts/toolkit-local-bridge.cjs']);
 function realSetupScriptClosure() {
   const names = new Set();
-  const pending = ['setup-toolkit.cjs', 'setup-toolkit-core.cjs', 'setup-claude-toolkit-plugin.cjs'];
+  const pending = ['repo/scripts/setup-toolkit.cjs', 'repo/scripts/setup-toolkit-core.cjs', 'repo/scripts/setup-claude-toolkit-plugin.cjs'];
   while (pending.length) {
     const name = pending.pop();
-    if (names.has(name)) continue;
+    if (names.has(name) || FAKE_SCRIPTS.has(name)) continue;
     names.add(name);
-    const text = fs.readFileSync(path.join(repoRoot, 'repo', 'scripts', name), 'utf8');
-    for (const match of text.matchAll(/require\('\.\/([\w./-]+\.cjs)'\)/g)) pending.push(match[1]);
+    const text = fs.readFileSync(path.join(repoRoot, name), 'utf8');
+    for (const match of text.matchAll(/require\(['"](\.\.?\/[\w./-]+\.cjs)['"]\)/g)) pending.push(path.posix.normalize(path.posix.join(path.posix.dirname(name), match[1])));
   }
   return [...names];
 }
@@ -249,11 +264,11 @@ function createGitBackedRealSetupRepo(root) {
   const result = createGitBackedSetupRepo(root);
   for (const name of realSetupScriptClosure()) {
     writeFile(
-      path.join(result.setupRepo, 'repo', 'scripts', name),
-      fs.readFileSync(path.join(repoRoot, 'repo', 'scripts', name), 'utf8')
+      path.join(result.setupRepo, name),
+      fs.readFileSync(path.join(repoRoot, name), 'utf8')
     );
   }
-  runTestGit(result.setupRepo, ['add', 'repo/scripts']);
+  runTestGit(result.setupRepo, ['add', 'repo/scripts', 'skills']);
   runTestGit(result.setupRepo, ['commit', '-m', 'real setup scripts']);
   runTestGit(result.setupRepo, ['push', 'origin', 'main']);
   return result;
@@ -285,7 +300,7 @@ function createFakeManagedSetupScript(root, options = {}) {
       : ["  process.stdout.write(JSON.stringify({ protocol, question_bank_stream: 'stdout', control_fd: 3, acknowledgement_fd: 4, pause_status: 23 }) + '\\n');"]),
     "  process.exit(0);",
     "}",
-    ...(options.argsLogPath ? [`fs.writeFileSync(${JSON.stringify(options.argsLogPath)}, JSON.stringify({ argv: process.argv.slice(2), depth: process.env.AI_AGENT_TOOLKIT_MANAGED_DELEGATION_DEPTH || '' }));`] : []),
+    ...(options.argsLogPath ? [`fs.writeFileSync(${JSON.stringify(options.argsLogPath)}, JSON.stringify({ argv: process.argv.slice(2), depth: process.env.AI_AGENT_TOOLKIT_MANAGED_DELEGATION_DEPTH || '', workingFolder: process.env.AI_AGENT_TOOLKIT_SETUP_START_FOLDER || '' }));`] : []),
     ...(options.stdinLogPath ? [`fs.writeFileSync(${JSON.stringify(options.stdinLogPath)}, fs.readFileSync(0, 'utf8'));`] : []),
     ...(options.stdinHexLogPath ? [`fs.writeFileSync(${JSON.stringify(options.stdinHexLogPath)}, fs.readFileSync(0).toString('hex'));`] : []),
     ...(options.hang ? ["Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);"] : []),
@@ -388,4 +403,4 @@ function parseConciseInFreshProcess(specs, input) {
   return child;
 }
 
-module.exports = { assert, fs, path, spawnSync, repoRoot, script, tmpRoot, isolatedHomeEnv, writeFile, createFakeCodexAppServer, run, runTestGit, createMinimalSetupRepo, createGitBackedSetupRepo, createGitBackedRealSetupRepo, escapeRegExp, createFakeManagedSetupScript, runWithUnclosedStdin, codexConfig, backupFiles, displayedBankReference, auditFixture, specsForAudit, parseConciseInFreshProcess };
+module.exports = { assert, fs, path, spawnSync, repoRoot, script, tmpRoot, isolatedHomeEnv, noHostMarkers, writeFile, createFakeCodexAppServer, run, runTestGit, createMinimalSetupRepo, createGitBackedSetupRepo, createGitBackedRealSetupRepo, escapeRegExp, createFakeManagedSetupScript, runWithUnclosedStdin, codexConfig, backupFiles, displayedBankReference, auditFixture, specsForAudit, parseConciseInFreshProcess };

@@ -5,7 +5,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { ClaudeSubagentDepthSetting, SETTING, STATES } = require('../scripts/toolkit-claude-subagent-depth.cjs');
+const { ClaudeSubagentDepthSetting, SETTING, STATES, LOCK_STALE_MS } = require('../scripts/toolkit-claude-subagent-depth.cjs');
 const { canonicalPath } = require('../scripts/toolkit-canonical-path.cjs');
 const core = require('../scripts/setup-toolkit-core.cjs');
 
@@ -23,6 +23,22 @@ function fixture(t, settingsText) {
   const recordPath = path.join(controlRoot, 'claude-subagent-depth.json');
   return { configDir, controlRoot, settingsPath, recordPath, environment, setting, read };
 }
+
+test('apply holds a lock beside the ownership record: a live lock refuses with nothing changed, a stale one is taken over', t => {
+  const f = fixture(t);
+  const lock = `${f.recordPath}.lock`;
+  fs.mkdirSync(f.controlRoot, { recursive: true });
+  fs.writeFileSync(lock, '1\n');
+  const waiting = new ClaudeSubagentDepthSetting({ environment: f.environment, lockWaitMs: 0 });
+  assert.throws(() => waiting.apply('enable'), /Another Toolkit setup run is changing the Claude Code depth setting/);
+  assert.equal(fs.existsSync(f.settingsPath), false, 'nothing written while another run holds the lock');
+  assert.equal(fs.existsSync(f.recordPath), false);
+  const old = new Date(Date.now() - LOCK_STALE_MS - 1000);
+  fs.utimesSync(lock, old, old);
+  assert.equal(waiting.apply('enable').changed, true, 'a lock left by a run that died is taken over');
+  assert.deepEqual(f.read(), { env: { [SETTING]: '1' } });
+  assert.equal(fs.existsSync(lock), false, 'the lock is released after apply');
+});
 
 test('turning on with no settings file writes only the one-layer key; turning off removes it and the file Toolkit created', t => {
   const f = fixture(t);
@@ -159,7 +175,7 @@ test('a record in a superseded schema is not read, so the value it named reads a
   assert.equal(fs.readFileSync(f.settingsPath, 'utf8'), text);
 });
 
-const ONE_LAYER_LABEL = 'Toolkit repos: main session + Toolkit G0/G1 helpers only. Elsewhere: one layer of subagents.';
+const ONE_LAYER_LABEL = 'Toolkit repos: main session + Toolkit planning and build helpers only. Elsewhere: one layer of subagents.';
 
 test('the topology question carries the one-layer depth: root-only sets it, broader-native removes only Toolkit\'s value, keep leaves it', t => {
   const claudeState = { ...baseState(), agentProfile: { supported: true, topology: 'root-only' }, claudeSubagentDepth: { state: STATES.DEFAULT } };
@@ -167,9 +183,9 @@ test('the topology question carries the one-layer depth: root-only sets it, broa
   assert.equal(claude.some(row => /subagent ?depth|one-layer/i.test(row.key) || row.id === 'claude-one-layer-subagents'), false, 'no separate depth question');
   const topology = claude.find(row => row.key === 'claudeTopology');
   assert.equal(topology.presentation.question_ref, '2.1');
-  assert.deepEqual(topology.choices.map(choice => choice.value), ['root-only', 'broader-native', 'keep']);
+  assert.deepEqual(topology.choices.map(choice => choice.value), ['keep', 'root-only', 'broader-native']);
   assert.equal(topology.recommended, 'root-only');
-  assert.equal(topology.choices[0].label, ONE_LAYER_LABEL);
+  assert.equal(topology.choices.find(choice => choice.value === 'root-only').label, ONE_LAYER_LABEL);
   assert.equal(topology.recommended_outcome, ONE_LAYER_LABEL);
   assert.match(topology.whatThisControls, /the main session may start subagents; subagents never start another/);
   assert.match(topology.current, /CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH is not set in your Claude Code user settings, so Claude Code's own default applies\. The Toolkit hook refuses nested launches in normal folders once/);
