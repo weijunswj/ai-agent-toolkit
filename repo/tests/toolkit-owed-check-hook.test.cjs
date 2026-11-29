@@ -887,14 +887,14 @@ test('owner steps H13 and H14: the host\'s repeat flag, a gate chat, a launcher,
 // owner's test is recorded PASSED (gone).
 test('owner steps 2.2 #1456: needs 3.213.3; 3.213.1 installed, then 3.213.4, then recorded', t => {
   const fx = fixture(t).controller().writeTranscript().desktop();
-  const account = path.join(fx.dir, 'local', 'Claude-Data', 'claude_fx', 'rpm', 'f42e60be', '0130b63c');
+  const account = path.join(fx.dir, 'local', 'Claude-Data', 'claude_fx', 'rpm', 'aaaaaaaa', 'bbbbbbbb');
   const copy = version => {
     fs.mkdirSync(path.join(account, 'plugin_tk', '.claude-plugin'), { recursive: true });
     fs.writeFileSync(path.join(account, 'manifest.json'), JSON.stringify({ plugins: [{ id: 'plugin_tk', name: 'ai-agent-toolkit' }] }));
     fs.writeFileSync(path.join(account, 'plugin_tk', '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'ai-agent-toolkit', version }));
   };
   fx.deps.env = { ...fx.deps.env, LOCALAPPDATA: path.join(fx.dir, 'local'), CLAUDE_CODE_ENTRYPOINT: 'claude-desktop',
-    CLAUDE_CODE_ACCOUNT_UUID: 'f42e60be-0000-4000-8000-000000000000', CLAUDE_CODE_ORGANIZATION_UUID: '0130b63c-0000-4000-8000-000000000000' };
+    CLAUDE_CODE_ACCOUNT_UUID: 'aaaaaaaa-0000-4000-8000-000000000001', CLAUDE_CODE_ORGANIZATION_UUID: 'bbbbbbbb-0000-4000-8000-000000000002' };
   owners(fx, [UAT_STEP]);
   copy('3.213.1');
   assert.deepEqual(fx.run(), { outcome: 'NOTHING_OWED', output: null }, 'not runnable yet: silent');
