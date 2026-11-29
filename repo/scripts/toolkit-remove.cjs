@@ -588,7 +588,7 @@ function turnOffOne(removal, args, governed, { log, deps, turnoff }) {
     return 1;
   }
   for (const line of [`**Turn off governance for ${args.repo}**`, turnoff.runningLine(result.pr.url), ...turnoff.keptLines(result.kept), '', AGENT_LINE,
-    `- Wait for the checks of ${result.pr.url} in one background wait, then merge it with gh pr merge ${result.pr.number} --repo ${args.repo} --merge and do what Toolkit's merge hold says: the owner approves the merge there, never you. Ask nothing else meanwhile.`,
+    `- Wait for the checks of ${result.pr.url} in one background wait, then run its merge and do what Toolkit's merge hold says: the owner approves the merge there, never you. Ask nothing else meanwhile.`,
     `- Once every chosen turn-off has merged, run apply with --turn-off and the same repositories; it holds while any still reads on.`]) log(line);
   return 0;
 }
