@@ -469,15 +469,15 @@ test("1.7 the installed version a new chat loads: this account's own Claude app 
     fs.writeFileSync(path.join(folder, 'manifest.json'), JSON.stringify({ plugins: [{ id, name: 'ai-agent-toolkit' }] }));
     if (version !== null) fs.writeFileSync(path.join(folder, id, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'ai-agent-toolkit', version }));
   };
-  const app = { LOCALAPPDATA, CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', CLAUDE_CODE_ACCOUNT_UUID: 'f42e60be-b17a-456e-837a-fba4cebbcbc7', CLAUDE_CODE_ORGANIZATION_UUID: '0130b63c-4d91-4ed9-9518-35ec8d87a41e' };
+  const app = { LOCALAPPDATA, CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', CLAUDE_CODE_ACCOUNT_UUID: 'aaaaaaaa-0000-4000-8000-000000000001', CLAUDE_CODE_ORGANIZATION_UUID: 'bbbbbbbb-0000-4000-8000-000000000002' };
   assert.equal(installedToolkitVersion(app, '3.213.6'), '', 'no account copy yet: not known, never the running copy');
   // Another account's newer copy sits beside this account's: it is never the one this account loads.
-  copy('382377a6', 'e29214c0', '3.213.9');
-  copy('f42e60be', '0130b63c', '3.213.1');
+  copy('11111111', '22222222', '3.213.9');
+  copy('aaaaaaaa', 'bbbbbbbb', '3.213.1');
   assert.equal(installedToolkitVersion(app, '3.213.6'), '3.213.1');
-  copy('f42e60be', '0130b63c', '3.213.4');
+  copy('aaaaaaaa', 'bbbbbbbb', '3.213.4');
   assert.equal(installedToolkitVersion(app, '3.213.1'), '3.213.4', 'claude.ai synced a newer copy: a new chat loads it');
-  copy('f42e60be', '0130b63c', null, 'plugin_unreadable');
+  copy('aaaaaaaa', 'bbbbbbbb', null, 'plugin_unreadable');
   assert.equal(installedToolkitVersion(app, '3.213.6'), '', 'this account\'s copy has no readable version');
   assert.equal(installedToolkitVersion({ ...app, CLAUDE_CODE_ACCOUNT_UUID: '' }, '3.213.6'), '', 'no account id: not known');
   assert.equal(installedToolkitVersion({ LOCALAPPDATA, CLAUDE_CODE_ENTRYPOINT: 'cli' }, '3.213.6'), '3.213.6', 'a terminal chat: the running copy');
