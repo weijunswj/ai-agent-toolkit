@@ -233,7 +233,9 @@ function summaryLine(report) {
   if (report?.outcome === 'PAUSED') return NOTICES.paused;
   if (!report || typeof report.metrics !== 'string' || !METRICS.test(report.metrics)) return null;
   const held = Array.isArray(report.holds) && report.holds.length ? '; this pass held, the next run retries' : '';
-  return `Programme Sweep: ${report.metrics}${held}`;
+  // What the pass did with the parent's handover file (WRITTEN, NOOP, SKIPPED or REFUSED), a fixed word.
+  const handover = /^[A-Z_]{2,20}$/.test(String(report.handover?.outcome || '')) ? `; parent handover file ${report.handover.outcome}` : '';
+  return `Programme Sweep: ${report.metrics}${handover}${held}`;
 }
 
 // The counts line for the holder orders the pass ran, or null when it ran none.

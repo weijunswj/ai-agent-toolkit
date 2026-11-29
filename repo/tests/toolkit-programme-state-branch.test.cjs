@@ -316,6 +316,18 @@ test('B: refresh is accepted by the stored hash, writes nothing when nothing cha
   assert.throws(() => state.consumeReturn(fx.store().read('child', 12).doc, { returnId: 'r1', verdict: 'ACCEPT', writer, parentDoc }), { code: 'ROLE_REFUSED' });
 });
 
+test('B: a refresh pass on the public state branch never writes the parent handover file, and says so', () => {
+  const fx = fixture();
+  for (let pass = 0; pass < 2; pass += 1) {
+    const run = fx.run(['refresh']);
+    assert.equal(run.error, null, run.error?.message);
+    assert.deepEqual(run.result.handover && [run.result.handover.outcome, run.result.handover.reason], ['SKIPPED', 'not refreshed on a public state branch; gate ends still write it']);
+  }
+  const written = [...fx.github.filesAt(REPO, state.STATE_BRANCH).keys(), ...fx.github.filesAt(STORE_REPO, 'main').keys()].filter(file => file.includes('handover/'));
+  assert.deepEqual(written, []);
+  assert.equal(fx.github.calls.some(call => call.method === 'POST' && call.path.endsWith('/git/trees') && call.body.tree.some(entry => entry.path.includes('handover/'))), false);
+});
+
 test('B: a write that stops after its sidecar leaves an orphan that is ignored; the next write succeeds', () => {
   const fx = fixture();
   let fail = true;
