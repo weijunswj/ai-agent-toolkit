@@ -487,7 +487,7 @@ test('Projects wires managed instructions, promises and fresh scheduled sessions
   assert.ok(!fs.existsSync(path.join(repoRoot, REFERENCE_DIR, 'skill-card.md')));
   assert.doesNotMatch(text, /SKILL DRIFT|SKILL BEHIND|skill-card|card due|damaged card|tap Save|current there: skip the card/);
   assert.match(text, /the `--card` line compared the texts, so a release that only restamped the Version line never gets here/);
-  assert.match(text, /call `propose_skills` once with kind `improvement`, name and target `web-controller-projects`/);
+  assert.match(text, /Offer the harness's native skill-update card \(in Claude, `propose_skills`\) the same turn: when your session sees a saved copy, read it, then call that tool once with kind `improvement`, name and target `web-controller-projects`/);
   assert.match(text, /Record `skill card <guidebook Version> <fp8> offered <date>` in memory, <fp8> being the line's `text` fingerprint/);
   assert.match(text, /never a hand upload\. Never offer a text fingerprint \(or, for an older line without one, a Version\) that has a `skill card` line again\./);
   assert.match(text, /- `SKILL CARD OUTDATED`: as in \*\*Acting on the check-in report\*\*; the nudge and the check-in share the same `skill card` memory lines, so a card is offered once\./);
@@ -508,7 +508,7 @@ test('Projects wires managed instructions, promises and fresh scheduled sessions
   assert.match(text, /A hook-change advisory is one plain note only, with no prefix, card or automatic thread rotation/);
   assert.match(text, /confirm the account copy using a fresh session's observation against main today; an old session's pinned report cannot confirm the release reached the account/);
   assert.doesNotMatch(text, /Keep it pending until a check-in shows `\*\*Plugin:\*\* current`/);
-  assert.match(text, /Only the plugin \(two clicks\) and the saved skill card \(one Save\) need the owner: no agent can update them, so you guide the owner with the exact step\./);
+  assert.match(text, /Only the plugin \(two clicks\) and the saved skill \(one Save\) need the owner\. For the skill, you show the harness's native skill-update card built from the guidebook copy, and saving it is the owner's only step; with no card tool here, say so in one line\. Never hand the owner upload steps\./);
   // A quiet run posts nothing: the hourly nudge's CHECK-IN NOT ARMED and RUN MISSED catch a missing run.
   assert.match(text, /Post to the owner only what changed, is stuck or needs them: a quiet run posts nothing/);
   assert.doesNotMatch(text, /"nothing changed" included/);
@@ -800,6 +800,19 @@ test('nothing tells the owner to upload the Projects skill by hand', () => {
     assert.doesNotMatch(read(rel), /upload the (folder|zip|skill)/i, rel);
   }
   assert.doesNotMatch(read('repo/ARCHITECTURE.md'), /uploaded by hand/i, 'repo/ARCHITECTURE.md');
+  // A coordinator once read "no agent can update them, so you guide the owner with the exact step" as "give the
+  // owner upload steps" and asked for a hand upload instead of showing the update card.
+  for (const rel of files) {
+    const text = read(rel);
+    assert.doesNotMatch(text, /guid(?:e|ing) the owner with the exact step|no agent can (?:update them|save it)/i, rel);
+    // Any sentence that names an upload beside the skill or its card forbids it.
+    for (const sentence of text.split(/(?<=[.;!?])\s+|\n/)) {
+      if (/upload/i.test(sentence) && /skill|card/i.test(sentence)) assert.match(sentence, /\bnever\b/i, `${rel}: ${sentence}`);
+    }
+  }
+  assert.ok(read(SKILL_REL).includes("you show the harness's native skill-update card built from the guidebook copy, and saving it is the owner's only step; with no card tool here, say so in one line. Never hand the owner upload steps."));
+  assert.ok(read(`${skillDir}/tasks/daily-check-in.md`).includes('the saved skill (its native update card, which the owner only saves; never upload steps)'));
+  assert.ok(read(`${skillDir}/project-instructions.md`).includes('(the owner saves its card, never uploads)'));
 });
 
 test('device steps go to the Remote Control session, not the owner', () => {
