@@ -406,16 +406,18 @@ const EDIT_STATUS_START = '# Status:';
 const EDIT_FRAME = '#'.repeat(60);
 const EDIT_STATUS_BLOCK = Object.freeze([EDIT_FRAME, `${EDIT_STATUS_START} nothing saved from this tab yet.`, EDIT_FRAME, '']);
 
-// The instruction lines Toolkit 3.213 and earlier wrote above the status line, by their fixed
-// beginnings. A tab open across the update still holds them, so they are dropped, never adopted as
-// the owner's comments. One-time clean-up: remove this list once no computer can still hold such a
-// tab (an open edit closes 30 minutes after its last save).
+// The instruction lines every earlier release that wrote the .env edit file (3.29.1 to 3.213) put
+// above the status line, by their fixed beginnings. A tab open across the update still holds them, so
+// they are dropped, never adopted as the owner's comments. Older releases' .txt edit files are
+// never applied, only wiped, so their lines need no entry. One-time clean-up: remove this list once no computer
+// can still hold such a tab (an open edit closes 30 minutes after its last save).
 const OLD_HEADER_STARTS = Object.freeze([
   '# Toolkit env: your keys',
   '# While this tab is open',
   '# Close any older Toolkit env tab',
   '# Change a value, add a NAME=value line',
   '# Each save applies changes and additions',
+  '# Each save is applied within a few seconds',
   '# A line showing <kept:',
   '# Your own # comment and section lines are kept',
   '# When you are finished, save',
@@ -444,6 +446,29 @@ function statusBlock(lines) {
   // The last element after a final line end is not a line.
   if (end > start && end < lines.length - 1 && at(end) === '') end += 1;
   return { start, end };
+}
+
+// The lines of # that belong to a status block wherever it is: each one in a run of non-blank lines
+// that holds a status or note line. A key typed inside the block, or an older tab pasted in whole,
+// leaves such a line away from the first status line; the owner's own line of # stays theirs while a
+// blank line parts it from every status line.
+function blockFrames(lines) {
+  const frames = new Set();
+  let run = [];
+  let holdsStatus = false;
+  const close = () => {
+    if (holdsStatus) for (const index of run) frames.add(index);
+    run = [];
+    holdsStatus = false;
+  };
+  lines.forEach((line, index) => {
+    const text = line.trim();
+    if (!text) close();
+    else if (text === EDIT_FRAME) run.push(index);
+    else if (text.startsWith(EDIT_STATUS_START) || text.startsWith(EDIT_NOTE_START.trim())) holdsStatus = true;
+  });
+  close();
+  return frames;
 }
 
 function sha256(bytes) { return crypto.createHash('sha256').update(bytes).digest('hex'); }
@@ -612,7 +637,8 @@ class EnvEditSession {
     }
     const lines = bytes.toString('utf8').replace(/^﻿/, '').split(/\r?\n/);
     const block = statusBlock(lines);
-    const { layout, refused } = layoutOf(lines, { skip: (text, index) => (index >= block.start && index < block.end) || isHeaderLine(text) });
+    const frames = blockFrames(lines);
+    const { layout, refused } = layoutOf(lines, { skip: (text, index) => (index >= block.start && index < block.end) || frames.has(index) || isHeaderLine(text) });
     for (const line of refused) problems.push({ line, why: `this comment looks like it may hold a key or token (or is over ${MAX_COMMENT_CHARS} characters); remove or reword it` });
     lines.forEach((line, index) => {
       // A line break other than CRLF or LF (a lone CR, NEL, LS, PS, VT, FF) would hide the key line after

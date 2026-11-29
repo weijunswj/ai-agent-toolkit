@@ -21,7 +21,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { blockState, findBlocks, removeBlock, upsertBlock } = require('./toolkit-managed-block.cjs');
-const { parseTomlDocument } = require('./codex-delegation-common.cjs');
+const { parseTomlDocument, pythonUnavailableReason } = require('./codex-delegation-common.cjs');
 
 const SOURCE = 'repo/contracts/agent-rules/global-rules.md';
 const N8N_SOURCE = 'repo/contracts/agent-rules/n8n-safety-router-adapter.md';
@@ -290,7 +290,7 @@ class CodexDocLimit {
     const parsed = parseTomlDocument(read.bytes);
     if (!parsed.ok) {
       return parsed.kind === 'parser-unavailable'
-        ? { state: 'unverified', limit: null, detail: 'no Python 3.11 or later with tomllib to read config.toml safely' }
+        ? { state: 'unverified', limit: null, detail: pythonUnavailableReason(parsed, 'to read config.toml safely') }
         : { state: 'invalid', limit: null, detail: `config.toml does not parse as TOML (${parsed.detail})` };
     }
     const nested = nestedKeyPaths(parsed.doc);

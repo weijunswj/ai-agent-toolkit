@@ -3,7 +3,6 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { isUtf8 } = require('node:buffer');
 const { spawnSync } = require('node:child_process');
 const docContractSync = require('./sync-repo-doc-contract.cjs');
 const agentInstructionSync = require('./sync-agent-instruction-shims.cjs');
@@ -117,6 +116,17 @@ function resolveRel(relPath) {
 
 function existsRel(relPath) {
   return fs.existsSync(resolveRel(relPath));
+}
+
+// The bytes as text, or null when they are not valid UTF-8. Setup and the bridge run this check on
+// user computers, so it uses a fatal TextDecoder, which every Node release has, not buffer.isUtf8,
+// which needs Node 18.14 or later. The byte order mark is kept for normalText to remove.
+function utf8Text(bytes) {
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return null;
+  }
 }
 
 // Text with no leading byte order mark and LF line ends.
@@ -244,8 +254,8 @@ function validateSkills(errors) {
 // strict YAML parser that refuses a file other hosts accept, such as a plain description holding ": ".
 // Toolkit carries no YAML library, so these files are held to a small subset that every strict YAML 1.1
 // or 1.2 parser accepts: valid UTF-8 text of `key: value` lines nested by spaces only (YAML reads a
-// no-break or other Unicode space as text, never as indentation), keys of at most 1,024 characters,
-// `- value` list items, blank lines and whole-line comments, holding only characters YAML prints (no
+// no-break or other Unicode space as text, never as indentation), keys of at most 1,024 characters
+// that are neither a YAML 1.1 date nor a binary or hex number with no digits, `- value` list items, blank lines and whole-line comments, holding only characters YAML prints (no
 // tab, control character or YAML 1.1 line break such as NEL). A value is a double-quoted string with
 // valid escapes (a \u escape names a whole character, never half of a surrogate pair), a single-quoted
 // string with '' for a quote, or a plain value that cannot be read as YAML syntax, a YAML 1.1 date or a
@@ -302,6 +312,9 @@ function strictYamlFindings(text, firstLine = 1) {
     const entry = item ? null : /^([A-Za-z0-9_][A-Za-z0-9_-]*):(?:[ ]+(.*))?$/.exec(body);
     if (!item && !entry) return unplaced('is not a `key: value` line or a `- value` list item');
     if (entry && entry[1].length > STRICT_YAML_KEY_LIMIT) finding(`has a key of ${entry[1].length} characters; strict YAML allows at most ${STRICT_YAML_KEY_LIMIT} in a key, so shorten it`);
+    // A key is resolved like a plain value, so a date-like key or a number with no digits fails too.
+    if (entry && STRICT_YAML_DATE.test(entry[1])) finding(`has the key ${entry[1]}, which YAML 1.1 reads as a date and PyYAML refuses when the date is impossible; rename the key`);
+    if (entry && STRICT_YAML_EMPTY_NUMBER.test(entry[1])) finding(`has the key ${entry[1]}, which YAML 1.1 reads as a binary or hex number with no digits and PyYAML refuses; rename the key`);
     const parent = levels.at(-1);
     if (open && (!parent || indent > parent.indent)) {
       if (!parent && indent > 0) return unplaced('is indented, but nothing above it opens a block');
@@ -332,7 +345,7 @@ function strictYamlFindings(text, firstLine = 1) {
   return findings;
 }
 
-// The frontmatter of a Markdown file read by readText (no BOM, LF line ends) as { text, firstLine }, or
+// The frontmatter of Markdown text passed through normalText (no BOM, LF line ends) as { text, firstLine }, or
 // null when it has none: the lines between an opening `---` first line and the next line that is exactly `---`.
 function frontMatterBlock(text) {
   const lines = text.split('\n');
@@ -352,8 +365,9 @@ function strictSkillYamlFiles() {
 
 // Findings for one skill YAML file from its bytes: a Markdown file's frontmatter, any other file whole.
 function strictSkillYamlFileFindings(relPath, bytes) {
-  if (!isUtf8(bytes)) return ['is not valid UTF-8 text; save it as UTF-8'];
-  const text = normalText(bytes.toString('utf8'));
+  const decoded = utf8Text(bytes);
+  if (decoded === null) return ['is not valid UTF-8 text; save it as UTF-8'];
+  const text = normalText(decoded);
   const block = relPath.endsWith('.md') ? frontMatterBlock(text) : { text, firstLine: 1 };
   if (!block) return ['has no frontmatter block between --- lines'];
   return strictYamlFindings(block.text, block.firstLine);

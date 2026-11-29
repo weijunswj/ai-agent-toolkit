@@ -152,13 +152,13 @@ test('gate: a version 1 binding names its parent issue, as bindingEnabled says; 
   assert.equal(parentsOf(null), null);
 });
 
-test('bridge doc: a skipped or failed refresh skips footer cleaning, and the refresh\'s own line says why', () => {
+test('bridge doc: a skipped or failed refresh skips footer cleaning, and the run\'s own line says why', () => {
   // The footer step runs only when the refresh says it ran, so the script's own FOOTER_SKIPPED
   // warning is a second guard a normal run never shows; the doc must not promise it.
   const doc = fs.readFileSync(path.join(ROOT, 'repo/docs/TOOLKIT-LOCAL-BRIDGE.md'), 'utf8');
   assert.match(step('Clean the cloud footer from the owner\'s posts'), /steps\.refresh\.outputs\.refreshed == 'true'/);
   assert.doesNotMatch(doc, /when the refresh skips or fails, it edits nothing and says so in a warning/);
-  assert.match(doc, /when the refresh skips or fails, the footer step does not run and edits nothing; the refresh's own warning, notice or failure says why/);
+  assert.match(doc, /when the refresh skips or fails, the footer step does not run and edits nothing; the run's own warning, notice or failure says why/);
 });
 
 test('gate: it turns governance on for exactly the files the sweep reads as enabled (validateBinding, then bindingEnabled)', () => {
