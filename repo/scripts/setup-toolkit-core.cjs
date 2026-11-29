@@ -2898,6 +2898,9 @@ async function promptForStrongDefaultAnswer(specs, rl, fixed) {
   }
 }
 
+// The owner's one line when setup has nothing to change in their own terminal (answerStrongDefaultBank).
+const NOTHING_TO_CHANGE_LINE = 'Toolkit setup: nothing to change. Say setup toolkit again to change a setting.';
+
 // Claude Code setup: one approval question over strong-default rows (toolkit-question-bank.cjs). A refresh asks
 // only when a row has no value yet; otherwise it keeps every row as it is, with no bank. A no writes nothing.
 // Setup asks nothing either when no row is left to set: it shows the tables, takes a piped change such as
@@ -2926,7 +2929,12 @@ async function answerStrongDefaultBank(args, current, options = {}) {
     return { ...base, appeared: false, answers_supplied_by_complete_stdin: false, answers_prompted_interactively: false,
       answer_source: 'refresh kept current answers', render_attempts: 0, refresh: 'kept-current' };
   }
-  const rendered = emitCompleteQuestionBank(specs, {
+  // In the owner's own terminal with every setting already set and none unread or unsupported, the answer is
+  // one line and no bank: nothing in it can change, and nothing there takes a reply. Piped and agent runs keep
+  // the bank, because their reply names its reference; the managed protocol keeps its bank too.
+  const nothingToChange = isTTY && !args.yesRecommended && open.length > 0 && !pending.length && !unsetNotes(specs).length
+    && process.env[MANAGED_PROTOCOL_ENV] !== MANAGED_QUESTION_BANK_PROTOCOL;
+  const rendered = nothingToChange ? null : emitCompleteQuestionBank(specs, {
     render: (rows) => (isTTY ? renderSetupQuestionBankTerminal(rows) : renderSetupQuestionBank(rows)),
     ...(options.write ? { write: options.write } : {}),
   });
@@ -2958,7 +2966,8 @@ async function answerStrongDefaultBank(args, current, options = {}) {
     }
     if (!answer) {
       for (const spec of open) assignChoice(args, spec.key, spec.recommended);
-      console.log(nothingToAsk(specs).sentence.replace('so setup asks nothing', 'so setup asked nothing'));
+      if (nothingToChange) (options.write ? (text) => options.write(`${text}\n`) : console.log)(NOTHING_TO_CHANGE_LINE);
+      else console.log(nothingToAsk(specs).sentence.replace('so setup asks nothing', 'so setup asked nothing'));
     }
   } else if (open.length) {
     if (isTTY) {
@@ -2975,8 +2984,8 @@ async function answerStrongDefaultBank(args, current, options = {}) {
     }
     answerSource = { 'apply-defaults': 'user-approved defaults', 'changes-only': 'user-approved listed changes only', declined: 'user declined' }[answer.mode];
   }
-  const result = { ...base, appeared: true, answers_supplied_by_complete_stdin: fromStdin, answers_prompted_interactively: prompted,
-    answer_source: answerSource, render_attempts: rendered.attempts, ...(args.refresh ? { refresh: 'bank-shown' } : {}) };
+  const result = { ...base, appeared: !nothingToChange, answers_supplied_by_complete_stdin: fromStdin, answers_prompted_interactively: prompted,
+    answer_source: answerSource, render_attempts: rendered ? rendered.attempts : 0, ...(args.refresh ? { refresh: 'bank-shown' } : {}) };
   if (answer?.mode === 'declined') return { ...result, declined: true };
   if (answer) {
     assertQuestionBankAnswerBinding(answer, specs);
@@ -2989,9 +2998,9 @@ async function answerStrongDefaultBank(args, current, options = {}) {
   resolveClaudeTopology(args, current);
   const confirmedSpecs = setupQuestionSpecs(args, current);
   assertManagedCheckoutChoiceAvailable(args, confirmedSpecs);
-  assertBankUnchanged(rendered, specs, confirmedSpecs, args);
+  if (rendered) assertBankUnchanged(rendered, specs, confirmedSpecs, args);
   applySetupChoices(args, current);
-  printConfirmedChoices(args, current, confirmedSpecs, 'Setup choices confirmed before writes:');
+  if (!nothingToChange) printConfirmedChoices(args, current, confirmedSpecs, 'Setup choices confirmed before writes:');
   return result;
 }
 

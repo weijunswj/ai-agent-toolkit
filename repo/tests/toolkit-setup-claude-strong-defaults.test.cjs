@@ -127,7 +127,9 @@ test('an off the owner chose stays off: a later setup keeps it and a refresh ask
   assert.equal(agentsMd(home.read()), undefined, 'refresh leaves it off');
 
   const again = await answer(['yes']);
-  assert.match(again.written, /3\.5 Claude Code setting: Read AGENTS\.md \(in all local repos\) too\?\n  Current: Off \(you turned it off\)\n  Setup applies: A\. Keep current\n/);
+  // Nothing is left to set (3.5 is the owner's off), so the owner's terminal shows the one line and asks nothing.
+  assert.equal(again.written, 'Toolkit setup: nothing to change. Say setup toolkit again to change a setting.\n');
+  assert.equal(again.prompts.length, 0, 'no question is asked');
   applyAnswers(again.args);
   assert.equal(agentsMd(home.read()), undefined, 'a later yes leaves it off');
   assert.equal(stateOf('agents-md'), STATES.OWNER_OFF);
@@ -183,9 +185,10 @@ test('with every setting already set, setup asks nothing and keeps them; a piped
   const run = await answer([]);
   assert.equal(run.prompts.length, 0, 'no question in a terminal');
   assert.equal(run.result.answer_source, 'nothing to approve');
-  assert.match(run.written, /Toolkit setup - no questions: every setting already has a value\n/);
-  // Nothing reads a reply in the owner's own terminal, so it names the flag there.
-  assert.match(run.written, /Every setting already has a value, so setup asks nothing and keeps them all as they are\. To change one, run setup again with its flag \(--help lists them\), or say setup toolkit in a chat and reply there\./);
+  // In the owner's own terminal with nothing left to set, the answer is one line and no tables (under 25 words).
+  assert.equal(run.written, 'Toolkit setup: nothing to change. Say setup toolkit again to change a setting.\n');
+  assert.ok(run.written.trim().split(/\s+/).length < 25, 'under 25 words');
+  assert.doesNotMatch(run.written, /\||Bank reference|Toolkit setup - no questions/, 'no bank and no table');
   assert.doesNotMatch(run.written, /could not read|does not have|reply with its number/i);
   assert.deepEqual([run.result.answers_initially_required, run.result.answers_supplied_by_complete_stdin], [false, false], 'nothing was asked or sent');
   assert.doesNotMatch(run.written, /a yes changes nothing|Apply Toolkit's defaults|Reply yes to apply/);
