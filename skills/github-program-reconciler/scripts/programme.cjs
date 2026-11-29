@@ -1285,7 +1285,7 @@ const commands = {
   // draws the rows under DONE WHEN and takes that list off the page while it is unchanged. --dry-run
   // checks everything and writes nothing.
   rows(args, context, deps = {}) {
-    const spec = readJsonFile(args.file, 'rows');
+    const spec = args.rowsValue !== undefined ? args.rowsValue : readJsonFile(args.file, 'rows');
     if (!spec || typeof spec !== 'object' || Array.isArray(spec) || Object.keys(spec).some(key => !['items', 'plan'].includes(key))) throw usage('The rows file holds { "items": [...], "plan": { "url": ..., "tier": ... } } (plan is optional).');
     if (!/^[1-9][0-9]{0,19}$/.test(String(args.record))) throw usage('--record takes the id of the record comment on the task that sets the rows.');
     const parentDoc = readParent(context);

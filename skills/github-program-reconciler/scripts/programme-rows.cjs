@@ -314,6 +314,13 @@ function rowsCount(rows, states = storedStates(rows)) {
   return { done, counted };
 }
 
+// The rows not yet settled (done, dropped or moved), by their saved states; rows whose slice is in
+// `except` (`You` for the owner's own test) are left out.
+function rowsLeft(rows, { except = [] } = {}) {
+  const states = storedStates(rows);
+  return rows.items.filter(item => !except.includes(item.slice) && !['done', 'dropped', 'moved'].includes(states.get(item.id)?.state));
+}
+
 function rowsTableBody(rows, { states = storedStates(rows), repository = '', task = null } = {}) {
   // A backslash is escaped first, so a text ending in one cannot undo the pipe's escape.
   const cell = value => String(value).replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
@@ -332,4 +339,4 @@ function rowsTableBody(rows, { states = storedStates(rows), repository = '', tas
 }
 
 module.exports = Object.freeze({ parseRowsLine, rowsLines, namedTasks, prClaims, recordSettles, newestVerdict, verdictAgrees, rowState, rowRecords, revertsOf,
-  ROWS_MAX, rowsProblems, rowsChangeProblems, doneWhenList, withoutDoneWhenList, storedStates, rowsCount, rowsTableBody });
+  ROWS_MAX, rowsProblems, rowsChangeProblems, doneWhenList, withoutDoneWhenList, storedStates, rowsCount, rowsLeft, rowsTableBody });
