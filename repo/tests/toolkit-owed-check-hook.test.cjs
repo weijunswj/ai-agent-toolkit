@@ -787,7 +787,7 @@ function routeSaysGate(text) {
 // Governance setup's fix task reaches the controller at its next turn end (#1592 DELTA-2 row C5): the
 // sweep stores SETUP_TASK_FILED on the parent, the attention cache carries it, and the owed list names
 // the task at once, with no four-hour wait. A plain CHILD_ADDED is not on the stale-work net at all.
-test('O-30 a task governance setup filed stops the controller\'s turn at once and names the task', t => {
+test('O-35 a task governance setup filed stops the controller\'s turn at once and names the task', t => {
   const fx = fixture(t).controller().writeTranscript().net([
     { id: 'aaaaaaaaaaaa', code: 'SETUP_TASK_FILED', issue: 43, state: 'new', changed_at: iso(NOW) },
     { id: 'bbbbbbbbbbbb', code: 'CHILD_ADDED', issue: 44, state: 'new', changed_at: iso(NOW - 9 * HOUR) },
