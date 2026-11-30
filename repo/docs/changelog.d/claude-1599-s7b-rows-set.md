@@ -6,3 +6,4 @@
 ### Changed
 
 - While the sweep does not yet tick rows from GitHub facts, every row reads not started, and the DONE WHEN checkbox checks leave a task with rows out.
+- Until then a real `rows` write is refused (`ROWS_NOT_YET`); `--dry-run` checks the rows and shows what it would write. Row text is screened for personal data and attribution lines.

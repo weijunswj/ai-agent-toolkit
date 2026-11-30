@@ -456,7 +456,8 @@ class FakeGitHub {
         const comments = this.commentsOf(Number(number));
         repository[alias] = issue ? { title: issue.title, body: issue.body, comments: { pageInfo: { hasPreviousPage: comments.length > last },
           nodes: comments.slice(-last).map(comment => ({ databaseId: comment.id, body: comment.body, createdAt: comment.created_at,
-            url: `https://github.com/${this.repository}/issues/${number}#issuecomment-${comment.id}`, author: { login: comment.user.login, __typename: comment.user.type === 'Bot' ? 'Bot' : 'User' } })) } } : null;
+            url: `https://github.com/${this.repository}/issues/${number}#issuecomment-${comment.id}`, author: { login: comment.user.login, __typename: comment.user.type === 'Bot' ? 'Bot' : 'User' },
+            ...(body.query.includes('authorAssociation') ? { authorAssociation: comment.author_association } : {}) })) } } : null;
       }
       return ok(200, { data: { repository } });
     }

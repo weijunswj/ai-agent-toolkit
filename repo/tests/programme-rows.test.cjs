@@ -39,11 +39,12 @@ function fixture(prs) {
   doc.lifecycle = 'ACTIVE';
   store.write('child', 2, doc, { sha: null, previous: null });
   for (const pr of prs) github.addPr(pr.number, { head: SHA, body: pr.body, merged: true, mergedAt: pr.mergedAt || new Date(epoch - HOUR).toISOString() });
-  const pass = () => new state.Reconciler({ store, binding, writer: state.refreshWriter(store.read('parent', 1).doc), refreshFacts: true,
+  const reconciler = () => new state.Reconciler({ store, binding, writer: state.refreshWriter(store.read('parent', 1).doc), refreshFacts: true,
     reader: new state.ProgrammeGraphReader({ transport: github, repository: binding.repository }),
-    mutator: new state.GitHubMutator({ transport: github, repository: binding.repository }), toolkitVersion: '3.55.1', now: clock }).run({ apply: true });
+    mutator: new state.GitHubMutator({ transport: github, repository: binding.repository }), toolkitVersion: '3.55.1', now: clock });
+  const pass = () => reconciler().run({ apply: true });
   const open = () => state.openFindings(store.read('parent', 1).doc.attention || []).filter(entry => entry.code === 'ROWS_UNTICKED').map(entry => entry.issue);
-  return { github, binding, store, pass, open, clock, time: ms => { now = ms; } };
+  return { github, binding, store, pass, reconciler, open, clock, time: ms => { now = ms; } };
 }
 
 test('red-first: a merged PR that names the task with no rows line raises ROWS_UNTICKED on the pass that sees the merge, though a row is ticked', () => {
@@ -84,6 +85,44 @@ test('a comment without a record ID, or one that names another PR, settles nothi
   f.time(epoch + 2 * HOUR);
   f.pass();
   assert.deepEqual(f.open(), [2]);
+});
+
+test('red-first: a record from an account that cannot write here settles nothing; one from a collaborator does', () => {
+  const f = fixture([{ number: 22, body: 'Refs #2' }]);
+  f.pass();
+  f.github.addComment(2, { body: 'TEST-9999 GATE-RECORD: PR #22 settled no row' + String.fromCharCode(10).repeat(2) + 'Rows #2: none', createdAt: new Date(epoch + HOUR).toISOString(), login: 'drive-by', association: 'NONE' });
+  f.time(epoch + 2 * HOUR); f.pass();
+  assert.deepEqual(f.open(), [2], 'the repository can be public: any account can post a record-shaped comment');
+  f.github.addComment(2, { body: 'TEST-53 GATE-RECORD: PR #22 settled no row' + String.fromCharCode(10).repeat(2) + 'Rows #2: none', createdAt: new Date(epoch + 3 * HOUR).toISOString(), login: 'helper', association: 'COLLABORATOR' });
+  f.time(epoch + 4 * HOUR); f.pass();
+  assert.deepEqual(f.open(), []);
+});
+
+test('red-first: every closing word GitHub reads, and this repository\u2019s owner/repo#n, name the task; another repository\u2019s does not', () => {
+  const { namedTasks } = rows();
+  const words = ['close', 'closes', 'closed', 'Close:', 'fix', 'fixes', 'fixed', 'resolve', 'resolves', 'resolved', 'Refs', 'Completes'];
+  for (const word of words) assert.deepEqual(namedTasks(word + ' #2'), [2], word);
+  assert.deepEqual(namedTasks('Fixed example.test/app#2 and #3', { repository: 'Example.test/App' }), [2, 3]);
+  assert.deepEqual(namedTasks('Fixes other.test/app#2, #3', { repository: 'example.test/app' }), [3], 'another repository\u2019s issue 2 is not task 2');
+  assert.deepEqual(namedTasks('Fixes example.test/app#2'), [], 'with no repository given, no prefixed reference counts');
+  assert.deepEqual(namedTasks('prefixed #2, unfixed #3, closest #4'), []);
+  for (const body of ['Fixed #2', 'Resolved example.test/app#2']) {
+    const f = fixture([{ number: 22, body }]);
+    f.pass();
+    assert.deepEqual(f.open(), [2], body);
+  }
+  const other = fixture([{ number: 22, body: 'Fixes other.test/app#2' }]);
+  other.pass();
+  assert.deepEqual(other.open(), []);
+});
+
+test('a second plan on the same Reconciler reads a saved PR body again', () => {
+  const f = fixture([{ number: 22, body: 'Refs #2' }]);
+  const reconciler = f.reconciler();
+  reconciler.run({ apply: true });
+  assert.deepEqual(f.open(), [2]);
+  reconciler.prBodies.set(22, 'Rows: 2' + String.fromCharCode(10) + 'Refs #2');
+  assert.equal(reconciler.plan().findings.filter(entry => entry.code === 'ROWS_UNTICKED').length, 1, 'the body the first plan kept is not reused');
 });
 
 test('status --turn-end lists an open ROWS_UNTICKED until it is answered', () => {
