@@ -1,5 +1,33 @@
 # Toolkit Changelog
 
+## 3.219.0
+
+### Fixed
+
+- A blocker that waits for an owner record on the parent (`owner #<n> after <day>:`) is met by the sweep again when the record is older than the computer's copy of the parent comments. The copy now keeps who wrote each comment, so the writers-only record readers keep it; a copy saved by an older build is read in full again once.
+- A merged pull request whose body still says `UAT: OWNER_TEST_NEEDED` no longer holds a task's closing words forever. The issue closure check now reads the task's own comments for the owner's recorded pass: a comment whose first line is `OWNER-UAT-RESULT: PR #<n> PASSED` (a record ID may go first) and whose second line is `---`, from an account with write access, posted after that pull request merged. The newest record for the pull request decides, so a later `FAILED` keeps the hold. A record counts only as first posted: an edited one never releases, and a change means posting a new record. A test still owed keeps holding, and the refusal now names the exact record line to post and where. The merged pull request's body is never edited.
+- The git completion playbook tells the controller to post that record on each linked task instead of editing a merged pull request's body.
+
+### Changed
+
+- A task's rows now tick from GitHub facts on every refresh: a merged PR whose `Rows:` line claims a row ticks it when its newest G2 verdict agrees, an open PR puts it in work, a revert or `(undo)` takes it back, an owner or agent test row ticks on its recorded UAT at the claiming PR's head, and record lines can finish, drop or move a row. The table, the Progress count and `programme.cjs status` all read these states; a pass that cannot read a fact keeps the states it has.
+- The body-only carry line is read by the verdict reader the programme sweep shares with the merge train finder.
+- `programme.cjs rows` sets rows for real again, now that the sweep ticks them from GitHub facts.
+- A PR that names its task as this repository's `owner/repo#n` ticks its rows like one that says `#n`.
+- A started task keeps a started mark in its state, so setting its rows (which tick only from facts) never makes it read `QUEUED` again. `rows --dry-run` lists the ticked lines the rows replace, which read not done until a merged PR or a record line settles their rows.
+- A task with rows is ready to close only once every row is done, dropped or moved; the owner's close offer waits for every row but the owner's own test, and a task closed with rows left names them.
+- The frontend design skill now reads a repository's existing design sources before visual changes, not only a file named `DESIGN.md`: written specs (brand, style-guide, voice and design docs), code tokens (CSS variables, themes, token exports) and component libraries. The new reference `references/existing-design-sources.md` holds the discovery list, when to stop looking and which source wins when they disagree. Tiny, well-specified fixes skip the pass.
+- The skill's report names the sources it used in one `Design sources used:` line, and a conflict between shipped code and a written spec is reported rather than silently fixed.
+- The skill never proposes a new `DESIGN.md` when any design source exists. When none exists, it may offer one once, at the end of material design work, and writes it only after the user says yes. The rules against overwriting `DESIGN.md` and running `npx @google/design.md` are unchanged.
+
+### Added
+
+- `ROWS_CLAIM` names a PR whose `Rows:` line claims a row the task does not have or dropped, or that merged claiming a row its newest G2 verdict does not list; a fixed line or a record line on the task clears it.
+- `ROWS_EDITED` says once that a hand edit to a task's rows table was put back from the state.
+- A holder order can set a task's rows with a `rows` write, so a controller without a shell can too.
+- The programme reconciler reads frozen task pages: a closed task whose page ends with the frozen mark is never written, read past the lists or reported on, and the state records the mark once. When the task is reopened, its page is saved first and laid out again from its hand-written text, every word kept. Pages are frozen at close in the next release; this one makes every reader ready for them first.
+- A frozen mark counts only when it names its task and matches the page text above it, so a mark copied from another page, or edited, does not stop the sweep checking a closed task.
+
 ## 3.218.0
 
 ### Changed
