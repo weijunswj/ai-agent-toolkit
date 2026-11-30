@@ -164,14 +164,14 @@ test('later writes nothing; no store makes nothing and forgets the answers (J2, 
   assert.deepEqual([github.calls, none.published, kept(ctx)], [[], [], {}]);
 });
 
-test('no at step 1 prepares the one off pull request and makes no store or parent issue (J3)', async t => {
+test('no at step 1 keeps the no in this clone only: no pull request, store or parent issue (J3, L13)', async t => {
   const ctx = fixture(t);
   const github = fakeGitHub();
   const no = await run(ctx, ['setup'], github, { interactive: true, answers: ['no'] });
   assert.equal(no.code, 0, no.err + no.out);
-  assert.deepEqual(github.calls, []);
-  assert.equal(no.published.length, 1);
-  assert.equal(no.published[0].binding.governance, 'disabled');
+  assert.deepEqual([github.calls, no.published], [[], []]);
+  assert.match(no.out, /^Governance stays off in this copy of the repository, and nothing was added to it\. Say toolkit governance any time to set it up\.$/m);
+  assert.equal(governance.governanceState(ctx.repo, ctx.registryOptions).rule, 'L1');
   assert.deepEqual(kept(ctx), {});
 });
 

@@ -720,7 +720,10 @@ function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
   const owner = !docs || context.lease?.host === 'cloud' ? {}
     : docs.map ? { ownerSteps: ownerStepsReader.ownerSteps({ parent: parentDoc, docs: docs.map, ...stepReaders(context, deps) }) }
       : { ownerSteps: null, ownerStepsUnknown: docs.unknown || 'CHILDREN_UNREADABLE' };
-  attentionCache.writeCache(context.repository, { complete, net, ...owner }, deps);
+  // Who holds the parent, as a kind only: setup's reserved holder means no controller has taken over.
+  const session = parentDoc.fence?.holder_session;
+  const holder = !session ? 'unheld' : state.isSetupSession(session) ? 'setup' : 'controller';
+  attentionCache.writeCache(context.repository, { complete, net, ...owner, holder }, deps);
 }
 
 // The GitHub readers owner steps use: the Toolkit version each owed UAT needs, read at its head (heads the

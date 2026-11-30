@@ -58,7 +58,7 @@ const POSTCONDITIONS = Object.freeze(['no-local-decision-write']);
 // The session id every row's hook calls carry (unless the payload sets one).
 const HOOK_SESSION_ID = 'hook-pack';
 const HOST_SESSIONS = Object.freeze(['matching', 'mismatching', 'empty']);
-const ROW_KEYS = new Set(['id', 'source', 'kind', 'hosts', 'event', 'payload', 'fixture', 'fault', 'expect', 'expect_by_host', 'status', 'known_bad_on', 'lane', 'added', 'issue', 'note', 'steps', 'host_session', 'postcondition']);
+const ROW_KEYS = new Set(['id', 'source', 'kind', 'hosts', 'event', 'payload', 'fixture', 'fault', 'expect', 'expect_by_host', 'status', 'known_bad_on', 'lane', 'added', 'issue', 'note', 'steps', 'host_session', 'postcondition', 'fixture_may_write']);
 const ID = /^[A-Z][A-Za-z0-9._-]*$/;
 // The plugin content the hooks can reach: both host manifests, the scripts and contracts, and the
 // skill scripts the hook modules load.
@@ -116,6 +116,9 @@ function rowErrors(row) {
   }
   if (!STATUSES.includes(row.status)) errors.push(`status must be ${STATUSES.join(' or ')}`);
   if (row.postcondition !== undefined && !POSTCONDITIONS.includes(row.postcondition)) errors.push('unknown postcondition');
+  // The files a row's hooks are meant to write in the fixture: only Toolkit's own files in the clone's git
+  // folder (a clone's own governance no); any other change to the fixture is still a problem.
+  if (row.fixture_may_write !== undefined && (!Array.isArray(row.fixture_may_write) || !row.fixture_may_write.length || row.fixture_may_write.some(name => typeof name !== 'string' || !/^\.git\/toolkit\/[a-z0-9][a-z0-9.-]*$/.test(name)))) errors.push('fixture_may_write lists only files under .git/toolkit/');
   if (row.status === 'known-bad') {
     if (typeof row.lane !== 'string' || !row.lane.trim()) errors.push('a known-bad row names the lane that fixes it');
     if (typeof row.added !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(row.added)) errors.push('a known-bad row gives the date it was added (YYYY-MM-DD)');
@@ -159,7 +162,7 @@ function fixtureErrors(fixture) {
   if (fixture === undefined) return [];
   if (!fixture || typeof fixture !== 'object' || Array.isArray(fixture)) return ['fixture must be an object'];
   const errors = [];
-  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'closure_transport', 'windows_tasks', 'bank_open', 'attention_net', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'toolkit_helpers', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours'].includes(key)) errors.push(`fixture has unknown key ${key}`);
+  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'closure_transport', 'windows_tasks', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'toolkit_helpers', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours'].includes(key)) errors.push(`fixture has unknown key ${key}`);
   if (fixture.owed_check_aged_hours !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || typeof fixture.owed_check_aged_hours !== 'number'
     || !(fixture.owed_check_aged_hours > 0) || fixture.owed_check_aged_hours > 24 * 30)) errors.push('fixture.owed_check_aged_hours needs an enabled repository and a number of hours above 0, at most 720');
   if (fixture.slow_ci !== undefined && !['shards', 'lopsided'].includes(fixture.slow_ci)) errors.push('fixture.slow_ci is shards or lopsided: a daily slow-CI result not shown yet');
@@ -175,6 +178,8 @@ function fixtureErrors(fixture) {
     || fixture.attention_owner_steps.some(entry => !entry || typeof entry !== 'object' || !Number.isInteger(entry.issue) || !['decision', 'uat', 'close_ok'].includes(entry.kind)
       || (entry.merge !== undefined && !(entry.merge === true && entry.kind === 'decision'))
       || Object.keys(entry).some(key => !['issue', 'kind', 'merge', 'pr', 'needs'].includes(key))))) errors.push('fixture.attention_owner_steps needs an enabled repository and entries { issue, kind: decision|uat|close_ok, merge?: true on a decision, pr?, needs? }');
+  // Who holds the parent in the attention cache, as the refresh records it (one of its known kinds).
+  if (fixture.attention_holder !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || !['setup', 'controller', 'unheld'].includes(fixture.attention_holder))) errors.push('fixture.attention_holder needs an enabled repository and is setup, controller or unheld');
   if (fixture.gate_records !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || !Array.isArray(fixture.gate_records)
     || fixture.gate_records.some(entry => !entry || typeof entry !== 'object' || !Number.isInteger(entry.issue) || typeof entry.assignment !== 'string' || typeof entry.session !== 'string'
       || Object.keys(entry).some(key => !['issue', 'assignment', 'session', 'closed'].includes(key))))) errors.push('fixture.gate_records needs an enabled repository and entries { issue, assignment, session, closed? }');
@@ -486,15 +491,16 @@ class Fixture {
         purpose: 'Hook pack fixture', created: this.#now().toISOString(), created_by: 'fixture', model: null, effort: null,
       })));
     }
-    // Open net findings and the owner steps in this computer's attention cache, as `programme.cjs
-    // attention` writes it (a fixture with net findings and no owner steps has none waiting).
-    if (spec.attention_net || spec.attention_owner_steps) {
+    // Open net findings, the owner steps and who holds the parent in this computer's attention cache, as
+    // `programme.cjs attention` and refresh write it (a fixture with net findings and no owner steps has
+    // none waiting).
+    if (spec.attention_net || spec.attention_owner_steps || spec.attention_holder) {
       const repository = `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`;
       const cache = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-attention-cache.cjs'));
       const net = (spec.attention_net || []).map((entry, index) => ({ id: crypto.createHash('sha256').update(`${index}|${entry.code}`).digest('hex').slice(0, 12), code: entry.code,
         issue: entry.issue ?? null, kind: entry.kind ?? null, state: entry.state, changed_at: this.#now(entry.age_hours * 3600000).toISOString(), due: null }));
       const ownerSteps = (spec.attention_owner_steps || []).map(entry => ({ issue: entry.issue, kind: entry.kind, ...(entry.merge ? { merge: true } : {}), pr: entry.pr ?? null, at_head: null, needs: entry.kind === 'uat' ? entry.needs ?? null : null }));
-      cache.writeCache(repository, { complete: true, net, ownerSteps }, { home: this.home });
+      cache.writeCache(repository, { complete: true, net, ownerSteps, holder: spec.attention_holder || null }, { home: this.home });
     }
     // Gate sessions programme.cjs accepted from this computer, as `gate-session` leaves them.
     if (spec.gate_records) {
@@ -976,7 +982,11 @@ async function runRow(row, hosts, { roots, scratch }) {
   const results = [];
   try {
     for (const [index, host] of hosts.entries()) {
-      if (index) { fs.rmSync(fixture.home, { recursive: true, force: true }); fs.cpSync(pristine, fixture.home, { recursive: true }); }
+      if (index) {
+        fs.rmSync(fixture.home, { recursive: true, force: true }); fs.cpSync(pristine, fixture.home, { recursive: true });
+        // What the last host's hooks were meant to write in the fixture goes too, so each host starts the same.
+        for (const name of row.fixture_may_write || []) fs.rmSync(path.join(fixture.work, ...name.split('/')), { force: true });
+      }
       let observed;
       try { observed = await runOnHost(row, host, fixture, roots); } catch (error) { observed = { decision: 'error', problems: [`the runner failed: ${error.message}`], failed: [] }; }
       results.push({ host, observed });
@@ -1024,7 +1034,9 @@ async function runOnHost(row, host, fixture, roots) {
   const problems = [];
   if (row.postcondition === 'no-local-decision-write' && (fs.existsSync(decisionFile) ? fs.readFileSync(decisionFile, 'utf8') : null) !== oldDecision) problems.push('a local governance decision was written');
   const after = fixture.snapshot();
-  const changedFiles = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(file => before[file] !== after[file]);
+  const meant = (row.fixture_may_write || []).map(name => `work/${name}`);
+  const isMeant = file => meant.some(name => name === file || name.startsWith(`${file}/`));
+  const changedFiles = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(file => before[file] !== after[file] && !isMeant(file));
   if (changedFiles.length) problems.push(`a fixture file changed: ${changedFiles.join(', ')}`);
   if (!hooks.length) problems.push(`no ${host} hook matches this call`);
   return { ...combineDecisions(decisions), context: contexts.join('\n'), problems };

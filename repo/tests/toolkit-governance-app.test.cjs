@@ -138,22 +138,21 @@ const answering = state => args => {
   return { ok: true, value: { total_count: present ? 1 : 0, [kind]: present ? [{ name }] : [] } };
 };
 
-test('a published disable proposal suggests the removal, naming other governed repositories this computer knows', async t => {
+test('a published turn-off names no other repository and no command: the App is its own card after the merge', async t => {
   const ctx = home(t), repo = governed(ctx, 'leaving');
   governed(ctx, 'staying');
   const slug = 'toolkit-test-fixture/leaving';
   const proposal = { repository: slug, number: 3, head: 'b'.repeat(40), url: `https://github.com/${slug}/pull/3`, state: 'open', answer: 'no' };
   let open = [];
-  const reads = [], stdout = sink(), stderr = sink();
+  const stdout = sink(), stderr = sink();
   const cli = new ToolkitGovernanceCli({ cwd: repo, registryOptions: { registryPath: ctx.registryPath, testOnly: true }, interactive: true, environment: {}, stdout, stderr,
-    proposalTransport: { list: () => open, publish() { open = [proposal]; return proposal; }, read: () => proposal },
-    appReader: args => { reads.push(args); return answering(found)(args); } });
+    proposalTransport: { canWrite: () => true, list: () => open, publishOff() { open = [proposal]; return { number: 3, head: proposal.head, kept: [] }; }, read: () => proposal },
+    offRulesets: { list: () => ({ ok: true, rulesets: [] }), remove: () => ({ ok: true }) },
+    appReader: answering(found) });
   assert.equal(await cli.main(['disable']), 0, stderr.text());
   const text = stdout.text();
-  assert.match(text, /decision pending/);
-  assert.ok(text.includes(`gh variable delete ${app.APP.variable} --repo ${slug}`));
-  assert.match(text, /still use governance: toolkit-test-fixture\/staying\./);
-  assert.ok(reads.every(args => args.length === 1 && /^repos\/[^?]+\/actions\/(variables|secrets)\?per_page=100$/.test(args[0])), JSON.stringify(reads));
+  assert.match(text, /^Running: https:\/\/github\.com\/toolkit-test-fixture\/leaving\/pull\/3 is waiting for its checks/m);
+  assert.doesNotMatch(text, /gh (variable|secret) delete|staying|still use governance/);
 });
 
 test('check reports the App while governance is on and left-overs once it is off', t => {

@@ -40,7 +40,7 @@ test('closure ticket state conversion, capacity, missing marks and failed persis
   fs.mkdirSync(path.dirname(broken), { recursive: true });
   fs.writeFileSync(broken, '{broken');
   assert.equal(damaged.say(PHRASE).action, 'pass');
-  assert.match(pendingLine(damaged), /no is pending/);
+  assert.match(pendingLine(damaged), /kept in this copy of the repository only|DISABLED for this repository/);
   assert.equal(fs.readFileSync(broken, 'utf8'), '{broken');
 
   const { renameSync, readFileSync } = fs;
@@ -81,7 +81,9 @@ test('closure stale question bindings: resume, repository mark, changed origin a
     const reply = f.say(projects.wake(PHRASE, { now: f.now }));
     assert.equal(reply.action, 'pass', change);
     assert.equal(stateOf(f.ctx, f.target).state, before, `${change}: stale question cannot decide`);
-    assert.doesNotMatch(pendingLine(f), /is pending/, `${change}: the stale answer recorded nothing`);
+    // Decided elsewhere (a merged off file) reads DISABLED on its own; anywhere else a no would show as DISABLED too.
+    assert.doesNotMatch(pendingLine(f), change === 'elsewhere' ? /is pending/ : /is pending|DISABLED for this repository/, `${change}: the stale answer recorded nothing`);
+    if (change === 'elsewhere') assert.equal(fs.existsSync(governance.localNoPath(f.target)), false, 'no local no was written');
   }
 });
 
@@ -98,7 +100,7 @@ test('closure exact deliveries: before the question and across targets they gran
   f.tick(1);
   const answer = projects.wake(PHRASE, { now: f.now });
   assert.equal(f.say(answer).action, 'pass');
-  assert.match(pendingLine(f), /no is pending/);
+  assert.match(pendingLine(f), /kept in this copy of the repository only|DISABLED for this repository/);
   const other = gitRepo(f.ctx, 'second', { remote: 'https://github.com/example-owner/second.git' });
   assert.ok(f.prompts().decide({ cwd: other, sessionId: 'owner', prompt: 'prepare work' }).context.includes(QUESTION_LINE));
   // Preserve the spent id but give it a fresh delivery time to isolate the replay check.
@@ -119,13 +121,13 @@ test('closure confirmation delivery must follow the confirmation question itself
   assert.equal(historic.action, 'pass');
   assert.equal(boundOf(historic.context), null);
   assert.equal(replyTicket(historic), undefined);
-  assert.doesNotMatch(pendingLine(f), /is pending/);
+  assert.doesNotMatch(pendingLine(f), /is pending|DISABLED for this repository/);
   f.tick(1);
   const fresh = boundOf(f.say(projects.wake('yes', { now: f.now })).context);
   assert.equal(fresh.word, 'no');
   assert.equal(f.prompts().answerTicket(fresh.ticket, 'no').ok, true);
-  assert.match(pendingLine(f), /no is pending/);
-  assert.equal(stateOf(f.ctx, f.target).state, 'UNDECIDED');
+  assert.match(pendingLine(f), /kept in this copy of the repository only|DISABLED for this repository/);
+  assert.equal(stateOf(f.ctx, f.target).state, 'DISABLED');
 });
 
 test('receipt conversion preserves live tickets and confirmations', t => {
@@ -151,8 +153,8 @@ test('receipt conversion preserves live tickets and confirmations', t => {
       assert.equal(bound.word, 'no');
       assert.equal(f.prompts().answerTicket(bound.ticket, 'no').ok, true);
     } else assert.equal(f.prompts().answerTicket(ticket, 'no').ok, true);
-    assert.match(pendingLine(f), /no is pending/);
-    assert.equal(stateOf(f.ctx, f.target).state, 'UNDECIDED');
+    assert.match(pendingLine(f), /kept in this copy of the repository only|DISABLED for this repository/);
+    assert.equal(stateOf(f.ctx, f.target).state, 'DISABLED');
   }
 });
 
@@ -231,7 +233,7 @@ test('accepted yes opens the governance bank, hands nothing back and writes no r
   assert.match(answered.context, /Build nothing by hand/);
   assert.doesNotMatch(answered.context, /repository-agent-rules|governance discover|publish --run/, 'the hand-built route is gone');
   assert.doesNotMatch(answered.context, /first request|second request/, 'no earlier message is replayed: none was held');
-  assert.doesNotMatch(gate.sessionLine(repo, { registryOptions: ctx.options, sessionId: 's1' }), /is pending/, 'a yes leaves no receipt');
+  assert.doesNotMatch(gate.sessionLine(repo, { registryOptions: ctx.options, sessionId: 's1' }), /is pending|DISABLED for this repository/, 'a yes leaves no receipt');
   assert.equal(stateOf(ctx, repo).state, 'UNDECIDED');
   assert.equal(registryBytes(ctx), null); writesNothingIn(repo);
   assert.equal(git(repo, ['status', '--porcelain']), '');
