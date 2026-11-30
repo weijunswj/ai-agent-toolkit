@@ -42,15 +42,17 @@ function fixture({ agent = null, uat = { state: 'PENDING', at_head: HEAD } } = {
   Object.assign(landed, { lifecycle: 'ACTIVE', pr: { ...landed.pr, number: 22 }, uat, private: { ...landed.private, ...(agent ? { agent_uat: agent } : {}) } });
   store.write('child', LANDED, landed, { sha: null, previous: null });
   store.write('child', TASK, state.newChild({ repository, outcome: catalogue[1] }), { sha: null, previous: null });
-  const fx = { github, store, binding, output: '' };
+  // One attention cache folder per fixture, so a later command reads what an earlier one wrote.
+  const fx = { github, store, binding, output: '', attentionDir: tmp() };
   fx.parent = () => store.read('parent', 421).doc;
   fx.child = n => store.read('child', n).doc;
-  fx.run = argv => {
+  // As the controller (the default), or with no session for a read such as attention.
+  fx.run = (argv, { controllerRun = true } = {}) => {
     fx.output = '';
     const deps = { transport: github, binding, originUrl: 'https://github.com/acme/app.git', repoRoot: tmp(), toolkitVersion: '3.9.0', lockFile: path.join(tmp(), 'pass.lock'),
-      attentionDir: tmp(), environment: {}, now: () => new Date(github.clock).toISOString(), stdout: { write: text => { fx.output += text; } }, stderr: { write: () => {} } };
+      attentionDir: fx.attentionDir, environment: {}, now: () => new Date(github.clock).toISOString(), stdout: { write: text => { fx.output += text; } }, stderr: { write: () => {} } };
     try {
-      cli.main([...argv, '--session', controller.session, '--controller', '--json'], deps);
+      cli.main([...argv, ...(controllerRun ? ['--session', controller.session, '--controller'] : []), '--json'], deps);
       return { result: JSON.parse(fx.output.split(/\n(?=\{)/).at(-1)), error: null };
     } catch (error) { return { result: null, error }; }
   };
@@ -282,4 +284,30 @@ test('an owed agent UAT with no head is never flagged and holds no assignment', 
   assert.equal(fx.finding(), null, 'no head, no finding');
   assert.equal(report.findings.some(entry => entry.code === 'AGENT_UAT_UNSTARTED'), false);
   assert.equal(fx.assign('G1', 'g1-a1').error, null, 'and nothing waits for it');
+});
+
+// #1430 row 1: a landing whose agent UAT is owed cannot end quietly. Each accepted controller write
+// patches this computer's attention cache with the task's owed, unstarted agent UAT, so the turn-end
+// owed check lists it at that same turn end; recording STARTED clears it. Red on the parent (67b33a5):
+// the cache held no agent UATs, so only the next sweep's work-queue finding named it, hours later.
+test('S3.3 and S3.4: an accepted update that leaves the agent UAT owed lists it in the cache at once; recording STARTED clears it', () => {
+  const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
+  const fx = fixture({ agent: record('STARTED') });
+  const listed = () => cache.readCache('acme/app', { attentionDir: fx.attentionDir })?.agent_uats;
+  fx.sweep(); // the landed PR reads as merged
+  assert.equal(fx.run(['attention'], { controllerRun: false }).error, null);
+  assert.deepEqual(listed(), [], 'attention writes the whole list: nothing owed while STARTED is recorded');
+  // The UAT is recorded owed at a new head, with no agent UAT there.
+  const moved = fx.run(['update', '--issue', String(LANDED), '--patch', fx.patch({ uat: { state: 'PENDING', at_head: OLDER } })]);
+  assert.equal(moved.error, null, moved.error?.message);
+  assert.deepEqual(listed(), [{ issue: LANDED, at_head: OLDER, pr: null }]);
+  // Its start recorded at that head clears it.
+  const started = fx.run(['update', '--issue', String(LANDED), '--patch', fx.patch({ private: { agent_uat: record('STARTED', OLDER) } })]);
+  assert.equal(started.error, null, started.error?.message);
+  assert.deepEqual(listed(), []);
+  // A full attention read of an unstarted one names its PR.
+  const owed = fixture();
+  owed.sweep();
+  assert.equal(owed.run(['attention'], { controllerRun: false }).error, null);
+  assert.deepEqual(cache.readCache('acme/app', { attentionDir: owed.attentionDir }).agent_uats, [{ issue: LANDED, at_head: HEAD, pr: 22 }]);
 });

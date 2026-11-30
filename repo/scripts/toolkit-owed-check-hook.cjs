@@ -16,6 +16,8 @@
 // - ready pull requests left waiting: read live from GitHub at this turn end (landingRead: the open list
 //   and one batched boarding read with gh, within 8 seconds), each ready pull request the landing rule
 //   says should be landing now (LAND_DUE with main free, TRAIN_BOARD_DUE while a landing is in flight).
+// - landed tasks whose agent UAT has not started: the attention cache's agent_uats list, patched on
+//   each accepted controller write, so recording a merge with its UAT owed stops that same turn end.
 // Apart from that one bounded gh read, made only for a controller's session, it reads only local files
 // (no git or other network call), and it stops a turn only when the list has an entry it has not shown
 // this session before.
@@ -342,8 +344,19 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   } else {
     // A live landing read restates the cache's new landing findings, so those are left to it; an
     // acknowledged one (from before they became act-only) still stops the turn once past its due time.
+    // The cache's own agent-UAT list, patched on every accepted controller write, is newer than the
+    // sweep's AGENT_UAT_UNSTARTED for the same start, so that finding is left to it.
     const live = landing.read ? new Set(['LAND_DUE', 'TRAIN_BOARD_DUE']) : new Set();
-    const callout = state.netCallout(cache.net.filter(entry => entry.code !== 'CLOSE_DUE' && !(live.has(entry.code) && entry.state === 'new')), nowMs);
+    // A landed task whose owed agent UAT has not started (#1430): listed until its start is recorded.
+    if (cache.agent_uats) {
+      for (const entry of cache.agent_uats) {
+        items.push({ key: `agentuat:${entry.issue}:${entry.at_head}`, section: 'agentuat', text: `#${entry.issue} at ${entry.at_head.slice(0, 7)}${entry.pr ? ` (PR #${entry.pr})` : ''}` });
+      }
+    } else {
+      notes.push(`the attention cache for ${repository} does not hold the owed agent UATs (${cache.agent_uats_unknown || 'NOT_RECORDED'}), so landed tasks whose agent UAT has not started were not checked (run ${attention} to refresh it)`);
+    }
+    const callout = state.netCallout(cache.net.filter(entry => entry.code !== 'CLOSE_DUE' && !(live.has(entry.code) && entry.state === 'new')
+      && !(cache.agent_uats && entry.code === 'AGENT_UAT_UNSTARTED')), nowMs);
     for (const entry of callout.entries) {
       items.push({ key: `finding:${entry.id}:${entry.state}`, section: 'findings',
         text: `${entry.code} on ${entry.ref} (${entry.id}), ${entry.state === 'overdue' ? `acknowledged and ${entry.hours} h past its due time` : `new for ${entry.hours} h`}` });
@@ -391,6 +404,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
 const CLOSED = '--issue <n> --assignment <id> --closed';
 const SECTIONS = Object.freeze({
   landing: { title: 'Ready pull requests left waiting (read live from GitHub)', step: () => 'Land each this turn by the landing rule: run node repo/scripts/toolkit-merge-train.cjs find --pr <n>. With main free one ready pull request merges alone and two or more go as one train; while a landing is in flight it joins or starts a train. Where its merge waits for the owner\'s merge card, put the card up this turn.' },
+  agentuat: { title: 'Landed tasks whose agent UAT has not started', step: command => `Start each now in its own lane, in parallel with the gate lane, then record its start: ${command('update --issue <n> --patch <file>')} with private.agent_uat { "state": "STARTED", "at_head": "<its head>", "evidence": "<where it runs>" }. A landing is not done until each start is recorded.` },
   findings: { title: 'Findings due', step: command => `Answer each as the parent's holder: fix it, or run ${command('ack --finding <id> --next "<step>"')} or ${command('dispose --finding <id> --reason "<why>"')} (${command('attention')} lists them).` },
   close: { title: 'Gate sessions due to close', step: command => `Run ${command('attention')} for each session, archive it with the app's archive_session tool (never this session), then run ${command(`gate-session ${CLOSED}`)}.` },
   side: { title: 'Finished side sessions, not archived', step: () => 'Archive each with the app\'s archive_session tool once its report is stored; one whose work goes on stays open, with no message about it.' },

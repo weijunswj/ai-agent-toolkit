@@ -74,8 +74,10 @@ function fixture(t, { governed = true } = {}) {
     archive(n, opts = {}) { return fx.call({ name: 'mcp__ccd_session_mgmt__archive_session', input: { session_id: CHILD(n) }, ...opts }); },
     controller() { return fx.shell('node programme.cjs ack --finding abcdefabcdef --next "x" --session ctl --controller'); },
     writeTranscript() { fs.writeFileSync(transcript, fx.rows.map(row => JSON.stringify(row)).join('\n') + '\n'); return fx; },
+    // The owed agent UATs the cache holds, as programme.cjs attention writes them (none unless a test sets them).
+    agentUats: [],
     net(entries) {
-      cache.writeCache(fx.repository, { complete: true,
+      cache.writeCache(fx.repository, { complete: true, agentUats: fx.agentUats,
         net: entries.map((entry, index) => ({ id: entry.id || `00000000000${index}`.slice(-12), issue: 7, kind: null, due: null, ...entry })) }, { home, now: () => iso(NOW) });
       return fx;
     },
@@ -869,6 +871,42 @@ test('O-39 gate, helper and non-controller sessions make no live read and are ne
   delete offline.deps.landingTransport;
   offline.deps.env = { CLAUDE_CODE_HOST_SESSION_ID: SELF, TOOLKIT_GOVERNANCE_OFFLINE: '1' };
   assert.equal(offline.run().outcome, 'NOTHING_OWED');
+});
+
+// #1430 row 1: a landed task whose agent UAT has not started stops the controller's turn at once, from
+// the cache's agent_uats list (patched on each accepted controller write). Red on the parent (67b33a5):
+// the check had no such list, so the start was named only by a later sweep's work-queue finding.
+test('O-40 a landed task whose agent UAT has not started stops the controller\'s turn once; recording its start clears it', t => {
+  const fx = fixture(t).controller().writeTranscript().desktop();
+  fx.agentUats = [{ issue: 34, at_head: 'c'.repeat(40), pr: 22 }];
+  fx.net([{ id: 'aaaaaaaaaaaa', code: 'AGENT_UAT_UNSTARTED', issue: 34, state: 'new', changed_at: iso(NOW - 5 * HOUR) }]);
+  const first = fx.run();
+  assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
+  assert.match(first.output.reason, /Landed tasks whose agent UAT has not started \(1\):\n- #34 at ccccccc \(PR #22\)\nStart each now in its own lane, in parallel with the gate lane, then record its start: .*update --issue <n> --patch <file> with private\.agent_uat \{ "state": "STARTED"/);
+  assert.doesNotMatch(first.output.reason, /Findings due/, 'the work-queue finding for the same start is not listed twice');
+  assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null });
+  fx.agentUats = [];
+  fx.net([]);
+  assert.equal(fx.run().outcome, 'NOTHING_OWED');
+});
+
+test('O-41 an attention cache without a readable agent-UAT list is one note, never a stop', t => {
+  const fx = fixture(t).controller().writeTranscript().desktop();
+  // Written by an older Toolkit: no agent_uats key.
+  cache.writeCache(fx.repository, { complete: true, net: [] }, { home: fx.home, now: () => iso(NOW) });
+  const first = fx.run();
+  assert.equal(first.outcome, 'NOTE', JSON.stringify(first));
+  assert.match(first.output.systemMessage, /does not hold the owed agent UATs \(NOT_RECORDED\), so landed tasks whose agent UAT has not started were not checked/);
+  // A malformed list is refused whole and reads the same way.
+  const file = cache.cacheFile(fx.repository, { home: fx.home });
+  const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, JSON.stringify({ ...value, agent_uats: [{ issue: 34, at_head: 'not-a-sha', pr: null }] }));
+  const bad = fixture(t).controller().writeTranscript().desktop();
+  fs.mkdirSync(path.dirname(cache.cacheFile(bad.repository, { home: bad.home })), { recursive: true });
+  fs.writeFileSync(cache.cacheFile(bad.repository, { home: bad.home }), fs.readFileSync(file));
+  const malformed = bad.run();
+  assert.equal(malformed.outcome, 'NOTE');
+  assert.match(malformed.output.systemMessage, /\(MALFORMED\)/);
 });
 
 // G2 round 1 M2: a live landing read restates only the cache's new landing findings. An acknowledged one

@@ -2541,6 +2541,17 @@ function agentUatUnstarted(outcome, child) {
   return agentUatAt(child, child.uat.at_head) === null ? child.uat.at_head : null;
 }
 
+// Every landed task whose owed agent UAT has not started (agentUatUnstarted), from the documents given
+// (`docs`, issue -> child document): [{ issue, at_head, pr }], for this computer's attention cache, so
+// the controller's turn end stops until each start is recorded.
+function agentUatsOwed(parent, docs) {
+  return (parent?.outcomes || []).flatMap(outcome => {
+    const doc = docs.get(outcome.issue);
+    const head = agentUatUnstarted(outcome, doc);
+    return head ? [{ issue: outcome.issue, at_head: head, pr: uatPr(doc) }] : [];
+  });
+}
+
 // The agent UATs a new G0 or G1 assignment waits for: each open AGENT_UAT_UNSTARTED finding on the
 // parent whose task, read again now (`readChild`), still owes an unstarted agent UAT at the finding's
 // head. A start recorded since the last pass lets the assignment through at once; a disposed finding
@@ -9212,7 +9223,7 @@ module.exports = Object.freeze({
   REFRESH_MARK,
   SETUP_HOLDER, isSetupSession, newParent, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, reopenGate, interruptGate,
   recordReturn, consumeReturn, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, queueOrder, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, RETIRED_FINDING_CODES,
-  evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, uatOwer, agentUatUnstarted, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
+  evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,
   SECRET_SHAPES, screenSecrets, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, findingId, foldAttention, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, findingText, attentionDigest, bodySizeDiagnostics,
   RefreshBudget, REFRESH_BUDGET_MS, PASS_BUDGETS, PAGE_RESERVE_MS, END_RESERVE_MS, AGAIN_RESERVE_MS, validatePassDiagnostics,

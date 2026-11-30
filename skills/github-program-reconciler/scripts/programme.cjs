@@ -661,8 +661,8 @@ function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
   const net = state.openFindings(parentDoc.attention).filter(entry => state.NET_CODES.has(entry.code)).reverse().slice(0, attentionCache.NET_LIMIT)
     .map(entry => ({ id: entry.id, code: entry.code, issue: entry.issue ?? null, kind: state.KIND_CODES.has(entry.code) ? entry.kind ?? null : null, state: entry.state, changed_at: entry.changed_at, due: entry.due ?? null }));
   const owner = !docs || context.lease?.host === 'cloud' ? {}
-    : docs.map ? { ownerSteps: ownerStepsReader.ownerSteps({ parent: parentDoc, docs: docs.map, versionAt: versionAt(context, deps) }) }
-      : { ownerSteps: null, ownerStepsUnknown: docs.unknown || 'CHILDREN_UNREADABLE' };
+    : docs.map ? { ownerSteps: ownerStepsReader.ownerSteps({ parent: parentDoc, docs: docs.map, versionAt: versionAt(context, deps) }), agentUats: state.agentUatsOwed(parentDoc, docs.map) }
+      : { ownerSteps: null, ownerStepsUnknown: docs.unknown || 'CHILDREN_UNREADABLE', agentUats: null, agentUatsUnknown: docs.unknown || 'CHILDREN_UNREADABLE' };
   attentionCache.writeCache(context.repository, { complete, net, ...owner }, deps);
 }
 
@@ -674,9 +674,15 @@ function versionAt(context, deps) {
 // After an accepted controller write on one task, that task's owner steps in the cache, from the
 // document just written: a recorded decision or UAT result clears its step at once, and a new one shows
 // at once. A cache with no readable list is left for the next `attention` or refresh.
+// The task's owed agent UAT is patched the same way, so recording a merge with its UAT owed and no
+// start stops the controller's turn end at once, and recording STARTED clears it at once.
 function cacheOwnerStep(context, parentDoc, issue, result, deps = {}) {
-  if (deps.rehearsal || (deps.originUrl && !deps.attentionDir) || !result?.doc || !attentionCache.readCache(context.repository, deps)?.owner_steps) return;
-  const steps = ownerStepsReader.ownerSteps({ parent: parentDoc, docs: new Map([[issue, result.doc]]), versionAt: versionAt(context, deps) });
+  if (deps.rehearsal || (deps.originUrl && !deps.attentionDir) || !result?.doc) return;
+  const cached = attentionCache.readCache(context.repository, deps);
+  const docs = new Map([[issue, result.doc]]);
+  if (cached?.agent_uats) attentionCache.patchAgentUats(context.repository, issue, state.agentUatsOwed(parentDoc, docs), deps);
+  if (!cached?.owner_steps) return;
+  const steps = ownerStepsReader.ownerSteps({ parent: parentDoc, docs, versionAt: versionAt(context, deps) });
   attentionCache.patchOwnerSteps(context.repository, issue, steps, deps);
 }
 
