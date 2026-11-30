@@ -145,7 +145,7 @@ test('terminal bank: an agent\'s shell never answers it, whatever terminal it ha
 test('terminal summary: the owner\'s typed change shows the turn-off card, and its Turn off turns governance off', async t => {
   const ctx = fixture(t);
   const asked = await run(ctx, ['setup'], { interactive: true, replies: ['turn off governance'] });
-  assert.match(asked.out, /^\*\*Turn it off\?\*\*\n {3}A\. Turn off\n {3}B\. Keep on$/m);
+  assert.match(asked.out, /^1\. \*\*Question: Turn off governance for [^*\n]+\?\*\*\n {3}- \*\*A\. Turn off \(recommended\):\*\* [^\n]+\n {3}- \*\*B\. Keep on:\*\* [^\n]+$/m);
   assert.deepEqual(asked.calls, [], 'the card first');
   const result = await run(ctx, ['setup'], { interactive: true, replies: ['Turn off'] });
   assert.equal(result.code, 0, result.err + result.out);

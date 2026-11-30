@@ -119,7 +119,7 @@ test('off shows the Turn off / Keep on card and writes nothing; Keep on writes n
   const shown = await cli(ctx, w, ['off']);
   assert.equal(shown.code, 0, shown.err + shown.out);
   assert.match(shown.out, /^\*\*Turn off governance, step 1 of 2: Pull request\*\*$/m);
-  assert.match(shown.out, /^\*\*Turn it off\?\*\*\n {3}A\. Turn off\n {3}B\. Keep on$/m);
+  assert.match(shown.out, /^1\. \*\*Question: Turn off governance for [^*\n]+\?\*\*\n {3}- \*\*A\. Turn off \(recommended\):\*\* [^\n]+\n {3}- \*\*B\. Keep on:\*\* [^\n]+$/m);
   assert.deepEqual(journey.ownerTextProblems(ownerText(shown.out)), []);
   assert.deepEqual(w.events, [], 'no pull request and no ruleset change yet');
   const kept = await reply('Keep on');
@@ -128,17 +128,22 @@ test('off shows the Turn off / Keep on card and writes nothing; Keep on writes n
   assert.equal(new turnoff.TurnOffRecords({ registryOptions: ctx.registryOptions }).get(ctx.id), null);
 });
 
-test('each turn-off card ends with its question in bold and one indented choice per line', () => {
+test('each turn-off card asks in the owner\'s question shape: numbered bold question, one bold-lettered bullet per choice with its reason', () => {
+  const slug = 'example-owner/example-repo';
   const expected = {
-    pr: '**Turn it off?**\n   A. Turn off\n   B. Keep on',
-    closed: '**Put them back?**\n   A. Keep on (put them back)\n   B. Turn off (a new pull request)',
-    app: '**Keep it or remove it?**\n   A. Keep it\n   B. Remove it',
+    pr: [`1. **Question: Turn off governance for ${slug}?**`, 'Turn off (recommended)', 'Keep on'],
+    closed: ['1. **Question: Put Toolkit\'s rulesets back?**', 'Keep on (put them back) (recommended)', 'Turn off (a new pull request)'],
+    app: [`1. **Question: Keep the Governance App on ${slug}?**`, 'Keep it (recommended)', 'Remove it'],
   };
-  for (const [name, block] of Object.entries(expected)) {
-    const lines = turnoff.cardLines(turnoff.STEPS[name], { slug: 'example-owner/example-repo', url: 'https://github.com/example-owner/example-repo/pull/7' });
-    assert.ok(lines.length <= 3, name);
-    assert.equal(lines.at(-1), block, name);
+  for (const [name, [question, ...labels]] of Object.entries(expected)) {
+    const lines = turnoff.cardLines(turnoff.STEPS[name], { slug, url: `https://github.com/${slug}/pull/7` });
+    const block = lines.find(line => line.startsWith('1. **Question: ')).split('\n');
+    assert.equal(block[0], question, name);
+    assert.deepEqual(block.slice(1).map(line => /^ {3}- \*\*[AB]\. (.+?):\*\* \S/.exec(line)?.[1]), labels, name);
+    assert.deepEqual(journey.ownerTextProblems(lines.join('\n')), [], name);
   }
+  // The rule that holds either way stays one short line, apart from the list.
+  assert.deepEqual(turnoff.cardLines(turnoff.STEPS.pr, { slug }).slice(-2), ['', 'The store, parent issue and its tasks stay.']);
 });
 
 test('Turn off removes only Toolkit\'s three rulesets, reads them back gone, then opens the one pull request (T1b, T11)', async t => {
@@ -283,7 +288,7 @@ test('a turn-off pull request closed unmerged says protection is off: Keep on pu
   w.open = [];
   const closed = await cli(ctx, w, ['off']);
   assert.match(closed.out, /^The turn-off pull request https:\/\/github\.com\/example-owner\/example-repo\/pull\/9 was closed without merging, so governance is still on for example-owner\/example-repo but Toolkit's rulesets are off\.$/m);
-  assert.match(closed.out, /^\*\*Put them back\?\*\*\n {3}A\. Keep on \(put them back\)\n {3}B\. Turn off \(a new pull request\)$/m);
+  assert.match(closed.out, /^1\. \*\*Question: Put Toolkit's rulesets back\?\*\*\n {3}- \*\*A\. Keep on \(put them back\) \(recommended\):\*\* [^\n]+\n {3}- \*\*B\. Turn off \(a new pull request\):\*\* [^\n]+$/m);
   const back = await reply('Keep on', { securityReader: freeSecurity(ctx) });
   assert.match(back.out, /^Done: Toolkit's rulesets are back on\. Governance stays on\.$/m, back.out + back.err);
   assert.equal(new turnoff.TurnOffRecords({ registryOptions: ctx.registryOptions }).get(ctx.id), null);
@@ -537,7 +542,7 @@ test('a by-name turn-off whose pull request fails after the rulesets came off is
   assert.deepEqual(records.get(ctx.id), { stage: 'unprotected' });
   const shown = await cli(ctx, w, ['off']);
   assert.match(shown.out, /^The turn-off did not finish, so governance is still on for example-owner\/example-repo but Toolkit's rulesets are off\.$/m);
-  assert.match(shown.out, /^\*\*Put them back\?\*\*$/m);
+  assert.match(shown.out, /^1\. \*\*Question: Put Toolkit's rulesets back\?\*\*$/m);
 });
 
 test('remove toolkit says a repository\'s protection is off: Stopped, then Protection off in the plan and Failed in the result, never Kept (M2)', async t => {

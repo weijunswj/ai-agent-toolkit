@@ -1,8 +1,9 @@
 'use strict';
 
 // Governance setup, one step at a time. `toolkit governance` in a repository that is not governed
-// shows only the step that is not done yet, as "Step N of 7: <name>" with at most three lines: what
-// the step is, the one thing the owner does (or "Running"), and, once it reads back, its done line.
+// shows only the step that is not done yet, as "Step N of 7: <name>": what the step is, the one thing
+// the owner does (a question in the owner's question shape, or "Running"), and, once it reads back,
+// its done line.
 // The next step starts only after this one is done. The failure this prevents: setup printed every
 // question at once, read "2A 2A 3A" (an answer that never answered the first question) as a yes, and
 // made a store, a parent issue and a pull request the owner had to close.
@@ -25,6 +26,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
+const { ownerFormat } = require('./toolkit-owner-format.cjs');
 const { userStateDirectory } = require('./toolkit-user-state.cjs');
 
 const STEPS = Object.freeze([
@@ -53,32 +55,54 @@ class AnswerError extends Error {
 
 function heading(step) { return `**Step ${step.number} of ${TOTAL}: ${step.title}**`; }
 
-// The choices a card step offers, in the order shown (A, B, C). `disabled` is governance already off
-// on the default branch, where step 1 asks whether to turn it back on.
+// The choices a card step offers, in the order shown (A, B, C), best first: each with the words its
+// reply may use, its short reason and, on the first, the recommended mark. `disabled` is governance
+// already off on the default branch, where step 1 asks whether to turn it back on. The order and the
+// words are what replies are read by, so a choice never moves letter.
 function choices(key, { disabled = false } = {}) {
   if (key === 'governance') {
     return disabled
-      ? [{ value: 'yes', label: 'Yes', words: ['yes', 'y', 'turn it back on', 'turn it on'] }, { value: 'no', label: 'No', words: ['no', 'n', 'keep it off'] }]
-      : [{ value: 'yes', label: 'Yes', words: ['yes', 'y'] }, { value: 'later', label: 'Later', words: ['later', 'not now'] }, { value: 'no', label: 'No', words: ['no', 'n'] }];
+      ? [{ value: 'yes', label: 'Yes', recommended: true, reason: 'one setup pull request turns it back on, and only after you merge it.', words: ['yes', 'y', 'turn it back on', 'turn it on'] },
+        { value: 'no', label: 'No', reason: 'governance stays off, and nothing changes.', words: ['no', 'n', 'keep it off'] }]
+      : [{ value: 'yes', label: 'Yes', recommended: true, reason: 'setup goes on one step at a time: the evidence store, task auto-merge, then the setup pull request for you to merge.', words: ['yes', 'y'] },
+        { value: 'later', label: 'Later', reason: 'nothing is written, and Toolkit asks again next session.', words: ['later', 'not now'] },
+        { value: 'no', label: 'No', reason: 'governance stays off in this clone only, and nothing goes to GitHub.', words: ['no', 'n'] }];
   }
   if (key === 'store') {
-    return [{ value: 'use', label: 'Use it', words: ['use it', 'use'] }, { value: 'another', label: 'Another repository (type owner/name)', words: [] }, { value: 'none', label: 'No store (governance stays off)', words: ['no store', 'none'] }];
+    return [{ value: 'use', label: 'Use it', recommended: true, reason: 'records go to the suggested private repository and folder.', words: ['use it', 'use'] },
+      { value: 'another', label: 'Another repository (type owner/name)', reason: 'records go to a private repository of yours that you name.', words: [] },
+      { value: 'none', label: 'No store (governance stays off)', reason: 'setup stops here, and nothing is made.', words: ['no store', 'none'] }];
   }
-  if (key === 'auto-merge') return [{ value: 'on', label: 'Yes', words: ['yes', 'y', 'on'] }, { value: 'off', label: 'No', words: ['no', 'n', 'off'] }];
+  if (key === 'auto-merge') {
+    return [{ value: 'on', label: 'Yes', recommended: true, reason: 'a reviewed task pull request with green checks lands on its own in a merge train, and you get a notice after.', words: ['yes', 'y', 'on'] },
+      { value: 'off', label: 'No', reason: 'each one waits for your approval.', words: ['no', 'n', 'off'] }];
+  }
   // Asked only when setup resumes at step 4 (the answer to step 3 makes the pull request at once).
-  if (key === 'pull-request') return [{ value: 'yes', label: 'Yes', words: ['yes', 'y'] }, { value: 'no', label: 'Not now', words: ['no', 'n', 'not now', 'later'] }];
+  if (key === 'pull-request') {
+    return [{ value: 'yes', label: 'Yes', recommended: true, reason: 'Toolkit makes it now; it turns governance on only after you merge it.', words: ['yes', 'y'] },
+      { value: 'no', label: 'Not now', reason: 'nothing is made, and your answers are kept.', words: ['no', 'n', 'not now', 'later'] }];
+  }
   // The turn-off cards (toolkit-governance-turnoff.cjs): its pull request, the same after that pull
   // request closed unmerged, and the Governance App.
-  if (key === 'off-pr') return [{ value: 'off', label: 'Turn off', words: ['turn off', 'turn it off', 'off'] }, { value: 'keep', label: 'Keep on', words: ['keep on', 'keep it on', 'keep'] }];
-  if (key === 'off-closed') return [{ value: 'keep', label: 'Keep on (put them back)', words: ['keep on', 'keep it on', 'keep', 'put them back'] }, { value: 'off', label: 'Turn off (a new pull request)', words: ['turn off', 'turn it off', 'off'] }];
-  if (key === 'off-app') return [{ value: 'keep', label: 'Keep it', words: ['keep it', 'keep'] }, { value: 'remove', label: 'Remove it', words: ['remove it', 'remove'] }];
+  if (key === 'off-pr') {
+    return [{ value: 'off', label: 'Turn off', recommended: true, reason: 'Toolkit\'s rulesets come off, then one pull request for you to merge deletes the programme file and each Toolkit file you have not changed.', words: ['turn off', 'turn it off', 'off'] },
+      { value: 'keep', label: 'Keep on', reason: 'nothing changes.', words: ['keep on', 'keep it on', 'keep'] }];
+  }
+  if (key === 'off-closed') {
+    return [{ value: 'keep', label: 'Keep on (put them back)', recommended: true, reason: 'Toolkit puts its rulesets back, and governance stays on.', words: ['keep on', 'keep it on', 'keep', 'put them back'] },
+      { value: 'off', label: 'Turn off (a new pull request)', reason: 'Toolkit opens a new turn-off pull request for you to merge.', words: ['turn off', 'turn it off', 'off'] }];
+  }
+  if (key === 'off-app') {
+    return [{ value: 'keep', label: 'Keep it', recommended: true, reason: 'nothing changes, and setting governance up again needs no new App step.', words: ['keep it', 'keep'] },
+      { value: 'remove', label: 'Remove it', reason: 'Toolkit takes this repository off the App and deletes its variable and secret.', words: ['remove it', 'remove'] }];
+  }
   return [];
 }
 
-// A card's question block: the question in bold on its own line, then one lettered choice per line
-// under it, indented. A card counts the block as one of its lines.
+// A card's question, in the owner's question shape (toolkit-owner-format.cjs): a numbered, bold
+// question, then one nested bullet per choice with its reason. The block is the card's last part.
 function choiceLine(question, list) {
-  return [`**${question}**`, ...list.map((choice, index) => `   ${LETTERS[index]}. ${choice.label}`)].join('\n');
+  return ownerFormat.questionText({ text: question, choices: list });
 }
 
 // The owner's answer to one card step: { value, store? }. `step` is the step shown now. Only that
@@ -122,29 +146,33 @@ function storeAnswer(name, step) {
   return { value: 'another', store: name };
 }
 
-// The lines one card step shows: heading, what it is, the question block (at most three lines in all,
-// the question and its choices counting as one).
+// The parts one card shows: its heading, at most one short line on what it is, its question block
+// (toolkit-owner-format.cjs), and, apart from the list by an empty line, at most one short rule that
+// holds whichever choice is made. `rule` is that line or null.
+function cardParts(head, intro, question, list, rule = null) {
+  return [head, ...(intro ? [intro] : []), choiceLine(question, list), ...(rule ? ['', rule] : [])];
+}
+
+// The lines one card step shows (cardParts).
 // `facts`: { slug, disabled, store: { repository, folder, exists } | null, publicRepo }.
 function cardLines(step, facts = {}) {
   const slug = facts.slug || 'this repository';
   if (step.key === 'governance') {
     return facts.disabled
-      ? [heading(step), `Governance is off for ${slug}. Turning it back on is one setup pull request that applies only after you merge it.`, choiceLine('Turn it back on?', choices('governance', { disabled: true }))]
-      : [heading(step), `Toolkit keeps tasks, decisions and review evidence for ${slug} on GitHub, the same on every computer.`, choiceLine('Turn it on?', choices('governance'))];
+      ? cardParts(heading(step), `Governance is off for ${slug}.`, `Turn GitHub governance back on for ${slug}?`, choices('governance', { disabled: true }))
+      : cardParts(heading(step), `Toolkit keeps tasks, decisions and review evidence for ${slug} on GitHub, the same on every computer.`, `Turn on GitHub governance for ${slug}?`, choices('governance'));
   }
   if (step.key === 'store') {
     const store = facts.store || {};
-    const visible = facts.publicRepo ? ' This repository is public: its programme file names the store, never its contents.' : '';
-    return [heading(step), `A private repository that keeps programme records, plans and reviews apart from your code. Suggested: ${store.repository}, folder ${store.folder} (${store.exists ? 'already there' : 'Toolkit creates it'}).${visible}`,
-      choiceLine('Use it?', choices('store'))];
+    return cardParts(heading(step), 'The evidence store is a private repository that keeps programme records, plans and reviews apart from your code.',
+      `Use ${store.repository}, folder ${store.folder} (${store.exists ? 'already there' : 'Toolkit creates it'}), as the evidence store?`, choices('store'),
+      facts.publicRepo ? 'This repository is public: its programme file names the store, never its contents.' : null);
   }
   if (step.key === 'auto-merge') {
-    return [heading(step), 'On: a reviewed task pull request with green checks lands on its own, in one merge train with others ready then, and you get a notice after. Off: each waits for your approval. Setup, hooks and CI changes always wait for you.',
-      choiceLine('Turn it on?', choices('auto-merge'))];
+    return cardParts(heading(step), null, 'Turn on task auto-merge with merge trains?', choices('auto-merge'), 'Setup, hooks and CI changes always wait for you.');
   }
   if (step.key === 'pull-request') {
-    return [heading(step), `Toolkit makes one pull request for ${slug} with your answers to steps 1 to 3. It turns governance on only after you merge it.`,
-      choiceLine('Make it now?', choices('pull-request'))];
+    return cardParts(heading(step), `Toolkit makes one pull request for ${slug} with your answers to steps 1 to 3.`, 'Make the setup pull request now?', choices('pull-request'));
   }
   throw new Error(`Step ${step.number} has no card.`);
 }
@@ -366,5 +394,5 @@ function ownerTextProblems(text) {
 
 module.exports = Object.freeze({
   STEPS, STEP, TOTAL, STORE_NAME, AnswerError, JourneyRecords, RECORDS_BASENAME,
-  SWEEP_WAIT_MINUTES, appLines, cardLines, choiceLine, choices, currentStep, doneLine, drawnLine, heading, mergedLines, permissionsLines, ownerTextProblems, parseStep, protectionLines, pullRequestLines, stepReference, stoppedLine, sweepLines,
+  SWEEP_WAIT_MINUTES, appLines, cardLines, cardParts, choiceLine, choices, currentStep, doneLine, drawnLine, heading, mergedLines, permissionsLines, ownerTextProblems, parseStep, protectionLines, pullRequestLines, stepReference, stoppedLine, sweepLines,
 });

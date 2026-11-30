@@ -880,7 +880,7 @@ test('a disabled repository turned back on: the turn-on names the post-merge set
     permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }) });
   assert.equal(await cli.main(['setup']), 0, stdout.join(''));
   assert.match(shown[0], /^\*\*Step 1 of 7: GitHub governance\*\*$/m);
-  assert.match(shown[0], /^\*\*Turn it back on\?\*\*\n {3}A\. Yes\n {3}B\. No$/m);
+  assert.match(shown[0], /^1\. \*\*Question: Turn GitHub governance back on for [^*\n]+\?\*\*\n {3}- \*\*A\. Yes \(recommended\):\*\* [^\n]+\n {3}- \*\*B\. No:\*\* [^\n]+$/m);
   assert.match(stdout.join('').slice(shown[0].length), /After the merge, step 5 turns on branch protection, a no-force-push ruleset and the free security settings, and files a task for your controller for each CI weakness it finds/, 'step 4 names what step 5 also turns on, before the owner approves the merge');
   const id = governance.readIdentity(f.cwd).repository_id;
   assert.equal(finishing.entryFor(f.registryOptions, id)?.status, 'pending', 'the turn-on is marked for the post-merge finish');
