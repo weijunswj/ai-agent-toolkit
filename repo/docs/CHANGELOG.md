@@ -1,5 +1,30 @@
 # Toolkit Changelog
 
+## 3.217.0
+
+### Added
+
+- Blocked tasks are rechecked on every sweep pass. A blocker that starts with `task #<n>:`, `pr #<n>:`, `toolkit <x.y.z>:` or `owner #<n> after <YYYY-MM-DD>:` raises the work-queue finding `UNBLOCKED` once what it names is true (the task closed, the PR merged, the version released, the owner's record posted by an account that can write here, on or after that UTC day), so the controller resumes the task in the next free lane. A blocker written as free text raises `BLOCKED_RECHECK`, which comes back each day for a hand recheck.
+- `programme.cjs status --turn-end` is the controller's turn-end read: each `NOW · BLOCKED` task's blockers checked live, with a `toolkit` blocker checked against the Toolkit copy the app loads for a new chat, and the open findings it must answer. It writes nothing.
+- `programme.cjs file --title <text> --file <spec>` files a task in the one fixed page shape: `# TASK` with WHY (PROBLEM, FIX, IF WE SKIP) and DONE WHEN with its rows, `Not planned yet.` until a plan is set, and a `Nearest child:` line, with no PLAN part. It refuses a missing part, closing words, a secret, personal data or an open task of the same title, links the new issue under the parent and reads both back. `--out` gives a cloud session the checked page for its connector; `--dry-run` prints it.
+- Rows are ticked when due. In a governed repository a pull request names the DONE WHEN rows it settles for each task it links, in one line: `Rows: 5, 6 (part)`, `Rows #<task>: ...` when it names several tasks, or `Rows: none`. `toolkit-pr-body.cjs` refuses a body without it, and a G2 verdict comment names the rows it agrees are delivered on its third line.
+- `programme.cjs rows` sets a task's rows once its scope is confirmed: ids, slices, text, waits and the record that set them, refused without a `SCOPE-CONFIRMED` record, and a later set keeps every id and needs a newer record. `update --patch` cannot change them.
+- A task with rows set shows them as a table under DONE WHEN, with `<done> of <rows>`; the hand-written list they replace leaves the page only while it is unchanged since the rows were set, else the page is held and keeps every word.
+
+### Changed
+
+- A task's PR GRAPH lists only the PRs that claim the task (a `Refs`, `Closes` or like line, a closing link or the PR's PATH block) and its tracked PR; a PR that only mentions the task leaves the graph on the next refresh.
+- The PR GRAPH shows the open PRs and the last three finished ones, then a folded `Earlier: <n> PRs` section with every older number, so a task with a long history stays under its 4,000-character budget.
+- A task page's budget counts what a reader sees: hidden comment and marker lines, and folded notes below AGENT CONTEXT, are left out.
+- An open PR page trimmed under its budget now clears its `BODY_OVER_BUDGET` finding on the next pass.
+- The PR-body pre-flight counts the PATH and STATUS blocks the board adds for each task a body names, so a body that passes no longer draws an over-budget page.
+- The sweep raises `PAGE_SHAPE` for an open task page that lacks a fixed part or says `Not written yet.`, for tasks opened from 1 Dec 2026. It replaces `CHILD_NO_NEAREST`: an older task is still flagged only for a missing `Nearest child:` line in its first week, and a stored `CHILD_NO_NEAREST` finding still reads.
+- `ROWS_UNTICKED` now means a pull request that names the task merged with no rows line for it, raised on the sweep pass that sees the merge (PRs merged from 1 Dec 2026). A record comment on the task, from an account that can write here, that names the PR and says `Rows #<task>: ...` settles it, and `status --turn-end` lists it until then. It no longer counts checkbox ticks.
+- The pass finds a task's pull requests by every closing word GitHub reads (close, closed, fix, fixed, resolve, resolved and the rest), as well as Refs and Completes, and by `owner/repo#n` for this repository.
+- The programme reconciler can now work out a DONE WHEN row's state from GitHub facts alone: the pull requests whose `Rows:` lines claim it, their newest trusted G2 verdict (a PASS, or a body-only FAIL, whose own `Rows:` line agrees), reverts and `(undo)` claims, and record comments (done, dropped, moved; an owner test row only by an owner record). The sweep uses it to tick rows in the next release.
+- While the sweep does not yet tick rows from GitHub facts, every row reads not started, and the DONE WHEN checkbox checks leave a task with rows out.
+- Until then a real `rows` write is refused (`ROWS_NOT_YET`); `--dry-run` checks the rows and shows what it would write. Row text is screened for personal data and attribution lines.
+
 ## 3.216.0
 
 ### Changed

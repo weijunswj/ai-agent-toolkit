@@ -42,6 +42,10 @@ function drift() {
 function childRows() {
   return require('./programme-child-rows.cjs');
 }
+// A task's rows (private.rows): checked when a child document is, drawn on its page.
+function rowsReader() {
+  return require('./programme-rows.cjs');
+}
 // A merged task's detail says how many DONE WHEN rows are still unchecked, for the controller's judgement.
 function uncheckedNote(body) {
   const count = childRows().uncheckedRows(body);
@@ -124,6 +128,7 @@ const TRACE_BLOCK_NAME = 'TRACE';
 const NAV_BLOCK_NAME = 'NAV';
 const CURRENT_BLOCK_NAME = 'CURRENT';
 const CONTEXT_BLOCK_NAME = 'CONTEXT';
+const ROWS_BLOCK_NAME = 'ROWS';
 // Index comments are cut below this size (GitHub's comment limit is 65,536 characters).
 const INDEX_COMMENT_LIMIT = 60000;
 // Cap notifying topic comments across the pass; larger traces use directory pages directly.
@@ -443,6 +448,8 @@ const FINDING_CODES = Object.freeze({
   TRACE_SUPERSEDED_UNMARKED: { source: 'reconcile', next_action: 'Controller: mark the superseded decision record' },
   TASK_IDLE: { source: 'reconcile', queue: true, next_action: 'Controller: hand the task to a lane, record what it waits on as a blocker (update --patch), put its decision on record or retire it' },
   TASK_MERGED_OPEN: { source: 'reconcile', queue: true, next_action: 'Controller: judge its done-when, then close it as completed, plan and hand out its next slice, record what it waits on as a blocker (update --patch), or mark it kept open on purpose with a new keep_open reason' },
+  UNBLOCKED: { source: 'reconcile', queue: true, next_action: 'Controller: every blocker this NOW · BLOCKED task lists is met now: remove them with update --patch and resume the task in the next free lane' },
+  BLOCKED_RECHECK: { source: 'reconcile', net: true, ack_max_hours: 24, next_action: 'Controller: this NOW · BLOCKED task lists a blocker no check can read. Check by hand that it still holds, then rewrite it as task #n:, pr #n:, toolkit x.y.z: or owner #n after YYYY-MM-DD: with its text, or remove it; an ack lasts a day' },
   AGENT_UAT_UNSTARTED: { source: 'reconcile', queue: true, next_action: 'Controller: start this task\'s agent UAT now in its own lane, in parallel with the gate lane, and record its start (update --patch, private.agent_uat state STARTED); until then a new G0 or G1 assignment is refused. Or dispose with a reason' },
   PR_UNTRACKED: { source: 'reconcile', next_action: 'Controller: the sweep records a single open PR from this repository itself; for several PRs, a fork or bot PR, or a finished task, pick the PR and record it with update --patch, or dispose of the finding' },
   COMPLETED_PR_MISSING: { source: 'reconcile', next_action: 'Controller: check the completed task references; no matching merged PR was found' },
@@ -463,9 +470,9 @@ const FINDING_CODES = Object.freeze({
   NEXT_ACTION_STALE: { source: 'reconcile', next_action: "Controller: the task's next action was set before its latest merge or close; set the next step with update --patch" },
   // Stale-work net rows read from the task pages and owner waits the pass already holds.
   OWNER_OK_CLOSE: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: the task\'s PR merged, its agent UAT PASSED, no gate is open and every DONE WHEN row is ticked, so only the owner\'s OK to close is left: put "reply ok to close" for it in your next ask to the owner and ack this finding, then close the task with its closing comment on the owner\'s OK' },
-  CHILD_NO_NEAREST: { source: 'reconcile', net: true, next_action: 'Controller: this task opened in the last 7 days with no `Nearest child:` line. Check it duplicates no open task: add the line naming the closest open task and why it does not fit, put a duplicate in your next ask to the owner to fold, or dispose with the reason it is a new area' },
+  PAGE_SHAPE: { source: 'reconcile', net: true, next_action: 'Controller: this task page lacks a fixed part (the detail names it). Write PROBLEM, FIX, IF WE SKIP, DONE WHEN rows and a `Nearest child:` line from the task\'s own words, mark what nobody wrote as `Not written yet.` and ask the owner; new tasks are filed with the file command of the reconciler' },
   POLISH_CAP: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: the polish task is full (8 rows) or over its cap (more rows, or more than one polish task open): ship it as one PR and open a fresh one, or move rows out until it is under the cap and only one polish task is open' },
-  ROWS_UNTICKED: { source: 'reconcile', net: true, next_action: 'Controller: a PR on this task merged, but none of its DONE WHEN or ROWS checkbox rows is ticked: tick each row a merged PR delivered, so the done-when read counts them' },
+  ROWS_UNTICKED: { source: 'reconcile', queue: true, next_action: 'Controller: say which rows each merged PR named here settled, in a record comment on the task that names the PR and says `Rows #<task>: <row ids>` or `Rows #<task>: none`, or edit the PR body; it resolves on the next pass' },
   CLOSED_ROWS_UNTICKED: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: this task closed as completed with a DONE WHEN or ROWS checkbox row unticked: tick each row its merged PRs delivered, tick a row moved to another task with where it went (moved to #n), or reopen the task for the rest. It resolves once every row is ticked' },
   DONE_WHEN_ROWS_MISSING: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: this open task page has no DONE WHEN checkbox rows, so the programme graph shows no Progress count for it. Plain or numbered rows: convert them with the done-when-rows command, --issue <n> --apply (dry run first, without --apply). No DONE WHEN, or no list rows: write the rows the task must meet as `- [ ]` checkboxes under a `## DONE WHEN` heading. It resolves once the page has one' },
   // One per finished gate assignment (kind = its assignment ID) whose host session is still open.
@@ -502,7 +509,7 @@ function findingCodeProblems(codes) {
 // Codes a newer Toolkit removed, each with its old source. A stored parent may still hold such a
 // finding: it reads (validateAttention), never counts or lists as open (openFindings), and the
 // parent's next write drops it (dropRetiredFindings). Remove a code here once no governed store holds it.
-const RETIRED_FINDING_CODES = Object.freeze({ BATCH_NEXT: 'reconcile', QUEUED_BUT_MOVING: 'reconcile' });
+const RETIRED_FINDING_CODES = Object.freeze({ BATCH_NEXT: 'reconcile', QUEUED_BUT_MOVING: 'reconcile', CHILD_NO_NEAREST: 'reconcile' });
 function dropRetiredFindings(doc) {
   if (Array.isArray(doc?.attention) && doc.attention.some(entry => Object.hasOwn(RETIRED_FINDING_CODES, entry?.code))) {
     doc.attention = doc.attention.filter(entry => !Object.hasOwn(RETIRED_FINDING_CODES, entry?.code));
@@ -513,9 +520,25 @@ function dropRetiredFindings(doc) {
 const NET_CODES = new Set(Object.keys(FINDING_CODES).filter(code => FINDING_CODES[code].net === true || WORK_QUEUE_CODES.has(code)));
 // A net finding new for this long, or acknowledged past its due time, is called out to the controller.
 const NET_CALLOUT_HOURS = 4;
-// A task opened within this many days with no `Nearest child:` line raises CHILD_NO_NEAREST; older
+// A task opened within this many days with no `Nearest child:` line raises PAGE_SHAPE; older
 // tasks are left alone, so turning the check on does not flag every old task at once.
 const NEAREST_WINDOW_DAYS = 7;
+// PRs merged from this day on need their rows line (the day the PR-body check shipped), so turning
+// ROWS_UNTICKED's new meaning on flags no PR merged before it.
+const ROWS_LINE_SINCE = Date.parse('2026-12-01T00:00:00Z');
+// The fixed page parts are checked for tasks opened on or after the day the check shipped, so turning
+// it on flags no old page; the one-time clean-up brings those into shape, and its last slice removes
+// this date (the #1540 plan, S7).
+const PAGE_SHAPE_SINCE = Date.parse('2026-12-01T00:00:00Z');
+
+// What PAGE_SHAPE names for an open task page: its missing parts when it was opened on or after
+// PAGE_SHAPE_SINCE, else only a missing `Nearest child:` line within NEAREST_WINDOW_DAYS of opening.
+function pageShapeProblems(body, created, now) {
+  if (!Number.isFinite(created)) return [];
+  const shape = require('./programme-task-shape.cjs');
+  if (created >= PAGE_SHAPE_SINCE) return shape.shapeProblems(body);
+  return now - created < NEAREST_WINDOW_DAYS * 24 * HOUR_MS && !shape.hasNearest(body) ? ['no `Nearest child:` line'] : [];
+}
 // Codes whose finding ID also carries a kind: a closing finding's pr or issue, a close-due
 // finding's assignment ID, an unowned pull request's `store`.
 const KIND_CODES = new Set(['CLOSING_COMMENT_MISSING', 'CLOSE_DUE', 'PR_UNOWNED']);
@@ -549,9 +572,29 @@ const PAGE_BUDGETS = Object.freeze({ parent: 10000, child: 4000, pr: 3000 });
 // BODY_OVER_BUDGET is raised only at 5 per cent over (parent 500, task 200, PR 150 characters), so a
 // page a few characters over raises nothing; the hard-limit codes keep their own thresholds.
 const budgetMargin = budget => Math.ceil(budget / 20);
-function pageBudgetFinding(number, body, budget) {
-  return body.length < budget + budgetMargin(budget) ? null
-    : { code: 'BODY_OVER_BUDGET', issue: number, diagnostics: bodySizeDiagnostics(body, budget), detail: `The page is ${body.length} characters, over its ${budget}-character budget` };
+// A task page's budget counts what a reader sees (`seen`): marker lines, one-line hidden comments and
+// hand-written top-level folds below AGENT CONTEXT (`<details>` to `</details>`) are left out. Text
+// above AGENT CONTEXT counts in full, folded or not, so a page cannot hide its task. The parent and PR
+// pages count every character, as toolkit-pr-body.cjs does.
+function pageBudgetFinding(number, body, budget, { seen = false } = {}) {
+  const counted = seen ? seenText(body).length : body.length;
+  return counted < budget + budgetMargin(budget) ? null
+    : { code: 'BODY_OVER_BUDGET', issue: number, diagnostics: bodySizeDiagnostics(body, budget), detail: `The page is ${counted} characters${seen ? ' as a reader sees it' : ''}, over its ${budget}-character budget` };
+}
+
+// The text of a task page a reader sees (see pageBudgetFinding).
+function seenText(body) {
+  const text = String(body || '').replace(/\r\n?/g, '\n');
+  // A line that is one whole hidden comment (a marker line too). Only the count reads it; nothing is
+  // removed from a page.
+  const marker = line => {
+    const trimmed = line.trim();
+    return trimmed.length >= 7 && trimmed.startsWith('<!--') && trimmed.endsWith('-->') && !trimmed.slice(4, -3).includes('-->');
+  };
+  const traceEnd = text.search(new RegExp(`^<!-- AI-AGENT-TOOLKIT:${BLOCK_SOURCE}:END ${TRACE_BLOCK_NAME}\\b[^\\n]*$`, 'm'));
+  const above = traceEnd < 0 ? text : text.slice(0, traceEnd);
+  const below = traceEnd < 0 ? '' : text.slice(traceEnd).replace(/^<details>[\s\S]*?^<\/details>[ \t]*$/gm, '');
+  return `${above}${below}`.split('\n').filter(line => !marker(line)).join('\n');
 }
 const PAGE_CODES = SIZE_CODES;
 const BODY_SECTION_LIMIT = 5;
@@ -1086,6 +1129,7 @@ function validateChild(doc) {
     if (isObject(doc.private) && doc.private.done_when !== undefined) validateDoneWhen(errors, doc.private.done_when);
     if (isObject(doc.private) && doc.private.agent_uat !== undefined) validateAgentUat(errors, doc.private.agent_uat);
     if (isObject(doc.private) && doc.private.gate_sessions !== undefined) validateGateSessions(errors, doc.private.gate_sessions);
+    if (isObject(doc.private) && doc.private.rows !== undefined) errors.push(...rowsReader().rowsProblems(doc.private.rows, { secret: secretShaped }).map(problem => `private.rows ${problem}`));
     check(errors, doc.journals_seen === undefined || (isObject(doc.journals_seen)
       && Object.entries(doc.journals_seen).every(([name, blob]) => JOURNAL_FILE.test(name) && isSha(blob))), 'journals_seen must map journal file names to blob SHAs');
   }
@@ -1111,10 +1155,33 @@ function validateDoneWhen(errors, count) {
     'private.done_when must hold ticked and total, whole numbers with 0 <= ticked <= total and total at least 1');
 }
 
+// The task's rows set on its document (programme.cjs rows): refused when the rows are not sound or
+// the change drops an id or has no newer record (rowsChangeProblems). The cache of facts is kept.
+function setRows(doc, rows) {
+  const previous = doc.private?.rows || null;
+  const next = { ...rows, ...(previous?.facts ? { facts: previous.facts } : {}) };
+  const problems = [...rowsReader().rowsProblems(next, { secret: secretShaped }), ...rowsReader().rowsChangeProblems(previous, next)];
+  if (problems.length) throw new ProgrammeError('ROWS_REFUSED', `The rows were not set: ${problems.join('; ')}. Nothing was written.`);
+  return { ...doc, private: { ...doc.private, rows: next } };
+}
+
+// The ROWS block of a task page with rows set, or null. Every row reads not started until the sweep
+// ticks rows from GitHub facts.
+function renderRowsBlockBody(child) {
+  const rows = child?.private?.rows;
+  return rows ? rowsReader().rowsTableBody(rows, { repository: child.repository, task: child.issue }) : null;
+}
+
 // Counts the DONE WHEN rows on a task page this pass read (rowTicks) into private.done_when, or
 // removes the count when the page has none. A page the pass did not read completely keeps the
 // stored count.
 function noteDoneWhen(child, issue) {
+  // With rows set the count is the rows' (rowsCount), whatever the page shows.
+  if (child.private?.rows) {
+    const { done, counted } = rowsReader().rowsCount(child.private.rows);
+    child.private = { ...child.private, done_when: { ticked: done, total: Math.max(counted, 1) } };
+    return child;
+  }
   if (!issue || issue.is_pull_request || issue.complete === false || typeof issue.body !== 'string') return child;
   const { ticked, total } = childRows().rowTicks(issue.body).done_when;
   if (total) child.private = { ...child.private, done_when: { ticked, total } };
@@ -2025,6 +2092,10 @@ function applyPatch(kind, doc, patch, { writer = null, parentDoc = null } = {}) 
   const allowed = kind === 'parent' ? PATCHABLE_PARENT_FIELDS : PATCHABLE_CHILD_FIELDS;
   const refused = Object.keys(patch).filter(key => !allowed.includes(key));
   if (refused.length) throw new ProgrammeError('PATCH_REFUSED', `These fields cannot be patched: ${refused.join(', ')}. Allowed: ${allowed.join(', ')}.`);
+  // Rows are set only by the rows command, which checks the scope record and keeps ids permanent.
+  if (kind === 'child' && isObject(patch.private) && Object.hasOwn(patch.private, 'rows')) {
+    throw new ProgrammeError('PATCH_REFUSED', 'private.rows cannot be patched: set the rows with the rows command (--issue <n> --file <rows> --record <comment id>).');
+  }
   if (kind === 'child' && !isDecisionHolder(parentDoc, writer)) {
     const records = Object.keys(patch).filter(key => CONTROLLER_CHILD_FIELDS.includes(key));
     const terminal = Object.hasOwn(patch, 'lifecycle') && (TERMINAL_LIFECYCLES.includes(patch.lifecycle) || TERMINAL_LIFECYCLES.includes(doc.lifecycle));
@@ -2900,12 +2971,12 @@ function renderPrNavBlockBody(chains, pr) {
 // The UAT states that leave a UAT still owed, whoever owes it.
 const OWED_UAT_STATES = Object.freeze(['PENDING', 'UAT_PARTIAL_REQUIRED', 'UAT_FULL_REQUIRED']);
 
-// The PR GRAPH of a task page: every open PR, then the latest finished ones, older ones on one line.
+// The PR GRAPH of a task page: every open PR, then the latest PR_GRAPH_FINISHED finished ones, then the older ones' count with their numbers in a fold.
 // A row is the PR's title (titleCell), its number, its status and its merge commit. The tracked PR's status cell also carries
 // the task's gate and, while a UAT is owed, `Agent UAT owed` or `Owner UAT owed` (uatOwer). With no PR yet, or no tracked PR
 // among the rows shown, one line under the graph carries them instead, so they always show. Review,
 // release and the next action are in the task's handover file.
-const PR_GRAPH_FINISHED = 10;
+const PR_GRAPH_FINISHED = 3;
 // Titles are cut to this many characters, so long titles cannot fill the page's budget.
 const PR_TITLE_SHOWN = 60;
 // A PR title as its PR GRAPH cell. Anyone who opens a PR writes its title, so it is shown as code:
@@ -2955,7 +3026,8 @@ function prGraphLines(child, titles = null, outcome = null) {
   const earlier = finished.slice(PR_GRAPH_FINISHED);
   return ['| PR Task | PR # | Status | Merged SHA |', '|---|---|---|---|',
     ...shown.map(pr => `|${titleCell(titles?.get(pr.number))}|#${pr.number}|${status(pr)}|${merged(pr)}|`),
-    ...(earlier.length ? ['', `Earlier: ${earlier.map(pr => `#${pr.number}`).join(', ')}`] : []),
+    // Older finished PRs: their count, with every number in a fold, so a long history never fills the page.
+    ...(earlier.length ? ['', `<details><summary>Earlier: ${earlier.length} PR${earlier.length === 1 ? '' : 's'}</summary>`, '', earlier.map(pr => `#${pr.number}`).join(', '), '', '</details>'] : []),
     ...(under.length ? ['', `Task: ${under.join(' · ')}`] : [])];
 }
 
@@ -3150,6 +3222,17 @@ function removeTraceBlock(text) {
   if (after.startsWith(eol)) after = after.slice(eol.length);
   if (before.endsWith(eol + eol)) before = before.slice(0, -eol.length);
   return before + after;
+}
+
+// The body with the ROWS block replaced where it is. A page with no ROWS block yet gets one only when
+// it is laid out (the block goes under DONE WHEN, in place of the list it replaces).
+function replaceRowsBlock(text, rendered) {
+  const source = String(text || '');
+  const { block: found, error } = findStateBlock(source, ROWS_BLOCK_NAME);
+  if (error) throw new ProgrammeError('MANAGED_BLOCK_BROKEN', error);
+  if (!found) return source;
+  const eol = /\r\n/.test(source) ? '\r\n' : '\n';
+  return source.slice(0, found.start) + rendered.split('\n').join(eol) + source.slice(found.end);
 }
 
 // The body with the trace block written: replaced in place, else added at the end of the body.
@@ -5127,7 +5210,7 @@ class ProgrammeGraphReader {
       for (const comment of response.json) {
         const changed = comment.updated_at || comment.created_at;
         if (Number.isFinite(Date.parse(changed)) && (!newest || Date.parse(changed) > Date.parse(newest))) newest = changed;
-        all.push({ id: comment.id, user: comment.user, body: comment.body || '', created_at: comment.created_at });
+        all.push({ id: comment.id, user: comment.user, author_association: comment.author_association, body: comment.body || '', created_at: comment.created_at });
       }
       if (response.json.length < 100) return { comments: all, newest };
     }
@@ -5247,14 +5330,18 @@ class ProgrammeGraphReader {
       const issue = repository[`i${number}`];
       const { closing, timeline } = this.moreLinkPages(number, issue?.closedByPullRequestsReferences, issue?.timelineItems, spend);
       const complete = [closing, timeline].every(connection => connection?.pageInfo?.hasNextPage === false && Array.isArray(connection.nodes));
-      const nodes = complete ? [...closing.nodes, ...timeline.nodes.map(node => node?.source).filter(node => node?.__typename === 'PullRequest')] : [];
+      // A task's PRs are the ones that claim it: GitHub's closing links, and timeline PRs whose own body
+      // names the task with a reference keyword. A PR that only mentions the task (a cross-reference
+      // with no Refs or Closes line) is not its PR and never joins its PR GRAPH.
+      const nodes = complete ? [...closing.nodes, ...timeline.nodes.map(node => node?.source)
+        .filter(node => node?.__typename === 'PullRequest' && claimsIssue(node.body, number, node.number))] : [];
       // A merge train carries its members' work; the member PR, never the train, is the task's PR.
       const history = withoutCarriers(nodes.map(node => graphPr(node, this.repository)).filter(Boolean));
       const kept = new Set(history.map(pr => pr.number));
       // The PRs that claim this task themselves: GitHub's closing links, and timeline PRs whose own
       // body names the task with a reference keyword. A bare mention claims nothing.
       const claims = complete ? [...new Set([...closing.nodes.map(node => node?.number),
-        ...timeline.nodes.map(node => node?.source).filter(node => node?.__typename === 'PullRequest' && claimsIssue(node.body, number, node.number)).map(node => node.number)])].filter(n => kept.has(n)) : [];
+        ...timeline.nodes.map(node => node?.source).filter(node => node?.__typename === 'PullRequest' && claimsIssue(node.body, number, node.number, this.repository)).map(node => node.number)])].filter(n => kept.has(n)) : [];
       return [number, { claims, complete: complete && nodes.every(node => node.repository?.nameWithOwner?.toLowerCase() !== this.repository.toLowerCase() || graphPr(node, this.repository)),
         candidates: nodes.map(node => mergedCandidate(node, this.repository)).filter(candidate => candidate && kept.has(candidate.number)), history }];
     }));
@@ -5475,17 +5562,18 @@ class ProgrammeInventory {
   }
 }
 
-// Issue numbers each PR body references with Refs, Completes, Closes, Fixes or Resolves, including
-// lists such as "Refs #421, #423": issue -> sorted PR numbers. A body that names no issue that way
+// Issue numbers each PR body references with Refs, Completes or a closing word GitHub reads (the Rows
+// reader's words: programme-rows namedTasks), including lists such as "Refs #421, #423" and, for
+// `repository`, `owner/repo#n`: issue -> sorted PR numbers. A body that names no issue that way
 // references the tasks its own PATH block names (pathIssues).
-function referencedIssues(prs) {
+function referencedIssues(prs, { repository = null } = {}) {
+  const { namedTasks } = require('./programme-rows.cjs');
   const references = new Map();
   const carriers = carrierNumbers(prs.map(pr => ({ ...pr, state: pr.state || (pr.merged_at ? 'MERGED' : 'OPEN'), head: pr.head || pr.head_sha || null })));
   for (const pr of prs) {
     // A merge train Refs every member's task; the members it carries answer for them, so it names none.
     if (carriers.has(pr.number)) continue;
-    const named = [...String(pr.body || '').matchAll(/\b(?:refs|completes|closes|fixes|resolves)\b:?\s+((?:#\d+(?:\s*(?:,|and)\s*)?)+)/gi)]
-      .flatMap(match => [...match[1].matchAll(/#(\d+)/g)].map(([, number]) => Number(number)));
+    const named = namedTasks(pr.body, { repository });
     for (const number of named.length ? named : pathIssues(pr.body, pr.number)) {
       const list = references.get(number) || [];
       if (!list.includes(pr.number)) references.set(number, [...list, pr.number].sort((a, b) => a - b));
@@ -5503,10 +5591,10 @@ function pathIssues(body, number) {
   return [...block.body.matchAll(/#(\d+) > PR #(\d+)[ \t]*$/gm)].filter(([, , pr]) => Number(pr) === number).map(([, issue]) => Number(issue));
 }
 
-// True when PR `number`'s body names the issue with Refs, Completes, Closes, Fixes or Resolves, or
-// (with no such line) in its own PATH block.
-function claimsIssue(body, issue, number) {
-  return (referencedIssues([{ number, body }]).get(issue) || []).length > 0;
+// True when PR `number`'s body names the issue as referencedIssues reads it, or (with no such line) in
+// its own PATH block.
+function claimsIssue(body, issue, number, repository = null) {
+  return (referencedIssues([{ number, body }], { repository }).get(issue) || []).length > 0;
 }
 
 // The PR a task follows in place of its tracked PR (null: keep it). Only PRs that claim the task and
@@ -5798,7 +5886,7 @@ const BOT_ACCOUNT = /(?:\[bot\]$|^app\/)/i;
 const DEPENDENCY_BOTS = new Set(['dependabot[bot]', 'app/dependabot', 'renovate[bot]']);
 function openPrRows({ open = [], storeOpen = [], parent, docs, checks = new Map(), now }) {
   const time = Date.parse(now);
-  const claims = referencedIssues(open);
+  const claims = referencedIssues(open, { repository: parent.repository });
   const findings = new Map(openFindings(parent.attention).map(entry => [entry.id, entry]));
   const row = (where, pr) => {
     const tasks = where === 'store' ? [] : parent.outcomes.filter(outcome => docs.get(outcome.issue)?.pr?.number === pr.number || claims.get(outcome.issue)?.includes(pr.number));
@@ -5837,7 +5925,8 @@ function graphPr(pr, repository) {
   const head = typeof pr.head === 'string' ? pr.head : pr.head?.sha || pr.headRefOid || pr.head_sha || null;
   return {number:pr.number, state:state === 'DRAFT' ? 'OPEN' : state, merge_sha:merged ? mergeSha : null,
     merged_at:pr.mergedAt || pr.merged_at || null, head, train:pr.train === undefined ? trainRows(pr.body) : pr.train,
-    ...(typeof pr.title === 'string' && pr.title.trim() ? { title: pr.title.trim() } : {})};
+    ...(typeof pr.title === 'string' && pr.title.trim() ? { title: pr.title.trim() } : {}),
+    ...(typeof pr.body === 'string' ? { body: pr.body } : {})};
 }
 
 function prHistory(entries) {
@@ -6084,7 +6173,7 @@ class Reconciler {
     // Every open PR that names a catalogued task gets the links and status blocks, so the open
     // list is read on every pass that plans page writes.
     const openList = prGraph ? prGraph.openListed : this.reader.openPullRequests();
-    const references = prGraph ? prGraph.openReferences : referencedIssues(openList);
+    const references = prGraph ? prGraph.openReferences : referencedIssues(openList, { repository: this.binding.repository });
     const prHeads = new Map(openList.map(pr => [pr.number, pr.head_sha || null]));
     // When each open PR last changed; a row from an older cache has none and counts as moving.
     const prUpdated = new Map(openList.map(pr => [pr.number, pr.updated_at || null]));
@@ -6137,7 +6226,7 @@ class Reconciler {
     // The issues and PRs GitHub changed since the predecessor started (none to compare on a first pass).
     const changed = queued.since ? this.reader.changedSince(queued.since) : { issues: new Set(), prs: [], complete: true };
     const prChanged = new Set(changed.prs.map(pr => pr.number));
-    const named = referencedIssues(changed.prs);
+    const named = referencedIssues(changed.prs, { repository: this.binding.repository });
     const touched = number => {
       const doc = stored(number);
       return changed.issues.has(number) || (named.get(number) || []).length > 0
@@ -6264,7 +6353,7 @@ class Reconciler {
       catch (error) { if (error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error; }
     }
     return { openListed: open.list, openComplete: open.complete, closedListed: closed.list, closedComplete: closed.complete,
-      openReferences: referencedIssues(open.list), links, requests, pages, watermark, scanStarted };
+      openReferences: referencedIssues(open.list, { repository: this.binding.repository }), links, requests, pages, watermark, scanStarted };
   }
 
   // The parent's comments. With a copy from an earlier pass only the comments changed since its
@@ -6326,8 +6415,8 @@ class Reconciler {
       try { closedListed=this.reader.graphPullRequests('closed',page,watermark); listed.push(...closedListed); }
       catch(error) { incomplete(outcomes.map(outcome=>outcome.issue),error); listsComplete=false; closedComplete=false; }
     }
-    const references = referencedIssues(listed);
-    const openReferences = referencedIssues(openListed);
+    const references = referencedIssues(listed, { repository: this.binding.repository });
+    const openReferences = referencedIssues(openListed, { repository: this.binding.repository });
     const listedCarriers = carrierNumbers(listed);
     const linked = new Set();
     // The parent's timeline can be arbitrarily long and is not task-discovery evidence.
@@ -6370,6 +6459,9 @@ class Reconciler {
                 item=pr && graphPr({...pr,merged:pr.state==='MERGED',mergedAt:pr.merged_at,mergeCommit:{oid:pr.merge_sha},repository:{nameWithOwner:this.binding.repository}},this.binding.repository);
               }
               if (!item) throw new ProgrammeError('PR_DISCOVERY_INCOMPLETE','A saved PR history entry could not be confirmed.');
+              // A saved PR that only mentioned the task (an older Toolkit kept those) leaves the history,
+              // unless it is the tracked PR; one whose body was not read stays.
+              if (typeof item.body === 'string' && item.body && previous.number !== current?.number && !claimsIssue(item.body, number, item.number)) continue;
               history.push(item);
             }
           } catch(error) { incomplete([number],error); continue; }
@@ -6380,7 +6472,9 @@ class Reconciler {
           const candidates=mergedSelection(own.filter(pr=>pr.state==='MERGED').map(pr=>({number:pr.number,merged_at:pr.merged_at})));
           // Each PR's head as read now, so an owed UAT can be matched to its PR later (notePrHeads).
           const heads=own.filter(pr=>isSha(pr.head)).map(pr=>({pr:pr.number,head:pr.head})).sort((a,b)=>a.pr-b.pr);
-          const result={complete:true,candidates,heads}; discovery.set(number,result);
+          // The merged PRs with their bodies, for the rows line check (ROWS_UNTICKED); held for this pass only.
+          const merged=own.filter(pr=>pr.state==='MERGED').map(pr=>({number:pr.number,merged_at:pr.merged_at,body:typeof pr.body==='string' ? pr.body : null}));
+          const result={complete:true,candidates,heads,merged}; discovery.set(number,result);
           // A superseded PR: the task follows a newer PR that claims it (closing links and keyword
           // references, read this pass), by the rules in replacementPr. The issue read this pass also
           // counts, so a task closed in this same pass is already finished or retired.
@@ -6461,7 +6555,7 @@ class Reconciler {
     let merged;
     try { merged = this.reader.mergedPullRequests(spend); }
     catch (error) { incomplete(outcomes.map(outcome => outcome.issue), error); return results; }
-    const references = referencedIssues(merged);
+    const references = referencedIssues(merged, { repository: this.binding.repository });
     const byNumber = new Map(merged.map(pr => [pr.number, pr]));
     // Finish every evidence batch before detail reads, so no winner is chosen from a partial set.
     for (let start = 0; start < outcomes.length; start += 20) {
@@ -6601,6 +6695,80 @@ class Reconciler {
     }
   }
 
+  // ROWS_UNTICKED (work queue, INT-TK421-1427): a PR that names this task with Closes or Refs merged on
+  // or after ROWS_LINE_SINCE with no rows line for it (programme-rows.cjs), raised on the first pass that
+  // sees the merge. A record comment on the task (a record ID of the binding's prefix) that names the PR
+  // and holds a readable rows line for the task settles it, as does an edited body. Train carriers are
+  // left out (their members answer). A pass that did not read the task's PRs or comments decides
+  // nothing: its open finding is carried as it stands.
+  rowsUnticked(parent, outcome, observed, findings) {
+    const { prClaims, recordSettles } = require('./programme-rows.cjs');
+    const seen = observed.prGraph?.discovery?.get(outcome.issue);
+    const carry = () => findings.push(...openFindings(parent.attention || []).filter(entry => entry.code === 'ROWS_UNTICKED' && entry.issue === outcome.issue)
+      .map(entry => ({ code: entry.code, issue: entry.issue, detail: entry.detail })));
+    if (!seen?.complete || !Array.isArray(seen.merged)) return carry();
+    // A saved PR confirmed by number comes back without its body: read it once in the plan.
+    this.prBodies = this.prBodies || new Map();
+    const bodyOf = pr => {
+      if (typeof pr.body === 'string' && pr.body) return pr.body;
+      if (!this.prBodies.has(pr.number)) {
+        let body = null;
+        try {
+          const response = this.reader.transport.request('GET', `repos/${this.binding.repository}/pulls/${pr.number}`);
+          if (response.status === 200) body = String(response.json?.body || '');
+        } catch (error) { if (STOPS_PASS.has(error.code)) throw error; }
+        this.prBodies.set(pr.number, body);
+      }
+      return this.prBodies.get(pr.number);
+    };
+    const due = seen.merged.filter(pr => Date.parse(pr.merged_at || '') >= ROWS_LINE_SINCE).map(pr => ({ ...pr, body: bodyOf(pr) }));
+    if (due.some(pr => pr.body === null)) return carry();
+    const unlined = due.filter(pr => { const { tasks, claims } = prClaims(pr.body, { parent: parent.parent_issue, repository: this.binding.repository }); return tasks.includes(outcome.issue) && !claims.has(outcome.issue); });
+    if (!unlined.length) return undefined;
+    const comments = observed.comments.get(outcome.issue);
+    if (!comments) return carry();
+    const { entriesFromComments, writerComments } = require('./decision-history.cjs');
+    const records = entriesFromComments(outcome.issue, writerComments(comments), { repo: this.binding.repository, prefix: this.binding.record_prefix }).entries.filter(entry => entry.record);
+    const open = unlined.filter(pr => !records.some(entry => recordSettles(entry.text, { task: outcome.issue, pr: pr.number })));
+    if (open.length) findings.push({ code: 'ROWS_UNTICKED', issue: outcome.issue, detail: `merged PR ${open.map(pr => `#${pr.number}`).join(', ')} names this task with no rows line` });
+    return undefined;
+  }
+
+  // Blocked tasks are rechecked on every pass (INT-TK421-1425). For each NOW · BLOCKED task that lists
+  // blockers (programme-blockers.cjs clauses): UNBLOCKED (work queue) when every entry is readable and
+  // met, so the controller resumes it in the next free lane; BLOCKED_RECHECK (net, acked for at most a
+  // day) when an entry no check can read is listed, for a hand recheck each day. A fact this pass could
+  // not read decides nothing: the task's open finding is carried as it stands. A task never started
+  // (QUEUED) raises neither. Facts come from what the pass read, else one read each, kept for the pass.
+  diffBlockers(parent, docs, observed, findings) {
+    const { recheck } = require('./programme-blockers.cjs');
+    const { compareVersions } = require('../../../repo/scripts/toolkit-version.cjs');
+    const open = openFindings(parent.attention || []).filter(entry => ['UNBLOCKED', 'BLOCKED_RECHECK'].includes(entry.code));
+    const facts = this.blockerFacts(observed);
+    for (const outcome of parent.outcomes) {
+      if (this.scope && !this.scope.has(outcome.issue)) continue;
+      const doc = docs.get(outcome.issue);
+      if (!doc?.blockers?.length || statusCell(outcome, doc) !== NOW_BLOCKED) continue;
+      const checked = recheck(doc.blockers, facts, compareVersions);
+      const list = results => checked.entries.filter(entry => results.includes(entry.result)).map(entry => `"${cutText(entry.text, 120)}"`).join('; ');
+      if (checked.unknown && !checked.unreadable) {
+        findings.push(...open.filter(entry => entry.issue === outcome.issue).map(entry => ({ code: entry.code, issue: entry.issue, detail: entry.detail })));
+        continue;
+      }
+      if (checked.unblocked) findings.push({ code: 'UNBLOCKED', issue: outcome.issue, detail: `every blocker it lists is met now: ${list(['met'])}` });
+      if (checked.unreadable) findings.push({ code: 'BLOCKED_RECHECK', issue: outcome.issue, detail: `no check can read ${list(['unreadable'])}${checked.entries.some(entry => entry.result !== 'unreadable') ? `; the rest: ${checked.entries.filter(entry => entry.result !== 'unreadable').map(entry => `${entry.kind} ${entry.target} ${entry.result}`).join(', ')}` : ''}` });
+    }
+  }
+
+  // The facts blockers name (programme-blockers.cjs BlockerFacts), each read at most once in a pass:
+  // what the pass read already (task issues, their comments), else one GitHub read. A pass stop is
+  // never swallowed.
+  blockerFacts(observed) {
+    const { BlockerFacts } = require('./programme-blockers.cjs');
+    return new BlockerFacts({ request: (...args) => this.reader.transport.request(...args), repository: this.binding.repository, prefix: this.binding.record_prefix,
+      history: require('./decision-history.cjs'), readComments: n => this.reader.comments(n), issues: observed.issues, comments: observed.comments, stops: STOPS_PASS });
+  }
+
   // Work queue: AGENT_UAT_UNSTARTED, a landed task whose owed agent UAT has not started
   // (agentUatUnstarted), bound to the owed UAT's head. Agent UAT starts as each PR lands, in parallel
   // with the gate lane, so there is no quiet wait. It clears once the start (STARTED) or a result is
@@ -6626,7 +6794,9 @@ class Reconciler {
   //   OWNER_OK_CLOSE   an open task whose PR merged, whose only owner wait is a UAT after the agent's UAT
   //                    PASSED, with no gate open (gate_live false), no `Kept open:` mark, no open
   //                    sub-issue and a DONE WHEN with every row ticked; bound to the UAT's head;
-  //   CHILD_NO_NEAREST an open task opened in the last NEAREST_WINDOW_DAYS with no `Nearest child:` line;
+  //   PAGE_SHAPE       an open task page that lacks a fixed part (programme-task-shape.cjs), for tasks
+//                    opened on or after PAGE_SHAPE_SINCE, or one opened in the last NEAREST_WINDOW_DAYS
+//                    with no `Nearest child:` line;
   //   POLISH_CAP       an open task titled `Polish...` with POLISH_CAP rows or more, or any open one while
   //                    two or more are open;
   //   ROWS_UNTICKED    an open task with a merged PR and DONE WHEN or ROWS checkbox rows, none ticked;
@@ -6656,27 +6826,26 @@ class Reconciler {
       if (!inScope(outcome.issue)) continue;
       const body = String(issue.body || '').replace(/\r\n?/g, '\n');
       const wait = waits.get(outcome.issue);
-      if (wait && wait.agent_uat === 'PASSED' && !wait.after && wait.gate_live === false && wait.pr_state === 'MERGED' && doc && !keptOpen(doc)
+      // A task with rows set has no checkbox rows on its page: these page reads leave it out until the
+      // sweep reads its rows' state instead.
+      const rowsSet = Boolean(doc?.private?.rows);
+      if (wait && wait.agent_uat === 'PASSED' && !wait.after && wait.gate_live === false && wait.pr_state === 'MERGED' && doc && !keptOpen(doc) && !rowsSet
         && !issue.open_sub_issues && rows.sectionOf(body, rows.DONE_WHEN) && !rows.uncheckedRows(body)) {
         const head = isSha(wait.uat_head) ? wait.uat_head : wait.head;
         findings.push({ code: 'OWNER_OK_CLOSE', issue: outcome.issue, head, detail: `${wait.pr ? `PR #${wait.pr} merged, ` : ''}agent UAT PASSED${head ? ` at ${shortSha(head)}` : ''}, no gate open and every DONE WHEN row ticked: only the owner's OK to close is left` });
       }
       const created = Date.parse(issue.created_at || '');
-      if (Number.isFinite(created) && now - created < NEAREST_WINDOW_DAYS * 24 * HOUR_MS && !/Nearest child:/.test(body)) {
-        findings.push({ code: 'CHILD_NO_NEAREST', issue: outcome.issue, detail: `opened ${new Date(created).toISOString().slice(0, 16)}Z with no \`Nearest child:\` line` });
-      }
+      const shape = pageShapeProblems(body, created, now);
+      if (shape.length) findings.push({ code: 'PAGE_SHAPE', issue: outcome.issue, detail: `opened ${new Date(created).toISOString().slice(0, 16)}Z: ${shape.join('; ')}` });
       if (polish.some(row => row.outcome.issue === outcome.issue)) {
         const { rows: count, under } = rows.polishRows(body);
         const state = count > rows.POLISH_CAP ? 'over cap' : count === rows.POLISH_CAP ? 'full' : null;
         const several = polish.length > 1 ? `${polish.length} polish tasks open (${polish.map(row => `#${row.outcome.issue}`).join(', ')})` : null;
         if (state || several) findings.push({ code: 'POLISH_CAP', issue: outcome.issue, detail: [state ? `${state}: ${count} rows (${under}), cap ${rows.POLISH_CAP}` : null, several].filter(Boolean).join('; ') });
       }
-      const merged = [...new Set([doc?.pr, ...(doc?.prs || [])].filter(pr => pr?.state === 'MERGED' && isInt(pr.number, 1)).map(pr => pr.number))];
+      this.rowsUnticked(parent, outcome, observed, findings);
       const ticks = rows.rowTicks(body);
-      if (merged.length && !ticks.ticked && ticks.unticked) {
-        findings.push({ code: 'ROWS_UNTICKED', issue: outcome.issue, detail: `PR ${merged.map(number => `#${number}`).join(', ')} merged, but none of its ${ticks.unticked} DONE WHEN or ROWS checkbox row(s) is ticked` });
-      }
-      if (!ticks.done_when.total) {
+      if (!ticks.done_when.total && !rowsSet) {
         const read = rows.doneWhenRows(body);
         findings.push({ code: 'DONE_WHEN_ROWS_MISSING', issue: outcome.issue, detail: !read.heading ? 'the page has no DONE WHEN section'
           : read.plain.length ? `its DONE WHEN has ${read.plain.length} plain or numbered list row(s) and no checkbox row; done-when-rows --apply converts them`
@@ -6992,13 +7161,17 @@ class Reconciler {
   }
 
   // `titles` maps a PR number to the title this pass read; a PR it did not read keeps the title its
-  // task page already shows, so a pass that reads no titles changes no page.
+  // task page already shows, so a pass that reads no titles changes no page. A task with rows set also
+  // gets its ROWS block, kept in `this.rowsBlocks` with the digest of the list it replaces.
   renderAll(parent, children, issues, comments, titles = new Map()) {
     const outcomes = new Map(parent.outcomes.map(outcome => [outcome.issue, outcome]));
     const blocks = new Map([[parent.parent_issue, renderParentBlockBody(parent, children, issues, comments)]]);
+    this.rowsBlocks = new Map();
     for (const child of children.values()) {
       const shown = new Map([...pageTitles(issues?.get(child.issue)?.body), ...titles]);
       blocks.set(child.issue, renderChildBlockBody(child, outcomes.get(child.issue), shown));
+      const rows = renderRowsBlockBody(child);
+      if (rows) this.rowsBlocks.set(child.issue, { body: rows, taken: child.private.rows.taken });
     }
     return blocks;
   }
@@ -7187,25 +7360,30 @@ class Reconciler {
     const build = () => {
       const traceBody = this.traceBodyFor(number, comments);
       let layoutHold = null;
+      const rows = this.rowsBlocks?.get(number) || null;
       if (layout.relay) {
-        // A task page: PATH, then TASK, then the other generated blocks, then everything else.
+        // A task page: PATH, then TASK (its rows under DONE WHEN), then the other generated blocks, then everything else.
         try {
-          const laid = pageLayout().layoutTaskPage(source, [[NAV_BLOCK_NAME, navBody], [BLOCK_NAME, stateBody], [TRACE_BLOCK_NAME, traceBody]].filter(([, body]) => body), version, { archiveLink: this.pageCopyLink(number) });
-          assertBlocksReadBack(laid.body, [[NAV_BLOCK_NAME, navBody], [BLOCK_NAME, stateBody], [TRACE_BLOCK_NAME, traceBody]], `#${number}`);
+          const generated = [[NAV_BLOCK_NAME, navBody], [BLOCK_NAME, stateBody], [TRACE_BLOCK_NAME, traceBody], [ROWS_BLOCK_NAME, rows?.body]];
+          const laid = pageLayout().layoutTaskPage(source, generated.filter(([, body]) => body), version, { archiveLink: this.pageCopyLink(number), rowsTaken: rows?.taken ?? null });
+          assertBlocksReadBack(laid.body, generated, `#${number}`);
           return { body: laid.body, traceBody, moved: false, relaid: true, moves: laid.moves };
         } catch (error) {
           if (error.code !== 'PAGE_LAYOUT_HELD') throw error;
           layoutHold = error.reason;
         }
       }
-      const withCurrent = currentBody ? upsertCurrentBlock(source, renderBlock(currentBody, version, CURRENT_BLOCK_NAME), this.placementFor(number).after_section) : source;
+      // A held page keeps its ROWS block where it is, drawn again; one with none gets none here.
+      const placedRows = rows && findStateBlock(source, ROWS_BLOCK_NAME).block ? rows.body : null;
+      const withRows = placedRows ? replaceRowsBlock(source, renderBlock(placedRows, version, ROWS_BLOCK_NAME)) : source;
+      const withCurrent = currentBody ? upsertCurrentBlock(withRows, renderBlock(currentBody, version, CURRENT_BLOCK_NAME), this.placementFor(number).after_section) : withRows;
       const withState = layout.context ? upsertParentStateBlock(withCurrent, renderBlock(stateBody, version), this.placementFor(number))
         : upsertStateBlock(withCurrent, renderBlock(stateBody, version), this.placementFor(number));
       const withNav = navBody ? upsertNavBlock(withState.body, renderBlock(navBody, version, NAV_BLOCK_NAME)) : withState.body;
       const withContext = layout.context ? upsertContextBlock(withNav, renderBlock(layout.context, version, CONTEXT_BLOCK_NAME)) : withNav;
       const withTrace = traceBody ? upsertTraceBlock(withContext, renderBlock(traceBody, version, TRACE_BLOCK_NAME)) : removeTraceBlock(withContext);
       const body = assertBlocksReadBack(withTrace,
-        [[CURRENT_BLOCK_NAME, currentBody], [BLOCK_NAME, stateBody], [NAV_BLOCK_NAME, navBody], [CONTEXT_BLOCK_NAME, layout.context], [TRACE_BLOCK_NAME, traceBody]], `#${number}`);
+        [[CURRENT_BLOCK_NAME, currentBody], [BLOCK_NAME, stateBody], [NAV_BLOCK_NAME, navBody], [CONTEXT_BLOCK_NAME, layout.context], [TRACE_BLOCK_NAME, traceBody], [ROWS_BLOCK_NAME, placedRows]], `#${number}`);
       return { body, traceBody, moved: withState.moved, ...(layoutHold ? { layoutHold } : {}) };
     };
     const full = build();
@@ -7252,6 +7430,8 @@ class Reconciler {
       const drawn = settled ? page.body : upsertPrBlocks(page.body, renderBlock(bodies.nav, version, NAV_BLOCK_NAME), renderBlock(bodies.status, version));
       const over = pageBudgetFinding(pr, drawn, PAGE_BUDGETS.pr);
       if (over) findings.push({ ...over, kind: 'pr' });
+      // A page read now that fits its budget lets an earlier over-budget finding resolve, redrawn or not.
+      else this.fitPrPages.add(pr);
       if (settled) continue;
       effects.push({ kind: 'replace_pr_nav', target: { issue: issues[0], pr, digest: blockDigest(bodies.nav), status: blockDigest(bodies.status) }, body: bodies.nav, status_body: bodies.status });
     }
@@ -7306,6 +7486,11 @@ class Reconciler {
       }
       const currentCurrent = !currentBody || (Boolean(summary.block) && normalizeBlockBody(summary.block.body) === normalizeBlockBody(currentBody) && !summary.block.tampered);
       const navCurrent = !navBody || (Boolean(nav.block) && normalizeBlockBody(nav.block.body) === normalizeBlockBody(navBody) && !nav.block.tampered);
+      // A task with rows set shows them in its ROWS block; a page whose block is missing, edited or old is redrawn.
+      const rows = this.rowsBlocks?.get(number) || null;
+      const shownRows = number === parent.parent_issue ? { block: null, error: null } : findStateBlock(issue.body, ROWS_BLOCK_NAME);
+      if (shownRows.error) { findings.push({ code: 'MANAGED_BLOCK_BROKEN', issue: number, detail: shownRows.error }); continue; }
+      const rowsCurrent = rows ? Boolean(shownRows.block) && normalizeBlockBody(shownRows.block.body) === normalizeBlockBody(rows.body) && !shownRows.block.tampered : !shownRows.block;
       const comments = observed.comments.get(number) || [];
       const placement = this.placementFor(number);
       let current = block && normalizeBlockBody(block.body) === normalizeBlockBody(body) && !block.tampered;
@@ -7327,13 +7512,13 @@ class Reconciler {
       let reason = relay.reason;
       if (relay.relay) {
         try {
-          pageLayout().layoutTaskPage(issue.body, [[NAV_BLOCK_NAME, navBody], [BLOCK_NAME, body], [TRACE_BLOCK_NAME, traceBody]].filter(([, text]) => text), version, { archiveLink: this.pageCopyLink(number) });
+          pageLayout().layoutTaskPage(issue.body, [[NAV_BLOCK_NAME, navBody], [BLOCK_NAME, body], [TRACE_BLOCK_NAME, traceBody], [ROWS_BLOCK_NAME, rows?.body]].filter(([, text]) => text), version, { archiveLink: this.pageCopyLink(number), rowsTaken: rows?.taken ?? null });
           ordered = pageLayout().inOrder(issue.body);
         } catch (error) { if (error.code !== 'PAGE_LAYOUT_HELD') throw error; reason = error.reason; }
       }
       if (reason && number !== parent.parent_issue && issue.state === 'open' && !issue.is_pull_request) findings.push({ code: 'PAGE_LAYOUT_HELD', issue: number, detail: `the page was not re-laid: ${reason}` });
-      if (number !== parent.parent_issue && current && !move && ordered && traceCurrent && navCurrent && currentCurrent && !timeWillChange && issue.body.length < this.threshold) {
-        const settledOver = pageBudgetFinding(number, issue.body, PAGE_BUDGETS.child);
+      if (number !== parent.parent_issue && current && !move && ordered && traceCurrent && navCurrent && rowsCurrent && currentCurrent && !timeWillChange && issue.body.length < this.threshold) {
+        const settledOver = pageBudgetFinding(number, issue.body, PAGE_BUDGETS.child, { seen: true });
         if (settledOver) findings.push(settledOver);
         continue;
       }
@@ -7341,6 +7526,7 @@ class Reconciler {
       if (!current || move) findings.push({ code: 'PROJECTION_STALE', issue: number, detail: !block ? 'no state block yet' : block.tampered ? 'the block was edited by hand' : current ? 'the block is not in its place on the page' : 'the block differs from the state documents' });
       if (!traceCurrent) findings.push({ code: 'TRACE_STALE', issue: number, detail: !traceBody ? 'an old DECISIONS block is still on the page' : !traced.block ? 'no DECISIONS block yet' : traced.block.tampered ? 'the DECISIONS block was edited by hand' : 'the DECISIONS block differs from the comments (an old comment trace is replaced here)' });
       if (!navCurrent) findings.push({ code: 'PROJECTION_STALE', issue: number, detail: nav.block ? 'the parent and task links differ from the state' : 'no parent and task links yet' });
+      if (!rowsCurrent) findings.push({ code: 'PROJECTION_STALE', issue: number, detail: !rows ? 'a ROWS block is on the page, but the task has no rows set' : shownRows.block ? 'the rows differ from the state' : 'no ROWS block yet' });
       if (!currentCurrent) findings.push({ code: 'PROJECTION_STALE', issue: number, detail: summary.block ? 'the CURRENT summary differs from the state documents' : 'no CURRENT summary yet' });
       const indexFault = number === parent.parent_issue ? decisionIndexFault(number, comments, this.binding.repository) : null;
       if (indexFault) findings.push(indexFault);
@@ -7369,7 +7555,7 @@ class Reconciler {
         continue;
       }
       if (projected.nearLimit) findings.push({ code: 'BODY_NEAR_LIMIT', issue: number, diagnostics: bodySizeDiagnostics(projected.body, Math.min(SAFE_LIMIT, this.threshold)), detail: 'The projected page fits the hard limit but has lost its safe headroom' });
-      const overBudget = pageBudgetFinding(number, projected.body, number === parent.parent_issue ? PAGE_BUDGETS.parent : PAGE_BUDGETS.child);
+      const overBudget = pageBudgetFinding(number, projected.body, number === parent.parent_issue ? PAGE_BUDGETS.parent : PAGE_BUDGETS.child, { seen: number !== parent.parent_issue });
       if (overBudget) findings.push(overBudget);
       const archiveEffects = (projected.archive || []).filter(part => !parent.page_archive?.some(entry => entry.key === part.key && entry.digest === archiveTools().digest(part.body) && entry.comment_id));
       if (projected.noteUnsafe) findings.push({ code: 'ARCHIVE_SECTION_UNSAFE', issue: number, diagnostics: { reason: projected.noteUnsafe }, detail: 'The marked Archive section cannot be moved safely' });
@@ -7596,6 +7782,8 @@ class Reconciler {
     this.planning = true;
     this.queued = only || parentOverride ? null : queued;
     this.scope = null; this.sweepOrder = null; this.sweepChange = null; this.board = null;
+    // Reads kept for one plan only: a second plan on the same Reconciler reads again.
+    this.prBodies = new Map(); this.fitPrPages = new Set();
     try { return this.planWithinBudget({ issue: only, parentOverride, inventory }); }
     catch (error) {
       if (error.code !== 'PASS_STOPPED') throw error;
@@ -7710,6 +7898,7 @@ class Reconciler {
     this.diffUntracked(parent, desiredDocs, observed, only, findings);
     this.diffIdle(parent, desiredDocs, observed, only, findings);
     this.diffAgentUat(parent, desiredDocs, observed, only, findings);
+    if (!only) this.diffBlockers(parent, desiredDocs, observed, findings);
     this.diffStaleNet(parent, desiredDocs, observed, only, findings);
     this.diffOpenPrs(parent, desiredDocs, observed, findings);
     this.diffCloseDue(parent, desiredDocs, observed, only, findings);
@@ -7723,6 +7912,7 @@ class Reconciler {
     this.pass.planning();
     for (const effect of effects) effect.text = describeEffect(effect);
     const closedPrs = this.closedPrPages(parent, observed, only);
+    for (const pr of this.fitPrPages) closedPrs.add(pr);
     return { parent, parentSha: parentRead.sha, override: Boolean(parentRead.override), issueScoped: Boolean(only), children, observed, findings, effects, holds, resolutions, snapshot, closedPrs,
       complete: !only && !parentOverride && (!inventory || inventory.complete) && (!observed.prGraph || observed.prGraph.complete) && [...observed.discovery.values()].every(entry => entry.complete !== false)
         && [parent.parent_issue, ...parent.outcomes.map(outcome => outcome.issue)].filter(number => !this.scope || number === parent.parent_issue || this.scope.has(number)).every(number => Boolean(observed.issues.get(number)))
@@ -7814,8 +8004,8 @@ class Reconciler {
     const settledChildren = new Map([...plan.children].filter(([,entry])=>entry.doc).map(([number,entry])=>[number,entry.doc]));
     const writtenChildren = new Set();
     const verifiedBodies = new Set();
-    // A merged or closed PR's over-budget finding resolves on a complete pass (closedPrPages); a
-    // stopped plan carries no set and resolves nothing.
+    // A merged or closed PR's over-budget finding resolves on a complete pass (closedPrPages), and so does
+    // an open PR page read this pass that now fits (diffPrPages); a stopped plan carries no set.
     const closedPrs = plan.closedPrs instanceof Set ? plan.closedPrs : new Set();
     const sizeIds = new Set([...(plan.parent.attention || []), ...plan.findings]
       .filter(entry => PAGE_CODES.includes(entry.code)).map(entry => findingId('reconcile', entry.code, entry.issue)));
@@ -8633,7 +8823,7 @@ class Reconciler {
     const openPrsNow = () => {
       if (!openNow) {
         const list = this.reader.openPullRequests();
-        openNow = { references: referencedIssues(list), numbers: new Set(list.map(pr => pr.number)) };
+        openNow = { references: referencedIssues(list, { repository: this.binding.repository }), numbers: new Set(list.map(pr => pr.number)) };
       }
       return openNow;
     };
@@ -9065,7 +9255,7 @@ module.exports = Object.freeze({
   REFRESH_MARK,
   SETUP_HOLDER, isSetupSession, newParent, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, reopenGate, interruptGate,
   recordReturn, consumeReturn, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, queueOrder, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
-  evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, uatOwer, agentUatUnstarted, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
+  evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, uatOwer, agentUatUnstarted, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,
   SECRET_SHAPES, screenSecrets, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, findingId, foldAttention, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, findingText, attentionDigest, bodySizeDiagnostics,
   RefreshBudget, REFRESH_BUDGET_MS, PASS_BUDGETS, PAGE_RESERVE_MS, END_RESERVE_MS, AGAIN_RESERVE_MS, validatePassDiagnostics,
