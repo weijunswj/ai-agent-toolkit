@@ -7,7 +7,6 @@
 // Anyone may read:
 //   reconcile [--issue <n>] [--parent-file <file>]   dry run
 //   show [--parent | --issue <n>] [--include-private]; show --session <id> alone shows that session's local binding
-//   file --title <t> --file <spec> [--under <n>] [--out <f> | --dry-run]  files one task in the fixed page shape
 //   status --issue <n>[,<n>...] | --open | --turn-end read-only: each task's status, rows, next step, latest owner
 //                                                      record and newest comment, for any status answer to the owner;
 //                                                      --turn-end rechecks every NOW · BLOCKED task's blockers
@@ -16,6 +15,9 @@
 //   attention [--refresh] [--deadline-ms <n>]          the parent's attention findings; --refresh first runs
 //                                                      the refresh pass below
 //   trace <n>                                          the decision records on issue n (and on the parent)
+//
+// Any session may file a new task: it creates an issue (not programme state), so it is no read:
+//   file --title <t> --file <spec> [--under <n>] [--out <f> | --dry-run]  one task in the fixed page shape
 //
 // Any session, executors included, may write a task's handover file in the private store (evidence,
 // not programme state; programme-handover.cjs):
@@ -507,8 +509,6 @@ function outcomeFor(parentDoc, issue) {
   return outcome;
 }
 
-// Why each queued task sits where it does (state.explainQueue), from the parent and children's
-// documents as they stand now. Read-only: nothing is written.
 // The open issue (not a pull request) whose title is `title`, compared trimmed and without case, or null.
 function openIssueTitled(request, title) {
   const wanted = title.toLowerCase();
@@ -528,6 +528,8 @@ function parentOf(issue) {
   return match ? Number(match[1]) : null;
 }
 
+// Why each queued task sits where it does (state.explainQueue), from the parent and children's
+// documents as they stand now. Read-only: nothing is written.
 function queueOf(context) {
   const parentDoc = readParent(context);
   const snapshot = context.store.readSnapshot();

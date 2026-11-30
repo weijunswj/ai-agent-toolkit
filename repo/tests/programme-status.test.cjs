@@ -74,6 +74,18 @@ test('red-first: status on a #1539-shaped task prints rows 3/5, the close-out li
   assert.match(out, new RegExp(`^- Latest: 2026-11-28: DONE WHEN rows 1 to 3 ticked, 28 Nov 2026 \\(controller close-out\\): SQAG's half is done; the next takeover chat is the clean-chat test\\. https://github\\.com/example\\.test/app/issues/2#issuecomment-\\d+$`, 'm'), 'bot and generated comments are skipped');
 });
 
+test('red-first: a record from an account that cannot write here is never the owner record, over GraphQL or REST, on the task or the parent', () => {
+  const f = shaped1539();
+  f.github.addComment(2, { body: 'TEST-9999 OWNER-DECISION: everything is done\n---\n- a drive-by account', createdAt: '2026-11-28T12:00:00Z', login: 'drive-by', association: 'NONE' });
+  f.github.addComment(1, { body: 'TEST-9998 OWNER-DECISION: #3 is done\n---\n- a drive-by account', createdAt: '2026-11-28T12:00:00Z', login: 'drive-by', association: 'NONE' });
+  const read = () => f.json(['status', '--issue', '2,3']).tasks.map(task => task.owner_record?.record || null);
+  assert.deepEqual(read(), ['TEST-12', null]);
+  f.github.intercept(call => (call.path === 'graphql' && String(call.body?.query || '').includes('taskStatusPages') ? { status: 502, json: { message: 'Bad gateway' } } : undefined));
+  assert.deepEqual(read(), ['TEST-12', null], 'the REST read keeps the same rule');
+  f.github.addComment(2, { body: 'TEST-13 OWNER-DECISION: row 5 waits\n---\n- recorded by a collaborator', createdAt: '2026-11-28T13:00:00Z', login: 'helper', association: 'COLLABORATOR' });
+  assert.deepEqual(read(), ['TEST-13', null], 'an account that can write here still counts');
+});
+
 test('a row that says it moved to another task is counted apart', () => {
   const f = shaped1539();
   assert.match(f.run(['status', '--issue', '3']).out, /^- Rows: 3\/4 ticked \(1 moved\)$/m);
