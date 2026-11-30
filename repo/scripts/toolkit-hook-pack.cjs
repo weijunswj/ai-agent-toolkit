@@ -180,7 +180,7 @@ function fixtureErrors(fixture) {
   if (fixture.closure_cloud !== undefined && typeof fixture.closure_cloud !== 'boolean') errors.push('closure_cloud must be boolean');
   if (fixture.closure_delay_ms !== undefined && (!Number.isInteger(fixture.closure_delay_ms) || fixture.closure_delay_ms < 1 || fixture.closure_delay_ms > 60000)) errors.push('closure_delay_ms must be bounded');
   if (fixture.closure_transport !== undefined && !['missing', 'signed-out'].includes(fixture.closure_transport)) errors.push('closure_transport must name an isolated failure');
-  if (fixture.issue_closure !== undefined && (!['open-child', 'closed-child', 'nested-open', 'unavailable', 'target-pr', 'missing-gone', 'retained-title', 'train-members', 'train-sibling', 'train-sibling-row', 'owner-test-recorded', 'owner-test-unrecorded', 'owner-test-outsider'].includes(fixture.issue_closure) || !fixture.repo)) errors.push('fixture.issue_closure needs a repository and a supported native child state');
+  if (fixture.issue_closure !== undefined && (!['open-child', 'closed-child', 'nested-open', 'unavailable', 'target-pr', 'missing-gone', 'retained-title', 'train-members', 'train-sibling', 'train-sibling-row', 'owner-test-recorded', 'owner-test-unrecorded', 'owner-test-outsider', 'owner-test-edited'].includes(fixture.issue_closure) || !fixture.repo)) errors.push('fixture.issue_closure needs a repository and a supported native child state');
   if (fixture.windows_tasks !== undefined && (!fixture.repo || !['enabled', 'disabled', 'undecided'].includes(fixture.repo.governance)
     || !Array.isArray(fixture.windows_tasks) || fixture.windows_tasks.some(job => !['programme-sweep', 'shard-timings', 'footer-sweep'].includes(job)))) errors.push('fixture.windows_tasks needs a governance repository and supported jobs');
   if (fixture.slow_proposal !== undefined && (fixture.slow_proposal !== true || fixture.repo?.governance !== 'undecided')) errors.push('fixture.slow_proposal needs an undecided repository');
@@ -691,11 +691,12 @@ class Fixture {
 
   // Issue 1 (its child closed) is referenced by merged PR #30, whose UAT line still waits on the
   // owner's test. Its comments hold the owner's pass for #30 after the merge (`recorded`), nothing
-  // (`unrecorded`), or the same record from an account that cannot write to the repository (`outsider`).
+  // (`unrecorded`), the same record from an account that cannot write to the repository (`outsider`),
+  // or the owner's record edited after it was posted (`edited`), which never releases.
   #ownerTestFixture(repository, kind) {
     const merged = '2026-11-12T10:00:00Z';
     const record = { id: 7000000001, user: { login: kind === 'outsider' ? 'passer-by' : 'fixture-owner', type: 'User' }, author_association: kind === 'outsider' ? 'NONE' : 'OWNER',
-      body: "OWNER-UAT-RESULT: PR #30 PASSED\n---\nThe owner's OK.", created_at: '2026-11-13T10:00:00Z', updated_at: '2026-11-13T10:00:00Z' };
+      body: "OWNER-UAT-RESULT: PR #30 PASSED\n---\nThe owner's OK.", created_at: '2026-11-13T10:00:00Z', updated_at: kind === 'edited' ? '2026-11-13T11:00:00Z' : '2026-11-13T10:00:00Z' };
     return {
       [`repos/${repository}/issues/1/timeline?per_page=100&page=1`]: [{ event: 'cross-referenced', source: { issue: { number: 30, body: 'Refs #1\n\nUAT: OWNER_TEST_NEEDED (try it)',
         repository_url: `https://api.github.com/repos/${repository}`, pull_request: { merged_at: merged } } } }],

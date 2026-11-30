@@ -116,8 +116,10 @@ function trainOwing(body) {
 // same record; a record ID may go first and ` at <40-hex head>` may follow) and whose second line is
 // exactly `---`, written by an account that can write to the repository and is not a bot. A trailing
 // CR and trailing spaces or tabs are ignored; anything else (another case, a second PR, extra words,
-// a quote, the record below line 1) is not a record. Returns { pr, verdict, at } or null, where `at`
-// counts an edited comment from its edit, as the G2 verdict reader does.
+// a quote, the record below line 1) is not a record. Returns { pr, verdict, at } or null. Only a
+// record as first posted counts: `at` is its posting time, and a record edited after posting (its
+// update time differs from its posting time, or is missing) never releases, so it reads as FAILED
+// and keeps the hold from its posting time; a change means posting a new record (owner decision).
 const OWNER_TEST_RECORD = /^(?:[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[1-9][0-9]* )?OWNER-UAT-(?:RESULT|RERUN): PR #([1-9][0-9]*) (PASSED|FAILED)(?: at [0-9a-f]{40})?$/;
 function ownerTestRecord(comment) {
   const login = comment?.user?.login;
@@ -126,8 +128,9 @@ function ownerTestRecord(comment) {
   const [first, second] = comment.body.split('\n', 2).map(line => line.replace(/\r$/, '').replace(/[ \t]+$/, ''));
   const match = OWNER_TEST_RECORD.exec(first);
   const pr = Number(match?.[1]);
-  const at = Date.parse(comment.updated_at || comment.created_at);
-  return match && second === '---' && Number.isSafeInteger(pr) && Number.isFinite(at) ? { pr, verdict: match[2], at } : null;
+  const at = Date.parse(comment.created_at);
+  if (!match || second !== '---' || !Number.isSafeInteger(pr) || !Number.isFinite(at)) return null;
+  return { pr, verdict: Date.parse(comment.updated_at) === at ? match[2] : 'FAILED', at };
 }
 
 // The train's own commits (trainShape). GitHub lists at most 250 commits for a pull request and 300
@@ -216,8 +219,9 @@ class IssueClosureGuard {
   // The held PRs ([pr, merged_at]) whose owner test the task's own comments record as passed: the
   // newest record naming the PR, dated at or after its merge, says PASSED (a tie goes to FAILED). A
   // record releases only the PR it names, on the task it sits on. One paged read of the task's
-  // comments from the earliest merge on (GitHub's `since` filters by update time, the record's own
-  // time); a failed or incomplete read throws (an unknown, never a release).
+  // comments from the earliest merge on (GitHub's `since` filters by update time, which is never
+  // before a comment's posting time, so no record posted after the merge is left out); a failed or
+  // incomplete read throws (an unknown, never a release).
   recordedPasses(repository, number, held, budget) {
     const merges = new Map(held.map(([pr, mergedAt]) => [pr, Date.parse(mergedAt)]));
     const earliest = Math.min(...[...merges.values()].filter(Number.isFinite));

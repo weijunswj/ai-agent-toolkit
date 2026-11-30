@@ -854,14 +854,17 @@ function recordGuard({ sources = [{ number: 77, body: OWES }], comments = [], is
   const { github } = guard;
   github.addIssue(2);
   if (issueBody !== undefined) github.issues.get(1).body = issueBody;
+  // `edited: null` answers the comment without an update time.
+  const noUpdate = new Set();
   for (const { body, at = 5, edited, association = 'OWNER', type = 'User', login = 'owner', issue = 1 } of comments) {
     const id = github.addComment(issue, { body, createdAt: minutes(at), association, type, login });
-    if (edited !== undefined) github.comments.get(id).updated_at = minutes(edited);
+    if (edited === null) noUpdate.add(id);
+    else if (edited !== undefined) github.comments.get(id).updated_at = minutes(edited);
   }
   github.intercept(call => {
     if (!/\/issues\/1\/comments\?/.test(call.path)) return undefined;
     if (fail) return { status: 500, json: {} };
-    if (ignoreSince) return { status: 200, json: github.commentsOf(1) };
+    if (ignoreSince || noUpdate.size) return { status: 200, json: github.commentsOf(1).map(row => (noUpdate.has(row.id) ? { ...row, updated_at: undefined } : row)) };
     return undefined;
   });
   if (maxPages) guard.maxPages = maxPages;
@@ -902,7 +905,14 @@ for (const [id, label, options, expected, pattern] of [
   ['M10', 'a record ID first and a head after', { comments: [{ body: `INT-TK421-9 OWNER-UAT-RESULT: PR #77 PASSED at ${'c'.repeat(40)}\n---\nok` }] }, 'allowed'],
   ['M11', 'an OWNER-UAT-RERUN record by a member, with CRLF line ends and trailing spaces', { comments: [{ body: 'OWNER-UAT-RERUN: PR #77 PASSED  \r\n---\r\nok', association: 'MEMBER' }] }, 'allowed'],
   ['M12', 'a PASSED record on another issue', { comments: [{ body: ownerRecord(), issue: 2 }] }, 'refused'],
-  ['M13', 'a record written before the merge and edited to PASSED after it', { comments: [{ body: ownerRecord(), at: -5, edited: 5 }] }, 'allowed'],
+  // Only a record as first posted counts (owner, INT-TK421-1461): an edited one never releases and
+  // still holds from its posting time; a change means a new record, which counts from its own time.
+  ['M13', 'a record posted before the merge and edited to PASSED after it', { comments: [{ body: ownerRecord(), at: -5, edited: 5 }] }, 'refused'],
+  ['M13b', 'a PASSED record posted after the merge and edited later', { comments: [{ body: ownerRecord(), at: 5, edited: 6 }] }, 'refused'],
+  ['M13c', 'a PASSED record posted and edited before the merge', { comments: [{ body: ownerRecord(), at: -10, edited: -5 }], ignoreSince: true }, 'refused'],
+  ['M13d', 'an edited PASSED record, then a fresh PASSED record', { comments: [{ body: ownerRecord(), at: 5, edited: 6 }, { body: ownerRecord(), at: 10 }] }, 'allowed'],
+  ['M13e', 'a fresh PASSED record, then a newer record edited to PASSED', { comments: [{ body: ownerRecord(), at: 5 }, { body: ownerRecord(), at: 10, edited: 11 }] }, 'refused'],
+  ['M13f', 'a PASSED record with no update time', { comments: [{ body: ownerRecord(), edited: null }] }, 'refused'],
   ['M14', 'a failed comments read', { comments: [{ body: ownerRecord() }], fail: true }, 'unknown', /HTTP 500/],
   ['M15', 'a comments read longer than the page bound', { comments: [{ body: ownerRecord() }, ...Array.from({ length: 100 }, () => ({ body: 'noise', at: 6 }))], maxPages: 1 }, 'unknown', /pagination was incomplete/],
   ['M18', 'two held PRs and a record for one', { sources: [{ number: 77, body: OWES }, { number: 78, body: OWES }], comments: [{ body: ownerRecord(77) }] }, 'refused', /merged PR #78, whose/],
