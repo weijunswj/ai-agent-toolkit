@@ -6870,8 +6870,7 @@ class Reconciler {
     const readersReady = Boolean(this.frozenReadersSince && this.binding.min_toolkit && !versionNewer(this.frozenReadersSince, this.binding.min_toolkit));
     if (only || !this.refreshFacts || !readersReady) return;
     const { STORY } = require('./closing-comments.cjs');
-    const { entriesFromComments } = require('./decision-history.cjs');
-    const { WRITERS } = require('./g2-verdict.cjs');
+    const { entriesFromComments, writerComments } = require('./decision-history.cjs');
     let planned = 0;
     for (const outcome of parent.outcomes) {
       if (this.scope && !this.scope.has(outcome.issue)) continue;
@@ -6880,7 +6879,9 @@ class Reconciler {
       const comments = observed.comments.get(outcome.issue);
       if (!issue || issue.is_pull_request || issue.state !== 'closed' || !doc || frozenTask(issue, doc) || !Array.isArray(comments)) continue;
       const closedAt = Date.parse(issue.closed_at || '');
-      const story = comments.filter(comment => Date.parse(comment.created_at) >= closedAt && String(comment.body || '').includes(STORY)).at(-1)?.body ?? null;
+      // Only comments from accounts that can write here: the closing story, the decisions and the verdicts.
+      const written = writerComments(comments);
+      const story = written.filter(comment => Date.parse(comment.created_at) >= closedAt && String(comment.body || '').includes(STORY)).at(-1)?.body ?? null;
       const tracked = doc.pr?.number && ['OPEN', 'DRAFT'].includes(observed.prs.get(outcome.issue)?.state) ? [doc.pr.number] : [];
       const reasons = f.freezeReasons({ readersReady, closed: true, completed: String(issue.state_reason || '').toLowerCase() === 'completed', closedAt: issue.closed_at, now: this.now(),
         lifecycle: doc.lifecycle, openPrsRead: observed.prGraph?.openComplete !== false, openPrs: [...new Set([...(observed.references.get(outcome.issue) || []), ...tracked])],
@@ -6899,10 +6900,9 @@ class Reconciler {
       let verdicts;
       try { verdicts = (doc.prs || []).length && typeof this.reader.prComments === 'function' ? this.reader.prComments(doc.prs.map(pr => pr.number)) : new Map(); }
       catch (error) { if (error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error; continue; }
-      const verdictLine = number => (verdicts.get(number) || []).filter(comment => WRITERS.includes(comment.author_association) && /^Toolkit-G2: /.test(comment.body))
+      const verdictLine = number => writerComments(verdicts.get(number)).filter(comment => /^Toolkit-G2: /.test(comment.body))
         .sort((a, b) => Date.parse(a.updated_at || a.created_at) - Date.parse(b.updated_at || b.created_at)).at(-1)?.body.split(/\r?\n/, 1)[0] || null;
-      const trusted = comments.filter(comment => WRITERS.includes(comment.author_association));
-      const decisions = entriesFromComments(outcome.issue, trusted, { repo: this.binding.repository, prefix: this.binding.record_prefix }).entries
+      const decisions = entriesFromComments(outcome.issue, written, { repo: this.binding.repository, prefix: this.binding.record_prefix }).entries
         .filter(entry => entry.record && entry.tag).map(entry => ({ date: entry.date, record: entry.record, summary: entry.summary, url: entry.url }));
       const storyText = String(story).split(/\r?\n/).filter(line => !line.includes(STORY)).join('\n').trim();
       const rendered = f.renderFrozen({ task: outcome.issue, chain: this.chainFor(parent, outcome.issue), page: issue.body, secret: secretShaped,
