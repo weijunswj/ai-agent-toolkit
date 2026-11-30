@@ -7,8 +7,9 @@
 // Anyone may read:
 //   reconcile [--issue <n>] [--parent-file <file>]   dry run
 //   show [--parent | --issue <n>] [--include-private]; show --session <id> alone shows that session's local binding
-//   status --issue <n>[,<n>...] | --open              read-only: each task's status, rows, next step, latest owner
-//                                                      record and newest comment, for any status answer to the owner
+//   status --issue <n>[,<n>...] | --open | --turn-end read-only: each task's status, rows, next step, latest owner
+//                                                      record and newest comment, for any status answer to the owner;
+//                                                      --turn-end rechecks every NOW · BLOCKED task's blockers
 //   init-parent --catalogue <file>                     validate a catalogue
 //   inventory [--deadline-ms <n>]                      classify every open issue (read-only)
 //   attention [--refresh] [--deadline-ms <n>]          the parent's attention findings; --refresh first runs
@@ -102,7 +103,7 @@ const { ProgrammeError } = state;
 const VERSION_FILE = path.resolve(__dirname, '..', '..', '..', 'repo', 'contracts', 'toolkit-local-bridge', 'version.json');
 const COMMANDS = ['reconcile', 'refresh', 'show', 'init-parent', 'update-parent', 'takeover', 'claim', 'assign', 'reopen', 'interrupt', 'update', 'return', 'bind', 'checkpoint',
   'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows', 'status'];
-const FLAGS = new Set(['--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--replace', '--queue', '--open', '--setup']);
+const FLAGS = new Set(['--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--replace', '--queue', '--open', '--turn-end', '--setup']);
 const VALUES = new Set(['--budget-ms', '--issue', '--parent-file', '--catalogue', '--patch', '--role', '--model', '--effort', '--record', '--consume', '--verdict', '--session',
   '--prefix', '--repo-root', '--assignment', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session']);
 const EXECUTOR_COMMANDS = ['bind', 'checkpoint'];
@@ -214,10 +215,10 @@ function parseArgs(argv) {
     needs(args.apply || args['plan-digest'] === undefined, '--plan-digest goes with migrate-state --apply.');
   }
   if (command === 'status') {
-    const extra = Object.keys(args).filter(key => !['command', 'issues', 'open', 'json', 'repo-root'].includes(key));
-    needs(!extra.length, `status takes only --issue, --open, --json and --repo-root (got --${extra[0]}); it reads and writes nothing.`);
-    needs(Boolean(args.issues) !== Boolean(args.open), 'status needs --issue <n>[,<n>...] or --open, not both.');
-  } else needs(!args.open, '--open goes with status.');
+    const extra = Object.keys(args).filter(key => !['command', 'issues', 'open', 'turn-end', 'json', 'repo-root'].includes(key));
+    needs(!extra.length, `status takes only --issue, --open, --turn-end, --json and --repo-root (got --${extra[0]}); it reads and writes nothing.`);
+    needs([args.issues, args.open, args['turn-end']].filter(Boolean).length === 1, 'status needs one of --issue <n>[,<n>...], --open or --turn-end.');
+  } else needs(!args.open && !args['turn-end'], '--open and --turn-end go with status.');
   if (command === 'done-when-rows') {
     const extra = Object.keys(args).filter(key => !['command', 'issue', 'apply', 'json', 'repo-root', 'session', 'controller', 'prefix'].includes(key));
     needs(!extra.length, `done-when-rows takes only --issue, --apply, --json, --repo-root and, with --apply, --session and --controller (got --${extra[0]}).`);
@@ -1129,10 +1130,14 @@ const commands = {
   dispose(args, context, deps = {}) { return answer(args, context, deps, 'disposed'); },
 
   // Read-only: the stored state, each task's page and comments, and the parent's comments once.
-  status(args, context) {
+  status(args, context, deps = {}) {
     const reader = new (require('./programme-status.cjs').TaskStatusReader)({ state, store: context.store,
       reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }), history: require('./decision-history.cjs'),
       rows: require('./programme-child-rows.cjs'), isBot: require('./decision-trace-audit.cjs').isBot, binding: { ...context.binding, repository: context.repository } });
+    if (args['turn-end']) {
+      const installed = require('../../../repo/scripts/toolkit-claude-account-copy.cjs').installedToolkitVersion(deps.environment || process.env, context.version || '');
+      return reader.turnEnd({ installedVersion: installed });
+    }
     return reader.read({ issues: args.issues || null });
   },
 
@@ -1800,7 +1805,7 @@ function finish(args, deps, out, opened = null) {
   else if (args.command === 'attention' && !args.json) out.write(formatAttention(result));
   else if (args.command === 'inventory' && !args.json) out.write(formatInventory(result));
   else if (args.command === 'show' && args.queue && !args.json) out.write(formatQueue(result));
-  else if (args.command === 'status' && !args.json) out.write(require('./programme-status.cjs').formatStatus(result));
+  else if (args.command === 'status' && !args.json) out.write(require('./programme-status.cjs')[args['turn-end'] ? 'formatTurnEnd' : 'formatStatus'](result));
   else if (args.command === 'takeover' && !args.json) out.write(takeoverRun.formatTakeover(result));
   else out.write(`${JSON.stringify(result, null, 2)}\n`);
   if (pass) return result.holds.length ? 1 : 0;

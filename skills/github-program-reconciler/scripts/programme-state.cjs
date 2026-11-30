@@ -443,6 +443,8 @@ const FINDING_CODES = Object.freeze({
   TRACE_SUPERSEDED_UNMARKED: { source: 'reconcile', next_action: 'Controller: mark the superseded decision record' },
   TASK_IDLE: { source: 'reconcile', queue: true, next_action: 'Controller: hand the task to a lane, record what it waits on as a blocker (update --patch), put its decision on record or retire it' },
   TASK_MERGED_OPEN: { source: 'reconcile', queue: true, next_action: 'Controller: judge its done-when, then close it as completed, plan and hand out its next slice, record what it waits on as a blocker (update --patch), or mark it kept open on purpose with a new keep_open reason' },
+  UNBLOCKED: { source: 'reconcile', queue: true, next_action: 'Controller: every blocker this NOW · BLOCKED task lists is met now: remove them with update --patch and resume the task in the next free lane' },
+  BLOCKED_RECHECK: { source: 'reconcile', net: true, ack_max_hours: 24, next_action: 'Controller: this NOW · BLOCKED task lists a blocker no check can read. Check by hand that it still holds, then rewrite it as task #n:, pr #n:, toolkit x.y.z: or owner #n after YYYY-MM-DD: with its text, or remove it; an ack lasts a day' },
   AGENT_UAT_UNSTARTED: { source: 'reconcile', queue: true, next_action: 'Controller: start this task\'s agent UAT now in its own lane, in parallel with the gate lane, and record its start (update --patch, private.agent_uat state STARTED); until then a new G0 or G1 assignment is refused. Or dispose with a reason' },
   PR_UNTRACKED: { source: 'reconcile', next_action: 'Controller: the sweep records a single open PR from this repository itself; for several PRs, a fork or bot PR, or a finished task, pick the PR and record it with update --patch, or dispose of the finding' },
   COMPLETED_PR_MISSING: { source: 'reconcile', next_action: 'Controller: check the completed task references; no matching merged PR was found' },
@@ -5127,7 +5129,7 @@ class ProgrammeGraphReader {
       for (const comment of response.json) {
         const changed = comment.updated_at || comment.created_at;
         if (Number.isFinite(Date.parse(changed)) && (!newest || Date.parse(changed) > Date.parse(newest))) newest = changed;
-        all.push({ id: comment.id, user: comment.user, body: comment.body || '', created_at: comment.created_at });
+        all.push({ id: comment.id, user: comment.user, author_association: comment.author_association, body: comment.body || '', created_at: comment.created_at });
       }
       if (response.json.length < 100) return { comments: all, newest };
     }
@@ -6601,6 +6603,41 @@ class Reconciler {
     }
   }
 
+  // Blocked tasks are rechecked on every pass (INT-TK421-1425). For each NOW · BLOCKED task that lists
+  // blockers (programme-blockers.cjs clauses): UNBLOCKED (work queue) when every entry is readable and
+  // met, so the controller resumes it in the next free lane; BLOCKED_RECHECK (net, acked for at most a
+  // day) when an entry no check can read is listed, for a hand recheck each day. A fact this pass could
+  // not read decides nothing: the task's open finding is carried as it stands. A task never started
+  // (QUEUED) raises neither. Facts come from what the pass read, else one read each, kept for the pass.
+  diffBlockers(parent, docs, observed, findings) {
+    const { recheck } = require('./programme-blockers.cjs');
+    const { compareVersions } = require('../../../repo/scripts/toolkit-version.cjs');
+    const open = openFindings(parent.attention || []).filter(entry => ['UNBLOCKED', 'BLOCKED_RECHECK'].includes(entry.code));
+    const facts = this.blockerFacts(observed);
+    for (const outcome of parent.outcomes) {
+      if (this.scope && !this.scope.has(outcome.issue)) continue;
+      const doc = docs.get(outcome.issue);
+      if (!doc?.blockers?.length || statusCell(outcome, doc) !== NOW_BLOCKED) continue;
+      const checked = recheck(doc.blockers, facts, compareVersions);
+      const list = results => checked.entries.filter(entry => results.includes(entry.result)).map(entry => `"${cutText(entry.text, 120)}"`).join('; ');
+      if (checked.unknown && !checked.unreadable) {
+        findings.push(...open.filter(entry => entry.issue === outcome.issue).map(entry => ({ code: entry.code, issue: entry.issue, detail: entry.detail })));
+        continue;
+      }
+      if (checked.unblocked) findings.push({ code: 'UNBLOCKED', issue: outcome.issue, detail: `every blocker it lists is met now: ${list(['met'])}` });
+      if (checked.unreadable) findings.push({ code: 'BLOCKED_RECHECK', issue: outcome.issue, detail: `no check can read ${list(['unreadable'])}${checked.entries.some(entry => entry.result !== 'unreadable') ? `; the rest: ${checked.entries.filter(entry => entry.result !== 'unreadable').map(entry => `${entry.kind} ${entry.target} ${entry.result}`).join(', ')}` : ''}` });
+    }
+  }
+
+  // The facts blockers name (programme-blockers.cjs BlockerFacts), each read at most once in a pass:
+  // what the pass read already (task issues, their comments), else one GitHub read. A pass stop is
+  // never swallowed.
+  blockerFacts(observed) {
+    const { BlockerFacts } = require('./programme-blockers.cjs');
+    return new BlockerFacts({ request: (...args) => this.reader.transport.request(...args), repository: this.binding.repository, prefix: this.binding.record_prefix,
+      history: require('./decision-history.cjs'), readComments: n => this.reader.comments(n), issues: observed.issues, comments: observed.comments, stops: STOPS_PASS });
+  }
+
   // Work queue: AGENT_UAT_UNSTARTED, a landed task whose owed agent UAT has not started
   // (agentUatUnstarted), bound to the owed UAT's head. Agent UAT starts as each PR lands, in parallel
   // with the gate lane, so there is no quiet wait. It clears once the start (STARTED) or a result is
@@ -7710,6 +7747,7 @@ class Reconciler {
     this.diffUntracked(parent, desiredDocs, observed, only, findings);
     this.diffIdle(parent, desiredDocs, observed, only, findings);
     this.diffAgentUat(parent, desiredDocs, observed, only, findings);
+    if (!only) this.diffBlockers(parent, desiredDocs, observed, findings);
     this.diffStaleNet(parent, desiredDocs, observed, only, findings);
     this.diffOpenPrs(parent, desiredDocs, observed, findings);
     this.diffCloseDue(parent, desiredDocs, observed, only, findings);
