@@ -1151,9 +1151,11 @@ test('local Toolkit is the Projects base: every hook has a cloud row and every o
   }
   assert.match(read(`${dir}/tasks/base-clash-check.md`), /Never edit the skill, the overrides list or the base to clear a clash/);
   // The base itself says where cloud auto-merge comes from: the same repository switch, and the old
-  // project line goes only after that switch is merged and read back.
-  assert.match(read('repo/contracts/agent-rules/gate-rules.md'), /`task_prs\.auto_merge` is the only switch, one per repository, read alike by every app and the Projects controller/);
-  assert.match(read('repo/contracts/agent-rules/gate-rules.md'), /Only after the new switch is merged and read back does Toolkit delete the old per-app answers and the controller remove any Projects `- Task auto-merge:` line/);
+  // project line goes only after that switch is merged and read back. The base names no host; the
+  // Projects line it means is in the host contract.
+  assert.match(read('repo/contracts/agent-rules/gate-rules.md'), /`task_prs\.auto_merge` is the only switch, one per repository, read alike by every app and controller/);
+  assert.match(read('repo/contracts/agent-rules/gate-rules.md'), /Only after the new switch is merged and read back does Toolkit delete the old per-app answers and the controller remove any old host line holding it \(host contract\)/);
+  assert.match(read('repo/docs/HOST-CONTRACT.md'), /Only after the switch is merged and read back does the controller remove any Projects `- Task auto-merge:` line/);
   assert.match(read(`${dir}/reference/base-overrides.md`), /the pull request setting it merges, a governance read \(`toolkit-governance\.cjs status`\) shows it back fresh, then the controller removes the line/);
   assert.doesNotMatch(read(`${dir}/reference/base-overrides.md`), /^\| Task auto-merge switch is the project line/m);
 });

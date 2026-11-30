@@ -288,6 +288,44 @@ test('backup pruning removes only old timestamp-named backup folders', t => {
   assert.deepEqual(fs.readdirSync(f.backupRoot).sort(), [...kept, '2026-10-01T00-00-00-000Z'].sort());
 });
 
+// A quiet refresh (helpers already current) writes no backup but still prunes, so once every backup
+// was past the retention window it once deleted them all and left the owner none to restore from.
+test('backup pruning always keeps the newest backup, so a refresh that writes none never leaves the owner without one', t => {
+  const f = userFixture(t);
+  install(f);
+  fs.mkdirSync(f.backupRoot, { recursive: true });
+  const older = '2026-09-01T08-00-00-000Z';
+  const newest = '2026-10-02T10-15-30-500Z';
+  // Shaped like a backup name but no real date: it is never taken for the newest, and never deleted.
+  // It sorts first, so a prune that read it as a date would delete the real newest.
+  const noDate = '0000-99-99T00-00-00-000Z';
+  for (const name of [older, newest, noDate]) {
+    fs.mkdirSync(path.join(f.backupRoot, name));
+    fs.writeFileSync(path.join(f.backupRoot, name, FILE.G0), `backup ${name}`);
+  }
+  const quiet = f.defs().refresh();
+  assert.equal(quiet.status, 'current');
+  assert.equal(quiet.backup_dir, null, 'this refresh wrote no backup');
+  assert.deepEqual(fs.readdirSync(f.backupRoot).sort(), [newest, noDate].sort());
+  assert.equal(read(path.join(f.backupRoot, newest, FILE.G0)), `backup ${newest}`);
+
+  // A refresh that writes a backup makes that one the newest: the older expired one goes, and a
+  // backup still inside the window stays.
+  const inside = '2026-10-18T09-30-00-000Z';
+  fs.mkdirSync(path.join(f.backupRoot, inside));
+  fs.appendFileSync(path.join(f.repoRoot, REGISTRY_REL), '\n'); // a registry change makes both helpers stale
+  const updated = f.defs().refresh();
+  assert.equal(updated.status, 'updated');
+  assert.ok(updated.backup_dir && fs.existsSync(updated.backup_dir), 'this refresh wrote a backup');
+  assert.deepEqual(fs.readdirSync(f.backupRoot).sort(), [inside, noDate, path.basename(updated.backup_dir)].sort());
+
+  // With no backup folder at all, pruning does nothing and creates none.
+  const empty = userFixture(t);
+  install(empty);
+  assert.equal(empty.defs().refresh().status, 'current');
+  assert.equal(fs.existsSync(empty.backupRoot), false);
+});
+
 test('a backup prune that fails is a warning on a settled refresh, not a failed check', t => {
   const f = userFixture(t);
   install(f);
