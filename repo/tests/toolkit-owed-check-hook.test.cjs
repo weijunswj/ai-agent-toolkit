@@ -76,8 +76,10 @@ function fixture(t, { governed = true } = {}) {
     writeTranscript() { fs.writeFileSync(transcript, fx.rows.map(row => JSON.stringify(row)).join('\n') + '\n'); return fx; },
     // The owed agent UATs the cache holds, as programme.cjs attention writes them (none unless a test sets them).
     agentUats: [],
+    // The open pull requests' builders the cache holds (none unless a test sets them).
+    builders: [],
     net(entries) {
-      cache.writeCache(fx.repository, { complete: true, agentUats: fx.agentUats,
+      cache.writeCache(fx.repository, { complete: true, agentUats: fx.agentUats, builders: fx.builders,
         net: entries.map((entry, index) => ({ id: entry.id || `00000000000${index}`.slice(-12), issue: 7, kind: null, due: null, ...entry })) }, { home, now: () => iso(NOW) });
       return fx;
     },
@@ -590,8 +592,11 @@ test('O-25 a session held before its go-ahead owes no record; the go-ahead makes
 test('O-26 the desktop app\'s own file shows a held session that went on: it owes its record', t => {
   const child = extra => ({ sessionId: CHILD(1), isArchived: false, prs: [], ...extra });
   const run = extra => fixture(t).held(1).writeTranscript().net([]).desktop({}, [child(extra)]).run();
-  // Its one turn ended with READY, and nothing came since.
-  assert.deepEqual(run({ completedTurns: 1, lastTurnEdgeAt: NOW - HOUR, latestUserFrameAt: NOW - 2 * HOUR }), { outcome: 'NOTHING_OWED', output: null });
+  // Its one turn ended with READY, and nothing came since: no launch record is owed yet, but its READY
+  // waits for the go-ahead, which is ready work nobody is on (row 10, RESULT_UNREAD).
+  const ready = run({ completedTurns: 1, lastTurnEdgeAt: NOW - HOUR, latestUserFrameAt: NOW - 2 * HOUR });
+  assert.doesNotMatch(ready.output.reason, /Gate launches with no gate-session record/);
+  assert.match(ready.output.reason, /Session results not acted on \(1\):\n- Side 100: session_id /);
   assert.deepEqual(run({ latestUserFrameAt: NOW - 2 * HOUR }), { outcome: 'NOTHING_OWED', output: null }, 'still in its first turn');
   assert.deepEqual(run({ completedTurns: 0, lastTurnEdgeAt: NOW - 3 * HOUR, latestUserFrameAt: NOW - 2 * HOUR }), { outcome: 'NOTHING_OWED', output: null }, 'no turn of it ended yet');
   // The owner or another chat sent it on: a message after its first turn, or a second turn.
@@ -924,4 +929,70 @@ test('O-42 an acknowledged landing finding that runs past its due time stops the
   const second = fx.run();
   assert.equal(second.outcome, 'BLOCK', 'an overdue acknowledgement stops the turn again');
   assert.match(second.output.reason, /- TRAIN_BOARD_DUE on PR #2 \(aaaaaaaaaaaa\), acknowledged and 1 h past its due time/);
+});
+
+// #1430 row 10 (INT-TK421-1449, -1451): ready work nobody is on, in a Claude desktop controller chat.
+// FIX_DUE: an open PR's newest verdict at its head is a FAIL, or a PASS listing Lows, and its builder sits
+// idle with no message from here since. RESULT_UNREAD: a session this chat started ended a turn and
+// nothing here names it since. Red on S3's head: neither section existed.
+const VERDICT_ROUTE = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
+function fixDue(t, { verdict = 'FAIL', lows = null, builder = {}, message = null, env = null } = {}) {
+  const fx = fixture(t).controller();
+  if (message) fx.send({ to: message.to }, { hoursAgo: message.hoursAgo });
+  fx.writeTranscript();
+  fx.builders = [{ issue: 7, pr: 2, builder: cache.gateSessionHash(CHILD(9)) }];
+  fx.net([]).desktop();
+  // The builder's own session file, not one this chat started.
+  fs.writeFileSync(path.join(fx.sessions, `${CHILD(9)}.json`), JSON.stringify({ sessionId: CHILD(9), title: 'G1 builder 7', isArchived: false, completedTurns: 3,
+    lastTurnEdgeAt: NOW - HOUR, latestUserFrameAt: NOW - 3 * HOUR, ...builder }));
+  fx.github.addPr(2, { head: 'a'.repeat(40), contexts: [], createdAt: iso(NOW - 5 * HOUR) });
+  fx.github.clock = NOW - 2 * HOUR;
+  fx.github.addComment(2, { body: `Toolkit-G2: ${verdict} ${'a'.repeat(40)} tier=NORMAL\n${VERDICT_ROUTE}${lows === null ? '' : `\nLows: ${lows}`}`, association: 'OWNER' });
+  if (env) fx.deps.env = env;
+  return fx.run();
+}
+
+test('O-43 FIX_DUE: a FAIL or a PASS with Lows whose builder is idle with no message since stops the turn once', t => {
+  const failed = fixDue(t);
+  assert.equal(failed.outcome, 'BLOCK', JSON.stringify(failed));
+  assert.match(failed.output.reason, /Fixes owed, with the builder idle \(1\):\n- PR #2 at aaaaaaa: a FAIL, and its builder G1 builder 7 \(session_id local_00000000-0000-4000-9000-000000000009\) is idle with no message from here since the verdict\nSend each builder its findings this turn/);
+  assert.match(fixDue(t, { verdict: 'PASS', lows: 2 }).output.reason, /- PR #2 at aaaaaaa: a PASS with 2 Lows, and its builder/);
+});
+
+test('O-44 FIX_DUE stays quiet for a clean PASS, a message after the verdict, a running builder, or a chat outside the desktop app', t => {
+  const quiet = result => assert.ok(!result.output || !/Fixes owed/.test(result.output.reason || ''), JSON.stringify(result));
+  quiet(fixDue(t, { verdict: 'PASS', lows: 0 }));
+  quiet(fixDue(t, { verdict: 'PASS' }));
+  quiet(fixDue(t, { message: { to: CHILD(9), hoursAgo: 1 } }));
+  quiet(fixDue(t, { builder: { latestUserFrameAt: NOW - HOUR / 2 } }));
+  quiet(fixDue(t, { builder: { isArchived: true } }));
+  quiet(fixDue(t, { env: {} }));
+  // A message sent before the verdict does not count.
+  assert.match(fixDue(t, { message: { to: CHILD(9), hoursAgo: 3 } }).output.reason, /Fixes owed, with the builder idle \(1\)/);
+});
+
+function resultUnread(t, { child = {}, then = fx => fx, env = null } = {}) {
+  const fx = then(fixture(t).controller()).writeTranscript().net([]);
+  fx.desktop({}, [{ sessionId: CHILD(100), isArchived: false, prs: [], completedTurns: 1, lastTurnEdgeAt: NOW - 2 * HOUR, latestUserFrameAt: NOW - 3 * HOUR, ...child }]);
+  if (env) fx.deps.env = env;
+  return fx.run();
+}
+
+test('O-45 RESULT_UNREAD: a started session that ended a turn with nothing done about it here stops the turn once', t => {
+  const first = resultUnread(t);
+  assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
+  assert.match(first.output.reason, /Session results not acted on \(1\):\n- Side 100: session_id local_00000000-0000-4000-9000-000000000100, its turn ended at 2026-11-23T10:00Z\nRead each session's final report now and act on it this turn/);
+});
+
+test('O-46 RESULT_UNREAD clears on a message, an archive or a record naming it, and skips running, old and non-desktop cases', t => {
+  const quiet = (result, why) => assert.ok(!result.output || !/Session results not acted on/.test(result.output.reason || ''), `${why}: ${JSON.stringify(result)}`);
+  quiet(resultUnread(t, { then: fx => fx.send({ to: CHILD(100) }, { hoursAgo: 1 }) }), 'a message after its turn ended');
+  quiet(resultUnread(t, { then: fx => fx.archive(100, { hoursAgo: 1 }) }), 'archived');
+  quiet(resultUnread(t, { then: fx => fx.shell(`node programme.cjs gate-session --issue 9 --assignment g1-9 --host claude-code --host-session ${CHILD(100)} --session ctl --controller`, { hoursAgo: 1 }) }), 'a record naming it');
+  quiet(resultUnread(t, { child: { latestUserFrameAt: NOW - HOUR } }), 'running');
+  quiet(resultUnread(t, { child: { lastTurnEdgeAt: NOW - 30 * HOUR, latestUserFrameAt: NOW - 31 * HOUR } }), 'over a day old');
+  quiet(resultUnread(t, { child: { isArchived: true } }), 'archived by the app');
+  quiet(resultUnread(t, { env: {} }), 'outside the desktop app');
+  // A message before its turn ended does not count.
+  assert.match(resultUnread(t, { then: fx => fx.send({ to: CHILD(100) }, { hoursAgo: 3 }) }).output.reason, /Session results not acted on \(1\)/);
 });

@@ -111,3 +111,31 @@ test('FIX_DUE verdict side: a FAIL, or a PASS that lists Lows, at the PR head ow
   assert.equal(state.fixDueOf({ ...doc, review: { state: 'FAILED', verdicts: [{ reviewer: 'g2-5', head: HEAD, verdict: 'FAILED' }] } }).verdict, 'FAIL', 'a FAIL recorded in state');
   assert.equal(state.fixDueOf({ ...doc, pr: { ...doc.pr, state: 'MERGED' } }, [{ number: 50, head: HEAD, verdict: 'FAIL', lows: null, at }]), null, 'a merged PR owes nothing');
 });
+
+// FIX_DUE's data: the attention cache keeps each open PR's builder as a session hash only, written whole
+// by attention and refresh and patched on accepted writes; a malformed list is refused whole, and an older
+// cache reads as not recorded.
+test('the cache builders part: hashes only, refused whole when malformed, patched per task', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'builders-cache-'));
+  try {
+    const deps = { attentionDir: dir, now: () => iso(START) };
+    const hash = cache.gateSessionHash('local_00000000-0000-4000-8000-000000000003');
+    assert.equal(cache.writeCache('acme/app', { complete: true, net: [], builders: [{ issue: 5, pr: 50, builder: hash }] }, deps), true);
+    assert.deepEqual(cache.readCache('acme/app', deps).builders, [{ issue: 5, pr: 50, builder: hash }]);
+    assert.doesNotMatch(fs.readFileSync(cache.cacheFile('acme/app', deps), 'utf8'), /local_/, 'no session ID in the cache');
+    assert.equal(cache.patchBuilders('acme/app', 6, [{ issue: 6, pr: 60, builder: hash }], deps), true);
+    assert.deepEqual(cache.readCache('acme/app', deps).builders.map(entry => entry.pr), [50, 60]);
+    assert.equal(cache.patchBuilders('acme/app', 5, [], deps), true);
+    assert.deepEqual(cache.readCache('acme/app', deps).builders.map(entry => entry.pr), [60]);
+    cache.writeCache('acme/app', { complete: true, net: [], builders: [{ issue: 5, pr: 50, builder: 'not-a-hash' }] }, deps);
+    assert.deepEqual([cache.readCache('acme/app', deps).builders, cache.readCache('acme/app', deps).builders_unknown], [null, 'MALFORMED']);
+    // From the task documents: each open PR's newest builder with a recorded session.
+    const doc = { issue: 5, pr: { number: 50, state: 'OPEN', head: HEAD }, private: { gate_sessions: [session('g1-4', 'G1', 1), session('g1-5', 'G1', 2)] } };
+    assert.deepEqual(state.prBuilders({ outcomes: [{ issue: 5 }] }, new Map([[5, doc]])), [{ issue: 5, pr: 50, session: 'local_00000000-0000-4000-8000-000000000002' }]);
+    assert.deepEqual(state.prBuilders({ outcomes: [{ issue: 5 }] }, new Map([[5, { ...doc, pr: { ...doc.pr, state: 'MERGED' } }]])), []);
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});

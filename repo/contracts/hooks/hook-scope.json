@@ -71,7 +71,7 @@
       "harness": "claude",
       "script": "repo/scripts/toolkit-owed-check-hook.cjs",
       "rules": "harness-only",
-      "reason": "The controller's turn-end nudge for owed findings, ready pull requests left waiting against the landing rule (one bounded live GitHub read per controller turn end), gate records and finished side sessions, and one line per chat to the owner while Toolkit permission lines are out of date: records and reminders, not hard rules.",
+      "reason": "The controller's turn-end nudge for owed findings, ready pull requests left waiting against the landing rule (one bounded live GitHub read per controller turn end), ready work nobody is on (a fix owed with the builder idle, a session result not acted on; Claude desktop controller chats only), gate records and finished side sessions, and one line per chat to the owner while Toolkit permission lines are out of date: records and reminders, not hard rules.",
       "events": { "Stop": "Turn end: owed work is only certain once the agent stops, and a nudge then still reaches the controller before the owner's next turn; a ready pull request left waiting is caught at the same turn end, the latest moment that still lands it this turn; the permissions line waits for the end of the chat's first turn, so it never holds a tool call." }
     },
     {

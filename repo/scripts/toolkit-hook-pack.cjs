@@ -155,14 +155,19 @@ function expectErrors(expect, label) {
 const EVIDENCE_BINDINGS = ['fresh', 'stale'];
 const EVIDENCE_METADATA = ['verified', 'public', 'wrong-head'];
 
+const desktopSessionId = index => `local_00000000-0000-4000-8000-${String(index + 2).padStart(12, '0')}`;
+
 function fixtureErrors(fixture) {
   if (fixture === undefined) return [];
   if (!fixture || typeof fixture !== 'object' || Array.isArray(fixture)) return ['fixture must be an object'];
   const errors = [];
-  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'closure_transport', 'windows_tasks', 'bank_open', 'attention_net', 'desktop_sessions', 'gate_records', 'entrypoint', 'toolkit_helpers', 'governance_parts', 'slow_ci', 'desktop_self', 'landing', 'agent_uats'].includes(key)) errors.push(`fixture has unknown key ${key}`);
+  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'closure_transport', 'windows_tasks', 'bank_open', 'attention_net', 'desktop_sessions', 'gate_records', 'entrypoint', 'toolkit_helpers', 'governance_parts', 'slow_ci', 'desktop_self', 'landing', 'agent_uats', 'builders'].includes(key)) errors.push(`fixture has unknown key ${key}`);
   if (fixture.slow_ci !== undefined && !['shards', 'lopsided'].includes(fixture.slow_ci)) errors.push('fixture.slow_ci is shards or lopsided: a daily slow-CI result not shown yet');
   if (fixture.agent_uats !== undefined && (!Array.isArray(fixture.attention_net) || !(fixture.agent_uats === 'not-recorded' || (Array.isArray(fixture.agent_uats) && fixture.agent_uats.every(entry => entry && Number.isInteger(entry.issue) && entry.issue > 0 && (entry.pr === undefined || (Number.isInteger(entry.pr) && entry.pr > 0)) && Object.keys(entry).every(key => ['issue', 'pr'].includes(key))))))) errors.push('fixture.agent_uats needs attention_net, and is not-recorded or entries { issue, pr? }');
-  if (fixture.landing !== undefined && (!['ready', 'unreadable'].includes(fixture.landing) || fixture.repo?.governance !== 'enabled' || fixture.evidence_merge !== undefined)) errors.push('fixture.landing is ready or unreadable, in an enabled repository: what the live landing read finds on GitHub');
+  if (fixture.builders !== undefined && (!Array.isArray(fixture.attention_net) || !Array.isArray(fixture.builders) || !Array.isArray(fixture.desktop_sessions)
+    || fixture.builders.some(entry => !entry || !Number.isInteger(entry.issue) || entry.issue < 1 || !Number.isInteger(entry.pr) || entry.pr < 1
+      || !Number.isInteger(entry.desktop_session) || entry.desktop_session < 0 || entry.desktop_session >= fixture.desktop_sessions.length || Object.keys(entry).some(key => !['issue', 'pr', 'desktop_session'].includes(key))))) errors.push('fixture.builders needs attention_net and desktop_sessions, and entries { issue, pr, desktop_session (an index into desktop_sessions) }');
+  if (fixture.landing !== undefined && (!['ready', 'fail', 'unreadable'].includes(fixture.landing) || fixture.repo?.governance !== 'enabled' || fixture.evidence_merge !== undefined)) errors.push('fixture.landing is ready, fail or unreadable, in an enabled repository: what the live landing read finds on GitHub');
   if (fixture.desktop_self !== undefined && (!fixture.desktop_self || typeof fixture.desktop_self !== 'object' || Array.isArray(fixture.desktop_self))) errors.push('fixture.desktop_self must be an object of fields for this session\'s own desktop file');
   if (fixture.governance_parts !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || !fixture.governance_parts || typeof fixture.governance_parts !== 'object' || Array.isArray(fixture.governance_parts)
     || Object.keys(fixture.governance_parts).some(key => !['app', 'store'].includes(key))
@@ -503,7 +508,9 @@ class Fixture {
       // The owed agent UATs not started, as programme.cjs attention writes them (at one fixed head), or
       // none; not-recorded is a cache an older Toolkit wrote, with no such list.
       const agentUats = spec.agent_uats === 'not-recorded' ? undefined : (spec.agent_uats || []).map(entry => ({ issue: entry.issue, at_head: 'c'.repeat(40), pr: entry.pr ?? null }));
-      cache.writeCache(repository, { complete: true, net, ...(agentUats ? { agentUats } : {}) }, { home: this.home });
+      // The open pull requests' builders: each names a fixture desktop session by its index.
+      const builders = (spec.builders || []).map(entry => ({ issue: entry.issue, pr: entry.pr, builder: cache.gateSessionHash(desktopSessionId(entry.desktop_session)) }));
+      cache.writeCache(repository, { complete: true, net, ...(agentUats ? { agentUats } : {}), builders }, { home: this.home });
     }
     // Gate sessions programme.cjs accepted from this computer, as `gate-session` leaves them.
     if (spec.gate_records) {
@@ -544,8 +551,13 @@ class Fixture {
       // desktop_self adds fields to this session's own file, such as spawnedFrom for a side session.
       fs.writeFileSync(path.join(folder, `${DESKTOP_SELF}.json`), JSON.stringify({ sessionId: DESKTOP_SELF, isArchived: false, createdAt: this.#now(86400000).getTime(), ...(spec.desktop_self || {}) }));
       (spec.desktop_sessions || []).forEach((entry, index) => {
-        const sessionId = `local_00000000-0000-4000-8000-${String(index + 2).padStart(12, '0')}`;
-        fs.writeFileSync(path.join(folder, `${sessionId}.json`), JSON.stringify({ sessionId, spawnedFrom: { sessionId: DESKTOP_SELF, title: `Fixture side session ${index + 1}` }, ...entry }));
+        const sessionId = desktopSessionId(index);
+        // A field given as "{minutes_ago:N}" is that many minutes before now, in milliseconds.
+        const fields = Object.fromEntries(Object.entries(entry).map(([key, value]) => {
+          const ago = typeof value === 'string' && /^\{minutes_ago:(\d{1,5})\}$/.exec(value);
+          return [key, ago ? this.#now(Number(ago[1]) * 60000).getTime() : value];
+        }));
+        fs.writeFileSync(path.join(folder, `${sessionId}.json`), JSON.stringify({ sessionId, spawnedFrom: { sessionId: DESKTOP_SELF, title: `Fixture side session ${index + 1}` }, ...fields }));
       });
       this.env.CLAUDE_CODE_HOST_SESSION_ID = DESKTOP_SELF;
     }
@@ -740,7 +752,7 @@ class Fixture {
   // #2, with a G2 PASS for its head and green checks while main's checks are done (so it should merge
   // alone now); `unreadable` answers nothing, so the open list read fails.
   #landingFixture(spec) {
-    if (spec.landing !== 'ready') return {};
+    if (!['ready', 'fail'].includes(spec.landing)) return {};
     const repository = `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`;
     const head = 'a'.repeat(40);
     const green = [{ __typename: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: this.#now(3600000).toISOString(), checkSuite: { app: { databaseId: 15368 } }, isRequired: true }];
@@ -751,7 +763,7 @@ class Fixture {
       graphql: { data: { repository: {
         defaultBranchRef: { name: 'main', target: { oid: 'f'.repeat(40), committedDate: this.#now(24 * 3600000).toISOString(), statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: green } } } },
         p2: { number: 2, isDraft: false, headRefOid: head, headRefName: 'fixture-change', baseRefName: 'main', files: { pageInfo: { hasNextPage: false }, nodes: [{ path: 'src/change.js' }] },
-          comments: { nodes: [{ body: `Toolkit-G2: PASS ${head} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus`, authorAssociation: 'OWNER', createdAt: this.#now(1800000).toISOString(), updatedAt: this.#now(1800000).toISOString() }] },
+          comments: { nodes: [{ body: `Toolkit-G2: ${spec.landing === 'fail' ? 'FAIL' : 'PASS'} ${head} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus`, authorAssociation: 'OWNER', createdAt: this.#now(1800000).toISOString(), updatedAt: this.#now(1800000).toISOString() }] },
           commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: green } } } }] } },
       } } },
     };

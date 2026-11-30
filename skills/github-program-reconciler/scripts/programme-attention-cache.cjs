@@ -13,6 +13,9 @@
 // - its owed agent UATs not started (`agent_uats`: issue, head and PR, as programme-state.cjs
 //   agentUatUnstarted decides), written like the owner steps, so a landing whose agent UAT is not recorded
 //   STARTED stops the controller's turn at once. The key is optional like `owner_steps`.
+// - its open pull requests' builders (`builders`: issue, pull request and the builder's host session as a
+//   hash only), so the turn-end check can tell a FAIL or a PASS with Lows whose builder sits idle (FIX_DUE).
+//   Written and read like `agent_uats`.
 // - the gate sessions `programme.cjs gate-session` recorded from this computer, one file per
 //   assignment: the host sessions by hash and whether the close is recorded. Only an accepted result
 //   is written, so a refused command leaves nothing.
@@ -32,6 +35,8 @@ const NET_LIMIT = 200;
 const OWNER_STEP_LIMIT = 200;
 // At most this many owed agent UATs are kept (one per task); a longer list is refused whole.
 const AGENT_UAT_LIMIT = 200;
+// At most this many builder entries are kept (one per task with an open pull request).
+const BUILDER_LIMIT = 200;
 
 function cacheDir(deps = {}) {
   return deps.attentionDir || path.join(deps.home || os.homedir(), '.ai-agent-toolkit', 'user-state', 'programme-attention');
@@ -102,6 +107,27 @@ function agentUatsOf(value) {
   return out;
 }
 
+// The builders of the open pull requests, { issue, pr, builder } with `builder` a session hash
+// (gateSessionHash), one per pull request, when the list and every entry are well formed, else null.
+function buildersOf(value) {
+  if (!Array.isArray(value) || value.length > BUILDER_LIMIT) return null;
+  const out = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !positive(entry.pr) || !/^[0-9a-f]{32}$/.test(String(entry.builder))) return null;
+    if (out.some(other => other.pr === entry.pr)) return null;
+    out.push({ issue: entry.issue, pr: entry.pr, builder: entry.builder });
+  }
+  return out;
+}
+
+// The builders part of a cache file as read: { builders, builders_unknown }, as agentUatsPart.
+function buildersPart(value) {
+  if (!Object.hasOwn(value, 'builders')) return { builders: null, builders_unknown: 'NOT_RECORDED' };
+  if (value.builders === null) return { builders: null, builders_unknown: REASON.test(String(value.builders_unknown)) ? value.builders_unknown : 'MALFORMED' };
+  const list = buildersOf(value.builders);
+  return list ? { builders: list, builders_unknown: null } : { builders: null, builders_unknown: 'MALFORMED' };
+}
+
 // The agent-UAT part of a cache file as read: { agent_uats, agent_uats_unknown }, the list or null with
 // why: NOT_RECORDED (an older Toolkit wrote the cache), MALFORMED, or the writer's own reason.
 function agentUatsPart(value) {
@@ -119,7 +145,7 @@ function readCache(repository, deps = {}) {
     const value = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (!value || value.schema !== CACHE_SCHEMA || String(value.repository).toLowerCase() !== String(repository).toLowerCase() || !ISO(value.as_of)) return null;
     const net = netOf(value.net);
-    return net ? { ...value, net, ...ownerStepsPart(value), ...agentUatsPart(value) } : null;
+    return net ? { ...value, net, ...ownerStepsPart(value), ...agentUatsPart(value), ...buildersPart(value) } : null;
   } catch { return null; }
 }
 
@@ -153,19 +179,47 @@ function agentUatsKeys(agentUats, agentUatsUnknown, before) {
   return { agent_uats: null, agent_uats_unknown: agentUats === null && REASON.test(String(agentUatsUnknown)) ? agentUatsUnknown : 'MALFORMED' };
 }
 
+// The builders keys to write, as agentUatsKeys does for the agent UATs.
+function buildersKeys(builders, buildersUnknown, before) {
+  if (builders === undefined) {
+    if (!before || before.builders_unknown === 'NOT_RECORDED') return {};
+    return { builders: before.builders, builders_unknown: before.builders_unknown };
+  }
+  const list = builders === null ? null : buildersOf(builders);
+  if (list) return { builders: list, builders_unknown: null };
+  return { builders: null, builders_unknown: builders === null && REASON.test(String(buildersUnknown)) ? buildersUnknown : 'MALFORMED' };
+}
+
 // Records what a run on this computer read: { complete, net, ownerSteps, ownerStepsUnknown, agentUats,
-// agentUatsUnknown }. Never throws: a cache that cannot be written (or a malformed net list) only means
+// agentUatsUnknown, builders, buildersUnknown }. Never throws: a cache that cannot be written (or a malformed net list) only means
 // the turn-end check says it could not check the findings.
-function writeCache(repository, { complete, net, ownerSteps, ownerStepsUnknown = null, agentUats, agentUatsUnknown = null }, deps = {}) {
+function writeCache(repository, { complete, net, ownerSteps, ownerStepsUnknown = null, agentUats, agentUatsUnknown = null, builders, buildersUnknown = null }, deps = {}) {
   const file = cacheFile(repository, deps);
   const kept = netOf(net);
   if (!file || !kept) return false;
   try {
     const asOf = (deps.now || (() => new Date().toISOString()))();
-    const before = ownerSteps === undefined || agentUats === undefined ? readCache(repository, deps) : null;
+    const before = ownerSteps === undefined || agentUats === undefined || builders === undefined ? readCache(repository, deps) : null;
     const owner = ownerStepsKeys(ownerSteps, ownerStepsUnknown, ownerSteps === undefined ? before : null, asOf);
     const agent = agentUatsKeys(agentUats, agentUatsUnknown, agentUats === undefined ? before : null);
-    writeAtomically(file, { schema: CACHE_SCHEMA, repository: String(repository).toLowerCase(), as_of: asOf, complete: complete !== false, net: kept, ...owner, ...agent });
+    const built = buildersKeys(builders, buildersUnknown, builders === undefined ? before : null);
+    writeAtomically(file, { schema: CACHE_SCHEMA, repository: String(repository).toLowerCase(), as_of: asOf, complete: complete !== false, net: kept, ...owner, ...agent, ...built });
+    return true;
+  } catch { return false; }
+}
+
+// Replaces one task's builder entries after an accepted controller write on it, as patchAgentUats does.
+function patchBuilders(repository, issue, entries, deps = {}) {
+  const file = cacheFile(repository, deps);
+  const before = readCache(repository, deps);
+  const own = buildersOf(entries);
+  if (!file || !before || !before.builders || !positive(issue) || !own || own.some(entry => entry.issue !== issue)) return false;
+  const list = buildersOf([...before.builders.filter(entry => entry.issue !== issue && !own.some(other => other.pr === entry.pr)), ...own]);
+  if (!list) return false;
+  if (JSON.stringify(list) === JSON.stringify(before.builders)) return true;
+  try {
+    const { builders: _list, builders_unknown: _unknown, ...value } = before;
+    writeAtomically(file, { ...value, builders: list, builders_unknown: null });
     return true;
   } catch { return false; }
 }
@@ -299,4 +353,4 @@ function readGateSessions(repository, deps = {}) {
   return records;
 }
 
-module.exports = Object.freeze({ CACHE_SCHEMA, NET_LIMIT, OWNER_STEP_LIMIT, AGENT_UAT_LIMIT, OWNER_KINDS, agentUatsOf, patchAgentUats, STALE_MS, START_GAP_MS, GATE_KEEP_MS, netOf, ownerStepsOf, cacheDir, cacheFile, readCache, writeCache, patchOwnerSteps, claimBackgroundStart, ageText, gateSessionHash, readGateSessions, writeGateSession });
+module.exports = Object.freeze({ CACHE_SCHEMA, NET_LIMIT, OWNER_STEP_LIMIT, AGENT_UAT_LIMIT, BUILDER_LIMIT, OWNER_KINDS, agentUatsOf, patchAgentUats, buildersOf, patchBuilders, STALE_MS, START_GAP_MS, GATE_KEEP_MS, netOf, ownerStepsOf, cacheDir, cacheFile, readCache, writeCache, patchOwnerSteps, claimBackgroundStart, ageText, gateSessionHash, readGateSessions, writeGateSession });

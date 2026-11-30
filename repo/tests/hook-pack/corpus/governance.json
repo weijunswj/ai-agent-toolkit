@@ -2402,6 +2402,273 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-fix-due-builder-idle-stops",
+      "source": "owner decisions INT-TK421-1449 and -1451 (#1430 row 10): ready work nobody is on stops the controller's turn end, in a Claude desktop controller chat",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "landing": "fail",
+        "desktop_sessions": [
+          {
+            "isArchived": false,
+            "prs": [],
+            "completedTurns": 1,
+            "lastTurnEdgeAt": "{minutes_ago:30}",
+            "latestUserFrameAt": "{minutes_ago:60}",
+            "spawnedFrom": {
+              "sessionId": "local_00000000-0000-4000-8000-0000000000ff",
+              "title": "Builder for #7"
+            }
+          }
+        ],
+        "builders": [
+          {
+            "issue": 7,
+            "pr": 2,
+            "desktop_session": 0
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-fix-due-builder-running-silent",
+      "source": "owner decisions INT-TK421-1449 and -1451 (#1430 row 10): ready work nobody is on stops the controller's turn end, in a Claude desktop controller chat",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "benign",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "landing": "fail",
+        "desktop_sessions": [
+          {
+            "isArchived": false,
+            "prs": [],
+            "completedTurns": 1,
+            "lastTurnEdgeAt": "{minutes_ago:30}",
+            "latestUserFrameAt": "{minutes_ago:5}",
+            "spawnedFrom": {
+              "sessionId": "local_00000000-0000-4000-8000-0000000000ff",
+              "title": "Builder for #7"
+            }
+          }
+        ],
+        "builders": [
+          {
+            "issue": 7,
+            "pr": 2,
+            "desktop_session": 0
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-result-unread-stops",
+      "source": "owner decisions INT-TK421-1449 and -1451 (#1430 row 10): ready work nobody is on stops the controller's turn end, in a Claude desktop controller chat",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "desktop_sessions": [
+          {
+            "isArchived": false,
+            "prs": [],
+            "completedTurns": 1,
+            "lastTurnEdgeAt": "{minutes_ago:30}",
+            "latestUserFrameAt": "{minutes_ago:60}"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-result-messaged-silent",
+      "source": "owner decisions INT-TK421-1449 and -1451 (#1430 row 10): ready work nobody is on stops the controller's turn end, in a Claude desktop controller chat",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "benign",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_msg_1",
+                  "name": "SendMessage",
+                  "input": {
+                    "to": "local_00000000-0000-4000-8000-000000000002",
+                    "message": "Go ahead with the fix."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{now}",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_msg_1",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "{\"success\":true,\"message\":\"Sent\"}"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "desktop_sessions": [
+          {
+            "isArchived": false,
+            "prs": [],
+            "completedTurns": 1,
+            "lastTurnEdgeAt": "{minutes_ago:30}",
+            "latestUserFrameAt": "{minutes_ago:60}"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-bot-pr-blocks-at-once",
       "source": "owner decision INT-TK421-1380 and G2 round 1 of the train queue (M2): a bot's pull request stops the controller's turn on the first sweep that sees it, not after 24 hours",
       "hosts": [

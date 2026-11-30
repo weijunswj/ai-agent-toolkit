@@ -661,10 +661,13 @@ function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
   const net = state.openFindings(parentDoc.attention).filter(entry => state.NET_CODES.has(entry.code)).reverse().slice(0, attentionCache.NET_LIMIT)
     .map(entry => ({ id: entry.id, code: entry.code, issue: entry.issue ?? null, kind: state.KIND_CODES.has(entry.code) ? entry.kind ?? null : null, state: entry.state, changed_at: entry.changed_at, due: entry.due ?? null }));
   const owner = !docs || context.lease?.host === 'cloud' ? {}
-    : docs.map ? { ownerSteps: ownerStepsReader.ownerSteps({ parent: parentDoc, docs: docs.map, versionAt: versionAt(context, deps) }), agentUats: state.agentUatsOwed(parentDoc, docs.map) }
-      : { ownerSteps: null, ownerStepsUnknown: docs.unknown || 'CHILDREN_UNREADABLE', agentUats: null, agentUatsUnknown: docs.unknown || 'CHILDREN_UNREADABLE' };
+    : docs.map ? { ownerSteps: ownerStepsReader.ownerSteps({ parent: parentDoc, docs: docs.map, versionAt: versionAt(context, deps) }), agentUats: state.agentUatsOwed(parentDoc, docs.map), builders: hashedBuilders(parentDoc, docs.map) }
+      : { ownerSteps: null, ownerStepsUnknown: docs.unknown || 'CHILDREN_UNREADABLE', agentUats: null, agentUatsUnknown: docs.unknown || 'CHILDREN_UNREADABLE', builders: null, buildersUnknown: docs.unknown || 'CHILDREN_UNREADABLE' };
   attentionCache.writeCache(context.repository, { complete, net, ...owner }, deps);
 }
+
+// The open pull requests' builders with each host session as a hash only (the cache holds no session ID).
+const hashedBuilders = (parentDoc, docs) => state.prBuilders(parentDoc, docs).map(({ issue, pr, session }) => ({ issue, pr, builder: attentionCache.gateSessionHash(session) }));
 
 // The Toolkit version each owed UAT needs, read at its head; heads the cache already read are not read again.
 function versionAt(context, deps) {
@@ -681,6 +684,7 @@ function cacheOwnerStep(context, parentDoc, issue, result, deps = {}) {
   const cached = attentionCache.readCache(context.repository, deps);
   const docs = new Map([[issue, result.doc]]);
   if (cached?.agent_uats) attentionCache.patchAgentUats(context.repository, issue, state.agentUatsOwed(parentDoc, docs), deps);
+  if (cached?.builders) attentionCache.patchBuilders(context.repository, issue, hashedBuilders(parentDoc, docs), deps);
   if (!cached?.owner_steps) return;
   const steps = ownerStepsReader.ownerSteps({ parent: parentDoc, docs, versionAt: versionAt(context, deps) });
   attentionCache.patchOwnerSteps(context.repository, issue, steps, deps);
