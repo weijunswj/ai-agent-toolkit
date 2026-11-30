@@ -96,10 +96,10 @@ function writeNotes(memory) {
   ].join('\n'));
 }
 
-function cli(w, argv, { env = w.env, cwd = w.main, files, refused } = {}) {
+function cli(w, argv, { env = w.env, cwd = w.main, files, refused, issues } = {}) {
   let out = '';
   let err = '';
-  const code = tidyModule.main([...argv, '--repo-root', cwd], { stdout: { write: text => { out += text; return true; } }, stderr: { write: text => { err += text; return true; } }, environment: env, now: () => new Date('2026-11-26T10:00:00.000Z'), files, refused });
+  const code = tidyModule.main([...argv, '--repo-root', cwd], { stdout: { write: text => { out += text; return true; } }, stderr: { write: text => { err += text; return true; } }, environment: env, now: () => new Date('2026-11-26T10:00:00.000Z'), files, refused, issues });
   return { code, out, err };
 }
 // For keep-all, which takes no --repo-root.
@@ -607,6 +607,161 @@ test('restore: works when the memory folder holds no note any more (G2 L3)', t =
   const restored = cli(w, ['restore', '--backup', backupOf(w, code)]);
   assert.equal(restored.code, 0, restored.err);
   assert.deepEqual(snapshot(w.memory), before);
+});
+
+// ---- workaround notes: tied to the task that fixes them ----
+
+const FIXTURE_REPO = 'toolkit-test-fixture/memory';
+// Toolkit's own repository, as this checkout's origin names it (a tie to it is read too).
+const TOOLKIT_REPO = (() => { const url = spawnSync('git', ['-C', ROOT, 'config', '--get', 'remote.origin.url'], { encoding: 'utf8' }).stdout.trim(); return (tidyModule.normOrigin(url) || '').replace(/^github\.com\//, ''); })();
+const TIED = {
+  'g-closed.md': note('g-closed', `Run ${GONE_PATH} before every merge.`, 'Works around: #12, Toolkit 3.100.0\n'),
+  'h-open.md': note('h-open', 'Send a link instead of the merge card.', `- Works around: #13, Toolkit ${VERSION}\n`),
+  'i-other.md': note('i-other', 'Retry the flaky upload once.', 'Works around: someone-else/tool#14\n'),
+  'j-toolkit.md': note('j-toolkit', 'Wait a turn before the smoke.', `**Works around:** ${TOOLKIT_REPO}#15.\n`),
+  'k-malformed.md': note('k-malformed', 'Skip the second check.', 'Works around: issue twelve\n'),
+};
+function tiedWorld(t) {
+  const w = world(t);
+  runGit(w.main, 'remote', 'set-url', 'origin', `https://github.com/${FIXTURE_REPO}.git`);
+  for (const [file, text] of Object.entries(TIED)) fs.writeFileSync(path.join(w.memory, file), text);
+  fs.appendFileSync(path.join(w.memory, 'MEMORY.md'), Object.keys(TIED).map(file => `- [${file}](${file}) - tied\n`).join(''));
+  return w;
+}
+// An issue reader standing in for GitHub: records each request and answers from `states`.
+function reader(states) {
+  const calls = [];
+  const read = asks => { calls.push(JSON.parse(JSON.stringify(asks))); return new Map(Object.entries(states)); };
+  return Object.assign(read, { calls });
+}
+
+test('workarounds: the tie reader takes only the one exact line, and refuses every hostile shape', () => {
+  const { tieOf } = tidyModule;
+  const good = [
+    ['Works around: weijunswj/ai-agent-toolkit#12, Toolkit 3.100.0', { repository: 'weijunswj/ai-agent-toolkit', issue: 12, version: '3.100.0' }],
+    ['- Works around: #12', { repository: null, issue: 12, version: null }],
+    ['**Works around:** #12, Toolkit 3.1.0.', { repository: null, issue: 12, version: '3.1.0' }],
+    ['Works around: Toolkit 3.1.0', { repository: null, issue: null, version: '3.1.0' }],
+  ];
+  for (const [line, tie] of good) {
+    assert.deepEqual(tieOf(`Body.\n${line}\n`), tie, line);
+    assert.deepEqual(tieOf(`Body.\r\n${line}\r\n`), tie, `${line} with CRLF`);
+  }
+  const bad = ['Works around: #12\nWorks around: #13', 'Works around: #12 and #13', 'Works around: issue 12', 'works around: #12', 'Works around:  #12',
+    'Works around: #0', 'Works around: #12, toolkit 3.1.0', '  Works around: #12', 'Works around: #12, Toolkit 3.1', 'Works around: a/b/c#12', 'Works around: #12345678', 'No tie here.'];
+  for (const text of bad) assert.equal(tieOf(`Body.\n${text}\n`), null, text);
+  // A shape that holds a line feed splits into lines of its own, leaving the tie line clean, so only
+  // shapes that stay on the tie's line are tried.
+  for (const shape of hostile.cases(['free-text', 'quoting', 'invisible']).filter(item => !item.text.includes('\n'))) {
+    for (const text of [`Works around: #12${shape.text}`, `Works around: ${shape.text}#12`, `Works around:${shape.text} #12`, `${shape.text}Works around: #12`]) {
+      assert.equal(tieOf(`Body.\n${text}\n`), null, `${shape.id}: ${JSON.stringify(text)}`);
+    }
+  }
+});
+
+test('workarounds: check makes one bounded read of this repository\'s and Toolkit\'s tied issues and flags the closed ones', t => {
+  const w = tiedWorld(t);
+  const issues = reader({ [`${FIXTURE_REPO}#12`]: 'CLOSED', [`${FIXTURE_REPO}#13`]: 'OPEN', [`${TOOLKIT_REPO}#15`]: 'CLOSED', 'someone-else/tool#14': 'CLOSED' });
+  const checked = cli(w, ['check', '--out', sheetFile(w)], { issues });
+  assert.equal(checked.code, 0, checked.err);
+  assert.equal(issues.calls.length, 1, 'one request');
+  const asked = Object.fromEntries(issues.calls[0].map(ask => [`${ask.owner}/${ask.name}`, ask.numbers]));
+  assert.deepEqual(asked, { [FIXTURE_REPO]: [12, 13], [TOOLKIT_REPO]: [15] }, 'another repository is never read');
+  const sheet = readSheet(w);
+  assert.deepEqual(row(sheet, 'g-closed.md').flags, ['issue-closed']);
+  assert.deepEqual(row(sheet, 'g-closed.md').tie, { repository: null, issue: 12, version: '3.100.0' });
+  assert.deepEqual(row(sheet, 'h-open.md').flags, []);
+  assert.deepEqual(row(sheet, 'i-other.md').flags, [], 'not read, so not flagged');
+  assert.deepEqual(row(sheet, 'j-toolkit.md').flags, ['issue-closed']);
+  assert.equal(row(sheet, 'k-malformed.md').tie, null);
+  assert.deepEqual(row(sheet, 'a-default.md').flags, []);
+  assert.deepEqual(sheet.workarounds, { tied: 4, read: 3, closed: 2, note: '1 tied note named an issue this tool does not read (another repository, or past the first 20 issues), so they were not checked' });
+  assert.match(checked.out, /Workaround notes whose fix task has closed: \d+\. g-closed\.md \(#12\), \d+\. j-toolkit\.md \(.+#15\)\. Check that the fix shipped in this release/);
+  // Notes with no tie line make no read at all.
+  const plain = world(t);
+  const none = reader({});
+  assert.equal(cli(plain, ['check', '--out', sheetFile(plain)], { issues: none }).code, 0);
+  assert.equal(none.calls.length, 0);
+  assert.deepEqual(readSheet(plain).workarounds, { tied: 0, read: 0, closed: 0, note: null });
+});
+
+test('workarounds: at most 20 issues are read; a failed read is one visible note, flags nothing and still writes the worksheet', t => {
+  const w = tiedWorld(t);
+  for (let n = 100; n < 125; n += 1) fs.writeFileSync(path.join(w.memory, `m${n}.md`), note(`m${n}`, `Note ${n}.`, `Works around: #${n}\n`));
+  const issues = reader({});
+  assert.equal(cli(w, ['check', '--out', sheetFile(w)], { issues }).code, 0);
+  assert.equal(issues.calls[0].reduce((sum, ask) => sum + ask.numbers.length, 0), 20);
+  assert.match(readSheet(w).workarounds.note, /tied notes named an issue this tool does not read/);
+  const failing = tiedWorld(t);
+  const checked = cli(failing, ['check', '--out', sheetFile(failing)], { issues: () => { throw new Error('gh exited 1'); } });
+  assert.equal(checked.code, 0, checked.err);
+  const sheet = readSheet(failing);
+  assert.ok(sheet.notes.every(entry => entry.flags.length === 0));
+  assert.match(checked.out, /Note: closed issues were not checked: the GitHub read failed \(gh exited 1\), so no note is flagged\./);
+});
+
+test('workarounds: a closed tie judged out of date goes to the controller, never the owner\'s picks; the controller retires it through preview and apply', t => {
+  const w = tiedWorld(t);
+  const issues = reader({ [`${FIXTURE_REPO}#12`]: 'CLOSED', [`${FIXTURE_REPO}#13`]: 'OPEN', [`${TOOLKIT_REPO}#15`]: 'CLOSED' });
+  fs.rmSync(sheetFile(w), { force: true });
+  assert.equal(cli(w, ['check', '--out', sheetFile(w)], { issues }).code, 0);
+  const sheet = readSheet(w);
+  const set = (file, fields) => Object.assign(row(sheet, file), fields);
+  set('a-default.md', { verdict: 'default', gist: 'No attribution footers in commits or PRs.', evidence: { file: RULE_FILE, quote: RULE_QUOTE } });
+  set('b-outdated.md', { verdict: 'outdated', gist: 'Runs a script Toolkit retired.', evidence: { missing_path: GONE_PATH } });
+  set('c-fact.md', { verdict: 'keep', gist: 'A fact.', why: 'Kept for this test.' });
+  set('d-pref.md', { verdict: 'owner-preference', gist: 'Short replies.' });
+  set('e-gap.md', { verdict: 'keep', gist: 'A gap.', why: 'Kept for this test.' });
+  set('f-keep.md', { verdict: 'keep', gist: 'PATH gap.', why: 'Kept for this test.' });
+  set('g-closed.md', { verdict: 'outdated', gist: 'Works around a fixed merge bug.', evidence: { missing_path: GONE_PATH } });
+  set('h-open.md', { verdict: 'keep', gist: 'Still needed.', why: 'Its fix task is open.' });
+  set('i-other.md', { verdict: 'keep', gist: 'Other tool.', why: 'Not read.' });
+  set('j-toolkit.md', { verdict: 'keep', gist: 'Fix not in this release yet.', why: 'The release lacks the fix.' });
+  set('k-malformed.md', { verdict: 'keep', gist: 'Malformed tie.', why: 'No tie.' });
+  for (const entry of sheet.index) entry.verdict = entry.fixable ? 'fix' : 'keep';
+  writeSheet(w, sheet);
+  const verify = cli(w, ['verify', '--worksheet', sheetFile(w)]);
+  assert.equal(verify.code, 0, verify.err);
+  const g = row(sheet, 'g-closed.md').n;
+  const b = row(sheet, 'b-outdated.md').n;
+  assert.ok(verify.out.includes(`**Workaround notes whose fix shipped** (the agent removes these itself; nothing for you to pick)\n- **${g}. g-closed.md**: Works around a fixed merge bug.\n  - **Its fix task #12 has closed** and this release has the fix`));
+  const picks = /\*\*Can be picked:\*\* ([0-9, ]+)/.exec(verify.out)[1].split(', ').map(Number);
+  assert.ok(!picks.includes(g), 'never offered to the owner');
+  assert.ok(picks.includes(b), 'an ordinary out-of-date note is still the owner\'s');
+  assert.ok(verify.out.includes(`  - **Its fix task ${TOOLKIT_REPO}#15 has closed**`), 'a closed tie the agent kept is marked');
+  assert.ok(verify.out.includes(`For the controller: remove the workaround notes whose fix shipped yourself, without asking the owner: run preview with --pick ${g}, then apply with that preview code.`));
+  const plan = /Plan code \(for the agent\): ([0-9a-f]{16})/.exec(verify.out)[1];
+  const preview = cli(w, ['preview', '--worksheet', sheetFile(w), '--plan', plan, '--pick', String(g)]);
+  assert.equal(preview.code, 0, preview.err);
+  const applied = cli(w, ['apply', '--worksheet', sheetFile(w), '--pick', String(g), '--preview', previewCode(preview.out)]);
+  assert.equal(applied.code, 0, applied.err);
+  assert.equal(fs.existsSync(path.join(w.memory, 'g-closed.md')), false);
+  assert.ok(fs.existsSync(path.join(w.memory, 'b-outdated.md')));
+  const summary = fs.readFileSync(path.join(w.scratchDir, 'store-summary.md'), 'utf8');
+  assert.match(summary, /g-closed\.md`: out of date or against toolkit\. Toolkit no longer has `[^`]+`; its fix task #12 has closed, retired by the controller\./);
+  assert.match(summary, /: the controller retired workaround notes whose fix shipped \(preview [0-9a-f]{16}\); f[0-9a-f]{8}: removed g-closed\.md/);
+});
+
+test('workarounds: verify refuses flags or a workarounds record check did not write', t => {
+  const w = tiedWorld(t);
+  const issues = reader({ [`${FIXTURE_REPO}#12`]: 'CLOSED' });
+  const tamper = (change, expected) => {
+    fs.rmSync(sheetFile(w), { force: true });
+    assert.equal(cli(w, ['check', '--out', sheetFile(w)], { issues }).code, 0);
+    const sheet = readSheet(w);
+    for (const entry of sheet.notes) Object.assign(entry, { verdict: 'keep', gist: 'A note.', why: 'Kept.' });
+    for (const entry of sheet.index) entry.verdict = 'keep';
+    change(sheet);
+    writeSheet(w, sheet);
+    const result = cli(w, ['verify', '--worksheet', sheetFile(w)]);
+    assert.equal(result.code, 1);
+    assert.match(result.err, expected);
+  };
+  tamper(sheet => { row(sheet, 'a-default.md').flags = ['issue-closed']; }, /Row \d+ \(a-default\.md\): its flags are not the ones check wrote/);
+  tamper(sheet => { row(sheet, 'h-open.md').flags = ['retire']; }, /Row \d+ \(h-open\.md\): its flags are not the ones check wrote/);
+  tamper(sheet => { row(sheet, 'g-closed.md').flags = 'issue-closed'; }, /its flags are not the ones check wrote/);
+  tamper(sheet => { row(sheet, 'g-closed.md').tie = { repository: null, issue: 99, version: null }; }, /The memory changed since this worksheet was made/);
+  tamper(sheet => { sheet.workarounds = { tied: 1 }; }, /The workarounds record is not the one check wrote/);
 });
 
 // ---- the typed command and the skill ----
