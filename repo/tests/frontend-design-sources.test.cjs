@@ -19,7 +19,7 @@ const tempFolders = [];
 test.after(() => { for (const dir of tempFolders) fs.rmSync(dir, { recursive: true, force: true }); });
 
 function readText(root, relPath) {
-  return fs.readFileSync(path.join(root, relPath), 'utf8').replace(/^﻿/, '').replace(/\r\n/g, '\n');
+  return fs.readFileSync(path.join(root, relPath), 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
 }
 
 // Each present rule: the exact sentence, and a reversed or weakened copy that must fail.
