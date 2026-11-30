@@ -53,9 +53,9 @@ const governedFs = (binding = ENABLED) => ({
   readFileSync: (file, ...rest) => (slashed(file).endsWith('/work/repo/.github/toolkit-programme.json') ? JSON.stringify(binding) : fs.readFileSync(file, ...rest)),
 });
 
-test('both blocks print from the table, parse as JSON and print the same bytes twice', t => {
+test('--details prints both blocks from the table, parse as JSON and print the same bytes twice', t => {
   const deps = { ...computer(t), fs: governedFs(), run: fakeGit() };
-  const print = () => { const out = []; const code = permissions.main([], { ...deps, stdout: text => out.push(text) }); return [code, out.join('')]; };
+  const print = () => { const out = []; const code = permissions.main(['--details'], { ...deps, stdout: text => out.push(text) }); return [code, out.join('')]; };
   const [code, text] = print();
   assert.equal(code, 0);
   assert.deepEqual(print(), [code, text]);
@@ -171,10 +171,10 @@ test('the command cannot write: no write call in its source, and none attempted 
 
 // The owner's one command is the first thing after the opening line and the last line again, and
 // each guard text is said once for all the lines it covers, not once per line.
-test('the one --apply command comes first and last, and each guard is said once', t => {
+test('--details: the one --apply command comes first and last, and each guard is said once', t => {
   const deps = { ...computer(t), fs: governedFs(), run: fakeGit() };
   const out = [];
-  assert.equal(permissions.main([], { ...deps, stdout: text => out.push(text) }), 0);
+  assert.equal(permissions.main(['--details'], { ...deps, stdout: text => out.push(text) }), 0);
   const lines = out.join('').trimEnd().split('\n');
   const command = `node "${TK}/repo/scripts/toolkit-permissions.cjs" --apply --repo-root "/work/repo"`;
   assert.equal(lines.indexOf(`    ${command}`), 2, 'the command opens the print');

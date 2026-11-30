@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 'use strict';
 
-// `toolkit permissions`: prints the paste-once permission blocks. It only reads and prints. It
+// `toolkit permissions`: with no flags, one line naming each settings file with its missing and old
+// Toolkit lines, the owner's one --apply command when it would change something, and an offer of the
+// details; `--details` prints the paste-once permission blocks in full. It only reads and prints. It
 // never writes, creates or edits a settings or rules file: the owner pastes a block or runs --apply,
 // and an agent writes one only when the owner asks it to (safety-gates playbook).
 // `--apply` or `--remove` (first argument only) hands over to toolkit-permissions-apply.cjs, the
@@ -9,7 +11,9 @@
 // terminal; agents never run it, and every block asks for it.
 //
 //   node repo/scripts/toolkit-permissions.cjs [--host claude|codex] [--scope computer|repo|all]
-//                                             [--repo-root <checkout>] [--format text|allowed-tools] [--json]
+//                                             [--repo-root <checkout>] [--details]
+//   node repo/scripts/toolkit-permissions.cjs [--host claude|codex] [--scope computer|repo|all]
+//                                             [--repo-root <checkout>] [--format allowed-tools] [--json]
 //   node repo/scripts/toolkit-permissions.cjs --check <settings file> [--scope computer|repo]
 //   node repo/scripts/toolkit-permissions.cjs --review [--repo-root <checkout>] [--all] [--drop <ids>] [--json]   (read-only list
 //                                             of every line in scope: toolkit-permissions-review.cjs)
@@ -32,7 +36,8 @@
 // checks the command after the host stops asking. A line the table does not hold is never printed.
 // --check reads the file you name and reports missing and stale lines; it changes nothing.
 //
-// Exit codes: 0 printed, 1 stopped (nothing or only part could be printed safely), 2 usage.
+// Exit codes: 0 printed, 1 stopped (nothing or only part could be printed safely, or a settings file
+// could not be read), 2 usage.
 
 const nodeFs = require('node:fs');
 const os = require('node:os');
@@ -341,29 +346,85 @@ class PermissionBlocks {
       auto_old: block.scope === 'computer' ? auto.filter(rule => rule.startsWith(AUTO_MODE_MARK) && !(block.autoMode || []).includes(rule)) : [],
     }));
   }
+
+  // Read-only: how each built block's file compares with it, as { scope, host, target, wanted, missing,
+  // stale, unreadable }. The one place lines are counted: the short print and permissionsState (the
+  // hooks, the governance bank and setup) both use it. A file that is not there misses every line; a
+  // Claude Code file that is not JSON is unreadable, with no count.
+  fileStates(built) {
+    return built.blocks.map(block => {
+      const base = { scope: block.scope, host: block.host, target: block.target };
+      if (block.host === 'codex') {
+        let text = null;
+        try { text = this.#fs.readFileSync(block.target, 'utf8'); } catch { text = null; }
+        const have = ruleKeys(text);
+        const want = ruleKeys(block.text);
+        return { ...base, wanted: want.length, missing: want.filter(key => !have.includes(key)).length, stale: have.filter(key => !want.includes(key)).length, unreadable: false };
+      }
+      const wanted = block.allow.length + block.ask.length + (block.autoMode || []).length;
+      if (!this.#fs.existsSync(block.target)) return { ...base, wanted, missing: wanted, stale: 0, unreadable: false };
+      let report;
+      try { report = this.check(block.target, { blocks: [block] })[0]; } catch (error) {
+        if (!(error instanceof PermissionsError)) throw error;
+        return { ...base, wanted, missing: null, stale: null, unreadable: true };
+      }
+      return { ...base, wanted, missing: report.missing.length + report.auto_missing.length, stale: report.stale.length + report.stale_ask.length + report.auto_old.length, unreadable: false };
+    });
+  }
 }
 
 // ---- command line --------------------------------------------------------------------------------
 
-const USAGE = 'Usage: node repo/scripts/toolkit-permissions.cjs [--host claude|codex] [--scope computer|repo|all] [--repo-root <checkout>] [--format text|allowed-tools] [--json]\n'
+const USAGE = 'Usage: node repo/scripts/toolkit-permissions.cjs [--host claude|codex] [--scope computer|repo|all] [--repo-root <checkout>] [--details]\n'
+  + '       node repo/scripts/toolkit-permissions.cjs [--host claude|codex] [--scope computer|repo|all] [--repo-root <checkout>] [--format allowed-tools] [--json]\n'
   + '       node repo/scripts/toolkit-permissions.cjs --check <settings file> [--scope computer|repo]\n'
   + '       node repo/scripts/toolkit-permissions.cjs --review [--host claude] [--repo-root <checkout>] [--all] [--drop <ids>] [--json]   (read-only)\n'
   + '       node repo/scripts/toolkit-permissions.cjs --apply|--remove [--host claude|codex] [--repo-root <checkout>] [--drop <ids> --preview <code>]   (the owner, in their own terminal)\n';
 
 function parseArgs(argv) {
-  const options = { host: 'claude', scope: 'all', format: 'text', json: false, repoRoot: null, check: null };
+  const options = { host: 'claude', scope: 'all', format: 'text', json: false, details: false, repoRoot: null, check: null };
   const values = { '--host': ['host', ['claude', 'codex']], '--scope': ['scope', ['computer', 'repo', 'all']], '--format': ['format', ['text', 'allowed-tools']], '--repo-root': ['repoRoot'], '--check': ['check'] };
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (OWNER_FLAGS.includes(arg)) throw new PermissionsError(`${arg} goes first, on its own or with --host and --repo-root only.`, 'see the usage line.', 2);
     if (arg === '--json') { options.json = true; continue; }
+    if (arg === '--details') { options.details = true; continue; }
     const spec = values[arg];
     const value = spec ? argv[index += 1] : undefined;
     if (!spec || value === undefined || value.startsWith('--') || (spec[1] && !spec[1].includes(value))) throw new PermissionsError(`unknown or incomplete argument ${JSON.stringify(arg)}.`, 'see the usage line.', 2);
     options[spec[0]] = value;
   }
   if (options.check && options.host !== 'claude') throw new PermissionsError('--check reads a Claude Code settings file only.', 'drop --host codex.', 2);
+  if (options.details && (options.check || options.json || options.format !== 'text')) throw new PermissionsError('--details goes with the plain print only, not with --check, --json or --format allowed-tools.', 'drop one of them.', 2);
   return options;
+}
+
+// The short print, the default: one state line naming each file with its missing and old counts, any
+// stop, the owner's one --apply command only when it would change something, and the offer of the
+// details (--details) last. It reads the files and writes nothing.
+const OFFER = 'Want to see what these lines let an agent do and what still checks them? Say yes for the details.';
+function brief(built, states, options) {
+  const app = options.host === 'codex' ? 'Codex' : 'Claude Code';
+  // The Codex repo rules are pasted by hand: --apply writes only Toolkit's files that it names.
+  const byHand = state => state.host === 'codex' && state.scope === 'repo';
+  const count = state => {
+    if (state.unreadable) return 'could not be read as JSON';
+    const parts = [state.missing ? `${state.missing} missing` : '', state.stale ? `${state.stale} old` : ''].filter(Boolean);
+    if (!parts.length) return 'up to date';
+    return `${parts.join(', ')}${byHand(state) ? ', pasted by hand (say yes for the details)' : ''}`;
+  };
+  const kind = state => `${state.scope === 'computer' ? 'computer' : 'repository'} ${state.host === 'codex' ? 'rules' : 'settings'}`;
+  // No file to name (only a repo block was asked for, and it stopped): the stop line says why.
+  const lines = states.length ? [`Toolkit permission lines for ${app}: ${states.map(state => `${kind(state)} (${state.target}) ${count(state)}`).join('; ')}.`] : [];
+  const unreadable = states.filter(state => state.unreadable);
+  for (const state of unreadable) lines.push(`Stopped: ${state.target} could not be read as JSON, so its lines were not counted and --apply would stop on it. Next: fix that file by hand, then run toolkit permissions again.`);
+  for (const stop of built.stops) lines.push(`Stopped: ${stop.stopped} Next: ${stop.next}`);
+  if (!unreadable.length && states.some(state => !byHand(state) && (state.missing || state.stale))) {
+    const shortcut = applyLine(built);
+    lines.push('', `Run this once in your own PowerShell or terminal, then press Enter. It shows the changes first, backs up each file and merges ${shortcut.what}. Agents never run it.`, '```powershell', shortcut.command, '```');
+  }
+  lines.push('', OFFER);
+  return lines;
 }
 
 function describe(built, options) {
@@ -465,7 +526,12 @@ function main(argv = process.argv.slice(2), deps = {}) {
     }
     if (options.json) out(`${JSON.stringify(built, null, 2)}\n`);
     else if (options.format === 'allowed-tools') out(`${built.blocks.flatMap(block => block.allow).join('\n')}\n`);
-    else out(`${describe(built, options).join('\n')}\n`);
+    else if (options.details) out(`${describe(built, options).join('\n')}\n`);
+    else {
+      const states = owner.fileStates(built);
+      out(`${brief(built, states, options).join('\n')}\n`);
+      return built.stops.length || states.some(state => state.unreadable) ? 1 : 0;
+    }
     return built.stops.length ? 1 : 0;
   } catch (error) {
     if (!(error instanceof PermissionsError)) throw error;
@@ -481,31 +547,13 @@ function main(argv = process.argv.slice(2), deps = {}) {
 function permissionsState(root, { host = require('./agent-host-markers.cjs').detectAgentHost() === 'codex' ? 'codex' : 'claude' } = {}) {
   const owner = new PermissionBlocks();
   const built = owner.build({ host, scope: host === 'claude' ? 'all' : 'computer', repoRoot: root });
-  let missing = 0;
-  let stale = 0;
+  const states = owner.fileStates(built);
+  // A file that is not JSON stops the count, as it stops --apply; callers show it as not checked.
+  if (states.some(state => state.unreadable)) throw new PermissionsError('that file could not be read as JSON.', 'name a Claude Code settings file.');
   // Every Toolkit line this app should have: missing equal to it, with no old line, means the lines
   // were never set up on this computer (toolkit-governance-ready.cjs holds on that, not on drift).
-  let wanted = 0;
-  for (const block of built.blocks) {
-    if (host === 'codex') {
-      let text = null;
-      try { text = nodeFs.readFileSync(block.target, 'utf8'); } catch { text = null; }
-      const have = ruleKeys(text);
-      const want = ruleKeys(block.text);
-      wanted += want.length;
-      missing += want.filter(key => !have.includes(key)).length;
-      stale += have.filter(key => !want.includes(key)).length;
-    } else {
-      const all = block.allow.length + block.ask.length + (block.autoMode || []).length;
-      wanted += all;
-      if (!nodeFs.existsSync(block.target)) missing += all;
-      else {
-        const report = owner.check(block.target, { blocks: [block] })[0];
-        missing += report.missing.length + report.auto_missing.length;
-        stale += report.stale.length + report.stale_ask.length + report.auto_old.length;
-      }
-    }
-  }
+  const sum = key => states.reduce((total, state) => total + state[key], 0);
+  const [wanted, missing, stale] = [sum('wanted'), sum('missing'), sum('stale')];
   return { checked: true, host, app: host === 'codex' ? 'Codex' : 'Claude Code', wanted, missing, stale, update: applyLine(built, '--apply', host).command, remove: applyLine(built, '--remove', host).command };
 }
 
