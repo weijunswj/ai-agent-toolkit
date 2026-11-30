@@ -505,7 +505,7 @@ function startSession(input, { registryOptions = {}, now, environment = process.
       }
       // Governance confirmed off (the merged binding disables it, or the user's no): turns queued
       // offline for this repository on this computer are never written, so they are deleted now.
-      if (current && current.state === 'DISABLED' && current.rule === 'M2' && current.root) {
+      if (current && current.state === 'DISABLED' && ['M2', 'L1'].includes(current.rule) && current.root) {
         try { require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs').discardQueuesFor(current.root, programmeDeps); } catch { /* the next turn end discards it */ }
       }
     }
