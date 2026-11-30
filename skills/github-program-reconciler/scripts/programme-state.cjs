@@ -5203,7 +5203,7 @@ class ProgrammeGraphReader {
       for (const comment of response.json) {
         const changed = comment.updated_at || comment.created_at;
         if (Number.isFinite(Date.parse(changed)) && (!newest || Date.parse(changed) > Date.parse(newest))) newest = changed;
-        all.push({ id: comment.id, user: comment.user, body: comment.body || '', created_at: comment.created_at });
+        all.push({ id: comment.id, user: comment.user, author_association: comment.author_association, body: comment.body || '', created_at: comment.created_at });
       }
       if (response.json.length < 100) return { comments: all, newest };
     }
@@ -5334,7 +5334,7 @@ class ProgrammeGraphReader {
       // The PRs that claim this task themselves: GitHub's closing links, and timeline PRs whose own
       // body names the task with a reference keyword. A bare mention claims nothing.
       const claims = complete ? [...new Set([...closing.nodes.map(node => node?.number),
-        ...timeline.nodes.map(node => node?.source).filter(node => node?.__typename === 'PullRequest' && claimsIssue(node.body, number, node.number)).map(node => node.number)])].filter(n => kept.has(n)) : [];
+        ...timeline.nodes.map(node => node?.source).filter(node => node?.__typename === 'PullRequest' && claimsIssue(node.body, number, node.number, this.repository)).map(node => node.number)])].filter(n => kept.has(n)) : [];
       return [number, { claims, complete: complete && nodes.every(node => node.repository?.nameWithOwner?.toLowerCase() !== this.repository.toLowerCase() || graphPr(node, this.repository)),
         candidates: nodes.map(node => mergedCandidate(node, this.repository)).filter(candidate => candidate && kept.has(candidate.number)), history }];
     }));
@@ -5555,17 +5555,18 @@ class ProgrammeInventory {
   }
 }
 
-// Issue numbers each PR body references with Refs, Completes, Closes, Fixes or Resolves, including
-// lists such as "Refs #421, #423": issue -> sorted PR numbers. A body that names no issue that way
+// Issue numbers each PR body references with Refs, Completes or a closing word GitHub reads (the Rows
+// reader's words: programme-rows namedTasks), including lists such as "Refs #421, #423" and, for
+// `repository`, `owner/repo#n`: issue -> sorted PR numbers. A body that names no issue that way
 // references the tasks its own PATH block names (pathIssues).
-function referencedIssues(prs) {
+function referencedIssues(prs, { repository = null } = {}) {
+  const { namedTasks } = require('./programme-rows.cjs');
   const references = new Map();
   const carriers = carrierNumbers(prs.map(pr => ({ ...pr, state: pr.state || (pr.merged_at ? 'MERGED' : 'OPEN'), head: pr.head || pr.head_sha || null })));
   for (const pr of prs) {
     // A merge train Refs every member's task; the members it carries answer for them, so it names none.
     if (carriers.has(pr.number)) continue;
-    const named = [...String(pr.body || '').matchAll(/\b(?:refs|completes|closes|fixes|resolves)\b:?\s+((?:#\d+(?:\s*(?:,|and)\s*)?)+)/gi)]
-      .flatMap(match => [...match[1].matchAll(/#(\d+)/g)].map(([, number]) => Number(number)));
+    const named = namedTasks(pr.body, { repository });
     for (const number of named.length ? named : pathIssues(pr.body, pr.number)) {
       const list = references.get(number) || [];
       if (!list.includes(pr.number)) references.set(number, [...list, pr.number].sort((a, b) => a - b));
@@ -5583,10 +5584,10 @@ function pathIssues(body, number) {
   return [...block.body.matchAll(/#(\d+) > PR #(\d+)[ \t]*$/gm)].filter(([, , pr]) => Number(pr) === number).map(([, issue]) => Number(issue));
 }
 
-// True when PR `number`'s body names the issue with Refs, Completes, Closes, Fixes or Resolves, or
-// (with no such line) in its own PATH block.
-function claimsIssue(body, issue, number) {
-  return (referencedIssues([{ number, body }]).get(issue) || []).length > 0;
+// True when PR `number`'s body names the issue as referencedIssues reads it, or (with no such line) in
+// its own PATH block.
+function claimsIssue(body, issue, number, repository = null) {
+  return (referencedIssues([{ number, body }], { repository }).get(issue) || []).length > 0;
 }
 
 // The PR a task follows in place of its tracked PR (null: keep it). Only PRs that claim the task and
@@ -5878,7 +5879,7 @@ const BOT_ACCOUNT = /(?:\[bot\]$|^app\/)/i;
 const DEPENDENCY_BOTS = new Set(['dependabot[bot]', 'app/dependabot', 'renovate[bot]']);
 function openPrRows({ open = [], storeOpen = [], parent, docs, checks = new Map(), now }) {
   const time = Date.parse(now);
-  const claims = referencedIssues(open);
+  const claims = referencedIssues(open, { repository: parent.repository });
   const findings = new Map(openFindings(parent.attention).map(entry => [entry.id, entry]));
   const row = (where, pr) => {
     const tasks = where === 'store' ? [] : parent.outcomes.filter(outcome => docs.get(outcome.issue)?.pr?.number === pr.number || claims.get(outcome.issue)?.includes(pr.number));
@@ -6165,7 +6166,7 @@ class Reconciler {
     // Every open PR that names a catalogued task gets the links and status blocks, so the open
     // list is read on every pass that plans page writes.
     const openList = prGraph ? prGraph.openListed : this.reader.openPullRequests();
-    const references = prGraph ? prGraph.openReferences : referencedIssues(openList);
+    const references = prGraph ? prGraph.openReferences : referencedIssues(openList, { repository: this.binding.repository });
     const prHeads = new Map(openList.map(pr => [pr.number, pr.head_sha || null]));
     // When each open PR last changed; a row from an older cache has none and counts as moving.
     const prUpdated = new Map(openList.map(pr => [pr.number, pr.updated_at || null]));
@@ -6218,7 +6219,7 @@ class Reconciler {
     // The issues and PRs GitHub changed since the predecessor started (none to compare on a first pass).
     const changed = queued.since ? this.reader.changedSince(queued.since) : { issues: new Set(), prs: [], complete: true };
     const prChanged = new Set(changed.prs.map(pr => pr.number));
-    const named = referencedIssues(changed.prs);
+    const named = referencedIssues(changed.prs, { repository: this.binding.repository });
     const touched = number => {
       const doc = stored(number);
       return changed.issues.has(number) || (named.get(number) || []).length > 0
@@ -6345,7 +6346,7 @@ class Reconciler {
       catch (error) { if (error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error; }
     }
     return { openListed: open.list, openComplete: open.complete, closedListed: closed.list, closedComplete: closed.complete,
-      openReferences: referencedIssues(open.list), links, requests, pages, watermark, scanStarted };
+      openReferences: referencedIssues(open.list, { repository: this.binding.repository }), links, requests, pages, watermark, scanStarted };
   }
 
   // The parent's comments. With a copy from an earlier pass only the comments changed since its
@@ -6407,8 +6408,8 @@ class Reconciler {
       try { closedListed=this.reader.graphPullRequests('closed',page,watermark); listed.push(...closedListed); }
       catch(error) { incomplete(outcomes.map(outcome=>outcome.issue),error); listsComplete=false; closedComplete=false; }
     }
-    const references = referencedIssues(listed);
-    const openReferences = referencedIssues(openListed);
+    const references = referencedIssues(listed, { repository: this.binding.repository });
+    const openReferences = referencedIssues(openListed, { repository: this.binding.repository });
     const listedCarriers = carrierNumbers(listed);
     const linked = new Set();
     // The parent's timeline can be arbitrarily long and is not task-discovery evidence.
@@ -6547,7 +6548,7 @@ class Reconciler {
     let merged;
     try { merged = this.reader.mergedPullRequests(spend); }
     catch (error) { incomplete(outcomes.map(outcome => outcome.issue), error); return results; }
-    const references = referencedIssues(merged);
+    const references = referencedIssues(merged, { repository: this.binding.repository });
     const byNumber = new Map(merged.map(pr => [pr.number, pr]));
     // Finish every evidence batch before detail reads, so no winner is chosen from a partial set.
     for (let start = 0; start < outcomes.length; start += 20) {
@@ -6699,7 +6700,7 @@ class Reconciler {
     const carry = () => findings.push(...openFindings(parent.attention || []).filter(entry => entry.code === 'ROWS_UNTICKED' && entry.issue === outcome.issue)
       .map(entry => ({ code: entry.code, issue: entry.issue, detail: entry.detail })));
     if (!seen?.complete || !Array.isArray(seen.merged)) return carry();
-    // A saved PR confirmed by number comes back without its body: read it once in the pass.
+    // A saved PR confirmed by number comes back without its body: read it once in the plan.
     this.prBodies = this.prBodies || new Map();
     const bodyOf = pr => {
       if (typeof pr.body === 'string' && pr.body) return pr.body;
@@ -6715,12 +6716,12 @@ class Reconciler {
     };
     const due = seen.merged.filter(pr => Date.parse(pr.merged_at || '') >= ROWS_LINE_SINCE).map(pr => ({ ...pr, body: bodyOf(pr) }));
     if (due.some(pr => pr.body === null)) return carry();
-    const unlined = due.filter(pr => { const { tasks, claims } = prClaims(pr.body, { parent: parent.parent_issue }); return tasks.includes(outcome.issue) && !claims.has(outcome.issue); });
+    const unlined = due.filter(pr => { const { tasks, claims } = prClaims(pr.body, { parent: parent.parent_issue, repository: this.binding.repository }); return tasks.includes(outcome.issue) && !claims.has(outcome.issue); });
     if (!unlined.length) return undefined;
     const comments = observed.comments.get(outcome.issue);
     if (!comments) return carry();
-    const { entriesFromComments } = require('./decision-history.cjs');
-    const records = entriesFromComments(outcome.issue, comments, { repo: this.binding.repository, prefix: this.binding.record_prefix }).entries.filter(entry => entry.record);
+    const { entriesFromComments, writerComments } = require('./decision-history.cjs');
+    const records = entriesFromComments(outcome.issue, writerComments(comments), { repo: this.binding.repository, prefix: this.binding.record_prefix }).entries.filter(entry => entry.record);
     const open = unlined.filter(pr => !records.some(entry => recordSettles(entry.text, { task: outcome.issue, pr: pr.number })));
     if (open.length) findings.push({ code: 'ROWS_UNTICKED', issue: outcome.issue, detail: `merged PR ${open.map(pr => `#${pr.number}`).join(', ')} names this task with no rows line` });
     return undefined;
@@ -7423,7 +7424,7 @@ class Reconciler {
       const over = pageBudgetFinding(pr, drawn, PAGE_BUDGETS.pr);
       if (over) findings.push({ ...over, kind: 'pr' });
       // A page read now that fits its budget lets an earlier over-budget finding resolve, redrawn or not.
-      else (this.fitPrPages = this.fitPrPages || new Set()).add(pr);
+      else this.fitPrPages.add(pr);
       if (settled) continue;
       effects.push({ kind: 'replace_pr_nav', target: { issue: issues[0], pr, digest: blockDigest(bodies.nav), status: blockDigest(bodies.status) }, body: bodies.nav, status_body: bodies.status });
     }
@@ -7774,6 +7775,8 @@ class Reconciler {
     this.planning = true;
     this.queued = only || parentOverride ? null : queued;
     this.scope = null; this.sweepOrder = null; this.sweepChange = null; this.board = null;
+    // Reads kept for one plan only: a second plan on the same Reconciler reads again.
+    this.prBodies = new Map(); this.fitPrPages = new Set();
     try { return this.planWithinBudget({ issue: only, parentOverride, inventory }); }
     catch (error) {
       if (error.code !== 'PASS_STOPPED') throw error;
@@ -7902,7 +7905,7 @@ class Reconciler {
     this.pass.planning();
     for (const effect of effects) effect.text = describeEffect(effect);
     const closedPrs = this.closedPrPages(parent, observed, only);
-    for (const pr of this.fitPrPages || []) closedPrs.add(pr);
+    for (const pr of this.fitPrPages) closedPrs.add(pr);
     return { parent, parentSha: parentRead.sha, override: Boolean(parentRead.override), issueScoped: Boolean(only), children, observed, findings, effects, holds, resolutions, snapshot, closedPrs,
       complete: !only && !parentOverride && (!inventory || inventory.complete) && (!observed.prGraph || observed.prGraph.complete) && [...observed.discovery.values()].every(entry => entry.complete !== false)
         && [parent.parent_issue, ...parent.outcomes.map(outcome => outcome.issue)].filter(number => !this.scope || number === parent.parent_issue || this.scope.has(number)).every(number => Boolean(observed.issues.get(number)))
@@ -8813,7 +8816,7 @@ class Reconciler {
     const openPrsNow = () => {
       if (!openNow) {
         const list = this.reader.openPullRequests();
-        openNow = { references: referencedIssues(list), numbers: new Set(list.map(pr => pr.number)) };
+        openNow = { references: referencedIssues(list, { repository: this.binding.repository }), numbers: new Set(list.map(pr => pr.number)) };
       }
       return openNow;
     };
