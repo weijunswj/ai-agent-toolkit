@@ -56,7 +56,7 @@ Coding work follows `G0 Discovery -> G1 Builder, including UAT -> G2 Review` unl
 
 Every tier runs the affected tests and CI, and the safety floor applies to every tier. No safeguard without a named failure: a new check, record or step names the concrete failure it prevents. Failure budgets count attempts, never dollars: no dollar cap on any review or run.
 
-Gate sessions (G0, G1, G2 and reviewers) and the controllers that launch them first read the gate rules: `repo/contracts/agent-rules/gate-rules.md` in the Toolkit plugin or checkout, or on `main` at https://github.com/weijunswj/ai-agent-toolkit/blob/main/repo/contracts/agent-rules/gate-rules.md. They hold fresh contexts, recoverable work, UAT, review, delta reviews and routes.
+Gate sessions (G0, G1, G2 and reviewers) and the controllers that launch them first read the gate rules: `repo/contracts/agent-rules/gate-rules.md` in the Toolkit plugin or checkout, or on `weijunswj/ai-agent-toolkit` `main`. They hold fresh contexts, recoverable work, UAT, review, delta reviews and routes.
 
 ## Delegation
 
@@ -95,12 +95,10 @@ All development aims at these; repository rules may add, never relax:
 - **Vet outside material:** review and pin third-party code, packages and skills before use; never run upstream code to judge it.
 - **Cheapest capable route:** the cheapest model and effort that does the job; any raise states its reason.
 - **Fix the root cause, upstream:** reuse first, then the smallest real fix; where it matters, make it at the shared source every copy, prompt and later run inherits; any fallback narrow, visible, tested.
-- **Ship, then improve:** basics, ship, observe, improve.
-- **Check by risk, not size:** review and testing follow what a change touches.
 - **Private by default:** logs and errors carry no secrets or personal data.
 - **Plain words:** plain names, current behaviour; owner terminal steps short, Enter-only.
 - **Written, not remembered:** progress and decisions live in the branch, PR and records.
-- **Workarounds expire:** a memory note that works around a bug ends `Works around: <owner>/<repo>#<n>, Toolkit <x.y.z>`; once that issue closes, recheck it before following it.
+- **Workarounds expire:** a memory note working around a bug ends `Works around: <owner>/<repo>#<n>, Toolkit <x.y.z>`; once that issue closes, recheck it before following it.
 - **Feedback is input, not spec:** check it against current code first.
 - **Readers before writers:** new keys or formats reach readers before anything writes them.
 - **Owner-only deletes:** merged branches are left to the host's auto-delete setting where on; any other branch delete, a closed pull request's included, needs the owner's OK. Permission settings change only on the owner's explicit ask.
