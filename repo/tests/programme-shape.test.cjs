@@ -23,7 +23,7 @@ test.after(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, fo
 // An older page: bold labels, a checkbox list, notes of its own.
 const OLD = '**The problem:** pages differ, so nobody reads status from one.\n\n**The fix:** one shape.\n\n## Done when\n\n- [ ] Every page has the parts\n- [x] The filing command exists\n\n## Notes\n\nKeep these words.\n';
 // The same words in the fixed shape; IF WE SKIP is not written yet.
-const SHAPED = '# TASK\n\n## WHY\n\n### PROBLEM\n\npages differ, so nobody reads status from one.\n\n### FIX\n\none shape.\n\n### IF WE SKIP\n\nNot written yet.\n\n## DONE WHEN\n\n- Every page has the parts\n- The filing command exists\n\nNearest child: Not written yet.\n\n## Notes\n\nKeep these words.\n';
+const SHAPED = '# TASK\n\n## WHY\n\n### PROBLEM\n\npages differ, so nobody reads status from one.\n\n### FIX\n\none shape.\n\n### IF WE SKIP\n\nNot written yet.\n\n## DONE WHEN\n\n- Every page has the parts\n- [x] The filing command exists\n\nNearest child: Not written yet.\n\n## Notes\n\nKeep these words.\n';
 
 function fixture({ open = true } = {}) {
   const repository = 'acme/app';
@@ -71,8 +71,8 @@ test('red-first: an older page is brought to the fixed shape from its own words,
   const page = fx.page();
   assert.match(page, /BEGIN NAV[\s\S]*# TASK\n\n## WHY\n\n### PROBLEM\n\npages differ[\s\S]*BEGIN STATE[\s\S]*BEGIN TRACE/, 'laid out in the fixed order with its blocks');
   assert.ok(page.includes('## Notes\n\nKeep these words.'), 'the notes are kept');
-  // The checkboxes became bullets, so the next pass updates the DONE WHEN count and redraws the state
-  // block once; then the page settles.
+  // The unticked checkbox became a bullet, so the next pass updates the DONE WHEN count and redraws the
+  // state block once; then the page settles.
   fx.pass();
   assert.deepEqual(fx.pass().effects.filter(effect => effect.target?.issue === 30).map(effect => effect.kind), [], 'the shaped page settles');
   assert.ok(fx.page().includes('### PROBLEM\n\npages differ'), 'and keeps its shape');
@@ -115,4 +115,27 @@ test('a holder order carries the shape write with the page text inline', () => {
   fx.output = '';
   cli.main(['run-order', '--order', file, '--session', controller.session, '--json'], { ...fx.deps(), orderClock: () => fx.github.clock });
   assert.match(fx.page(), /### PROBLEM\n\npages differ/, fx.output);
+});
+
+test('R2-M4 red-first: a ticked row stays ticked: unticking it, or turning it into a bullet, is refused and nothing is written', () => {
+  const fx = fixture();
+  const before = fx.page();
+  for (const shaped of [SHAPED.replace('- [x] The filing command exists', '- [ ] The filing command exists'), SHAPED.replace('- [x] The filing command exists', '- The filing command exists')]) {
+    const result = fx.write(shaped);
+    assert.equal(result.error?.code, 'SHAPE_REFUSED', shaped);
+    assert.match(result.error.message, /ticked rows no longer ticked \(keep each as `- \[x\]`\): "The filing command exists"/);
+  }
+  assert.equal(fx.page(), before);
+});
+
+test('R2-M4: a planned task started by its ticks stays started after it is shaped', () => {
+  const fx = fixture();
+  const { doc, sha } = fx.store.read('child', 30);
+  fx.store.write('child', 30, { ...doc, lifecycle: 'PLANNED' }, { sha, previous: doc });
+  fx.pass();
+  const status = () => state.statusCell(fx.store.read('parent', 421).doc.outcomes[0], fx.store.read('child', 30).doc);
+  assert.equal(status(), 'NOW · BLOCKED', 'started by its ticked row');
+  assert.equal(fx.write(SHAPED).error, null);
+  fx.pass(); fx.pass();
+  assert.equal(status(), 'NOW · BLOCKED', 'a started task never goes back to QUEUED (INT-TK421-1421)');
 });
