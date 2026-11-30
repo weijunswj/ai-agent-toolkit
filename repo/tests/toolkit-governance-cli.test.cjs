@@ -49,6 +49,17 @@ function sink() {
   return { write: (text) => { chunks.push(String(text)); return true; }, text: () => chunks.join('') };
 }
 
+test('status: a "no" kept in this clone says governance is off here, with nothing committed (rule L1)', async t => {
+  // gitRepo records a fresh read of the default branch with no programme file on it.
+  const ctx = scratch(t), repo = gitRepo(ctx, 'declined');
+  const file = governance.localNoPath(repo);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify({ schema: governance.LOCAL_NO_SCHEMA, repository_id: governance.readIdentity(repo).repository_id, decided_at: '2026-11-29T00:00:00.000Z' })}\n`);
+  const shown = await run(ctx, repo, ['status']);
+  assert.equal(shown.code, 0, shown.stderr);
+  assert.match(shown.stdout, /^Off: you said no in this copy of the repository \(nothing committed\)\. Say toolkit governance to set it up\.$/m);
+});
+
 test('Delta closure: status prints recognised ERROR data with exit 2 and valid state with exit 0', async t => {
   for (const invalid of [false, true]) {
     const ctx = scratch(t), repo = gitRepo(ctx, 'status');
