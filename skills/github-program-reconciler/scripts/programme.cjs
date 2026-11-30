@@ -39,6 +39,7 @@
 // child the catalogue delegates to its prefix):
 //   reconcile --apply [--issue <n>]
 //   init-parent --catalogue <file> --apply
+//   init-parent --catalogue <file> --apply --setup     the one create setup runs (no controller): held by toolkit-setup
 //   update-parent --patch <file>
 //   takeover --session <new name> --surface <text> --next <text> [--owner-stop <the owner's words>] [--session-copy <folder>] [--apply]
 //                                                      without --apply, a dry run anyone may make: the facts, the stop
@@ -105,7 +106,7 @@ const { ProgrammeError } = state;
 const VERSION_FILE = path.resolve(__dirname, '..', '..', '..', 'repo', 'contracts', 'toolkit-local-bridge', 'version.json');
 const COMMANDS = ['reconcile', 'refresh', 'show', 'init-parent', 'update-parent', 'takeover', 'claim', 'assign', 'reopen', 'interrupt', 'update', 'return', 'bind', 'checkpoint',
   'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows', 'status', 'file', 'rows'];
-const FLAGS = new Set(['--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--replace', '--queue', '--open', '--turn-end']);
+const FLAGS = new Set(['--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--replace', '--queue', '--open', '--turn-end', '--setup']);
 const VALUES = new Set(['--budget-ms', '--issue', '--parent-file', '--catalogue', '--patch', '--role', '--model', '--effort', '--record', '--consume', '--verdict', '--session',
   '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session']);
 const EXECUTOR_COMMANDS = ['bind', 'checkpoint'];
@@ -166,7 +167,7 @@ function parseArgs(argv) {
     if (!args.order || !args.session) throw usage('run-order needs --order <file> and --session <this session\'s own id>.');
   } else if (args.order !== undefined) throw usage('--order goes with run-order.');
   if (EXECUTOR_COMMANDS.includes(command) && args.controller) throw usage(`${command} is an executor command; the controller does not bind or checkpoint.`);
-  if (isWrite(args) && !args.controller) {
+  if (isWrite(args) && !args.controller && !args.setup) {
     throw usage('Only the appointed controller writes programme state. Other sessions run reconcile (a dry run) or show and report to the controller; an executor the controller assigned records its work only in its own checkpoint journal (bind, then its turn-end hook).');
   }
   const needs = (condition, message) => { if (!condition) throw usage(message); };
@@ -177,6 +178,9 @@ function parseArgs(argv) {
     needs(!Object.keys(args).some(key=>!['command','pr','issue','body-file','dry-run','force-another','json','repo-root'].includes(key)), 'Unsupported closing-comment option.');
   } else needs(args.pr === undefined && args['body-file'] === undefined && !args['force-another'], 'Closing comment options belong only to closing-comment.');
   if (command === 'show') needs(!(args.parent && args.issue !== undefined), 'show takes --parent or --issue <n>, not both.');
+  // The setup create is the one write with no controller: it goes only with init-parent --apply.
+  if (args.setup) needs(command === 'init-parent' && args.apply && !args.controller && args.session === undefined, 'init-parent --setup is the one create setup runs: init-parent --apply --setup --catalogue <file>, with no --controller or --session.');
+  else needs(!args.setup, '--setup goes with init-parent --apply.');
   needs(!args.queue || (command === 'show' && args.issue === undefined && !args['include-private'] && !args.session), 'show --queue lists the queue of the parent and takes only --parent, --json and --repo-root.');
   if (command === 'claim') {
     needs(args.role === undefined, 'Gates are not claimed: the controller runs assign --issue <n> --role <gate> --assignment <id>.');
@@ -235,6 +239,7 @@ function parseArgs(argv) {
     needs(!extra.length, `done-when-rows takes only --issue, --apply, --json, --repo-root and, with --apply, --session and --controller (got --${extra[0]}).`);
   }
   if (args.finding !== undefined) needs(/^[0-9a-f]{12}$/.test(args.finding), '--finding takes the 12-character finding id that programme.cjs attention lists.');
+  if (args.session !== undefined) refuseSetupSession(args.session);
   return args;
 }
 
@@ -435,10 +440,35 @@ function cloudTransport(environment) {
     storeToken: environment.STORE_TOKEN, login: environment.SWEEP_LOGIN, ghPath: state.resolveExecutable('gh'), environment });
 }
 
+// The setup holder's name and its hash are reserved: no session may act as the holder that setup gave a
+// new parent. Only a refresh by the stored hash acts as it.
+function refuseSetupSession(session) {
+  if (state.isSetupSession(session)) throw new ProgrammeError('ROLE_REFUSED', `${state.SETUP_HOLDER} is reserved for the setup that creates a parent; name this session something else. Nothing changed.`);
+}
+
 function requireWriter(context) {
   if (!context.writer) throw new ProgrammeError('WRITER_UNKNOWN', 'This write needs --session <this session\'s own id>.');
   if (context.writer.by_hash === true) throw new ProgrammeError('ROLE_REFUSED', 'A refresh acts by the stored holder hash and carries no decision; only the controller\'s own session writes this.');
+  refuseSetupSession(context.writer.session);
   return context.writer;
+}
+
+// Setup's one create (init-parent --apply --setup): the parent document held by the reserved setup holder at
+// epoch 1, and only when none exists. It runs under the pass lock that a refresh takes, so a setup that finds
+// the lock taken writes nothing. A document another writer created first fails the write as STATE_CONFLICT.
+// No controller is named here: a takeover appoints one.
+function setupParent(doc, context, deps) {
+  const repository = context.binding.repository;
+  const file = deps.lockFile !== undefined ? deps.lockFile : (deps.originUrl ? null : defaultLockFile(repository));
+  const lock = takeLock(file, deps);
+  if (!lock) throw new ProgrammeError('PASS_RUNNING', `Another programme pass for ${repository} is running on this computer (lock ${file}). Nothing changed; run setup again when it ends.`);
+  try {
+    const number = context.binding.parent_issue;
+    if (context.store.read('parent', number).doc) throw new ProgrammeError('STATE_EXISTS', 'The parent state document already exists, so setup leaves it as it is.');
+    doc.fence = { epoch: 1, holder_prefix: context.binding.writer_prefix, holder_session: state.SETUP_HOLDER };
+    const result = context.store.write('parent', number, doc, { sha: null, previous: null });
+    return writeResult('parent', number, result, { prefix: context.binding.writer_prefix, session: state.SETUP_HOLDER });
+  } finally { lock.release(); }
 }
 
 // This computer's copy of the public state branch's checkpoint. Tests that bring their own GitHub (an
@@ -626,6 +656,14 @@ function runDoneWhenBackfill(context, { issue = null, apply = false } = {}) {
 // checks are the same.
 function ownerDoneWhenBackfill(root, { apply = false } = {}, deps = {}) {
   return runDoneWhenBackfill(openContext({ command: 'done-when-rows', 'repo-root': root, ...(apply ? { apply: true } : {}) }, deps), { apply });
+}
+
+// The parent document's holder, for the governance summary's Controller row: the holding session's
+// name, or null when there is no parent document yet. Read only.
+function ownerParentHolder(root, deps = {}) {
+  const context = openContext({ command: 'show', parent: true, 'repo-root': root }, deps);
+  const { doc } = context.store.read('parent', context.binding.parent_issue);
+  return doc?.fence?.holder_session || null;
 }
 
 function readParent(context) {
@@ -1034,6 +1072,8 @@ const commands = {
     // The cloud sweep passes an order it read from the evidence store's queue as a value.
     const clock = deps.orderClock || Date.now;
     const order = holderOrder.validateOrder(args.orderValue !== undefined ? args.orderValue : readJsonFile(args.order, 'order'), { nowMs: clock });
+    // An order names the holder it runs as: never the reserved setup holder, which only a refresh by hash acts as.
+    refuseSetupSession(order.holder_session);
     const digest = holderOrder.orderDigest(order);
     const prefix = context.binding.writer_prefix;
     const parentDoc = readParent(context);
@@ -1178,7 +1218,7 @@ const commands = {
     return { blob: sha, document: args['include-private'] ? doc : redact(doc) };
   },
 
-  'init-parent'(args, context) {
+  'init-parent'(args, context, deps = {}) {
     if (!args.catalogue) throw usage('init-parent needs --catalogue <file>.');
     const catalogue = readJsonFile(args.catalogue, 'catalogue');
     const doc = state.newParent({ repository: context.repository, parentIssue: context.binding.parent_issue, outcomes: catalogue.outcomes || [], releasePlan: catalogue.release_plan || null });
@@ -1188,6 +1228,7 @@ const commands = {
       return { mode: 'dry-run', valid: !errors.length, errors, document: doc };
     }
     state.refuseNewLegacy(null, doc);
+    if (args.setup) return setupParent(doc, context, deps);
     const writer = requireWriter(context);
     if (context.store.read('parent', context.binding.parent_issue).doc) throw new ProgrammeError('STATE_EXISTS', 'The parent state document already exists. Only its holder, the appointed controller, changes it.');
     doc.fence = { epoch: 1, holder_prefix: writer.prefix, holder_session: writer.session };
@@ -1380,6 +1421,7 @@ const commands = {
 
   // An executor binds its own session to the controller's current assignment and opens its journal.
   bind(args, context, deps) {
+    refuseSetupSession(args.session);
     const hash = checkpoint.sessionHash(args.session);
     const child = context.store.read('child', args.issue).doc;
     if (!child) throw new ProgrammeError('STATE_MISSING', `#${args.issue} has no state document yet; the controller assigns the gate first.`);
@@ -1906,4 +1948,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = Object.freeze({ ownerDoneWhenBackfill, cloudLayoutFindings, parseArgs, traceArgs, passBudgetMs, sweepRequestCap, toolkitVersion, takeLock, lockState, defaultLockFile, againFile, LOCK_STALE_MS, LOCK_ABANDONED_MS, MAX_PASSES, openContext, commands, localCommands, formatReport, main, MergedSweepBindingReader });
+module.exports = Object.freeze({ ownerDoneWhenBackfill, ownerParentHolder, cloudLayoutFindings, parseArgs, traceArgs, passBudgetMs, sweepRequestCap, toolkitVersion, takeLock, lockState, defaultLockFile, againFile, LOCK_STALE_MS, LOCK_ABANDONED_MS, MAX_PASSES, openContext, commands, localCommands, formatReport, main, MergedSweepBindingReader });

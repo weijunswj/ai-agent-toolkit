@@ -268,3 +268,23 @@ test('upgrade reply state: undecided and unreadable targets keep scheduling refu
     assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).deliveries, data.deliveries);
   }
 });
+
+test('L8: a session start in a clone whose own "no" is recorded asks nothing and discards its queued turns', t => {
+  const checkpoint = require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs');
+  const ctx = scratch(t), repo = gitRepo(ctx, 'declined');
+  fs.mkdirSync(path.join(repo, '.git', 'toolkit'), { recursive: true });
+  fs.writeFileSync(path.join(repo, '.git', 'toolkit', 'governance-no.v1.json'), JSON.stringify({ schema: 'toolkit.governance-no.v1', repository_id: governance.readIdentity(repo).repository_id, decided_at: '2026-11-29T00:00:00.000Z' }));
+  const deps = { sessionsDir: path.join(ctx.root, 'programme-sessions') }, hash = checkpoint.sessionHash('declined-owner');
+  checkpoint.writeLocalBinding({ session_hash: hash, repo_root: repo }, deps);
+  fs.writeFileSync(checkpoint.queueFile(hash, deps), JSON.stringify({ schema: 'toolkit.programme-checkpoint-queue.v1', entries: [{ at: new Date().toISOString(), repository: 'acme/app', issue: 423, assignment: 'g1-a1', facts: null, entry: null }] }));
+  assert.equal(checkpoint.queueSummary(repo, deps).count, 1, 'a queued turn waits before the session start');
+  const options = { registryOptions: ctx.options, programmeDeps: deps, environment: {} };
+  const before = new gate.GovernanceGate(options).evaluate(repo, { sessionId: 'owner' });
+  assert.deepEqual([before.open, before.reason, before.state.rule], [false, 'decided', 'L1']);
+  gate.startSession({ cwd: repo, session_id: 'owner', source: 'startup' }, options);
+  assert.equal(checkpoint.queueSummary(repo, deps).count, 0, 'the queued turn is discarded');
+  assert.equal(fs.existsSync(checkpoint.queueFile(hash, deps)), false);
+  const after = new gate.GovernanceGate(options).evaluate(repo, { sessionId: 'owner' });
+  assert.deepEqual([after.open, after.reason, after.state.rule], [false, 'decided', 'L1']);
+  assert.equal(gate.sessionLine(repo, options).includes(QUESTION_LINE), false, 'no governance question');
+});
