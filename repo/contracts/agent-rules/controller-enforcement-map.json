@@ -270,7 +270,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Evidence, progress and finish](controller/evidence-and-finish.md)",
-      "rule_sha": "5939dac1997b",
+      "rule_sha": "faf18a82b5dd",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -283,7 +283,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Design principles](controller/principles.md)",
-      "rule_sha": "68e45ba069d1",
+      "rule_sha": "72172ad02b82",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -296,7 +296,7 @@
     {
       "file": "repo/controller/principles.md",
       "rule": "**Binding:**",
-      "rule_sha": "cbdbe429c1ea",
+      "rule_sha": "b659e21df2f8",
       "instruction_only": {
         "basis": "judgement",
         "why": "Ranking the principles above skills and briefs is a reading order; no check can tell when a brief relaxes one."
@@ -305,7 +305,7 @@
     {
       "file": "repo/controller/principles.md",
       "rule": "**Development base:**",
-      "rule_sha": "69990c1afb3e",
+      "rule_sha": "48d42054eeb4",
       "instruction_only": {
         "basis": "judgement",
         "why": "A pointer to the global Development Principles, which the controller applies by judgement in plans, reviews and merges."
@@ -314,7 +314,7 @@
     {
       "file": "repo/controller/principles.md",
       "rule": "**Governance owns its part:**",
-      "rule_sha": "32296c780e7e",
+      "rule_sha": "b6446a9e3879",
       "instruction_only": {
         "basis": "judgement",
         "why": "A pointer that keeps governance-owned principles out of this page; the governance checks enforce those themselves."
@@ -323,7 +323,7 @@
     {
       "file": "repo/controller/principles.md",
       "rule": "**Owner-only acts:**",
-      "rule_sha": "adef1cd2386d",
+      "rule_sha": "1f17ebe4c158",
       "covers": "The merge hold and the auto-merge check stop merges without the owner's OK or a passing check. Branch deletes and permission edits sit in the global rules and are instruction-only.",
       "enforced_by": [
         {
@@ -354,7 +354,7 @@
     {
       "file": "repo/controller/principles.md",
       "rule": "**Polish child:**",
-      "rule_sha": "1c4a06ffbf7d",
+      "rule_sha": "ef3664d8e42a",
       "covers": "The programme sweep raises POLISH_CAP for a polish child at 8 rows, above 8 rows or with two open. Filing a Low as a row, and fixing a one-line Low in the PR, stay judgement.",
       "enforced_by": [
         {
@@ -385,7 +385,7 @@
     {
       "file": "repo/controller/principles.md",
       "rule": "**Controller is the brain:**",
-      "rule_sha": "b5be688c3985",
+      "rule_sha": "dddec3e8bbb1",
       "instruction_only": {
         "basis": "judgement",
         "why": "How the controller gets a capability it lacks is a per-harness judgement."
@@ -394,7 +394,7 @@
     {
       "file": "repo/controller/principles.md",
       "rule": "**Local base:**",
-      "rule_sha": "42abcec63104",
+      "rule_sha": "d31e504ff0aa",
       "instruction_only": {
         "basis": "judgement",
         "why": "Spotting a clash between a harness skill and the local rules is a reading judgement."
@@ -422,11 +422,20 @@
     {
       "file": "repo/controller/principles.md",
       "rule": "**Plain owner posts:**",
-      "rule_sha": "dc8cb8d228ad",
-      "instruction_only": {
-        "basis": "judgement",
-        "why": "What the owner needs to read, and the wording of each post, is a judgement. For a Toolkit refresh pull request, `toolkit-cloud-workflows.cjs --land-refresh` prints the bold line that ends the post (toolkit-copies-carry.test.cjs)."
-      }
+      "rule_sha": "ed6086961413",
+      "covers": "In Claude Code the turn-end owed check stops the controller's turn once for each new step waiting on the owner that can run (a decision, an OK to close, a test whose needed Toolkit version is installed), read from the owner steps programme.cjs keeps in the attention cache, and then shows the owner one line per step at every turn end of a chat they started until the controller's record clears it. What else the owner reads, the wording of each post, naming steps where that line cannot show and filing and acting on a decision stay judgement; for a Toolkit refresh pull request, `toolkit-cloud-workflows.cjs --land-refresh` prints the bold line that ends the post (toolkit-copies-carry.test.cjs).",
+      "enforced_by": [
+        {
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-owed-check-hook.cjs",
+          "test": "repo/tests/toolkit-owed-check-hook.test.cjs"
+        },
+        {
+          "kind": "reconciler",
+          "path": "skills/github-program-reconciler/scripts/programme-owner-steps.cjs",
+          "test": "repo/tests/programme-owner-steps.test.cjs"
+        }
+      ]
     },
     {
       "file": "repo/controller/principles.md",
@@ -724,7 +733,7 @@
     {
       "file": "repo/controller/evidence-and-finish.md",
       "rule": "**Merge trains:**",
-      "rule_sha": "8b4fea48061d",
+      "rule_sha": "400f6f11a8fb",
       "covers": "The merge-train script refuses a train that holds anything but member merges at their reviewed heads, clean main catch-up merges and one reproducible bump, and its land check refuses a moved main, a moved member head, a RISKY member with no owner OK, or a member whose live UAT line is missing, invalid or stricter than the manifest's. Its eject command takes a boarded member off a pushed train with recorded reverts only, which verify accepts exactly, and land refuses while an ejected pull request still points into the train. Verify, catchup and eject also refuse a train whose tree differs from a fresh build of its members on main, so no train merged onto the main land checked undoes merged work; governance's up-to-date check (P6) makes GitHub refuse a merge onto any other main. Find follows the landing rule from one shared function (landing-route.cjs): main free and one ready writes nothing (merge it alone), two or more ready make one train, main's checks running start or join a train, a lone landing still in CI writes nothing so no train is built on the old main, and a train whose body records a failed boarding takes no joiners, so the next ready ones stack behind it. Stacking is the script's default: find writes onto while a train pull request is closed to joiners, and build on main refuses beside an open train unless --separate gives a reason; a ready land lists the closing stories, sessions and worktrees owed after the merge. Choosing which PRs ride together, posting those stories and running the merge stay instruction-only.",
       "enforced_by": [
         {
