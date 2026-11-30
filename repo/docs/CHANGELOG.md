@@ -1,5 +1,118 @@
 # Toolkit Changelog
 
+## 3.218.0
+
+### Changed
+
+- Governance setup now runs to its end: step 6 shows the one Toolkit permissions command and reads it back when you say done (or says "Not done yet"); step 7 shows the one Governance App command, reads the App back, then writes the parent's programme state once (held by setup's reserved holder until the first `controller takeover`, never a controller), starts the first sweep and reads the parent page back as drawn. Only then does setup say it is set up, with one table of every part, shown once. A CI fix that protection waits for goes first in the parent's queue. A parent a controller already holds is left as it is.
+- A missing parent state now points to `toolkit governance` to finish setup, in the sweep's warning, the hourly gate's red line, the takeover and the programme commands.
+- If the first sweep finishes without drawing the parent, or no sweep run shows up within 15 minutes, step 7 stops and links the run. The next `toolkit governance` starts a fresh sweep.
+- Setup forgets its saved answers once the parent is drawn, and when governance is turned off, so a later setup starts again at step 1.
+- A repository governed before setup wrote the parent state gets it the next time you say `toolkit governance`: setup runs steps 6 and 7 (or step 5 first, if its finish is still pending) and writes the state once. Until then, the summary shows the Parent issue row as Disabled with that step, and the readiness check counts the missing parent state as a part still to set up.
+
+## 3.217.2
+
+### Fixed
+
+- The session-start catch-up of the local default branch now moves a checkout whose only changes are untracked files the move does not touch, such as Toolkit's own `.tmp/` scratch folder, and leaves those files as they are. A tracked change still keeps the checkout where it is, and so does an untracked file in the move's way (compared ignoring case) unless it is an identical copy of a file the move adds.
+- A partial clone (or any remote marked promisor) is no longer moved, with one line saying why, so a session start never downloads files. The move also runs with submodule recursion off.
+- An ignored file at a path the incoming commit starts tracking now keeps the checkout where it is, instead of being replaced without a word, and the move runs with `--no-overwrite-ignore` so git refuses to replace one either way.
+- The catch-up's tests cover the cases that had none: a change inside a submodule, a failing `git status`, the read-back after the move, a move that drops a filter attribute, redirecting git variables and a read that did not run this start, with the hook and marker lists written out; the verb check now runs on its own.
+- The update marker's notes say a session start's catch-up of a large repository can hold the bridge's update off until the next start, and the Bridge doc lists that and the hook pack's missing catch-up row as accepted gaps.
+
+## 3.217.1
+
+### Changed
+
+- The design-system generator's data now comes from upstream ui-ux-pro-max at its latest commit. It gives map guidance (GIS / web map dashboard and Earth-observation product types, a Maps UX category covering attribution, keyboard pan, colour-blind ramps and safe popups, and corrected choropleth advice) and form and error-handling guidance (clear errors once fixed, no early validation, keep input after a failed submit, never block paste, errors that stay and say how to fix them, undo, modal focus).
+- A colour search for one exact `#rrggbb` code now returns the palettes that use it, in file order, and says whether any did; a hex code in a query points auto-detection at colours.
+- The source lock lists each other upstream script change since the last review as not ported, with its reason, and lists the new upstream preview script and PySide6 stack as excluded.
+
+## 3.217.0
+
+### Added
+
+- Blocked tasks are rechecked on every sweep pass. A blocker that starts with `task #<n>:`, `pr #<n>:`, `toolkit <x.y.z>:` or `owner #<n> after <YYYY-MM-DD>:` raises the work-queue finding `UNBLOCKED` once what it names is true (the task closed, the PR merged, the version released, the owner's record posted by an account that can write here, on or after that UTC day), so the controller resumes the task in the next free lane. A blocker written as free text raises `BLOCKED_RECHECK`, which comes back each day for a hand recheck.
+- `programme.cjs status --turn-end` is the controller's turn-end read: each `NOW · BLOCKED` task's blockers checked live, with a `toolkit` blocker checked against the Toolkit copy the app loads for a new chat, and the open findings it must answer. It writes nothing.
+- `programme.cjs file --title <text> --file <spec>` files a task in the one fixed page shape: `# TASK` with WHY (PROBLEM, FIX, IF WE SKIP) and DONE WHEN with its rows, `Not planned yet.` until a plan is set, and a `Nearest child:` line, with no PLAN part. It refuses a missing part, closing words, a secret, personal data or an open task of the same title, links the new issue under the parent and reads both back. `--out` gives a cloud session the checked page for its connector; `--dry-run` prints it.
+- Rows are ticked when due. In a governed repository a pull request names the DONE WHEN rows it settles for each task it links, in one line: `Rows: 5, 6 (part)`, `Rows #<task>: ...` when it names several tasks, or `Rows: none`. `toolkit-pr-body.cjs` refuses a body without it, and a G2 verdict comment names the rows it agrees are delivered on its third line.
+- `programme.cjs rows` sets a task's rows once its scope is confirmed: ids, slices, text, waits and the record that set them, refused without a `SCOPE-CONFIRMED` record, and a later set keeps every id and needs a newer record. `update --patch` cannot change them.
+- A task with rows set shows them as a table under DONE WHEN, with `<done> of <rows>`; the hand-written list they replace leaves the page only while it is unchanged since the rows were set, else the page is held and keeps every word.
+
+### Changed
+
+- A task's PR GRAPH lists only the PRs that claim the task (a `Refs`, `Closes` or like line, a closing link or the PR's PATH block) and its tracked PR; a PR that only mentions the task leaves the graph on the next refresh.
+- The PR GRAPH shows the open PRs and the last three finished ones, then a folded `Earlier: <n> PRs` section with every older number, so a task with a long history stays under its 4,000-character budget.
+- A task page's budget counts what a reader sees: hidden comment and marker lines, and folded notes below AGENT CONTEXT, are left out.
+- An open PR page trimmed under its budget now clears its `BODY_OVER_BUDGET` finding on the next pass.
+- The PR-body pre-flight counts the PATH and STATUS blocks the board adds for each task a body names, so a body that passes no longer draws an over-budget page.
+- The sweep raises `PAGE_SHAPE` for an open task page that lacks a fixed part or says `Not written yet.`, for tasks opened from 1 Dec 2026. It replaces `CHILD_NO_NEAREST`: an older task is still flagged only for a missing `Nearest child:` line in its first week, and a stored `CHILD_NO_NEAREST` finding still reads.
+- `ROWS_UNTICKED` now means a pull request that names the task merged with no rows line for it, raised on the sweep pass that sees the merge (PRs merged from 1 Dec 2026). A record comment on the task, from an account that can write here, that names the PR and says `Rows #<task>: ...` settles it, and `status --turn-end` lists it until then. It no longer counts checkbox ticks.
+- The pass finds a task's pull requests by every closing word GitHub reads (close, closed, fix, fixed, resolve, resolved and the rest), as well as Refs and Completes, and by `owner/repo#n` for this repository.
+- The programme reconciler can now work out a DONE WHEN row's state from GitHub facts alone: the pull requests whose `Rows:` lines claim it, their newest trusted G2 verdict (a PASS, or a body-only FAIL, whose own `Rows:` line agrees), reverts and `(undo)` claims, and record comments (done, dropped, moved; an owner test row only by an owner record). The sweep uses it to tick rows in the next release.
+- While the sweep does not yet tick rows from GitHub facts, every row reads not started, and the DONE WHEN checkbox checks leave a task with rows out.
+- Until then a real `rows` write is refused (`ROWS_NOT_YET`); `--dry-run` checks the rows and shows what it would write. Row text is screened for personal data and attribution lines.
+
+## 3.216.0
+
+### Changed
+
+- The programme graph's NOW bands tell the truth. A task reads `NOW · IN PROGRESS` only while a gate session for it is live, or while an owner step or the agent's UAT step is due with no blocker. A gate whose session was recorded closed, or that was interrupted, no longer reads as work in progress.
+- A task that has started (a gate ran, its PR is open or a row is ticked) never goes back to `QUEUED`. With no live gate it reads the new `NOW · BLOCKED`, after `NOW · CLOSE CHECK`, with what it waits on, or `Unrecorded: ...` until the controller records a blocker. `QUEUED` is kept for tasks never started.
+- A queued task that is blocked (it lists a blocker, or waits for a started or blocked task) sorts after every ready task, so the first `QUEUED` row is the next task a free lane takes. `show --queue` says why.
+- `TASK_IDLE` and `TASK_MERGED_OPEN` read live gate sessions, raise for a started task with no recorded wait, and ask the controller to record a blocker instead of setting the task back to planned.
+- A work-queue finding's next step is checked to stay within 300 characters.
+- The controller answers any status, progress or what's-left question from `programme.cjs status`, never from row counts alone.
+- Follow-ups stay on their task: every review finding is fixed now, becomes a row on the same task (at most 3 after the plan is confirmed, a 4th goes to the owner), is accepted as a rare or theoretical risk, or becomes a new task only for another area, its own design, an outside blocker or a closed task. The polish child takes only leftovers from closed tasks. The delivery contract holds the rule; the gate, controller and governed rules point to it.
+- The rules, docs and skills no longer describe the old Now and Later queue bands; a stopped controller step never sets a started task back to planned.
+- Governance setup step 4 shows its pull request in three lines: what merging it turns on (the programme file, parent issue and Toolkit's checks, then step 5's protection and security settings), and that it waits for its checks and the merge card. The file list, the copies list (one line only when a Toolkit copy here is too old), the "made on GitHub" list and the closing paragraph are gone.
+- After the merge, `toolkit governance` reads step 4 back once ("merged at <commit>") and runs step 5, protection and security, itself: it stops only for a setting you must change (saying where on GitHub), or for a write that did not read back; a setting that waits for a CI fix, and what GitHub Free cannot enforce, are said in its done line. The session-start background finish leaves the repository to a setup run that is working there.
+- A CI fix that default-branch protection waits for says so in its controller task, with a marker the programme sweep can read, so it goes first in the queue.
+
+### Added
+
+- `programme.cjs status --issue <n>[,<n>...]` or `--open` prints, read-only and with no `--controller`, each task's board status and wait, its DONE WHEN rows ticked out of all (rows that say `moved to #<n>` counted apart), the next step, the latest owner record and the newest comment, each with its link. On the real programme parent it reads 61 open tasks in about 33 seconds.
+
+## 3.215.1
+
+### Changed
+
+- **Gate rules name no host:** the gate rules' host mechanics (where a host may mirror recoverable work, a gate's writable folders, which hosts the hook smoke runs on, where each host records a gate's route, and the task auto-merge host lines) moved to a new "Gate rules: host mechanics" section of the host contract. Each gate rule keeps its meaning and points there. The no-harness-names check now covers the gate rules too.
+
+### Fixed
+
+- **Claude Code helper backups always keep the newest:** refreshing Toolkit's helper agent files prunes old backups on every run, even when the helpers are already current and nothing is backed up. Once every backup was past the 7-day window, a quiet refresh deleted them all. Pruning now always keeps the newest backup, whatever its age, and still never deletes a folder whose name is not a real date.
+
+## 3.215.0
+
+### Changed
+
+- `toolkit governance` where governance is not on now goes one step at a time: "Step 1 of 7: GitHub governance", "Step 2 of 7: Evidence store", "Step 3 of 7: Task auto-merge with merge train", each with at most three lines, and the next step shows only after this one is done. Each step takes only its own answer (its words, its letter, or its own number and letter such as `1A`); an answer that fits another step or several steps, such as `2A 2A 3A`, is refused with nothing written and the same step asked again. The evidence store is made or checked at step 2, the parent issue and the setup pull request only after step 3. Answers are kept per repository on this computer, so a step that stops never asks the earlier ones again.
+
+### Removed
+
+- The three-questions-at-once setup and its answer reader, which read an answer that never answered the first question as a yes.
+
+## 3.214.1
+
+### Fixed
+
+- Setup's writes to Toolkit's skill copies in Antigravity (the copy or remove answer, and the official n8n skills copy, whose record the session-start refresh shares) now take the same lock as the session-start refresh, so a session start or a setup in another app never copies or records alongside them. Setup waits up to 10 s for the lock; if it is still held, it says another Toolkit run was updating the copies, writes none of them (the answer is not recorded either) and asks for setup to be run again. Before, an overlap could drop setup's record entries, so later runs treated Toolkit's own copies as hand copies.
+- The session-start update report line for Antigravity skills names Antigravity once: "Antigravity skills: refreshed 2 of Toolkit's copies and removed 1 retired skill."
+- The bridge doc's `remove toolkit` list names the Antigravity refresh stamp.
+- The Claude Code turn-end owed check now reminds the owner of every step waiting on them that can run (a decision, an OK to close, a test whose needed Toolkit version this computer's app has). The first time, it stops the controller's turn so the controller tells the owner in its own words; after that, every turn end of a chat the owner started shows one `Waiting on you:` line per step until the controller records the decision. A test that needs a newer Toolkit stays quiet until it arrives, and paused Projects tasks no longer leave owner steps unseen.
+- The controller rules name each owner step until its decision is recorded, and a merge held for the owner's OK marks its task as waiting on the owner.
+
+## 3.214.0
+
+### Changed
+
+- Governance setup can create a repository's programme parent state without choosing a controller: `programme.cjs init-parent --apply --setup` writes it once, only when none exists, under the reserved holder `toolkit-setup`, so the cloud sweep can draw the parent. No session may use that name. The first `controller takeover` appoints a controller over it without a stop proof; a parent a controller holds keeps the full stop proof.
+- The governance summary's table is now `Part | What it does | Status | Where`: Status is only Enabled or Disabled, and Where holds the link, value or reason (store and folder, parent issue, ruleset or security settings page, checks, the task protection waits for). New rows: Controller (Disabled with "Type controller takeover in a new chat" until a controller holds the parent) and one Controller tasks row for all the CI fixes filed for the controller.
+- The summary's top line never says "on and ready" while anything waits for you, and says in one line what waits. After a settings fix, the result shows the settings' new status in one line instead of a second table.
+- `setup toolkit` with nothing to change prints one line, in your own terminal and in an agent chat alike: "Toolkit setup: nothing to change. To see or change a setting, say show setup settings." Saying `show setup settings` runs setup with the new `--show-settings` flag, which shows the settings so a change can be sent.
+- Governance reads a "no" kept in this copy of a repository: a small file inside the clone's own git folder (`.git/toolkit/governance-no.v1.json`, shared by its worktrees), which Git never commits, pushes or clones. Where the default branch has no programme file, it keeps governance off in that clone (rule L1): no question at session start, queued offline turns dropped, and `status` says so. A merged programme file always wins. Nothing writes the file yet; a later release does, from the owner's own "no".
+
 ## 3.213.13
 
 ### Fixed

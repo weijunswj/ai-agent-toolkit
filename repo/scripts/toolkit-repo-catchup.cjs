@@ -12,16 +12,23 @@
 //   - the root is not Toolkit's own (the managed checkout the bridge updates, anything under
 //     ~/.ai-agent-toolkit, or the running plugin root);
 //   - HEAD is the default branch, its upstream is origin/<default>, and it is strictly behind;
-//   - no merge, rebase, cherry-pick, revert or bisect is in progress, and `git status` is empty
-//     (untracked files count; ignored ones do not), apart from untracked files that the move adds
-//     with exactly the same bytes (leftovers of a setup whose pull request now holds them, such as an
-//     older governance turn-on wrote into the checkout). Those are removed just before the move, which
-//     writes them back as tracked files, and are put back as they were if the move fails. Any other
-//     change, or an untracked file that differs or that the move does not add, keeps the checkout;
+//   - it is not a partial clone (extensions.partialClone, or any remote marked promisor), where the
+//     move and the reads below could download files from the remote;
+//   - no merge, rebase, cherry-pick, revert or bisect is in progress, and no tracked file is changed
+//     or staged (submodule contents included). Untracked and ignored files the move does not touch
+//     are the user's and never keep the checkout, nor do other files in a folder the move writes
+//     into. An untracked file in the move's way (at a path the move changes, where the move adds a
+//     folder, or under a file the move adds), compared case-folded on every platform, keeps the
+//     checkout unless the move adds it with exactly the same bytes (leftovers of a setup whose pull
+//     request now holds them, such as an older governance turn-on wrote into the checkout). Those are
+//     removed just before the move, which writes them back as tracked files, and are put back as they
+//     were if the move fails. An ignored file in the move's way always keeps the checkout;
 //   - the repository has no post-merge, post-checkout or reference-transaction hook, and no file the
 //     move changes has a filter attribute (Git LFS), so the move runs no repository code.
-// The move is `git merge --ff-only` with an empty hooks folder, run from git's PATH location with no
-// prompts and no timeout (stopping git half way through a checkout is worse than a slow start).
+// The move is `git merge --ff-only --no-overwrite-ignore` with an empty hooks folder and submodule
+// recursion off, run from git's PATH location with no prompts and no timeout (stopping git half way
+// through a checkout is worse than a slow start). git itself never overwrites an untracked file, and
+// with that flag never an ignored one either, should the checks above miss one.
 //
 // What the session sees: one line when the checkout moved, or when it is on the default branch,
 // behind, and could not move. Every other case (another branch, detached, ahead, up to date, no
@@ -44,8 +51,8 @@ const BRANCH = /^[A-Za-z0-9._\/-]{1,200}$/;
 // The git commands this module may run (the first word after any -c pairs or global flags). A test
 // pins it: never reset, checkout, switch, stash, rebase, pull, push, update-ref, branch, clean or force.
 const ALLOWED_VERBS = Object.freeze(['symbolic-ref', 'rev-parse', 'merge-base', 'rev-list', 'config', 'status', 'diff', 'check-attr', 'cat-file', 'merge']);
-// The most untracked leftovers, and the largest one, the catch-up compares with the incoming commit.
-// More or larger keeps the checkout where it is, as any other uncommitted change does.
+// The most untracked files in the move's way, and the largest one, the catch-up compares with the
+// incoming commit. More or larger keeps the checkout where it is, as a tracked change does.
 const LEFTOVER_LIMIT = 256;
 const LEFTOVER_BYTES = 4 * 1024 * 1024;
 // Regular file modes in a commit; a link or submodule the move adds is never matched to a file.
@@ -58,6 +65,7 @@ const INSTRUCTION_FILES = Object.freeze(['AGENTS.md', 'CLAUDE.md']);
 
 const REASONS = Object.freeze({
   upstream: branch => `its upstream is not origin/${branch}`,
+  partial: () => 'it is a partial clone, so the move could download files',
   operation: () => 'a merge, rebase, cherry-pick, revert or bisect is in progress',
   dirty: () => 'uncommitted changes',
   diverged: () => 'it has local commits that are not on origin',
@@ -73,8 +81,9 @@ const commits = count => `${count} commit${count === 1 ? '' : 's'}`;
 // The one step for a checkout that could not move, for the agent to take or put to the user.
 const STEPS = Object.freeze({
   upstream: branch => `With the user's yes, the agent points it at origin/${branch}; the next session start then moves it`,
+  partial: () => 'With the user\'s yes, the agent pulls it by hand',
   operation: () => 'The agent finishes or stops that operation with the user; the next session start then moves it',
-  dirty: () => 'The agent lists the changed or extra files for the user to keep or drop (Toolkit clears untracked copies identical to the merged ones itself); the next session start then moves it',
+  dirty: () => 'The agent lists the changed files, and any untracked or ignored file in the way of the move, for the user to keep or drop (Toolkit clears untracked copies identical to the merged ones itself); the next session start then moves it',
   diverged: () => 'The agent shows the local commits for the user to put on a branch or drop; the next session start then moves it',
   hooks: () => 'With the user\'s yes, the agent pulls it by hand',
   filters: () => 'With the user\'s yes, the agent pulls it by hand',
@@ -92,15 +101,61 @@ function movedLine(branch, from, to, behind, instructions, cleared = []) {
   return instructions ? `${line} AGENTS.md or CLAUDE.md changed; read them again before acting.` : line;
 }
 
-// The untracked files in `status` (porcelain -z with every untracked file listed) when each one is a
-// regular file the move adds with exactly the same bytes: [{ file, bytes, mode }]. null when anything
-// else is changed, or any untracked file differs, is not added by the move, or cannot be read.
-function identicalLeftovers(git, root, target) {
-  const status = git(['--no-optional-locks', 'status', '--porcelain', '-z', '--untracked-files=all', '--ignore-submodules=none'], { maxBuffer: LIST_BUFFER });
+// A test for whether a path (a file, or a folder ending in "/") is in the way of a move that changes
+// `files`: the same path as one of them, a folder one of them is under, or a path under one of them.
+// A folder that matches is only searched further: its files are then judged one by one, so other
+// files in a folder the move writes into are not in its way. Case-folded on every platform, so it is
+// never looser than git on a case-insensitive disk.
+function inTheWay(files) {
+  const exact = new Set(), folders = new Set();
+  const parents = name => { const found = []; for (let at = name.indexOf('/'); at > 0; at = name.indexOf('/', at + 1)) found.push(name.slice(0, at)); return found; };
+  for (const file of files) {
+    const name = file.toLowerCase();
+    exact.add(name);
+    for (const folder of parents(name)) folders.add(folder);
+  }
+  return entry => {
+    const name = entry.toLowerCase().replace(/\/+$/, '');
+    return exact.has(name) || folders.has(name) || parents(name).some(folder => exact.has(folder));
+  };
+}
+
+// Whether the repository is a partial clone: git fetches objects it lacks from a promisor remote when
+// it needs them, so the move could download files. null when git could not say.
+function partialClone(git) {
+  const extension = git(['config', '--get', 'extensions.partialClone']);
+  if (extension.status === 0) return true;
+  if (extension.status !== 1) return null;
+  const promisors = git(['config', '--get-regexp', '--type=bool', '^remote\\..+\\.promisor$']);
+  if (promisors.status === 1) return false;
+  if (promisors.status !== 0) return null;
+  return promisors.stdout.toString('utf8').split('\n').some(line => line.trim().endsWith(' true'));
+}
+
+// Whether an ignored file under `scope` (ignored paths in the move's way, an ignored folder as one
+// entry) is itself in the move's way, where git's fast-forward would replace it. true when git could
+// not say.
+function ignoredInTheWay(git, scope, clashes) {
+  if (scope.length > LEFTOVER_LIMIT) return true;
+  const status = git(['--no-optional-locks', 'status', '--porcelain', '-z', '--ignored=traditional', '--untracked-files=all', '--ignore-submodules=none', '--', ...scope.map(entry => `:(literal)${entry}`)], { maxBuffer: LIST_BUFFER });
+  if (status.status !== 0) return true;
+  return nulList(status.stdout).some(entry => entry.startsWith('!! ') && clashes(entry.slice(3)));
+}
+
+// The untracked files under `scope` (untracked paths in the move's way) that `clashes` says are in its
+// way, when each one is a regular file the move adds with exactly the same bytes: [{ file, bytes, mode }]
+// ([] when a folder in scope holds none). null when anything there is changed, or any of those files
+// differs, is not added by the move, or cannot be read.
+function identicalLeftovers(git, root, target, scope, clashes) {
+  if (scope.length > LEFTOVER_LIMIT) return null;
+  const status = git(['--no-optional-locks', 'status', '--porcelain', '-z', '--untracked-files=all', '--ignore-submodules=none', '--', ...scope.map(entry => `:(literal)${entry}`)], { maxBuffer: LIST_BUFFER });
   if (status.status !== 0) return null;
   const entries = nulList(status.stdout);
-  if (entries.length === 0 || entries.length > LEFTOVER_LIMIT || entries.some(entry => !entry.startsWith('?? '))) return null;
-  const files = entries.map(entry => entry.slice(3));
+  if (entries.some(entry => !entry.startsWith('?? '))) return null;
+  // A folder the move writes into may hold other files of the user's; only the ones in its way count.
+  const files = entries.map(entry => entry.slice(3)).filter(clashes);
+  if (files.length > LEFTOVER_LIMIT) return null;
+  if (files.length === 0) return [];
   // What the move adds: ":<old mode> <new mode> <old id> <new id> <status>" then the path.
   const raw = git(['diff', '--raw', '-z', '--no-renames', '--no-abbrev', 'HEAD', target], { maxBuffer: LIST_BUFFER });
   if (raw.status !== 0) return null;
@@ -249,26 +304,40 @@ function catchUp(read, { runGit = defaultRunGit, environment = process.env, cont
     const remote = git(['config', '--get', `branch.${branch}.remote`]);
     const merge = git(['config', '--get', `branch.${branch}.merge`]);
     if (text(remote) !== 'origin' || text(merge) !== `refs/heads/${branch}`) return behindLine(branch, behind, 'upstream');
+    // Before anything below reads a file's contents, which a partial clone would download.
+    const partial = partialClone(git);
+    if (partial === null) return behindLine(branch, behind, 'busy');
+    if (partial) return behindLine(branch, behind, 'partial');
     const gitDir = git(['rev-parse', '--absolute-git-dir']);
     if (gitDir.status !== 0) return behindLine(branch, behind, 'busy');
     if (IN_PROGRESS.some(name => fs.existsSync(path.join(text(gitDir), name)))) return behindLine(branch, behind, 'operation');
-    const status = git(['--no-optional-locks', 'status', '--porcelain', '--untracked-files=normal', '--ignore-submodules=none']);
+    // An untracked folder is one entry (`normal`), and so is an ignored one (`matching` does not look
+    // inside it), so a large scratch or build folder costs one line.
+    const status = git(['--no-optional-locks', 'status', '--porcelain', '-z', '--untracked-files=normal', '--ignored=matching', '--ignore-submodules=none'], { maxBuffer: LIST_BUFFER });
     if (status.status !== 0) return behindLine(branch, behind, 'busy');
-    const leftovers = text(status) === '' ? [] : identicalLeftovers(git, root, target);
+    const entries = nulList(status.stdout);
+    if (entries.some(entry => !entry.startsWith('?? ') && !entry.startsWith('!! '))) return behindLine(branch, behind, 'dirty');
+    const changed = git(['diff', '--name-only', '-z', '--no-renames', 'HEAD', target], { maxBuffer: LIST_BUFFER });
+    if (changed.status !== 0) return behindLine(branch, behind, 'unreadable');
+    const files = nulList(changed.stdout);
+    const clashes = inTheWay(files);
+    const inScope = kind => entries.filter(entry => entry.startsWith(kind)).map(entry => entry.slice(3)).filter(clashes);
+    const ignored = inScope('!! ');
+    if (ignored.length > 0 && ignoredInTheWay(git, ignored, clashes)) return behindLine(branch, behind, 'dirty');
+    const scope = inScope('?? ');
+    const leftovers = scope.length === 0 ? [] : identicalLeftovers(git, root, target, scope, clashes);
     if (!leftovers) return behindLine(branch, behind, 'dirty');
     if (git(['merge-base', '--is-ancestor', 'HEAD', target]).status !== 0) return behindLine(branch, behind, 'diverged');
     const hooksPath = git(['rev-parse', '--git-path', 'hooks']);
     if (hooksPath.status !== 0) return behindLine(branch, behind, 'busy');
     if (moveHooks(root, text(hooksPath))) return behindLine(branch, behind, 'hooks');
-    const changed = git(['diff', '--name-only', '-z', '--no-renames', 'HEAD', target], { maxBuffer: LIST_BUFFER });
-    if (changed.status !== 0) return behindLine(branch, behind, 'unreadable');
-    const files = nulList(changed.stdout);
     const before = filtered(git, files, null), after = filtered(git, files, target);
     if (before === null || after === null) return behindLine(branch, behind, 'unreadable');
     if (before || after) return behindLine(branch, behind, 'filters');
 
-    // The move: fast-forward only, with an empty hooks folder, never stopped by Toolkit. Identical
-    // leftovers are removed first (git refuses to overwrite untracked files) and put back if it fails.
+    // The move: fast-forward only, with an empty hooks folder and no submodule recursion, never stopped
+    // by Toolkit, and never overwriting an ignored file (git's default would). Identical leftovers are
+    // removed first (git refuses to overwrite untracked files) and put back if it fails.
     let hooksDir = null;
     const cleared = [];
     try {
@@ -282,7 +351,7 @@ function catchUp(read, { runGit = defaultRunGit, environment = process.env, cont
         try { fs.rmSync(file); cleared.push(entry); }
         catch { restore(root, cleared); return behindLine(branch, behind, 'busy'); }
       }
-      const moved = git(['-c', `core.hooksPath=${hooksDir}`, 'merge', '--ff-only', '--no-stat', '--quiet', target], { unbounded: true });
+      const moved = git(['-c', `core.hooksPath=${hooksDir}`, '-c', 'submodule.recurse=false', 'merge', '--ff-only', '--no-overwrite-ignore', '--no-stat', '--quiet', target], { unbounded: true });
       if (moved.status !== 0) { restore(root, cleared); return behindLine(branch, behind, 'busy'); }
     } finally { if (hooksDir) { try { fs.rmSync(hooksDir, { recursive: true, force: true }); } catch { /* temp folder */ } } }
     const now = git(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']);
