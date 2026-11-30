@@ -203,6 +203,10 @@ const OLD_MAIN = sha('old-main'); const MAIN_COMMIT = sha('main-commit'); const 
 const MERGE_COMMIT = sha('main-merge'); const BUMP = sha('bump');
 const commit = (id, ...parents) => ({ sha: id, parents: parents.map(parent => ({ sha: parent })) });
 const PR_FILES = [{ filename: 'src/owner.js', status: 'modified', patch: '@@ -1,3 +1,3 @@\n a\n-const merge = false;\n+const merge = true;\n b' }];
+const MAIN_FILES = [
+  { filename: 'src/owner.js', status: 'modified', patch: '@@ -40,3 +40,3 @@\n x\n-const limit = 1;\n+const limit = 2;\n y' },
+  { filename: 'src/other.js', status: 'added', patch: '@@ -0,0 +1 @@\n+module.exports = 1;' },
+];
 const MERGED_FILES = [{ filename: 'src/owner.js', status: 'modified', patch: '@@ -8,3 +8,3 @@\n c\n-const merge = false;\n+const merge = true;\n d' }];
 const BUMP_FILES = [
   { filename: 'repo/contracts/toolkit-local-bridge/version.json', status: 'modified', patch: '@@ -1,5 +1,5 @@\n {\n   "version_policy": "semver",\n   "version_notes": "x",\n-  "version": "3.213.11"\n+  "version": "3.213.12"\n }' },
@@ -213,7 +217,8 @@ function landing(overrides = {}) {
   const routes = {
     [`compare/${REVIEWED}...${BUMP}`]: { status: 'ahead', total_commits: 4, commits: [commit(MAIN_COMMIT, OLD_MAIN), commit(MAIN_TIP, MAIN_COMMIT), commit(MERGE_COMMIT, REVIEWED, MAIN_TIP), commit(BUMP, MERGE_COMMIT)] },
     '': { default_branch: 'main' },
-    [`compare/${MAIN_TIP}...main`]: { status: 'identical' },
+    [`compare/${MAIN_TIP}...main?per_page=1`]: { status: 'identical' },
+    [`compare/${REVIEWED}...${MAIN_TIP}`]: { status: 'diverged', files: MAIN_FILES },
     [`compare/${MAIN_TIP}...${REVIEWED}`]: { status: 'diverged', files: PR_FILES },
     [`compare/${MAIN_TIP}...${MERGE_COMMIT}`]: { status: 'ahead', files: MERGED_FILES },
     [`commits/${BUMP}`]: { sha: BUMP, files: BUMP_FILES },
@@ -241,7 +246,7 @@ test('1.9f the carry reader: a clean main merge and a version-only bump carry th
   assert.equal(landing({ [`commits/${BUMP}`]: { sha: BUMP, files: fix } }).carries(REVIEWED, BUMP), false, 'a code change after the review');
   const resolved = [{ ...MERGED_FILES[0], patch: '@@ -8,3 +8,3 @@\n c\n-const merge = false;\n+const merge = maybe;\n d' }];
   assert.equal(landing({ [`compare/${MAIN_TIP}...${MERGE_COMMIT}`]: { status: 'ahead', files: resolved } }).carries(REVIEWED, BUMP), false, 'a conflict resolved by hand');
-  assert.equal(landing({ [`compare/${MAIN_TIP}...main`]: { status: 'diverged' } }).carries(REVIEWED, BUMP), false, 'a merge of a branch that is not main');
+  assert.equal(landing({ [`compare/${MAIN_TIP}...main?per_page=1`]: { status: 'diverged' } }).carries(REVIEWED, BUMP), false, 'a merge of a branch that is not main');
   assert.equal(landing({ [`compare/${REVIEWED}...${BUMP}`]: { status: 'diverged', total_commits: 0, commits: [] } }).carries(REVIEWED, BUMP), false, 'the reviewed head is not behind the PR head');
   const twoParentsOfThree = { status: 'ahead', total_commits: 2, commits: [commit(MERGE_COMMIT, REVIEWED, MAIN_TIP, OLD_MAIN), commit(BUMP, MERGE_COMMIT)] };
   assert.equal(landing({ [`compare/${REVIEWED}...${BUMP}`]: twoParentsOfThree }).carries(REVIEWED, BUMP), false, 'an octopus merge');
@@ -254,4 +259,38 @@ test('1.9f the carry reader: a clean main merge and a version-only bump carry th
   const { parent, docs } = world({ 1602: child => { owed(child, 1612); agent(child, 'PASSED'); heldMerge(child, { head: REVIEWED }); child.pr.head = BUMP; } });
   assert.deepEqual(ownerSteps({ parent, docs, versionAt: () => '999.0.0', carries: landing().carries }), [{ ...MERGE_STEP, at_head: BUMP },
     { issue: 1602, kind: 'uat', pr: 1612, at_head: MERGE, needs: '999.0.0' }], 'the PR 1607 shape gives the merge OK');
+});
+
+// G2 delta L4: a conflict resolved by hand never carries the review, even when the resolution keeps the
+// branch's changed lines as they were (the reviewer's two probe shapes), since git could not have made
+// that merge itself. Each shape gives the branch's side, main's side (each against their merge base) and
+// the merge against main.
+test('1.9g a main merge whose two sides meet in a file is a hand resolution: never carried, whatever lines it keeps', () => {
+  const file = patch => [{ filename: 'src/owner.js', status: 'modified', patch }];
+  const shape = (branch, main, merged) => landing({
+    [`compare/${MAIN_TIP}...${REVIEWED}`]: { status: 'diverged', files: branch },
+    [`compare/${REVIEWED}...${MAIN_TIP}`]: { status: 'diverged', files: main },
+    [`compare/${MAIN_TIP}...${MERGE_COMMIT}`]: { status: 'ahead', files: merged },
+  }).carries(REVIEWED, BUMP);
+  // Keep both: the branch and main each insert a line at the same place; the merge keeps both.
+  assert.equal(shape(file('@@ -1,2 +1,3 @@\n a\n+const merge = true;\n b'), file('@@ -1,2 +1,3 @@\n a\n+const audit = true;\n b'),
+    file('@@ -1,3 +1,4 @@\n a\n const audit = true;\n+const merge = true;\n b')), false, 'keep both sides of a conflict');
+  // The reviewed guard moved after its action: the branch adds the guard before doThing(), main changes
+  // doThing(); the merge puts the guard after it. The same line is added, in another place.
+  assert.equal(shape(file('@@ -3,3 +3,4 @@\n function run() {\n+  if (!allowed) return deny();\n   doThing();\n }'),
+    file('@@ -3,3 +3,3 @@\n function run() {\n-  doThing();\n+  doThing(context);\n }'),
+    file('@@ -3,3 +3,4 @@\n function run() {\n   doThing(context);\n+  if (!allowed) return deny();\n }')), false, 'a reviewed guard moved after its action');
+  // Changes on touching lines conflict in git too: the branch changes line 2, main line 3.
+  const branchLine2 = file('@@ -1,3 +1,3 @@\n a\n-const merge = false;\n+const merge = true;\n b');
+  assert.equal(shape(branchLine2, file('@@ -2,3 +2,3 @@\n const merge = false;\n-b\n+B\n c'), file('@@ -1,3 +1,3 @@\n a\n-const merge = false;\n+const merge = true;\n B')), false, 'touching lines');
+  // One line apart is no conflict: git merges it alone, and the merge keeps the branch's change as it was.
+  assert.equal(shape(branchLine2, file('@@ -3,3 +3,3 @@\n b\n-c\n+C\n d'), file('@@ -1,3 +1,3 @@\n a\n-const merge = false;\n+const merge = true;\n b')), true, 'a line apart');
+  // A file both sides added, or renamed on one side and changed on the other.
+  const added = [{ filename: 'src/new.js', status: 'added', patch: '@@ -0,0 +1 @@\n+module.exports = 1;' }];
+  assert.equal(shape(added, [{ ...added[0], patch: '@@ -0,0 +1 @@\n+module.exports = 2;' }], added), false, 'a file both sides added');
+  assert.equal(shape(PR_FILES, [{ filename: 'src/owner-renamed.js', previous_filename: 'src/owner.js', status: 'renamed', patch: '' }], MERGED_FILES), false, 'a file renamed on main');
+  // A file both sides changed whose patch GitHub leaves out cannot be checked.
+  assert.equal(shape(PR_FILES, [{ filename: 'src/owner.js', status: 'modified' }], MERGED_FILES), 'unknown', 'a patch left out');
+  // A merge that changes more than the branch did is not clean, whatever main's side says.
+  assert.equal(shape(PR_FILES, [{ filename: 'src/owner.js', status: 'modified' }], file('@@ -8,3 +8,3 @@\n c\n-const merge = false;\n+const merge = maybe;\n d')), false, 'a merge edited beyond git');
 });

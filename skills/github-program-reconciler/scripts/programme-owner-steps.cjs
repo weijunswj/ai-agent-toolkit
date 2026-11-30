@@ -98,14 +98,39 @@ function versionReader({ transport, repository, previous = [] }) {
   };
 }
 
+// The blocks of changed lines in a unified diff patch, by old line number: [start, end) for each run of
+// removed or added lines, where a run that only adds is the empty range at the old line it goes before.
+function changedBlocks(patch) {
+  const blocks = [];
+  let old = 0;
+  let open = null;
+  for (const line of String(patch).split('\n')) {
+    const header = /^@@ -(\d+)(?:,(\d+))? \+\d+(?:,\d+)? @@/.exec(line);
+    if (header) { open = null; old = Number(header[1]) + (header[2] === '0' ? 1 : 0); continue; }
+    if (line[0] === '-' || line[0] === '+') {
+      if (!open) { open = { start: old, end: old }; blocks.push(open); }
+      if (line[0] === '-') { old += 1; open.end = old; }
+    } else if (line[0] === ' ') { open = null; old += 1; }
+  }
+  return blocks;
+}
+// Two block lists conflict as git's merge does: a block overlaps or touches one on the other side (two
+// insertions at the same line included).
+const blocksMeet = (a, b) => a.some(x => b.some(y => x.start <= y.end && y.start <= x.end));
+
 // The carry reader: whether a passed review at `from` still holds at the PR head `to`. It holds when
 // every commit on the first-parent path from `to` back to `from` is either a clean merge of the default
-// branch (its second parent is on that branch, and against that parent the merge changes exactly the
-// lines the branch already changed, so nothing was resolved by hand) or a commit that changes only
-// version stamps and changelog notes (the merge train's bump reader). Gives true or false, or 'unknown'
-// when a read fails or GitHub cuts a list short; mergeHeld counts 'unknown' as held, since a reminder
-// the controller checks beats a merge the owner never hears of. GitHub reads only, a few per held merge,
-// and each pair is read once per reader.
+// branch or a commit that changes only version stamps and changelog notes (the merge train's bump
+// reader). A merge of the default branch is clean when its second parent is on that branch and both:
+// - git makes it with no conflict: in each file both sides changed against their merge base (the branch,
+//   and the default branch), no block of changed lines on one side overlaps or touches a block on the
+//   other (changedBlocks), and neither side added, removed or renamed it. A conflict resolved by hand,
+//   even one that keeps the branch's lines as they were, is not clean;
+// - against its second parent the merge changes exactly the lines the branch changed against the merge
+//   base, so nothing was edited in the merge beyond what git made.
+// Gives true or false, or 'unknown' when a read fails or GitHub cuts a list short or leaves a patch out;
+// mergeHeld counts 'unknown' as held, since a reminder the controller checks beats a merge the owner
+// never hears of. GitHub reads only, a few per held merge, and each pair is read once per reader.
 const MAX_CARRY_COMMITS = 20;
 const MAX_COMPARE_FILES = 300;
 function carryReader({ transport, repository }) {
@@ -130,14 +155,36 @@ function carryReader({ transport, repository }) {
     return out;
   };
   const sameChanges = (a, b) => a.size === b.size && [...a].every(([name, lines]) => b.get(name) === lines);
+  // Whether the branch's and the default branch's changes since their merge base meet in a file, as a
+  // git conflict: true, false or 'unknown'.
+  const conflicts = (branchFiles, mainFiles) => {
+    if (![branchFiles, mainFiles].every(files => Array.isArray(files) && files.length < MAX_COMPARE_FILES)) return 'unknown';
+    const names = file => [file?.filename, file?.previous_filename].filter(name => typeof name === 'string');
+    const branch = new Map(branchFiles.flatMap(file => names(file).map(name => [name, file])));
+    let result = false;
+    for (const file of mainFiles) {
+      if (!names(file).length) return 'unknown';
+      const other = names(file).map(name => branch.get(name)).find(Boolean);
+      if (!other) continue;
+      if (file.status !== 'modified' || other.status !== 'modified') return true;
+      if (typeof file.patch !== 'string' || typeof other.patch !== 'string') { result = 'unknown'; continue; }
+      if (blocksMeet(changedBlocks(file.patch), changedBlocks(other.patch))) return true;
+    }
+    return result;
+  };
   const cleanMainMerge = (merge, [first, second]) => {
     defaultBranch ??= get(`repos/${repository}`).default_branch;
     if (typeof defaultBranch !== 'string' || !defaultBranch) throw new Error('unreadable');
-    if (!['ahead', 'identical'].includes(get(`repos/${repository}/compare/${second}...${encodeURIComponent(defaultBranch)}`).status)) return false;
-    const before = changedLines(get(`repos/${repository}/compare/${second}...${first}`).files);
+    if (!['ahead', 'identical'].includes(get(`repos/${repository}/compare/${second}...${encodeURIComponent(defaultBranch)}?per_page=1`).status)) return false;
+    // compare A...B is B against the merge base of A and B, so these two share one base.
+    const branchFiles = get(`repos/${repository}/compare/${second}...${first}`).files;
+    const conflict = conflicts(branchFiles, get(`repos/${repository}/compare/${first}...${second}`).files);
+    if (conflict === true) return false;
+    const before = changedLines(branchFiles);
     const after = changedLines(get(`repos/${repository}/compare/${second}...${merge}`).files);
     if (!before || !after) return 'unknown';
-    return sameChanges(before, after);
+    if (!sameChanges(before, after)) return false;
+    return conflict === false ? true : 'unknown';
   };
   const carried = (from, to) => {
     const compare = get(`repos/${repository}/compare/${from}...${to}`);
