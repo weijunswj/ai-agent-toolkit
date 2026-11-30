@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const commands = require('../scripts/toolkit-commands.cjs');
@@ -31,14 +32,22 @@ test('setup governance and refresh governance, which Toolkit tells the user to s
   assert.equal(commands.typedCommand('please refresh governance'), null);
 });
 
-test('the governance guide runs setup, then offers the next step without answering for the user', () => {
+test('the governance guide runs setup, then offers the next step without answering for the user', t => {
   const script = path.join(__dirname, '..', 'scripts', 'toolkit-governance.cjs');
+  // The guide names the managed Toolkit checkout when this computer records one (toolkit-governance-summary
+  // covers that). Here no checkout is recorded, so it names this copy: an empty home folder for the test.
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-commands-home-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  const saved = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  process.env.HOME = home; process.env.USERPROFILE = home;
+  t.after(() => { for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
   for (const phrase of ['toolkit governance', 'governance setup']) {
     assert.deepEqual(commands.typedCommand(` ${phrase.toUpperCase()}. `), { phrase, action: 'guide' });
     const context = commands.phraseContext(phrase);
     assert.ok(/'setup'/.test(fs.readFileSync(script, 'utf8').match(/const COMMANDS = Object\.freeze\(\[[^\]]*\]\)/)[0]));
     assert.ok(context.includes(`Run exactly \`node "${script}" setup\``), phrase);
-    assert.match(context, /The user answers in their own words or with the letters, such as `1A 2A 3A`; how the questions show \(text, a card or the end-of-turn box\) is the app's choice\./);
+    assert.match(context, /Each step asks one question, answered in the user's own words or with its letter, such as `1A`; how it shows \(text, a card or the end-of-turn box\) is the app's choice\./);
+    assert.match(context, /Each step is shown once: after their reply, show only what Toolkit prints \(the next step included\), and never show a step again unless they type toolkit governance\./);
     assert.match(context, /one-use ticket/);
     // The bank's Agents line is for the agent alone; every app shows the owner the typed bank. A guide
     // that said "show its output in full" put the Agents line on the owner's screen.
