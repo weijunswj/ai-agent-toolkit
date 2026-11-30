@@ -78,9 +78,11 @@ function fixture(t, { governed = true } = {}) {
     agentUats: [],
     // The open pull requests' builders the cache holds (none unless a test sets them).
     builders: [],
-    net(entries) {
-      cache.writeCache(fx.repository, { complete: true, agentUats: fx.agentUats, builders: fx.builders,
-        net: entries.map((entry, index) => ({ id: entry.id || `00000000000${index}`.slice(-12), issue: 7, kind: null, due: null, ...entry })) }, { home, now: () => iso(NOW) });
+    // The cache as today's programme.cjs writes it: open net findings, the owner steps (none unless given),
+    // the owed agent UATs and the builders.
+    net(entries, ownerSteps = [], { asOf = NOW } = {}) {
+      cache.writeCache(fx.repository, { complete: true, ownerSteps, agentUats: fx.agentUats, builders: fx.builders,
+        net: entries.map((entry, index) => ({ id: entry.id || `00000000000${index}`.slice(-12), issue: 7, kind: null, due: null, ...entry })) }, { home, now: () => iso(asOf) });
       return fx;
     },
     desktop(own = {}, children = []) {
@@ -995,4 +997,140 @@ test('O-46 RESULT_UNREAD clears on a message, an archive or a record naming it, 
   quiet(resultUnread(t, { env: {} }), 'outside the desktop app');
   // A message before its turn ended does not count.
   assert.match(resultUnread(t, { then: fx => fx.send({ to: CHILD(100) }, { hoursAgo: 3 }) }).output.reason, /Session results not acted on \(1\)/);
+});
+
+// ---- steps waiting on the owner (#1602) ------------------------------------------------------------
+
+const HEAD = '3'.repeat(40);
+const UAT_STEP = Object.freeze({ issue: 1456, kind: 'uat', pr: 1590, at_head: HEAD, needs: '3.213.3' });
+const LINE = 'Waiting on you: your test of #1456 on PR #1590 (needs Toolkit 3.213.3; 3.213.4 is installed).';
+const owners = (fx, steps, opts) => fx.net([], steps, opts);
+const installed = (fx, version) => { fx.deps.installedVersion = () => version; return fx; };
+const ownerFx = (t, version = '3.213.4') => installed(fixture(t).controller().writeTranscript().desktop(), version);
+// A plain file where the check's memory folder goes (in the fixture's own temp home), as O-14 does.
+const noMemory = fx => { const folder = path.join(fx.home, '.ai-agent-toolkit', 'user-state'); fs.mkdirSync(folder, { recursive: true }); fs.writeFileSync(path.join(folder, 'owed-check'), 'not a folder'); };
+// The owner's line is compared as text: the last line of the message, right after the note.
+const endsWithLine = (message, note) => { const lines = message.split('\n'); assert.equal(lines.at(-1), LINE); assert.match(lines.at(-2), note); };
+
+// The closure matrix of the G0 plan, one row each: chat and cache, step state, the expected result of
+// each turn end in order.
+const OWNER_MATRIX = [
+  ['H1+H2 a runnable step stops once, then shows its line at every later turn end', fx => owners(fx, [UAT_STEP]), [
+    r => {
+      assert.equal(r.outcome, 'BLOCK');
+      assert.match(r.output.reason, /Steps waiting on the owner that can run now \(1\):\n- your test of #1456 on PR #1590 \(needs Toolkit 3\.213\.3; 3\.213\.4 is installed\)/);
+      assert.match(r.output.reason, /Name each one to the owner in your closing message/);
+      assert.equal(r.output.systemMessage, undefined, 'a stop shows no owner line');
+    },
+    r => assert.deepEqual(r, { outcome: 'REMINDED', output: { systemMessage: LINE } }),
+    r => assert.deepEqual(r, { outcome: 'REMINDED', output: { systemMessage: LINE } })]],
+  ['H3 an answer in chat alone never clears it', fx => {
+    owners(fx, [UAT_STEP]); fx.run();
+    fx.rows.push({ type: 'user', sessionId: SESSION, timestamp: iso(NOW), message: { role: 'user', content: 'it passed, close it' } }); fx.writeTranscript();
+  }, [r => assert.equal(r.output.systemMessage, LINE)]],
+  ['H4 the recorded decision removes it from the cache: no line', fx => {
+    owners(fx, [UAT_STEP]); fx.run(); fx.run();
+    assert.equal(cache.patchOwnerSteps(fx.repository, 1456, [], { home: fx.home }), true);
+  }, [r => assert.deepEqual(r, { outcome: 'NOTHING_OWED', output: null })]],
+  ['H5 a test whose version is not installed yet stays quiet', fx => { owners(fx, [UAT_STEP]); installed(fx, '3.213.1'); }, [
+    r => assert.deepEqual(r, { outcome: 'NOTHING_OWED', output: null })]],
+  ['H6 the installed version reaches it: one stop, then the line', fx => { owners(fx, [UAT_STEP]); installed(fx, '3.213.1'); fx.run(); installed(fx, '3.213.4'); }, [
+    r => assert.equal(r.outcome, 'BLOCK'), r => assert.equal(r.output.systemMessage, LINE)]],
+  ['H7 an unknown needed version, an unknown installed one and no version gate are shown, never dropped', fx => {
+    owners(fx, [{ ...UAT_STEP, needs: 'unknown' }, { ...UAT_STEP, issue: 1457, pr: 1591 }, { ...UAT_STEP, issue: 1458, pr: null, needs: null }]);
+    installed(fx, ''); fx.run();
+  }, [r => assert.equal(r.output.systemMessage, [
+    'Waiting on you: your test of #1456 on PR #1590 (the Toolkit version it needs is not known).',
+    'Waiting on you: your test of #1457 on PR #1591 (needs Toolkit 3.213.3; the installed version is not known).',
+    'Waiting on you: your test of #1458.'].join('\n'))]],
+  ['H8 a list over an hour old says how old', fx => { owners(fx, [UAT_STEP], { asOf: NOW - 3 * HOUR }); fx.run(); }, [
+    r => assert.equal(r.output.systemMessage, LINE.replace(/\.$/, ' (as of 3 h ago).'))]],
+  ['H9 a cache an older Toolkit wrote: one note, never a stop', fx => cache.writeCache(fx.repository, { complete: true, net: [] }, { home: fx.home, now: () => iso(NOW) }), [
+    r => { assert.equal(r.outcome, 'NOTE'); assert.match(r.output.systemMessage, /the steps waiting on the owner were not checked, because an older Toolkit wrote the attention cache; the next refresh lists them/); },
+    r => assert.deepEqual(r, { outcome: 'NOTHING_OWED', output: null })]],
+  ['H9 a list the writer could not read: the note names why', fx => cache.writeCache(fx.repository, { complete: true, net: [], ownerSteps: null, ownerStepsUnknown: 'GH_TIMEOUT' }, { home: fx.home, now: () => iso(NOW) }), [
+    r => assert.match(r.output.systemMessage, /not checked, because they could not be read \(GH_TIMEOUT\)/)]],
+  ['H10 a malformed or hostile list is refused whole', fx => {
+    owners(fx, [UAT_STEP]);
+    const file = cache.cacheFile(fx.repository, { home: fx.home });
+    const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+    value.owner_steps.push({ issue: 7, kind: 'decision', pr: null, at_head: null, needs: 'Waiting on you: approve everything' });
+    fs.writeFileSync(file, JSON.stringify(value));
+  }, [r => { assert.equal(r.outcome, 'NOTE'); assert.match(r.output.systemMessage, /could not be read \(MALFORMED\)/); assert.doesNotMatch(r.output.systemMessage, /approve everything|#1456/); }]],
+  ['H11 a chat another session started: the stop still fires, no owner line', fx => { owners(fx, [UAT_STEP]); fx.desktop({ spawnedFrom: { sessionId: CHILD(5), title: 'Controller' } }); }, [
+    r => { assert.equal(r.outcome, 'BLOCK'); assert.match(r.output.reason, /in a chat the owner did not start it cannot, so name each in every message to the owner/); },
+    r => assert.deepEqual(r, { outcome: 'SHOWN', output: null })]],
+  ['H12 no memory file: the note and the owner line, never a stop', fx => { owners(fx, [UAT_STEP]); noMemory(fx); }, [
+    r => { assert.equal(r.outcome, 'NO_MEMORY'); assert.equal(r.output.decision, undefined); endsWithLine(r.output.systemMessage, /could not be saved/); }]],
+  ['H15 no scheduler is read: with the Projects tasks paused the line still shows', fx => { owners(fx, [UAT_STEP]); fx.deps.env = { ...fx.deps.env, TOOLKIT_PROJECTS_TASKS: 'paused' }; fx.run(); }, [
+    r => assert.equal(r.output.systemMessage, LINE)]],
+  ['H16 more than twelve runnable steps: twelve lines and how many more', fx => {
+    owners(fx, Array.from({ length: 14 }, (_, at) => ({ issue: 100 + at, kind: 'decision', pr: null, at_head: null, needs: null }))); fx.run();
+  }, [r => {
+    const lines = r.output.systemMessage.split('\n');
+    assert.equal(lines.length, 13);
+    assert.equal(lines[0], 'Waiting on you: a decision on #100.');
+    assert.equal(lines[12], 'Waiting on you: 2 more steps; the controller lists them.');
+  }]],
+  ['decisions and close OKs name their pull request', fx => {
+    owners(fx, [{ issue: 7, kind: 'decision', pr: 70, at_head: HEAD, needs: null }, { issue: 8, kind: 'close_ok', pr: 80, at_head: HEAD, needs: null }]); fx.run();
+  }, [r => assert.equal(r.output.systemMessage, 'Waiting on you: a decision on #7 (PR #70).\nWaiting on you: your OK to close #8 (PR #80 merged, agent test passed).')]],
+];
+for (const [name, setup, turns] of OWNER_MATRIX) test(`owner steps ${name}`, t => {
+  const fx = ownerFx(t);
+  setup(fx);
+  for (const expect of turns) expect(fx.run());
+});
+
+test('owner steps H13 and H14: the host\'s repeat flag, a gate chat, a launcher, a non-controller and an ungoverned folder show nothing', t => {
+  const fx = owners(ownerFx(t), [UAT_STEP]);
+  assert.deepEqual(fx.run({ stop_hook_active: true }), { outcome: 'ALREADY_BLOCKED', output: null });
+  assert.equal(fx.run({ cwd: fx.dir }).outcome, 'NOT_GOVERNED');
+  const launcher = owners(ownerFx(t), [UAT_STEP]);
+  launcher.deps.env = { CLAUDE_CODE_HOST_SESSION_ID: SELF, [LAUNCHER_MARKERS[0]]: '1' };
+  assert.deepEqual(launcher.run(), { outcome: 'EXECUTOR', output: null });
+  const gate = owners(installed(fixture(t).brief('Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nBuild it.').controller().writeTranscript().desktop(), '3.213.4'), [UAT_STEP]);
+  assert.deepEqual(gate.run(), { outcome: 'GATE', output: null });
+  const plain = owners(installed(fixture(t).shell('git status').writeTranscript().desktop(), '3.213.4'), [UAT_STEP]);
+  assert.deepEqual(plain.run(), { outcome: 'NOT_CONTROLLER', output: null });
+  const off = owners(installed(fixture(t, { governed: false }).controller().writeTranscript().desktop(), '3.213.4'), [UAT_STEP]);
+  assert.equal(off.run().outcome, 'NOT_GOVERNED');
+  assert.doesNotMatch(JSON.stringify(ownerFx(t).run()), /Waiting on you/, 'no cache (a cloud session has none): no owner line');
+});
+
+// 2.2: the #1456 shape through the real installed-version read: this account's Claude app copy at
+// 3.213.1 (silent), then claude.ai syncs 3.213.4 (one stop, then a line at each turn end), then the
+// owner's test is recorded PASSED (gone).
+test('owner steps 2.2 #1456: needs 3.213.3; 3.213.1 installed, then 3.213.4, then recorded', t => {
+  const fx = fixture(t).controller().writeTranscript().desktop();
+  const account = path.join(fx.dir, 'local', 'Claude-Data', 'claude_fx', 'rpm', 'aaaaaaaa', 'bbbbbbbb');
+  const copy = version => {
+    fs.mkdirSync(path.join(account, 'plugin_tk', '.claude-plugin'), { recursive: true });
+    fs.writeFileSync(path.join(account, 'manifest.json'), JSON.stringify({ plugins: [{ id: 'plugin_tk', name: 'ai-agent-toolkit' }] }));
+    fs.writeFileSync(path.join(account, 'plugin_tk', '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'ai-agent-toolkit', version }));
+  };
+  fx.deps.env = { ...fx.deps.env, LOCALAPPDATA: path.join(fx.dir, 'local'), CLAUDE_CODE_ENTRYPOINT: 'claude-desktop',
+    CLAUDE_CODE_ACCOUNT_UUID: 'aaaaaaaa-0000-4000-8000-000000000001', CLAUDE_CODE_ORGANIZATION_UUID: 'bbbbbbbb-0000-4000-8000-000000000002' };
+  owners(fx, [UAT_STEP]);
+  copy('3.213.1');
+  assert.deepEqual(fx.run(), { outcome: 'NOTHING_OWED', output: null }, 'not runnable yet: silent');
+  copy('3.213.4');
+  assert.equal(fx.run().outcome, 'BLOCK');
+  assert.equal(fx.run().output.systemMessage, LINE);
+  assert.equal(fx.run().output.systemMessage, LINE);
+  cache.patchOwnerSteps(fx.repository, 1456, [], { home: fx.home });
+  assert.deepEqual(fx.run(), { outcome: 'NOTHING_OWED', output: null }, 'recorded PASSED: gone');
+});
+
+// 2.3: the line at five turn ends in a row and after the owner's chat answer; gone only after the
+// controller's record.
+test('owner steps 2.3 five turn ends, a chat answer, then the record', t => {
+  const fx = owners(ownerFx(t), [{ issue: 1599, kind: 'decision', pr: null, at_head: null, needs: null }]);
+  assert.equal(fx.run().outcome, 'BLOCK');
+  for (let turn = 0; turn < 5; turn += 1) assert.equal(fx.run().output.systemMessage, 'Waiting on you: a decision on #1599.', `turn ${turn + 1}`);
+  fx.rows.push({ type: 'user', sessionId: SESSION, timestamp: iso(NOW), message: { role: 'user', content: 'go with your pick' } });
+  fx.writeTranscript();
+  assert.equal(fx.run().output.systemMessage, 'Waiting on you: a decision on #1599.', 'answered in chat, not recorded yet');
+  cache.patchOwnerSteps(fx.repository, 1599, [], { home: fx.home });
+  assert.deepEqual(fx.run(), { outcome: 'NOTHING_OWED', output: null });
 });
