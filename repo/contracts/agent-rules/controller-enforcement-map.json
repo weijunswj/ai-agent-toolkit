@@ -46,11 +46,19 @@
       "file": "repo/CONTROLLER.md",
       "rule": "**Task intake:**",
       "rule_sha": "c06f8716fb4a",
-      "instruction_only": {
-        "basis": "planned",
-        "why": "Vetting feedback and choosing to extend, reopen or create a child stay a judgement; the Nearest child line on a new child is code-checkable.",
-        "planned": "#1225 N1: a CHILD_NO_NEAREST finding checks the Nearest child line."
-      }
+      "covers": "The programme sweep raises PAGE_SHAPE for an open task page that lacks a fixed part or a Nearest child line, and programme.cjs file refuses to file a task without them or under a title an open issue already has. Vetting feedback and choosing to extend, reopen or create a child stay judgement.",
+      "enforced_by": [
+        {
+          "kind": "reconciler",
+          "path": "skills/github-program-reconciler/scripts/programme-task-shape.cjs",
+          "test": "repo/tests/programme-task-shape.test.cjs"
+        },
+        {
+          "kind": "reconciler",
+          "path": "skills/github-program-reconciler/scripts/programme-state.cjs",
+          "test": "repo/tests/programme-stale-net.test.cjs"
+        }
+      ]
     },
     {
       "file": "repo/CONTROLLER.md",
@@ -78,13 +86,23 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "**Work queue:**",
-      "rule_sha": "0f5fd4d91aab",
-      "covers": "The reconciler raises TASK_IDLE and TASK_MERGED_OPEN for tasks in flight that nothing is moving, refuses to acknowledge them and lists them first, and keeps the QUEUED band in work order (priority, size S, all other work, marked last, dependencies held). Each task's priority and size are the controller's judgement.",
+      "rule_sha": "d7a412e98228",
+      "covers": "The reconciler keeps QUEUED for tasks never started, in work order with blocked rows after ready ones (priority, size S, all other work, marked last, dependencies held); shows a started task with no live gate session as NOW · BLOCKED; raises TASK_IDLE and TASK_MERGED_OPEN for started tasks nothing is moving, and UNBLOCKED once a blocked task's readable blockers are met; refuses to acknowledge them and lists them first. Each task's priority and size, and its next step, are the controller's judgement.",
       "enforced_by": [
         {
           "kind": "reconciler",
           "path": "skills/github-program-reconciler/scripts/programme-state.cjs",
           "test": "repo/tests/programme-task-layout.test.cjs"
+        },
+        {
+          "kind": "reconciler",
+          "path": "skills/github-program-reconciler/scripts/programme-state.cjs",
+          "test": "repo/tests/programme-board-bands.test.cjs"
+        },
+        {
+          "kind": "reconciler",
+          "path": "skills/github-program-reconciler/scripts/programme-blockers.cjs",
+          "test": "repo/tests/programme-blocker-recheck.test.cjs"
         }
       ]
     },
@@ -109,10 +127,10 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "**Verify before claiming:**",
-      "rule_sha": "743c76bb293d",
+      "rule_sha": "d53214167cbe",
       "instruction_only": {
         "basis": "judgement",
-        "why": "Whether a close, done, supersede or status claim matches its sources is a judgement over issue text, comments and code; no script can read that meaning."
+        "why": "Whether a close, done, supersede or status claim matches its sources is a judgement over issue text, comments and code. programme.cjs status puts a task's rows, wait, owner record and latest comment in one read, but no script can tell whether an answer used it or reads it right."
       }
     },
     {
@@ -257,7 +275,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Gates](controller/gates.md)",
-      "rule_sha": "e7ee40435773",
+      "rule_sha": "eb358b8ada47",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -270,7 +288,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Evidence, progress and finish](controller/evidence-and-finish.md)",
-      "rule_sha": "faf18a82b5dd",
+      "rule_sha": "964b1013ee25",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -283,7 +301,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Design principles](controller/principles.md)",
-      "rule_sha": "e60e5c9eb510",
+      "rule_sha": "96f3fdf9f5a1",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -354,8 +372,8 @@
     {
       "file": "repo/controller/principles.md",
       "rule": "**Polish child:**",
-      "rule_sha": "ef3664d8e42a",
-      "covers": "The programme sweep raises POLISH_CAP for a polish child at 8 rows, above 8 rows or with two open. Filing a Low as a row, and fixing a one-line Low in the PR, stay judgement.",
+      "rule_sha": "26e87845bf87",
+      "covers": "The programme sweep raises POLISH_CAP for a polish child at 8 rows, above 8 rows or with two open. Which leftovers of closed tasks go there, and sorting a finding as fixed now, a row, an accepted risk or a new task, stay judgement.",
       "enforced_by": [
         {
           "kind": "reconciler",
@@ -412,7 +430,7 @@
     {
       "file": "repo/controller/principles.md",
       "rule": "**Finish fast:**",
-      "rule_sha": "62c43519e305",
+      "rule_sha": "93822f215822",
       "covers": "The train finder stacks or joins ready pull requests by the landing rule, so none waits alone, and the sweep raises MERGE_WAIT_IDLE when a merge waiting for the owner's card leaves a lane free with an unblocked queued task, or a task waiting on that pull request with no live gate. Batch size and other lane use stay a judgement.",
       "enforced_by": [
         {
@@ -659,7 +677,7 @@
     {
       "file": "repo/controller/gates.md",
       "rule": "G2 tests scope, execution, security and evidence",
-      "rule_sha": "4f3955f533c9",
+      "rule_sha": "978a126d1ddc",
       "instruction_only": {
         "basis": "planned",
         "why": "Rating findings stays the reviewer's judgement; counting review rounds per pull request is code-decidable.",
@@ -746,7 +764,7 @@
     {
       "file": "repo/controller/evidence-and-finish.md",
       "rule": "**Merge trains:**",
-      "rule_sha": "400f6f11a8fb",
+      "rule_sha": "79fd6a043189",
       "covers": "The merge-train script refuses a train that holds anything but member merges at their reviewed heads, clean main catch-up merges and one reproducible bump, and its land check refuses a moved main, a moved member head, a RISKY member with no owner OK, or a member whose live UAT line is missing, invalid or stricter than the manifest's. Its eject command takes a boarded member off a pushed train with recorded reverts only, which verify accepts exactly, and land refuses while an ejected pull request still points into the train. Verify, catchup and eject also refuse a train whose tree differs from a fresh build of its members on main, so no train merged onto the main land checked undoes merged work; governance's up-to-date check (P6) makes GitHub refuse a merge onto any other main. Find follows the landing rule from one shared function (landing-route.cjs): main free and one ready writes nothing (merge it alone), two or more ready make one train, main's checks running start or join a train, a lone landing still in CI writes nothing so no train is built on the old main, and a train whose body records a failed boarding takes no joiners, so the next ready ones stack behind it. Stacking is the script's default: find writes onto while a train pull request is closed to joiners, and build on main refuses beside an open train unless --separate gives a reason; a ready land lists the closing stories, sessions and worktrees owed after the merge. Choosing which PRs ride together, posting those stories and running the merge stay instruction-only.",
       "enforced_by": [
         {
@@ -814,7 +832,7 @@
     {
       "file": "repo/controller/evidence-and-finish.md",
       "rule": "**Findings:**",
-      "rule_sha": "8799b3187677",
+      "rule_sha": "e243125af2b6",
       "instruction_only": {
         "basis": "planned",
         "why": "Which action fits a finding, and when a repeat or missed deadline needs the owner, is a judgement per finding; the check-in prefixes and programme attention that feed it are mapped on the core rule.",
@@ -888,7 +906,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "There are no handover packets.",
-      "rule_sha": "6f4ae192faae",
+      "rule_sha": "b2acb4e90ff8",
       "instruction_only": {
         "basis": "judgement",
         "why": "Keeping work recoverable (pushed branches, current pull requests, posted decisions) is a habit checked by reading; the programme handover command records it but cannot judge it."
@@ -897,7 +915,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "A gate works in the primary checkout unless it needs its own worktree",
-      "rule_sha": "924a92031cbd",
+      "rule_sha": "3ffb71fa724e",
       "instruction_only": {
         "basis": "judgement",
         "why": "Whether a gate needs its own worktree is a per-gate call; removal after merge is covered by the scratch rule's row."
@@ -1009,7 +1027,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "G2 starts after the working result",
-      "rule_sha": "0a680285a88d",
+      "rule_sha": "b6a6d498617e",
       "instruction_only": {
         "basis": "judgement",
         "why": "Coverage, adversarial depth and rating findings are the reviewers' judgement; the train finder reads only each verdict's first line and route stamps."
@@ -1093,7 +1111,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**Round cap:**",
-      "rule_sha": "91151fc30e94",
+      "rule_sha": "740991be07ec",
       "instruction_only": {
         "basis": "planned",
         "why": "Whether a finding is a proved High stays a judgement; counting Toolkit-G2 verdicts per pull request is code-decidable.",
@@ -1103,7 +1121,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "A hook change follows",
-      "rule_sha": "95c279673964",
+      "rule_sha": "21aff6248095",
       "covers": "CI runs the hook pack on Linux and Windows on the exact head, and its expectation check needs a Pack changes reason for each removed, lowered or changed row; the revert proof is the builder's and the real-host smoke the controller's.",
       "enforced_by": [
         {
@@ -1138,7 +1156,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**Route proof:**",
-      "rule_sha": "7155b7971076",
+      "rule_sha": "42541c64db18",
       "covers": "The gate route check reads the host's launch record and refuses a gate session whose model or effort is inherited, missing or off its pin, and refuses a verdict or builder body with the wrong Route stamp.",
       "enforced_by": [
         {
@@ -1160,7 +1178,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "`task_prs.auto_merge` is the only switch",
-      "rule_sha": "ac313e6dd284",
+      "rule_sha": "141ee758d08d",
       "covers": "The merge hold reads task auto-merge only from a fresh, enabled, merged binding, and honours no label or per-app answer the binding does not hold.",
       "enforced_by": [
         {
@@ -1191,7 +1209,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "That check exits 1 for bindings and their schemas/readers",
-      "rule_sha": "9fb77fe4f547",
+      "rule_sha": "a85c39b0613c",
       "covers": "The auto-merge eligibility check exits 1 for every listed path family and for a major bump, so those wait for the owner's merge OK (the merge card, or a typed merge where there is none); the merge hold lifts only CI workflow copies a refresh's copy proof shows are Toolkit main's own render, so an unproved refresh still waits.",
       "enforced_by": [
         {

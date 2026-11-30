@@ -7,11 +7,17 @@
 // Anyone may read:
 //   reconcile [--issue <n>] [--parent-file <file>]   dry run
 //   show [--parent | --issue <n>] [--include-private]; show --session <id> alone shows that session's local binding
+//   status --issue <n>[,<n>...] | --open | --turn-end read-only: each task's status, rows, next step, latest owner
+//                                                      record and newest comment, for any status answer to the owner;
+//                                                      --turn-end rechecks every NOW · BLOCKED task's blockers
 //   init-parent --catalogue <file>                     validate a catalogue
 //   inventory [--deadline-ms <n>]                      classify every open issue (read-only)
 //   attention [--refresh] [--deadline-ms <n>]          the parent's attention findings; --refresh first runs
 //                                                      the refresh pass below
 //   trace <n>                                          the decision records on issue n (and on the parent)
+//
+// Any session may file a new task: it creates an issue (not programme state), so it is no read:
+//   file --title <t> --file <spec> [--under <n>] [--out <f> | --dry-run]  one task in the fixed page shape
 //
 // Any session, executors included, may write a task's handover file in the private store (evidence,
 // not programme state; programme-handover.cjs):
@@ -99,10 +105,10 @@ const { takeLock, lockState, lockMinutes, LOCK_STALE_MS, LOCK_ABANDONED_MS } = r
 const { ProgrammeError } = state;
 const VERSION_FILE = path.resolve(__dirname, '..', '..', '..', 'repo', 'contracts', 'toolkit-local-bridge', 'version.json');
 const COMMANDS = ['reconcile', 'refresh', 'show', 'init-parent', 'update-parent', 'takeover', 'claim', 'assign', 'reopen', 'interrupt', 'update', 'return', 'bind', 'checkpoint',
-  'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows'];
-const FLAGS = new Set(['--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--replace', '--queue', '--setup']);
+  'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows', 'status', 'file', 'rows'];
+const FLAGS = new Set(['--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--replace', '--queue', '--open', '--turn-end', '--setup']);
 const VALUES = new Set(['--budget-ms', '--issue', '--parent-file', '--catalogue', '--patch', '--role', '--model', '--effort', '--record', '--consume', '--verdict', '--session',
-  '--prefix', '--repo-root', '--assignment', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session']);
+  '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session']);
 const EXECUTOR_COMMANDS = ['bind', 'checkpoint'];
 const LANE_COMMANDS = ['assign', 'interrupt'];
 
@@ -125,6 +131,13 @@ function parseArgs(argv) {
     else if (args[key] !== undefined) throw usage(`${flag} was given more than once; give it once.`);
     else args[key] = value;
     index += 1;
+  }
+  // status reads one task, several (comma-separated) or every open task of the parent.
+  if (command === 'status' && args.issue !== undefined) {
+    const list = String(args.issue).split(',');
+    if (list.length > 50 || !list.every(item => /^\d+$/.test(item) && Number(item) >= 1 && Number.isSafeInteger(Number(item)))) throw usage('status --issue takes an issue number, or up to 50 of them comma-separated (1539,1546).');
+    args.issues = [...new Set(list.map(Number))];
+    delete args.issue;
   }
   if (args.issue !== undefined) {
     args.issue = /^\d+$/.test(args.issue) ? Number(args.issue) : NaN;
@@ -204,6 +217,23 @@ function parseArgs(argv) {
     needs(!args.apply || /^[0-9a-f]{64}$/.test(String(args['plan-digest'] || '')), 'migrate-state --apply needs --plan-digest <the plan digest its dry run printed>.');
     needs(args.apply || args['plan-digest'] === undefined, '--plan-digest goes with migrate-state --apply.');
   }
+  if (command === 'file') {
+    const extra = Object.keys(args).filter(key => !['command', 'title', 'file', 'under', 'out', 'dry-run', 'json', 'repo-root'].includes(key));
+    needs(!extra.length, `file takes only --title, --file, --under, --out, --dry-run, --json and --repo-root (got --${extra[0]}).`);
+    needs(args.title && args.file, 'file needs --title <text> and --file <task spec>.');
+    needs(!(args.out && args['dry-run']), 'file takes --out or --dry-run, not both.');
+    needs(args.under === undefined || /^[1-9][0-9]*$/.test(args.under), '--under must be an issue number.');
+  } else needs(args.title === undefined && (args.file === undefined || command === 'rows') && args.out === undefined && args.under === undefined, '--title, --file, --out and --under go with file (--file with rows too).');
+  if (command === 'rows') {
+    const extra = Object.keys(args).filter(key => !['command', 'issue', 'file', 'record', 'dry-run', 'controller', 'session', 'prefix', 'json', 'repo-root'].includes(key));
+    needs(!extra.length, `rows takes only --issue, --file, --record, --dry-run, --controller, --session, --json and --repo-root (got --${extra[0]}).`);
+    needs(args.issue !== undefined && args.file && args.record, 'rows needs --issue <n>, --file <rows file> and --record <the record comment id>.');
+  }
+  if (command === 'status') {
+    const extra = Object.keys(args).filter(key => !['command', 'issues', 'open', 'turn-end', 'json', 'repo-root'].includes(key));
+    needs(!extra.length, `status takes only --issue, --open, --turn-end, --json and --repo-root (got --${extra[0]}); it reads and writes nothing.`);
+    needs([args.issues, args.open, args['turn-end']].filter(Boolean).length === 1, 'status needs one of --issue <n>[,<n>...], --open or --turn-end.');
+  } else needs(!args.open && !args['turn-end'], '--open and --turn-end go with status.');
   if (command === 'done-when-rows') {
     const extra = Object.keys(args).filter(key => !['command', 'issue', 'apply', 'json', 'repo-root', 'session', 'controller', 'prefix'].includes(key));
     needs(!extra.length, `done-when-rows takes only --issue, --apply, --json, --repo-root and, with --apply, --session and --controller (got --${extra[0]}).`);
@@ -217,6 +247,7 @@ function parseArgs(argv) {
 // but it is not listed: it carries no decision of its own (see commands.refresh).
 function isWrite(args) {
   if (['reconcile', 'init-parent', 'migrate-state', 'takeover', 'done-when-rows'].includes(args.command)) return Boolean(args.apply);
+  if (args.command === 'rows') return !args['dry-run'];
   return ['update-parent', 'claim', 'assign', 'reopen', 'interrupt', 'update', 'return', 'ack', 'dispose', 'mark-archive', 'gate-session'].includes(args.command);
 }
 
@@ -512,6 +543,25 @@ function outcomeFor(parentDoc, issue) {
   const outcome = parentDoc.outcomes.find(entry => entry.issue === issue);
   if (!outcome) throw usage(`#${issue} is not in the outcome catalogue of #${parentDoc.parent_issue}.`);
   return outcome;
+}
+
+// The open issue (not a pull request) whose title is `title`, compared trimmed and without case, or null.
+function openIssueTitled(request, title) {
+  const wanted = title.toLowerCase();
+  for (let page = 1; page <= 50; page += 1) {
+    const response = request('GET', `issues?state=open&per_page=100&page=${page}`);
+    if (response.status !== 200 || !Array.isArray(response.json)) throw new ProgrammeError('GH_FAILED', 'The open issues could not be read, so the task was not filed.');
+    const found = response.json.find(issue => !issue.pull_request && String(issue.title || '').trim().replace(/\s+/g, ' ').toLowerCase() === wanted);
+    if (found) return found.number;
+    if (response.json.length < 100) return null;
+  }
+  throw new ProgrammeError('GH_FAILED', 'Too many open issues to check for a duplicate title, so the task was not filed.');
+}
+
+// The parent issue number GitHub reports for an issue, or null.
+function parentOf(issue) {
+  const match = /\/issues\/(\d+)$/.exec(String(issue?.parent_issue_url || ''));
+  return match ? Number(match[1]) : null;
 }
 
 // Why each queued task sits where it does (state.explainQueue), from the parent and children's
@@ -1162,6 +1212,52 @@ const commands = {
   ack(args, context, deps = {}) { return answer(args, context, deps, 'acknowledged'); },
   dispose(args, context, deps = {}) { return answer(args, context, deps, 'disposed'); },
 
+  // Files one task in the fixed page shape (programme-task-shape.cjs): checks the spec, refuses an
+  // open issue with the same title (so a lost reply never files twice), creates the issue, links it
+  // under the parent natively and reads both back. Writes no programme state. --out writes the checked
+  // page to a file instead (for a cloud session's connector); --dry-run prints it.
+  file(args, context) {
+    const shape = require('./programme-task-shape.cjs');
+    const { detectPrText } = require('../../secure-ci-cd/scripts/personal-data-guard.cjs');
+    const title = String(args.title).trim().replace(/\s+/g, ' ');
+    if (!title || title.length > 200) throw usage('--title must be 1 to 200 characters.');
+    const screen = text => {
+      const errors = [];
+      state.screenSecrets(errors, text, 'the task');
+      for (const finding of detectPrText(text, true)) errors.push(`the task holds personal data or an attribution line (${finding.rule})`);
+      return [...new Set(errors)];
+    };
+    const page = shape.taskPage(fs.readFileSync(args.file, 'utf8'), { screen: text => screen(`${title}\n${text}`) });
+    if (page.refused) throw new ProgrammeError('TASK_SHAPE', `The task was not filed: ${page.refused.join('; ')}.`);
+    const parent = args.under ? Number(args.under) : context.binding.parent_issue;
+    if (args.out) { fs.writeFileSync(args.out, page.body); return { mode: 'out', out: args.out, title, parent }; }
+    const request = (method, endpoint, body) => context.transport.request(method, `repos/${context.repository}/${endpoint}`, body);
+    const same = openIssueTitled(request, title);
+    if (same) throw new ProgrammeError('TASK_EXISTS', `#${same} is open with this title; it was not filed again. Extend that task, or give the new one its own title.`);
+    if (args['dry-run']) return { mode: 'dry-run', title, parent, body: page.body };
+    const created = request('POST', 'issues', { title, body: page.body });
+    if (created.status !== 201 || !Number.isSafeInteger(created.json?.number)) throw new ProgrammeError('GH_FAILED', `GitHub did not file the task (status ${created.status}); check for it by title before filing again.`);
+    const number = created.json.number;
+    const linked = request('POST', `issues/${parent}/sub_issues`, { sub_issue_id: created.json.id });
+    const back = request('GET', `issues/${number}`);
+    const sameBody = back.status === 200 && String(back.json?.body || '').replace(/\r\n/g, '\n') === page.body;
+    const under = linked.status === 201 || parentOf(back.json) === parent;
+    if (!sameBody || !under) throw new ProgrammeError('READ_BACK_FAILED', `#${number} was filed, but ${!sameBody ? 'its page did not read back as written' : `it is not linked under #${parent}`}; fix that by hand, never file it again.`);
+    return { mode: 'filed', issue: number, parent, url: created.json.html_url || null };
+  },
+
+  // Read-only: the stored state, each task's page and comments, and the parent's comments once.
+  status(args, context, deps = {}) {
+    const reader = new (require('./programme-status.cjs').TaskStatusReader)({ state, store: context.store,
+      reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }), history: require('./decision-history.cjs'),
+      rows: require('./programme-child-rows.cjs'), isBot: require('./decision-trace-audit.cjs').isBot, binding: { ...context.binding, repository: context.repository } });
+    if (args['turn-end']) {
+      const installed = require('../../../repo/scripts/toolkit-claude-account-copy.cjs').installedToolkitVersion(deps.environment || process.env, context.version || '');
+      return reader.turnEnd({ installedVersion: installed });
+    }
+    return reader.read({ issues: args.issues || null });
+  },
+
   show(args, context) {
     if (args.queue) return queueOf(context);
     const kind = args.issue ? 'child' : 'parent';
@@ -1269,6 +1365,65 @@ const commands = {
     cacheGateSession(context, args, result.doc, deps);
     return { ...writeResult('child', args.issue, result, writer),
       next_action: args.closed ? 'Controller: the next pass resolves its CLOSE_DUE finding' : 'Controller: once the gate is finished and its report stored, archive its session and run gate-session --closed' };
+  },
+
+  // The controller sets a task's rows once its scope is confirmed (the #1540 plan 5.3): the file holds
+  // { items: [{ id, slice, text, waits?, prs? }], plan?: { url, tier } }, and --record names the record
+  // comment on the task that sets them. Refused without a SCOPE-CONFIRMED record on the task
+  // (SCOPE_UNCONFIRMED), for a record comment that is not a record from an account that can write here,
+  // and for rows that are not sound or a change that drops an id or has no newer record (ROWS_REFUSED).
+  // The first set notes the digest of the hand-written DONE WHEN list the rows replace; the next pass
+  // draws the rows under DONE WHEN and takes that list off the page while it is unchanged. --dry-run
+  // checks everything, writes nothing and shows the rows it would write. Row text is screened for
+  // personal data and attribution lines as `file` screens a task, since the table is on the public page.
+  // Until the sweep ticks rows from GitHub facts, a real write is refused (ROWS_NOT_YET): set rows would
+  // read 0 of n done and could put a started task back to QUEUED.
+  rows(args, context, deps = {}) {
+    const spec = readJsonFile(args.file, 'rows');
+    if (!spec || typeof spec !== 'object' || Array.isArray(spec) || Object.keys(spec).some(key => !['items', 'plan'].includes(key))) throw usage('The rows file holds { "items": [...], "plan": { "url": ..., "tier": ... } } (plan is optional).');
+    if (!/^[1-9][0-9]{0,19}$/.test(String(args.record))) throw usage('--record takes the id of the record comment on the task that sets the rows.');
+    const parentDoc = readParent(context);
+    if (!args['dry-run']) requireParentHolder(context, parentDoc);
+    outcomeFor(parentDoc, args.issue);
+    const { doc } = context.store.read('child', args.issue);
+    if (!doc) throw new ProgrammeError('STATE_MISSING', `#${args.issue} has no state document yet. Nothing was written.`);
+    const comments = [];
+    for (let page = 1; ; page += 1) {
+      const response = context.transport.request('GET', `repos/${context.repository}/issues/${args.issue}/comments?per_page=100&page=${page}`);
+      if (response.status !== 200 || !Array.isArray(response.json)) throw new ProgrammeError('GH_FAILED', `Reading the comments of #${args.issue} failed (HTTP ${response.status}); nothing was written.`);
+      comments.push(...response.json);
+      if (response.json.length < 100) break;
+      if (page >= 50) throw new ProgrammeError('GH_FAILED', `#${args.issue} has more comments than this reader pages through; nothing was written.`);
+    }
+    // Only comments from accounts that can write here count.
+    const history = require('./decision-history.cjs');
+    const { entries } = history.entriesFromComments(args.issue, history.writerComments(comments), { repo: context.repository, prefix: context.binding.record_prefix });
+    if (!entries.some(entry => entry.tag === 'SCOPE-CONFIRMED' && entry.record)) {
+      throw new ProgrammeError('SCOPE_UNCONFIRMED', `#${args.issue} has no SCOPE-CONFIRMED record: rows are set only after the owner confirms the task's scope (decision-trace playbook). Nothing was written.`);
+    }
+    const record = entries.find(entry => entry.id === String(args.record));
+    if (!record?.record) throw new ProgrammeError('ROWS_REFUSED', `Comment ${args.record} is not a record comment on #${args.issue} (a record ID with the prefix ${context.binding.record_prefix}, from an account that can write here). Nothing was written.`);
+    const previous = doc.private?.rows || null;
+    // The list the first set replaces, read from the page as it is now.
+    let taken = previous ? previous.taken : null;
+    let replaces = [];
+    if (!previous) {
+      const page = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }).issue(args.issue);
+      if (!page || typeof page.body !== 'string') throw new ProgrammeError('GH_FAILED', `#${args.issue} could not be read; nothing was written.`);
+      const done = require('./programme-page-layout.cjs').splitPage(page.body).specs.get('DONE WHEN');
+      const list = require('./programme-rows.cjs').doneWhenList(done ? done.text : '');
+      taken = list.digest;
+      replaces = list.items;
+    }
+    const rows = { record: String(args.record), set_at: nowText(deps), taken, plan: spec.plan ?? null, items: spec.items };
+    const { detectPrText } = require('../../secure-ci-cd/scripts/personal-data-guard.cjs');
+    const personal = (Array.isArray(spec.items) ? spec.items : []).flatMap(item => detectPrText(typeof item?.text === 'string' ? item.text : '', true)
+      .map(finding => `row ${item.id}: text holds personal data or an attribution line (${finding.rule})`));
+    if (personal.length) throw new ProgrammeError('ROWS_REFUSED', `The rows were not set: ${[...new Set(personal)].join('; ')}. Nothing was written.`);
+    const summary = { rows: Array.isArray(spec.items) ? spec.items.length : 0, replaces };
+    state.setRows(doc, rows);
+    if (args['dry-run']) return { mode: 'dry-run', issue: args.issue, ...summary, would_write: rows, next_action: 'Controller: set the rows once the sweep ticks them from GitHub facts' };
+    throw new ProgrammeError('ROWS_NOT_YET', `The rows of #${args.issue} were not set: until the sweep ticks rows from GitHub facts, set rows would read 0 of ${summary.rows} done. Check them with --dry-run; nothing was written.`);
   },
 
   interrupt(args, context, deps = {}) {
@@ -1827,6 +1982,7 @@ function finish(args, deps, out, opened = null) {
   else if (args.command === 'attention' && !args.json) out.write(formatAttention(result));
   else if (args.command === 'inventory' && !args.json) out.write(formatInventory(result));
   else if (args.command === 'show' && args.queue && !args.json) out.write(formatQueue(result));
+  else if (args.command === 'status' && !args.json) out.write(require('./programme-status.cjs')[args['turn-end'] ? 'formatTurnEnd' : 'formatStatus'](result));
   else if (args.command === 'takeover' && !args.json) out.write(takeoverRun.formatTakeover(result));
   else out.write(`${JSON.stringify(result, null, 2)}\n`);
   if (pass) return result.holds.length ? 1 : 0;

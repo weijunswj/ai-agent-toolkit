@@ -87,6 +87,8 @@ test('the Lows line: a verdict carries its Low count after the route stamp; none
   const read = body => g2.verdictFor([{ body, author_association: 'OWNER', created_at: iso(START) }], HEAD);
   assert.equal(read(`${base}\nLows: 3\n---\nReport: x`).lows, 3);
   assert.equal(read(`${base}\nLows: 0`).lows, 0);
+  // The gates page's order: the route, then the agreed rows, then the Low count.
+  assert.equal(read(`${base}\nRows: 10\nLows: 2\n---\nReport: x`).lows, 2, 'after a Rows line');
   assert.equal(read(base).lows, null, 'no line: unknown');
   assert.equal(read(`${base}\nLows: many`).lows, null, 'not a count');
   assert.equal(read(`Lows: 2\n${base}`), null, 'a verdict still starts on its first line');
