@@ -58,13 +58,8 @@ const PRESENT = [
     label: 'skill design sources used line',
     file: SKILL,
     text: 'Name what you relied on in the report with one `Design sources used:` line: the files you used, `none found` after a pass that found nothing, or `skipped (tiny fix)` when you skipped the pass.',
-    mutated: 'Mention design sources in the report when useful.',
-  },
-  {
-    label: 'skill report line has its own form for a skipped pass',
-    file: SKILL,
-    text: '`none found` after a pass that found nothing, or `skipped (tiny fix)` when you skipped the pass.',
-    mutated: '`none found`.',
+    // The wording before the skipped form existed: a skipped pass could only claim `none found`.
+    mutated: 'Name what you relied on in the report with one `Design sources used:` line, or `Design sources used: none found`.',
   },
   {
     label: 'skill reads an existing DESIGN.md as a source',
@@ -106,13 +101,8 @@ const PRESENT = [
     label: 'skill Read First reads the contract only for a DESIGN.md or after the yes',
     file: SKILL,
     text: '- `references/design-md-contract.md` when the target app has `DESIGN.md` / `design.md`, or when the user asks for one or says yes to the `DESIGN.md` offer.',
-    mutated: '- `references/design-md-contract.md` when the target app has `DESIGN.md` / `design.md`, or when proposing a durable design contract would prevent drift.',
-  },
-  {
-    label: 'skill Read First reads the contract when the user asks for a DESIGN.md',
-    file: SKILL,
-    text: 'or when the user asks for one or says yes to the `DESIGN.md` offer.',
-    mutated: 'or after the user says yes to the `DESIGN.md` offer.',
+    // The wording before a direct request was covered: only an existing file or a yes to the offer.
+    mutated: '- `references/design-md-contract.md` when the target app has `DESIGN.md` / `design.md`, or after the user says yes to the `DESIGN.md` offer.',
   },
   {
     label: 'skill workflow step 3 reads existing design sources',
