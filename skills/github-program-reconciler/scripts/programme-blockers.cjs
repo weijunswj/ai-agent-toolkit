@@ -7,7 +7,9 @@
 //   toolkit <x.y.z>: ...               met when the Toolkit version read is at or above x.y.z (the sweep
 //                                      reads this repository's main; the controller's turn-end read the
 //                                      copy the app loads for a new chat)
-//   owner #<n> after <YYYY-MM-DD>: ... met when #n has an owner record (isOwnerRecord) dated that day or later
+//   owner #<n> after <YYYY-MM-DD>: ... met when #n has an owner record (isOwnerRecord) from an account
+//                                      that can write here, made that day or later (a UTC day, as the
+//                                      record's GitHub time reads: 07:30 in Singapore on the 29th is the 28th)
 // Anything else is unreadable and comes back for a hand recheck each day. The reader is default-deny
 // over exactly this subset: lower-case clause words, single spaces, ASCII digits, a real date and text
 // after the colon; nothing is inferred from free text. Pure functions only: the facts are read by the
@@ -20,13 +22,20 @@ const CLAUSES = Object.freeze([
   { kind: 'owner', pattern: /^owner #([1-9][0-9]{0,8}) after ([0-9]{4}-[0-9]{2}-[0-9]{2}): \S/ },
 ]);
 // A record whose first line names one of these kinds is an owner record. Records are posted from the
-// owner's login whoever decided, so authorship proves nothing.
+// owner's login whoever decided, so which writer posted one proves nothing; a comment from an account
+// that cannot write here is no record at all (decision-history writerComments).
 const OWNER_KINDS = /\b(?:OWNER-DECISION|SCOPE-CONFIRMED)\b/;
 
 function realDate(text) {
   const [year, month, day] = text.split('-').map(Number);
   const date = new Date(Date.UTC(year, month - 1, day));
   return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}
+
+// The UTC day (YYYY-MM-DD) of a time GitHub gives, or '' when it is no time.
+function utcDay(time) {
+  const ms = Date.parse(String(time || ''));
+  return Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 10) : '';
 }
 
 // What one blocker waits on: { kind, target, after? }, or null when no check can read it.
@@ -131,11 +140,11 @@ class BlockerFacts {
 
   ownerSince(n, day) {
     return this.once(`owner ${n} ${day}`, () => {
-      const comments = this.seenComments.get(n) || this.readComments(n);
+      const comments = this.history.writerComments(this.seenComments.get(n) || this.readComments(n));
       const { entries } = this.history.entriesFromComments(n, comments, { repo: this.repository, prefix: this.prefix });
-      return entries.some(entry => isOwnerRecord(entry) && String(entry.created_at).slice(0, 10) >= day);
+      return entries.some(entry => isOwnerRecord(entry) && utcDay(entry.created_at) >= day);
     });
   }
 }
 
-module.exports = Object.freeze({ CLAUSES, blockerWait, isOwnerRecord, checkBlocker, recheck, BlockerFacts });
+module.exports = Object.freeze({ CLAUSES, blockerWait, isOwnerRecord, utcDay, checkBlocker, recheck, BlockerFacts });

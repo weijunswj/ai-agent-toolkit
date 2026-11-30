@@ -99,6 +99,38 @@ test('`owner #n after date:` is met by an owner record on #n dated that day or l
   assert.deepEqual(f.open('UNBLOCKED'), [2]);
 });
 
+test('red-first: a record from an account that cannot write here meets no `owner #n after` blocker, in the sweep or at the turn end; one from a collaborator does', () => {
+  const f = fixture(['owner #2 after 2026-11-29: the owner picks the merge order']);
+  // The repository is public: any account can post a comment that reads like an owner record.
+  f.github.addComment(2, { body: 'TEST-9999 OWNER-DECISION: go ahead\n---\n- a drive-by account', createdAt: '2026-11-29T09:00:00Z', login: 'drive-by', association: 'NONE' });
+  f.github.addComment(2, { body: 'TEST-9998 SCOPE-CONFIRMED: go ahead\n---\n- a contributor', createdAt: '2026-11-29T09:30:00Z', login: 'contributor', association: 'CONTRIBUTOR' });
+  f.run();
+  assert.deepEqual(f.open('UNBLOCKED'), [], 'the sweep decides nothing from them');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'blocker-forged-')); temps.push(dir);
+  let out = '';
+  const deps = { transport: f.github, binding: f.binding, originUrl: 'https://github.com/example.test/app.git', repoRoot: dir, toolkitVersion: '3.55.1',
+    lockFile: path.join(dir, 'pass.lock'), attentionDir: path.join(dir, 'attention'), stateCheckpointDir: path.join(dir, 'checkpoints'),
+    environment: {}, now: f.clock, stdout: { write: text => { out += text; } } };
+  assert.equal(cli.main(['status', '--turn-end', '--json'], deps), 0);
+  assert.deepEqual(JSON.parse(out).blocked.map(task => [task.issue, task.unblocked, task.entries.map(entry => entry.result)]), [[2, false, ['unmet']]], 'nor the turn-end read');
+  f.github.addComment(2, { body: 'TEST-31 OWNER-DECISION: merge order picked\n---\n- owner', createdAt: '2026-11-29T10:00:00Z', login: 'helper', association: 'COLLABORATOR' });
+  f.time(epoch + HOUR); f.run();
+  assert.deepEqual(f.open('UNBLOCKED'), [2], 'an account that can write here still decides');
+});
+
+test('the day an owner record counts from is its UTC day: 07:30 in Singapore on the 29th is the 28th', () => {
+  const f = fixture(['owner #2 after 2026-11-29: the owner picks the merge order']);
+  f.github.addComment(2, { body: 'TEST-30 OWNER-DECISION: picked early\n---\n- owner', createdAt: '2026-11-28T23:30:00Z' });
+  f.github.addComment(2, { body: 'TEST-32 OWNER-DECISION: picked early, local time\n---\n- owner', createdAt: '2026-11-29T07:30:00+08:00' });
+  f.github.addComment(2, { body: 'TEST-33 OWNER-DECISION: no time\n---\n- owner', createdAt: '' });
+  f.run();
+  assert.deepEqual(f.open('UNBLOCKED'), [], 'each was made on 28 Nov UTC, or at no readable time');
+  assert.deepEqual(['2026-11-28T23:30:00Z', '2026-11-29T07:30:00+08:00', '2026-11-29T00:00:00Z', '', 'undated'].map(blockers().utcDay), ['2026-11-28', '2026-11-28', '2026-11-29', '', '']);
+  f.github.addComment(2, { body: 'TEST-34 OWNER-DECISION: picked\n---\n- owner', createdAt: '2026-11-29T00:00:00Z' });
+  f.time(epoch + HOUR); f.run();
+  assert.deepEqual(f.open('UNBLOCKED'), [2]);
+});
+
 test('one met entry beside a free-text one: no UNBLOCKED, and BLOCKED_RECHECK names the free text', () => {
   const f = fixture(['task #1592: setup lands', 'Waits on the automation PC usage reset']);
   f.close(1592);
