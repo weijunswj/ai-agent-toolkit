@@ -1161,7 +1161,7 @@ const commands = {
 
   // The clean-up pass's one write to a task page's hand-written text (the #1540 plan 5.7): --file holds
   // the page's hand-written text brought to the fixed shape, written from its own words. Refused when a
-  // word is added or dropped or a ticked row is no longer ticked (programme-task-shape.cjs wordProof), when the result lacks a part not
+  // word is added or dropped or a row's tick changes (programme-task-shape.cjs wordProof), when the result lacks a part not
   // marked `Not written yet.`, for a page that is not an open task page of this programme, or when the
   // page changed since it was read. The page as it is is saved to the private store first, then written
   // with its blocks as they are, and read back. --dry-run checks everything and writes nothing.
@@ -1179,9 +1179,10 @@ const commands = {
     const shape = require('./programme-task-shape.cjs');
     const proof = shape.wordProof(layout.withoutBlocks(page.body), text);
     const listed = list => `${list.slice(0, 10).join(' ')}${list.length > 10 ? ` and ${list.length - 10} more` : ''}`;
-    if (proof.added.length || proof.dropped.length || proof.unticked.length) {
+    if (proof.added.length || proof.dropped.length || proof.unticked.length || proof.ticked.length) {
       throw refuse([proof.added.length ? `words added: ${listed(proof.added)}` : '', proof.dropped.length ? `words dropped: ${listed(proof.dropped)}` : '',
-        proof.unticked.length ? `ticked rows no longer ticked (keep each as \`- [x]\`): ${proof.unticked.slice(0, 5).map(line => `"${line}"`).join(', ')}${proof.unticked.length > 5 ? ` and ${proof.unticked.length - 5} more` : ''}` : ''].filter(Boolean).join('; '));
+        proof.unticked.length ? `ticked rows no longer ticked (keep each as \`- [x]\`): ${proof.unticked.slice(0, 5).map(line => `"${line}"`).join(', ')}${proof.unticked.length > 5 ? ` and ${proof.unticked.length - 5} more` : ''}` : '',
+        proof.ticked.length ? `rows ticked that were not (a shape never ticks a row): ${proof.ticked.slice(0, 5).map(line => `"${line}"`).join(', ')}${proof.ticked.length > 5 ? ` and ${proof.ticked.length - 5} more` : ''}` : ''].filter(Boolean).join('; '));
     }
     // The page's blocks as they are now, laid out around the new text.
     const generated = layout.TASK_PAGE_BLOCKS.map(name => [name, state.findStateBlock(page.body, name).block?.body]).filter(([, body]) => body);

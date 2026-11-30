@@ -139,3 +139,12 @@ test('R2-M4: a planned task started by its ticks stays started after it is shape
   fx.pass(); fx.pass();
   assert.equal(status(), 'NOW · BLOCKED', 'a started task never goes back to QUEUED (INT-TK421-1421)');
 });
+
+test('round 3 red-first: a shape never ticks a row: ticking one that was not ticked is refused and nothing is written', () => {
+  const fx = fixture();
+  const before = fx.page();
+  const ticked = fx.write(SHAPED.replace('- Every page has the parts', '- [x] Every page has the parts'));
+  assert.equal(ticked.error?.code, 'SHAPE_REFUSED');
+  assert.match(ticked.error.message, /rows ticked that were not \(a shape never ticks a row\): "Every page has the parts"/);
+  assert.equal(fx.page(), before);
+});

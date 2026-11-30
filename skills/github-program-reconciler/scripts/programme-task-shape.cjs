@@ -86,7 +86,7 @@ function taskPage(spec, { screen = () => [] } = {}) {
 // The clean-up pass's proof (the #1540 plan 5.7): a page's hand-written text brought to the fixed shape
 // keeps every word and adds none. Words are compared as a multiset: the words of each line, without its
 // list, checkbox, heading or quote marks and without bold marks, so an unticked checkbox list may become
-// bullets and a bold label a heading; a ticked line stays ticked (`unticked`, below). Heading lines and label-only lines may differ (they are the fixed parts),
+// bullets and a bold label a heading; a ticked line stays ticked and no line becomes ticked (`unticked`, `ticked`, below). Heading lines and label-only lines may differ (they are the fixed parts),
 // and the new text may add only `Not written yet.` lines (`Nearest child: Not written yet.` for that line). `before` and `after` are hand-written text
 // (the page with its generated blocks cut out). Returns { added, dropped }: the words in each.
 // The names of the shape's parts, as a heading or a bold label writes them: the fixed parts, not words
@@ -104,8 +104,9 @@ function words(text) {
   }
   return out;
 }
-// A ticked checkbox line stays ticked: `unticked` lists the words of each ticked line in `before` that
-// `after` no longer has as a ticked line (unticked, or turned into a bullet), since a planned task's
+// Ticks stay as they are: `unticked` lists the words of each ticked line in `before` that `after` no
+// longer has as a ticked line (unticked, or turned into a bullet), and `ticked` each ticked line in
+// `after` that `before` did not have ticked (a shape never ticks a row nobody delivered), since a planned task's
 // ticks are what started it (INT-TK421-1421).
 const TICKED = /^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]+\[[xX]\][ \t]*(.*)$/;
 function tickedLines(text) {
@@ -116,7 +117,8 @@ function wordProof(before, after) {
   const count = list => list.reduce((map, word) => map.set(word, (map.get(word) || 0) + 1), new Map());
   const [old, now] = [count(words(before)), count(words(after))];
   const diff = (a, b) => [...a].flatMap(([word, n]) => Array(Math.max(0, n - (b.get(word) || 0))).fill(word));
-  return { added: diff(now, old), dropped: diff(old, now), unticked: diff(count(tickedLines(before)), count(tickedLines(after))) };
+  const [wasTicked, isTicked] = [count(tickedLines(before)), count(tickedLines(after))];
+  return { added: diff(now, old), dropped: diff(old, now), unticked: diff(wasTicked, isTicked), ticked: diff(isTicked, wasTicked) };
 }
 
 module.exports = Object.freeze({ REQUIRED, NOT_WRITTEN, NOT_PLANNED, NEAREST_NOT_WRITTEN, shapeProblems, hasNearest, taskPage, wordProof });
