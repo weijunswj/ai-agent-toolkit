@@ -30,7 +30,7 @@ function settingsText(lanes, repository = 'acme/app') {
 
 // Tasks: #1 to #<live> each run a live gate; #6 has PR #60, ready (G2 PASS, green); #9 is queued; #10 is
 // queued after #6.
-function fixture({ live = 3, lanes = 5, tier = 'RISKY', files = ['skills/example/scripts/a.cjs'], dependentGate = false, settings = true } = {}) {
+function fixture({ live = 3, lanes = 5, tier = 'RISKY', files = ['skills/example/scripts/a.cjs'], dependentGate = false, settings = true, reviewed = false } = {}) {
   const repository = 'acme/app';
   const github = new FakeGitHub({ repository, store: 'acme/state-store' });
   github.clock = START;
@@ -39,7 +39,7 @@ function fixture({ live = 3, lanes = 5, tier = 'RISKY', files = ['skills/example
     store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'],
     task_prs: { auto_merge: 'after-gates' },
   });
-  const numbers = [...Array.from({ length: live }, (_, i) => i + 1), 6, 9, 10];
+  const numbers = [...Array.from({ length: live }, (_, i) => i + 1), ...(reviewed ? [7] : []), 6, 9, 10];
   const catalogue = numbers.map((issue, i) => ({ issue, class: 'COMMITTED', parent: 421, order: i + 1, ...(issue === 10 ? { after: [6] } : {}) }));
   github.addIssue(421, { body: '## CURRENT\n' });
   for (const issue of numbers) github.addIssue(issue, { parent: 421 });
@@ -51,6 +51,14 @@ function fixture({ live = 3, lanes = 5, tier = 'RISKY', files = ['skills/example
     if (outcome.issue <= live) Object.assign(doc, { lifecycle: 'ACTIVE', gate: gate(`g1-${outcome.issue}`) });
     if (outcome.issue === 6) Object.assign(doc, { lifecycle: 'ACTIVE', pr: { ...doc.pr, number: 60, state: 'OPEN', head: sha('6') } });
     if (outcome.issue === 10 && dependentGate) Object.assign(doc, { lifecycle: 'ACTIVE', gate: gate('g1-10') });
+    // #7: its builder still at work on open PR #70 (its G1 session open, its return naming #70's head)
+    // while a G2 reviewer is assigned on the same task: two live sessions, one gate record.
+    if (outcome.issue === 7) Object.assign(doc, { lifecycle: 'ACTIVE', pr: { ...doc.pr, number: 70, state: 'OPEN', head: sha('7') },
+      gate: { role: 'G2', state: 'ASSIGNED', session_id: null, assignment: { id: 'g2-7', role: 'G2' }, route: null,
+        returns: [{ return_id: 'r1', verdict: 'ACCEPT', consumed: true, epoch: 0, assignment: 'g1-7', at_head: sha('7') }] },
+      private: { ...doc.private, gate_sessions: [
+        { assignment: 'g1-7', role: 'G1', at: '2026-11-30T08:00:00Z', host: 'claude-code', session: 'local_00000000-0000-4000-8000-000000000007', closed_at: null },
+        { assignment: 'g2-7', role: 'G2', at: '2026-11-30T08:30:00Z', host: 'claude-code', session: 'local_00000000-0000-4000-8000-000000000017', closed_at: null }] } });
     store.write('child', outcome.issue, doc, { sha: null, previous: null });
   }
   github.addPr(60, { head: sha('6'), contexts: GREEN, branch: 'toolkit/6-work', body: 'Change.\n\nRefs #6', files, createdAt: iso(START - 3600000) });
@@ -70,7 +78,7 @@ test('S2b.1 a RISKY ready PR waits for the owner with 2 of 5 lanes free: the nex
   const fx = fixture();
   const report = fx.pass();
   assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [9, 10]);
-  assert.match(fx.detail(report, 9), /^2 of 5 lanes free \(3 live gates\) while #60 waits only for the owner's merge card: start #9, the next unblocked queued task, in a free lane; a pending owner merge holds nothing$/);
+  assert.match(fx.detail(report, 9), /^2 of 5 lanes free \(3 live gate sessions\) while #60 waits only for the owner's merge card: start #9, the next unblocked queued task, in a free lane; a pending owner merge holds nothing$/);
   assert.ok(state.netCallout(fx.parent().attention, START).entries.some(row => row.code === 'MERGE_WAIT_IDLE'), 'called out at once');
   assert.equal(state.FINDING_CODES.MERGE_WAIT_IDLE.ack_max_hours, 24, 'a deliberate pause may be acknowledged');
 });
@@ -133,4 +141,47 @@ test('S2b.7 a ready NORMAL PR the controller merges itself (task auto-merge on, 
   const listed = fixture({ tier: 'NORMAL', files: ['.github/workflows/ci.yml'], live: 5 });
   listed.pass();
   assert.deepEqual(listed.open('MERGE_WAIT_IDLE'), [10]);
+});
+
+// G2 round 1 M3 (INT-TK421-1405: gate sessions and reviewers count): a builder and a reviewer live on one
+// task take two lanes. Red on 5d99e58: the check counted tasks with a live gate, so 4 tasks with 5 live
+// sessions read as "1 of 5 lanes free".
+test('M3 a builder and a reviewer on one task are two lanes: with 5 live sessions on 4 tasks no lane is free', () => {
+  const fx = fixture({ reviewed: true });
+  const report = fx.pass();
+  assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [10], 'only the stacked dependent is named; no free-lane finding');
+  assert.equal(fx.detail(report, 9), undefined);
+  // With 6 lanes one is free, and the count says 5 live sessions.
+  const roomy = fixture({ reviewed: true, lanes: 6 });
+  assert.match(roomy.detail(roomy.pass(), 9), /^1 of 6 lanes free \(5 live gate sessions\)/);
+});
+
+// G2 round 1 L8: a PR's tier is the higher of its verdict's and its files' (the repository's risk-tier
+// list), as find reads it, so a NORMAL verdict over RISKY files still waits for the owner.
+test('L8 a NORMAL verdict over files the risk-tier list calls RISKY waits for the owner', () => {
+  const fx = fixture({ tier: 'NORMAL', files: ['src/a.js'], live: 5 });
+  const list = risky => `${JSON.stringify({ schema: 'toolkit-risk-tiers/v1', risky, normal: [], light: [] })}\n`;
+  fx.github.riskTiersText = list(['src/**']);
+  fx.pass();
+  assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [10]);
+  // Control: a list that leaves those files NORMAL keeps the controller's own merge (no owner wait).
+  const normal = fixture({ tier: 'NORMAL', files: ['src/a.js'], live: 5 });
+  normal.github.riskTiersText = list(['other/**']);
+  normal.pass();
+  assert.deepEqual(normal.open('MERGE_WAIT_IDLE'), []);
+  // An unreadable list reads the files as RISKY, so the owner's card is never skipped.
+  const broken = fixture({ tier: 'NORMAL', files: ['src/a.js'], live: 5 });
+  broken.github.riskTiersText = '{ not json';
+  broken.pass();
+  assert.deepEqual(broken.open('MERGE_WAIT_IDLE'), [10]);
+});
+
+// G2 round 1 L10: a task waiting on a train member's task is named too, stacked on the train's branch.
+test('L10 a task after a train member\'s task is named while that RISKY train waits for the owner', () => {
+  const fx = fixture({ tier: 'NORMAL', files: ['src/a.js'], live: 5 });
+  fx.github.addPr(80, { head: sha('8'), contexts: GREEN, branch: 'toolkit-train/one', files: ['src/a.js'],
+    body: `## Merge train\n\n| Member | Reviewed head | Tier | Bump | Review |\n|---|---|---|---|---|\n| #60 | \`${sha('6')}\` | RISKY | patch | x |\n\nTier: RISKY\nBump: patch\nUAT: NOT_REQUIRED (internal)\n` });
+  const report = fx.pass();
+  assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [10]);
+  assert.match(fx.detail(report, 10), /^waits on #6, whose PR #60 rides train #80, which is ready and waits only for the owner's merge card .* stacked on branch toolkit-train\/one/);
 });

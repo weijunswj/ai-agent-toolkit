@@ -1,0 +1,86 @@
+'use strict';
+
+// G2 round 1 M1: a failed boarding closes the train to joiners the moment it happens, not once its body
+// is edited. Red on 71d0453: a lone conflicting joiner left nothing in the manifest or body, so find kept
+// routing the next ready pull request to JOIN; after an eject, the body is edited only once CI ends.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const train = require('../scripts/toolkit-merge-train.cjs');
+const { fixture, built } = require('./support/merge-train-fixture.cjs');
+const { failedBoarding } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
+
+const G2_STAMP = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
+const G1_STAMP = 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER';
+const green = [{ id: 1, name: 'validate', status: 'completed', conclusion: 'success' }];
+const running = [{ id: 9, name: 'validate', status: 'in_progress', conclusion: null }];
+const sha = n => n.toString(16).padStart(40, 'a');
+
+// find's --live facts with ready pull requests (G2 PASS at their head, green) and train #50 at `head`.
+function liveWithTrain(f, head, ready) {
+  const pulls = ready.map(number => ({ number, draft: false, base: { ref: 'main' }, head: { sha: sha(number) }, body: `Change ${number}.\n\n${G1_STAMP}\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #${number + 100}` }));
+  pulls.push({ number: 50, draft: false, base: { ref: 'main' }, head: { ref: 'toolkit-train/one', sha: head, repo: { full_name: 'example/repo' } },
+    body: `## Merge train\n\n| Member | Reviewed head | Tier | Bump | Review |\n|---|---|---|---|---|\n| #1 | \`${sha(1)}\` | NORMAL | patch | x |\n` });
+  const file = path.join(f.root, `facts-${Math.random().toString(16).slice(2)}.json`);
+  fs.writeFileSync(file, JSON.stringify({ default_branch: 'main', pulls, main_checks: running,
+    comments: Object.fromEntries(ready.map(number => [number, [{ body: `Toolkit-G2: PASS ${sha(number)} tier=NORMAL\n${G2_STAMP}`, author_association: 'OWNER', created_at: '2026-11-30T00:01:00Z' }]])),
+    checks: Object.fromEntries(ready.map(number => [sha(number), green])),
+    files: Object.fromEntries(ready.map(number => [number, [`f${number}.txt`]])) }));
+  return file;
+}
+const noTrain = (f, ready) => {
+  const file = liveWithTrain(f, sha(50), ready);
+  const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+  value.pulls = value.pulls.filter(pull => pull.number !== 50);
+  fs.writeFileSync(file, JSON.stringify(value));
+  return file;
+};
+const find = (f, live) => {
+  const out = path.join(f.root, `found-${Math.random().toString(16).slice(2)}.json`);
+  const result = train.run(['find', '--out', out, '--live', live], f.repo, f.opts);
+  return { result, manifest: result.written ? JSON.parse(fs.readFileSync(out, 'utf8')) : null };
+};
+
+test('M1 path 1: a lone joiner that conflicts closes the train at once; the manifest and body record it', t => {
+  const f = fixture(t);
+  const one = f.branch('pr-1', { 'b.txt': 'b\n' });
+  const clash = f.branch('pr-3', { 'b.txt': 'other\n' });
+  const first = built(f, [f.member(1, one)]);
+  assert.equal(first.result.ok, true, JSON.stringify(first.result));
+  // Before: the train takes joiners while main's checks run.
+  assert.equal(find(f, liveWithTrain(f, first.result.head, [2])).manifest.join.pr, 50);
+  const add = f.manifestFile({ join: { pr: 50, branch: 'toolkit-train/one', head: first.result.head }, members: [f.member(3, clash)] }, 'add.json');
+  const joined = train.run(['join', '--manifest', first.out, '--add', add, '--main', 'main'], f.repo, f.opts);
+  assert.equal(joined.ok, false);
+  // find on this computer: the next ready pull request stacks behind it, though GitHub's body is unchanged.
+  const after = find(f, liveWithTrain(f, first.result.head, [2]));
+  assert.equal(after.manifest.join, undefined, 'find routes the next ready pull request behind the train, not onto it');
+  assert.equal(after.manifest.onto.pr, 50);
+  assert.match(joined.next.join('\n'), /train toolkit-train\/one takes no more joiners: update the train pull request body from body now/);
+  // The manifest now lists the dropped joiner, so the body carries it for every other reader.
+  const manifest = JSON.parse(fs.readFileSync(first.out, 'utf8'));
+  assert.deepEqual(manifest.ejected.map(row => [row.pr, row.reason]), [[3, 'conflicts with the train']]);
+  assert.equal(failedBoarding(train.body(train.checkManifest(manifest))), true);
+  // The same drop again adds no second row.
+  train.run(['join', '--manifest', first.out, '--add', add, '--main', 'main'], f.repo, f.opts);
+  assert.equal(JSON.parse(fs.readFileSync(first.out, 'utf8')).ejected.length, 1);
+});
+
+test('M1 path 2: an eject after red CI closes the train at once, before its body is edited', t => {
+  const f = fixture(t);
+  const one = f.branch('pr-1', { 'b.txt': 'b\n' });
+  const two = f.branch('pr-2', { 'c.txt': 'c\n' });
+  const first = built(f, [f.member(1, one), f.member(2, two)]);
+  assert.equal(first.result.ok, true, JSON.stringify(first.result));
+  assert.equal(find(f, liveWithTrain(f, first.result.head, [4])).manifest.join.pr, 50);
+  const out = train.run(['eject', '--manifest', first.out, '--branch', 'toolkit-train/one', '--pr', '2', '--reason', 'red CI', '--main', 'main'], f.repo, f.opts);
+  assert.equal(out.ok, true, JSON.stringify(out));
+  const after = find(f, liveWithTrain(f, out.head, [4]));
+  assert.equal(after.manifest.join, undefined, 'find routes the next ready pull request behind the train, not onto it');
+  assert.equal(after.manifest.onto.pr, 50);
+  assert.match(out.closed, /takes no more joiners from now on/);
+  // Once that train is gone, a later train on the same branch name starts open.
+  find(f, noTrain(f, [4]));
+  assert.equal(find(f, liveWithTrain(f, out.head, [4])).manifest.join.pr, 50);
+});

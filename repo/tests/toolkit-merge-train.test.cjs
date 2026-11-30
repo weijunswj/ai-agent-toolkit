@@ -420,7 +420,7 @@ test('the controller, the changelog guide and the repo map describe the train th
   for (const command of ['build', 'verify', 'body', 'land', 'eject']) assert.match(guide, new RegExp(`toolkit-merge-train\\.cjs ${command} --manifest`));
   assert.match(guide, /\*\*Eject after boarding:\*\* .*It never rewrites the branch/);
   assert.match(guide, /\*\*Batches:\*\* several merge-ready pull requests land as one merge train that bumps once/);
-  assert.match(guide, /With no train open while a lone landing is still in CI .*`find` writes nothing: the ready pull requests start the next train once it merges.*A train whose body records a failed boarding .* takes no more joiners and lands with the rest.*The rule lives in one place, `skills\/github-program-reconciler\/scripts\/landing-route\.cjs`\./);
+  assert.match(guide, /With no train open while a lone landing is still in CI .*`find` writes nothing: the ready pull requests start the next train once it merges.*A train whose boarding failed takes no more joiners and lands with the rest; .*`join` \(a dropped conflicting joiner\) and `eject` record the failure on this computer at once.*The rule lives in one place, `skills\/github-program-reconciler\/scripts\/landing-route\.cjs`\./);
   assert.match(guide, /`find --pr <n,n,\.\.\.>` judges only the named pull requests \(the owner-approved members\)/);
   // Stacking is the script's default, and land lists what is owed after the merge.
   assert.match(guide, /A build on main reads the open train pull requests first .* and refuses while one is open, .*`--separate "<reason>"` builds beside it on purpose/);

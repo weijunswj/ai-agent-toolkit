@@ -779,6 +779,11 @@
           "kind": "script",
           "path": "skills/github-program-reconciler/scripts/landing-route.cjs",
           "test": "repo/tests/toolkit-merge-train-route.test.cjs"
+        },
+        {
+          "kind": "script",
+          "path": "repo/scripts/toolkit-merge-train.cjs",
+          "test": "repo/tests/toolkit-merge-train-boarding.test.cjs"
         }
       ]
     },

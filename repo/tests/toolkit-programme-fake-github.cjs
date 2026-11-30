@@ -455,7 +455,9 @@ class FakeGitHub {
     // ago) and its checks (mainHead, mainContexts), and each
     // pull request's head and branch, base, draft flag, changed files, newest twenty comments and checks.
     if (/p\d+: pullRequest/.test(body.query) && body.query.includes('comments(last:20)')) {
-      const repository = { defaultBranchRef: { name: 'main', target: { oid: this.mainHead || 'f'.repeat(40), committedDate: this.mainCommittedAt || '2026-01-01T00:00:00Z', statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: this.mainContexts || [] } } } } };
+      const repository = { defaultBranchRef: { name: 'main', target: { oid: this.mainHead || 'f'.repeat(40), committedDate: this.mainCommittedAt || '2026-01-01T00:00:00Z', statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: this.mainContexts || [] } } } },
+        // The repository's risk-tier list at its default branch (riskTiersText), if a test sets one.
+        riskTiers: typeof this.riskTiersText === 'string' ? { text: this.riskTiersText } : null };
       for (const match of body.query.matchAll(/p(\d+): pullRequest/g)) {
         const pr = this.prs.get(Number(match[1]));
         repository[`p${match[1]}`] = pr ? { number: pr.number, isDraft: pr.isDraft, headRefOid: pr.head, headRefName: pr.branch || '', baseRefName: pr.base || 'main',
