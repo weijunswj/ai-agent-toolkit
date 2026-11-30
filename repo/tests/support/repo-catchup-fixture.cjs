@@ -155,11 +155,12 @@ function checkCalls(calls) {
     assert.ok(catchup.ALLOWED_VERBS.includes(verb), `allowed verb: ${args.join(' ')}`);
     assert.doesNotMatch(args.join(' '), /(^| )(reset|checkout|switch|stash|rebase|pull|push|update-ref|branch|clean|fetch)( |$)|--force|(^| )-f( |$)/, args.join(' '));
     if (verb === 'merge') {
-      // The only write: a fast-forward with hooks off that never enters a submodule.
+      // The only write: a fast-forward with hooks off that never enters a submodule or overwrites an
+      // ignored file.
       assert.match(args[1], /^core\.hooksPath=.+toolkit-catchup-hooks-/);
-      assert.deepEqual(args.slice(2, 8), ['-c', 'submodule.recurse=false', 'merge', '--ff-only', '--no-stat', '--quiet'], args.join(' '));
-      assert.equal(args.length, 9);
-      assert.match(args[8], /^[0-9a-f]{40}$/);
+      assert.deepEqual(args.slice(2, 9), ['-c', 'submodule.recurse=false', 'merge', '--ff-only', '--no-overwrite-ignore', '--no-stat', '--quiet'], args.join(' '));
+      assert.equal(args.length, 10);
+      assert.match(args[9], /^[0-9a-f]{40}$/);
     }
     assert.equal(TIMEOUTS.get(args), verb === 'merge' ? undefined : 5000, `timeout: ${args.join(' ')}`);
     if (verb === 'config') assert.ok(['--get', '--get-regexp'].includes(args[1]), `config only reads: ${args.join(' ')}`);

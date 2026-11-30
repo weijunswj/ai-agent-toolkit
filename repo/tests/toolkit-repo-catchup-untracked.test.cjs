@@ -268,3 +268,51 @@ test('35: a move that removes a filter attribute (Git LFS) is not made either', 
   assert.equal(head(f.clone), before);
   assert.match(line, /was not moved: files the move changes use a filter such as Git LFS\. With the user's yes, the agent pulls it by hand\.$/);
 });
+
+test('36: an ignored file at a path the move adds keeps the checkout and its bytes; ignored files beside the move do not', t => {
+  // git's fast-forward replaces an ignored file when the incoming commit starts tracking its path.
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.clone, '.git', 'info', 'exclude'), '*.log\nbuild/\nout/\n');
+  for (const { label, ignored, adds, moves } of [
+    { label: 'an ignored file the move starts tracking', ignored: { 'secret.log': 'local secret\n' }, adds: ['secret.log'], moves: false },
+    { label: 'a file in an ignored folder the move starts tracking', ignored: { 'build/a.txt': 'local build\n', 'build/b.txt': 'other\n' }, adds: ['build/a.txt'], moves: false },
+    { label: 'an ignored folder the move writes into, holding only other files', ignored: { 'out/a.txt': 'local out\n' }, adds: ['out/b.txt'], moves: true },
+    { label: 'an ignored file beside the move', ignored: { 'notes.log': 'mine\n' }, adds: ['other.txt'], moves: true },
+  ]) {
+    const before = head(f.clone);
+    writeFiles(f.clone, ignored);
+    const target = f.behind(1, adds);
+    const { line } = run(f);
+    if (moves) {
+      assert.match(line, MOVED, label);
+      assert.equal(head(f.clone), target, label);
+    } else {
+      assert.equal(NOT_MOVED.exec(line)[2], 'uncommitted changes', label);
+      assert.equal(head(f.clone), before, label);
+    }
+    assert.deepEqual(bytesOf(f.clone, ignored), ignored, `${label}: the ignored files keep their bytes`);
+    for (const file of Object.keys(ignored)) fs.rmSync(path.join(f.clone, file));
+  }
+});
+
+test('37: should the check miss an ignored file in the way, git itself refuses to overwrite it', t => {
+  const f = fixture(t);
+  fs.writeFileSync(path.join(f.clone, '.git', 'info', 'exclude'), '*.log\n');
+  fs.writeFileSync(path.join(f.clone, 'secret.log'), 'local secret\n');
+  const before = head(f.clone);
+  f.behind(1, ['secret.log']);
+  // The status reads lose their ignored entries, as if the clash check had missed the file.
+  const spy = recorder();
+  const blind = (args, options) => {
+    const result = spy.runGit(args, options);
+    if (verbOf(args) !== 'status' || result.status !== 0) return result;
+    const kept = result.stdout.toString('utf8').split('\0').filter(entry => entry && !entry.startsWith('!! '));
+    return { ...result, stdout: Buffer.from(kept.length ? `${kept.join('\0')}\0` : '') };
+  };
+  const line = catchup.catchUp(f.read(), { runGit: blind, controlRoot: f.control, environment: { ...process.env } });
+  record(spy.calls);
+  assert.ok(spy.calls.some(args => verbOf(args) === 'merge'), 'the move ran');
+  assert.deepEqual(NOT_MOVED.exec(line).slice(1), ['1', 'git was busy or the move failed']);
+  assert.equal(head(f.clone), before);
+  assert.equal(fs.readFileSync(path.join(f.clone, 'secret.log'), 'utf8'), 'local secret\n');
+});
