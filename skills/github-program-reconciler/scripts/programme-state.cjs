@@ -6766,16 +6766,17 @@ class Reconciler {
       named.add(outcome.issue);
       findings.push({ code: 'MERGE_WAIT_IDLE', issue: outcome.issue, detail: `waits on #${task}, whose PR #${own !== wait.number ? `${own} rides train #${wait.number}, which` : wait.number} is ready and waits only for the owner's merge card (${wait.reasons[0]}), and has no live gate: start its gate now, stacked on ${wait.branch ? `branch ${wait.branch}` : `#${wait.number}'s branch`} (its PR targets that branch and is retargeted to main once #${wait.number} lands)` });
     }
-    // Lanes in use (INT-TK421-1405: gate sessions and reviewers count): each task's recorded gate sessions
-    // still at work (no close recorded, not due to close), so a builder and its reviewer on one task are
-    // two; a live gate with no session recorded counts one. A codex-exec run counts only while it is the
-    // live assignment (it records no close).
+    // Lanes in use (INT-TK421-1405, -1452): each task's recorded gate sessions still at work (no close
+    // recorded, not due to close), each its own lane, except that a G1 builder and the G2 reviewer started
+    // with it (parked until READY) on one task are one lane; a live gate with no session recorded counts
+    // one. A codex-exec run counts only while it is the live assignment (it records no close).
     const lanesOf = doc => {
       if (!doc) return 0;
       const due = new Set(closeDueOf(doc).map(item => item.entry.assignment));
       const working = (Array.isArray(doc.private?.gate_sessions) ? doc.private.gate_sessions : []).filter(entry => !entry.closed_at && !due.has(entry.assignment)
-        && (entry.host !== 'codex-exec' || doc.gate?.assignment?.id === entry.assignment)).length;
-      return Math.max(working, LIVE_GATE_STATES.includes(doc.gate?.state) ? 1 : 0);
+        && (entry.host !== 'codex-exec' || doc.gate?.assignment?.id === entry.assignment));
+      const pairs = Math.min(working.filter(entry => entry.role === 'G1').length, working.filter(entry => entry.role === 'G2').length);
+      return Math.max(working.length - pairs, LIVE_GATE_STATES.includes(doc.gate?.state) ? 1 : 0);
     };
     const gates = parent.outcomes.reduce((sum, outcome) => sum + lanesOf(docs.get(outcome.issue)), 0);
     if (gates >= lanes) return;
@@ -6786,7 +6787,7 @@ class Reconciler {
     const next = queueOrder(queuedOutcomes(parent, docs)).rows.find(outcome => !named.has(outcome.issue) && open(outcome) && !live(outcome) && !blocked(outcome));
     if (!next) return;
     const prs = waits.map(entry => `#${entry.number}`).join(', ');
-    findings.push({ code: 'MERGE_WAIT_IDLE', issue: next.issue, detail: `${lanes - gates} of ${lanes} lanes free (${gates} live gate session${gates === 1 ? '' : 's'}) while ${prs} wait${waits.length === 1 ? 's' : ''} only for the owner's merge card: start #${next.issue}, the next unblocked queued task, in a free lane; a pending owner merge holds nothing` });
+    findings.push({ code: 'MERGE_WAIT_IDLE', issue: next.issue, detail: `${lanes - gates} of ${lanes} lanes free (${gates} lane${gates === 1 ? '' : 's'} in use) while ${prs} wait${waits.length === 1 ? 's' : ''} only for the owner's merge card: start #${next.issue}, the next unblocked queued task, in a free lane; a pending owner merge holds nothing` });
   }
 
   // CLOSE_DUE, one per finished gate assignment whose host session is still open (closeDueOf), on
