@@ -1130,6 +1130,10 @@ function validateChild(doc) {
     if (isObject(doc.private) && doc.private.agent_uat !== undefined) validateAgentUat(errors, doc.private.agent_uat);
     if (isObject(doc.private) && doc.private.gate_sessions !== undefined) validateGateSessions(errors, doc.private.gate_sessions);
     if (isObject(doc.private) && doc.private.rows !== undefined) errors.push(...rowsReader().rowsProblems(doc.private.rows, { secret: secretShaped }).map(problem => `private.rows ${problem}`));
+    if (isObject(doc.private) && doc.private.started_at !== undefined) {
+      check(errors, typeof doc.private.started_at === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(doc.private.started_at) && Number.isFinite(Date.parse(doc.private.started_at)),
+        'private.started_at must be a UTC date and time');
+    }
     check(errors, doc.journals_seen === undefined || (isObject(doc.journals_seen)
       && Object.entries(doc.journals_seen).every(([name, blob]) => JOURNAL_FILE.test(name) && isSha(blob))), 'journals_seen must map journal file names to blob SHAs');
   }
@@ -1156,13 +1160,15 @@ function validateDoneWhen(errors, count) {
 }
 
 // The task's rows set on its document (programme.cjs rows): refused when the rows are not sound or
-// the change drops an id or has no newer record (rowsChangeProblems). The cache of facts is kept.
+// the change drops an id or has no newer record (rowsChangeProblems). The cache of facts is kept. A task
+// already started keeps its started mark (noteStarted), so ticks the rows replace never make it QUEUED.
 function setRows(doc, rows) {
   const previous = doc.private?.rows || null;
   const next = { ...rows, ...(previous?.facts ? { facts: previous.facts } : {}) };
   const problems = [...rowsReader().rowsProblems(next, { secret: secretShaped }), ...rowsReader().rowsChangeProblems(previous, next)];
   if (problems.length) throw new ProgrammeError('ROWS_REFUSED', `The rows were not set: ${problems.join('; ')}. Nothing was written.`);
-  return { ...doc, private: { ...doc.private, rows: next } };
+  const started = noteStarted(doc, rows.set_at);
+  return { ...started, private: { ...started.private, rows: next } };
 }
 
 // The ROWS block of a task page with rows set, or null, drawn from the states the sweep last saved
@@ -2116,6 +2122,10 @@ function applyPatch(kind, doc, patch, { writer = null, parentDoc = null } = {}) 
   }
   if (kind === 'parent') refuseNewLegacy(doc, next);
   if (kind === 'child') guardAgentUat(doc, next, isDecisionHolder(parentDoc, writer));
+  // The started mark is the sweep's and the rows command's, and is never cleared (noteStarted).
+  if (kind === 'child' && next.private?.started_at !== doc.private?.started_at) {
+    throw new ProgrammeError('PATCH_REFUSED', 'private.started_at cannot be patched: the sweep sets it the first time the task reads started, and it is never cleared.');
+  }
   return next;
 }
 
@@ -2382,12 +2392,22 @@ function graphClass(outcome, child) {
 // assigned or returned, a gate session was recorded, its tracked task PR is open or draft, or a DONE
 // WHEN row is ticked. Read from stored state alone. A merged PR alone does not count: a task's PR
 // history still holds PRs that only mention it, so a never-started task can list merged ones; a PR
-// that delivers a row starts the task once the row is ticked.
+// that delivers a row starts the task once the row is ticked. Once started, the task keeps its started
+// mark (private.started_at, noteStarted), so a later lower count, a rows set or a closed PR never
+// makes it read not started again.
 function taskStarted(child) {
   if (!child) return false;
+  if (child.private?.started_at) return true;
   if (child.lifecycle !== 'PLANNED' || child.gate?.role || child.gate?.returns?.length || child.private?.gate_sessions?.length) return true;
   if (['OPEN', 'DRAFT'].includes(child.pr?.state)) return true;
   return (child.private?.done_when?.ticked || 0) > 0;
+}
+
+// Marks a started task as started for good (INT-TK421-1421): the first time taskStarted reads true, the
+// time goes into private.started_at, which no later pass, rows set or shape clears.
+function noteStarted(child, at) {
+  if (!child || child.private?.started_at || !taskStarted(child)) return child;
+  return { ...child, private: { ...child.private, started_at: new Date(Date.parse(at)).toISOString() } };
 }
 
 function isFinished(outcome, child) {
@@ -6757,7 +6777,7 @@ class Reconciler {
       if (!rows || !seen?.complete || !Array.isArray(seen.prs) || !Array.isArray(said) || said.some(comment => !comment.author_association)) continue;
       const prs = seen.prs.map(pr => ({ ...pr, body: this.prBody(pr) }));
       if (prs.some(pr => pr.body === null)) continue;
-      ready.set(outcome.issue, { rows, comments: said, prs: prs.map(pr => ({ ...pr, claim: prClaims(pr.body, { parent: parent.parent_issue }).claims.get(outcome.issue) || null })) });
+      ready.set(outcome.issue, { rows, comments: said, prs: prs.map(pr => ({ ...pr, claim: prClaims(pr.body, { parent: parent.parent_issue, repository: this.binding.repository }).claims.get(outcome.issue) || null })) });
     }
     const merged = [...new Set([...ready.values()].flatMap(task => task.prs.filter(pr => pr.state === 'MERGED' && pr.claim && !pr.claim.none).map(pr => pr.number)))];
     let verdicts = new Map();
@@ -7089,9 +7109,9 @@ class Reconciler {
     if (states && child.private?.rows) child.private = { ...child.private, rows: { ...child.private.rows, facts: { ...child.private.rows.facts, states } } };
     child = noteDoneWhen(child, issue);
     const journals = observed.journals?.get(outcome.issue) || null;
-    if (!journals) return { doc: child, checks, journals, findings: [], holds: [] };
+    if (!journals) return { doc: noteStarted(child, this.now()), checks, journals, findings: [], holds: [] };
     const folded = foldJournals(child, journals);
-    return { doc: folded.doc, checks, journals, findings: folded.findings, holds: folded.holds };
+    return { doc: noteStarted(folded.doc, this.now()), checks, journals, findings: folded.findings, holds: folded.holds };
   }
 
   diffChild(outcome, existing, desired, checks, observed, findings, effects, journals = null) {
@@ -8357,7 +8377,7 @@ class Reconciler {
         // completion time taken from the issue and the journals read in this pass belong to it: the
         // gate is re-folded from those journals on the document read at apply time, so an
         // assignment issued since planning is never overwritten.
-        const fields = effect.kind === 'create_state' ? ['pr', ...(effect.record ? ['candidate'] : []), ...(desired.private?.pr_heads || desired.private?.done_when ? ['private'] : []), ...(desired.prs ? ['prs'] : []), ...(desired.added_by_sweep ? ['added_by_sweep'] : []), ...(!this.refreshFacts && desired.completed_at ? ['completed_at'] : [])] : effect.fields.filter(key => !effect.journals || !FOLD_FIELDS.includes(key));
+        const fields = effect.kind === 'create_state' ? ['pr', ...(effect.record ? ['candidate'] : []), ...(desired.private?.pr_heads || desired.private?.done_when || desired.private?.started_at ? ['private'] : []), ...(desired.prs ? ['prs'] : []), ...(desired.added_by_sweep ? ['added_by_sweep'] : []), ...(!this.refreshFacts && desired.completed_at ? ['completed_at'] : [])] : effect.fields.filter(key => !effect.journals || !FOLD_FIELDS.includes(key));
         const result = mutateDoc('child', effect.target.issue, {
           create: () => newChild({ repository: this.binding.repository, outcome: outcomes.get(effect.target.issue) }),
           onConflict: checkFreshState,
@@ -8367,11 +8387,12 @@ class Reconciler {
             const copy = plan.effects.find(entry => entry.kind === 'copy_child_lifecycle' && entry.target.issue === effect.target.issue);
             if (copy) doc = copyLifecycle(doc, copy);
             for (const key of fields) {
-              // Of `private`, the sweep writes only the PR heads, the DONE WHEN count and the rows' states
-              // (only onto the rows it read: a set since planning keeps its own); the rest stays as the
-              // controller left it.
+              // Of `private`, the sweep writes only the PR heads, the DONE WHEN count, the rows' states
+              // (only onto the rows it read: a set since planning keeps its own) and the started mark (only
+              // when the document has none); the rest stays as the controller left it.
               if (key === 'private') {
                 if (desired.private?.pr_heads) doc.private = { ...doc.private, pr_heads: clone(desired.private.pr_heads) };
+                if (desired.private?.started_at && !doc.private?.started_at) doc.private = { ...doc.private, started_at: desired.private.started_at };
                 const states = desired.private?.rows?.facts?.states;
                 if (states && doc.private?.rows && doc.private.rows.record === desired.private.rows.record) {
                   doc.private = { ...doc.private, rows: { ...doc.private.rows, facts: { ...doc.private.rows.facts, states: clone(states) } } };

@@ -29,7 +29,7 @@ const ITEMS = [
   { id: 5, slice: 'UAT', text: 'The agent sets and reads real rows' },
 ];
 
-function fixture({ lifecycle = 'ACTIVE' } = {}) {
+function fixture({ lifecycle = 'ACTIVE', page = PAGE, withRows = true } = {}) {
   const repository = 'acme/app';
   const github = new FakeGitHub({ repository, store: 'acme/state-store' });
   const binding = state.validateBinding({
@@ -38,7 +38,7 @@ function fixture({ lifecycle = 'ACTIVE' } = {}) {
   });
   const catalogue = [{ issue: 30, class: 'COMMITTED', parent: 421, order: 1 }];
   github.addIssue(421, { body: '## CURRENT\n' });
-  github.addIssue(30, { parent: 421, body: PAGE });
+  github.addIssue(30, { parent: 421, body: page });
   const store = new state.StateStore({ transport: github, store: binding.store, now: () => new Date(github.clock).toISOString(), toolkitVersion: '3.9.0' });
   store.write('parent', 421, state.claimDocument(state.newParent({ repository, parentIssue: 421, outcomes: catalogue }), controller, {}), { sha: null, previous: null });
   store.write('child', 30, { ...state.newChild({ repository, outcome: catalogue[0] }), lifecycle }, { sha: null, previous: null });
@@ -56,15 +56,19 @@ function fixture({ lifecycle = 'ACTIVE' } = {}) {
   fx.pass = () => new state.Reconciler({ store, reader: new state.ProgrammeGraphReader({ transport: github, repository }), mutator: new state.GitHubMutator({ transport: github, repository }),
     binding, writer: state.refreshWriter(store.read('parent', 421).doc), toolkitVersion: '3.9.0', refreshFacts: true, now: () => new Date(github.clock).toISOString() }).run({ apply: true });
   // Rows set as the controller sets them: a confirmed scope, a record, then the rows command.
-  github.addComment(30, { body: 'SCOPE-CONFIRMED\n---\nINT-TK421-100: the owner confirmed the scope.' });
-  const record = github.addComment(30, { body: 'Task 30 rows\n---\nINT-TK421-101: rows set.' });
-  const file = path.join(tmp(), 'rows.json');
-  fs.writeFileSync(file, JSON.stringify({ items: ITEMS }));
-  fx.run(['rows', '--issue', '30', '--file', file, '--record', String(record), '--session', controller.session, '--controller']);
+  fx.setRows = (items = ITEMS, mode = ['--session', controller.session, '--controller']) => {
+    if (!fx.scoped) github.addComment(30, { body: 'SCOPE-CONFIRMED\n---\nINT-TK421-100: the owner confirmed the scope.' });
+    fx.scoped = true;
+    const record = github.addComment(30, { body: 'Task 30 rows\n---\nINT-TK421-101: rows set.' });
+    const file = path.join(tmp(), 'rows.json');
+    fs.writeFileSync(file, JSON.stringify({ items }));
+    return fx.run(['rows', '--issue', '30', '--file', file, '--record', String(record), ...mode]);
+  };
+  if (withRows) fx.setRows();
   // A PR that names the task and claims rows; merged ones merge an hour apart, in order.
   let hour = 0;
-  fx.pr = (number, rows, { merged = true, state: prState = merged ? 'MERGED' : 'OPEN', extra = '' } = {}) => github.addPr(number, { head: sha(number), merged,
-    state: prState, mergedAt: merged ? new Date(Date.parse('2026-12-02T00:00:00Z') + (hour += 1) * 3600000).toISOString() : null, body: `${extra}Refs #30\n\nRows: ${rows}` });
+  fx.pr = (number, rows, { merged = true, state: prState = merged ? 'MERGED' : 'OPEN', extra = '', refs = 'Refs #30' } = {}) => github.addPr(number, { head: sha(number), merged,
+    state: prState, mergedAt: merged ? new Date(Date.parse('2026-12-02T00:00:00Z') + (hour += 1) * 3600000).toISOString() : null, body: `${extra}${refs}\n\nRows: ${rows}` });
   fx.verdict = (number, rows, verdict = 'PASS', { association = 'OWNER', carry = '' } = {}) => github.addComment(number, { association,
     body: `Toolkit-G2: ${verdict} ${sha(number)} tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/REVIEWER${carry}\nRows: ${rows}` });
   return fx;
@@ -186,4 +190,67 @@ test('a planned task with a done row reads started, never QUEUED', () => {
   const outcome = fx.store.read('parent', 421).doc.outcomes[0];
   assert.equal(state.taskStarted(outcome, fx.child()), true);
   assert.notEqual(state.statusCell(outcome, fx.child()), 'QUEUED');
+});
+
+test('R2-M2 red-first: a PR naming its task as this repository\'s owner/repo#n ticks its rows like #n', () => {
+  const fx = fixture();
+  fx.pr(50, '2', { refs: 'Refs acme/app#30' });
+  fx.verdict(50, '2');
+  fx.pr(51, '3', { refs: 'Refs other/repo#30' });
+  fx.verdict(51, '3');
+  fx.pass();
+  assert.equal(fx.states()[2], 'done', 'this repository\'s owner/repo#30 claims row 2');
+  assert.equal(fx.states()[3], 'not started', 'another repository\'s #30 is not this task');
+});
+
+// A planned task started only by ticked DONE WHEN boxes (no gate, no PR): the shape the rows replace.
+const TICKED = PAGE.replace('- [ ] One\n- [ ] Two\n', '- [x] One\n- [x] Two\n- [ ] Three\n');
+
+test('R2-M3 red-first: a planned task started by ticks keeps NOW once rows are set and later passes count 0', () => {
+  const fx = fixture({ lifecycle: 'PLANNED', page: TICKED, withRows: false });
+  fx.pass();
+  const outcome = () => fx.store.read('parent', 421).doc.outcomes[0];
+  assert.equal(state.statusCell(outcome(), fx.child()), 'NOW · BLOCKED', 'started by its ticks');
+  const startedAt = fx.child().private.started_at;
+  assert.match(startedAt, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/, 'the pass marks it started');
+  const dry = fx.setRows(ITEMS.slice(0, 3), ['--dry-run']);
+  assert.deepEqual(dry.unticks, ['- [x] One', '- [x] Two'], 'the dry run names the ticked lines that will read not done');
+  assert.match(dry.next_action, /2 ticked line\(s\) will read not done.*Rows #30: <ids>/);
+  fx.setRows(ITEMS.slice(0, 3));
+  fx.pass(); fx.pass();
+  assert.deepEqual(fx.child().private.done_when, { ticked: 0, total: 3 }, 'rows tick only from facts');
+  assert.equal(fx.child().private.started_at, startedAt, 'the mark is kept');
+  assert.equal(state.statusCell(outcome(), fx.child()), 'NOW · BLOCKED', 'a started task never goes back to QUEUED (INT-TK421-1421)');
+});
+
+test('R2-M3: rows set before any pass on this build mark the task started from its stored count', () => {
+  const fx = fixture({ lifecycle: 'PLANNED', page: TICKED, withRows: false });
+  fx.edit(doc => ({ ...doc, private: { ...doc.private, done_when: { ticked: 2, total: 3 } } }));
+  fx.setRows(ITEMS.slice(0, 3));
+  assert.ok(fx.child().private.started_at, 'the rows command keeps the start');
+  fx.pass();
+  assert.equal(state.statusCell(fx.store.read('parent', 421).doc.outcomes[0], fx.child()), 'NOW · BLOCKED');
+});
+
+test('the started mark is never patched away, and a never-started task gets none', () => {
+  const fx = fixture({ lifecycle: 'PLANNED', withRows: false });
+  fx.pass();
+  assert.equal(fx.child().private?.started_at, undefined, 'nothing started: no mark');
+  assert.equal(state.statusCell(fx.store.read('parent', 421).doc.outcomes[0], fx.child()), 'QUEUED');
+  const started = { ...fx.child(), private: { ...fx.child().private, started_at: '2026-12-01T00:00:00.000Z' } };
+  assert.throws(() => state.applyPatch('child', started, { private: { started_at: null } }), error => error.code === 'PATCH_REFUSED');
+  assert.throws(() => state.applyPatch('child', fx.child(), { private: { started_at: '2026-12-01T00:00:00.000Z' } }), error => error.code === 'PATCH_REFUSED');
+  assert.deepEqual(state.validateChild({ ...started, private: { started_at: 'yesterday' } }).filter(error => /started_at/.test(error)), ['private.started_at must be a UTC date and time']);
+});
+
+test('R2-L6: the newest trusted verdict counts at any head, and an edited verdict counts from its edit', () => {
+  const { newestVerdict } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-rows.cjs'));
+  const verdict = (word, head, rows, created, updated) => ({ author_association: 'OWNER', created_at: created, updated_at: updated || created,
+    body: `Toolkit-G2: ${word} ${sha(head)} tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/REVIEWER\nRows: ${rows}` });
+  const pass = verdict('PASS', 50, '2', '2026-12-02T01:00:00Z');
+  const fail = verdict('FAIL', 49, '2', '2026-12-01T01:00:00Z');
+  assert.deepEqual(newestVerdict([fail, pass]).rows.items.map(item => item.id), [2], 'a PASS at an earlier head than the merged one still counts');
+  assert.equal(newestVerdict([fail, pass]).verdict, 'PASS');
+  const edited = { ...fail, updated_at: '2026-12-03T01:00:00Z' };
+  assert.equal(newestVerdict([edited, pass]).verdict, 'FAIL', 'an older verdict edited later is the newest');
 });
