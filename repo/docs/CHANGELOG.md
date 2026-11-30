@@ -1,5 +1,11 @@
 # Toolkit Changelog
 
+## 3.221.1
+
+### Fixed
+
+- The controller's turn-end owed check no longer asks again and again for a session the desktop app will not archive. When the app refuses an archive and quotes the input it wanted (it adds its own `session` label), the step now says to call once more with exactly that input. A finished side session refused twice leaves the side list and is listed once, as an archive refused by the app, so the controller gives the owner the chat's name and link to archive it by hand; it is never asked for again in that chat, not even by the daily stop. A gate session due to close that the app refuses is handed to the owner the same way, and its finding is acknowledged.
+
 ## 3.221.0
 
 ### Changed
