@@ -1190,3 +1190,71 @@ test('1.4 and 1.5: attention writes every owner step with the version it needs, 
   const unread = cache.readCache('acme/app', { attentionDir: fx.attentionDir });
   assert.deepEqual([unread.owner_steps, unread.owner_steps_unknown, Array.isArray(unread.net)], [null, 'STATE_INVALID', true]);
 });
+test('1.10 owner steps: a held merge keeps merge: true on a decision; merge anywhere else, or any other value, refuses the list whole', () => {
+  const deps = { attentionDir: tmp() };
+  const merge = { issue: 1602, kind: 'decision', merge: true, pr: 1613, at_head: SHA_A, needs: null };
+  stepsCache(deps, { owner_steps: [merge, OWNER_STEP], owner_steps_unknown: null, owner_steps_as_of: '2026-11-29T00:00:00Z' });
+  assert.deepEqual(cache.readCache('acme/app', deps).owner_steps, [merge, OWNER_STEP]);
+  assert.deepEqual(cache.ownerStepsOf([{ ...merge, merge: undefined }]), [{ issue: 1602, kind: 'decision', pr: 1613, at_head: SHA_A, needs: null }], 'absent: a plain decision');
+  for (const [name, bad] of [['on a test', { ...OWNER_STEP, merge: true }], ['on a close OK', { ...merge, kind: 'close_ok' }], ['false', { ...merge, merge: false }], ['text', { ...merge, merge: 'true' }], ['number', { ...merge, merge: 1 }]]) {
+    assert.equal(cache.ownerStepsOf([bad, OWNER_STEP]), null, `refused whole: ${name}`);
+  }
+  const hostile = require('./support/hostile-inputs.cjs');
+  hostile.expectDefaultDeny(assert, value => cache.ownerStepsOf([{ ...merge, merge: value }]) !== null, hostile.shapes);
+  // Written by writeCache and patched by task, the field stays.
+  assert.equal(cache.writeCache('acme/app', { complete: true, net: [], ownerSteps: [merge] }, { ...deps, now: () => '2026-11-29T01:00:00Z' }), true);
+  assert.deepEqual(cache.readCache('acme/app', deps).owner_steps, [merge]);
+  assert.equal(cache.patchOwnerSteps('acme/app', 1602, [{ ...merge, at_head: SHA_A.replace(/^./, 'b') }], deps), true);
+  assert.equal(cache.readCache('acme/app', deps).owner_steps[0].merge, true);
+});
+
+// G2 delta L5: programme.cjs hands owner steps its carry reader, on attention and on every accepted
+// controller write. A held merge whose head moved past a clean main merge and a version-only bump after
+// its PASSED verdict is the merge OK owed; dropped, the hand-off would quietly bring back a plain decision.
+test('1.11 owner steps: attention and a controller write carry a passed review across the landing\'s main merge and bump', () => {
+  const catalogue = [{ issue: 1602, class: 'COMMITTED', parent: 421, order: 0 }];
+  const fx = fixture({ catalogue });
+  const hex = label => require('node:crypto').createHash('sha1').update(label).digest('hex');
+  const [REVIEWED, MAIN_TIP, MERGE, BUMP] = ['reviewed', 'main-tip', 'main-merge', 'bump'].map(hex);
+  const commit = (sha, ...parents) => ({ sha, parents: parents.map(parent => ({ sha: parent })) });
+  const change = patch => [{ filename: 'src/owner.js', status: 'modified', patch }];
+  const bump = [
+    { filename: 'repo/contracts/toolkit-local-bridge/version.json', status: 'modified', patch: '@@ -1,3 +1,3 @@\n {\n-  "version": "3.215.0"\n+  "version": "3.215.1"\n }' },
+    { filename: 'repo/docs/changelog.d/claude-owner-merge.md', status: 'removed', patch: '@@ -1 +0,0 @@\n-- A note.' },
+  ];
+  const routes = new Map([
+    [`compare/${REVIEWED}...${BUMP}`, { status: 'ahead', total_commits: 3, commits: [commit(MAIN_TIP, SHA_A), commit(MERGE, REVIEWED, MAIN_TIP), commit(BUMP, MERGE)] }],
+    [`compare/${MAIN_TIP}...main?per_page=1`, { status: 'identical' }],
+    [`compare/${MAIN_TIP}...${REVIEWED}`, { status: 'diverged', files: change('@@ -1,3 +1,3 @@\n a\n-const merge = false;\n+const merge = true;\n b') }],
+    [`compare/${REVIEWED}...${MAIN_TIP}`, { status: 'diverged', files: change('@@ -40,3 +40,3 @@\n x\n-const limit = 1;\n+const limit = 2;\n y') }],
+    [`compare/${MAIN_TIP}...${MERGE}`, { status: 'ahead', files: change('@@ -1,3 +1,3 @@\n a\n-const merge = false;\n+const merge = true;\n b') }],
+    [`compare/${REVIEWED}...${MERGE}`, { status: 'ahead', files: change('@@ -40,3 +40,3 @@\n x\n-const limit = 1;\n+const limit = 2;\n y') }],
+    [`commits/${BUMP}`, { sha: BUMP, files: bump }],
+  ]);
+  const carryReads = [];
+  fx.github.intercept((call, github) => {
+    const match = /^repos\/acme\/app\/?(.*)$/.exec(call.path);
+    if (call.method !== 'GET' || !match) return undefined;
+    // The repository read the privacy check also makes, with the default branch GitHub gives.
+    if (match[1] === '') { const answer = github.route('GET', call.path); return { ...answer, json: { ...answer.json, default_branch: 'main' } }; }
+    if (!routes.has(match[1])) return undefined;
+    carryReads.push(match[1]);
+    return { status: 200, json: routes.get(match[1]) };
+  });
+  const doc = { ...state.newChild({ repository: 'acme/app', outcome: catalogue[0] }), lifecycle: 'WAITING_OWNER' };
+  Object.assign(doc.pr, { number: 1625, state: 'OPEN', head: BUMP });
+  doc.review = { state: 'PASSED', verdicts: [{ reviewer: 'g2-1602', head: REVIEWED, verdict: 'PASSED' }] };
+  fx.store.write('child', 1602, doc, { sha: null, previous: null });
+  const steps = () => cache.readCache('acme/app', { attentionDir: fx.attentionDir }).owner_steps;
+  const held = { issue: 1602, kind: 'decision', merge: true, pr: 1625, at_head: BUMP, needs: null };
+  assert.equal(fx.run(['attention']).error, null);
+  assert.deepEqual(steps(), [held], 'attention: the merge OK owed, not a plain decision');
+  assert.ok(carryReads.includes(`commits/${BUMP}`), 'the bump was read through the carry reader');
+  // An accepted controller write on the task replaces its step through the same reader.
+  const patch = path.join(tmp(), 'patch.json');
+  fs.writeFileSync(patch, JSON.stringify({ blockers: [] }));
+  carryReads.length = 0;
+  assert.equal(fx.ctrl(['update', '--issue', '1602', '--patch', patch]).error, null);
+  assert.deepEqual(steps(), [held], 'a controller write keeps the merge OK owed');
+  assert.ok(carryReads.length > 0, 'the write read the carry again');
+});

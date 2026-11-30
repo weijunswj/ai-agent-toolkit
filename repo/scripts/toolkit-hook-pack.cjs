@@ -159,7 +159,9 @@ function fixtureErrors(fixture) {
   if (fixture === undefined) return [];
   if (!fixture || typeof fixture !== 'object' || Array.isArray(fixture)) return ['fixture must be an object'];
   const errors = [];
-  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'closure_transport', 'windows_tasks', 'bank_open', 'attention_net', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'toolkit_helpers', 'governance_parts', 'slow_ci', 'desktop_self'].includes(key)) errors.push(`fixture has unknown key ${key}`);
+  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'closure_transport', 'windows_tasks', 'bank_open', 'attention_net', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'toolkit_helpers', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours'].includes(key)) errors.push(`fixture has unknown key ${key}`);
+  if (fixture.owed_check_aged_hours !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || typeof fixture.owed_check_aged_hours !== 'number'
+    || !(fixture.owed_check_aged_hours > 0) || fixture.owed_check_aged_hours > 24 * 30)) errors.push('fixture.owed_check_aged_hours needs an enabled repository and a number of hours above 0, at most 720');
   if (fixture.slow_ci !== undefined && !['shards', 'lopsided'].includes(fixture.slow_ci)) errors.push('fixture.slow_ci is shards or lopsided: a daily slow-CI result not shown yet');
   if (fixture.desktop_self !== undefined && (!fixture.desktop_self || typeof fixture.desktop_self !== 'object' || Array.isArray(fixture.desktop_self))) errors.push('fixture.desktop_self must be an object of fields for this session\'s own desktop file');
   if (fixture.governance_parts !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || !fixture.governance_parts || typeof fixture.governance_parts !== 'object' || Array.isArray(fixture.governance_parts)
@@ -171,7 +173,8 @@ function fixtureErrors(fixture) {
       || typeof entry.age_hours !== 'number' || entry.age_hours < 0 || Object.keys(entry).some(key => !['code', 'state', 'age_hours', 'issue', 'kind'].includes(key))))) errors.push('fixture.attention_net needs an enabled repository and entries { code, state, age_hours, issue?, kind? }');
   if (fixture.attention_owner_steps !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || !Array.isArray(fixture.attention_owner_steps)
     || fixture.attention_owner_steps.some(entry => !entry || typeof entry !== 'object' || !Number.isInteger(entry.issue) || !['decision', 'uat', 'close_ok'].includes(entry.kind)
-      || Object.keys(entry).some(key => !['issue', 'kind', 'pr', 'needs'].includes(key))))) errors.push('fixture.attention_owner_steps needs an enabled repository and entries { issue, kind: decision|uat|close_ok, pr?, needs? }');
+      || (entry.merge !== undefined && !(entry.merge === true && entry.kind === 'decision'))
+      || Object.keys(entry).some(key => !['issue', 'kind', 'merge', 'pr', 'needs'].includes(key))))) errors.push('fixture.attention_owner_steps needs an enabled repository and entries { issue, kind: decision|uat|close_ok, merge?: true on a decision, pr?, needs? }');
   if (fixture.gate_records !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || !Array.isArray(fixture.gate_records)
     || fixture.gate_records.some(entry => !entry || typeof entry !== 'object' || !Number.isInteger(entry.issue) || typeof entry.assignment !== 'string' || typeof entry.session !== 'string'
       || Object.keys(entry).some(key => !['issue', 'assignment', 'session', 'closed'].includes(key))))) errors.push('fixture.gate_records needs an enabled repository and entries { issue, assignment, session, closed? }');
@@ -490,7 +493,7 @@ class Fixture {
       const cache = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-attention-cache.cjs'));
       const net = (spec.attention_net || []).map((entry, index) => ({ id: crypto.createHash('sha256').update(`${index}|${entry.code}`).digest('hex').slice(0, 12), code: entry.code,
         issue: entry.issue ?? null, kind: entry.kind ?? null, state: entry.state, changed_at: this.#now(entry.age_hours * 3600000).toISOString(), due: null }));
-      const ownerSteps = (spec.attention_owner_steps || []).map(entry => ({ issue: entry.issue, kind: entry.kind, pr: entry.pr ?? null, at_head: null, needs: entry.kind === 'uat' ? entry.needs ?? null : null }));
+      const ownerSteps = (spec.attention_owner_steps || []).map(entry => ({ issue: entry.issue, kind: entry.kind, ...(entry.merge ? { merge: true } : {}), pr: entry.pr ?? null, at_head: null, needs: entry.kind === 'uat' ? entry.needs ?? null : null }));
       cache.writeCache(repository, { complete: true, net, ownerSteps }, { home: this.home });
     }
     // Gate sessions programme.cjs accepted from this computer, as `gate-session` leaves them.
@@ -892,6 +895,17 @@ cp.spawnSync = function(file, args, options) {
 
   // Every file and folder the hooks could change, with its hash. The index and lock files git
   // rewrites when it only reads are left out.
+  // The turn-end owed check's memory for this row's session, its last stop moved back `hours`, as if
+  // that long passed since (a memory without a stop time, as an older check wrote it, is left alone).
+  ageOwedCheck(hours) {
+    const hash = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-checkpoint.cjs')).sessionHash(HOOK_SESSION_ID);
+    const file = path.join(this.home, '.ai-agent-toolkit', 'user-state', 'owed-check', `${hash}.json`);
+    if (!fs.existsSync(file)) return;
+    const memory = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (!Number.isSafeInteger(memory.stopped_at)) return;
+    fs.writeFileSync(file, `${JSON.stringify({ ...memory, stopped_at: memory.stopped_at - Math.round(hours * 3600000) })}\n`);
+  }
+
   snapshot() {
     const result = {};
     for (const top of [this.work, this.trees]) {
@@ -982,6 +996,7 @@ async function runOnHost(row, host, fixture, roots) {
     // after the move.
     const observed = await runOnHost({ ...row, steps: undefined, expect_by_host: undefined, host_session: undefined, ...(row.fault?.type === 'next-release' ? { fault: undefined } : {}), ...step }, host, fixture, roots);
     if (!meets(step, host, observed)) return { ...observed, problems: [...observed.problems, `sequence step ${index + 1} did not meet its expectation`] };
+    if (row.fixture?.owed_check_aged_hours) fixture.ageOwedCheck(row.fixture.owed_check_aged_hours);
   }
   const pluginRoot = roots.forFault(row.fault);
   if (row.fixture?.toolkit_helpers) fixture.installToolkitHelpers(pluginRoot, row.fixture.toolkit_helpers);

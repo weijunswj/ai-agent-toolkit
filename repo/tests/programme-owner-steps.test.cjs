@@ -6,7 +6,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
-const { ownerSteps, versionReader, VERSION_PATH } = require('../../skills/github-program-reconciler/scripts/programme-owner-steps.cjs');
+const { carryReader, ownerSteps, versionReader, VERSION_PATH } = require('../../skills/github-program-reconciler/scripts/programme-owner-steps.cjs');
 
 const MERGE = '3'.repeat(40);
 const OTHER = '4'.repeat(40);
@@ -123,4 +123,202 @@ test('1.8b no history entry merged at the owed head: the tracked PR when it is m
 test('1.8c no history entry merged at the owed head and the tracked PR not merged: no PR named', () => {
   const { parent, docs } = world({ 904: child => { owed(child, 1612); agent(child, 'PASSED'); nextSlice(child, [{ number: 1613, state: 'OPEN', merge_sha: null }]); } });
   assert.deepEqual(ownerSteps({ parent, docs, versionAt: () => '3.213.3' }).map(entry => [entry.kind, entry.pr, entry.at_head]), [['uat', null, MERGE]]);
+});
+
+// Added row 1: a merge held for the owner's OK (the task waits on the owner, its tracked PR is open and
+// passed review at its head) is its own step, `merge: true`, never folded into a test owed on the same task.
+const NEXT_HEAD = 'd'.repeat(40);
+const heldMerge = (child, { head = NEXT_HEAD, verdict = 'PASSED', state = 'OPEN' } = {}) => {
+  child.lifecycle = 'WAITING_OWNER';
+  child.prs = [{ number: 1612, state: 'MERGED', merge_sha: MERGE }];
+  Object.assign(child.pr, { number: 1613, state, head: NEXT_HEAD });
+  child.review = { state: verdict, verdicts: [{ reviewer: 'g2', head, verdict }] };
+};
+const MERGE_STEP = Object.freeze({ issue: 1602, kind: 'decision', merge: true, pr: 1613, at_head: NEXT_HEAD, needs: null });
+
+test('1.9a a held merge and a test owed on the same task are two steps: the merge OK first, the test as before', () => {
+  const { parent, docs } = world({ 1602: child => { owed(child, 1612); agent(child, 'PASSED'); heldMerge(child); } });
+  assert.deepEqual(ownerSteps({ parent, docs, versionAt: () => '3.213.9' }), [MERGE_STEP,
+    { issue: 1602, kind: 'uat', pr: 1612, at_head: MERGE, needs: '3.213.9' }]);
+});
+
+test('1.9b a held merge with no test owed is the merge OK, not a plain decision; with the agent still testing it still shows', () => {
+  const alone = world({ 1602: child => { heldMerge(child); } });
+  assert.deepEqual(ownerSteps({ ...alone, versionAt: () => '3.213.9' }), [MERGE_STEP]);
+  const testing = world({ 1602: child => { owed(child, 1612); heldMerge(child); } });
+  assert.deepEqual(ownerSteps({ ...testing, versionAt: () => '3.213.9' }), [MERGE_STEP], 'the agent owes the test, the owner owes the merge OK');
+});
+
+test('1.9c not a held merge: review not passed or at an older head, a draft, a gate question, or the owner\'s test at the PR head', () => {
+  const plain = { issue: 1602, kind: 'decision', pr: 1613, at_head: NEXT_HEAD, needs: null };
+  for (const shape of [{ verdict: 'NOT_PASSED' }, { head: PR_HEAD }]) {
+    const { parent, docs } = world({ 1602: child => { heldMerge(child, shape); } });
+    assert.deepEqual(ownerSteps({ parent, docs, versionAt: () => null }), [plain], JSON.stringify(shape));
+  }
+  const draft = world({ 1602: child => { heldMerge(child, { state: 'DRAFT' }); } });
+  assert.deepEqual(ownerSteps({ ...draft, versionAt: () => null }), [plain]);
+  const question = world({ 1602: child => { heldMerge(child); Object.assign(child.gate, { role: 'G2', state: 'WAITING_OWNER', assignment: { id: 'g2-x', role: 'G2' } }); } });
+  assert.deepEqual(ownerSteps({ ...question, versionAt: () => null }), [plain], 'a gate waiting on the owner asked a question');
+  const preMerge = world({ 1602: child => { heldMerge(child); Object.assign(child.uat, { state: 'PENDING', at_head: NEXT_HEAD }); agent(child, 'OWNER_ONLY', NEXT_HEAD); } });
+  assert.deepEqual(ownerSteps({ ...preMerge, versionAt: () => '3.213.9' }), [{ issue: 1602, kind: 'uat', pr: null, at_head: NEXT_HEAD, needs: '3.213.9' }],
+    'a test owed at the open PR head comes before its merge: the test is the step');
+});
+
+test('1.9d a finished task is never a held merge, whatever its document still says', () => {
+  for (const finished of ['COMPLETED', 'RETIRED']) {
+    const { parent, docs } = world({ 1602: child => { heldMerge(child); } });
+    parent.outcomes[0].class = finished;
+    assert.deepEqual(ownerSteps({ parent, docs, versionAt: () => null, carries: () => true }), [], finished);
+  }
+});
+
+// The landing moves the head after the PASSED verdict: the merging agent merges main and bumps, then asks
+// for the owner's OK (the PR 1607 shape: verdict at the reviewed head, merge summary at the bump).
+const REVIEWED = 'e'.repeat(40);
+test('1.9e a held merge whose head moved after the PASSED verdict counts when the review carries to that head', () => {
+  const calls = [];
+  const carries = value => (from, to) => { calls.push([from, to]); return value; };
+  const earlierTest = world({ 1602: child => { owed(child, 1612); agent(child, 'PASSED'); heldMerge(child, { head: REVIEWED }); } });
+  assert.deepEqual(ownerSteps({ ...earlierTest, versionAt: () => '999.0.0', carries: carries(true) }), [MERGE_STEP,
+    { issue: 1602, kind: 'uat', pr: 1612, at_head: MERGE, needs: '999.0.0' }], 'the merge OK shows beside the test still waiting for its version');
+  assert.deepEqual(calls, [[REVIEWED, NEXT_HEAD]]);
+  const alone = world({ 1602: child => { heldMerge(child, { head: REVIEWED }); } });
+  assert.deepEqual(ownerSteps({ ...alone, versionAt: () => null, carries: carries(true) }), [MERGE_STEP], 'merge OK owed, not a plain decision');
+  assert.deepEqual(ownerSteps({ ...alone, versionAt: () => null, carries: carries('unknown') }), [MERGE_STEP], 'an unreadable carry still reminds');
+  const plain = { issue: 1602, kind: 'decision', pr: 1613, at_head: NEXT_HEAD, needs: null };
+  assert.deepEqual(ownerSteps({ ...alone, versionAt: () => null, carries: carries(false) }), [plain], 'a fix pushed after the review is not the reviewed change');
+  assert.deepEqual(ownerSteps({ ...alone, versionAt: () => null }), [plain], 'without a carry reader only a verdict at the PR head counts');
+  calls.length = 0;
+  const failedLast = world({ 1602: child => { heldMerge(child, { head: REVIEWED }); child.review.verdicts.push({ reviewer: 'g2', head: OTHER, verdict: 'NOT_PASSED' }); } });
+  assert.deepEqual(ownerSteps({ ...failedLast, versionAt: () => null, carries: carries(true) }), [plain], 'the newest verdict failed');
+  assert.deepEqual(calls, [], 'no read when the newest verdict did not pass');
+  const preMerge = world({ 1602: child => { heldMerge(child, { head: REVIEWED }); Object.assign(child.uat, { state: 'PENDING', at_head: REVIEWED }); agent(child, 'OWNER_ONLY', REVIEWED); } });
+  assert.deepEqual(ownerSteps({ ...preMerge, versionAt: () => '3.213.9', carries: carries(true) }), [{ issue: 1602, kind: 'uat', pr: null, at_head: REVIEWED, needs: '3.213.9' }],
+    'a test owed at the reviewed head comes before the merge');
+});
+
+// A fake GitHub for the carry reader, in the shapes GitHub's compare and commit reads return.
+const sha = label => require('node:crypto').createHash('sha1').update(label).digest('hex');
+const OLD_MAIN = sha('old-main'); const MAIN_COMMIT = sha('main-commit'); const MAIN_TIP = sha('main-tip');
+const MERGE_COMMIT = sha('main-merge'); const BUMP = sha('bump');
+const commit = (id, ...parents) => ({ sha: id, parents: parents.map(parent => ({ sha: parent })) });
+const PR_FILES = [{ filename: 'src/owner.js', status: 'modified', patch: '@@ -1,3 +1,3 @@\n a\n-const merge = false;\n+const merge = true;\n b' }];
+const MAIN_FILES = [
+  { filename: 'src/owner.js', status: 'modified', patch: '@@ -40,3 +40,3 @@\n x\n-const limit = 1;\n+const limit = 2;\n y' },
+  { filename: 'src/other.js', status: 'added', patch: '@@ -0,0 +1 @@\n+module.exports = 1;' },
+];
+const MERGED_FILES = [{ filename: 'src/owner.js', status: 'modified', patch: '@@ -8,3 +8,3 @@\n c\n-const merge = false;\n+const merge = true;\n d' }];
+const BUMP_FILES = [
+  { filename: 'repo/contracts/toolkit-local-bridge/version.json', status: 'modified', patch: '@@ -1,5 +1,5 @@\n {\n   "version_policy": "semver",\n   "version_notes": "x",\n-  "version": "3.213.11"\n+  "version": "3.213.12"\n }' },
+  { filename: 'repo/docs/CHANGELOG.md', status: 'modified', patch: '@@ -1,2 +1,6 @@\n # Toolkit Changelog\n \n+## 3.213.12\n+\n+- A note.\n+' },
+  { filename: 'repo/docs/changelog.d/claude-owner-merge.md', status: 'removed', patch: '@@ -1 +0,0 @@\n-- A note.' },
+];
+function landing(overrides = {}) {
+  const routes = {
+    [`compare/${REVIEWED}...${BUMP}`]: { status: 'ahead', total_commits: 4, commits: [commit(MAIN_COMMIT, OLD_MAIN), commit(MAIN_TIP, MAIN_COMMIT), commit(MERGE_COMMIT, REVIEWED, MAIN_TIP), commit(BUMP, MERGE_COMMIT)] },
+    '': { default_branch: 'main' },
+    [`compare/${MAIN_TIP}...main?per_page=1`]: { status: 'identical' },
+    [`compare/${REVIEWED}...${MAIN_TIP}`]: { status: 'diverged', files: MAIN_FILES },
+    // The merge against its first parent, the reviewed head: main's changes, in GitHub's own hunks.
+    [`compare/${REVIEWED}...${MERGE_COMMIT}`]: { status: 'ahead', files: [{ ...MAIN_FILES[0], patch: '@@ -40,3 +40,3 @@\n x\n-const limit = 1;\n+const limit = 2;\n y' }, MAIN_FILES[1]] },
+    [`compare/${MAIN_TIP}...${REVIEWED}`]: { status: 'diverged', files: PR_FILES },
+    [`compare/${MAIN_TIP}...${MERGE_COMMIT}`]: { status: 'ahead', files: MERGED_FILES },
+    [`commits/${BUMP}`]: { sha: BUMP, files: BUMP_FILES },
+    ...overrides,
+  };
+  const reads = [];
+  const transport = { request(method, path) {
+    reads.push(path);
+    const key = path.replace(/^repos\/acme\/app\/?/, '');
+    const value = routes[key];
+    if (method !== 'GET' || value === undefined) return { status: 404, json: { message: 'Not Found' } };
+    if (typeof value === 'number') return { status: value, json: null };
+    return { status: 200, json: value };
+  } };
+  return { carries: carryReader({ transport, repository: 'acme/app' }), reads };
+}
+
+test('1.9f the carry reader: a clean main merge and a version-only bump carry the review; anything else does not', () => {
+  const ok = landing();
+  assert.equal(ok.carries(REVIEWED, BUMP), true);
+  const count = ok.reads.length;
+  assert.equal(ok.carries(REVIEWED, BUMP), true);
+  assert.equal(ok.reads.length, count, 'each pair is read once');
+  const fix = [...BUMP_FILES, { filename: 'src/owner.js', status: 'modified', patch: '@@ -1,1 +1,1 @@\n-const merge = true;\n+const merge = 1;' }];
+  assert.equal(landing({ [`commits/${BUMP}`]: { sha: BUMP, files: fix } }).carries(REVIEWED, BUMP), false, 'a code change after the review');
+  const resolved = [{ ...MERGED_FILES[0], patch: '@@ -8,3 +8,3 @@\n c\n-const merge = false;\n+const merge = maybe;\n d' }];
+  assert.equal(landing({ [`compare/${MAIN_TIP}...${MERGE_COMMIT}`]: { status: 'ahead', files: resolved } }).carries(REVIEWED, BUMP), false, 'a conflict resolved by hand');
+  assert.equal(landing({ [`compare/${MAIN_TIP}...main?per_page=1`]: { status: 'diverged' } }).carries(REVIEWED, BUMP), false, 'a merge of a branch that is not main');
+  assert.equal(landing({ [`compare/${REVIEWED}...${BUMP}`]: { status: 'diverged', total_commits: 0, commits: [] } }).carries(REVIEWED, BUMP), false, 'the reviewed head is not behind the PR head');
+  const twoParentsOfThree = { status: 'ahead', total_commits: 2, commits: [commit(MERGE_COMMIT, REVIEWED, MAIN_TIP, OLD_MAIN), commit(BUMP, MERGE_COMMIT)] };
+  assert.equal(landing({ [`compare/${REVIEWED}...${BUMP}`]: twoParentsOfThree }).carries(REVIEWED, BUMP), false, 'an octopus merge');
+  assert.equal(landing({ [`compare/${REVIEWED}...${BUMP}`]: 500 }).carries(REVIEWED, BUMP), 'unknown', 'a failed read');
+  assert.equal(landing({ [`compare/${REVIEWED}...${BUMP}`]: { status: 'ahead', total_commits: 300, commits: [] } }).carries(REVIEWED, BUMP), 'unknown', 'a list cut short');
+  const noPatch = [{ filename: 'src/owner.js', status: 'modified' }];
+  assert.equal(landing({ [`compare/${MAIN_TIP}...${MERGE_COMMIT}`]: { status: 'ahead', files: noPatch } }).carries(REVIEWED, BUMP), 'unknown', 'a diff GitHub does not show');
+  assert.equal(landing().carries('not-a-sha', BUMP), false);
+
+  const { parent, docs } = world({ 1602: child => { owed(child, 1612); agent(child, 'PASSED'); heldMerge(child, { head: REVIEWED }); child.pr.head = BUMP; } });
+  assert.deepEqual(ownerSteps({ parent, docs, versionAt: () => '999.0.0', carries: landing().carries }), [{ ...MERGE_STEP, at_head: BUMP },
+    { issue: 1602, kind: 'uat', pr: 1612, at_head: MERGE, needs: '999.0.0' }], 'the PR 1607 shape gives the merge OK');
+});
+
+// G2 delta L4: a conflict resolved by hand never carries the review, even when the resolution keeps the
+// branch's changed lines as they were (the reviewer's two probe shapes), since git could not have made
+// that merge itself. Each shape gives the branch's side, main's side (each against their merge base) and
+// the merge against main.
+test('1.9g a main merge whose two sides meet in a file is a hand resolution: never carried, whatever lines it keeps', () => {
+  const file = patch => [{ filename: 'src/owner.js', status: 'modified', patch }];
+  // `merged` is the merge against main; against the branch it gives main's changes unless `againstBranch` says.
+  const shape = (branch, main, merged, againstBranch = main) => landing({
+    [`compare/${MAIN_TIP}...${REVIEWED}`]: { status: 'diverged', files: branch },
+    [`compare/${REVIEWED}...${MAIN_TIP}`]: { status: 'diverged', files: main },
+    [`compare/${MAIN_TIP}...${MERGE_COMMIT}`]: { status: 'ahead', files: merged },
+    [`compare/${REVIEWED}...${MERGE_COMMIT}`]: { status: 'ahead', files: againstBranch },
+  }).carries(REVIEWED, BUMP);
+  // Keep both: the branch and main each insert a line at the same place; the merge keeps both.
+  assert.equal(shape(file('@@ -1,2 +1,3 @@\n a\n+const merge = true;\n b'), file('@@ -1,2 +1,3 @@\n a\n+const audit = true;\n b'),
+    file('@@ -1,3 +1,4 @@\n a\n const audit = true;\n+const merge = true;\n b')), false, 'keep both sides of a conflict');
+  // The reviewed guard moved after its action: the branch adds the guard before doThing(), main changes
+  // doThing(); the merge puts the guard after it. The same line is added, in another place.
+  assert.equal(shape(file('@@ -3,3 +3,4 @@\n function run() {\n+  if (!allowed) return deny();\n   doThing();\n }'),
+    file('@@ -3,3 +3,3 @@\n function run() {\n-  doThing();\n+  doThing(context);\n }'),
+    file('@@ -3,3 +3,4 @@\n function run() {\n   doThing(context);\n+  if (!allowed) return deny();\n }')), false, 'a reviewed guard moved after its action');
+  // Changes on touching lines conflict in git too: the branch changes line 2, main line 3.
+  const branchLine2 = file('@@ -1,3 +1,3 @@\n a\n-const merge = false;\n+const merge = true;\n b');
+  assert.equal(shape(branchLine2, file('@@ -2,3 +2,3 @@\n const merge = false;\n-b\n+B\n c'), file('@@ -1,3 +1,3 @@\n a\n-const merge = false;\n+const merge = true;\n B')), false, 'touching lines');
+  // One line apart is no conflict: git merges it alone, and the merge keeps the branch's change as it was.
+  assert.equal(shape(branchLine2, file('@@ -3,3 +3,3 @@\n b\n-c\n+C\n d'), file('@@ -1,3 +1,3 @@\n a\n-const merge = false;\n+const merge = true;\n b')), true, 'a line apart');
+  // A file both sides added, or renamed on one side and changed on the other.
+  const added = [{ filename: 'src/new.js', status: 'added', patch: '@@ -0,0 +1 @@\n+module.exports = 1;' }];
+  assert.equal(shape(added, [{ ...added[0], patch: '@@ -0,0 +1 @@\n+module.exports = 2;' }], added), false, 'a file both sides added');
+  assert.equal(shape(PR_FILES, [{ filename: 'src/owner-renamed.js', previous_filename: 'src/owner.js', status: 'renamed', patch: '' }], MERGED_FILES), false, 'a file renamed on main');
+  // A file both sides changed whose patch GitHub leaves out cannot be checked.
+  assert.equal(shape(PR_FILES, [{ filename: 'src/owner.js', status: 'modified' }], MERGED_FILES), 'unknown', 'a patch left out');
+  // A merge that changes more than the branch did is not clean, whatever main's side says.
+  assert.equal(shape(PR_FILES, [{ filename: 'src/owner.js', status: 'modified' }], file('@@ -8,3 +8,3 @@\n c\n-const merge = false;\n+const merge = maybe;\n d')), false, 'a merge edited beyond git');
+});
+
+// G2 delta L9: a merge git made with no conflict, then edited by hand only to move the reviewed lines,
+// adds the same lines against main, so the merge is also read against its first parent, where the move
+// shows beside main's changes.
+test('1.9h a clean merge edited after to move the reviewed guard is not carried; the same merge as git made it is', () => {
+  const file = (name, patch) => ({ filename: name, status: 'modified', patch });
+  const branch = [file('src/owner.js', '@@ -3,3 +3,4 @@\n function run() {\n+  if (!allowed) return deny();\n   doThing();\n }')];
+  const main = [file('src/owner.js', '@@ -40,3 +40,3 @@\n x\n-const limit = 1;\n+const limit = 2;\n y')];
+  const routes = (merged, againstBranch) => landing({
+    [`compare/${MAIN_TIP}...${REVIEWED}`]: { status: 'diverged', files: branch },
+    [`compare/${REVIEWED}...${MAIN_TIP}`]: { status: 'diverged', files: main },
+    [`compare/${MAIN_TIP}...${MERGE_COMMIT}`]: { status: 'ahead', files: merged },
+    [`compare/${REVIEWED}...${MERGE_COMMIT}`]: { status: 'ahead', files: againstBranch },
+  }).carries(REVIEWED, BUMP);
+  // As git made it: against main the guard before doThing(); against the branch main's change only.
+  assert.equal(routes(branch, main), true, 'the clean merge carries');
+  // Edited after: the guard moved after doThing(). Against main the same line is added, now lower down;
+  // against the branch the move shows as the guard removed and added again.
+  const moved = [file('src/owner.js', '@@ -3,3 +3,4 @@\n function run() {\n   doThing();\n+  if (!allowed) return deny();\n }')];
+  const movedAgainstBranch = [file('src/owner.js', '@@ -3,4 +3,4 @@\n function run() {\n-  if (!allowed) return deny();\n   doThing();\n+  if (!allowed) return deny();\n }\n@@ -41,3 +41,3 @@\n x\n-const limit = 1;\n+const limit = 2;\n y')];
+  assert.equal(routes(moved, movedAgainstBranch), false, 'the reordered merge is not carried');
+  // A first-parent diff GitHub leaves out cannot be checked.
+  assert.equal(routes(branch, [{ filename: 'src/owner.js', status: 'modified' }]), 'unknown', 'a patch left out');
 });
