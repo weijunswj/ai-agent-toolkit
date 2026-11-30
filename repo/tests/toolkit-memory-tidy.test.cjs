@@ -700,7 +700,7 @@ test('workarounds: at most 20 issues are read; a failed read is one visible note
   assert.match(checked.out, /Note: closed issues were not checked: the GitHub read failed \(gh exited 1\), so no note is flagged\./);
 });
 
-test('workarounds: a closed tie judged out of date goes to the controller, never the owner\'s picks; the controller retires it through preview and apply', t => {
+test('workarounds: a closed tie the agent judged out of date is marked in the owner\'s list and goes only on the owner\'s pick and yes to the preview', t => {
   const w = tiedWorld(t);
   const issues = reader({ [`${FIXTURE_REPO}#12`]: 'CLOSED', [`${FIXTURE_REPO}#13`]: 'OPEN', [`${TOOLKIT_REPO}#15`]: 'CLOSED' });
   fs.rmSync(sheetFile(w), { force: true });
@@ -724,22 +724,24 @@ test('workarounds: a closed tie judged out of date goes to the controller, never
   assert.equal(verify.code, 0, verify.err);
   const g = row(sheet, 'g-closed.md').n;
   const b = row(sheet, 'b-outdated.md').n;
-  assert.ok(verify.out.includes(`**Workaround notes whose fix shipped** (the agent removes these itself; nothing for you to pick)\n- **${g}. g-closed.md**: Works around a fixed merge bug.\n  - **Its fix task #12 has closed** and this release has the fix`));
+  // The flagged note is in the owner's list like any other, marked, and pickable by the owner only.
+  assert.ok(verify.out.includes(`- **${g}. g-closed.md**: Works around a fixed merge bug.\n  - **Its fix task #12 has closed** and the agent checked that this release has the fix\n  - **Toolkit no longer has:** \`${GONE_PATH}\`, which this note relies on\n  - **If you pick it:** the note goes`));
   const picks = /\*\*Can be picked:\*\* ([0-9, ]+)/.exec(verify.out)[1].split(', ').map(Number);
-  assert.ok(!picks.includes(g), 'never offered to the owner');
-  assert.ok(picks.includes(b), 'an ordinary out-of-date note is still the owner\'s');
-  assert.ok(verify.out.includes(`  - **Its fix task ${TOOLKIT_REPO}#15 has closed**`), 'a closed tie the agent kept is marked');
-  assert.ok(verify.out.includes(`For the controller: remove the workaround notes whose fix shipped yourself, without asking the owner: run preview with --pick ${g}, then apply with that preview code.`));
+  assert.ok(picks.includes(g) && picks.includes(b), 'offered to the owner like any out-of-date note');
+  assert.ok(verify.out.includes(`- **${row(sheet, 'j-toolkit.md').n}. j-toolkit.md**: Fix not in this release yet.\n  - **Its fix task ${TOOLKIT_REPO}#15 has closed**\n`), 'a closed tie the agent kept is marked, with no shipped claim');
+  assert.doesNotMatch(verify.out, /without asking the owner|removes these itself/);
+  // Nothing changes until the owner's yes to the exact preview; then the usual record.
+  assert.ok(fs.existsSync(path.join(w.memory, 'g-closed.md')));
   const plan = /Plan code \(for the agent\): ([0-9a-f]{16})/.exec(verify.out)[1];
   const preview = cli(w, ['preview', '--worksheet', sheetFile(w), '--plan', plan, '--pick', String(g)]);
   assert.equal(preview.code, 0, preview.err);
+  assert.ok(fs.existsSync(path.join(w.memory, 'g-closed.md')), 'a preview changes nothing');
   const applied = cli(w, ['apply', '--worksheet', sheetFile(w), '--pick', String(g), '--preview', previewCode(preview.out)]);
   assert.equal(applied.code, 0, applied.err);
   assert.equal(fs.existsSync(path.join(w.memory, 'g-closed.md')), false);
-  assert.ok(fs.existsSync(path.join(w.memory, 'b-outdated.md')));
   const summary = fs.readFileSync(path.join(w.scratchDir, 'store-summary.md'), 'utf8');
-  assert.match(summary, /g-closed\.md`: out of date or against toolkit\. Toolkit no longer has `[^`]+`; its fix task #12 has closed, retired by the controller\./);
-  assert.match(summary, /: the controller retired workaround notes whose fix shipped \(preview [0-9a-f]{16}\); f[0-9a-f]{8}: removed g-closed\.md/);
+  assert.match(summary, /g-closed\.md`: out of date or against toolkit\. Toolkit no longer has `[^`]+`; its fix task #12 has closed\./);
+  assert.match(summary, /: the owner said yes to preview [0-9a-f]{16}; f[0-9a-f]{8}: removed g-closed\.md/);
 });
 
 test('workarounds: verify refuses flags or a workarounds record check did not write', t => {

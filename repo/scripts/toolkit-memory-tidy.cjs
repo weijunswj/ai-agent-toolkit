@@ -3,8 +3,7 @@
 
 // Memory tidy: the controller of any repository compares that repository's Claude Code memory notes
 // with the installed Toolkit release and, only on the owner's yes to an exact preview, removes,
-// rewrites or retires the notes the owner picked (a workaround note whose fix shipped is the one
-// exception: the controller retires it, below). It prevents notes that restate a Toolkit default,
+// rewrites or retires the notes the owner picked. It prevents notes that restate a Toolkit default,
 // contradict a newer one or work around a fixed bug from winning over Toolkit in later chats, and
 // keeps rules that only one repository's memory carries from staying hidden from every other user.
 //
@@ -35,9 +34,9 @@
 // reads that line with a default-deny reader (anything else is no tie) and makes one bounded GitHub
 // read (at most 20 issues, through gh, of this repository and Toolkit's own) of the tied issues; a
 // note whose issue has closed is flagged `issue-closed`. A failed read is one visible note and flags
-// nothing. A flagged note is the controller's, not the owner's: it double-checks that the fix shipped
-// in this release (an outdated verdict, with this release's quote or a path it lacks) and then
-// retires the note itself through preview and apply; the owner is not asked to pick it. The failure
+// nothing. The agent double-checks that the fix shipped in this release before it judges a flagged
+// note out of date (with this release's quote or a path it lacks); the owner's list marks the note,
+// and it goes only on the owner's pick and yes to the exact preview, like every other note. The failure
 // it prevents: a note written to work around a bug outlives the fix, so agents keep working around a
 // bug that is gone.
 //
@@ -694,7 +693,7 @@ class MemoryTidy {
     let earlier = '';
     try { earlier = fs.readFileSync(summaryFile, 'utf8').split('\n## Answers\n\n')[1] || ''; } catch { /* first run */ }
     fs.writeFileSync(summaryFile, `${summary}${earlier}`);
-    return { plan, list, summaryFile, counts: countsLine(sheet), retire: sheet.notes.filter(retirable).map(row => row.n) };
+    return { plan, list, summaryFile, counts: countsLine(sheet) };
   }
 
   // ---- preview ----
@@ -848,8 +847,7 @@ class MemoryTidy {
       throw new TidyError('TIDY_APPLY', `The change failed (${error.message || error.code}). ${all ? 'Nothing stays changed: every folder this run changed was put back from its backup and read back.' : 'Some folders could not be put back: restore each one with its command below.'}\n${states.join('\n')}`);
     }
     const done = changes.map(change => ({ change, backup: backups.has(change) ? backups.get(change).dir : null }));
-    const byRow = new Map(checked.sheet.notes.map(row => [row.n, row]));
-    record(applySummary(done, preview, this.#now(), picks.every(n => byRow.has(n) && retirable(byRow.get(n)))));
+    record(applySummary(done, preview, this.#now()));
     return { done, text: appliedText(done, preview) };
   }
 
@@ -968,9 +966,6 @@ function actionOf(row) {
   return 'keep';
 }
 
-// A note the controller retires itself: tied to a fix task that has closed, and judged out of date
-// with this release's own evidence (so the fix shipped), with no rewrite. The owner is not asked.
-const retirable = row => Array.isArray(row.flags) && row.flags.includes('issue-closed') && row.verdict === 'outdated' && actionOf(row) === 'remove';
 const tieText = tie => `${tie.repository || ''}#${tie.issue}`;
 
 const capital = text => text.charAt(0).toUpperCase() + text.slice(1);
@@ -996,20 +991,15 @@ function ownerList(sheet, folders, plan) {
   const where = row => (many ? ` (${FOLDER_KINDS[folders.find(folder => folder.id === row.folder).kind]})` : '');
   const out = [`**Memory notes of ${repoName(sheet.repository.origin, sheet.repository.main)}** (Toolkit ${sheet.release.version}; ${plural(sheet.notes.length, 'note')} in ${plural(folders.length, 'folder')})`];
   const pickable = [];
-  const retired = sheet.notes.filter(retirable);
-  if (retired.length) {
-    out.push('', '**Workaround notes whose fix shipped** (the agent removes these itself; nothing for you to pick)');
-    for (const row of retired) out.push(`- **${row.n}. ${row.file}**${where(row)}: ${row.gist}`, `  - **Its fix task ${tieText(row.tie)} has closed** and this release has the fix`);
-  }
   for (const verdict of VERDICT_ORDER) {
-    const rows = sheet.notes.filter(row => row.verdict === verdict && !retirable(row));
+    const rows = sheet.notes.filter(row => row.verdict === verdict);
     if (!rows.length) continue;
     out.push('', `**${VERDICTS[verdict]}**`);
     for (const row of rows) {
       const action = actionOf(row);
       if (action !== 'keep') pickable.push(row.n);
       out.push(`- **${row.n}. ${row.file}**${where(row)}: ${row.gist}`);
-      if (row.flags && row.flags.includes('issue-closed')) out.push(`  - **Its fix task ${tieText(row.tie)} has closed**`);
+      if (row.flags && row.flags.includes('issue-closed')) out.push(`  - **Its fix task ${tieText(row.tie)} has closed**${verdict === 'outdated' ? ' and the agent checked that this release has the fix' : ''}`);
       if (row.evidence && row.evidence.quote) out.push(`  - **Toolkit already says:** "${fold(row.evidence.quote)}" (\`${row.evidence.file}\`)`);
       if (row.evidence && row.evidence.missing_path) out.push(`  - **Toolkit no longer has:** \`${row.evidence.missing_path}\`, which this note relies on`);
       if (verdict === 'default' || (verdict === 'outdated' && action === 'remove')) out.push('  - **If you pick it:** the note goes');
@@ -1032,7 +1022,7 @@ function ownerList(sheet, folders, plan) {
   out.push('', '**Your answer**', '- **Keep everything:** nothing changes and no backup is made.');
   pickable.sort((a, b) => a - b);
   if (pickable.length) out.push('- **Pick numbers** (for example "' + pickable.slice(0, 3).join(', ') + '"): you then see exactly what would change, note by note, before anything does.', `- **Can be picked:** ${pickable.join(', ')}`);
-  else out.push(retired.length ? '- **Nothing for you to pick:** every other note stays as it is.' : '- **Nothing here can change:** every note stays as it is.');
+  else out.push('- **Nothing here can change:** every note stays as it is.');
   out.push('', `Plan code (for the agent): ${plan}`);
   return out.join('\n');
 }
@@ -1047,7 +1037,7 @@ function storeSummary(sheet, plan, now) {
     if (row.rewrite) line += '; proposed rewrite';
     if (row.move) line += `; moves to the repository's \`${row.move.file}\` once it holds the line`;
     if (row.gap) line += `; routed to ${row.gap.route === 'new' ? 'a new Toolkit issue' : row.gap.route}`;
-    if (row.flags && row.flags.includes('issue-closed')) line += `; its fix task ${tieText(row.tie)} has closed${retirable(row) ? ', retired by the controller' : ''}`;
+    if (row.flags && row.flags.includes('issue-closed')) line += `; its fix task ${tieText(row.tie)} has closed`;
     out.push(/[."]$/.test(line) ? line : `${line}.`);
   }
   if (sheet.index.length) {
@@ -1108,7 +1098,7 @@ function appliedText(done, preview) {
   return out.join('\n');
 }
 
-function applySummary(done, preview, now, retiring = false) {
+function applySummary(done, preview, now) {
   const parts = [];
   for (const { change, backup } of done) {
     const bits = [];
@@ -1118,8 +1108,7 @@ function applySummary(done, preview, now, retiring = false) {
     if (change.held.length) bits.push(`held ${change.held.map(entry => entry.row.file).join(', ')}`);
     parts.push(`${change.folder.id}: ${bits.join('; ') || 'nothing'}${backup ? `; backup ${change.folder.id}/${preview}` : ''}`);
   }
-  const who = retiring ? `the controller retired workaround notes whose fix shipped (preview ${preview})` : `the owner said yes to preview ${preview}`;
-  return `- ${now.toISOString()}: ${who}; ${parts.join(' | ')}.\n`;
+  return `- ${now.toISOString()}: the owner said yes to preview ${preview}; ${parts.join(' | ')}.\n`;
 }
 
 // ---- Command line ----
@@ -1166,14 +1155,13 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
         const { file, sheet } = tidy.check({ out: options.out, include: options.include });
         say(`Worksheet written: ${file}\n${plural(sheet.notes.length, 'note')} and ${plural(sheet.index.length, 'index row')} to judge, against Toolkit ${sheet.release.version}. Fill one verdict per note, then run verify. Compare ${sheet.release.version} with the Toolkit version your session started with; if they differ, refresh first.`);
         const flagged = sheet.notes.filter(row => row.flags.includes('issue-closed'));
-        if (flagged.length) say(`Workaround notes whose fix task has closed: ${flagged.map(row => `${row.n}. ${row.file} (${tieText(row.tie)})`).join(', ')}. Check that the fix shipped in this release: if it did, give the note the outdated verdict with this release's quote or the path it lacks, and verify lists it for you to remove yourself, without the owner's pick; if not, judge it as usual.`);
+        if (flagged.length) say(`Workaround notes whose fix task has closed: ${flagged.map(row => `${row.n}. ${row.file} (${tieText(row.tie)})`).join(', ')}. Check that the fix shipped in this release before you list it: if it did, give the note the outdated verdict with this release's quote or the path it lacks, and the owner's list marks it; if not, judge it as usual. Nothing goes until the owner picks it and says yes to the exact preview.`);
         if (sheet.workarounds.note) say(`Note: ${sheet.workarounds.note}.`);
         return 0;
       }
       case 'verify': {
-        const { list, summaryFile, counts, retire } = tidy.verify({ worksheet: options.worksheet });
+        const { list, summaryFile, counts } = tidy.verify({ worksheet: options.worksheet });
         say(`${list}\n\nStore summary written (file names, verdicts and cited Toolkit text only): ${summaryFile}\nFor GitHub (counts only): ${counts}`);
-        if (retire.length) say(`For the controller: remove the workaround notes whose fix shipped yourself, without asking the owner: run preview with --pick ${retire.join(',')}, then apply with that preview code. Keep them out of the owner's picks.`);
         return 0;
       }
       case 'preview': say(tidy.previewReport({ worksheet: options.worksheet, plan: options.plan, picks: options.picks }).text); return 0;
