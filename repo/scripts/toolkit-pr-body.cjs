@@ -47,8 +47,9 @@ const os = require('node:os');
 const { spawnSync } = require('node:child_process');
 const { detectPrText } = require('../../skills/secure-ci-cd/scripts/personal-data-guard.cjs');
 const { uatVerdict } = require('./toolkit-auto-merge-eligible.cjs');
-const { validateBinding, bindingEnabled } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
-const { prClaims } = require('../../skills/github-program-reconciler/scripts/programme-rows.cjs');
+const { validateBinding, bindingEnabled, renderBlock, renderPrNavBlockBody, renderPrStatusBlockBody, NAV_BLOCK_NAME } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+const { prClaims, namedTasks } = require('../../skills/github-program-reconciler/scripts/programme-rows.cjs');
+const { withoutBlocks } = require('../../skills/github-program-reconciler/scripts/programme-page-layout.cjs');
 
 const GUARD = path.join(__dirname, '..', '..', 'skills', 'secure-ci-cd', 'scripts', 'personal-data-guard.cjs');
 const ATTRIBUTION = Object.freeze(['PDG-AI-FOOTER', 'PDG-AI-SESSION-LINK', 'PDG-AI-MARKER']);
@@ -116,7 +117,12 @@ function cleanBody(text) {
 function lineProblems(body, { toolkit, governed = false, parent = null, repository = null }) {
   const problems = [];
   if (governed) problems.push(...prClaims(body, { parent, repository }).problems);
-  if (governed && body.length >= PR_PAGE_BUDGET) problems.push(`the body is ${body.length} characters, at or over the ${PR_PAGE_BUDGET}-character pull request page budget the programme board checks (it adds its own blocks too): trim it to the CHANGE shape`);
+  // A body copied from the live page already holds the board's blocks; they are counted once, as redrawn.
+  const own = governed ? withoutBlocks(body, [NAV_BLOCK_NAME, 'STATE']) : body;
+  const drawn = governed ? own.length + boardBlocks(own, parent, repository) : body.length;
+  if (governed && drawn >= PR_PAGE_BUDGET) problems.push(drawn === own.length
+    ? `the body is ${own.length} characters, at or over the ${PR_PAGE_BUDGET}-character pull request page budget the programme board checks: trim it to the CHANGE shape`
+    : `the body is ${own.length} characters without the board's blocks, and with the PATH and STATUS blocks the programme board adds for the tasks it names the page is at least ${drawn}, at or over the ${PR_PAGE_BUDGET}-character pull request page budget: trim it to the CHANGE shape`);
   const uat = uatVerdict(body);
   if (!uat.mergeable) {
     problems.push(uat.state === 'absent'
@@ -134,6 +140,18 @@ function lineProblems(body, { toolkit, governed = false, parent = null, reposito
     if (bumps !== 1) problems.push(`needs exactly one Bump: patch|minor|major|none line at the start of a line (has ${bumps})`);
   }
   return problems;
+}
+
+// The characters the programme board adds to a PR page that names tasks (its PATH and STATUS blocks,
+// as the sweep renders them with no task state yet): the least the drawn page can add, so a body that
+// passes here is never over budget only because of them. A PR that names no task gets no blocks.
+function boardBlocks(body, parent, repository = null) {
+  const tasks = namedTasks(body, { repository }).filter(number => number !== parent);
+  if (!tasks.length) return 0;
+  const chains = tasks.map(task => (parent ? [parent, task] : [task]));
+  const nav = renderBlock(renderPrNavBlockBody(chains, 1), '0.0.0', NAV_BLOCK_NAME);
+  const status = renderBlock(renderPrStatusBlockBody(1, null, tasks.map(issue => ({ issue, child: null }))), '0.0.0');
+  return nav.length + status.length + 4;
 }
 
 // Notes that never block: a `Bump: patch` line beside a changelog fragment with an `### Added` section,
@@ -208,7 +226,8 @@ function readBody(file, cwd, stdin) {
 const USAGE = 'Usage: node repo/scripts/toolkit-pr-body.cjs --body-file <file|-> --title <text> --out <file> [--json]\n'
   + 'Removes AI footers, session links and attribution lines, writes the cleaned body to --out, then checks it\n'
   + 'with the personal-data guard, the UAT line rule, (in the Toolkit repository) the one-Bump-line rule and (in a\n'
-  + 'governed repository) the 3,000-character pull request page budget. In the Toolkit repository it also notes\n'
+  + 'governed repository) the 3,000-character pull request page budget, counting the blocks the board adds for\n'
+  + 'the tasks the body names. In the Toolkit repository it also notes\n'
   + 'Bump: patch beside a changelog fragment with an Added section; a note never fails the body.\n';
 
 function main(argv, { cwd = process.cwd(), stdout = process.stdout, stderr = process.stderr, stdin, guard: guardScript = GUARD } = {}) {

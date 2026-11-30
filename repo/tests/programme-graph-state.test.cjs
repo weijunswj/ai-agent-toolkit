@@ -268,11 +268,11 @@ test('A2-3: reopen restores the previous lifecycle once and the second refresh w
   assert.equal(f.parent().attention.filter(e => e.code === 'CHILD_REOPENED').length,1);
 });
 
-test('A2-4: PR history includes closing refs, text refs and timeline; unrelated bots are excluded', () => {
+test('A2-4: PR history includes closing refs, text refs and timeline PRs that claim the task; unrelated bots are excluded', () => {
   const f = fixture();
   pr(f,20,{merged:true,mergedAt:'2026-11-06T00:00:00Z',body:'Refs #2'});
   pr(f,21,{merged:true,mergedAt:'2026-11-07T00:00:00Z'});
-  pr(f,22,{state:'CLOSED'}); pr(f,24,{merged:true});
+  pr(f,22,{state:'CLOSED',body:'Refs #2'}); pr(f,24,{merged:true});
   pr(f,25); pr(f,26,{body:'Refs #1'}); pr(f,27); pr(f,28);
   f.github.prs.get(24).author='dependabot[bot]'; f.github.prs.get(27).author='github-actions[bot]'; f.github.prs.get(28).author='app/github-actions';
   f.github.issuePrLinks.set(2,{closing:[21],timeline:[22]});
@@ -994,7 +994,7 @@ const crossRefs = (count, prs) => [...Array.from({ length: count - prs.length },
 
 test('a task with more than 100 cross-references reads them all: its PRs past the first page are in its history and the pass completes', () => {
   const f = fixture([2, 3]); f.run();
-  pr(f, 30, { body: '' }); pr(f, 31, { body: '' });
+  pr(f, 30, { body: 'Refs #2' }); pr(f, 31, { body: 'Refs #2' });
   f.github.issuePrLinks.set(2, { timeline: crossRefs(113, [30, 31]) });
   const pass = f.pass(); const plan = pass.plan();
   assert.equal(plan.observed.prGraph.discovery.get(2).complete, true);
