@@ -41,6 +41,19 @@ test('T8 takeover appointment routes explicitly and a controller question remain
   assert.equal(corpus.invocation_modes['controller-bootstrap'], 'explicit');
 });
 
+test('design-source cases: a repo with a non-DESIGN.md spec routes to the design skill, and a narrow fix there does not', () => {
+  const corpus = JSON.parse(fs.readFileSync(routingCasesPath, 'utf8'));
+  assert.deepEqual(corpus.design_source_cases, [
+    { id: 'design-source-brand-doc-positive', kind: 'positive', prompt: 'Restyle the settings page in this repository, which keeps its brand rules in docs/brand/voice-and-style.md and its colours in CSS variables.', expected: ['frontend-art-direction'], excluded: [] },
+    { id: 'design-source-narrow-fix-adversarial', kind: 'adversarial', prompt: 'Fix one form validation bug on the settings page without changing its look; the repository keeps its brand rules in docs/brand/voice-and-style.md.', expected: [], excluded: ['frontend-art-direction'] },
+  ]);
+  for (const entry of corpus.design_source_cases) {
+    assert.doesNotMatch(entry.prompt, /design\.md/i, `${entry.id} names a design spec other than DESIGN.md`);
+    assert.equal(corpus.cases.some((other) => other.id === entry.id), false, `${entry.id} stays out of the seven-per-skill cases`);
+  }
+  assert.equal(corpus.invocation_modes['frontend-art-direction'], 'implicit');
+});
+
 function readText(filePath) {
   return fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n');
 }

@@ -46,7 +46,17 @@ function childRows() {
 function rowsReader() {
   return require('./programme-rows.cjs');
 }
+// Frozen task pages: their mark, and the text a reopened one is laid out from.
+function freezer() {
+  return require('./programme-freeze.cjs');
+}
 // A merged task's detail says how many DONE WHEN rows are still unchecked, for the controller's judgement.
+// The same note for a task with rows set: its rows done of its rows (rowsCount).
+function progressNote(doc, body) {
+  if (!doc?.private?.rows) return uncheckedNote(body);
+  const { done, counted } = rowsReader().rowsCount(doc.private.rows);
+  return `; ${done} of ${counted} row${counted === 1 ? '' : 's'} done`;
+}
 function uncheckedNote(body) {
   const count = childRows().uncheckedRows(body);
   return count ? `; ${count} unchecked DONE WHEN row${count === 1 ? '' : 's'}` : '';
@@ -474,6 +484,8 @@ const FINDING_CODES = Object.freeze({
   POLISH_CAP: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: the polish task is full (8 rows) or over its cap (more rows, or more than one polish task open): ship it as one PR and open a fresh one, or move rows out until it is under the cap and only one polish task is open' },
   ROWS_UNTICKED: { source: 'reconcile', queue: true, next_action: 'Controller: say which rows each merged PR named here settled, in a record comment on the task that names the PR and says `Rows #<task>: <row ids>` or `Rows #<task>: none`, or edit the PR body; it resolves on the next pass' },
   CLOSED_ROWS_UNTICKED: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: this task closed as completed with a DONE WHEN or ROWS checkbox row unticked: tick each row its merged PRs delivered, tick a row moved to another task with where it went (moved to #n), or reopen the task for the rest. It resolves once every row is ticked' },
+  ROWS_CLAIM: { source: 'reconcile', net: true, next_action: 'Controller: a PR claims a row of this task that it does not have or that is dropped, or merged claiming a row its newest G2 verdict does not list. Have its builder fix the Rows line, or settle the row with a record line on the task. It resolves once the claims read clean' },
+  ROWS_EDITED: { source: 'reconcile', next_action: 'Controller: the rows table on this page was edited by hand and was drawn again from the state. Change rows only with the rows command, then dispose of this finding' },
   DONE_WHEN_ROWS_MISSING: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: this open task page has no DONE WHEN checkbox rows, so the programme graph shows no Progress count for it. Plain or numbered rows: convert them with the done-when-rows command, --issue <n> --apply (dry run first, without --apply). No DONE WHEN, or no list rows: write the rows the task must meet as `- [ ]` checkboxes under a `## DONE WHEN` heading. It resolves once the page has one' },
   // One per finished gate assignment (kind = its assignment ID) whose host session is still open.
   CLOSE_DUE: { source: 'reconcile', net: true, no_dispose: true, ack_max_hours: 72, next_action: 'Controller: check the gate\'s report is in the evidence store, archive its session with its host\'s archive action (HOST-CONTRACT 10; never your own session), then run gate-session --issue <n> --assignment <id> --closed; or acknowledge it with why it stays open' },
@@ -788,7 +800,7 @@ function validateAttention(errors, attention) {
 // Codes the reconciler reports once, on the pass that first reads a journal; the next pass no longer
 // sees them although nobody acted. The reconcile pass keeps such a finding open (`hold`) until it is
 // answered or its condition is really gone (see Reconciler.oneTimeHolds).
-const ONE_TIME_CODES = new Set(['RETURN_CAPTURED', 'JOURNAL_ERROR', 'JOURNAL_INVALID', 'STALE_ASSIGNMENT', 'CHILD_REOPENED', 'CHILD_ADDED', 'ARCHIVE_COMMENT_UNTRUSTED']);
+const ONE_TIME_CODES = new Set(['RETURN_CAPTURED', 'JOURNAL_ERROR', 'JOURNAL_INVALID', 'STALE_ASSIGNMENT', 'CHILD_REOPENED', 'CHILD_ADDED', 'ARCHIVE_COMMENT_UNTRUSTED', 'ROWS_EDITED']);
 
 // What a run saw, as findings: [{ code, issue, head? }]. Returns the next attention list, or the same
 // list (===) when nothing changes, so an unchanged run writes nothing. A run that was not complete
@@ -1137,7 +1149,13 @@ function validateChild(doc) {
     if (isObject(doc.private) && doc.private.done_when !== undefined) validateDoneWhen(errors, doc.private.done_when);
     if (isObject(doc.private) && doc.private.agent_uat !== undefined) validateAgentUat(errors, doc.private.agent_uat);
     if (isObject(doc.private) && doc.private.gate_sessions !== undefined) validateGateSessions(errors, doc.private.gate_sessions);
+    if (isObject(doc.private) && doc.private.frozen !== undefined) check(errors, isObject(doc.private.frozen) && Object.keys(doc.private.frozen).length === 2
+      && isText(doc.private.frozen.at) && Number.isFinite(Date.parse(doc.private.frozen.at)) && /^[0-9a-f]{12}$/.test(String(doc.private.frozen.sha)), 'private.frozen must hold at (a date and time) and sha (the 12-hex mark of the frozen page)');
     if (isObject(doc.private) && doc.private.rows !== undefined) errors.push(...rowsReader().rowsProblems(doc.private.rows, { secret: secretShaped }).map(problem => `private.rows ${problem}`));
+    if (isObject(doc.private) && doc.private.started_at !== undefined) {
+      check(errors, typeof doc.private.started_at === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(doc.private.started_at) && Number.isFinite(Date.parse(doc.private.started_at)),
+        'private.started_at must be a UTC date and time');
+    }
     check(errors, doc.journals_seen === undefined || (isObject(doc.journals_seen)
       && Object.entries(doc.journals_seen).every(([name, blob]) => JOURNAL_FILE.test(name) && isSha(blob))), 'journals_seen must map journal file names to blob SHAs');
   }
@@ -1164,17 +1182,19 @@ function validateDoneWhen(errors, count) {
 }
 
 // The task's rows set on its document (programme.cjs rows): refused when the rows are not sound or
-// the change drops an id or has no newer record (rowsChangeProblems). The cache of facts is kept.
+// the change drops an id or has no newer record (rowsChangeProblems). The cache of facts is kept. A task
+// already started keeps its started mark (noteStarted), so ticks the rows replace never make it QUEUED.
 function setRows(doc, rows) {
   const previous = doc.private?.rows || null;
   const next = { ...rows, ...(previous?.facts ? { facts: previous.facts } : {}) };
   const problems = [...rowsReader().rowsProblems(next, { secret: secretShaped }), ...rowsReader().rowsChangeProblems(previous, next)];
   if (problems.length) throw new ProgrammeError('ROWS_REFUSED', `The rows were not set: ${problems.join('; ')}. Nothing was written.`);
-  return { ...doc, private: { ...doc.private, rows: next } };
+  const started = noteStarted(doc, rows.set_at);
+  return { ...started, private: { ...started.private, rows: next } };
 }
 
-// The ROWS block of a task page with rows set, or null. Every row reads not started until the sweep
-// ticks rows from GitHub facts.
+// The ROWS block of a task page with rows set, or null, drawn from the states the sweep last saved
+// with the rows (rowFacts); a row with none reads not started.
 function renderRowsBlockBody(child) {
   const rows = child?.private?.rows;
   return rows ? rowsReader().rowsTableBody(rows, { repository: child.repository, task: child.issue }) : null;
@@ -2101,6 +2121,9 @@ function applyPatch(kind, doc, patch, { writer = null, parentDoc = null } = {}) 
   const refused = Object.keys(patch).filter(key => !allowed.includes(key));
   if (refused.length) throw new ProgrammeError('PATCH_REFUSED', `These fields cannot be patched: ${refused.join(', ')}. Allowed: ${allowed.join(', ')}.`);
   // Rows are set only by the rows command, which checks the scope record and keeps ids permanent.
+  if (kind === 'child' && isObject(patch.private) && Object.hasOwn(patch.private, 'frozen')) {
+    throw new ProgrammeError('PATCH_REFUSED', 'private.frozen cannot be patched: the sweep records it from a frozen page and takes it away once the page is open again.');
+  }
   if (kind === 'child' && isObject(patch.private) && Object.hasOwn(patch.private, 'rows')) {
     throw new ProgrammeError('PATCH_REFUSED', 'private.rows cannot be patched: set the rows with the rows command (--issue <n> --file <rows> --record <comment id>).');
   }
@@ -2124,6 +2147,10 @@ function applyPatch(kind, doc, patch, { writer = null, parentDoc = null } = {}) 
   }
   if (kind === 'parent') refuseNewLegacy(doc, next);
   if (kind === 'child') guardAgentUat(doc, next, isDecisionHolder(parentDoc, writer));
+  // The started mark is the sweep's and the rows command's, and is never cleared (noteStarted).
+  if (kind === 'child' && next.private?.started_at !== doc.private?.started_at) {
+    throw new ProgrammeError('PATCH_REFUSED', 'private.started_at cannot be patched: the sweep sets it the first time the task reads started, and it is never cleared.');
+  }
   return next;
 }
 
@@ -2390,12 +2417,22 @@ function graphClass(outcome, child) {
 // assigned or returned, a gate session was recorded, its tracked task PR is open or draft, or a DONE
 // WHEN row is ticked. Read from stored state alone. A merged PR alone does not count: a task's PR
 // history still holds PRs that only mention it, so a never-started task can list merged ones; a PR
-// that delivers a row starts the task once the row is ticked.
+// that delivers a row starts the task once the row is ticked. Once started, the task keeps its started
+// mark (private.started_at, noteStarted), so a later lower count, a rows set or a closed PR never
+// makes it read not started again.
 function taskStarted(child) {
   if (!child) return false;
+  if (child.private?.started_at) return true;
   if (child.lifecycle !== 'PLANNED' || child.gate?.role || child.gate?.returns?.length || child.private?.gate_sessions?.length) return true;
   if (['OPEN', 'DRAFT'].includes(child.pr?.state)) return true;
   return (child.private?.done_when?.ticked || 0) > 0;
+}
+
+// Marks a started task as started for good (INT-TK421-1421): the first time taskStarted reads true, the
+// time goes into private.started_at, which no later pass, rows set or shape clears.
+function noteStarted(child, at) {
+  if (!child || child.private?.started_at || !taskStarted(child)) return child;
+  return { ...child, private: { ...child.private, started_at: new Date(Date.parse(at)).toISOString() } };
 }
 
 function isFinished(outcome, child) {
@@ -3078,6 +3115,20 @@ function renderPrStatusBlockBody(pr, head, tasks) {
   });
   return [`<!-- programme-pr-status pr=${pr} -->`, '# STATUS', '', ...(lines.length > 1 ? lines.map(line => `- ${line}`) : lines), '',
     '# AGENT CONTEXT', '', `Decisions and handover live on the task: ${tasks.map(({ issue }) => `\`programme.cjs trace ${issue}\``).join(', ')}`].join('\n');
+}
+
+// A task page frozen at close (programme-freeze.cjs): closed, with the mark on its last line, or with
+// the state's entry (private.frozen) when the mark was taken out by hand. A pass never writes it, reads
+// it past its row in the lists or reports on it until its issue is open again; then it is thawed.
+function frozenTask(issue, doc) {
+  return Boolean(issue) && issue.state === 'closed' && !issue.is_pull_request && (Boolean(trustedMark(issue)) || Boolean(doc?.private?.frozen));
+}
+
+// The page's frozen mark when it can stand for a freeze: it names this task and the text above it is
+// the text it was written over. A copied, edited or foreign mark freezes nothing.
+function trustedMark(issue) {
+  const mark = freezer().markOf(issue?.body);
+  return mark && mark.intact && mark.task === issue.number ? mark : null;
 }
 
 // A closed task page is frozen once its status block shows the task finished: it is never drawn
@@ -5108,6 +5159,30 @@ class ProgrammeGraphReader {
     return out;
   }
 
+  // The newest hundred comments of each pull request in `numbers`, oldest first, with who wrote them
+  // (author_association): Map<number, comments>. One GraphQL request per 20 pull requests; a refused
+  // read or a missing pull request throws, so the caller decides nothing from half the facts. A G2
+  // verdict is among a pull request's newest comments.
+  prComments(numbers) {
+    const out = new Map();
+    const unique = [...new Set(numbers)].filter(number => isInt(number, 1));
+    for (let start = 0; start < unique.length; start += 20) {
+      const batch = unique.slice(start, start + 20);
+      const selection = batch.map(number => `p${number}: pullRequest(number:${number}) { number comments(last:100) { nodes { body authorAssociation createdAt updatedAt } } }`).join('\n');
+      const [owner, name] = this.repository.split('/');
+      const response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){${selection}}}`, variables: { owner, name } });
+      if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
+      const repo = response.json?.data?.repository;
+      if (response.status !== 200 || response.json?.errors?.length || !repo) throw ghFailure(response, 'Reading pull request comments');
+      for (const number of batch) {
+        const pr = repo[`p${number}`];
+        if (!pr || pr.number !== number || !Array.isArray(pr.comments?.nodes)) throw new ProgrammeError('PR_DISCOVERY_INCOMPLETE', `The comments of pull request ${number} were not returned.`);
+        out.set(number, pr.comments.nodes.map(node => ({ body: String(node.body || ''), author_association: node.authorAssociation, created_at: node.createdAt, updated_at: node.updatedAt })));
+      }
+    }
+    return out;
+  }
+
   restPullRequest(number) {
     const request = endpoint => {
       const response = this.transport.request('GET', `repos/${this.repository}/${endpoint}`);
@@ -5220,7 +5295,7 @@ class ProgrammeGraphReader {
       for (const comment of response.json) {
         const changed = comment.updated_at || comment.created_at;
         if (Number.isFinite(Date.parse(changed)) && (!newest || Date.parse(changed) > Date.parse(newest))) newest = changed;
-        all.push({ id: comment.id, user: comment.user, author_association: comment.author_association, body: comment.body || '', created_at: comment.created_at });
+        all.push({ id: comment.id, user: comment.user, body: comment.body || '', created_at: comment.created_at, ...(comment.updated_at ? { updated_at: comment.updated_at } : {}), ...(comment.author_association ? { author_association: comment.author_association } : {}) });
       }
       if (response.json.length < 100) return { comments: all, newest };
     }
@@ -6261,9 +6336,10 @@ class Reconciler {
     }
     const closing = sweep ? sweep.closing : this.refreshFacts && !only ? this.closing.scan(parent,prGraph,this.now,excludedGraphPr) : null;
     const openPrs = sweep ? sweep.openPrs : this.refreshFacts && !only ? this.openPrFacts(parent, children, prGraph) : null;
+    const rowStates = this.rowFacts(parent, children, outcomes, prGraph, comments);
     if (closing && !sweep) this.pass.planning();
     this.pass.phaseAt('planning');
-    return { issues, subIssues, blockedBy, prs, outcomes, journals, references, comments, prPages, prHeads, prUpdated, discovery, additions, prGraph, closing, openPrs,
+    return { issues, subIssues, blockedBy, prs, outcomes, journals, references, comments, prPages, prHeads, prUpdated, discovery, additions, prGraph, closing, openPrs, rowStates,
       ...(sweep ? { sweep: { ...sweep.result, scoped } } : {}) };
   }
 
@@ -6300,7 +6376,7 @@ class Reconciler {
     // on GitHub, so the revision drawn on the page is the evidence. A frozen page is never drawn
     // again, so its revision is no reason to read it.
     const drifted = number => {
-      if (!rows.has(number) || !stored(number) || frozenPage(rows.get(number), findStateBlock(rows.get(number).body || '').block)) return false;
+      if (!rows.has(number) || !stored(number) || frozenTask(rows.get(number), stored(number)) || frozenPage(rows.get(number), findStateBlock(rows.get(number).body || '').block)) return false;
       const match = /State revision (\d+) \(issue-\d+\.json\)/.exec(rows.get(number).body || '');
       return !match || Number(match[1]) !== stored(number).revision;
     };
@@ -6538,7 +6614,9 @@ class Reconciler {
           const heads=own.filter(pr=>isSha(pr.head)).map(pr=>({pr:pr.number,head:pr.head})).sort((a,b)=>a.pr-b.pr);
           // The merged PRs with their bodies, for the rows line check (ROWS_UNTICKED); held for this pass only.
           const merged=own.filter(pr=>pr.state==='MERGED').map(pr=>({number:pr.number,merged_at:pr.merged_at,body:typeof pr.body==='string' ? pr.body : null}));
-          const result={complete:true,candidates,heads,merged}; discovery.set(number,result);
+          // Every PR of the task with its state and body, for the rows' ticks (rowFacts); this pass only.
+          const all=own.map(pr=>({number:pr.number,state:pr.state,merged_at:pr.merged_at||null,head:isSha(pr.head) ? pr.head : null,body:typeof pr.body==='string' ? pr.body : null}));
+          const result={complete:true,candidates,heads,merged,prs:all}; discovery.set(number,result);
           // A superseded PR: the task follows a newer PR that claims it (closing links and keyword
           // references, read this pass), by the rules in replacementPr. The issue read this pass also
           // counts, so a task closed in this same pass is already finished or retired.
@@ -6754,38 +6832,116 @@ class Reconciler {
       const blocked = blocker ? `; blocked by #${blocker} (moving), but unchanged for over ${BLOCKED_SKIP_DAYS} days`
         : listed ? `; its state lists a blocker, but it has not changed for over ${BLOCKED_SKIP_DAYS} days` : '';
       findings.push(merged
-        ? { code: 'TASK_MERGED_OPEN', issue: outcome.issue, detail: `shown ${statusCell(outcome, doc)} (${doc.lifecycle}) with every PR merged or closed and nothing working it since ${since}Z (over ${waited} hour${waited === 1 ? '' : 's'})${keptNote}${blocked}${uncheckedNote(observed.issues.get(outcome.issue)?.body)}` }
+        ? { code: 'TASK_MERGED_OPEN', issue: outcome.issue, detail: `shown ${statusCell(outcome, doc)} (${doc.lifecycle}) with every PR merged or closed and nothing working it since ${since}Z (over ${waited} hour${waited === 1 ? '' : 's'})${keptNote}${blocked}${progressNote(doc, observed.issues.get(outcome.issue)?.body)}` }
         : { code: 'TASK_IDLE', issue: outcome.issue, detail: `shown ${statusCell(outcome, doc)} (${doc.lifecycle}) with no moving PR, no live gate session and no holder, and nothing on it has changed since ${since}Z (over ${hours} hours)${stale}${blocked}` });
     }
   }
 
-  // ROWS_UNTICKED (work queue, INT-TK421-1427): a PR that names this task with Closes or Refs merged on
-  // or after ROWS_LINE_SINCE with no rows line for it (programme-rows.cjs), raised on the first pass that
-  // sees the merge. A record comment on the task (a record ID of the binding's prefix) that names the PR
-  // and holds a readable rows line for the task settles it, as does an edited body. Train carriers are
-  // left out (their members answer). A pass that did not read the task's PRs or comments decides
-  // nothing: its open finding is carried as it stands.
+  // A PR's body: the one discovery read, else (a saved PR confirmed by number comes back without it)
+  // one REST read, kept for the plan. Null when it could not be read.
+  prBody(pr) {
+    if (typeof pr.body === 'string' && pr.body) return pr.body;
+    this.prBodies = this.prBodies || new Map();
+    if (!this.prBodies.has(pr.number)) {
+      let body = null;
+      try {
+        const response = this.reader.transport.request('GET', `repos/${this.binding.repository}/pulls/${pr.number}`);
+        if (response.status === 200) body = String(response.json?.body || '');
+      } catch (error) { if (STOPS_PASS.has(error.code)) throw error; }
+      this.prBodies.set(pr.number, body);
+    }
+    return this.prBodies.get(pr.number);
+  }
+
+  // Each set row's state from GitHub facts (programme-rows.cjs rowState), per task with rows:
+  // Map<issue, { <id>: { state, to? } }>. Facts: the task's PRs (discovery) with their bodies' `Rows:`
+  // claims and `Reverts` lines, the newest trusted G2 verdict of each merged PR that claims the task
+  // (prComments, one request per 20 PRs), and record lines on the task from accounts that can write
+  // here. A task whose discovery, a PR body, its comments or a verdict read is incomplete is left out,
+  // so it keeps the states it has (unknown never ticks or unticks a row).
+  rowFacts(parent, children, outcomes, prGraph, comments) {
+    const facts = new Map();
+    if (!prGraph) return facts;
+    const { prClaims, newestVerdict, rowState, rowRecords, revertsOf } = rowsReader();
+    const { carryFloor } = require('./g2-verdict.cjs');
+    const ready = new Map();
+    for (const outcome of outcomes) {
+      const rows = children.get(outcome.issue)?.doc?.private?.rows;
+      const seen = prGraph.discovery?.get(outcome.issue);
+      const said = comments.get(outcome.issue);
+      if (!rows || !seen?.complete || !Array.isArray(seen.prs) || !Array.isArray(said) || said.some(comment => !comment.author_association)) continue;
+      const prs = seen.prs.map(pr => ({ ...pr, body: this.prBody(pr) }));
+      if (prs.some(pr => pr.body === null)) continue;
+      ready.set(outcome.issue, { rows, comments: said, prs: prs.map(pr => ({ ...pr, claim: prClaims(pr.body, { parent: parent.parent_issue, repository: this.binding.repository }).claims.get(outcome.issue) || null })) });
+    }
+    const merged = [...new Set([...ready.values()].flatMap(task => task.prs.filter(pr => pr.state === 'MERGED' && pr.claim && !pr.claim.none).map(pr => pr.number)))];
+    let verdicts = new Map();
+    if (merged.length && typeof this.reader?.prComments !== 'function') return facts;
+    if (merged.length) {
+      try { verdicts = this.reader.prComments(merged); } catch (error) { if (error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error; return facts; }
+    }
+    const { entriesFromComments, writerComments } = require('./decision-history.cjs');
+    for (const [issue, task] of ready) {
+      if (task.prs.some(pr => pr.state === 'MERGED' && pr.claim && !pr.claim.none && !verdicts.has(pr.number))) continue;
+      const records = rowRecords(entriesFromComments(issue, writerComments(task.comments), { repo: this.binding.repository, prefix: this.binding.record_prefix }).entries, issue);
+      const states = {};
+      for (const item of task.rows.items) {
+        const prs = task.prs.map(pr => ({ number: pr.number, state: pr.state, merged_at: pr.merged_at,
+          kind: pr.claim && !pr.claim.none ? pr.claim.items.find(entry => entry.id === item.id)?.kind || null : null,
+          verdict: pr.state === 'MERGED' ? newestVerdict(verdicts.get(pr.number), { carryFloor }) : null, reverts: revertsOf(pr.body, this.binding.repository) }));
+        const claiming = prs.filter(pr => pr.kind).map(pr => pr.number).slice(0, 20);
+        let found = rowState(item.id, { owner: item.slice === 'You', prs, records: records.get(item.id) || [] });
+        // A test row also ticks on its recorded result: a `You` row when the owner's UAT PASSED, a `UAT`
+        // row when the agent's did, at the head of a merged PR that claims it whole (DELTA-1).
+        const doc = children.get(issue)?.doc;
+        const tested = head => (item.slice === 'You' ? doc?.uat?.state === 'PASSED' && doc.uat.at_head === head : item.slice === 'UAT' && agentUatAt(doc, head) === 'PASSED');
+        const reopened = prs.some(pr => ['OPEN', 'DRAFT'].includes(pr.state) && pr.kind && pr.kind !== 'undo');
+        if (found.state === 'in work' && !reopened && task.prs.some(pr => pr.state === 'MERGED' && isSha(pr.head) && pr.claim && !pr.claim.none
+          && pr.claim.items.some(entry => entry.id === item.id && entry.kind === 'done') && tested(pr.head))) found = { state: 'done' };
+        states[item.id] = { ...found, ...(claiming.length ? { prs: claiming } : {}) };
+      }
+      // Claims the pass cannot act on (ROWS_CLAIM): a row the task does not have or dropped, and a merged
+      // whole claim its newest verdict does not list, unless the row is settled another way.
+      const problems = [];
+      const ids = new Set(task.rows.items.map(item => item.id));
+      const settled = id => ['done', 'dropped', 'moved'].includes(states[id]?.state);
+      for (const pr of task.prs.filter(entry => entry.claim && !entry.claim.none)) {
+        const unknown = pr.claim.items.map(entry => entry.id).filter(id => !ids.has(id) || states[id]?.state === 'dropped');
+        if (unknown.length) problems.push(`PR #${pr.number} claims row${unknown.length === 1 ? '' : 's'} ${unknown.join(', ')}, which the task does not have or dropped`);
+        if (pr.state !== 'MERGED') continue;
+        const verdict = newestVerdict(verdicts.get(pr.number), { carryFloor });
+        const unagreed = pr.claim.items.filter(entry => entry.kind === 'done' && ids.has(entry.id) && !settled(entry.id) && !rowsReader().verdictAgrees(verdict, entry.id)).map(entry => entry.id);
+        if (unagreed.length) problems.push(`PR #${pr.number} merged claiming row${unagreed.length === 1 ? '' : 's'} ${unagreed.join(', ')}, which ${verdict ? 'its newest G2 verdict does not list' : 'no G2 verdict agrees to'}`);
+      }
+      facts.set(issue, { states, problems });
+    }
+    return facts;
+  }
+
+  // ROWS_CLAIM for each task with rows whose claims this pass read; a task it could not read keeps its
+  // open finding as it stands.
+  rowsClaims(parent, outcome, observed, findings) {
+    const read = observed.rowStates?.get(outcome.issue);
+    if (!read) {
+      findings.push(...openFindings(parent.attention || []).filter(entry => entry.code === 'ROWS_CLAIM' && entry.issue === outcome.issue).map(entry => ({ code: entry.code, issue: entry.issue, detail: entry.detail })));
+      return;
+    }
+    if (read.problems.length) findings.push({ code: 'ROWS_CLAIM', issue: outcome.issue, detail: read.problems.join('; ') });
+  }
+
+  // ROWS_UNTICKED (work queue, INT-TK421-1427): a PR that names this task (programme-rows.cjs namedTasks)
+  // merged on or after ROWS_LINE_SINCE with no rows line for it, raised on the first pass that sees the
+  // merge. A record comment on the task (a record ID of the binding's prefix, from an account that can
+  // write here) that names the PR and holds a readable rows line for the task settles it, as does an
+  // edited body. Train carriers are left out (their members answer). A pass that did not read the task's
+  // PRs or comments decides nothing: its open finding is carried as it stands.
   rowsUnticked(parent, outcome, observed, findings) {
     const { prClaims, recordSettles } = require('./programme-rows.cjs');
     const seen = observed.prGraph?.discovery?.get(outcome.issue);
     const carry = () => findings.push(...openFindings(parent.attention || []).filter(entry => entry.code === 'ROWS_UNTICKED' && entry.issue === outcome.issue)
       .map(entry => ({ code: entry.code, issue: entry.issue, detail: entry.detail })));
     if (!seen?.complete || !Array.isArray(seen.merged)) return carry();
-    // A saved PR confirmed by number comes back without its body: read it once in the plan.
-    this.prBodies = this.prBodies || new Map();
-    const bodyOf = pr => {
-      if (typeof pr.body === 'string' && pr.body) return pr.body;
-      if (!this.prBodies.has(pr.number)) {
-        let body = null;
-        try {
-          const response = this.reader.transport.request('GET', `repos/${this.binding.repository}/pulls/${pr.number}`);
-          if (response.status === 200) body = String(response.json?.body || '');
-        } catch (error) { if (STOPS_PASS.has(error.code)) throw error; }
-        this.prBodies.set(pr.number, body);
-      }
-      return this.prBodies.get(pr.number);
-    };
-    const due = seen.merged.filter(pr => Date.parse(pr.merged_at || '') >= ROWS_LINE_SINCE).map(pr => ({ ...pr, body: bodyOf(pr) }));
+    const due = seen.merged.filter(pr => Date.parse(pr.merged_at || '') >= ROWS_LINE_SINCE).map(pr => ({ ...pr, body: this.prBody(pr) }));
     if (due.some(pr => pr.body === null)) return carry();
     const unlined = due.filter(pr => { const { tasks, claims } = prClaims(pr.body, { parent: parent.parent_issue, repository: this.binding.repository }); return tasks.includes(outcome.issue) && !claims.has(outcome.issue); });
     if (!unlined.length) return undefined;
@@ -6878,8 +7034,14 @@ class Reconciler {
     const inScope = number => !(only && number !== only) && !(this.scope && !this.scope.has(number));
     const read = parent.outcomes.map(outcome => ({ outcome, issue: observed.issues.get(outcome.issue), doc: docs.get(outcome.issue) }))
       .filter(row => row.issue && !row.issue.is_pull_request);
-    for (const { outcome, issue } of read) {
-      if (!inScope(outcome.issue) || issue.state !== 'closed' || String(issue.state_reason || '').toLowerCase() !== 'completed') continue;
+    for (const { outcome, issue, doc } of read) {
+      if (!inScope(outcome.issue) || issue.state !== 'closed' || String(issue.state_reason || '').toLowerCase() !== 'completed' || frozenTask(issue, doc)) continue;
+      // A task with rows set is read by its rows' saved states.
+      if (doc?.private?.rows) {
+        const left = rowsReader().rowsLeft(doc.private.rows);
+        if (left.length) findings.push({ code: 'CLOSED_ROWS_UNTICKED', issue: outcome.issue, detail: `closed as completed with row${left.length === 1 ? '' : 's'} ${left.map(item => item.id).join(', ')} not done, dropped or moved` });
+        continue;
+      }
       const ticks = rows.rowTicks(issue.body);
       if (ticks.unticked) findings.push({ code: 'CLOSED_ROWS_UNTICKED', issue: outcome.issue, detail: `closed as completed with ${ticks.unticked} of ${ticks.ticked + ticks.unticked} DONE WHEN or ROWS checkbox row(s) unticked` });
     }
@@ -6890,11 +7052,12 @@ class Reconciler {
       if (!inScope(outcome.issue)) continue;
       const body = String(issue.body || '').replace(/\r\n?/g, '\n');
       const wait = waits.get(outcome.issue);
-      // A task with rows set has no checkbox rows on its page: these page reads leave it out until the
-      // sweep reads its rows' state instead.
+      // A task with rows set has no checkbox rows on its page: it is read by its rows' saved states, every
+      // row but the owner's own test settled.
       const rowsSet = Boolean(doc?.private?.rows);
-      if (wait && wait.agent_uat === 'PASSED' && !wait.after && wait.gate_live === false && wait.pr_state === 'MERGED' && doc && !keptOpen(doc) && !rowsSet
-        && !issue.open_sub_issues && rows.sectionOf(body, rows.DONE_WHEN) && !rows.uncheckedRows(body)) {
+      const rowsMet = rowsSet ? !rowsReader().rowsLeft(doc.private.rows, { except: ['You'] }).length : rows.sectionOf(body, rows.DONE_WHEN) && !rows.uncheckedRows(body);
+      if (wait && wait.agent_uat === 'PASSED' && !wait.after && wait.gate_live === false && wait.pr_state === 'MERGED' && doc && !keptOpen(doc)
+        && !issue.open_sub_issues && rowsMet) {
         const head = isSha(wait.uat_head) ? wait.uat_head : wait.head;
         findings.push({ code: 'OWNER_OK_CLOSE', issue: outcome.issue, head, detail: `${wait.pr ? `PR #${wait.pr} merged, ` : ''}agent UAT PASSED${head ? ` at ${shortSha(head)}` : ''}, no gate open and every DONE WHEN row ticked: only the owner's OK to close is left` });
       }
@@ -6908,6 +7071,7 @@ class Reconciler {
         if (state || several) findings.push({ code: 'POLISH_CAP', issue: outcome.issue, detail: [state ? `${state}: ${count} rows (${under}), cap ${rows.POLISH_CAP}` : null, several].filter(Boolean).join('; ') });
       }
       this.rowsUnticked(parent, outcome, observed, findings);
+      if (rowsSet) this.rowsClaims(parent, outcome, observed, findings);
       const ticks = rows.rowTicks(body);
       if (!ticks.done_when.total && !rowsSet) {
         const read = rows.doneWhenRows(body);
@@ -6957,6 +7121,7 @@ class Reconciler {
         this.closeDueHolds.push(...(parent.attention || []).filter(entry => entry.code === 'CLOSE_DUE' && entry.issue === outcome.issue).map(entry => entry.id));
         continue;
       }
+      if (frozenTask(observed.issues.get(outcome.issue), doc)) continue;
       for (const { entry, why } of closeDueOf(doc)) {
         const where = entry.host
           ? `close its ${entry.host} session${entry.session ? '' : '; its session ID was not recorded: find it by the assignment ID or title'}`
@@ -7064,11 +7229,20 @@ class Reconciler {
     }
     const seen = observed.prGraph?.discovery.get(outcome.issue);
     child = notePrHeads(child, seen?.complete ? seen.heads : []);
+    // The rows' states this pass worked out from GitHub facts (rowFacts) are kept with the rows, so the
+    // table and the count draw the same whether or not a later pass can read the facts.
+    const states = observed.rowStates?.get(outcome.issue)?.states;
+    if (states && child.private?.rows) child.private = { ...child.private, rows: { ...child.private.rows, facts: { ...child.private.rows.facts, states } } };
     child = noteDoneWhen(child, issue);
+    // A thawed page: the state's frozen entry goes once the open page shows no frozen part.
+    if (child.private?.frozen && issue?.state === 'open' && typeof issue.body === 'string' && !freezer().markOf(issue.body) && !/^# RECORD[ \t]*$/m.test(issue.body)) {
+      child.private = { ...child.private };
+      delete child.private.frozen;
+    }
     const journals = observed.journals?.get(outcome.issue) || null;
-    if (!journals) return { doc: child, checks, journals, findings: [], holds: [] };
+    if (!journals) return { doc: noteStarted(child, this.now()), checks, journals, findings: [], holds: [] };
     const folded = foldJournals(child, journals);
-    return { doc: folded.doc, checks, journals, findings: folded.findings, holds: folded.holds };
+    return { doc: noteStarted(folded.doc, this.now()), checks, journals, findings: folded.findings, holds: folded.holds };
   }
 
   diffChild(outcome, existing, desired, checks, observed, findings, effects, journals = null) {
@@ -7152,8 +7326,9 @@ class Reconciler {
         const reviewSettled = review === 'PASSED' ? headVerdicts.every(verdict => verdict.verdict === 'PASSED') : review === null && !(desired.review.verdicts || []).length;
         const openSubs = issue.open_sub_issues > 0 || (observed.subIssues.get(issueNumber) || []).some(sub => observed.issues.get(sub.number)?.state !== 'closed');
         const closable = accepted && CLOSABLE_UAT.includes(uat) && reviewSettled && Boolean(pr.base) && pr.base === pr.default_branch && !openSubs;
-        findings.push({ code: 'READY_TO_CLOSE', issue: issueNumber, pr: pr.number, head: pr.head, gate, gate_accepted: gateAccepted, accepted, closable, uat, review,
-          detail: `PR #${pr.number} merged, checks GREEN at ${shortSha(pr.head)}; ${gate || 'unassigned gate'} ${gateAccepted ? 'acceptance recorded' : 'not accepted'}${uncheckedNote(issue.body)}` });
+        // A task with rows set is ready to close only once every row is done, dropped or moved.
+        if (!desired.private?.rows || !rowsReader().rowsLeft(desired.private.rows).length) findings.push({ code: 'READY_TO_CLOSE', issue: issueNumber, pr: pr.number, head: pr.head, gate, gate_accepted: gateAccepted, accepted, closable, uat, review,
+          detail: `PR #${pr.number} merged, checks GREEN at ${shortSha(pr.head)}; ${gate || 'unassigned gate'} ${gateAccepted ? 'acceptance recorded' : 'not accepted'}${progressNote(desired, issue.body)}` });
       }
       if (desired.candidate.head && pr.state !== 'MERGED' && pr.state !== 'CLOSED' && desired.candidate.head !== pr.head) {
         findings.push({ code: 'PR_HEAD_MOVED', issue: issueNumber, head: pr.head, detail: `candidate ${shortSha(desired.candidate.head)}, PR #${pr.number} head ${shortSha(pr.head)}; review and UAT evidence at the old head is STALE_HEAD` });
@@ -7271,6 +7446,12 @@ class Reconciler {
   // A task page's TRACE block body; the programme page has none (null).
   traceBodyFor(number, comments) {
     return number === this.binding.parent_issue ? null : renderTraceBlockBody(number, comments, this.binding.repository, this.handoverLink(number));
+  }
+
+  // Whether a reopened page whose mark was taken out by hand is still to be thawed: the state says it
+  // was frozen and the page still shows its RECORD part. A page with its mark is thawed by the layout.
+  thawing(number, source) {
+    return Boolean(this.thawPages?.has(number)) && /^# RECORD[ \t]*$/m.test(String(source || ''));
   }
 
   // The body with the state block and the TRACE block written (see projectTrace).
@@ -7427,7 +7608,7 @@ class Reconciler {
         // A task page: PATH, then TASK (its rows under DONE WHEN), then the other generated blocks, then everything else.
         try {
           const generated = [[NAV_BLOCK_NAME, navBody], [BLOCK_NAME, stateBody], [TRACE_BLOCK_NAME, traceBody], [ROWS_BLOCK_NAME, rows?.body]];
-          const laid = pageLayout().layoutTaskPage(source, generated.filter(([, body]) => body), version, { archiveLink: this.pageCopyLink(number), rowsTaken: rows?.taken ?? null });
+          const laid = pageLayout().layoutTaskPage(source, generated.filter(([, body]) => body), version, { archiveLink: this.pageCopyLink(number), rowsTaken: rows?.taken ?? null, thaw: this.thawing(number, source) });
           assertBlocksReadBack(laid.body, generated, `#${number}`);
           return { body: laid.body, traceBody, moved: false, relaid: true, moves: laid.moves };
         } catch (error) {
@@ -7529,6 +7710,8 @@ class Reconciler {
       const issue = observed.issues.get(number);
       const body = blocks.get(number);
       if (!issue || body === undefined) continue;
+      // A frozen page is never drawn again while its issue is closed.
+      if (number !== parent.parent_issue && frozenTask(issue, children.get(number))) continue;
       const { block, error } = findStateBlock(issue.body);
       const traced = findStateBlock(issue.body, TRACE_BLOCK_NAME);
       const nav = findStateBlock(issue.body, NAV_BLOCK_NAME);
@@ -7574,7 +7757,7 @@ class Reconciler {
       let reason = relay.reason;
       if (relay.relay) {
         try {
-          pageLayout().layoutTaskPage(issue.body, [[NAV_BLOCK_NAME, navBody], [BLOCK_NAME, body], [TRACE_BLOCK_NAME, traceBody], [ROWS_BLOCK_NAME, rows?.body]].filter(([, text]) => text), version, { archiveLink: this.pageCopyLink(number), rowsTaken: rows?.taken ?? null });
+          pageLayout().layoutTaskPage(issue.body, [[NAV_BLOCK_NAME, navBody], [BLOCK_NAME, body], [TRACE_BLOCK_NAME, traceBody], [ROWS_BLOCK_NAME, rows?.body]].filter(([, text]) => text), version, { archiveLink: this.pageCopyLink(number), rowsTaken: rows?.taken ?? null, thaw: this.thawing(number, issue.body) });
           ordered = pageLayout().inOrder(issue.body);
         } catch (error) { if (error.code !== 'PAGE_LAYOUT_HELD') throw error; reason = error.reason; }
       }
@@ -7589,6 +7772,8 @@ class Reconciler {
       if (!traceCurrent) findings.push({ code: 'TRACE_STALE', issue: number, detail: !traceBody ? 'an old DECISIONS block is still on the page' : !traced.block ? 'no DECISIONS block yet' : traced.block.tampered ? 'the DECISIONS block was edited by hand' : 'the DECISIONS block differs from the comments (an old comment trace is replaced here)' });
       if (!navCurrent) findings.push({ code: 'PROJECTION_STALE', issue: number, detail: nav.block ? 'the parent and task links differ from the state' : 'no parent and task links yet' });
       if (!rowsCurrent) findings.push({ code: 'PROJECTION_STALE', issue: number, detail: !rows ? 'a ROWS block is on the page, but the task has no rows set' : shownRows.block ? 'the rows differ from the state' : 'no ROWS block yet' });
+      // A hand edit to the table (a tick, an untick, a word, a row taken out) is put back, and said once.
+      if (rows && shownRows.block?.tampered) findings.push({ code: 'ROWS_EDITED', issue: number, detail: 'the rows table was edited by hand; it is drawn again from the state' });
       if (!currentCurrent) findings.push({ code: 'PROJECTION_STALE', issue: number, detail: summary.block ? 'the CURRENT summary differs from the state documents' : 'no CURRENT summary yet' });
       const indexFault = number === parent.parent_issue ? decisionIndexFault(number, comments, this.binding.repository) : null;
       if (indexFault) findings.push(indexFault);
@@ -7743,7 +7928,7 @@ class Reconciler {
   // - RETURN_CAPTURED while the live assignment holds a return no verdict has consumed (a return left
   //   by an interrupted or superseded assignment can no longer be consumed, so it does not hold);
   // - JOURNAL_ERROR and JOURNAL_INVALID while still new and the task has a live gate;
-  // - STALE_ASSIGNMENT while still new.
+  // - STALE_ASSIGNMENT, CHILD_REOPENED, CHILD_ADDED and ROWS_EDITED while still new.
   // An acknowledged one (RETURN_CAPTURED apart) resolves on the next complete pass; a disposed one is
   // closed already.
   oneTimeHolds(attention, children) {
@@ -7754,7 +7939,7 @@ class Reconciler {
         return Boolean(live && gate.returns?.some(item => !item.consumed && item.assignment === live));
       }
       if (entry.state !== 'new') return false;
-      if (['CHILD_REOPENED','CHILD_ADDED'].includes(entry.code)) return true;
+      if (['CHILD_REOPENED','CHILD_ADDED','ROWS_EDITED'].includes(entry.code)) return true;
       return entry.code === 'STALE_ASSIGNMENT' || LIVE_GATE_STATES.includes(gate?.state);
     }).map(entry => entry.id);
   }
@@ -7871,7 +8056,7 @@ class Reconciler {
     this.snapshot = snapshot;
     const parentRead = parentOverride ? this.loadParent(parentOverride) : this.store.snapshotDoc(snapshot, 'parent', this.binding.parent_issue);
     if (!parentRead.doc) {
-      return { parent: null, findings: [], effects: [], holds: [{ code: 'PARENT_STATE_MISSING', target: `#${this.binding.parent_issue}`, detail: `No parent state document for #${this.binding.parent_issue} yet. The appointed controller creates and holds it with init-parent --apply --controller; other sessions report this to the controller.` }], resolutions: [] };
+      return { parent: null, findings: [], effects: [], holds: [{ code: 'PARENT_STATE_MISSING', target: `#${this.binding.parent_issue}`, detail: `No parent state document for #${this.binding.parent_issue} yet: run toolkit governance in the repository to finish setup, which writes it once for the first controller takeover.` }], resolutions: [] };
     }
     let parent = parentRead.doc;
     if (parent.repository.toLowerCase() !== this.binding.repository.toLowerCase() || parent.parent_issue !== this.binding.parent_issue) {
@@ -7934,9 +8119,23 @@ class Reconciler {
     this.planContext = { parent, children };
     this.diffParentLifecycle(parent, observed, effects, findings, holds);
     const desiredDocs = new Map();
+    // Pages frozen before and open again: laid out from their hand-written text (projectTrace).
+    this.thawPages = new Set();
     for (const outcome of parent.outcomes) {
       const existing = children.get(outcome.issue)?.doc || null;
       if ((only && outcome.issue !== only) || (this.scope && !this.scope.has(outcome.issue))) { if (existing) desiredDocs.set(outcome.issue, existing); continue; }
+      const page = observed.issues.get(outcome.issue);
+      if (frozenTask(page, existing)) {
+        // A frozen task is left as it is; the state gets its entry once, from the mark.
+        const mark = trustedMark(page);
+        if (existing && mark && !existing.private?.frozen) {
+          const desired = { ...clone(existing), private: { ...existing.private, frozen: { at: this.now(), sha: mark.sha } } };
+          effects.push({ kind: 'update_state', target: { issue: outcome.issue }, fields: ['private'], doc: desired });
+          desiredDocs.set(outcome.issue, desired);
+        } else if (existing) desiredDocs.set(outcome.issue, existing);
+        continue;
+      }
+      if (page?.state === 'open' && existing?.private?.frozen) this.thawPages.add(outcome.issue);
       const { doc: desired, checks, journals, findings: journalFindings, holds: journalHolds } = this.desiredChild(outcome, existing, observed);
       findings.push(...journalFindings);
       holds.push(...journalHolds);
@@ -8334,7 +8533,7 @@ class Reconciler {
         // completion time taken from the issue and the journals read in this pass belong to it: the
         // gate is re-folded from those journals on the document read at apply time, so an
         // assignment issued since planning is never overwritten.
-        const fields = effect.kind === 'create_state' ? ['pr', ...(effect.record ? ['candidate'] : []), ...(desired.private?.pr_heads || desired.private?.done_when ? ['private'] : []), ...(desired.prs ? ['prs'] : []), ...(desired.added_by_sweep ? ['added_by_sweep'] : []), ...(!this.refreshFacts && desired.completed_at ? ['completed_at'] : [])] : effect.fields.filter(key => !effect.journals || !FOLD_FIELDS.includes(key));
+        const fields = effect.kind === 'create_state' ? ['pr', ...(effect.record ? ['candidate'] : []), ...(desired.private?.pr_heads || desired.private?.done_when || desired.private?.started_at ? ['private'] : []), ...(desired.prs ? ['prs'] : []), ...(desired.added_by_sweep ? ['added_by_sweep'] : []), ...(!this.refreshFacts && desired.completed_at ? ['completed_at'] : [])] : effect.fields.filter(key => !effect.journals || !FOLD_FIELDS.includes(key));
         const result = mutateDoc('child', effect.target.issue, {
           create: () => newChild({ repository: this.binding.repository, outcome: outcomes.get(effect.target.issue) }),
           onConflict: checkFreshState,
@@ -8344,10 +8543,19 @@ class Reconciler {
             const copy = plan.effects.find(entry => entry.kind === 'copy_child_lifecycle' && entry.target.issue === effect.target.issue);
             if (copy) doc = copyLifecycle(doc, copy);
             for (const key of fields) {
-              // Of `private`, the sweep writes only the PR heads and the DONE WHEN count; the rest stays
-              // as the controller left it.
+              // Of `private`, the sweep writes only the PR heads, the DONE WHEN count, the rows' states
+              // (only onto the rows it read: a set since planning keeps its own) and the started mark (only
+              // when the document has none); the rest stays as the controller left it.
               if (key === 'private') {
                 if (desired.private?.pr_heads) doc.private = { ...doc.private, pr_heads: clone(desired.private.pr_heads) };
+                // The frozen entry: set once from the mark, taken away once the page is thawed.
+                if (desired.private?.frozen && !doc.private?.frozen) doc.private = { ...doc.private, frozen: clone(desired.private.frozen) };
+                else if (!desired.private?.frozen && doc.private?.frozen && this.thawPages?.has(effect.target.issue)) { doc.private = { ...doc.private }; delete doc.private.frozen; }
+                if (desired.private?.started_at && !doc.private?.started_at) doc.private = { ...doc.private, started_at: desired.private.started_at };
+                const states = desired.private?.rows?.facts?.states;
+                if (states && doc.private?.rows && doc.private.rows.record === desired.private.rows.record) {
+                  doc.private = { ...doc.private, rows: { ...doc.private.rows, facts: { ...doc.private.rows.facts, states: clone(states) } } };
+                }
                 if (desired.private?.done_when) doc.private = { ...doc.private, done_when: clone(desired.private.done_when) };
                 else if (doc.private?.done_when) { doc.private = { ...doc.private }; delete doc.private.done_when; }
                 continue;
@@ -9317,7 +9525,7 @@ module.exports = Object.freeze({
   REFRESH_MARK,
   SETUP_HOLDER, isSetupSession, newParent, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, reopenGate, interruptGate,
   recordReturn, consumeReturn, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, queueOrder, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
-  evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, uatOwer, agentUatUnstarted, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
+  evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, OWED_UAT_STATES, uatOwer, agentUatUnstarted, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,
   SECRET_SHAPES, screenSecrets, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, findingId, foldAttention, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, findingText, attentionDigest, bodySizeDiagnostics,
   RefreshBudget, REFRESH_BUDGET_MS, PASS_BUDGETS, PAGE_RESERVE_MS, END_RESERVE_MS, AGAIN_RESERVE_MS, validatePassDiagnostics,

@@ -2,11 +2,13 @@
 'use strict';
 
 // Turn-end (Stop) owed check for Claude Code: the controller's session in a governed repository is
-// stopped once, with the exact steps, when this turn leaves owed work behind:
-// - steps waiting on the owner that can run now (a decision, an OK to close, a test whose needed Toolkit
-//   version this computer's app has), from the attention cache's owner steps (programme-owner-steps.cjs).
+// stopped, with the exact steps, when this turn leaves owed work behind, and again daily while it stays
+// unanswered (see below):
+// - steps waiting on the owner that can run now (a decision, a merge OK owed for a merge held for the
+//   owner, an OK to close, a test whose needed Toolkit version this computer's app has), from the attention
+//   cache's owner steps (programme-owner-steps.cjs). A held merge is its own step, never folded into a test.
 //   The failure it prevents: an owner step that can run sits unseen because nobody reminds the owner.
-//   Besides the one stop, while any such step is open every other turn end of a chat the owner started
+//   Besides the stops, while any such step is open every other turn end of a chat the owner started
 //   shows the owner one "Waiting on you:" line per step (a systemMessage), until the controller's record
 //   removes it from the cache; an answer in chat alone never clears it. Accepted gap: the turn end right
 //   after a stop shows no line (the host says it follows a block); the stop told the controller to name
@@ -25,8 +27,10 @@
 //   and one batched boarding read with gh, within 8 seconds), each ready pull request the landing rule
 //   says should be landing now (LAND_DUE with main free, TRAIN_BOARD_DUE while a landing is in flight).
 // Apart from that one bounded gh read, made only for a controller's session, it reads only local files
-// (no git or other network call), and it stops a turn only when the list has an entry it has not shown
-// this session before.
+// (no git or other network call). It stops a turn when the list has an entry it has not shown this
+// session before, and again a day after its last stop while an entry not yet answered stays (anything
+// but a finding acknowledged past its due time, which stops once). The failure it prevents: a finding
+// never answered stays silent for the rest of a long chat after its one stop.
 //
 // Who counts as the controller is decided the same in every Claude Code entry point (desktop app, CLI in
 // a terminal, IDE extensions, headless): no variable the host sets decides it, only this session's
@@ -61,6 +65,8 @@ const TAIL_BYTES = 1024 * 1024;
 // Desktop session files read per turn end, at most; past it the check says it stopped early.
 const SESSION_FILES_MAX = 5000;
 const LIST_LIMIT = 12;
+// An entry not yet answered stops the controller's turn again this long after the last stop.
+const DAY_MS = 24 * 60 * 60 * 1000;
 // A launch record is owed right after the launch, so launches older than LAUNCH_WINDOW_MS are not
 // checked (an older one predates the check or was settled long ago); archives are checked for a week.
 const LAUNCH_WINDOW_MS = 24 * 60 * 60 * 1000;
@@ -353,14 +359,14 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     const live = landing.read ? new Set(['LAND_DUE', 'TRAIN_BOARD_DUE']) : new Set();
     const callout = state.netCallout(cache.net.filter(entry => entry.code !== 'CLOSE_DUE' && !(live.has(entry.code) && entry.state === 'new')), nowMs);
     for (const entry of callout.entries) {
-      items.push({ key: `finding:${entry.id}:${entry.state}`, section: 'findings',
+      items.push({ key: `finding:${entry.id}:${entry.state}`, section: 'findings', daily: entry.state === 'new',
         text: `${entry.code} on ${entry.ref} (${entry.id}), ${entry.state === 'overdue' ? `acknowledged and ${entry.hours} h past its due time` : `new for ${entry.hours} h`}` });
     }
     for (const entry of cache.net) {
       if (entry.code !== 'CLOSE_DUE') continue;
       const overdue = entry.state === 'acknowledged' && state.netCallout([entry], nowMs).count > 0;
       if (entry.state !== 'new' && !overdue) continue;
-      items.push({ key: `close:${entry.id}`, section: 'close',
+      items.push({ key: `close:${entry.id}`, section: 'close', daily: entry.state === 'new',
         text: `assignment ${entry.kind || '(unknown)'} on #${entry.issue} (finding ${entry.id})` });
     }
   }
@@ -371,7 +377,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     ({ archived, movedOn } = side);
     if (side.note) notes.push(side.note);
     for (const entry of side.due) {
-      items.push({ key: `side:${entry.session}`, section: 'side',
+      items.push({ key: `side:${entry.session}`, section: 'side', daily: true,
         text: `${entry.title || '(no title)'}: session_id ${entry.session}${entry.prs.length ? `, PR ${entry.prs.map(n => `#${n}`).join(', ')} merged or closed` : ''}` });
     }
   }
@@ -383,13 +389,13 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
       // A session still held at its first turn owes no record yet, and one already archived none any more.
       if ((launch.held && !movedOn.has(launch.session)) || archived.has(launch.session)) continue;
       if (recorded.some(record => record.sessions.includes(cacheModule.gateSessionHash(launch.session)))) continue;
-      items.push({ key: `record:${launch.session}`, section: 'record', text: `${launch.gate} "${launch.title || '(no title)'}": session_id ${launch.session}` });
+      items.push({ key: `record:${launch.session}`, section: 'record', daily: true, text: `${launch.gate} "${launch.title || '(no title)'}": session_id ${launch.session}` });
     }
     // Only an assignment whose current session was archived owes a close, not one that went on in another.
     const gone = new Set(transcript.archived.map(session => cacheModule.gateSessionHash(session)));
     for (const { assignment, sessions, closed } of recorded) {
       if (closed || !gone.has(sessions.at(-1))) continue;
-      items.push({ key: `closed:${assignment}`, section: 'closed', text: `assignment ${assignment} (its session was archived)` });
+      items.push({ key: `closed:${assignment}`, section: 'closed', daily: true, text: `assignment ${assignment} (its session was archived)` });
     }
   }
   return { items, notes, command };
@@ -427,7 +433,7 @@ function ownerStepsDue({ cache, cacheModule, env, deps, nowMs }) {
   for (const step of cache.owner_steps) {
     const pr = step.pr ? `PR #${step.pr}` : '';
     let what;
-    if (step.kind === 'decision') what = `a decision on #${step.issue}${pr ? ` (${pr})` : ''}`;
+    if (step.kind === 'decision') what = step.merge ? `merge OK owed on #${step.issue}${pr ? ` (${pr})` : ''}` : `a decision on #${step.issue}${pr ? ` (${pr})` : ''}`;
     else if (step.kind === 'close_ok') what = `your OK to close #${step.issue}${pr ? ` (${pr} merged, agent test passed)` : ''}`;
     else {
       if (step.needs !== null && step.needs !== 'unknown' && known && compare && compare(step.needs, installed) > 0) continue;
@@ -435,7 +441,7 @@ function ownerStepsDue({ cache, cacheModule, env, deps, nowMs }) {
         : known ? ` (needs Toolkit ${step.needs}; ${installed} is installed)` : ` (needs Toolkit ${step.needs}; the installed version is not known)`;
       what = `your test of #${step.issue}${pr ? ` on ${pr}` : ''}${version}`;
     }
-    items.push({ key: `owner:${step.issue}:${step.kind}:${step.at_head || ''}`, section: 'owner', text: what });
+    items.push({ key: `owner:${step.issue}:${step.merge ? 'merge' : step.kind}:${step.at_head || ''}`, section: 'owner', daily: true, text: what });
     lines.push(`Waiting on you: ${what}${asOf}.`);
   }
   if (lines.length > LIST_LIMIT) lines.splice(LIST_LIMIT, lines.length, `Waiting on you: ${lines.length - LIST_LIMIT} more steps; the controller lists them.`);
@@ -467,7 +473,7 @@ function reasonText(items, notes, command, cacheAge = null) {
     lines.push(spec.step(command));
   }
   if (notes.length) lines.push('', ...notes.map(note => `Toolkit could not read everything: ${note}.`));
-  lines.push('', 'This check stops a turn again only when an entry is added to this list.');
+  lines.push('', 'This check stops a turn again when an entry is added to this list, and once a day while an entry not yet answered (acknowledged, disposed or done) stays on it.');
   return lines.join('\n');
 }
 
@@ -656,7 +662,8 @@ function owedCheck(input, deps = {}) {
   const owed = transcript ? owedList({ root, repository, transcript, cache, cacheModule, refreshing, self, env, deps }) : { items: [], notes: [], command: null };
   owed.notes.unshift(...notes);
   // The owner steps lead the list; they need the transcript too, since only a controller's chat shows them.
-  const owner = transcript ? ownerStepsDue({ cache, cacheModule, env, deps, nowMs: deps.nowMs ?? Date.now() }) : { items: [], lines: [], notes: [] };
+  const nowMs = deps.nowMs ?? Date.now();
+  const owner = transcript ? ownerStepsDue({ cache, cacheModule, env, deps, nowMs }) : { items: [], lines: [], notes: [] };
   owed.items.unshift(...owner.items);
   owed.notes.push(...owner.notes);
   // The owner's own lines, at every turn end that does not stop, in a chat the owner started only.
@@ -668,16 +675,21 @@ function owedCheck(input, deps = {}) {
   const shown = new Set(Array.isArray(previous?.keys) ? previous.keys : []);
   const noteDigest = sha(owed.notes.join('\n'));
   const added = keys.some(key => !shown.has(key));
+  // Every stop lists every entry, so every remembered entry was in the last stop. A memory file from
+  // before this rule, or a time that cannot be right, starts the day now.
+  const stoppedAt = Number.isSafeInteger(previous?.stopped_at) && previous.stopped_at > 0 && previous.stopped_at <= nowMs ? previous.stopped_at : nowMs;
+  const daily = !added && owed.items.some(item => item.daily) && nowMs - stoppedAt >= DAY_MS;
+  const stops = added || daily;
   const notesChanged = owed.notes.length > 0 && previous?.notes !== noteDigest;
-  const remembered = writeState(file, { keys, notes: noteDigest });
+  const remembered = writeState(file, { keys, notes: noteDigest, stopped_at: stops ? nowMs : stoppedAt });
   // Without its memory this check would stop every later turn with the same list, so it only notes.
   const withOwner = text => [text, ...ownerLines].filter(Boolean).join('\n');
-  if (added && !remembered) {
+  if (stops && !remembered) {
     return { outcome: 'NO_MEMORY', output: { systemMessage: withOwner(`Toolkit owed check: ${owed.items.length} entries owed, but its memory file could not be saved, so the turn was not stopped. Run ${owed.command('attention')} for the findings.`) } };
   }
   // A stop shows no owner line: the turn goes on, and the line comes at the turn end that follows.
-  if (added) {
-    const ageMs = cache ? (deps.nowMs ?? Date.now()) - Date.parse(cache.as_of) : 0;
+  if (stops) {
+    const ageMs = cache ? nowMs - Date.parse(cache.as_of) : 0;
     const cacheAge = ageMs > cacheModule.STALE_MS ? cacheModule.ageText(ageMs) : null;
     return { outcome: 'BLOCK', output: { decision: 'block', reason: reasonText(owed.items, owed.notes, owed.command, cacheAge) } };
   }
