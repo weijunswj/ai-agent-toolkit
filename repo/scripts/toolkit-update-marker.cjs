@@ -14,6 +14,9 @@
 // that finds a move steps back and waits for it to end. Neither waits more than WAIT_MS: a move
 // still held off then does not run (the update runs at the next session start), and a reader still
 // held off reads nothing. Markers older than STALE_MS, or from an exited process, hold no one.
+// Accepted gap: the Claude Code session start's catch-up of the user's own checkout
+// (toolkit-repo-catchup.cjs) runs inside its read, so a long move of a large repository can hold the
+// bridge's update off past WAIT_MS; that update then runs at the next session start.
 // Loads nothing but Node's own modules.
 
 const crypto = require('node:crypto');
@@ -23,7 +26,8 @@ const path = require('node:path');
 
 const MARKER_NAME = 'update.tree-moving';
 const READERS_NAME = 'update.readers';
-// A move or a read takes well under a second; a marker older than this is left over from a killed run.
+// Toolkit's own checkout moves and reads take well under a second (a session start's catch-up of a
+// large user repository can hold a reader longer); a marker older than this is left over from a killed run.
 const STALE_MS = 2 * 60 * 1000;
 const WAIT_MS = 15 * 1000;
 const POLL_MS = 100;
