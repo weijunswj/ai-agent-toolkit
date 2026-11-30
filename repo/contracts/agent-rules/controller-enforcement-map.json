@@ -78,13 +78,18 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "**Work queue:**",
-      "rule_sha": "0f5fd4d91aab",
-      "covers": "The reconciler raises TASK_IDLE and TASK_MERGED_OPEN for tasks in flight that nothing is moving, refuses to acknowledge them and lists them first, and keeps the QUEUED band in work order (priority, size S, all other work, marked last, dependencies held). Each task's priority and size are the controller's judgement.",
+      "rule_sha": "d7a412e98228",
+      "covers": "The reconciler keeps QUEUED for tasks never started, in work order with blocked rows after ready ones (priority, size S, all other work, marked last, dependencies held); shows a started task with no live gate session as NOW · BLOCKED; raises TASK_IDLE and TASK_MERGED_OPEN for started tasks nothing is moving; refuses to acknowledge them and lists them first. Each task's priority and size, and its next step, are the controller's judgement.",
       "enforced_by": [
         {
           "kind": "reconciler",
           "path": "skills/github-program-reconciler/scripts/programme-state.cjs",
           "test": "repo/tests/programme-task-layout.test.cjs"
+        },
+        {
+          "kind": "reconciler",
+          "path": "skills/github-program-reconciler/scripts/programme-state.cjs",
+          "test": "repo/tests/programme-board-bands.test.cjs"
         }
       ]
     },
@@ -109,10 +114,10 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "**Verify before claiming:**",
-      "rule_sha": "743c76bb293d",
+      "rule_sha": "d53214167cbe",
       "instruction_only": {
         "basis": "judgement",
-        "why": "Whether a close, done, supersede or status claim matches its sources is a judgement over issue text, comments and code; no script can read that meaning."
+        "why": "Whether a close, done, supersede or status claim matches its sources is a judgement over issue text, comments and code. programme.cjs status puts a task's rows, wait, owner record and latest comment in one read, but no script can tell whether an answer used it or reads it right."
       }
     },
     {
@@ -257,7 +262,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Gates](controller/gates.md)",
-      "rule_sha": "58ceccd4ccd5",
+      "rule_sha": "d0371b523fe5",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -270,7 +275,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Evidence, progress and finish](controller/evidence-and-finish.md)",
-      "rule_sha": "f436c8fe94bb",
+      "rule_sha": "0546ffcad416",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -283,7 +288,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Design principles](controller/principles.md)",
-      "rule_sha": "72172ad02b82",
+      "rule_sha": "96f3fdf9f5a1",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -354,8 +359,8 @@
     {
       "file": "repo/controller/principles.md",
       "rule": "**Polish child:**",
-      "rule_sha": "ef3664d8e42a",
-      "covers": "The programme sweep raises POLISH_CAP for a polish child at 8 rows, above 8 rows or with two open. Filing a Low as a row, and fixing a one-line Low in the PR, stay judgement.",
+      "rule_sha": "26e87845bf87",
+      "covers": "The programme sweep raises POLISH_CAP for a polish child at 8 rows, above 8 rows or with two open. Which leftovers of closed tasks go there, and sorting a finding as fixed now, a row, an accepted risk or a new task, stay judgement.",
       "enforced_by": [
         {
           "kind": "reconciler",
@@ -646,7 +651,7 @@
     {
       "file": "repo/controller/gates.md",
       "rule": "G2 tests scope, execution, security and evidence",
-      "rule_sha": "1f07044bcbc2",
+      "rule_sha": "8f0406f56629",
       "instruction_only": {
         "basis": "planned",
         "why": "Rating findings stays the reviewer's judgement; counting review rounds per pull request is code-decidable.",
@@ -791,7 +796,7 @@
     {
       "file": "repo/controller/evidence-and-finish.md",
       "rule": "**Findings:**",
-      "rule_sha": "8799b3187677",
+      "rule_sha": "e243125af2b6",
       "instruction_only": {
         "basis": "planned",
         "why": "Which action fits a finding, and when a repeat or missed deadline needs the owner, is a judgement per finding; the check-in prefixes and programme attention that feed it are mapped on the core rule.",
@@ -986,7 +991,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "G2 starts after the working result",
-      "rule_sha": "0a680285a88d",
+      "rule_sha": "b6a6d498617e",
       "instruction_only": {
         "basis": "judgement",
         "why": "Coverage, adversarial depth and rating findings are the reviewers' judgement; the train finder reads only each verdict's first line and route stamps."
@@ -1070,7 +1075,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**Round cap:**",
-      "rule_sha": "91151fc30e94",
+      "rule_sha": "740991be07ec",
       "instruction_only": {
         "basis": "planned",
         "why": "Whether a finding is a proved High stays a judgement; counting Toolkit-G2 verdicts per pull request is code-decidable.",
