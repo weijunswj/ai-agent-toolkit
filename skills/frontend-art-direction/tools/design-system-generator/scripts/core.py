@@ -86,6 +86,13 @@ STACK_SEARCH_COLS = ["Category", "Guideline", "Description", "Do", "Don't"]
 RANKED_STATUSES = frozenset({"", "active"})
 LEGACY_QUERY = re.compile(r"\b(?:legacy|deprecated)\b", re.IGNORECASE)
 
+# A colour query that is exactly one #rrggbb code returns the palettes that use it, in file order,
+# instead of ranking; any hex code in a query (3 to 8 digits) points auto-detection at colour.
+# Ported from upstream's exact hex palette lookup and its hex routing in detect_domain.
+EXACT_HEX = re.compile(r"#[0-9a-fA-F]{6}")
+HEX_IN_QUERY = re.compile(r"(?<!\w)#[0-9a-f]{3,8}(?!\w)", re.IGNORECASE)
+NOT_COLOUR_COLUMNS = frozenset({"No", "Product Type", "Notes"})
+
 DOMAIN_KEYWORDS = {
     "product": [
         "saas",
@@ -196,12 +203,29 @@ def _search_csv(filepath, search_cols, query, max_results, allowed_statuses=RANK
     return results
 
 
+def _exact_colour_rows(filepath, hex_code, max_results):
+    if not filepath.exists():
+        return []
+    wanted = hex_code.lower()
+    results = []
+    for row in _load_csv(filepath):
+        if len(results) >= max_results:
+            break
+        if not _rankable(row, RANKED_STATUSES):
+            continue
+        if any((value or "").strip().lower() == wanted for key, value in row.items() if key and key not in NOT_COLOUR_COLUMNS):
+            results.append({key: value for key, value in row.items() if key and value})
+    return results
+
+
 def detect_domain(query):
     query_lower = query.lower()
     scores = {
         domain: sum(1 for keyword in keywords if re.search(r"\b" + re.escape(keyword) + r"\b", query_lower))
         for domain, keywords in DOMAIN_KEYWORDS.items()
     }
+    if HEX_IN_QUERY.search(query_lower):
+        scores["color"] += 2
     best_domain = max(scores, key=scores.get)
     return best_domain if scores[best_domain] else "style"
 
@@ -226,14 +250,21 @@ def search(query, domain=None, max_results=MAX_RESULTS):
         }
 
     config = CSV_CONFIG[chosen_domain]
-    results = _search_csv(DATA_DIR / config["file"], config["search_cols"], query, max_results)
-    return {
+    exact = chosen_domain == "color" and EXACT_HEX.fullmatch(query.strip())
+    if exact:
+        results = _exact_colour_rows(DATA_DIR / config["file"], query.strip(), max_results)
+    else:
+        results = _search_csv(DATA_DIR / config["file"], config["search_cols"], query, max_results)
+    found = {
         "domain": chosen_domain,
         "query": query,
         "file": config["file"],
         "count": len(results),
         "results": results,
     }
+    if exact:
+        found["match"] = "exact-color" if results else "no-exact-color"
+    return found
 
 
 def search_stack(query, stack, max_results=MAX_RESULTS):
