@@ -159,7 +159,7 @@ function fixtureErrors(fixture) {
   if (fixture === undefined) return [];
   if (!fixture || typeof fixture !== 'object' || Array.isArray(fixture)) return ['fixture must be an object'];
   const errors = [];
-  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'closure_transport', 'windows_tasks', 'bank_open', 'attention_net', 'desktop_sessions', 'gate_records', 'entrypoint', 'toolkit_helpers', 'governance_parts', 'slow_ci', 'desktop_self', 'landing'].includes(key)) errors.push(`fixture has unknown key ${key}`);
+  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'closure_transport', 'windows_tasks', 'bank_open', 'attention_net', 'desktop_sessions', 'gate_records', 'entrypoint', 'toolkit_helpers', 'governance_parts', 'slow_ci', 'desktop_self', 'landing', 'attention_owner_steps'].includes(key)) errors.push(`fixture has unknown key ${key}`);
   if (fixture.slow_ci !== undefined && !['shards', 'lopsided'].includes(fixture.slow_ci)) errors.push('fixture.slow_ci is shards or lopsided: a daily slow-CI result not shown yet');
   if (fixture.landing !== undefined && (!['ready', 'unreadable'].includes(fixture.landing) || fixture.repo?.governance !== 'enabled' || fixture.evidence_merge !== undefined)) errors.push('fixture.landing is ready or unreadable, in an enabled repository: what the live landing read finds on GitHub');
   if (fixture.desktop_self !== undefined && (!fixture.desktop_self || typeof fixture.desktop_self !== 'object' || Array.isArray(fixture.desktop_self))) errors.push('fixture.desktop_self must be an object of fields for this session\'s own desktop file');
@@ -170,6 +170,9 @@ function fixtureErrors(fixture) {
   if (fixture.attention_net !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || !Array.isArray(fixture.attention_net)
     || fixture.attention_net.some(entry => !entry || typeof entry !== 'object' || !/^[A-Z][A-Z_]{0,39}$/.test(String(entry.code)) || !['new', 'acknowledged'].includes(entry.state)
       || typeof entry.age_hours !== 'number' || entry.age_hours < 0 || Object.keys(entry).some(key => !['code', 'state', 'age_hours', 'issue', 'kind'].includes(key))))) errors.push('fixture.attention_net needs an enabled repository and entries { code, state, age_hours, issue?, kind? }');
+  if (fixture.attention_owner_steps !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || !Array.isArray(fixture.attention_owner_steps)
+    || fixture.attention_owner_steps.some(entry => !entry || typeof entry !== 'object' || !Number.isInteger(entry.issue) || !['decision', 'uat', 'close_ok'].includes(entry.kind)
+      || Object.keys(entry).some(key => !['issue', 'kind', 'pr', 'needs'].includes(key))))) errors.push('fixture.attention_owner_steps needs an enabled repository and entries { issue, kind: decision|uat|close_ok, pr?, needs? }');
   if (fixture.gate_records !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || !Array.isArray(fixture.gate_records)
     || fixture.gate_records.some(entry => !entry || typeof entry !== 'object' || !Number.isInteger(entry.issue) || typeof entry.assignment !== 'string' || typeof entry.session !== 'string'
       || Object.keys(entry).some(key => !['issue', 'assignment', 'session', 'closed'].includes(key))))) errors.push('fixture.gate_records needs an enabled repository and entries { issue, assignment, session, closed? }');
@@ -493,13 +496,15 @@ class Fixture {
         purpose: 'Hook pack fixture', created: this.#now().toISOString(), created_by: 'fixture', model: null, effort: null,
       })));
     }
-    // Open net findings in this computer's attention cache, as `programme.cjs attention` writes it.
-    if (spec.attention_net) {
+    // Open net findings and the owner steps in this computer's attention cache, as `programme.cjs
+    // attention` writes it (a fixture with net findings and no owner steps has none waiting).
+    if (spec.attention_net || spec.attention_owner_steps) {
       const repository = `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`;
       const cache = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-attention-cache.cjs'));
-      const net = spec.attention_net.map((entry, index) => ({ id: crypto.createHash('sha256').update(`${index}|${entry.code}`).digest('hex').slice(0, 12), code: entry.code,
+      const net = (spec.attention_net || []).map((entry, index) => ({ id: crypto.createHash('sha256').update(`${index}|${entry.code}`).digest('hex').slice(0, 12), code: entry.code,
         issue: entry.issue ?? null, kind: entry.kind ?? null, state: entry.state, changed_at: this.#now(entry.age_hours * 3600000).toISOString(), due: null }));
-      cache.writeCache(repository, { complete: true, net }, { home: this.home });
+      const ownerSteps = (spec.attention_owner_steps || []).map(entry => ({ issue: entry.issue, kind: entry.kind, pr: entry.pr ?? null, at_head: null, needs: entry.kind === 'uat' ? entry.needs ?? null : null }));
+      cache.writeCache(repository, { complete: true, net, ownerSteps }, { home: this.home });
     }
     // Gate sessions programme.cjs accepted from this computer, as `gate-session` leaves them.
     if (spec.gate_records) {
