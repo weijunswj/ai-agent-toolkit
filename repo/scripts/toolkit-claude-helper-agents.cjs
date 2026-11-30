@@ -281,16 +281,20 @@ class ClaudeHelperDefinitions {
     return overrides;
   }
 
-  // Deletes only timestamp-named backup folders older than the retention window. Errors surface.
+  // Deletes only timestamp-named backup folders older than the retention window, and always keeps the
+  // newest one, whatever its age, so a refresh that writes no backup never leaves the owner none. Errors surface.
   #pruneBackups(keep) {
     let entries;
     try { entries = fs.readdirSync(this.#backupRoot, { withFileTypes: true }); }
     catch (error) { if (error.code === 'ENOENT') return; throw error; }
     const cutoff = this.#now().getTime() - this.#retentionDays * DAY_MS;
-    for (const entry of entries) {
-      const target = path.join(this.#backupRoot, entry.name);
-      if (!BACKUP_NAME.test(entry.name) || !entry.isDirectory() || target === keep) continue;
-      if (backupTime(entry.name) < cutoff) fs.rmSync(target, { recursive: true, force: true });
+    const backups = entries.filter(entry => entry.isDirectory() && BACKUP_NAME.test(entry.name))
+      .map(entry => ({ target: path.join(this.#backupRoot, entry.name), time: backupTime(entry.name) }))
+      .filter(backup => Number.isFinite(backup.time)); // a name that is no real date is left alone
+    const newest = backups.reduce((best, backup) => (best === null || backup.time > best.time ? backup : best), null);
+    for (const backup of backups) {
+      if (backup === newest || backup.target === keep) continue;
+      if (backup.time < cutoff) fs.rmSync(backup.target, { recursive: true, force: true });
     }
   }
 }
