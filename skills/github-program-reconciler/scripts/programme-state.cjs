@@ -1586,6 +1586,10 @@ function newChild({ repository, outcome }) {
   };
 }
 
+// The reserved holder of a parent that setup created: no controller holds it until a takeover. Setup
+// writes it once. No session may use this name or its hash, and only a refresh by the stored hash acts as it.
+const SETUP_HOLDER = 'toolkit-setup';
+
 // The writer may change this document: its own holder, or (for a child) the parent's holder.
 // The fence orders cooperating Toolkit writers that act as the same GitHub account; it does not
 // authenticate anyone.
@@ -1604,6 +1608,9 @@ const isDecisionHolder = (doc, writer) => writer?.by_hash !== true && isHolder(d
 function sessionHashOf(sessionId) {
   return require('./programme-checkpoint.cjs').sessionHash(sessionId);
 }
+
+// Whether a session ID, or its hash, is the reserved setup holder.
+const isSetupSession = value => value === SETUP_HOLDER || value === sessionHashOf(SETUP_HOLDER);
 
 // The writer `refresh` uses: the parent's current holder, named only by the hash of its session. It
 // may bring documents in line with what is recorded and observed, never decide.
@@ -9050,7 +9057,7 @@ module.exports = Object.freeze({
   ProgrammeError, GitHubTransport, StateStore, STORE_BACKENDS, ProgrammeGraphReader, GitHubMutator, Reconciler,
   canonical, canonicalText, contentDigest, sameState, validateParent, validateChild, validateBinding, bindingEnabled, assertValid, loadBinding,
   REFRESH_MARK,
-  newParent, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, reopenGate, interruptGate,
+  SETUP_HOLDER, isSetupSession, newParent, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, reopenGate, interruptGate,
   recordReturn, consumeReturn, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, queueOrder, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, statusCell, waitingCell, taskStarted, gateSessionLive, findingCodeProblems, RETIRED_FINDING_CODES,
   evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, uatOwer, agentUatUnstarted, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,

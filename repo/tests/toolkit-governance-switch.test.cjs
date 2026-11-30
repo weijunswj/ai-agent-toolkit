@@ -114,14 +114,15 @@ test('toolkit governance shows the summary where governance is on, and keeps the
     const result = await run(ctx, [command], { missing: 6 });
     assert.equal(result.code, 0, result.err);
     // Permissions, and this older programme file (no min_toolkit): refresh governance offers its update.
-    assert.match(result.out, /^\*\*Governance: on, not ready: 2 steps left\.\*\*$/m);
+    // The copies cleanup is a step too: the owner's word is still waited for (it is a Disabled row).
+    assert.match(result.out, /^\*\*Governance: on, not ready: 3 steps left\.\*\*$/m);
     assert.match(result.out, /^\*\*Programme file:\*\* It is behind this Toolkit: one pull request sets min_toolkit to \d+\.\d+\.\d+, so governance waits while a setup part is missing\./m, command);
     assert.match(result.out, /^\*\*1\. Question: Bring the programme file up to date\?\*\*$/m, command);
-    assert.match(result.out, /^\| Part \| State \| What it does \|$/m);
-    assert.equal(row(result.out, 'GitHub governance'), '| GitHub governance | On | Records, decisions and evidence for this repository, the same on every computer |');
-    assert.match(row(result.out, 'Task auto-merge with merge train'), /^\| Task auto-merge with merge train \| Off \|/);
-    assert.match(row(result.out, 'Toolkit permissions (Claude Code, this computer)'), /\| Waiting: 6 to add \|/);
-    assert.match(row(result.out, 'Toolkit instruction copies'), /\| 1 file left; say clean up copies \|/);
+    assert.match(result.out, /^\| Part \| What it does \| Status \| Where \|$/m);
+    assert.equal(row(result.out, 'GitHub governance'), '| GitHub governance | Records, decisions and evidence for this repository, the same on every computer | Enabled | .github/toolkit-programme.json |');
+    assert.match(row(result.out, 'Task auto-merge with merge train'), /^\| Task auto-merge with merge train \| Reviewed, green task pull requests land on their own, in merge trains \| Disabled \|/);
+    assert.match(row(result.out, 'Toolkit permissions'), /\| Disabled \| Waiting: 6 to add \(Claude Code, this computer\) \|$/);
+    assert.match(row(result.out, 'Toolkit instruction copies'), /\| Disabled \| 1 file left; say clean up copies \|/);
     assert.doesNotMatch(result.out, /shard/i, 'no parallel CI shards row');
     assert.ok(result.out.includes('\n```powershell\nnode fixture-apply.cjs --apply\n```\n'), 'the owner\'s permissions command, in a PowerShell block');
     assert.doesNotMatch(result.out, /Bank reference|1\.1=|could not note this/);
@@ -145,7 +146,7 @@ test('once the merged switch is read back, refresh and status remove the old per
   ctx.merge(bindingText({ task_prs: { auto_merge: 'after-gates' } }));
   const result = await run(ctx, ['refresh']);
   assert.equal(result.code, 0, result.err);
-  assert.match(row(result.out, 'Task auto-merge with merge train'), /^\| Task auto-merge with merge train \| On \|/);
+  assert.match(row(result.out, 'Task auto-merge with merge train'), /^\| Task auto-merge with merge train \| Reviewed, green task pull requests land on their own, in merge trains \| Enabled \| Programme file, task_prs \|$/);
   assert.equal(present().length, 0, 'the summary read the merged switch back, so the old answers went');
   present = legacyAnswers(ctx);
   ctx.merge(bindingText({ task_prs: { auto_merge: 'off' } }));
@@ -211,7 +212,7 @@ test('a ticket answers only what it was given for: a changed state shows the sum
   assert.equal(result.code, 0);
   // The ticket keeps what was shown part by part, so the line names the part that changed.
   assert.match(result.out, /^What Toolkit showed has changed since, so the answer was not used and nothing was written\. What changed: Task auto-merge with merge train\. Here it is as it stands now:$/m);
-  assert.match(row(result.out, 'Task auto-merge with merge train'), /\| On \|/);
+  assert.match(row(result.out, 'Task auto-merge with merge train'), /\| Enabled \| Programme file, task_prs \|/);
   assert.equal(calls.length, 0);
   const other = await run(ctx, ['setup', '--answers', `${reference}: task auto-merge off`, '--ticket', ticket], { switchTransport, environment: { TOOLKIT_HOST_SESSION: 'another-session' } });
   assert.equal(other.code, 2, 'another session cannot spend it either');
@@ -263,7 +264,7 @@ test('merge trains come with task auto-merge on; turning it off keeps the stored
   startOwnerSession(ctx);
   ctx.merge(bindingText({ task_prs: { auto_merge: 'after-gates', merge_train: 'off' } }));
   startOwnerSession(ctx);
-  assert.match(row((await run(ctx, ['setup'])).out, 'Task auto-merge with merge train'), /\| On, merge trains off \|/);
+  assert.match(row((await run(ctx, ['setup'])).out, 'Task auto-merge with merge train'), /\| Enabled \| Programme file, task_prs; merge trains off \|/);
   const answered = await answerBank(ctx, 'task auto-merge off', { switchTransport });
   assert.equal(answered.code, 0, answered.err);
   assert.deepEqual(calls.at(-1)[3], { auto_merge: 'off' }, 'only task auto-merge changes');
