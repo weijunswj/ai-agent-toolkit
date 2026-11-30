@@ -15,6 +15,8 @@ const { controllerFiles, controllerText } = require('./support/controller-text.c
 const ROOT = path.resolve(__dirname, '..', '..');
 const SCRIPT = path.join(ROOT, 'repo', 'scripts', 'sync-controller-pages.cjs');
 const PAGE_FILES = ['evidence-and-finish.md', 'gates.md', 'principles.md', 'roles-and-routes.md'];
+const GATE_RULES = 'repo/contracts/agent-rules/gate-rules.md';
+const HARNESS_NAMES = /projects|claude|codex|remote control|opencode|antigravity/i;
 
 // A throwaway copy of the core, its pages and the files they link to.
 function copyOfControllerSet(t) {
@@ -195,15 +197,19 @@ test('controllers close every thread or session they spawned once it is fully do
     "never a scheduled task's home thread"]) assert.ok(section.includes(route), route);
 });
 
-test('the controller core and every page name no harness; the host mechanics they point to live in the host contract', () => {
+test('the controller core, every page and the gate rules name no harness; the host mechanics they point to live in the host contract', () => {
   // A harness change once meant editing core controller rules: harness names sat in the core's Takeover and
-  // precedence lines, the roles page's launch and depth lines and the evidence page's Promises line.
+  // precedence lines, the roles page's launch and depth lines and the evidence page's Promises line, and in
+  // the gate rules' recoverable-work, workspace, hook smoke, route proof and task auto-merge lines.
   const read = rel => fs.readFileSync(path.join(ROOT, ...rel.split('/')), 'utf8').replace(/\r\n/g, '\n');
-  for (const rel of controllerFiles()) {
-    assert.doesNotMatch(read(rel), /projects|claude|codex|remote control|opencode|antigravity/i, rel);
+  for (const rel of [...controllerFiles(), GATE_RULES]) {
+    const named = read(rel).split('\n').map((line, index) => ({ line, at: `${rel}:${index + 1}` }))
+      .filter(({ line }) => HARNESS_NAMES.test(line)).map(({ at }) => at);
+    assert.deepEqual(named, [], `lines naming a harness: ${named.join(', ')}`);
   }
   const contract = read('repo/docs/HOST-CONTRACT.md');
-  const section = contract.split('\n## 11. Controller rules: host mechanics\n')[1] || '';
+  // Section 11 only: a controller mechanic that slipped into section 12 must not pass here.
+  const section = (contract.split('\n## 11. Controller rules: host mechanics\n')[1] || '').split('\n## 12. ')[0];
   for (const moved of [
     'in Claude Projects only the host-assigned coordinator takes over; a Projects thread or worker given the takeover relays the entry and stops',
     "the owner-accepted Projects controller skill ranks with the owner's custom instructions, above `CONTROLLER.md`",
@@ -226,6 +232,29 @@ test('the controller core and every page name no harness; the host mechanics the
   // The host contract names every host it covers, the Codex CLI beside the app.
   assert.ok(contract.includes('(Claude Code on a computer and in the cloud, Claude Projects, Remote Control, and Codex as the app and the CLI; Antigravity gets portable skills only)'));
   assert.ok(contract.includes("- **Codex:** archive the thread in the Codex app, or with the Codex CLI's archive command."));
+  // The gate rules' host mechanics moved to their own section, and each gate rule points there in its place.
+  const gateSection = contract.split('\n## 12. Gate rules: host mechanics\n')[1] || '';
+  for (const moved of [
+    'a Projects controller may mirror the branch, PR and programme records in project memory, never only there',
+    'Codex follows section 7: a chat writes only in its own folders, so a writing gate is never told to escalate into another',
+    "the release batch's real-host smoke runs in fresh Claude Code and Codex chats on the installed build",
+    'Claude Code records the route it ran in the Claude init event or session metadata; Codex in its run record',
+    'the Projects controller reads the same `task_prs.auto_merge` switch as every app',
+    'Only after the switch is merged and read back does the controller remove any Projects `- Task auto-merge:` line',
+    "Projects' one named merge thread stands in for a session the owner started; no other host has a stand-in",
+    'whose Approvals section the auto-merge check exits 1 for is the Projects controller skill (section 11)',
+  ]) assert.ok(gateSection.includes(moved), moved);
+  const gate = read(GATE_RULES);
+  for (const pointer of [
+    'Never rely on chat or host memory: a host may mirror them in its own memory, never only there (host contract).',
+    "never told to escalate into another (each host's way: host contract).",
+    'in fresh chats on each host the hooks ship to (host contract), on the installed build',
+    "Where the host records the route it ran (each host's record: host contract), read that record once",
+    'read alike by every app and controller: `after-gates` is On',
+    'the controller remove any old host line holding it (host contract).',
+    'Only one host has a stand-in for an owner-started session (host contract).',
+    "a host controller skill's Approvals section (host contract)",
+  ]) assert.ok(gate.includes(pointer), pointer);
 });
 
 test('every controller starts work on the owner\'s computer, cloud only by the owner, and scheduled tasks keep the cloud', () => {
