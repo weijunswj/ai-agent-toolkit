@@ -1,0 +1,267 @@
+'use strict';
+
+// Governance setup one step at a time (toolkit-governance-journey.cjs): each step shows
+// "Step N of 7" with at most three lines, reads only its own answer, keeps it, and shows the next
+// step only after it is done. Rows J1 to J13 and J35 to J37 of the setup closure matrix; steps 4
+// and later are covered with their own slices.
+
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const test = require('node:test');
+
+const scripts = path.join(__dirname, '..', 'scripts');
+const journey = require(path.join(scripts, 'toolkit-governance-journey.cjs'));
+const finishing = require(path.join(scripts, 'toolkit-governance-finish.cjs'));
+const gate = require(path.join(scripts, 'toolkit-governance-gate.cjs'));
+const governance = require(path.join(scripts, 'toolkit-governance-state.cjs'));
+const { BankTickets } = require(path.join(scripts, 'toolkit-governance-bank.cjs'));
+const hostile = require('./support/hostile-inputs.cjs');
+const { SLUG, STORE, SESSION, OWNER, fixture, fakeGitHub, run } = require('./support/governance-setup-fixture.cjs');
+
+const { STEP } = journey;
+const repositoryId = ctx => governance.governanceState(ctx.repo, ctx.registryOptions).repository_id;
+const kept = ctx => new journey.JourneyRecords({ registryOptions: ctx.registryOptions }).answers(repositoryId(ctx));
+const headings = text => [...text.matchAll(/^\*\*Step (\d) of 7: [^*]+\*\*$/gm)].map(match => Number(match[1]));
+
+// The text each step shows, cut at its Agents line: its heading and at most three lines (what it is,
+// its question, then its done line once it is done).
+function assertStep(text, number) {
+  const owner = text.split('\nAgents:')[0].trim().split('\n');
+  const at = owner.findIndex(line => line.startsWith(`**Step ${number} of 7: `));
+  assert.ok(at !== -1, `step ${number} is shown:\n${text}`);
+  const block = owner.slice(at, owner.findIndex((line, index) => index > at && line === '') === -1 ? undefined : owner.findIndex((line, index) => index > at && line === ''));
+  assert.ok(block.length <= 4, `step ${number} has its heading and at most three lines:\n${block.join('\n')}`);
+  assert.deepEqual(journey.ownerTextProblems(text), [], 'no agent text, gh command, file list or second table');
+}
+
+// The reader table: every card step, each answer the owner may give, and what it reads as.
+const READS = [
+  // Step 1 (J1, J2, J3, J4).
+  ['governance', 'yes', { value: 'yes' }], ['governance', 'Y', { value: 'yes' }], ['governance', '1A', { value: 'yes' }], ['governance', '1 a', { value: 'yes' }], ['governance', 'A.', { value: 'yes' }],
+  ['governance', 'later', { value: 'later' }], ['governance', 'not now', { value: 'later' }], ['governance', '1B', { value: 'later' }],
+  ['governance', 'no', { value: 'no' }], ['governance', 'C', { value: 'no' }],
+  ['governance', '2A', /answers step 2, but this is step 1/], ['governance', '1A 2A', /not one of this step's answers/], ['governance', '2A 2A 3A', /not one of this step's answers/],
+  ['governance', '3B', /answers step 3/], ['governance', 'ok', /not one of this step's answers/], ['governance', '1D', /not one of this step's answers/],
+  ['governance', 'all recommended', /not one of this step's answers/], ['governance', 'yes, use it and yes', /not one of this step's answers/], ['governance', '', /empty/],
+  // Step 2 (J7 to J10).
+  ['store', 'use it', { value: 'use' }], ['store', '2A', { value: 'use' }], ['store', 'no store', { value: 'none' }], ['store', '2C', { value: 'none' }],
+  ['store', `2B ${OWNER}/records`, { value: 'another', store: `${OWNER}/records` }], ['store', `${OWNER}/records`, { value: 'another', store: `${OWNER}/records` }],
+  ['store', `another ${OWNER}/records`, { value: 'another', store: `${OWNER}/records` }], ['store', `Another ${OWNER}/records`, { value: 'another', store: `${OWNER}/records` }],
+  ['store', '2B', /needs its name as owner\/name/], ['store', '2B not-a-repo', /not a repository name/], ['store', `2A ${OWNER}/records`, /not one of this step's answers/],
+  ['store', '1A', /answers step 1, but this is step 2/], ['store', 'yes', /not one of this step's answers/],
+  // Step 3 (J12, J13).
+  ['auto-merge', 'yes', { value: 'on' }], ['auto-merge', '3A', { value: 'on' }], ['auto-merge', 'off', { value: 'off' }], ['auto-merge', 'B', { value: 'off' }],
+  ['auto-merge', '3C', /not one of this step's answers/], ['auto-merge', '2A', /answers step 2/],
+];
+
+test('each step reads only its own answers: plain words, its letters, or its own number and letter (J1 to J4, J7 to J13)', () => {
+  for (const [key, said, expected] of READS) {
+    if (expected instanceof RegExp) assert.throws(() => journey.parseStep(STEP[key], said), error => error instanceof journey.AnswerError && expected.test(error.message), `${key}: ${JSON.stringify(said)}`);
+    else assert.deepEqual(journey.parseStep(STEP[key], said), expected, `${key}: ${JSON.stringify(said)}`);
+  }
+  // Governance already off: yes or no only.
+  assert.deepEqual(journey.parseStep(STEP.governance, 'turn it back on', { disabled: true }), { value: 'yes' });
+  assert.deepEqual(journey.parseStep(STEP.governance, '1B', { disabled: true }), { value: 'no' });
+  assert.throws(() => journey.parseStep(STEP.governance, 'later', { disabled: true }), journey.AnswerError);
+});
+
+test('the readers refuse every hostile shape: look-alike letters, invisible characters, line breaks, overlong text', () => {
+  const accepts = step => text => {
+    try { journey.parseStep(step, text); return true; } catch (error) { if (error instanceof journey.AnswerError) return false; throw error; }
+  };
+  const list = hostile.cases(hostile.FAMILIES, ['text', 'shell']);
+  // Each plain answer in every hostile shape: other line breaks, a byte order mark, an invisible or
+  // unusual space, a look-alike letter, and text far too long to be one answer.
+  const words = ['yes', '1A', 'use it', 'no store', 'later'];
+  const shaped = words.flatMap(word => [
+    ...hostile.variants(`${word}\nno`).map(item => ({ ...item, id: `${word}-${item.id}` })),
+    { id: `${word}-zwsp`, text: `${word}${String.fromCodePoint(0x200b)}` },
+    { id: `${word}-nbsp`, text: `${word}${String.fromCodePoint(0xa0)}x` },
+  ]);
+  const odd = [{ id: 'long', text: 'a'.repeat(201) }, { id: 'huge', text: 'A'.repeat(5000) }, { id: 'cyrillic-e', text: `y${String.fromCodePoint(0x435)}s` }];
+  for (const step of [STEP.governance, STEP.store, STEP['auto-merge']]) hostile.expectDefaultDeny(assert, accepts(step), [...list, ...shaped, ...odd]);
+});
+
+test('each card shows "Step N of 7", at most three lines, and no agent text (J37)', () => {
+  const facts = { slug: SLUG, store: { repository: STORE, folder: `state/${SLUG}/`, exists: false } };
+  for (const step of [STEP.governance, STEP.store, STEP['auto-merge']]) {
+    for (const variant of [facts, { ...facts, disabled: true }, { ...facts, publicRepo: true }]) {
+      const lines = journey.cardLines(step, variant);
+      assert.equal(lines[0], `**Step ${step.number} of 7: ${step.title}**`);
+      assert.ok(lines.length <= 3);
+      assert.deepEqual(journey.ownerTextProblems(lines.join('\n')), []);
+    }
+  }
+  assert.match(journey.cardLines(STEP.store, { ...facts, publicRepo: true })[1], /This repository is public: its programme file names the store, never its contents\./);
+  // The check itself catches what the old setup printed.
+  assert.ok(journey.ownerTextProblems('It holds: .github/a.yml, .github/b.yml, .github/c.yml.').length);
+  assert.ok(journey.ownerTextProblems('Show the owner its external effects and current checks.').length);
+  assert.ok(journey.ownerTextProblems('Run gh variable delete X.').length);
+  assert.ok(journey.ownerTextProblems('| Part | x |\n| Part | y |').length);
+  assert.deepEqual(journey.ownerTextProblems('Step text\nAgents: show the owner the lines above.'), [], 'the Agents line is not owner text');
+});
+
+test('the current step follows the answers kept; a session-start yes counts for step 1 (J6)', () => {
+  assert.equal(journey.currentStep({}).key, 'governance');
+  assert.equal(journey.currentStep({}, { agreed: true }).key, 'store');
+  assert.equal(journey.currentStep({ governance: 'yes' }).key, 'store');
+  assert.equal(journey.currentStep({ governance: 'yes' }, { storeAsked: false }).key, 'auto-merge');
+  assert.equal(journey.currentStep({ governance: 'yes', store: { repository: STORE } }).key, 'auto-merge');
+  assert.equal(journey.currentStep({ governance: 'yes', store: { repository: STORE }, task_auto_merge: 'off' }).key, 'pull-request');
+});
+
+test('the answers kept on this computer are read field by field; anything malformed is left out', t => {
+  const ctx = fixture(t);
+  const records = new journey.JourneyRecords({ registryOptions: ctx.registryOptions });
+  assert.deepEqual(records.answers('repo-1'), {});
+  records.keep('repo-1', { governance: 'yes' });
+  records.keep('repo-1', { store: { repository: STORE, named: false } });
+  assert.deepEqual(records.answers('repo-1'), { governance: 'yes', store: { repository: STORE, named: false, created: false } });
+  records.keep('repo-1', { task_auto_merge: 'sometimes', store: { repository: 'not a repo' } });
+  assert.deepEqual(records.answers('repo-1'), { governance: 'yes' });
+  records.forget('repo-1');
+  assert.deepEqual(records.answers('repo-1'), {});
+});
+
+test('in the owner\'s terminal: one step at a time, the store made at step 2, then one setup pull request (J1, J7, J12)', async t => {
+  const ctx = fixture(t);
+  const github = fakeGitHub();
+  const result = await run(ctx, ['setup'], github, { interactive: true, answers: ['1A', '2A', '3A'] });
+  assert.equal(result.code, 0, result.err + result.out);
+  assert.deepEqual(headings(result.out), [1, 2, 3], 'each step once, in order');
+  const [one, two] = [result.out.split('**Step 2 of 7')[0], result.out.split('**Step 3 of 7')[0].split('**Step 2 of 7')[1]];
+  assert.match(one, /^Done: yes\. It turns on when the setup pull request merges in step 4\.$/m);
+  assert.match(two, /Suggested: toolkit-test-fixture\/TRANSPORT-fresh, folder state\/toolkit-test-fixture\/fresh\/ \(Toolkit creates it\)\./);
+  assert.match(result.out, /^Done: Toolkit created toolkit-test-fixture\/TRANSPORT-fresh\. It is private and this computer can write to it\.$/m);
+  assert.match(result.out, /^Done: on\. It applies when the setup pull request merges\.$/m);
+  for (const number of [1, 2, 3]) assertStep(result.out.split('\nDone: on.')[0], number);
+  // I3: the store is made at step 2, the parent issue only after step 3.
+  assert.deepEqual(github.calls, [['create', STORE], ['put', STORE, 'archives/README.md'], ['issue', SLUG, 'Programme: fresh']]);
+  assert.equal(result.published.length, 1, 'one setup pull request');
+  assert.deepEqual(result.published[0].binding.task_prs, { auto_merge: 'after-gates', merge_train: 'on' });
+  assert.equal(result.published[0].binding.store.repository, STORE);
+});
+
+test('"2A 2A 3A" and every other answer that does not fit step 1 is refused; nothing is written and step 1 is asked again (J4)', async t => {
+  for (const said of ['2A 2A 3A', '2A', '1A 2A', '3B', 'ok', 'all recommended']) {
+    const ctx = fixture(t);
+    const github = fakeGitHub();
+    const result = await run(ctx, ['setup'], github, { interactive: true, answers: [said, ''] });
+    assert.match(result.out, /Nothing was written\. Reply again with one answer for this step\./, said);
+    assert.deepEqual([github.calls, result.published, kept(ctx)], [[], [], {}], said);
+    assert.deepEqual(headings(result.out), [1], said);
+  }
+});
+
+test('later writes nothing; no store makes nothing and forgets the answers (J2, J10)', async t => {
+  const ctx = fixture(t);
+  const github = fakeGitHub();
+  const later = await run(ctx, ['setup'], github, { interactive: true, answers: ['later'] });
+  assert.match(later.out, /^Later: nothing was written, and governance stays off\. Toolkit asks again next session\.$/m);
+  assert.deepEqual([github.calls, later.published, kept(ctx)], [[], [], {}]);
+  const none = await run(ctx, ['setup'], github, { interactive: true, answers: ['yes', 'no store'] });
+  assert.match(none.out, /^No store: governance needs one, so it stays off\. Nothing was made\. Toolkit asks again next session\.$/m);
+  assert.deepEqual([github.calls, none.published, kept(ctx)], [[], [], {}]);
+});
+
+test('no at step 1 prepares the one off pull request and makes no store or parent issue (J3)', async t => {
+  const ctx = fixture(t);
+  const github = fakeGitHub();
+  const no = await run(ctx, ['setup'], github, { interactive: true, answers: ['no'] });
+  assert.equal(no.code, 0, no.err + no.out);
+  assert.deepEqual(github.calls, []);
+  assert.equal(no.published.length, 1);
+  assert.equal(no.published[0].binding.governance, 'disabled');
+  assert.deepEqual(kept(ctx), {});
+});
+
+test('another store that is public stops step 2 with its one fix; the answers so far stay (J9)', async t => {
+  const ctx = fixture(t);
+  const other = `${OWNER}/records`;
+  const github = fakeGitHub({ repos: { [other]: { private: false, dirs: ['archives'] } } });
+  const result = await run(ctx, ['setup'], github, { interactive: true, answers: ['yes', `2B ${other}`] });
+  assert.equal(result.code, 2);
+  assert.match(result.out, new RegExp(`^Stopped: ${other} was not used as the evidence store, because [^\\n]+\\. Fix: name a private repository of yours that this computer can write to, or say use it\\.$`, 'm'));
+  assert.deepEqual([github.calls, result.published], [[], []]);
+  assert.deepEqual(kept(ctx), { governance: 'yes' }, 'step 1 is not asked again');
+  const again = await run(ctx, ['setup'], github, { interactive: true, answers: [''] });
+  assert.deepEqual(headings(again.out), [2], 'the next run starts at step 2 (J36)');
+});
+
+test('in chat: each reply comes with its own ticket and answers only the step shown; the next step is noted fresh (J1, J5, J12, J36)', async t => {
+  const ctx = fixture(t);
+  const github = fakeGitHub();
+  const epochs = new gate.SessionEpochs({ registryOptions: ctx.registryOptions });
+  epochs.start(SESSION, 'startup', repositoryId(ctx));
+  const tickets = new BankTickets({ registryOptions: ctx.registryOptions });
+  const shown = await run(ctx, ['setup'], github);
+  assert.deepEqual(headings(shown.out), [1]);
+  assertStep(shown.out, 1);
+  assert.match(shown.out, /^Agents: this line is for you alone\. Put the step above in your closing message/m);
+  const reply = answer => {
+    const reference = tickets.pendingFor(SESSION, epochs.get(SESSION)).bank_reference;
+    return run(ctx, ['setup', '--answers', `${reference}: ${answer}`, '--ticket', tickets.issue(SESSION, epochs.get(SESSION))], github);
+  };
+  // J5: no live ticket, nothing written.
+  const forged = await run(ctx, ['setup', '--answers', `${tickets.pendingFor(SESSION, epochs.get(SESSION)).bank_reference}: 1A`, '--ticket', 'f'.repeat(32)], github);
+  assert.match(forged.err, /No live reply ticket from the owner/);
+  assert.deepEqual(kept(ctx), {});
+  const refused = await reply('2A 2A 3A');
+  assert.match(refused.out, /answers step 2, but this is step 1|not one of this step's answers/);
+  assert.deepEqual([github.calls, refused.published, kept(ctx)], [[], [], {}]);
+  const one = await reply('1A');
+  assert.match(one.out, /^Done: yes\./m);
+  assert.deepEqual(headings(one.out), [2]);
+  // J36: toolkit governance mid-journey shows the current step again, nothing repeated.
+  assert.deepEqual(headings((await run(ctx, ['setup'], github)).out), [2]);
+  const two = await reply('use it');
+  assert.deepEqual(headings(two.out), [3]);
+  assert.deepEqual(github.calls.map(call => call[0]), ['create', 'put'], 'the store is made at step 2');
+  // A plain yes at step 3 is its answer, not a stray word after a used one.
+  const three = await reply('yes');
+  assert.equal(three.code, 0, three.err + three.out);
+  assert.equal(three.published.length, 1);
+  assert.match(three.out, /^Agents: this line is for you alone\. Show the owner the lines above exactly as printed, leaving out this line\. Then, in this same turn: wait for the checks of pull request #4/m);
+});
+
+test('setup that resumes at step 4 asks for the owner\'s yes before it makes anything: kept answers never make a pull request on their own (J17)', async t => {
+  const ctx = fixture(t);
+  const github = fakeGitHub({ failIssue: true });
+  const failed = await run(ctx, ['setup'], github, { interactive: true, answers: ['1A', '2A', '3B'] });
+  assert.equal(failed.code, 2);
+  assert.deepEqual(kept(ctx).task_auto_merge, 'off', 'the answers are kept');
+  const retry = fakeGitHub({ repos: github.world.repos });
+  // Shown, not run: a plain setup run makes nothing.
+  const shown = await run(ctx, ['setup'], retry);
+  assert.deepEqual(headings(shown.out), [4]);
+  assertStep(shown.out, 4);
+  assert.deepEqual([retry.calls, shown.published], [[], []]);
+  const notNow = await run(ctx, ['setup'], retry, { interactive: true, answers: ['not now'] });
+  assert.match(notNow.out, /^Not now: nothing was made, and your answers are kept\./m);
+  assert.deepEqual([retry.calls, notNow.published], [[], []]);
+  assert.throws(() => journey.parseStep(STEP['pull-request'], '3A'), /answers step 3, but this is step 4/);
+  const yes = await run(ctx, ['setup'], retry, { interactive: true, answers: ['4A'] });
+  assert.equal(yes.code, 0, yes.err + yes.out);
+  assert.deepEqual(retry.calls, [['issue', SLUG, 'Programme: fresh']], 'the store from step 2 is reused');
+  assert.deepEqual(yes.published[0].binding.task_prs, { auto_merge: 'off', merge_train: 'off' });
+});
+
+test('a session-start yes leaves step 1 out (J6)', async t => {
+  const ctx = fixture(t);
+  const epochs = new gate.SessionEpochs({ registryOptions: ctx.registryOptions });
+  epochs.start(SESSION, 'startup', repositoryId(ctx));
+  new BankTickets({ registryOptions: ctx.registryOptions }).agree(SESSION, { epoch: epochs.get(SESSION), repositoryMark: epochs.repository(repositoryId(ctx)), repositoryId: repositoryId(ctx) });
+  const shown = await run(ctx, ['setup'], fakeGitHub());
+  assert.deepEqual(headings(shown.out), [2]);
+});
+
+test('a second setup run in this repository writes nothing while one is working here (J35)', async t => {
+  const ctx = fixture(t);
+  const github = fakeGitHub();
+  const lock = finishing.claim(ctx.registryOptions, repositoryId(ctx));
+  t.after(() => lock?.release());
+  assert.ok(lock);
+  const result = await run(ctx, ['setup'], github, { interactive: true, answers: ['yes'] });
+  assert.match(result.out, /^Another governance setup run is working here\. Nothing was written\.$/m);
+  assert.deepEqual([github.calls, result.published, kept(ctx)], [[], [], {}]);
+});
