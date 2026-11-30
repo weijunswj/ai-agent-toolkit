@@ -2091,6 +2091,56 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-setup-task-filed-blocks-at-once",
+      "source": "G0 plan of the second-chat setup rows (C5): a task governance setup filed under a held parent stops the controller's turn at once, not after four hours",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "state",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [
+          {
+            "code": "SETUP_TASK_FILED",
+            "state": "new",
+            "age_hours": 0,
+            "issue": 43
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook"
+      },
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-bot-pr-blocks-at-once",
       "source": "owner decision INT-TK421-1380 and G2 round 1 of the train queue (M2): a bot's pull request stops the controller's turn on the first sweep that sees it, not after 24 hours",
       "hosts": [
