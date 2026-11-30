@@ -1676,7 +1676,7 @@ test('the CLI bootstraps with the controller, which records gates and acceptance
   try {
     assert.equal(cli.main(['reconcile', '--session', 'g1'], deps), 1);
     assert.match(output.join(''), /Controller: resolve PARENT_STATE_MISSING on #7/);
-    assert.ok(output.join('').includes('No parent state document for #7 yet. The appointed controller creates and holds it with init-parent --apply --controller; other sessions report this to the controller.'));
+    assert.ok(output.join('').includes('No parent state document for #7 yet: run toolkit governance in the repository to finish setup, which writes it once for the first controller takeover.'));
     assert.throws(() => cli.main(['assign', '--issue', '8', '--role', 'G1', '--assignment', 'g1-a1', '--session', 'g1'], deps), { code: 'USAGE' });
     assert.equal(github.commits, 0);
     const catalogue = path.join(dir, 'catalogue.json');

@@ -427,6 +427,13 @@ function fixResultLines(outcome) {
 
 const tableLines = rows => ['| Part | What it does | Status | Where |', '|---|---|---|---|', ...rows.map(([part, does, status, where]) => `| ${cell(part)} | ${cell(does)} | ${cell(status)} | ${cell(where)} |`)];
 
+// The table setup shows once at its end, after step 7 drew the parent: every part, then how to change one.
+function renderFinalTable(facts) {
+  const { rows } = summaryRows(facts);
+  return [`**Governance is set up for ${facts.repository}.**`, '', ...tableLines(rows.map(([part, does, status, where]) => [part, does, status, String(where).endsWith(LISTED_BELOW) ? String(where).slice(0, -LISTED_BELOW.length) : where])), '',
+    'To change something later, say: turn off governance, task auto-merge on or off, or change store.'];
+}
+
 // The one line a yes to the GitHub settings shows for its two rows, in place of a second table: the
 // rows' status now (Enabled or Disabled), as toolkit-governance.cjs #fixSettings prints it.
 const SETTINGS_PARTS = ['Branch protection and rulesets', 'Security settings'];
@@ -458,7 +465,12 @@ function summaryRows(facts) {
   else if (store.state === 'usable') rows.push(['Evidence store', DOES.store, 'Enabled', `${store.repository} (private)${folder ? `, state/${folder[1]}/${folder[2]}/` : ''}`]);
   else rows.push(['Evidence store', DOES.store, 'Disabled', storeWhy ? `${store.repository} ${storeWhy}` : `${store.repository} (not checked)`]);
   const parents = facts.parents || [];
-  rows.push(['Parent issue', DOES.parent, parents.length ? 'Enabled' : 'Disabled', parents.length ? parents.map(issue => `#${issue}`).join(', ') : 'None yet']);
+  // A parent with no programme state yet (facts.controller null) is not drawn by the sweep.
+  const listedParents = parents.map(issue => `#${issue}`).join(', ');
+  if (parents.length && facts.controller === null) {
+    rows.push(['Parent issue', DOES.parent, 'Disabled', `${listedParents}: no programme state yet`]);
+    steps.push({ part: 'Parent issue', text: `${listedParents} has no programme state yet, so the sweep cannot draw it. Say toolkit governance to finish setup, which writes it.` });
+  } else rows.push(['Parent issue', DOES.parent, parents.length ? 'Enabled' : 'Disabled', parents.length ? listedParents : 'None yet']);
   rows.push(['Controller', DOES.controller, ...controllerCell(facts.controller)]);
   const task = facts.task || {};
   const auto = task.auto_merge === 'after-gates';
@@ -548,23 +560,27 @@ function summaryRows(facts) {
   return { rows, steps, details, waiting };
 }
 
-// The Controller row from the parent's holder: undefined where it is not read here, the holder's name
-// once one holds the parent, else no controller. 'toolkit-setup' is the reserved setup holder, which
-// counts as no controller (programme-state.cjs names it SETUP_HOLDER, added by a separate slice).
-function controllerCell(holder) {
-  if (holder === undefined) return ['Disabled', 'Not read here yet'];
+// The Controller row from the parent document (programme.cjs ownerParentHolder): undefined where it is
+// not read here, null with no parent state yet (a takeover would find nothing to take), else { holder }:
+// the holder's name once one holds the parent, else no controller. 'toolkit-setup' is the reserved setup
+// holder (programme-state.cjs SETUP_HOLDER), which counts as no controller.
+function controllerCell(parent) {
+  if (parent === undefined) return ['Disabled', 'Not read here yet'];
+  if (parent === null) return ['Disabled', 'Say toolkit governance to finish setup first'];
+  const holder = parent?.holder;
   if (realHolder(holder)) return ['Enabled', holder];
   return ['Disabled', 'Type controller takeover in a new chat'];
 }
 const realHolder = holder => typeof holder === 'string' && holder !== '' && holder !== 'toolkit-setup';
 
 // Whether the owner is offered the DONE WHEN backfill: pages with plain rows to convert, and no real
-// controller holding the parent. Under one, the pages its refresh draws are its own, and the sweep's
+// controller holding the parent (facts.controller is the parent document's { holder }, or null or
+// undefined). Under one, the pages its refresh draws are its own, and the sweep's
 // DONE_WHEN_ROWS_MISSING finding already asks it (setup in a second chat never changes what a
 // working controller holds). No holder yet, the setup-only holder or a holder not read here: offered.
 function rowConversionOffered(facts) {
   const doneWhen = facts?.doneWhen;
-  return Boolean(doneWhen && !doneWhen.unread && (doneWhen.pages || []).length) && !realHolder(facts.controller);
+  return Boolean(doneWhen && !doneWhen.unread && (doneWhen.pages || []).length) && !realHolder(facts.controller?.holder);
 }
 
 // A row's cell for the cloud workflows and guards: Enabled when every file is in place, else what is missing.
@@ -665,4 +681,4 @@ function parseChange(text, { copies = false, rows = false, update = false, fix =
   throw new AnswerError(`This was not read as a change: "${String(text || '').trim()}". Say turn off governance, task auto-merge on or off, or change store${asked}.`);
 }
 
-module.exports = Object.freeze({ DOES, FILES_TASKS, WHERE, branchRequiredChecks, summaryParts, finishRows, fixResultLines, mergedFiles, mergedOwnChecks, parseChange, programmeUpdate, programmeUpdateText, questionNumbers, renderSummary, rowConversionOffered, settingsRows, settingsStatusLine, summaryRows, updateWords, withTasks });
+module.exports = Object.freeze({ DOES, FILES_TASKS, WHERE, branchRequiredChecks, summaryParts, finishRows, fixResultLines, mergedFiles, mergedOwnChecks, parseChange, programmeUpdate, programmeUpdateText, questionNumbers, renderFinalTable, renderSummary, rowConversionOffered, settingsRows, settingsStatusLine, summaryRows, updateWords, withTasks });
