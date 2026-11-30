@@ -314,6 +314,9 @@ test('red-first: a governed body that names a task with no rows line is refused;
   assert.deepEqual(problems('Rows: none\nCloses #1599\n'), []);
   assert.deepEqual(problems('Refs #421\n'), [], 'the programme parent needs no rows line');
   assert.deepEqual(prBody.lineProblems(`${GOOD}Refs #1599\n`, { toolkit: true }), [], 'an ungoverned repository has no rows rule');
+  const here = body => prBody.lineProblems(`${GOOD}${body}`, { toolkit: true, governed: true, parent: 421, repository: 'example.test/app' });
+  for (const body of ['Fixed #1599\n', 'Resolved example.test/app#1599\n']) assert.equal(here(body).length, 1, `${body.trim()} closes the task on GitHub, so it needs a rows line`);
+  assert.deepEqual(here('Fixes other.test/app#1599\n'), [], 'another repository\'s issue is no task here');
 });
 
 // A body of 2,908 characters passed the check, and the PR page the board drew was about 3,400: the
