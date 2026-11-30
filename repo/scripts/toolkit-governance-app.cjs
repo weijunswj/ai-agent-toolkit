@@ -7,8 +7,9 @@
 // governance check (toolkit-governance.cjs check) keeps reporting it. The check reads only the names of
 // the variable and the secret, so it cannot tell whether two repositories share one App. Toolkit prints
 // the owner's setup steps and reads whether the repository's variable and secret exist (names only); it
-// never creates or installs an App or a key. The one delete is the turn-off's step 2, on the owner's
-// Remove it (toolkit-governance-turnoff.cjs): this repository's variable and secret.
+// never creates or installs an App or a key. The one change is the turn-off's step 2, on the owner's
+// Remove it (toolkit-governance-turnoff.cjs): this repository taken off the App's installation, and its
+// variable and secret deleted. The App itself is never uninstalled or deleted by Toolkit.
 const childProcess = require('node:child_process');
 const path = require('node:path');
 const { resolvePathExecutable } = require('./claude-process-launch.cjs');

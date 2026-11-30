@@ -11,10 +11,11 @@
 //      left with no Toolkit governance file. After the merge reads back, the clone it ran in keeps its own
 //      "no" (toolkit-governance-state.cjs writeLocalNo). A pull request closed without merging asks
 //      again: Keep on puts the rulesets back, Turn off makes a new one.
-//   2. Governance App: Keep it or Remove it. Remove deletes the App's variable and secret from this
-//      repository and reads them back gone. GitHub does not let an account remove an App's last
-//      repository from its installation, and each repository has its own App, so uninstalling the App
-//      itself is the owner's one click on GitHub's installations page, which the done line links.
+//   2. Governance App: Keep it or Remove it. Remove takes the repository off the App's installation
+//      (the App stays, installed on the evidence store too), then deletes the App's variable and secret
+//      from it, each read back gone. Only where GitHub will not take the repository off (it is the
+//      installation's last repository, the App is on every repository, or the installation cannot be
+//      read) does the done line send the owner to GitHub's installations page.
 //
 // What is in progress is kept per repository on this computer (TurnOffRecords), so a later run carries
 // on at the right card. GitHub is read and written only through the injected helpers.
@@ -158,11 +159,50 @@ function offFiles(textOf) {
 
 // ---- the Governance App ---------------------------------------------------------------------------
 
-// The App's variable and secret deleted from `slug` through `gh`, then read back. { ok, state, reason }.
+// `gh api` read as JSON: { ok: true, value } or { ok: false, stderr }.
+function ghJsonOf(gh, args) {
+  const result = gh(args);
+  if (!result || result.status !== 0) return { ok: false, stderr: String(result?.stderr || '') };
+  try { return { ok: true, value: JSON.parse(String(result.stdout || '')) }; } catch { return { ok: false, stderr: '' }; }
+}
+
+// Takes `slug` off the Governance App's installation, which Toolkit finds among this account's by the
+// App's Client ID (the repository variable), and reads it back gone: 'removed' (or already off it),
+// 'last' (GitHub refuses an installation's last repository: the owner uninstalls the App), 'all' (the App
+// is installed on every repository, so none can be taken off on its own), 'refused' (GitHub did not take
+// it off) or 'unread' (the installation could not be found or read).
+function leaveInstallation(slug, clientId, gh) {
+  if (typeof clientId !== 'string' || !clientId.trim()) return 'unread';
+  const repo = ghJsonOf(gh, ['api', `repos/${slug}`]);
+  const repositoryId = repo.ok && Number.isSafeInteger(repo.value?.id) ? repo.value.id : null;
+  const list = ghJsonOf(gh, ['api', 'user/installations?per_page=100']);
+  const installations = list.ok && Array.isArray(list.value?.installations) && list.value.installations.length < 100 ? list.value.installations : null;
+  const installation = installations?.find(item => item && item.client_id === clientId.trim() && Number.isSafeInteger(item.id)) || null;
+  if (!repositoryId || !installation) return 'unread';
+  if (installation.repository_selection === 'all') return 'all';
+  const holds = () => {
+    const read = ghJsonOf(gh, ['api', `user/installations/${installation.id}/repositories?per_page=100`]);
+    const repositories = read.ok && Array.isArray(read.value?.repositories) && read.value.repositories.length < 100 ? read.value.repositories : null;
+    return repositories ? repositories.some(item => item?.id === repositoryId) : null;
+  };
+  const before = holds();
+  if (before === null) return 'unread';
+  if (before === false) return 'removed';
+  const done = gh(['api', '-X', 'DELETE', `user/installations/${installation.id}/repositories/${repositoryId}`]);
+  if (!done || done.status !== 0) return /HTTP 422/.test(String(done?.stderr || '')) ? 'last' : 'refused';
+  return holds() === false ? 'removed' : 'refused';
+}
+
+// The repository taken off the App's installation (leaveInstallation; the App itself stays), then the
+// App's variable and secret deleted from `slug` through `gh` and read back. { ok, installation } or
+// { ok: false, reason }.
 function removeApp(slug, { run = null, reader = null } = {}) {
   const app = require('./toolkit-governance-app.cjs');
   const gh = run || (args => require('node:child_process').spawnSync(require('./claude-process-launch.cjs').resolvePathExecutable('gh'), args, { encoding: 'utf8', timeout: 15000, windowsHide: true, shell: false }));
   const before = app.presence(slug, reader ? { reader } : {});
+  // The Client ID is read before its variable goes: it is how the installation is found.
+  const variable = before.variable === 'found' ? ghJsonOf(gh, ['api', `repos/${slug}/actions/variables/${app.APP.variable}`]) : null;
+  const installation = leaveInstallation(slug, variable?.ok ? variable.value?.value : null, gh);
   for (const [key, kind, name] of [['variable', 'variables', app.APP.variable], ['secret', 'secrets', app.APP.secret]]) {
     if (before[key] !== 'found') continue;
     const done = gh(['api', '-X', 'DELETE', `repos/${slug}/actions/${kind}/${name}`]);
@@ -170,7 +210,7 @@ function removeApp(slug, { run = null, reader = null } = {}) {
   }
   const after = app.presence(slug, reader ? { reader } : {});
   if (after.variable !== 'missing' || after.secret !== 'missing') return { ok: false, reason: 'the App\'s variable or secret still reads as there' };
-  return { ok: true };
+  return { ok: true, installation };
 }
 
 // Where the owner uninstalls the App: their own installations page, or the organisation's.
@@ -182,7 +222,19 @@ function installationsUrl(slug, ownerType) {
 // ---- by repository name, with no clone (remove toolkit) -------------------------------------------
 
 const SLUG = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/;
-const ghRun = args => require('node:child_process').spawnSync(require('./claude-process-launch.cjs').resolvePathExecutable('gh'), args, { encoding: 'utf8', timeout: 15000, windowsHide: true, shell: false, maxBuffer: 1024 * 1024 });
+const ghRun = (args, timeout = 15000) => require('node:child_process').spawnSync(require('./claude-process-launch.cjs').resolvePathExecutable('gh'), args, { encoding: 'utf8', timeout, windowsHide: true, shell: false, maxBuffer: 4 * 1024 * 1024 });
+
+// The repositories this account administers (its own, its organisations' and those it is an admin
+// collaborator on), archived ones left out, from one paginated listing: [owner/name], or null when GitHub
+// did not answer.
+function administeredRepositories({ run = ghRun } = {}) {
+  let result;
+  try { result = run(['api', '--paginate', 'user/repos?per_page=100&affiliation=owner,collaborator,organization_member', '--jq', '.[] | select(.permissions.admin == true and .archived != true) | .full_name'], 120000); } catch { return null; }
+  if (!result || result.status !== 0) return null;
+  return String(result.stdout || '').split(/\r?\n/).map(line => line.trim()).filter(line => SLUG.test(line));
+}
+// The list entry when that listing could not be read.
+const ACCOUNT_UNREAD = 'the other repositories this account administers';
 
 // 'on', 'off' or 'not-checked' for the programme file on `slug`'s default branch: on only when it reads
 // enabled; no file (or a disabled one) is off; anything GitHub did not answer is not checked.
@@ -206,17 +258,24 @@ function repositoryIdOf(slug) {
   return require('./toolkit-repository-identity.cjs').repositoryIdForCanonicalRemote(`https://github.com/${slug}`);
 }
 
-// The repositories this computer has read as governed (its merged-binding cache), each read again on
-// GitHub: [{ repository, state, unprotected? }], sorted; a repository that now reads off is left out.
+// The repositories that read governed on GitHub, one programme file read each: those this computer has
+// read as governed (its merged-binding cache) and, with `account`, every repository the account
+// administers (administeredRepositories). [{ repository, state, unprotected? }], sorted; one that reads
+// off is left out, and an account listing that could not be read is one not-checked entry, last.
 // `unprotected` is true where a turn-off here took Toolkit's rulesets off and none finished since.
-function governedRepositories({ registryOptions = {}, run = ghRun, known = null, records = null } = {}) {
+function governedRepositories({ registryOptions = {}, run = ghRun, known = null, records = null, account = false } = {}) {
   let names = known;
   if (!names) { try { names = require('./toolkit-governance-state.cjs').enabledRepositories(registryOptions); } catch { names = []; } }
+  const administered = account ? administeredRepositories({ run }) : [];
   const offHere = repository => { try { return records?.get(repositoryIdOf(repository))?.stage === 'unprotected'; } catch { return false; } };
-  return [...new Set(names.filter(name => SLUG.test(String(name))))].sort()
+  // GitHub names are case-insensitive: one read per repository however it was spelt.
+  const unique = new Map();
+  for (const name of [...names, ...(administered || [])].filter(item => SLUG.test(String(item)))) if (!unique.has(name.toLowerCase())) unique.set(name.toLowerCase(), name);
+  const entries = [...unique.values()].sort()
     .map(repository => ({ repository, state: programmeFileState(repository, { run }) }))
     .filter(entry => entry.state !== 'off')
     .map(entry => (offHere(entry.repository) ? { ...entry, unprotected: true } : entry));
+  return administered === null ? [...entries, { repository: ACCOUNT_UNREAD, state: 'not-checked' }] : entries;
 }
 
 // The same turn-off as `toolkit governance off` for one repository by name: what would stop the pull
@@ -280,7 +339,15 @@ function stepReference(repositoryId, step, lines) {
 const runningLine = url => `Running: ${url} is waiting for its checks, then Toolkit's merge card asks you.`;
 const mergedLine = sha => `Done: merged${sha ? ` at ${String(sha).slice(0, 7)}` : ''}. Governance is off, and this copy of the repository keeps your no.`;
 const keptLines = files => files.map(file => `Kept: ${file}, which differs from Toolkit's own copy.`);
-const removedAppLine = url => `Done: removed the App's variable and secret from this repository. To uninstall the App itself, open ${url} and click Configure, then Uninstall, next to it.`;
+// The App step's done line, from removeApp's `installation`: only where GitHub would not let Toolkit take
+// the repository off the installation does the owner open their installations page.
+function removedAppLine(installation, url, slug) {
+  const deleted = 'Done: removed the App\'s variable and secret from this repository';
+  if (installation === 'removed') return `Done: took ${slug} off the Governance App's installation and removed the App's variable and secret from it. The App itself stays, with its other repositories.`;
+  if (installation === 'last') return `${deleted}. It was the App's last repository, which GitHub does not let Toolkit take off: to finish, open ${url} and click Configure, then Uninstall, next to the App.`;
+  const why = installation === 'all' ? 'the App is installed on every repository of the account' : installation === 'refused' ? 'GitHub did not take it off' : 'GitHub did not show Toolkit the App\'s installation';
+  return `${deleted}. Toolkit could not take it off the App's installation (${why}): open ${url}, click Configure next to the App and remove ${slug} under Repository access.`;
+}
 
 // ---- what is in progress, per repository ----------------------------------------------------------
 
@@ -343,6 +410,6 @@ class TurnOffRecords {
 }
 
 module.exports = Object.freeze({
-  BINDING, PLAIN_TEXT, RECORDS_BASENAME, STEPS, TOTAL, UNREADABLE, TurnOffRecords, candidateFiles, cardLines, dependabotEntries, ghRulesets, heading,
+  ACCOUNT_UNREAD, BINDING, PLAIN_TEXT, RECORDS_BASENAME, administeredRepositories, leaveInstallation, STEPS, TOTAL, UNREADABLE, TurnOffRecords, candidateFiles, cardLines, dependabotEntries, ghRulesets, heading,
   governedRepositories, installationsUrl, keptLines, mergedLine, offFiles, programmeFileState, removeApp, repositoryIdOf, removeRulesets, removedAppLine, rulesetNames, runningLine, stepReference, toolkitText, turnOffByName,
 });

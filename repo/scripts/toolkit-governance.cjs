@@ -1536,7 +1536,8 @@ class ToolkitGovernanceCli {
     try { removed = this.#appRemover(state.repository); } catch { removed = { ok: false, reason: 'the App could not be removed' }; }
     if (!removed.ok) { this.#print(false, {}, [journey.stoppedLine(removed.reason || 'the App could not be removed', 'check that this account administers the repository, then say toolkit governance off again')]); return 2; }
     records.forget(state.repository_id);
-    this.#print(false, {}, [turnoff.removedAppLine(turnoff.installationsUrl(state.repository, governanceApp.ownerType(state.repository, this.#appRead())))]);
+    const url = removed.installation === 'removed' ? null : turnoff.installationsUrl(state.repository, governanceApp.ownerType(state.repository, this.#appRead()));
+    this.#print(false, {}, [turnoff.removedAppLine(removed.installation, url, state.repository)]);
     return 0;
   }
 

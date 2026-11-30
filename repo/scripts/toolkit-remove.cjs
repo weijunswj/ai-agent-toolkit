@@ -16,7 +16,7 @@
 // it would remove, and removes exactly that list after the owner's OK.
 //
 //   plan      read-only. Prints the list and a plan code that stands for exactly that list, and the
-//             repositories this computer knows to have governance on (read again on GitHub), with the
+//             repositories that read governed on GitHub (every one the account administers, and those this computer has seen governed; one read each), with the
 //             owner's question whether to turn governance off there first, noted for this session so
 //             the owner's own reply gets a one-use ticket (toolkit-governance-bank.cjs).
 //   turn-off  --confirm <plan code> --answers "<reference>: <answer>" --ticket <ticket>: the owner's
@@ -701,12 +701,12 @@ function main(argv = process.argv.slice(2), deps = {}) {
       rules: deps.rules !== undefined ? deps.rules : defaultRules(environment),
       parts: deps.parts !== undefined ? deps.parts : parts.defaultParts({ environment, home }),
       plugins: deps.plugins !== undefined ? deps.plugins : () => parts.pluginState({ environment, home }) });
-    // The repositories whose governance is on that this computer knows of, read again on GitHub. They are
+    // The repositories whose governance reads on, on GitHub (turnoff.governedRepositories). They are
     // not in the plan code: a turn-off between plan and apply changes them, and each step reads them live.
     const turnoff = require('./toolkit-governance-turnoff.cjs');
     // Read from the same home this removal removes from (another home only in an isolated test fixture).
     const registryOptions = home === os.homedir() ? {} : { userHome: home, testOnly: true };
-    const governed = () => (deps.governed ? deps.governed() : turnoff.governedRepositories({ registryOptions, records: new turnoff.TurnOffRecords({ registryOptions }) }));
+    const governed = () => (deps.governed ? deps.governed() : turnoff.governedRepositories({ registryOptions, records: new turnoff.TurnOffRecords({ registryOptions }), account: home === os.homedir() }));
     if (args.command === 'turn-off') return turnOffChosen(removal, args, governed(), { log, deps, turnoff, environment, registryOptions });
     if (args.command === 'plan') {
       const plan = { ...removal.plan(), governance: governed() };

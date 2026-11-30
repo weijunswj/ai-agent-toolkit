@@ -77,7 +77,7 @@ function world({ app = true, kept = [] } = {}) {
     const name = kind === 'variables' ? governanceApp.APP.variable : governanceApp.APP.secret;
     return { ok: true, value: { total_count: w.app ? 1 : 0, [kind]: w.app ? [{ name }] : [] } };
   };
-  w.appRemover = slug => { w.events.push(['removeApp', slug]); w.app = false; return { ok: true }; };
+  w.appRemover = slug => { w.events.push(['removeApp', slug]); w.app = false; return { ok: true, installation: w.installation || 'removed' }; };
   return w;
 }
 
@@ -220,7 +220,7 @@ test('once merged, this clone keeps its own no and the App card follows; Keep it
   assert.equal(new turnoff.TurnOffRecords({ registryOptions: ctx.registryOptions }).get(ctx.id), null);
 });
 
-test('Remove it deletes the App\'s variable and secret and links where the owner uninstalls it; no App: done without asking (T6, T7)', async t => {
+test('Remove it takes the repository off the App\'s installation and deletes its variable and secret; only GitHub\'s refusal links the installations page; no App: done without asking (T6, T7, M3)', async t => {
   const ctx = governed(t);
   const w = world();
   const reply = replier(ctx, w);
@@ -232,7 +232,20 @@ test('Remove it deletes the App\'s variable and secret and links where the owner
   const removed = await reply('Remove it');
   assert.equal(removed.code, 0, removed.err + removed.out);
   assert.deepEqual(w.events.at(-1), ['removeApp', SLUG]);
-  assert.match(removed.out, /^Done: removed the App's variable and secret from this repository\. To uninstall the App itself, open https:\/\/github\.com\/settings\/installations and click Configure, then Uninstall, next to it\.$/m);
+  assert.match(removed.out, /^Done: took example-owner\/example-repo off the Governance App's installation and removed the App's variable and secret from it\. The App itself stays, with its other repositories\.$/m);
+  assert.doesNotMatch(removed.out, /settings\/installations/, 'no step for the owner when Toolkit took it off');
+  // The App's last repository: GitHub refuses, so the owner uninstalls it.
+  const last = governed(t, 'last-repository');
+  const w3 = world();
+  w3.installation = 'last';
+  const reply3 = replier(last, w3);
+  await cli(last, w3, ['off']);
+  await reply3('Turn off');
+  w3.outcome = 'merged';
+  mergedOff(last);
+  await cli(last, w3, ['off']);
+  const refused = await reply3('Remove it');
+  assert.match(refused.out, /^Done: removed the App's variable and secret from this repository\. It was the App's last repository, which GitHub does not let Toolkit take off: to finish, open https:\/\/github\.com\/settings\/installations and click Configure, then Uninstall, next to the App\.$/m);
   assert.deepEqual(journey.ownerTextProblems(ownerText(removed.out)), []);
   // No App on the repository: step 2 is done without a card.
   const bare = governed(t, 'no-app');
@@ -580,4 +593,65 @@ test('the tool gate refuses an agent\'s remove toolkit turn-off; only the exact 
   const given = new RegExp(`turn-off --app <app> --confirm <plan code> --answers "${reference}: ANSWER" --ticket ([0-9a-f]{32})$`, 'm').exec(context)?.[1];
   assert.ok(given, context);
   assert.equal(run(exact(given)), null);
+});
+
+// GitHub as removeApp reads and changes it through gh: the App's variable holds its Client ID, its
+// installation (found among this account's) holds `repositories`. `events` keeps every write.
+function appGitHub({ repositories = [42, 77], selection = 'selected', installations = 'listed', refuseLast = true } = {}) {
+  const g = { events: [], repositories: [...repositories], app: true };
+  const ok = value => ({ status: 0, stdout: JSON.stringify(value), stderr: '' });
+  g.run = args => {
+    const [verb, method] = args[1] === '-X' ? [args[2], args[3]] : ['GET', args[1]];
+    if (verb === 'DELETE' && /^user\/installations\/7\/repositories\/42$/.test(method)) {
+      if (refuseLast && g.repositories.length === 1) return { status: 1, stdout: '', stderr: 'gh: Validation Failed (HTTP 422)' };
+      g.events.push(['leave', 42]); g.repositories = g.repositories.filter(id => id !== 42); return ok({});
+    }
+    if (verb === 'DELETE' && /\/actions\/(variables|secrets)\//.test(method)) { g.events.push(['delete', method.split('/').slice(-2).join('/')]); g.app = false; return ok({}); }
+    if (method === `repos/${SLUG}/actions/variables/${governanceApp.APP.variable}`) return ok({ name: governanceApp.APP.variable, value: 'Iv23-example-client' });
+    if (method === `repos/${SLUG}`) return ok({ id: 42, full_name: SLUG });
+    if (method === 'user/installations?per_page=100') return installations === 'listed' ? ok({ total_count: 2, installations: [{ id: 3, client_id: 'Iv23-another-app', repository_selection: 'selected' }, { id: 7, client_id: 'Iv23-example-client', repository_selection: selection }] }) : { status: 1, stdout: '', stderr: 'gh: Forbidden (HTTP 403)' };
+    if (method === 'user/installations/7/repositories?per_page=100') return ok({ total_count: g.repositories.length, repositories: g.repositories.map(id => ({ id })) });
+    return { status: 1, stdout: '', stderr: `unexpected ${args.join(' ')}` };
+  };
+  g.reader = args => {
+    const kind = /\/actions\/(variables|secrets)\?/.exec(args[0])?.[1];
+    if (!kind) return { ok: true, value: { owner: { type: 'User' } } };
+    const name = kind === 'variables' ? governanceApp.APP.variable : governanceApp.APP.secret;
+    return { ok: true, value: { total_count: g.app ? 1 : 0, [kind]: g.app ? [{ name }] : [] } };
+  };
+  return g;
+}
+
+test('Remove it takes the repository off the App\'s installation (found by its Client ID) before the variable and secret go; GitHub\'s refusals leave the App installed (M3)', () => {
+  const g = appGitHub();
+  assert.deepEqual(turnoff.removeApp(SLUG, { run: g.run, reader: g.reader }), { ok: true, installation: 'removed' });
+  assert.deepEqual(g.events, [['leave', 42], ['delete', `variables/${governanceApp.APP.variable}`], ['delete', `secrets/${governanceApp.APP.secret}`]]);
+  assert.deepEqual(g.repositories, [77], 'the evidence store stays on the installation; the App is not uninstalled');
+  for (const [options, installation] of [[{ repositories: [42] }, 'last'], [{ selection: 'all' }, 'all'], [{ installations: 'refused' }, 'unread']]) {
+    const other = appGitHub(options);
+    assert.deepEqual(turnoff.removeApp(SLUG, { run: other.run, reader: other.reader }), { ok: true, installation }, installation);
+    assert.ok(!other.events.some(event => event[0] === 'leave'), installation);
+    assert.equal(other.events.filter(event => event[0] === 'delete').length, 2, `${installation}: the variable and secret still go`);
+  }
+  // Already off the installation (a run before): nothing to take off, and it reads as done.
+  const again = appGitHub({ repositories: [77] });
+  assert.equal(turnoff.removeApp(SLUG, { run: again.run, reader: again.reader }).installation, 'removed');
+  assert.ok(!again.events.some(event => event[0] === 'leave'));
+  assert.match(turnoff.removedAppLine('all', 'https://github.com/settings/installations', SLUG), /^Done: removed the App's variable and secret from this repository\. Toolkit could not take it off the App's installation \(the App is installed on every repository of the account\): open https:\/\/github\.com\/settings\/installations, click Configure next to the App and remove example-owner\/example-repo under Repository access\.$/);
+});
+
+test('remove toolkit lists every repository the account administers that reads governed, one read each, with this computer\'s own; an unread listing is not checked (M4)', () => {
+  const reads = [];
+  const listing = 'example-owner/one\nexample-org/two\nexample-owner/three\nExample-Owner/One\n';
+  const run = (answer) => args => {
+    if (args[1] === '--paginate') return answer === 'listed' ? { status: 0, stdout: listing, stderr: '' } : { status: 1, stdout: '', stderr: 'gh: HTTP 502' };
+    reads.push(args[1]);
+    return /example-org\/two/.test(args[1]) ? { status: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' } : onFile();
+  };
+  const found = turnoff.governedRepositories({ known: ['example-owner/seen-here'], run: run('listed'), account: true });
+  assert.deepEqual(found, [{ repository: 'example-owner/one', state: 'on' }, { repository: 'example-owner/seen-here', state: 'on' }, { repository: 'example-owner/three', state: 'on' }]);
+  assert.equal(reads.length, 4, 'one programme file read per repository, a differently spelt one counted once');
+  reads.length = 0;
+  const unread = turnoff.governedRepositories({ known: ['example-owner/seen-here'], run: run('failed'), account: true });
+  assert.deepEqual(unread, [{ repository: 'example-owner/seen-here', state: 'on' }, { repository: turnoff.ACCOUNT_UNREAD, state: 'not-checked' }]);
 });
