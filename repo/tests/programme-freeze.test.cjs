@@ -74,7 +74,9 @@ test('red-first F13, F14: a closed frozen page is never written; its state gets 
 });
 
 test('F15 and F16: a hand edit after the freeze, or the mark taken out while the state says frozen, is left alone', () => {
-  const edited = fixture(frozenPage().replace('Hand notes kept.', 'Hand notes changed after.'));
+  const edited = fixture();
+  edited.pass();
+  edited.github.issues.get(30).body = frozenPage().replace('Hand notes kept.', 'Hand notes changed after.');
   edited.pass();
   assert.equal(edited.writesTo30(), 0, 'an edited frozen page is left as it is');
   const unmarked = fixture();
@@ -85,9 +87,10 @@ test('F15 and F16: a hand edit after the freeze, or the mark taken out while the
 });
 
 test('F18 and F20: a reopened frozen page is saved, then laid out from its hand-written text with every hand word kept; the state entry then goes', () => {
-  const fx = fixture(frozenPage().replace('Hand notes kept.', 'Hand notes kept, and edited after the freeze.'));
+  const fx = fixture();
   fx.pass();
   assert.ok(fx.child().private.frozen);
+  fx.github.issues.get(30).body = frozenPage().replace('Hand notes kept.', 'Hand notes kept, and edited after the freeze.');
   Object.assign(fx.github.issues.get(30), { state: 'open', state_reason: null });
   const before = fx.page();
   fx.pass();
@@ -125,4 +128,14 @@ test('rows are not set on a closed frozen task, and update --patch cannot touch 
   fs.writeFileSync(file, JSON.stringify({ items: [{ id: 1, slice: 'S1', text: 'First' }] }));
   assert.throws(() => cli.main(['rows', '--issue', '30', '--file', file, '--record', String(record), '--session', controller.session, '--controller', '--json'], fx.deps()), /page is frozen/);
   assert.throws(() => state.applyPatch('child', fx.child(), { private: { frozen: null } }), /private\.frozen cannot be patched/);
+});
+
+test('R2-L7: a mark that names another task, or whose text above was changed, freezes nothing on a page never frozen', () => {
+  const foreign = fixture(`${ABOVE}${freeze().markLine(31, ABOVE)}\n`);
+  foreign.pass();
+  assert.equal(foreign.child().private?.frozen, undefined, 'a copied mark from #31 is not this task\'s');
+  assert.ok(foreign.writesTo30() > 0, 'the page is read and drawn as any closed task');
+  const edited = fixture(frozenPage().replace('Hand notes kept.', 'Hand notes changed before any pass.'));
+  edited.pass();
+  assert.equal(edited.child().private?.frozen, undefined, 'an edited mark is not recorded as a freeze');
 });
