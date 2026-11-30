@@ -1,0 +1,5 @@
+### Changed
+
+- Governance setup step 4 shows its pull request in three lines: what merging it turns on (the programme file, parent issue and Toolkit's checks, then step 5's protection and security settings), and that it waits for its checks and the merge card. The file list, the copies list (one line only when a Toolkit copy here is too old), the "made on GitHub" list and the closing paragraph are gone.
+- After the merge, `toolkit governance` reads step 4 back once ("merged at <commit>") and runs step 5, protection and security, itself: it stops only for a setting you must change (saying where on GitHub), or for a write that did not read back; a setting that waits for a CI fix, and what GitHub Free cannot enforce, are said in its done line. The session-start background finish leaves the repository to a setup run that is working there.
+- A CI fix that default-branch protection waits for says so in its controller task, with a marker the programme sweep can read, so it goes first in the queue.
