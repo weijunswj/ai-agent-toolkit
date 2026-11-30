@@ -532,7 +532,8 @@ class TakeoverRun {
     }
     facts.attention = this.attention(doc);
     facts.fence = { ...doc.fence };
-    facts.appointment = !doc.fence.holder_session;
+    // A parent nobody holds, or only setup holds, is appointed without a stop proof.
+    facts.appointment = !doc.fence.holder_session || doc.fence.holder_session === state.SETUP_HOLDER;
     const retired = Array.isArray(doc.private?.retired_holders) ? doc.private.retired_holders : [];
     if (state.isHolder(doc, this.writer)) {
       const taken = Array.isArray(doc.private?.takeovers) ? doc.private.takeovers.at(-1) : null;
@@ -556,7 +557,7 @@ class TakeoverRun {
 
   // The stop proof as the record says it.
   oldWriter(facts) {
-    if (facts.appointment) return 'no previous writer holds the parent';
+    if (facts.appointment) return facts.fence.holder_session === state.SETUP_HOLDER ? 'setup held the parent; no controller had' : 'no previous writer holds the parent';
     const { last, since, unread } = facts.stop;
     const name = facts.oldName ? `old writer ${facts.oldName}` : 'old writer';
     const seen = last && last.at === since ? `its last own write is ${last.what} at ${last.at}` : since ? `no own write of it since ${since}` : 'no own write of it found';
@@ -678,7 +679,9 @@ class TakeoverRun {
   claimed(doc, facts, record) {
     const next = state.claimDocument(doc, this.writer, { takeover: true });
     const list = key => (Array.isArray(next.private[key]) ? next.private[key] : []);
-    next.private = { ...next.private, ...(facts.fence.holder_session ? { retired_holders: [...list('retired_holders'), facts.fence.holder_session].slice(-LOG_LIMIT) } : {}),
+    // Setup's reserved holder never becomes a retired controller name.
+    const retiring = facts.fence.holder_session && facts.fence.holder_session !== state.SETUP_HOLDER;
+    next.private = { ...next.private, ...(retiring ? { retired_holders: [...list('retired_holders'), facts.fence.holder_session].slice(-LOG_LIMIT) } : {}),
       takeovers: [...list('takeovers'), { comment_id: record.id, from_epoch: facts.fence.epoch }].slice(-LOG_LIMIT) };
     return next;
   }
