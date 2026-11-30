@@ -203,11 +203,12 @@ function tieOf(text) {
 }
 
 // One gh GraphQL request for the state of each named issue: `asks` is [{ owner, name, numbers }].
-// Returns { states, errors }: a Map of 'owner/name#n' to 'CLOSED' or 'OPEN' (issues only; a pull
-// request or a number not found is left out), and how many GraphQL errors the answer carried (a
-// number or repository GitHub could not resolve). Throws when gh fails with no answer. gh prints the
-// data it got before exiting non-zero for an error, so that answer is still read.
-function readIssueStates(asks) {
+// Returns { states, unread }: a Map of 'owner/name#n' to 'CLOSED' or 'OPEN' (issues only; a pull
+// request is answered but gives no state), and how many asked issues got no answer (a number, or a
+// whole repository, GitHub could not resolve). Throws when gh fails with no answer. gh prints the
+// data it got before exiting non-zero for an error, so that answer is still read. `run` is the
+// process runner (spawnSync; tests give gh's answer shapes).
+function readIssueStates(asks, run = spawnSync) {
   const fields = [];
   const args = ['api', 'graphql'];
   const declared = [];
@@ -217,19 +218,20 @@ function readIssueStates(asks) {
     fields.push(`r${at}: repository(owner: $o${at}, name: $n${at}) { ${ask.numbers.map(n => `i${n}: issueOrPullRequest(number: ${n}) { __typename ... on Issue { state } }`).join(' ')} }`);
   });
   args.push('-f', `query=query(${declared.join(', ')}) { ${fields.join(' ')} }`);
-  const result = spawnSync('gh', args, { encoding: 'utf8', windowsHide: true, timeout: 20000, maxBuffer: 1024 * 1024 });
+  const result = run('gh', args, { encoding: 'utf8', windowsHide: true, timeout: 20000, maxBuffer: 1024 * 1024 });
   let data = null;
-  let errors = 0;
-  try { const answer = JSON.parse(result.stdout); data = answer.data; errors = Array.isArray(answer.errors) ? answer.errors.length : 0; } catch { /* no answer */ }
+  try { data = JSON.parse(result.stdout).data; } catch { /* no answer */ }
   if (!data || typeof data !== 'object') throw new Error(result.error ? result.error.code || 'gh did not run' : `gh exited ${result.status}`);
   const states = new Map();
+  let unread = 0;
   asks.forEach((ask, at) => {
     for (const n of ask.numbers) {
       const found = data[`r${at}`] && data[`r${at}`][`i${n}`];
-      if (found && found.__typename === 'Issue' && ['OPEN', 'CLOSED'].includes(found.state)) states.set(`${ask.owner}/${ask.name}#${n}`, found.state);
+      if (!found || typeof found !== 'object') { unread += 1; continue; }
+      if (found.__typename === 'Issue' && ['OPEN', 'CLOSED'].includes(found.state)) states.set(`${ask.owner}/${ask.name}#${n}`, found.state);
     }
   });
-  return { states, errors };
+  return { states, unread };
 }
 
 // MEMORY.md as lines, each with the local notes it links.
@@ -584,7 +586,10 @@ class MemoryTidy {
       return record(0, `closed issues were not checked: the GitHub read failed (${reason}), so no note is flagged`, reason);
     }
     for (const [key, entry] of wanted) if (answer.states.get(key) === 'CLOSED') for (const n of entry.rows) closed.add(n);
-    const unresolved = answer.errors ? `GitHub could not resolve ${answer.errors} of the tied issues (a number or repository it does not find), so those were not checked` : null;
+    const unread = Number.isSafeInteger(answer.unread) ? answer.unread : 0;
+    const unresolved = !unread ? null : unread >= wanted.size
+      ? `GitHub could not resolve any of the ${wanted.size} tied issues (a number or repository it does not find), so none was checked`
+      : `GitHub could not resolve ${unread} of the ${wanted.size} tied issues (a number or repository it does not find), so those were not checked`;
     return record(wanted.size, [skippedNote, unresolved].filter(Boolean).join('; ') || null);
   }
 

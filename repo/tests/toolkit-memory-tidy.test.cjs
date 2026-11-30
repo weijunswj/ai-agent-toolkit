@@ -629,10 +629,10 @@ function tiedWorld(t) {
   return w;
 }
 // An issue reader standing in for GitHub: records each request and answers from `states`, with
-// `errors` GraphQL errors in the answer (a number or repository GitHub could not resolve).
-function reader(states, errors = 0) {
+// `unread` asked issues GitHub left without an answer (a number or repository it could not resolve).
+function reader(states, unread = 0) {
   const calls = [];
-  const read = asks => { calls.push(JSON.parse(JSON.stringify(asks))); return { states: new Map(Object.entries(states)), errors }; };
+  const read = asks => { calls.push(JSON.parse(JSON.stringify(asks))); return { states: new Map(Object.entries(states)), unread }; };
   return Object.assign(read, { calls });
 }
 
@@ -692,8 +692,29 @@ test('workarounds: an issue GitHub could not resolve is one visible note; the is
   assert.equal(checked.code, 0, checked.err);
   const sheet = readSheet(w);
   assert.deepEqual(row(sheet, 'g-closed.md').flags, ['issue-closed']);
-  assert.match(sheet.workarounds.note, /GitHub could not resolve 1 of the tied issues \(a number or repository it does not find\), so those were not checked/);
-  assert.match(checked.out, /Note: .*GitHub could not resolve 1 of the tied issues/);
+  assert.match(sheet.workarounds.note, /GitHub could not resolve 1 of the 2 tied issues \(a number or repository it does not find\), so those were not checked/);
+  assert.match(checked.out, /Note: .*GitHub could not resolve 1 of the 2 tied issues/);
+  // A repository GitHub cannot resolve leaves every issue unchecked, and the note says so.
+  const none = tiedWorld(t);
+  const all = cli(none, ['check', '--out', sheetFile(none)], { issues: reader({}, 2) });
+  assert.equal(all.code, 0, all.err);
+  assert.match(readSheet(none).workarounds.note, /GitHub could not resolve any of the 2 tied issues \(a number or repository it does not find\), so none was checked/);
+});
+
+test('workarounds: the GitHub reader counts every asked issue left without an answer, from gh\'s real answer shapes', () => {
+  const asks = [{ owner: 'toolkit-test-fixture', name: 'memory', numbers: [12, 13] }];
+  const answering = answer => () => ({ status: answer.errors ? 1 : 0, stdout: JSON.stringify(answer), stderr: '' });
+  // The repository itself cannot be resolved: one error, two issues unchecked.
+  const gone = tidyModule.readIssueStates(asks, answering({ data: { r0: null }, errors: [{ type: 'NOT_FOUND', path: ['r0'] }] }));
+  assert.deepEqual({ states: [...gone.states], unread: gone.unread }, { states: [], unread: 2 });
+  // One number not found, one closed issue.
+  const one = tidyModule.readIssueStates(asks, answering({ data: { r0: { i12: { __typename: 'Issue', state: 'CLOSED' }, i13: null } }, errors: [{ type: 'NOT_FOUND', path: ['r0', 'i13'] }] }));
+  assert.deepEqual({ states: [...one.states], unread: one.unread }, { states: [['toolkit-test-fixture/memory#12', 'CLOSED']], unread: 1 });
+  // A pull request is answered, not unread, and gives no issue state.
+  const pr = tidyModule.readIssueStates(asks, answering({ data: { r0: { i12: { __typename: 'PullRequest' }, i13: { __typename: 'Issue', state: 'OPEN' } } } }));
+  assert.deepEqual({ states: [...pr.states], unread: pr.unread }, { states: [['toolkit-test-fixture/memory#13', 'OPEN']], unread: 0 });
+  // No answer at all is a failed read.
+  assert.throws(() => tidyModule.readIssueStates(asks, () => ({ status: 1, stdout: '', stderr: 'boom' })), /gh exited 1/);
 });
 
 test('workarounds: at most 20 issues are read; a failed read is one visible note, flags nothing and still writes the worksheet', t => {
