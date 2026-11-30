@@ -163,6 +163,6 @@ function main(argv = process.argv.slice(2), { environment = process.env, stdout 
   return 0;
 }
 
-if (require.main === module) process.exitCode = main();
-
 module.exports = Object.freeze({ WINDOW_MS, line, main, read, readStartCalls, refusalKind, startedFromHere, waitingLaunches });
+
+if (require.main === module) process.exitCode = main();

@@ -20,6 +20,7 @@
       "repo/scripts/toolkit-claude-subagent-depth.cjs",
       "repo/scripts/toolkit-claude-task-session.cjs",
       "repo/scripts/toolkit-claude-user-settings.cjs",
+      "repo/scripts/toolkit-claude-waiting-launches.cjs",
       "repo/scripts/toolkit-v3-native-helper-adapter-claude.cjs",
       "repo/tests/claude-process-launch.test.cjs",
       "repo/tests/claude-toolkit-plugin-setup.test.cjs",
@@ -37,6 +38,7 @@
       "repo/tests/toolkit-claude-subagent-depth.test.cjs",
       "repo/tests/toolkit-claude-task-session.test.cjs",
       "repo/tests/toolkit-claude-user-settings.test.cjs",
+      "repo/tests/toolkit-claude-waiting-launches.test.cjs",
       "repo/tests/toolkit-local-bridge-claude-install.test.cjs",
       "repo/tests/toolkit-local-bridge-claude.test.cjs"
     ],

@@ -804,6 +804,6 @@ function main(deps = {}) {
   return 0;
 }
 
-if (require.main === module) process.exitCode = main();
-
 module.exports = Object.freeze({ check, main, ownerStartedChat, scanTranscript, sessionFiles, finishedSideSessions, owedList, reasonText, STATE_SCHEMA });
+
+if (require.main === module) process.exitCode = main();
