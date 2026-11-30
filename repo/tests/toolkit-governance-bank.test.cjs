@@ -34,14 +34,18 @@ test('the owner\'s next own message after a bank gets one ticket, bound to that 
   assert.equal(reply.action, 'pass');
   assert.match(reply.context, /^Toolkit governance: the user's message above is their own reply\. It is their first since Toolkit's governance questions were shown or Toolkit asked them to reply again\./);
   // Toolkit checks the reply, so the agent never asks again in its own words or shows the questions
-  // again. Only a reply whose meaning is plain is put in the letter form; anything else is sent as given.
-  assert.match(reply.context, /where their meaning is plain, put it in the letter form, such as 1A 2A 3B \(with the store as owner\/name after 2B, such as 2B you\/TRANSPORT-project\), or, after setup, as turn off governance, task auto-merge on, task auto-merge off or change store\. Send anything else exactly as given/);
+  // again. Only a reply whose meaning is plain is put as one answer for the step shown; anything else is sent as given.
+  assert.match(reply.context, /where their meaning is plain, put it as the one answer for the step shown, such as 1A, or 2B you\/TRANSPORT-project for another store, or, after setup, as turn off governance, task auto-merge on, task auto-merge off or change store\. Send anything else exactly as given/);
   assert.match(reply.context, /Never show the questions again yourself/);
   assert.doesNotMatch(reply.context, /run `setup` again|show the bank before|ask one short question/);
-  assert.ok(reply.context.includes(`node "${SCRIPT}" setup --answers "${REFERENCE}: ANSWER" --ticket `));
+  // The script it names is this checkout's or the managed one, whichever this computer resolves (both are accepted below).
+  assert.match(reply.context, new RegExp(`node "[^"]+toolkit-governance\\.cjs" setup --answers "${REFERENCE}: ANSWER" --ticket `));
   const ticket = ticketIn(reply.context);
   assert.ok(ticket);
-  const command = `node "${SCRIPT}" setup --answers "${REFERENCE}: all recommended" --ticket ${ticket}`;
+  // The exact command Toolkit gave this session, with the script path it named.
+  const given = (/node "([^"]+)" setup --answers/.exec(reply.context) || [])[1];
+  assert.ok(given, 'the context names the setup command');
+  const command = `node "${given}" setup --answers "${REFERENCE}: all recommended" --ticket ${ticket}`;
   assert.equal(tools(ctx).decide(bash(sessionId, command)), null, 'the exact command with the live ticket passes');
   for (const forged of [
     `${command}; echo done`,

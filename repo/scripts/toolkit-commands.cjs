@@ -138,9 +138,9 @@ const CONTEXT = Object.freeze({
   env: () => 'Open the env editor: follow the toolkit-env skill and run its `edit` route. Never run the one-key `set` prompt for this phrase, and never print a key value in chat.',
   guide: () => {
     const command = subcommand => `node "${managedScript('toolkit-governance.cjs')}" ${subcommand}`;
-    return `Show the user Toolkit's governance setup for this repository: its guided questions where governance is not on, its summary table where it is. Run exactly \`${command('setup')}\` in this repository, then do what its paragraph that starts with \`Agents\` says. That paragraph is for you alone: never show the user any of it. Show them the rest of the output once, as printed, never in a code block of your own, and never summarise, shorten or repeat it. Then stop. Run no other governance subcommand first. `
-      + 'The user answers in their own words or with the letters, such as `1A 2A 3A`; how the questions show (text, a card or the end-of-turn box) is the app\'s choice. Their reply, typed or tapped, comes back to you with a one-use ticket and the exact command to send it with; every change to governance or task auto-merge is one pull request for the user to merge. '
-      + 'The questions are shown once: after their reply, show only what Toolkit prints, and never show them again unless they type toolkit governance. '
+    return `Show the user Toolkit's governance setup for this repository: the one setup step not done yet where governance is not on, its summary table where it is. Run exactly \`${command('setup')}\` in this repository, then do what its paragraph that starts with \`Agents\` says. That paragraph is for you alone: never show the user any of it. Show them the rest of the output once, as printed, never in a code block of your own, and never summarise, shorten or repeat it. Then stop. Run no other governance subcommand first. `
+      + 'Each step asks one question, answered in the user\'s own words or with its letter, such as `1A`; how it shows (text, a card or the end-of-turn box) is the app\'s choice. Their reply, typed or tapped, comes back to you with a one-use ticket and the exact command to send it with; every change to governance or task auto-merge is one pull request for the user to merge. '
+      + 'Each step is shown once: after their reply, show only what Toolkit prints (the next step included), and never show a step again unless they type toolkit governance. '
       + 'Never answer for the user.';
   },
   takeover: takeoverContext,

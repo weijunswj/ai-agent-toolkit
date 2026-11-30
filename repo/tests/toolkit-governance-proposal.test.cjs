@@ -353,9 +353,11 @@ test('first yes opens the guided setup, a hand-built yes is refused, and the set
   require('node:child_process').execFileSync('git', ['init', '--quiet', f.cwd], { stdio: 'ignore', windowsHide: true });
   fs.writeFileSync(path.join(f.cwd, 'AGENTS.md'), fs.readFileSync(path.join(f.cwd, 'AGENTS.md'), 'utf8').replace(/\r?\n/g, '\r\n'));
   fs.writeFileSync(path.join(f.cwd, 'product.txt'), 'Unrelated work\n');
-  answers.push('all recommended');
+  // One reply per step: 1A turns governance on, and 3A (task auto-merge yes) is the step asked, since the prepared programme file names the store.
+  answers.push('1A', '3A');
   { const code = await cli.main(['setup']); assert.equal(code, 0, stdout.join('').slice(-1500) + stderr.join('')); }
-  answers.push('all recommended');
+  // The answers kept for steps 1 to 3 are used again: only step 4 asks, and the same proposal is reused.
+  answers.push('4A');
   assert.equal(await cli.main(['setup']), 0, 'answering again reuses the same proposal');
   const published = github.read();
   assert.equal(published.commits, 1);
@@ -368,7 +370,7 @@ test('first yes opens the guided setup, a hand-built yes is refused, and the set
   assert.equal(published.files['.github/plain-text.json'], `${JSON.stringify(installer.STARTING_CONFIG, null, 2)}\n`);
   assert.equal(published.files['.github/workflows/plain-text.yml'], fs.readFileSync(path.join(__dirname, '..', '..', 'skills', 'secure-ci-cd', 'templates', 'github-actions', 'plain-text.yml'), 'utf8').replace(/\r\n/g, '\n'));
   for (const name of [...REQUIRED_FILES.filter(entry => entry !== governance.BINDING_FILE), '.github/plain-text-baseline.json', '.github/dependabot.yml']) assert.equal(fs.existsSync(path.join(f.cwd, name)), false, `not in the checkout: ${name}`);
-  // All recommended writes task auto-merge with merge train on with the turn-on, and requires the
+  // Task auto-merge yes (3A) writes task auto-merge with merge train on with the turn-on, and requires the
   // plain-text check its own workflow adds next to the check the prepared binding names.
   assert.deepEqual(JSON.parse(published.files[governance.BINDING_FILE]), { ...binding, required_checks: ['plain-text', 'validate'], task_prs: { auto_merge: 'after-gates', merge_train: 'on' } });
   // The fixed summary: what merging does, what the pull request holds and what finishes after the merge,
@@ -404,7 +406,7 @@ test('first yes opens the guided setup, a hand-built yes is refused, and the set
   assert.equal(started.length, 1);
 });
 
-test('a re-run with new answers while the turn-on pull request is open updates that pull request, and never a branch someone changed', async t => {
+test('a re-run while the turn-on pull request is open updates that pull request with the kept answers, and never a branch someone changed', async t => {
   const f = fixture(t), github = fakeGitHub(f);
   prepareAdoption(f);
   require('node:child_process').execFileSync('git', ['init', '--quiet', f.cwd], { stdio: 'ignore', windowsHide: true });
@@ -419,8 +421,8 @@ test('a re-run with new answers while the turn-on pull request is open updates t
     discoveryGh: () => ({ ok: false, reason: 'offline' }), interactive: true, environment: {}, ask: async () => answers.shift() ?? '',
     refresh: () => ({ refreshed: true }), hookReader: () => null, queueReader: () => null,
     permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }) });
-  // The prepared programme file names the store, so the questions are governance (1) and task auto-merge (2).
-  answers.push('1A 2B');
+  // The prepared programme file names the store, so the steps asked are governance (1) and task auto-merge (3).
+  answers.push('1A', '3B');
   assert.equal(await cli.main(['setup']), 0, stdout.join(''));
   assert.equal(JSON.parse(github.read().files[governance.BINDING_FILE]).task_prs.auto_merge, 'off');
   assert.ok(github.read().files[SHARDS], 'the first answer carries the workflow copy');
@@ -429,13 +431,14 @@ test('a re-run with new answers while the turn-on pull request is open updates t
   const MINE = '.github/workflows/mine.yml';
   // GitHub also shows the earlier head for one read after the branch moves; the read-back waits for it.
   fs.writeFileSync(path.join(f.root, 'github.json'), JSON.stringify({ ...github.read(), lag: 1, files: { ...github.read().files, [MINE]: 'name: mine\n' } }));
-  // This answer also sets task auto-merge on.
-  answers.push('1A 2A');
+  // Steps 1 to 3 are kept on this computer, so the re-run asks only step 4.
+  answers.push('4A');
   assert.equal(await cli.main(['setup']), 0, stdout.join(''));
   const published = github.read();
   assert.equal(published.calls.filter(call => call.args[1].endsWith('/pulls') && call.input).length, 1, 'still one pull request');
-  assert.equal(published.commits, 2, 'the new answer is one more commit on the same branch');
-  assert.equal(JSON.parse(published.files[governance.BINDING_FILE]).task_prs.auto_merge, 'after-gates', 'the open pull request carries the new answer');
+  assert.equal(published.commits, 2, 'the change is one more commit on the same branch');
+  assert.equal(JSON.parse(published.files[governance.BINDING_FILE]).task_prs.auto_merge, 'off', 'the open pull request keeps the step 3 answer');
+  assert.deepEqual(answers, [], 'nothing was asked again');
   assert.match(published.pr.body, /<!-- toolkit-governance-decision -->/);
   // Files the new answers no longer make leave the pull request, and its description says so.
   assert.equal(published.files[SHARDS], undefined, 'the workflow copy left the pull request');
@@ -445,7 +448,7 @@ test('a re-run with new answers while the turn-on pull request is open updates t
   assert.match(stdout.join(''), /updated the open governance turn-on pull request with these answers: https:\/\/github\.com\/example-owner\/example-repo\/pull\/1\./);
   // A branch that also holds a file Toolkit did not put there is not ours to change.
   fs.writeFileSync(path.join(f.root, 'github.json'), JSON.stringify({ ...published, foreign: 'product.txt' }));
-  answers.push('all recommended');
+  answers.push('4A');
   assert.equal(await cli.main(['setup']), 2);
   assert.equal(github.read().commits, 2, 'nothing was pushed to a changed branch');
 });
@@ -856,7 +859,8 @@ test('a disabled repository turned back on: the turn-on names the post-merge set
   fs.writeFileSync(path.join(f.cwd, governance.BINDING_FILE), JSON.stringify({ ...binding, required_checks: [] }));
   const github = fakeGitHub(f);
   const finishing = require('../scripts/toolkit-governance-finish.cjs');
-  const stdout = [], shown = [], answers = ['1B'];
+  // Step 1 (A, turn it back on), then task auto-merge (step 3, yes): the two replies the owner gives.
+  const stdout = [], shown = [], answers = ['1A', '3A'];
   const { ToolkitGovernanceCli } = require('../scripts/toolkit-governance.cjs');
   const cli = new ToolkitGovernanceCli({ cwd: f.cwd, registryOptions: f.registryOptions, proposalTransport: github.transport, cloudWorkflows: () => ({ files: {}, warning: null }),
     stdout: { write: text => stdout.push(text) }, stderr: { write: text => stdout.push(text) },
@@ -865,8 +869,8 @@ test('a disabled repository turned back on: the turn-on names the post-merge set
     refresh: () => ({ refreshed: true }), hookReader: () => null, queueReader: () => null,
     permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }) });
   assert.equal(await cli.main(['setup']), 0, stdout.join(''));
-  assert.match(shown[0], /^\*\*1\. Question: Turn GitHub governance back on for example-owner\/example-repo\?\*\*$/m);
-  assert.match(shown[0], /^   - \*\*A\. Keep it off \(my pick\):\*\* /m);
+  assert.match(shown[0], /^\*\*Step 1 of 7: GitHub governance\*\*$/m);
+  assert.match(shown[0], /^Turn it back on\? A\. Yes, B\. No\.$/m);
   assert.ok(stdout.join('').slice(shown[0].length).includes(finishing.WHAT), 'the turn-on names what the finish also turns on, before the owner approves the merge');
   const id = governance.readIdentity(f.cwd).repository_id;
   assert.equal(finishing.entryFor(f.registryOptions, id)?.status, 'pending', 'the turn-on is marked for the post-merge finish');
