@@ -713,14 +713,18 @@ function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
   const net = state.openFindings(parentDoc.attention).filter(entry => state.NET_CODES.has(entry.code)).reverse().slice(0, attentionCache.NET_LIMIT)
     .map(entry => ({ id: entry.id, code: entry.code, issue: entry.issue ?? null, kind: state.KIND_CODES.has(entry.code) ? entry.kind ?? null : null, state: entry.state, changed_at: entry.changed_at, due: entry.due ?? null }));
   const owner = !docs || context.lease?.host === 'cloud' ? {}
-    : docs.map ? { ownerSteps: ownerStepsReader.ownerSteps({ parent: parentDoc, docs: docs.map, versionAt: versionAt(context, deps) }) }
+    : docs.map ? { ownerSteps: ownerStepsReader.ownerSteps({ parent: parentDoc, docs: docs.map, ...stepReaders(context, deps) }) }
       : { ownerSteps: null, ownerStepsUnknown: docs.unknown || 'CHILDREN_UNREADABLE' };
   attentionCache.writeCache(context.repository, { complete, net, ...owner }, deps);
 }
 
-// The Toolkit version each owed UAT needs, read at its head; heads the cache already read are not read again.
-function versionAt(context, deps) {
-  return ownerStepsReader.versionReader({ transport: context.transport, repository: context.repository, previous: attentionCache.readCache(context.repository, deps)?.owner_steps });
+// The GitHub readers owner steps use: the Toolkit version each owed UAT needs, read at its head (heads the
+// cache already read are not read again), and whether a passed review carries to a held merge's PR head.
+function stepReaders(context, deps) {
+  return {
+    versionAt: ownerStepsReader.versionReader({ transport: context.transport, repository: context.repository, previous: attentionCache.readCache(context.repository, deps)?.owner_steps }),
+    carries: ownerStepsReader.carryReader({ transport: context.transport, repository: context.repository }),
+  };
 }
 
 // After an accepted controller write on one task, that task's owner steps in the cache, from the
@@ -728,7 +732,7 @@ function versionAt(context, deps) {
 // at once. A cache with no readable list is left for the next `attention` or refresh.
 function cacheOwnerStep(context, parentDoc, issue, result, deps = {}) {
   if (deps.rehearsal || (deps.originUrl && !deps.attentionDir) || !result?.doc || !attentionCache.readCache(context.repository, deps)?.owner_steps) return;
-  const steps = ownerStepsReader.ownerSteps({ parent: parentDoc, docs: new Map([[issue, result.doc]]), versionAt: versionAt(context, deps) });
+  const steps = ownerStepsReader.ownerSteps({ parent: parentDoc, docs: new Map([[issue, result.doc]]), ...stepReaders(context, deps) });
   attentionCache.patchOwnerSteps(context.repository, issue, steps, deps);
 }
 
