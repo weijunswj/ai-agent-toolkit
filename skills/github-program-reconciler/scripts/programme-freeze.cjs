@@ -102,8 +102,7 @@ function rowsFromTable(body) {
 }
 
 // The rows a task page shows, for a task whose state has none (a lost or emptied store): read from the
-// ROWS block of a drawn page, or from the plain table of a frozen page (one with the mark or a RECORD
-// part). { items, record, plan }, with the id of the record comment that set them and the plan link from
+// ROWS block of a drawn page, or from the plain table of a frozen page under its own intact mark. { items, record, plan }, with the id of the record comment that set them and the plan link from
 // the count line, or { refused } when the page has no table, the block was edited by hand, or a row or
 // the count line does not read. The sweep then works out every row's state from GitHub again.
 const COUNT_LINE = /^\d+ of \d+(?: · \[plan\]\((https:\/\/github\.com\/[^\s()]+)\) · (RISKY|NORMAL|LIGHT))? · \[rows set\]\(https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/([1-9][0-9]{0,8})#issuecomment-([1-9][0-9]{0,19})\)$/;
@@ -113,7 +112,13 @@ function rowsFromPage(body, task) {
   const { block, error } = findStateBlock(text, 'ROWS');
   if (error) return { refused: `its ROWS block cannot be read (${error})` };
   if (block?.tampered) return { refused: 'its ROWS block was edited by hand: put it back from the saved page copy, or set the rows again' };
-  if (!block && !markOf(text) && !new RegExp(`^# ${RECORD_HEADING}[ \\t]*$`, 'm').test(text)) return { refused: 'it shows no rows: no ROWS block, and it is not a frozen page' };
+  if (!block) {
+    // A frozen page's table counts only under its own intact mark, as for the freeze itself: a table
+    // edited by hand since, or a mark that names another task, rebuilds nothing.
+    const mark = markOf(text);
+    if (!mark) return { refused: 'it shows no rows: no ROWS block, and it is not a frozen page with its mark' };
+    if (mark.task !== Number(task) || !mark.intact) return { refused: `its frozen mark ${mark.task !== Number(task) ? `names #${mark.task}, not #${task}` : 'does not match the text above it (edited by hand since the freeze)'}` };
+  }
   const source = block ? block.body : text;
   const { table } = parts(source);
   const items = table ? rowsFromTable(source) : null;

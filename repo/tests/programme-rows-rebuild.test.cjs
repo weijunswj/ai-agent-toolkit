@@ -150,3 +150,15 @@ test('red-first F19: a frozen page reopened with an empty store keeps its table 
   assert.equal(state.findStateBlock(page, 'ROWS').block.body, state.findStateBlock(drawn, 'ROWS').block.body, 'the same rows and ticks (I6)');
   assert.equal(state.taskStarted(fx.child()), true, 'its ticked row keeps it started, never QUEUED');
 });
+
+test('S11-L1 red-first: a frozen table counts only under its own intact mark: edited by hand, or marked for another task, rebuilds nothing', () => {
+  const above = ['# PATH', '', '#421 > #30', '', '# TASK', '', '## DONE WHEN', '', '| Row | What | PRs |', '|---|---|---|',
+    '| ✅ 1 | **S1** The command sets the rows | #50 |', '| ⬜ 2 | **S2** The page draws them |  |',
+    '1 of 2 · [rows set](https://github.com/acme/app/issues/30#issuecomment-123)', '', '# RECORD', '', '## CLOSING STORY', '', '> done', ''].join('\n');
+  const frozen = `${above}${freeze.markLine(30, above)}\n`;
+  assert.deepEqual(freeze.rowsFromPage(frozen, 30).items.map(item => item.id), [1, 2], 'the frozen page as written rebuilds');
+  const edited = frozen.replace('The page draws them |  |', 'The page draws them, and anything else |  |\n| ⬜ 3 | **S3** A row nobody set |  |');
+  assert.match(freeze.rowsFromPage(edited, 30).refused || '', /edited by hand since the freeze/);
+  assert.match(freeze.rowsFromPage(`${above}${freeze.markLine(31, above)}\n`, 30).refused || '', /names #31, not #30/);
+  assert.match(freeze.rowsFromPage(above, 30).refused || '', /not a frozen page with its mark/, 'a RECORD part with no mark is not enough');
+});
