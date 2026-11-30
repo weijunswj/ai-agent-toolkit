@@ -742,14 +742,14 @@ const idleRun = ({ lifecycle = 'ACTIVE', gate = null, pr = null, prs = null, hol
 // The task's own work-queue findings.
 const idle = options => idleRun(options).reconciler().run().findings.filter(finding => state.WORK_QUEUE_CODES.has(finding.code));
 
-test('a task shown IN PROGRESS with no open PR, no live gate, no holder and no change for six hours is flagged', () => {
+test('a started task with no open PR, no live gate session, no holder and no change for six hours is flagged', () => {
   assert.equal(state.TASK_IDLE_HOURS, 6);
   const found = idle();
   assert.equal(found.length, 1);
   assert.equal(found[0].issue, 806);
   assert.equal(found[0].code, 'TASK_IDLE');
-  assert.match(found[0].detail, /shown IN PROGRESS \(ACTIVE\) with no moving PR, no live gate assignment and no holder/);
-  assert.equal(idle({ lifecycle: 'HOLD' }).length, 1, 'a held task still shown IN PROGRESS is flagged too');
+  assert.match(found[0].detail, /shown NOW · BLOCKED \(ACTIVE\) with no moving PR, no live gate session and no holder/);
+  assert.equal(idle({ lifecycle: 'HOLD' }).length, 1, 'a held task is flagged too');
   assert.equal(idle({ gate: { role: 'G1', state: 'RETIRED' } }).length, 1, 'an ended assignment is not a live lane');
 });
 

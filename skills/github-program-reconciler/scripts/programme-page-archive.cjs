@@ -4,8 +4,8 @@
 const crypto = require('node:crypto');
 const digest = text => crypto.createHash('sha256').update(text).digest('hex');
 const COMMENT_LIMIT = 60000;
-// Archive groups follow the first word of the graph's Status: every open task not in flight shows,
-// and archives, as QUEUED. A parent may still list a part of a legacy group (LEGACY_GROUPS) from
+// Archive groups follow the first word of the graph's Status: every started open task, NOW ·
+// BLOCKED included, archives as NOW, and every task never started as QUEUED. A parent may still list a part of a legacy group (LEGACY_GROUPS) from
 // before the one queue: it is kept and redrawn empty.
 const GROUPS = ['RETIRED', 'COMPLETED', 'QUEUED', 'NOW'];
 const LEGACY_GROUPS = ['OPTIONAL', 'LATER'];

@@ -63,7 +63,7 @@ test('red-first: the queue runs priority (small first), quick wins, other work w
   f.run();
   assert.deepEqual(f.rows().map(([issue, status]) => `${issue} ${status}`), ['#3 QUEUED', '#2 QUEUED', '#4 QUEUED', '#9 QUEUED', '#8 QUEUED', '#5 QUEUED', '#6 QUEUED', '#7 QUEUED']);
   assert.deepEqual(f.github.issues.get(1).subs, [3, 2, 4, 9, 8, 5, 6, 7], 'native sub-issues follow the queue');
-  assert.match(f.github.issues.get(1).body, /Order: NOW · IN PROGRESS, NOW · AGENT UAT, NOW · CLOSE CHECK, then QUEUED in work order \(priority, then quick wins, then other work, then tasks marked last; a task follows the tasks it waits for\)/);
+  assert.match(f.github.issues.get(1).body, /Order: NOW · IN PROGRESS, NOW · AGENT UAT, NOW · CLOSE CHECK, NOW · BLOCKED, then QUEUED \(tasks not started\) in work order \(priority, then quick wins, then other work, then tasks marked last; a task follows the tasks it waits for; blocked tasks after ready ones\)/);
   assert.equal(f.pass().plan().effects.filter(effect => effect.kind === 'reorder').length, 0, 'a second pass plans no reorder');
 });
 
@@ -74,14 +74,14 @@ test('P0 leads P1 and size breaks ties inside the priority step; order and then 
   assert.match(f.pass().plan().findings.find(entry => entry.code === 'ORDER_TIE').detail, /^#5, #6 share order 9 in the quick step of the queue/);
 });
 
-test('no new fields: the queue is the old planned and blocked rows merged by order, then issue, below the rows in flight', () => {
+test('no new fields: started tasks never queue (NOW · BLOCKED, blocked or not); planned rows queue by order, then issue', () => {
   const f = fixture([{ issue: 2, order: 5 }, { issue: 3, order: 2, lifecycle: 'ACTIVE' }, { issue: 4, order: 3 }, { issue: 5, order: 1, lifecycle: 'ACTIVE' }, { issue: 6, order: 3 }]);
   f.mutate(5, () => ({ blockers: ['Laptop offline'] }));
   f.run();
-  assert.deepEqual(f.rows(), [['#3', 'NOW · IN PROGRESS', '-'], ['#5', 'QUEUED', 'Blocked: Laptop offline'], ['#4', 'QUEUED', '-'], ['#6', 'QUEUED', '-'], ['#2', 'QUEUED', '-']]);
+  assert.deepEqual(f.rows(), [['#5', 'NOW · BLOCKED', 'Blocked: Laptop offline'], ['#3', 'NOW · BLOCKED', 'Unrecorded: no gate'], ['#4', 'QUEUED', '-'], ['#6', 'QUEUED', '-'], ['#2', 'QUEUED', '-']]);
 });
 
-test('tasks in flight stay above the queue: AGENT UAT, CLOSE CHECK and a blocked task under a live gate; CURRENT lists only them', () => {
+test('tasks in flight stay above the queue: AGENT UAT, CLOSE CHECK and a blocked task under a live gate; a started blocked task follows as NOW · BLOCKED; CURRENT lists only work in flight', () => {
   const MERGED = { merged: true, mergedAt: '2026-11-07T00:00:00Z' };
   const f = fixture([{ issue: 2, priority: 'P0' }, { issue: 3, lifecycle: 'ACTIVE' }, { issue: 4, lifecycle: 'ACTIVE' }, { issue: 5, lifecycle: 'ACTIVE' }, { issue: 6, lifecycle: 'ACTIVE' }]);
   f.github.addPr(33, { head: SHA, body: 'Refs #3', ...MERGED }); f.github.addPr(44, { head: SHA, body: 'Refs #4', ...MERGED });
@@ -90,10 +90,10 @@ test('tasks in flight stay above the queue: AGENT UAT, CLOSE CHECK and a blocked
   f.mutate(5, doc => ({ ...state.assignGate(doc, { assignment: 'g1-a1', role: 'G1' }), blockers: ['Waiting for a key'] }));
   f.mutate(6, () => ({ blockers: ['Laptop offline'] }));
   f.run();
-  assert.deepEqual(f.rows().map(([issue, status]) => `${issue} ${status}`), ['#5 NOW · IN PROGRESS', '#3 NOW · AGENT UAT', '#4 NOW · CLOSE CHECK', '#2 QUEUED', '#6 QUEUED']);
+  assert.deepEqual(f.rows().map(([issue, status]) => `${issue} ${status}`), ['#5 NOW · IN PROGRESS', '#3 NOW · AGENT UAT', '#4 NOW · CLOSE CHECK', '#6 NOW · BLOCKED', '#2 QUEUED']);
   assert.equal(f.rows().find(([issue]) => issue === '#6')[2], 'Blocked: Laptop offline');
   const current = f.github.issues.get(1).body.split('**In progress**')[1].split('\n\n')[0];
-  assert.deepEqual(current.trim().split('\n').map(line => line.split(' ')[1]), ['#5', '#3', '#4'], 'queued rows, blocked or not, leave CURRENT');
+  assert.deepEqual(current.trim().split('\n').map(line => line.split(' ')[1]), ['#5', '#3', '#4'], 'NOW · BLOCKED and queued rows leave CURRENT');
   assert.match(f.github.issues.get(1).body, /Holds: 2 /, 'both blocked tasks still count as holds');
 });
 
@@ -109,6 +109,22 @@ test('the same state always gives the same bytes, whatever order the catalogue l
   assert.deepEqual(state.queueOrder([...parent.outcomes].reverse()).rows.map(outcome => outcome.issue), state.queueOrder(parent.outcomes).rows.map(outcome => outcome.issue));
 });
 
+// #1223 on 29 Nov 2026 was the first QUEUED row while it waited on paused Projects, above work a free
+// lane could start. Here it is a task never started, with that blocker, ahead of a ready P0 by key.
+test('red-first: a never-started blocked task (shaped like #1223) sorts after every ready task, so the first QUEUED row is startable', () => {
+  const f = fixture([{ issue: 2, priority: 'P0', size: 'S' }, { issue: 3, priority: 'P0', size: 'M' }, { issue: 4, size: 'S' }, { issue: 5, after: [2] }, { issue: 6 }]);
+  f.mutate(2, () => ({ blockers: ['Projects paused (INT-TK421-1191): the agent UAT needs Projects scheduled tasks running'] }));
+  f.run();
+  assert.deepEqual(f.rows().map(([issue, status]) => `${issue} ${status}`), ['#3 QUEUED', '#4 QUEUED', '#6 QUEUED', '#2 QUEUED', '#5 QUEUED'],
+    'ready rows first in work order, then the blocked one and the task that waits for it');
+  assert.equal(f.rows().find(([issue]) => issue === '#2')[2], 'Blocked: Projects paused (INT-TK421-1191): the agent UAT needs Projects scheduled tasks running');
+  const parent = f.parent();
+  const queue = state.explainQueue(parent, new Map(parent.outcomes.map(outcome => [outcome.issue, f.child(outcome.issue)])));
+  assert.deepEqual(queue.rows.map(row => [row.place, row.issue]), [[1, 3], [2, 4], [3, 6], [4, 2], [5, 5]]);
+  assert.equal(queue.rows[3].why, 'priority P0, size S, order 1, blocked, sorted after ready work');
+  assert.equal(queue.rows[4].why, 'order 4, after #2, blocked, sorted after ready work');
+});
+
 test('a dependency loop is reported once and never looped: both tasks keep their step order', () => {
   const f = fixture([{ issue: 2, after: [3] }, { issue: 3, after: [2] }, { issue: 4, after: [3] }, { issue: 5, size: 'S' }]);
   const report = f.run();
@@ -118,10 +134,13 @@ test('a dependency loop is reported once and never looped: both tasks keep their
   assert.equal(state.FINDING_CODES.DEPENDENCY_CYCLE.queue, undefined, 'report-only, not a work-queue finding');
 });
 
-test('a prerequisite in flight or finished is already met, so the dependent keeps its own place', () => {
+test('a finished prerequisite is met; one already started (NOW) is not, so the dependent sorts after ready work', () => {
   const f = fixture([{ issue: 2, after: [4, 5] }, { issue: 3 }, { issue: 4, lifecycle: 'ACTIVE' }, { issue: 5, lifecycle: 'DONE' }]);
   f.run();
-  assert.deepEqual(issuesOf(f.rows()), [4, 2, 3, 5]);
+  assert.deepEqual(issuesOf(f.rows()), [4, 3, 2, 5]);
+  const g = fixture([{ issue: 2, after: [5] }, { issue: 3 }, { issue: 5, lifecycle: 'DONE' }]);
+  g.run();
+  assert.deepEqual(issuesOf(g.rows()), [2, 3, 5], 'a finished prerequisite leaves the dependent in its own place');
 });
 
 test('the LATER band and its batch alarm are gone: a planned-only graph raises no BATCH_NEXT, however long it waits', () => {

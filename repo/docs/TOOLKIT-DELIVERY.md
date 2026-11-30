@@ -26,8 +26,8 @@ Every open outcome is committed or optional, with one stable child issue per coh
 
 | Group | Meaning | Admission |
 |---|---|---|
-| In flight | In progress: an open release PR or an active gate, including work merged but still waiting on its UAT or close check. The complete usable release currently approved, with its necessary security, privacy, integrity and recovery floor. | The user agrees the outcome; routine means are delegated. |
-| Queued | Every other open outcome, in one queue in work order; the top one starts next as a lane frees. A planned release has a name, not a version number; the version is taken when it merges, and it does not change the group. | The user agrees new material capabilities and the order rules below. |
+| In flight | In progress: a live gate session, or an owner or agent step due, including work merged but still waiting on its UAT or close check. A started task with neither waits, shown as `NOW · BLOCKED` with what it waits on, and never goes back to the queue. The complete usable release currently approved, with its necessary security, privacy, integrity and recovery floor. | The user agrees the outcome; routine means are delegated. |
+| Queued | Every open outcome not started yet (no gate ran, no PR open, no row ticked), in one queue in work order; the top one starts next as a lane frees. A planned release has a name, not a version number; the version is taken when it merges, and it does not change the group. | The user agrees new material capabilities and the order rules below. |
 
 Optional work the user keeps sits at the end of the queue with the tasks marked to go last. Committed work is not optional: anything uncommitted is closed with its reason or kept as optional by the user. A clarification may join the current release; a material addition is proposed with its effect on the finish line.
 
@@ -52,12 +52,12 @@ The queue is sorted on every sweep, from fields on the parent's task list, in fo
 | L | Several slices. |
 
 - **Size is a judgement:** the controller sets it after evaluating a task; no rule derives it, and an unsized task counts as all other work.
-- **Dependencies hold:** a task whose `after` names a queued task moves to just after the last task it waits for, across steps if need be. A task it waits for that is in flight, finished or not catalogued is already met. Tasks that wait for each other in a loop keep their place and raise `DEPENDENCY_CYCLE`.
+- **Dependencies hold:** a task whose `after` names a queued task moves to just after the last task it waits for, across steps if need be. A task it waits for that is finished or not catalogued is already met; one already started (in flight or `NOW · BLOCKED`) is not, so the waiting task counts as blocked. Tasks that wait for each other in a loop keep their place and raise `DEPENDENCY_CYCLE`.
 - **Ties:** inside a step, the hand-set `order`, then child issue number; tasks that share every sort key raise `ORDER_TIE`.
-- **Blocked tasks** keep their place in the queue with the blocker in Waiting on; lanes skip them until the blocker clears.
+- **Blocked tasks** (a listed blocker, or waiting for a started or blocked task) sort after every ready task, with the blocker in Waiting on, so the top queued task is one a free lane can start.
 - **Explain:** `programme.cjs show --queue` prints, read-only, each queued task's place, step and why.
 
-**Lanes.** Each free lane starts the top unblocked task of the queue.
+**Lanes.** Each free lane starts the top task of the queue.
 
 - Lane order: first fix a red CI result or a failed G2, then run a G2 or recheck of a built PR, then any other step, first started first.
 - Any known wait (CI, review, the user) parks the task and names the wait on its child; the lane takes the next task from the queue and returns when the wait clears.
@@ -66,7 +66,7 @@ The queue is sorted on every sweep, from fields on the parent's task list, in fo
 
 **Lean children.** Reuse first is hard: a task or finding goes on its area's open child, and a new child needs a `Nearest child:` line naming the closest open child and why it does not fit. A one-line G2 Low in the PR's own files is fixed by the builder with the PR's next fix round; every other Low and small UAT nit is a row on the one rolling polish child (title starts `Polish`, at most 8 rows), which ships as one batched PR when full and closes, and a fresh one opens. Where governance is on, the governance session-start hook runs the `stale` check of `toolkit-controller-check.cjs` at most once a day per repository, in the background, as rows the controller answers: children whose PRs merged for the controller to judge against their DONE WHEN (`JUDGE?`; it closes the ones it judges done itself), closes that need the owner's OK after agent UAT (`OWNER OK?`), unexplained new children (`FOLD?`), closed children holding open work (`MOVE?`), children kept open on purpose that nothing has worked for six hours (`KEPT OPEN?`), children with a merged PR and every checkbox row still unticked (`UNTICKED?`) and a full or over-cap polish child. The controller asks the owner only for a close that needs their OK (a duplicate, an obsolete child or an owner-OK close), in its next ask. Finished children leave the parent's native sub-issues on their own (the reconciler's `detach_finished_children`), with a back link kept on the graph.
 
-**What enforces it.** In a repository with an enabled programme, the reconciler draws the tasks in flight on top and the queue below them in work order on every pass, and orders the native sub-issues the same way. Work-queue findings flag a task in flight that nothing moves (`TASK_IDLE`, `TASK_MERGED_OPEN`) or an owed agent UAT that has not started; each is answered by acting or disposed with a reason, never acknowledged. Priority, size and the hand order stay the controller's judgement.
+**What enforces it.** In a repository with an enabled programme, the reconciler draws the tasks in flight on top and the queue below them in work order on every pass, and orders the native sub-issues the same way. Work-queue findings flag a started task that nothing moves (`TASK_IDLE`, `TASK_MERGED_OPEN`), until the controller records what it waits on, or an owed agent UAT that has not started; each is answered by acting or disposed with a reason, never acknowledged. Priority, size and the hand order stay the controller's judgement.
 
 ## 4. Where the plan and milestones live
 
