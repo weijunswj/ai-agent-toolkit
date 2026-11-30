@@ -46,6 +46,10 @@ function childRows() {
 function rowsReader() {
   return require('./programme-rows.cjs');
 }
+// Frozen task pages: their mark, and the text a reopened one is laid out from.
+function freezer() {
+  return require('./programme-freeze.cjs');
+}
 // A merged task's detail says how many DONE WHEN rows are still unchecked, for the controller's judgement.
 // The same note for a task with rows set: its rows done of its rows (rowsCount).
 function progressNote(doc, body) {
@@ -1137,6 +1141,8 @@ function validateChild(doc) {
     if (isObject(doc.private) && doc.private.done_when !== undefined) validateDoneWhen(errors, doc.private.done_when);
     if (isObject(doc.private) && doc.private.agent_uat !== undefined) validateAgentUat(errors, doc.private.agent_uat);
     if (isObject(doc.private) && doc.private.gate_sessions !== undefined) validateGateSessions(errors, doc.private.gate_sessions);
+    if (isObject(doc.private) && doc.private.frozen !== undefined) check(errors, isObject(doc.private.frozen) && Object.keys(doc.private.frozen).length === 2
+      && isText(doc.private.frozen.at) && Number.isFinite(Date.parse(doc.private.frozen.at)) && /^[0-9a-f]{12}$/.test(String(doc.private.frozen.sha)), 'private.frozen must hold at (a date and time) and sha (the 12-hex mark of the frozen page)');
     if (isObject(doc.private) && doc.private.rows !== undefined) errors.push(...rowsReader().rowsProblems(doc.private.rows, { secret: secretShaped }).map(problem => `private.rows ${problem}`));
     if (isObject(doc.private) && doc.private.started_at !== undefined) {
       check(errors, typeof doc.private.started_at === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(doc.private.started_at) && Number.isFinite(Date.parse(doc.private.started_at)),
@@ -2107,6 +2113,9 @@ function applyPatch(kind, doc, patch, { writer = null, parentDoc = null } = {}) 
   const refused = Object.keys(patch).filter(key => !allowed.includes(key));
   if (refused.length) throw new ProgrammeError('PATCH_REFUSED', `These fields cannot be patched: ${refused.join(', ')}. Allowed: ${allowed.join(', ')}.`);
   // Rows are set only by the rows command, which checks the scope record and keeps ids permanent.
+  if (kind === 'child' && isObject(patch.private) && Object.hasOwn(patch.private, 'frozen')) {
+    throw new ProgrammeError('PATCH_REFUSED', 'private.frozen cannot be patched: the sweep records it from a frozen page and takes it away once the page is open again.');
+  }
   if (kind === 'child' && isObject(patch.private) && Object.hasOwn(patch.private, 'rows')) {
     throw new ProgrammeError('PATCH_REFUSED', 'private.rows cannot be patched: set the rows with the rows command (--issue <n> --file <rows> --record <comment id>).');
   }
@@ -3098,6 +3107,20 @@ function renderPrStatusBlockBody(pr, head, tasks) {
   });
   return [`<!-- programme-pr-status pr=${pr} -->`, '# STATUS', '', ...(lines.length > 1 ? lines.map(line => `- ${line}`) : lines), '',
     '# AGENT CONTEXT', '', `Decisions and handover live on the task: ${tasks.map(({ issue }) => `\`programme.cjs trace ${issue}\``).join(', ')}`].join('\n');
+}
+
+// A task page frozen at close (programme-freeze.cjs): closed, with the mark on its last line, or with
+// the state's entry (private.frozen) when the mark was taken out by hand. A pass never writes it, reads
+// it past its row in the lists or reports on it until its issue is open again; then it is thawed.
+function frozenTask(issue, doc) {
+  return Boolean(issue) && issue.state === 'closed' && !issue.is_pull_request && (Boolean(trustedMark(issue)) || Boolean(doc?.private?.frozen));
+}
+
+// The page's frozen mark when it can stand for a freeze: it names this task and the text above it is
+// the text it was written over. A copied, edited or foreign mark freezes nothing.
+function trustedMark(issue) {
+  const mark = freezer().markOf(issue?.body);
+  return mark && mark.intact && mark.task === issue.number ? mark : null;
 }
 
 // A closed task page is frozen once its status block shows the task finished: it is never drawn
@@ -6289,7 +6312,7 @@ class Reconciler {
     // on GitHub, so the revision drawn on the page is the evidence. A frozen page is never drawn
     // again, so its revision is no reason to read it.
     const drifted = number => {
-      if (!rows.has(number) || !stored(number) || frozenPage(rows.get(number), findStateBlock(rows.get(number).body || '').block)) return false;
+      if (!rows.has(number) || !stored(number) || frozenTask(rows.get(number), stored(number)) || frozenPage(rows.get(number), findStateBlock(rows.get(number).body || '').block)) return false;
       const match = /State revision (\d+) \(issue-\d+\.json\)/.exec(rows.get(number).body || '');
       return !match || Number(match[1]) !== stored(number).revision;
     };
@@ -6948,7 +6971,7 @@ class Reconciler {
     const read = parent.outcomes.map(outcome => ({ outcome, issue: observed.issues.get(outcome.issue), doc: docs.get(outcome.issue) }))
       .filter(row => row.issue && !row.issue.is_pull_request);
     for (const { outcome, issue, doc } of read) {
-      if (!inScope(outcome.issue) || issue.state !== 'closed' || String(issue.state_reason || '').toLowerCase() !== 'completed') continue;
+      if (!inScope(outcome.issue) || issue.state !== 'closed' || String(issue.state_reason || '').toLowerCase() !== 'completed' || frozenTask(issue, doc)) continue;
       // A task with rows set is read by its rows' saved states.
       if (doc?.private?.rows) {
         const left = rowsReader().rowsLeft(doc.private.rows);
@@ -7036,6 +7059,7 @@ class Reconciler {
         this.closeDueHolds.push(...(parent.attention || []).filter(entry => entry.code === 'CLOSE_DUE' && entry.issue === outcome.issue).map(entry => entry.id));
         continue;
       }
+      if (frozenTask(observed.issues.get(outcome.issue), doc)) continue;
       for (const { entry, why } of closeDueOf(doc)) {
         const where = entry.host
           ? `close its ${entry.host} session${entry.session ? '' : '; its session ID was not recorded: find it by the assignment ID or title'}`
@@ -7148,6 +7172,11 @@ class Reconciler {
     const states = observed.rowStates?.get(outcome.issue)?.states;
     if (states && child.private?.rows) child.private = { ...child.private, rows: { ...child.private.rows, facts: { ...child.private.rows.facts, states } } };
     child = noteDoneWhen(child, issue);
+    // A thawed page: the state's frozen entry goes once the open page shows no frozen part.
+    if (child.private?.frozen && issue?.state === 'open' && typeof issue.body === 'string' && !freezer().markOf(issue.body) && !/^# RECORD[ \t]*$/m.test(issue.body)) {
+      child.private = { ...child.private };
+      delete child.private.frozen;
+    }
     const journals = observed.journals?.get(outcome.issue) || null;
     if (!journals) return { doc: noteStarted(child, this.now()), checks, journals, findings: [], holds: [] };
     const folded = foldJournals(child, journals);
@@ -7357,6 +7386,12 @@ class Reconciler {
     return number === this.binding.parent_issue ? null : renderTraceBlockBody(number, comments, this.binding.repository, this.handoverLink(number));
   }
 
+  // Whether a reopened page whose mark was taken out by hand is still to be thawed: the state says it
+  // was frozen and the page still shows its RECORD part. A page with its mark is thawed by the layout.
+  thawing(number, source) {
+    return Boolean(this.thawPages?.has(number)) && /^# RECORD[ \t]*$/m.test(String(source || ''));
+  }
+
   // The body with the state block and the TRACE block written (see projectTrace).
   projectBody(number, source, stateBody, comments, version, navBody = null, currentBody = null, topic = null, topicCommentBudget = MAX_TOPIC_COMMENTS_PER_PASS, page = null) {
     if (number === this.binding.parent_issue) return this.projectParentPage(number, source, stateBody, comments, version, navBody, currentBody, topic, topicCommentBudget, page);
@@ -7511,7 +7546,7 @@ class Reconciler {
         // A task page: PATH, then TASK (its rows under DONE WHEN), then the other generated blocks, then everything else.
         try {
           const generated = [[NAV_BLOCK_NAME, navBody], [BLOCK_NAME, stateBody], [TRACE_BLOCK_NAME, traceBody], [ROWS_BLOCK_NAME, rows?.body]];
-          const laid = pageLayout().layoutTaskPage(source, generated.filter(([, body]) => body), version, { archiveLink: this.pageCopyLink(number), rowsTaken: rows?.taken ?? null });
+          const laid = pageLayout().layoutTaskPage(source, generated.filter(([, body]) => body), version, { archiveLink: this.pageCopyLink(number), rowsTaken: rows?.taken ?? null, thaw: this.thawing(number, source) });
           assertBlocksReadBack(laid.body, generated, `#${number}`);
           return { body: laid.body, traceBody, moved: false, relaid: true, moves: laid.moves };
         } catch (error) {
@@ -7613,6 +7648,8 @@ class Reconciler {
       const issue = observed.issues.get(number);
       const body = blocks.get(number);
       if (!issue || body === undefined) continue;
+      // A frozen page is never drawn again while its issue is closed.
+      if (number !== parent.parent_issue && frozenTask(issue, children.get(number))) continue;
       const { block, error } = findStateBlock(issue.body);
       const traced = findStateBlock(issue.body, TRACE_BLOCK_NAME);
       const nav = findStateBlock(issue.body, NAV_BLOCK_NAME);
@@ -7658,7 +7695,7 @@ class Reconciler {
       let reason = relay.reason;
       if (relay.relay) {
         try {
-          pageLayout().layoutTaskPage(issue.body, [[NAV_BLOCK_NAME, navBody], [BLOCK_NAME, body], [TRACE_BLOCK_NAME, traceBody], [ROWS_BLOCK_NAME, rows?.body]].filter(([, text]) => text), version, { archiveLink: this.pageCopyLink(number), rowsTaken: rows?.taken ?? null });
+          pageLayout().layoutTaskPage(issue.body, [[NAV_BLOCK_NAME, navBody], [BLOCK_NAME, body], [TRACE_BLOCK_NAME, traceBody], [ROWS_BLOCK_NAME, rows?.body]].filter(([, text]) => text), version, { archiveLink: this.pageCopyLink(number), rowsTaken: rows?.taken ?? null, thaw: this.thawing(number, issue.body) });
           ordered = pageLayout().inOrder(issue.body);
         } catch (error) { if (error.code !== 'PAGE_LAYOUT_HELD') throw error; reason = error.reason; }
       }
@@ -8020,9 +8057,23 @@ class Reconciler {
     this.planContext = { parent, children };
     this.diffParentLifecycle(parent, observed, effects, findings, holds);
     const desiredDocs = new Map();
+    // Pages frozen before and open again: laid out from their hand-written text (projectTrace).
+    this.thawPages = new Set();
     for (const outcome of parent.outcomes) {
       const existing = children.get(outcome.issue)?.doc || null;
       if ((only && outcome.issue !== only) || (this.scope && !this.scope.has(outcome.issue))) { if (existing) desiredDocs.set(outcome.issue, existing); continue; }
+      const page = observed.issues.get(outcome.issue);
+      if (frozenTask(page, existing)) {
+        // A frozen task is left as it is; the state gets its entry once, from the mark.
+        const mark = trustedMark(page);
+        if (existing && mark && !existing.private?.frozen) {
+          const desired = { ...clone(existing), private: { ...existing.private, frozen: { at: this.now(), sha: mark.sha } } };
+          effects.push({ kind: 'update_state', target: { issue: outcome.issue }, fields: ['private'], doc: desired });
+          desiredDocs.set(outcome.issue, desired);
+        } else if (existing) desiredDocs.set(outcome.issue, existing);
+        continue;
+      }
+      if (page?.state === 'open' && existing?.private?.frozen) this.thawPages.add(outcome.issue);
       const { doc: desired, checks, journals, findings: journalFindings, holds: journalHolds } = this.desiredChild(outcome, existing, observed);
       findings.push(...journalFindings);
       holds.push(...journalHolds);
@@ -8435,6 +8486,9 @@ class Reconciler {
               // when the document has none); the rest stays as the controller left it.
               if (key === 'private') {
                 if (desired.private?.pr_heads) doc.private = { ...doc.private, pr_heads: clone(desired.private.pr_heads) };
+                // The frozen entry: set once from the mark, taken away once the page is thawed.
+                if (desired.private?.frozen && !doc.private?.frozen) doc.private = { ...doc.private, frozen: clone(desired.private.frozen) };
+                else if (!desired.private?.frozen && doc.private?.frozen && this.thawPages?.has(effect.target.issue)) { doc.private = { ...doc.private }; delete doc.private.frozen; }
                 if (desired.private?.started_at && !doc.private?.started_at) doc.private = { ...doc.private, started_at: desired.private.started_at };
                 const states = desired.private?.rows?.facts?.states;
                 if (states && doc.private?.rows && doc.private.rows.record === desired.private.rows.record) {
