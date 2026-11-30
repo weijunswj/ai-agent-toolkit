@@ -191,7 +191,7 @@ test('a sweep copy pinned to a Toolkit that does not know min_toolkit holds the 
   // The summary shows the held cleanup with why, and no change in words runs it.
   const summary = require('../scripts/toolkit-governance-summary.cjs');
   const row = summary.summaryRows({ permissions: { checked: true, missing: 0, stale: 0 }, copies: { files: 1, held: held.held, step: held.step } }).rows.find(entry => entry[0] === 'Toolkit instruction copies');
-  assert.match(row[1], /^1 file left, cleanup held\. Not removed yet: .+ does not know min_toolkit.+\. Refresh them first/);
+  assert.match(row[3], /^1 file left, cleanup held\. Not removed yet: .+ does not know min_toolkit.+\. Refresh them first/);
   assert.throws(() => summary.parseChange('clean up copies', { copies: false }), /not read as a change/);
 });
 
@@ -279,7 +279,7 @@ test('a governed block edited by hand is named in the preview, because those edi
 const V2_BINDING = `${JSON.stringify({ schema: 'toolkit.programme-binding.v2', repository: 'toolkit-test-fixture/adopter', governance: 'enabled',
   parents: [{ issue: 1, record_prefix: 'INT-FX', writer_prefix: 'FX' }], store: { kind: 'github', repository: 'toolkit-test-fixture/store', branch: 'main', path: 'state/' },
   required_checks: ['validate'] }, null, 2)}\n`;
-const COPIES_ROW = /^\| Toolkit instruction copies \| (\d+) files? left; say clean up copies \|/m;
+const COPIES_ROW = /^\| Toolkit instruction copies \| Old Toolkit instruction copies an earlier setup left \| Disabled \| (\d+) files? left; say clean up copies \|/m;
 
 // A governed fixture repository with `files` and a working-tree programme file `binding` (the merged
 // one stays version 2, so governance is on), and the owner's bank: cli(argv) and answer(reply).
@@ -349,10 +349,10 @@ test('the summary keeps the copies row beside broken markers, and names a progra
   const status = await old.cli(['setup']);
   assert.equal(status.code, 0, status.err);
   assert.doesNotMatch(status.out, COPIES_ROW);
-  assert.match(status.out, /^\| Toolkit instruction copies \| 1 file left, cleanup cannot run\. Not removed yet: /m);
+  assert.match(status.out, /^\| Toolkit instruction copies \| Old Toolkit instruction copies an earlier setup left \| Disabled \| 1 file left, cleanup cannot run\. Not removed yet: /m);
   const summary = require('../scripts/toolkit-governance-summary.cjs');
   const row = summary.summaryRows({ permissions: { checked: true, missing: 0, stale: 0 }, copies: { files: 1, refused: 'the reason' } }).rows.find(entry => entry[0] === 'Toolkit instruction copies');
-  assert.equal(row[1], '1 file left, cleanup cannot run. Not removed yet: the reason');
+  assert.equal(row[3], '1 file left, cleanup cannot run. Not removed yet: the reason');
 });
 
 // A cleanup whose write fails is not a success: the command exits 1 and says to check the working tree.

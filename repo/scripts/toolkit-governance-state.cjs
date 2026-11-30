@@ -33,6 +33,10 @@ const AGENTS_READ_LIMIT = 1024 * 1024;
 const BINDING_READ_LIMIT = 64 * 1024;
 const GIT_FILE_READ_LIMIT = 4096;
 const GIT_CONFIG_READ_LIMIT = 1024 * 1024;
+// A "no" this clone keeps for itself (rule L1): one small file in the clone's common git folder.
+const LOCAL_NO_SCHEMA = 'toolkit.governance-no.v1';
+const LOCAL_NO_FILE = Object.freeze(['toolkit', 'governance-no.v1.json']);
+const LOCAL_NO_READ_LIMIT = 4096;
 
 class GovernanceStateError extends Error {
   constructor(code) {
@@ -135,8 +139,9 @@ function findGitRoot(start) {
   }
 }
 
-// The config file `git config --local` reads for this worktree.
-function gitConfigPath(root) {
+// The git folder this clone and its worktrees share, found without a subprocess from the `.git`
+// folder, or a worktree's `gitdir:` pointer and its `commondir` file.
+function gitCommonDir(root) {
   const dotGit = path.join(root, '.git');
   let stat;
   try { stat = fs.lstatSync(dotGit); } catch { fail('GIT_DIR_UNREADABLE'); }
@@ -148,8 +153,25 @@ function gitConfigPath(root) {
     gitDir = path.resolve(root, pointer[1]);
   } else fail('GIT_DIR_UNREADABLE');
   const commonDir = readSmallFile(path.join(gitDir, 'commondir'), GIT_FILE_READ_LIMIT, 'GIT_DIR_UNREADABLE');
-  const configDir = commonDir ? path.resolve(gitDir, commonDir.toString('utf8').trim()) : gitDir;
-  return path.join(configDir, 'config');
+  return commonDir ? path.resolve(gitDir, commonDir.toString('utf8').trim()) : gitDir;
+}
+
+// The config file `git config --local` reads for this worktree.
+function gitConfigPath(root) { return path.join(gitCommonDir(root), 'config'); }
+
+// Where this clone's own "no" is kept: never committed, pushed or cloned by Git.
+function localNoPath(root) { return path.join(gitCommonDir(root), ...LOCAL_NO_FILE); }
+
+// Whether this clone's own "no" says governance stays off here. Default-deny: only a regular file (not a
+// link or a folder) under the size limit that holds a JSON object with this schema and this clone's own
+// repository_id counts; anything else is ignored, so the repository stays undecided.
+function declinedInThisClone(identity) {
+  try {
+    const bytes = readSmallFile(localNoPath(identity.root), LOCAL_NO_READ_LIMIT, 'LOCAL_NO_TOO_LARGE');
+    if (!bytes) return false;
+    const value = JSON.parse(bytes.toString('utf8'));
+    return typeof value === 'object' && value !== null && value.schema === LOCAL_NO_SCHEMA && value.repository_id === identity.repository_id;
+  } catch { return false; }
 }
 
 // { root, valid, reason, repository_id, remote } where `remote` is the parsed remote identity.
@@ -584,7 +606,8 @@ class GovernanceState {
   // default-branch binding (read only for a github.com repository).
   // `store` is evidenceStoreOf's answer and `scratch` whether the repository is a clone of another
   // repository in a decided repository's ignored `.tmp/` folder (both read only for github.com).
-  static derive({ identity, materials, merged = { status: 'unknown', fresh: false }, store = null, scratch = false }) {
+  // `declined` reads this clone's own "no" and runs only where the table would otherwise say UNDECIDED.
+  static derive({ identity, materials, merged = { status: 'unknown', fresh: false }, store = null, scratch = false, declined = () => false }) {
     const base = { root: identity.root, repository_id: identity.repository_id, repository: remoteSlug(identity.remote), materials };
     const notGitHub = notGitHubOf(identity);
     if (notGitHub) {
@@ -615,6 +638,7 @@ class GovernanceState {
     if (merged.status === 'foreign') notes.push('binding-belongs-to-other-repository');
     if (materials.binding.present === true) notes.push('pending-binding-merge');
     if (merged.status === 'unknown' || !view.fresh) return result({ ...withMerged, state: 'UNAVAILABLE', rule: 'U1', reason: 'governance-unavailable', notes: [...notes, 'could-not-check-governance'] });
+    if (declined()) return result({ ...withMerged, state: 'DISABLED', rule: 'L1', reason: 'declined-in-this-clone', notes });
     return result({ ...withMerged, state: 'UNDECIDED', rule: 'R7', reason: 'no-decision', notes });
   }
 
@@ -648,7 +672,7 @@ class GovernanceState {
       try { store = evidenceStoreOf(identity, this.#readStores()); } catch { store = null; }
       if (!store) scratch = this.#scratchClone(identity, depth);
     }
-    return GovernanceState.derive({ identity, materials, merged, store, scratch });
+    return GovernanceState.derive({ identity, materials, merged, store, scratch, declined: () => declinedInThisClone(identity) });
   }
 
   // Whether `identity` is a clone of a different repository inside the ignored top-level `.tmp/`
@@ -764,4 +788,6 @@ module.exports = Object.freeze({
   gitConfigValues,
   findGitRoot,
   remoteSlug,
+  localNoPath,
+  LOCAL_NO_SCHEMA,
 });
