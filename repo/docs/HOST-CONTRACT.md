@@ -226,3 +226,14 @@ The controller core (`repo/CONTROLLER.md`) and its pages (`repo/controller/`) bi
 - **Merge-train ask (roles page):** in Claude Projects the train's merge ask goes up in the train thread (the Projects skill's `reference/cloud-hook-parity.md`).
 - **Promises (evidence page):** a Projects controller keeps its promises as a plain list in project memory instead (Projects skill), read by its hourly nudge.
 - **Native coverage (evidence page):** Codex and Claude Code on real selected paths; Antigravity gets portable skills only.
+
+## 12. Gate rules: host mechanics
+
+The gate rules (`repo/contracts/agent-rules/gate-rules.md`) bind every host, so they name none; where a rule needs a host's own mechanics, it points here.
+
+- **Recoverable work (gate rules, handover):** a Projects controller may mirror the branch, PR and programme records in project memory, never only there.
+- **Gate workspace (gate rules, worktrees):** Codex follows section 7: a chat writes only in its own folders, so a writing gate is never told to escalate into another.
+- **Hook smoke (gate rules, hook changes):** the hooks ship to Claude Code and Codex, so the release batch's real-host smoke runs in fresh Claude Code and Codex chats on the installed build.
+- **Route record (gate rules, route proof):** Claude Code records the route it ran in the Claude init event or session metadata; Codex in its run record.
+- **Task auto-merge (gate rules):** the Projects controller reads the same `task_prs.auto_merge` switch as every app. Only after the switch is merged and read back does the controller remove any Projects `- Task auto-merge:` line. Projects' one named merge thread stands in for a session the owner started; no other host has a stand-in.
+- **Approvals section (gate rules, task auto-merge):** the host controller skill whose Approvals section the auto-merge check exits 1 for is the Projects controller skill (section 11).
