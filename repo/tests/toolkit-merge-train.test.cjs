@@ -410,9 +410,9 @@ test('the controller, the changelog guide and the repo map describe the train th
   // The owner's landing rule (INT-TK421-1443, -1444, -1446 answer A), as find runs it (landing-route.cjs).
   assert.match(finish, /\*\*Merge trains:\*\* ready means G2 PASS at an exact head and green CI\. If main can merge, merge; if not, make or board a train; if a train fails, split \(`find` decides\)\./);
   assert.match(finish, /Main free: one ready PR merges alone; two or more land as one train unasked \(`build`\)\./);
-  assert.match(finish, /Main busy \(its checks running\): a ready PR starts a train and later ready PRs board it \(`join`\); a lone landing still in CI holds ready PRs until it merges\./);
-  assert.match(finish, /When main frees, `catchup` merges main in and bumps once, .*; meanwhile the next ready PR starts the next train\./);
-  assert.match(finish, /Never hand-fix a train: a boarding that turns its CI red or conflicts is unboarded \(ejected after `join`; a fresh train's first red run is `split` until the culprit is out\), that train takes no more joiners, and the unboarded PR boards a later train once fixed and re-reviewed/);
+  assert.match(finish, /Main busy \(checks running\): a ready PR starts a train and later ready PRs board it \(`join`\); a lone landing in CI holds ready PRs until it merges\./);
+  assert.match(finish, /When main frees, `catchup` merges main and bumps once, .*; meanwhile the next ready PR starts the next train\./);
+  assert.match(finish, /Never hand-fix a train: a boarding that turns its CI red or conflicts is unboarded \(`eject` after `join`, else `split` until the culprit is out\), that train closes to joiners, and the PR boards a later train once fixed and re-reviewed/);
   // The old boarding wording (ready PRs board a train stacked on the landing) is gone.
   assert.doesNotMatch(finish, /ready PRs board the open train stacked on it/);
   assert.match(finish, /RISKY members each need the owner's typed OK/);
