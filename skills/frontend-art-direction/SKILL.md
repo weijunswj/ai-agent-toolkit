@@ -20,7 +20,7 @@ For design and review tasks, read the relevant references only when useful:
 - `references/design-system-workflow.md` for design system templates.
 - `references/component-patterns.md` for common UI patterns.
 - `references/existing-design-sources.md` before visual changes, for the discovery list, stop rule and precedence.
-- `references/design-md-contract.md` when the target app has `DESIGN.md` / `design.md`, or after the user says yes to the `DESIGN.md` offer.
+- `references/design-md-contract.md` when the target app has `DESIGN.md` / `design.md`, or when the user asks for one or says yes to the `DESIGN.md` offer.
 - `references/frontend-quality-rubric.md` for scoring reviews.
 - `references/privacy-security-safety.md` for high-risk surface gates.
 - `references/stack-playbooks.md` for React, Next.js, Tailwind, shadcn/ui, charts, forms, and accessibility guidance.
@@ -31,7 +31,7 @@ For design creation or revision tasks where CSV-backed recommendations would hel
 
 Before visual changes, make one bounded discovery pass for the repository's existing design sources with `references/existing-design-sources.md`: written specs, code tokens and component libraries. Skip the pass for a tiny, well-specified fix.
 
-When sources disagree, follow the precedence in that reference. When shipped code and a written spec conflict, report the conflict, the files on each side and the source you followed; never silently change either one to match the other. Name what you relied on in the report with one `Design sources used:` line, or `Design sources used: none found`.
+When sources disagree, follow the precedence in that reference. When shipped code and a written spec conflict, report the conflict, the files on each side and the source you followed; never silently change either one to match the other. Name what you relied on in the report with one `Design sources used:` line: the files you used, `none found` after a pass that found nothing, or `skipped (tiny fix)` when you skipped the pass.
 
 If the target app has a `DESIGN.md` or `design.md`, read it as one of those sources. Never propose a new `DESIGN.md` when any design source exists. When none exists, you may offer a `DESIGN.md` once, at the end of material design work, and write it only after the user says yes.
 
