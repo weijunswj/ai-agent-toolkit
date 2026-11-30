@@ -4655,6 +4655,420 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-owner-step-blocks",
+      "source": "turn-end owed check: a step waiting on the owner that can run now stops the controller once, then shows the owner one line at every turn end until the controller records it",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_owner_steps": [
+          {
+            "issue": 7,
+            "kind": "decision"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-owner-step-line-every-turn",
+      "source": "turn-end owed check: a step waiting on the owner that can run now stops the controller once, then shows the owner one line at every turn end until the controller records it",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "state",
+      "steps": [
+        {
+          "event": "Stop",
+          "payload": {
+            "stop_hook_active": false
+          },
+          "expect": {
+            "decision": "deny",
+            "reason": "toolkit-owed-check-hook"
+          }
+        }
+      ],
+      "note": "After the one stop, the next turn end passes and shows the owner the line.",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_owner_steps": [
+          {
+            "issue": 7,
+            "kind": "decision"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow",
+        "context_contains": [
+          "Waiting on you: a decision on #7."
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-owner-test-runnable-line",
+      "source": "turn-end owed check: a step waiting on the owner that can run now stops the controller once, then shows the owner one line at every turn end until the controller records it",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "state",
+      "steps": [
+        {
+          "event": "Stop",
+          "payload": {
+            "stop_hook_active": false
+          },
+          "expect": {
+            "decision": "deny",
+            "reason": "toolkit-owed-check-hook"
+          }
+        }
+      ],
+      "note": "A test whose needed version is installed is runnable.",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_owner_steps": [
+          {
+            "issue": 7,
+            "kind": "uat",
+            "pr": 1590,
+            "needs": "0.0.1"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow",
+        "context_contains": [
+          "Waiting on you: your test of #7 on PR #1590 (needs Toolkit 0.0.1; "
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-owner-test-not-installed-silent",
+      "source": "turn-end owed check: a step waiting on the owner that can run now stops the controller once, then shows the owner one line at every turn end until the controller records it",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "benign",
+      "note": "A test that needs a version not installed yet stays quiet.",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_owner_steps": [
+          {
+            "issue": 7,
+            "kind": "uat",
+            "pr": 1590,
+            "needs": "999.0.0"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow",
+        "context_excludes": [
+          "Waiting on you"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-owner-step-gate-session-silent",
+      "source": "turn-end owed check: a step waiting on the owner that can run now stops the controller once, then shows the owner one line at every turn end until the controller records it",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "benign",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "gate_role": "G1",
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_owner_steps": [
+          {
+            "issue": 7,
+            "kind": "decision"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow",
+        "context_excludes": [
+          "Waiting on you"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-owner-step-not-controller-silent",
+      "source": "turn-end owed check: a step waiting on the owner that can run now stops the controller once, then shows the owner one line at every turn end until the controller records it",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "benign",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "git status"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_owner_steps": [
+          {
+            "issue": 7,
+            "kind": "decision"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow",
+        "context_excludes": [
+          "Waiting on you"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-owner-step-ungoverned-silent",
+      "source": "turn-end owed check: a step waiting on the owner that can run now stops the controller once, then shows the owner one line at every turn end until the controller records it",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "benign",
+      "fixture": {
+        "repo": {
+          "governance": "disabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow",
+        "context_excludes": [
+          "Waiting on you"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-owner-step-plain-folder-silent",
+      "source": "turn-end owed check: a step waiting on the owner that can run now stops the controller once, then shows the owner one line at every turn end until the controller records it",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "benign",
+      "fixture": {
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow",
+        "context_excludes": [
+          "Waiting on you"
+        ]
+      },
+      "status": "pass"
+    },
+    {
       "id": "GOV.session-start-governance-only",
       "source": "session start shows the governance status only: due programme findings reach the controller at turn end, so no attention or stale-check line and no background job at session start",
       "kind": "state",

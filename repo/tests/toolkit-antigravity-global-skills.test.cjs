@@ -43,7 +43,9 @@ test('the setup answer copies, removes or changes nothing', (t) => {
   const { OfficialN8nSkills } = require('../scripts/toolkit-n8n-official-skills.cjs');
   const n8n = new OfficialN8nSkills({ toolkitRoot: repoRoot, host: 'codex', homeDir: dir, antigravity: true });
   n8n.install();
-  const answer = (choice) => core.applyAntigravitySkills({ setupChoices: { antigravitySkills: choice } }, owner, n8n);
+  const { SetupRefreshLock: Lock, refreshLock: bridgeRefreshLock } = require('../scripts/toolkit-antigravity-project-skills.cjs');
+  const lock = new Lock({ homeDir: dir, lock: bridgeRefreshLock(() => require('../scripts/toolkit-local-bridge.cjs')) });
+  const answer = (choice) => core.applyAntigravitySkills({ setupChoices: { antigravitySkills: choice } }, owner, n8n, null, { set() {} }, lock);
   assert.equal(answer(''), '');
   assert.equal(answer('keep'), '');
   assert.equal(owner.hasCopies(), false);
@@ -354,10 +356,11 @@ test('the session-start check reports only a change or a failure', () => {
   assert.equal(updated.status, 'passed');
   assert.equal(updated.updated, true);
   assert.equal(updated.run, 'abc1234def567', 'a later refresh on another commit gets its own update report');
-  assert.equal(updated.summary, "Toolkit's skill copies in Antigravity: refreshed 2 and removed 1 retired skill. Start a new Antigravity session to load the changed skills.");
+  assert.equal(updated.summary, "refreshed 2 of Toolkit's copies and removed 1 retired skill. Start a new Antigravity session to load the changed skills.");
+  assert.equal(`${updated.label}: ${updated.summary}`.split('Antigravity').length - 1, 2, 'the report line names Antigravity in its label and its next step only');
   const summary = (copied, pruned) => sessionRefreshCheck({ status: 'updated', copied, pruned }).summary.split('. ')[0];
-  assert.equal(summary(1, 0), "Toolkit's skill copies in Antigravity: refreshed 1");
-  assert.equal(summary(0, 2), "Toolkit's skill copies in Antigravity: removed 2 retired skills");
+  assert.equal(summary(1, 0), "refreshed 1 of Toolkit's copies");
+  assert.equal(summary(0, 2), 'removed 2 retired skills');
 });
 
 test('the checkout commit is read from git files alone: loose or packed branch, detached, linked worktree', (t) => {
@@ -376,4 +379,107 @@ test('the checkout commit is read from git files alone: loose or packed branch, 
   gitIn(f.checkout, ['checkout', '-q', '--detach']);
   assert.equal(checkoutCommit(f.checkout), head, 'detached');
   assert.equal(checkoutCommit(path.join(f.dir, 'missing')), '', 'unreadable counts as changed');
+});
+
+// Setup's two Antigravity writes take the refresh lock a session-start refresh takes: setup waits for a
+// refresh to finish, reports a lock that stays held and then writes nothing, and writes only while it holds
+// the lock. The holder is another process, as another Toolkit run (a session start or a setup) is.
+const { spawn } = require('node:child_process');
+const { SetupRefreshLock } = require('../scripts/toolkit-antigravity-project-skills.cjs');
+const BRIDGE = path.join(repoRoot, 'repo', 'scripts', 'toolkit-local-bridge.cjs');
+const bridgeLock = () => refreshLock(() => require(BRIDGE));
+const lockFile = (homeDir) => path.join(homeDir, '.ai-agent-toolkit', 'antigravity-refresh', 'update.lock');
+const HOLDER = `
+const fs = require('node:fs');
+const [bridgePath, folder, release, linger] = process.argv.slice(1);
+const bridge = require(bridgePath);
+const lock = bridge.acquireLock(folder, { hook: true, syncSource: 'antigravity-refresh' });
+if (!lock.acquired) { process.stdout.write('not acquired\\n'); process.exit(1); }
+process.stdout.write('held\\n');
+const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+while (!fs.existsSync(release)) wait(20);
+wait(Number(linger));
+bridge.releaseLock(lock);
+`;
+
+// Another process holds the refresh lock until release() is called, then for lingerMs more.
+async function holdRefreshLock(t, homeDir, lingerMs) {
+  const release = path.join(homeDir, 'release-refresh-lock');
+  const child = spawn(process.execPath, ['-e', HOLDER, BRIDGE, path.dirname(lockFile(homeDir)), release, String(lingerMs)], { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
+  const done = new Promise((resolve) => child.on('exit', resolve));
+  // The temp home may already be gone when this runs, so the child is stopped rather than released.
+  t.after(async () => { if (child.exitCode === null && child.signalCode === null) child.kill(); await done; });
+  const first = await new Promise((resolve) => { let out = ''; child.stdout.on('data', (chunk) => { out += chunk; if (out.includes('\n')) resolve(out.trim()); }); child.on('exit', () => resolve(out.trim())); });
+  assert.equal(first, 'held', 'the other process holds the refresh lock');
+  return { release: () => fs.writeFileSync(release, ''), done };
+}
+
+// The owner's install, recording which process held the refresh lock at the moment it wrote.
+function watched(owner, homeDir, seen) {
+  return { install: () => { seen.push(JSON.parse(fs.readFileSync(lockFile(homeDir), 'utf8')).pid); return owner.install(); },
+    remove: (...args) => owner.remove(...args), antigravityTarget: () => owner.antigravityTarget() };
+}
+
+test("setup's Antigravity writes wait for a session start's refresh lock, report one that stays held, and never write alongside it", async (t) => {
+  const f = opted(t);
+  writeIn(path.join(f.checkout, 'skills', 'alpha', 'SKILL.md'), 'alpha v2\n');
+  writeIn(path.join(f.checkout, ...N8N_REL, 'n8n-one-official', 'SKILL.md'), 'n8n v2\n');
+  f.commit('two');
+  const offRecord = { calls: 0, set() { this.calls += 1; } };
+  const holder = await holdRefreshLock(t, f.homeDir, 500);
+  // Held for the whole wait: each write reports it and changes nothing, the owner's choice included.
+  const short = new SetupRefreshLock({ homeDir: f.homeDir, lock: bridgeLock(), waitMs: 300 });
+  const copy = (lock, owner = f.portable) => core.applyAntigravitySkills({ setupChoices: { antigravitySkills: 'copy' } }, owner, f.n8n, null, offRecord, lock);
+  const heldLine = /^not changed \(another Toolkit run was updating Toolkit's copies for over 1 s, so setup wrote nothing; run setup again\)\.$/;
+  assert.match(copy(short), heldLine);
+  assert.match(core.applyAntigravitySkills({ setupChoices: { antigravitySkills: 'remove' } }, f.portable, f.n8n, null, offRecord, short), heldLine);
+  assert.equal(core.installOfficialN8nSkills({ host: 'codex' }, f.n8n, null, short),
+    "not copied (another Toolkit run was updating Toolkit's copies for over 1 s, so setup wrote nothing; run setup again).");
+  assert.equal(f.read('alpha', 'SKILL.md'), 'alpha v1\n');
+  assert.equal(f.read('n8n-one-official', 'SKILL.md'), 'n8n v1\n');
+  assert.ok(f.portable.hasCopies(), 'the remove answer removed nothing');
+  assert.equal(offRecord.calls, 0, 'the answer is not recorded while it was not applied');
+  // Released while setup waits: setup takes the lock once the refresh lets go, and writes only while it holds it.
+  const long = new SetupRefreshLock({ homeDir: f.homeDir, lock: bridgeLock() });
+  const seen = [];
+  holder.release();
+  const started = Date.now();
+  assert.match(copy(long, watched(f.portable, f.homeDir, seen)), /^1 folder copies updated/);
+  assert.ok(Date.now() - started >= 300, 'setup waited for the refresh to finish');
+  assert.match(core.installOfficialN8nSkills({ host: 'codex' }, watched(f.n8n, f.homeDir, seen), null, long), /updated/);
+  assert.deepEqual(seen, [process.pid, process.pid], 'setup wrote only while it held the refresh lock');
+  assert.equal(f.read('alpha', 'SKILL.md'), 'alpha v2\n');
+  assert.equal(f.read('n8n-one-official', 'SKILL.md'), 'n8n v2\n');
+  assert.equal(offRecord.calls, 1);
+  assert.equal(fs.existsSync(lockFile(f.homeDir)), false, 'setup released the lock');
+  await holder.done;
+});
+
+test('setup and a session-start refresh, one after the other, leave both skill records complete', (t) => {
+  const f = opted(t);
+  const lock = new SetupRefreshLock({ homeDir: f.homeDir, lock: bridgeLock() });
+  const record = (name) => JSON.parse(fs.readFileSync(path.join(f.homeDir, '.ai-agent-toolkit', name), 'utf8')).targets;
+  const claude = new OfficialN8nSkills({ toolkitRoot: f.checkout, host: 'claude-code', homeDir: f.homeDir, antigravity: true });
+  const appFolders = [path.join(f.homeDir, '.agents', 'skills'), path.join(f.homeDir, '.claude', 'skills')];
+  const complete = (label) => {
+    const n8n = record('n8n-official-skills.json');
+    for (const folder of [...appFolders, f.target]) assert.deepEqual(n8n[folder], ['n8n-one-official'], `${label}: ${folder}`);
+    assert.deepEqual(record('antigravity-toolkit-skills.json')[f.target], ['alpha', 'beta'], label);
+  };
+  // Setup first (Claude Code adds its own folder's copies), then a session start after the update.
+  writeIn(path.join(f.checkout, 'skills', 'alpha', 'SKILL.md'), 'alpha v2\n');
+  writeIn(path.join(f.checkout, ...N8N_REL, 'n8n-one-official', 'SKILL.md'), 'n8n v2\n');
+  f.commit('two');
+  assert.match(core.installOfficialN8nSkills({ host: 'claude-code' }, claude, null, lock), /updated/);
+  assert.equal(f.refresh().status, 'updated');
+  complete('setup, then the refresh');
+  // A session start first, then setup.
+  writeIn(path.join(f.checkout, 'skills', 'beta', 'SKILL.md'), 'beta v2\n');
+  writeIn(path.join(f.checkout, ...N8N_REL, 'n8n-one-official', 'SKILL.md'), 'n8n v3\n');
+  f.commit('three');
+  assert.equal(f.refresh().status, 'updated');
+  assert.match(core.applyAntigravitySkills({ setupChoices: { antigravitySkills: 'copy' } }, f.portable, f.n8n, null, { set() {} }, lock), /current|updated/);
+  assert.match(core.installOfficialN8nSkills({ host: 'claude-code' }, claude, null, lock), /updated/);
+  complete('the refresh, then setup');
+  assert.equal(fs.readFileSync(path.join(f.homeDir, '.claude', 'skills', 'n8n-one-official', 'SKILL.md'), 'utf8'), 'n8n v3\n');
 });

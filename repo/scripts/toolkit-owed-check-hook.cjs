@@ -3,6 +3,14 @@
 
 // Turn-end (Stop) owed check for Claude Code: the controller's session in a governed repository is
 // stopped once, with the exact steps, when this turn leaves owed work behind:
+// - steps waiting on the owner that can run now (a decision, an OK to close, a test whose needed Toolkit
+//   version this computer's app has), from the attention cache's owner steps (programme-owner-steps.cjs).
+//   The failure it prevents: an owner step that can run sits unseen because nobody reminds the owner.
+//   Besides the one stop, while any such step is open every other turn end of a chat the owner started
+//   shows the owner one "Waiting on you:" line per step (a systemMessage), until the controller's record
+//   removes it from the cache; an answer in chat alone never clears it. Accepted gap: the turn end right
+//   after a stop shows no line (the host says it follows a block); the stop told the controller to name
+//   each step in that closing message;
 // - findings due: open programme findings new for 4 hours or more (at once for those due the same turn:
 //   a pull request ready to board a train while a landing is in flight, a bot's pull request), or
 //   acknowledged past their due time, from this computer's attention cache;
@@ -400,11 +408,59 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   return { items, notes, command };
 }
 
+// ---- owner steps -----------------------------------------------------------------------------------
+
+// The owner steps that can run now, from the cache's list (programme-owner-steps.cjs): a decision, an OK
+// to close, or a test whose needed Toolkit version is at or below the version a new chat on this computer
+// loads (installedToolkitVersion). A test that needs a newer version stays quiet until it arrives; one
+// whose needed or installed version is not known is shown, never dropped. Returns the block items (a new
+// one stops the turn once, so the controller tells the owner in its own words), the owner's lines and
+// any note. A step leaves the list only when the controller's record removes it from the cache.
+function ownerStepsDue({ cache, cacheModule, env, deps, nowMs }) {
+  if (!cache || !Array.isArray(cache.net)) return { items: [], lines: [], notes: [] };
+  if (!Array.isArray(cache.owner_steps)) {
+    const why = cache.owner_steps_unknown === 'NOT_RECORDED' ? 'an older Toolkit wrote the attention cache' : `they could not be read (${cache.owner_steps_unknown || 'MALFORMED'})`;
+    return { items: [], lines: [], notes: [`the steps waiting on the owner were not checked, because ${why}; the next refresh lists them`] };
+  }
+  // The installed version is read (two small local files) only when a test names the version it needs.
+  let installed = '';
+  let compare = null;
+  if (cache.owner_steps.some(step => step.kind === 'uat' && step.needs !== null && step.needs !== 'unknown')) {
+    try {
+      const versions = require('./toolkit-version.cjs');
+      compare = versions.compareVersions;
+      installed = (deps.installedVersion || (() => require('./toolkit-claude-account-copy.cjs').installedToolkitVersion(env, versions.TOOLKIT_VERSION)))();
+    } catch { installed = ''; }
+  }
+  const known = /^\d+\.\d+\.\d+$/.test(String(installed || ''));
+  const ageMs = cache.owner_steps_as_of ? nowMs - Date.parse(cache.owner_steps_as_of) : 0;
+  const asOf = ageMs > cacheModule.STALE_MS ? ` (as of ${cacheModule.ageText(ageMs)} ago)` : '';
+  const items = [];
+  const lines = [];
+  for (const step of cache.owner_steps) {
+    const pr = step.pr ? `PR #${step.pr}` : '';
+    let what;
+    if (step.kind === 'decision') what = `a decision on #${step.issue}${pr ? ` (${pr})` : ''}`;
+    else if (step.kind === 'close_ok') what = `your OK to close #${step.issue}${pr ? ` (${pr} merged, agent test passed)` : ''}`;
+    else {
+      if (step.needs !== null && step.needs !== 'unknown' && known && compare && compare(step.needs, installed) > 0) continue;
+      const version = step.needs === null ? '' : step.needs === 'unknown' ? ' (the Toolkit version it needs is not known)'
+        : known ? ` (needs Toolkit ${step.needs}; ${installed} is installed)` : ` (needs Toolkit ${step.needs}; the installed version is not known)`;
+      what = `your test of #${step.issue}${pr ? ` on ${pr}` : ''}${version}`;
+    }
+    items.push({ key: `owner:${step.issue}:${step.kind}:${step.at_head || ''}`, section: 'owner', text: what });
+    lines.push(`Waiting on you: ${what}${asOf}.`);
+  }
+  if (lines.length > LIST_LIMIT) lines.splice(LIST_LIMIT, lines.length, `Waiting on you: ${lines.length - LIST_LIMIT} more steps; the controller lists them.`);
+  return { items, lines, notes: [] };
+}
+
 // Each section's step; `command` builds a runnable programme.cjs line (the shared helper).
 const CLOSED = '--issue <n> --assignment <id> --closed';
 const SECTIONS = Object.freeze({
   landing: { title: 'Ready pull requests left waiting (read live from GitHub)', step: () => 'Land each this turn by the landing rule: run node repo/scripts/toolkit-merge-train.cjs find --pr <n>. With main free one ready pull request merges alone and two or more go as one train; while a landing is in flight it joins or starts a train. Where its merge waits for the owner\'s merge card, put the card up this turn.' },
   agentuat: { title: 'Landed tasks whose agent UAT has not started', step: command => `Start each now in its own lane, in parallel with the gate lane, then record its start: ${command('update --issue <n> --patch <file>')} with private.agent_uat { "state": "STARTED", "at_head": "<its head>", "evidence": "<where it runs>" }. A landing is not done until each start is recorded.` },
+  owner: { title: 'Steps waiting on the owner that can run now', step: command => `Name each one to the owner in your closing message, in one plain line in your own words with what it needs. From then on this check shows its own line to the owner at every turn end until the step is recorded; in a chat the owner did not start it cannot, so name each in every message to the owner. When the owner decides, record it on the task (${command('update --issue <n> --patch <file>')}, or ${command('return')} for a gate's return), file any follow-up and act on it.` },
   findings: { title: 'Findings due', step: command => `Answer each as the parent's holder: fix it, or run ${command('ack --finding <id> --next "<step>"')} or ${command('dispose --finding <id> --reason "<why>"')} (${command('attention')} lists them).` },
   close: { title: 'Gate sessions due to close', step: command => `Run ${command('attention')} for each session, archive it with the app's archive_session tool (never this session), then run ${command(`gate-session ${CLOSED}`)}.` },
   side: { title: 'Finished side sessions, not archived', step: () => 'Archive each with the app\'s archive_session tool once its report is stored; one whose work goes on stays open, with no message about it.' },
@@ -613,6 +669,12 @@ function owedCheck(input, deps = {}) {
   const refreshing = startRefresh({ root, repository, cache, cacheModule, env, deps });
   const owed = transcript ? owedList({ root, repository, transcript, cache, cacheModule, refreshing, self, env, deps }) : { items: [], notes: [], command: null };
   owed.notes.unshift(...notes);
+  // The owner steps lead the list; they need the transcript too, since only a controller's chat shows them.
+  const owner = transcript ? ownerStepsDue({ cache, cacheModule, env, deps, nowMs: deps.nowMs ?? Date.now() }) : { items: [], lines: [], notes: [] };
+  owed.items.unshift(...owner.items);
+  owed.notes.push(...owner.notes);
+  // The owner's own lines, at every turn end that does not stop, in a chat the owner started only.
+  const ownerLines = owner.lines.length && ownerStartedChat(env, deps) ? owner.lines : [];
   const file = stateFile(sessionId, deps);
   const previous = readState(file);
   // Entries are remembered by hash only. A shorter list (owed work done) never stops the turn again.
@@ -623,17 +685,20 @@ function owedCheck(input, deps = {}) {
   const notesChanged = owed.notes.length > 0 && previous?.notes !== noteDigest;
   const remembered = writeState(file, { keys, notes: noteDigest });
   // Without its memory this check would stop every later turn with the same list, so it only notes.
+  const withOwner = text => [text, ...ownerLines].filter(Boolean).join('\n');
   if (added && !remembered) {
-    return { outcome: 'NO_MEMORY', output: { systemMessage: `Toolkit owed check: ${owed.items.length} entries owed, but its memory file could not be saved, so the turn was not stopped. Run ${owed.command('attention')} for the findings.` } };
+    return { outcome: 'NO_MEMORY', output: { systemMessage: withOwner(`Toolkit owed check: ${owed.items.length} entries owed, but its memory file could not be saved, so the turn was not stopped. Run ${owed.command('attention')} for the findings.`) } };
   }
+  // A stop shows no owner line: the turn goes on, and the line comes at the turn end that follows.
   if (added) {
     const ageMs = cache ? (deps.nowMs ?? Date.now()) - Date.parse(cache.as_of) : 0;
     const cacheAge = ageMs > cacheModule.STALE_MS ? cacheModule.ageText(ageMs) : null;
     return { outcome: 'BLOCK', output: { decision: 'block', reason: reasonText(owed.items, owed.notes, owed.command, cacheAge) } };
   }
   if (notesChanged) {
-    return { outcome: 'NOTE', output: { systemMessage: owed.notes.map(note => `Toolkit could not read everything for the owed check: ${note}.`).join('\n') } };
+    return { outcome: 'NOTE', output: { systemMessage: withOwner(owed.notes.map(note => `Toolkit could not read everything for the owed check: ${note}.`).join('\n')) } };
   }
+  if (ownerLines.length) return { outcome: 'REMINDED', output: { systemMessage: withOwner('') } };
   return { outcome: owed.items.length ? 'SHOWN' : 'NOTHING_OWED', output: null };
 }
 

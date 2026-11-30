@@ -128,7 +128,7 @@ test('S2b.8 the controller rules say a pending owner merge holds no lane and dep
   const fs = require('node:fs');
   const path = require('node:path');
   const read = rel => fs.readFileSync(path.join(__dirname, '..', '..', rel), 'utf8');
-  assert.match(read('repo/controller/principles.md'), /^- \*\*Finish fast:\*\* no lane idles, not for owner merges or trains\.$/m);
+  assert.match(read('repo/controller/principles.md'), /^- \*\*Finish fast:\*\* no lane or train idles, not for owner merges\.$/m);
   assert.match(read('repo/controller/roles-and-routes.md'), /A pending owner merge holds no lane; dependants stack on its branch, then retarget\./);
 });
 
