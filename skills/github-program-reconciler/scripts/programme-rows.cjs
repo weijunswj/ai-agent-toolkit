@@ -316,6 +316,13 @@ function rowsCount(rows, states = storedStates(rows)) {
   return { done, counted };
 }
 
+// The rows not yet settled (done, dropped or moved), by their saved states; rows whose slice is in
+// `except` (`You` for the owner's own test) are left out.
+function rowsLeft(rows, { except = [] } = {}) {
+  const states = storedStates(rows);
+  return rows.items.filter(item => !except.includes(item.slice) && !['done', 'dropped', 'moved'].includes(states.get(item.id)?.state));
+}
+
 // The ROWS block body: the rows as a table (a mark and the id, the slice in bold and the text, the PRs),
 // then `<done> of <rows>` (dropped and moved rows not counted) and the plan and the record that set them.
 // `states` maps a row id to its rowState result; a row with none reads not started. `#n` references stay
@@ -338,4 +345,4 @@ function rowsTableBody(rows, { states = storedStates(rows), repository = '', tas
 }
 
 module.exports = Object.freeze({ parseRowsLine, rowsLines, namedTasks, prClaims, recordSettles, newestVerdict, verdictAgrees, rowState, rowRecords, revertsOf,
-  ROWS_MAX, rowsProblems, rowsChangeProblems, doneWhenList, withoutDoneWhenList, storedStates, rowsCount, rowsTableBody });
+  ROWS_MAX, rowsProblems, rowsChangeProblems, doneWhenList, withoutDoneWhenList, storedStates, rowsCount, rowsLeft, rowsTableBody });
