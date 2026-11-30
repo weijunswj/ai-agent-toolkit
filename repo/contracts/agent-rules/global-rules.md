@@ -100,6 +100,7 @@ All development aims at these; repository rules may add, never relax:
 - **Private by default:** logs and errors carry no secrets or personal data.
 - **Plain words:** plain names, current behaviour; owner terminal steps short, Enter-only.
 - **Written, not remembered:** progress and decisions live in the branch, PR and records.
+- **Workarounds expire:** a memory note that works around a bug ends `Works around: <owner>/<repo>#<n>, Toolkit <x.y.z>`; once that issue closes, recheck it before following it.
 - **Feedback is input, not spec:** check it against current code first.
 - **Readers before writers:** new keys or formats reach readers before anything writes them.
 - **Owner-only deletes:** merged branches are left to the host's auto-delete setting where on; any other branch delete, a closed pull request's included, needs the owner's OK. Permission settings change only on the owner's explicit ask.
