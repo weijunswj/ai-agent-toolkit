@@ -1426,10 +1426,15 @@ const commands = {
     const personal = (Array.isArray(spec.items) ? spec.items : []).flatMap(item => detectPrText(typeof item?.text === 'string' ? item.text : '', true)
       .map(finding => `row ${item.id}: text holds personal data or an attribution line (${finding.rule})`));
     if (personal.length) throw new ProgrammeError('ROWS_REFUSED', `The rows were not set: ${[...new Set(personal)].join('; ')}. Nothing was written.`);
-    const summary = { rows: Array.isArray(spec.items) ? spec.items.length : 0, replaces };
+    // Ticked lines of the list the rows replace: rows tick only from facts, so each reads not done until a
+    // merged claiming PR or a record line (`Rows #<task>: <ids>`) settles its row. The task stays started.
+    const unticks = replaces.filter(text => /^ {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+\[[xX]\]/.test(text));
+    const summary = { rows: Array.isArray(spec.items) ? spec.items.length : 0, replaces, unticks };
     if (args['dry-run']) {
       state.setRows(doc, rows);
-      return { mode: 'dry-run', issue: args.issue, ...summary, would_write: rows, next_action: 'Controller: run this again with --controller --session <id> to set the rows' };
+      return { mode: 'dry-run', issue: args.issue, ...summary, would_write: rows,
+        next_action: unticks.length ? `Controller: ${unticks.length} ticked line(s) will read not done once the rows are set: post a record line Rows #${args.issue}: <ids> for the rows they settle, then run this again with --controller --session <id>`
+          : 'Controller: run this again with --controller --session <id> to set the rows' };
     }
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: current => state.setRows(current, rows) });
     return { ...writeResult('child', args.issue, result, writer), ...summary,
