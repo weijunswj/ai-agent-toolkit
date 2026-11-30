@@ -262,6 +262,39 @@ function refreshLock(loadBridge) {
   };
 }
 
+// The refresh lock's folder, beside the refresh stamp.
+const refreshFolder = (homeDir) => path.join(homeDir, '.ai-agent-toolkit', 'antigravity-refresh');
+
+// Setup's hold on the refresh lock: setup writes Toolkit's copies in Antigravity, and the official n8n
+// skills record a refresh also writes, only while it holds the lock a session-start refresh takes, so the
+// two never write at the same time. Setup is not a hook: it waits for a refresh to finish (a refresh holds
+// the lock for well under a second), trying again every pollMs for up to waitMs; a lock still held then
+// is reported by the caller and nothing is written. The lock is taken and released around each write,
+// never nested, because the bridge treats a lock held by this same process as stale.
+class SetupRefreshLock {
+  #folder; #lock; #waitMs; #pollMs; #sleep; #now;
+  constructor({ homeDir = os.homedir(), lock, waitMs = 10000, pollMs = 100,
+    sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms), now = Date.now } = {}) {
+    if (typeof lock !== 'function') throw new TypeError('SetupRefreshLock needs the refresh lock (refreshLock)');
+    this.#folder = refreshFolder(homeDir);
+    this.#lock = lock; this.#waitMs = waitMs; this.#pollMs = pollMs; this.#sleep = sleep; this.#now = now;
+  }
+
+  get waitSeconds() { return Math.ceil(this.#waitMs / 1000); }
+
+  // { held: true } when the lock stayed held for the whole wait (write never ran), else { held: false, value }.
+  run(write) {
+    const deadline = this.#now() + this.#waitMs;
+    let lock = this.#lock(this.#folder);
+    while (!lock.acquired && this.#now() < deadline) {
+      this.#sleep(this.#pollMs);
+      lock = this.#lock(this.#folder);
+    }
+    if (!lock.acquired) return { held: true };
+    try { return { held: false, value: write() }; } finally { lock.release(); }
+  }
+}
+
 // Session start keeps Toolkit's copies in Antigravity's global skills folder current once the user chose
 // them in setup (the Antigravity ledger exists): the portable skills and the official n8n skills there,
 // copied from the managed checkout, never from the copy that runs. The checkout's commit is stamped after
@@ -276,7 +309,7 @@ class AntigravitySessionRefresh {
   constructor({ checkout, homeDir = os.homedir(), lock } = {}) {
     const controlRoot = path.join(homeDir, '.ai-agent-toolkit');
     this.#checkout = typeof checkout === 'string' && path.isAbsolute(checkout) ? checkout : '';
-    this.#folder = path.join(controlRoot, 'antigravity-refresh');
+    this.#folder = refreshFolder(homeDir);
     this.#lock = lock;
     this.#portable = new AntigravityGlobalSkills({ toolkitRoot: this.#checkout, homeDir, controlRoot });
     this.#n8n = OfficialN8nSkills.antigravityOnly({ toolkitRoot: this.#checkout, homeDir, controlRoot });
@@ -324,14 +357,14 @@ class AntigravitySessionRefresh {
 function sessionRefreshCheck(result) {
   const label = 'Antigravity skills';
   if (result?.status === 'updated') {
-    const done = [result.copied ? `refreshed ${result.copied}` : '',
+    const done = [result.copied ? `refreshed ${result.copied} of Toolkit's copies` : '',
       result.pruned ? `removed ${result.pruned} retired skill${result.pruned === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ');
-    return { id: 'antigravity-skills', label, status: 'passed', summary: `Toolkit's skill copies in Antigravity: ${done}. Start a new Antigravity session to load the changed skills.`,
+    return { id: 'antigravity-skills', label, status: 'passed', summary: `${done}. Start a new Antigravity session to load the changed skills.`,
       updated: true, run: result.source || '' };
   }
   if (result?.status !== 'failed') return null;
   const reason = /^E[A-Z]+$/.test(result.error) ? `file error ${result.error}` : result.error;
-  return { id: 'antigravity-skills', label, status: 'action-required', summary: `could not refresh Toolkit's skill copies in Antigravity (${reason}); the next session start tries again.`,
+  return { id: 'antigravity-skills', label, status: 'action-required', summary: `could not refresh Toolkit's copies (${reason}); the next session start tries again.`,
     action: "Close Antigravity, then start a new session. If this keeps happening, run `setup toolkit` and keep Toolkit's skills in Antigravity." };
 }
 
@@ -369,4 +402,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { AntigravityGlobalSkills, AntigravitySessionRefresh, INTERNAL_SKILLS, checkoutCommit, copyPortableSkills, globalCopySummary, parseArgs, refreshLock, run, sessionRefreshCheck };
+module.exports = { AntigravityGlobalSkills, AntigravitySessionRefresh, INTERNAL_SKILLS, SetupRefreshLock, checkoutCommit, copyPortableSkills, globalCopySummary, parseArgs, refreshLock, run, sessionRefreshCheck };

@@ -530,12 +530,12 @@ test('the Programme Graph has five columns, works out NOW · IN PROGRESS and QUE
   // Cells: Task (the name), Child # (`#n`), Status (a band in flight, QUEUED, COMPLETED or RETIRED), Waiting on, Last Updated.
   const rows = lines.filter(line => /^\|[^|]*\|#\d+\|/.test(line)).map(line => line.slice(1, -1).split('|'));
   const issueOf = row => /^#(\d+)$/.exec(row[1])[1];
-  assert.deepEqual(rows.map(row => Number(issueOf(row))), [8, 17, 10, 11, 21, 14, 15, 13, 18, 19, 12, 16, 9], 'NOW · IN PROGRESS by order, then one QUEUED band, blocked or planned, with optional tasks last, each by order and child number; finished oldest first');
+  assert.deepEqual(rows.map(row => Number(issueOf(row))), [8, 17, 11, 10, 21, 14, 15, 13, 18, 19, 12, 16, 9], 'NOW · IN PROGRESS by order, then NOW · BLOCKED, then one QUEUED band of tasks not started, with optional tasks last, each by order and child number; finished oldest first');
   assert.equal(/\bNEXT\b/.test(body), false, 'there is no Next group');
   assert.equal(/OPTIONAL|LATER|NOW · QUEUED/.test(body), false, 'one QUEUED band: optional and blocked tasks show as QUEUED');
   const statusOf = Object.fromEntries(rows.map(row => [`#${issueOf(row)}`, row[2]]));
   for (const [issue, expected, why] of [
-    ['#11', 'QUEUED', 'an open PR, held by a blocker'],
+    ['#11', 'NOW · BLOCKED', 'an open PR, held by a blocker: started, so never QUEUED'],
     ['#8', 'NOW · IN PROGRESS', 'a draft PR wins over a release'],
     ['#10', 'QUEUED', 'a planned release does not change the group'],
     ['#17', 'NOW · IN PROGRESS', 'waiting on the owner with no PR is still in progress'],
@@ -555,12 +555,12 @@ test('the Programme Graph has five columns, works out NOW · IN PROGRESS and QUE
   assert.equal(children.get(9).pr.number, 553, 'rendering preserves historical state');
   assert.deepEqual(rows[11].slice(1), ['#16', 'COMPLETED', '-', '2026-10-20 08:00'], 'a finished nested child goes down to COMPLETED');
   assert.deepEqual(rows[1].slice(1), ['#17', 'NOW · IN PROGRESS', 'Owner: decision', '-']);
-  assert.deepEqual(rows[3].slice(1), ['#11', 'QUEUED', 'Blocked: waits for #8', '-'], 'a task in progress with a blocker is queued at its work-order place, after every task in flight');
+  assert.deepEqual(rows[2].slice(1), ['#11', 'NOW · BLOCKED', 'Blocked: waits for #8', '-'], 'a started task with a blocker and no live gate is NOW · BLOCKED, after every task in flight');
   assert.equal(rows[10][0], 'External Operation Authority');
   assert.equal(body.includes('Roadmap') || body.includes('<details>'), false, 'one table, nothing else');
 });
 
-test('the Programme Graph sorts by status band (NOW · IN PROGRESS, QUEUED, COMPLETED, RETIRED); tasks marked last and optional tasks close the queue', () => {
+test('the Programme Graph sorts by status band (NOW · IN PROGRESS, NOW · BLOCKED, QUEUED, COMPLETED, RETIRED); tasks marked last and optional tasks close the queue', () => {
   const outcomes = [
     { issue: 2, class: 'COMMITTED', parent: 7, order: 0 },
     { issue: 3, class: 'COMMITTED', parent: 7, order: 1 },
@@ -577,8 +577,8 @@ test('the Programme Graph sorts by status band (NOW · IN PROGRESS, QUEUED, COMP
   const doc = (issue, changes) => ({ ...state.newChild({ repository: 'acme/app', outcome: outcomes.find(entry => entry.issue === issue) }), lifecycle: 'ACTIVE', ...changes });
   const children = new Map([
     [2, doc(2, { blockers: ['waits for #3'] })],
-    [3, doc(3)],
-    [4, doc(4)],
+    [3, state.assignGate(doc(3), { assignment: 'g1-3', role: 'G1' })],
+    [4, state.assignGate(doc(4), { assignment: 'g1-4', role: 'G1' })],
     [5, doc(5, { blockers: ['waits for #4'] })],
   ]);
   const rows = state.renderParentBlockBody(parent, children, new Map()).split('\n').filter(line => /^\|[^|]*\|#\d+\|/.test(line)).map(line => line.slice(1, -1).split('|'));
@@ -586,16 +586,16 @@ test('the Programme Graph sorts by status band (NOW · IN PROGRESS, QUEUED, COMP
   assert.deepEqual(table, [
     '#4 NOW · IN PROGRESS',
     '#3 NOW · IN PROGRESS',
-    '#2 QUEUED',
+    '#2 NOW · BLOCKED',
+    '#5 NOW · BLOCKED',
     '#6 QUEUED',
-    '#5 QUEUED',
     '#8 QUEUED',
     '#9 QUEUED',
     '#10 QUEUED',
     '#11 COMPLETED',
     '#12 RETIRED',
-  ], 'tasks in flight lead the queue, each band by order (last places only queued tasks); the queue puts tasks marked last and optional tasks last, by order');
-  const bands = ['NOW · IN PROGRESS', 'QUEUED', 'COMPLETED', 'RETIRED'];
+  ], 'tasks in flight lead, then started tasks with no live gate, each band by order (last places only queued tasks); the queue puts tasks marked last and optional tasks last, by order');
+  const bands = ['NOW · IN PROGRESS', 'NOW · BLOCKED', 'QUEUED', 'COMPLETED', 'RETIRED'];
   const ranks = rows.map(row => bands.indexOf(row[2]));
   assert.ok(ranks.every((rank, at) => rank >= 0 && (at === 0 || rank >= ranks[at - 1])), `the Status column never steps back a band: ${table.join(', ')}`);
 });
@@ -678,7 +678,7 @@ test('a queued outcome marked last sorts in the last step with optional ones, af
   const current = body => state.renderCurrentBlockBody(body, new Map(), new Map());
   const body = state.renderParentBlockBody(parent, new Map(), new Map());
   assert.deepEqual(rows(body), [2, 5, 8, 3, 4, 6], 'other work first, then tasks marked last and optional tasks together by order, then finished rows');
-  assert.match(body, /Order: NOW · IN PROGRESS, NOW · AGENT UAT, NOW · CLOSE CHECK, then QUEUED in work order \(priority, then quick wins, then other work, then tasks marked last; a task follows the tasks it waits for\), then the latest 10 COMPLETED/);
+  assert.match(body, /Order: NOW · IN PROGRESS, NOW · AGENT UAT, NOW · CLOSE CHECK, NOW · BLOCKED, then QUEUED \(tasks not started\) in work order \(priority, then quick wins, then other work, then tasks marked last; a task follows the tasks it waits for; blocked tasks after ready ones\), then the latest 10 COMPLETED/);
   assert.equal(rows(body)[0], 2, 'the top unpinned task leads, so it starts next');
   assert.doesNotMatch(current(parent), /Start next/, 'CURRENT leaves what starts next to the graph');
   // A task added later takes the next order and still lands before the pinned one.
@@ -690,7 +690,7 @@ test('a queued outcome marked last sorts in the last step with optional ones, af
   const done = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes: [{ issue: 3, class: 'COMPLETED', parent: 7, order: 2, last: true }, { issue: 2, class: 'COMMITTED', parent: 7, order: 9 }] });
   const doneBody = state.renderParentBlockBody(done, new Map(), new Map());
   assert.deepEqual(rows(doneBody), [2, 3]);
-  assert.match(doneBody, /then QUEUED in work order \(priority, then quick wins, then other work, then tasks marked last; a task follows the tasks it waits for\), then the latest 10 COMPLETED/);
+  assert.match(doneBody, /then QUEUED \(tasks not started\) in work order \(priority, then quick wins, then other work, then tasks marked last; a task follows the tasks it waits for; blocked tasks after ready ones\), then the latest 10 COMPLETED/);
   // Rows marked last tie only with each other.
   const ties = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes: [
     { issue: 2, class: 'COMMITTED', parent: 7, order: 1 },
