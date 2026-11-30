@@ -414,10 +414,13 @@ function brief(built, states, options) {
     return `${parts.join(', ')}${byHand(state) ? ', pasted by hand (say yes for the details)' : ''}`;
   };
   const kind = state => `${state.scope === 'computer' ? 'computer' : 'repository'} ${state.host === 'codex' ? 'rules' : 'settings'}`;
+  // In backticks: the agent shows this as chat text, where a bare Windows path loses the backslash
+  // before `.claude` and `.codex` (Markdown reads `\.` as an escaped dot).
+  const file = target => `\`${target}\``;
   // No file to name (only a repo block was asked for, and it stopped): the stop line says why.
-  const lines = states.length ? [`Toolkit permission lines for ${app}: ${states.map(state => `${kind(state)} (${state.target}) ${count(state)}`).join('; ')}.`] : [];
+  const lines = states.length ? [`Toolkit permission lines for ${app}: ${states.map(state => `${kind(state)} (${file(state.target)}) ${count(state)}`).join('; ')}.`] : [];
   const unreadable = states.filter(state => state.unreadable);
-  for (const state of unreadable) lines.push(`Stopped: ${state.target} could not be read as JSON, so its lines were not counted and --apply would stop on it. Next: fix that file by hand, then run toolkit permissions again.`);
+  for (const state of unreadable) lines.push(`Stopped: ${file(state.target)} could not be read as JSON, so its lines were not counted and --apply would stop on it. Next: fix that file by hand, then run toolkit permissions again.`);
   for (const stop of built.stops) lines.push(`Stopped: ${stop.stopped} Next: ${stop.next}`);
   if (!unreadable.length && states.some(state => !byHand(state) && (state.missing || state.stale))) {
     const shortcut = applyLine(built);

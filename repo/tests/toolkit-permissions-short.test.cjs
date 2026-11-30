@@ -68,7 +68,8 @@ test('1: no flags on an empty computer: one state line, the one command in a Pow
   const all = block => block.allow.length + block.ask.length + block.autoMode.length;
   const run = print(pc);
   assert.equal(run.code, 0, run.err);
-  assert.equal(run.lines[0], `Toolkit permission lines for Claude Code: computer settings (${built.blocks[0].target}) ${all(built.blocks[0])} missing; repository settings (${built.blocks[1].target}) ${all(built.blocks[1])} missing.`);
+  assert.equal(run.lines[0], `Toolkit permission lines for Claude Code: computer settings (\`${built.blocks[0].target}\`) ${all(built.blocks[0])} missing; repository settings (\`${built.blocks[1].target}\`) ${all(built.blocks[1])} missing.`);
+  assert.equal(run.lines[0].match(/\(`[^`]+`\)/g).length, 2, 'each file path is in backticks, so a Windows backslash survives as chat text');
   const command = `node "${TK}/repo/scripts/toolkit-permissions.cjs" --apply --repo-root "${VROOT}"`;
   assert.equal(permissions.applyLine(built).command, command);
   assert.ok(run.text.includes(`\n${fenced(command)}\n`), run.text);
@@ -96,7 +97,7 @@ test('3: missing and old counts per file match --check for the same file', t => 
   write(pc.settings, JSON.stringify({ permissions: { allow: [...block.allow.slice(1), old, 'Bash(npm test)'], ask: block.ask }, autoMode: { allow: ['$defaults', ...block.autoMode] } }));
   const run = print(pc, ['--scope', 'computer']);
   assert.equal(run.code, 0, run.err);
-  assert.equal(run.lines[0], `Toolkit permission lines for Claude Code: computer settings (${block.target}) 1 missing, 1 old.`);
+  assert.equal(run.lines[0], `Toolkit permission lines for Claude Code: computer settings (\`${block.target}\`) 1 missing, 1 old.`);
   const check = JSON.parse(print(pc, ['--check', pc.settings, '--scope', 'computer', '--json']).text).check[0];
   assert.equal(check.missing.length + check.auto_missing.length, 1);
   assert.equal(check.stale.length + check.stale_ask.length + check.auto_old.length, 1);
@@ -119,7 +120,7 @@ test('5: outside a governed repository the stop line shows, the computer part st
   const pc = computer(t, { governed: false });
   const run = print(pc);
   assert.equal(run.code, 1);
-  assert.match(run.lines[0], /^Toolkit permission lines for Claude Code: computer settings \(.+settings\.json\) \d+ missing\.$/);
+  assert.match(run.lines[0], /^Toolkit permission lines for Claude Code: computer settings \(`.+settings\.json`\) \d+ missing\.$/);
   assert.ok(run.lines.includes('Stopped: no repo block: this repository has no Toolkit programme file with governance enabled. Next: run toolkit permissions inside a repository with Toolkit governance on.'));
   assert.ok(run.text.includes(fenced(`node "${TK}/repo/scripts/toolkit-permissions.cjs" --apply`)));
   assert.equal(run.lines.at(-1), OFFER);
@@ -135,7 +136,7 @@ test('6: a settings file that is not JSON is named, never counted, gets no comma
   const run = print(pc);
   assert.equal(run.code, 1);
   assert.match(run.lines[0], /^Toolkit permission lines for Claude Code: computer settings \(.+\) could not be read as JSON; repository settings \(.+\) \d+ missing\.$/);
-  assert.ok(run.lines.includes(`Stopped: ${pc.settings} could not be read as JSON, so its lines were not counted and --apply would stop on it. Next: fix that file by hand, then run toolkit permissions again.`), run.text);
+  assert.ok(run.lines.includes(`Stopped: \`${pc.settings}\` could not be read as JSON, so its lines were not counted and --apply would stop on it. Next: fix that file by hand, then run toolkit permissions again.`), run.text);
   assert.doesNotMatch(run.text, /```/);
   assert.ok(!run.text.includes('toolkit-permissions.cjs" --apply'), 'no command that would stop');
   assert.equal(run.lines.at(-1), OFFER);
@@ -147,7 +148,7 @@ test('7: Codex: the rules file is named with its missing rules; the repository r
   const rules = block => permissions.ruleKeys(block.text).length;
   const run = print(pc, ['--host', 'codex']);
   assert.equal(run.code, 0, run.err);
-  assert.equal(run.lines[0], `Toolkit permission lines for Codex: computer rules (${built.blocks[0].target}) ${rules(built.blocks[0])} missing; repository rules (${built.blocks[1].target}) ${rules(built.blocks[1])} missing, pasted by hand (say yes for the details).`);
+  assert.equal(run.lines[0], `Toolkit permission lines for Codex: computer rules (\`${built.blocks[0].target}\`) ${rules(built.blocks[0])} missing; repository rules (\`${built.blocks[1].target}\`) ${rules(built.blocks[1])} missing, pasted by hand (say yes for the details).`);
   assert.ok(run.text.includes(fenced(permissions.applyLine(built).command)));
   assert.equal(run.lines.at(-1), OFFER);
   // Only the repository rules out of date: --apply would not write them, so no command.
@@ -255,6 +256,14 @@ test('13: the skill shows the short form, asks, and shows the details only on a 
   assert.match(section, /show its output as printed/i);
   assert.match(section, /only (?:on|after) (?:the owner's|a) yes[^.]*--details/i);
   assert.doesNotMatch(section, /^Show the printed table and blocks to the owner in your reply, in full/m, 'the old show-everything rule is gone');
+  // The offer to add the block belongs to the details reply, so the short reply ends with one question.
+  assert.match(section, /In that details reply only, give the shortcut[^.]*offer to add the block[^.]*; the short reply ends with the details offer alone\./);
   const bridge = fs.readFileSync(path.join(ROOT, 'repo', 'docs', 'TOOLKIT-LOCAL-BRIDGE.md'), 'utf8');
   assert.match(bridge, /`--details`/);
+  // Both copies of the safety-gates playbook route an agent here; neither may still say the default print shows the blocks.
+  for (const rel of ['repo/docs/agent-playbooks/safety-gates.md', 'skills/toolkit-playbooks/safety-gates.md']) {
+    const text = fs.readFileSync(path.join(ROOT, rel), 'utf8');
+    assert.doesNotMatch(text, /`toolkit permissions` prints the paste-once blocks|Show the printed block in full/, rel);
+    assert.match(text, /only on the owner's yes, run it with `--details` and show the paste-once blocks in full/, rel);
+  }
 });
