@@ -255,8 +255,19 @@ const higher = (a, b) => (TIERS.indexOf(a) > TIERS.indexOf(b) ? a : b);
 function reviewFor(pull, facts, verdict, files, uatState, byFiles, tiers) {
   const head = pull.head.sha;
   const wording = carry.wordingOnly(files, tiers);
-  if (verdict && verdict.verdict === 'PASS') return { verdict, tier: higher(byFiles, verdict.tier), g2: verdict.link, route: { wording } };
   const text = carry.textProblem(pull.title, pull.body);
+  const isShard = String(pull.head && pull.head.ref).startsWith(carry.SHARD_BRANCH);
+  const isSync = files.length > 0 && files.every(file => carry.OUTPUTS.has(file));
+  const base = () => facts.mergeBase(pull.base.ref, head);
+  const read = (ref, file) => facts.text(ref, file);
+  const carryProblem = () => (isShard ? carry.shardRefreshProblem(pull, files, read, base()) : carry.generatedSyncProblem(pull, files, read, base()));
+  if (verdict && verdict.verdict === 'PASS') {
+    // A pull request that would board as a scripted carry with no review at all keeps that route when it
+    // also got a G2 PASS (a bot's shard refresh has no G1 stamp, so the reviewed route's RISKY stamp rule
+    // would skip it, as PR 1611 was): only an off-pin G1 stamp counts against it.
+    const scripted = (isShard || isSync) && !text && !carryProblem();
+    return { verdict, tier: higher(byFiles, verdict.tier), g2: verdict.link, route: scripted ? { scripted: true } : { wording } };
+  }
   if (verdict) {
     // A FAIL whose Carry line says only the description failed, at the head it reviewed.
     if (!carry.uatKept(verdict.carry, uatState)) return { skip: `its body-only FAIL named UAT ${verdict.carry}; the body now says ${uatState}, which needs a fresh G2` };
@@ -264,12 +275,8 @@ function reviewFor(pull, facts, verdict, files, uatState, byFiles, tiers) {
     return { verdict, tier: higher(byFiles, verdict.tier), g2: `body-only FAIL carried forward: ${verdict.link}`, route: {} };
   }
   const none = `no review verdict comment for its head ${String(head).slice(0, 12)}`;
-  const base = () => facts.mergeBase(pull.base.ref, head);
-  const read = (ref, file) => facts.text(ref, file);
-  const isShard = String(pull.head && pull.head.ref).startsWith(carry.SHARD_BRANCH);
-  const isSync = files.length > 0 && files.every(file => carry.OUTPUTS.has(file));
   if (!isShard && !isSync) return { skip: none };
-  const problem = isShard ? carry.shardRefreshProblem(pull, files, read, base()) : carry.generatedSyncProblem(pull, files, read, base());
+  const problem = carryProblem();
   if (problem) return { skip: `${none}, and no scripted carry: ${problem}` };
   if (text) return { skip: text };
   return { verdict: null, tier: byFiles, g2: `scripted carry (${isShard ? 'shard-timings' : 'generated-sync'}), no G2`, route: { scripted: true } };
