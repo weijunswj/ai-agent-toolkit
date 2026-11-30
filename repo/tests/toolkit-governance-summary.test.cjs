@@ -402,10 +402,10 @@ test('commands name the managed Toolkit checkout when this computer records one,
   process.env.HOME = home; process.env.USERPROFILE = home;
   t.after(() => { for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
   assert.ok(commands.bankGuide().includes(`node "${managed}" setup`));
-  assert.match(commands.bankGuide(), /The questions are shown once: after their reply, show only what Toolkit prints, and never show them again unless they type toolkit governance\./);
+  assert.match(commands.bankGuide(), /Each step is shown once: after their reply, show only what Toolkit prints \(the next step included\), and never show a step again unless they type toolkit governance\./);
   assert.doesNotMatch(commands.bankGuide(), /1\.2=B|all recommended|question bank/);
   const live = { peek: () => ({}) };
-  const command = scriptPath => `node "${scriptPath}" setup --answers "ABCD-EFGH-JKMN-PQRS: 1A 2A 3A" --ticket ${'a'.repeat(32)}`;
+  const command = scriptPath => `node "${scriptPath}" setup --answers "ABCD-EFGH-JKMN-PQRS: 1A" --ticket ${'a'.repeat(32)}`;
   for (const scriptPath of [own, managed]) assert.equal(bankTicketCommand(command(scriptPath), SESSION, live), true, scriptPath);
   assert.equal(bankTicketCommand(command(path.join(home, 'elsewhere', 'toolkit-governance.cjs')), SESSION, live), false, 'any other copy is refused');
 });

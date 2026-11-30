@@ -246,15 +246,21 @@ test('the permissions step gives the owner one command to run themselves when li
   assert.doesNotMatch(none.out, /fixture-apply/);
 });
 
-test('where governance is off, task auto-merge is asked only with turning it back on', async t => {
+test('where governance is off, task auto-merge is asked only after turning it back on', async t => {
   const ctx = fixture(t);
   recordMerged(ctx.repo, { registryPath: ctx.registryPath, text: JSON.stringify({ schema: 'toolkit.programme-binding.v2', repository: SLUG, governance: 'disabled' }) });
   startOwnerSession(ctx);
   const shown = await run(ctx, ['setup']);
-  assert.match(shown.out, /^\*\*1\. Question: Turn GitHub governance back on for toolkit-test-fixture\/switch\?\*\*$/m);
-  assert.match(shown.out, /^\*\*2\. Question: Turn on task auto-merge with merge train\?\*\*$/m);
-  const alone = await answerBank(ctx, '2A');
-  assert.match(alone.out, /Governance stays off unless the answer turns it back on.*Nothing was written/);
+  assert.match(shown.out, /^\*\*Step 1 of 7: GitHub governance\*\*$/m);
+  assert.match(shown.out, /^Turn it back on\? A\. Yes, B\. No\.$/m);
+  assert.doesNotMatch(shown.out, /Step 3 of 7/, 'task auto-merge is not shown on its own');
+  const alone = await answerBank(ctx, '3A');
+  assert.match(alone.out, /"3A" answers step 3, but this is step 1\./);
+  assert.match(alone.out, /Nothing was written/);
+  // Turning it back on leads on to task auto-merge, the next step, shown in the same output.
+  const turned = await answerBank(ctx, '1A');
+  assert.match(turned.out, /^Done: yes\. It turns on when the setup pull request merges in step 4\.$/m);
+  assert.match(turned.out, /^\*\*Step 3 of 7: Task auto-merge with merge train\*\*$/m);
 });
 
 test('merge trains come with task auto-merge on; turning it off keeps the stored train value', async t => {
@@ -305,10 +311,10 @@ test('turning governance on carries the switch in the same enable proposal, for 
     let open = [];
     const proposal = { repository: SLUG, number: 4, head: 'e'.repeat(40), url: `https://github.com/${SLUG}/pull/4`, state: 'open', answer: 'yes' };
     const proposalTransport = { list: () => open, publish: (repository, prepared, files) => { published.push({ prepared, files }); open = [proposal]; return proposal; }, read: () => proposal };
-    const result = await run(ctx, ['setup'], { interactive: true, answers: ['all recommended'], proposalTransport });
+    const result = await run(ctx, ['setup'], { interactive: true, answers: ['1A', '3A'], proposalTransport });
     assert.equal(result.code, 0, result.out + result.err);
-    assert.equal(result.asked.length, 1, 'the owner\'s own terminal reads one reply');
-    assert.doesNotMatch(result.out, /Question: Keep records/, 'the prepared programme file names the store, so it is not asked');
+    assert.equal(result.asked.length, 2, 'the owner\'s own terminal reads one reply per step: governance, then task auto-merge');
+    assert.doesNotMatch(result.out, /Step 2 of 7/, 'the prepared programme file names the store, so step 2 is not asked');
     assert.equal(published.length, 1, `version ${version}`);
     const text = published[0].files['.github/toolkit-programme.json'];
     assert.deepEqual(JSON.parse(text).task_prs, { auto_merge: 'after-gates', merge_train: 'on' }, `version ${version}`);
@@ -352,10 +358,13 @@ test('the summary turns governance off without the terminal, and a chat answer n
   startOwnerSession(ctx);
   const disabled = await run(ctx, ['setup']);
   assert.equal(disabled.code, 0);
-  assert.match(disabled.out, /^   - \*\*A\. Keep it off \(my pick\):\*\* Nothing changes\.$/m);
+  assert.match(disabled.out, /^Turn it back on\? A\. Yes, B\. No\.$/m);
+  const kept = await answerBank(ctx, '1B');
+  assert.equal(kept.code, 0, kept.err);
+  assert.match(kept.out, /^Kept off\. Nothing changed\.$/m);
   const unanswered = await run(ctx, ['setup'], { interactive: true, answers: ['maybe'] });
   assert.equal(unanswered.code, 1);
-  assert.match(unanswered.out, /This part of the answer was not read: "maybe"\. Nothing was written\./);
+  assert.match(unanswered.out, /"maybe" is not one of this step's answers\. Step 1 takes A \(Yes\), B \(No\)\. Nothing was written\./);
 });
 
 // 1460 G2 L2: turning governance back on from off gave no App line at all, while a first turn-on does.
@@ -367,10 +376,10 @@ test('turning governance back on from off says the two commands come after the m
   const proposal = { repository: SLUG, number: 6, head: 'e'.repeat(40), url: `https://github.com/${SLUG}/pull/6`, state: 'open', answer: 'yes' };
   let open = [];
   const proposalTransport = { list: () => open, publish: () => { open = [proposal]; return proposal; }, read: () => proposal };
-  const kept = await run(ctx, ['setup'], { interactive: true, answers: ['1A'], proposalTransport });
+  const kept = await run(ctx, ['setup'], { interactive: true, answers: ['1B'], proposalTransport });
   assert.equal(kept.code, 0, kept.err);
-  assert.match(kept.out, /^Nothing changed: governance stays off\.$/m);
-  const on = await run(ctx, ['setup'], { interactive: true, answers: ['1B'], proposalTransport });
+  assert.match(kept.out, /^Kept off\. Nothing changed\.$/m);
+  const on = await run(ctx, ['setup'], { interactive: true, answers: ['1A', '3A'], proposalTransport });
   assert.equal(on.code, 0, on.err + on.out);
   assert.match(on.out, /^Next: once its checks pass, approve merging https:\/\/github\.com\/toolkit-test-fixture\/switch\/pull\/6 when Toolkit asks\. Toolkit then finishes the setup and gives you two commands to run\.$/m);
 });

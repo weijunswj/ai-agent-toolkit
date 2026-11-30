@@ -865,7 +865,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "There are no handover packets.",
-      "rule_sha": "6f4ae192faae",
+      "rule_sha": "b2acb4e90ff8",
       "instruction_only": {
         "basis": "judgement",
         "why": "Keeping work recoverable (pushed branches, current pull requests, posted decisions) is a habit checked by reading; the programme handover command records it but cannot judge it."
@@ -874,7 +874,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "A gate works in the primary checkout unless it needs its own worktree",
-      "rule_sha": "924a92031cbd",
+      "rule_sha": "3ffb71fa724e",
       "instruction_only": {
         "basis": "judgement",
         "why": "Whether a gate needs its own worktree is a per-gate call; removal after merge is covered by the scratch rule's row."
@@ -1080,7 +1080,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "A hook change follows",
-      "rule_sha": "95c279673964",
+      "rule_sha": "21aff6248095",
       "covers": "CI runs the hook pack on Linux and Windows on the exact head, and its expectation check needs a Pack changes reason for each removed, lowered or changed row; the revert proof is the builder's and the real-host smoke the controller's.",
       "enforced_by": [
         {
@@ -1115,7 +1115,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**Route proof:**",
-      "rule_sha": "7155b7971076",
+      "rule_sha": "42541c64db18",
       "covers": "The gate route check reads the host's launch record and refuses a gate session whose model or effort is inherited, missing or off its pin, and refuses a verdict or builder body with the wrong Route stamp.",
       "enforced_by": [
         {
@@ -1137,7 +1137,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "`task_prs.auto_merge` is the only switch",
-      "rule_sha": "ac313e6dd284",
+      "rule_sha": "141ee758d08d",
       "covers": "The merge hold reads task auto-merge only from a fresh, enabled, merged binding, and honours no label or per-app answer the binding does not hold.",
       "enforced_by": [
         {
@@ -1168,7 +1168,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "That check exits 1 for bindings and their schemas/readers",
-      "rule_sha": "9fb77fe4f547",
+      "rule_sha": "a85c39b0613c",
       "covers": "The auto-merge eligibility check exits 1 for every listed path family and for a major bump, so those wait for the owner's merge OK (the merge card, or a typed merge where there is none); the merge hold lifts only CI workflow copies a refresh's copy proof shows are Toolkit main's own render, so an unproved refresh still waits.",
       "enforced_by": [
         {
