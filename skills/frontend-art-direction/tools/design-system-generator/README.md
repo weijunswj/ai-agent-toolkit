@@ -82,4 +82,6 @@ The bundled CSV data is a safe subset adapted from `nextlevelbuilder/ui-ux-pro-m
 
 Upstream marks style and stack rows `active`, `supplemental` or `deprecated` in a `Status` column. Only active rows rank, so a retired or supplemental style never leads a recommendation. A stack query that names a legacy or deprecated generation, such as `legacy slots` for Svelte, also searches that stack's deprecated rows. Each recommended style carries upstream's `rtl_level` (`full`, `partial` or `caveats`) for right-to-left interfaces.
 
+A colour search for one exact `#rrggbb` code returns the palettes that use it in any colour column, in file order, with `match` set to `exact-color` (or `no-exact-color` when none does); any hex code in a query points auto-detection at colours.
+
 See [third-party notes](LICENSE-THIRD-PARTY-NOTES.md) for attribution.
