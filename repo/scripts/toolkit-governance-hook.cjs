@@ -223,7 +223,7 @@ function respondSteady(event, input, options) {
       noteRulesGiven(input, governance, gate, options);
       text = [governance, slow && slow.markShown() ? slow.text : null].filter(Boolean).join('\n\n');
     }
-    return text ?{ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text } } : {};
+    return text ? { hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text } } : {};
   } catch (error) {
     // A failed governance check outside a repository may still allow a merge there. Consume its
     // approval only if that failure path actually allows the call.
