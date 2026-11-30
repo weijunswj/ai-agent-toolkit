@@ -71,7 +71,9 @@ function ownerStepsOf(value) {
     if (!(entry.pr === null || positive(entry.pr)) || !(entry.at_head === null || (typeof entry.at_head === 'string' && /^[0-9a-f]{40}$/.test(entry.at_head)))) return null;
     const version = typeof entry.needs === 'string' && (entry.needs === 'unknown' || SEMVER_TEXT.test(entry.needs));
     if (!(entry.needs === null || (entry.kind === 'uat' && version))) return null;
-    out.push({ issue: entry.issue, kind: entry.kind, pr: entry.pr, at_head: entry.at_head, needs: entry.needs });
+    // A held merge: `merge: true` on a decision only. An older reader drops it and shows a plain decision.
+    if (entry.merge !== undefined && !(entry.merge === true && entry.kind === 'decision')) return null;
+    out.push({ issue: entry.issue, kind: entry.kind, ...(entry.merge ? { merge: true } : {}), pr: entry.pr, at_head: entry.at_head, needs: entry.needs });
   }
   return out;
 }

@@ -4542,6 +4542,205 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-owner-merge-ok-line",
+      "source": "turn-end owed check: a merge held for the owner's OK is its own owner step, reminded as a merge OK owed at once and never folded into a test owed on the same task",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "state",
+      "steps": [
+        {
+          "event": "Stop",
+          "payload": {
+            "stop_hook_active": false
+          },
+          "expect": {
+            "decision": "deny",
+            "reason": "toolkit-owed-check-hook"
+          }
+        }
+      ],
+      "note": "The held merge shows at once while the test on the same task needs a Toolkit version not installed.",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_owner_steps": [
+          {
+            "issue": 7,
+            "kind": "decision",
+            "merge": true,
+            "pr": 1613
+          },
+          {
+            "issue": 7,
+            "kind": "uat",
+            "pr": 1612,
+            "needs": "999.0.0"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow",
+        "context_contains": [
+          "Waiting on you: merge OK owed on #7 (PR #1613)."
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-daily-stop-after-a-day",
+      "source": "turn-end owed check: an owner step still unanswered stops the controller's turn again a day after the last stop, in the same chat",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "state",
+      "steps": [
+        {
+          "event": "Stop",
+          "payload": {
+            "stop_hook_active": false
+          },
+          "expect": {
+            "decision": "deny",
+            "reason": "toolkit-owed-check-hook"
+          }
+        }
+      ],
+      "note": "The first stop lists the decision; 25 hours later the same unanswered decision stops the turn again.",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_owner_steps": [
+          {
+            "issue": 7,
+            "kind": "decision",
+            "pr": 1613
+          }
+        ],
+        "owed_check_aged_hours": 25
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-daily-stop-not-before-a-day",
+      "source": "turn-end owed check: within a day of the last stop an unanswered owner step does not stop the turn again; the owner still sees its line",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "state",
+      "steps": [
+        {
+          "event": "Stop",
+          "payload": {
+            "stop_hook_active": false
+          },
+          "expect": {
+            "decision": "deny",
+            "reason": "toolkit-owed-check-hook"
+          }
+        }
+      ],
+      "note": "The control for the daily stop: 23 hours after the first stop the turn ends with the owner line, no stop.",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_owner_steps": [
+          {
+            "issue": 7,
+            "kind": "decision",
+            "pr": 1613
+          }
+        ],
+        "owed_check_aged_hours": 23
+      },
+      "expect": {
+        "decision": "allow",
+        "context_contains": [
+          "Waiting on you: a decision on #7 (PR #1613)."
+        ]
+      },
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-owner-test-not-installed-silent",
       "source": "turn-end owed check: a step waiting on the owner that can run now stops the controller once, then shows the owner one line at every turn end until the controller records it",
       "hosts": [
