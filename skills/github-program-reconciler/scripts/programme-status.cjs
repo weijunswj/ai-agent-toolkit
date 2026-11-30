@@ -114,7 +114,7 @@ class TaskStatusReader {
 
   graphPages(batch) {
     const [owner, name] = this.binding.repository.split('/');
-    const fields = batch.map(issue => `t${issue}: issue(number:${issue}) { title body comments(last:${PAGE_COMMENTS}) { pageInfo { hasPreviousPage } nodes { databaseId body createdAt url author { login __typename } } } }`).join('\n');
+    const fields = batch.map(issue => `t${issue}: issue(number:${issue}) { title body comments(last:${PAGE_COMMENTS}) { pageInfo { hasPreviousPage } nodes { databaseId body createdAt url authorAssociation author { login __typename } } } }`).join('\n');
     const response = this.reader.transport.request('POST', 'graphql', { query: `query taskStatusPages($owner:String!,$name:String!){repository(owner:$owner,name:$name){${fields}}}`, variables: { owner, name } });
     const repository = response.json?.data?.repository;
     if (response.status !== 200 || !repository) return null;
@@ -122,7 +122,7 @@ class TaskStatusReader {
       const node = repository[`t${issue}`];
       if (!node) return [issue, null];
       if (node.comments.pageInfo.hasPreviousPage) return [issue, { title: node.title, body: node.body || '', comments: this.reader.comments(issue) }];
-      const comments = node.comments.nodes.map(comment => ({ id: comment.databaseId, body: comment.body, created_at: comment.createdAt, html_url: comment.url,
+      const comments = node.comments.nodes.map(comment => ({ id: comment.databaseId, body: comment.body, created_at: comment.createdAt, html_url: comment.url, author_association: comment.authorAssociation,
         user: { login: comment.author?.login || null, type: comment.author?.__typename === 'Bot' ? 'Bot' : 'User' } }));
       return [issue, { title: node.title, body: node.body || '', comments }];
     }));
@@ -136,7 +136,7 @@ class TaskStatusReader {
   // The parent's trace entries, read once per run and only when a task has no owner record of its own.
   parentTrace() {
     const { binding } = this;
-    if (!this.parentEntries) this.parentEntries = this.history.entriesFromComments(binding.parent_issue, this.reader.comments(binding.parent_issue), { repo: binding.repository, prefix: binding.record_prefix }).entries;
+    if (!this.parentEntries) this.parentEntries = this.history.entriesFromComments(binding.parent_issue, this.history.writerComments(this.reader.comments(binding.parent_issue)), { repo: binding.repository, prefix: binding.record_prefix }).entries;
     return this.parentEntries;
   }
 
@@ -144,7 +144,7 @@ class TaskStatusReader {
     const { state, binding } = this;
     const outcome = parentDoc.outcomes.find(entry => entry.issue === issue) || null;
     const comments = page?.comments || [];
-    const own = this.history.entriesFromComments(issue, comments, { repo: binding.repository, prefix: binding.record_prefix }).entries;
+    const own = this.history.entriesFromComments(issue, this.history.writerComments(comments), { repo: binding.repository, prefix: binding.record_prefix }).entries;
     const record = latestOwnerRecord(own) || (issue === binding.parent_issue ? null : latestOwnerRecord(this.parentTrace().filter(entry => entry.mentions.includes(issue))));
     const latest = latestComment(comments, this.isBot);
     return {

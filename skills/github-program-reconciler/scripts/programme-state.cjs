@@ -5135,7 +5135,7 @@ class ProgrammeGraphReader {
       for (const comment of response.json) {
         const changed = comment.updated_at || comment.created_at;
         if (Number.isFinite(Date.parse(changed)) && (!newest || Date.parse(changed) > Date.parse(newest))) newest = changed;
-        all.push({ id: comment.id, user: comment.user, body: comment.body || '', created_at: comment.created_at });
+        all.push({ id: comment.id, user: comment.user, author_association: comment.author_association, body: comment.body || '', created_at: comment.created_at });
       }
       if (response.json.length < 100) return { comments: all, newest };
     }
