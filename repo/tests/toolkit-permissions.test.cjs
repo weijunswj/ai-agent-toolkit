@@ -53,9 +53,9 @@ const governedFs = (binding = ENABLED) => ({
   readFileSync: (file, ...rest) => (slashed(file).endsWith('/work/repo/.github/toolkit-programme.json') ? JSON.stringify(binding) : fs.readFileSync(file, ...rest)),
 });
 
-test('both blocks print from the table, parse as JSON and print the same bytes twice', t => {
+test('--details prints both blocks from the table, parse as JSON and print the same bytes twice', t => {
   const deps = { ...computer(t), fs: governedFs(), run: fakeGit() };
-  const print = () => { const out = []; const code = permissions.main([], { ...deps, stdout: text => out.push(text) }); return [code, out.join('')]; };
+  const print = () => { const out = []; const code = permissions.main(['--details'], { ...deps, stdout: text => out.push(text) }); return [code, out.join('')]; };
   const [code, text] = print();
   assert.equal(code, 0);
   assert.deepEqual(print(), [code, text]);
@@ -171,10 +171,10 @@ test('the command cannot write: no write call in its source, and none attempted 
 
 // The owner's one command is the first thing after the opening line and the last line again, and
 // each guard text is said once for all the lines it covers, not once per line.
-test('the one --apply command comes first and last, and each guard is said once', t => {
+test('--details: the one --apply command comes first and last, and each guard is said once', t => {
   const deps = { ...computer(t), fs: governedFs(), run: fakeGit() };
   const out = [];
-  assert.equal(permissions.main([], { ...deps, stdout: text => out.push(text) }), 0);
+  assert.equal(permissions.main(['--details'], { ...deps, stdout: text => out.push(text) }), 0);
   const lines = out.join('').trimEnd().split('\n');
   const command = `node "${TK}/repo/scripts/toolkit-permissions.cjs" --apply --repo-root "/work/repo"`;
   assert.equal(lines.indexOf(`    ${command}`), 2, 'the command opens the print');
@@ -289,7 +289,7 @@ test('script lines allow only what their guard text says; approval-bearing flags
   ];
   for (const tool of ['Bash', 'PowerShell']) for (const [command, expected] of rows) assert.equal(verdict(blocks, tool, command), expected, `${tool}: ${command}`);
   const programmeFlags = [...source('skills/github-program-reconciler/scripts/programme.cjs').matchAll(/'(--[a-z-]+)'/g)].map(match => match[1]);
-  assert.deepEqual([...new Set(programmeFlags)].sort(), ['--apply', '--assignment', '--at-head', '--before', '--body-file', '--budget-ms', '--catalogue', '--child', '--closed', '--consume', '--controller', '--deadline-ms', '--dry-run', '--due', '--edits', '--effort', '--file', '--finding', '--force-another', '--full', '--host', '--host-session', '--include-private', '--issue', '--json', '--lane', '--max', '--message-file', '--model', '--next', '--open', '--order', '--out', '--owner-stop', '--parent', '--parent-file', '--patch', '--plan-digest', '--pr', '--prefix', '--queue', '--reason', '--record', '--refresh', '--remove', '--replace', '--repo', '--repo-root', '--role', '--route-read-back', '--scheduled', '--session', '--session-copy', '--setup', '--show-toplevel', '--supersede', '--surface', '--takeover', '--title', '--turn-end', '--under', '--verdict']);
+  assert.deepEqual([...new Set(programmeFlags)].sort(), ['--apply', '--assignment', '--at-head', '--before', '--body-file', '--budget-ms', '--catalogue', '--child', '--closed', '--consume', '--controller', '--deadline-ms', '--dry-run', '--due', '--edits', '--effort', '--file', '--finding', '--force-another', '--full', '--host', '--host-session', '--include-private', '--issue', '--json', '--lane', '--max', '--message-file', '--model', '--next', '--open', '--order', '--out', '--owner-stop', '--parent', '--parent-file', '--patch', '--plan-digest', '--pr', '--prefix', '--queue', '--reason', '--rebuild', '--record', '--refresh', '--remove', '--replace', '--repo', '--repo-root', '--role', '--route-read-back', '--scheduled', '--session', '--session-copy', '--setup', '--show-toplevel', '--supersede', '--surface', '--takeover', '--title', '--turn-end', '--under', '--verdict']);
   // The refresh line's guard says what its time flags may change, and the script clamps them to that.
   const refreshGuard = permissions.ROWS.find(row => row.id === 'programme-refresh').guard;
   assert.match(refreshGuard, /--scheduled and --budget-ms set only how long one refresh pass may run, 10 to 50 minutes/);
