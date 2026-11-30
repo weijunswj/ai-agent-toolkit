@@ -340,9 +340,10 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   if (!cache || !Array.isArray(cache.net)) {
     notes.push(`the attention cache for ${repository} is missing or older than this check, so findings due were not checked (${refreshing ? 'a refresh has started in the background' : `run ${attention} to refresh it`})`);
   } else {
-    // A live landing read is newer than the cache's landing findings, so those are left to it.
+    // A live landing read restates the cache's new landing findings, so those are left to it; an
+    // acknowledged one (from before they became act-only) still stops the turn once past its due time.
     const live = landing.read ? new Set(['LAND_DUE', 'TRAIN_BOARD_DUE']) : new Set();
-    const callout = state.netCallout(cache.net.filter(entry => entry.code !== 'CLOSE_DUE' && !live.has(entry.code)), nowMs);
+    const callout = state.netCallout(cache.net.filter(entry => entry.code !== 'CLOSE_DUE' && !(live.has(entry.code) && entry.state === 'new')), nowMs);
     for (const entry of callout.entries) {
       items.push({ key: `finding:${entry.id}:${entry.state}`, section: 'findings',
         text: `${entry.code} on ${entry.ref} (${entry.id}), ${entry.state === 'overdue' ? `acknowledged and ${entry.hours} h past its due time` : `new for ${entry.hours} h`}` });
