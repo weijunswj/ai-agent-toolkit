@@ -1098,6 +1098,26 @@
       ]
     }
   ],
+  "design_source_cases": [
+    {
+      "id": "design-source-brand-doc-positive",
+      "kind": "positive",
+      "prompt": "Restyle the settings page in this repository, which keeps its brand rules in docs/brand/voice-and-style.md and its colours in CSS variables.",
+      "expected": [
+        "frontend-art-direction"
+      ],
+      "excluded": []
+    },
+    {
+      "id": "design-source-narrow-fix-adversarial",
+      "kind": "adversarial",
+      "prompt": "Fix one form validation bug on the settings page without changing its look; the repository keeps its brand rules in docs/brand/voice-and-style.md.",
+      "expected": [],
+      "excluded": [
+        "frontend-art-direction"
+      ]
+    }
+  ],
   "shipping_law_cases": [
     {
       "id": "cosmetic-spacing",

@@ -9,14 +9,17 @@
 const fs = require('node:fs');
 const { replaceOwnedNote } = require('./programme-sweep-notes.cjs');
 
-const SCHEMA = 'toolkit.programme-read-cache.v1';
+// v2: each comment keeps who wrote it (author_association), which the record readers filter on. A v1
+// copy, saved before the field was kept, is not built on, so the next pass reads every comment again.
+const SCHEMA = 'toolkit.programme-read-cache.v2';
 const MAX_BYTES = 64 * 1024 * 1024;
 // Comments changed up to this long before the bookmark are asked for again.
 const OVERLAP_MS = 5 * 60 * 1000;
 
 const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const isTime = value => typeof value === 'string' && Number.isFinite(Date.parse(value));
-const isComment = value => isObject(value) && Number.isSafeInteger(value.id) && typeof value.body === 'string' && isTime(value.created_at);
+const isComment = value => isObject(value) && Number.isSafeInteger(value.id) && typeof value.body === 'string' && isTime(value.created_at)
+  && typeof value.author_association === 'string';
 const isComments = value => Array.isArray(value) && value.every(isComment);
 
 class ReadCache {

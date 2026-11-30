@@ -14,13 +14,13 @@ The skill is instruction-first. It also includes a local-only design-system gene
 4. Reviews finished UI for visual polish, accessibility, responsiveness, performance, privacy, security, and safety.
 5. Keeps risky surfaces such as auth, forms, dashboards, file uploads, analytics, AI controls, and automation controls under stricter review.
 6. Uses bundled local CSV data to generate design-system recommendations for design creation or revision when helpful.
-7. Reads existing `DESIGN.md` / `design.md` files before frontend visual changes and may propose a durable design contract when drift is likely.
+7. Reads a repository's existing design sources (written specs, code tokens, component libraries, and any `DESIGN.md` / `design.md`) before frontend visual changes, names them in the report, and offers a `DESIGN.md` only when none exists.
 
-## DESIGN.md compatibility
+## Existing design sources and DESIGN.md
 
-If a target app has `DESIGN.md` or `design.md`, agents should read it before changing frontend visuals. Use it alongside [references/design-md-contract.md](references/design-md-contract.md), the normal design-system workflow, local app tokens, CSS/theme files, component code, and the local generator when useful.
+Before frontend visual changes, agents make one bounded pass for the repository's existing design sources with [references/existing-design-sources.md](references/existing-design-sources.md), follow its precedence, report code-versus-doc conflicts instead of silently fixing them, and name the sources in a `Design sources used:` line. A `DESIGN.md` or `design.md` is read as one of those sources, with [references/design-md-contract.md](references/design-md-contract.md).
 
-If no design contract exists and repeated UI changes are likely to drift, agents may propose or create a `DESIGN.md` only when it is useful and within the user's requested scope. Existing app tokens, CSS variables, theme files, component libraries, and brand docs remain source of truth unless the user explicitly asks to convert or reconcile them.
+Agents never propose a new `DESIGN.md` when any design source exists. When none exists, they may offer one once, at the end of material design work, and write it only after the user says yes.
 
 This compatibility path is documentation-only by default. Do not run `npx @google/design.md`, install `@google/design.md`, add package scripts, fetch remote assets, call external validators, or use upstream executable tooling unless the user explicitly approves that exact action and the target repo policy allows it.
 
@@ -93,5 +93,5 @@ See [INSTALL.md](INSTALL.md) for platform-specific paths.
 | Analytics and tracking | Prefer privacy-preserving defaults and explicit consent. |
 | Dark patterns | Ban fake urgency, deceptive opt-ins, hidden fees, and confusing unsubscribe flows. |
 | n8n and automation UI | Treat workflow triggers, credentials, executions, and destructive actions as high-risk controls. |
-| DESIGN.md | Read existing design contracts before visual changes; propose one only when useful; never overwrite one or run upstream tooling without explicit approval. |
+| Design sources | Read the repository's existing design sources before visual changes; offer a `DESIGN.md` only when none exists, and write it only on the user's yes; never overwrite one or run upstream tooling without explicit approval. |
 | Local generator | May be used proactively for design creation or revision only from the trusted installed skill path; require explicit approval for unverified paths or writes and keep any writes inside the documented output folder. |
