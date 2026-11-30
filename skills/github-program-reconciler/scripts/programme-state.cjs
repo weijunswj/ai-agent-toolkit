@@ -4910,7 +4910,7 @@ class ProgrammeGraphReader {
     if (!batches.length) batches.push([]);
     for (const batch of batches) {
       const selection = batch.map(number => `p${number}: pullRequest(number:${number}) { number isDraft headRefOid headRefName baseRefName files(first:100) { pageInfo { hasNextPage } nodes { path } } comments(last:20) { nodes { body authorAssociation createdAt updatedAt } } commits(last:1) { nodes { commit { oid ${rollup(`isRequired(pullRequestNumber:${number})`)} } } } }`).join('\n');
-      const response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){defaultBranchRef{name target{... on Commit{oid committedDate ${rollup('')}}}} toolkitMarker: object(expression:"HEAD:repo/contracts/agent-rules/global-rules.md") { oid } ${selection}}}`, variables: { owner, name } });
+      const response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){defaultBranchRef{name target{... on Commit{oid committedDate ${rollup('')}}}} toolkitMarker: object(expression:"HEAD:repo/contracts/agent-rules/global-rules.md") { oid } riskTiers: object(expression:"HEAD:.github/toolkit-risk-tiers.json") { ... on Blob { text } } ${selection}}}`, variables: { owner, name } });
       if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
       const repo = response.json?.data?.repository;
       if (response.status !== 200 || response.json?.errors?.length || !repo) throw new ProgrammeError('BOARDING_UNREAD', 'The boarding read was refused.');
@@ -4918,6 +4918,8 @@ class ProgrammeGraphReader {
       if (!isSha(target?.oid) || !isText(repo.defaultBranchRef?.name) || !Number.isFinite(Date.parse(String(target.committedDate || '')))) throw new ProgrammeError('PR_DISCOVERY_INCOMPLETE', 'The default branch head is unreadable.');
       // The Toolkit repository's own merge rules apply where its global rules source is on the default branch.
       out.toolkit = Boolean(repo.toolkitMarker?.oid);
+      // The repository's risk-tier list (toolkit-risk-tier.cjs), or null for none (the default list).
+      out.risk_tiers = typeof repo.riskTiers?.text === 'string' ? repo.riskTiers.text : null;
       out.main = { branch: repo.defaultBranchRef.name, head: target.oid, committed_at: target.committedDate, complete: !target.statusCheckRollup?.contexts?.pageInfo?.hasNextPage, contexts: (target.statusCheckRollup?.contexts?.nodes || []).map(rollupContext) };
       for (const number of batch) {
         const pr = repo[`p${number}`];
@@ -5746,22 +5748,38 @@ function boardingOf(read, open, required, now, options = {}) {
 
 // The landings ready now that wait only for the owner's merge card (landing-route.cjs waitsForOwner):
 // a ready pull request on no train, and an open train pull request whose required checks are green, each
-// { number, head, branch, reasons }. The scope is read from each one's first hundred changed files, and
-// a pull request's tier from its G2 verdict, a train's from its `Tier:` line. Null when the
-// merge-authority list cannot be loaded (a copy of the skill without Toolkit's scripts).
+// { number, head, branch, members, reasons }. The scope is read from each one's first hundred changed
+// files; a pull request's tier is the higher of its G2 verdict's and the tier the repository's risk-tier
+// list gives those files (as find reads it), a train's from its `Tier:` line; a train names its members,
+// so a task waiting on a member's task is found too. Task auto-merge is the merged binding's switch; the
+// merge train's land route reads the same switch through governance, which may also hold it off for a
+// missing setup part on that computer (then this names fewer owner waits, never more). Null only when
+// Toolkit's scripts are not beside this skill (a portable copy); any other load failure throws.
 function ownerMergeWaits(read, trainPrs, ready, required, { autoMerge = null } = {}) {
-  let eligibility;
-  try { ({ eligibility } = require('../../../repo/scripts/toolkit-auto-merge-eligible.cjs')); } catch { return null; }
+  const scripts = (name, load) => {
+    try { return load(); }
+    catch (error) { if (error.code === 'MODULE_NOT_FOUND' && String(error.message).includes(name)) return null; throw error; }
+  };
+  const eligible = scripts('toolkit-auto-merge-eligible.cjs', () => require('../../../repo/scripts/toolkit-auto-merge-eligible.cjs'));
+  const riskTier = scripts('toolkit-risk-tier.cjs', () => require('../../../repo/scripts/toolkit-risk-tier.cjs'));
+  if (!eligible || !riskTier) return null;
   const { waitsForOwner } = require('./landing-route.cjs');
-  const waits = (number, head, tier) => {
+  let tiers = riskTier.DEFAULT_CONFIG;
+  try { if (read.risk_tiers) tiers = riskTier.parseConfig(read.risk_tiers, '.github/toolkit-risk-tiers.json'); } catch { tiers = null; }
+  const ORDER = ['LIGHT', 'NORMAL', 'RISKY'];
+  // An unreadable risk-tier list reads every file as RISKY, so the owner's card is never skipped.
+  const fileTier = files => (tiers ? riskTier.classify(files.map(path => ({ path })), tiers).tier : 'RISKY');
+  const waits = (number, head, tier, members = []) => {
     const pr = read.pulls.get(number);
-    const reasons = waitsForOwner({ autoMerge, scopeReasons: eligibility({ files: pr?.files || [], toolkit: read.toolkit === true }).reasons, risky: tier === 'RISKY' ? [`#${number}`] : [] });
-    return reasons.length ? { number, head, branch: pr?.branch || null, reasons } : null;
+    const files = pr?.files || [];
+    const higher = [tier, fileTier(files)].sort((a, b) => ORDER.indexOf(b) - ORDER.indexOf(a))[0];
+    const reasons = waitsForOwner({ autoMerge, scopeReasons: eligible.eligibility({ files, toolkit: read.toolkit === true }).reasons, risky: higher === 'RISKY' ? [`#${number}`] : [] });
+    return reasons.length ? { number, head, branch: pr?.branch || null, members, reasons } : null;
   };
   const trains = trainPrs.filter(train => {
     const pr = read.pulls.get(train.number);
     return pr && !pr.draft && evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, configured: required }).state === 'GREEN';
-  }).map(train => waits(train.number, train.head, (/^Tier: (LIGHT|NORMAL|RISKY)[ \t]*$/m.exec(String(train.body || '')) || [])[1]));
+  }).map(train => waits(train.number, train.head, (/^Tier: (LIGHT|NORMAL|RISKY)[ \t]*$/m.exec(String(train.body || '')) || [])[1] || 'NORMAL', train.train.map(row => row.pr)));
   return [...ready.map(entry => waits(entry.number, entry.head, entry.tier)), ...trains].filter(Boolean).sort((a, b) => a.number - b.number);
 }
 
@@ -6233,7 +6251,6 @@ class Reconciler {
   openPrFacts(parent, children, graph) {
     const docs = new Map([...children].map(([number, entry]) => [number, entry.doc]));
     return readOpenPrFacts({ reader: this.reader, binding: this.binding, parent, docs, open: graph.openComplete ? graph.openListed : [], now: this.now() });
-
   }
 
   // The PR lists and every task's links, for the queued pass's discovery. The per-task reads of the
@@ -6726,7 +6743,8 @@ class Reconciler {
     try { lanes = this.lanes ? this.lanes() : null; }
     catch (error) { if (error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error; }
     if (!Number.isInteger(lanes)) { this.mergeWaitHolds = held(); return; }
-    const byPr = new Map(waits.map(entry => [entry.number, entry]));
+    // A train's members map to the train's wait, so a task waiting on a member's task is found too.
+    const byPr = new Map(waits.flatMap(entry => [[entry.number, entry], ...entry.members.map(member => [member, entry])]));
     const live = outcome => LIVE_GATE_STATES.includes(docs.get(outcome.issue)?.gate?.state);
     const open = outcome => observed.issues.get(outcome.issue)?.state !== 'closed' && !['COMPLETED', 'RETIRED'].includes(statusText(outcome, docs.get(outcome.issue)));
     const waitOf = number => byPr.get(docs.get(number)?.pr?.number) || null;
@@ -6737,10 +6755,22 @@ class Reconciler {
       const task = deps.find(number => waitOf(number));
       if (!task) continue;
       const wait = waitOf(task);
+      const own = docs.get(task)?.pr?.number;
       named.add(outcome.issue);
-      findings.push({ code: 'MERGE_WAIT_IDLE', issue: outcome.issue, detail: `waits on #${task}, whose PR #${wait.number} is ready and waits only for the owner's merge card (${wait.reasons[0]}), and has no live gate: start its gate now, stacked on ${wait.branch ? `branch ${wait.branch}` : `#${wait.number}'s branch`} (its PR targets that branch and is retargeted to main once #${wait.number} lands)` });
+      findings.push({ code: 'MERGE_WAIT_IDLE', issue: outcome.issue, detail: `waits on #${task}, whose PR #${own !== wait.number ? `${own} rides train #${wait.number}, which` : wait.number} is ready and waits only for the owner's merge card (${wait.reasons[0]}), and has no live gate: start its gate now, stacked on ${wait.branch ? `branch ${wait.branch}` : `#${wait.number}'s branch`} (its PR targets that branch and is retargeted to main once #${wait.number} lands)` });
     }
-    const gates = parent.outcomes.filter(live).length;
+    // Lanes in use (INT-TK421-1405: gate sessions and reviewers count): each task's recorded gate sessions
+    // still at work (no close recorded, not due to close), so a builder and its reviewer on one task are
+    // two; a live gate with no session recorded counts one. A codex-exec run counts only while it is the
+    // live assignment (it records no close).
+    const lanesOf = doc => {
+      if (!doc) return 0;
+      const due = new Set(closeDueOf(doc).map(item => item.entry.assignment));
+      const working = (Array.isArray(doc.private?.gate_sessions) ? doc.private.gate_sessions : []).filter(entry => !entry.closed_at && !due.has(entry.assignment)
+        && (entry.host !== 'codex-exec' || doc.gate?.assignment?.id === entry.assignment)).length;
+      return Math.max(working, LIVE_GATE_STATES.includes(doc.gate?.state) ? 1 : 0);
+    };
+    const gates = parent.outcomes.reduce((sum, outcome) => sum + lanesOf(docs.get(outcome.issue)), 0);
     if (gates >= lanes) return;
     const status = number => { const dep = parent.outcomes.find(outcome => outcome.issue === number); return dep ? statusText(dep, docs.get(number)) : null; };
     const blocked = outcome => (docs.get(outcome.issue)?.blockers || []).length > 0
@@ -6749,7 +6779,7 @@ class Reconciler {
     const next = queueOrder(queuedOutcomes(parent, docs)).rows.find(outcome => !named.has(outcome.issue) && open(outcome) && !live(outcome) && !blocked(outcome));
     if (!next) return;
     const prs = waits.map(entry => `#${entry.number}`).join(', ');
-    findings.push({ code: 'MERGE_WAIT_IDLE', issue: next.issue, detail: `${lanes - gates} of ${lanes} lanes free (${gates} live gate${gates === 1 ? '' : 's'}) while ${prs} wait${waits.length === 1 ? 's' : ''} only for the owner's merge card: start #${next.issue}, the next unblocked queued task, in a free lane; a pending owner merge holds nothing` });
+    findings.push({ code: 'MERGE_WAIT_IDLE', issue: next.issue, detail: `${lanes - gates} of ${lanes} lanes free (${gates} live gate session${gates === 1 ? '' : 's'}) while ${prs} wait${waits.length === 1 ? 's' : ''} only for the owner's merge card: start #${next.issue}, the next unblocked queued task, in a free lane; a pending owner merge holds nothing` });
   }
 
   // CLOSE_DUE, one per finished gate assignment whose host session is still open (closeDueOf), on
