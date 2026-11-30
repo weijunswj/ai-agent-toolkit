@@ -1583,6 +1583,83 @@ test('G0 acceptance cannot stand in for the current G1 gate acceptance on a merg
   assert.equal(github.issues.get(8).state, 'open');
 });
 
+// The setup create (init-parent --apply --setup) held by the reserved name, and the controller create (P1 to P3, P9, C2).
+const SETUP_OUTCOMES = [{ issue: 423, class: 'COMMITTED', parent: 421, order: 1 }];
+const SETUP_FENCE = { epoch: 1, holder_prefix: 'INT-TK421-', holder_session: 'toolkit-setup' };
+const setupParentFixture = () => setup({ initialiseParent: false, outcomes: SETUP_OUTCOMES, issues: gh => gh.addIssue(423, { body: 'Task' }) });
+
+test('P1 to P3 and P9: the setup create writes once, refuses an existing, launched or cloud run, and the controller create is unchanged', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'programme-setup-'));
+  try {
+    const catalogue = path.join(dir, 'catalogue.json');
+    fs.writeFileSync(catalogue, JSON.stringify({ outcomes: SETUP_OUTCOMES }));
+    const setupArgs = ['init-parent', '--catalogue', catalogue, '--apply', '--setup', '--json'];
+    const depsFor = (github, binding, output, extra = {}) => ({ transport: github, binding, originUrl: 'https://github.com/acme/app.git', repoRoot: __dirname,
+      toolkitVersion: '3.9.1', environment: {}, stdout: { write: text => output.push(text) }, ...extra });
+
+    // P1: no parent state, so the setup writes epoch 1 held by toolkit-setup, and reads it back.
+    const first = setupParentFixture();
+    const firstOutput = [];
+    assert.equal(cli.main(setupArgs, depsFor(first.github, first.binding, firstOutput)), 0);
+    const written = JSON.parse(firstOutput.join(''));
+    assert.deepEqual([written.outcome, written.epoch, written.acting], ['WRITTEN', 1, { prefix: 'INT-TK421-', session: 'toolkit-setup' }]);
+    assert.deepEqual(first.store.read('parent', 421).doc.fence, SETUP_FENCE);
+    assert.equal(first.github.commits, 1, 'one write, read back');
+
+    // P2: the document exists, so setup refuses and writes nothing.
+    const before = first.store.read('parent', 421).doc;
+    const commits = first.github.commits;
+    assert.throws(() => cli.main(setupArgs, depsFor(first.github, first.binding, [])), { code: 'STATE_EXISTS' });
+    assert.equal(first.github.commits, commits, 'P2: nothing written');
+    assert.deepEqual(first.store.read('parent', 421).doc, before);
+
+    // P3: a Toolkit-launched executor, and the cloud sweep, write nothing.
+    for (const [environment, code] of [[{ TOOLKIT_GATE_ROLE: 'G1' }, 'USAGE'], [{ GITHUB_ACTIONS: 'true', TOOLKIT_PROGRAMME_CLOUD_SWEEP: '1' }, 'ROLE_REFUSED']]) {
+      const run = setupParentFixture();
+      assert.throws(() => cli.main(setupArgs, depsFor(run.github, run.binding, [], { environment })), { code }, JSON.stringify(environment));
+      assert.equal(run.github.commits, 0, 'P3: nothing written');
+      assert.equal(run.store.read('parent', 421).doc, null, 'P3: no document');
+    }
+
+    // Setup takes no controller or session, and only goes with --apply.
+    const refused = setupParentFixture();
+    assert.throws(() => cli.main([...setupArgs, '--controller', '--session', 'ctrl'], depsFor(refused.github, refused.binding, [])), { code: 'USAGE' });
+    assert.throws(() => cli.main(['init-parent', '--catalogue', catalogue, '--setup'], depsFor(refused.github, refused.binding, [])), { code: 'USAGE' });
+
+    // P9: the controller's own create is unchanged: held by the writer that ran it.
+    const controllerRun = setupParentFixture();
+    const controllerOutput = [];
+    cli.main(['init-parent', '--catalogue', catalogue, '--apply', '--controller', '--session', 'ctrl', '--json'], depsFor(controllerRun.github, controllerRun.binding, controllerOutput));
+    assert.deepEqual(controllerRun.store.read('parent', 421).doc.fence, { epoch: 1, holder_prefix: 'INT-TK421-', holder_session: 'ctrl' });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('C2 two setup creates race on a missing parent: one document at epoch 1, and the other fails as STATE_CONFLICT', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'programme-setup-race-'));
+  try {
+    const catalogue = path.join(dir, 'catalogue.json');
+    fs.writeFileSync(catalogue, JSON.stringify({ outcomes: SETUP_OUTCOMES }));
+    const { github, store, binding } = setupParentFixture();
+    const run = output => cli.main(['init-parent', '--catalogue', catalogue, '--apply', '--setup', '--json'],
+      { transport: github, binding, originUrl: 'https://github.com/acme/app.git', repoRoot: __dirname, toolkitVersion: '3.9.1', environment: {}, stdout: { write: text => output.push(text) } });
+    // The other setup's create lands between this one's read and its write.
+    let raced = false;
+    const rival = [];
+    github.intercept(call => {
+      if (!raced && call.method === 'PUT' && call.path.endsWith('/parent-421.json')) { raced = true; run(rival); }
+      return undefined;
+    });
+    assert.throws(() => run([]), { code: 'STATE_CONFLICT' });
+    assert.equal(JSON.parse(rival.join('')).outcome, 'WRITTEN', 'the first create landed');
+    assert.deepEqual(store.read('parent', 421).doc.fence, SETUP_FENCE, 'one document, at epoch 1, held by toolkit-setup');
+    assert.equal(github.calls.filter(call => call.method === 'PUT' && call.path.endsWith('/parent-421.json')).length, 2, 'two creates were sent, one written');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('the CLI bootstraps with the controller, which records gates and acceptance; executors only dry-run', () => {
   const ctrl = { session: 'ctrl', prefix: writer.prefix };
   const outcomes = [{ issue: 8, class: 'COMMITTED', parent: 7, order: 0 }];
