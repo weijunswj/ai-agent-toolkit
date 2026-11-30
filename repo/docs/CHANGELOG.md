@@ -1,5 +1,25 @@
 # Toolkit Changelog
 
+## 3.218.0
+
+### Changed
+
+- Governance setup now runs to its end: step 6 shows the one Toolkit permissions command and reads it back when you say done (or says "Not done yet"); step 7 shows the one Governance App command, reads the App back, then writes the parent's programme state once (held by setup's reserved holder until the first `controller takeover`, never a controller), starts the first sweep and reads the parent page back as drawn. Only then does setup say it is set up, with one table of every part, shown once. A CI fix that protection waits for goes first in the parent's queue. A parent a controller already holds is left as it is.
+- A missing parent state now points to `toolkit governance` to finish setup, in the sweep's warning, the hourly gate's red line, the takeover and the programme commands.
+- If the first sweep finishes without drawing the parent, or no sweep run shows up within 15 minutes, step 7 stops and links the run. The next `toolkit governance` starts a fresh sweep.
+- Setup forgets its saved answers once the parent is drawn, and when governance is turned off, so a later setup starts again at step 1.
+- A repository governed before setup wrote the parent state gets it the next time you say `toolkit governance`: setup runs steps 6 and 7 (or step 5 first, if its finish is still pending) and writes the state once. Until then, the summary shows the Parent issue row as Disabled with that step, and the readiness check counts the missing parent state as a part still to set up.
+
+## 3.217.2
+
+### Fixed
+
+- The session-start catch-up of the local default branch now moves a checkout whose only changes are untracked files the move does not touch, such as Toolkit's own `.tmp/` scratch folder, and leaves those files as they are. A tracked change still keeps the checkout where it is, and so does an untracked file in the move's way (compared ignoring case) unless it is an identical copy of a file the move adds.
+- A partial clone (or any remote marked promisor) is no longer moved, with one line saying why, so a session start never downloads files. The move also runs with submodule recursion off.
+- An ignored file at a path the incoming commit starts tracking now keeps the checkout where it is, instead of being replaced without a word, and the move runs with `--no-overwrite-ignore` so git refuses to replace one either way.
+- The catch-up's tests cover the cases that had none: a change inside a submodule, a failing `git status`, the read-back after the move, a move that drops a filter attribute, redirecting git variables and a read that did not run this start, with the hook and marker lists written out; the verb check now runs on its own.
+- The update marker's notes say a session start's catch-up of a large repository can hold the bridge's update off until the next start, and the Bridge doc lists that and the hook pack's missing catch-up row as accepted gaps.
+
 ## 3.217.1
 
 ### Changed
