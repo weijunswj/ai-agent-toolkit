@@ -1,0 +1,163 @@
+'use strict';
+
+// A task's status in one read (`programme.cjs status`), for the controller to answer the owner from:
+// per task, its board status and what it waits on, its DONE WHEN rows ticked out of all (rows moved
+// to another task counted apart), the next step, the latest owner record and the newest close-out or
+// progress comment, each with its link. It reads the stored state, each task's page and comments, and
+// the parent's comments once per run, and writes nothing: no state, no GitHub, no journal.
+// TaskStatusReader owns those reads; the line formats are pure functions below it.
+
+const MOVED = /\bmoved to #(\d+)\b/i;
+// A record is an owner record when its first line names one of these kinds (records are posted from
+// the owner's login whoever decided, so authorship proves nothing).
+const OWNER_KINDS = /\b(?:OWNER-DECISION|SCOPE-CONFIRMED)\b/;
+const GENERATED = ['programme-trace intent=', 'programme-page-archive key=', '<!-- AI-AGENT-TOOLKIT:'];
+
+// DONE WHEN rows of a task page: { ticked, total, moved }, where a moved row is one whose text says
+// `moved to #<n>`, counted apart from the rest (ticked or not). Rows are read by the same walk as the
+// graph's Progress count (programme-child-rows.cjs), so the two never disagree on the total.
+function taskProgress(rows, body) {
+  const list = rows.doneWhenChecks(body);
+  const moved = list.filter(row => MOVED.test(row.text)).length;
+  const counted = list.filter(row => !MOVED.test(row.text));
+  return { ticked: counted.filter(row => row.ticked).length, total: counted.length, moved };
+}
+
+function progressLine(progress) {
+  if (!progress) return 'Rows: page not read';
+  if (!progress.total && !progress.moved) return 'Rows: none on the page';
+  return `Rows: ${progress.ticked}/${progress.total} ticked${progress.moved ? ` (${progress.moved} moved)` : ''}`;
+}
+
+// The newest owner record in a list of trace entries (decision-history entriesFromComments), or null.
+function latestOwnerRecord(entries) {
+  return entries.filter(entry => entry.record && OWNER_KINDS.test(String(entry.text || '').split('\n').find(line => line.trim()) || ''))
+    .reduce((latest, entry) => (!latest || String(entry.created_at) >= String(latest.created_at) ? entry : latest), null);
+}
+
+// A comment's first visible line, as written but with no comment or angle bracket, cut to limit.
+function firstLine(text, limit = 200) {
+  const visible = String(text || '').replace(/<!--[\s\S]*?(?:--!?>|$)/g, '');
+  const line = visible.replace(/\r\n?/g, '\n').split('\n').map(part => part.replace(/[<>]/g, '').trim()).find(part => part && part !== '---') || '(no text)';
+  return line.length > limit ? `${line.slice(0, limit - 1)}…` : line;
+}
+
+// The newest comment a person wrote on the task that is not a generated one, or null.
+function latestComment(comments, isBot) {
+  return comments.filter(comment => !isBot(comment) && !GENERATED.some(marker => String(comment.body || '').includes(marker)))
+    .reduce((latest, comment) => (!latest || String(comment.created_at) >= String(latest.created_at) ? comment : latest), null);
+}
+
+// Task pages read per GraphQL request, and the newest comments each read takes with it. A task with
+// more comments than that has them read whole over REST, so no owner record is missed.
+const PAGE_BATCH = 20;
+const PAGE_COMMENTS = 100;
+
+class TaskStatusReader {
+  // `state` is programme-state.cjs, `store` the state store, `reader` a ProgrammeGraphReader (its
+  // transport and REST reads), `history` decision-history.cjs, `rows` programme-child-rows.cjs, `isBot`
+  // the trace audit's bot test and `binding` the merged binding.
+  constructor({ state, store, reader, history, rows, isBot, binding }) {
+    Object.assign(this, { state, store, reader, history, rows, isBot, binding });
+    this.parentEntries = null;
+  }
+
+  // { parent, revision, tasks } for `issues` (a list of numbers), or every unfinished task under the
+  // parent in graph order when `issues` is null. A task with no stored document or no page says so and
+  // invents nothing.
+  read({ issues = null } = {}) {
+    const { state, store, binding } = this;
+    const parentDoc = store.read('parent', binding.parent_issue).doc;
+    if (!parentDoc) throw new state.ProgrammeError('STATE_MISSING', `The programme parent #${binding.parent_issue} has no stored state.`);
+    const snapshot = store.readSnapshot();
+    const docOf = issue => store.snapshotDoc(snapshot, 'child', issue).doc || null;
+    const docs = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, docOf(outcome.issue)]));
+    const wanted = issues || state.graphOrder(parentDoc, docs, new Map()).filter(outcome => !state.isFinished(outcome, docs.get(outcome.issue))).map(outcome => outcome.issue);
+    const pages = this.pages(wanted);
+    const tasks = wanted.map(issue => this.task(issue, parentDoc, docs.has(issue) ? docs.get(issue) : docOf(issue), pages.get(issue) || null));
+    return { parent: binding.parent_issue, revision: parentDoc.revision, tasks };
+  }
+
+  // Each issue's page and comments: Map<issue, { title, body, comments } | null> (null: no such issue).
+  // One GraphQL request per PAGE_BATCH issues; a refused GraphQL request reads that batch over REST.
+  pages(issues) {
+    const found = new Map();
+    for (let at = 0; at < issues.length; at += PAGE_BATCH) {
+      const batch = issues.slice(at, at + PAGE_BATCH);
+      const graph = this.graphPages(batch);
+      for (const issue of batch) found.set(issue, graph ? graph.get(issue) : this.restPage(issue));
+    }
+    return found;
+  }
+
+  graphPages(batch) {
+    const [owner, name] = this.binding.repository.split('/');
+    const fields = batch.map(issue => `t${issue}: issue(number:${issue}) { title body comments(last:${PAGE_COMMENTS}) { pageInfo { hasPreviousPage } nodes { databaseId body createdAt url author { login __typename } } } }`).join('\n');
+    const response = this.reader.transport.request('POST', 'graphql', { query: `query taskStatusPages($owner:String!,$name:String!){repository(owner:$owner,name:$name){${fields}}}`, variables: { owner, name } });
+    const repository = response.json?.data?.repository;
+    if (response.status !== 200 || !repository) return null;
+    return new Map(batch.map(issue => {
+      const node = repository[`t${issue}`];
+      if (!node) return [issue, null];
+      if (node.comments.pageInfo.hasPreviousPage) return [issue, { title: node.title, body: node.body || '', comments: this.reader.comments(issue) }];
+      const comments = node.comments.nodes.map(comment => ({ id: comment.databaseId, body: comment.body, created_at: comment.createdAt, html_url: comment.url,
+        user: { login: comment.author?.login || null, type: comment.author?.__typename === 'Bot' ? 'Bot' : 'User' } }));
+      return [issue, { title: node.title, body: node.body || '', comments }];
+    }));
+  }
+
+  restPage(issue) {
+    const facts = this.reader.issue(issue);
+    return facts ? { title: facts.title, body: facts.body, comments: this.reader.comments(issue) } : null;
+  }
+
+  // The parent's trace entries, read once per run and only when a task has no owner record of its own.
+  parentTrace() {
+    const { binding } = this;
+    if (!this.parentEntries) this.parentEntries = this.history.entriesFromComments(binding.parent_issue, this.reader.comments(binding.parent_issue), { repo: binding.repository, prefix: binding.record_prefix }).entries;
+    return this.parentEntries;
+  }
+
+  task(issue, parentDoc, doc, page) {
+    const { state, binding } = this;
+    const outcome = parentDoc.outcomes.find(entry => entry.issue === issue) || null;
+    const comments = page?.comments || [];
+    const own = this.history.entriesFromComments(issue, comments, { repo: binding.repository, prefix: binding.record_prefix }).entries;
+    const record = latestOwnerRecord(own) || (issue === binding.parent_issue ? null : latestOwnerRecord(this.parentTrace().filter(entry => entry.mentions.includes(issue))));
+    const latest = latestComment(comments, this.isBot);
+    return {
+      issue,
+      title: page?.title || null,
+      page: Boolean(page),
+      catalogued: Boolean(outcome),
+      stored: Boolean(doc),
+      status: outcome && doc ? state.statusCell(outcome, doc) : null,
+      waiting: outcome && doc ? state.waitingCell(outcome, doc) : null,
+      gate_from_state_only: Boolean(doc && !state.gateSessionRecorded(doc)),
+      progress: page ? taskProgress(this.rows, page.body) : null,
+      next: doc?.next_action || null,
+      owner_record: record ? { record: record.record, date: record.date, summary: record.summary, url: record.url, on: record.issue } : null,
+      latest: latest ? { date: String(latest.created_at || '').slice(0, 10), line: firstLine(latest.body), url: latest.html_url || `https://github.com/${binding.repository}/issues/${issue}#issuecomment-${latest.id}` } : null,
+    };
+  }
+}
+
+// The text the command prints: one block per task.
+function formatStatus(result) {
+  const lines = [`Status of ${result.tasks.length} task${result.tasks.length === 1 ? '' : 's'} under #${result.parent} (state revision ${result.revision}). Answer the owner from these lines, not from row counts alone.`];
+  for (const task of result.tasks) {
+    lines.push('', `#${task.issue}${task.title ? ` ${task.title}` : ''}`);
+    if (!task.page) lines.push('- No such issue could be read.');
+    if (!task.catalogued) lines.push('- Not in the programme catalogue.');
+    if (!task.stored) lines.push('- No stored state.');
+    if (task.status) lines.push(`- ${task.status} · Waiting on: ${task.waiting}${task.gate_from_state_only ? ' (gate read from its state alone: no session entry)' : ''}`);
+    lines.push(`- ${progressLine(task.progress)}`);
+    lines.push(`- Next: ${task.next || 'none recorded'}`);
+    const record = task.owner_record;
+    lines.push(`- Owner record: ${record ? `${record.record} ${record.date}${record.on === task.issue ? '' : ` on #${record.on}`}: ${record.summary} ${record.url}` : 'none'}`);
+    lines.push(`- Latest: ${task.latest ? `${task.latest.date}: ${task.latest.line} ${task.latest.url}` : 'no comment yet'}`);
+  }
+  return `${lines.join('\n')}\n`;
+}
+
+module.exports = { TaskStatusReader, formatStatus, taskProgress, latestOwnerRecord, latestComment, progressLine, firstLine };
