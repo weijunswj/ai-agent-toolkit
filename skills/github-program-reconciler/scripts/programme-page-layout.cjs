@@ -44,6 +44,7 @@ const LABEL_LEVEL = 7;
 // Loaded on first use: programme-state.cjs and programme-rows.cjs require this file.
 const state = () => require('./programme-state.cjs');
 const rowsReader = () => require('./programme-rows.cjs');
+const freezer = () => require('./programme-freeze.cjs');
 
 function held(reason) {
   const { ProgrammeError } = state();
@@ -55,7 +56,7 @@ function held(reason) {
 const normalLabel = text => text.trim().replace(/[:.]$/, '').trim().toUpperCase();
 
 // The names generated headings use, on task pages and the programme page.
-const RESERVED = new Set(['PATH', 'TASK', 'WHAT', 'WHY', 'PROBLEM', 'FIX', 'IF WE SKIP', 'DONE WHEN', 'NOT IN SCOPE', 'PLAN', 'PR GRAPH', 'STATUS', 'AGENT CONTEXT', 'DECISIONS', 'CURRENT', 'PROGRAMME GRAPH']);
+const RESERVED = new Set(['PATH', 'TASK', 'WHAT', 'WHY', 'PROBLEM', 'FIX', 'IF WE SKIP', 'DONE WHEN', 'NOT IN SCOPE', 'PLAN', 'PR GRAPH', 'STATUS', 'AGENT CONTEXT', 'DECISIONS', 'CURRENT', 'PROGRAMME GRAPH', 'RECORD']);
 const reserved = text => RESERVED.has(text.trim().replace(/[:.]$/, '').trim());
 
 // Every line with its offsets, and whether it is top-level Markdown. Text inside code fences,
@@ -365,6 +366,8 @@ function withoutArchive(source, archiveLink) {
 // Toolkit version drew the blocks. A page with notes marked under `## Archive` is not: they move.
 function inOrder(source) {
   const { findStateBlock } = state();
+  // A frozen page (its mark on the last line) has no blocks: never in the open-page order.
+  if (freezer().markOf(source)) return false;
   const layout = splitPage(source);
   if (archiveArea(source)) return false;
   let skeleton = String(source || '');
@@ -385,8 +388,12 @@ function inOrder(source) {
 // With a ROWS block (the task's rows are set), the hand-written list under DONE WHEN that the rows
 // replaced leaves the page, but only while it is exactly the list they were set from (`rowsTaken`, its
 // digest when they were set): a list edited or added since holds the page, so no word is lost.
-function layoutTaskPage(original, generated, version, { archiveLink = null, rowsTaken = null } = {}) {
-  const source = withoutArchive(original, archiveLink);
+//
+// A frozen page that is open again (its mark on the last line, or `thaw` when the state says it was
+// frozen) is laid out from its hand-written text (programme-freeze.cjs thawText): its PATH lines, rows
+// table and RECORD part give way to the blocks.
+function layoutTaskPage(original, generated, version, { archiveLink = null, rowsTaken = null, thaw = false } = {}) {
+  const source = withoutArchive(thaw || freezer().markOf(original) ? freezer().thawText(original) : original, archiveLink);
   const layout = splitPage(source);
   if (generated.some(([name]) => name === ROWS_BLOCK) && layout.specs.has('DONE WHEN')) {
     const text = layout.specs.get('DONE WHEN').text;

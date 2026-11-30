@@ -191,6 +191,7 @@ const SLICE = /^[A-Za-z0-9][A-Za-z0-9 .+-]{0,23}$/;
 const TIERS = Object.freeze(['RISKY', 'NORMAL', 'LIGHT']);
 const ROWS_KEYS = Object.freeze(['record', 'set_at', 'taken', 'plan', 'items', 'facts']);
 const ITEM_KEYS = Object.freeze(['id', 'slice', 'text', 'waits', 'prs']);
+const STATES = Object.freeze(['done', 'in work', 'not started', 'dropped', 'moved']);
 // Text that a page row must never carry: a hidden comment or marker, a device path or a session id.
 const ROW_TEXT_REFUSED = [[/<!--/, 'a hidden comment'], [/(?:^|[\s(])(?:[A-Za-z]:\\|\\\\|\/Users\/|\/home\/)/, 'a device path'], [/\bsession_[A-Za-z0-9]/i, 'a session id']];
 const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -211,6 +212,13 @@ function rowsProblems(rows, { secret = () => false } = {}) {
     problems.push(`plan must be null or { url, tier }: a github.com file link and one of ${TIERS.join(', ')}`);
   }
   if (rows.facts !== undefined && !isObject(rows.facts)) problems.push('facts must be an object');
+  // The states the sweep last worked out (storedStates): one per row id, each a state rowState gives.
+  const states = isObject(rows.facts) ? rows.facts.states : undefined;
+  if (states !== undefined && !(isObject(states) && Object.entries(states).every(([id, entry]) => /^[1-9][0-9]?$/.test(id) && isObject(entry)
+    && STATES.includes(entry.state) && Object.keys(entry).every(key => key === 'state' || (key === 'to' && entry.state === 'moved' && whole(entry.to, 1, 999999999))
+      || (key === 'prs' && Array.isArray(entry.prs) && entry.prs.length <= 20 && entry.prs.every(pr => whole(pr, 1, 999999999))))))) {
+    problems.push(`facts.states must map row ids to { state, prs? } with a state of ${STATES.join(', ')} (moved with its task) and at most 20 claiming PRs`);
+  }
   const items = Array.isArray(rows.items) ? rows.items : null;
   if (!items || !items.length || items.length > ROWS_MAX) { problems.push(`items must list 1 to ${ROWS_MAX} rows`); return problems; }
   const ids = items.map(item => item?.id);
@@ -290,9 +298,16 @@ function withoutDoneWhenList(text) {
 // Marks on the page, a word each in the machine lines.
 const MARKS = Object.freeze({ done: '✅', 'in work': '\u{1F527}', 'not started': '⬜', dropped: '⬜', moved: '➡️' });
 
+// The states the sweep last saved with the rows (rows.facts.states), as Map<id, { state, to? }>; a row
+// with none reads not started.
+function storedStates(rows) {
+  const states = rows?.facts?.states;
+  return new Map(isObject(states) ? Object.entries(states).map(([id, entry]) => [Number(id), entry]) : []);
+}
+
 // Rows done and rows counted (dropped and moved rows are not counted), from the same states the table
 // draws.
-function rowsCount(rows, states = new Map()) {
+function rowsCount(rows, states = storedStates(rows)) {
   let done = 0, counted = 0;
   for (const item of rows.items) {
     const found = states.get(item.id) || { state: 'not started' };
@@ -301,11 +316,18 @@ function rowsCount(rows, states = new Map()) {
   return { done, counted };
 }
 
+// The rows not yet settled (done, dropped or moved), by their saved states; rows whose slice is in
+// `except` (`You` for the owner's own test) are left out.
+function rowsLeft(rows, { except = [] } = {}) {
+  const states = storedStates(rows);
+  return rows.items.filter(item => !except.includes(item.slice) && !['done', 'dropped', 'moved'].includes(states.get(item.id)?.state));
+}
+
 // The ROWS block body: the rows as a table (a mark and the id, the slice in bold and the text, the PRs),
 // then `<done> of <rows>` (dropped and moved rows not counted) and the plan and the record that set them.
 // `states` maps a row id to its rowState result; a row with none reads not started. `#n` references stay
 // as GitHub links them; a pipe in the text is escaped for the table.
-function rowsTableBody(rows, { states = new Map(), repository = '', task = null } = {}) {
+function rowsTableBody(rows, { states = storedStates(rows), repository = '', task = null } = {}) {
   // A backslash is escaped first, so a text ending in one cannot undo the pipe's escape.
   const cell = value => String(value).replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
   const lines = ['| Row | What | PRs |', '|---|---|---|'];
@@ -315,7 +337,7 @@ function rowsTableBody(rows, { states = new Map(), repository = '', task = null 
     const waits = (item.waits || []).length ? ` · waits for ${item.waits.join(', ')}` : '';
     const moved = found.state === 'moved' ? ` · moved to #${found.to}` : '';
     const what = `**${cell(item.slice)}** ${cell(item.text)}${waits}${moved}`;
-    lines.push(`| ${MARKS[found.state] || MARKS['not started']} ${item.id} | ${found.state === 'dropped' ? `~~${what}~~` : what} | ${(item.prs || []).map(pr => `#${pr}`).join(', ')} |`);
+    lines.push(`| ${MARKS[found.state] || MARKS['not started']} ${item.id} | ${found.state === 'dropped' ? `~~${what}~~` : what} | ${[...new Set([...(item.prs || []), ...(found.prs || [])])].sort((a, b) => a - b).map(pr => `#${pr}`).join(', ')} |`);
   }
   const link = repository && task ? `[rows set](https://github.com/${repository}/issues/${task}#issuecomment-${rows.record})` : 'rows set';
   const plan = rows.plan ? ` · [plan](${rows.plan.url}) · ${rows.plan.tier}` : '';
@@ -323,4 +345,4 @@ function rowsTableBody(rows, { states = new Map(), repository = '', task = null 
 }
 
 module.exports = Object.freeze({ parseRowsLine, rowsLines, namedTasks, prClaims, recordSettles, newestVerdict, verdictAgrees, rowState, rowRecords, revertsOf,
-  ROWS_MAX, rowsProblems, rowsChangeProblems, doneWhenList, withoutDoneWhenList, rowsCount, rowsTableBody });
+  ROWS_MAX, rowsProblems, rowsChangeProblems, doneWhenList, withoutDoneWhenList, storedStates, rowsCount, rowsLeft, rowsTableBody });

@@ -474,6 +474,16 @@ class FakeGitHub {
     // The boarding read: the default branch's head, when it was committed (mainCommittedAt, else long
     // ago) and its checks (mainHead, mainContexts), and each
     // pull request's head, base, draft flag, newest twenty comments and checks.
+    // The rows' verdict read: each pull request's newest hundred comments, oldest first (prComments).
+    if (/p\d+: pullRequest/.test(body.query) && body.query.includes('comments(last:100)')) {
+      if (this.prCommentsRefused) return ok(502, { message: 'Bad gateway' });
+      const repository = {};
+      for (const match of body.query.matchAll(/p(\d+): pullRequest/g)) {
+        const pr = this.prs.get(Number(match[1]));
+        repository[`p${match[1]}`] = pr ? { number: pr.number, comments: { nodes: this.commentsOf(pr.number).slice(-100).map(comment => ({ body: comment.body, authorAssociation: comment.author_association, createdAt: comment.created_at, updatedAt: comment.updated_at })) } } : null;
+      }
+      return ok(200, { data: { repository } });
+    }
     if (/p\d+: pullRequest/.test(body.query) && body.query.includes('comments(last:20)')) {
       const repository = { defaultBranchRef: { name: 'main', target: { oid: this.mainHead || 'f'.repeat(40), committedDate: this.mainCommittedAt || '2026-01-01T00:00:00Z', statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: this.mainContexts || [] } } } } };
       for (const match of body.query.matchAll(/p(\d+): pullRequest/g)) {
