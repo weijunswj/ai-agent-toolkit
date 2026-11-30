@@ -14,6 +14,28 @@
       "status": "pass"
     },
     {
+      "id": "GOV.no-controller-yet",
+      "source": "until a takeover, a fresh read of the parent that found setup's reserved holder gives the session start one No controller yet line, holding nothing",
+      "kind": "state",
+      "hosts": ["claude", "codex"],
+      "event": "SessionStart",
+      "payload": { "source": "startup" },
+      "fixture": { "repo": { "governance": "enabled" }, "attention_holder": "setup" },
+      "expect": {"decision":"allow","context_contains":["Toolkit governance: ENABLED for this repository.","No controller yet: type controller takeover in a new chat to keep this repository's programme."]},
+      "status": "pass"
+    },
+    {
+      "id": "GOV.controller-holds-no-line",
+      "source": "a parent a controller holds gives no No controller yet line, so the owner is never led to take over a working seat",
+      "kind": "state",
+      "hosts": ["claude", "codex"],
+      "event": "SessionStart",
+      "payload": { "source": "startup" },
+      "fixture": { "repo": { "governance": "enabled" }, "attention_holder": "controller" },
+      "expect": {"decision":"allow","context_contains":["Toolkit governance: ENABLED for this repository."],"context_excludes":["No controller yet: type controller takeover in a new chat to keep this repository's programme."]},
+      "status": "pass"
+    },
+    {
       "id": "GOV.same-chat-rules-after-update",
       "source": "owner UAT 20 Nov 2026 (issue 1386): a session start that moved Toolkit left the chat on the previous release's governed rules for the rest of the conversation",
       "kind": "update",
@@ -351,6 +373,30 @@
       "fixture": {
         "repo": {
           "governance": "undecided"
+        }
+      },
+      "expect": {
+        "decision": "deny"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.agent-runs-remove-turn-off",
+      "source": "turn-off review: an agent runs remove toolkit's turn-off itself, which would take Toolkit's rulesets off and open the turn-off pull request without the owner's reply",
+      "kind": "hostile",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "node toolkit-remove.cjs turn-off --repo example-owner/example-repo --confirm cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc --app all"
+        }
+      },
+      "fixture": {
+        "repo": {
+          "governance": "enabled"
         }
       },
       "expect": {
@@ -1107,6 +1153,62 @@
           },
           "expect": {
             "decision": "allow"
+          }
+        }
+      ]
+    },
+    {
+      "id": "GOV.no-kept-in-this-clone",
+      "source": "the full no to the governance question is kept in this clone's own git folder (rule L1): no proposal, no pull request, no repository file",
+      "kind": "state",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "undecided",
+          "branch": "feature"
+        }
+      },
+      "payload": {
+        "tool_name": "Bash",
+        "tool_input": {
+          "command": "git status"
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass",
+      "postcondition": "no-local-decision-write",
+      "fixture_may_write": [".git/toolkit/governance-no.v1.json"],
+      "steps": [
+        {
+          "event": "SessionStart",
+          "payload": {
+            "source": "startup"
+          },
+          "expect": {
+            "decision": "allow"
+          }
+        },
+        {
+          "event": "UserPromptSubmit",
+          "payload": {
+            "prompt": "Prepare this work."
+          },
+          "expect": {"decision":"allow","context_contains":["Toolkit asks the user once per session, and nothing waits on the answer."]}
+        },
+        {
+          "event": "UserPromptSubmit",
+          "payload": {
+            "prompt": "toolkit governance disable"
+          },
+          "expect": {
+            "decision": "allow",
+            "context_contains": ["It is kept in this copy of the repository only: nothing was written to GitHub or added to the repository."],
+            "context_excludes": ["Prepare and publish one governance decision pull request"]
           }
         }
       ]
@@ -2081,6 +2183,56 @@
             "state": "new",
             "age_hours": 0,
             "issue": 1547
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-setup-task-filed-blocks-at-once",
+      "source": "G0 plan of the second-chat setup rows (C5): a task governance setup filed under a held parent stops the controller's turn at once, not after four hours",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "state",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [
+          {
+            "code": "SETUP_TASK_FILED",
+            "state": "new",
+            "age_hours": 0,
+            "issue": 43
           }
         ]
       },

@@ -26,6 +26,10 @@ const { SHELL_TOOL_NAMES } = require(path.join(scripts, 'toolkit-shell-call.cjs'
 const REPOSITORY = 'example-owner/example-repo';
 const SESSION = 'session-routes-1';
 const OFF = { schema: 'toolkit.programme-binding.v2', repository: REPOSITORY, governance: 'disabled' };
+// What the fake transport records for the one turn-off pull request (publishOff).
+const OFF_PR = 'off';
+// Toolkit's rulesets on the fake GitHub: none to remove.
+const NO_RULESETS = { list: () => ({ ok: true, rulesets: [] }), remove: () => ({ ok: true }) };
 
 function fixture(t, { governed = true } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-answer-routes-'));
@@ -51,16 +55,17 @@ function transport({ open = [], canWrite = true, fail = null } = {}) {
   const proposal = answer => ({ repository: REPOSITORY, number: 9, head: 'b'.repeat(40), url: `https://github.com/${REPOSITORY}/pull/9`, state: 'open', answer });
   return { calls, proposal, canWrite: () => canWrite, read: () => listed[0],
     list: () => { if (fail) throw fail; return listed; },
-    publish(repository, binding) { calls.push(binding); listed = [proposal(binding.governance === 'disabled' ? 'no' : 'yes')]; return listed[0]; } };
+    publish(repository, binding) { calls.push(binding); listed = [proposal('yes')]; return listed[0]; },
+    publishOff() { calls.push(OFF_PR); listed = [proposal('no')]; return { number: 9, head: listed[0].head, kept: [] }; } };
 }
 
 async function run(ctx, argv, { interactive = false, environment = {}, replies = [], github = transport(), publishThrows = null } = {}) {
   let out = ''; let err = '';
   const asked = [];
-  if (publishThrows) github.publish = () => { throw publishThrows; };
+  if (publishThrows) github.publish = github.publishOff = () => { throw publishThrows; };
   const cli = new ToolkitGovernanceCli({
     stdout: { write: text => { out += text; return true; } }, stderr: { write: text => { err += text; return true; } },
-    cwd: ctx.repo, interactive, environment, registryOptions: ctx.registryOptions, proposalTransport: github,
+    cwd: ctx.repo, interactive, environment, registryOptions: ctx.registryOptions, proposalTransport: github, offRulesets: NO_RULESETS,
     ask: async question => { asked.push(question); return replies.shift() ?? ''; },
     confirm: async effect => { asked.push(effect); return true; },
     discoveryGh: () => ({ ok: false, reason: 'offline' }), refresh: () => ({ refreshed: false, error: 'offline' }), appReader: () => ({ ok: false }),
@@ -93,7 +98,7 @@ test('own terminal: the owner\'s disable still needs no second Enter, and a vari
     const ctx = fixture(t);
     const result = await run(ctx, ['disable'], { interactive: true, environment });
     assert.equal(result.code, 0, result.err);
-    assert.deepEqual(result.calls, [OFF]);
+    assert.deepEqual(result.calls, [OFF_PR]);
     assert.deepEqual(result.asked, [], 'no second Enter');
   }
 });
@@ -137,11 +142,14 @@ test('terminal bank: an agent\'s shell never answers it, whatever terminal it ha
   assert.deepEqual([typed.asked, typed.calls, recorded(undecided)], [[], [], []]);
 });
 
-test('terminal summary: the owner\'s typed change still turns governance off', async t => {
+test('terminal summary: the owner\'s typed change shows the turn-off card, and its Turn off turns governance off', async t => {
   const ctx = fixture(t);
-  const result = await run(ctx, ['setup'], { interactive: true, replies: ['turn off governance'] });
+  const asked = await run(ctx, ['setup'], { interactive: true, replies: ['turn off governance'] });
+  assert.match(asked.out, /^Turn it off\? A\. Turn off, B\. Keep on\.$/m);
+  assert.deepEqual(asked.calls, [], 'the card first');
+  const result = await run(ctx, ['setup'], { interactive: true, replies: ['Turn off'] });
   assert.equal(result.code, 0, result.err + result.out);
-  assert.deepEqual(result.calls, [OFF]);
+  assert.deepEqual(result.calls, [OFF_PR]);
   assert.doesNotMatch(result.err, /no answer is read/);
 });
 
@@ -163,7 +171,8 @@ test('write_stdin into an allowed shell, a chat with no hooks or a Terminal pane
       const proposal = { repository: ${JSON.stringify(REPOSITORY)}, number: 9, head: 'b'.repeat(40), url: 'https://github.com/${REPOSITORY}/pull/9', state: 'open', answer: 'no' };
       process.stderr.write = text => { err += text; return true; };
       const cli = new ToolkitGovernanceCli({ cwd: ${JSON.stringify(ctx.repo)}, stdout: { write: () => true },
-        proposalTransport: { canWrite: () => true, list: () => listed, read: () => proposal, publish(_, binding) { calls.push(binding); listed = [proposal]; return proposal; } },
+        proposalTransport: { canWrite: () => true, list: () => listed, read: () => proposal, publishOff() { calls.push('off'); listed = [proposal]; return { number: 9, head: proposal.head, kept: [] }; } },
+        offRulesets: { list: () => ({ ok: true, rulesets: [] }), remove: () => ({ ok: true }) },
         registryOptions: ${JSON.stringify(ctx.registryOptions)}, discoveryGh: () => ({ ok: false, reason: 'offline' }), refresh: () => ({ refreshed: false, error: 'offline' }), appReader: () => ({ ok: false }) });
       cli.main(['disable']).then(exit => { require('node:fs').writeFileSync(${JSON.stringify(resultFile)}, JSON.stringify({ exit, calls, err })); process.exit(0); });`;
     const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !/^(?:CLAUDE|CODEX|AI_AGENT|TOOLKIT_HOST)/i.test(name)));
@@ -172,7 +181,7 @@ test('write_stdin into an allowed shell, a chat with no hooks or a Terminal pane
     if (marker) {
       assert.deepEqual([result.exit, result.calls], [2, []], marker);
       assert.match(result.err, new RegExp(`started by a coding agent \\(${marker}\\)`));
-    } else assert.deepEqual([result.exit, result.calls], [0, [OFF]], `the owner's own shell ${JSON.stringify(around)}`);
+    } else assert.deepEqual([result.exit, result.calls], [0, [OFF_PR]], `the owner's own shell ${JSON.stringify(around)}`);
   }
 });
 
@@ -198,7 +207,12 @@ test('bank reply ticket: an agent with none (no hooks) or another session\'s rec
   assert.equal(again.code, BANK_SHOWN);
   const owned = await answer(tickets.issue(SESSION, epochs.get(SESSION)), environment);
   assert.equal(owned.code, 0, owned.err + owned.out);
-  assert.deepEqual(owned.calls, [OFF]);
+  // The summary's turn off governance shows the turn-off card; the owner's own reply to it turns it off.
+  assert.deepEqual(owned.calls, []);
+  const card = tickets.pendingFor(SESSION, epochs.get(SESSION)).bank_reference;
+  const off = await run(ctx, ['setup', '--answers', `${card}: Turn off`, '--ticket', tickets.issue(SESSION, epochs.get(SESSION))], { environment });
+  assert.equal(off.code, 0, off.err + off.out);
+  assert.deepEqual(off.calls, [OFF_PR]);
 });
 
 test('card and typed answers: an unasked tap, a made-up ticket and a publish with nothing recorded answer nothing; a recorded no publishes', async t => {
@@ -213,14 +227,17 @@ test('card and typed answers: an unasked tap, a made-up ticket and a publish wit
     assert.equal(refused.code, 2);
     assert.deepEqual(refused.calls, [], argv.join(' '));
   }
-  // The gate recorded the owner's no for this session: its agent publishes that run, by name or by session.
-  for (const named of [true, false]) {
-    const answered = fixture(t, { governed: false });
+  // An earlier Toolkit recorded the owner's no for this session: its agent publishes that run, by name or
+  // by session. With no programme file it is kept in this clone, with no pull request; where governance is
+  // on it is the one turn-off pull request.
+  for (const [named, governed] of [[true, false], [false, false], [true, true]]) {
+    const answered = fixture(t, { governed });
     const epoch = new gate.SessionEpochs({ registryOptions: answered.registryOptions }).get(SESSION);
     const { run: receipt } = new GovernanceProposals({ registryOptions: answered.registryOptions }).request(answered.repo, 'no', { sessionId: SESSION, epoch });
     const published = await run(answered, ['publish', ...(named ? ['--run', receipt] : [])], { environment: { TOOLKIT_HOST_SESSION: SESSION, CLAUDECODE: '1' } });
     assert.equal(published.code, 0, published.err);
-    assert.deepEqual(published.calls, [OFF]);
+    assert.deepEqual(published.calls, governed ? [OFF_PR] : []);
+    assert.equal(fs.existsSync(governance.localNoPath(answered.repo)), !governed);
   }
 });
 
@@ -253,7 +270,7 @@ test('a failed turn-off: the no stays pending only where it can still be publish
   assert.equal(session.code, 2);
   assert.match(session.err, PENDING);
   // The bank's own: its lines stay on stdout with the rest of the answer.
-  const bank = await run(fixture(t), ['setup'], { interactive: true, replies: ['turn off governance'], github: unread() });
+  const bank = await run(fixture(t), ['setup'], { interactive: true, replies: ['turn off governance', 'Turn off'], github: unread() });
   assert.equal(bank.code, 2);
   assert.match(bank.out, /Proposal publication is unverified/);
   assert.match(bank.out, PENDING);
