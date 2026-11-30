@@ -248,18 +248,19 @@ test('completed discovery matches every reference verb, case and list without ch
   }
 });
 
-test('closing and timeline sources union with body matches; latest merge wins, then higher number', () => {
+test('closing and timeline sources union with body matches; a timeline PR that only mentions the task is not its PR; latest merge wins, then higher number', () => {
   const { github, reconciler } = completedFixture(3);
   for (const [number, mergedAt, body] of [
-    [200, '2026-10-24T18:46:46Z', 'Implements #100'],
-    [213, '2026-10-23T19:11:00Z', '- [x] #100'],
+    [200, '2026-10-24T18:46:46Z', 'Implements the page. Refs #100'],
+    [213, '2026-10-23T19:11:00Z', '- [x] Refs #100'],
+    [214, '2026-10-30T00:00:00Z', 'Implements #100'],
     [204, '2026-10-31T08:03:58Z', 'Refs #101'],
     [205, '2026-10-31T08:03:58Z', 'Refs #101'],
     [206, '2026-10-22T00:00:00Z', 'No body reference'],
   ]) github.addPr(number, { head: SHA_A, merged: true, mergedAt, body });
   github.addPr(207, { head: SHA_A, state: 'CLOSED', body: 'Closes #100' });
   github.addPr(208, { head: SHA_A, body: 'Refs #100' });
-  github.issuePrLinks.set(100, { timeline: [213, 200, 200, 207, 208,
+  github.issuePrLinks.set(100, { timeline: [213, 214, 200, 200, 207, 208,
     { __typename: 'Issue', number: 999 },
     { __typename: 'PullRequest', number: 999, merged: true, mergedAt: '2026-11-01T00:00:00Z', repository: { nameWithOwner: 'elsewhere.test/foreign' } }] });
   github.issuePrLinks.set(101, { closing: [204] });
