@@ -1,5 +1,18 @@
 # Toolkit Changelog
 
+## 3.222.0
+
+### Added
+
+- `programme.cjs rows --issue <n> --rebuild` sets back the rows a task page shows when its state lost them (a lost or emptied store): from the ROWS block, or from the table of a frozen page that was reopened, with the record its count line links. A block edited by hand is refused, and a frozen table counts only under its own intact mark.
+- A refresh never draws away rows that a page shows and the state does not hold: it leaves the page as it is (a reopened frozen page stays unthawed) and raises `ROWS_LOST` until the rows are rebuilt.
+
+### Changed
+
+- Frozen pages are read by Toolkit 3.219.0 and later, so a repository whose binding sets `min_toolkit` to 3.219.0 or above now freezes a task page a day after the task closes.
+- `toolkit permissions` now prints a short form by default: one line naming each settings file with its missing and old Toolkit lines, the owner's one `--apply` command only when it would change something, and an offer of the details. `--details` prints the full table, permission blocks and guard list as before, and the setup skill shows them only when the owner says yes.
+- The short form's counts and the session-start and governance permission lines now come from one shared read of the settings files.
+
 ## 3.221.1
 
 ### Fixed
