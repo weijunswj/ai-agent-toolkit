@@ -16,6 +16,7 @@ const cli = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/pr
 const layout = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-page-layout.cjs'));
 const rows = () => require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-rows.cjs'));
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
+const { prText } = require('./support/personal-data-fixtures.cjs');
 
 const controller = { session: 'controller-1', prefix: 'INT-TK421-' };
 const temps = [];
@@ -62,6 +63,7 @@ function fixture(body = PAGE) {
     } catch (error) { return { result: null, error }; }
   };
   fx.set = (record, items = ITEMS, extra = {}) => fx.run(['rows', '--issue', '30', '--file', fx.file({ items }), '--record', String(record), ...(extra.dryRun ? ['--dry-run'] : [])], extra);
+  fx.command = fx.set;
   fx.confirm = () => github.addComment(30, { body: 'SCOPE-CONFIRMED\n---\nINT-TK421-100: the owner confirmed the scope.' });
   fx.record = (text = 'Rows set from the confirmed scope.') => github.addComment(30, { body: `Task 30 rows\n---\nINT-TK421-${github.clock % 100000}: ${text}` });
   fx.pass = () => new state.Reconciler({ store, reader: new state.ProgrammeGraphReader({ transport: github, repository }), mutator: new state.GitHubMutator({ transport: github, repository }),
@@ -88,8 +90,8 @@ test('R3: a session that does not hold the parent is refused by the fence', () =
   const fx = fixture();
   fx.confirm();
   const record = fx.record();
-  const result = fx.set(record, ITEMS, { session: 'someone-else' });
-  assert.ok(result.error, 'refused');
+  const result = fx.command(record, ITEMS, { session: 'someone-else' });
+  assert.ok(result.error && result.error.code !== 'ROWS_NOT_YET', 'refused by the fence first');
   assert.equal(fx.child().private?.rows, undefined);
   assert.equal(fx.run(['rows', '--issue', '30', '--file', fx.file({ items: ITEMS }), '--record', String(record)], { writer: false }).error?.code, 'USAGE', 'a write without --controller is refused before it reads');
 });
@@ -124,6 +126,30 @@ test('R4: rows set after the scope is confirmed draw as a table under DONE WHEN,
     'the rows stand for the DONE WHEN checkboxes: no missing-rows or shape finding, and no close offer read from an empty checkbox list');
   assert.deepEqual(require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-task-shape.cjs')).shapeProblems(page), [], 'the ROWS block is the page\'s DONE WHEN rows');
   assert.deepEqual(fx.child().private.done_when, { ticked: 0, total: 4 }, 'the progress count is the rows\'');
+});
+
+test('now that the sweep ticks rows from facts a real rows write sets them, and the dry run shows what it writes', () => {
+  const fx = fixture();
+  fx.confirm();
+  const record = fx.record();
+  const dry = fx.command(record, ITEMS, { dryRun: true, writer: false });
+  assert.deepEqual([dry.result.would_write.record, dry.result.would_write.items], [String(record), ITEMS]);
+  const set = fx.command(record);
+  assert.equal(set.error, null, set.error?.message);
+  assert.deepEqual(fx.child().private.rows.items, ITEMS);
+});
+
+test('row text with personal data or an attribution line is refused, as a filed task is', () => {
+  const fx = fixture();
+  fx.confirm();
+  const record = fx.record();
+  // Shapes built at runtime (support/personal-data-fixtures.cjs), so this source stays clean under the guard.
+  for (const text of [`notes in ${['', 'mnt', 'c', 'Users', 'jtan', 'repo'].join('/')}`, `see ${prText.sessionLink()}`, prText.footer('with')]) {
+    const result = fx.set(record, [{ id: 1, slice: 'S1', text }]);
+    assert.equal(result.error?.code, 'ROWS_REFUSED', text);
+    assert.match(result.error.message, /row 1: text holds personal data or an attribution line/);
+  }
+  assert.equal(fx.child().private?.rows, undefined);
 });
 
 test('R5: a list edited after the rows were set holds the page with PAGE_LAYOUT_HELD and keeps every word', () => {

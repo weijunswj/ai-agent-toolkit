@@ -4,7 +4,7 @@
 // one line per task it names, which DONE WHEN rows of that task it settles, so rows are ticked when due
 // instead of when someone remembers.
 //
-//   Rows: 5, 6 (part)          the PR names one task (Closes, Fixes, Resolves, Completes or Refs #n)
+//   Rows: 5, 6 (part)          the PR names one task (a closing word, Completes or Refs, then #n)
 //   Rows #1599: 5, 6 (part)    one line per task when it names several
 //   Rows: none                 it settles no row of that task
 //
@@ -20,8 +20,10 @@ const layout = require('./programme-page-layout.cjs');
 const LINE = /^Rows(?: #([1-9][0-9]{0,8}))?: (.+)$/;
 const ITEM = /^([1-9][0-9]?)(?: \((part|undo|dropped|moved #([1-9][0-9]{0,8}))\))?$/;
 const PR_KINDS = new Set(['done', 'part', 'undo']);
-// GitHub's closing words and Refs before a list of `#n` references.
-const NAMED = /\b(?:refs|completes|closes|fixes|resolves)\b:?\s+((?:#\d+(?:\s*(?:,|and)\s*)?)+)/gi;
+// GitHub's closing words (close, closes, closed, fix, fixes, fixed, resolve, resolves, resolved), Completes
+// and Refs, before a list of `#n` or `owner/repo#n` references.
+const NAMED = /\b(?:refs|completes|close[sd]?|fix(?:e[sd])?|resolve[sd]?)\b:?\s+((?:(?:[\w.-]+\/[\w.-]+)?#\d+(?:\s*(?:,|and)\s*)?)+)/gi;
+const REFERENCE = /(?:([\w.-]+\/[\w.-]+))?#(\d+)/g;
 
 // One `Rows` line: { task (a number or null for the bare form), none, items: [{ id, kind, to? }] }, or
 // null when it does not read. `record` allows the record-only kinds (dropped, moved).
@@ -50,18 +52,22 @@ function rowsLines(text) {
   return layout.markdownLines(body).lines.filter(line => line.top).map(line => line.text.replace(/[ \t]+$/, '')).filter(line => /^Rows\b/.test(line));
 }
 
-// The issue numbers a PR body names with Closes, Fixes, Resolves, Completes or Refs, in order, once each.
-function namedTasks(body) {
-  const numbers = [...String(body ?? '').matchAll(NAMED)].flatMap(match => [...match[1].matchAll(/#(\d+)/g)].map(([, number]) => Number(number)));
+// The issue numbers a PR body names with a closing word, Completes or Refs, in order, once each. An
+// `owner/repo#n` reference names task n only when it is `repository` (owner/name, any case).
+function namedTasks(body, { repository = null } = {}) {
+  const here = String(repository || '').toLowerCase();
+  const numbers = [...String(body ?? '').matchAll(NAMED)].flatMap(match => [...match[1].matchAll(REFERENCE)]
+    .filter(([, repo]) => !repo || (here && repo.toLowerCase() === here)).map(([, , number]) => Number(number)));
   return [...new Set(numbers)];
 }
 
 // What a PR body claims: { tasks, claims: Map<task, parsed line>, problems: [plain lines] }. `parent` is
 // the programme parent, which a PR may name without a rows line. Each other named task needs exactly
-// one readable line; the bare form only when one task is named; a line for a task the body does not
+// one readable line; the bare form only when one task is named; `repository` is the PR's own
+// (namedTasks); a line for a task the body does not
 // name, or any unreadable `Rows` line, is a problem and claims nothing.
-function prClaims(body, { parent = null, record = false } = {}) {
-  const tasks = namedTasks(body).filter(number => number !== parent);
+function prClaims(body, { parent = null, record = false, repository = null } = {}) {
+  const tasks = namedTasks(body, { repository }).filter(number => number !== parent);
   const claims = new Map();
   const problems = [];
   const seen = new Map();
@@ -292,10 +298,6 @@ function withoutDoneWhenList(text) {
 // Marks on the page, a word each in the machine lines.
 const MARKS = Object.freeze({ done: '✅', 'in work': '\u{1F527}', 'not started': '⬜', dropped: '⬜', moved: '➡️' });
 
-// The ROWS block body: the rows as a table (a mark and the id, the slice in bold and the text, the PRs),
-// then `<done> of <rows>` (dropped and moved rows not counted) and the plan and the record that set them.
-// `states` maps a row id to its rowState result; a row with none reads not started. `#n` references stay
-// as GitHub links them; a pipe in the text is escaped for the table.
 // The states the sweep last saved with the rows (rows.facts.states), as Map<id, { state, to? }>; a row
 // with none reads not started.
 function storedStates(rows) {
@@ -321,6 +323,10 @@ function rowsLeft(rows, { except = [] } = {}) {
   return rows.items.filter(item => !except.includes(item.slice) && !['done', 'dropped', 'moved'].includes(states.get(item.id)?.state));
 }
 
+// The ROWS block body: the rows as a table (a mark and the id, the slice in bold and the text, the PRs),
+// then `<done> of <rows>` (dropped and moved rows not counted) and the plan and the record that set them.
+// `states` maps a row id to its rowState result; a row with none reads not started. `#n` references stay
+// as GitHub links them; a pipe in the text is escaped for the table.
 function rowsTableBody(rows, { states = storedStates(rows), repository = '', task = null } = {}) {
   // A backslash is escaped first, so a text ending in one cannot undo the pipe's escape.
   const cell = value => String(value).replace(/\\/g, '\\\\').replace(/\|/g, '\\|');

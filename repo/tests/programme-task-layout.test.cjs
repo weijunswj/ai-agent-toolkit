@@ -445,6 +445,17 @@ test('a PR page over budget that merges or closes has its BODY_OVER_BUDGET resol
   assert.deepEqual(open(), [806], 'an open PR trimmed under its budget resolves on the next pass');
 });
 
+test('a second plan on the same Reconciler counts only the PR pages it read fit itself', () => {
+  const f = setup({ outcomes: [{ issue: 806, class: 'COMMITTED', order: 1 }], bodies: { 806: '## Plan\n\nShort.\n' } });
+  f.github.addPr(902, { head: SHA_A, branch: 'third', body: 'Short.\n\nRefs #806' });
+  const reconciler = f.reconciler();
+  assert.equal(reconciler.plan().closedPrs.has(902), true, 'the page fits: an earlier size finding may resolve');
+  f.github.prs.get(902).body = `${'u'.repeat(3100)}\n\nRefs #806`;
+  const again = reconciler.plan();
+  assert.equal(again.closedPrs.has(902), false, 'the fit the first plan read is not reused');
+  assert.ok(again.findings.some(entry => entry.code === 'BODY_OVER_BUDGET' && entry.issue === 902));
+});
+
 // Only a PR page that is no longer open resolves this way: an open PR the pass no longer draws and a
 // closed task page the pass no longer reads keep their findings.
 test('an open PR no longer drawn and an unread closed task page keep their BODY_OVER_BUDGET', () => {
