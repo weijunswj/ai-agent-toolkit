@@ -34,6 +34,8 @@ const OPS = Object.freeze({
   'gate-session': { required: ['issue', 'assignment'], optional: ['host', 'host-session', 'closed', 'replace', 'reason'] },
   // The rows file inline, as `rows`: { items, plan? }.
   rows: { required: ['issue', 'rows', 'record'], optional: [] },
+  // The shaped hand-written text inline, as `page`.
+  shape: { required: ['issue', 'page'], optional: [] },
 });
 // A `mark-archive` write names whole lines of the page: the line to put `## Archive` above, or the
 // link lines to remove.
@@ -67,6 +69,7 @@ function checkOp(op, at) {
   if (op.issue !== undefined && !(Number.isSafeInteger(op.issue) && op.issue > 0)) throw refuse(`write ${at + 1} needs a whole issue number`);
   if (op.finding !== undefined && !/^[0-9a-f]{12}$/.test(String(op.finding))) throw refuse(`write ${at + 1} needs the 12-character finding id`);
   if (op.patch !== undefined && (!op.patch || typeof op.patch !== 'object' || Array.isArray(op.patch))) throw refuse(`write ${at + 1} needs its patch as a JSON object`);
+  if (op.command === 'shape' && (typeof op.page !== 'string' || !op.page.trim() || op.page.length > 60000)) throw refuse(`write ${at + 1} (shape) needs page as text of at most 60000 characters`);
   if (op.command === 'rows' && (!op.rows || typeof op.rows !== 'object' || Array.isArray(op.rows))) throw refuse(`write ${at + 1} (rows) needs rows as a JSON object`);
   for (const key of ['supersede', 'closed', 'replace']) {
     if (op[key] !== undefined && typeof op[key] !== 'boolean') throw refuse(`write ${at + 1} needs ${key} as true or false`);
@@ -155,6 +158,7 @@ function opArgs(op, holderSession, prefix) {
     if (key === 'command') continue;
     if (key === 'patch') args.patchValue = value;
     else if (key === 'rows') args.rowsValue = value;
+    else if (key === 'page') args.pageValue = value;
     else args[key] = value;
   }
   return args;
