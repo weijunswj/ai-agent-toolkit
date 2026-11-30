@@ -21,6 +21,11 @@
 //     `Route:` stamp line (the G1 builder's) are on their stack-registry pin, or carry an owner
 //     override; an off-pin stamp never boards, and a RISKY pull request also needs both stamps
 //     host-verified or launcher-attested, never missing or UNVERIFIED;
+//   - or, with no verdict for the head, a PASS at an earlier head when it is the newest verdict and the
+//     programme's carry reader (programme-owner-steps.cjs carryReader) answers exactly true: every commit
+//     since is a merge of the default branch git makes with no conflict, unchanged after, or a commit
+//     that changes only version stamps and changelog notes. False or 'unknown' (a read that failed or
+//     came back cut short) never carries; that pull request needs a delta review;
 //   - or, with no PASS for the head, a scripted review carry (toolkit-review-carry.cjs) stands in: a
 //     FAIL whose `Carry: body-only uat=<state>` line says only the body failed, with the fixed body's
 //     UAT kept or made stricter; the shard-timing bot's manifest-only refresh; or a change to sync
@@ -62,7 +67,10 @@
 //     "files": { "12": ["path/a.txt"] },
 //     "merge_bases": { "main...<sha>": "<sha>" }, "contents": { "<sha>:<path>": "<text>" },
 //     "main_checks": [ { "name": "validate", "status": "in_progress", "conclusion": null, "id": 2 } ],
-//     "main_committed_at": "<ISO>" }
+//     "main_committed_at": "<ISO>",
+//     "api": { "repos/<owner>/<repo>/compare/<a>...<b>": { ... } } }
+// ("api" holds GitHub's own REST answers by path, for the carry reader; a path not listed reads as
+// unreadable, so the carry is unknown and the pull request is skipped.)
 // ("main_checks" are the check runs at the default branch's head and "main_committed_at" when that head
 // was committed: a required check with none listed counts as running for ten minutes after it, and with
 // no time given the head is old, so none listed means none running).
@@ -78,6 +86,7 @@ const carry = require('./toolkit-review-carry.cjs');
 const { mergeTrainMembers, mainCheckMayStart } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
 const { failedBoarding, landingRoute, stackTip } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 const g2 = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
+const { carryReader } = require('../../skills/github-program-reconciler/scripts/programme-owner-steps.cjs');
 
 const { VERDICT } = g2;
 const BUMP = /^Bump: (patch|minor|major|none)[ \t]*$/gm;
@@ -129,6 +138,17 @@ class GitHubFacts {
     if (result.error || result.status !== 0) throw new Error(`could not compare ${base}...${head}`);
     return result.stdout.trim();
   }
+  // Whether a PASS at `from` still holds at `to` (programme-owner-steps.cjs carryReader): true,
+  // false or 'unknown'. A read that fails is 'unknown'.
+  carries(from, to) {
+    this.#carries ??= carryReader({ repository: this.repository, transport: { request: (method, endpoint) => {
+      const result = spawnSync('gh', ['api', '--method', method, endpoint], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+      if (result.error || result.status !== 0) return { status: 0, json: null };
+      try { return { status: 200, json: JSON.parse(result.stdout) }; } catch { return { status: 0, json: null }; }
+    } } });
+    return this.#carries(from, to);
+  }
+  #carries = null;
   // A file's text at a commit, or null when it is not there.
   text(ref, file) {
     const result = spawnSync('gh', ['api', '-H', 'Accept: application/vnd.github.raw+json', `repos/${this.repository}/contents/${file.split('/').map(encodeURIComponent).join('/')}?ref=${ref}`], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
@@ -142,7 +162,7 @@ class GitHubFacts {
 }
 
 class LiveFacts {
-  constructor(file) { this.facts = JSON.parse(fs.readFileSync(file, 'utf8')); }
+  constructor(file, repository = null) { this.facts = JSON.parse(fs.readFileSync(file, 'utf8')); this.repository = repository; }
   defaultBranch() { return this.facts.default_branch || 'main'; }
   pulls() { return this.facts.pulls || []; }
   comments(number) { return (this.facts.comments || {})[String(number)] || []; }
@@ -152,6 +172,13 @@ class LiveFacts {
   files(number) { return (this.facts.files || {})[String(number)] || []; }
   mergeBase(base, head) { return (this.facts.merge_bases || {})[`${base}...${head}`] || base; }
   text(ref, file) { const value = (this.facts.contents || {})[`${ref}:${file}`]; return typeof value === 'string' ? value : null; }
+  carries(from, to) {
+    const api = this.facts.api || {};
+    this.reader ??= carryReader({ repository: this.repository, transport: {
+      request: (method, endpoint) => (method === 'GET' && Object.hasOwn(api, endpoint) ? { status: 200, json: api[endpoint] } : { status: 404, json: null }),
+    } });
+    return this.reader(from, to);
+  }
 }
 
 // The newest verdict comment for `head` from an account that can write here, or null (g2-verdict.cjs),
@@ -161,6 +188,15 @@ function verdictFor(comments, head) {
 }
 
 // The required checks that have no successful latest run, by name.
+// The newest verdict comment from a writer, for any head: { verdict, head }, or null.
+function newestVerdict(comments) {
+  const found = (Array.isArray(comments) ? comments : []).filter(comment => comment && g2.WRITERS.includes(comment.author_association))
+    .map(comment => ({ comment, match: VERDICT.exec(String(comment.body || '').split(/\r?\n/)[0]) })).filter(entry => entry.match)
+    .sort((a, b) => Date.parse(a.comment.updated_at || a.comment.created_at) - Date.parse(b.comment.updated_at || b.comment.created_at));
+  const last = found.at(-1);
+  return last ? { verdict: last.match[1], head: last.match[2] } : null;
+}
+
 function missingChecks(runs, required) {
   return required.filter(name => {
     const latest = runs.filter(run => run.name === name).sort((a, b) => Number(b.id || 0) - Number(a.id || 0))[0];
@@ -274,7 +310,20 @@ function reviewFor(pull, facts, verdict, files, uatState, byFiles, tiers) {
     if (text) return { skip: text };
     return { verdict, tier: higher(byFiles, verdict.tier), g2: `body-only FAIL carried forward: ${verdict.link}`, route: {} };
   }
-  const none = `no review verdict comment for its head ${String(head).slice(0, 12)}`;
+  let none = `no review verdict comment for its head ${String(head).slice(0, 12)}`;
+  // The newest verdict is a PASS at an earlier head (#1430 row 11): it stands for this head only when the
+  // carry reader says every commit since is a clean merge of main or a version-only bump. 'unknown' and
+  // false are not carried; that pull request needs a delta review.
+  const newest = newestVerdict(facts.comments(pull.number));
+  if (newest && newest.verdict === 'PASS' && newest.head !== head) {
+    const carried = facts.carries(newest.head, head);
+    const from = newest.head.slice(0, 12);
+    if (carried === true) {
+      const passed = verdictFor(facts.comments(pull.number), newest.head);
+      return { verdict: passed, tier: higher(byFiles, passed.tier), g2: `${passed.link} (PASS at ${from}, carried over clean main merges and version bumps)`, route: { wording } };
+    }
+    none += `; its PASS at ${from} does not carry to it (${carried === false ? 'a commit since is more than a clean main merge or a version bump' : 'the commits since could not be read in full'}): it needs a delta review`;
+  }
   if (!isShard && !isSync) return { skip: none };
   const problem = carryProblem();
   if (problem) return { skip: `${none}, and no scripted carry: ${problem}` };
@@ -380,7 +429,7 @@ function stackedOn(trains, branch) {
 // Open trains read from GitHub (or a --live file in find's format): for build's open-train check.
 function readOpenTrains(cwd, repository, liveFile) {
   const slug = repository || governance.remoteSlug(governance.readIdentity(cwd).remote);
-  const facts = liveFile ? new LiveFacts(liveFile) : new GitHubFacts(slug);
+  const facts = liveFile ? new LiveFacts(liveFile, slug) : new GitHubFacts(slug);
   return openTrains(facts.pulls(), slug);
 }
 
@@ -393,7 +442,7 @@ function find(cwd, options, maxMembers) {
   if (!repository) throw new Error('this folder has no github.com repository');
   const binding = governance.mergedBinding(cwd, options.registryOptions || {});
   const required = binding ? [...binding.required_checks] : [];
-  const facts = options.live ? new LiveFacts(options.live) : new GitHubFacts(repository);
+  const facts = options.live ? new LiveFacts(options.live, repository) : new GitHubFacts(repository);
   const branch = facts.defaultBranch();
   const pulls = facts.pulls().slice().sort((a, b) => a.number - b.number);
   // A failed boarding this computer saw closes its train at once, whatever the body says yet.

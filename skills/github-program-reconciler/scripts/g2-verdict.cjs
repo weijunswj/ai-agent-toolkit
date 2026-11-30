@@ -12,6 +12,15 @@
 const VERDICT = /^Toolkit-G2: (PASS|FAIL) ([0-9a-f]{40}) tier=(LIGHT|NORMAL|RISKY)[ \t]*$/;
 const WRITERS = Object.freeze(['OWNER', 'MEMBER', 'COLLABORATOR']);
 const LOWS = /^Lows: (\d{1,3})[ \t]*$/;
+// A verdict that failed only its pull request body carries the reviewer's UAT state to the fixed body.
+const CARRY = /^Carry: body-only uat=(NOT_REQUIRED|OWNER_TEST_NEEDED|PASSED)[ \t]*$/;
+
+// The UAT state a body-only carry names, from the verdict comment's lines after its first; null
+// without exactly one Carry line.
+function carryFloor(lines) {
+  const found = lines.map(line => CARRY.exec(String(line).trim())).filter(Boolean);
+  return found.length === 1 ? found[0][1] : null;
+}
 
 // The newest verdict comment for `head` from an account that can write here, or null:
 // { verdict, tier, route, carry, lows, at, link }. `route` is the comment's second line; `carry` is what
@@ -39,4 +48,4 @@ function lowsOf(lines) {
   return null;
 }
 
-module.exports = Object.freeze({ LOWS, VERDICT, WRITERS, lowsOf, verdictFor });
+module.exports = Object.freeze({ LOWS, VERDICT, WRITERS, CARRY, carryFloor, lowsOf, verdictFor });
