@@ -62,7 +62,7 @@ const GUARDS = Object.freeze({
 // Every subcommand of the two multi-command scripts is classified here. A test compares these
 // lists with the scripts' own command lists, so a new subcommand fails until someone decides.
 const PROGRAMME_ALLOW = Object.freeze(['reconcile', 'refresh', 'show', 'status', 'inventory', 'attention', 'update', 'update-parent', 'bind', 'checkpoint',
-  'assign', 'return', 'reopen', 'interrupt', 'gate-session', 'ack', 'dispose', 'closing-comment', 'run-order']);
+  'assign', 'return', 'reopen', 'interrupt', 'gate-session', 'ack', 'dispose', 'closing-comment', 'run-order', 'file', 'rows']);
 const PROGRAMME_ASK = Object.freeze({
   takeover: 'Taking over the controller role is an authority change.',
   claim: 'A lane controller taking a task it was delegated is an authority change.',

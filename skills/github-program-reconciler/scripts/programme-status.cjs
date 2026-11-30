@@ -7,10 +7,11 @@
 // the parent's comments once per run, and writes nothing: no state, no GitHub, no journal.
 // TaskStatusReader owns those reads; the line formats are pure functions below it.
 
+const { isOwnerRecord, recheck, BlockerFacts } = require('./programme-blockers.cjs');
+
 const MOVED = /\bmoved to #(\d+)\b/i;
-// A record is an owner record when its first line names one of these kinds (records are posted from
-// the owner's login whoever decided, so authorship proves nothing).
-const OWNER_KINDS = /\b(?:OWNER-DECISION|SCOPE-CONFIRMED)\b/;
+// The open findings the controller's turn-end read lists until each is answered.
+const TURN_END_CODES = Object.freeze(['UNBLOCKED', 'BLOCKED_RECHECK', 'ROWS_UNTICKED']);
 const GENERATED = ['programme-trace intent=', 'programme-page-archive key=', '<!-- AI-AGENT-TOOLKIT:'];
 
 // DONE WHEN rows of a task page: { ticked, total, moved }, where a moved row is one whose text says
@@ -31,7 +32,7 @@ function progressLine(progress) {
 
 // The newest owner record in a list of trace entries (decision-history entriesFromComments), or null.
 function latestOwnerRecord(entries) {
-  return entries.filter(entry => entry.record && OWNER_KINDS.test(String(entry.text || '').split('\n').find(line => line.trim()) || ''))
+  return entries.filter(isOwnerRecord)
     .reduce((latest, entry) => (!latest || String(entry.created_at) >= String(latest.created_at) ? entry : latest), null);
 }
 
@@ -78,6 +79,27 @@ class TaskStatusReader {
     return { parent: binding.parent_issue, revision: parentDoc.revision, tasks };
   }
 
+  // The controller's turn-end read (INT-TK421-1425): every NOW · BLOCKED task that lists blockers, each
+  // entry checked live (met, unmet, unreadable or unknown), with `toolkit x.y.z` checked against
+  // `installedVersion`, the copy the app loads for a new chat ('' when it cannot be read: unknown); then
+  // the open findings it must answer. Read-only, like read().
+  turnEnd({ installedVersion = '' } = {}) {
+    const { state, store, binding } = this;
+    const { compareVersions } = require('../../../repo/scripts/toolkit-version.cjs');
+    const parentDoc = store.read('parent', binding.parent_issue).doc;
+    if (!parentDoc) throw new state.ProgrammeError('STATE_MISSING', `The programme parent #${binding.parent_issue} has no stored state.`);
+    const snapshot = store.readSnapshot();
+    const docs = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, store.snapshotDoc(snapshot, 'child', outcome.issue).doc || null]));
+    const facts = new BlockerFacts({ request: (...args) => this.reader.transport.request(...args), repository: binding.repository, prefix: binding.record_prefix,
+      history: this.history, readComments: n => this.reader.comments(n), version: () => (installedVersion || undefined) });
+    const blocked = state.graphOrder(parentDoc, docs, new Map())
+      .filter(outcome => docs.get(outcome.issue)?.blockers?.length && state.statusCell(outcome, docs.get(outcome.issue)) === 'NOW · BLOCKED')
+      .map(outcome => ({ issue: outcome.issue, ...recheck(docs.get(outcome.issue).blockers, facts, compareVersions) }));
+    const findings = state.openFindings(parentDoc.attention || []).filter(entry => TURN_END_CODES.includes(entry.code))
+      .map(entry => ({ code: entry.code, issue: entry.issue, state: entry.state }));
+    return { parent: binding.parent_issue, revision: parentDoc.revision, installed: installedVersion || null, blocked, findings };
+  }
+
   // Each issue's page and comments: Map<issue, { title, body, comments } | null> (null: no such issue).
   // One GraphQL request per PAGE_BATCH issues; a refused GraphQL request reads that batch over REST.
   pages(issues) {
@@ -92,7 +114,7 @@ class TaskStatusReader {
 
   graphPages(batch) {
     const [owner, name] = this.binding.repository.split('/');
-    const fields = batch.map(issue => `t${issue}: issue(number:${issue}) { title body comments(last:${PAGE_COMMENTS}) { pageInfo { hasPreviousPage } nodes { databaseId body createdAt url author { login __typename } } } }`).join('\n');
+    const fields = batch.map(issue => `t${issue}: issue(number:${issue}) { title body comments(last:${PAGE_COMMENTS}) { pageInfo { hasPreviousPage } nodes { databaseId body createdAt url authorAssociation author { login __typename } } } }`).join('\n');
     const response = this.reader.transport.request('POST', 'graphql', { query: `query taskStatusPages($owner:String!,$name:String!){repository(owner:$owner,name:$name){${fields}}}`, variables: { owner, name } });
     const repository = response.json?.data?.repository;
     if (response.status !== 200 || !repository) return null;
@@ -100,7 +122,7 @@ class TaskStatusReader {
       const node = repository[`t${issue}`];
       if (!node) return [issue, null];
       if (node.comments.pageInfo.hasPreviousPage) return [issue, { title: node.title, body: node.body || '', comments: this.reader.comments(issue) }];
-      const comments = node.comments.nodes.map(comment => ({ id: comment.databaseId, body: comment.body, created_at: comment.createdAt, html_url: comment.url,
+      const comments = node.comments.nodes.map(comment => ({ id: comment.databaseId, body: comment.body, created_at: comment.createdAt, html_url: comment.url, author_association: comment.authorAssociation,
         user: { login: comment.author?.login || null, type: comment.author?.__typename === 'Bot' ? 'Bot' : 'User' } }));
       return [issue, { title: node.title, body: node.body || '', comments }];
     }));
@@ -114,7 +136,7 @@ class TaskStatusReader {
   // The parent's trace entries, read once per run and only when a task has no owner record of its own.
   parentTrace() {
     const { binding } = this;
-    if (!this.parentEntries) this.parentEntries = this.history.entriesFromComments(binding.parent_issue, this.reader.comments(binding.parent_issue), { repo: binding.repository, prefix: binding.record_prefix }).entries;
+    if (!this.parentEntries) this.parentEntries = this.history.entriesFromComments(binding.parent_issue, this.history.writerComments(this.reader.comments(binding.parent_issue)), { repo: binding.repository, prefix: binding.record_prefix }).entries;
     return this.parentEntries;
   }
 
@@ -122,7 +144,7 @@ class TaskStatusReader {
     const { state, binding } = this;
     const outcome = parentDoc.outcomes.find(entry => entry.issue === issue) || null;
     const comments = page?.comments || [];
-    const own = this.history.entriesFromComments(issue, comments, { repo: binding.repository, prefix: binding.record_prefix }).entries;
+    const own = this.history.entriesFromComments(issue, this.history.writerComments(comments), { repo: binding.repository, prefix: binding.record_prefix }).entries;
     const record = latestOwnerRecord(own) || (issue === binding.parent_issue ? null : latestOwnerRecord(this.parentTrace().filter(entry => entry.mentions.includes(issue))));
     const latest = latestComment(comments, this.isBot);
     return {
@@ -140,6 +162,19 @@ class TaskStatusReader {
       latest: latest ? { date: String(latest.created_at || '').slice(0, 10), line: firstLine(latest.body), url: latest.html_url || `https://github.com/${binding.repository}/issues/${issue}#issuecomment-${latest.id}` } : null,
     };
   }
+}
+
+// The turn-end read as text: each blocked task with every entry's result, then the open findings.
+function formatTurnEnd(result) {
+  const lines = [`Turn-end check of #${result.parent} (state revision ${result.revision}); installed Toolkit: ${result.installed || 'unknown'}.`];
+  if (!result.blocked.length) lines.push('No NOW · BLOCKED task lists a blocker.');
+  for (const task of result.blocked) {
+    const verdict = task.unblocked ? 'UNBLOCKED: remove its blockers and resume it in the next free lane' : task.unreadable ? 'recheck its free-text blocker by hand' : 'still blocked';
+    lines.push('', `#${task.issue} NOW · BLOCKED: ${verdict}`);
+    for (const entry of task.entries) lines.push(`- ${entry.result}: ${entry.text}`);
+  }
+  lines.push('', result.findings.length ? `Open findings to answer: ${result.findings.map(entry => `${entry.code} #${entry.issue}${entry.state === 'acknowledged' ? ' (acknowledged)' : ''}`).join(', ')}` : 'Open findings to answer: none.');
+  return `${lines.join('\n')}\n`;
 }
 
 // The text the command prints: one block per task.
@@ -160,4 +195,4 @@ function formatStatus(result) {
   return `${lines.join('\n')}\n`;
 }
 
-module.exports = { TaskStatusReader, formatStatus, taskProgress, latestOwnerRecord, latestComment, progressLine, firstLine };
+module.exports = { TaskStatusReader, formatStatus, formatTurnEnd, TURN_END_CODES, taskProgress, latestOwnerRecord, latestComment, progressLine, firstLine };
