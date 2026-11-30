@@ -208,7 +208,8 @@ test('the controller core, every page and the gate rules name no harness; the ho
     assert.deepEqual(named, [], `lines naming a harness: ${named.join(', ')}`);
   }
   const contract = read('repo/docs/HOST-CONTRACT.md');
-  const section = contract.split('\n## 11. Controller rules: host mechanics\n')[1] || '';
+  // Section 11 only: a controller mechanic that slipped into section 12 must not pass here.
+  const section = (contract.split('\n## 11. Controller rules: host mechanics\n')[1] || '').split('\n## 12. ')[0];
   for (const moved of [
     'in Claude Projects only the host-assigned coordinator takes over; a Projects thread or worker given the takeover relays the entry and stops',
     "the owner-accepted Projects controller skill ranks with the owner's custom instructions, above `CONTROLLER.md`",
@@ -240,7 +241,7 @@ test('the controller core, every page and the gate rules name no harness; the ho
     'Claude Code records the route it ran in the Claude init event or session metadata; Codex in its run record',
     'the Projects controller reads the same `task_prs.auto_merge` switch as every app',
     'Only after the switch is merged and read back does the controller remove any Projects `- Task auto-merge:` line',
-    "Projects' one named merge thread stands in for a session the owner started",
+    "Projects' one named merge thread stands in for a session the owner started; no other host has a stand-in",
     'whose Approvals section the auto-merge check exits 1 for is the Projects controller skill (section 11)',
   ]) assert.ok(gateSection.includes(moved), moved);
   const gate = read(GATE_RULES);
@@ -251,7 +252,7 @@ test('the controller core, every page and the gate rules name no harness; the ho
     "Where the host records the route it ran (each host's record: host contract), read that record once",
     'read alike by every app and controller: `after-gates` is On',
     'the controller remove any old host line holding it (host contract).',
-    "A host without an owner-started session uses the host contract's stand-in.",
+    'Only one host has a stand-in for an owner-started session (host contract).',
     "a host controller skill's Approvals section (host contract)",
   ]) assert.ok(gate.includes(pointer), pointer);
 });
