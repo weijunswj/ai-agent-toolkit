@@ -78,7 +78,7 @@ test('S2b.1 a RISKY ready PR waits for the owner with 2 of 5 lanes free: the nex
   const fx = fixture();
   const report = fx.pass();
   assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [9, 10]);
-  assert.match(fx.detail(report, 9), /^2 of 5 lanes free \(3 live gate sessions\) while #60 waits only for the owner's merge card: start #9, the next unblocked queued task, in a free lane; a pending owner merge holds nothing$/);
+  assert.match(fx.detail(report, 9), /^2 of 5 lanes free \(3 lanes in use\) while #60 waits only for the owner's merge card: start #9, the next unblocked queued task, in a free lane; a pending owner merge holds nothing$/);
   assert.ok(state.netCallout(fx.parent().attention, START).entries.some(row => row.code === 'MERGE_WAIT_IDLE'), 'called out at once');
   assert.equal(state.FINDING_CODES.MERGE_WAIT_IDLE.ack_max_hours, 24, 'a deliberate pause may be acknowledged');
 });
@@ -130,6 +130,8 @@ test('S2b.8 the controller rules say a pending owner merge holds no lane and dep
   const read = rel => fs.readFileSync(path.join(__dirname, '..', '..', rel), 'utf8');
   assert.match(read('repo/controller/principles.md'), /^- \*\*Finish fast:\*\* no lane or train idles, not for owner merges\.$/m);
   assert.match(read('repo/controller/roles-and-routes.md'), /A pending owner merge holds no lane; dependants stack on its branch, then retarget\./);
+  // Row 12 (INT-TK421-1452): the reviewer starts parked with its builder, and the two are one lane.
+  assert.match(read('repo/controller/roles-and-routes.md'), /G2 begins after builder readiness; owner UAT follows the merge \(gate rules\)\. G1 starts its G2 parked; the pair is one lane\./);
 });
 
 test('S2b.7 a ready NORMAL PR the controller merges itself (task auto-merge on, clean scope): no MERGE_WAIT_IDLE, LAND_DUE covers it', () => {
@@ -143,17 +145,19 @@ test('S2b.7 a ready NORMAL PR the controller merges itself (task auto-merge on, 
   assert.deepEqual(listed.open('MERGE_WAIT_IDLE'), [10]);
 });
 
-// G2 round 1 M3 (INT-TK421-1405: gate sessions and reviewers count): a builder and a reviewer live on one
-// task take two lanes. Red on 5d99e58: the check counted tasks with a live gate, so 4 tasks with 5 live
-// sessions read as "1 of 5 lanes free".
-test('M3 a builder and a reviewer on one task are two lanes: with 5 live sessions on 4 tasks no lane is free', () => {
+// #1430 row 12 (INT-TK421-1452, correcting M3): when the controller starts a G1 builder it also starts
+// that task's G2 reviewer, parked until READY, and the two on one task are one lane against the cap.
+// Every other live session counts on its own. Red on eb266ce: a builder and its reviewer were two lanes,
+// so 4 tasks read as no lane free.
+test('row 12 a builder and its parked reviewer on one task are one lane: 4 tasks in use, 1 of 5 lanes free', () => {
   const fx = fixture({ reviewed: true });
   const report = fx.pass();
-  assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [10], 'only the stacked dependent is named; no free-lane finding');
-  assert.equal(fx.detail(report, 9), undefined);
-  // With 6 lanes one is free, and the count says 5 live sessions.
-  const roomy = fixture({ reviewed: true, lanes: 6 });
-  assert.match(roomy.detail(roomy.pass(), 9), /^1 of 6 lanes free \(5 live gate sessions\)/);
+  assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [9, 10]);
+  assert.match(fx.detail(report, 9), /^1 of 5 lanes free \(4 lanes in use\) while #60 waits only for the owner's merge card/);
+  // Control: the pair still fills one lane, so with 4 lanes none is free (it is one, not none).
+  const full = fixture({ reviewed: true, lanes: 4 });
+  full.pass();
+  assert.deepEqual(full.open('MERGE_WAIT_IDLE'), [10], 'only the stacked dependent is named; no free-lane finding');
 });
 
 // G2 round 1 L8: a PR's tier is the higher of its verdict's and its files' (the repository's risk-tier
