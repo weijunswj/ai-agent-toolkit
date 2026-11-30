@@ -91,7 +91,7 @@ Archive what must be kept first, then clean up at the end of the task and report
 ## Required Route
 
 1. Inspect the local repo context and read `repo/docs/TOOLKIT-LOCAL-BRIDGE.md` before changing bridge behavior or running write commands.
-2. For English prompts such as `setup toolkit`, `refresh toolkit`, `toolkit refresh`, or plain `refresh` in a Toolkit setup/update context, use the host-aware setup orchestrator from the managed checkout whenever it exists. Do not use the active repo worktree command as the canonical route. `setup toolkit` shows the bank; `refresh toolkit`, `toolkit refresh` and plain `refresh` add `--refresh`.
+2. For English prompts such as `setup toolkit`, `refresh toolkit`, `toolkit refresh`, or plain `refresh` in a Toolkit setup/update context, use the host-aware setup orchestrator from the managed checkout whenever it exists. Do not use the active repo worktree command as the canonical route. `setup toolkit` shows the bank, or on Claude Code one line when nothing needs an answer; `show setup settings` adds `--show-settings`, which always shows the bank so a change can be sent; `refresh toolkit`, `toolkit refresh` and plain `refresh` add `--refresh`.
 
 Resolve the home folder yourself and run the managed script by its full path, in forward slashes inside double quotes:
 

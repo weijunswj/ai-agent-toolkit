@@ -1,5 +1,15 @@
 # Toolkit Changelog
 
+## 3.214.0
+
+### Changed
+
+- Governance setup can create a repository's programme parent state without choosing a controller: `programme.cjs init-parent --apply --setup` writes it once, only when none exists, under the reserved holder `toolkit-setup`, so the cloud sweep can draw the parent. No session may use that name. The first `controller takeover` appoints a controller over it without a stop proof; a parent a controller holds keeps the full stop proof.
+- The governance summary's table is now `Part | What it does | Status | Where`: Status is only Enabled or Disabled, and Where holds the link, value or reason (store and folder, parent issue, ruleset or security settings page, checks, the task protection waits for). New rows: Controller (Disabled with "Type controller takeover in a new chat" until a controller holds the parent) and one Controller tasks row for all the CI fixes filed for the controller.
+- The summary's top line never says "on and ready" while anything waits for you, and says in one line what waits. After a settings fix, the result shows the settings' new status in one line instead of a second table.
+- `setup toolkit` with nothing to change prints one line, in your own terminal and in an agent chat alike: "Toolkit setup: nothing to change. To see or change a setting, say show setup settings." Saying `show setup settings` runs setup with the new `--show-settings` flag, which shows the settings so a change can be sent.
+- Governance reads a "no" kept in this copy of a repository: a small file inside the clone's own git folder (`.git/toolkit/governance-no.v1.json`, shared by its worktrees), which Git never commits, pushes or clones. Where the default branch has no programme file, it keeps governance off in that clone (rule L1): no question at session start, queued offline turns dropped, and `status` says so. A merged programme file always wins. Nothing writes the file yet; a later release does, from the owner's own "no".
+
 ## 3.213.13
 
 ### Fixed
