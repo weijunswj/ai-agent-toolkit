@@ -417,7 +417,12 @@ class IssueClosureGuard {
           // refusal is never turned into an unknown by a later read.
           if (result.status === 'allowed' && issue.state === 'open') {
             const waiting = this.ownerTestPrs(target.repository, target.number, budget);
-            if (waiting.length) result = { status: 'refused', reason: `Issue ${target.repository}#${target.number} is referenced by merged PR ${waiting.map(pr => `#${pr}`).join(', ')}, whose UAT line is still OWNER_TEST_NEEDED: the owner's test is still owed. Keep it open and use Refs until the owner's OK makes that line UAT: PASSED.${waiting.map(pr => ` Or record the owner's pass for PR #${pr}: after it merged, an account with write access posts a comment on ${target.repository}#${target.number} whose first line is \`OWNER-UAT-RESULT: PR #${pr} PASSED\` (a record ID may go first) and whose second line is \`---\`; the merged PR's body stays as it is.`).join('')}` };
+            if (waiting.length) {
+              const lines = waiting.map(pr => `\`OWNER-UAT-RESULT: PR #${pr} PASSED\``);
+              const post = lines.length === 1 ? `after the PR merged, an account with write access posts a comment there whose first line is ${lines[0]}`
+                : `after the PRs merged, an account with write access posts one comment per PR there whose first lines are ${lines.slice(0, -1).join(', ')} and ${lines[lines.length - 1]}`;
+              result = { status: 'refused', reason: `Issue ${target.repository}#${target.number} is referenced by merged PR ${waiting.map(pr => `#${pr}`).join(', ')}, whose UAT line is still OWNER_TEST_NEEDED: the owner's test is still owed. Keep it open and use Refs until the owner's pass is recorded on ${target.repository}#${target.number}: ${post} (a record ID may go first) and whose second line is \`---\`. The merged PR's body stays as it is.` };
+            }
           }
         } catch (error) { result = unknown(`Closing target could not be read. ${error.message} Use Refs or retry when GitHub is readable.`); }
         const location = `${target.source}, line ${target.line}, ${target.pattern}, target ${target.repository}#${target.number}: `;
