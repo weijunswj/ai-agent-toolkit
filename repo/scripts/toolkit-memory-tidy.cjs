@@ -32,9 +32,10 @@
 // Workaround notes: a note that works around a bug names the task that fixes it in one line,
 // `Works around: <owner>/<repo>#<n>, Toolkit <x.y.z>` (a bare `#<n>` is this repository's). check
 // reads that line with a default-deny reader (anything else is no tie) and makes one bounded GitHub
-// read (at most 20 issues, through gh, of this repository and Toolkit's own) of the tied issues; a
-// note whose issue has closed is flagged `issue-closed`. A failed read is one visible note and flags
-// nothing. The agent double-checks that the fix shipped in this release before it judges a flagged
+// read (at most 20 issues, through gh, of this repository's own issues) of the tied issues; a note
+// whose issue has closed is flagged `issue-closed`. A failed read, or an issue GitHub cannot resolve,
+// is one visible note and flags nothing for it. verify reads the same issues again and refuses flags
+// GitHub does not show now, so an edited worksheet cannot mark an open tie as closed. The agent double-checks that the fix shipped in this release before it judges a flagged
 // note out of date (with this release's quote or a path it lacks); the owner's list marks the note,
 // and it goes only on the owner's pick and yes to the exact preview, like every other note. The failure
 // it prevents: a note written to work around a bug outlives the fix, so agents keep working around a
@@ -108,7 +109,7 @@ const INVISIBLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Co}]/u;
 // A workaround note's tie line: a line that starts `Works around:` (after an optional list marker or
 // bold), and the one exact form it must have. ASCII only, so look-alike letters and spaces never pass.
 const TIE_START = /^(?:[-*+] )?(?:\*\*)?Works around:/;
-const TIE = /^(?:[-*+] )?(?:\*\*)?Works around:(?:\*\*)? (?:(?:([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100}))?#([1-9][0-9]{0,6})(?:, Toolkit ([0-9]{1,4}\.[0-9]{1,5}\.[0-9]{1,6}))?|Toolkit ([0-9]{1,4}\.[0-9]{1,5}\.[0-9]{1,6}))\.?$/;
+const TIE = /^(?:[-*+] )?(?:\*\*)?Works around:(?:\*\*)? (?:([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100}))?#([1-9][0-9]{0,6})(?:, Toolkit [0-9]{1,4}\.[0-9]{1,5}\.[0-9]{1,6})?\.?$/;
 const TIES_READ = 20;
 const TIE_FLAGS = Object.freeze(['issue-closed']);
 
@@ -188,22 +189,24 @@ function frontmatter(text) {
   return { name: fields.name || null, description: fields.description || null, type: fields.type || fields['metadata.type'] || null };
 }
 
-// The fix a note is tied to: { repository: 'owner/repo' or null (this repository), issue, version },
-// read from its one `Works around:` line. No such line, two of them, or one in any other form: null.
+// The fix a note is tied to: { repository: 'owner/repo' or null (this repository), issue }, read
+// from its one `Works around:` line (its Toolkit version is for the reader of the note). No such
+// line, two of them, or one in any other form: null.
 function tieOf(text) {
   const lines = String(text).split('\n').map(line => line.replace(/\r$/, ''));
   const candidates = lines.filter(line => TIE_START.test(line));
   if (candidates.length !== 1) return null;
   const match = TIE.exec(candidates[0]);
   if (!match) return null;
-  const [, owner, name, issue, version, versionOnly] = match;
-  return { repository: owner ? `${owner}/${name}` : null, issue: issue ? Number(issue) : null, version: version || versionOnly || null };
+  const [, owner, name, issue] = match;
+  return { repository: owner ? `${owner}/${name}` : null, issue: Number(issue) };
 }
 
 // One gh GraphQL request for the state of each named issue: `asks` is [{ owner, name, numbers }].
-// Returns a Map of 'owner/name#n' to 'CLOSED' or 'OPEN' (issues only; a pull request or a number not
-// found is left out). Throws when gh fails with no answer. gh prints the data it got before exiting
-// non-zero for a number it could not find, so that answer is still read.
+// Returns { states, errors }: a Map of 'owner/name#n' to 'CLOSED' or 'OPEN' (issues only; a pull
+// request or a number not found is left out), and how many GraphQL errors the answer carried (a
+// number or repository GitHub could not resolve). Throws when gh fails with no answer. gh prints the
+// data it got before exiting non-zero for an error, so that answer is still read.
 function readIssueStates(asks) {
   const fields = [];
   const args = ['api', 'graphql'];
@@ -216,7 +219,8 @@ function readIssueStates(asks) {
   args.push('-f', `query=query(${declared.join(', ')}) { ${fields.join(' ')} }`);
   const result = spawnSync('gh', args, { encoding: 'utf8', windowsHide: true, timeout: 20000, maxBuffer: 1024 * 1024 });
   let data = null;
-  try { data = JSON.parse(result.stdout).data; } catch { /* no answer */ }
+  let errors = 0;
+  try { const answer = JSON.parse(result.stdout); data = answer.data; errors = Array.isArray(answer.errors) ? answer.errors.length : 0; } catch { /* no answer */ }
   if (!data || typeof data !== 'object') throw new Error(result.error ? result.error.code || 'gh did not run' : `gh exited ${result.status}`);
   const states = new Map();
   asks.forEach((ask, at) => {
@@ -225,7 +229,7 @@ function readIssueStates(asks) {
       if (found && found.__typename === 'Issue' && ['OPEN', 'CLOSED'].includes(found.state)) states.set(`${ask.owner}/${ask.name}#${n}`, found.state);
     }
   });
-  return states;
+  return { states, errors };
 }
 
 // MEMORY.md as lines, each with the local notes it links.
@@ -537,33 +541,29 @@ class MemoryTidy {
     return { file: target, sheet };
   }
 
-  // The GitHub repositories a tie may name, as 'owner/name': this repository's github.com origin (a
-  // bare #n means it) and Toolkit's own. Anything else is not read.
-  #readable(repository) {
-    const github = origin => { const match = /^github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(origin || ''); return match ? `${match[1]}/${match[2]}` : null; };
-    return { own: github(repository.origin()), toolkit: github(normOrigin(git(this.#root, ['config', '--get', 'remote.origin.url']))) };
-  }
-
-  // The repository a tie names, as { owner, name }, when it is one of `readable`, else null.
-  static #tieRepository(tie, { own, toolkit }) {
+  // The repository a tie names, as { owner, name }, when it is this repository's github.com origin
+  // (a bare #n means it), else null: no other repository is read.
+  static #tieRepository(tie, repository) {
+    const match = /^github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(repository.origin() || '');
+    const own = match ? `${match[1]}/${match[2]}` : null;
     const named = tie.repository ? tie.repository.toLowerCase() : own;
-    if (!named || ![own, toolkit].includes(named)) return null;
+    if (!named || named !== own) return null;
     const [owner, name] = named.split('/');
     return { owner, name };
   }
 
-  // Which note rows are tied to an issue that has closed, from one bounded read, and the worksheet's
-  // `workarounds` record: { tied, read, closed, note } (note says why issues were not checked, or null).
+  // Which note rows are tied to an issue that has closed, from one bounded read; the worksheet's
+  // `workarounds` record: { tied, read, closed, note } (note says why issues were not checked, or
+  // null); and `failure`, the reason when the read gave no answer.
   #closedTies(notes, repository) {
     const closed = new Set();
-    const tied = notes.filter(row => row.tie && row.tie.issue !== null);
-    const record = (read, note) => ({ closed, workarounds: { tied: tied.length, read, closed: closed.size, note } });
+    const tied = notes.filter(row => row.tie);
+    const record = (read, note, failure = null) => ({ closed, failure, workarounds: { tied: tied.length, read, closed: closed.size, note } });
     if (!tied.length) return record(0, null);
     const wanted = new Map();
-    const readable = this.#readable(repository);
     let skipped = 0;
     for (const row of tied) {
-      const where = MemoryTidy.#tieRepository(row.tie, readable);
+      const where = MemoryTidy.#tieRepository(row.tie, repository);
       if (!where) { skipped += 1; continue; }
       const key = `${where.owner}/${where.name}#${row.tie.issue}`;
       if (!wanted.has(key) && wanted.size >= TIES_READ) { skipped += 1; continue; }
@@ -578,12 +578,14 @@ class MemoryTidy {
       if (!ask) asks.push(ask = { owner: entry.owner, name: entry.name, numbers: [] });
       ask.numbers.push(entry.number);
     }
-    let states;
-    try { states = this.#issues(asks); } catch (error) {
-      return record(0, `closed issues were not checked: the GitHub read failed (${String(error.message || error.code || 'no answer').slice(0, 80)}), so no note is flagged`);
+    let answer;
+    try { answer = this.#issues(asks); } catch (error) {
+      const reason = String(error.message || error.code || 'no answer').slice(0, 80);
+      return record(0, `closed issues were not checked: the GitHub read failed (${reason}), so no note is flagged`, reason);
     }
-    for (const [key, entry] of wanted) if (states.get(key) === 'CLOSED') for (const n of entry.rows) closed.add(n);
-    return record(wanted.size, skippedNote);
+    for (const [key, entry] of wanted) if (answer.states.get(key) === 'CLOSED') for (const n of entry.rows) closed.add(n);
+    const unresolved = answer.errors ? `GitHub could not resolve ${answer.errors} of the tied issues (a number or repository it does not find), so those were not checked` : null;
+    return record(wanted.size, [skippedNote, unresolved].filter(Boolean).join('; ') || null);
   }
 
   // ---- verify ----
@@ -614,7 +616,7 @@ class MemoryTidy {
     if (!exactKeys(work, ['tied', 'read', 'closed', 'note']) || ![work.tied, work.read, work.closed].every(Number.isSafeInteger) || !(work.note === null || plain(work.note, 400))) problems.push('The workarounds record is not the one check wrote. Run check again.');
     for (const row of sheet.notes) {
       const flags = row.flags;
-      if (!Array.isArray(flags) || flags.length > TIE_FLAGS.length || flags.some(flag => !TIE_FLAGS.includes(flag)) || new Set(flags).size !== flags.length || (flags.length && !(row.tie && row.tie.issue !== null))) problems.push(`Row ${row.n} (${row.file}): its flags are not the ones check wrote. Run check again.`);
+      if (!Array.isArray(flags) || flags.length > TIE_FLAGS.length || flags.some(flag => !TIE_FLAGS.includes(flag)) || new Set(flags).size !== flags.length || (flags.length && !row.tie)) problems.push(`Row ${row.n} (${row.file}): its flags are not the ones check wrote. Run check again.`);
       problems.push(...this.#noteProblems(row, folders));
     }
     for (const row of sheet.index) {
@@ -682,6 +684,7 @@ class MemoryTidy {
 
   verify({ worksheet }) {
     const { sheet, folders, plan } = this.#checked(worksheet);
+    this.#confirmFlags(sheet);
     const list = ownerList(sheet, folders, plan);
     const summaryFile = this.#requireLocalPath(path.join(path.dirname(path.resolve(worksheet)), 'store-summary.md'), 'store summary');
     const summary = storeSummary(sheet, plan, this.#now());
@@ -694,6 +697,21 @@ class MemoryTidy {
     try { earlier = fs.readFileSync(summaryFile, 'utf8').split('\n## Answers\n\n')[1] || ''; } catch { /* first run */ }
     fs.writeFileSync(summaryFile, `${summary}${earlier}`);
     return { plan, list, summaryFile, counts: countsLine(sheet) };
+  }
+
+  // The worksheet's flags must be what GitHub shows now: the same bounded read as check. A flag that
+  // cannot be confirmed (the read fails) or that differs refuses, so the owner's list never marks an
+  // open tie as closed. A sheet with no flags and a failed read needs nothing confirmed.
+  #confirmFlags(sheet) {
+    if (!sheet.notes.some(row => row.tie)) return;
+    const now = this.#closedTies(sheet.notes, this.find().repository);
+    const flagged = sheet.notes.some(row => row.flags.length);
+    if (now.failure) {
+      if (flagged) throw new TidyError('TIDY_STALE', `The workaround flags could not be confirmed on GitHub (${now.failure}). Run check again when GitHub can be read.`);
+      return;
+    }
+    const differ = sheet.notes.filter(row => row.flags.includes('issue-closed') !== now.closed.has(row.n)).map(row => row.file);
+    if (differ.length) throw new TidyError('TIDY_STALE', `The workaround flags differ from what GitHub shows now (${differ.join(', ')}). Run check again.`);
   }
 
   // ---- preview ----
