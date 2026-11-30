@@ -45,6 +45,10 @@ function repo(t, workflows = { 'ci.yml': AGGREGATE }, remote = 'https://github.c
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-protection-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   childProcess.execFileSync('git', ['init', '--quiet', root], { windowsHide: true });
+  // A commit starts `git maintenance run --auto --detach`. Where git can detach (Linux), that child
+  // outlives the commit and creates and deletes .git/objects/maintenance.lock while P-12 reads the
+  // repository, so auto maintenance is off here and no git process runs behind a test.
+  for (const [key, value] of [['maintenance.auto', 'false'], ['gc.auto', '0']]) childProcess.execFileSync('git', ['-C', root, 'config', key, value], { windowsHide: true });
   if (remote) childProcess.execFileSync('git', ['-C', root, 'remote', 'add', 'origin', remote], { windowsHide: true });
   fs.mkdirSync(path.join(root, '.github', 'workflows'), { recursive: true });
   for (const [name, text] of Object.entries(workflows)) fs.writeFileSync(path.join(root, '.github', 'workflows', name), text);
@@ -713,6 +717,15 @@ test('P-12: the check writes nothing in the repository', (t) => {
   check(root);
   check(root, github(), { offline: true });
   assert.deepEqual(snapshot(), before);
+});
+
+test('P-12: the scratch repository starts no background git maintenance, so nothing in it changes behind the snapshot', (t) => {
+  const root = repo(t);
+  const commit = childProcess.spawnSync('git', ['-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '--allow-empty', '-m', 'probe'],
+    { encoding: 'utf8', windowsHide: true, env: { ...process.env, GIT_TRACE: '1' } });
+  assert.equal(commit.status, 0, commit.stderr);
+  assert.match(commit.stderr, /trace: built-in: git commit/, 'the trace is on');
+  assert.doesNotMatch(commit.stderr, /git (maintenance run|gc --auto)/, 'a commit in the scratch repository starts no auto maintenance');
 });
 
 test('P-12: P6 drifts unless a required status checks rule or classic protection requires branches up to date', (t) => {
