@@ -209,3 +209,24 @@ test('status --turn-end rechecks each blocked task live, `toolkit` against the i
   assert.equal(writes(), before, 'read-only');
   assert.deepEqual(fs.readdirSync(dir), []);
 });
+
+test('red-first: the parent comments a sweep reads from its read cache carry who wrote them, so a cached owner record still meets `owner #n after`', () => {
+  const { ReadCache, SCHEMA } = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-read-cache.cjs'));
+  const history = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/decision-history.cjs'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'recheck-cache-'));
+  temps.push(dir);
+  const lock = path.join(dir, 'pass.lock');
+  const record = { id: 101, user: { login: 'owner', type: 'User' }, body: 'TEST-41 OWNER-DECISION: ship slice 3\n---\n- owner', created_at: '2026-11-29T10:00:00Z' };
+  const cached = (schema, comments) => {
+    fs.writeFileSync(`${lock}.reads`, JSON.stringify({ schema, repository: 'example.test/app', parent: 1, discussion: { bookmark: '2026-11-30T00:00:00Z', comments } }) + '\n');
+    return new ReadCache({ file: lock, lock: null, repository: 'example.test/app', parent: 1 }).discussion;
+  };
+  // A copy an older build saved (no author_association) is not built on: the next pass reads in full.
+  assert.equal(cached('toolkit.programme-read-cache.v1', [record]), null, 'an older copy is read in full again');
+  assert.equal(cached(SCHEMA, [record]), null, 'a copy whose comments do not say who wrote them is read in full again');
+  const kept = cached(SCHEMA, [{ ...record, author_association: 'OWNER' }]);
+  assert.ok(kept, 'a copy from this build is built on');
+  const facts = new (blockers().BlockerFacts)({ request: () => ({ status: 500 }), repository: 'example.test/app', prefix: 'TEST-', history,
+    readComments: () => { throw new Error('not read: the pass holds the parent comments'); }, comments: new Map([[1, kept.comments]]) });
+  assert.equal(blockers().recheck(['owner #1 after 2026-11-29: the owner says go'], facts, () => 0).unblocked, true, 'the cached owner record meets the blocker');
+});

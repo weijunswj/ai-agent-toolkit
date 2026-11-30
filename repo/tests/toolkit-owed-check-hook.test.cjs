@@ -272,7 +272,8 @@ test('O-11 the per-session memory holds hashes only: no session IDs, titles, fin
   assert.equal(files.length, 1);
   const text = fs.readFileSync(path.join(folder, files[0]), 'utf8');
   for (const secret of ['local_', 'Gate 1', 'Side 100', 'aaaaaaaaaaaa', fx.dir.replace(/\\/g, '\\\\'), SESSION]) assert.equal(text.includes(secret), false, secret);
-  assert.deepEqual(Object.keys(JSON.parse(text)).sort(), ['keys', 'notes', 'schema']);
+  assert.deepEqual(Object.keys(JSON.parse(text)).sort(), ['keys', 'notes', 'schema', 'stopped_at']);
+  assert.equal(JSON.parse(text).stopped_at, NOW, 'the last stop\'s time only');
 });
 
 test('O-12 the attention cache keeps well-formed net entries and refuses a malformed list whole', t => {
@@ -918,4 +919,86 @@ test('owner steps 2.3 five turn ends, a chat answer, then the record', t => {
   assert.equal(fx.run().output.systemMessage, 'Waiting on you: a decision on #1599.', 'answered in chat, not recorded yet');
   cache.patchOwnerSteps(fx.repository, 1599, [], { home: fx.home });
   assert.deepEqual(fx.run(), { outcome: 'NOTHING_OWED', output: null });
+});
+
+// Added row 2 (INT-TK421-1439): an owed item still unanswered (never acknowledged, disposed or done) stops
+// the controller again once a day in the same chat; an acknowledged one past its due time stops once.
+const DAY = 24 * HOUR;
+const at = (fx, ms) => { fx.deps.nowMs = ms; return fx.run(); };
+const memoryFile = fx => { const folder = path.join(fx.home, '.ai-agent-toolkit', 'user-state', 'owed-check'); return path.join(folder, fs.readdirSync(folder).find(name => name.endsWith('.json'))); };
+
+test('D-1 an unanswered finding stops again a day after the last stop, and each stop starts the day again', t => {
+  const fx = fixture(t).controller().writeTranscript().desktop().net([{ id: 'aaaaaaaaaaaa', code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) }]);
+  assert.equal(at(fx, NOW).outcome, 'BLOCK');
+  assert.equal(at(fx, NOW + 23 * HOUR).outcome, 'SHOWN', 'within the day: silent');
+  const again = at(fx, NOW + DAY);
+  assert.equal(again.outcome, 'BLOCK', 'a day on, still unanswered: stopped again');
+  assert.match(again.output.reason, /TASK_IDLE on #7 \(aaaaaaaaaaaa\), new for 29 h/);
+  assert.equal(at(fx, NOW + DAY + HOUR).outcome, 'SHOWN', 'the day starts again at that stop');
+  assert.equal(at(fx, NOW + 2 * DAY).outcome, 'BLOCK');
+  // Answered (acknowledged, not yet due): gone from the list, so nothing stops.
+  fx.net([{ id: 'aaaaaaaaaaaa', code: 'TASK_IDLE', state: 'acknowledged', changed_at: iso(NOW + 2 * DAY), due: iso(NOW + 5 * DAY) }]);
+  assert.equal(at(fx, NOW + 3 * DAY).outcome, 'NOTHING_OWED');
+});
+
+test('D-2 an acknowledged finding past its due time, and an acknowledged CLOSE_DUE, stop once and never daily', t => {
+  const fx = fixture(t).controller().writeTranscript().desktop().net([
+    { id: 'bbbbbbbbbbbb', code: 'TASK_IDLE', state: 'acknowledged', changed_at: iso(NOW - 10 * HOUR), due: iso(NOW - HOUR) },
+    { id: 'dddddddddddd', code: 'CLOSE_DUE', state: 'acknowledged', kind: 'g1-1225-a1', changed_at: iso(NOW - 10 * HOUR), due: iso(NOW - HOUR) },
+  ]);
+  const first = at(fx, NOW);
+  assert.equal(first.outcome, 'BLOCK');
+  assert.match(first.output.reason, /Gate sessions due to close \(1\)/);
+  for (const days of [1, 2, 5]) assert.equal(at(fx, NOW + days * DAY).outcome, 'SHOWN', `day ${days}`);
+});
+
+test('D-3 owner steps and finished side sessions are unanswered until done: each stops again daily, the owner line in between', t => {
+  const fx = owners(ownerFx(t), [{ issue: 1599, kind: 'decision', pr: null, at_head: null, needs: null }]);
+  assert.equal(at(fx, NOW).outcome, 'BLOCK');
+  assert.equal(at(fx, NOW + HOUR).outcome, 'REMINDED');
+  assert.equal(at(fx, NOW + DAY).outcome, 'BLOCK');
+  const side = fixture(t).controller().writeTranscript().desktop({}, [finished()]);
+  assert.equal(at(side, NOW).outcome, 'BLOCK');
+  assert.equal(at(side, NOW + HOUR).outcome, 'SHOWN');
+  assert.equal(at(side, NOW + DAY).outcome, 'BLOCK');
+});
+
+test('D-4 a memory file from before this rule starts the day at its first read, never a stop of its own', t => {
+  const fx = fixture(t).controller().writeTranscript().desktop().net([{ id: 'aaaaaaaaaaaa', code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) }]);
+  assert.equal(at(fx, NOW).outcome, 'BLOCK');
+  const file = memoryFile(fx);
+  const { stopped_at: _stopped, ...older } = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, `${JSON.stringify(older)}\n`);
+  assert.equal(at(fx, NOW + 30 * HOUR).outcome, 'SHOWN', 'no stop time recorded: the day starts now');
+  assert.equal(at(fx, NOW + 53 * HOUR).outcome, 'SHOWN');
+  assert.equal(at(fx, NOW + 54 * HOUR).outcome, 'BLOCK');
+  for (const bad of ['yesterday', -1, 1e20, null]) {
+    fs.writeFileSync(file, `${JSON.stringify({ ...older, stopped_at: bad })}\n`);
+    assert.equal(at(fx, NOW + 60 * HOUR).outcome, 'SHOWN', `stop time ${JSON.stringify(bad)}: read as not recorded`);
+  }
+});
+
+test('D-5 the stop text says when it stops again', t => {
+  const fx = fixture(t).controller().writeTranscript().desktop().net([{ code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) }]);
+  assert.match(fx.run().output.reason, /This check stops a turn again when an entry is added to this list, and once a day while an entry not yet answered \(acknowledged, disposed or done\) stays on it\.$/);
+});
+
+// Added row 1: a merge held for the owner's OK is its own line, "merge OK owed", shown at once, while a
+// test owed on the same task stays silent until its Toolkit version is installed.
+test('M-1 a held merge is named as a merge OK owed; the test owed on the same task waits for its version', t => {
+  const merge = { issue: 1602, kind: 'decision', merge: true, pr: 1613, at_head: 'd'.repeat(40), needs: null };
+  const fx = owners(ownerFx(t, '3.213.9'), [merge, { issue: 1602, kind: 'uat', pr: 1612, at_head: HEAD, needs: '3.213.11' }]);
+  const block = fx.run();
+  assert.equal(block.outcome, 'BLOCK');
+  assert.match(block.output.reason, /Steps waiting on the owner that can run now \(1\):\n- merge OK owed on #1602 \(PR #1613\)\n/);
+  assert.doesNotMatch(block.output.reason, /your test of #1602/);
+  assert.equal(fx.run().output.systemMessage, 'Waiting on you: merge OK owed on #1602 (PR #1613).');
+  installed(fx, '3.213.11');
+  const both = fx.run();
+  assert.equal(both.outcome, 'BLOCK', 'the test can run now: a new entry');
+  assert.match(both.output.reason, /\(2\):\n- merge OK owed on #1602 \(PR #1613\)\n- your test of #1602 on PR #1612 \(needs Toolkit 3\.213\.11; 3\.213\.11 is installed\)/);
+  // The same step as a plain decision (an older writer dropped the field) is another entry.
+  owners(fx, [{ ...merge, merge: undefined }]);
+  assert.equal(fx.run().outcome, 'BLOCK');
+  assert.equal(fx.run().output.systemMessage, 'Waiting on you: a decision on #1602 (PR #1613).');
 });
