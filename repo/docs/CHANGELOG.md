@@ -1,5 +1,16 @@
 # Toolkit Changelog
 
+## 3.213.13
+
+### Fixed
+
+- The global rules backup cleanup now always keeps the newest backup folder under `~/.ai-agent-toolkit/backups/global-rules/`, whatever its age. Before, a setup or session-start run that wrote no new backup, after the retention window had passed, deleted every backup there was, including the last good copy of the global rules. Older expired folders are still removed, and folders whose names are not backup dates are never touched.
+- The branch protection test "the check writes nothing in the repository" no longer fails at random on Linux. Its scratch repository now turns off git's automatic background maintenance, which a commit started and which created and deleted `.git/objects/maintenance.lock` while the test read the repository. A new test proves a commit there starts no maintenance; the snapshot still reads every file.
+
+### Changed
+
+- The programme sweep and shard timings workflows pin `actions/create-github-app-token` at v3.4.0 (commit `f418cff`), up from v3.3.0. Its inputs are unchanged; the release updates its bundled dependencies. New programme sweep copies in governed repositories get the new pin.
+
 ## 3.213.12
 
 ### Changed
