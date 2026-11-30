@@ -315,6 +315,33 @@ test('managed route: a kept-current receipt is refused on a setup run', (t) => {
   assert.doesNotMatch(result.stdout, /writes after the acknowledgement/);
 });
 
+// A setup run with nothing to change: its own receipt, accepted only on a setup run, and only with no bank.
+const nothingReceipt = JSON.stringify({ protocol: core.MANAGED_QUESTION_BANK_PROTOCOL, event: 'setup-nothing-to-change', stream: 'stdout', question_count: 11 });
+const nothingChild = (extra = []) => [
+  "fs.writeSync(1, 'Toolkit setup: nothing to change. To see or change a setting, say show setup settings.\\n');",
+  `fs.writeSync(3, ${JSON.stringify(`${nothingReceipt}\n`)});`,
+  "const ack = fs.readFileSync(4, 'utf8').trim();",
+  "if (ack !== 'setup-nothing-to-change-visible') process.exit(91);",
+  ...extra,
+  "fs.writeSync(1, 'writes after the acknowledgement\\n');",
+  'process.exit(0);',
+];
+
+test('managed route: a setup run with nothing to change is acknowledged and its one line forwarded', (t) => {
+  const result = runParent(t, nothingChild(), ['--execute', '--profile', 'auto-main']);
+  assert.match(result.stdout, /^Toolkit setup: nothing to change\. To see or change a setting, say show setup settings\.$/m);
+  assert.match(result.stdout, /writes after the acknowledgement/);
+  assert.match(result.stdout, /PARENT STATUS 0/);
+});
+
+test('managed route: setup\'s nothing-to-change receipt is refused on a refresh run, and with a bank beside it', (t) => {
+  const refresh = runParent(t, nothingChild(), ['--execute', '--profile', 'auto-main', '--refresh']);
+  assert.match(refresh.stdout, /PARENT FAILED .*control receipt/);
+  assert.doesNotMatch(refresh.stdout, /writes after the acknowledgement/);
+  const bank = runParent(t, nothingChild([`fs.writeSync(1, ${JSON.stringify(`${core.QUESTION_BANK_BEGIN}\n`)});`]), ['--execute', '--profile', 'auto-main']);
+  assert.match(bank.stdout, /PARENT FAILED .*control receipt/);
+});
+
 test('managed route: a refresh that also prints a bank is refused', (t) => {
   const result = runParent(t, keptChild([`fs.writeSync(1, ${JSON.stringify(`${core.QUESTION_BANK_BEGIN}\n`)});`]), ['--execute', '--profile', 'auto-main', '--refresh']);
   assert.match(result.stdout, /PARENT FAILED .*control receipt/);

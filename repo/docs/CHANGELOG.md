@@ -1,5 +1,36 @@
 # Toolkit Changelog
 
+## 3.214.1
+
+### Fixed
+
+- Setup's writes to Toolkit's skill copies in Antigravity (the copy or remove answer, and the official n8n skills copy, whose record the session-start refresh shares) now take the same lock as the session-start refresh, so a session start or a setup in another app never copies or records alongside them. Setup waits up to 10 s for the lock; if it is still held, it says another Toolkit run was updating the copies, writes none of them (the answer is not recorded either) and asks for setup to be run again. Before, an overlap could drop setup's record entries, so later runs treated Toolkit's own copies as hand copies.
+- The session-start update report line for Antigravity skills names Antigravity once: "Antigravity skills: refreshed 2 of Toolkit's copies and removed 1 retired skill."
+- The bridge doc's `remove toolkit` list names the Antigravity refresh stamp.
+- The Claude Code turn-end owed check now reminds the owner of every step waiting on them that can run (a decision, an OK to close, a test whose needed Toolkit version this computer's app has). The first time, it stops the controller's turn so the controller tells the owner in its own words; after that, every turn end of a chat the owner started shows one `Waiting on you:` line per step until the controller records the decision. A test that needs a newer Toolkit stays quiet until it arrives, and paused Projects tasks no longer leave owner steps unseen.
+- The controller rules name each owner step until its decision is recorded, and a merge held for the owner's OK marks its task as waiting on the owner.
+
+## 3.214.0
+
+### Changed
+
+- Governance setup can create a repository's programme parent state without choosing a controller: `programme.cjs init-parent --apply --setup` writes it once, only when none exists, under the reserved holder `toolkit-setup`, so the cloud sweep can draw the parent. No session may use that name. The first `controller takeover` appoints a controller over it without a stop proof; a parent a controller holds keeps the full stop proof.
+- The governance summary's table is now `Part | What it does | Status | Where`: Status is only Enabled or Disabled, and Where holds the link, value or reason (store and folder, parent issue, ruleset or security settings page, checks, the task protection waits for). New rows: Controller (Disabled with "Type controller takeover in a new chat" until a controller holds the parent) and one Controller tasks row for all the CI fixes filed for the controller.
+- The summary's top line never says "on and ready" while anything waits for you, and says in one line what waits. After a settings fix, the result shows the settings' new status in one line instead of a second table.
+- `setup toolkit` with nothing to change prints one line, in your own terminal and in an agent chat alike: "Toolkit setup: nothing to change. To see or change a setting, say show setup settings." Saying `show setup settings` runs setup with the new `--show-settings` flag, which shows the settings so a change can be sent.
+- Governance reads a "no" kept in this copy of a repository: a small file inside the clone's own git folder (`.git/toolkit/governance-no.v1.json`, shared by its worktrees), which Git never commits, pushes or clones. Where the default branch has no programme file, it keeps governance off in that clone (rule L1): no question at session start, queued offline turns dropped, and `status` says so. A merged programme file always wins. Nothing writes the file yet; a later release does, from the owner's own "no".
+
+## 3.213.13
+
+### Fixed
+
+- The global rules backup cleanup now always keeps the newest backup folder under `~/.ai-agent-toolkit/backups/global-rules/`, whatever its age. Before, a setup or session-start run that wrote no new backup, after the retention window had passed, deleted every backup there was, including the last good copy of the global rules. Older expired folders are still removed, and folders whose names are not backup dates are never touched.
+- The branch protection test "the check writes nothing in the repository" no longer fails at random on Linux. Its scratch repository now turns off git's automatic background maintenance, which a commit started and which created and deleted `.git/objects/maintenance.lock` while the test read the repository. A new test proves a commit there starts no maintenance; the snapshot still reads every file.
+
+### Changed
+
+- The programme sweep and shard timings workflows pin `actions/create-github-app-token` at v3.4.0 (commit `f418cff`), up from v3.3.0. Its inputs are unchanged; the release updates its bundled dependencies. New programme sweep copies in governed repositories get the new pin.
+
 ## 3.213.12
 
 ### Changed

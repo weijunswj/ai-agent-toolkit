@@ -58,14 +58,17 @@ test('the closing line names every affected app once, in a fixed order', () => {
 
 test('setup applies the Antigravity and n8n answers into the notice', () => {
   const notice = new NewSessionNotice('claude-code', { antigravityTarget: '/h/.gemini/config/skills' });
+  // A lock that is always free and an off record that keeps nothing: no lock or record in the real home.
+  const lock = new (require('../scripts/toolkit-antigravity-project-skills.cjs').SetupRefreshLock)({ homeDir: require('node:os').tmpdir(), lock: () => ({ acquired: true, release() {} }) });
+  const offRecord = { set() {} };
   const owner = { install: () => ({ copied: [{ target: '/h/.claude/skills', skill: 'n8n-x' }], current: [], handCopies: [], pruned: [] }) };
-  core.installOfficialN8nSkills({ host: 'claude-code' }, owner, notice);
+  core.installOfficialN8nSkills({ host: 'claude-code' }, owner, notice, lock);
   assert.deepEqual(notice.apps(), ['Claude Code']);
   const antigravity = { install: () => ({ copied: [{ target: '/h/.gemini/config/skills', skill: 'a' }], current: [], handCopies: [], pruned: [] }) };
   const after = new NewSessionNotice('codex');
-  core.applyAntigravitySkills({ setupChoices: { antigravitySkills: 'copy' } }, antigravity, null, after);
+  core.applyAntigravitySkills({ setupChoices: { antigravitySkills: 'copy' } }, antigravity, null, after, offRecord, lock);
   assert.deepEqual(after.apps(), ['Antigravity']);
   const kept = new NewSessionNotice('codex');
-  core.applyAntigravitySkills({ setupChoices: { antigravitySkills: 'keep' } }, antigravity, null, kept);
+  core.applyAntigravitySkills({ setupChoices: { antigravitySkills: 'keep' } }, antigravity, null, kept, offRecord, lock);
   assert.deepEqual(kept.apps(), []);
 });
