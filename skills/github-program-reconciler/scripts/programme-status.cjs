@@ -11,7 +11,7 @@ const { isOwnerRecord, recheck, BlockerFacts } = require('./programme-blockers.c
 
 const MOVED = /\bmoved to #(\d+)\b/i;
 // The open findings the controller's turn-end read lists until each is answered.
-const TURN_END_CODES = Object.freeze(['UNBLOCKED', 'BLOCKED_RECHECK']);
+const TURN_END_CODES = Object.freeze(['UNBLOCKED', 'BLOCKED_RECHECK', 'ROWS_UNTICKED']);
 const GENERATED = ['programme-trace intent=', 'programme-page-archive key=', '<!-- AI-AGENT-TOOLKIT:'];
 
 // DONE WHEN rows of a task page: { ticked, total, moved }, where a moved row is one whose text says

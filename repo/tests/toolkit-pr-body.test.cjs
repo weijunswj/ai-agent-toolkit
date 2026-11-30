@@ -121,13 +121,13 @@ test('a programme file that turns governance off does not apply the page budget'
 });
 
 // The success line names only the checks that ran in this repository: the Bump line rule in the Toolkit
-// repository, the page budget in a governed one.
+// repository, the page budget and the rows lines in a governed one.
 test('the success line names only the checks that ran in this repository', (t) => {
   const cases = [
     [{}, 'the personal-data guard and the UAT line rule'],
     [{ toolkit: true }, 'the personal-data guard, the UAT line rule and the Bump line rule'],
-    [{ governed: true }, 'the personal-data guard, the UAT line rule and the page budget'],
-    [{ toolkit: true, governed: true }, 'the personal-data guard, the UAT line rule, the Bump line rule and the page budget'],
+    [{ governed: true }, 'the personal-data guard, the UAT line rule, the page budget and the rows lines'],
+    [{ toolkit: true, governed: true }, 'the personal-data guard, the UAT line rule, the Bump line rule, the page budget and the rows lines'],
   ];
   for (const [setup, checks] of cases) {
     const dir = freshRepo();
@@ -302,4 +302,42 @@ test('a guard that blocks without a readable report never reads as ready', () =>
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// Rows ticked when due (INT-TK421-1427): in a governed repository every task a body names with Closes or
+// Refs, other than the programme parent, needs one `Rows:` line, checked before the PR opens. The rows
+// themselves are not looked up here (no network); a wrong number is the sweep's business.
+test('red-first: a governed body that names a task with no rows line is refused; a rows line, Rows: none or naming only the parent passes', () => {
+  const problems = (body, parent = 421) => prBody.lineProblems(`${GOOD}${body}`, { toolkit: true, governed: true, parent });
+  assert.deepEqual(problems('Refs #1599\n'), ['no rows line for #1599: add `Rows: <row ids>` naming the rows it settles, or `: none`']);
+  assert.deepEqual(problems('Rows: 5, 6 (part)\n\nRefs #1599\n'), []);
+  assert.deepEqual(problems('Rows: none\nCloses #1599\n'), []);
+  assert.deepEqual(problems('Refs #421\n'), [], 'the programme parent needs no rows line');
+  assert.deepEqual(prBody.lineProblems(`${GOOD}Refs #1599\n`, { toolkit: true }), [], 'an ungoverned repository has no rows rule');
+  const here = body => prBody.lineProblems(`${GOOD}${body}`, { toolkit: true, governed: true, parent: 421, repository: 'example.test/app' });
+  for (const body of ['Fixed #1599\n', 'Resolved example.test/app#1599\n']) assert.equal(here(body).length, 1, `${body.trim()} closes the task on GitHub, so it needs a rows line`);
+  assert.deepEqual(here('Fixes other.test/app#1599\n'), [], 'another repository\'s issue is no task here');
+});
+
+test('two tasks need one line each; a bare line, a malformed line, a line in a list or code, or a line for an unnamed task is refused', () => {
+  const problems = body => prBody.lineProblems(`${GOOD}${body}`, { toolkit: true, governed: true, parent: 421 });
+  assert.deepEqual(problems('Rows #1599: 2\nRows #1540: none\nRefs #1599, #1540\n'), []);
+  assert.match(problems('Rows: 2\nRefs #1599, #1540\n').join('\n'), /a bare `Rows:` line needs one named task; this PR names #1599, #1540/);
+  assert.match(problems('Rows: five\nRefs #1599\n').join('\n'), /`Rows: five` does not read as a rows line/);
+  assert.match(problems('Rows: 2 (dropped)\nRefs #1599\n').join('\n'), /does not read as a rows line/, 'dropped and moved are for record comments only');
+  assert.match(problems('Rows #1540: 2\nRefs #1599\n').join('\n'), /a rows line for #1540, which the PR does not name/);
+  assert.match(problems('- Rows: 2\n\n```\nRows: 3\n```\nRefs #1599\n').join('\n'), /no rows line for #1599/, 'a list item or a code block is not a rows line');
+  assert.match(problems('Rows: 2\nRows: 3\nRefs #1599\n').join('\n'), /#1599 has 2 rows lines/);
+});
+
+test('governance read from the programme file also gives the parent, so the parent needs no rows line end to end', (t) => {
+  const dir = freshRepo();
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  writeProgramme(dir, 'enabled');
+  const out = path.join(dir, 'clean.md');
+  const lines = [];
+  const run2 = body => { lines.length = 0; return prBody.main(['--body-file', '-', '--title', 'Fix a thing', '--out', out], { cwd: dir, stdin: `${GOOD}${body}`, stdout: { write: text => lines.push(text) }, stderr: { write() {} } }); };
+  assert.equal(run2('Refs #7\n'), 0, lines.join(''));
+  assert.equal(run2('Refs #8\n'), 1);
+  assert.match(lines.join(''), /no rows line for #8/);
 });

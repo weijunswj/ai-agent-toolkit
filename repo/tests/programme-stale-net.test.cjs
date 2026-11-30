@@ -196,7 +196,7 @@ test('N-6: POLISH_CAP: full at 8 rows, over cap above 8 or with two polish tasks
   assert.ok(two.open('POLISH_CAP', 43), 'R8: two open polish tasks flag each');
 });
 
-test('N-12: ROWS_UNTICKED for a merged PR with no DONE WHEN or ROWS row ticked; ticking one resolves it', () => {
+test('N-12: ROWS_UNTICKED no longer counts checkbox ticks: a PR merged before the rows line was asked for raises nothing, ticked or not', () => {
   const merged = doc => Object.assign(doc, { lifecycle: 'ACTIVE', pr: { ...doc.pr, number: 50 } });
   const fx = fixture([
     { issue: 51, body: unticked, doc: merged },
@@ -206,11 +206,7 @@ test('N-12: ROWS_UNTICKED for a merged PR with no DONE WHEN or ROWS row ticked; 
   ]);
   for (const [pr, n] of [[50, 51], [53, 52], [55, 54]]) fx.github.addPr(pr, { head: HEAD, merged: true, state: 'MERGED', body: `Refs #${n}` });
   fx.pass();
-  assert.ok(fx.open('ROWS_UNTICKED', 51), 'a merged PR with no row ticked raises');
-  for (const n of [52, 54, 56]) assert.equal(fx.open('ROWS_UNTICKED', n), null, `#${n} raises none`);
-  fx.github.issues.get(51).body = '## DONE WHEN\n- [x] the first row\n- [ ] the second row\n'; fx.github.tick();
-  fx.pass();
-  assert.equal(fx.open('ROWS_UNTICKED', 51), null, 'resolved once a row is ticked');
+  for (const n of [51, 52, 54, 56]) assert.equal(fx.open('ROWS_UNTICKED', n), null, `#${n} raises none: its PR merged before the rows line was asked for`);
 });
 
 // A task closed as completed (by a `Closes` merge, by hand or by the controller) while a row stayed
