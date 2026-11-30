@@ -19,18 +19,21 @@ For design and review tasks, read the relevant references only when useful:
 
 - `references/design-system-workflow.md` for design system templates.
 - `references/component-patterns.md` for common UI patterns.
-- `references/design-md-contract.md` when the target app has `DESIGN.md` / `design.md`, or when proposing a durable design contract would prevent drift.
+- `references/existing-design-sources.md` before visual changes, for the discovery list, stop rule and precedence.
+- `references/design-md-contract.md` when the target app has `DESIGN.md` / `design.md`, or after the user says yes to the `DESIGN.md` offer.
 - `references/frontend-quality-rubric.md` for scoring reviews.
 - `references/privacy-security-safety.md` for high-risk surface gates.
 - `references/stack-playbooks.md` for React, Next.js, Tailwind, shadcn/ui, charts, forms, and accessibility guidance.
 
 For design creation or revision tasks where CSV-backed recommendations would help, read `tools/design-system-generator/README.md` before running the generator.
 
-## DESIGN.md design contracts
+## Existing design sources
 
-If the target app has a `DESIGN.md` or `design.md`, read it before changing frontend visuals. Use it alongside the existing design-system workflow, local source files, and the local generator when useful.
+Before visual changes, make one bounded discovery pass for the repository's existing design sources with `references/existing-design-sources.md`: written specs, code tokens and component libraries. Skip the pass for a tiny, well-specified fix.
 
-If no design contract exists and design drift is likely, propose or create a `DESIGN.md` only when it is useful and within the user's requested scope. Existing app tokens, CSS variables, theme files, component libraries, and brand docs remain source of truth unless the user explicitly asks to convert or reconcile them.
+When sources disagree, follow the precedence in that reference. When shipped code and a written spec conflict, report the conflict, the files on each side and the source you followed; never silently change either one to match the other. Name what you relied on in the report with one `Design sources used:` line, or `Design sources used: none found`.
+
+If the target app has a `DESIGN.md` or `design.md`, read it as one of those sources. Never propose a new `DESIGN.md` when any design source exists. When none exists, you may offer a `DESIGN.md` once, at the end of material design work, and write it only after the user says yes.
 
 Do not overwrite an existing `DESIGN.md` without explicit current-turn approval. Do not run `npx @google/design.md`, install `@google/design.md`, add package scripts, fetch remote assets, call external validators, or use upstream executable tooling unless the user explicitly approves that exact action and the repo policy allows it.
 
@@ -123,7 +126,7 @@ Use when the user asks to create, redesign, polish, review, or plan:
 
 1. Clarify product intent only if needed; do not reopen an already approved design.
 2. Inspect existing repo files before inventing new components.
-3. Read any existing `DESIGN.md` or `design.md` before visual changes.
+3. Read the existing design sources (`references/existing-design-sources.md`) before visual changes.
 4. Identify stack and constraints.
 5. For material design work, define a deliberate art direction and design system:
    - Use the local generator when CSV-backed recommendations would improve the design direction.
@@ -152,7 +155,7 @@ Use when the user asks to create, redesign, polish, review, or plan:
 7. Implement or recommend changes.
    - When a mockup or screenshot has been confirmed as the implementation target, use the mockup-driven implementation loop below.
 8. Run review checklist.
-9. Report what changed, what was not changed, and remaining risks.
+9. Report what changed, what was not changed, the design sources used, and remaining risks.
 
 ## Design system output
 
@@ -266,11 +269,12 @@ Choose the smallest useful format:
 - Page override: goal, hierarchy, sections, states, mobile behavior, and risk notes.
 - Component plan: components, props, variants, states, accessibility, and validation.
 - Implementation review: findings first, then fixes, validation, and remaining risks.
-- Build report: files changed, what changed, validation, assumptions, and risks.
+- Build report: files changed, what changed, design sources used, validation, assumptions, and risks.
 
 ## Completion checklist
 
 - Existing files and stack inspected.
+- Existing design sources named in a `Design sources used:` line, with any code-versus-doc conflict reported.
 - Design system or page overrides produced when needed.
 - Components reuse existing patterns where practical.
 - If a mockup or screenshot was confirmed as the implementation target, screenshot comparison was repeated until the UI closely matched it.
