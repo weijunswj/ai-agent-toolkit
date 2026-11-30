@@ -24,9 +24,14 @@ const kept = ctx => new journey.JourneyRecords({ registryOptions: ctx.registryOp
 const headings = text => [...text.matchAll(/^\*\*Step (\d) of 7: [^*]+\*\*$/gm)].map(match => Number(match[1]));
 
 // The text each step shows, cut at its Agents line: its heading and at most three lines (what it is,
-// its question, then its done line once it is done).
+// its question, then its done line once it is done). A question and its choices, one per indented
+// line under it, count as one line.
 function assertStep(text, number) {
-  const owner = text.split('\nAgents:')[0].trim().split('\n');
+  const owner = text.split('\nAgents:')[0].trim().split('\n').reduce((kept, line) => {
+    if (/^ {3}[A-C]\. /.test(line) && kept.length) kept[kept.length - 1] += `\n${line}`;
+    else kept.push(line);
+    return kept;
+  }, []);
   const at = owner.findIndex(line => line.startsWith(`**Step ${number} of 7: `));
   assert.ok(at !== -1, `step ${number} is shown:\n${text}`);
   const block = owner.slice(at, owner.findIndex((line, index) => index > at && line === '') === -1 ? undefined : owner.findIndex((line, index) => index > at && line === ''));
@@ -84,14 +89,22 @@ test('the readers refuse every hostile shape: look-alike letters, invisible char
 
 test('each card shows "Step N of 7", at most three lines, and no agent text (J37)', () => {
   const facts = { slug: SLUG, store: { repository: STORE, folder: `state/${SLUG}/`, exists: false } };
-  for (const step of [STEP.governance, STEP.store, STEP['auto-merge']]) {
+  for (const step of [STEP.governance, STEP.store, STEP['auto-merge'], STEP['pull-request']]) {
     for (const variant of [facts, { ...facts, disabled: true }, { ...facts, publicRepo: true }]) {
       const lines = journey.cardLines(step, variant);
       assert.equal(lines[0], `**Step ${step.number} of 7: ${step.title}**`);
+      // The question and its choices are one block, the card's last line: the question in bold on its
+      // own line, then one lettered choice per line under it, indented.
       assert.ok(lines.length <= 3);
+      const [question, ...offered] = lines.at(-1).split('\n');
+      assert.match(question, /^\*\*[^*\n]+\?\*\*$/, `${step.key}: the question is bold on its own line`);
+      const list = journey.choices(step.key, { disabled: Boolean(variant.disabled) && step.key === 'governance' });
+      assert.deepEqual(offered, list.map((choice, index) => `   ${'ABC'[index]}. ${choice.label}`), `${step.key}: one indented choice per line`);
       assert.deepEqual(journey.ownerTextProblems(lines.join('\n')), []);
     }
   }
+  assert.equal(journey.cardLines(STEP.governance, facts).at(-1), '**Turn it on?**\n   A. Yes\n   B. Later\n   C. No');
+  assert.equal(journey.cardLines(STEP.governance, { ...facts, disabled: true }).at(-1), '**Turn it back on?**\n   A. Yes\n   B. No');
   assert.match(journey.cardLines(STEP.store, { ...facts, publicRepo: true })[1], /This repository is public: its programme file names the store, never its contents\./);
   // The check itself catches what the old setup printed.
   assert.ok(journey.ownerTextProblems('It holds: .github/a.yml, .github/b.yml, .github/c.yml.').length);

@@ -75,8 +75,10 @@ function choices(key, { disabled = false } = {}) {
   return [];
 }
 
+// A card's question block: the question in bold on its own line, then one lettered choice per line
+// under it, indented. A card counts the block as one of its lines.
 function choiceLine(question, list) {
-  return `${question} ${list.map((choice, index) => `${LETTERS[index]}. ${choice.label}`).join(', ')}.`;
+  return [`**${question}**`, ...list.map((choice, index) => `   ${LETTERS[index]}. ${choice.label}`)].join('\n');
 }
 
 // The owner's answer to one card step: { value, store? }. `step` is the step shown now. Only that
@@ -120,7 +122,8 @@ function storeAnswer(name, step) {
   return { value: 'another', store: name };
 }
 
-// The lines one card step shows: heading, what it is, the question (at most three lines in all).
+// The lines one card step shows: heading, what it is, the question block (at most three lines in all,
+// the question and its choices counting as one).
 // `facts`: { slug, disabled, store: { repository, folder, exists } | null, publicRepo }.
 function cardLines(step, facts = {}) {
   const slug = facts.slug || 'this repository';

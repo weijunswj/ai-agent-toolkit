@@ -28,14 +28,14 @@ test('a fresh repository asks one step at a time: the store is named at step 2, 
   // Step 1 is shown alone: no store is named before it is answered, and showing it makes nothing.
   const first = await run(fixture(t), ['setup'], github, { interactive: true, answers: [''] });
   assert.match(first.out, /^\*\*Step 1 of 7: GitHub governance\*\*$/m);
-  assert.match(first.out, /^Turn it on\? A\. Yes, B\. Later, C\. No\.$/m);
+  assert.match(first.out, /^\*\*Turn it on\?\*\*\n {3}A\. Yes\n {3}B\. Later\n {3}C\. No$/m);
   assert.doesNotMatch(first.out, /Step 2 of 7|Suggested:/, 'the store is named only at step 2');
   assert.equal(github.calls.length, 0, 'showing the questions makes nothing');
   // Step 2 names the store before its answer: this repository's own TRANSPORT-<name>, to be created.
   const second = await run(fixture(t), ['setup'], fakeGitHub(), { interactive: true, answers: ['1A'] });
   assert.match(second.out, /^\*\*Step 2 of 7: Evidence store\*\*$/m);
   assert.match(second.out, /Suggested: toolkit-test-fixture\/TRANSPORT-fresh, folder state\/toolkit-test-fixture\/fresh\/ \(Toolkit creates it\)\./);
-  assert.match(second.out, /^Use it\? A\. Use it, B\. Another repository \(type owner\/name\), C\. No store \(governance stays off\)\.$/m);
+  assert.match(second.out, /^\*\*Use it\?\*\*\n {3}A\. Use it\n {3}B\. Another repository \(type owner\/name\)\n {3}C\. No store \(governance stays off\)$/m);
 
   const before = fs.readFileSync(path.join(ctx.repo, 'AGENTS.md'), 'utf8');
   const result = await run(ctx, ['setup'], github, { interactive: true, answers: ['1A', '2A', '3A'] });
@@ -169,7 +169,7 @@ test('answering no store makes nothing: no pull request, store or parent issue, 
 test('the setup takes a plain yes, no or later at step 1', async t => {
   const shown = await run(fixture(t), ['setup'], fakeGitHub(), { interactive: true, answers: [''] });
   assert.match(shown.out, /^\*\*Step 1 of 7: GitHub governance\*\*$/m);
-  assert.match(shown.out, /^Turn it on\? A\. Yes, B\. Later, C\. No\.$/m);
+  assert.match(shown.out, /^\*\*Turn it on\?\*\*\n {3}A\. Yes\n {3}B\. Later\n {3}C\. No$/m);
   const yesGitHub = fakeGitHub();
   const yes = await run(fixture(t), ['setup'], yesGitHub, { interactive: true, answers: ['Yes.', 'use it', 'yes'] });
   assert.equal(yes.code, 0, yes.err + yes.out);
