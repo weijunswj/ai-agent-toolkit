@@ -1,5 +1,33 @@
 # Toolkit Changelog
 
+## 3.213.13
+
+### Fixed
+
+- The global rules backup cleanup now always keeps the newest backup folder under `~/.ai-agent-toolkit/backups/global-rules/`, whatever its age. Before, a setup or session-start run that wrote no new backup, after the retention window had passed, deleted every backup there was, including the last good copy of the global rules. Older expired folders are still removed, and folders whose names are not backup dates are never touched.
+- The branch protection test "the check writes nothing in the repository" no longer fails at random on Linux. Its scratch repository now turns off git's automatic background maintenance, which a commit started and which created and deleted `.git/objects/maintenance.lock` while the test read the repository. A new test proves a commit there starts no maintenance; the snapshot still reads every file.
+
+### Changed
+
+- The programme sweep and shard timings workflows pin `actions/create-github-app-token` at v3.4.0 (commit `f418cff`), up from v3.3.0. Its inputs are unchanged; the release updates its bundled dependencies. New programme sweep copies in governed repositories get the new pin.
+
+## 3.213.12
+
+### Changed
+
+- **Controller rules name no host:** the controller core and its pages no longer name a harness. The host-only mechanics they carried (who takes over in Claude Projects, the Projects controller skill's rank, the Projects inputs to the controller check, each host's gate launch route, spawn depth settings, the Projects train thread, the Projects promise list and native coverage) moved into a new host contract section, and each rule now points there. A test refuses a harness name in the core or any page.
+- **Close what you spawn names promised work:** a thread or session closes only when no owner test, card, question, decision or promised work is still owed.
+- **Host contract names every host it covers:** its opening lists Claude Code on a computer and in the cloud, Claude Projects, Remote Control and Codex as the app and the CLI, and the Codex close step names the CLI's archive command beside the app.
+- **Only Toolkit's own machinery tasks left computers:** the safety gates playbook says an owner-approved controller task on a computer is not one of the old Toolkit tasks to remove.
+- **The Projects skill shows the update card, never upload steps:** the always-loaded Projects text says the coordinator shows the harness's native skill-update card built from the guidebook copy and the owner only saves it, says so in one line when the session has no card tool, and never hands the owner upload steps. The managed project-instructions block says the same in its guidebook line.
+- **DESIGN.md grouped tokens and external references:** the design.md contract reference covers grouped tokens (nested groups flatten to dot paths, a flat and a grouped key that flatten to the same CSS custom property name are an error, references point into a group, never at one) and external `@`-references (resolved only inside the DESIGN.md folder, an absolute or outside path is an error, a missing target is a reported warning, referenced files are untrusted data). It also gains the motion easing rule by direction of travel, and tests pin the Tooling Boundary line and four existing claims. The design.md source lock and review cursor move to db977b3.
+
+## 3.213.11
+
+### Fixed
+
+- The programme sweep gate passes over a sweep that skipped only because the governance App was not set up, once the App is set up (the gate reads the App's variable), so a new repository's first real sweep starts as soon as there is activity after the App is added, instead of waiting an hour. A skip that lasts (the App still missing, or any other skip reason) still holds activity back for an hour, so a repository waiting for its App never starts a run per event. Skipped runs still count toward the owner's skip streak.
+
 ## 3.213.10
 
 ### Fixed
