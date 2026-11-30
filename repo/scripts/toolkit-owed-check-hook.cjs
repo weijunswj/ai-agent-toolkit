@@ -452,7 +452,8 @@ function reasonText(items, notes, command, cacheAge = null) {
     lines.push(spec.step(command));
   }
   if (notes.length) lines.push('', ...notes.map(note => `Toolkit could not read everything: ${note}.`));
-  lines.push('', 'This check stops a turn again when an entry is added to this list, and once a day while an entry not yet answered (acknowledged, disposed or done) stays on it.');
+  const refused = items.some(item => item.section === 'refused') ? ' An archive the app refused is listed in this stop only and never again.' : '';
+  lines.push('', `This check stops a turn again when an entry is added to this list, and once a day while an entry not yet answered (acknowledged, disposed or done) stays on it.${refused}`);
   return lines.join('\n');
 }
 

@@ -1017,6 +1017,7 @@ const REFUSAL_MATRIX = [
     assert.equal(outcome, 'BLOCK');
     assert.match(output.reason, new RegExp(`Archive refused by the app \\(1\\):\\n- Side 100: session_id ${S}\\nGive the owner, in one plain message, each chat's name and its link \\(the app's get_session tool gives its \`link\`\\) and ask them to archive it themselves in the app\\. Never call archive_session for these again`));
     assert.doesNotMatch(output.reason, /Finished side sessions, not archived/);
+    assert.match(output.reason, /stays on it\. An archive the app refused is listed in this stop only and never again\.$/, 'the closing line agrees with the refused step');
   }],
   ['R5 two refusals, already told, a new finding: the stop lists the finding only', t => refusedFx(t, 2), fx => {
     assert.equal(fx.run().outcome, 'BLOCK');
