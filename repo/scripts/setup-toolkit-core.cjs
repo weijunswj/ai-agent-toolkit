@@ -230,6 +230,7 @@ function parseArgs(argv = process.argv.slice(2)) {
     else if (arg === '--verify-claude-plugin') args.verifyClaudePlugin = true;
     else if (arg === '--yes-recommended') args.yesRecommended = true;
     else if (arg === '--refresh') args.refresh = true;
+    else if (arg === '--show-settings') args.showSettings = true;
     else if (arg === '--codex-helper-capacity') {
       const choice = next().toLowerCase();
       // Legacy Skip answers write nothing, exactly like Keep current.
@@ -561,6 +562,7 @@ function assertRefreshArgs(args) {
   const conflicts = [
     ...(args.plan || args.explain ? ['--plan or --explain'] : []),
     ...(args.yesRecommended ? ['--yes-recommended'] : []),
+    ...(args.showSettings ? ['--show-settings'] : []),
     ...(args.approveCodexConfigProposal ? ['--approve-codex-config-proposal'] : []),
     ...(args.approveHighHelperCapacity ? ['--approve-high-helper-capacity'] : []),
     ...(args.codexHelperCount !== null ? ['--codex-helper-count'] : []),
@@ -598,6 +600,7 @@ function printHelp() {
     '  --yes-recommended           print and apply recommended choices for unanswered setup questions',
     '  --refresh                   refresh toolkit: keep every current answer with no bank when the questions match',
     '                               the last bank answered on this computer; any new or different question shows the bank',
+    '  --show-settings             show the settings bank even when nothing needs your approval, to change a setting',
     '  --codex-helper-capacity one-helper|root-only|keep|custom',
     '                               Codex only; choose one helper, no helpers, keep current, or a custom count',
     '  --codex-delegation-control limit',
@@ -958,14 +961,15 @@ async function runManagedQuestionBankChild(managedScript, managedRoot, argv, opt
       if (!forwarded) failEarly('child-failure');
     });
 
-    // A silent refresh shows no bank: the child reports the kept answers instead, and waits for this
-    // acknowledgement before any write, as it waits after a bank.
+    // A silent refresh, or a setup with nothing to change, shows no bank: the child reports the kept answers
+    // instead, and waits for this acknowledgement before any write, as it waits after a bank.
     const acknowledgeRefreshIfKept = () => {
       let receipt = null;
       try { receipt = JSON.parse(control.toString('utf8').split('\n')[0]); } catch { return false; }
-      if (receipt?.event !== REFRESH_KEPT_EVENT) return false;
+      if (receipt?.event !== REFRESH_KEPT_EVENT && receipt?.event !== NOTHING_TO_CHANGE_EVENT) return false;
       const markers = [QUESTION_BANK_BEGIN, QUESTION_BANK_COMPLETE].some((marker) => stdout.includes(marker) || stderr.includes(marker));
-      if (!refreshRun || markers || receipt.protocol !== MANAGED_QUESTION_BANK_PROTOCOL || receipt.stream !== 'stdout'
+      // A refresh's receipt only on a refresh run, setup's only on a setup run.
+      if (receipt.event !== (refreshRun ? REFRESH_KEPT_EVENT : NOTHING_TO_CHANGE_EVENT) || markers || receipt.protocol !== MANAGED_QUESTION_BANK_PROTOCOL || receipt.stream !== 'stdout'
           || !Number.isSafeInteger(receipt.question_count) || receipt.question_count < 1) {
         failEarly('invalid-control-receipt');
         return true;
@@ -974,7 +978,7 @@ async function runManagedQuestionBankChild(managedScript, managedRoot, argv, opt
       forwarded = true;
       refreshKept = true;
       forwardOffset = stdout.length;
-      child.stdio[4].end(`${REFRESH_KEPT_ACKNOWLEDGEMENT}\n`);
+      child.stdio[4].end(`${refreshRun ? REFRESH_KEPT_ACKNOWLEDGEMENT : NOTHING_TO_CHANGE_ACKNOWLEDGEMENT}\n`);
       return true;
     };
     const acknowledgeIfComplete = () => {
@@ -2697,6 +2701,10 @@ const REFRESH_SHAPE_VERSION = 1;
 const KEEP_CURRENT_LABEL = 'Keep current';
 const REFRESH_KEPT_EVENT = 'refresh-kept-current';
 const REFRESH_KEPT_ACKNOWLEDGEMENT = 'refresh-kept-current-visible';
+// A setup run (not a refresh) with nothing to change reports this instead, so a refresh's receipt is still refused on
+// a setup run and this one on a refresh.
+const NOTHING_TO_CHANGE_EVENT = 'setup-nothing-to-change';
+const NOTHING_TO_CHANGE_ACKNOWLEDGEMENT = 'setup-nothing-to-change-visible';
 
 function refreshShapePath(options = {}) {
   return options.refreshShapePath || path.join(userStateDirectory(), REFRESH_SHAPE_FILE);
@@ -2803,15 +2811,15 @@ function refreshDifferenceNote(decision) {
   ].join('\n');
 }
 
-function emitRefreshKeptNotice(text, questionCount, options = {}) {
+function emitRefreshKeptNotice(text, questionCount, options = {}, { event = REFRESH_KEPT_EVENT, acknowledgement = REFRESH_KEPT_ACKNOWLEDGEMENT } = {}) {
   const managed = process.env[MANAGED_PROTOCOL_ENV] === MANAGED_QUESTION_BANK_PROTOCOL;
   if (options.write) options.write(text);
   else if (managed) fs.writeSync(1, text);
   else process.stdout.write(text);
   if (!managed) return;
-  fs.writeSync(3, `${JSON.stringify({ protocol: MANAGED_QUESTION_BANK_PROTOCOL, event: REFRESH_KEPT_EVENT, stream: 'stdout', question_count: questionCount })}\n`);
-  if (fs.readFileSync(4, 'utf8').trim() !== REFRESH_KEPT_ACKNOWLEDGEMENT) {
-    throw new Error('Managed refresh acknowledgement was not received.');
+  fs.writeSync(3, `${JSON.stringify({ protocol: MANAGED_QUESTION_BANK_PROTOCOL, event, stream: 'stdout', question_count: questionCount })}\n`);
+  if (fs.readFileSync(4, 'utf8').trim() !== acknowledgement) {
+    throw new Error('Managed setup acknowledgement was not received.');
   }
 }
 
@@ -2898,6 +2906,9 @@ async function promptForStrongDefaultAnswer(specs, rl, fixed) {
   }
 }
 
+// The one line when setup has nothing to change (answerStrongDefaultBank), and how to see the settings.
+const NOTHING_TO_CHANGE_LINE = 'Toolkit setup: nothing to change. To see or change a setting, say show setup settings.';
+
 // Claude Code setup: one approval question over strong-default rows (toolkit-question-bank.cjs). A refresh asks
 // only when a row has no value yet; otherwise it keeps every row as it is, with no bank. A no writes nothing.
 // Setup asks nothing either when no row is left to set: it shows the tables, takes a piped change such as
@@ -2917,7 +2928,7 @@ async function answerStrongDefaultBank(args, current, options = {}) {
     const notes = unsetNotes(specs, (spec) => `${spec.presentation.question_ref} ${spec.title.replace(/\?$/, '')}`);
     emitRefreshKeptNotice(['', '## Refresh',
       `No setting needs your approval, so refresh kept your current answers${notes.length ? '' : ` on all ${answerable(specs).length} settings`}, with no question.`,
-      ...notes, 'To change a setting, say setup toolkit.', ''].join('\n'), answerable(specs).length, options);
+      ...notes, 'To see or change a setting, say show setup settings.', ''].join('\n'), answerable(specs).length, options);
     resolveClaudeTopology(args, current);
     const confirmedSpecs = setupQuestionSpecs(args, current);
     assertManagedCheckoutChoiceAvailable(args, confirmedSpecs);
@@ -2925,6 +2936,21 @@ async function answerStrongDefaultBank(args, current, options = {}) {
     printConfirmedChoices(args, current, confirmedSpecs, 'Answers kept by refresh before writes:');
     return { ...base, appeared: false, answers_supplied_by_complete_stdin: false, answers_prompted_interactively: false,
       answer_source: 'refresh kept current answers', render_attempts: 0, refresh: 'kept-current' };
+  }
+  // With every setting already set and none unread or unsupported, setup shows one line and no bank, in the
+  // owner's own terminal and in an agent's chat alike (the managed protocol gets the same kept receipt as a
+  // silent refresh). The line names --show-settings, which shows the bank so a change can be sent with its
+  // reference. A piped change (sent after such a showing) is still read and applied.
+  const nothingToApprove = !args.yesRecommended && open.length > 0 && !pending.length;
+  const piped = nothingToApprove && !isTTY ? await readNonInteractiveStdin() : '';
+  if (nothingToApprove && !args.showSettings && !unsetNotes(specs).length && !piped.trim()) {
+    for (const spec of open) assignChoice(args, spec.key, spec.recommended);
+    emitRefreshKeptNotice(`${NOTHING_TO_CHANGE_LINE}\n`, answerable(specs).length, options, { event: NOTHING_TO_CHANGE_EVENT, acknowledgement: NOTHING_TO_CHANGE_ACKNOWLEDGEMENT });
+    resolveClaudeTopology(args, current);
+    assertManagedCheckoutChoiceAvailable(args, setupQuestionSpecs(args, current));
+    applySetupChoices(args, current);
+    return { ...base, appeared: false, answers_supplied_by_complete_stdin: false, answers_prompted_interactively: false,
+      answer_source: 'nothing to change', render_attempts: 0 };
   }
   const rendered = emitCompleteQuestionBank(specs, {
     render: (rows) => (isTTY ? renderSetupQuestionBankTerminal(rows) : renderSetupQuestionBank(rows)),
@@ -2947,7 +2973,6 @@ async function answerStrongDefaultBank(args, current, options = {}) {
     // owner sent a change (an empty one keeps every row as it is).
     answerSource = 'nothing to approve';
     if (!isTTY) {
-      const piped = await readNonInteractiveStdin();
       if (piped.split(/\r?\n/).filter((line) => line.trim()).length > 1) throw new Error('Setup question bank received unexpected extra non-empty input.');
       if (piped.trim()) {
         fromStdin = true;
