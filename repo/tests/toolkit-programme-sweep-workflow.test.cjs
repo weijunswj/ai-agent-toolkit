@@ -39,7 +39,7 @@ test('workflow: after each push to main and by hand only (the gate and the follo
   assert.equal((text.match(/concurrency:/g) || []).length, 1, 'the follow-up job waits outside the group');
   assert.match(text, /timeout-minutes: 58/);
   for (const uses of text.match(/^\s+uses: \S+/gm)) assert.match(uses, /@[0-9a-f]{40}$/, `${uses.trim()} is pinned by commit`);
-  assert.equal((text.match(/actions\/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510/g) || []).length, 2);
+  assert.equal((text.match(/actions\/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc/g) || []).length, 2);
 });
 
 test('contract: mint permissions match the row', () => {
@@ -827,6 +827,47 @@ test('gate: a green run that made no pass (queued behind the lease, main moved, 
   assert.deepEqual(runReads, ['GET actions/runs/200/jobs', 'GET check-runs/2000/annotations?per_page=50', 'GET actions/runs/100/jobs', 'GET check-runs/1000/annotations?per_page=50']);
 });
 
+test('gate: a sweep skipped for want of the App is passed over once the App is set up; a skip that lasts still holds activity back', async () => {
+  const { gate, decide } = gateScript();
+  const skip = code => note('Programme Sweep skipped', `(${code}) Programme Sweep skipped on owner/repository: x`);
+  const appSet = { ...gateEnv, APP_SET: 'true' };
+  // The setup timeline: the first sweep skipped at 19:27 (no App), the App was added at 19:35 and
+  // activity came at 19:36. Here: the skip 9 minutes ago, activity now.
+  const timeline = (finding, runs) => fakeGitHub({ runs, runJobs: Object.fromEntries(runs.map(run => [run.id, sweepJob(run.id)])), notes: Object.fromEntries(runs.map(run => [run.id * 10, run.id === 100 ? [] : finding])) });
+  // G1: with the App set up now, activity after the no-App skip starts the first real sweep at once.
+  const first = timeline(skip('no_app'), [{ ...done(9 * 60 * 1000), id: 200 }]);
+  assert.deepEqual(await gate({ env: { ...appSet, EVENT_NAME: 'issue_comment' }, fetchImpl: first.fetchImpl, now: T, log: () => {} }), { start: true, reason: 'no sweep has finished yet' });
+  assert.ok(first.calls.includes('POST actions/workflows/toolkit-programme-sweep.yml/dispatches'));
+  // G3: the hourly start after it does not read the skip as the last sweep either.
+  assert.deepEqual(await gate({ env: appSet, fetchImpl: timeline(skip('no_app'), [{ ...done(9 * 60 * 1000), id: 200 }]).fetchImpl, now: T, log: () => {} }),
+    { start: true, reason: 'no sweep has finished yet' });
+  // A real pass two hours before the skip stays the last sweep: activity starts, measured from it.
+  const after = timeline(skip('no_app'), [{ ...done(9 * 60 * 1000), id: 200 }, { ...done(2 * HOUR), id: 100 }]);
+  assert.deepEqual(await gate({ env: { ...appSet, EVENT_NAME: 'issues' }, fetchImpl: after.fetchImpl, now: T, log: () => {} }),
+    { start: true, reason: 'activity, and no sweep within the last hour' });
+  // A skip that lasts: three no-App skips with the App still missing, then activity, is declined, so
+  // a repository waiting for its App never starts a run per event; so are other skip codes, whose fix is
+  // a push to main that starts the sweep itself.
+  const three = (code, env) => gate({ env: { ...env, EVENT_NAME: 'issue_comment' }, now: T, log: () => {},
+    fetchImpl: timeline(skip(code), [{ ...done(5 * 60 * 1000), id: 200 }, { ...done(20 * 60 * 1000), id: 300 }, { ...done(40 * 60 * 1000), id: 400 }]).fetchImpl });
+  const declined = { start: false, reason: 'a sweep finished within the last hour; the hourly start picks this change up' };
+  assert.deepEqual(await three('no_app', gateEnv), declined, 'App not set up: declined');
+  assert.deepEqual(await three('no_app', { ...gateEnv, APP_SET: 'false' }), declined, 'App not set up: declined');
+  for (const code of ['public_state', 'disabled', 'foreign_store']) assert.deepEqual(await three(code, appSet), declined, code);
+  // Once the App is set up, those three no-App skips are passed over: one start.
+  assert.deepEqual(await three('no_app', appSet), { start: true, reason: 'no sweep has finished yet' });
+  // G2 (unchanged): a real pass 9 minutes ago still makes activity wait for the hourly start.
+  assert.deepEqual(await gate({ env: { ...appSet, EVENT_NAME: 'issue_comment' }, fetchImpl: timeline([], [{ ...done(9 * 60 * 1000), id: 200 }]).fetchImpl, now: T, log: () => {} }), declined);
+  // decide(): a run named in `skipped` neither counts as the last sweep nor starts the hour's wait.
+  const skipped = { ...done(9 * 60 * 1000), id: 200 };
+  assert.deepEqual(decide({ event: 'issues', now: T, lines: [COMPLETE], changedSince: false, runs: [skipped], noPass: new Set([200]), skipped: new Set([200]) }),
+    { start: true, reason: 'no sweep has finished yet' });
+  // The skip still counts toward the owner's skip streak, App set up or not.
+  for (const env of [gateEnv, appSet]) {
+    const red = await gate({ env, fetchImpl: streakGitHub([skip('no_app'), skip('no_app'), skip('no_app')]).fetchImpl, now: T, log: () => {} });
+    assert.match(red.alert, /^Programme Sweep skipped 3 runs in a row \(no_app\)/);
+  }
+});
 test('L2: a failure reading the streak after the start says the sweep started; a blip stays a notice and a set-up fault stays red', t => {
   const { spawnSync } = require('node:child_process');
   const os = require('node:os');

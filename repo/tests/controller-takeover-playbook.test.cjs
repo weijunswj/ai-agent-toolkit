@@ -56,9 +56,13 @@ test('T3 Controller points to the ordered journey, keeps the routes sentence and
   const text = read('repo/CONTROLLER.md');
   const takeover = text.split('## Takeover\n')[1].split('## Instructions and returns')[0];
   for (const part of ['you are taking over as controller for <repo>', 'capability check',
-    "then that harness's extras", 'host-assigned coordinator', 'relays', 'stops', 'Continue approved scope without reapproval',
-    'a thread/worker on its takeover relays the entry and stops']) {
+    "then that harness's extras ([host contract](docs/HOST-CONTRACT.md))", 'Continue approved scope without reapproval']) {
     assert.ok(takeover.includes(part), part);
+  }
+  // The harness's own takeover extras moved to the host contract, so the core names no harness.
+  const hostSection = read('repo/docs/HOST-CONTRACT.md').split('## 11. Controller rules: host mechanics\n')[1] || '';
+  for (const part of ['host-assigned coordinator', 'a Projects thread or worker given the takeover relays the entry and stops']) {
+    assert.ok(hostSection.includes(part), part);
   }
   assert.doesNotMatch(takeover, /\. Projects thread\/worker relays/);
   assert.ok(text.includes('from its own tools, else an executor it starts, else the'));
