@@ -270,9 +270,9 @@ test('every controller starts work on the owner\'s computer, cloud only by the o
   assert.doesNotMatch(page, /Work runs where the controller runs|a cloud controller runs work in the cloud|no computer scheduled tasks|\*\*Cloud first:\*\*/);
 });
 
-test('lean children: one capped polish child, the stale-work net and automate-first in the global principles', () => {
+test('lean children: one capped polish child for closed tasks\' leftovers, the stale-work net and automate-first in the global principles', () => {
   const page = fs.readFileSync(path.join(ROOT, 'repo', 'controller', 'principles.md'), 'utf8').replace(/\r\n/g, '\n');
-  assert.match(page, /^- \*\*Polish child:\*\* review Lows and small UAT nits are rows on one rolling Later polish child \(title starts `Polish`[^\n]*at most 8 rows; when full it ships as one batched PR and closes, and a fresh one opens\.$/m);
+  assert.match(page, /^- \*\*Polish child:\*\* Lows and UAT nits left by closed tasks are rows on one rolling polish child \(title starts `Polish`[^\n]*at most 8 rows; when full it ships as one batched PR and closes, and a fresh one opens\.$/m);
   // The stale-work net reaches the controller at turn end, never as a session-start check; the controller closes what is finished and asks the owner only for a close that needs their OK.
   assert.ok(page.split('\n').includes("- **Stale-work net:** the sweep raises stale children, and open pull requests no task in progress owns (red ones at once, others after 24 hours), as net findings; the turn-end owed check, where it runs, stops the controller's turn once per new one due. Route each flagged pull request the same day: land it, hand it to a task, ask the owner or close it on their OK; rerun every job of a red one, never failed-only. The controller closes finished children itself and asks the owner only for a close that needs their OK (a duplicate, an obsolete child or an owner-OK close), in its next ask."));
   assert.doesNotMatch(page, /Stale check|session-start hook runs/);
