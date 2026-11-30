@@ -3114,7 +3114,14 @@ function renderPrStatusBlockBody(pr, head, tasks) {
 // the state's entry (private.frozen) when the mark was taken out by hand. A pass never writes it, reads
 // it past its row in the lists or reports on it until its issue is open again; then it is thawed.
 function frozenTask(issue, doc) {
-  return Boolean(issue) && issue.state === 'closed' && !issue.is_pull_request && (Boolean(freezer().markOf(issue.body)) || Boolean(doc?.private?.frozen));
+  return Boolean(issue) && issue.state === 'closed' && !issue.is_pull_request && (Boolean(trustedMark(issue)) || Boolean(doc?.private?.frozen));
+}
+
+// The page's frozen mark when it can stand for a freeze: it names this task and the text above it is
+// the text it was written over. A copied, edited or foreign mark freezes nothing.
+function trustedMark(issue) {
+  const mark = freezer().markOf(issue?.body);
+  return mark && mark.intact && mark.task === issue.number ? mark : null;
 }
 
 // A closed task page is frozen once its status block shows the task finished: it is never drawn
@@ -8125,7 +8132,7 @@ class Reconciler {
       const page = observed.issues.get(outcome.issue);
       if (frozenTask(page, existing)) {
         // A frozen task is left as it is; the state gets its entry once, from the mark.
-        const mark = freezer().markOf(page.body);
+        const mark = trustedMark(page);
         if (existing && mark && !existing.private?.frozen) {
           const desired = { ...clone(existing), private: { ...existing.private, frozen: { at: this.now(), sha: mark.sha } } };
           effects.push({ kind: 'update_state', target: { issue: outcome.issue }, fields: ['private'], doc: desired });
