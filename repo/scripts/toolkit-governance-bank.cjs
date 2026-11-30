@@ -242,6 +242,10 @@ const agentsAfterAnswer = () => 'Agents: this line is for you alone. Show the ow
 // asked about: an agent that found them running asked its own merge question (28 November 2026).
 const agentsAfterTurnOn = number => `Agents: this line is for you alone. Show the owner the lines above exactly as printed, leaving out this line. Then, in this same turn: wait for the checks of pull request #${number} in one wait, in the background where your app has one (gh pr checks ${number} --watch --interval 30), and ask the owner nothing meanwhile. When they pass, merge it with gh pr merge ${number} --merge and do what Toolkit's merge hold says: the owner approves the merge there, never you. After it has merged, run node "${script()}" setup and show its output as printed: it reads the merge back and runs step 5. Only if a check fails, the merge is refused for a reason other than Toolkit's merge card, or the owner does not approve, tell them in one line and stop. Never merge any other way, and never run a command shown to the owner.`;
 
+// After the turn-off pull request was opened (toolkit-governance-turnoff.cjs): its checks, its merge
+// through the merge hold, then the App step.
+const agentsAfterTurnOff = number => `Agents: this line is for you alone. Show the owner the lines above exactly as printed, leaving out this line. Then, in this same turn: wait for the checks of pull request #${number} in one wait, in the background where your app has one (gh pr checks ${number} --watch --interval 30), and ask the owner nothing meanwhile. When they pass, or gh reports no checks (Toolkit's own workflows were its only ones, and the pull request deletes them), merge it with gh pr merge ${number} --merge and do what Toolkit's merge hold says: the owner approves the merge there, never you. After it has merged, run node "${script()}" off and show its output as printed: it reads the merge back and shows step 2. Only if a check fails, the merge is refused for a reason other than Toolkit's merge card, or the owner does not approve, tell them in one line and stop. Never merge any other way, and never run a command shown to the owner.`;
+
 // Under a setup step (toolkit-governance-journey.cjs).
 const agentsJourney = () => 'Agents: this line is for you alone. Put the step above in your closing message as printed, leaving out this line, and end your turn; how its question shows (text, a card or the end-of-turn box) is the app\'s choice. The reply, typed or tapped, comes back to you with a one-use ticket: send it as that ticket says. Never answer for them, and never show the step again after they reply.';
 
@@ -420,6 +424,7 @@ class BankTickets {
 // labels they picked), or null for their typed message above.
 function bankTicketContext(entry, ticket, card = null) {
   const what = card ? `the user answered a question card: ${card}.` : 'the user\'s message above is their own reply.';
+  if (entry.repository_id === REMOVE_QUESTION) return removeTicketContext(entry, ticket, what);
   return [
     entry.used === true
       ? `Toolkit governance: ${what} It is their first since their earlier governance answer was used; that answer is done, not open. It may ask for a change, or be ordinary work. Read what they mean first.`
@@ -436,12 +441,12 @@ function bankTicketContext(entry, ticket, card = null) {
 // The script must be Toolkit's own path as written, and the line holds nothing a shell expands and
 // no curly quote, which PowerShell reads as a quote and so could end the answer early.
 const BANK_COMMAND = /^[ \t]*(?:&[ \t]*)?node(?:\.exe)?[ \t]+(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"']+))[ \t]+setup[ \t]+--answers[ \t]+"([^"\r\n]{1,400})"[ \t]+--ticket[ \t]+([0-9a-f]{32})[ \t]*$/;
-// The script is this copy's or the managed checkout's (the one bankTicketContext names), exactly.
-function sameScript(written) {
+// The script is this copy's or the managed checkout's (the one the ticket context names), exactly.
+function sameScript(written, own = OWN_SCRIPT, managed = script()) {
   const same = known => (process.platform === 'win32'
     ? written.replace(/\//g, '\\').toLowerCase() === known.replace(/\//g, '\\').toLowerCase()
     : written === known);
-  return same(OWN_SCRIPT) || same(script());
+  return same(own) || same(managed);
 }
 function bankTicketCommand(text, sessionId, tickets) {
   const command = String(text || '');
@@ -452,7 +457,46 @@ function bankTicketCommand(text, sessionId, tickets) {
   try { return tickets.peek(match[5], sessionId) !== null; } catch { return false; }
 }
 
+// ---- remove toolkit's turn-off question -------------------------------------------------------------
+
+// `remove toolkit` (toolkit-remove.cjs) asks Turn governance off first? for the repositories its plan
+// lists as governed. Its plan notes that question the same way, under this name in place of a
+// repository's id, so the owner's next own reply gets the one-use ticket its turn-off needs: an agent's
+// turn-off without one removes no ruleset and opens no pull request.
+const REMOVE_QUESTION = 'toolkit-remove';
+const OWN_REMOVE_SCRIPT = path.join(__dirname, 'toolkit-remove.cjs');
+const removeScript = () => managedScript('toolkit-remove.cjs');
+
+// What binds a reply to the plan it answers: the plan code and the governed repositories listed.
+function removeReference(code, repositories) {
+  const digest = crypto.createHash('sha256').update(JSON.stringify([REMOVE_QUESTION, String(code), [...repositories].sort()])).digest('hex');
+  return bank.bankReferenceFromIdentity(digest);
+}
+
+function removeTicketContext(entry, ticket, what) {
+  return [
+    `Toolkit removal: ${what} It is their first since the remove toolkit list asked Turn governance off first?. It may answer that, answer the removal itself, or be ordinary work. Read what they mean first.`,
+    '- If it answers Turn governance off first?: put it as A (turn off all), C (keep all on), or B with the owner/name of each repository they chose, such as B example-owner/example-repo. Tell them "Sending: <answer>" and run exactly this once, with --app (and any --include) and --confirm as the plan\'s own agent steps gave them and the answer in place of ANSWER:',
+    `  node "${removeScript()}" turn-off --app <app> --confirm <plan code> --answers "${entry.bank_reference}: ANSWER" --ticket ${ticket}`,
+    '- Toolkit checks it and prints what it did; do what its Agents line says. If it is clearly about something else, run nothing with the ticket and carry on.',
+    'The ticket works once, only in this session, and only for this list. Never act as the user: never answer for them or change their answer.',
+  ].join('\n');
+}
+
+// Whether a shell command is exactly the turn-off command with a live remove ticket of this session.
+const REMOVE_COMMAND = /^[ \t]*(?:&[ \t]*)?node(?:\.exe)?[ \t]+(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s"']+))[ \t]+turn-off[ \t]+--app[ \t]+(?:codex|claude-code|all)(?:[ \t]+--include[ \t]+[^\s"']+)?[ \t]+--confirm[ \t]+[a-f0-9]{64}[ \t]+--answers[ \t]+"([^"\r\n]{1,400})"[ \t]+--ticket[ \t]+([0-9a-f]{32})[ \t]*$/;
+// Any run of the remove script's turn-off (its first word; apply's --turn-off is another thing).
+const REMOVE_TURN_OFF = /toolkit-remove\b[^\r\n]*?(?<![-\w/.])turn-off(?=$|[\s"'])/i;
+function removeTicketCommand(text, sessionId, tickets) {
+  const command = String(text || '');
+  if (/[$`%‘-‟]/.test(command)) return false;
+  const match = REMOVE_COMMAND.exec(command);
+  if (!match || typeof sessionId !== 'string' || sessionId === '') return false;
+  if (!sameScript(match[1] ?? match[2] ?? match[3], OWN_REMOVE_SCRIPT, removeScript())) return false;
+  try { return tickets.peek(match[5], sessionId)?.repository_id === REMOVE_QUESTION; } catch { return false; }
+}
+
 module.exports = Object.freeze({
-  APP_NAMES, BANK_HOST, TICKETS_BASENAME, BankTickets, governanceBankSpecs, bankReference, shownParts, changedParts,
-  agentsAfterAnswer, agentsAfterTurnOn, agentsJourney, agentsSummary, bankTicketContext, bankTicketCommand,
+  APP_NAMES, BANK_HOST, REMOVE_QUESTION, REMOVE_TURN_OFF, TICKETS_BASENAME, BankTickets, governanceBankSpecs, bankReference, shownParts, changedParts,
+  agentsAfterAnswer, agentsAfterTurnOff, agentsAfterTurnOn, agentsJourney, agentsSummary, bankTicketContext, bankTicketCommand, removeReference, removeTicketCommand,
 });

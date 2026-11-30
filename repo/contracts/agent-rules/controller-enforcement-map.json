@@ -6,7 +6,7 @@
       "file": "repo/CONTROLLER.md",
       "rule": "**GitHub governance**",
       "rule_sha": "d7ea4b2f9290",
-      "covers": "Governance state decides on or off only from the merged programme file, and the governance hook holds work in a repository whose answer is not yet decided.",
+      "covers": "Governance state decides on or off from the merged programme file, or a clone's own local no where none is merged, and the governance hook holds work in a repository whose answer is not yet decided.",
       "enforced_by": [
         {
           "kind": "script",
