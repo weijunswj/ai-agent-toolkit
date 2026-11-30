@@ -412,8 +412,9 @@ test('AT5: Codex setup status explains changed and unverified approval', t => {
 });
 
 test('AT6: --check holds Codex gate launches unless the files and Codex agree every hook is on', t => {
-  assert.ok(fs.readFileSync(path.join(repoRoot, 'repo/controller/roles-and-routes.md'), 'utf8').includes('[Codex hold](../docs/HOST-CONTRACT.md)'));
+  assert.ok(fs.readFileSync(path.join(repoRoot, 'repo/controller/roles-and-routes.md'), 'utf8').includes("by that host's launch route and hold ([host contract](../docs/HOST-CONTRACT.md))"));
   const contract = fs.readFileSync(path.join(repoRoot, 'repo/docs/HOST-CONTRACT.md'), 'utf8');
+  assert.ok(contract.includes('Before every Codex gate launch the Codex hold (section 4) runs.'));
   assert.match(contract, /toolkit-codex-install-state\.cjs[\s\S]*?--check/);
   assert.ok(contract.includes('--check --codex "<codex>"'));
   assert.match(contract, /holds the launch/);
