@@ -4,9 +4,14 @@ require('./toolkit-test-temp-guard.cjs'); // private temp; fails if real update 
 // The session-start catch-up of the local default branch (toolkit-repo-catchup.cjs) on real
 // temporary repositories: a bare origin, a seed that pushes to it and the clone a session starts in.
 // The fresh read is injected (the session start's refresh), so nothing reaches the network.
+//
+// Accepted gap: the hook test pack turns the session-start refresh off, so no pack row reaches the
+// catch-up. These rows prove it with real git, through the real Claude Code hook and Codex session
+// start (18, 19 and 22). That test 23 fails on the code before its fix was reasoned, not run.
+// Untracked files, leftovers and the guards added with them are in
+// toolkit-repo-catchup-untracked.test.cjs (split by area to keep each file within its time budget).
 
 const assert = require('node:assert/strict');
-const childProcess = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -17,80 +22,9 @@ const bindingCache = require('../scripts/toolkit-governance-binding.cjs');
 const launcher = require('../scripts/toolkit-codex-session-start.cjs');
 const claudeHook = require('../scripts/toolkit-governance-hook.cjs');
 const { seedMerged } = require('./support/governance-observations.cjs');
-
-// The fixtures' git (and the catch-up's, which inherits this environment) reads no global or system
-// config, so a Git LFS install or hook template on the test computer changes nothing.
-const EMPTY_CONFIG = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-repo-catchup-config-')), 'gitconfig');
-fs.writeFileSync(EMPTY_CONFIG, '');
-process.env.GIT_CONFIG_GLOBAL = EMPTY_CONFIG;
-process.env.GIT_CONFIG_NOSYSTEM = '1';
-
-const REMOTE = 'https://github.com/example-owner/example-repo.git';
-const ID = ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false'];
-
-function git(cwd, args, options = {}) {
-  return childProcess.execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, ...options }).trim();
-}
-
-function commitFile(repo, file, text, message = `edit ${file}`) {
-  fs.mkdirSync(path.dirname(path.join(repo, file)), { recursive: true });
-  fs.writeFileSync(path.join(repo, file), text);
-  git(repo, ['add', '--', file]);
-  git(repo, [...ID, 'commit', '--quiet', '-m', message]);
-  return git(repo, ['rev-parse', 'HEAD']);
-}
-
-// { root, origin, seed, clone, control, read(), behind(n) }: the clone is on main tracking origin/main.
-// behind(n) pushes n commits from the seed and fetches them into the clone's origin/main, as the
-// session start's refresh does; read() is that refresh's fresh result.
-function fixture(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-repo-catchup-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const origin = path.join(root, 'origin.git');
-  const seed = path.join(root, 'seed');
-  const clone = path.join(root, 'clone');
-  const control = path.join(root, 'home', '.ai-agent-toolkit');
-  childProcess.execFileSync('git', ['init', '--quiet', '--bare', '--initial-branch=main', origin], { windowsHide: true });
-  childProcess.execFileSync('git', ['init', '--quiet', '--initial-branch=main', seed], { windowsHide: true });
-  commitFile(seed, 'README.md', 'one\n', 'first');
-  git(seed, ['push', '--quiet', origin, 'main']);
-  childProcess.execFileSync('git', ['clone', '--quiet', origin, clone], { windowsHide: true });
-  let pushed = 0;
-  const behind = (count, files = []) => {
-    for (let index = 0; index < count; index += 1) {
-      pushed += 1;
-      const file = files[index] || `file-${pushed}.txt`;
-      commitFile(seed, file, `change ${pushed}\n`);
-    }
-    git(seed, ['push', '--quiet', origin, 'main']);
-    // As the session start's refresh does: only origin's default branch, into its tracking ref.
-    git(clone, ['fetch', '--quiet', origin, '+refs/heads/main:refs/remotes/origin/main']);
-    return git(origin, ['rev-parse', 'main']);
-  };
-  const read = (at = clone) => ({ refreshed: true, error: null, root: at, default_branch: 'main', commit: git(origin, ['rev-parse', 'main']) });
-  return { root, origin, seed, clone, control, behind, read };
-}
-
-// Runs git for real and records every call's arguments.
-function recorder() {
-  const calls = [];
-  const runGit = (args, options) => { calls.push(args); TIMEOUTS.set(args, options.timeout); return bindingCache.defaultRunGit(args, options); };
-  return { calls, runGit };
-}
-
-const ALL_CALLS = [];
-// Each call's timeout: reads are bounded, the move never is.
-const TIMEOUTS = new Map();
-function run(f, read = f.read(), extra = {}) {
-  const spy = recorder();
-  const line = catchup.catchUp(read, { runGit: spy.runGit, controlRoot: f.control, environment: { ...process.env }, ...extra });
-  ALL_CALLS.push(...spy.calls);
-  return { line, calls: spy.calls };
-}
-
-const head = repo => git(repo, ['rev-parse', 'HEAD']);
-// The reason, then its one step as a sentence of its own.
-const NOT_MOVED = /^Toolkit: local main is (\d+) commits? behind origin\/main and was not moved: (.+?)\. (?:With the user's yes, |The agent |The next session start )[^]*\.$/;
+const {
+  ALL_CALLS, ID, NOT_MOVED, REMOTE, checkCalls, commitFile, fixture, git, head, record, recorder, run, setupLeftovers,
+} = require('./support/repo-catchup-fixture.cjs');
 
 test('1: a clean default branch that is behind is fast-forwarded to the fetched commit', t => {
   const f = fixture(t);
@@ -107,26 +41,33 @@ test('1: a clean default branch that is behind is fast-forwarded to the fetched 
   assert.equal(head(f.clone), target);
 });
 
-test('2 and 3: uncommitted changes, tracked or untracked, keep the checkout where it is, with one line', t => {
+test('2 and 3: a tracked change, modified or only staged, keeps the checkout; an untracked file the move does not touch does not', t => {
   const f = fixture(t);
   const before = head(f.clone);
-  f.behind(2);
-  for (const [label, dirty, clean] of [
-    ['tracked', () => fs.writeFileSync(path.join(f.clone, 'README.md'), 'local edit\n'), () => fs.writeFileSync(path.join(f.clone, 'README.md'), 'one\n')],
-    ['untracked', () => fs.writeFileSync(path.join(f.clone, 'note.txt'), 'x\n'), () => fs.rmSync(path.join(f.clone, 'note.txt'))],
+  const target = f.behind(2);
+  const readme = path.join(f.clone, 'README.md');
+  for (const [label, dirty] of [
+    ['modified', () => fs.writeFileSync(readme, 'local edit\n')],
+    ['staged only', () => { fs.writeFileSync(readme, 'staged edit\n'); git(f.clone, ['add', '--', 'README.md']); }],
   ]) {
     dirty();
     const { line } = run(f);
     assert.equal(head(f.clone), before, label);
     assert.deepEqual(NOT_MOVED.exec(line).slice(1), ['2', 'uncommitted changes'], label);
-    clean();
+    git(f.clone, ['restore', '--staged', '--worktree', '--', 'README.md']);
   }
-  // An ignored file is not a change.
+  // An untracked file the move does not add, change or write under is the user's and stays as it is
+  // (this kept the checkout before untracked paths outside the move stopped counting).
+  fs.writeFileSync(path.join(f.clone, 'note.txt'), 'x\n');
+  assert.equal(run(f).line, `Toolkit: brought local main up to date with origin/main (${before.slice(0, 7)} to ${target.slice(0, 7)}, 2 commits).`);
+  assert.equal(head(f.clone), target);
+  assert.equal(fs.readFileSync(path.join(f.clone, 'note.txt'), 'utf8'), 'x\n');
+  // An ignored file is not a change either.
   fs.writeFileSync(path.join(f.clone, '.git', 'info', 'exclude'), 'ignored.log\n');
   fs.writeFileSync(path.join(f.clone, 'ignored.log'), 'x\n');
-  const target = f.behind(1);
-  assert.match(run(f).line, /^Toolkit: brought local main up to date with origin\/main \([0-9a-f]{7} to [0-9a-f]{7}, 3 commits\)\.$/);
-  assert.equal(head(f.clone), target);
+  const next = f.behind(1);
+  assert.match(run(f).line, /^Toolkit: brought local main up to date with origin\/main \([0-9a-f]{7} to [0-9a-f]{7}, 1 commit\)\.$/);
+  assert.equal(head(f.clone), next);
 });
 
 test('4 and 5: another branch or a detached HEAD is never moved, and prints nothing', t => {
@@ -205,7 +146,10 @@ test('11: a merge, rebase, cherry-pick, revert or bisect in progress keeps the c
   git(f.clone, ['switch', '--quiet', 'main']);
   const before = head(f.clone);
   const IN_PROGRESS_LINE = ['1', 'a merge, rebase, cherry-pick, revert or bisect is in progress'];
-  for (const marker of catchup.IN_PROGRESS) {
+  // Written out here, not read from the module, so dropping a marker there fails this row.
+  const MARKERS = ['MERGE_HEAD', 'rebase-merge', 'rebase-apply', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'BISECT_LOG'];
+  assert.deepEqual([...catchup.IN_PROGRESS], MARKERS);
+  for (const marker of MARKERS) {
     const file = path.join(f.clone, '.git', marker);
     if (marker.startsWith('rebase-')) fs.mkdirSync(file);
     else fs.writeFileSync(file, `${before}\n`);
@@ -229,7 +173,13 @@ test('12, 13 and 14: a failed, killed or cached read moves nothing and runs no g
   const askpass = path.join(f.root, process.platform === 'win32' ? 'askpass.cmd' : 'askpass.sh');
   fs.writeFileSync(askpass, process.platform === 'win32' ? `@echo off\r\necho x> "${sentinel}"\r\n` : `#!/bin/sh\necho x > "${sentinel}"\n`, { mode: 0o755 });
   const environment = { ...process.env, GIT_ASKPASS: askpass, SSH_ASKPASS: askpass };
+  const valid = f.read();
   for (const read of [
+    // Root, branch and commit all valid: only the flag says the read did not run this start.
+    { ...valid, refreshed: false },
+    { ...valid, refreshed: 'true' },
+    { ...valid, refreshed: 1 },
+    { root: valid.root, default_branch: 'main', commit: valid.commit },
     { refreshed: false, error: 'remote-unreachable' }, // an auth prompt the refresh refused
     { refreshed: false, error: 'fetch-failed' }, // the fetch stopped at its timeout
     { refreshed: false, error: 'offline' }, // only the cached read
@@ -257,8 +207,11 @@ test('15: a repository with a merge or checkout hook is never moved, and its hoo
   f.behind(1);
   const sentinel = path.join(f.root, 'hook-ran');
   const ownHooks = path.join(f.root, 'own-hooks');
+  // Written out here, not read from the module, so dropping a hook there fails this row.
+  const HOOKS = ['post-merge', 'post-checkout', 'reference-transaction'];
+  assert.deepEqual([...catchup.MOVE_HOOKS], HOOKS);
   const cases = [
-    ...catchup.MOVE_HOOKS.map(hook => ['.git/hooks', path.join(f.clone, '.git', 'hooks'), hook]),
+    ...HOOKS.map(hook => ['.git/hooks', path.join(f.clone, '.git', 'hooks'), hook]),
     ['core.hooksPath', ownHooks, 'post-merge'],
   ];
   for (const [where, folder, hook] of cases) {
@@ -327,7 +280,7 @@ function hookStart(f, registryOptions, input, { cloud = false } = {}) {
   // The hook runs with the host's whole environment (PATH included, which finds git on Windows).
   const environment = { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_CODE_REMOTE: cloud ? 'true' : '' };
   const output = claudeHook.respond('SessionStart', { session_id: 's1', ...input }, { registryOptions, environment, refreshBinding: () => f.read(input.cwd), repoCatchUp });
-  ALL_CALLS.push(...spy.calls);
+  record(spy.calls);
   return { context: output.hookSpecificOutput ? output.hookSpecificOutput.additionalContext : '', calls: spy.calls };
 }
 
@@ -396,122 +349,30 @@ test('20: a move that changes AGENTS.md, CLAUDE.md or a file CLAUDE.md imports a
   f.behind(1, ['docs/other.md']);
   assert.ok(!run(f).line.endsWith(REREAD), 'a file it does not import');
 });
-// A setup whose pull request holds files it also wrote into the checkout (an older governance turn-on):
-// origin gains the files in one commit while the clone keeps the same bytes untracked.
-const LEFTOVERS = Object.freeze({
-  '.github/plain-text.json': '{\n  "schema": "fixture"\n}\n',
-  '.github/scripts/plain-text-check.cjs': '#!/usr/bin/env node\nconsole.log("fixture");\n',
-  '.github/dependabot.yml': 'version: 2\nupdates: []\n',
-});
-function setupLeftovers(f, files = LEFTOVERS) {
-  for (const [file, text] of Object.entries(files)) {
-    fs.mkdirSync(path.dirname(path.join(f.seed, file)), { recursive: true });
-    fs.writeFileSync(path.join(f.seed, file), text);
-    git(f.seed, ['add', '--', file]);
-  }
-  git(f.seed, [...ID, 'commit', '--quiet', '-m', 'governance setup']);
-  git(f.seed, ['push', '--quiet', f.origin, 'main']);
-  git(f.clone, ['fetch', '--quiet', f.origin, '+refs/heads/main:refs/remotes/origin/main']);
-  for (const [file, text] of Object.entries(files)) {
-    fs.mkdirSync(path.dirname(path.join(f.clone, file)), { recursive: true });
-    fs.writeFileSync(path.join(f.clone, file), text);
-  }
-  return git(f.origin, ['rev-parse', 'main']);
-}
-const bytesOf = (root, files) => Object.fromEntries(Object.keys(files).map(file => [file, fs.readFileSync(path.join(root, file), 'utf8')]));
-
-test('24: untracked files the move adds with the same bytes are cleared and the checkout moves', t => {
-  const f = fixture(t);
-  const before = head(f.clone);
-  const target = setupLeftovers(f);
-  const { line } = run(f);
-  assert.equal(head(f.clone), target);
-  assert.equal(line, `Toolkit: brought local main up to date with origin/main (${before.slice(0, 7)} to ${target.slice(0, 7)}, 1 commit). Untracked copies of 3 files it adds, identical to the merged ones, were replaced by the tracked files: ${Object.keys(LEFTOVERS).sort().join(', ')}.`);
-  assert.equal(git(f.clone, ['status', '--porcelain', '--untracked-files=all']), '');
-  assert.deepEqual(bytesOf(f.clone, LEFTOVERS), LEFTOVERS);
-});
-
-test('25: one differing or one extra untracked file keeps the checkout, and every file stays as it was', t => {
-  for (const [label, change] of [
-    ['differs', clone => fs.writeFileSync(path.join(clone, '.github', 'plain-text.json'), '{ "local": true }\n')],
-    ['extra', clone => fs.writeFileSync(path.join(clone, '.github', 'notes.md'), 'mine\n')],
-    ['tracked edit', clone => fs.writeFileSync(path.join(clone, 'README.md'), 'local edit\n')],
-  ]) {
-    const f = fixture(t);
-    const before = head(f.clone);
-    setupLeftovers(f);
-    change(f.clone);
-    const kept = Object.fromEntries(git(f.clone, ['ls-files', '--others', '--exclude-standard']).split('\n').map(file => [file, fs.readFileSync(path.join(f.clone, file), 'utf8')]));
-    const { line } = run(f);
-    assert.equal(head(f.clone), before, label);
-    assert.deepEqual(NOT_MOVED.exec(line).slice(1), ['1', 'uncommitted changes'], label);
-    for (const [file, text] of Object.entries(kept)) assert.equal(fs.readFileSync(path.join(f.clone, file), 'utf8'), text, `${label}: ${file}`);
-  }
-});
-
-test('26: an untracked file the move does not add keeps the checkout, even with the bytes of a tracked file', t => {
-  const f = fixture(t);
-  const before = head(f.clone);
-  // The same bytes as a file already in the clone's commit: the move does not add it, so it is not a leftover.
-  fs.writeFileSync(path.join(f.clone, 'copy-of-readme.md'), 'one\n');
-  f.behind(1);
-  assert.deepEqual(NOT_MOVED.exec(run(f).line).slice(1), ['1', 'uncommitted changes']);
-  assert.equal(head(f.clone), before);
-  assert.equal(fs.readFileSync(path.join(f.clone, 'copy-of-readme.md'), 'utf8'), 'one\n');
-});
-
-test('27: a move that fails after the leftovers were cleared puts them back exactly', t => {
-  const f = fixture(t);
-  const before = head(f.clone);
-  setupLeftovers(f);
-  const spy = recorder();
-  const failing = (args, options) => args.includes('merge') && args.includes('--ff-only') ? { status: 1, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) } : spy.runGit(args, options);
-  const line = catchup.catchUp(f.read(), { runGit: failing, controlRoot: f.control, environment: { ...process.env } });
-  ALL_CALLS.push(...spy.calls);
-  assert.deepEqual(NOT_MOVED.exec(line).slice(1), ['1', 'git was busy or the move failed']);
-  assert.equal(head(f.clone), before);
-  assert.deepEqual(bytesOf(f.clone, LEFTOVERS), LEFTOVERS);
-});
-
-test('28: a leftover changed after the comparison is never removed, and the ones already cleared are put back', t => {
-  // Each file in turn is edited between the comparison and the removal (the changed-files read comes
-  // after the comparison), so the files cleared before it are restored too.
-  for (const edited of Object.keys(LEFTOVERS)) {
-    const f = fixture(t);
-    const before = head(f.clone);
-    setupLeftovers(f);
-    const spy = recorder();
-    const late = (args, options) => {
-      if (args.includes('diff') && args.includes('--name-only')) fs.writeFileSync(path.join(f.clone, edited), 'changed after the comparison\n');
-      return spy.runGit(args, options);
-    };
-    const line = catchup.catchUp(f.read(), { runGit: late, controlRoot: f.control, environment: { ...process.env } });
-    ALL_CALLS.push(...spy.calls);
-    assert.deepEqual(NOT_MOVED.exec(line).slice(1), ['1', 'uncommitted changes'], edited);
-    assert.equal(head(f.clone), before, edited);
-    assert.deepEqual(bytesOf(f.clone, LEFTOVERS), { ...LEFTOVERS, [edited]: 'changed after the comparison\n' }, edited);
-  }
-});
-
-// Runs after every row above: the catch-up only ever ran the allowed read verbs and one fast-forward.
-test('21: every git call the catch-up made used only the allowed verbs, and never a moving or forcing one', () => {
-  assert.ok(ALL_CALLS.length > 50, 'the rows above made real calls');
-  const verbs = new Set();
-  for (const args of ALL_CALLS) {
-    let index = 0;
-    while (index < args.length && args[index].startsWith('-')) index += args[index] === '-c' ? 2 : 1;
-    const verb = args[index];
-    verbs.add(verb);
-    assert.ok(catchup.ALLOWED_VERBS.includes(verb), `allowed verb: ${args.join(' ')}`);
-    assert.doesNotMatch(args.join(' '), /(^| )(reset|checkout|switch|stash|rebase|pull|push|update-ref|branch|clean|fetch)( |$)|--force|(^| )-f( |$)/, args.join(' '));
-    if (verb === 'merge') assert.deepEqual(args.slice(2, 6), ['merge', '--ff-only', '--no-stat', '--quiet'], 'the only write is a fast-forward with hooks off');
-    if (verb === 'merge') assert.match(args[1], /^core\.hooksPath=.+toolkit-catchup-hooks-/);
-    assert.equal(TIMEOUTS.get(args), verb === 'merge' ? undefined : 5000, `timeout: ${args.join(' ')}`);
-    if (verb === 'config') assert.equal(args[1], '--get');
-  }
-  assert.ok(verbs.has('merge'), 'the rows include real moves');
+// The catch-up only ever runs the allowed read verbs and one fast-forward. It runs its own rows (a
+// move that clears leftovers beside a kept untracked file, and a tracked change that is not moved),
+// so it passes alone under a name filter, and then checks every call the rows above made too.
+test('21: every git call the catch-up made used only the allowed verbs, and never a moving or forcing one', t => {
+  const own = [];
+  const moving = fixture(t);
+  const target = setupLeftovers(moving);
+  fs.writeFileSync(path.join(moving.clone, 'note.txt'), 'mine\n');
+  const moved = run(moving);
+  assert.match(moved.line, /^Toolkit: brought local main up to date/);
+  assert.equal(head(moving.clone), target);
+  own.push(...moved.calls);
+  const kept = fixture(t);
+  kept.behind(1);
+  fs.writeFileSync(path.join(kept.clone, 'README.md'), 'local edit\n');
+  const held = run(kept);
+  assert.deepEqual(NOT_MOVED.exec(held.line).slice(1), ['1', 'uncommitted changes']);
+  own.push(...held.calls);
+  const verbs = checkCalls(own);
+  assert.ok(verbs.has('merge'), 'its own rows include a real move');
+  assert.ok(verbs.has('cat-file'), 'its own rows include a leftover comparison');
+  assert.ok(own.some(args => args.join(' ') === 'config --get-regexp --type=bool ^remote\\..+\\.promisor$'), 'the partial-clone read ran');
+  checkCalls(ALL_CALLS);
   assert.deepEqual([...catchup.ALLOWED_VERBS].sort(), ['cat-file', 'check-attr', 'config', 'diff', 'merge', 'merge-base', 'rev-list', 'rev-parse', 'status', 'symbolic-ref']);
-  assert.ok(verbs.has('cat-file'), 'the rows include a leftover comparison');
 });
 
 test('22: the Codex session start hands the catch-up line to the governance text, which leads with it, and a throwing catch-up drops only its line', () => {
