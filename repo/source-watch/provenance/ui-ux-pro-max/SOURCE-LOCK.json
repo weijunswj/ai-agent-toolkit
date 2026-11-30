@@ -1,7 +1,7 @@
 {
   "source_repo": "nextlevelbuilder/ui-ux-pro-max-skill",
   "source_ref": "main",
-  "source_commit": "0e8d408204fdc66b8189960dd28cc20d71db188e",
+  "source_commit": "968fb3156775cd86f2b2be8652fa25971b9ecacd",
   "source_lifecycle": "active",
   "source_role": "third_party_attribution_source",
   "source_update_policy": "manual_review_required",
@@ -17,13 +17,13 @@
       "mode": "exact",
       "source_path": "src/ui-ux-pro-max/data/charts.csv",
       "root_surface_path": "skills/frontend-art-direction/tools/design-system-generator/data/charts.csv",
-      "source_blob_sha": "c6f4f875fd5b34379f24dbb541539492366a1058"
+      "source_blob_sha": "f1fafd7cf16093a7cf496e0de39ff4982932636b"
     },
     {
       "mode": "exact",
       "source_path": "src/ui-ux-pro-max/data/colors.csv",
       "root_surface_path": "skills/frontend-art-direction/tools/design-system-generator/data/colors.csv",
-      "source_blob_sha": "5d2bf7389105f8a824b504b57cc93c00dc1d7e0a"
+      "source_blob_sha": "316d3c36d349f6702f4cd071356c14edd14610b9"
     },
     {
       "mode": "exact",
@@ -47,7 +47,7 @@
       "mode": "exact",
       "source_path": "src/ui-ux-pro-max/data/products.csv",
       "root_surface_path": "skills/frontend-art-direction/tools/design-system-generator/data/products.csv",
-      "source_blob_sha": "f5f747335cdc631359ed6705ede2906e93d41b19"
+      "source_blob_sha": "3027460b7fed97c978bd5157cafe945de37a296a"
     },
     {
       "mode": "exact",
@@ -167,27 +167,27 @@
       "mode": "exact",
       "source_path": "src/ui-ux-pro-max/data/ui-reasoning.csv",
       "root_surface_path": "skills/frontend-art-direction/tools/design-system-generator/data/ui-reasoning.csv",
-      "source_blob_sha": "8931d4c809f8e22ddac00ce612ce0c35f34a59b6"
+      "source_blob_sha": "d29b5be1be8cbbd57e0f379b8f29febf3850c03b"
     },
     {
       "mode": "exact",
       "source_path": "src/ui-ux-pro-max/data/ux-guidelines.csv",
       "root_surface_path": "skills/frontend-art-direction/tools/design-system-generator/data/ux-guidelines.csv",
-      "source_blob_sha": "b81d5a2ff845e348af60f96262b67f941b8f506f"
+      "source_blob_sha": "5c03eb6c1edee94b02aabdffb5c705b583778ad5"
     },
     {
       "mode": "adapted",
       "source_path": "src/ui-ux-pro-max/scripts/core.py",
       "root_surface_path": "skills/frontend-art-direction/tools/design-system-generator/scripts/core.py",
-      "source_blob_sha": "02a3eee65462772dda9e0e56ae1dc1531b68c85a",
-      "notes": "Adapted for toolkit local-only safety boundaries and AI-facing tool data layout."
+      "source_blob_sha": "1b3f1b019a24431ff1222f4d82ef362d6415078d",
+      "notes": "Adapted for toolkit local-only safety boundaries and AI-facing tool data layout. Reviewed through 968fb31: exact hex colour lookup (upstream #598) and hex routing in detect_domain (upstream since a38d04c) ported; Arabic synonym normalisation (#586) and its speed-up (#593) not ported, since the adaptation keeps no synonym layer; PySide6 / Qt stack tables (#600) not ported, since desktop stacks are excluded."
     },
     {
       "mode": "adapted",
       "source_path": "src/ui-ux-pro-max/scripts/design_system.py",
       "root_surface_path": "skills/frontend-art-direction/tools/design-system-generator/scripts/design_system.py",
-      "source_blob_sha": "d5fe1575f00d839f919603bd09b44fe7e9def4fb",
-      "notes": "Adapted for toolkit local-only safety boundaries and AI-facing tool data layout."
+      "source_blob_sha": "f9ab78836ec65a0aa11d26777f17d26ff8bdf759",
+      "notes": "Adapted for toolkit local-only safety boundaries and AI-facing tool data layout. Reviewed through 968fb31, not ported: HTML preview and preview locale (#576, #588), design-token export (#577) and colour-mode resolver fixes (#608, #617), since the adaptation has no preview, token export or colour-mode resolver."
     },
     {
       "mode": "excluded",
@@ -263,6 +263,16 @@
       "mode": "excluded",
       "source_path": "src/ui-ux-pro-max/scripts/validate_data.py",
       "notes": "Not adopted: new upstream file listed by refresh-source-lock. Adopt it in a reviewed pull request if the Toolkit needs it."
+    },
+    {
+      "mode": "excluded",
+      "source_path": "src/ui-ux-pro-max/data/stacks/pyside6-qss.csv",
+      "notes": "Not adopted: a desktop stack, excluded like the other desktop stacks. Adopt it in a reviewed pull request if the Toolkit needs it."
+    },
+    {
+      "mode": "excluded",
+      "source_path": "src/ui-ux-pro-max/scripts/preview.py",
+      "notes": "Not adopted: the HTML preview is not ported (reviewed through 968fb31). Adopt it in a reviewed pull request if the Toolkit needs it."
     }
   ]
 }
