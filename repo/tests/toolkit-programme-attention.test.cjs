@@ -484,7 +484,8 @@ test('E3: refresh and attention write this computer\'s cache, and a cloud surfac
   const written = cache.readCache('acme/app', { attentionDir: fx.attentionDir });
   assert.equal(written.repository, 'acme/app');
   assert.ok(Array.isArray(written.net));
-  assert.deepEqual(Object.keys(written).sort(), ['as_of', 'complete', 'net', 'repository', 'schema'], 'no line, counts or finding text in the cache');
+  assert.deepEqual(Object.keys(written).sort(), ['as_of', 'complete', 'net', 'owner_steps', 'owner_steps_as_of', 'owner_steps_unknown', 'repository', 'schema'], 'no line, counts or finding text in the cache');
+  assert.deepEqual([written.owner_steps, written.owner_steps_unknown], [[], null], 'no task waits on the owner: an empty list that was read, not an unread one');
   const block = fx.github.issues.get(421).body;
   assert.match(block, /AI-AGENT-TOOLKIT:programme-state:BEGIN CURRENT[^]*\*\*Attention: 1 new, 0 acknowledged\*\*[^]*END CURRENT/);
 });
@@ -1061,4 +1062,131 @@ test('red: in a cloud session a store that answers 403 or 404 says the check wai
     request: (method, endpoint, ...rest) => (method === 'GET' && endpoint === 'repos/acme/state-store' ? { status: 200, json: { private: false, permissions: { push: true } } } : fx.github.request(method, endpoint, ...rest)),
   });
   assert.match(fx.run(['attention'], { transport: open, environment: { CLAUDE_CODE_REMOTE: 'true' } }, { json: false }).result, /because it is not private\. Choose a private repository/);
+});
+
+// The next step of a work-queue finding is read to the controller each turn, so it stays at most 300
+// characters. The guard is a function over a finding-code table, run here on the real one.
+test('a work-queue finding code whose next step is over 300 characters is refused, naming the code; every real queue code fits', () => {
+  const long = { ...state.FINDING_CODES, LONG_QUEUE_CODE: { source: 'reconcile', queue: true, next_action: 'x'.repeat(301) }, LONG_REPORT_CODE: { source: 'reconcile', next_action: 'y'.repeat(400) } };
+  assert.deepEqual(state.findingCodeProblems(long), ['LONG_QUEUE_CODE: its next step is 301 characters, over the 300-character limit for a work-queue finding']);
+  assert.deepEqual(state.findingCodeProblems({ EDGE: { source: 'reconcile', queue: true, next_action: 'z'.repeat(300) } }), [], '300 characters is allowed');
+  assert.deepEqual(state.findingCodeProblems(state.FINDING_CODES), []);
+  assert.ok(Object.values(state.FINDING_CODES).some(row => row.queue === true), 'the real table has work-queue codes to check');
+});
+
+// ---- owner steps in the cache (#1602 S1) ----
+
+const OWNER_STEP = Object.freeze({ issue: 1456, kind: 'uat', pr: 1590, at_head: SHA_A, needs: '3.213.3' });
+const stepsCache = (deps, extra) => {
+  fs.mkdirSync(path.dirname(cache.cacheFile('acme/app', deps)), { recursive: true });
+  fs.writeFileSync(cache.cacheFile('acme/app', deps), JSON.stringify({ schema: cache.CACHE_SCHEMA, repository: 'acme/app', as_of: '2026-11-29T00:00:00Z', complete: true, net: [], ...extra }));
+};
+
+test('1.6 owner steps: an older cache reads as not recorded, today\'s net is unaffected and a hostile list is refused whole', () => {
+  const deps = { attentionDir: tmp() };
+  stepsCache(deps, {});
+  assert.deepEqual(cache.readCache('acme/app', deps).net, []);
+  assert.equal(cache.readCache('acme/app', deps).owner_steps, null);
+  assert.equal(cache.readCache('acme/app', deps).owner_steps_unknown, 'NOT_RECORDED', 'an older writer: not checked, never "none"');
+  stepsCache(deps, { owner_steps: [OWNER_STEP, { issue: 7, kind: 'decision', pr: null, at_head: null, needs: null, note: 'ignored' }], owner_steps_unknown: null, owner_steps_as_of: '2026-11-29T00:00:00Z' });
+  assert.deepEqual(cache.readCache('acme/app', deps).owner_steps, [OWNER_STEP, { issue: 7, kind: 'decision', pr: null, at_head: null, needs: null }]);
+  stepsCache(deps, { owner_steps: null, owner_steps_unknown: 'GH_TIMEOUT', owner_steps_as_of: '2026-11-29T00:00:00Z' });
+  assert.deepEqual([cache.readCache('acme/app', deps).owner_steps, cache.readCache('acme/app', deps).owner_steps_unknown], [null, 'GH_TIMEOUT']);
+  const refused = list => { stepsCache(deps, { owner_steps: list, owner_steps_unknown: null, owner_steps_as_of: '2026-11-29T00:00:00Z' }); const read = cache.readCache('acme/app', deps); return read.owner_steps === null && read.owner_steps_unknown === 'MALFORMED' && Array.isArray(read.net); };
+  for (const [name, bad] of [
+    ['issue zero', { issue: 0 }], ['issue text', { issue: '1456' }], ['issue fraction', { issue: 1.5 }], ['kind unknown', { kind: 'merge' }], ['kind case', { kind: 'UAT' }],
+    ['pr text', { pr: '1590' }], ['short head', { at_head: 'abc1234' }], ['head in an array', { at_head: [SHA_A] }], ['upper head', { at_head: SHA_A.toUpperCase() }],
+    ['needs prerelease', { needs: '3.213.3-beta' }], ['needs in an array', { needs: ['3.213.3'] }], ['needs on a decision', { kind: 'decision', needs: '3.213.3' }], ['needs number', { needs: 3 }],
+  ]) assert.ok(refused([{ ...OWNER_STEP, ...bad }, { issue: 8, kind: 'decision', pr: null, at_head: null, needs: null }]), `refused whole: ${name}`);
+  assert.ok(refused('not a list'));
+  assert.ok(refused(Array.from({ length: cache.OWNER_STEP_LIMIT + 1 }, (_, at) => ({ ...OWNER_STEP, issue: at + 1 }))), 'over the limit');
+  stepsCache(deps, { owner_steps: [OWNER_STEP], owner_steps_unknown: null });
+  assert.equal(cache.readCache('acme/app', deps).owner_steps_unknown, 'MALFORMED', 'a list with no read time');
+  const hostile = require('./support/hostile-inputs.cjs');
+  hostile.expectDefaultDeny(assert, text => cache.ownerStepsOf([{ ...OWNER_STEP, needs: text }]) !== null, hostile.shapes);
+  hostile.expectDefaultDeny(assert, text => cache.ownerStepsOf([{ ...OWNER_STEP, kind: text }]) !== null, hostile.shapes);
+  hostile.expectDefaultDeny(assert, text => cache.ownerStepsOf([{ ...OWNER_STEP, at_head: text }]) !== null, hostile.shapes);
+  stepsCache(deps, { owner_steps: null, owner_steps_unknown: 'not a code\nWaiting on you', owner_steps_as_of: '2026-11-29T00:00:00Z' });
+  assert.equal(cache.readCache('acme/app', deps).owner_steps_unknown, 'MALFORMED', 'a reason that is not a code is never shown');
+});
+
+test('owner steps: a write without a list keeps the cached one, and a task patch replaces only that task\'s entries', () => {
+  const deps = { attentionDir: tmp(), now: () => '2026-11-29T01:00:00Z' };
+  assert.equal(cache.writeCache('acme/app', { complete: true, net: [] }, deps), true);
+  assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(cache.cacheFile('acme/app', deps), 'utf8')), 'owner_steps'), false, 'nothing to keep: no key');
+  assert.equal(cache.patchOwnerSteps('acme/app', 1456, [OWNER_STEP], deps), false, 'no list to patch: the next attention writes one');
+  const other = { issue: 7, kind: 'decision', pr: null, at_head: null, needs: null };
+  cache.writeCache('acme/app', { complete: true, net: [], ownerSteps: [other, OWNER_STEP, { ...other, issue: 9 }] }, deps);
+  cache.writeCache('acme/app', { complete: true, net: [] }, { ...deps, now: () => '2026-11-29T02:00:00Z' });
+  const kept = cache.readCache('acme/app', deps);
+  assert.deepEqual([kept.owner_steps.length, kept.owner_steps_as_of, kept.as_of], [3, '2026-11-29T01:00:00Z', '2026-11-29T02:00:00Z'], 'ack and dispose keep the list and its read time');
+  assert.equal(cache.patchOwnerSteps('acme/app', 1456, [], deps), true);
+  assert.deepEqual(cache.readCache('acme/app', deps).owner_steps.map(entry => entry.issue), [7, 9], 'the recorded decision clears its entry');
+  assert.equal(cache.patchOwnerSteps('acme/app', 1456, [OWNER_STEP], deps), true);
+  assert.deepEqual(cache.readCache('acme/app', deps).owner_steps.map(entry => entry.issue), [7, 9, 1456], 'a new step goes last');
+  assert.equal(cache.patchOwnerSteps('acme/app', 9, [{ ...OWNER_STEP, issue: 9 }], deps), true);
+  assert.deepEqual(cache.readCache('acme/app', deps).owner_steps.map(entry => [entry.issue, entry.kind]), [[7, 'decision'], [9, 'uat'], [1456, 'uat']], 'a changed step stays in place');
+  assert.equal(cache.patchOwnerSteps('acme/app', 9, [{ ...OWNER_STEP, issue: 10 }], deps), false, 'entries of another task are refused');
+  assert.equal(cache.patchOwnerSteps('acme/app', 9, [{ ...OWNER_STEP, issue: 9, kind: 'nope' }], deps), false);
+  assert.equal(cache.readCache('acme/app', deps).owner_steps_as_of, '2026-11-29T01:00:00Z', 'a patch keeps the whole list\'s read time');
+  cache.writeCache('acme/app', { complete: true, net: [], ownerSteps: null, ownerStepsUnknown: 'GH_TIMEOUT' }, deps);
+  assert.deepEqual([cache.readCache('acme/app', deps).owner_steps, cache.readCache('acme/app', deps).owner_steps_unknown], [null, 'GH_TIMEOUT']);
+  cache.writeCache('acme/app', { complete: true, net: [], ownerSteps: [{ ...OWNER_STEP, kind: 'nope' }] }, deps);
+  assert.equal(cache.readCache('acme/app', deps).owner_steps_unknown, 'MALFORMED', 'a writer\'s malformed list is written as unreadable, never part of it');
+});
+test('1.4 and 1.5: attention writes every owner step with the version it needs, and a controller write on a task replaces its step at once', () => {
+  const catalogue = [1456, 1457].map((issue, order) => ({ issue, class: 'COMMITTED', parent: 421, order }));
+  const fx = fixture({ catalogue });
+  const SHA_C = 'c'.repeat(40);
+  const reads = [];
+  fx.github.intercept(call => {
+    const match = /^repos\/acme\/app\/contents\/repo\/contracts\/toolkit-local-bridge\/version\.json\?ref=([0-9a-f]{40})$/.exec(call.path);
+    if (call.method !== 'GET' || !match) return undefined;
+    reads.push(match[1]);
+    return match[1] === SHA_A ? { status: 200, json: { content: Buffer.from('{"version":"3.213.3"}').toString('base64'), encoding: 'base64' } } : { status: 404, json: { message: 'Not Found' } };
+  });
+  const write = (issue, change) => {
+    const doc = { ...state.newChild({ repository: 'acme/app', outcome: catalogue.find(outcome => outcome.issue === issue) }), lifecycle: 'ACTIVE' };
+    change(doc);
+    fx.store.write('child', issue, doc, { sha: null, previous: null });
+  };
+  const agent = head => ({ state: 'PASSED', at_head: head, evidence: 'evidence/agent-uat/REPORT.md' });
+  write(1456, doc => { Object.assign(doc.pr, { number: 1590, state: 'MERGED', head: SHA_B }); Object.assign(doc.uat, { state: 'PENDING', at_head: SHA_A }); doc.private = { ...doc.private, agent_uat: agent(SHA_A) }; });
+  write(1457, doc => { doc.lifecycle = 'WAITING_OWNER'; });
+  const steps = () => cache.readCache('acme/app', { attentionDir: fx.attentionDir }).owner_steps;
+  const byIssue = list => [...list].sort((a, b) => a.issue - b.issue);
+  assert.equal(fx.run(['attention']).error, null);
+  const uat = { issue: 1456, kind: 'uat', pr: 1590, at_head: SHA_A, needs: '3.213.3' };
+  const decision = { issue: 1457, kind: 'decision', pr: null, at_head: null, needs: null };
+  assert.deepEqual(byIssue(steps()), [uat, decision], 'W1: every owner step, the UAT with the version at its head');
+  assert.deepEqual(reads, [SHA_A]);
+  assert.equal(fx.run(['attention']).error, null);
+  assert.deepEqual(reads, [SHA_A], 'W4: a head the cache already read is not read again');
+  const patch = path.join(tmp(), 'patch.json');
+  const file = cache.cacheFile('acme/app', { attentionDir: fx.attentionDir });
+  // W7: a write that is refused (not the holder) leaves the cache as it was.
+  const before = fs.readFileSync(file, 'utf8');
+  fs.writeFileSync(patch, JSON.stringify({ uat: { state: 'PASSED', at_head: SHA_A } }));
+  const refused = fx.run(['update', '--issue', '1456', '--patch', patch, '--session', 'someone-else', '--controller']);
+  assert.notEqual(refused.error, null, 'not the holder');
+  assert.equal(fs.readFileSync(file, 'utf8'), before, 'W7: cache unchanged');
+  // W5: the owner's UAT recorded PASSED clears its step at once, with no refresh.
+  assert.equal(fx.ctrl(['update', '--issue', '1456', '--patch', patch]).error, null);
+  assert.deepEqual(steps(), [decision], 'W5: the recorded result clears the step');
+  // W6: a new UAT owed at a new merge head shows at once; its version is read once (no file there: null).
+  fs.writeFileSync(patch, JSON.stringify({ uat: { state: 'PENDING', at_head: SHA_C }, private: { agent_uat: agent(SHA_C) } }));
+  assert.equal(fx.ctrl(['update', '--issue', '1456', '--patch', patch]).error, null);
+  assert.deepEqual(byIssue(steps()), [{ ...uat, at_head: SHA_C, needs: null }, decision], 'W6: the new owed UAT is listed');
+  assert.deepEqual(reads, [SHA_A, SHA_C]);
+  // The decision recorded (the task no longer waits on the owner) clears it too.
+  fs.writeFileSync(patch, JSON.stringify({ lifecycle: 'ACTIVE' }));
+  assert.equal(fx.ctrl(['update', '--issue', '1457', '--patch', patch]).error, null);
+  assert.deepEqual(steps().map(entry => entry.issue), [1456]);
+  // W2: a child document that cannot be read makes the list unreadable, never short or empty.
+  const { blobSha } = require('./toolkit-programme-fake-github.cjs');
+  fx.github.files.set(fx.store.docPath('child', 1457), { text: '{not json', sha: blobSha('{not json') });
+  fx.github.commit();
+  assert.equal(fx.run(['attention']).error, null);
+  const unread = cache.readCache('acme/app', { attentionDir: fx.attentionDir });
+  assert.deepEqual([unread.owner_steps, unread.owner_steps_unknown, Array.isArray(unread.net)], [null, 'STATE_INVALID', true]);
 });

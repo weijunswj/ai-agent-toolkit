@@ -505,7 +505,7 @@ function startSession(input, { registryOptions = {}, now, environment = process.
       }
       // Governance confirmed off (the merged binding disables it, or the user's no): turns queued
       // offline for this repository on this computer are never written, so they are deleted now.
-      if (current && current.state === 'DISABLED' && current.rule === 'M2' && current.root) {
+      if (current && current.state === 'DISABLED' && ['M2', 'L1'].includes(current.rule) && current.root) {
         try { require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs').discardQueuesFor(current.root, programmeDeps); } catch { /* the next turn end discards it */ }
       }
     }
@@ -885,7 +885,7 @@ const QUESTION = [
   "Toolkit: this repository has no GitHub governance decision yet, so it counts as off. Records and evidence would go to this repository's own private TRANSPORT-<repository name> store on GitHub, found or created. Nothing waits on your answer, and Toolkit asks again next session.",
   '',
   `**1. Question: ${QUESTION_TEXT}**`,
-  '   - **A. Yes (my pick):** Two more short questions follow (evidence store, task auto-merge), then Toolkit sets everything up.',
+  '   - **A. Yes (my pick):** Setup goes on one step at a time: the evidence store, task auto-merge, then the setup pull request for you to merge.',
   '   - **B. Later:** Nothing changes; Toolkit asks again next session.',
   '   - **C. No:** Toolkit prepares a pull request that records governance off; the coding rules still apply.',
 ];

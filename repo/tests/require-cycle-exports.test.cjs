@@ -190,8 +190,11 @@ test('scripts in require cycles export before running their CLI', () => {
   assert.deepEqual(offenders, [], `Export before CLI execution in require cycles:\n${offenders.join('\n')}`);
 });
 
-// The bare view keeps every delimiter and blanks only bodies and comments, so it compiles exactly
-// when the lexer read the file right; a misread that closes again later still breaks it.
+// The bare view keeps every delimiter and blanks only bodies and comments, so any misread that runs
+// past its own line breaks it, even one that closes again later. Accepted remainder: a misread that
+// closes again on its own line still compiles and hides only that line, such as
+// `if (ok) /\s+/.test(s) && require.main === module && main() / 1;`, where the regular expression
+// reads as division; and a valid string line continuation turns the check red, a loud false alarm.
 function misreadOf(file, source) {
   const view = views(source);
   const found = view.unclosed.map(({ at, what }) => `${file}:${source.slice(0, at).split('\n').length} unclosed ${what}`);
@@ -262,9 +265,12 @@ test('the guard reports a token its lexer could not close', () => {
   assert.deepEqual(views(`${CLI_FIRST}const re = /a[/]b/g;\nconst t = \`x\${{ a: 1 }.a}\`;\n`).unclosed, []);
   // A slash after a block's closing brace starts a regular expression.
   assert.deepEqual(misreadOf('a.cjs', "if (a) {}\n/`/.test(s);\n"), []);
-  // A misread that closes again later (at a URL template, or at a block comment after `/[/*]/`): no
-  // token is left open, but the bare view no longer compiles.
+  // A misread that runs past its own line and closes again later (at a URL template, or at a block
+  // comment after `/[/*]/`): no token is left open, but the bare view no longer compiles.
   assert.equal(misreadOf('a.cjs', "if (ok) /`/.test(s);\nrequire('./b.cjs');\nconst u = `https://x`;\n").length, 1);
   assert.equal(misreadOf('a.cjs', "if (ok) /[/*]/.test(s);\nrequire('./b.cjs');\n/** doc */\n").length, 1);
+  // Only the bare view shows this one: the code view keeps every body as written, so here it is the
+  // source itself and compiles, while the bare view blanks the misread template across two lines.
+  assert.equal(misreadOf('a.cjs', "if (ok) /`/.test(s);\nrequire('./b.cjs');\nconst t = `use \\`x\\` here`;\n").length, 1);
   assert.deepEqual(misreadOf('a.cjs', `#!/usr/bin/env node\n${CLI_FIRST}const t = \`x\${{ a: 1 }.a}\`;\n`), []);
 });

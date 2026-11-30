@@ -114,6 +114,24 @@ test('a Python that runs out of time ends the lookup instead of starting another
   assert.match(parsed.detail, /py: did not finish within the 30 s limit/);
 });
 
+// A Python that ran out of time started, so the reason names the time limit, not a missing Python.
+test('a lookup that runs out of time names the time limit, not a missing Python', () => {
+  for (const rows of [
+    { py: { takes: Infinity }, python: { takes: 5, ok: true } },
+    { broken: { takes: common.TOML_PARSE_BUDGET_MS - 1000, after: 1000 }, python: { takes: 5, ok: true } },
+  ]) {
+    const { parsed } = lookup(rows);
+    assert.equal(parsed.timedOut, true);
+    assert.match(parsed.detail, /^Python did not finish reading the Codex config within the 30 s limit; try again/);
+    assert.doesNotMatch(parsed.detail, /is required/);
+    assert.equal(common.pythonUnavailableReason(parsed, 'to check the edit'), 'Python did not finish within the 30 s limit to check the edit; try again when the computer is less busy');
+  }
+  const { parsed: none } = lookup({ missing: { takes: 0, missing: true }, broken: { takes: 5 } });
+  assert.equal(none.timedOut, false);
+  assert.match(none.detail, /^A Python runtime with the standard-library tomllib parser is required/);
+  assert.equal(common.pythonUnavailableReason(none, 'to check the edit'), 'Python 3.11 or later is needed to check the edit');
+});
+
 test('every command shares one time budget, and a missing command costs none of it', () => {
   const { parsed, calls } = lookup({ missing: { takes: 0, missing: true }, broken: { takes: 25000 }, python: { takes: 4000, ok: true } });
   assert.deepEqual(calls, [

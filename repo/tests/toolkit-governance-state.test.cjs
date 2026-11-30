@@ -17,6 +17,8 @@ const governance = require(path.join(scripts, 'toolkit-governance-state.cjs'));
 const registry = require(path.join(scripts, 'toolkit-repository-identity.cjs'));
 const { recordAbsent, recordMerged } = require('./toolkit-governed-fixture-support.cjs');
 const managedBlock = require(path.join(scripts, 'toolkit-managed-block.cjs'));
+const cache = require(path.join(scripts, 'toolkit-governance-binding.cjs'));
+const hostile = require('./support/hostile-inputs.cjs');
 
 const REMOTE = 'https://github.com/example-owner/example-repo.git';
 const BLOCK_SOURCE = 'repo/contracts/agent-rules/toolkit-governed-rules.md';
@@ -384,4 +386,130 @@ test('min_toolkit: the running version is read only when the binding asks for on
   const merged = governance.judgeMerged(entry({ min_toolkit: '3.10.0' }), identity, new Date());
   assert.deepEqual([merged.status, merged.min_toolkit], ['invalid', '3.10.0'], '3.10.0 is newer than 3.9.0: parts compare as numbers, not text');
   assert.equal(governance.judgeMerged(entry({ min_toolkit: '3.9.0' }), identity, new Date()).status, 'enabled');
+});
+
+// ---- A clone's own "no" (rules L1 to L6 and L9) -------------------------------------------------
+
+// Where a "no" in this clone is kept: the clone's git folder, which Git never commits or pushes.
+const noFile = repo => path.join(repo, '.git', 'toolkit', 'governance-no.v1.json');
+const NO_SCHEMA = 'toolkit.governance-no.v1';
+const noBody = (repositoryId, overrides = {}) => ({ schema: NO_SCHEMA, repository_id: repositoryId, decided_at: '2026-11-29T00:00:00.000Z', ...overrides });
+function writeNo(repo, text) {
+  fs.mkdirSync(path.dirname(noFile(repo)), { recursive: true });
+  fs.writeFileSync(noFile(repo), text);
+}
+
+test('L1: a "no" in this clone decides DISABLED (rule L1) where no merged programme file does', t => {
+  const ctx = scratch(t), repo = gitRepo(ctx.root, 'declined'), id = governance.readIdentity(repo).repository_id;
+  assert.equal(state(ctx, repo).rule, 'R7');
+  writeNo(repo, `${JSON.stringify(noBody(id))}\n`);
+  const result = state(ctx, repo);
+  assert.deepEqual([result.state, result.rule, result.reason, result.repository_id], ['DISABLED', 'L1', 'declined-in-this-clone', id]);
+  assert.deepEqual([result.governed_rules_bind, result.programme_records_bind, result.governed_effects_hold], [false, false, false]);
+});
+
+test('L2: a linked worktree reads the clone\'s common git folder, so the "no" applies to it too', t => {
+  const ctx = scratch(t), first = gitRepo(ctx.root, 'first');
+  git(first, ['-c', 'user.email=f@example.invalid', '-c', 'user.name=F', 'commit', '--allow-empty', '--quiet', '-m', 'init']);
+  const worktree = path.join(ctx.root, 'first-worktree');
+  git(first, ['worktree', 'add', '--quiet', '--detach', worktree]);
+  writeNo(first, `${JSON.stringify(noBody(governance.readIdentity(first).repository_id))}\n`);
+  assert.equal(governance.localNoPath(worktree), noFile(first));
+  assert.equal(governance.LOCAL_NO_SCHEMA, NO_SCHEMA);
+  for (const cwd of [first, worktree]) assert.deepEqual([state(ctx, cwd).state, state(ctx, cwd).rule], ['DISABLED', 'L1'], cwd);
+  const nested = path.join(worktree, 'deep', 'folder');
+  fs.mkdirSync(nested, { recursive: true });
+  assert.equal(state(ctx, nested).rule, 'L1');
+});
+
+test('L3: a "no" naming another repository, or left behind by an origin change, is ignored: UNDECIDED (R7)', t => {
+  const ctx = scratch(t), repo = gitRepo(ctx.root, 'renamed'), id = governance.readIdentity(repo).repository_id;
+  const other = registry.repositoryIdForCanonicalRemote('https://github.com/example-owner/other-repo.git');
+  writeNo(repo, `${JSON.stringify(noBody(other))}\n`);
+  assert.deepEqual([state(ctx, repo).state, state(ctx, repo).rule], ['UNDECIDED', 'R7']);
+  writeNo(repo, `${JSON.stringify(noBody(id))}\n`);
+  assert.equal(state(ctx, repo).rule, 'L1');
+  git(repo, ['remote', 'set-url', 'origin', 'https://github.com/example-owner/other-repo.git']);
+  recordAbsent(repo, { registryPath: ctx.registryPath });
+  const moved = state(ctx, repo);
+  assert.deepEqual([moved.state, moved.rule, moved.repository_id], ['UNDECIDED', 'R7', other]);
+});
+
+test('L4: a merged decision wins over a "no" file: enabled is ENABLED (M1), disabled is DISABLED (M2), and the file stays', t => {
+  const ctx = scratch(t);
+  for (const [command, rule, expected] of [['enable', 'M1', 'ENABLED'], ['decline', 'M2', 'DISABLED']]) {
+    const repo = gitRepo(ctx.root, `merged-${command}`);
+    writeNo(repo, `${JSON.stringify(noBody(governance.readIdentity(repo).repository_id))}\n`);
+    decide(ctx, repo, command);
+    const current = state(ctx, repo);
+    assert.deepEqual([current.state, current.rule], [expected, rule], command);
+    assert.equal(fs.existsSync(noFile(repo)), true, `${command}: the file is left alone`);
+  }
+});
+
+test('L5: an unread or stale default branch stays UNAVAILABLE (U1) with a "no" file, as today', t => {
+  const ctx = scratch(t), dir = path.dirname(ctx.registryPath);
+  const unread = gitRepo(ctx.root, 'unread');
+  git(unread, ['remote', 'set-url', 'origin', 'https://github.com/example-owner/unread-repo.git']);
+  const stale = gitRepo(ctx.root, 'stale', 'https://github.com/example-owner/stale-repo.git');
+  cache.writeCache(dir, { ...cache.readBindingCache(governance.readIdentity(stale), dir), fetched_at: new Date(Date.now() - 48 * 3600 * 1000).toISOString() });
+  const failed = gitRepo(ctx.root, 'failed', 'https://github.com/example-owner/failed-repo.git');
+  cache.writeCache(dir, { ...cache.readBindingCache(governance.readIdentity(failed), dir), refresh_error: 'remote-unreachable' });
+  for (const repo of [unread, stale, failed]) {
+    writeNo(repo, `${JSON.stringify(noBody(governance.readIdentity(repo).repository_id))}\n`);
+    assert.deepEqual([state(ctx, repo).state, state(ctx, repo).rule], ['UNAVAILABLE', 'U1'], path.basename(repo));
+  }
+});
+
+test('L6: a hostile or damaged "no" file is ignored: UNDECIDED (R7), never a throw', t => {
+  const ctx = scratch(t), repo = gitRepo(ctx.root, 'hostile'), id = governance.readIdentity(repo).repository_id;
+  const file = noFile(repo);
+  // Puts `bytes` in the file's place (null: a folder), then reads the state.
+  const place = bytes => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.rmSync(file, { recursive: true, force: true });
+    if (bytes === null) fs.mkdirSync(file);
+    else fs.writeFileSync(file, bytes);
+    return state(ctx, repo);
+  };
+  assert.equal(place(`${JSON.stringify(noBody(id))}\n`).rule, 'L1', 'control: a valid file counts');
+  for (const [name, bytes] of [
+    ['bad JSON', '{"schema":'],
+    ['wrong schema', JSON.stringify(noBody(id, { schema: 'toolkit.governance-no.v0' }))],
+    ['no schema', JSON.stringify({ repository_id: id })],
+    ['another repository', JSON.stringify(noBody('f'.repeat(64)))],
+    ['repository id in another case', JSON.stringify(noBody(id.toUpperCase()))],
+    ['a JSON array', JSON.stringify([noBody(id)])],
+    ['JSON null', 'null'],
+    ['oversized', `${JSON.stringify(noBody(id))}${' '.repeat(4096)}`],
+    ['a folder in its place', null],
+  ]) {
+    const result = place(bytes);
+    assert.deepEqual([result.state, result.rule], ['UNDECIDED', 'R7'], name);
+  }
+  const target = path.join(ctx.root, 'elsewhere.json');
+  fs.writeFileSync(target, `${JSON.stringify(noBody(id))}\n`);
+  let linked = true;
+  try { fs.rmSync(file, { recursive: true, force: true }); fs.symlinkSync(target, file, 'file'); } catch (error) {
+    linked = false;
+    t.diagnostic(`a link cannot be made on this OS (${error.code}), so the link case is skipped`);
+  }
+  if (linked) assert.deepEqual([state(ctx, repo).state, state(ctx, repo).rule], ['UNDECIDED', 'R7'], 'a link');
+  // Every hostile input shape from the shared set, as the whole file.
+  const accepts = (text, shape) => {
+    const result = place(shape.bytes ?? Buffer.from(text, 'utf8'));
+    if (result.rule !== 'L1') assert.deepEqual([result.state, result.rule], ['UNDECIDED', 'R7'], shape.id);
+    return result.rule === 'L1';
+  };
+  hostile.expectDefaultDeny(assert, accepts, hostile.cases(hostile.FAMILIES));
+});
+
+test('L9: the "no" file never shows in git status, so there is nothing to commit', t => {
+  const ctx = scratch(t), repo = gitRepo(ctx.root, 'quiet');
+  fs.writeFileSync(path.join(repo, 'README.md'), 'fixture\n');
+  git(repo, ['add', '-A']);
+  git(repo, ['-c', 'user.email=f@example.invalid', '-c', 'user.name=F', 'commit', '--quiet', '-m', 'init']);
+  writeNo(repo, `${JSON.stringify(noBody(governance.readIdentity(repo).repository_id))}\n`);
+  assert.equal(state(ctx, repo).rule, 'L1');
+  assert.equal(git(repo, ['status', '--porcelain']), '');
 });

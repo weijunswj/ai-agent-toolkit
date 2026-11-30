@@ -112,7 +112,8 @@ class GitHubAdoptionWriter {
   createIssue(repository, title, body) { return this.#run(['--method', 'POST', `repos/${repository}/issues`], { title, body }); }
 }
 
-// Step 1: the store, created or reused, read back as eligible.
+// Step 1: the store, created or reused, read back as eligible. Setup step 2 runs it on its own when
+// the owner picks the store, so the store exists before step 4; here it finds that store again.
 function ensureStore(plan, writer, made) {
   const owner = plan.repository.split('/')[0];
   const reader = args => writer.get(args[0]);
@@ -221,4 +222,4 @@ function prepared({ root, into, plainText = null, securityFiles = null }) {
   return { binding, made: [], lines };
 }
 
-module.exports = Object.freeze({ AdoptError, GitHubAdoptionWriter, adopt, adoptionPlan, adoptionPrepared, prepared, storeName, storeProblem });
+module.exports = Object.freeze({ AdoptError, GitHubAdoptionWriter, adopt, adoptionPlan, adoptionPrepared, ensureStore, prepared, storeName, storeProblem });

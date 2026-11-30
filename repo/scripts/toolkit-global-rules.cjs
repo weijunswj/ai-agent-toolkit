@@ -21,7 +21,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { blockState, findBlocks, removeBlock, upsertBlock } = require('./toolkit-managed-block.cjs');
-const { parseTomlDocument } = require('./codex-delegation-common.cjs');
+const { parseTomlDocument, pythonUnavailableReason } = require('./codex-delegation-common.cjs');
 
 const SOURCE = 'repo/contracts/agent-rules/global-rules.md';
 const N8N_SOURCE = 'repo/contracts/agent-rules/n8n-safety-router-adapter.md';
@@ -274,7 +274,7 @@ class CodexDocLimit {
   //   ineffective Toolkit's markers are there but 65536 is not what Codex reads
   //   broken      Toolkit's markers are damaged
   //   not-utf8    not UTF-8 text
-  //   unverified  no Python 3.11+ with tomllib to read config.toml
+  //   unverified  no Python 3.11+ with tomllib to read config.toml, or Python ran out of time reading it
   // limit: the value Codex uses at the top level, when known.
   assess() {
     const { doc, line, shape, ...result } = this.#inspect();
@@ -290,7 +290,7 @@ class CodexDocLimit {
     const parsed = parseTomlDocument(read.bytes);
     if (!parsed.ok) {
       return parsed.kind === 'parser-unavailable'
-        ? { state: 'unverified', limit: null, detail: 'no Python 3.11 or later with tomllib to read config.toml safely' }
+        ? { state: 'unverified', limit: null, detail: pythonUnavailableReason(parsed, 'to read config.toml safely') }
         : { state: 'invalid', limit: null, detail: `config.toml does not parse as TOML (${parsed.detail})` };
     }
     const nested = nestedKeyPaths(parsed.doc);
@@ -533,16 +533,20 @@ class GlobalRules {
     return relative && !relative.startsWith('..') && !path.isAbsolute(relative) ? `~/${relative.split(path.sep).join('/')}` : file;
   }
 
-  // Deletes only timestamp-named backup folders older than the retention window.
+  // Deletes only timestamp-named backup folders older than the retention window, and always keeps
+  // the newest one, whatever its age, so a run that writes no backup never leaves the owner none.
   #pruneBackups() {
     let entries;
     try { entries = fs.readdirSync(this.#backupRoot, { withFileTypes: true }); }
     catch (error) { if (error.code === 'ENOENT') return; throw error; }
     const cutoff = this.#now().getTime() - this.#retentionDays * DAY_MS;
-    for (const entry of entries) {
-      const target = path.join(this.#backupRoot, entry.name);
-      if (!entry.isDirectory() || !BACKUP_NAME.test(entry.name) || target === this.#backupDir) continue;
-      if (Date.parse(entry.name.replace(BACKUP_NAME, '$1:$2:$3.$4Z')) < cutoff) fs.rmSync(target, { recursive: true, force: true });
+    const backups = entries.filter(entry => entry.isDirectory() && BACKUP_NAME.test(entry.name))
+      .map(entry => ({ target: path.join(this.#backupRoot, entry.name), time: Date.parse(entry.name.replace(BACKUP_NAME, '$1:$2:$3.$4Z')) }))
+      .filter(backup => Number.isFinite(backup.time)); // a name that is no real date is left alone
+    const newest = backups.reduce((best, backup) => (best === null || backup.time > best.time ? backup : best), null);
+    for (const backup of backups) {
+      if (backup === newest || backup.target === this.#backupDir) continue;
+      if (backup.time < cutoff) fs.rmSync(backup.target, { recursive: true, force: true });
     }
   }
 }
