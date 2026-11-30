@@ -846,9 +846,10 @@ const MERGED_AT = '2026-11-12T10:00:00Z';
 const OWES = 'Refs #1\n\nUAT: OWNER_TEST_NEEDED (try it)';
 const minutes = count => new Date(Date.parse(MERGED_AT) + count * 60000).toISOString();
 const ownerRecord = (pr = 77, verdict = 'PASSED') => `OWNER-UAT-RESULT: PR #${pr} ${verdict}\n---\nThe owner's OK, 13 Nov.`;
-// A record posted from a cloud session is edited when its footer is stripped, so it never counts.
-const EDITED_CLAUSE = "An edited record never counts, and stripping a cloud session's footer edits it, so post a fresh record from the desktop app or the CLI instead of editing one.";
-const COMMENTS_READ =`repos/${repo}/issues/1/comments?since=${MERGED_AT}&per_page=100&page=1`;
+// A record posted through a route that adds a footer is edited when the footer is stripped, so it
+// never counts. The clause names no host or app.
+const EDITED_CLAUSE = 'An edited record never counts, and stripping a footer edits it, so post a fresh record through a route that adds no footer instead of editing one.';
+const COMMENTS_READ = `repos/${repo}/issues/1/comments?since=${MERGED_AT}&per_page=100&page=1`;
 // comments: [{ body, at (minutes after the merge), edited (minutes), association, type, login, issue }].
 // `ignoreSince` answers the comments read with every comment, as if GitHub ignored `since`.
 function recordGuard({ sources = [{ number: 77, body: OWES }], comments = [], issueBody, fail, maxPages, ignoreSince = false } = {}) {
