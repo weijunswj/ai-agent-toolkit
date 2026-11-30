@@ -54,15 +54,16 @@ test('parent rows stay short and name no PR however many a task has; its task pa
   for (const row of rows()) assert.ok(row.length < 120, `a row stays short (${row.length}): ${row}`);
   assert.doesNotMatch(render(), /#5\d{3}\b|#2\d{3}\b|\/commit\//, 'the parent names no PR (Waiting on names one only for an owner UAT)');
   const detail = state.renderChildBlockBody(child, f.parent.outcomes[0]);
-  // The task page's PR GRAPH names every PR: a row each for the latest ten finished, the rest on its Earlier line.
-  for (const pr of [child.pr, ...child.prs]) assert.ok(new RegExp(`^\\|[^|\\n]*\\|#${pr.number}\\|`, 'm').test(detail) || new RegExp(`^Earlier: .*#${pr.number}\\b`, 'm').test(detail), `#${pr.number}`);
-  assert.match(detail, /\/commit\/ccccccc/);
+  // The task page's PR GRAPH names every PR: a row each for the latest three finished, the rest in its Earlier fold.
+  const fold = (detail.match(/<summary>Earlier: \d+ PRs<\/summary>\n\n([^\n]*)/) || ['', ''])[1];
+  for (const pr of [child.pr, ...child.prs]) assert.ok(new RegExp(`^\\|[^|\\n]*\\|#${pr.number}\\|`, 'm').test(detail) || new RegExp(`#${pr.number}\\b`).test(fold), `#${pr.number}`);
+  assert.match(detail, /<summary>Earlier: 101 PRs<\/summary>/, 'the fold counts the PRs it holds');
 });
 
 test('CURRENT keeps only the waiting count; the full list is in the attention command', () => {
   const f = renderScaleFixture(state);
   const body = state.renderCurrentBlockBody(f.parent, f.children, f.issues, f.now);
-  assert.match(body, /106 waiting on you\*\* · Holds: 0 · Full list: `programme\.cjs attention`/);
+  assert.match(body, /106 waiting on you\*\* · Holds: 8 · Full list: `programme\.cjs attention`/, 'the eight active tasks have no live gate: NOW · BLOCKED');
   assert.doesNotMatch(body, /CHILD_REOPENED|\*\*Waiting on you\*\*/);
   for (const entry of f.parent.attention) Object.assign(entry, { state: 'acknowledged', due: new Date(Date.parse(f.now) + 3600000).toISOString() });
   assert.doesNotMatch(state.renderCurrentBlockBody(f.parent, f.children, f.issues, f.now), /waiting on you/);

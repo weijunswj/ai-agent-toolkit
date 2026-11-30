@@ -25,6 +25,7 @@ const { spawnSync } = require('node:child_process');
 const { resolveExecutable } = require('./resolve-executable.cjs');
 const { OTHER_COMMENTS, splitTag, groupByTag, isArchiveComment } = require('./decision-tags.cjs');
 const { INDEX_COMMENT_MARKER, recordId } = require('./decision-trace-audit.cjs');
+const { WRITERS } = require('./g2-verdict.cjs');
 
 const CONFIRMATION_TAG = 'SCOPE-CONFIRMED';
 const SUPERSEDES = /SUPERSEDES=([A-Za-z0-9._-]+)/g;
@@ -57,6 +58,14 @@ function escapeRegExp(text) {
 
 function mentions(text) {
   return [...new Set([...String(text || '').matchAll(/(?:^|[^\w&/])#(\d+)\b/g)].map(match => Number(match[1])))];
+}
+
+// The comments of accounts that can write here (author association OWNER, MEMBER or COLLABORATOR, as
+// for G2 verdicts): the only ones that can carry a decision. The repository can be public, so a comment
+// from any other account that looks like a record decides nothing. Every reader that acts on records
+// takes its comments through this; the trace listing still shows every comment.
+function writerComments(comments) {
+  return (Array.isArray(comments) ? comments : []).filter(comment => WRITERS.includes(comment?.author_association));
 }
 
 // One trace entry per person comment. Both topic indexes and directory pages carry the shared
@@ -373,5 +382,5 @@ if (require.main === module) {
 }
 
 module.exports = Object.freeze({
-  CONFIRMATION_TAG, entriesFromComments, entriesFromLedger, analyseTrace, childHistory, renderSummary, renderProgramme, summaryOf, parseArgs, main, bindingParent
+  CONFIRMATION_TAG, writerComments, entriesFromComments, entriesFromLedger, analyseTrace, childHistory, renderSummary, renderProgramme, summaryOf, parseArgs, main, bindingParent
 });

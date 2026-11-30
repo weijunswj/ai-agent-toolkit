@@ -1,8 +1,8 @@
 'use strict';
 
 // What `toolkit governance` (also `setup governance` and `refresh governance`) reads about one
-// repository, and how the owner's reply to it is taken. The guided questions
-// (toolkit-governance-guided.cjs) and the governance summary (toolkit-governance-summary.cjs) show it;
+// repository, and how the owner's reply to it is taken. The setup steps
+// (toolkit-governance-journey.cjs) and the governance summary (toolkit-governance-summary.cjs) show it;
 // this module keeps the parts both reuse: the rows Toolkit reads (governanceBankSpecs, whose reference
 // binds a reply to what was shown) and the one-use reply tickets.
 //
@@ -16,7 +16,7 @@
 //      a relayed or scheduled prompt, a repeated Projects delivery or a reply after another session
 //      started in the repository gets none.
 //   3. The agent sends the reply it read with that ticket: `toolkit-governance.cjs setup --answers
-//      "<reference>: 1A 2A 3A" --ticket <ticket>`. The command spends the ticket (BankTickets.take)
+//      "<reference>: 1A" --ticket <ticket>`. The command spends the ticket (BankTickets.take)
 //      and writes or prepares nothing without it. The tool gate lets only that exact command through.
 //   4. The questions are shown once. A reply that cannot be used gets a short line, and an answer that
 //      was used gets what it did; either way the command notes the same questions again for the run
@@ -240,10 +240,13 @@ const agentsAfterAnswer = () => 'Agents: this line is for you alone. Show the ow
 // or their typed merge line) is what lands it; the finish then sets up what needs the merged files, and
 // the summary gives the owner's two commands and the table. Checks still running are waited for, never
 // asked about: an agent that found them running asked its own merge question (28 November 2026).
-const agentsAfterTurnOn = number => `Agents: this line is for you alone. Show the owner the lines above exactly as printed, leaving out this line. Then, in this same turn: wait for the checks of pull request #${number} in one wait, in the background where your app has one (gh pr checks ${number} --watch --interval 30), and ask the owner nothing meanwhile. When they pass, merge it with gh pr merge ${number} --merge and do what Toolkit's merge hold says: the owner approves the merge there, never you. After it has merged, run node "${script()}" finish, then node "${script()}" setup, and show each output as printed. Only if a check fails, the merge is refused for a reason other than Toolkit's merge card, or the owner does not approve, tell them in one line and stop. Never merge any other way, and never run a command shown to the owner.`;
+const agentsAfterTurnOn = number => `Agents: this line is for you alone. Show the owner the lines above exactly as printed, leaving out this line. Then, in this same turn: wait for the checks of pull request #${number} in one wait, in the background where your app has one (gh pr checks ${number} --watch --interval 30), and ask the owner nothing meanwhile. When they pass, merge it with gh pr merge ${number} --merge and do what Toolkit's merge hold says: the owner approves the merge there, never you. After it has merged, run node "${script()}" setup and show its output as printed: it reads the merge back and runs step 5. Only if a check fails, the merge is refused for a reason other than Toolkit's merge card, or the owner does not approve, tell them in one line and stop. Never merge any other way, and never run a command shown to the owner.`;
 
-// Under the guided questions (toolkit-governance-guided.cjs).
-const agentsGuided = () => 'Agents: this line is for you alone. Put the text above in your closing message as printed, leaving out this line, and end your turn; how the questions show (text, a card or the end-of-turn box) is the app\'s choice. The owner\'s reply, typed or tapped, comes back to you with a one-use ticket: send it as that ticket says. Never answer for them, and never show these questions again after they reply.';
+// After setup step 5 read back: the agent carries on with the steps after it.
+const agentsAfterSetupStep = () => `Agents: this line is for you alone. Show the owner the lines above exactly as printed, leaving out this line. Then run node "${script()}" setup and show its output as printed. Never run a command shown to the owner.`;
+
+// Under a setup step (toolkit-governance-journey.cjs).
+const agentsJourney = () => 'Agents: this line is for you alone. Put the step above in your closing message as printed, leaving out this line, and end your turn; how its question shows (text, a card or the end-of-turn box) is the app\'s choice. The reply, typed or tapped, comes back to you with a one-use ticket: send it as that ticket says. Never answer for them, and never show the step again after they reply.';
 
 // Under the governance summary (toolkit-governance-summary.cjs).
 const agentsSummary = () => `Agents: this line is for you alone. Show the owner the lines above exactly as printed, code blocks from Toolkit included, leaving out this line, then stop. Never run a command above yourself. When the owner says they have run them, run node "${script()}" setup again and show its output. A change they ask for in words comes back with a one-use ticket: send it as that ticket says.`;
@@ -424,7 +427,7 @@ function bankTicketContext(entry, ticket, card = null) {
     entry.used === true
       ? `Toolkit governance: ${what} It is their first since their earlier governance answer was used; that answer is done, not open. It may ask for a change, or be ordinary work. Read what they mean first.`
       : `Toolkit governance: ${what} It is their first since Toolkit's governance questions were shown or Toolkit asked them to reply again. It may answer them, or be ordinary work. Read what they mean first.`,
-    '- If it may answer them in any way: where their meaning is plain, put it in the letter form, such as 1A 2A 3B (with the store as owner/name after 2B, such as 2B you/TRANSPORT-project), or, after setup, as turn off governance, task auto-merge on, task auto-merge off or change store. Send anything else exactly as given, leaving out only quotes, $, % and backticks. Tell them "Sending: <answer>" and run exactly this once, with it in place of ANSWER:',
+    '- If it may answer them in any way: where their meaning is plain, put it as the one answer for the step shown, such as 1A, or 2B you/TRANSPORT-project for another store, or, after setup, as turn off governance, task auto-merge on, task auto-merge off or change store. Send anything else exactly as given, leaving out only quotes, $, % and backticks. Tell them "Sending: <answer>" and run exactly this once, with it in place of ANSWER:',
     `  node "${script()}" setup --answers "${entry.bank_reference}: ANSWER" --ticket ${ticket}`,
     '- Toolkit checks it and prints what was wrong or what it did; do what its Agents line says. Never show the questions again yourself and never ask them to reply in another form.',
     `- If they say they have run the commands (done), record nothing: run node "${script()}" setup and show its output. If it is clearly about something else, record nothing and carry on.`,
@@ -454,5 +457,5 @@ function bankTicketCommand(text, sessionId, tickets) {
 
 module.exports = Object.freeze({
   APP_NAMES, BANK_HOST, TICKETS_BASENAME, BankTickets, governanceBankSpecs, bankReference, shownParts, changedParts,
-  agentsAfterAnswer, agentsAfterTurnOn, agentsGuided, agentsSummary, bankTicketContext, bankTicketCommand,
+  agentsAfterAnswer, agentsAfterSetupStep, agentsAfterTurnOn, agentsJourney, agentsSummary, bankTicketContext, bankTicketCommand,
 });
