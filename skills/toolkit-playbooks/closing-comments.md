@@ -4,7 +4,7 @@ Read when closing, merging or asking the owner to merge a PR or issue. Whoever c
 
 ## Post the story
 
-Describe what shipped and why, the records and issues it settles, G2 and UAT verdicts with their full SHAs, and follow-ups. Use `Refs` before issue references, never close, fix or resolve words. Keep secrets out. Write the story to a local body file and run the installed reconciler command from the target repository's checkout:
+Describe what shipped and why, the records and issues it settles, G2 and UAT verdicts with their full SHAs, and follow-ups. Use `Refs` before issue references, never close, fix or resolve words. Keep secrets out. For a task closed as completed in a governed repository, add one line that starts `Plan in short:` with the plan in a sentence or two: the programme sweep freezes the task's page with it and holds the freeze (`FREEZE_HELD`) without it; elsewhere it is optional. Write the story to a local body file and run the installed reconciler command from the target repository's checkout:
 
 ```text
 node <toolkit>/skills/github-program-reconciler/scripts/programme.cjs closing-comment --pr N --body-file story.txt --dry-run
