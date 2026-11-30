@@ -24,11 +24,15 @@ const PLAN_HEADING = 'PLAN';
 // Older Toolkit versions put the hand-written text under this heading. It is read and dropped.
 const MORE_HEADING = 'More';
 const TASK_BLOCKS = Object.freeze(['NAV', 'STATE', 'TRACE']);
+// The task's rows, once set (programme.cjs rows): a table drawn under the DONE WHEN heading, inside TASK.
+// Unlike the other blocks it does not end the reading of TASK, and a page without rows has none.
+const ROWS_BLOCK = 'ROWS';
+const TASK_PAGE_BLOCKS = Object.freeze([...TASK_BLOCKS, ROWS_BLOCK]);
 // The generated blocks printed above TASK; the rest follow it.
 const ABOVE_TASK = Object.freeze(['NAV']);
 // The WHY parts, printed as `###` headings. Inside `## WHY` they are read from a `###` heading too.
 const WHY_PARTS = Object.freeze(['PROBLEM', 'FIX', 'IF WE SKIP']);
-const KNOWN_BLOCKS = Object.freeze(['STATE', 'TRACE', 'NAV', 'CURRENT', 'CONTEXT']);
+const KNOWN_BLOCKS = Object.freeze(['STATE', 'TRACE', 'NAV', 'CURRENT', 'CONTEXT', ROWS_BLOCK]);
 const LABELS = new Map([...SPEC_SECTIONS.map(label => [label, label]), ['THE PROBLEM', 'PROBLEM'], ['THE FIX', 'FIX'], ['IF WE SKIP IT', 'IF WE SKIP']]);
 // Parts that only a heading opens: a bold `**Plan:**` in someone's notes stays where it is.
 const HEADING_ONLY = new Set(['WHAT', 'WHY', 'PLAN']);
@@ -37,8 +41,9 @@ const LABEL_TEXT = Object.freeze({ 'NOT IN SCOPE': 'Not in scope' });
 // A bold label opens a section that any later heading closes.
 const LABEL_LEVEL = 7;
 
-// Loaded on first use: programme-state.cjs requires this file.
+// Loaded on first use: programme-state.cjs and programme-rows.cjs require this file.
 const state = () => require('./programme-state.cjs');
+const rowsReader = () => require('./programme-rows.cjs');
 
 function held(reason) {
   const { ProgrammeError } = state();
@@ -130,7 +135,7 @@ function markdownLines(source) {
 
 // A task page split into its managed blocks (cut out), its spec sections and its other text.
 // `specs` maps a section name to its text span; `extra` lists every other span in page order.
-function splitPage(source, names = TASK_BLOCKS) {
+function splitPage(source, names = TASK_PAGE_BLOCKS) {
   const { findStateBlock, BLOCK_SOURCE } = state();
   const text = String(source || '');
   const { lines, unfinished } = markdownLines(text);
@@ -150,7 +155,7 @@ function splitPage(source, names = TASK_BLOCKS) {
     if (!block) continue;
     if (!names.includes(name)) throw held(`the page has a ${name} block, which belongs to another kind of page`);
     const last = lines.find(line => line.start <= block.end && block.end <= line.end);
-    cuts.push({ start: block.start, end: last ? last.end : block.end });
+    cuts.push({ name, start: block.start, end: last ? last.end : block.end });
   }
   // A marker line closes a comment left open above it, so the hand-written text is checked with the
   // blocks cut out: whether a page can be laid out never depends on where its blocks sit.
@@ -189,6 +194,13 @@ function splitPage(source, names = TASK_BLOCKS) {
     if (!line.top) continue;
     const cut = cuts.find(span => span.start <= line.start && line.start < span.end);
     if (cut) {
+      // The ROWS block is part of DONE WHEN: the words around it stay in that part, in order.
+      if (cut.start === line.start && cut.name === ROWS_BLOCK) {
+        if (section !== 'DONE WHEN') throw held('the ROWS block is not under the DONE WHEN heading');
+        keep(line.start, false);
+        start = cut.end;
+        continue;
+      }
       if (cut.start === line.start) {
         keep(line.start, task);
         if (task) { section = null; level = 0; task = false; }
@@ -243,7 +255,8 @@ function splitPage(source, names = TASK_BLOCKS) {
   }
   keep(text.length);
   if (taken.length) throw held(`the hand-written heading ${taken.map(entry => `\`${entry}\``).join(', ')} reuses a generated heading's name: write it in Title Case or rename it`);
-  return { specs, extra, eol };
+  // `rows`: the page has a ROWS block, which stands for the DONE WHEN rows.
+  return { specs, extra, eol, rows: cuts.some(cut => cut.name === ROWS_BLOCK) };
 }
 
 // A part's words follow its label on the same line when they start as a plain paragraph; a list,
@@ -274,9 +287,17 @@ function buildPage(layout, generated, version, render = null) {
     const withSubs = subs.filter(key => specs.has(key)).reduce((body, key) => append(body, under(key, specs.get(key).text, 3)), head);
     return labels.filter(key => specs.has(key)).reduce((body, key) => append(body, labelled(key)), withSubs);
   };
-  const blocks = names => generated.filter(([name]) => names(name)).reduce((body, [name, content]) => append(body, draw(name, content).replace(/\n/g, eol)), '');
+  const blocks = names => generated.filter(([name]) => name !== ROWS_BLOCK && names(name)).reduce((body, [name, content]) => append(body, draw(name, content).replace(/\n/g, eol)), '');
+  // With rows set, DONE WHEN is its heading, the ROWS block, then the words people wrote there.
+  const rows = generated.find(([name]) => name === ROWS_BLOCK);
+  const doneWhen = () => {
+    if (!rows) return part('DONE WHEN', [], ['NOT IN SCOPE']);
+    const head = append(`## DONE WHEN`, draw(ROWS_BLOCK, rows[1]).replace(/\n/g, eol));
+    const body = specs.has('DONE WHEN') ? append(head, words(specs.get('DONE WHEN').text)) : head;
+    return ['NOT IN SCOPE'].filter(key => specs.has(key)).reduce((whole, key) => append(whole, labelled(key)), body);
+  };
   let text = blocks(name => ABOVE_TASK.includes(name));
-  const parts = [part('WHAT', []), part('WHY', WHY_PARTS), part('DONE WHEN', [], ['NOT IN SCOPE'])].filter(Boolean);
+  const parts = [part('WHAT', []), part('WHY', WHY_PARTS), doneWhen()].filter(Boolean);
   if (parts.length) text = append(text, parts.reduce(append, `# ${TASK_HEADING}`));
   if (specs.has('PLAN')) text = append(text, under(PLAN_HEADING, specs.get('PLAN').text));
   text = append(text, blocks(name => !ABOVE_TASK.includes(name)));
@@ -347,21 +368,35 @@ function inOrder(source) {
   const layout = splitPage(source);
   if (archiveArea(source)) return false;
   let skeleton = String(source || '');
-  for (const name of TASK_BLOCKS) {
+  const names = findStateBlock(skeleton, ROWS_BLOCK).block ? TASK_PAGE_BLOCKS : TASK_BLOCKS;
+  for (const name of names) {
     const { block } = findStateBlock(skeleton, name);
     if (!block) return false;
     skeleton = `${skeleton.slice(0, block.start)}<<${name}>>${skeleton.slice(block.end)}`;
   }
-  const built = buildPage(layout, TASK_BLOCKS.map(name => [name, null]), null, name => `<<${name}>>`);
+  const built = buildPage(layout, names.map(name => [name, null]), null, name => `<<${name}>>`);
   return built.replace(/\s+$/, '') === skeleton.replace(/\s+$/, '');
 }
 
 // The re-laid task page, checked: laying it out again gives the same bytes, and every hand-written
 // word is still there, except notes marked under `## Archive`, which give way to the link to the
 // saved copy that holds them (see withoutArchive). Throws PAGE_LAYOUT_HELD otherwise.
-function layoutTaskPage(original, generated, version, { archiveLink = null } = {}) {
+//
+// With a ROWS block (the task's rows are set), the hand-written list under DONE WHEN that the rows
+// replaced leaves the page, but only while it is exactly the list they were set from (`rowsTaken`, its
+// digest when they were set): a list edited or added since holds the page, so no word is lost.
+function layoutTaskPage(original, generated, version, { archiveLink = null, rowsTaken = null } = {}) {
   const source = withoutArchive(original, archiveLink);
   const layout = splitPage(source);
+  if (generated.some(([name]) => name === ROWS_BLOCK) && layout.specs.has('DONE WHEN')) {
+    const text = layout.specs.get('DONE WHEN').text;
+    const { digest } = rowsReader().doneWhenList(text);
+    if (digest && digest !== rowsTaken) throw held('the DONE WHEN list changed after the rows were set: put it back, or set the rows again with a record that covers it');
+    if (digest) {
+      const rest = rowsReader().withoutDoneWhenList(text);
+      if (rest.trim()) layout.specs.set('DONE WHEN', { text: rest }); else layout.specs.delete('DONE WHEN');
+    }
+  }
   const body = buildPage(layout, generated, version);
   const again = splitPage(body);
   if (buildPage(again, generated, version) !== body) throw held('laying the page out twice did not give the same page');
@@ -370,4 +405,4 @@ function layoutTaskPage(original, generated, version, { archiveLink = null } = {
   return { body, sections: [...layout.specs.keys()], more: layout.extra.length > 0, archived: source !== original, moves: withoutBlocks(body) !== withoutBlocks(original) };
 }
 
-module.exports = Object.freeze({ SPEC_SECTIONS, TASK_HEADING, PLAN_HEADING, MORE_HEADING, TASK_BLOCKS, ARCHIVE_LINE, markdownLines, splitPage, buildPage, inOrder, authoredText, withoutBlocks, archiveArea, withoutArchive, layoutTaskPage });
+module.exports = Object.freeze({ SPEC_SECTIONS, TASK_HEADING, PLAN_HEADING, MORE_HEADING, TASK_BLOCKS, ROWS_BLOCK, TASK_PAGE_BLOCKS, ARCHIVE_LINE, markdownLines, splitPage, buildPage, inOrder, authoredText, withoutBlocks, archiveArea, withoutArchive, layoutTaskPage });

@@ -376,15 +376,14 @@ test('first yes opens the guided setup, a hand-built yes is refused, and the set
   // The fixed summary: what merging does, what the pull request holds and what finishes after the merge,
   // then one closing line after the owner's commands.
   const said = stdout.join('');
-  assert.match(said, /prepared the governance turn-on pull request: https:\/\/github\.com\/example-owner\/example-repo\/pull\/1\./);
-  assert.match(said, /It holds: \.github\/toolkit-programme\.json, .*\.github\/workflows\/plain-text\.yml/);
-  assert.doesNotMatch(said, /It holds: .*(AGENTS|CLAUDE)\.md/, 'no instruction copies');
-  assert.match(said, /After the merge, Toolkit finishes the setup on its own: default-branch protection/);
+  assert.match(said, /^https:\/\/github\.com\/example-owner\/example-repo\/pull\/1 turns governance on for example-owner\/example-repo: /m);
+  assert.doesNotMatch(said, /It holds: /, 'no file list');
+  assert.match(said, /After the merge, step 5 turns on branch protection/);
   assert.doesNotMatch(said, /no required checks yet/, 'a binding with required checks has no protection wait line');
-  assert.match(said, /^Nothing was written to your checkout, so after the merge the next session here can bring your local default branch up to date on its own\.$/m);
+  assert.doesNotMatch(said, /Nothing was written to your checkout/, 'no after-merge paragraph');
   assert.doesNotMatch(said, /before pulling|untracked files/, 'no pull step for the owner');
-  assert.match(said, /Next: once its checks pass, approve merging https:\/\/github\.com\/example-owner\/example-repo\/pull\/1 when Toolkit asks\. Toolkit then finishes the setup and gives you two commands to run\.\n*$/);
-  assert.match(said, /already holds these answers/, 'the same answers again leave the open pull request as it is');
+  assert.match(said, /^Running: waiting for its checks, then Toolkit's merge card asks you\.$/m);
+  assert.doesNotMatch(said, /Next: once its checks pass/, 'step 4 says it once');
   // The owner's App and permissions commands come in the summary after the merge, never here.
   assert.doesNotMatch(stdout.join(''), /toolkit-governance-app-setup\.cjs/);
   assert.doesNotMatch(stdout.join(''), /github\.com\/settings\/apps\/new\?/);
@@ -396,13 +395,18 @@ test('first yes opens the guided setup, a hand-built yes is refused, and the set
   recordMerged(f.cwd, { registryPath: f.registryPath });
   assert.equal(governance.governanceState(f.cwd, f.registryOptions).state, 'ENABLED');
   const started = [];
-  const line = gate.sessionLine(f.cwd, { ...options, programmeDeps: { startFinish: root => started.push(root) } });
+  // The setup run that made the pull request kept its answers minutes ago, so it runs the finish itself at
+  // step 5: a session start meanwhile starts nothing.
+  assert.doesNotMatch(gate.sessionLine(f.cwd, { ...options, programmeDeps: { startFinish: root => started.push(root) } }), /finishing its setup/);
+  assert.equal(started.length, 0);
+  const later = () => Date.now() + 20 * 60 * 1000;
+  const line = gate.sessionLine(f.cwd, { ...options, programmeDeps: { startFinish: root => started.push(root), now: later } });
   assert.match(line, /ENABLED for this repository[\s\S]*# Toolkit-Governed Repository Rules/);
-  // The bank's turn-on was noted as finish pending, so the first session after the merge starts the
-  // remaining GitHub settings in the background, once, and says so.
+  // Once that setup run is no longer active, the first session start begins the remaining GitHub settings
+  // in the background, once, and says so.
   assert.match(line, /the governance turn-on is merged, so Toolkit is finishing its setup in the background: default-branch protection/);
   assert.equal(started.length, 1);
-  assert.doesNotMatch(gate.sessionLine(f.cwd, { ...options, programmeDeps: { startFinish: root => started.push(root) } }), /finishing its setup/, 'not started again while it runs');
+  assert.doesNotMatch(gate.sessionLine(f.cwd, { ...options, programmeDeps: { startFinish: root => started.push(root), now: later } }), /finishing its setup/, 'not started again while it runs');
   assert.equal(started.length, 1);
 });
 
@@ -445,7 +449,7 @@ test('a re-run while the turn-on pull request is open updates that pull request 
   assert.match(published.pr.body, /No longer in this pull request[^]*toolkit-test-shards\.yml/);
   assert.equal(published.files[MINE], 'name: mine\n', 'a workflow without the Toolkit marker is left on the branch');
   assert.doesNotMatch(published.pr.body, /mine\.yml/);
-  assert.match(stdout.join(''), /updated the open governance turn-on pull request with these answers: https:\/\/github\.com\/example-owner\/example-repo\/pull\/1\./);
+  assert.match(stdout.join(''), /^https:\/\/github\.com\/example-owner\/example-repo\/pull\/1 turns governance on for example-owner\/example-repo: /m);
   // A branch that also holds a file Toolkit did not put there is not ours to change.
   fs.writeFileSync(path.join(f.root, 'github.json'), JSON.stringify({ ...published, foreign: 'product.txt' }));
   answers.push('4A');
@@ -871,7 +875,7 @@ test('a disabled repository turned back on: the turn-on names the post-merge set
   assert.equal(await cli.main(['setup']), 0, stdout.join(''));
   assert.match(shown[0], /^\*\*Step 1 of 7: GitHub governance\*\*$/m);
   assert.match(shown[0], /^Turn it back on\? A\. Yes, B\. No\.$/m);
-  assert.ok(stdout.join('').slice(shown[0].length).includes(finishing.WHAT), 'the turn-on names what the finish also turns on, before the owner approves the merge');
+  assert.match(stdout.join('').slice(shown[0].length), /After the merge, step 5 turns on branch protection, a no-force-push ruleset and the free security settings, and files a task for your controller for each CI weakness it finds/, 'step 4 names what step 5 also turns on, before the owner approves the merge');
   const id = governance.readIdentity(f.cwd).repository_id;
   assert.equal(finishing.entryFor(f.registryOptions, id)?.status, 'pending', 'the turn-on is marked for the post-merge finish');
   const after = stdout.join('').slice(shown[0].length);

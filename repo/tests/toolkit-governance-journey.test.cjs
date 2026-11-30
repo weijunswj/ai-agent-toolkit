@@ -128,7 +128,7 @@ test('in the owner\'s terminal: one step at a time, the store made at step 2, th
   const github = fakeGitHub();
   const result = await run(ctx, ['setup'], github, { interactive: true, answers: ['1A', '2A', '3A'] });
   assert.equal(result.code, 0, result.err + result.out);
-  assert.deepEqual(headings(result.out), [1, 2, 3], 'each step once, in order');
+  assert.deepEqual(headings(result.out), [1, 2, 3, 4], 'each step once, in order');
   const [one, two] = [result.out.split('**Step 2 of 7')[0], result.out.split('**Step 3 of 7')[0].split('**Step 2 of 7')[1]];
   assert.match(one, /^Done: yes\. It turns on when the setup pull request merges in step 4\.$/m);
   assert.match(two, /Suggested: toolkit-test-fixture\/TRANSPORT-fresh, folder state\/toolkit-test-fixture\/fresh\/ \(Toolkit creates it\)\./);
@@ -264,4 +264,120 @@ test('a second setup run in this repository writes nothing while one is working 
   const result = await run(ctx, ['setup'], github, { interactive: true, answers: ['yes'] });
   assert.match(result.out, /^Another governance setup run is working here\. Nothing was written\.$/m);
   assert.deepEqual([github.calls, result.published, kept(ctx)], [[], [], {}]);
+});
+
+// ---- steps 4 and 5 ------------------------------------------------------------------------------
+
+test('step 4 says what its pull request does and that it waits for its checks: no file list, no made list, no closing paragraph (J14)', async t => {
+  const ctx = fixture(t);
+  const result = await run(ctx, ['setup'], fakeGitHub(), { interactive: true, answers: ['1A', '2A', '3A'] });
+  assert.equal(result.code, 0, result.err + result.out);
+  assert.deepEqual(headings(result.out), [1, 2, 3, 4]);
+  assert.match(result.out, /^https:\/\/github\.com\/toolkit-test-fixture\/fresh\/pull\/4 turns governance on for toolkit-test-fixture\/fresh: the programme file, parent issue #7 and Toolkit's checks[^\n]*\. After the merge, step 5 turns on branch protection, a no-force-push ruleset and the free security settings, and files a task for your controller for each CI weakness it finds\. It changes no credentials or deployment\.$/m);
+  assert.match(result.out, /^Running: waiting for its checks, then Toolkit's merge card asks you\.$/m);
+  assertStep(result.out, 4);
+  assert.doesNotMatch(result.out, /It holds:|Made on GitHub|Next: once|Toolkit copies on this computer|travel in the turn-on pull request/);
+  const agents = require(path.join(scripts, 'toolkit-governance-bank.cjs')).agentsAfterTurnOn(4);
+  assert.match(agents, /After it has merged, run node "[^"]+" setup and show its output as printed: it reads the merge back and runs step 5\./);
+  assert.doesNotMatch(agents, /" finish/, 'the agent no longer runs the finish on its own');
+});
+
+// A governed repository whose setup pull request merged, with the answers to steps 1 to 3 kept.
+const childProcess = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const { recordMerged, commitFixture } = require('./toolkit-governed-fixture-support.cjs');
+function merged(t, { requiredChecks = [] } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-governance-steps-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const repo = path.join(root, 'example-repo');
+  fs.mkdirSync(path.join(repo, '.github'), { recursive: true });
+  childProcess.execFileSync('git', ['init', '--quiet', repo], { windowsHide: true });
+  childProcess.execFileSync('git', ['-C', repo, 'remote', 'add', 'origin', 'https://github.com/example-owner/example-repo.git'], { windowsHide: true });
+  fs.writeFileSync(path.join(repo, '.github', 'toolkit-programme.json'), JSON.stringify({
+    schema: 'toolkit.programme-binding.v2', repository: 'example-owner/example-repo', governance: 'enabled', parents: [{ issue: 3, record_prefix: 'INT-A-' }],
+    store: { kind: 'github', repository: 'example-owner/example-store', branch: 'main', path: 'state/' }, required_checks: requiredChecks,
+  }));
+  const registryOptions = { registryPath: path.join(root, 'state', 'repository-governance.v1.json'), testOnly: true };
+  const commit = commitFixture(repo);
+  recordMerged(repo, { registryPath: registryOptions.registryPath, commit });
+  const id = governance.governanceState(repo, registryOptions).repository_id;
+  new journey.JourneyRecords({ registryOptions }).keep(id, { governance: 'yes', store: { repository: 'example-owner/example-store', named: false, created: true }, task_auto_merge: 'off' });
+  finishing.markPending(registryOptions, id, { proposal: 4 });
+  return { repo, registryOptions, id, commit };
+}
+async function setupRun(ctx, readers) {
+  const { ToolkitGovernanceCli } = require(path.join(scripts, 'toolkit-governance.cjs'));
+  let out = '';
+  const cli = new ToolkitGovernanceCli({
+    stdout: { write: text => { out += text; return true; } }, stderr: { write: text => { out += text; return true; } }, cwd: ctx.repo, interactive: false,
+    registryOptions: ctx.registryOptions, refresh: () => ({ refreshed: true }), hookReader: () => null, queueReader: () => null, environment: {},
+    permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), appReader: () => ({ ok: false, reason: 'offline' }),
+    rulesetReader: () => ({ ok: false, reason: 'gh-unavailable' }), rulesetCreator: () => ({ ok: true, id: 1 }), stateRulesetCreator: () => ({ ok: false, reason: 'not expected' }),
+    protectionReader: () => ({ ok: false, reason: 'gh-unavailable' }), securityReader: () => ({ ok: false, reason: 'gh-unavailable' }),
+    ...readers,
+  });
+  const code = await cli.main(['setup']);
+  return { code, out };
+}
+const freeSecurity = ctx => () => ({ ok: true, binding: { status: 'ok', text: fs.readFileSync(path.join(ctx.repo, '.github', 'toolkit-programme.json'), 'utf8') }, visibility: 'private', allow_auto_merge: false, delete_branch_on_merge: 'enabled', alerts: 'enabled', security_updates: 'enabled',
+  secret_scanning: 'not-on-plan', push_protection: 'not-on-plan', code_scanning: 'not-on-plan', private_reporting: 'not-on-plan', advanced_codeql: null });
+
+test('after the merge, setup reads step 4 back once and runs step 5 itself; GitHub Free is said in its done line (J14, J20)', async t => {
+  const ctx = merged(t);
+  const free = { rulesetReader: () => ({ ok: false, reason: 'plan-has-no-rulesets' }), protectionReader: () => ({ ok: false, reason: 'plan-has-no-protection' }), securityReader: freeSecurity(ctx) };
+  const first = await setupRun(ctx, free);
+  assert.equal(first.code, 0, first.out);
+  assert.match(first.out, new RegExp(`^\\*\\*Step 4 of 7: Setup pull request\\*\\*\\nDone: merged at ${ctx.commit.slice(0, 7)}\\. Governance is on\\.$`, 'm'));
+  assert.match(first.out, /^\*\*Step 5 of 7: Protection and security\*\*$/m);
+  assert.match(first.out, /^Done: on and read back\. GitHub Free cannot enforce protection on a private repository, so Toolkit's local guards stand in\.$/m);
+  assertStep(first.out, 5);
+  assert.match(first.out, /^Agents: this line is for you alone\. Show the owner the lines above exactly as printed, leaving out this line\. Then run node "[^"]+" setup/m);
+  assert.equal(kept(ctx).protection, 'done');
+  // Shown as step 5 here, so the next session start does not say it again as a paragraph.
+  assert.deepEqual(finishing.sessionLines(governance.governanceState(ctx.repo, ctx.registryOptions), ctx.registryOptions, { startFinish: () => assert.fail('no second finish') }), []);
+  // Done steps are not run or said again: the next setup run is past step 5.
+  const again = await setupRun(ctx, free);
+  assert.doesNotMatch(again.out, /Step 4 of 7|Step 5 of 7/);
+});
+
+test('step 5 stops at a setting only the owner can change, with where to change it, and at a write that did not read back (J22, J24)', async t => {
+  const ctx = merged(t, { requiredChecks: ['validate'] });
+  const unprotected = () => ({ ok: true, default_branch: 'main', repository: { allow_merge_commit: true, allow_squash_merge: true, allow_rebase_merge: true }, rules: [], classic: null, toolkit_ruleset: null });
+  const rulesets = [];
+  const owner = await setupRun(ctx, { rulesetReader: () => ({ ok: true, rulesets }), rulesetCreator: () => { rulesets.push(require(path.join(scripts, 'toolkit-governance-ruleset.cjs')).noForcePushRulesetBody()); return { ok: true, id: 1 }; }, protectionReader: unprotected, protectionWriter: () => ({ ok: true, id: 9 }), securityReader: freeSecurity(ctx) });
+  assert.equal(owner.code, 2, owner.out);
+  assert.match(owner.out, /^Stopped: default-branch protection\. Fix: change by hand: [^\n]*Where on GitHub: the repository's Settings, then Rules, then Rulesets[^\n]* Then say toolkit governance\.$/m);
+  assert.notEqual(kept(ctx).protection, 'done');
+  const unread = merged(t);
+  const failed = await setupRun(unread, {});
+  assert.equal(failed.code, 2, failed.out);
+  assert.match(failed.out, /^Stopped: a setting did not read back \([^)]+\)\. Fix: say toolkit governance to try again\.$/m);
+  assert.notEqual(new journey.JourneyRecords({ registryOptions: unread.registryOptions }).answers(unread.id).protection, 'done');
+});
+
+test('while a setup run works here, the session-start finish starts nothing; an old answer no longer holds it (I11)', t => {
+  const ctx = merged(t);
+  const state = governance.governanceState(ctx.repo, ctx.registryOptions);
+  const started = [];
+  assert.deepEqual(finishing.sessionLines(state, ctx.registryOptions, { startFinish: root => started.push(root) }), []);
+  assert.deepEqual(started, [], 'the setup run that kept an answer just now runs the finish itself');
+  const later = () => new Date(Date.now() + 20 * 60 * 1000);
+  assert.match(finishing.sessionLines(state, ctx.registryOptions, { startFinish: root => started.push(root), now: later }).join(' '), /finishing its setup in the background/);
+  assert.equal(started.length, 1);
+});
+
+test('a CI fix that protection waits on is marked in its task, and its key does not change', () => {
+  const weakness = require(path.join(scripts, 'toolkit-governance-weakness.cjs'));
+  const requests = [];
+  const tasks = new weakness.WeaknessTasks({ request: (method, endpoint, input) => { requests.push({ method, endpoint, input }); return method === 'GET' ? { ok: true, value: [] } : { ok: true, value: { number: 41, id: 4100 } }; } });
+  const finding = { kind: 'job-missing', check: 'validate', file: '.github/workflows/ci.yml', detail: 'no workflow job is named "validate"' };
+  tasks.file('example-owner/example-repo', 3, [finding]);
+  tasks.file('example-owner/example-repo', 3, [{ ...finding, waits: 'default-branch protection' }]);
+  const [plainBody, waitsBody] = requests.filter(item => item.method === 'POST' && item.endpoint.endsWith('/issues')).map(item => item.input.body);
+  assert.doesNotMatch(plainBody, /toolkit-weakness-waits|Waits on it/);
+  assert.match(waitsBody, /^\*\*Waits on it:\*\* default-branch protection is not turned on until this fix lands, so this task goes first in the queue\.$/m);
+  assert.match(waitsBody, /^<!-- toolkit-weakness-waits:default-branch-protection -->$/m);
+  const mark = body => /<!-- toolkit-weakness:([0-9a-f]{12}) -->/.exec(body)[1];
+  assert.equal(mark(waitsBody), mark(plainBody), 'a rerun finds the same task');
 });
