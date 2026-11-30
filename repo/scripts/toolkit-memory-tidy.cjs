@@ -538,12 +538,15 @@ class MemoryTidy {
     return { file: target, sheet };
   }
 
-  // The GitHub repository a tie names, as { owner, name }, when it is one this tool reads: this
-  // repository's github.com origin (a bare #n means it) or Toolkit's own. Anything else is not read.
-  #tieRepository(tie, repository) {
+  // The GitHub repositories a tie may name, as 'owner/name': this repository's github.com origin (a
+  // bare #n means it) and Toolkit's own. Anything else is not read.
+  #readable(repository) {
     const github = origin => { const match = /^github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(origin || ''); return match ? `${match[1]}/${match[2]}` : null; };
-    const own = github(repository.origin());
-    const toolkit = github(normOrigin(git(this.#root, ['config', '--get', 'remote.origin.url'])));
+    return { own: github(repository.origin()), toolkit: github(normOrigin(git(this.#root, ['config', '--get', 'remote.origin.url']))) };
+  }
+
+  // The repository a tie names, as { owner, name }, when it is one of `readable`, else null.
+  static #tieRepository(tie, { own, toolkit }) {
     const named = tie.repository ? tie.repository.toLowerCase() : own;
     if (!named || ![own, toolkit].includes(named)) return null;
     const [owner, name] = named.split('/');
@@ -558,9 +561,10 @@ class MemoryTidy {
     const record = (read, note) => ({ closed, workarounds: { tied: tied.length, read, closed: closed.size, note } });
     if (!tied.length) return record(0, null);
     const wanted = new Map();
+    const readable = this.#readable(repository);
     let skipped = 0;
     for (const row of tied) {
-      const where = this.#tieRepository(row.tie, repository);
+      const where = MemoryTidy.#tieRepository(row.tie, readable);
       if (!where) { skipped += 1; continue; }
       const key = `${where.owner}/${where.name}#${row.tie.issue}`;
       if (!wanted.has(key) && wanted.size >= TIES_READ) { skipped += 1; continue; }
@@ -1028,7 +1032,7 @@ function ownerList(sheet, folders, plan) {
   out.push('', '**Your answer**', '- **Keep everything:** nothing changes and no backup is made.');
   pickable.sort((a, b) => a - b);
   if (pickable.length) out.push('- **Pick numbers** (for example "' + pickable.slice(0, 3).join(', ') + '"): you then see exactly what would change, note by note, before anything does.', `- **Can be picked:** ${pickable.join(', ')}`);
-  else out.push('- **Nothing here can change:** every note stays as it is.');
+  else out.push(retired.length ? '- **Nothing for you to pick:** every other note stays as it is.' : '- **Nothing here can change:** every note stays as it is.');
   out.push('', `Plan code (for the agent): ${plan}`);
   return out.join('\n');
 }
