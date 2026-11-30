@@ -1,0 +1,113 @@
+'use strict';
+
+// Ready work nobody is on (#1430 row 10, owner decision INT-TK421-1449), the parts that do not depend on
+// where the turn-end checks run: REVIEW_DUE (a builder's READY return is recorded but no review is
+// assigned or started for its head), act-only on the work queue, and the `Lows: <n>` line a G2 verdict
+// comment may carry (FIX_DUE's verdict side). Red on S2b's head: neither existed, so four finished
+// builds waited for a review until the owner asked on 30 Nov.
+
+const assert = require('node:assert/strict');
+const test = require('node:test');
+const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+const g2 = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
+const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
+
+const START = Date.parse('2026-11-30T09:00:00Z');
+const iso = ms => new Date(ms).toISOString();
+const sha = character => character.repeat(40);
+const HEAD = sha('5');
+const controller = { session: 'controller-1', prefix: 'INT-TK421-' };
+const GREEN = [{ __typename: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: iso(START), checkSuite: { app: { databaseId: 15368 } }, isRequired: false }];
+const session = (assignment, role, n) => ({ assignment, role, at: iso(START - (10 - n) * 600000), host: 'claude-code', session: `local_00000000-0000-4000-8000-${String(n).padStart(12, '0')}`, closed_at: null });
+
+// Task #5: its builder g1-5 returned READY at HEAD on open PR #50 and the controller accepted it.
+function fixture({ reviewer = false, comment = null, recorded = null, sentBack = false } = {}) {
+  const repository = 'acme/app';
+  const github = new FakeGitHub({ repository, store: 'acme/state-store' });
+  github.clock = START;
+  const binding = state.validateBinding({
+    schema: state.SCHEMA.bindingV2, repository, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
+    store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'],
+  });
+  const catalogue = [{ issue: 5, class: 'COMMITTED', parent: 421, order: 1 }];
+  github.addIssue(421, { body: '## CURRENT\n' });
+  github.addIssue(5, { parent: 421 });
+  const store = new state.StateStore({ transport: github, store: binding.store, now: () => iso(START), toolkitVersion: '3.9.0' });
+  store.write('parent', 421, state.claimDocument(state.newParent({ repository, parentIssue: 421, outcomes: catalogue }), controller, {}), { sha: null, previous: null });
+  const doc = state.newChild({ repository, outcome: catalogue[0] });
+  Object.assign(doc, {
+    lifecycle: 'ACTIVE', pr: { ...doc.pr, number: 50, state: 'OPEN', head: HEAD },
+    gate: { role: reviewer ? 'G2' : 'G1', state: reviewer ? 'ASSIGNED' : 'RETIRED', session_id: null, assignment: reviewer ? { id: 'g2-5', role: 'G2' } : { id: 'g1-5', role: 'G1' }, route: null,
+      returns: [{ return_id: 'ret1', verdict: sentBack ? 'REOPEN' : 'ACCEPT', consumed: true, epoch: 0, assignment: 'g1-5', at_head: HEAD }] },
+    private: { ...doc.private, gate_sessions: [session('g1-5', 'G1', 1), ...(reviewer ? [session('g2-5', 'G2', 2)] : [])] },
+    ...(recorded ? { review: { state: 'PASSED', verdicts: [{ reviewer: 'g2-5', head: recorded, verdict: 'PASSED' }] } } : {}),
+  });
+  store.write('child', 5, doc, { sha: null, previous: null });
+  github.addPr(50, { head: HEAD, contexts: GREEN, branch: 'toolkit/5-work', body: 'Change.\n\nRefs #5', files: ['src/a.js'], createdAt: iso(START - 3600000) });
+  if (comment) github.addComment(50, { body: comment, association: 'OWNER' });
+  github.mainContexts = GREEN;
+  const fx = { github, store };
+  fx.parent = () => store.read('parent', 421).doc;
+  fx.pass = () => new state.Reconciler({ store, reader: new state.ProgrammeGraphReader({ transport: github, repository }), mutator: new state.GitHubMutator({ transport: github, repository }),
+    binding, writer: state.refreshWriter(fx.parent()), toolkitVersion: '3.9.0', refreshFacts: true, now: () => iso(START) }).run({ apply: true });
+  fx.open = () => (fx.parent().attention || []).filter(entry => entry.code === 'REVIEW_DUE' && ['new', 'acknowledged'].includes(entry.state));
+  return fx;
+}
+
+test('REVIEW_DUE: a READY return with no review after it is named at its head, at once, and takes no ack', () => {
+  const fx = fixture();
+  const report = fx.pass();
+  const open = fx.open();
+  assert.deepEqual(open.map(entry => [entry.issue, entry.head]), [[5, HEAD]]);
+  assert.match(report.findings.find(row => row.code === 'REVIEW_DUE').detail, /^builder g1-5 returned READY at 5555555 \(PR #50\), and no G2 review is assigned or started for that head$/);
+  assert.ok(state.netCallout(fx.parent().attention, START).entries.some(row => row.code === 'REVIEW_DUE'), 'called out at once');
+  assert.ok(state.WORK_QUEUE_CODES.has('REVIEW_DUE'));
+  assert.throws(() => state.answerFinding(JSON.parse(JSON.stringify(fx.parent())), { id: open[0].id, state: 'acknowledged', next: 'later', now: iso(START) }), { code: 'QUEUE_FINDING_NEEDS_ACTION' });
+});
+
+test('REVIEW_DUE clears or never opens once a review is assigned, a verdict names the head, or the return was sent back', () => {
+  for (const [why, options] of [
+    ['a G2 assigned after the builder', { reviewer: true }],
+    ['a verdict comment for the head', { comment: `Toolkit-G2: FAIL ${HEAD} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0` }],
+    ['a verdict recorded in state', { recorded: HEAD }],
+    ['the return consumed REOPEN', { sentBack: true }],
+  ]) {
+    const fx = fixture(options);
+    fx.pass();
+    assert.deepEqual(fx.open(), [], why);
+  }
+  // A verdict for another head does not count.
+  const other = fixture({ comment: `Toolkit-G2: PASS ${sha('6')} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus` });
+  other.pass();
+  assert.equal(other.open().length, 1);
+});
+
+test('the Lows line: a verdict carries its Low count after the route stamp; none is unknown', () => {
+  const base = `Toolkit-G2: PASS ${HEAD} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus`;
+  const read = body => g2.verdictFor([{ body, author_association: 'OWNER', created_at: iso(START) }], HEAD);
+  assert.equal(read(`${base}\nLows: 3\n---\nReport: x`).lows, 3);
+  assert.equal(read(`${base}\nLows: 0`).lows, 0);
+  assert.equal(read(base).lows, null, 'no line: unknown');
+  assert.equal(read(`${base}\nLows: many`).lows, null, 'not a count');
+  assert.equal(read(`Lows: 2\n${base}`), null, 'a verdict still starts on its first line');
+  assert.equal(read(`${base}\nLows: 4`).at, iso(START));
+});
+
+// FIX_DUE's verdict side: which open pull request heads owe their builder a fix, from what verdict and
+// since when. Where the builder's idleness and messages are read waits for the owner's answer on hosts.
+test('FIX_DUE verdict side: a FAIL, or a PASS that lists Lows, at the PR head owes the newest recorded builder a fix', () => {
+  const doc = {
+    issue: 5, pr: { number: 50, state: 'OPEN', head: HEAD }, review: { state: null, verdicts: [] },
+    private: { gate_sessions: [session('g1-4', 'G1', 1), session('g2-5', 'G2', 2), session('g1-5', 'G1', 3)] },
+  };
+  const at = iso(START);
+  const owed = state.fixDueOf(doc, [{ number: 50, head: HEAD, verdict: 'FAIL', lows: null, at }]);
+  assert.deepEqual(owed, { issue: 5, pr: 50, head: HEAD, verdict: 'FAIL', lows: null, at,
+    builder: { assignment: 'g1-5', host: 'claude-code', session: 'local_00000000-0000-4000-8000-000000000003' } });
+  assert.equal(state.fixDueOf(doc, [{ number: 50, head: HEAD, verdict: 'PASS', lows: 2, at }]).lows, 2);
+  assert.equal(state.fixDueOf(doc, [{ number: 50, head: HEAD, verdict: 'PASS', lows: 0, at }]), null, 'a clean PASS owes nothing');
+  assert.equal(state.fixDueOf(doc, [{ number: 50, head: HEAD, verdict: 'PASS', lows: null, at }]), null, 'no Lows line: none known');
+  assert.equal(state.fixDueOf(doc, [{ number: 50, head: sha('6'), verdict: 'FAIL', lows: null, at }]), null, 'a verdict for an older head');
+  assert.equal(state.fixDueOf({ ...doc, review: { state: 'FAILED', verdicts: [{ reviewer: 'g2-5', head: HEAD, verdict: 'FAILED' }] } }).verdict, 'FAIL', 'a FAIL recorded in state');
+  assert.equal(state.fixDueOf({ ...doc, pr: { ...doc.pr, state: 'MERGED' } }, [{ number: 50, head: HEAD, verdict: 'FAIL', lows: null, at }]), null, 'a merged PR owes nothing');
+});

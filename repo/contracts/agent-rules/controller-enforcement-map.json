@@ -257,7 +257,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Gates](controller/gates.md)",
-      "rule_sha": "58ceccd4ccd5",
+      "rule_sha": "89f0de1a8bd7",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -645,7 +645,7 @@
     {
       "file": "repo/controller/gates.md",
       "rule": "G2 tests scope, execution, security and evidence",
-      "rule_sha": "1f07044bcbc2",
+      "rule_sha": "646b800a4db1",
       "instruction_only": {
         "basis": "planned",
         "why": "Rating findings stays the reviewer's judgement; counting review rounds per pull request is code-decidable.",
