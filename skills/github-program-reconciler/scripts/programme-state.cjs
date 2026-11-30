@@ -486,6 +486,7 @@ const FINDING_CODES = Object.freeze({
   CLOSED_ROWS_UNTICKED: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: this task closed as completed with a DONE WHEN or ROWS checkbox row unticked: tick each row its merged PRs delivered, tick a row moved to another task with where it went (moved to #n), or reopen the task for the rest. It resolves once every row is ticked' },
   ROWS_CLAIM: { source: 'reconcile', net: true, next_action: 'Controller: a PR claims a row of this task that it does not have or that is dropped, or merged claiming a row its newest G2 verdict does not list. Have its builder fix the Rows line, or settle the row with a record line on the task. It resolves once the claims read clean' },
   FREEZE_HELD: { source: 'reconcile', net: true, next_action: 'Controller: a day after this task closed its page is not frozen, for the reason the finding names. Clear that reason (close the gate, record the UAT, add a Plan in short paragraph to the closing story), and the next pass freezes it' },
+  ROWS_LOST: { source: 'reconcile', queue: true, next_action: 'Controller: this page shows rows its state does not hold (a lost or emptied store), so it is left as it is. Run rows --rebuild --issue <n> --controller --session <id> to set them back from the page' },
   ROWS_EDITED: { source: 'reconcile', next_action: 'Controller: the rows table on this page was edited by hand and was drawn again from the state. Change rows only with the rows command, then dispose of this finding' },
   DONE_WHEN_ROWS_MISSING: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: this open task page has no DONE WHEN checkbox rows, so the programme graph shows no Progress count for it. Plain or numbered rows: convert them with the done-when-rows command, --issue <n> --apply (dry run first, without --apply). No DONE WHEN, or no list rows: write the rows the task must meet as `- [ ]` checkboxes under a `## DONE WHEN` heading. It resolves once the page has one' },
   // One per finished gate assignment (kind = its assignment ID) whose host session is still open.
@@ -7736,7 +7737,16 @@ class Reconciler {
       const rows = this.rowsBlocks?.get(number) || null;
       const shownRows = number === parent.parent_issue ? { block: null, error: null } : findStateBlock(issue.body, ROWS_BLOCK_NAME);
       if (shownRows.error) { findings.push({ code: 'MANAGED_BLOCK_BROKEN', issue: number, detail: shownRows.error }); continue; }
-      const rowsCurrent = rows ? Boolean(shownRows.block) && normalizeBlockBody(shownRows.block.body) === normalizeBlockBody(rows.body) && !shownRows.block.tampered : !shownRows.block;
+      // Rows on the page that the state does not hold (a lost or emptied store) are never drawn away: the
+      // page is left as it is until `rows --rebuild` sets them back from it. A reopened frozen page whose
+      // state lost its frozen entry too waits the same way, before its thaw cuts the table.
+      const frozenRows = !rows && !shownRows.block && number !== parent.parent_issue && issue.state === 'open' && !this.thawPages?.has(number)
+        && freezer().markOf(issue.body) && freezer().rowsFromTable(issue.body);
+      if (!rows && number !== parent.parent_issue && (shownRows.block || frozenRows)) {
+        findings.push({ code: 'ROWS_LOST', issue: number, detail: `the page shows ${shownRows.block ? 'a ROWS block' : 'a frozen rows table'} and the state has no rows; nothing on the page is changed until they are rebuilt` });
+        continue;
+      }
+      const rowsCurrent = !rows || (Boolean(shownRows.block) && normalizeBlockBody(shownRows.block.body) === normalizeBlockBody(rows.body) && !shownRows.block.tampered);
       const comments = observed.comments.get(number) || [];
       const placement = this.placementFor(number);
       let current = block && normalizeBlockBody(block.body) === normalizeBlockBody(body) && !block.tampered;
@@ -7772,7 +7782,7 @@ class Reconciler {
       if (!current || move) findings.push({ code: 'PROJECTION_STALE', issue: number, detail: !block ? 'no state block yet' : block.tampered ? 'the block was edited by hand' : current ? 'the block is not in its place on the page' : 'the block differs from the state documents' });
       if (!traceCurrent) findings.push({ code: 'TRACE_STALE', issue: number, detail: !traceBody ? 'an old DECISIONS block is still on the page' : !traced.block ? 'no DECISIONS block yet' : traced.block.tampered ? 'the DECISIONS block was edited by hand' : 'the DECISIONS block differs from the comments (an old comment trace is replaced here)' });
       if (!navCurrent) findings.push({ code: 'PROJECTION_STALE', issue: number, detail: nav.block ? 'the parent and task links differ from the state' : 'no parent and task links yet' });
-      if (!rowsCurrent) findings.push({ code: 'PROJECTION_STALE', issue: number, detail: !rows ? 'a ROWS block is on the page, but the task has no rows set' : shownRows.block ? 'the rows differ from the state' : 'no ROWS block yet' });
+      if (!rowsCurrent) findings.push({ code: 'PROJECTION_STALE', issue: number, detail: shownRows.block ? 'the rows differ from the state' : 'no ROWS block yet' });
       // A hand edit to the table (a tick, an untick, a word, a row taken out) is put back, and said once.
       if (rows && shownRows.block?.tampered) findings.push({ code: 'ROWS_EDITED', issue: number, detail: 'the rows table was edited by hand; it is drawn again from the state' });
       if (!currentCurrent) findings.push({ code: 'PROJECTION_STALE', issue: number, detail: summary.block ? 'the CURRENT summary differs from the state documents' : 'no CURRENT summary yet' });

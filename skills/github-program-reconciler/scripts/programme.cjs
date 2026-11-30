@@ -106,7 +106,7 @@ const { ProgrammeError } = state;
 const VERSION_FILE = path.resolve(__dirname, '..', '..', '..', 'repo', 'contracts', 'toolkit-local-bridge', 'version.json');
 const COMMANDS = ['reconcile', 'refresh', 'show', 'init-parent', 'update-parent', 'takeover', 'claim', 'assign', 'reopen', 'interrupt', 'update', 'return', 'bind', 'checkpoint',
   'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows', 'status', 'file', 'rows', 'shape'];
-const FLAGS = new Set(['--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--replace', '--queue', '--open', '--turn-end', '--setup']);
+const FLAGS = new Set(['--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--replace', '--queue', '--open', '--turn-end', '--setup', '--rebuild']);
 const VALUES = new Set(['--budget-ms', '--issue', '--parent-file', '--catalogue', '--patch', '--role', '--model', '--effort', '--record', '--consume', '--verdict', '--session',
   '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session']);
 const EXECUTOR_COMMANDS = ['bind', 'checkpoint'];
@@ -230,10 +230,11 @@ function parseArgs(argv) {
     needs(args.issue !== undefined && args.file, 'shape needs --issue <n> and --file <the shaped hand-written text>.');
   }
   if (command === 'rows') {
-    const extra = Object.keys(args).filter(key => !['command', 'issue', 'file', 'record', 'dry-run', 'controller', 'session', 'prefix', 'json', 'repo-root'].includes(key));
-    needs(!extra.length, `rows takes only --issue, --file, --record, --dry-run, --controller, --session, --json and --repo-root (got --${extra[0]}).`);
-    needs(args.issue !== undefined && args.file && args.record, 'rows needs --issue <n>, --file <rows file> and --record <the record comment id>.');
-  }
+    const extra = Object.keys(args).filter(key => !['command', 'issue', 'file', 'record', 'rebuild', 'dry-run', 'controller', 'session', 'prefix', 'json', 'repo-root'].includes(key));
+    needs(!extra.length, `rows takes only --issue, --file, --record, --rebuild, --dry-run, --controller, --session, --json and --repo-root (got --${extra[0]}).`);
+    if (args.rebuild) needs(args.issue !== undefined && !args.file && !args.record, 'rows --rebuild needs --issue <n> and no --file or --record: it reads them from the page.');
+    else needs(args.issue !== undefined && args.file && args.record, 'rows needs --issue <n>, --file <rows file> and --record <the record comment id>, or --issue <n> --rebuild.');
+  } else needs(!args.rebuild, '--rebuild goes with rows.');
   if (command === 'status') {
     const extra = Object.keys(args).filter(key => !['command', 'issues', 'open', 'turn-end', 'json', 'repo-root'].includes(key));
     needs(!extra.length, `status takes only --issue, --open, --turn-end, --json and --repo-root (got --${extra[0]}); it reads and writes nothing.`);
@@ -1388,15 +1389,22 @@ const commands = {
   // draws the rows under DONE WHEN and takes that list off the page while it is unchanged. --dry-run
   // checks everything, writes nothing and shows the rows it would write. Row text is screened for
   // personal data and attribution lines as `file` screens a task, since the table is on the public page.
+  //
+  // --rebuild sets the rows a page shows back on a task whose state has none (a lost or emptied store):
+  // the ROWS block of a drawn page, or the table of a frozen page reopened, with the record comment its
+  // count line links (programme-freeze.cjs rowsFromPage). The same record checks apply; a block edited
+  // by hand is refused. The sweep then works out each row's state from GitHub again.
   rows(args, context, deps = {}) {
-    const spec = args.rowsValue !== undefined ? args.rowsValue : readJsonFile(args.file, 'rows');
-    if (!spec || typeof spec !== 'object' || Array.isArray(spec) || Object.keys(spec).some(key => !['items', 'plan'].includes(key))) throw usage('The rows file holds { "items": [...], "plan": { "url": ..., "tier": ... } } (plan is optional).');
-    if (!/^[1-9][0-9]{0,19}$/.test(String(args.record))) throw usage('--record takes the id of the record comment on the task that sets the rows.');
+    const rebuild = Boolean(args.rebuild);
+    const spec = rebuild ? null : args.rowsValue !== undefined ? args.rowsValue : readJsonFile(args.file, 'rows');
+    if (!rebuild && (!spec || typeof spec !== 'object' || Array.isArray(spec) || Object.keys(spec).some(key => !['items', 'plan'].includes(key)))) throw usage('The rows file holds { "items": [...], "plan": { "url": ..., "tier": ... } } (plan is optional).');
+    if (!rebuild && !/^[1-9][0-9]{0,19}$/.test(String(args.record))) throw usage('--record takes the id of the record comment on the task that sets the rows.');
     const parentDoc = readParent(context);
     const writer = args['dry-run'] ? null : requireParentHolder(context, parentDoc);
     outcomeFor(parentDoc, args.issue);
     const { doc } = context.store.read('child', args.issue);
-    if (!doc) throw new ProgrammeError('STATE_MISSING', `#${args.issue} has no state document yet. Nothing was written.`);
+    if (!doc) throw new ProgrammeError('STATE_MISSING', `#${args.issue} has no state document yet${rebuild ? ': run refresh first, which creates it and leaves the page as it is' : ''}. Nothing was written.`);
+    if (rebuild && doc.private?.rows) throw new ProgrammeError('ROWS_REFUSED', `#${args.issue} has its rows set: there is nothing to rebuild. Nothing was written.`);
     const comments = [];
     for (let page = 1; ; page += 1) {
       const response = context.transport.request('GET', `repos/${context.repository}/issues/${args.issue}/comments?per_page=100&page=${page}`);
@@ -1411,11 +1419,14 @@ const commands = {
     if (!entries.some(entry => entry.tag === 'SCOPE-CONFIRMED' && entry.record)) {
       throw new ProgrammeError('SCOPE_UNCONFIRMED', `#${args.issue} has no SCOPE-CONFIRMED record: rows are set only after the owner confirms the task's scope (decision-trace playbook). Nothing was written.`);
     }
-    const record = entries.find(entry => entry.id === String(args.record));
-    if (!record?.record) throw new ProgrammeError('ROWS_REFUSED', `Comment ${args.record} is not a record comment on #${args.issue} (a record ID with the prefix ${context.binding.record_prefix}, from an account that can write here). Nothing was written.`);
-    const previous = doc.private?.rows || null;
     const page = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }).issue(args.issue);
     if (!page || typeof page.body !== 'string') throw new ProgrammeError('GH_FAILED', `#${args.issue} could not be read; nothing was written.`);
+    const shown = rebuild ? require('./programme-freeze.cjs').rowsFromPage(page.body, args.issue) : null;
+    if (shown?.refused) throw new ProgrammeError('ROWS_REFUSED', `#${args.issue}'s rows cannot be rebuilt from its page: ${shown.refused}. Nothing was written.`);
+    const recordId = rebuild ? shown.record : String(args.record);
+    const record = entries.find(entry => entry.id === recordId);
+    if (!record?.record) throw new ProgrammeError('ROWS_REFUSED', `Comment ${recordId} is not a record comment on #${args.issue} (a record ID with the prefix ${context.binding.record_prefix}, from an account that can write here). Nothing was written.`);
+    const previous = doc.private?.rows || null;
     // A frozen page is never written while its issue is closed; reopen the task first.
     if (page.state === 'closed' && (require('./programme-freeze.cjs').markOf(page.body) || doc.private?.frozen)) {
       throw new ProgrammeError('ROWS_REFUSED', `#${args.issue} is closed and its page is frozen: reopen the task before setting its rows. Nothing was written.`);
@@ -1423,21 +1434,24 @@ const commands = {
     // The list the first set replaces, read from the page as it is now.
     let taken = previous ? previous.taken : null;
     let replaces = [];
-    if (!previous) {
+    if (!previous && !rebuild) {
       const done = require('./programme-page-layout.cjs').splitPage(page.body).specs.get('DONE WHEN');
       const list = require('./programme-rows.cjs').doneWhenList(done ? done.text : '');
       taken = list.digest;
       replaces = list.items;
     }
-    const rows = { record: String(args.record), set_at: nowText(deps), taken, plan: spec.plan ?? null, items: spec.items };
+    // A rebuilt set is dated by its record comment, and replaces no hand-written list.
+    const setAt = rebuild ? comments.find(comment => String(comment.id) === recordId)?.created_at : nowText(deps);
+    const items = rebuild ? shown.items : spec.items;
+    const rows = { record: recordId, set_at: rebuild ? new Date(Date.parse(setAt)).toISOString() : setAt, taken, plan: rebuild ? shown.plan : spec.plan ?? null, items };
     const { detectPrText } = require('../../secure-ci-cd/scripts/personal-data-guard.cjs');
-    const personal = (Array.isArray(spec.items) ? spec.items : []).flatMap(item => detectPrText(typeof item?.text === 'string' ? item.text : '', true)
+    const personal = (Array.isArray(items) ? items : []).flatMap(item => detectPrText(typeof item?.text === 'string' ? item.text : '', true)
       .map(finding => `row ${item.id}: text holds personal data or an attribution line (${finding.rule})`));
     if (personal.length) throw new ProgrammeError('ROWS_REFUSED', `The rows were not set: ${[...new Set(personal)].join('; ')}. Nothing was written.`);
     // Ticked lines of the list the rows replace: rows tick only from facts, so each reads not done until a
     // merged claiming PR or a record line (`Rows #<task>: <ids>`) settles its row. The task stays started.
     const unticks = replaces.filter(text => /^ {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+\[[xX]\]/.test(text));
-    const summary = { rows: Array.isArray(spec.items) ? spec.items.length : 0, replaces, unticks };
+    const summary = { rows: Array.isArray(items) ? items.length : 0, replaces, unticks, ...(rebuild ? { rebuilt: true } : {}) };
     if (args['dry-run']) {
       state.setRows(doc, rows);
       return { mode: 'dry-run', issue: args.issue, ...summary, would_write: rows,
@@ -1446,7 +1460,8 @@ const commands = {
     }
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: current => state.setRows(current, rows) });
     return { ...writeResult('child', args.issue, result, writer), ...summary,
-      next_action: 'Controller: run refresh; the page then shows the rows under DONE WHEN, ticked from GitHub facts, and the list they replace leaves it while it is unchanged' };
+      next_action: rebuild ? 'Controller: run refresh; the sweep works out every row\'s state from GitHub again and draws the same table'
+        : 'Controller: run refresh; the page then shows the rows under DONE WHEN, ticked from GitHub facts, and the list they replace leaves it while it is unchanged' };
   },
 
   interrupt(args, context, deps = {}) {

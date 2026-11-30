@@ -58,7 +58,7 @@ function parts(body) {
     let end = head;
     while (top[end + 1] && /^\|/.test(top[end + 1].text)) end += 1;
     const count = top[end + 1] && /^\d+ of \d+\b/.test(top[end + 1].text) ? top[end + 1] : null;
-    table = { start: top[head].start, end: (count || top[end]).end, rows: top.slice(head + 2, end + 1).map(line => line.text) };
+    table = { start: top[head].start, end: (count || top[end]).end, rows: top.slice(head + 2, end + 1).map(line => line.text), count: count ? count.text.trim() : null };
     cut.push({ start: table.start, end: table.end });
   }
   const record = top.find(line => new RegExp(`^# ${RECORD_HEADING}[ \\t]*$`).test(line.text));
@@ -101,10 +101,32 @@ function rowsFromTable(body) {
   return items.length ? items : null;
 }
 
+// The rows a task page shows, for a task whose state has none (a lost or emptied store): read from the
+// ROWS block of a drawn page, or from the plain table of a frozen page (one with the mark or a RECORD
+// part). { items, record, plan }, with the id of the record comment that set them and the plan link from
+// the count line, or { refused } when the page has no table, the block was edited by hand, or a row or
+// the count line does not read. The sweep then works out every row's state from GitHub again.
+const COUNT_LINE = /^\d+ of \d+(?: · \[plan\]\((https:\/\/github\.com\/[^\s()]+)\) · (RISKY|NORMAL|LIGHT))? · \[rows set\]\(https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/issues\/([1-9][0-9]{0,8})#issuecomment-([1-9][0-9]{0,19})\)$/;
+function rowsFromPage(body, task) {
+  const text = tidy(body);
+  const { findStateBlock } = require('./programme-state.cjs');
+  const { block, error } = findStateBlock(text, 'ROWS');
+  if (error) return { refused: `its ROWS block cannot be read (${error})` };
+  if (block?.tampered) return { refused: 'its ROWS block was edited by hand: put it back from the saved page copy, or set the rows again' };
+  if (!block && !markOf(text) && !new RegExp(`^# ${RECORD_HEADING}[ \\t]*$`, 'm').test(text)) return { refused: 'it shows no rows: no ROWS block, and it is not a frozen page' };
+  const source = block ? block.body : text;
+  const { table } = parts(source);
+  const items = table ? rowsFromTable(source) : null;
+  if (!items) return { refused: 'its rows table does not read' };
+  const count = COUNT_LINE.exec(table.count || '');
+  if (!count || Number(count[3]) !== Number(task)) return { refused: `its count line does not name the record that set the rows on #${task}` };
+  return { items, record: count[4], plan: count[1] ? { url: count[1], tier: count[2] } : null };
+}
+
 // Freezing at close (#1599 slice 9). A page is frozen only once every Toolkit that may run a sweep here
-// reads frozen pages: the merged binding's `min_toolkit` at or above the first release that does. That
-// release is named here once it is known; until then no page is frozen.
-const FROZEN_READERS_SINCE = null;
+// reads frozen pages: the merged binding's `min_toolkit` at or above the first release that does, 3.219.0
+// (slice 8). A binding below it freezes nothing.
+const FROZEN_READERS_SINCE = '3.219.0';
 const FREEZE_AFTER_HOURS = 24;
 // GitHub's limit is 65,536 characters; a frozen page is never redrawn, so it needs no headroom.
 const FROZEN_LIMIT = 65000;
@@ -171,4 +193,4 @@ function renderFrozen({ task, chain, page, record, secret = () => false }) {
   return { body };
 }
 
-module.exports = Object.freeze({ MARK, RECORD_HEADING, FROZEN_READERS_SINCE, FREEZE_AFTER_HOURS, FROZEN_LIMIT, PLAN_IN_SHORT, OWN_FINDING, markLine, markOf, thawText, rowsFromTable, freezeReasons, renderFrozen });
+module.exports = Object.freeze({ MARK, RECORD_HEADING, FROZEN_READERS_SINCE, FREEZE_AFTER_HOURS, FROZEN_LIMIT, PLAN_IN_SHORT, OWN_FINDING, markLine, markOf, thawText, rowsFromTable, rowsFromPage, freezeReasons, renderFrozen });

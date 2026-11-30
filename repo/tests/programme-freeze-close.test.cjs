@@ -78,7 +78,7 @@ test('nothing is frozen until every Toolkit that may run here reads frozen pages
     assert.equal(freeze().markOf(fx.page()), null, JSON.stringify(setting));
     assert.equal(report.findings.some(entry => entry.code === 'FREEZE_HELD'), false, JSON.stringify(setting));
   }
-  assert.equal(freeze().FROZEN_READERS_SINCE, null, 'this release does not freeze yet: the first release that reads frozen pages is named once it ships');
+  assert.equal(freeze().FROZEN_READERS_SINCE, '3.219.0', 'the first release that reads frozen pages (slice 8)');
 });
 
 test('F3: a day after the close, a block with no finding of its own raises FREEZE_HELD naming it; a story without its plan in short is one', () => {
