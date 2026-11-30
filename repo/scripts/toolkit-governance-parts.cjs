@@ -123,6 +123,8 @@ function cleanStore(repository, store) {
   if (!store || !STORE_STATES.includes(store.state) || typeof repository !== 'string') return null;
   return { repository, state: store.state, ...(store.reason ? { reason: String(store.reason).slice(0, 60) } : {}) };
 }
+// The parent's programme state as read: { state: 'present' | 'missing' }, or null.
+const cleanParent = parent => (parent && (parent.state === 'present' || parent.state === 'missing') ? { state: parent.state } : null);
 // { drift: [known ids], unread } from the settings findings (or a saved entry); null when there are none.
 function cleanSettings(settings) {
   if (!settings) return null;
@@ -135,10 +137,10 @@ function cleanSettings(settings) {
 
 // Saves a result of the background check, unread parts included (they are read again after an hour).
 // `settings` is the governance check's settings findings.
-function record(registryOptions, repositoryId, { app = null, store = null, storeRepository = null, settings = null } = {}, { now = new Date() } = {}) {
+function record(registryOptions, repositoryId, { app = null, store = null, storeRepository = null, settings = null, parent = null } = {}, { now = new Date() } = {}) {
   if (typeof repositoryId !== 'string' || !repositoryId) return null;
-  const saved = { app: cleanApp(app), store: cleanStore(storeRepository, store), settings: cleanSettings(settings) };
-  if (!saved.app && !saved.store && !saved.settings) return null;
+  const saved = { app: cleanApp(app), store: cleanStore(storeRepository, store), settings: cleanSettings(settings), parent: cleanParent(parent) };
+  if (!saved.app && !saved.store && !saved.settings && !saved.parent) return null;
   return update(registryOptions, repositoryId, entry => ({ ...(entry || {}), ...Object.fromEntries(Object.entries(saved).filter(([, value]) => value)), checked_at: now.toISOString() }));
 }
 
@@ -179,8 +181,8 @@ function savedStore(registryOptions, repositoryId, store) {
   } catch { return null; }
 }
 
-// The last saved App, store and settings results for the readiness check (toolkit-governance-ready.cjs)
-// and the governance summary, each kept only in its known shape: { app, store, settings, checked_at },
+// The last saved App, store, settings and parent results for the readiness check (toolkit-governance-ready.cjs)
+// and the governance summary, each kept only in its known shape: { app, store, settings, parent, checked_at },
 // or null when none is saved. Local read only.
 function saved(registryOptions, repositoryId) {
   try {
@@ -188,7 +190,7 @@ function saved(registryOptions, repositoryId) {
     const repositories = read(registryOptions).repositories;
     const entry = Object.hasOwn(repositories, repositoryId) ? repositories[repositoryId] : null;
     if (!entry || typeof entry !== 'object') return null;
-    return { app: cleanApp(entry.app), store: cleanStore(entry.store?.repository, entry.store), settings: cleanSettings(entry.settings), checked_at: typeof entry.checked_at === 'string' ? entry.checked_at : null };
+    return { app: cleanApp(entry.app), store: cleanStore(entry.store?.repository, entry.store), settings: cleanSettings(entry.settings), parent: cleanParent(entry.parent), checked_at: typeof entry.checked_at === 'string' ? entry.checked_at : null };
   } catch { return null; }
 }
 
