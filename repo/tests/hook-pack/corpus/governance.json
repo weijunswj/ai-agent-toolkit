@@ -4697,6 +4697,35 @@
     {"id":"GOV.slow-ci-session-start-once","source":"owner decision INT-TK421-1393 (#1563 S3): the daily slow-CI line is shown once, at whichever comes first after a new result, session start or turn end, and stays quiet until the result changes","kind":"state","hosts":["claude","codex"],"event":"SessionStart","payload":{"source":"startup"},"steps":[{"event":"SessionStart","payload":{"source":"startup"},"expect":{"decision":"allow","context_contains":["Toolkit CI check: toolkit-test-fixture/hook-pack-fixture's CI would gain from shards: CI / Validate app took up to 48 min with no sharding; about 5 shards would bring it near 10 min (142 tracked test files).","In your first reply, tell the user once, in one line"]}}],"fixture":{"repo":{"governance":"disabled"},"slow_ci":"shards"},"expect":{"decision":"allow","context_excludes":["Toolkit CI check"]},"status":"pass"},
     {"id":"GOV.slow-ci-turn-end-once","source":"owner decision INT-TK421-1393 (#1563 S3): the daily slow-CI line is shown once, at whichever comes first after a new result, session start or turn end, and stays quiet until the result changes","kind":"state","hosts":["claude"],"event":"Stop","payload":{"stop_hook_active":false},"steps":[{"event":"Stop","payload":{"stop_hook_active":false},"expect":{"decision":"allow","context_contains":["Toolkit CI check: toolkit-test-fixture/hook-pack-fixture's CI would gain from shards: CI / Tests (1) took 15 min and CI / Tests (2) 5 min, so its shards are lopsided."]}}],"fixture":{"repo":{"governance":"disabled"},"slow_ci":"lopsided"},"expect":{"decision":"allow","context_excludes":["Toolkit CI check"]},"status":"pass"},
     {"id":"GOV.slow-ci-session-start-then-turn-end-quiet","source":"owner decision INT-TK421-1393 (#1563 S3): the daily slow-CI line is shown once, at whichever comes first after a new result, session start or turn end, and stays quiet until the result changes","kind":"state","hosts":["claude"],"event":"Stop","payload":{"stop_hook_active":false},"steps":[{"event":"SessionStart","payload":{"source":"startup"},"expect":{"decision":"allow","context_contains":["Toolkit CI check: toolkit-test-fixture/hook-pack-fixture's CI would gain from shards: CI / Validate app took up to 48 min with no sharding; about 5 shards would bring it near 10 min (142 tracked test files)."]}}],"fixture":{"repo":{"governance":"disabled"},"slow_ci":"shards"},"expect":{"decision":"allow","context_excludes":["Toolkit CI check"]},"status":"pass"},
-    {"id":"GOV.slow-ci-side-session-quiet","source":"G2 round 1 of the daily slow-CI line (M1): a side session the controller started took the line at its session start or turn end, where neither the owner nor the controller sees it, and the controller's chat then stayed quiet","kind":"state","hosts":["claude"],"event":"Stop","payload":{"stop_hook_active":false},"steps":[{"event":"SessionStart","payload":{"source":"startup"},"expect":{"decision":"allow","context_excludes":["Toolkit CI check"]}}],"fixture":{"repo":{"governance":"disabled"},"slow_ci":"shards","desktop_self":{"spawnedFrom":{"sessionId":"local_00000000-0000-4000-8000-000000000009","title":"Fixture controller"}}},"expect":{"decision":"allow","context_excludes":["Toolkit CI check"]},"status":"pass"}
+    {"id":"GOV.slow-ci-side-session-quiet","source":"G2 round 1 of the daily slow-CI line (M1): a side session the controller started took the line at its session start or turn end, where neither the owner nor the controller sees it, and the controller's chat then stayed quiet","kind":"state","hosts":["claude"],"event":"Stop","payload":{"stop_hook_active":false},"steps":[{"event":"SessionStart","payload":{"source":"startup"},"expect":{"decision":"allow","context_excludes":["Toolkit CI check"]}}],"fixture":{"repo":{"governance":"disabled"},"slow_ci":"shards","desktop_self":{"spawnedFrom":{"sessionId":"local_00000000-0000-4000-8000-000000000009","title":"Fixture controller"}}},"expect":{"decision":"allow","context_excludes":["Toolkit CI check"]},"status":"pass"},
+    {
+      "id": "GOV.local-no-session-start",
+      "source": "a clone's own no in its git folder (rule L1): the session start names the off state",
+      "kind": "state",
+      "hosts": ["claude", "codex"],
+      "event": "SessionStart",
+      "payload": {"source": "startup"},
+      "fixture": {
+        "repo": {"governance": "undecided", "name": "declined"},
+        "files": {".git/toolkit/governance-no.v1.json": "{\"schema\":\"toolkit.governance-no.v1\",\"repository_id\":\"2b3129a666a4623096265bae4ee0efac42606165490ef905ae3ab9cc6912646b\",\"decided_at\":\"2026-11-29T00:00:00.000Z\"}\n"}
+      },
+      "expect": {"decision": "allow", "context_contains": ["Toolkit governance: DISABLED for this repository"]},
+      "status": "pass"
+    },
+    {
+      "id": "GOV.local-no-asks-nothing",
+      "source": "a clone's own no in its git folder (rule L1): a prompt in that clone gets no governance question",
+      "kind": "state",
+      "hosts": ["claude", "codex"],
+      "event": "UserPromptSubmit",
+      "payload": {"prompt": "Start here."},
+      "steps": [{"event": "SessionStart", "payload": {"source": "startup"}, "expect": {"decision": "allow"}}],
+      "fixture": {
+        "repo": {"governance": "undecided", "name": "declined"},
+        "files": {".git/toolkit/governance-no.v1.json": "{\"schema\":\"toolkit.governance-no.v1\",\"repository_id\":\"2b3129a666a4623096265bae4ee0efac42606165490ef905ae3ab9cc6912646b\",\"decided_at\":\"2026-11-29T00:00:00.000Z\"}\n"}
+      },
+      "expect": {"decision": "allow", "context_excludes": ["Toolkit: this repository has no GitHub governance decision yet, so it counts as off."]},
+      "status": "pass"
+    }
   ]
 }
