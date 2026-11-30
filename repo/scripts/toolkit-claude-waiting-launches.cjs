@@ -123,18 +123,46 @@ function describe(entry) {
     `  assignment: ${entry.assignment || 'none'}; Agent UAT: ${uat}`, '  brief:', ...entry.brief.split(/\r?\n/).map(text => `    ${text}`)].join('\n');
 }
 
-// `list`: this chat's waiting launches, from its own transcript.
-function main(argv = process.argv.slice(2), { environment = process.env, stdout = process.stdout, nowMs = Date.now() } = {}) {
-  if (argv[0] !== 'list' || argv.length !== 1) { stdout.write('Usage: node repo/scripts/toolkit-claude-waiting-launches.cjs list\n'); return 2; }
+// The sessions the Claude desktop app shows this chat (CLAUDE_CODE_HOST_SESSION_ID) started, written
+// since `sinceMs`: { title, at }. None outside the desktop app, and none when the files cannot be read.
+function startedFromHere(environment, sinceMs, { localAppData } = {}) {
+  const self = String(environment.CLAUDE_CODE_HOST_SESSION_ID || '');
+  if (!/^local_[0-9a-f-]{36}$/.test(self)) return [];
+  const started = [];
+  for (const file of require('./toolkit-owed-check-hook.cjs').sessionFiles(environment, { localAppData })) {
+    try {
+      if (fs.statSync(file).mtimeMs < sinceMs) continue;
+      const text = fs.readFileSync(file, 'utf8');
+      if (!text.includes(self)) continue;
+      const doc = JSON.parse(text);
+      if (doc?.spawnedFrom?.sessionId === self) started.push({ title: oneLine(doc.spawnedFrom.title || doc.title), at: Number(doc.createdAt) });
+    } catch { /* an unreadable file clears nothing */ }
+  }
+  return started;
+}
+
+// This chat's waiting launches: { entries, note }. The note says why none could be read.
+function read(environment, { nowMs = Date.now(), localAppData } = {}) {
   const file = route().transcriptFor(environment);
-  if (!file) { stdout.write('No transcript for this session was found (CLAUDE_CODE_SESSION_ID), so waiting launches cannot be listed.\n'); return 1; }
-  let read;
-  try { read = readStartCalls(file, environment.CLAUDE_CODE_SESSION_ID); } catch { stdout.write(`This session's transcript could not be read: ${path.basename(file)}.\n`); return 1; }
-  const { entries } = waitingLaunches({ ...read, nowMs });
+  if (!file) return { entries: [], note: 'no transcript for this chat was found (CLAUDE_CODE_SESSION_ID), so refused session starts were not checked' };
+  let calls;
+  try { calls = readStartCalls(file, environment.CLAUDE_CODE_SESSION_ID); } catch { return { entries: [], note: `this chat's transcript could not be read (${path.basename(file)}), so refused session starts were not checked` }; }
+  const first = waitingLaunches({ ...calls, nowMs }).entries;
+  if (!first.length) return { entries: [], note: null };
+  // Only the session files written since the oldest refusal can clear one.
+  const startedTitles = startedFromHere(environment, Math.min(...first.map(entry => entry.at)), { localAppData });
+  return { entries: waitingLaunches({ ...calls, startedTitles, nowMs }).entries, note: null };
+}
+
+// `list`: this chat's waiting launches, from its own transcript and the desktop app's started sessions.
+function main(argv = process.argv.slice(2), { environment = process.env, stdout = process.stdout, nowMs = Date.now(), localAppData } = {}) {
+  if (argv[0] !== 'list' || argv.length !== 1) { stdout.write('Usage: node repo/scripts/toolkit-claude-waiting-launches.cjs list\n'); return 2; }
+  const { entries, note } = read(environment, { nowMs, localAppData });
+  if (note) { stdout.write(`Waiting launches cannot be listed: ${note}.\n`); return 1; }
   stdout.write(entries.length ? `${line(entries)}\n${entries.map(describe).join('\n')}\n` : 'No waiting launches.\n');
   return 0;
 }
 
 if (require.main === module) process.exitCode = main();
 
-module.exports = Object.freeze({ WINDOW_MS, line, main, readStartCalls, refusalKind, waitingLaunches });
+module.exports = Object.freeze({ WINDOW_MS, line, main, read, readStartCalls, refusalKind, startedFromHere, waitingLaunches });

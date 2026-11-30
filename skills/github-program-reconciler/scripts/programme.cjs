@@ -826,6 +826,26 @@ function redact(doc) {
   return copy;
 }
 
+// An agent UAT start the Claude desktop app refused is no start (#1430 S4). Before an agent_uat STARTED
+// record for #issue, this Claude Code chat's own transcript is read: a start refused there whose brief
+// carries `Agent UAT: #<issue>` and that no later start of the same title cleared refuses the write with
+// WAITING_LAUNCH, so the controller says the waiting line and starts it on the owner's go first. It only
+// reads; outside a Claude Code chat, or when the transcript cannot be found or read, the write goes ahead
+// and the returned note says so. The failure it prevents: a refused UAT start recorded as STARTED, so the
+// landing's owed UAT silently never runs.
+function refuseWaitingLaunch(issue, deps) {
+  const environment = deps.environment || process.env;
+  if (!environment.CLAUDE_CODE_SESSION_ID) return 'not a Claude Code chat (no CLAUDE_CODE_SESSION_ID), so refused session starts were not checked';
+  const waiting = require('../../../repo/scripts/toolkit-claude-waiting-launches.cjs');
+  const found = waiting.read(environment, { nowMs: deps.now ? Date.parse(deps.now()) : Date.now(), localAppData: deps.localAppData });
+  if (found.note) return found.note;
+  const entry = found.entries.find(item => item.agentUat?.issue === issue);
+  if (entry) {
+    throw new ProgrammeError('WAITING_LAUNCH', `The agent UAT start for #${issue}, "${entry.title}", was refused by the app and has not started since. Nothing was written. Say the waiting line to the owner (${waiting.line([entry])}), start it on their go, then record STARTED.`);
+  }
+  return null;
+}
+
 function writeResult(kind, number, result, writer) {
   return { document: `${kind === 'parent' ? 'parent' : 'issue'}-${number}.json`, outcome: result.outcome, revision: result.doc?.revision ?? null,
     epoch: result.doc?.fence?.epoch ?? null, acting: { prefix: writer.prefix, session: writer.session } };
@@ -1267,10 +1287,11 @@ const commands = {
     const parentDoc = readParent(context);
     const writer = requireParentHolder(context, parentDoc);
     const patch = args.patchValue !== undefined ? args.patchValue : readJsonFile(args.patch, 'patch');
+    const note = patch?.private?.agent_uat?.state === 'STARTED' ? refuseWaitingLaunch(Number(args.issue), deps) : null;
     const attention = TERMINAL.includes(patch?.lifecycle) ? showAttention(parentDoc, args, deps) : null;
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => state.applyPatch('child', doc, patch, { writer, parentDoc }) });
     cacheOwnerStep(context, parentDoc, args.issue, result, deps);
-    return { ...writeResult('child', args.issue, result, writer), ...(attention ? { attention } : {}) };
+    return { ...writeResult('child', args.issue, result, writer), ...(attention ? { attention } : {}), ...(note ? { note } : {}) };
   },
 
   return(args, context, deps = {}) {
