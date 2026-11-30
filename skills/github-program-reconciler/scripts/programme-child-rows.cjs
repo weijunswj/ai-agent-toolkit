@@ -117,6 +117,18 @@ function rowTicks(body) {
   return { ticked, unticked, merged: [...new Set(merged)].sort((a, b) => a - b), done_when: { ticked: doneTicked, total: doneTotal } };
 }
 
+// The DONE WHEN checkbox rows rowTicks counts, in page order: [{ ticked, text }], text after the box.
+function doneWhenChecks(body) {
+  const rows = [];
+  walkRows(String(body || '').replace(/\r\n/g, '\n').split('\n'), {
+    row(line, index, { doneWhen }) {
+      const row = doneWhen ? CHECKBOX.exec(line) : null;
+      if (row) rows.push({ ticked: row[1] !== ' ', text: line.slice(row[0].length).trim() });
+    },
+  });
+  return rows;
+}
+
 // What the DONE WHEN backfill reads and writes, over the same walk as rowTicks. It converts only a
 // page with no DONE WHEN checkbox row (rowTicks counts none), so a page that already shows a Progress
 // count keeps its text. A plain row is a top-level list item under a DONE WHEN heading, above any
@@ -179,4 +191,4 @@ function doneWhenRows(body) {
   return { heading, checkboxes, plain, body: plain.length ? raw.join('\n') : text };
 }
 
-module.exports = Object.freeze({ POLISH_CAP, DONE_WHEN, sectionOf, polishRows, uncheckedRows, rowTicks, doneWhenRows });
+module.exports = Object.freeze({ POLISH_CAP, DONE_WHEN, sectionOf, polishRows, uncheckedRows, rowTicks, doneWhenChecks, doneWhenRows });

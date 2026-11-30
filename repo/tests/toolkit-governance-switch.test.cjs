@@ -319,8 +319,9 @@ test('turning governance on carries the switch in the same enable proposal, for 
     const text = published[0].files['.github/toolkit-programme.json'];
     assert.deepEqual(JSON.parse(text).task_prs, { auto_merge: 'after-gates', merge_train: 'on' }, `version ${version}`);
     assert.equal(JSON.parse(text).schema, 'toolkit.programme-binding.v2');
-    assert.ok(result.out.includes(VERSION_LINE), 'the older-copies warning is shown with the proposal');
-    assert.ok(result.out.includes(COPIES_LINE), 'the turn-on summary states the copies it read');
+    // Step 4 gives one line for a copy here that is too old to read the programme file, and no copies list.
+    assert.match(result.out, /^A Toolkit copy older than \d+\.\d+\.\d+ on this computer reads this repository as ERROR until it updates\.$/m);
+    assert.ok(!result.out.includes(COPIES_LINE), 'no list of the copies');
     assert.doesNotMatch(result.out, OWNER_CHECK, 'the turn-on summary hands the owner no check of every copy');
     assert.equal(governance.taskAutoMerge(ctx.repo, ctx.registryOptions).answered, false, 'a pending proposal grants nothing');
   }
@@ -381,7 +382,8 @@ test('turning governance back on from off says the two commands come after the m
   assert.match(kept.out, /^Kept off\. Nothing changed\.$/m);
   const on = await run(ctx, ['setup'], { interactive: true, answers: ['1A', '3A'], proposalTransport });
   assert.equal(on.code, 0, on.err + on.out);
-  assert.match(on.out, /^Next: once its checks pass, approve merging https:\/\/github\.com\/toolkit-test-fixture\/switch\/pull\/6 when Toolkit asks\. Toolkit then finishes the setup and gives you two commands to run\.$/m);
+  assert.match(on.out, /^https:\/\/github\.com\/toolkit-test-fixture\/switch\/pull\/6 turns governance on for toolkit-test-fixture\/switch: /m);
+  assert.match(on.out, /^Running: waiting for its checks, then Toolkit's merge card asks you\.$/m);
 });
 
 // A gh stand-in for the transport: answers each `gh api` call from `routes` and records writes.
