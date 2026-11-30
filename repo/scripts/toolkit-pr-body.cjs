@@ -113,9 +113,9 @@ function cleanBody(text) {
 // The hand-fix problems in a cleaned body, apart from the personal-data guard's own findings. Where the
 // repository is governed, every task the body names with Closes or Refs, other than the programme parent
 // (`parent`), needs its one `Rows:` line (programme-rows.cjs); the rows are not looked up here.
-function lineProblems(body, { toolkit, governed = false, parent = null }) {
+function lineProblems(body, { toolkit, governed = false, parent = null, repository = null }) {
   const problems = [];
-  if (governed) problems.push(...prClaims(body, { parent }).problems);
+  if (governed) problems.push(...prClaims(body, { parent, repository }).problems);
   if (governed && body.length >= PR_PAGE_BUDGET) problems.push(`the body is ${body.length} characters, at or over the ${PR_PAGE_BUDGET}-character pull request page budget the programme board checks (it adds its own blocks too): trim it to the CHANGE shape`);
   const uat = uatVerdict(body);
   if (!uat.mergeable) {
@@ -160,12 +160,12 @@ function gitRoot(cwd) {
 // only where the board checks them.
 function programmeGoverned(root) {
   const file = path.join(root, PROGRAMME_FILE);
-  if (!fs.existsSync(file)) return { governed: false, parent: null };
+  if (!fs.existsSync(file)) return { governed: false, parent: null, repository: null };
   try {
     const text = fs.readFileSync(file, 'utf8');
     const binding = validateBinding(JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text));
-    return bindingEnabled(binding) ? { governed: true, parent: Number.isSafeInteger(binding.parent_issue) ? binding.parent_issue : null } : { governed: false, parent: null };
-  } catch { return { governed: false, parent: null }; }
+    return bindingEnabled(binding) ? { governed: true, parent: Number.isSafeInteger(binding.parent_issue) ? binding.parent_issue : null, repository: binding.repository || null } : { governed: false, parent: null, repository: null };
+  } catch { return { governed: false, parent: null, repository: null }; }
 }
 
 // Words as a plain list: "a", "a and b", "a, b and c".
@@ -227,9 +227,9 @@ function main(argv, { cwd = process.cwd(), stdout = process.stdout, stderr = pro
   const guard = guardFindings(root, title, body, guardScript);
   if (guard.code === 2) { stderr.write('The personal-data guard could not scan the title and body, so the body is not known to pass. Run it from the repository folder with a readable guard config.\n'); return 2; }
   const toolkit = fs.existsSync(path.join(root, TOOLKIT_MARKER));
-  const { governed, parent } = programmeGoverned(root);
+  const { governed, parent, repository } = programmeGoverned(root);
   const problems = [
-    ...lineProblems(body, { toolkit, governed, parent }),
+    ...lineProblems(body, { toolkit, governed, parent, repository }),
     ...guard.findings.map(finding => `the personal-data guard blocks ${finding} (place, class, rule): edit that line`),
     ...(guard.unread ? ['the personal-data guard blocked the title or body, but its report could not be read: run its pr mode directly to see why'] : []),
   ];
