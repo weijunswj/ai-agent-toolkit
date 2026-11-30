@@ -1,0 +1,133 @@
+'use strict';
+
+// Freeze at close (#1599 slice 9, the #1540 plan 5.6, matrix F1 to F3, F6, F18 and L11). A day after a
+// task closes, once nothing can still need its page open and every Toolkit that may run here reads
+// frozen pages (min_toolkit in the binding), the sweep writes the page whole: hand-written text byte for
+// byte, PATH and the rows table as plain text, then RECORD and the mark. The present page is saved first.
+// A block with no finding of its own raises FREEZE_HELD a day after the close.
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const test = require('node:test');
+const ROOT = process.env.A2A_SOURCE_ROOT || path.resolve(__dirname, '../..');
+const state = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-state.cjs'));
+const freeze = () => require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-freeze.cjs'));
+const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
+
+const controller = { session: 'controller-1', prefix: 'INT-TK421-' };
+const HOUR = 3600000;
+const PAGE = '# TASK\n\n## WHY\n\n### PROBLEM\n\nPages drift.\n\n### FIX\n\nFreeze them.\n\n### IF WE SKIP\n\nNothing holds.\n\n## DONE WHEN\n\n- [x] Freeze at close\n\nNearest child: none, a new area.\n\n## Notes\n\nHand notes kept byte for byte.\n';
+const STORY = '<!-- toolkit-closing kind=story -->';
+
+function fixture({ minToolkit = '3.9.0', readers = '3.9.0', story = `${STORY}\nPlan in short: one frozen page per closed task.\n\nIt shipped.` } = {}) {
+  const repository = 'acme/app';
+  const github = new FakeGitHub({ repository, store: 'acme/state-store' });
+  const binding = state.validateBinding({
+    schema: state.SCHEMA.bindingV2, repository, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }], ...(minToolkit ? { min_toolkit: minToolkit } : {}),
+    store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'],
+  });
+  const catalogue = [{ issue: 30, class: 'COMMITTED', parent: 421, order: 1 }];
+  github.addIssue(421, { body: '## CURRENT\n' });
+  github.addIssue(30, { parent: 421, body: PAGE });
+  const store = new state.StateStore({ transport: github, store: binding.store, now: () => new Date(github.clock).toISOString(), toolkitVersion: '3.9.0' });
+  store.write('parent', 421, state.claimDocument(state.newParent({ repository, parentIssue: 421, outcomes: catalogue }), controller, {}), { sha: null, previous: null });
+  store.write('child', 30, { ...state.newChild({ repository, outcome: catalogue[0] }), lifecycle: 'ACTIVE' }, { sha: null, previous: null });
+  const fx = { github, store };
+  fx.page = () => github.issues.get(30).body;
+  fx.child = () => store.read('child', 30).doc;
+  fx.reconciler = () => new state.Reconciler({ store, reader: new state.ProgrammeGraphReader({ transport: github, repository }), mutator: new state.GitHubMutator({ transport: github, repository }),
+    binding, writer: state.refreshWriter(store.read('parent', 421).doc), toolkitVersion: '3.9.0', refreshFacts: true, now: () => new Date(github.clock).toISOString(), frozenReadersSince: readers });
+  fx.pass = () => fx.reconciler().run({ apply: true });
+  // Drawn while open, then closed as completed with its story; its lifecycle is DONE.
+  fx.pass();
+  fx.drawn = fx.page();
+  Object.assign(github.issues.get(30), { state: 'closed', state_reason: 'completed', closed_at: new Date(github.clock).toISOString() });
+  const { doc, sha } = store.read('child', 30);
+  store.write('child', 30, { ...doc, lifecycle: 'DONE', completed_at: new Date(github.clock).toISOString() }, { sha, previous: doc });
+  if (story) github.addComment(30, { body: story });
+  fx.later = hours => { github.clock += hours * HOUR; };
+  return fx;
+}
+
+test('red-first F1, F2: under a day nothing is frozen; a day after the close the page is frozen whole, saved first, with RECORD and the mark', () => {
+  const fx = fixture();
+  fx.pass();
+  assert.equal(freeze().markOf(fx.page()), null, 'under 24 hours it waits');
+  fx.later(25);
+  const before = fx.page();
+  fx.pass();
+  const page = fx.page();
+  const mark = freeze().markOf(page);
+  assert.ok(mark && mark.intact && mark.task === 30, 'the mark is on the last line, over the text it was written with');
+  assert.ok(fx.github.calls.some(call => call.method === 'PUT' && call.path.includes(`page-copies/issue-30/${state.sha256(before)}`)), 'the page as it was is saved first');
+  assert.match(page, /^# PATH\n\n#421 > #30\n/, 'PATH as plain text at the top');
+  assert.doesNotMatch(page, /AI-AGENT-TOOLKIT/, 'no generated block is left');
+  for (const kept of ['Pages drift.', 'Freeze them.', '- [x] Freeze at close', 'Nearest child: none, a new area.', '## Notes\n\nHand notes kept byte for byte.']) assert.ok(page.includes(kept), kept);
+  assert.match(page, /^# RECORD$[\s\S]*^## PLAN IN SHORT\n\none frozen page per closed task\.$[\s\S]*^## CLOSING STORY\n\n> Plan in short: one frozen page per closed task\.\n>\n> It shipped\.$/m);
+  fx.pass();
+  assert.equal(fx.child().private.frozen?.sha, mark.sha, 'the next pass records the mark in the state');
+  const calls = fx.github.calls.filter(call => call.method === 'PATCH' && /issues\/30$/.test(call.path)).length;
+  fx.pass();
+  assert.equal(fx.github.calls.filter(call => call.method === 'PATCH' && /issues\/30$/.test(call.path)).length, calls, 'never written again while closed');
+});
+
+test('nothing is frozen until every Toolkit that may run here reads frozen pages, and that block raises nothing', () => {
+  for (const setting of [{ minToolkit: null }, { readers: null }, { minToolkit: '3.8.0' }]) {
+    const fx = fixture(setting);
+    fx.later(25);
+    const report = fx.pass();
+    assert.equal(freeze().markOf(fx.page()), null, JSON.stringify(setting));
+    assert.equal(report.findings.some(entry => entry.code === 'FREEZE_HELD'), false, JSON.stringify(setting));
+  }
+  assert.equal(freeze().FROZEN_READERS_SINCE, null, 'this release does not freeze yet: the first release that reads frozen pages is named once it ships');
+});
+
+test('F3: a day after the close, a block with no finding of its own raises FREEZE_HELD naming it; a story without its plan in short is one', () => {
+  const fx = fixture({ story: `${STORY}\nIt shipped, with no short plan.` });
+  fx.later(25);
+  const held = fx.pass().findings.find(entry => entry.code === 'FREEZE_HELD' && entry.issue === 30);
+  assert.ok(held);
+  assert.match(held.detail, /no `Plan in short:` paragraph/);
+  assert.equal(freeze().markOf(fx.page()), null);
+});
+
+test('F3: with no closing story at all the closing-comment finding speaks, not FREEZE_HELD', () => {
+  const fx = fixture({ story: null });
+  fx.later(25);
+  const report = fx.pass();
+  assert.equal(report.findings.some(entry => entry.code === 'FREEZE_HELD'), false);
+  assert.equal(freeze().markOf(fx.page()), null);
+});
+
+test('F6, F18: a page reopened after its freeze is thawed with the same hand-written words it had', () => {
+  const fx = fixture();
+  fx.later(25);
+  // The first pass after the close still writes the closed facts to the state (a pending effect on the
+  // task), so the freeze comes on the pass after it.
+  fx.pass();
+  fx.pass();
+  assert.ok(freeze().markOf(fx.page()));
+  Object.assign(fx.github.issues.get(30), { state: 'open', state_reason: null });
+  const { doc, sha } = fx.store.read('child', 30);
+  fx.store.write('child', 30, { ...doc, lifecycle: 'ACTIVE' }, { sha, previous: doc });
+  fx.pass();
+  const hand = body => require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-page-layout.cjs')).withoutBlocks(body);
+  assert.equal(hand(fx.page()), hand(fx.drawn), 'the hand-written text is as it was before the freeze');
+});
+
+test('L11: a page that would be 65,000 characters or more is held, nothing cut', () => {
+  const big = freeze().renderFrozen({ task: 30, chain: [421, 30], page: `# TASK\n\n${'x'.repeat(65000)}\n`, record: {} });
+  assert.match(big.refused, /at or over 65000/);
+  assert.ok(freeze().renderFrozen({ task: 30, chain: [421, 30], page: '# TASK\n\nSmall.\n', record: {} }).body);
+});
+
+test('R2-L8: a later story from an account that cannot write here is not the closing story quoted in the frozen page', () => {
+  const fx = fixture();
+  fx.github.addComment(30, { body: `${STORY}\nPlan in short: something else.\n\nA story from outside.`, association: 'NONE' });
+  fx.later(25);
+  fx.pass(); // the new comment redraws a block first; the freeze waits for that pass
+  fx.pass();
+  const page = fx.page();
+  assert.ok(freeze().markOf(page), 'frozen from the writer\'s story');
+  assert.match(page, /^## PLAN IN SHORT\n\none frozen page per closed task\.$/m);
+  assert.doesNotMatch(page, /A story from outside|something else/);
+});
