@@ -1,5 +1,50 @@
 # Toolkit Changelog
 
+## 3.217.0
+
+### Added
+
+- Blocked tasks are rechecked on every sweep pass. A blocker that starts with `task #<n>:`, `pr #<n>:`, `toolkit <x.y.z>:` or `owner #<n> after <YYYY-MM-DD>:` raises the work-queue finding `UNBLOCKED` once what it names is true (the task closed, the PR merged, the version released, the owner's record posted by an account that can write here, on or after that UTC day), so the controller resumes the task in the next free lane. A blocker written as free text raises `BLOCKED_RECHECK`, which comes back each day for a hand recheck.
+- `programme.cjs status --turn-end` is the controller's turn-end read: each `NOW · BLOCKED` task's blockers checked live, with a `toolkit` blocker checked against the Toolkit copy the app loads for a new chat, and the open findings it must answer. It writes nothing.
+- `programme.cjs file --title <text> --file <spec>` files a task in the one fixed page shape: `# TASK` with WHY (PROBLEM, FIX, IF WE SKIP) and DONE WHEN with its rows, `Not planned yet.` until a plan is set, and a `Nearest child:` line, with no PLAN part. It refuses a missing part, closing words, a secret, personal data or an open task of the same title, links the new issue under the parent and reads both back. `--out` gives a cloud session the checked page for its connector; `--dry-run` prints it.
+- Rows are ticked when due. In a governed repository a pull request names the DONE WHEN rows it settles for each task it links, in one line: `Rows: 5, 6 (part)`, `Rows #<task>: ...` when it names several tasks, or `Rows: none`. `toolkit-pr-body.cjs` refuses a body without it, and a G2 verdict comment names the rows it agrees are delivered on its third line.
+- `programme.cjs rows` sets a task's rows once its scope is confirmed: ids, slices, text, waits and the record that set them, refused without a `SCOPE-CONFIRMED` record, and a later set keeps every id and needs a newer record. `update --patch` cannot change them.
+- A task with rows set shows them as a table under DONE WHEN, with `<done> of <rows>`; the hand-written list they replace leaves the page only while it is unchanged since the rows were set, else the page is held and keeps every word.
+
+### Changed
+
+- A task's PR GRAPH lists only the PRs that claim the task (a `Refs`, `Closes` or like line, a closing link or the PR's PATH block) and its tracked PR; a PR that only mentions the task leaves the graph on the next refresh.
+- The PR GRAPH shows the open PRs and the last three finished ones, then a folded `Earlier: <n> PRs` section with every older number, so a task with a long history stays under its 4,000-character budget.
+- A task page's budget counts what a reader sees: hidden comment and marker lines, and folded notes below AGENT CONTEXT, are left out.
+- An open PR page trimmed under its budget now clears its `BODY_OVER_BUDGET` finding on the next pass.
+- The PR-body pre-flight counts the PATH and STATUS blocks the board adds for each task a body names, so a body that passes no longer draws an over-budget page.
+- The sweep raises `PAGE_SHAPE` for an open task page that lacks a fixed part or says `Not written yet.`, for tasks opened from 1 Dec 2026. It replaces `CHILD_NO_NEAREST`: an older task is still flagged only for a missing `Nearest child:` line in its first week, and a stored `CHILD_NO_NEAREST` finding still reads.
+- `ROWS_UNTICKED` now means a pull request that names the task merged with no rows line for it, raised on the sweep pass that sees the merge (PRs merged from 1 Dec 2026). A record comment on the task, from an account that can write here, that names the PR and says `Rows #<task>: ...` settles it, and `status --turn-end` lists it until then. It no longer counts checkbox ticks.
+- The pass finds a task's pull requests by every closing word GitHub reads (close, closed, fix, fixed, resolve, resolved and the rest), as well as Refs and Completes, and by `owner/repo#n` for this repository.
+- The programme reconciler can now work out a DONE WHEN row's state from GitHub facts alone: the pull requests whose `Rows:` lines claim it, their newest trusted G2 verdict (a PASS, or a body-only FAIL, whose own `Rows:` line agrees), reverts and `(undo)` claims, and record comments (done, dropped, moved; an owner test row only by an owner record). The sweep uses it to tick rows in the next release.
+- While the sweep does not yet tick rows from GitHub facts, every row reads not started, and the DONE WHEN checkbox checks leave a task with rows out.
+- Until then a real `rows` write is refused (`ROWS_NOT_YET`); `--dry-run` checks the rows and shows what it would write. Row text is screened for personal data and attribution lines.
+
+## 3.216.0
+
+### Changed
+
+- The programme graph's NOW bands tell the truth. A task reads `NOW · IN PROGRESS` only while a gate session for it is live, or while an owner step or the agent's UAT step is due with no blocker. A gate whose session was recorded closed, or that was interrupted, no longer reads as work in progress.
+- A task that has started (a gate ran, its PR is open or a row is ticked) never goes back to `QUEUED`. With no live gate it reads the new `NOW · BLOCKED`, after `NOW · CLOSE CHECK`, with what it waits on, or `Unrecorded: ...` until the controller records a blocker. `QUEUED` is kept for tasks never started.
+- A queued task that is blocked (it lists a blocker, or waits for a started or blocked task) sorts after every ready task, so the first `QUEUED` row is the next task a free lane takes. `show --queue` says why.
+- `TASK_IDLE` and `TASK_MERGED_OPEN` read live gate sessions, raise for a started task with no recorded wait, and ask the controller to record a blocker instead of setting the task back to planned.
+- A work-queue finding's next step is checked to stay within 300 characters.
+- The controller answers any status, progress or what's-left question from `programme.cjs status`, never from row counts alone.
+- Follow-ups stay on their task: every review finding is fixed now, becomes a row on the same task (at most 3 after the plan is confirmed, a 4th goes to the owner), is accepted as a rare or theoretical risk, or becomes a new task only for another area, its own design, an outside blocker or a closed task. The polish child takes only leftovers from closed tasks. The delivery contract holds the rule; the gate, controller and governed rules point to it.
+- The rules, docs and skills no longer describe the old Now and Later queue bands; a stopped controller step never sets a started task back to planned.
+- Governance setup step 4 shows its pull request in three lines: what merging it turns on (the programme file, parent issue and Toolkit's checks, then step 5's protection and security settings), and that it waits for its checks and the merge card. The file list, the copies list (one line only when a Toolkit copy here is too old), the "made on GitHub" list and the closing paragraph are gone.
+- After the merge, `toolkit governance` reads step 4 back once ("merged at <commit>") and runs step 5, protection and security, itself: it stops only for a setting you must change (saying where on GitHub), or for a write that did not read back; a setting that waits for a CI fix, and what GitHub Free cannot enforce, are said in its done line. The session-start background finish leaves the repository to a setup run that is working there.
+- A CI fix that default-branch protection waits for says so in its controller task, with a marker the programme sweep can read, so it goes first in the queue.
+
+### Added
+
+- `programme.cjs status --issue <n>[,<n>...]` or `--open` prints, read-only and with no `--controller`, each task's board status and wait, its DONE WHEN rows ticked out of all (rows that say `moved to #<n>` counted apart), the next step, the latest owner record and the newest comment, each with its link. On the real programme parent it reads 61 open tasks in about 33 seconds.
+
 ## 3.215.1
 
 ### Changed

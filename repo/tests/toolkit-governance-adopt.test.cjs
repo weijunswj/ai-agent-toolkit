@@ -44,8 +44,8 @@ test('a fresh repository asks one step at a time: the store is named at step 2, 
   assert.deepEqual(github.calls, [['create', STORE], ['put', STORE, 'archives/README.md'], ['issue', SLUG, 'Programme: fresh']]);
   // The store is made at step 2 and said there; step 4 makes the parent issue.
   assert.match(result.out, /^Done: Toolkit created toolkit-test-fixture\/TRANSPORT-fresh\. It is private and this computer can write to it\.$/m);
-  assert.match(result.out, /^Made on GitHub: parent issue #7\.$/m);
-  assert.match(result.out, /^Store: toolkit-test-fixture\/TRANSPORT-fresh, a private GitHub repository \(created for this repository\), for programme records and evidence\.$/m);
+  assert.match(result.out, /^https:\/\/github\.com\/toolkit-test-fixture\/fresh\/pull\/4 turns governance on for toolkit-test-fixture\/fresh: the programme file, parent issue #7 and Toolkit's checks/m);
+  assert.doesNotMatch(result.out, /Made on GitHub|^Store: /m, 'step 4 names the parent issue; step 2 already said the store');
   assert.equal(result.published.length, 1, 'one turn-on pull request');
   const { binding, files } = result.published[0];
   assert.deepEqual(binding.parents, [{ issue: 7, record_prefix: 'INT-FRE7-' }]);
@@ -58,7 +58,7 @@ test('a fresh repository asks one step at a time: the store is named at step 2, 
   assert.deepEqual(Object.keys(files).sort(), ['.github/dependabot.yml', '.github/plain-text.json', '.github/scripts/plain-text-check.cjs',
     '.github/toolkit-programme.json', '.github/workflows/plain-text.yml']);
   assert.match(files['.github/dependabot.yml'], /package-ecosystem: "?github-actions"?/);
-  assert.match(result.out, /Added \.github\/dependabot\.yml to the turn-on pull request; nothing was written to your checkout\./);
+  assert.doesNotMatch(result.out, /Added \.github\/dependabot\.yml/, 'no file list: the files are in the pull request');
   assert.equal(fs.readFileSync(path.join(ctx.repo, 'AGENTS.md'), 'utf8'), before, 'the repository\'s own AGENTS.md is not changed');
   assert.ok(!fs.existsSync(path.join(ctx.repo, 'CLAUDE.md')));
   assert.equal(result.plainText.length, 1);
@@ -84,9 +84,8 @@ test('the one turn-on pull request carries every default cloud workflow, says wh
   assert.equal(result.code, 0, result.err + result.out);
   assert.equal(result.published.length, 1, 'one pull request');
   for (const file of [...SWEEPS.map(row => row.file), ...COPIED_FILES]) assert.equal(typeof result.published[0].files[file], 'string', file);
-  assert.match(result.out, /^Personal data guard: checks each pull request and push on GitHub \(on a private repository that uses Actions minutes\), with no hooks on any computer\. It never scans commit author or committer addresses, and it passes images and fonts unread and names each one\.$/m);
-  // Said before the owner approves the merge, since the finish turns these on without asking again.
-  assert.match(result.out, /After the merge, Toolkit finishes the setup on its own: [^\n]*one report-only sweep of what is already there/);
+  // Said before the owner approves the merge, since step 5 turns these on and runs the sweep without asking again.
+  assert.match(result.out, /After the merge, step 5 turns on branch protection, a no-force-push ruleset and the free security settings, and files a task for your controller for each CI weakness it finds; it also runs one report-only personal data sweep of what is already there\. It changes no credentials or deployment\./);
   for (const name of ['personal-data-guard.yml', 'dependency-auto-merge.yml']) assert.equal(fs.existsSync(path.join(ctx.repo, '.github', 'workflows', name)), false, 'the working tree is not written');
   assert.equal(noted(ctx), true);
   // Someone's own file in the guard's place: it stays, the rest is carried, the owner is told, and no sweep is noted.
@@ -96,7 +95,7 @@ test('the one turn-on pull request carries every default cloud workflow, says wh
   const kept = await run(clash, ['setup'], fakeGitHub(), { interactive: true, answers: ['1A', '2A', '3A'], cloudFiles });
   assert.equal(kept.code, 0, kept.err + kept.out);
   assert.match(kept.out, /^\.github\/workflows\/personal-data-guard\.yml is not a Toolkit copy, so it is left as it is/m);
-  assert.doesNotMatch(kept.out, /^Personal data guard: checks/m);
+  assert.doesNotMatch(kept.out, /report-only personal data sweep/, 'no guard added, so no first sweep is promised');
   assert.equal(kept.published[0].files['.github/scripts/personal-data-guard.cjs'], undefined);
   assert.equal(typeof kept.published[0].files['.github/workflows/dependency-auto-merge.yml'], 'string');
   assert.equal(noted(clash), false);
@@ -132,13 +131,14 @@ test('a turn-on leaves the checkout exactly as it was, carries the same 13 files
   // The checks the pull request's own workflows run are required, with nothing for the owner to add.
   assert.deepEqual(binding.required_checks, ['personal-data', 'plain-text']);
   assert.deepEqual(JSON.parse(files['.github/toolkit-programme.json']).required_checks, ['personal-data', 'plain-text']);
-  assert.match(result.out, /^Required checks: personal-data, plain-text\. Toolkit sets them in the programme file, so every pull request passes them before it lands\.$/m);
+  assert.match(result.out, /Toolkit's checks \(required: personal-data, plain-text\)\./);
   // No owner step to edit required_checks, run migrate or pull, and every owner command in a PowerShell block.
   const answered = result.out.slice(result.out.indexOf('The plain-text check files travel'));
   assert.ok(answered.length < result.out.length, 'the answer follows the bank');
   for (const step of [/required_checks/, /\bmigrate\b/, /(?<![/\w])pull(?:ing)?\b(?! requests?\b)(?!\/)/, /untracked/]) assert.doesNotMatch(answered, step);
   assert.match(files['.github/dependabot.yml'], /package-ecosystem: "?github-actions"?/, 'the rendered workflows count for Dependabot');
-  assert.match(result.out, /^Nothing was written to your checkout, so after the merge the next session here can bring your local default branch up to date on its own\.$/m);
+  // The checkout is unchanged (checked above); step 4 says so in no extra paragraph.
+  assert.doesNotMatch(result.out, /Nothing was written to your checkout/);
   // The owner's commands come in the summary after the merge (each in a PowerShell block there), never here.
   assert.doesNotMatch(result.out, /```|^node "/m);
 
@@ -240,7 +240,6 @@ test('a failed step stops with what was made, and answering again reuses it inst
   assert.match(done.out, /^\*\*Step 4 of 7: Setup pull request\*\*$/m);
   assert.equal(done.code, 0, done.err + done.out);
   assert.doesNotMatch(done.out, /Step 2 of 7|Suggested:/, 'the store made last time is kept, not offered again');
-  assert.match(done.out, /^Store: toolkit-test-fixture\/TRANSPORT-fresh, a private GitHub repository \(found\), for programme records and evidence\.$/m);
   assert.deepEqual(retry.calls, [['issue', SLUG, 'Programme: fresh']], 'no second store');
   assert.equal(done.published[0].binding.store.repository, STORE);
 });
@@ -279,7 +278,6 @@ test('another repository\'s store is never picked on its own: the own TRANSPORT 
   assert.equal(used.code, 0, used.err + used.out);
   assert.deepEqual(named.calls, []);
   assert.equal(used.published[0].binding.store.repository, other);
-  assert.match(used.out, new RegExp(`^Store: ${other}, a private GitHub repository \\(the one you named\\), for programme records and evidence\\.$`, 'm'));
   // A named repository that is public is refused before anything is made.
   const open = fakeGitHub({ repos: { [`${OWNER}/public-one`]: { private: false, dirs: ['archives'] } } });
   const refused = await run(fixture(t), ['setup'], open, { interactive: true, answers: ['1A', `2B ${OWNER}/public-one`] });
