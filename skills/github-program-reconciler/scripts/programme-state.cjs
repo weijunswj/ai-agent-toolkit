@@ -3217,7 +3217,6 @@ function removeTraceBlock(text) {
   return before + after;
 }
 
-// The body with the trace block written: replaced in place, else added at the end of the body.
 // The body with the ROWS block replaced where it is. A page with no ROWS block yet gets one only when
 // it is laid out (the block goes under DONE WHEN, in place of the list it replaces).
 function replaceRowsBlock(text, rendered) {
@@ -3229,6 +3228,7 @@ function replaceRowsBlock(text, rendered) {
   return source.slice(0, found.start) + rendered.split('\n').join(eol) + source.slice(found.end);
 }
 
+// The body with the trace block written: replaced in place, else added at the end of the body.
 function upsertTraceBlock(text, rendered) {
   const source = String(text || '');
   const eol = /\r\n/.test(source) ? '\r\n' : '\n';

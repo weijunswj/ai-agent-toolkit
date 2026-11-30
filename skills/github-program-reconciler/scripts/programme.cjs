@@ -1285,13 +1285,16 @@ const commands = {
   // and for rows that are not sound or a change that drops an id or has no newer record (ROWS_REFUSED).
   // The first set notes the digest of the hand-written DONE WHEN list the rows replace; the next pass
   // draws the rows under DONE WHEN and takes that list off the page while it is unchanged. --dry-run
-  // checks everything and writes nothing.
+  // checks everything, writes nothing and shows the rows it would write. Row text is screened for
+  // personal data and attribution lines as `file` screens a task, since the table is on the public page.
+  // Until the sweep ticks rows from GitHub facts, a real write is refused (ROWS_NOT_YET): set rows would
+  // read 0 of n done and could put a started task back to QUEUED.
   rows(args, context, deps = {}) {
     const spec = readJsonFile(args.file, 'rows');
     if (!spec || typeof spec !== 'object' || Array.isArray(spec) || Object.keys(spec).some(key => !['items', 'plan'].includes(key))) throw usage('The rows file holds { "items": [...], "plan": { "url": ..., "tier": ... } } (plan is optional).');
     if (!/^[1-9][0-9]{0,19}$/.test(String(args.record))) throw usage('--record takes the id of the record comment on the task that sets the rows.');
     const parentDoc = readParent(context);
-    const writer = args['dry-run'] ? null : requireParentHolder(context, parentDoc);
+    if (!args['dry-run']) requireParentHolder(context, parentDoc);
     outcomeFor(parentDoc, args.issue);
     const { doc } = context.store.read('child', args.issue);
     if (!doc) throw new ProgrammeError('STATE_MISSING', `#${args.issue} has no state document yet. Nothing was written.`);
@@ -1303,9 +1306,9 @@ const commands = {
       if (response.json.length < 100) break;
       if (page >= 50) throw new ProgrammeError('GH_FAILED', `#${args.issue} has more comments than this reader pages through; nothing was written.`);
     }
-    // Only comments from accounts that can write here count, as for G2 verdicts.
-    const trusted = comments.filter(comment => ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(comment.author_association));
-    const { entries } = require('./decision-history.cjs').entriesFromComments(args.issue, trusted, { repo: context.repository, prefix: context.binding.record_prefix });
+    // Only comments from accounts that can write here count.
+    const history = require('./decision-history.cjs');
+    const { entries } = history.entriesFromComments(args.issue, history.writerComments(comments), { repo: context.repository, prefix: context.binding.record_prefix });
     if (!entries.some(entry => entry.tag === 'SCOPE-CONFIRMED' && entry.record)) {
       throw new ProgrammeError('SCOPE_UNCONFIRMED', `#${args.issue} has no SCOPE-CONFIRMED record: rows are set only after the owner confirms the task's scope (decision-trace playbook). Nothing was written.`);
     }
@@ -1324,14 +1327,14 @@ const commands = {
       replaces = list.items;
     }
     const rows = { record: String(args.record), set_at: nowText(deps), taken, plan: spec.plan ?? null, items: spec.items };
+    const { detectPrText } = require('../../secure-ci-cd/scripts/personal-data-guard.cjs');
+    const personal = (Array.isArray(spec.items) ? spec.items : []).flatMap(item => detectPrText(typeof item?.text === 'string' ? item.text : '', true)
+      .map(finding => `row ${item.id}: text holds personal data or an attribution line (${finding.rule})`));
+    if (personal.length) throw new ProgrammeError('ROWS_REFUSED', `The rows were not set: ${[...new Set(personal)].join('; ')}. Nothing was written.`);
     const summary = { rows: Array.isArray(spec.items) ? spec.items.length : 0, replaces };
-    if (args['dry-run']) {
-      state.setRows(doc, rows);
-      return { mode: 'dry-run', issue: args.issue, ...summary, next_action: 'Controller: run this again with --controller --session <id> to set the rows' };
-    }
-    const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: current => state.setRows(current, rows) });
-    return { ...writeResult('child', args.issue, result, writer), ...summary,
-      next_action: 'Controller: run refresh; the page then shows the rows under DONE WHEN, and the list they replace leaves it while it is unchanged' };
+    state.setRows(doc, rows);
+    if (args['dry-run']) return { mode: 'dry-run', issue: args.issue, ...summary, would_write: rows, next_action: 'Controller: set the rows once the sweep ticks them from GitHub facts' };
+    throw new ProgrammeError('ROWS_NOT_YET', `The rows of #${args.issue} were not set: until the sweep ticks rows from GitHub facts, set rows would read 0 of ${summary.rows} done. Check them with --dry-run; nothing was written.`);
   },
 
   interrupt(args, context, deps = {}) {

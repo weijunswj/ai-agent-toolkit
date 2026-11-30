@@ -290,10 +290,6 @@ function withoutDoneWhenList(text) {
 // Marks on the page, a word each in the machine lines.
 const MARKS = Object.freeze({ done: '✅', 'in work': '\u{1F527}', 'not started': '⬜', dropped: '⬜', moved: '➡️' });
 
-// The ROWS block body: the rows as a table (a mark and the id, the slice in bold and the text, the PRs),
-// then `<done> of <rows>` (dropped and moved rows not counted) and the plan and the record that set them.
-// `states` maps a row id to its rowState result; a row with none reads not started. `#n` references stay
-// as GitHub links them; a pipe in the text is escaped for the table.
 // Rows done and rows counted (dropped and moved rows are not counted), from the same states the table
 // draws.
 function rowsCount(rows, states = new Map()) {
@@ -305,6 +301,10 @@ function rowsCount(rows, states = new Map()) {
   return { done, counted };
 }
 
+// The ROWS block body: the rows as a table (a mark and the id, the slice in bold and the text, the PRs),
+// then `<done> of <rows>` (dropped and moved rows not counted) and the plan and the record that set them.
+// `states` maps a row id to its rowState result; a row with none reads not started. `#n` references stay
+// as GitHub links them; a pipe in the text is escaped for the table.
 function rowsTableBody(rows, { states = new Map(), repository = '', task = null } = {}) {
   // A backslash is escaped first, so a text ending in one cannot undo the pipe's escape.
   const cell = value => String(value).replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
