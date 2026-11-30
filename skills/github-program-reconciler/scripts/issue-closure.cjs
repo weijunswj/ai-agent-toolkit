@@ -176,8 +176,8 @@ class IssueClosureGuard {
 
   // Merged PRs in the same repository that reference the task and still say UAT: OWNER_TEST_NEEDED.
   // The task stays open, even when the PR only said Refs and the task's own page has not recorded the
-  // owed test yet, until the owner's pass is recorded on the task itself (ownerTestRecord) and the
-  // merged PR's body is left as it is.
+  // owed test yet, until the task itself records the owner's pass (ownerTestRecord); the merged PR's
+  // body is never edited for it.
   ownerTestPrs(repository, number, budget) {
     if (typeof this.uatState !== 'function') return [];
     const events = this.pages(`repos/${repository}/issues/${number}/timeline`, budget);
