@@ -44,7 +44,7 @@ test('reply tickets: "no, leave it off" from the user is read by the agent and r
   assert.match(passed.context, /If you think they mean one answer but are not sure, record nothing yet[^\n]*\n  node "[^"]+" confirm-ANSWER [0-9a-f]{32}\n/);
   const ticket = ticketOf(passed.context);
   assert.match(String(ticket), /^[0-9a-f]{32}$/);
-  assert.doesNotMatch(line(first, 'owner'), /is pending/, 'nothing is recorded until the agent records what it read');
+  assert.doesNotMatch(line(first, 'owner'), /is pending|DISABLED for this repository/, 'nothing is recorded until the agent records what it read');
   // The same thread message delivered again gets no second ticket.
   assert.equal(ticketOf(say('owner', reply, first).context), undefined);
   // The tool gate lets exactly the answer command run, with this session's ticket.
@@ -60,11 +60,11 @@ test('reply tickets: "no, leave it off" from the user is read by the agent and r
   const recorded = prompts().answerTicket(ticket, 'no');
   assert.equal(recorded.ok, true, recorded.text);
   assert.match(recorded.text, /Tell the user in plain words what Toolkit recorded/);
-  assert.match(line(first, 'owner'), /no is pending/);
-  assert.equal(stateOf(ctx, first).state, 'UNDECIDED');
+  assert.match(line(first, 'owner'), /kept in this copy of the repository only|DISABLED for this repository/);
+  assert.equal(stateOf(ctx, first).state, 'DISABLED');
   // Spent: the same ticket records nothing again.
   assert.equal(prompts().answerTicket(ticket, 'yes').ok, false);
-  assert.match(line(first, 'owner'), /no is pending/);
+  assert.match(line(first, 'owner'), /kept in this copy of the repository only|DISABLED for this repository/);
 
   // A coordinator's relay of the user's words, a reminder, another person or an agent: no ticket,
   // and the reply window stays open for the user's own message.
@@ -86,7 +86,7 @@ test('reply tickets: "no, leave it off" from the user is read by the agent and r
   // The same live ticket is dead once the run changes (a resume), and nothing is recorded.
   start('owner-2', third, 'resume');
   assert.equal(prompts().answerTicket(live, 'no').ok, false);
-  assert.doesNotMatch(line(third, 'owner-2'), /is pending/);
+  assert.doesNotMatch(line(third, 'owner-2'), /is pending|DISABLED for this repository/);
 
   // Work is never stopped while the reply is open, and nothing is kept to hand back afterwards.
   const inside = asked('inside', 'inside');
@@ -147,7 +147,7 @@ test('reply tickets: only the exact answer command runs; one per question, half-
   // Lapse: at 29 minutes it still counts, past 30 it is refused.
   assert.ok(new gate.ReplyTickets({ registryOptions: ctx.options, now: () => new Date(Date.now() + 29 * 60 * 1000) }).peek(ticket, 's'));
   assert.equal(prompts({}, { now: () => new Date(Date.now() + 31 * 60 * 1000) }).answerTicket(ticket, 'no').ok, false);
-  assert.doesNotMatch(line(repo, 's'), /is pending/);
+  assert.doesNotMatch(line(repo, 's'), /is pending|DISABLED for this repository/);
 
   // Nothing recorded (the repository was decided elsewhere first) is a failure, and the script says so.
   const moved = asked('moved', 'm');
@@ -205,22 +205,22 @@ test('confirmations: the reply records only the answer that was confirmed, and s
   const first = ticketOf(say('h', 'hmm leave it maybe', repo).context);
   const asking = prompts().answerTicket(first, 'confirm-no');
   assert.equal(asking.ok, true, asking.text);
-  assert.match(asking.text, /Toolkit recorded nothing yet\. Ask the user this, word for word[^\n]*"Toolkit will prepare a pull request to turn GitHub governance off for held\. Is that right\?"/);
+  assert.match(asking.text, /Toolkit recorded nothing yet\. Ask the user this, word for word[^\n]*"Toolkit will keep GitHub governance off in this copy of the repository, with nothing added to it for held\. Is that right\?"/);
   assert.equal(prompts().answerTicket(first, 'no').ok, false, 'the first ticket is spent');
   const reply = say('h', 'yes', repo);
   assert.equal(reply.action, 'pass');
-  assert.doesNotMatch(line(repo, 'h'), /is pending/, 'a bare yes after a confirm question is not read as yes');
+  assert.doesNotMatch(line(repo, 'h'), /is pending|DISABLED for this repository/, 'a bare yes after a confirm question is not read as yes');
   const bound = boundOf(reply.context);
   assert.deepEqual(bound && bound.word, 'no');
-  assert.match(reply.context, /their reply to the question "Toolkit will prepare a pull request to turn GitHub governance off for held\. Is that right\?"/);
+  assert.match(reply.context, /their reply to the question "Toolkit will keep GitHub governance off in this copy of the repository, with nothing added to it for held\. Is that right\?"/);
   assert.equal(prompts().answerTicket(bound.ticket, 'yes').ok, false);
   assert.equal(prompts().answerTicket(bound.ticket, 'confirm-yes').ok, false);
-  assert.doesNotMatch(line(repo, 'h'), /is pending/);
+  assert.doesNotMatch(line(repo, 'h'), /is pending|DISABLED for this repository/);
   assert.equal(toolGate().decide({ tool_name: 'Bash', cwd: repo, session_id: 'h', tool_input: { command: `node "${gate.ANSWER_SCRIPT}" no ${bound.ticket}` } }), null);
   const recorded = prompts().answerTicket(bound.ticket, 'no');
   assert.equal(recorded.ok, true, recorded.text);
-  assert.match(line(repo, 'h'), /no is pending/);
-  assert.equal(stateOf(ctx, repo).state, 'UNDECIDED');
+  assert.match(line(repo, 'h'), /kept in this copy of the repository only|DISABLED for this repository/);
+  assert.equal(stateOf(ctx, repo).state, 'DISABLED');
 
   // A confirmation lasts for the run: a "yes" 31 or 240 minutes later never records yes.
   for (const minutes of [31, 240]) {
@@ -228,7 +228,7 @@ test('confirmations: the reply records only the answer that was confirmed, and s
     const afterwards = prompts({}, { now: () => new Date(Date.now() + minutes * 60 * 1000) });
     const lateBound = boundOf(afterwards.decide({ cwd: late, prompt: 'yes', sessionId: `late-${minutes}` }).context);
     assert.equal(lateBound && lateBound.word, 'no', `${minutes} minutes`);
-    assert.doesNotMatch(line(late, `late-${minutes}`), /is pending/, `${minutes} minutes`);
+    assert.doesNotMatch(line(late, `late-${minutes}`), /is pending|DISABLED for this repository/, `${minutes} minutes`);
   }
   // When no ticket can be written, the reply passes as work and the agent is given the same
   // confirmation question, word for word, so the next reply matches what was shown.
@@ -238,10 +238,10 @@ test('confirmations: the reply records only the answer that was confirmed, and s
   try {
     const unmatched = say('f', 'yes', failing);
     assert.equal(unmatched.action, 'pass');
-    assert.match(unmatched.context, /could not be matched to the confirmation question[^\n]*The question is still: "Toolkit will prepare a pull request to turn GitHub governance off for failing\. Is that right\?"/);
+    assert.match(unmatched.context, /could not be matched to the confirmation question[^\n]*The question is still: "Toolkit will keep GitHub governance off in this copy of the repository, with nothing added to it for failing\. Is that right\?"/);
     assert.equal(boundOf(unmatched.context), null);
   } finally { gate.ReplyTickets.prototype.issue = issue; }
-  assert.doesNotMatch(line(failing, 'f'), /is pending/);
+  assert.doesNotMatch(line(failing, 'f'), /is pending|DISABLED for this repository/);
   const afterReask = boundOf(say('f', 'yes', failing).context);
   assert.equal(afterReask && afterReask.word, 'no', 'the reply after the re-ask is still bound to the question shown');
   // A damaged reply store loses the confirmation and records nothing; the typed full answer still
@@ -252,10 +252,10 @@ test('confirmations: the reply records only the answer that was confirmed, and s
   fs.writeFileSync(ticketsFile, '{broken');
   const lost = say('d', projects.wake('yes'), damaged);
   assert.deepEqual(lost, { action: 'pass' }, 'with the confirmation unreadable the reply is ordinary work, and no ticket is given');
-  assert.doesNotMatch(line(damaged, 'd'), /is pending/);
+  assert.doesNotMatch(line(damaged, 'd'), /is pending|DISABLED for this repository/);
   assert.equal(fs.readFileSync(ticketsFile, 'utf8'), '{broken', 'no automatic receipt reset');
   assert.equal(say('d', 'toolkit governance disable', damaged).action, 'pass');
-  assert.match(line(damaged, 'd'), /no is pending/);
+  assert.match(line(damaged, 'd'), /kept in this copy of the repository only|DISABLED for this repository/);
   assert.equal(fs.readFileSync(ticketsFile, 'utf8'), '{broken');
   fs.writeFileSync(ticketsFile, intact);
   const relay = '<project_claude_message session="s" thread_id="cmsg_A">\n<relay from="coordinator" session="s" current-time="2026-10-28T02:00:00Z">\n  <cited id="cmsg_B" author="user" name="Owner" at="2026-10-28T02:00:00Z" where="timeline">yes</cited>\n</relay>\n</project_claude_message>';
@@ -266,7 +266,7 @@ test('confirmations: the reply records only the answer that was confirmed, and s
     assert.deepEqual(say('k', prompt, kept), { action: 'pass' }, prompt);
   }
   assert.deepEqual(prompts({ TOOLKIT_GATE_ROLE: 'g2' }).decide({ cwd: kept, prompt: 'yes', sessionId: 'k' }), { action: 'pass' });
-  assert.doesNotMatch(line(kept, 'k'), /is pending/);
+  assert.doesNotMatch(line(kept, 'k'), /is pending|DISABLED for this repository/);
   const keptBound = boundOf(say('k', 'yes', kept).context);
   assert.equal(keptBound && keptBound.word, 'no');
   start('k', kept, 'resume');
@@ -279,7 +279,7 @@ test('confirmations: the reply records only the answer that was confirmed, and s
   const newRun = say('r', 'yes', runs);
   assert.equal(boundOf(newRun.context), null);
   assert.ok(ticketOf(newRun.context));
-  assert.doesNotMatch(line(runs, 'r'), /is pending/);
+  assert.doesNotMatch(line(runs, 'r'), /is pending|DISABLED for this repository/);
 
   // The user's reply to a confirmation delivered a second time records nothing, while the agent
   // reads the first delivery with its ticket.
@@ -290,7 +290,7 @@ test('confirmations: the reply records only the answer that was confirmed, and s
   assert.equal(again.action, 'pass');
   assert.equal(boundOf(again.context), null);
   assert.equal(ticketOf(again.context), undefined);
-  assert.doesNotMatch(line(twice, 't2'), /is pending/);
+  assert.doesNotMatch(line(twice, 't2'), /is pending|DISABLED for this repository/);
   // The same thread message cannot come back as the full answer either.
   const replayed = asked('replayed', 't3');
   const once = REAL_THREAD_WAKE('hmm').replace('cmsg_exampleReply', 'cmsg_twice1');
@@ -298,7 +298,7 @@ test('confirmations: the reply records only the answer that was confirmed, and s
   const full = say('t3', once.replace('>hmm<', '>toolkit governance disable<'), replayed);
   assert.equal(full.action, 'block');
   assert.match(full.reason, /Projects reply is repeated/);
-  assert.doesNotMatch(line(replayed, 't3'), /is pending/);
+  assert.doesNotMatch(line(replayed, 't3'), /is pending|DISABLED for this repository/);
 
   // Other sessions' tickets never push a pending confirmation out of the store.
   const crowded = confirming('crowded', 'c');
@@ -307,7 +307,7 @@ test('confirmations: the reply records only the answer that was confirmed, and s
   for (let n = 0; n < 40; n += 1) { start(`crowd-${n}`); store.issue(`crowd-${n}`, epochs.get(`crowd-${n}`), []); }
   const crowdedReply = boundOf(say('c', 'yes', crowded).context);
   assert.equal(crowdedReply && crowdedReply.word, 'no');
-  assert.doesNotMatch(line(crowded, 'c'), /is pending/);
+  assert.doesNotMatch(line(crowded, 'c'), /is pending|DISABLED for this repository/);
 
   // A leftover confirmation stops refusing scheduling once its repositories are decided elsewhere,
   // and never carries into another run. A resumed run is asked again.
@@ -342,7 +342,7 @@ test('later: nothing is recorded, this session carries on under the global rules
   assert.deepEqual(hold(ctx).decide({ cwd: repo, prompt: 'next', sessionId: 's1' }), { action: 'pass' });
   assert.equal(tools(ctx).decide({ tool_name: 'Bash', cwd: repo, session_id: 's1', tool_input: { command: 'ls' } }), null);
   assert.match(gate.sessionLine(repo, { registryOptions: ctx.options, sessionId: 's1' }), /not decided yet, so this repository counts as off\. Follow the global rules \(coding gates included\) without GitHub governance/);
-  assert.doesNotMatch(gate.sessionLine(repo, { registryOptions: ctx.options, sessionId: 's1' }), /is pending/);
+  assert.doesNotMatch(gate.sessionLine(repo, { registryOptions: ctx.options, sessionId: 's1' }), /is pending|DISABLED for this repository/);
   // Another session works at once too, and is asked once itself.
   assert.equal(tools(ctx).decide({ tool_name: 'Bash', cwd: repo, session_id: 's2', tool_input: { command: 'ls' } }), null);
   assert.ok(asksIn(hold(ctx).decide({ cwd: repo, prompt: 'go', sessionId: 's2' })));
@@ -362,11 +362,11 @@ test('after the reply: the full answer still decides, and a short reply is an or
     hold(ctx).decide({ cwd: repo, prompt: 'go', sessionId: 's1' });
     assert.ok(ticketOf(hold(ctx).decide({ cwd: repo, prompt: 'not now', sessionId: 's1' }).context));
     assert.deepEqual(hold(ctx).decide({ cwd: repo, prompt: 'yes', sessionId: 's1' }), { action: 'pass' }, 'a short reply is not taken as the answer');
-    assert.doesNotMatch(gate.sessionLine(repo, { registryOptions: ctx.options, sessionId: 's1' }), /is pending/);
+    assert.doesNotMatch(gate.sessionLine(repo, { registryOptions: ctx.options, sessionId: 's1' }), /is pending|DISABLED for this repository/);
     const decided = hold(ctx).decide({ cwd: repo, prompt: answer, sessionId: 's1' });
     assert.equal(decided.action, 'pass', answer);
-    assert.match(decided.context, /enable/.test(answer) ? /answered yes[\s\S]*guided setup/ : /is pending/);
-    assert.equal(stateOf(ctx, repo).state, 'UNDECIDED', answer);
+    assert.match(decided.context, /enable/.test(answer) ? /answered yes[\s\S]*guided setup/ : /kept in this copy of the repository only/);
+    assert.equal(stateOf(ctx, repo).state, /enable/.test(answer) ? 'UNDECIDED' : 'DISABLED', answer);
   }
   // A launcher-started session still cannot answer.
   const repo = gitRepo(ctx, 'after-reply-launcher', { remote: 'https://github.com/example-owner/after-reply-launcher.git' });
@@ -426,7 +426,7 @@ test('a session with no id is told how to decide and cannot answer; a launcher-s
   assert.equal(automated.action, 'block');
   assert.match(automated.reason, /automated session cannot answer/);
   assert.equal(registryBytes(ctx), null);
-  assert.doesNotMatch(gate.sessionLine(repo, { registryOptions: ctx.options, sessionId: 's1' }), /is pending/);
+  assert.doesNotMatch(gate.sessionLine(repo, { registryOptions: ctx.options, sessionId: 's1' }), /is pending|DISABLED for this repository/);
 });
 
 test('nested sessions: nothing is held on either host, and only the session that was shown the question can answer', (t) => {
@@ -476,7 +476,7 @@ test('nested sessions: nothing is held on either host, and only the session that
       if (/^toolkit/.test(reply)) assert.equal(bare.held, true, `${host}: the full answer without a session id is refused`);
       else assert.match(bare.context, /started before Toolkit could note it/, `${host} ${reply} without a session id`);
       assert.equal(governance.governanceState(repo, homeRegistry).state, 'UNDECIDED', `${host} ${reply}`);
-      for (const session of [`${slug}-first`, `${slug}-second`]) assert.doesNotMatch(pending(repo, session), /is pending/, `${host} ${reply}`);
+      for (const session of [`${slug}-first`, `${slug}-second`]) assert.doesNotMatch(pending(repo, session), /is pending|DISABLED for this repository/, `${host} ${reply}`);
     }
     // The user's own session, which was shown the question: its short reply goes to the agent with a
     // ticket, and its full answer is recorded.
@@ -485,7 +485,7 @@ test('nested sessions: nothing is held on either host, and only the session that
     const short = send({ cwd: own, session_id: `own-${host}`, prompt: 'yes' });
     assert.equal(short.held, false, host);
     assert.ok(ticketOf(short.context), host);
-    assert.doesNotMatch(pending(own, `own-${host}`), /is pending/);
+    assert.doesNotMatch(pending(own, `own-${host}`), /is pending|DISABLED for this repository/);
     const answered = send({ cwd: own, session_id: `own-${host}`, prompt: 'toolkit governance enable' });
     assert.equal(answered.held, false, host);
     assert.match(answered.context, /answered yes[\s\S]*guided setup/);

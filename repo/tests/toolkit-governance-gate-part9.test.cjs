@@ -50,9 +50,9 @@ test('no message is kept or handed to another session: every answer carries only
     // [label, how session A answers, what its session line then says]
     // A yes opens the governance bank and leaves no receipt, so the line still reads undecided.
     ['yes', viaTicket('yes'), /not decided yet/],
-    ['no', viaTicket('no'), /no is pending/],
+    ['no', viaTicket('no'), /kept in this copy of the repository only|DISABLED for this repository/],
     ['later', viaTicket('later'), /not decided yet/],
-    ['full answer', repo => hold(ctx).decide({ cwd: repo, prompt: 'toolkit governance disable', sessionId: 'A' }), /no is pending/],
+    ['full answer', repo => hold(ctx).decide({ cwd: repo, prompt: 'toolkit governance disable', sessionId: 'A' }), /kept in this copy of the repository only|DISABLED for this repository/],
     ['decided at the terminal', repo => {
       require('./support/governance-observations.cjs').seedMerged(repo, 'enable', { registryOptions: ctx.options });
       return { context: '', ...hold(ctx).decide({ cwd: repo, prompt: 'next', sessionId: 'A' }) };
@@ -67,7 +67,7 @@ test('no message is kept or handed to another session: every answer carries only
     assert.equal(answered.action, 'pass', label);
     assert.doesNotMatch(answered.context, /mine-A|INJECTED-B|PINEAPPLE|no-session/, label);
     assert.match(gate.sessionLine(repo, { registryOptions: ctx.options, sessionId: 'A' }), line, label);
-    assert.equal(stateOf(ctx, repo).state, label === 'decided at the terminal' ? 'ENABLED' : 'UNDECIDED', label);
+    assert.equal(stateOf(ctx, repo).state, label === 'decided at the terminal' ? 'ENABLED' : ['no', 'full answer'].includes(label) ? 'DISABLED' : 'UNDECIDED', label);
     // B's next message, and one from a host that sends no session id, carry nothing of A's.
     for (const sessionId of ['B', undefined]) {
       const next = hold(ctx).decide({ cwd: repo, prompt: 'next', sessionId });
@@ -96,7 +96,7 @@ test('nested launches: a session started by another session or a launcher works 
     assert.equal(refused.action, 'block', label);
     assert.match(refused.reason, /automated session cannot answer/, label);
     assert.equal(new gate.ToolGate({ registryOptions: ctx.options, environment }).decide({ tool_name: 'Bash', cwd: repo, session_id: 'B', tool_input: { command: 'git status' } }), null, `${label}: its tools run`);
-    for (const sessionId of ['A', 'B']) assert.doesNotMatch(pending(sessionId), /is pending/, label);
+    for (const sessionId of ['A', 'B']) assert.doesNotMatch(pending(sessionId), /is pending|DISABLED for this repository/, label);
   }
   // The session's own hook sees its own id: the user's reply still gets its ticket, and their answer counts.
   const reply = hold(ctx, { [gate.HOST_SESSION_VARIABLE]: 'A' }).decide({ cwd: repo, prompt: 'mine-A again', sessionId: 'A' });
@@ -124,7 +124,7 @@ test('nested launches: a session started by another session or a launcher works 
   const nestedAnswer = claudeHook.respond('UserPromptSubmit', { cwd: hooked, prompt: 'toolkit governance enable', session_id: 'child-session' }, { registryOptions: ctx.options, environment: inherited });
   assert.equal(nestedAnswer.decision, 'block');
   assert.match(nestedAnswer.reason, /automated session cannot answer/);
-  assert.doesNotMatch(gate.sessionLine(hooked, { registryOptions: ctx.options, sessionId: 'child-session' }), /is pending/);
+  assert.doesNotMatch(gate.sessionLine(hooked, { registryOptions: ctx.options, sessionId: 'child-session' }), /is pending|DISABLED for this repository/);
 });
 
 test('tools: a command that starts a host session in, or works in, an undecided repository runs; only the answer itself is refused', (t) => {
@@ -184,12 +184,12 @@ test('B1: the full answer counts only in the session that was asked, on GitHub r
     assert.ok(asksIn(nested), answer);
     // With no session id it is refused.
     assert.equal(hold(ctx).decide({ cwd: repo, prompt: answer, sessionId: null }).action, 'block', answer);
-    for (const sessionId of ['nested', 'user']) assert.doesNotMatch(pending(sessionId), /is pending/, `${answer} ${sessionId}`);
+    for (const sessionId of ['nested', 'user']) assert.doesNotMatch(pending(sessionId), /is pending|DISABLED for this repository/, `${answer} ${sessionId}`);
     // The session that was asked answers with it.
     const answered = hold(ctx).decide({ cwd: repo, prompt: answer, sessionId: 'user' });
     assert.equal(answered.action, 'pass', answer);
     assertAnswered(pending('user'), word, answer);
-    assert.equal(stateOf(ctx, repo).state, 'UNDECIDED', answer);
+    assert.equal(stateOf(ctx, repo).state, word === 'no' ? 'DISABLED' : 'UNDECIDED', answer);
     assert.doesNotMatch(answered.context, /^\d+\. toolkit governance/im, 'a nested session\'s answer never comes back to the user');
   }
   // End to end on both hosts: a fresh session's full answer, as the hosts deliver it, decides nothing.
@@ -208,7 +208,7 @@ test('B1: the full answer counts only in the session that was asked, on GitHub r
     { input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', cwd: repo, session_id: 'fresh-codex', prompt: 'toolkit governance disable' }), env, encoding: 'utf8' });
   assert.equal(codex.status, 0, codex.stderr);
   assert.ok(JSON.parse(codex.stdout).hookSpecificOutput.additionalContext.includes(QUESTION_LINE));
-  for (const session of ['fresh-claude', 'fresh-codex']) assert.doesNotMatch(gate.sessionLine(repo, { registryOptions: homeRegistry, sessionId: session }), /is pending/);
+  for (const session of ['fresh-claude', 'fresh-codex']) assert.doesNotMatch(gate.sessionLine(repo, { registryOptions: homeRegistry, sessionId: session }), /is pending|DISABLED for this repository/);
   assert.equal(governance.governanceState(repo, homeRegistry).state, 'UNDECIDED');
 });
 

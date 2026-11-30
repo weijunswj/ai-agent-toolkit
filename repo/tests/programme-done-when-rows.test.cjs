@@ -322,3 +322,52 @@ test('refresh governance shows the row, and the owner\'s convert done-when rows 
   assert.doesNotMatch(after.out, /Task DONE WHEN rows/, 'done once: no row');
   assert.equal(calls.length, 3, 'and no further read');
 });
+
+// Escaped bug: under a working controller the summary stopped offering the backfill, but the owner's
+// typed words still ran it, so a setup chat could rewrite pages that controller draws.
+test('under a real controller, typed convert done-when rows is not read as a change and runs no backfill', async () => {
+  const { makeGoverned, recordMerged } = require('./toolkit-governed-fixture-support.cjs');
+  const gate = require('../scripts/toolkit-governance-gate.cjs');
+  const governance = require('../scripts/toolkit-governance-state.cjs');
+  const { ToolkitGovernanceCli } = require('../scripts/toolkit-governance.cjs');
+  const { BankTickets } = require('../scripts/toolkit-governance-bank.cjs');
+  const base = tmp();
+  const home = path.join(base, 'home');
+  const repoDir = makeGoverned(path.join(base, 'held'), 'held', { home });
+  const registryPath = path.join(home, '.ai-agent-toolkit', 'user-state', 'repository-governance.v1.json');
+  const registryOptions = { registryPath, testOnly: true };
+  const text = `${JSON.stringify({ schema: 'toolkit.programme-binding.v2', repository: 'toolkit-test-fixture/held', governance: 'enabled',
+    parents: [{ issue: 1, record_prefix: 'INT-FX', writer_prefix: 'FX' }], store: { kind: 'github', repository: 'toolkit-test-fixture/store', branch: 'main', path: 'state/' },
+    required_checks: ['validate'] }, null, 2)}\n`;
+  fs.writeFileSync(path.join(repoDir, '.github', 'toolkit-programme.json'), text);
+  recordMerged(repoDir, { registryPath, text });
+  const calls = [];
+  const doneWhenBackfill = (root, { apply }) => {
+    calls.push(apply);
+    return apply ? { results: [{ issue: 72, outcome: 'DONE' }], missing: [] } : { pages: [{ issue: 72 }], missing: [] };
+  };
+  const SESSION = 'session-owner-held';
+  const run = async argv => {
+    let out = '', err = '';
+    const code = await new ToolkitGovernanceCli({
+      stdout: { write: chunk => { out += chunk; return true; } }, stderr: { write: chunk => { err += chunk; return true; } },
+      cwd: repoDir, interactive: false, registryOptions, ask: async () => '', refresh: () => ({ refreshed: true }), hookReader: () => null, queueReader: () => null,
+      permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), environment: { TOOLKIT_HOST_SESSION: SESSION }, doneWhenBackfill,
+      // programme.cjs ownerParentHolder's shape: the parent document's holder, or null with none.
+      parentHolder: () => ({ holder: 'claude-code-desktop-controller-4' }),
+    }).main(argv);
+    return { code, out, err };
+  };
+  new gate.SessionEpochs({ registryOptions }).start(SESSION, 'startup', governance.governanceState(repoDir, registryOptions).repository_id);
+  const shown = await run(['setup']);
+  assert.equal(shown.code, 0, shown.err);
+  assert.match(shown.out, /^\| Task DONE WHEN rows \|.*1 page has plain rows \(#72\), for your controller to convert \|/m);
+  const epoch = new gate.SessionEpochs({ registryOptions }).get(SESSION);
+  const reference = new BankTickets({ registryOptions }).pendingFor(SESSION, epoch)?.bank_reference;
+  const ticket = new BankTickets({ registryOptions }).issue(SESSION, epoch);
+  const answered = await run(['setup', '--answers', `${reference}: convert done-when rows`, '--ticket', ticket]);
+  assert.equal(answered.code, 0, answered.err);
+  assert.match(answered.out, /^This was not read as a change: "convert done-when rows"\..* Nothing was written\.$/m);
+  assert.doesNotMatch(answered.out, /Converted the DONE WHEN rows/);
+  assert.deepEqual(calls.filter(Boolean), [], 'the backfill never applied');
+});

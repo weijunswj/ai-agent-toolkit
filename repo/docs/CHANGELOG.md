@@ -1,5 +1,25 @@
 # Toolkit Changelog
 
+## 3.221.1
+
+### Fixed
+
+- The controller's turn-end owed check no longer asks again and again for a session the desktop app will not archive. When the app refuses an archive and quotes the input it wanted (it adds its own `session` label), the step now says to call once more with exactly that input. A finished side session refused twice leaves the side list and is listed once, as an archive refused by the app, so the controller gives the owner the chat's name and link to archive it by hand; it is never asked for again in that chat, not even by the daily stop. A gate session due to close that the app refuses is handed to the owner the same way, and its finding is acknowledged.
+
+## 3.221.0
+
+### Changed
+
+- Until someone takes over, each session start in a governed repository says one line: "No controller yet: type controller takeover in a new chat to keep this repository's programme." It shows only when this computer's last read of the parent issue, under an hour old, found setup's own placeholder holder; a parent a controller holds, an unread one or an old read says nothing. The line holds nothing.
+- A task governance setup files under the programme parent now reaches the controller at its next turn, even when setup ran in another chat: the sweep adds it to the catalogue with the new `SETUP_TASK_FILED` finding in place of `CHILD_ADDED`. It is on the stale-work net and called out at once, so the controller's turn-end owed list names the task. When the task says a setting waits on it, the finding says to put it first in the queue.
+- The governance summary no longer offers "say convert done-when rows" while a controller holds the parent: that controller's own finding asks it to convert the rows, and the summary's row says so; typed, those words are not read as a change there either. With no controller yet, the offer stays as before.
+- Saying no to the governance question, where the repository has no programme file, now keeps the no in this copy of the repository only (inside Git's own folder): nothing is written to GitHub, no pull request is opened and no file is added to the repository. Other copies and computers ask once.
+- Turning governance off (`turn off governance`, `toolkit governance off`, or the summary's turn off governance) shows one card first: Turn off or Keep on. Turn off removes Toolkit's own rulesets, then opens one pull request that deletes the programme file and every Toolkit file you have not changed; a file you changed stays and is named. No disabled programme file is written. Once it merges, this copy keeps your no, and a second card asks whether to keep the Governance App; Remove it takes the repository off the App's installation (the App stays) and deletes its variable and secret. Only where GitHub refuses, such as for the App's last repository, does it link where you finish on GitHub.
+- A turn-off pull request closed without merging, or one that failed after the rulesets came off, says protection is off and offers to put the rulesets back.
+- `remove toolkit` lists every repository your account administers that reads governed on GitHub (one read each) and asks whether to turn governance off there first; each one you choose gets the same turn-off pull request, and the removal waits until each has merged. Only your own reply to that question turns anything off: an agent's turn-off without it is refused. A turn-off that stopped after the rulesets came off is named as protection off in the next list and in the result, and running it again reuses its open pull request.
+- The rules now say that the merged programme file decides on or off, and that with none merged a no kept in a copy of the repository keeps that copy off.
+- A turn-on merge drops this copy's earlier no.
+
 ## 3.220.0
 
 ### Added
