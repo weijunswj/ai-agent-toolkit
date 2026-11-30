@@ -192,6 +192,9 @@ function createMinimalSetupRepo(root, options = {}) {
   ].join('\n'));
   writeFile(path.join(root, 'repo', 'scripts', 'toolkit-local-bridge.cjs'), [
     "'use strict';",
+    // Setup loads the bridge as a module for the Antigravity refresh lock: that is the real bridge's lock.
+    // Run as a script (audit, sync), this stays the fake below.
+    `if (require.main !== module) { const real = require(${JSON.stringify(path.join(repoRoot, 'repo', 'scripts', 'toolkit-local-bridge.cjs'))}); module.exports = { acquireLock: real.acquireLock, releaseLock: real.releaseLock }; return; }`,
     "const fs = require('node:fs');",
     "const path = require('node:path');",
     "const args = process.argv.slice(2);",
