@@ -1,11 +1,11 @@
 'use strict';
 
 // Review-round rules: G0 slices with acceptance tests, the builder's same-session self-check,
-// finding severities (High and Medium block; a one-line Low is fixed in the PR, any other joins the
-// polish child), rechecks scoped to the fix, and small fixes batched into the next slice. Limits stop
-// review looping: a blocker needs proof, rechecks after a FAIL are scope-locked, and a PR gets two G2
-// rounds; from round 2 only a proved High or a known material shipping-floor defect blocks, so other
-// open Mediums join their area's Now child.
+// finding severities (High and Medium block; every finding is fixed now, a row on its task, an accepted
+// risk or a new task: follow-ups stay on their task, INT-TK421-1428 and 1431), rechecks scoped to the fix,
+// and small fixes batched into the next slice. Limits stop review looping: a blocker needs proof,
+// rechecks after a FAIL are scope-locked, and a PR gets two G2 rounds; from round 2 only a proved High or
+// a known material shipping-floor defect blocks, so other open Mediums become rows or accepted risks.
 // The negative checks stop a later edit from quietly letting proved High findings or shipping-floor
 // defects through, or bringing back the owner card that let rounds run on.
 const assert = require('node:assert/strict');
@@ -38,14 +38,14 @@ test('High and Medium findings block; Low never blocks and is recorded', () => {
   assert.match(GATE, /High breaks an agreed criterion or the safety floor/);
   assert.match(GATE, /Medium is a plausible supported-path break/);
   assert.match(GATE, /both block/);
-  assert.match(GATE, /Low is the rest and never blocks: the builder fixes a one-line Low in the PR's files with its next round, else it joins the polish child\./);
+  assert.match(GATE, /Low is the rest and never blocks\. Each finding is fixed now, a row on its task, an accepted risk or a new task \(delivery contract, Follow-ups\)\./);
   // Lows no longer each open a follow-up record or a Lows-only child.
   assert.doesNotMatch(GATE, /joins one follow-up record per PR|Lows to one in Later/);
   assert.doesNotMatch(GATE, /Medium[^.;]*never blocks/);
   assert.doesNotMatch(GATE, /High[^.;]*never blocks/);
   assert.match(DELIVERY, /\| Current ship blocker \(High or Medium\) \|/);
-  assert.match(DELIVERY, /\| Follow-up \(Low\) \|[^\n]*A one-line Low in the PR's own files is fixed with the PR's next fix round; any other joins the polish child/);
-  assert.match(DELIVERY, /\| Later or optional \(Low\) \|/);
+  assert.match(DELIVERY, /\| Follow-up \(Low\) \|[^\n]*fixed now in the PR, a row on the same task, an accepted risk or a new task \(section 3, Follow-ups stay on their task\)/);
+  assert.match(DELIVERY, /\| Optional \(Low\) \|/);
   assert.match(DELIVERY, /review, custody, integration, publication, installation, Core release and parent completion separately/);
 });
 
@@ -56,11 +56,11 @@ test('correction rechecks review the fix, and post-PASS deltas are unchanged', (
 });
 
 test('CONTROLLER maps severities, scopes rechecks and batches small fixes', () => {
-  assert.match(CONTROLLER, /ship blocker \(High or Medium, gate rules\), follow-up \(Low or `POST_SHIP`: a one-line Low fixed in the PR, else the polish child; others on their area's open child, unless the owner accepted it\)/);
+  assert.match(CONTROLLER, /ship blocker \(High or Medium, gate rules\), follow-up \(Low or `POST_SHIP`: fixed in the PR, a row on its task, an accepted risk or a new task; delivery contract, Follow-ups\)/);
   assert.doesNotMatch(CONTROLLER, /one record per PR|in Later when it holds only Lows/);
-  // The polish child sits in Later, so no rule may make it start within 3 days.
-  assert.match(CONTROLLER, /Now children start within 3 days/);
-  assert.doesNotMatch(CONTROLLER, /starts within 3 days|child work starts within/);
+  // A follow-up row on its own task starts within 3 days; the polish child waits until it is full.
+  assert.match(CONTROLLER, /a follow-up row on its own task starts within 3 days/);
+  assert.doesNotMatch(CONTROLLER, /polish child[^.]*within 3 days|child work starts within/);
   assert.match(CONTROLLER, /fresh rechecks target fix commits/);
   assert.match(CONTROLLER, /\*\*Batch small fixes:\*\* a small fix joins the lane's next slice not yet in review/);
   assert.match(CONTROLLER, /the slice takes its highest tier/);
@@ -88,11 +88,11 @@ test('rechecks after a FAIL are scope-locked; proved High on untouched code stil
 });
 
 test('round cap: two G2 rounds, then only a proved High or a shipping-floor defect blocks', () => {
-  assert.match(GATE, /\*\*Round cap:\*\* a PR gets two G2 rounds \(`Toolkit-G2:` verdicts, deltas included\)\. From round 2 only a proved High or a known material shipping-floor defect blocks; else the verdict passes; open Mediums join their area's Now child\. Any further round rechecks only an open blocker's fix or a later RISKY delta\./);
+  assert.match(GATE, /\*\*Round cap:\*\* a PR gets two G2 rounds \(`Toolkit-G2:` verdicts, deltas included\)\. From round 2 only a proved High or a known material shipping-floor defect blocks; else the verdict passes; open Mediums become rows or accepted risks\. Any further round rechecks only an open blocker's fix or a later RISKY delta\./);
   assert.match(GATE, /after two NOT PASSED rechecks of one family a consolidated root-cause reassessment comes first/);
-  assert.match(CONTROLLER, /Count each PR's G2 rounds; from round 2 file open non-floor Mediums to their area's Now child, and with no blocker open send the PR to the train \(gate rules' round cap\)/);
+  assert.match(CONTROLLER, /Count each PR's G2 rounds; from round 2 sort open non-floor Mediums the same way, and with no blocker open send the PR to the train \(gate rules' round cap\)/);
   assert.match(SKILL, /the scope lock and the PR's round count \(gate rules' round cap\)/);
-  assert.match(DELIVERY, /From a PR's second G2 round only a proved High or a known material shipping-floor defect holds it; other open Mediums join their area's open Now child and Lows the polish child \(gate rules' round cap\)/);
+  assert.match(DELIVERY, /From a PR's second G2 round only a proved High or a known material shipping-floor defect holds it; other open Mediums and Lows are sorted as Follow-ups below says \(gate rules' round cap\)/);
   assert.match(DELIVERY, /Rechecks after a FAIL are scope-locked to the fix, and from a PR's second round only a proved High or a known material shipping-floor defect blocks \(the gate rules' round cap\)/);
   // The owner card that let rounds run on is gone everywhere the rule is stated.
   for (const [name, text] of Object.entries({ GATE, CONTROLLER, SKILL, DELIVERY })) {
@@ -107,4 +107,31 @@ test('round cap: two G2 rounds, then only a proved High or a shipping-floor defe
   assert.doesNotMatch(cap, /High[^.;:]*(follow-up|never blocks|Later|Now)/);
   assert.doesNotMatch(cap, /floor[^.;]*(follow-up|Later|Now)/);
   assert.match(GATE, /An unproven Medium becomes Low; an unproven High goes to the owner and does not block alone/);
+});
+
+// Follow-ups stay on their task (INT-TK421-1428, 1431): one home, the delivery contract, which the
+// gate rules, the controller and the governed rules point to.
+test('follow-ups stay on their task: four ways to sort, a concrete trigger for likely, at most 3 added rows', () => {
+  for (const line of [/\*\*Fix now:\*\* real, likely and small: fixed in the PR before merge, with a short recheck\./,
+    /\*\*Row:\*\* real, likely and bigger, with the same goal: a new row on the same task, taken by its next slice\. At most 3 rows are added after the plan is confirmed; a 4th goes to the owner to decide, else it is accepted\./,
+    /\*\*Accept:\*\* rare or theoretical: one line of accepted risk in the review record, with no row and no task\. An accepted risk never reopens the task\./,
+    /\*\*New task:\*\* a different area or files, its own design, a blocker outside the task, or a task already closed\./,
+    /A finding is likely only with a concrete trigger: seen in practice, or on a normal everyday path\./,
+    /The one rolling polish child \(title starts `Polish`, at most 8 rows\) takes only leftovers from closed tasks/]) assert.match(DELIVERY, line);
+  assert.match(flat(read('repo/contracts/agent-rules/toolkit-governed-rules.md')), /follow-ups stay on their task, per the delivery contract/);
+  assert.doesNotMatch(flat(read('repo/contracts/agent-rules/toolkit-governed-rules.md')), /follow-up sibling/);
+});
+
+// #1509: the old queue bands (Now and Later children) are gone from rules, docs, skills and schema;
+// the board's NOW status bands stay. The changelog keeps its history.
+test('no rule, doc, skill or schema text describes the old Now and Later bands', () => {
+  const files = ['repo/contracts/agent-rules/toolkit-governed-rules.md', 'repo/contracts/agent-rules/gate-rules.md', 'repo/contracts/agent-rules/global-rules.md',
+    'repo/CONTROLLER.md', ...fs.readdirSync(path.join(ROOT, 'repo/controller')).map(name => `repo/controller/${name}`), 'repo/docs/TOOLKIT-DELIVERY.md',
+    'skills/github-program-reconciler/SKILL.md', 'repo/contracts/claude-projects/web-controller-projects/SKILL.md',
+    'repo/contracts/claude-projects/web-controller-projects/reference/periodic-runs.md', 'repo/contracts/programme-state/parent-state-v1.schema.json'];
+  for (const rel of files) assert.doesNotMatch(flat(read(rel)), /Now, then Later|\bNow child|\bNow children|Later or optional|Later polish|Later\/optional|\bBATCH_NEXT\b(?![^.]*(?:reads|older|stored))/, rel);
+});
+
+test('the controller answers status questions from programme.cjs status, never row counts alone', () => {
+  assert.match(flat(read('repo/CONTROLLER.md')), /answer any status, progress or what's-left question from `programme\.cjs status`, never row counts alone/);
 });

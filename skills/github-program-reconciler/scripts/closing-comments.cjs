@@ -162,7 +162,7 @@ class ClosingComments {
       }
       lines.push(`Merged commit: ${sha ? sha.slice(0,7) : 'not recorded'}. Version: ${version}. Branch deleted: ${branch}.`);
       const { referencedIssues }=require('./programme-state.cjs');
-      const references=referencedIssues([{number:item.number,body:[raw.title,raw.body].filter(Boolean).join('\n')}]);
+      const references=referencedIssues([{number:item.number,body:[raw.title,raw.body].filter(Boolean).join('\n')}],{repository:this.repository});
       for (const [number] of references) {
         let state='not readable';
         try { state=this.item('issue',number).raw.state; }

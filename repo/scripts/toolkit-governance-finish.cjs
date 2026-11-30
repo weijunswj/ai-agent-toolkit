@@ -112,12 +112,14 @@ function resultLine(outcome) {
 
 // `outcome.sweep_owed` ({ run }: the first sweep was still going when the finish ended) keeps the
 // sweep's result owed to a later session (sessionLines, recordSweep).
-function record(registryOptions, repositoryId, outcome, { now = new Date() } = {}) {
+// shown is a finish the setup run itself showed (its step 5): its result line is not said again at the next
+// session start.
+function record(registryOptions, repositoryId, outcome, { now = new Date(), shown = false } = {}) {
   const owed = outcome.result === 'done' && outcome.sweep_owed ? { run: Number.isSafeInteger(outcome.sweep_owed.run) ? outcome.sweep_owed.run : null } : null;
   // The part names alone (no steps or reasons), for the governance summary's rows (toolkit-governance-summary.cjs).
   const names = list => (Array.isArray(list) ? list : []).map(item => (typeof item === 'string' ? item : item && item.name)).filter(name => typeof name === 'string' && name).map(name => name.slice(0, 120));
   return update(registryOptions, repositoryId, entry => entry && ({
-    ...entry, status: outcome.result === 'done' ? 'done' : 'pending', finished_at: now.toISOString(), line: resultLine(outcome),
+    ...entry, status: outcome.result === 'done' ? 'done' : 'pending', finished_at: now.toISOString(), line: shown ? null : resultLine(outcome),
     parts: { on: names(outcome.on), unavailable: names(outcome.unavailable), held: names(outcome.held) },
     notes: (outcome.reports || []).filter(note => typeof note === 'string' && note).map(note => note.slice(0, 600)), sweep_owed: owed, sweep_line: null,
   }));
@@ -175,6 +177,8 @@ function sessionLines(state, registryOptions = {}, deps = {}) {
     if (state?.state !== 'ENABLED' || state.programme_records_bind !== true || !state.repository_id) return [];
     const entry = entryFor(registryOptions, state.repository_id);
     if (!entry) return [];
+    // A setup run working here now runs the finish itself at its step 5: nothing is started or said meanwhile.
+    if (new (require('./toolkit-governance-journey.cjs').JourneyRecords)({ registryOptions, ...(deps.now ? { now: () => new Date(deps.now()) } : {}) }).active(state.repository_id, FINISH_GAP_MS)) return [];
     // A test clock may give a Date or its ISO text.
     const now = deps.now ? new Date(deps.now()) : new Date();
     const offline = (deps.environment || process.env).TOOLKIT_GOVERNANCE_OFFLINE === '1' || registryOptions.testOnly === true;
