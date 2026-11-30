@@ -465,7 +465,7 @@ const FINDING_CODES = Object.freeze({
   NEXT_ACTION_STALE: { source: 'reconcile', next_action: "Controller: the task's next action was set before its latest merge or close; set the next step with update --patch" },
   // Stale-work net rows read from the task pages and owner waits the pass already holds.
   OWNER_OK_CLOSE: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: the task\'s PR merged, its agent UAT PASSED, no gate is open and every DONE WHEN row is ticked, so only the owner\'s OK to close is left: put "reply ok to close" for it in your next ask to the owner and ack this finding, then close the task with its closing comment on the owner\'s OK' },
-  CHILD_NO_NEAREST: { source: 'reconcile', net: true, next_action: 'Controller: this task opened in the last 7 days with no `Nearest child:` line. Check it duplicates no open task: add the line naming the closest open task and why it does not fit, put a duplicate in your next ask to the owner to fold, or dispose with the reason it is a new area' },
+  PAGE_SHAPE: { source: 'reconcile', net: true, next_action: 'Controller: this task page lacks a fixed part (the detail names it). Write PROBLEM, FIX, IF WE SKIP, DONE WHEN rows and a `Nearest child:` line from the task\'s own words, mark what nobody wrote as `Not written yet.` and ask the owner; new tasks are filed with the file command of the reconciler' },
   POLISH_CAP: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: the polish task is full (8 rows) or over its cap (more rows, or more than one polish task open): ship it as one PR and open a fresh one, or move rows out until it is under the cap and only one polish task is open' },
   ROWS_UNTICKED: { source: 'reconcile', net: true, next_action: 'Controller: a PR on this task merged, but none of its DONE WHEN or ROWS checkbox rows is ticked: tick each row a merged PR delivered, so the done-when read counts them' },
   CLOSED_ROWS_UNTICKED: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: this task closed as completed with a DONE WHEN or ROWS checkbox row unticked: tick each row its merged PRs delivered, tick a row moved to another task with where it went (moved to #n), or reopen the task for the rest. It resolves once every row is ticked' },
@@ -504,7 +504,7 @@ function findingCodeProblems(codes) {
 // Codes a newer Toolkit removed, each with its old source. A stored parent may still hold such a
 // finding: it reads (validateAttention), never counts or lists as open (openFindings), and the
 // parent's next write drops it (dropRetiredFindings). Remove a code here once no governed store holds it.
-const RETIRED_FINDING_CODES = Object.freeze({ BATCH_NEXT: 'reconcile', QUEUED_BUT_MOVING: 'reconcile' });
+const RETIRED_FINDING_CODES = Object.freeze({ BATCH_NEXT: 'reconcile', QUEUED_BUT_MOVING: 'reconcile', CHILD_NO_NEAREST: 'reconcile' });
 function dropRetiredFindings(doc) {
   if (Array.isArray(doc?.attention) && doc.attention.some(entry => Object.hasOwn(RETIRED_FINDING_CODES, entry?.code))) {
     doc.attention = doc.attention.filter(entry => !Object.hasOwn(RETIRED_FINDING_CODES, entry?.code));
@@ -515,9 +515,22 @@ function dropRetiredFindings(doc) {
 const NET_CODES = new Set(Object.keys(FINDING_CODES).filter(code => FINDING_CODES[code].net === true || WORK_QUEUE_CODES.has(code)));
 // A net finding new for this long, or acknowledged past its due time, is called out to the controller.
 const NET_CALLOUT_HOURS = 4;
-// A task opened within this many days with no `Nearest child:` line raises CHILD_NO_NEAREST; older
+// A task opened within this many days with no `Nearest child:` line raises PAGE_SHAPE; older
 // tasks are left alone, so turning the check on does not flag every old task at once.
 const NEAREST_WINDOW_DAYS = 7;
+// The fixed page parts are checked for tasks opened on or after the day the check shipped, so turning
+// it on flags no old page; the one-time clean-up brings those into shape, and its last slice removes
+// this date (the #1540 plan, S7).
+const PAGE_SHAPE_SINCE = Date.parse('2026-12-01T00:00:00Z');
+
+// What PAGE_SHAPE names for an open task page: its missing parts when it was opened on or after
+// PAGE_SHAPE_SINCE, else only a missing `Nearest child:` line within NEAREST_WINDOW_DAYS of opening.
+function pageShapeProblems(body, created, now) {
+  if (!Number.isFinite(created)) return [];
+  const shape = require('./programme-task-shape.cjs');
+  if (created >= PAGE_SHAPE_SINCE) return shape.shapeProblems(body);
+  return now - created < NEAREST_WINDOW_DAYS * 24 * HOUR_MS && !shape.hasNearest(body) ? ['no `Nearest child:` line'] : [];
+}
 // Codes whose finding ID also carries a kind: a closing finding's pr or issue, a close-due
 // finding's assignment ID, an unowned pull request's `store`.
 const KIND_CODES = new Set(['CLOSING_COMMENT_MISSING', 'CLOSE_DUE', 'PR_UNOWNED']);
@@ -6663,7 +6676,9 @@ class Reconciler {
   //   OWNER_OK_CLOSE   an open task whose PR merged, whose only owner wait is a UAT after the agent's UAT
   //                    PASSED, with no gate open (gate_live false), no `Kept open:` mark, no open
   //                    sub-issue and a DONE WHEN with every row ticked; bound to the UAT's head;
-  //   CHILD_NO_NEAREST an open task opened in the last NEAREST_WINDOW_DAYS with no `Nearest child:` line;
+  //   PAGE_SHAPE       an open task page that lacks a fixed part (programme-task-shape.cjs), for tasks
+//                    opened on or after PAGE_SHAPE_SINCE, or one opened in the last NEAREST_WINDOW_DAYS
+//                    with no `Nearest child:` line;
   //   POLISH_CAP       an open task titled `Polish...` with POLISH_CAP rows or more, or any open one while
   //                    two or more are open;
   //   ROWS_UNTICKED    an open task with a merged PR and DONE WHEN or ROWS checkbox rows, none ticked;
@@ -6699,9 +6714,8 @@ class Reconciler {
         findings.push({ code: 'OWNER_OK_CLOSE', issue: outcome.issue, head, detail: `${wait.pr ? `PR #${wait.pr} merged, ` : ''}agent UAT PASSED${head ? ` at ${shortSha(head)}` : ''}, no gate open and every DONE WHEN row ticked: only the owner's OK to close is left` });
       }
       const created = Date.parse(issue.created_at || '');
-      if (Number.isFinite(created) && now - created < NEAREST_WINDOW_DAYS * 24 * HOUR_MS && !/Nearest child:/.test(body)) {
-        findings.push({ code: 'CHILD_NO_NEAREST', issue: outcome.issue, detail: `opened ${new Date(created).toISOString().slice(0, 16)}Z with no \`Nearest child:\` line` });
-      }
+      const shape = pageShapeProblems(body, created, now);
+      if (shape.length) findings.push({ code: 'PAGE_SHAPE', issue: outcome.issue, detail: `opened ${new Date(created).toISOString().slice(0, 16)}Z: ${shape.join('; ')}` });
       if (polish.some(row => row.outcome.issue === outcome.issue)) {
         const { rows: count, under } = rows.polishRows(body);
         const state = count > rows.POLISH_CAP ? 'over cap' : count === rows.POLISH_CAP ? 'full' : null;

@@ -209,6 +209,12 @@ class FakeGitHub {
     }
     if (!(match = /^repos\/([^/]+\/[^/]+)\/(.+)$/.exec(path)) || match[1].toLowerCase() !== this.repository.toLowerCase()) return ok(404, { message: 'Not Found' });
     const rest = match[2];
+    // A new issue takes the next number after every issue and pull request.
+    if (rest === 'issues' && method === 'POST') {
+      const number = Math.max(0, ...this.issues.keys(), ...this.prs.keys()) + 1;
+      const issue = this.addIssue(number, { title: body.title, body: body.body, createdAt: new Date(this.clock).toISOString() });
+      return ok(201, { ...this.issueJson(issue), html_url: `https://github.com/${this.repository}/issues/${number}` });
+    }
     if (rest === 'issues' && method === 'GET') {
       const page = Number(params.get('page') || 1);
       const since = params.get('since');

@@ -430,7 +430,7 @@ test('--remove takes every Toolkit line out, keeps the owner\'s own, and deletes
   pc.out.length = 0;
   assert.equal(await cli.main(['--remove'], pc.deps), 0, pc.err.join(''));
   assert.match(pc.out.join(''), /^Toolkit permissions: take Toolkit's lines out\n/);
-  assert.match(pc.out.join(''), /\n {2}remove {2}programme\.cjs \(19 commands\)\n/, 'a script\'s many lines show as one row');
+  assert.match(pc.out.join(''), /\n {2}remove {2}programme\.cjs \(20 commands\)\n/, 'a script\'s many lines show as one row');
   assert.match(pc.out.join(''), /Codex rules {2}.*toolkit\.rules\n {2}delete {2}Toolkit's own rules file/);
   const after = JSON.parse(fs.readFileSync(pc.settings, 'utf8')).permissions;
   assert.deepEqual(after.allow, [own], 'only the owner\'s own line is left, the stale Toolkit line went too');

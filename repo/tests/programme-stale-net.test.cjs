@@ -2,7 +2,7 @@
 
 // The stale-work net (one lifecycle for every check of work left undone): its row properties (net,
 // ack cap, no dispose), the 4-hour callout, the stale-check rows the sweep now raises as findings
-// (OWNER_OK_CLOSE, CHILD_NO_NEAREST, POLISH_CAP, ROWS_UNTICKED, CLOSED_ROWS_UNTICKED), and the two
+// (OWNER_OK_CLOSE, PAGE_SHAPE, POLISH_CAP, ROWS_UNTICKED, CLOSED_ROWS_UNTICKED), and the two
 // noise trims (the 5 per cent page-budget margin, a completed close with its closing story). Rows follow the #1225 G0 plan's
 // matrices 5.3 (callout) and 5.4 (stale rows).
 
@@ -69,7 +69,7 @@ const ownerOkDoc = ({ agent = 'PASSED', gate = null } = {}) => doc => Object.ass
 });
 
 test('N-1: row properties: the net, the default 72-hour ack cap, and no dispose for POLISH_CAP and OWNER_OK_CLOSE', () => {
-  for (const code of ['OWNER_OK_CLOSE', 'CHILD_NO_NEAREST', 'POLISH_CAP', 'ROWS_UNTICKED', 'READY_TO_CLOSE', 'CLOSED_PARENT_OPEN_CHILD', 'TASK_IDLE', 'TASK_MERGED_OPEN']) {
+  for (const code of ['OWNER_OK_CLOSE', 'PAGE_SHAPE', 'POLISH_CAP', 'ROWS_UNTICKED', 'READY_TO_CLOSE', 'CLOSED_PARENT_OPEN_CHILD', 'TASK_IDLE', 'TASK_MERGED_OPEN']) {
     assert.ok(state.NET_CODES.has(code), `${code} is in the net`);
   }
   for (const code of state.WORK_QUEUE_CODES) assert.ok(state.NET_CODES.has(code), `work-queue code ${code} is in the net`);
@@ -77,7 +77,7 @@ test('N-1: row properties: the net, the default 72-hour ack cap, and no dispose 
   const now = '2026-11-23T10:00:00.000Z';
   const entry = (code, issue) => ({ id: state.findingId('reconcile', code, issue, code === 'OWNER_OK_CLOSE' ? HEAD : null), source: 'reconcile', code, issue,
     head: code === 'OWNER_OK_CLOSE' ? HEAD : null, state: 'new', first_seen: now, changed_at: now });
-  const doc = { attention: [entry('POLISH_CAP', 5), entry('OWNER_OK_CLOSE', 6), entry('CHILD_NO_NEAREST', 7), entry('READY_TO_CLOSE', 8)], private: {} };
+  const doc = { attention: [entry('POLISH_CAP', 5), entry('OWNER_OK_CLOSE', 6), entry('PAGE_SHAPE', 7), entry('READY_TO_CLOSE', 8)], private: {} };
   for (const id of [doc.attention[0].id, doc.attention[1].id]) {
     assert.throws(() => state.answerFinding(doc, { id, state: 'disposed', reason: 'not needed', now }), error => {
       assert.equal(error.code, 'FINDING_NO_DISPOSE');
@@ -101,7 +101,7 @@ test('N-9: netCallout: new under 4 h no, new at 4 h yes, acknowledged ahead no, 
   const mk = (code, issue, fields) => ({ id: state.findingId('reconcile', code, issue, null), source: 'reconcile', code, issue, head: null, first_seen: at(now - 50 * HOUR), ...fields });
   const findings = [
     mk('POLISH_CAP', 1, { state: 'new', changed_at: at(now - 4 * HOUR + 60000) }),            // H2: 3 h 59 m
-    mk('CHILD_NO_NEAREST', 2, { state: 'new', changed_at: at(now - 4 * HOUR) }),              // H3: 4 h
+    mk('PAGE_SHAPE', 2, { state: 'new', changed_at: at(now - 4 * HOUR) }),              // H3: 4 h
     mk('ROWS_UNTICKED', 3, { state: 'acknowledged', changed_at: at(now - 10 * HOUR), due: at(now + HOUR) }),  // H4
     mk('READY_TO_CLOSE', 4, { state: 'acknowledged', changed_at: at(now - 30 * HOUR), due: at(now - 2 * HOUR) }), // H5
     mk('READY_TO_CLOSE', 5, { state: 'new', changed_at: at(now - 60000), due: at(now - HOUR) }),  // past due, stored new again by a pass
@@ -110,7 +110,7 @@ test('N-9: netCallout: new under 4 h no, new at 4 h yes, acknowledged ahead no, 
   ];
   const callout = state.netCallout(findings, at(now));
   assert.deepEqual(callout.entries.map(entry => [entry.ref, entry.code, entry.state, entry.hours]),
-    [['#2', 'CHILD_NO_NEAREST', 'new', 4], ['#4', 'READY_TO_CLOSE', 'overdue', 2], ['#5', 'READY_TO_CLOSE', 'overdue', 1]], 'oldest first');
+    [['#2', 'PAGE_SHAPE', 'new', 4], ['#4', 'READY_TO_CLOSE', 'overdue', 2], ['#5', 'READY_TO_CLOSE', 'overdue', 1]], 'oldest first');
   assert.equal(callout.count, 3);
   // H8: seven over 4 h: three oldest named, the count says the rest.
   const seven = [1, 2, 3, 4, 5, 6, 7].map(n => mk('TASK_IDLE', n, { state: 'new', changed_at: at(now - (4 + n) * HOUR) }));
@@ -124,7 +124,7 @@ test('N-10: attention prints the "Unanswered over 4 h" block and --json adds cal
   const fx = fixture([1, 2, 3, 4, 5].map(issue => ({ issue, createdAt: null })));
   const parent = fx.parent();
   const old = new Date(fx.github.clock - 6 * HOUR).toISOString();
-  const attention = [1, 2, 3, 4, 5].map(issue => ({ id: state.findingId('reconcile', 'CHILD_NO_NEAREST', issue, null), source: 'reconcile', code: 'CHILD_NO_NEAREST', issue, head: null, state: 'new', first_seen: old, changed_at: old }));
+  const attention = [1, 2, 3, 4, 5].map(issue => ({ id: state.findingId('reconcile', 'PAGE_SHAPE', issue, null), source: 'reconcile', code: 'PAGE_SHAPE', issue, head: null, state: 'new', first_seen: old, changed_at: old }));
   fx.store.mutate('parent', 421, { writer: controller, change: doc => ({ ...doc, attention }) });
   assert.ok(parent);
   const json = fx.run(['attention'], { writer: false });
@@ -133,7 +133,7 @@ test('N-10: attention prints the "Unanswered over 4 h" block and --json adds cal
   assert.deepEqual(json.result.callout.entries.map(entry => entry.ref).sort(), ['#1', '#2', '#3', '#4', '#5'], 'same age: all five, tie broken by id');
   const text = fx.run(['attention'], { json: false, writer: false });
   assert.equal(text.error, null, text.error?.message);
-  assert.match(text.result, /\nUnanswered over 4 h \(5\): answer each this turn\n- [0-9a-f]{12} CHILD_NO_NEAREST #[1-5]: new for 6 h\n/);
+  assert.match(text.result, /\nUnanswered over 4 h \(5\): answer each this turn\n- [0-9a-f]{12} PAGE_SHAPE #[1-5]: new for 6 h\n/);
 });
 
 test('N-2, N-3: OWNER_OK_CLOSE only for a merged task whose agent UAT passed with no gate open and every row ticked', () => {
@@ -159,7 +159,7 @@ test('N-2, N-3: OWNER_OK_CLOSE only for a merged task whose agent UAT passed wit
   assert.equal(fx.open('OWNER_OK_CLOSE', 10), null, 'resolved once the task is closed');
 });
 
-test('N-4: CHILD_NO_NEAREST only for a task opened in the last 7 days with no Nearest child: line', () => {
+test('N-4: PAGE_SHAPE for a task opened before the shape check shipped: only one opened in the last 7 days with no Nearest child: line', () => {
   const fx0 = new FakeGitHub({ repository: 'acme/app' });
   const day = 24 * HOUR;
   const recent = new Date(fx0.clock - 2 * day).toISOString();
@@ -170,12 +170,12 @@ test('N-4: CHILD_NO_NEAREST only for a task opened in the last 7 days with no Ne
     { issue: 33, createdAt: recent, state: 'closed' },
   ]);
   fx.pass();
-  assert.ok(fx.open('CHILD_NO_NEAREST', 30), 'R4 raises');
-  for (const n of [31, 32, 33]) assert.equal(fx.open('CHILD_NO_NEAREST', n), null, `#${n} raises none`);
+  assert.ok(fx.open('PAGE_SHAPE', 30), 'R4 raises');
+  for (const n of [31, 32, 33]) assert.equal(fx.open('PAGE_SHAPE', n), null, `#${n} raises none`);
   // A dispose with the reason holds; adding the line resolves it.
   fx.github.issues.get(30).body = 'Nearest child: #31, a different area.\n'; fx.github.tick();
   fx.pass();
-  assert.equal(fx.open('CHILD_NO_NEAREST', 30), null, 'resolved once the line is added');
+  assert.equal(fx.open('PAGE_SHAPE', 30), null, 'resolved once the line is added');
 });
 
 test('N-6: POLISH_CAP: full at 8 rows, over cap above 8 or with two polish tasks open; dispose refused', () => {
@@ -272,7 +272,7 @@ test('N-11: validateAttention accepts the new codes and still refuses kind on ot
   const now = '2026-11-23T10:00:00.000Z';
   const parent = state.newParent({ repository: 'acme/app', parentIssue: 421, outcomes: [{ issue: 5, class: 'COMMITTED', parent: 421, order: 1 }] });
   const entry = (code, extra = {}) => ({ id: state.findingId('reconcile', code, 5, extra.head || null, extra.kind || null), source: 'reconcile', code, issue: 5, head: null, state: 'new', first_seen: now, changed_at: now, ...extra });
-  for (const code of ['CHILD_NO_NEAREST', 'POLISH_CAP', 'ROWS_UNTICKED', 'CLOSED_ROWS_UNTICKED']) assert.doesNotThrow(() => state.assertValid('parent', { ...parent, attention: [entry(code)] }), code);
+  for (const code of ['PAGE_SHAPE', 'POLISH_CAP', 'ROWS_UNTICKED', 'CLOSED_ROWS_UNTICKED']) assert.doesNotThrow(() => state.assertValid('parent', { ...parent, attention: [entry(code)] }), code);
   assert.doesNotThrow(() => state.assertValid('parent', { ...parent, attention: [entry('OWNER_OK_CLOSE', { head: HEAD })] }), 'OWNER_OK_CLOSE is head-bound');
   assert.throws(() => state.assertValid('parent', { ...parent, attention: [entry('POLISH_CAP', { kind: 'issue' })] }), /kind belongs to a closing finding/);
 });

@@ -46,11 +46,19 @@
       "file": "repo/CONTROLLER.md",
       "rule": "**Task intake:**",
       "rule_sha": "c06f8716fb4a",
-      "instruction_only": {
-        "basis": "planned",
-        "why": "Vetting feedback and choosing to extend, reopen or create a child stay a judgement; the Nearest child line on a new child is code-checkable.",
-        "planned": "#1225 N1: a CHILD_NO_NEAREST finding checks the Nearest child line."
-      }
+      "covers": "The programme sweep raises PAGE_SHAPE for an open task page that lacks a fixed part or a Nearest child line, and programme.cjs file refuses to file a task without them or under a title an open issue already has. Vetting feedback and choosing to extend, reopen or create a child stay judgement.",
+      "enforced_by": [
+        {
+          "kind": "reconciler",
+          "path": "skills/github-program-reconciler/scripts/programme-task-shape.cjs",
+          "test": "repo/tests/programme-task-shape.test.cjs"
+        },
+        {
+          "kind": "reconciler",
+          "path": "skills/github-program-reconciler/scripts/programme-state.cjs",
+          "test": "repo/tests/programme-stale-net.test.cjs"
+        }
+      ]
     },
     {
       "file": "repo/CONTROLLER.md",
