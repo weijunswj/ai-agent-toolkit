@@ -297,7 +297,8 @@ test('backup pruning always keeps the newest backup, so a refresh that writes no
   const older = '2026-09-01T08-00-00-000Z';
   const newest = '2026-10-02T10-15-30-500Z';
   // Shaped like a backup name but no real date: it is never taken for the newest, and never deleted.
-  const noDate = '2026-13-45T99-99-99-999Z';
+  // It sorts first, so a prune that read it as a date would delete the real newest.
+  const noDate = '0000-99-99T00-00-00-000Z';
   for (const name of [older, newest, noDate]) {
     fs.mkdirSync(path.join(f.backupRoot, name));
     fs.writeFileSync(path.join(f.backupRoot, name, FILE.G0), `backup ${name}`);
