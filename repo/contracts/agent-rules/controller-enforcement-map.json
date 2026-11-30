@@ -244,7 +244,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Roles and routes](controller/roles-and-routes.md)",
-      "rule_sha": "692bb47f0dab",
+      "rule_sha": "f795344d627b",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -551,7 +551,7 @@
     {
       "file": "repo/controller/roles-and-routes.md",
       "rule": "Subagents are helpers, never gates",
-      "rule_sha": "9089aa1b6f83",
+      "rule_sha": "a343ddaca0c8",
       "covers": "The helper guard checks a helper launch against its pinned route and refuses one that would launch another agent, when a host hook calls it; the depth setting keeps spawn depth at one. Reading run logs is instruction-only.",
       "enforced_by": [
         {
@@ -579,13 +579,18 @@
     {
       "file": "repo/controller/roles-and-routes.md",
       "rule": "G2 begins after builder readiness",
-      "rule_sha": "a1d84758d40d",
-      "covers": "Stack selection resolves the full reviewer set from the same selection. When G2 starts, fresh contexts and independence are instruction-only.",
+      "rule_sha": "6cc2ad627d74",
+      "covers": "Stack selection resolves the full reviewer set from the same selection. The sweep's free-lane count (MERGE_WAIT_IDLE) counts a G1 builder and its G2 reviewer on one task as one lane and every other live gate session as its own. Starting the parked reviewer with its builder, and fresh contexts and independence when G2 starts, are instruction-only.",
       "enforced_by": [
         {
           "kind": "script",
           "path": "repo/scripts/toolkit-stack-selection.cjs",
           "test": "repo/tests/toolkit-stack-selection.test.cjs"
+        },
+        {
+          "kind": "script",
+          "path": "skills/github-program-reconciler/scripts/programme-state.cjs",
+          "test": "repo/tests/programme-merge-wait-idle.test.cjs"
         }
       ]
     },
