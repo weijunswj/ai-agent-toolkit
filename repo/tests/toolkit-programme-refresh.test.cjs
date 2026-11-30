@@ -87,7 +87,7 @@ test('refresh automatically backfills a completed task and the next sweep makes 
   fx.store.mutate('parent', 421, { writer: controller, change: doc => { doc.outcomes[0].class = 'COMPLETED'; return doc; } });
   fx.github.issues.get(423).state = 'closed';
   fx.github.issues.get(423).state_reason = 'completed';
-  fx.github.addPr(800, { head: 'a'.repeat(40), merged: true, body: 'Implements the task' });
+  fx.github.addPr(800, { head: 'a'.repeat(40), merged: true, body: 'Implements the task.\n\nRefs #423' });
   fx.github.issuePrLinks.set(423, { timeline: [800] });
   const first = fx.run(['refresh']);
   assert.equal(first.error, null);

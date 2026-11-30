@@ -268,11 +268,11 @@ test('A2-3: reopen restores the previous lifecycle once and the second refresh w
   assert.equal(f.parent().attention.filter(e => e.code === 'CHILD_REOPENED').length,1);
 });
 
-test('A2-4: PR history includes closing refs, text refs and timeline; unrelated bots are excluded', () => {
+test('A2-4: PR history includes closing refs, text refs and timeline PRs that claim the task; unrelated bots are excluded', () => {
   const f = fixture();
   pr(f,20,{merged:true,mergedAt:'2026-11-06T00:00:00Z',body:'Refs #2'});
   pr(f,21,{merged:true,mergedAt:'2026-11-07T00:00:00Z'});
-  pr(f,22,{state:'CLOSED'}); pr(f,24,{merged:true});
+  pr(f,22,{state:'CLOSED',body:'Refs #2'}); pr(f,24,{merged:true});
   pr(f,25); pr(f,26,{body:'Refs #1'}); pr(f,27); pr(f,28);
   f.github.prs.get(24).author='dependabot[bot]'; f.github.prs.get(27).author='github-actions[bot]'; f.github.prs.get(28).author='app/github-actions';
   f.github.issuePrLinks.set(2,{closing:[21],timeline:[22]});
@@ -715,7 +715,8 @@ const OTHER_HEAD = 'd'.repeat(40);
 const agentRecord = (agentState, head = UAT_HEAD) => ({state:agentState,at_head:head,evidence:'evidence/uat-2-agent/REPORT.md'});
 const AGENT_MATRIX = [
   // [row, uat, agent_uat, gate, lifecycle, waiting, CURRENT tail, owner waits, PR row]
-  ['1 settled', {state:'NOT_REQUIRED',at_head:null}, agentRecord('FAILED'), null, 'ACTIVE', '-', '', [], '#22 OPEN'],
+  // An open PR with nothing owed and no live gate waits on nothing recorded: NOW · BLOCKED, off CURRENT.
+  ['1 settled', {state:'NOT_REQUIRED',at_head:null}, agentRecord('FAILED'), null, 'ACTIVE', 'Unrecorded: no gate', null, [], '#22 OPEN'],
   ['2 owed, no agent result', null, null, null, 'ACTIVE', 'Agent: UAT on PR #22', ' · agent UAT on PR #22', [], '#22 OPEN · Agent UAT owed'],
   ['3 owed, agent PASSED', null, agentRecord('PASSED'), null, 'ACTIVE', 'Owner: UAT on PR #22', ' · waiting on you: your UAT on PR #22', [2], '#22 OPEN · Owner UAT owed'],
   ['4 owed, OWNER_ONLY', null, agentRecord('OWNER_ONLY'), null, 'ACTIVE', 'Owner: UAT on PR #22', ' · waiting on you: your UAT on PR #22', [2], '#22 OPEN · Owner UAT owed'],
@@ -733,7 +734,7 @@ for (const [row, uat, agent, gate, lifecycle, waiting, tail, waits, prRow] of AG
   f.run();
   const seen=owedOn(f);
   assert.equal(seen.waiting,waiting,'the Waiting on cell');
-  assert.equal(seen.current,`- #2 Issue 2 · PR #22${tail}`,'CURRENT agrees with the cell');
+  assert.equal(seen.current,tail === null ? undefined : `- #2 Issue 2 · PR #22${tail}`,'CURRENT agrees with the cell');
   assert.deepEqual(seen.prRows,[prRow],'the PR GRAPH says whose UAT is owed');
   assert.deepEqual(state.ownerWaits(f.parent(),new Map([[2,f.child(2)]])).map(entry=>entry.issue),waits,'attention lists an owner wait only for the owner\'s step');
   assert.deepEqual(state.validateChild(f.child(2)),[]);
@@ -786,24 +787,24 @@ test('owner waits carry gate_live for a non-final gate on the task, blocked or n
   }
 });
 
-test('agent UAT first: a listed blocker still queues a merged task and shows in place of the agent step',()=>{
+test('agent UAT first: a listed blocker makes a merged task NOW · BLOCKED and shows in place of the agent step',()=>{
   const f=fixture(); pr(f,22,merged('2026-11-07T00:00:00Z','Refs #2',{head:UAT_HEAD}));
   owing(f, doc=>({pr:{...doc.pr,number:22},uat:{state:'PENDING',at_head:UAT_HEAD},blockers:['Laptop offline']}));
   f.run();
-  assert.deepEqual([statusOf(f),owedOn(f).waiting],['QUEUED','Blocked: Laptop offline']);
-  assert.equal(owedOn(f).current,undefined,'a queued task, blocked or not, leaves CURRENT');
+  assert.deepEqual([statusOf(f),owedOn(f).waiting],['NOW · BLOCKED','Blocked: Laptop offline']);
+  assert.equal(owedOn(f).current,undefined,'a NOW · BLOCKED task leaves CURRENT');
 });
 
 test('agent UAT first: NOW · AGENT UAT rows sort after work in progress and before NOW · CLOSE CHECK rows',()=>{
   const f=fixture([2,3,4]);
   pr(f,22,merged('2026-11-07T00:00:00Z','Refs #2',{head:UAT_HEAD})); pr(f,33,{head:NEW,body:'Refs #3'}); pr(f,44,merged('2026-11-07T00:00:00Z','Refs #4',{head:OTHER_HEAD}));
   owing(f, doc=>({pr:{...doc.pr,number:22},uat:{state:'PENDING',at_head:UAT_HEAD}}));
-  f.store.mutate('child',3,{writer:holder,parentDoc:f.parent(),change:doc=>({...doc,pr:{...doc.pr,number:33}})});
+  f.store.mutate('child',3,{writer:holder,parentDoc:f.parent(),change:doc=>({...state.assignGate(doc,{assignment:'g1-3-a',role:'G1'}),pr:{...doc.pr,number:33}})});
   f.store.mutate('child',4,{writer:holder,parentDoc:f.parent(),change:doc=>({...doc,pr:{...doc.pr,number:44}})});
   f.run();
   const rows=f.github.issues.get(1).body.split('\n').filter(line=>/^\|[^|]*\|#\d+\|/.test(line)).map(line=>line.split('|').slice(2,4).join(' '));
   assert.deepEqual(rows,['#3 NOW · IN PROGRESS','#2 NOW · AGENT UAT','#4 NOW · CLOSE CHECK']);
-  assert.match(f.github.issues.get(1).body,/Order: NOW · IN PROGRESS, NOW · AGENT UAT, NOW · CLOSE CHECK, then QUEUED in work order/);
+  assert.match(f.github.issues.get(1).body,/Order: NOW · IN PROGRESS, NOW · AGENT UAT, NOW · CLOSE CHECK, NOW · BLOCKED, then QUEUED \(tasks not started\) in work order/);
 });
 
 const OWNER_PASS = {uat:{state:'PASSED',at_head:UAT_HEAD}};
@@ -993,7 +994,7 @@ const crossRefs = (count, prs) => [...Array.from({ length: count - prs.length },
 
 test('a task with more than 100 cross-references reads them all: its PRs past the first page are in its history and the pass completes', () => {
   const f = fixture([2, 3]); f.run();
-  pr(f, 30, { body: '' }); pr(f, 31, { body: '' });
+  pr(f, 30, { body: 'Refs #2' }); pr(f, 31, { body: 'Refs #2' });
   f.github.issuePrLinks.set(2, { timeline: crossRefs(113, [30, 31]) });
   const pass = f.pass(); const plan = pass.plan();
   assert.equal(plan.observed.prGraph.discovery.get(2).complete, true);
@@ -1244,7 +1245,7 @@ test('DONE WHEN progress: 3 of 5 ticked reads Progress: 3/5, none ticked 0/5, no
   // ROWS rows, rows in a fence and rows under another heading are not DONE WHEN rows.
   f.github.issues.get(4).body='Goal.\n\n## ROWS\n\n- [x] Polish row\n\n## DONE WHEN\n\n```\n- [x] Example only\n```\n\n## Notes\n\n- [ ] Not a criterion\n';
   f.run();
-  assert.deepEqual([2,3,4].map(n=>waitingOf(f,n)),['Progress: 3/5','Progress: 0/5','-']);
+  assert.deepEqual([2,3,4].map(n=>waitingOf(f,n)),['Progress: 3/5, Unrecorded: no gate','Progress: 0/5, Unrecorded: no gate','Unrecorded: no gate']);
   // The count is kept in state, and only a well-formed one is accepted.
   assert.deepEqual([2,3,4].map(n=>f.child(n).private.done_when),[{ticked:3,total:5},{ticked:0,total:5},undefined]);
   for (const bad of [{ticked:6,total:5},{ticked:0,total:0},{ticked:1},{ticked:1,total:2,extra:1},{ticked:-1,total:2}]) {
@@ -1252,7 +1253,7 @@ test('DONE WHEN progress: 3 of 5 ticked reads Progress: 3/5, none ticked 0/5, no
   }
   // Ticking a row shows on the next pass.
   f.github.issues.get(3).body=doneWhen(1,5); f.run();
-  assert.equal(waitingOf(f,3),'Progress: 1/5');
+  assert.equal(waitingOf(f,3),'Progress: 1/5, Unrecorded: no gate');
 });
 
 test('DONE WHEN progress leads the rest of the Waiting on cell, which is unchanged',()=>{
@@ -1279,7 +1280,7 @@ test('DONE WHEN progress: a single-issue pass keeps the count the graph shows fo
   f.github.issues.get(2).body=doneWhen(2,4);
   f.github.issues.get(3).body=doneWhen(3,3);
   f.pass().run({apply:true,issue:2});
-  assert.deepEqual([waitingOf(f,2),waitingOf(f,3)],['Progress: 2/4','Progress: 2/3']);
+  assert.deepEqual([waitingOf(f,2),waitingOf(f,3)],['Progress: 2/4, Unrecorded: no gate','Progress: 2/3, Unrecorded: no gate']);
   f.run();
-  assert.equal(waitingOf(f,3),'Progress: 3/3');
+  assert.equal(waitingOf(f,3),'Progress: 3/3, Unrecorded: no gate');
 });
