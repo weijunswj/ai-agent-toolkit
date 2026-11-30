@@ -219,6 +219,8 @@ function landing(overrides = {}) {
     '': { default_branch: 'main' },
     [`compare/${MAIN_TIP}...main?per_page=1`]: { status: 'identical' },
     [`compare/${REVIEWED}...${MAIN_TIP}`]: { status: 'diverged', files: MAIN_FILES },
+    // The merge against its first parent, the reviewed head: main's changes, in GitHub's own hunks.
+    [`compare/${REVIEWED}...${MERGE_COMMIT}`]: { status: 'ahead', files: [{ ...MAIN_FILES[0], patch: '@@ -40,3 +40,3 @@\n x\n-const limit = 1;\n+const limit = 2;\n y' }, MAIN_FILES[1]] },
     [`compare/${MAIN_TIP}...${REVIEWED}`]: { status: 'diverged', files: PR_FILES },
     [`compare/${MAIN_TIP}...${MERGE_COMMIT}`]: { status: 'ahead', files: MERGED_FILES },
     [`commits/${BUMP}`]: { sha: BUMP, files: BUMP_FILES },
@@ -267,10 +269,12 @@ test('1.9f the carry reader: a clean main merge and a version-only bump carry th
 // the merge against main.
 test('1.9g a main merge whose two sides meet in a file is a hand resolution: never carried, whatever lines it keeps', () => {
   const file = patch => [{ filename: 'src/owner.js', status: 'modified', patch }];
-  const shape = (branch, main, merged) => landing({
+  // `merged` is the merge against main; against the branch it gives main's changes unless `againstBranch` says.
+  const shape = (branch, main, merged, againstBranch = main) => landing({
     [`compare/${MAIN_TIP}...${REVIEWED}`]: { status: 'diverged', files: branch },
     [`compare/${REVIEWED}...${MAIN_TIP}`]: { status: 'diverged', files: main },
     [`compare/${MAIN_TIP}...${MERGE_COMMIT}`]: { status: 'ahead', files: merged },
+    [`compare/${REVIEWED}...${MERGE_COMMIT}`]: { status: 'ahead', files: againstBranch },
   }).carries(REVIEWED, BUMP);
   // Keep both: the branch and main each insert a line at the same place; the merge keeps both.
   assert.equal(shape(file('@@ -1,2 +1,3 @@\n a\n+const merge = true;\n b'), file('@@ -1,2 +1,3 @@\n a\n+const audit = true;\n b'),
@@ -293,4 +297,28 @@ test('1.9g a main merge whose two sides meet in a file is a hand resolution: nev
   assert.equal(shape(PR_FILES, [{ filename: 'src/owner.js', status: 'modified' }], MERGED_FILES), 'unknown', 'a patch left out');
   // A merge that changes more than the branch did is not clean, whatever main's side says.
   assert.equal(shape(PR_FILES, [{ filename: 'src/owner.js', status: 'modified' }], file('@@ -8,3 +8,3 @@\n c\n-const merge = false;\n+const merge = maybe;\n d')), false, 'a merge edited beyond git');
+});
+
+// G2 delta L9: a merge git made with no conflict, then edited by hand only to move the reviewed lines,
+// adds the same lines against main, so the merge is also read against its first parent, where the move
+// shows beside main's changes.
+test('1.9h a clean merge edited after to move the reviewed guard is not carried; the same merge as git made it is', () => {
+  const file = (name, patch) => ({ filename: name, status: 'modified', patch });
+  const branch = [file('src/owner.js', '@@ -3,3 +3,4 @@\n function run() {\n+  if (!allowed) return deny();\n   doThing();\n }')];
+  const main = [file('src/owner.js', '@@ -40,3 +40,3 @@\n x\n-const limit = 1;\n+const limit = 2;\n y')];
+  const routes = (merged, againstBranch) => landing({
+    [`compare/${MAIN_TIP}...${REVIEWED}`]: { status: 'diverged', files: branch },
+    [`compare/${REVIEWED}...${MAIN_TIP}`]: { status: 'diverged', files: main },
+    [`compare/${MAIN_TIP}...${MERGE_COMMIT}`]: { status: 'ahead', files: merged },
+    [`compare/${REVIEWED}...${MERGE_COMMIT}`]: { status: 'ahead', files: againstBranch },
+  }).carries(REVIEWED, BUMP);
+  // As git made it: against main the guard before doThing(); against the branch main's change only.
+  assert.equal(routes(branch, main), true, 'the clean merge carries');
+  // Edited after: the guard moved after doThing(). Against main the same line is added, now lower down;
+  // against the branch the move shows as the guard removed and added again.
+  const moved = [file('src/owner.js', '@@ -3,3 +3,4 @@\n function run() {\n   doThing();\n+  if (!allowed) return deny();\n }')];
+  const movedAgainstBranch = [file('src/owner.js', '@@ -3,4 +3,4 @@\n function run() {\n-  if (!allowed) return deny();\n   doThing();\n+  if (!allowed) return deny();\n }\n@@ -41,3 +41,3 @@\n x\n-const limit = 1;\n+const limit = 2;\n y')];
+  assert.equal(routes(moved, movedAgainstBranch), false, 'the reordered merge is not carried');
+  // A first-parent diff GitHub leaves out cannot be checked.
+  assert.equal(routes(branch, [{ filename: 'src/owner.js', status: 'modified' }]), 'unknown', 'a patch left out');
 });

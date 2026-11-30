@@ -126,11 +126,15 @@ const blocksMeet = (a, b) => a.some(x => b.some(y => x.start <= y.end && y.start
 //   and the default branch), no block of changed lines on one side overlaps or touches a block on the
 //   other (changedBlocks), and neither side added, removed or renamed it. A conflict resolved by hand,
 //   even one that keeps the branch's lines as they were, is not clean;
-// - against its second parent the merge changes exactly the lines the branch changed against the merge
-//   base, so nothing was edited in the merge beyond what git made.
-// Gives true or false, or 'unknown' when a read fails or GitHub cuts a list short or leaves a patch out;
-// mergeHeld counts 'unknown' as held, since a reminder the controller checks beats a merge the owner
-// never hears of. GitHub reads only, a few per held merge, and each pair is read once per reader.
+// - the merge changes, against each parent, the lines the other side changed since the merge base: against
+//   its second parent the branch's lines, and against its first parent main's lines. Each is compared per
+//   file as the added and the removed lines, without their positions, so an edit after the merge that adds,
+//   drops or changes a line fails, and so does one that only moves the branch's lines (they then show
+//   against the first parent). Two edits that move lines yet leave both comparisons alike are not caught.
+// Gives true or false, or 'unknown' when a read fails or GitHub cuts a list short or leaves a patch out.
+// mergeHeld counts 'unknown' as held, since a reminder the controller checks beats a merge the owner never
+// hears of; a reader that would act on a carried verdict must read 'unknown' as not carried. GitHub reads
+// only, a few per held merge, and each pair is read once per reader.
 const MAX_CARRY_COMMITS = 20;
 const MAX_COMPARE_FILES = 300;
 function carryReader({ transport, repository }) {
@@ -178,12 +182,18 @@ function carryReader({ transport, repository }) {
     if (!['ahead', 'identical'].includes(get(`repos/${repository}/compare/${second}...${encodeURIComponent(defaultBranch)}?per_page=1`).status)) return false;
     // compare A...B is B against the merge base of A and B, so these two share one base.
     const branchFiles = get(`repos/${repository}/compare/${second}...${first}`).files;
-    const conflict = conflicts(branchFiles, get(`repos/${repository}/compare/${first}...${second}`).files);
+    const mainFiles = get(`repos/${repository}/compare/${first}...${second}`).files;
+    const conflict = conflicts(branchFiles, mainFiles);
     if (conflict === true) return false;
-    const before = changedLines(branchFiles);
-    const after = changedLines(get(`repos/${repository}/compare/${second}...${merge}`).files);
-    if (!before || !after) return 'unknown';
-    if (!sameChanges(before, after)) return false;
+    // The merge against each parent: the other side's changes, and nothing else.
+    const branchLines = changedLines(branchFiles);
+    const againstMain = changedLines(get(`repos/${repository}/compare/${second}...${merge}`).files);
+    if (!branchLines || !againstMain) return 'unknown';
+    if (!sameChanges(branchLines, againstMain)) return false;
+    const mainLines = changedLines(mainFiles);
+    const againstBranch = changedLines(get(`repos/${repository}/compare/${first}...${merge}`).files);
+    if (!mainLines || !againstBranch) return 'unknown';
+    if (!sameChanges(mainLines, againstBranch)) return false;
     return conflict === false ? true : 'unknown';
   };
   const carried = (from, to) => {

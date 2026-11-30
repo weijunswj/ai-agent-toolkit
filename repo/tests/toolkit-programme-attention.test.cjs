@@ -1228,6 +1228,7 @@ test('1.11 owner steps: attention and a controller write carry a passed review a
     [`compare/${MAIN_TIP}...${REVIEWED}`, { status: 'diverged', files: change('@@ -1,3 +1,3 @@\n a\n-const merge = false;\n+const merge = true;\n b') }],
     [`compare/${REVIEWED}...${MAIN_TIP}`, { status: 'diverged', files: change('@@ -40,3 +40,3 @@\n x\n-const limit = 1;\n+const limit = 2;\n y') }],
     [`compare/${MAIN_TIP}...${MERGE}`, { status: 'ahead', files: change('@@ -1,3 +1,3 @@\n a\n-const merge = false;\n+const merge = true;\n b') }],
+    [`compare/${REVIEWED}...${MERGE}`, { status: 'ahead', files: change('@@ -40,3 +40,3 @@\n x\n-const limit = 1;\n+const limit = 2;\n y') }],
     [`commits/${BUMP}`, { sha: BUMP, files: bump }],
   ]);
   const carryReads = [];
