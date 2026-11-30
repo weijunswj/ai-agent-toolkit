@@ -268,7 +268,7 @@ class GovernanceMaintenance {
     let tasks;
     try { tasks = this.#weaknessTasks ? this.#weaknessTasks.file(row.slug, parent, findings) : null; } catch { tasks = null; }
     const why = this.#weaknessTasks ? 'the GitHub request failed' : 'this run does not write to GitHub';
-    return findings.map(finding => ({ note: finding.detail, task: tasks?.find(entry => entry.finding.detail === finding.detail) || { state: 'not-filed', parent, why } }));
+    return findings.map(finding => ({ note: finding.detail, ...(finding.waits ? { waits: finding.waits } : {}), task: tasks?.find(entry => entry.finding.detail === finding.detail) || { state: 'not-filed', parent, why } }));
   }
 
   // What this run wrote, each once, in plain words: { changed } (written and read back: the rulesets

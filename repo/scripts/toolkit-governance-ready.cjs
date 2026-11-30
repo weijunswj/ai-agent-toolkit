@@ -7,8 +7,9 @@
 // session start says "nothing waits on it".
 //
 // Only parts that are gone hold: the Governance App (its variable or its secret missing), the evidence
-// store (missing, not private or read-only for this computer's sign-in) and Toolkit permissions never
-// set up on this computer for this app. Later drift (a new Toolkit permission line, a setting changed
+// store (missing, not private or read-only for this computer's sign-in), Toolkit permissions never
+// set up on this computer for this app, and the parent issue with no programme state yet (as the
+// governance summary or setup last read it; setup's step 7 writes it, and init-parent is never held by it). Later drift (a new Toolkit permission line, a setting changed
 // on GitHub) keeps its own nag and holds nothing. A part that could not be read is unknown and never
 // holds. GitHub Free plan limits (branch rules on a private repository) are complete, not missing.
 //
@@ -25,7 +26,7 @@
 // app's permission files), so every check is instant and works offline. Any failure reads as unknown.
 
 const HOLD_FROM = '3.199.0';
-const PARTS = Object.freeze(['app', 'store', 'permissions']);
+const PARTS = Object.freeze(['app', 'store', 'permissions', 'parent']);
 
 // What each action does while not ready: 'refuse', 'queue' or nothing (null). The cloud sweep runs
 // programme writes because it has no computer parts and runs only with the App and the store.
@@ -85,6 +86,13 @@ function storePart(saved, store) {
   return { state: 'missing', name: 'Evidence store', detail: `${store} ${why}`, step: parts.STORE_STEP[saved.state] };
 }
 
+// The parent's programme state as last read here: { state: 'present' | 'missing' } (toolkit-governance-parts.cjs).
+function parentPart(saved) {
+  if (!saved || (saved.state !== 'present' && saved.state !== 'missing')) return { state: 'unknown' };
+  if (saved.state === 'present') return { state: 'complete' };
+  return { state: 'missing', name: 'Parent issue', detail: 'has no programme state yet', step: 'say `toolkit governance` to finish setup, which writes it' };
+}
+
 // Never set up on this computer: no Toolkit line of this app's is there, new or old. Some missing
 // beside lines that are there is drift (its own nag), not a hold.
 function permissionsPart(found) {
@@ -112,6 +120,7 @@ function readiness(state, registryOptions = {}, deps = {}) {
     app: read('app', () => appPart(saved && saved.app, slug)),
     store: read('store', () => storePart(saved && saved.store, store)),
     // A cloud session has no computer of its own, so this computer's permissions are not its part.
+    parent: read('parent', () => parentPart(saved && saved.parent)),
     permissions: read('permissions', () => (require('./toolkit-governance-binding.cjs').cloudSession(environment) ? { state: 'complete' }
       : permissionsPart((deps.permissions || ((root, host) => require('./toolkit-permissions.cjs').permissionsState(root, host ? { host } : {})))(state.root, deps.host || null)))),
   };
@@ -123,6 +132,13 @@ function readiness(state, registryOptions = {}, deps = {}) {
   }
   result.ready = !applies || result.missing.length === 0;
   return result;
+}
+
+// The result with one part left out, as if it were complete (init-parent writes the parent part's state).
+function without(result, part) {
+  if (!result || !Array.isArray(result.missing)) return result;
+  const missing = result.missing.filter(item => item.part !== part);
+  return { ...result, missing, unknown: (result.unknown || []).filter(item => item !== part), ready: !result.applies || missing.length === 0 };
 }
 
 // The state of the closure matrix (PLAN 4.2): U undecided or not bound, D disabled, N not ready, K
@@ -164,4 +180,4 @@ function readinessAt(root, registryOptions = {}, deps = {}) {
   } catch { return { state: null, result: { applies: false, ready: true, missing: [], unknown: PARTS.slice(), parts: {} } }; }
 }
 
-module.exports = Object.freeze({ HELD, HOLD_FROM, HOLDS, PARTS, heldLine, holdApplies, holdFor, matrixState, partLines, readiness, readinessAt });
+module.exports = Object.freeze({ HELD, HOLD_FROM, HOLDS, PARTS, heldLine, holdApplies, holdFor, matrixState, partLines, readiness, readinessAt, without });

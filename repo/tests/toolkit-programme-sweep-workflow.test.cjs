@@ -757,21 +757,21 @@ test('first sweep: a pass held only for missing parent state names init-parent a
   const first = runAction('run', { env: minted, refresh: () => pass([missing]) });
   assert.equal(first.code, 0, 'still a green held pass');
   assert.deepEqual(first.tags, [{ title: action().HELD_TITLE, code: 'PARENT_STATE_MISSING' }], 'title and code unchanged');
-  assert.deepEqual(first.warnings, ['Programme Sweep held: No programme state yet; setup on first sweep only. The controller creates it for #7 with programme.cjs init-parent --apply --controller; the next run retries.']);
+  assert.deepEqual(first.warnings, ['Programme Sweep held: No programme state yet; setup on first sweep only. Setup writes it for #7: run toolkit governance in the repository to finish setup; the next run retries.']);
   // Any other hold beside it keeps the general text, so no hold is hidden behind the setup step.
   const mixed = runAction('run', { env: minted, refresh: () => pass([missing, { code: 'PASS_STOPPED', target: '#7', detail: 'x' }]) });
   assert.deepEqual(mixed.warnings, ['Programme Sweep held: this pass held and the next run retries; three held runs in a row turn the hourly gate red.']);
   // A target that is not a plain issue number is never echoed.
   const odd = runAction('run', { env: minted, refresh: () => pass([{ ...missing, target: '#7 ::error::x' }]) });
-  assert.match(odd.warnings[0], /creates it for the parent issue with programme\.cjs init-parent/);
+  assert.match(odd.warnings[0], /Setup writes it for the parent issue: run toolkit governance in the repository to finish setup/);
 });
 
-test('first sweep: a held streak that is all PARENT_STATE_MISSING names init-parent, not the programme page', async () => {
+test('first sweep: a held streak that is all PARENT_STATE_MISSING names the setup step, not the programme page', async () => {
   const { gate } = gateScript();
   const held = code => note('Programme Sweep held', `(${code}) Programme Sweep held: x`);
   const missing = held('PARENT_STATE_MISSING');
   const red = await gate({ env: gateEnv, fetchImpl: streakGitHub([missing, missing, missing, []]).fetchImpl, now: T, log: () => {} });
-  assert.match(red.alert, /^Programme Sweep held 3 runs in a row \(PARENT_STATE_MISSING\) since [^ ]+\. No programme state yet; setup on first sweep only\. Controller: create it with programme\.cjs init-parent --apply --controller; the first clean sweep clears this\.$/);
+  assert.match(red.alert, /^Programme Sweep held 3 runs in a row \(PARENT_STATE_MISSING\) since [^ ]+\. No programme state yet; setup on first sweep only\. Owner: run toolkit governance in the repository to finish setup; the first clean sweep clears this\.$/);
   assert.doesNotMatch(red.alert, /programme page/);
   // A mixed-code streak keeps today's line.
   const mixed = await gate({ env: gateEnv, fetchImpl: streakGitHub([missing, held('PASS_STOPPED'), missing, []]).fetchImpl, now: T, log: () => {} });

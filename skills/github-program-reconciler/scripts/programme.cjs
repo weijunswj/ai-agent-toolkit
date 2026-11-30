@@ -379,7 +379,9 @@ function requireGitHubGovernance(repoRoot, online = null, { args = null, readine
       let held = null;
       try {
         const ready = require('../../../repo/scripts/toolkit-governance-ready.cjs');
-        const result = readiness ? readiness(current) : ready.readiness(current);
+        const found = readiness ? readiness(current) : ready.readiness(current);
+        // init-parent writes the parent state the parent part waits for, so that part never holds it.
+        const result = args.command === 'init-parent' ? ready.without(found, 'parent') : found;
         if (ready.holdFor('programme-write', result) === 'refuse') held = ready.heldLine(result, `programme ${args.command}`);
       } catch { held = null; }
       if (held) throw new ProgrammeError('GOVERNANCE_NOT_READY', held, { governance: current.state });
@@ -658,17 +660,17 @@ function ownerDoneWhenBackfill(root, { apply = false } = {}, deps = {}) {
   return runDoneWhenBackfill(openContext({ command: 'done-when-rows', 'repo-root': root, ...(apply ? { apply: true } : {}) }, deps), { apply });
 }
 
-// The parent document's holder, for the governance summary's Controller row: the holding session's
-// name, or null when there is no parent document yet. Read only.
+// The parent document, for governance setup and the summary's Controller row: { holder } with the
+// holding session's name (null when unheld), or null when there is no parent document yet. Read only.
 function ownerParentHolder(root, deps = {}) {
   const context = openContext({ command: 'show', parent: true, 'repo-root': root }, deps);
   const { doc } = context.store.read('parent', context.binding.parent_issue);
-  return doc?.fence?.holder_session || null;
+  return doc ? { holder: doc.fence?.holder_session || null } : null;
 }
 
 function readParent(context) {
   const { doc } = context.store.read('parent', context.binding.parent_issue);
-  if (!doc) throw new ProgrammeError('PARENT_STATE_MISSING', `No parent state document for #${context.binding.parent_issue} yet. The appointed controller creates and holds it with init-parent --apply --controller; other sessions report this to the controller.`);
+  if (!doc) throw new ProgrammeError('PARENT_STATE_MISSING', `No parent state document for #${context.binding.parent_issue} yet: run toolkit governance in the repository to finish setup, which writes it once for the first controller takeover.`);
   return doc;
 }
 
@@ -711,14 +713,18 @@ function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
   const net = state.openFindings(parentDoc.attention).filter(entry => state.NET_CODES.has(entry.code)).reverse().slice(0, attentionCache.NET_LIMIT)
     .map(entry => ({ id: entry.id, code: entry.code, issue: entry.issue ?? null, kind: state.KIND_CODES.has(entry.code) ? entry.kind ?? null : null, state: entry.state, changed_at: entry.changed_at, due: entry.due ?? null }));
   const owner = !docs || context.lease?.host === 'cloud' ? {}
-    : docs.map ? { ownerSteps: ownerStepsReader.ownerSteps({ parent: parentDoc, docs: docs.map, versionAt: versionAt(context, deps) }) }
+    : docs.map ? { ownerSteps: ownerStepsReader.ownerSteps({ parent: parentDoc, docs: docs.map, ...stepReaders(context, deps) }) }
       : { ownerSteps: null, ownerStepsUnknown: docs.unknown || 'CHILDREN_UNREADABLE' };
   attentionCache.writeCache(context.repository, { complete, net, ...owner }, deps);
 }
 
-// The Toolkit version each owed UAT needs, read at its head; heads the cache already read are not read again.
-function versionAt(context, deps) {
-  return ownerStepsReader.versionReader({ transport: context.transport, repository: context.repository, previous: attentionCache.readCache(context.repository, deps)?.owner_steps });
+// The GitHub readers owner steps use: the Toolkit version each owed UAT needs, read at its head (heads the
+// cache already read are not read again), and whether a passed review carries to a held merge's PR head.
+function stepReaders(context, deps) {
+  return {
+    versionAt: ownerStepsReader.versionReader({ transport: context.transport, repository: context.repository, previous: attentionCache.readCache(context.repository, deps)?.owner_steps }),
+    carries: ownerStepsReader.carryReader({ transport: context.transport, repository: context.repository }),
+  };
 }
 
 // After an accepted controller write on one task, that task's owner steps in the cache, from the
@@ -726,7 +732,7 @@ function versionAt(context, deps) {
 // at once. A cache with no readable list is left for the next `attention` or refresh.
 function cacheOwnerStep(context, parentDoc, issue, result, deps = {}) {
   if (deps.rehearsal || (deps.originUrl && !deps.attentionDir) || !result?.doc || !attentionCache.readCache(context.repository, deps)?.owner_steps) return;
-  const steps = ownerStepsReader.ownerSteps({ parent: parentDoc, docs: new Map([[issue, result.doc]]), versionAt: versionAt(context, deps) });
+  const steps = ownerStepsReader.ownerSteps({ parent: parentDoc, docs: new Map([[issue, result.doc]]), ...stepReaders(context, deps) });
   attentionCache.patchOwnerSteps(context.repository, issue, steps, deps);
 }
 
@@ -1346,14 +1352,12 @@ const commands = {
   // draws the rows under DONE WHEN and takes that list off the page while it is unchanged. --dry-run
   // checks everything, writes nothing and shows the rows it would write. Row text is screened for
   // personal data and attribution lines as `file` screens a task, since the table is on the public page.
-  // Until the sweep ticks rows from GitHub facts, a real write is refused (ROWS_NOT_YET): set rows would
-  // read 0 of n done and could put a started task back to QUEUED.
   rows(args, context, deps = {}) {
-    const spec = readJsonFile(args.file, 'rows');
+    const spec = args.rowsValue !== undefined ? args.rowsValue : readJsonFile(args.file, 'rows');
     if (!spec || typeof spec !== 'object' || Array.isArray(spec) || Object.keys(spec).some(key => !['items', 'plan'].includes(key))) throw usage('The rows file holds { "items": [...], "plan": { "url": ..., "tier": ... } } (plan is optional).');
     if (!/^[1-9][0-9]{0,19}$/.test(String(args.record))) throw usage('--record takes the id of the record comment on the task that sets the rows.');
     const parentDoc = readParent(context);
-    if (!args['dry-run']) requireParentHolder(context, parentDoc);
+    const writer = args['dry-run'] ? null : requireParentHolder(context, parentDoc);
     outcomeFor(parentDoc, args.issue);
     const { doc } = context.store.read('child', args.issue);
     if (!doc) throw new ProgrammeError('STATE_MISSING', `#${args.issue} has no state document yet. Nothing was written.`);
@@ -1374,12 +1378,16 @@ const commands = {
     const record = entries.find(entry => entry.id === String(args.record));
     if (!record?.record) throw new ProgrammeError('ROWS_REFUSED', `Comment ${args.record} is not a record comment on #${args.issue} (a record ID with the prefix ${context.binding.record_prefix}, from an account that can write here). Nothing was written.`);
     const previous = doc.private?.rows || null;
+    const page = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }).issue(args.issue);
+    if (!page || typeof page.body !== 'string') throw new ProgrammeError('GH_FAILED', `#${args.issue} could not be read; nothing was written.`);
+    // A frozen page is never written while its issue is closed; reopen the task first.
+    if (page.state === 'closed' && (require('./programme-freeze.cjs').markOf(page.body) || doc.private?.frozen)) {
+      throw new ProgrammeError('ROWS_REFUSED', `#${args.issue} is closed and its page is frozen: reopen the task before setting its rows. Nothing was written.`);
+    }
     // The list the first set replaces, read from the page as it is now.
     let taken = previous ? previous.taken : null;
     let replaces = [];
     if (!previous) {
-      const page = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }).issue(args.issue);
-      if (!page || typeof page.body !== 'string') throw new ProgrammeError('GH_FAILED', `#${args.issue} could not be read; nothing was written.`);
       const done = require('./programme-page-layout.cjs').splitPage(page.body).specs.get('DONE WHEN');
       const list = require('./programme-rows.cjs').doneWhenList(done ? done.text : '');
       taken = list.digest;
@@ -1390,10 +1398,19 @@ const commands = {
     const personal = (Array.isArray(spec.items) ? spec.items : []).flatMap(item => detectPrText(typeof item?.text === 'string' ? item.text : '', true)
       .map(finding => `row ${item.id}: text holds personal data or an attribution line (${finding.rule})`));
     if (personal.length) throw new ProgrammeError('ROWS_REFUSED', `The rows were not set: ${[...new Set(personal)].join('; ')}. Nothing was written.`);
-    const summary = { rows: Array.isArray(spec.items) ? spec.items.length : 0, replaces };
-    state.setRows(doc, rows);
-    if (args['dry-run']) return { mode: 'dry-run', issue: args.issue, ...summary, would_write: rows, next_action: 'Controller: set the rows once the sweep ticks them from GitHub facts' };
-    throw new ProgrammeError('ROWS_NOT_YET', `The rows of #${args.issue} were not set: until the sweep ticks rows from GitHub facts, set rows would read 0 of ${summary.rows} done. Check them with --dry-run; nothing was written.`);
+    // Ticked lines of the list the rows replace: rows tick only from facts, so each reads not done until a
+    // merged claiming PR or a record line (`Rows #<task>: <ids>`) settles its row. The task stays started.
+    const unticks = replaces.filter(text => /^ {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+\[[xX]\]/.test(text));
+    const summary = { rows: Array.isArray(spec.items) ? spec.items.length : 0, replaces, unticks };
+    if (args['dry-run']) {
+      state.setRows(doc, rows);
+      return { mode: 'dry-run', issue: args.issue, ...summary, would_write: rows,
+        next_action: unticks.length ? `Controller: ${unticks.length} ticked line(s) will read not done once the rows are set: post a record line Rows #${args.issue}: <ids> for the rows they settle, then run this again with --controller --session <id>`
+          : 'Controller: run this again with --controller --session <id> to set the rows' };
+    }
+    const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: current => state.setRows(current, rows) });
+    return { ...writeResult('child', args.issue, result, writer), ...summary,
+      next_action: 'Controller: run refresh; the page then shows the rows under DONE WHEN, ticked from GitHub facts, and the list they replace leaves it while it is unchanged' };
   },
 
   interrupt(args, context, deps = {}) {
