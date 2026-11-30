@@ -93,6 +93,8 @@ function keyOf(finding) {
   return crypto.createHash('sha256').update(`${finding.kind}\n${finding.check || ''}\n${finding.file || ''}`).digest('hex').slice(0, 12);
 }
 const markOf = key => `<!-- toolkit-weakness:${key} -->`;
+// A setting that waits for this fix (only default-branch protection today), for the programme sweep to read.
+const waitsMarkOf = setting => `<!-- toolkit-weakness-waits:${String(setting).toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '').slice(0, 60)} -->`;
 
 // The task for one weakness; `details` are every line found for its key (one check's weakness can be
 // said more than once, such as two missing Dependabot ecosystems).
@@ -108,6 +110,7 @@ function taskFor(finding, details = [finding.detail]) {
     `**Found:** ${[...new Set(details)].map(detail => plain(detail, 600)).join('; ').slice(0, 2000)}.`,
     `**Why it matters:** ${words.why}`,
     `**The fix:** ${words.fix}`,
+    ...(finding.waits ? [`**Waits on it:** ${plain(finding.waits, 60)} is not turned on until this fix lands, so this task goes first in the queue.`] : []),
     '',
     '## DONE WHEN',
     '',
@@ -118,6 +121,7 @@ function taskFor(finding, details = [finding.detail]) {
     'Nearest child: none checked; Toolkit files one task per CI weakness it finds.',
     '',
     markOf(keyOf(finding)),
+    ...(finding.waits ? [waitsMarkOf(finding.waits)] : []),
     '',
   ].join('\n');
   return { title: title.slice(0, 240), body };
