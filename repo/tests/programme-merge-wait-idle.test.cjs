@@ -128,7 +128,7 @@ test('S2b.8 the controller rules say a pending owner merge holds no lane and dep
   const fs = require('node:fs');
   const path = require('node:path');
   const read = rel => fs.readFileSync(path.join(__dirname, '..', '..', rel), 'utf8');
-  assert.match(read('repo/controller/principles.md'), /^- \*\*Finish fast:\*\* no lane or train idles, not for owner merges\.$/m);
+  assert.match(read('repo/controller/principles.md'), /^- \*\*Finish fast:\*\* lanes never idle; merge trains never wait\.$/m);
   assert.match(read('repo/controller/roles-and-routes.md'), /A pending owner merge holds no lane; dependants stack on its branch, then retarget\./);
   // Row 12 (INT-TK421-1452): the reviewer starts parked with its builder, and the two are one lane.
   assert.match(read('repo/controller/roles-and-routes.md'), /G2 begins after builder readiness; owner UAT follows the merge \(gate rules\)\. G1 starts its G2 parked; the pair is one lane\./);
