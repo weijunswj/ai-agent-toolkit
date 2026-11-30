@@ -441,6 +441,19 @@ class FakeGitHub {
   }
 
   graphqlRoute(body) {
+    // The status read: each task's title, body and newest comments (the count the query asks for).
+    if (body.query.includes('taskStatusPages')) {
+      const repository = {};
+      const last = Number(/comments\(last:(\d+)\)/.exec(body.query)?.[1] || 100);
+      for (const [, alias, number] of body.query.matchAll(/(t\d+): issue\(number:(\d+)\)/g)) {
+        const issue = this.issues.get(Number(number));
+        const comments = this.commentsOf(Number(number));
+        repository[alias] = issue ? { title: issue.title, body: issue.body, comments: { pageInfo: { hasPreviousPage: comments.length > last },
+          nodes: comments.slice(-last).map(comment => ({ databaseId: comment.id, body: comment.body, createdAt: comment.created_at,
+            url: `https://github.com/${this.repository}/issues/${number}#issuecomment-${comment.id}`, author: { login: comment.user.login, __typename: comment.user.type === 'Bot' ? 'Bot' : 'User' } })) } } : null;
+      }
+      return ok(200, { data: { repository } });
+    }
     if (body.query.includes('stateSnapshot')) {
       const split = body.variables.directory.indexOf(':');
       const files = this.snapshots.get(body.variables.directory.slice(0, split));

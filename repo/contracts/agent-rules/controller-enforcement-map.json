@@ -78,13 +78,18 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "**Work queue:**",
-      "rule_sha": "0f5fd4d91aab",
-      "covers": "The reconciler raises TASK_IDLE and TASK_MERGED_OPEN for tasks in flight that nothing is moving, refuses to acknowledge them and lists them first, and keeps the QUEUED band in work order (priority, size S, all other work, marked last, dependencies held). Each task's priority and size are the controller's judgement.",
+      "rule_sha": "d7a412e98228",
+      "covers": "The reconciler keeps QUEUED for tasks never started, in work order with blocked rows after ready ones (priority, size S, all other work, marked last, dependencies held); shows a started task with no live gate session as NOW · BLOCKED; raises TASK_IDLE and TASK_MERGED_OPEN for started tasks nothing is moving; refuses to acknowledge them and lists them first. Each task's priority and size, and its next step, are the controller's judgement.",
       "enforced_by": [
         {
           "kind": "reconciler",
           "path": "skills/github-program-reconciler/scripts/programme-state.cjs",
           "test": "repo/tests/programme-task-layout.test.cjs"
+        },
+        {
+          "kind": "reconciler",
+          "path": "skills/github-program-reconciler/scripts/programme-state.cjs",
+          "test": "repo/tests/programme-board-bands.test.cjs"
         }
       ]
     },
@@ -109,10 +114,10 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "**Verify before claiming:**",
-      "rule_sha": "743c76bb293d",
+      "rule_sha": "d53214167cbe",
       "instruction_only": {
         "basis": "judgement",
-        "why": "Whether a close, done, supersede or status claim matches its sources is a judgement over issue text, comments and code; no script can read that meaning."
+        "why": "Whether a close, done, supersede or status claim matches its sources is a judgement over issue text, comments and code. programme.cjs status puts a task's rows, wait, owner record and latest comment in one read, but no script can tell whether an answer used it or reads it right."
       }
     },
     {
@@ -257,7 +262,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Gates](controller/gates.md)",
-      "rule_sha": "58ceccd4ccd5",
+      "rule_sha": "d0371b523fe5",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -270,7 +275,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Evidence, progress and finish](controller/evidence-and-finish.md)",
-      "rule_sha": "a741dd4ba26f",
+      "rule_sha": "0546ffcad416",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -283,7 +288,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Design principles](controller/principles.md)",
-      "rule_sha": "68e45ba069d1",
+      "rule_sha": "96f3fdf9f5a1",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -296,7 +301,7 @@
     {
       "file": "repo/controller/principles.md",
       "rule": "**Binding:**",
-      "rule_sha": "cbdbe429c1ea",
+      "rule_sha": "b659e21df2f8",
       "instruction_only": {
         "basis": "judgement",
         "why": "Ranking the principles above skills and briefs is a reading order; no check can tell when a brief relaxes one."
@@ -305,7 +310,7 @@
     {
       "file": "repo/controller/principles.md",
       "rule": "**Development base:**",
-      "rule_sha": "69990c1afb3e",
+      "rule_sha": "48d42054eeb4",
       "instruction_only": {
         "basis": "judgement",
         "why": "A pointer to the global Development Principles, which the controller applies by judgement in plans, reviews and merges."
@@ -314,7 +319,7 @@
     {
       "file": "repo/controller/principles.md",
       "rule": "**Governance owns its part:**",
-      "rule_sha": "32296c780e7e",
+      "rule_sha": "b6446a9e3879",
       "instruction_only": {
         "basis": "judgement",
         "why": "A pointer that keeps governance-owned principles out of this page; the governance checks enforce those themselves."
@@ -323,7 +328,7 @@
     {
       "file": "repo/controller/principles.md",
       "rule": "**Owner-only acts:**",
-      "rule_sha": "adef1cd2386d",
+      "rule_sha": "1f17ebe4c158",
       "covers": "The merge hold and the auto-merge check stop merges without the owner's OK or a passing check. Branch deletes and permission edits sit in the global rules and are instruction-only.",
       "enforced_by": [
         {
@@ -354,8 +359,8 @@
     {
       "file": "repo/controller/principles.md",
       "rule": "**Polish child:**",
-      "rule_sha": "1c4a06ffbf7d",
-      "covers": "The programme sweep raises POLISH_CAP for a polish child at 8 rows, above 8 rows or with two open. Filing a Low as a row, and fixing a one-line Low in the PR, stay judgement.",
+      "rule_sha": "26e87845bf87",
+      "covers": "The programme sweep raises POLISH_CAP for a polish child at 8 rows, above 8 rows or with two open. Which leftovers of closed tasks go there, and sorting a finding as fixed now, a row, an accepted risk or a new task, stay judgement.",
       "enforced_by": [
         {
           "kind": "reconciler",
@@ -385,7 +390,7 @@
     {
       "file": "repo/controller/principles.md",
       "rule": "**Controller is the brain:**",
-      "rule_sha": "b5be688c3985",
+      "rule_sha": "dddec3e8bbb1",
       "instruction_only": {
         "basis": "judgement",
         "why": "How the controller gets a capability it lacks is a per-harness judgement."
@@ -394,7 +399,7 @@
     {
       "file": "repo/controller/principles.md",
       "rule": "**Local base:**",
-      "rule_sha": "42abcec63104",
+      "rule_sha": "d31e504ff0aa",
       "instruction_only": {
         "basis": "judgement",
         "why": "Spotting a clash between a harness skill and the local rules is a reading judgement."
@@ -422,11 +427,20 @@
     {
       "file": "repo/controller/principles.md",
       "rule": "**Plain owner posts:**",
-      "rule_sha": "dc8cb8d228ad",
-      "instruction_only": {
-        "basis": "judgement",
-        "why": "What the owner needs to read, and the wording of each post, is a judgement. For a Toolkit refresh pull request, `toolkit-cloud-workflows.cjs --land-refresh` prints the bold line that ends the post (toolkit-copies-carry.test.cjs)."
-      }
+      "rule_sha": "ed6086961413",
+      "covers": "In Claude Code the turn-end owed check stops the controller's turn once for each new step waiting on the owner that can run (a decision, an OK to close, a test whose needed Toolkit version is installed), read from the owner steps programme.cjs keeps in the attention cache, and then shows the owner one line per step at every turn end of a chat they started until the controller's record clears it. What else the owner reads, the wording of each post, naming steps where that line cannot show and filing and acting on a decision stay judgement; for a Toolkit refresh pull request, `toolkit-cloud-workflows.cjs --land-refresh` prints the bold line that ends the post (toolkit-copies-carry.test.cjs).",
+      "enforced_by": [
+        {
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-owed-check-hook.cjs",
+          "test": "repo/tests/toolkit-owed-check-hook.test.cjs"
+        },
+        {
+          "kind": "reconciler",
+          "path": "skills/github-program-reconciler/scripts/programme-owner-steps.cjs",
+          "test": "repo/tests/programme-owner-steps.test.cjs"
+        }
+      ]
     },
     {
       "file": "repo/controller/principles.md",
@@ -637,7 +651,7 @@
     {
       "file": "repo/controller/gates.md",
       "rule": "G2 tests scope, execution, security and evidence",
-      "rule_sha": "1f07044bcbc2",
+      "rule_sha": "8f0406f56629",
       "instruction_only": {
         "basis": "planned",
         "why": "Rating findings stays the reviewer's judgement; counting review rounds per pull request is code-decidable.",
@@ -724,7 +738,7 @@
     {
       "file": "repo/controller/evidence-and-finish.md",
       "rule": "**Merge trains:**",
-      "rule_sha": "988f735fa734",
+      "rule_sha": "fb7fd8e61fff",
       "covers": "The merge-train script refuses a train that holds anything but member merges at their reviewed heads, clean main catch-up merges and one reproducible bump, and its land check refuses a moved main, a moved member head, a RISKY member with no owner OK, or a member whose live UAT line is missing, invalid or stricter than the manifest's. Its eject command takes a boarded member off a pushed train with recorded reverts only, which verify accepts exactly, and land refuses while an ejected pull request still points into the train. Verify, catchup and eject also refuse a train whose tree differs from a fresh build of its members on main, so no train merged onto the main land checked undoes merged work; governance's up-to-date check (P6) makes GitHub refuse a merge onto any other main. Stacking is the script's default: find writes onto while a train pull request is open, and build on main refuses beside an open train unless --separate gives a reason; a ready land lists the closing stories, sessions and worktrees owed after the merge. Choosing which PRs ride together, posting those stories and running the merge stay instruction-only.",
       "enforced_by": [
         {
@@ -782,7 +796,7 @@
     {
       "file": "repo/controller/evidence-and-finish.md",
       "rule": "**Findings:**",
-      "rule_sha": "8799b3187677",
+      "rule_sha": "e243125af2b6",
       "instruction_only": {
         "basis": "planned",
         "why": "Which action fits a finding, and when a repeat or missed deadline needs the owner, is a judgement per finding; the check-in prefixes and programme attention that feed it are mapped on the core rule.",
@@ -856,7 +870,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "There are no handover packets.",
-      "rule_sha": "6f4ae192faae",
+      "rule_sha": "b2acb4e90ff8",
       "instruction_only": {
         "basis": "judgement",
         "why": "Keeping work recoverable (pushed branches, current pull requests, posted decisions) is a habit checked by reading; the programme handover command records it but cannot judge it."
@@ -865,7 +879,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "A gate works in the primary checkout unless it needs its own worktree",
-      "rule_sha": "924a92031cbd",
+      "rule_sha": "3ffb71fa724e",
       "instruction_only": {
         "basis": "judgement",
         "why": "Whether a gate needs its own worktree is a per-gate call; removal after merge is covered by the scratch rule's row."
@@ -977,7 +991,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "G2 starts after the working result",
-      "rule_sha": "0a680285a88d",
+      "rule_sha": "b6a6d498617e",
       "instruction_only": {
         "basis": "judgement",
         "why": "Coverage, adversarial depth and rating findings are the reviewers' judgement; the train finder reads only each verdict's first line and route stamps."
@@ -1061,7 +1075,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**Round cap:**",
-      "rule_sha": "91151fc30e94",
+      "rule_sha": "740991be07ec",
       "instruction_only": {
         "basis": "planned",
         "why": "Whether a finding is a proved High stays a judgement; counting Toolkit-G2 verdicts per pull request is code-decidable.",
@@ -1071,7 +1085,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "A hook change follows",
-      "rule_sha": "95c279673964",
+      "rule_sha": "21aff6248095",
       "covers": "CI runs the hook pack on Linux and Windows on the exact head, and its expectation check needs a Pack changes reason for each removed, lowered or changed row; the revert proof is the builder's and the real-host smoke the controller's.",
       "enforced_by": [
         {
@@ -1106,7 +1120,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**Route proof:**",
-      "rule_sha": "7155b7971076",
+      "rule_sha": "42541c64db18",
       "covers": "The gate route check reads the host's launch record and refuses a gate session whose model or effort is inherited, missing or off its pin, and refuses a verdict or builder body with the wrong Route stamp.",
       "enforced_by": [
         {
@@ -1128,7 +1142,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "`task_prs.auto_merge` is the only switch",
-      "rule_sha": "ac313e6dd284",
+      "rule_sha": "141ee758d08d",
       "covers": "The merge hold reads task auto-merge only from a fresh, enabled, merged binding, and honours no label or per-app answer the binding does not hold.",
       "enforced_by": [
         {
@@ -1159,7 +1173,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "That check exits 1 for bindings and their schemas/readers",
-      "rule_sha": "9fb77fe4f547",
+      "rule_sha": "a85c39b0613c",
       "covers": "The auto-merge eligibility check exits 1 for every listed path family and for a major bump, so those wait for the owner's merge OK (the merge card, or a typed merge where there is none); the merge hold lifts only CI workflow copies a refresh's copy proof shows are Toolkit main's own render, so an unproved refresh still waits.",
       "enforced_by": [
         {
