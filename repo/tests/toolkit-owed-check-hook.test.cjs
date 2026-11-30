@@ -870,3 +870,20 @@ test('O-39 gate, helper and non-controller sessions make no live read and are ne
   offline.deps.env = { CLAUDE_CODE_HOST_SESSION_ID: SELF, TOOLKIT_GOVERNANCE_OFFLINE: '1' };
   assert.equal(offline.run().outcome, 'NOTHING_OWED');
 });
+
+// G2 round 1 M2: a live landing read restates only the cache's new landing findings. An acknowledged one
+// (taken before these codes became act-only) still stops the turn again once past its due time, as on the
+// parent 67b33a5. Red on 5db4df2: the live read dropped every cached landing entry, so the overdue
+// acknowledgement was silent.
+test('O-42 an acknowledged landing finding that runs past its due time stops the turn again beside the live read', t => {
+  const RUNNING_RUN = [{ __typename: 'CheckRun', name: 'validate', status: 'IN_PROGRESS', conclusion: null, completedAt: null, checkSuite: { app: { databaseId: 15368 } }, isRequired: false }];
+  const fx = fixture(t).controller().writeTranscript().desktop()
+    .net([{ id: 'aaaaaaaaaaaa', code: 'TRAIN_BOARD_DUE', issue: 2, state: 'acknowledged', changed_at: iso(NOW - 6 * HOUR), due: iso(NOW + HOUR) }]);
+  fx.github.mainContexts = RUNNING_RUN;
+  ready(fx, 2, 'a'.repeat(40));
+  assert.equal(fx.run().outcome, 'BLOCK', 'the live read names #2');
+  fx.net([{ id: 'aaaaaaaaaaaa', code: 'TRAIN_BOARD_DUE', issue: 2, state: 'acknowledged', changed_at: iso(NOW - 6 * HOUR), due: iso(NOW - HOUR) }]);
+  const second = fx.run();
+  assert.equal(second.outcome, 'BLOCK', 'an overdue acknowledgement stops the turn again');
+  assert.match(second.output.reason, /- TRAIN_BOARD_DUE on PR #2 \(aaaaaaaaaaaa\), acknowledged and 1 h past its due time/);
+});

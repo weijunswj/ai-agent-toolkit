@@ -479,10 +479,13 @@ const FINDING_CODES = Object.freeze({
   BOT_PR_OPEN: { source: 'reconcile', net: true, no_dispose: true, callout_now: true, ack_max_hours: 24, next_action: 'Controller: today, run `node repo/scripts/toolkit-merge-train.cjs find --pr <n>`: when it can land (a scripted carry the auto-merge check accepts), bring it up to date with main (`gh pr update-branch <n>`) and land it once green, with one notice after; else hand it to the task that acts on it (its `Refs` line) today' },
   // A pull request ready to land (a G2 PASS for its head, required checks green) that no train holds
   // while a landing is in flight (an open train, or main's required checks running), at that head.
-  TRAIN_BOARD_DUE: { source: 'reconcile', net: true, no_dispose: true, callout_now: true, ack_max_hours: 4, next_action: 'Controller: this turn, run `node repo/scripts/toolkit-merge-train.cjs find --pr <n>` and board it: it joins the last train in the queue (`join`) or starts the next one behind it; it never waits alone for its own bump and CI run' },
+  // Act-only (owner decision of 30 Nov 2026): on the work queue, so it takes no acknowledgement; it clears
+  // when the pull request boards, or once disposed with the recorded reason it cannot (its own review
+  // failed, or the owner said hold).
+  TRAIN_BOARD_DUE: { source: 'reconcile', queue: true, callout_now: true, next_action: 'Controller: this turn, run `node repo/scripts/toolkit-merge-train.cjs find --pr <n>` and board it: it joins the last train in the queue (`join`) or starts the next one behind it; it never waits alone for its own bump and CI run. Only when it cannot board (its own review failed, or the owner said hold), dispose it with that reason' },
   // A pull request ready to land while main is free and nothing is landing (landing-route.cjs): one
-  // ready merges alone, two or more go as one train. Acknowledged while it waits for the owner's card.
-  LAND_DUE: { source: 'reconcile', net: true, no_dispose: true, callout_now: true, ack_max_hours: 24, next_action: 'Controller: this turn, land it: run `node repo/scripts/toolkit-merge-train.cjs find --pr <n>`; one ready pull request merges alone (main merged in, bump, CI, merge), two or more ready go as one train. Where its merge waits for the owner\'s merge card, put the card up this turn and ack this finding with that step' },
+  // ready merges alone, two or more go as one train. Act-only, like TRAIN_BOARD_DUE.
+  LAND_DUE: { source: 'reconcile', queue: true, callout_now: true, next_action: 'Controller: this turn, land it: run `node repo/scripts/toolkit-merge-train.cjs find --pr <n>`; one ready pull request merges alone (main merged in, bump, CI, merge), two or more ready go as one train. Where its merge waits for the owner\'s merge card, put the card up this turn; it clears once it lands. Only when it cannot land (its own review failed, or the owner said hold), dispose it with that reason' },
   // inventory source: open issues and registered parents.
   NEEDS_PLACEMENT: { source: 'inventory', next_action: 'Controller: place the issue under a registered parent, or mark it programme:outside' },
   CLOSED_PARENT_OPEN_CHILD: { source: 'inventory', net: true, next_action: 'Controller: reopen the parent, or move or close its open descendants' },
@@ -5631,11 +5634,11 @@ function readOpenPrFacts({ reader, binding, parent, docs, open, now }) {
   if (store?.kind === 'github' && store.repository.toLowerCase() !== binding.repository.toLowerCase()) {
     attempt(() => { facts.store = reader.storePullRequests(store.repository); }, code => { facts.store = null; facts.store_unread = code; });
   }
-  // Boarding: while a landing is in flight, which open pull requests are ready and on no train. Only
-  // where merge trains are on (no task_prs.merge_train key means on), and only when a pull request
-  // could be ready (one open and not a draft).
-  if (binding.task_prs?.merge_train !== 'off' && open.some(pr => !pr.draft)) {
-    attempt(() => { facts.boarding = boardingOf(reader.boardingFacts(open.filter(pr => !pr.draft).map(pr => pr.number)), open, binding.required_checks || [], now); },
+  // Boarding: which open pull requests are ready and how each lands (merge alone, one train, join or
+  // stack; each alone where merge trains are off), only when a pull request could be ready (one open
+  // and not a draft).
+  if (open.some(pr => !pr.draft)) {
+    attempt(() => { facts.boarding = boardingOf(reader.boardingFacts(open.filter(pr => !pr.draft).map(pr => pr.number)), open, binding.required_checks || [], now, { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off' }); },
       code => { facts.boarding = null; facts.boarding_unread = code; });
   }
   const unowned = openPrRows({ open, parent, docs, now }).filter(row => !row.task).map(row => row.number);
@@ -5664,12 +5667,16 @@ const VERSION_FILE = 'repo/contracts/toolkit-local-bridge/version.json';
 // account that can write here) a PASS, and every required check green at that head. A lone landing: such
 // a pull request (any review) whose first hundred changed files hold version.json, with a required check
 // still running at its head. Pure.
-function boardingOf(read, open, required, now) {
+function boardingOf(read, open, required, now, { repository = null, trainsOff = false } = {}) {
   const { verdictFor } = require('./g2-verdict.cjs');
   const { mainCheckMayStart } = require('./issue-closure.cjs');
   const { TRAIN_CAP, failedBoarding, landingRoute } = require('./landing-route.cjs');
   const branch = read.main.branch;
-  const trainPrs = open.filter(pr => (pr.train || []).length).sort((a, b) => a.number - b.number);
+  // A train is this repository's own pull request with the member table (a fork's never is), as the
+  // merge-train finder reads it. With merge trains off there are none: each ready pull request merges alone.
+  const here = String(repository || '').toLowerCase();
+  const ownTrain = pr => !here || !pr.head_repo || String(pr.head_repo).toLowerCase() === here;
+  const trainPrs = trainsOff ? [] : open.filter(pr => (pr.train || []).length && ownTrain(pr)).sort((a, b) => a.number - b.number);
   const held = new Set(trainPrs.flatMap(pr => pr.train.map(row => row.pr)));
   const isTrain = number => trainPrs.some(train => train.number === number);
   // Main's CI runs while a required check (every check when none is required) has a run not finished,
@@ -5699,11 +5706,17 @@ function boardingOf(read, open, required, now) {
     ready.push({ number, head: pr.head });
   }
   ready.sort((a, b) => a.number - b.number);
+  const basis = '(a G2 PASS for its head, required checks green)';
+  if (trainsOff) {
+    // Merge trains off here: every ready pull request merges alone, after any lone landing in flight.
+    const waiting = lone.length ? Math.min(...lone) : null;
+    return { inflight: waiting ? `#${waiting} landing alone` : null, main: waiting ? 'lone' : running ? 'running' : 'free', route: waiting ? 'WAIT_FOR' : ready.length ? 'LAND_ALONE' : 'NONE',
+      ready: waiting ? [] : ready.map(entry => ({ ...entry, code: 'LAND_DUE', detail: `ready at ${shortSha(entry.head)} ${basis} with merge trains off here: it merges alone` })) };
+  }
   const trains = trainPrs.map(pr => ({ pr: pr.number, branch: read.pulls.get(pr.number)?.branch || pr.branch || null, base: read.pulls.get(pr.number)?.base || branch,
     head: pr.head, aboard: pr.train.length, closed: failedBoarding(pr.body) }));
   const plan = landingRoute({ branch, mainRunning: running, lone, trains, ready: ready.map(entry => entry.number), maxMembers: TRAIN_CAP });
   const inflight = trainPrs.length ? `train #${trainPrs[trainPrs.length - 1].number}` : plan.main === 'lone' ? `#${plan.wait_for} landing alone` : running ? 'main\'s required checks' : null;
-  const basis = '(a G2 PASS for its head, required checks green)';
   const due = plan.route === 'NONE' || plan.route === 'WAIT_FOR' ? [] : ready.map(entry => {
     const at = `ready at ${shortSha(entry.head)} ${basis}`;
     if (plan.main === 'free' && !plan.tip) {
@@ -5718,14 +5731,13 @@ function boardingOf(read, open, required, now) {
 // The landing findings due now, read live from GitHub: the open pull requests, then the boarding read
 // (boardingFacts) of the ones not drafts, judged by boardingOf. For the controller's turn-end check,
 // which shows a ready pull request left waiting at the same turn end. Nothing is read past the open list
-// when no pull request is open outside drafts, and nothing at all where merge trains are off. Throws
-// what the reads throw.
+// when no pull request is open outside drafts. Where merge trains are off, each ready pull request
+// merges alone. Throws what the reads throw.
 function landingDue({ reader, binding, now }) {
-  if (binding.task_prs?.merge_train === 'off') return { inflight: null, main: null, route: 'NONE', ready: [] };
   const open = reader.graphPullRequests('open', () => {}).filter(pr => pr.state === 'OPEN');
   const live = open.filter(pr => !pr.draft).map(pr => pr.number);
   if (!live.length) return { inflight: null, main: 'free', route: 'NONE', ready: [] };
-  return boardingOf(reader.boardingFacts(live), open, binding.required_checks || [], now);
+  return boardingOf(reader.boardingFacts(live), open, binding.required_checks || [], now, { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off' });
 }
 
 // One row per open pull request, with the owner the records name and the finding owed, if any. Pure.

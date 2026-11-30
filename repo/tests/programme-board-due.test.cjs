@@ -23,13 +23,13 @@ const GREEN = [check('validate', 'COMPLETED', 'SUCCESS')];
 const RUNNING = [check('validate', 'IN_PROGRESS', null)];
 const RED = [check('validate', 'COMPLETED', 'FAILURE')];
 
-function fixture() {
+function fixture({ trainsOff = false } = {}) {
   const repository = 'acme/app';
   const github = new FakeGitHub({ repository, store: 'acme/state-store' });
   github.clock = START;
   const binding = state.validateBinding({
     schema: state.SCHEMA.bindingV2, repository, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
-    store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'],
+    store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'], ...(trainsOff ? { task_prs: { merge_train: 'off' } } : {}),
   });
   github.addIssue(421, { body: '## CURRENT\n' });
   const fx = { github, binding, now: START };
@@ -91,8 +91,6 @@ test('S2.1 main free and one ready pull request: LAND_DUE at its head, saying it
   assert.equal(fx.parent().attention.find(row => row.code === 'LAND_DUE').head, sha('2'));
   assert.match(report.findings.find(row => row.code === 'LAND_DUE').detail, /with main free and nothing landing: it merges alone$/);
   assert.ok(state.netCallout(fx.parent().attention, START).entries.some(row => row.code === 'LAND_DUE' && row.ref === 'PR #2'));
-  assert.equal(state.FINDING_CODES.LAND_DUE.ack_max_hours, 24, 'a merge waiting on the owner\'s card may be acknowledged');
-  assert.equal(state.FINDING_CODES.LAND_DUE.no_dispose, true);
 });
 
 test('S2.2 main free and two ready pull requests: LAND_DUE for both, saying they go as one train', () => {
@@ -159,4 +157,48 @@ test('a bot\'s pull request is named on the first sweep that sees it; a dependen
   const callout = state.netCallout(fx.parent().attention, START);
   assert.ok(callout.entries.some(row => row.code === 'BOT_PR_OPEN' && row.ref === 'PR #20'));
   assert.match(state.FINDING_CODES.BOT_PR_OPEN.next_action, /gh pr update-branch <n>/);
+});
+
+// Owner decision of 30 Nov 2026 (INT-TK421-1448): the "ready PR waiting" findings are act-only. They take
+// no acknowledgement and sit on the work queue; they clear when the PR lands or boards, or once disposed
+// with the recorded reason it cannot (its own review failed, or the owner said hold). Red on the parent:
+// TRAIN_BOARD_DUE took a 4-hour ack, which postponed boarding PRs 1619 and 1620 on 30 Nov.
+test('act-only: ack is refused for LAND_DUE and TRAIN_BOARD_DUE, a reasoned dispose is taken, and both are on the work queue', () => {
+  for (const [code, mainContexts] of [['LAND_DUE', GREEN], ['TRAIN_BOARD_DUE', RUNNING]]) {
+    const fx = fixture();
+    fx.pr(2, { head: sha('2') }); fx.pass_(2, sha('2'));
+    fx.github.mainContexts = mainContexts;
+    fx.pass();
+    const entry = fx.parent().attention.find(row => row.code === code);
+    assert.ok(entry, code);
+    assert.ok(state.WORK_QUEUE_CODES.has(code), `${code} is on the work queue`);
+    const doc = JSON.parse(JSON.stringify(fx.parent()));
+    assert.throws(() => state.answerFinding(doc, { id: entry.id, state: 'acknowledged', next: 'later', now: iso(START) }), { code: 'QUEUE_FINDING_NEEDS_ACTION' }, code);
+    const disposed = state.answerFinding(doc, { id: entry.id, state: 'disposed', reason: 'the owner said hold', now: iso(START) });
+    assert.equal(disposed.attention.find(row => row.id === entry.id).state, 'disposed');
+    assert.match(state.FINDING_CODES[code].next_action, /dispose it with that reason/);
+  }
+});
+
+// G2 round 1 L6: with merge trains off, a ready pull request still merges alone, so it is named.
+test('merge trains off: each ready pull request is LAND_DUE, to merge alone, even while main\'s checks run', () => {
+  const fx = fixture({ trainsOff: true });
+  fx.pr(2, { head: sha('2') }); fx.pass_(2, sha('2'));
+  fx.pr(4, { head: sha('4') }); fx.pass_(4, sha('4'));
+  fx.github.mainContexts = RUNNING;
+  const report = fx.pass();
+  assert.deepEqual(fx.open('LAND_DUE'), [2, 4]);
+  assert.deepEqual(fx.open('TRAIN_BOARD_DUE'), []);
+  assert.match(report.findings.find(row => row.code === 'LAND_DUE').detail, /with merge trains off here: it merges alone$/);
+});
+
+// G2 round 1 L7: a fork's pull request with a member table is no train here, as the finder reads it.
+test('a fork\'s pull request with a merge-train table is no train: it neither holds members nor counts as a landing', () => {
+  const fx = fixture();
+  fx.pr(60, { head: sha('e'), branch: 'toolkit-train/fork', headRepository: 'someone/fork',
+    body: `## Merge train\n\n| Member | Reviewed head | Tier | Bump | Review |\n|---|---|---|---|---|\n| #2 | \`${sha('2')}\` | NORMAL | patch | x |\n` });
+  fx.pr(2, { head: sha('2') }); fx.pass_(2, sha('2'));
+  fx.github.mainContexts = GREEN;
+  fx.pass();
+  assert.deepEqual(fx.open('LAND_DUE'), [2], 'main is free and #2 is on no train of this repository');
 });

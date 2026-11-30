@@ -816,9 +816,10 @@ test('reads: open pull requests cost one store list a pass, one check batch per 
   assert.deepEqual(counted(f.make({ refreshFacts: true, writer, binding: same }), {}), [0, 2, 2]);
   assert.deepEqual(counted(f.make({ refreshFacts: true, writer }), { issue: 100 }), [0, 0, 0]);
   assert.deepEqual(counted(f.make(), {}), [0, 0, 0]);
-  // Merge trains off: no boarding read.
+  // Merge trains off: the same boarding reads, since a ready pull request there still merges alone and is
+  // named (LAND_DUE; #1430 G2 round 1 L6).
   const off = { ...f.binding, task_prs: { merge_train: 'off' } };
-  assert.deepEqual(counted(f.make({ refreshFacts: true, writer, binding: off }), {}), [1, 2, 0]);
+  assert.deepEqual(counted(f.make({ refreshFacts: true, writer, binding: off }), {}), [1, 2, 2]);
 });
 
 test('reads: settled children are reused, and the oldest share is read again each pass', t => {
