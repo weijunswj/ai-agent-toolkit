@@ -7,6 +7,7 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const Ajv2020 = require('ajv/dist/2020');
@@ -95,6 +96,51 @@ test('an executor can neither record nor accept a return in the child document; 
   assert.equal(store.read('child', 423).doc.gate.state, 'SUBMITTED');
   store.mutate('child', 423, { writer: controller, parentDoc: parentDoc(), change: doc => state.consumeReturn(doc, { returnId: 'r1', verdict: 'REOPEN', writer: controller, parentDoc: parentDoc() }) });
   assert.equal(store.read('child', 423).doc.gate.state, 'ACTIVE');
+});
+
+test('P4 toolkit-setup and its hash are refused by every --session reader and every write; a refresh by hash still draws (P5)', () => {
+  const cli = require('../../skills/github-program-reconciler/scripts/programme.cjs');
+  const { sessionHash } = require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'programme-setup-name-'));
+  try {
+    const patch = path.join(dir, 'patch.json');
+    fs.writeFileSync(patch, JSON.stringify({ next_action: 'Run the sandbox drill' }));
+    const depsFor = (github, binding) => ({ transport: github, binding, originUrl: 'https://github.com/acme/app.git', repoRoot: __dirname,
+      toolkitVersion: '3.9.1', environment: {}, stdout: { write() { return true; } } });
+    for (const name of ['toolkit-setup', sessionHash('toolkit-setup')]) {
+      for (const argv of [
+        ['update', '--issue', '423', '--patch', patch, '--controller'], ['assign', '--issue', '423', '--role', 'G1', '--assignment', 'g1-a1', '--controller'],
+        ['update-parent', '--patch', patch, '--controller'], ['init-parent', '--catalogue', patch, '--apply', '--controller'],
+        ['takeover', '--surface', 'test harness', '--next', 'read the map', '--apply', '--controller'],
+        ['bind', '--issue', '423', '--assignment', 'g1-a1'], ['checkpoint'], ['show'], ['run-order', '--order', patch],
+      ]) {
+        const { github, store, binding } = setup();
+        const before = store.read('parent', 421).doc;
+        const calls = github.calls.length;
+        assert.throws(() => cli.main([...argv, '--session', name], depsFor(github, binding)), { code: 'ROLE_REFUSED' }, `${argv[0]} as ${name}`);
+        assert.equal(github.calls.length, calls, `${argv[0]} as ${name}: no GitHub call`);
+        assert.deepEqual(store.read('parent', 421).doc, before, `${argv[0]} as ${name}: nothing written`);
+      }
+    }
+    // A caller that builds its own context still meets the reserved name at the writer and the binder.
+    const { github, store, binding } = setup();
+    const before = store.read('parent', 421).doc;
+    const context = cli.openContext({ command: 'update', session: 'toolkit-setup', 'repo-root': __dirname }, depsFor(github, binding));
+    assert.throws(() => cli.commands.update({ command: 'update', issue: 423, patch: patch, session: 'toolkit-setup' }, context, depsFor(github, binding)), { code: 'ROLE_REFUSED' });
+    assert.throws(() => cli.commands.bind({ command: 'bind', issue: 423, assignment: 'g1-a1', session: 'toolkit-setup' }, context, depsFor(github, binding)), { code: 'ROLE_REFUSED' });
+    assert.deepEqual(store.read('parent', 421).doc, before, 'the direct writes wrote nothing');
+
+    // P5: a refresh by the stored hash of the setup holder draws as it does for any holder, and never moves the fence.
+    const drawn = setup({ initialiseParent: false });
+    drawn.store.write('parent', 421, { ...state.newParent({ repository: 'acme/app', parentIssue: 421, outcomes: CATALOGUE }),
+      fence: { epoch: 1, holder_prefix: 'INT-TK421-', holder_session: 'toolkit-setup' } }, { sha: null, previous: null });
+    const output = [];
+    cli.main(['refresh', '--json'], { ...depsFor(drawn.github, drawn.binding), stdout: { write: text => output.push(text) } });
+    assert.deepEqual(drawn.store.read('parent', 421).doc.fence, { epoch: 1, holder_prefix: 'INT-TK421-', holder_session: 'toolkit-setup' }, 'refresh never moves the fence');
+    assert.doesNotMatch(output.join(''), /PARENT_UNHELD/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('claim rejects missing, ambiguous and invalid targets before opening the store', () => {
