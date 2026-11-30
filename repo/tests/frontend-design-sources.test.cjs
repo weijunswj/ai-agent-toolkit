@@ -98,7 +98,7 @@ const PRESENT = [
     mutated: '- `references/existing-design-sources.md` when useful.',
   },
   {
-    label: 'skill Read First reads the contract only for a DESIGN.md or after the yes',
+    label: 'skill Read First reads the contract for a DESIGN.md, a direct request or a yes to the offer',
     file: SKILL,
     text: '- `references/design-md-contract.md` when the target app has `DESIGN.md` / `design.md`, or when the user asks for one or says yes to the `DESIGN.md` offer.',
     // The wording before a direct request was covered: only an existing file or a yes to the offer.
