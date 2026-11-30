@@ -119,3 +119,15 @@ test('L11: a page that would be 65,000 characters or more is held, nothing cut',
   assert.match(big.refused, /at or over 65000/);
   assert.ok(freeze().renderFrozen({ task: 30, chain: [421, 30], page: '# TASK\n\nSmall.\n', record: {} }).body);
 });
+
+test('R2-L8: a later story from an account that cannot write here is not the closing story quoted in the frozen page', () => {
+  const fx = fixture();
+  fx.github.addComment(30, { body: `${STORY}\nPlan in short: something else.\n\nA story from outside.`, association: 'NONE' });
+  fx.later(25);
+  fx.pass(); // the new comment redraws a block first; the freeze waits for that pass
+  fx.pass();
+  const page = fx.page();
+  assert.ok(freeze().markOf(page), 'frozen from the writer\'s story');
+  assert.match(page, /^## PLAN IN SHORT\n\none frozen page per closed task\.$/m);
+  assert.doesNotMatch(page, /A story from outside|something else/);
+});
