@@ -277,6 +277,8 @@ test('script lines allow only what their guard text says; approval-bearing flags
     [`node "C:/tk/skills/github-program-reconciler/scripts/programme.cjs" refresh --scheduled --budget-ms 2880000 --json`, 'allow'],
     [`node "C:/tk/skills/github-program-reconciler/scripts/programme.cjs" claim --takeover`, 'prompt'],
     [`node "C:/tk/skills/github-program-reconciler/scripts/programme.cjs" takeover --session desk-2 --apply --controller`, 'prompt'],
+    // Setup's one create of a parent held by no controller is never pre-allowed: the app asks each time.
+    [`node "C:/tk/skills/github-program-reconciler/scripts/programme.cjs" init-parent --catalogue C:/x/catalogue.json --apply --setup`, 'prompt'],
     // show --queue only reads: it explains the queue and writes nothing.
     [`node "C:/tk/skills/github-program-reconciler/scripts/programme.cjs" show --queue --json`, 'allow'],
     // status only reads: one task, a list or every open task, for any status answer to the owner.
@@ -287,7 +289,7 @@ test('script lines allow only what their guard text says; approval-bearing flags
   ];
   for (const tool of ['Bash', 'PowerShell']) for (const [command, expected] of rows) assert.equal(verdict(blocks, tool, command), expected, `${tool}: ${command}`);
   const programmeFlags = [...source('skills/github-program-reconciler/scripts/programme.cjs').matchAll(/'(--[a-z-]+)'/g)].map(match => match[1]);
-  assert.deepEqual([...new Set(programmeFlags)].sort(), ['--apply', '--assignment', '--at-head', '--before', '--body-file', '--budget-ms', '--catalogue', '--child', '--closed', '--consume', '--controller', '--deadline-ms', '--dry-run', '--due', '--edits', '--effort', '--finding', '--force-another', '--full', '--host', '--host-session', '--include-private', '--issue', '--json', '--lane', '--max', '--message-file', '--model', '--next', '--open', '--order', '--owner-stop', '--parent', '--parent-file', '--patch', '--plan-digest', '--pr', '--prefix', '--queue', '--reason', '--record', '--refresh', '--remove', '--replace', '--repo', '--repo-root', '--role', '--route-read-back', '--scheduled', '--session', '--session-copy', '--show-toplevel', '--supersede', '--surface', '--takeover', '--verdict']);
+  assert.deepEqual([...new Set(programmeFlags)].sort(), ['--apply', '--assignment', '--at-head', '--before', '--body-file', '--budget-ms', '--catalogue', '--child', '--closed', '--consume', '--controller', '--deadline-ms', '--dry-run', '--due', '--edits', '--effort', '--finding', '--force-another', '--full', '--host', '--host-session', '--include-private', '--issue', '--json', '--lane', '--max', '--message-file', '--model', '--next', '--open', '--order', '--owner-stop', '--parent', '--parent-file', '--patch', '--plan-digest', '--pr', '--prefix', '--queue', '--reason', '--record', '--refresh', '--remove', '--replace', '--repo', '--repo-root', '--role', '--route-read-back', '--scheduled', '--session', '--session-copy', '--setup', '--show-toplevel', '--supersede', '--surface', '--takeover', '--verdict']);
   // The refresh line's guard says what its time flags may change, and the script clamps them to that.
   const refreshGuard = permissions.ROWS.find(row => row.id === 'programme-refresh').guard;
   assert.match(refreshGuard, /--scheduled and --budget-ms set only how long one refresh pass may run, 10 to 50 minutes/);

@@ -168,8 +168,8 @@ test('P-10 once the governance summary reads the App as set up and the store as 
     permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0, update: 'x', remove: 'y' }),
     environment: { TOOLKIT_HOST_SESSION: 'parts-session' } });
   await cli.main(['setup']);
-  assert.match(out, /\| Governance App \| Set up \|/);
-  assert.match(out, /\| Evidence store \| Ready: toolkit-test-fixture\/store \(private\) \|/, 'the summary shows its own store read, not the saved one');
+  assert.match(out, /\| Governance App \| Lets the cloud workflows act on GitHub \| Enabled \| Variable and secret found \|/);
+  assert.match(out, /\| Evidence store \| Keeps programme records, plans and reviews apart from the code \| Enabled \| toolkit-test-fixture\/store \(private\), state\/[^|]+ \|/, 'the summary shows its own store read, not the saved one');
   assert.deepEqual(lines(), [], 'the session start agrees with the bank the owner just read');
   // A bank read GitHub could not answer keeps the saved result: unknown is never "fixed".
   parts.record(registryOptions, state.repository_id, { app: APP_MISSING, store: { state: 'not-private' }, storeRepository: 'toolkit-test-fixture/store' });
