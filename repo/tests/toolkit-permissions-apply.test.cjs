@@ -392,25 +392,25 @@ test('--repo-root takes one folder once', async t => {
   assert.deepEqual(pc.asked, []);
 });
 
-test('the printed shortcut is one pasteable command that carries --repo-root when a repo block was printed', t => {
+test('--details: the printed shortcut is one pasteable command that carries --repo-root when a repo block was printed', t => {
   const pc = computer(t, { codex: false });
   const repo = governedRepo(t, pc);
   const out = [];
-  assert.equal(cli.main(['--scope', 'repo', '--repo-root', repo.root], { ...repo.deps, stdout: text => out.push(text) }), 0);
+  assert.equal(cli.main(['--details', '--scope', 'repo', '--repo-root', repo.root], { ...repo.deps, stdout: text => out.push(text) }), 0);
   const text = out.join('');
   assert.match(text, /Owner shortcut: paste this one command into your own PowerShell or terminal, then press Enter\..*this repository's Claude Code block\. Agents never run it\./);
   assert.ok(text.includes(`\n    node "${TK}/repo/scripts/toolkit-permissions.cjs" --apply --repo-root "${repo.root}"\n`), text);
   assert.doesNotMatch(text, /no agent writes/);
 });
 
-test('the print opens with a plain table of every Toolkit command a block allows, and every allowed row has its explanation', t => {
+test('--details opens with a plain table of every Toolkit command a block allows, and every allowed row has its explanation', t => {
   const grouped = permissions.TABLE_GROUPS.flatMap(group => group.ids);
   for (const row of permissions.ROWS) assert.ok(grouped.includes(row.id), `${row.id} has a table row`);
   assert.equal(new Set(grouped).size, grouped.length, 'each row is explained once');
   const pc = computer(t, { codex: false });
   const repo = governedRepo(t, pc);
   const out = [];
-  assert.equal(cli.main(['--repo-root', repo.root], { ...repo.deps, stdout: text => out.push(text) }), 0);
+  assert.equal(cli.main(['--details', '--repo-root', repo.root], { ...repo.deps, stdout: text => out.push(text) }), 0);
   const text = out.join('');
   assert.ok(text.indexOf('| Command | Lets the agent | Still asks for | Still checked by |') < text.indexOf('== Computer block'), 'the table comes before the blocks');
   assert.match(text, /\| `gh pr comment` \(this repository\) \| Comment on this repository's pull requests\. \| `--delete-last` \|/);
