@@ -846,7 +846,9 @@ const MERGED_AT = '2026-11-12T10:00:00Z';
 const OWES = 'Refs #1\n\nUAT: OWNER_TEST_NEEDED (try it)';
 const minutes = count => new Date(Date.parse(MERGED_AT) + count * 60000).toISOString();
 const ownerRecord = (pr = 77, verdict = 'PASSED') => `OWNER-UAT-RESULT: PR #${pr} ${verdict}\n---\nThe owner's OK, 13 Nov.`;
-const COMMENTS_READ = `repos/${repo}/issues/1/comments?since=${MERGED_AT}&per_page=100&page=1`;
+// A record posted from a cloud session is edited when its footer is stripped, so it never counts.
+const EDITED_CLAUSE = "An edited record never counts, and stripping a cloud session's footer edits it, so post a fresh record from the desktop app or the CLI instead of editing one.";
+const COMMENTS_READ =`repos/${repo}/issues/1/comments?since=${MERGED_AT}&per_page=100&page=1`;
 // comments: [{ body, at (minutes after the merge), edited (minutes), association, type, login, issue }].
 // `ignoreSince` answers the comments read with every comment, as if GitHub ignored `since`.
 function recordGuard({ sources = [{ number: 77, body: OWES }], comments = [], issueBody, fail, maxPages, ignoreSince = false } = {}) {
@@ -917,7 +919,7 @@ for (const [id, label, options, expected, pattern] of [
   ['M15', 'a comments read longer than the page bound', { comments: [{ body: ownerRecord() }, ...Array.from({ length: 100 }, () => ({ body: 'noise', at: 6 }))], maxPages: 1 }, 'unknown', /pagination was incomplete/],
   ['M18', 'two held PRs and a record for one', { sources: [{ number: 77, body: OWES }, { number: 78, body: OWES }], comments: [{ body: ownerRecord(77) }] }, 'refused', /merged PR #78, whose/],
   ['M18b', 'two held PRs and no record', { sources: [{ number: 77, body: OWES }, { number: 78, body: OWES }] }, 'refused',
-    /merged PR #77, #78, whose .* posts one comment per PR there whose first lines are `OWNER-UAT-RESULT: PR #77 PASSED` and `OWNER-UAT-RESULT: PR #78 PASSED` \(a record ID may go first\) and whose second line is `---`\. The merged PR's body stays as it is\.$/],
+    /merged PR #77, #78, whose .* posts one comment per PR there whose first lines are `OWNER-UAT-RESULT: PR #77 PASSED` and `OWNER-UAT-RESULT: PR #78 PASSED` \(a record ID may go first\) and whose second line is `---`\. The merged PR's body stays as it is\. An edited record never counts/],
   ['M19', 'a PASSED record while the task page owes UAT', { issueBody: '<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN STATE v2 toolkit=3.70.1 sha256=0123456789ab -->\n- Status: ACTIVE\n- UAT: PENDING; review: PASSED\n<!-- AI-AGENT-TOOLKIT:programme-state:END STATE -->', comments: [{ body: ownerRecord() }] }, 'refused', /records UAT PENDING/],
   ['M20', 'a held train and a record naming only its owing member', { sources: TRAIN_HELD, comments: [{ body: ownerRecord(948) }] }, 'refused', /merged PR #970, whose/],
   ['M21', 'a held train and a record naming the train', { sources: TRAIN_HELD, comments: [{ body: ownerRecord(970) }] }, 'allowed'],
@@ -929,7 +931,7 @@ for (const [id, label, options, expected, pattern] of [
   if (expected === 'refused' && !['M18b', 'M19'].includes(id)) {
     const held = id === 'M18' ? 78 : id === 'M20' ? 970 : 77;
     // The refusal names the record to post, never an edit of the merged PR's body.
-    assert.ok(result.reason.endsWith(`merged PR #${held}, whose UAT line is still OWNER_TEST_NEEDED: the owner's test is still owed. Keep it open and use Refs until the owner's pass is recorded on ${repo}#1: after the PR merged, an account with write access posts a comment there whose first line is \`OWNER-UAT-RESULT: PR #${held} PASSED\` (a record ID may go first) and whose second line is \`---\`. The merged PR's body stays as it is.`), result.reason);
+    assert.ok(result.reason.endsWith(`merged PR #${held}, whose UAT line is still OWNER_TEST_NEEDED: the owner's test is still owed. Keep it open and use Refs until the owner's pass is recorded on ${repo}#1: after the PR merged, an account with write access posts a comment there whose first line is \`OWNER-UAT-RESULT: PR #${held} PASSED\` (a record ID may go first) and whose second line is \`---\`. The merged PR's body stays as it is. ${EDITED_CLAUSE}`), result.reason);
     assert.doesNotMatch(result.reason, /makes that line UAT: PASSED/);
     assert.doesNotMatch(result.reason, new RegExp(`PR #${held === 77 ? 78 : 77}\\b`), 'only the held PR is named');
   }
