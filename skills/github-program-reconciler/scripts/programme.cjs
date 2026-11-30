@@ -105,7 +105,7 @@ const { takeLock, lockState, lockMinutes, LOCK_STALE_MS, LOCK_ABANDONED_MS } = r
 const { ProgrammeError } = state;
 const VERSION_FILE = path.resolve(__dirname, '..', '..', '..', 'repo', 'contracts', 'toolkit-local-bridge', 'version.json');
 const COMMANDS = ['reconcile', 'refresh', 'show', 'init-parent', 'update-parent', 'takeover', 'claim', 'assign', 'reopen', 'interrupt', 'update', 'return', 'bind', 'checkpoint',
-  'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows', 'status', 'file'];
+  'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows', 'status', 'file', 'rows'];
 const FLAGS = new Set(['--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--replace', '--queue', '--open', '--turn-end', '--setup']);
 const VALUES = new Set(['--budget-ms', '--issue', '--parent-file', '--catalogue', '--patch', '--role', '--model', '--effort', '--record', '--consume', '--verdict', '--session',
   '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session']);
@@ -223,7 +223,12 @@ function parseArgs(argv) {
     needs(args.title && args.file, 'file needs --title <text> and --file <task spec>.');
     needs(!(args.out && args['dry-run']), 'file takes --out or --dry-run, not both.');
     needs(args.under === undefined || /^[1-9][0-9]*$/.test(args.under), '--under must be an issue number.');
-  } else needs(args.title === undefined && args.file === undefined && args.out === undefined && args.under === undefined, '--title, --file, --out and --under go with file.');
+  } else needs(args.title === undefined && (args.file === undefined || command === 'rows') && args.out === undefined && args.under === undefined, '--title, --file, --out and --under go with file (--file with rows too).');
+  if (command === 'rows') {
+    const extra = Object.keys(args).filter(key => !['command', 'issue', 'file', 'record', 'dry-run', 'controller', 'session', 'prefix', 'json', 'repo-root'].includes(key));
+    needs(!extra.length, `rows takes only --issue, --file, --record, --dry-run, --controller, --session, --json and --repo-root (got --${extra[0]}).`);
+    needs(args.issue !== undefined && args.file && args.record, 'rows needs --issue <n>, --file <rows file> and --record <the record comment id>.');
+  }
   if (command === 'status') {
     const extra = Object.keys(args).filter(key => !['command', 'issues', 'open', 'turn-end', 'json', 'repo-root'].includes(key));
     needs(!extra.length, `status takes only --issue, --open, --turn-end, --json and --repo-root (got --${extra[0]}); it reads and writes nothing.`);
@@ -242,6 +247,7 @@ function parseArgs(argv) {
 // but it is not listed: it carries no decision of its own (see commands.refresh).
 function isWrite(args) {
   if (['reconcile', 'init-parent', 'migrate-state', 'takeover', 'done-when-rows'].includes(args.command)) return Boolean(args.apply);
+  if (args.command === 'rows') return !args['dry-run'];
   return ['update-parent', 'claim', 'assign', 'reopen', 'interrupt', 'update', 'return', 'ack', 'dispose', 'mark-archive', 'gate-session'].includes(args.command);
 }
 
@@ -1311,6 +1317,65 @@ const commands = {
     cacheGateSession(context, args, result.doc, deps);
     return { ...writeResult('child', args.issue, result, writer),
       next_action: args.closed ? 'Controller: the next pass resolves its CLOSE_DUE finding' : 'Controller: once the gate is finished and its report stored, archive its session and run gate-session --closed' };
+  },
+
+  // The controller sets a task's rows once its scope is confirmed (the #1540 plan 5.3): the file holds
+  // { items: [{ id, slice, text, waits?, prs? }], plan?: { url, tier } }, and --record names the record
+  // comment on the task that sets them. Refused without a SCOPE-CONFIRMED record on the task
+  // (SCOPE_UNCONFIRMED), for a record comment that is not a record from an account that can write here,
+  // and for rows that are not sound or a change that drops an id or has no newer record (ROWS_REFUSED).
+  // The first set notes the digest of the hand-written DONE WHEN list the rows replace; the next pass
+  // draws the rows under DONE WHEN and takes that list off the page while it is unchanged. --dry-run
+  // checks everything, writes nothing and shows the rows it would write. Row text is screened for
+  // personal data and attribution lines as `file` screens a task, since the table is on the public page.
+  // Until the sweep ticks rows from GitHub facts, a real write is refused (ROWS_NOT_YET): set rows would
+  // read 0 of n done and could put a started task back to QUEUED.
+  rows(args, context, deps = {}) {
+    const spec = readJsonFile(args.file, 'rows');
+    if (!spec || typeof spec !== 'object' || Array.isArray(spec) || Object.keys(spec).some(key => !['items', 'plan'].includes(key))) throw usage('The rows file holds { "items": [...], "plan": { "url": ..., "tier": ... } } (plan is optional).');
+    if (!/^[1-9][0-9]{0,19}$/.test(String(args.record))) throw usage('--record takes the id of the record comment on the task that sets the rows.');
+    const parentDoc = readParent(context);
+    if (!args['dry-run']) requireParentHolder(context, parentDoc);
+    outcomeFor(parentDoc, args.issue);
+    const { doc } = context.store.read('child', args.issue);
+    if (!doc) throw new ProgrammeError('STATE_MISSING', `#${args.issue} has no state document yet. Nothing was written.`);
+    const comments = [];
+    for (let page = 1; ; page += 1) {
+      const response = context.transport.request('GET', `repos/${context.repository}/issues/${args.issue}/comments?per_page=100&page=${page}`);
+      if (response.status !== 200 || !Array.isArray(response.json)) throw new ProgrammeError('GH_FAILED', `Reading the comments of #${args.issue} failed (HTTP ${response.status}); nothing was written.`);
+      comments.push(...response.json);
+      if (response.json.length < 100) break;
+      if (page >= 50) throw new ProgrammeError('GH_FAILED', `#${args.issue} has more comments than this reader pages through; nothing was written.`);
+    }
+    // Only comments from accounts that can write here count.
+    const history = require('./decision-history.cjs');
+    const { entries } = history.entriesFromComments(args.issue, history.writerComments(comments), { repo: context.repository, prefix: context.binding.record_prefix });
+    if (!entries.some(entry => entry.tag === 'SCOPE-CONFIRMED' && entry.record)) {
+      throw new ProgrammeError('SCOPE_UNCONFIRMED', `#${args.issue} has no SCOPE-CONFIRMED record: rows are set only after the owner confirms the task's scope (decision-trace playbook). Nothing was written.`);
+    }
+    const record = entries.find(entry => entry.id === String(args.record));
+    if (!record?.record) throw new ProgrammeError('ROWS_REFUSED', `Comment ${args.record} is not a record comment on #${args.issue} (a record ID with the prefix ${context.binding.record_prefix}, from an account that can write here). Nothing was written.`);
+    const previous = doc.private?.rows || null;
+    // The list the first set replaces, read from the page as it is now.
+    let taken = previous ? previous.taken : null;
+    let replaces = [];
+    if (!previous) {
+      const page = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }).issue(args.issue);
+      if (!page || typeof page.body !== 'string') throw new ProgrammeError('GH_FAILED', `#${args.issue} could not be read; nothing was written.`);
+      const done = require('./programme-page-layout.cjs').splitPage(page.body).specs.get('DONE WHEN');
+      const list = require('./programme-rows.cjs').doneWhenList(done ? done.text : '');
+      taken = list.digest;
+      replaces = list.items;
+    }
+    const rows = { record: String(args.record), set_at: nowText(deps), taken, plan: spec.plan ?? null, items: spec.items };
+    const { detectPrText } = require('../../secure-ci-cd/scripts/personal-data-guard.cjs');
+    const personal = (Array.isArray(spec.items) ? spec.items : []).flatMap(item => detectPrText(typeof item?.text === 'string' ? item.text : '', true)
+      .map(finding => `row ${item.id}: text holds personal data or an attribution line (${finding.rule})`));
+    if (personal.length) throw new ProgrammeError('ROWS_REFUSED', `The rows were not set: ${[...new Set(personal)].join('; ')}. Nothing was written.`);
+    const summary = { rows: Array.isArray(spec.items) ? spec.items.length : 0, replaces };
+    state.setRows(doc, rows);
+    if (args['dry-run']) return { mode: 'dry-run', issue: args.issue, ...summary, would_write: rows, next_action: 'Controller: set the rows once the sweep ticks them from GitHub facts' };
+    throw new ProgrammeError('ROWS_NOT_YET', `The rows of #${args.issue} were not set: until the sweep ticks rows from GitHub facts, set rows would read 0 of ${summary.rows} done. Check them with --dry-run; nothing was written.`);
   },
 
   interrupt(args, context, deps = {}) {
