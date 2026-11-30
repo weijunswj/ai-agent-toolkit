@@ -80,16 +80,18 @@ test('setup copies the n8n skills and never turns the n8n Skills plugin on or of
   const source = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'setup-toolkit-core.cjs'), 'utf8');
   assert.doesNotMatch(source, /n8n-skills@n8n-io|n8n Skills plugin|plugin disable /);
   const { installOfficialN8nSkills } = require('../scripts/setup-toolkit-core.cjs');
+  // A lock that is always free: this test is about the summary, and takes no lock in the real home.
+  const lock = new (require('../scripts/toolkit-antigravity-project-skills.cjs').SetupRefreshLock)({ homeDir: os.tmpdir(), lock: () => ({ acquired: true, release() {} }) });
   const added = [];
   const notice = { addCopies: (result) => added.push(result) };
   const owner = { install: () => ({ copied: [], current: [{ app: 'Claude Code', folder: 'x', skills: 15 }], handCopies: [] }) };
   for (const host of ['claude-code', 'codex']) {
-    const said = installOfficialN8nSkills({ host }, owner, notice);
+    const said = installOfficialN8nSkills({ host }, owner, notice, lock);
     assert.match(said, /^Toolkit's n8n skills|\.$/, host);
     assert.doesNotMatch(said, /plugin|load twice/i, host);
   }
   assert.equal(added.length, 2, 'the new-session notice still hears about the copies');
-  assert.equal(installOfficialN8nSkills({ host: 'claude-code' }, { install: () => { throw new Error('copy failed'); } }), 'not copied (copy failed).');
+  assert.equal(installOfficialN8nSkills({ host: 'claude-code' }, { install: () => { throw new Error('copy failed'); } }, null, lock), 'not copied (copy failed).');
 });
 
 test('older-name copies in Antigravity older skills folder are reported as loading twice and never touched', (t) => {
