@@ -68,6 +68,7 @@
 // no time given the head is old, so none listed means none running).
 
 const fs = require('node:fs');
+const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const governance = require('./toolkit-governance-state.cjs');
 const { uatVerdict } = require('./toolkit-auto-merge-eligible.cjs');
@@ -287,6 +288,52 @@ function openTrains(pulls, repository) {
     .sort((a, b) => a.pr - b.pr);
 }
 
+// The failed boardings this computer saw, so `find` closes that train to joiners the moment it happens
+// (the owner's rule: a train whose boarding conflicted or went red takes no more joiners), before the
+// train body records it: `join` writes one when it drops a conflicting joiner, `eject` when it takes a
+// member off. Kept in Toolkit's user-state (merge-train/boarding-failures.json), one entry per
+// repository and train branch, { repository, branch, pr, reason, at }; `find` drops the entries for
+// branches no open train holds, so a later train on a reused branch name starts open. Another computer
+// sees the failure once the train body carries it (`Ejected:` line or `### Ejected` row). A record that
+// cannot be read is none (find then reads the body only); one that cannot be saved is said in the step.
+class BoardingFailures {
+  constructor(registryOptions = {}) {
+    const { userStateDirectory } = require('./toolkit-user-state.cjs');
+    this.file = path.join(userStateDirectory(registryOptions), 'merge-train', 'boarding-failures.json');
+  }
+  #read() {
+    try {
+      const value = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+      return (Array.isArray(value?.entries) ? value.entries : []).filter(entry => entry && typeof entry.repository === 'string' && PLAIN_REF.test(String(entry.branch || ''))
+        && Number.isInteger(entry.pr) && entry.pr > 0);
+    } catch { return []; }
+  }
+  #write(entries) {
+    fs.mkdirSync(path.dirname(this.file), { recursive: true });
+    const temp = `${this.file}.${process.pid}.tmp`;
+    fs.writeFileSync(temp, `${JSON.stringify({ entries }, null, 2)}\n`, { mode: 0o600 });
+    fs.renameSync(temp, this.file);
+  }
+  // Records a failed boarding on `branch`; false when it could not be saved.
+  record(repository, branch, pr, reason, now = new Date()) {
+    try {
+      const repo = String(repository || '').toLowerCase();
+      if (!repo || !PLAIN_REF.test(String(branch || ''))) return false;
+      this.#write([...this.#read().filter(entry => !(entry.repository === repo && entry.branch === branch && entry.pr === pr)), { repository: repo, branch, pr, reason: String(reason).slice(0, 200), at: now.toISOString() }].slice(-200));
+      return true;
+    } catch { return false; }
+  }
+  // The open train branches of `repository` that had a failed boarding here; entries for branches no
+  // open train holds are dropped.
+  closedBranches(repository, openBranches) {
+    const repo = String(repository || '').toLowerCase();
+    const entries = this.#read();
+    const kept = entries.filter(entry => entry.repository !== repo || openBranches.includes(entry.branch));
+    if (kept.length !== entries.length) { try { this.#write(kept); } catch { /* pruned on a later run */ } }
+    return new Set(kept.filter(entry => entry.repository === repo).map(entry => entry.branch));
+  }
+}
+
 // Whether a required check (every check when none is required) has a latest run not finished at a
 // pull request's head. A check with no run there yet does not count, so a landing whose CI never
 // started holds nothing.
@@ -342,7 +389,9 @@ function find(cwd, options, maxMembers) {
   const facts = options.live ? new LiveFacts(options.live) : new GitHubFacts(repository);
   const branch = facts.defaultBranch();
   const pulls = facts.pulls().slice().sort((a, b) => a.number - b.number);
-  const trains = openTrains(pulls, repository);
+  // A failed boarding this computer saw closes its train at once, whatever the body says yet.
+  const failed = new BoardingFailures(options.registryOptions || {}).closedBranches(repository, openTrains(pulls, repository).map(entry => entry.branch));
+  const trains = openTrains(pulls, repository).map(entry => (failed.has(entry.branch) ? { ...entry, closed: true } : entry));
   const held = new Set(pulls.filter(pull => trains.some(entry => entry.pr === pull.number)).flatMap(pull => mergeTrainMembers(pull.body)));
   const { tip, others } = stackTip(trains);
   if (tip && (!PLAIN_REF.test(tip.branch || '') || tip.branch.includes('..') || !SHA40.test(tip.head || ''))) {
@@ -366,7 +415,8 @@ function find(cwd, options, maxMembers) {
   // The owner's landing rule (landing-route.cjs): merge alone, start or join a train, stack the next
   // train behind a closed one, or wait for a lone landing in flight.
   const running = mainRunning(facts.mainChecks(branch), required, { committedAt: facts.mainCommittedAt(branch) });
-  const lone = tip ? [] : loneLandings(pulls, facts, { branch, required, held, trains });
+  // Lone landings are looked for only when one could hold a ready pull request back (G2 round 1 L3).
+  const lone = tip || !ready.length ? [] : loneLandings(pulls, facts, { branch, required, held, trains });
   const plan = landingRoute({ branch, mainRunning: running, lone, trains, ready: ready.map(member => member.pr), maxMembers, nextTrain: Boolean(options.nextTrain) });
   const members = ready.filter(member => plan.board.includes(member.pr));
   const later = plan.later.map(pr => `#${pr}`);
@@ -405,4 +455,4 @@ function find(cwd, options, maxMembers) {
     ...(onto ? { onto } : {}), next };
 }
 
-module.exports = { VERDICT, GitHubFacts, LiveFacts, find, mainRunning, missingChecks, openTrains, packChanges, readOpenTrains, stackTip, stackedOn, verdictFor };
+module.exports = { VERDICT, BoardingFailures, GitHubFacts, LiveFacts, find, mainRunning, missingChecks, openTrains, packChanges, readOpenTrains, stackTip, stackedOn, verdictFor };
