@@ -16,7 +16,7 @@ const { ClaudeSubagentDepthSetting, STATES: SUBAGENT_DEPTH_STATES } = require('.
 const { ClaudeUserSettings, SETTINGS: CLAUDE_SETTINGS, STATES: CLAUDE_SETTINGS_STATES } = require('./toolkit-claude-user-settings.cjs');
 const { ClaudePluginRegistry } = require('./toolkit-claude-plugin-registry.cjs');
 const { OfficialN8nSkills, installSummary: n8nSkillsSummary } = require('./toolkit-n8n-official-skills.cjs');
-const { AntigravityGlobalSkills, globalCopySummary } = require('./toolkit-antigravity-project-skills.cjs');
+const { AntigravityGlobalSkills, SetupRefreshLock, globalCopySummary, refreshLock } = require('./toolkit-antigravity-project-skills.cjs');
 const { CodexHelperDefinitions, describeSetupResult: describeCodexHelpers } = require('./toolkit-codex-helper-agents.cjs');
 const { STATUS: INSTALL_CHECK_STATUS } = require('./toolkit-install-health.cjs');
 const { claudeAccountPluginFolders, claudeAccountToolkitVersion, claudeAppCopyLine } = require('./toolkit-claude-account-copy.cjs');
@@ -1390,13 +1390,22 @@ function claudeSubagentDepthChoice(options) {
 // A file-system error names its code only, so no private path reaches the summary.
 const copyFailure = (error) => (error?.code ? `file error ${error.code}` : error.message);
 
+// Setup's two Antigravity writes hold the lock a session-start refresh takes (SetupRefreshLock), so a
+// refresh in another app never copies or records alongside them. The bridge is loaded only when locking.
+const setupRefreshLock = () => new SetupRefreshLock({ lock: refreshLock(() => require('./toolkit-local-bridge.cjs')) });
+// Printed under its row's label ("Toolkit skills in Antigravity:", "Official n8n skills:"), like a failed copy.
+const refreshHeld = (lock) => `another Toolkit run was updating Toolkit's copies for over ${lock.waitSeconds} s, so setup wrote nothing; run setup again`;
+
 // Keeps Toolkit's copies of the official n8n skills current in this app's skills folder (and Antigravity's).
-// Toolkit only copies the skills: the n8n plugin is the owner's, in every app.
-function installOfficialN8nSkills(args, owner = new OfficialN8nSkills({ toolkitRoot: args.repoRoot, host: args.host, antigravity: antigravityState(args).copies }), notice = null) {
+// Toolkit only copies the skills: the n8n plugin is the owner's, in every app. Their record is shared with
+// the session-start refresh, so the copy holds the refresh lock.
+function installOfficialN8nSkills(args, owner = new OfficialN8nSkills({ toolkitRoot: args.repoRoot, host: args.host, antigravity: antigravityState(args).copies }), notice = null,
+  writeLock = setupRefreshLock()) {
   try {
-    const result = owner.install();
-    notice?.addCopies(result);
-    return `${n8nSkillsSummary(result)}.`;
+    const run = writeLock.run(() => owner.install());
+    if (run.held) return `not copied (${refreshHeld(writeLock)}).`;
+    notice?.addCopies(run.value);
+    return `${n8nSkillsSummary(run.value)}.`;
   } catch (error) { return `not copied (${copyFailure(error)}).`; }
 }
 
@@ -1519,25 +1528,28 @@ function antigravityStrongDefaultRow(args, current, outcome, copies) {
 }
 
 // Applies the owner's answer for Toolkit's skills in Antigravity; keep changes nothing. Copy and remove also
-// record the choice, so Claude Code's default never copies again after a remove.
+// record the choice, so Claude Code's default never copies again after a remove. Both hold the refresh lock;
+// while a refresh keeps it, nothing changes and the choice is not recorded.
 function applyAntigravitySkills(args, owner = new AntigravityGlobalSkills({ toolkitRoot: args.repoRoot }),
-  n8n = new OfficialN8nSkills({ toolkitRoot: args.repoRoot, host: args.host, antigravity: true }), notice = null, offRecord = new SetupOwnerOffRecord()) {
+  n8n = new OfficialN8nSkills({ toolkitRoot: args.repoRoot, host: args.host, antigravity: true }), notice = null, offRecord = new SetupOwnerOffRecord(),
+  writeLock = setupRefreshLock()) {
   const choice = args.setupChoices.antigravitySkills || 'keep';
+  if (choice !== 'copy' && choice !== 'remove') return '';
   try {
-    if (choice !== 'keep') offRecord.set('antigravity-skills', choice === 'remove');
-    if (choice === 'copy') {
-      const result = owner.install();
-      notice?.addAntigravity(result.copied.length + (result.pruned?.length || 0));
-      return `${globalCopySummary(result)}.`;
-    }
-    if (choice === 'remove') {
+    const run = writeLock.run(() => {
+      offRecord.set('antigravity-skills', choice === 'remove');
+      if (choice === 'copy') {
+        const result = owner.install();
+        notice?.addAntigravity(result.copied.length + (result.pruned?.length || 0));
+        return `${globalCopySummary(result)}.`;
+      }
       // Toolkit's n8n skill copies in Antigravity go with them.
       const removed = owner.remove().length + n8n.remove(n8n.antigravityTarget()).length;
       notice?.addAntigravity(removed);
       return `removed ${removed} Toolkit skill folders.`;
-    }
+    });
+    return run.held ? `not changed (${refreshHeld(writeLock)}).` : run.value;
   } catch (error) { return `not changed (${copyFailure(error)}).`; }
-  return '';
 }
 
 function claudeSubagentDepthOutcome(depth) {
