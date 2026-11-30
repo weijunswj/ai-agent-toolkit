@@ -7,7 +7,6 @@
 // Anyone may read:
 //   reconcile [--issue <n>] [--parent-file <file>]   dry run
 //   show [--parent | --issue <n>] [--include-private]; show --session <id> alone shows that session's local binding
-//   file --title <t> --file <spec> [--under <n>] [--out <f> | --dry-run]  files one task in the fixed page shape
 //   status --issue <n>[,<n>...] | --open | --turn-end read-only: each task's status, rows, next step, latest owner
 //                                                      record and newest comment, for any status answer to the owner;
 //                                                      --turn-end rechecks every NOW · BLOCKED task's blockers
@@ -16,6 +15,9 @@
 //   attention [--refresh] [--deadline-ms <n>]          the parent's attention findings; --refresh first runs
 //                                                      the refresh pass below
 //   trace <n>                                          the decision records on issue n (and on the parent)
+//
+// Any session may file a new task: it creates an issue (not programme state), so it is no read:
+//   file --title <t> --file <spec> [--under <n>] [--out <f> | --dry-run]  one task in the fixed page shape
 //
 // Any session, executors included, may write a task's handover file in the private store (evidence,
 // not programme state; programme-handover.cjs):
@@ -513,8 +515,6 @@ function outcomeFor(parentDoc, issue) {
   return outcome;
 }
 
-// Why each queued task sits where it does (state.explainQueue), from the parent and children's
-// documents as they stand now. Read-only: nothing is written.
 // The open issue (not a pull request) whose title is `title`, compared trimmed and without case, or null.
 function openIssueTitled(request, title) {
   const wanted = title.toLowerCase();
@@ -534,6 +534,8 @@ function parentOf(issue) {
   return match ? Number(match[1]) : null;
 }
 
+// Why each queued task sits where it does (state.explainQueue), from the parent and children's
+// documents as they stand now. Read-only: nothing is written.
 function queueOf(context) {
   const parentDoc = readParent(context);
   const snapshot = context.store.readSnapshot();
@@ -1283,7 +1285,8 @@ const commands = {
   // and for rows that are not sound or a change that drops an id or has no newer record (ROWS_REFUSED).
   // The first set notes the digest of the hand-written DONE WHEN list the rows replace; the next pass
   // draws the rows under DONE WHEN and takes that list off the page while it is unchanged. --dry-run
-  // checks everything and writes nothing.
+  // checks everything, writes nothing and shows the rows it would write. Row text is screened for
+  // personal data and attribution lines as `file` screens a task, since the table is on the public page.
   rows(args, context, deps = {}) {
     const spec = args.rowsValue !== undefined ? args.rowsValue : readJsonFile(args.file, 'rows');
     if (!spec || typeof spec !== 'object' || Array.isArray(spec) || Object.keys(spec).some(key => !['items', 'plan'].includes(key))) throw usage('The rows file holds { "items": [...], "plan": { "url": ..., "tier": ... } } (plan is optional).');
@@ -1301,9 +1304,9 @@ const commands = {
       if (response.json.length < 100) break;
       if (page >= 50) throw new ProgrammeError('GH_FAILED', `#${args.issue} has more comments than this reader pages through; nothing was written.`);
     }
-    // Only comments from accounts that can write here count, as for G2 verdicts.
-    const trusted = comments.filter(comment => ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(comment.author_association));
-    const { entries } = require('./decision-history.cjs').entriesFromComments(args.issue, trusted, { repo: context.repository, prefix: context.binding.record_prefix });
+    // Only comments from accounts that can write here count.
+    const history = require('./decision-history.cjs');
+    const { entries } = history.entriesFromComments(args.issue, history.writerComments(comments), { repo: context.repository, prefix: context.binding.record_prefix });
     if (!entries.some(entry => entry.tag === 'SCOPE-CONFIRMED' && entry.record)) {
       throw new ProgrammeError('SCOPE_UNCONFIRMED', `#${args.issue} has no SCOPE-CONFIRMED record: rows are set only after the owner confirms the task's scope (decision-trace playbook). Nothing was written.`);
     }
@@ -1322,14 +1325,18 @@ const commands = {
       replaces = list.items;
     }
     const rows = { record: String(args.record), set_at: nowText(deps), taken, plan: spec.plan ?? null, items: spec.items };
+    const { detectPrText } = require('../../secure-ci-cd/scripts/personal-data-guard.cjs');
+    const personal = (Array.isArray(spec.items) ? spec.items : []).flatMap(item => detectPrText(typeof item?.text === 'string' ? item.text : '', true)
+      .map(finding => `row ${item.id}: text holds personal data or an attribution line (${finding.rule})`));
+    if (personal.length) throw new ProgrammeError('ROWS_REFUSED', `The rows were not set: ${[...new Set(personal)].join('; ')}. Nothing was written.`);
     const summary = { rows: Array.isArray(spec.items) ? spec.items.length : 0, replaces };
     if (args['dry-run']) {
       state.setRows(doc, rows);
-      return { mode: 'dry-run', issue: args.issue, ...summary, next_action: 'Controller: run this again with --controller --session <id> to set the rows' };
+      return { mode: 'dry-run', issue: args.issue, ...summary, would_write: rows, next_action: 'Controller: run this again with --controller --session <id> to set the rows' };
     }
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: current => state.setRows(current, rows) });
     return { ...writeResult('child', args.issue, result, writer), ...summary,
-      next_action: 'Controller: run refresh; the page then shows the rows under DONE WHEN, and the list they replace leaves it while it is unchanged' };
+      next_action: 'Controller: run refresh; the page then shows the rows under DONE WHEN, ticked from GitHub facts, and the list they replace leaves it while it is unchanged' };
   },
 
   interrupt(args, context, deps = {}) {
