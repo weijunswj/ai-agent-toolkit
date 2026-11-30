@@ -837,6 +837,116 @@ test('the hook guard passes the UAT reader', () => {
   assert.equal(typeof guard.uatState, 'function');
   assert.equal(guard.trainBump, adapter.trainBumpFiles);
 });
+
+// Closure matrix C: a merged OWNER_TEST_NEEDED PR stops holding a task once the task itself records
+// the owner's pass: a comment from an account that can write to the repository whose first line is
+// `OWNER-UAT-RESULT: PR #<n> PASSED` and whose second line is `---`, dated at or after that PR merged.
+// The newest record for the PR decides; anything else is not a record and keeps today's hold.
+const MERGED_AT = '2026-11-12T10:00:00Z';
+const OWES = 'Refs #1\n\nUAT: OWNER_TEST_NEEDED (try it)';
+const minutes = count => new Date(Date.parse(MERGED_AT) + count * 60000).toISOString();
+const ownerRecord = (pr = 77, verdict = 'PASSED') => `OWNER-UAT-RESULT: PR #${pr} ${verdict}\n---\nThe owner's OK, 13 Nov.`;
+const COMMENTS_READ = `repos/${repo}/issues/1/comments?since=${MERGED_AT}&per_page=100&page=1`;
+// comments: [{ body, at (minutes after the merge), edited (minutes), association, type, login, issue }].
+// `ignoreSince` answers the comments read with every comment, as if GitHub ignored `since`.
+function recordGuard({ sources = [{ number: 77, body: OWES }], comments = [], issueBody, fail, maxPages, ignoreSince = false } = {}) {
+  const guard = timelineGuard(sources);
+  const { github } = guard;
+  github.addIssue(2);
+  if (issueBody !== undefined) github.issues.get(1).body = issueBody;
+  for (const { body, at = 5, edited, association = 'OWNER', type = 'User', login = 'owner', issue = 1 } of comments) {
+    const id = github.addComment(issue, { body, createdAt: minutes(at), association, type, login });
+    if (edited !== undefined) github.comments.get(id).updated_at = minutes(edited);
+  }
+  github.intercept(call => {
+    if (!/\/issues\/1\/comments\?/.test(call.path)) return undefined;
+    if (fail) return { status: 500, json: {} };
+    if (ignoreSince) return { status: 200, json: github.commentsOf(1) };
+    return undefined;
+  });
+  if (maxPages) guard.maxPages = maxPages;
+  return guard;
+}
+const commentReads = guard => guard.github.calls.filter(call => /\/comments/.test(call.path)).map(call => call.path);
+const TRAIN_HELD = [{ ...TRAIN_970, chain: [['board', H948], ['board', H947], ['bump']] }];
+const MALFORMED = [
+  ['lower case', 'owner-uat-result: PR #77 PASSED\n---'],
+  ['two PRs', 'OWNER-UAT-RESULT: PRs #77 and #78 PASSED\n---'],
+  ['a slug', 'OWNER-UAT-RESULT PR-77-PASSED\n---'],
+  ['extra words after the verdict', 'OWNER-UAT-RESULT: PR #77 PASSED on 3.200.0\n---'],
+  ['no --- second line', 'OWNER-UAT-RESULT: PR #77 PASSED\nThe owner said yes.'],
+  ['a one-line comment', 'OWNER-UAT-RESULT: PR #77 PASSED'],
+  ['the record on line 3', 'Note.\n\nOWNER-UAT-RESULT: PR #77 PASSED\n---'],
+  ['UAT-RESULT without OWNER-', 'UAT-RESULT: PR #77 PASSED\n---'],
+  ['PASS for PASSED', 'OWNER-UAT-RESULT: PR #77 PASS\n---'],
+  ['a quoted record', '> OWNER-UAT-RESULT: PR #77 PASSED\n---'],
+  ['a leading space', ' OWNER-UAT-RESULT: PR #77 PASSED\n---'],
+  ['a short head', 'OWNER-UAT-RESULT: PR #77 PASSED at abc1234\n---'],
+  ['a record ID in lower case', 'int-tk421-9 OWNER-UAT-RESULT: PR #77 PASSED\n---'],
+  ['a PR number with a leading zero', 'OWNER-UAT-RESULT: PR #077 PASSED\n---'],
+];
+for (const [id, label, options, expected, pattern] of [
+  ['M1', 'no record', {}, 'refused'],
+  ['M2', 'an owner PASSED record after the merge', { comments: [{ body: ownerRecord() }] }, 'allowed'],
+  ['M3', 'PASSED, then a newer FAILED', { comments: [{ body: ownerRecord(), at: 5 }, { body: ownerRecord(77, 'FAILED'), at: 10 }] }, 'refused'],
+  ['M4', 'FAILED, then a newer PASSED', { comments: [{ body: ownerRecord(77, 'FAILED'), at: 5 }, { body: ownerRecord(), at: 10 }] }, 'allowed'],
+  ['M4b', 'PASSED and FAILED at the same time', { comments: [{ body: ownerRecord(), at: 5 }, { body: ownerRecord(77, 'FAILED'), at: 5 }] }, 'refused'],
+  ['M5', 'a PASSED record from before the merge', { comments: [{ body: ownerRecord(), at: -5 }] }, 'refused'],
+  ['M5b', 'a PASSED record from before the merge that the read still returns', { comments: [{ body: ownerRecord(), at: -5 }], ignoreSince: true }, 'refused'],
+  ...['NONE', 'CONTRIBUTOR', 'FIRST_TIME_CONTRIBUTOR', 'FIRST_TIMER', 'MANNEQUIN', 'owner'].map(association =>
+    ['M6', `a record by a ${association} author association`, { comments: [{ body: ownerRecord(), association }] }, 'refused']),
+  ['M7', 'a record by a collaborator bot', { comments: [{ body: ownerRecord(), association: 'COLLABORATOR', type: 'Bot', login: 'helper' }] }, 'refused'],
+  ['M7b', 'a record by a [bot] login', { comments: [{ body: ownerRecord(), association: 'MEMBER', login: 'helper[bot]' }] }, 'refused'],
+  ['M8', 'a record naming another PR', { comments: [{ body: ownerRecord(78) }] }, 'refused'],
+  ...MALFORMED.map(([label, body]) => ['M9', `a malformed record: ${label}`, { comments: [{ body }] }, 'refused']),
+  ['M10', 'a record ID first and a head after', { comments: [{ body: `INT-TK421-9 OWNER-UAT-RESULT: PR #77 PASSED at ${'c'.repeat(40)}\n---\nok` }] }, 'allowed'],
+  ['M11', 'an OWNER-UAT-RERUN record by a member, with CRLF line ends and trailing spaces', { comments: [{ body: 'OWNER-UAT-RERUN: PR #77 PASSED  \r\n---\r\nok', association: 'MEMBER' }] }, 'allowed'],
+  ['M12', 'a PASSED record on another issue', { comments: [{ body: ownerRecord(), issue: 2 }] }, 'refused'],
+  ['M13', 'a record written before the merge and edited to PASSED after it', { comments: [{ body: ownerRecord(), at: -5, edited: 5 }] }, 'allowed'],
+  ['M14', 'a failed comments read', { comments: [{ body: ownerRecord() }], fail: true }, 'unknown', /HTTP 500/],
+  ['M15', 'a comments read longer than the page bound', { comments: [{ body: ownerRecord() }, ...Array.from({ length: 100 }, () => ({ body: 'noise', at: 6 }))], maxPages: 1 }, 'unknown', /pagination was incomplete/],
+  ['M18', 'two held PRs and a record for one', { sources: [{ number: 77, body: OWES }, { number: 78, body: OWES }], comments: [{ body: ownerRecord(77) }] }, 'refused', /merged PR #78, whose/],
+  ['M19', 'a PASSED record while the task page owes UAT', { issueBody: '<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN STATE v2 toolkit=3.70.1 sha256=0123456789ab -->\n- Status: ACTIVE\n- UAT: PENDING; review: PASSED\n<!-- AI-AGENT-TOOLKIT:programme-state:END STATE -->', comments: [{ body: ownerRecord() }] }, 'refused', /records UAT PENDING/],
+  ['M20', 'a held train and a record naming only its owing member', { sources: TRAIN_HELD, comments: [{ body: ownerRecord(948) }] }, 'refused', /merged PR #970, whose/],
+  ['M21', 'a held train and a record naming the train', { sources: TRAIN_HELD, comments: [{ body: ownerRecord(970) }] }, 'allowed'],
+]) test(`closure matrix C ${id}: ${label}: ${expected}`, () => {
+  const guard = recordGuard(options);
+  const result = guard.checkTexts(['Closes #1']);
+  assert.equal(result.status, expected, result.reason);
+  if (pattern) assert.match(result.reason, pattern);
+  if (expected === 'refused' && id !== 'M19') {
+    const held = id === 'M18' ? 78 : id === 'M20' ? 970 : 77;
+    assert.ok(result.reason.includes(`merged PR #${held}, whose UAT line is still OWNER_TEST_NEEDED: the owner's test is still owed. Keep it open and use Refs until the owner's OK makes that line UAT: PASSED.`), result.reason);
+    assert.ok(result.reason.endsWith(` Or record the owner's pass for PR #${held}: after it merged, an account with write access posts a comment on ${repo}#1 whose first line is \`OWNER-UAT-RESULT: PR #${held} PASSED\` (a record ID may go first) and whose second line is \`---\`; the merged PR's body stays as it is.`), result.reason);
+    assert.doesNotMatch(result.reason, new RegExp(`PR #${held === 77 ? 78 : 77}\\b`), 'only the held PR is named');
+  }
+  // A held PR costs one read of the task's comments, from its merge on.
+  if (!options.sources) assert.deepEqual(commentReads(guard).slice(0, 1), id === 'M19' ? [] : [COMMENTS_READ]);
+});
+test('closure matrix C M16-M17: no held PR means no comments read', () => {
+  for (const sources of [[{ number: 77, body: 'Refs #1\n\nUAT: PASSED (owner OK)' }], [{ number: 77, body: 'Refs #1\n\nUAT: NOT_REQUIRED (docs)' }], []]) {
+    const guard = recordGuard({ sources, comments: [{ body: ownerRecord(77, 'FAILED') }] });
+    const before = guard.github.calls.length;
+    assert.equal(guard.checkTexts(['Closes #1']).status, 'allowed');
+    assert.deepEqual(guard.github.calls.slice(before).map(call => call.path), [`repos/${repo}/issues/1`, `repos/${repo}/issues/1/sub_issues?per_page=100&page=1`, `repos/${repo}/issues/1/timeline?per_page=100&page=1`]);
+  }
+});
+test('closure matrix C: the owner-test record reader is default-deny over hostile shapes', () => {
+  const hostile = require('./support/hostile-inputs.cjs');
+  const accepts = text => recordGuard({ comments: [{ body: text }], ignoreSince: true }).checkTexts(['Closes #1']).status === 'allowed';
+  const valid = 'OWNER-UAT-RESULT: PR #77 PASSED\n---';
+  assert.ok(accepts(valid));
+  const cp = point => String.fromCodePoint(point);
+  const lookalikes = [
+    ['nbsp-for-space', valid.replace(' PR', `${cp(0xa0)}PR`)],
+    ['zero-width-space', valid.replace('PASSED', `PASS${cp(0x200b)}ED`)],
+    ['cyrillic-letter', valid.replace('OWNER', `OWN${cp(0x0415)}R`)],
+    ['fullwidth-number-sign', valid.replace('#', cp(0xff03))],
+    ['non-breaking-hyphen', valid.replace('OWNER-', `OWNER${cp(0x2011)}`)],
+    ['em-dash-separator', valid.replace('---', cp(0x2014))],
+  ].map(([id, text]) => ({ id, text }));
+  hostile.expectDefaultDeny(assert, accepts, [...hostile.cases(['line-breaks', 'invisible', 'free-text', 'quoting']), ...hostile.variants(valid), ...lookalikes], { allow: ['crlf', 'tabs'] });
+});
 test('an open native child is still a proven refusal when the timeline cannot be read', () => {
   const github = new FakeGitHub({ repository: repo });
   github.addIssue(1); github.addIssue(2, { parent: 1 });

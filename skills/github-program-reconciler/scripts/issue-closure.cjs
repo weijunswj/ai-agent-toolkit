@@ -4,6 +4,7 @@
 // shipped with the copyable skill; transport and policy are explicit constructor inputs.
 const REPOSITORY = /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i;
 const { performance } = require('node:perf_hooks');
+const { WRITERS } = require('./g2-verdict.cjs');
 const KEYWORD = '\\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\\b';
 const TARGET = '(?:https://github\\.com/[a-z0-9_.-]+/[a-z0-9_.-]+/issues/[1-9][0-9]*(?:#[a-z0-9_-]+)?|(?:[a-z0-9_.-]+/[a-z0-9_.-]+)?#[1-9][0-9]*)(?![a-z0-9_/#-])';
 const MARKDOWN = `\\[[^\\]\\r\\n]*\\]\\([ \\t]*(${TARGET})[ \\t]*\\)`;
@@ -110,6 +111,25 @@ function trainOwing(body) {
   return new Set(line ? [...line[1].matchAll(/#([1-9][0-9]*)/g)].map(match => Number(match[1])) : []);
 }
 
+// The owner's test result for a merged pull request, recorded on the task that PR holds: a comment
+// whose first line is exactly `OWNER-UAT-RESULT: PR #<n> PASSED` (or FAILED; OWNER-UAT-RERUN is the
+// same record; a record ID may go first and ` at <40-hex head>` may follow) and whose second line is
+// exactly `---`, written by an account that can write to the repository and is not a bot. A trailing
+// CR and trailing spaces or tabs are ignored; anything else (another case, a second PR, extra words,
+// a quote, the record below line 1) is not a record. Returns { pr, verdict, at } or null, where `at`
+// counts an edited comment from its edit, as the G2 verdict reader does.
+const OWNER_TEST_RECORD = /^(?:[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-[1-9][0-9]* )?OWNER-UAT-(?:RESULT|RERUN): PR #([1-9][0-9]*) (PASSED|FAILED)(?: at [0-9a-f]{40})?$/;
+function ownerTestRecord(comment) {
+  const login = comment?.user?.login;
+  if (!WRITERS.includes(comment?.author_association) || typeof login !== 'string' || /\[bot\]$/i.test(login) || comment.user.type === 'Bot'
+    || typeof comment.body !== 'string') return null;
+  const [first, second] = comment.body.split('\n', 2).map(line => line.replace(/\r$/, '').replace(/[ \t]+$/, ''));
+  const match = OWNER_TEST_RECORD.exec(first);
+  const pr = Number(match?.[1]);
+  const at = Date.parse(comment.updated_at || comment.created_at);
+  return match && second === '---' && Number.isSafeInteger(pr) && Number.isFinite(at) ? { pr, verdict: match[2], at } : null;
+}
+
 // The train's own commits (trainShape). GitHub lists at most 250 commits for a pull request and 300
 // files for a commit; a train or commit beyond that cannot be proven.
 const SHA40 = /^[0-9a-f]{40}$/;
@@ -144,7 +164,8 @@ const unknown = reason => ({ status: 'unknown', reason });
 class IssueClosureGuard {
   // `uatState`, when given, reads a PR body's UAT verdict (NOT_REQUIRED, OWNER_TEST_NEEDED, PASSED or
   // invalid); with it, closing words are also refused for a task that a merged PR still waiting on
-  // the owner's test references. Without it that check is skipped (a copy of the skill alone).
+  // the owner's test references, until the task records that test's pass (ownerTestPrs). Without it
+  // that check is skipped (a copy of the skill alone).
   // `trainBump`, when given, reads the files of a merge train's bump commit (GitHub's commit `files`)
   // and returns true only when they change nothing but version stamps and changelog notes; without
   // it no train with a bump commit releases a task.
@@ -154,8 +175,9 @@ class IssueClosureGuard {
   }
 
   // Merged PRs in the same repository that reference the task and still say UAT: OWNER_TEST_NEEDED.
-  // The task stays open until the owner's OK turns that line into UAT: PASSED, even when the PR only
-  // said Refs and the task's own page has not recorded the owed test yet.
+  // The task stays open, even when the PR only said Refs and the task's own page has not recorded the
+  // owed test yet, until the owner's pass is recorded on the task itself (ownerTestRecord) and the
+  // merged PR's body is left as it is.
   ownerTestPrs(repository, number, budget) {
     if (typeof this.uatState !== 'function') return [];
     const events = this.pages(`repos/${repository}/issues/${number}/timeline`, budget);
@@ -186,7 +208,29 @@ class IssueClosureGuard {
       }
       found.add(pr);
     }
-    return [...found].sort((a, b) => a - b);
+    if (!found.size) return [];
+    const passed = this.recordedPasses(repository, number, [...found].map(pr => [pr, merged.get(pr).merged_at]), budget);
+    return [...found].filter(pr => !passed.has(pr)).sort((a, b) => a - b);
+  }
+
+  // The held PRs ([pr, merged_at]) whose owner test the task's own comments record as passed: the
+  // newest record naming the PR, dated at or after its merge, says PASSED (a tie goes to FAILED). A
+  // record releases only the PR it names, on the task it sits on. One paged read of the task's
+  // comments from the earliest merge on (GitHub's `since` filters by update time, the record's own
+  // time); a failed or incomplete read throws (an unknown, never a release).
+  recordedPasses(repository, number, held, budget) {
+    const merges = new Map(held.map(([pr, mergedAt]) => [pr, Date.parse(mergedAt)]));
+    const earliest = Math.min(...[...merges.values()].filter(Number.isFinite));
+    // Whole seconds, rounded down, so the read never starts after the merge.
+    const since = Number.isFinite(earliest) ? `since=${new Date(earliest).toISOString().replace(/\.\d{3}Z$/, 'Z')}&` : '';
+    const newest = new Map();
+    for (const comment of this.pages(`repos/${repository}/issues/${number}/comments`, budget, since)) {
+      const record = ownerTestRecord(comment);
+      if (!record || !merges.has(record.pr) || !(record.at >= merges.get(record.pr))) continue;
+      const last = newest.get(record.pr);
+      if (!last || record.at > last.at || record.at === last.at && record.verdict === 'FAILED') newest.set(record.pr, record);
+    }
+    return new Set([...newest].filter(([, record]) => record.verdict === 'PASSED').map(([pr]) => pr));
   }
 
   // A table and merge times can still be pasted. Each member must have merged at the head its row
@@ -306,10 +350,11 @@ class IssueClosureGuard {
     if (response?.status !== 200) throw new Error(`GET ${apiPath} failed: ${Number.isInteger(response?.status) ? `HTTP ${response.status}` : 'missing HTTP status'}.`);
     return response.json;
   }
-  pages(apiPath, budget) {
+  // Every page of a list. `query` (each parameter followed by `&`) goes before the page parameters.
+  pages(apiPath, budget, query = '') {
     const all = [];
     for (let page = 1; page <= this.maxPages; page += 1) {
-      const rows = this.get(`${apiPath}?per_page=100&page=${page}`, budget);
+      const rows = this.get(`${apiPath}?${query}per_page=100&page=${page}`, budget);
       if (!Array.isArray(rows) || rows.length > 100) throw new Error('Malformed GitHub page.');
       all.push(...rows);
       if (rows.length < 100) return all;
@@ -372,7 +417,7 @@ class IssueClosureGuard {
           // refusal is never turned into an unknown by a later read.
           if (result.status === 'allowed' && issue.state === 'open') {
             const waiting = this.ownerTestPrs(target.repository, target.number, budget);
-            if (waiting.length) result = { status: 'refused', reason: `Issue ${target.repository}#${target.number} is referenced by merged PR ${waiting.map(pr => `#${pr}`).join(', ')}, whose UAT line is still OWNER_TEST_NEEDED: the owner's test is still owed. Keep it open and use Refs until the owner's OK makes that line UAT: PASSED.` };
+            if (waiting.length) result = { status: 'refused', reason: `Issue ${target.repository}#${target.number} is referenced by merged PR ${waiting.map(pr => `#${pr}`).join(', ')}, whose UAT line is still OWNER_TEST_NEEDED: the owner's test is still owed. Keep it open and use Refs until the owner's OK makes that line UAT: PASSED.${waiting.map(pr => ` Or record the owner's pass for PR #${pr}: after it merged, an account with write access posts a comment on ${target.repository}#${target.number} whose first line is \`OWNER-UAT-RESULT: PR #${pr} PASSED\` (a record ID may go first) and whose second line is \`---\`; the merged PR's body stays as it is.`).join('')}` };
           }
         } catch (error) { result = unknown(`Closing target could not be read. ${error.message} Use Refs or retry when GitHub is readable.`); }
         const location = `${target.source}, line ${target.line}, ${target.pattern}, target ${target.repository}#${target.number}: `;
