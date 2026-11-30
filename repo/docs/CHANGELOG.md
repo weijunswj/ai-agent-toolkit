@@ -1,5 +1,22 @@
 # Toolkit Changelog
 
+## 3.214.0
+
+### Changed
+
+- The programme graph's NOW bands tell the truth. A task reads `NOW · IN PROGRESS` only while a gate session for it is live, or while an owner step or the agent's UAT step is due with no blocker. A gate whose session was recorded closed, or that was interrupted, no longer reads as work in progress.
+- A task that has started (a gate ran, its PR is open or a row is ticked) never goes back to `QUEUED`. With no live gate it reads the new `NOW · BLOCKED`, after `NOW · CLOSE CHECK`, with what it waits on, or `Unrecorded: ...` until the controller records a blocker. `QUEUED` is kept for tasks never started.
+- A queued task that is blocked (it lists a blocker, or waits for a started or blocked task) sorts after every ready task, so the first `QUEUED` row is the next task a free lane takes. `show --queue` says why.
+- `TASK_IDLE` and `TASK_MERGED_OPEN` read live gate sessions, raise for a started task with no recorded wait, and ask the controller to record a blocker instead of setting the task back to planned.
+- A work-queue finding's next step is checked to stay within 300 characters.
+- The controller answers any status, progress or what's-left question from `programme.cjs status`, never from row counts alone.
+- Follow-ups stay on their task: every review finding is fixed now, becomes a row on the same task (at most 3 after the plan is confirmed, a 4th goes to the owner), is accepted as a rare or theoretical risk, or becomes a new task only for another area, its own design, an outside blocker or a closed task. The polish child takes only leftovers from closed tasks. The delivery contract holds the rule; the gate, controller and governed rules point to it.
+- The rules, docs and skills no longer describe the old Now and Later queue bands; a stopped controller step never sets a started task back to planned.
+
+### Added
+
+- `programme.cjs status --issue <n>[,<n>...]` or `--open` prints, read-only and with no `--controller`, each task's board status and wait, its DONE WHEN rows ticked out of all (rows that say `moved to #<n>` counted apart), the next step, the latest owner record and the newest comment, each with its link. On the real programme parent it reads 61 open tasks in about 33 seconds.
+
 ## 3.213.13
 
 ### Fixed
