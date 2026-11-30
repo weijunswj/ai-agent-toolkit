@@ -1130,6 +1130,10 @@ function validateChild(doc) {
     if (isObject(doc.private) && doc.private.agent_uat !== undefined) validateAgentUat(errors, doc.private.agent_uat);
     if (isObject(doc.private) && doc.private.gate_sessions !== undefined) validateGateSessions(errors, doc.private.gate_sessions);
     if (isObject(doc.private) && doc.private.rows !== undefined) errors.push(...rowsReader().rowsProblems(doc.private.rows, { secret: secretShaped }).map(problem => `private.rows ${problem}`));
+    if (isObject(doc.private) && doc.private.started_at !== undefined) {
+      check(errors, typeof doc.private.started_at === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(doc.private.started_at) && Number.isFinite(Date.parse(doc.private.started_at)),
+        'private.started_at must be a UTC date and time');
+    }
     check(errors, doc.journals_seen === undefined || (isObject(doc.journals_seen)
       && Object.entries(doc.journals_seen).every(([name, blob]) => JOURNAL_FILE.test(name) && isSha(blob))), 'journals_seen must map journal file names to blob SHAs');
   }
@@ -1156,17 +1160,19 @@ function validateDoneWhen(errors, count) {
 }
 
 // The task's rows set on its document (programme.cjs rows): refused when the rows are not sound or
-// the change drops an id or has no newer record (rowsChangeProblems). The cache of facts is kept.
+// the change drops an id or has no newer record (rowsChangeProblems). The cache of facts is kept. A task
+// already started keeps its started mark (noteStarted), so ticks the rows replace never make it QUEUED.
 function setRows(doc, rows) {
   const previous = doc.private?.rows || null;
   const next = { ...rows, ...(previous?.facts ? { facts: previous.facts } : {}) };
   const problems = [...rowsReader().rowsProblems(next, { secret: secretShaped }), ...rowsReader().rowsChangeProblems(previous, next)];
   if (problems.length) throw new ProgrammeError('ROWS_REFUSED', `The rows were not set: ${problems.join('; ')}. Nothing was written.`);
-  return { ...doc, private: { ...doc.private, rows: next } };
+  const started = noteStarted(doc, rows.set_at);
+  return { ...started, private: { ...started.private, rows: next } };
 }
 
-// The ROWS block of a task page with rows set, or null. Every row reads not started until the sweep
-// ticks rows from GitHub facts.
+// The ROWS block of a task page with rows set, or null, drawn from the states the sweep last saved
+// with the rows (rowFacts); a row with none reads not started.
 function renderRowsBlockBody(child) {
   const rows = child?.private?.rows;
   return rows ? rowsReader().rowsTableBody(rows, { repository: child.repository, task: child.issue }) : null;
@@ -2116,6 +2122,10 @@ function applyPatch(kind, doc, patch, { writer = null, parentDoc = null } = {}) 
   }
   if (kind === 'parent') refuseNewLegacy(doc, next);
   if (kind === 'child') guardAgentUat(doc, next, isDecisionHolder(parentDoc, writer));
+  // The started mark is the sweep's and the rows command's, and is never cleared (noteStarted).
+  if (kind === 'child' && next.private?.started_at !== doc.private?.started_at) {
+    throw new ProgrammeError('PATCH_REFUSED', 'private.started_at cannot be patched: the sweep sets it the first time the task reads started, and it is never cleared.');
+  }
   return next;
 }
 
@@ -2382,12 +2392,22 @@ function graphClass(outcome, child) {
 // assigned or returned, a gate session was recorded, its tracked task PR is open or draft, or a DONE
 // WHEN row is ticked. Read from stored state alone. A merged PR alone does not count: a task's PR
 // history still holds PRs that only mention it, so a never-started task can list merged ones; a PR
-// that delivers a row starts the task once the row is ticked.
+// that delivers a row starts the task once the row is ticked. Once started, the task keeps its started
+// mark (private.started_at, noteStarted), so a later lower count, a rows set or a closed PR never
+// makes it read not started again.
 function taskStarted(child) {
   if (!child) return false;
+  if (child.private?.started_at) return true;
   if (child.lifecycle !== 'PLANNED' || child.gate?.role || child.gate?.returns?.length || child.private?.gate_sessions?.length) return true;
   if (['OPEN', 'DRAFT'].includes(child.pr?.state)) return true;
   return (child.private?.done_when?.ticked || 0) > 0;
+}
+
+// Marks a started task as started for good (INT-TK421-1421): the first time taskStarted reads true, the
+// time goes into private.started_at, which no later pass, rows set or shape clears.
+function noteStarted(child, at) {
+  if (!child || child.private?.started_at || !taskStarted(child)) return child;
+  return { ...child, private: { ...child.private, started_at: new Date(Date.parse(at)).toISOString() } };
 }
 
 function isFinished(outcome, child) {
@@ -5098,6 +5118,30 @@ class ProgrammeGraphReader {
     return out;
   }
 
+  // The newest hundred comments of each pull request in `numbers`, oldest first, with who wrote them
+  // (author_association): Map<number, comments>. One GraphQL request per 20 pull requests; a refused
+  // read or a missing pull request throws, so the caller decides nothing from half the facts. A G2
+  // verdict is among a pull request's newest comments.
+  prComments(numbers) {
+    const out = new Map();
+    const unique = [...new Set(numbers)].filter(number => isInt(number, 1));
+    for (let start = 0; start < unique.length; start += 20) {
+      const batch = unique.slice(start, start + 20);
+      const selection = batch.map(number => `p${number}: pullRequest(number:${number}) { number comments(last:100) { nodes { body authorAssociation createdAt updatedAt } } }`).join('\n');
+      const [owner, name] = this.repository.split('/');
+      const response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){${selection}}}`, variables: { owner, name } });
+      if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
+      const repo = response.json?.data?.repository;
+      if (response.status !== 200 || response.json?.errors?.length || !repo) throw ghFailure(response, 'Reading pull request comments');
+      for (const number of batch) {
+        const pr = repo[`p${number}`];
+        if (!pr || pr.number !== number || !Array.isArray(pr.comments?.nodes)) throw new ProgrammeError('PR_DISCOVERY_INCOMPLETE', `The comments of pull request ${number} were not returned.`);
+        out.set(number, pr.comments.nodes.map(node => ({ body: String(node.body || ''), author_association: node.authorAssociation, created_at: node.createdAt, updated_at: node.updatedAt })));
+      }
+    }
+    return out;
+  }
+
   restPullRequest(number) {
     const request = endpoint => {
       const response = this.transport.request('GET', `repos/${this.repository}/${endpoint}`);
@@ -5210,7 +5254,7 @@ class ProgrammeGraphReader {
       for (const comment of response.json) {
         const changed = comment.updated_at || comment.created_at;
         if (Number.isFinite(Date.parse(changed)) && (!newest || Date.parse(changed) > Date.parse(newest))) newest = changed;
-        all.push({ id: comment.id, user: comment.user, author_association: comment.author_association, body: comment.body || '', created_at: comment.created_at });
+        all.push({ id: comment.id, user: comment.user, body: comment.body || '', created_at: comment.created_at, ...(comment.updated_at ? { updated_at: comment.updated_at } : {}), ...(comment.author_association ? { author_association: comment.author_association } : {}) });
       }
       if (response.json.length < 100) return { comments: all, newest };
     }
@@ -6197,9 +6241,10 @@ class Reconciler {
     }
     const closing = sweep ? sweep.closing : this.refreshFacts && !only ? this.closing.scan(parent,prGraph,this.now,excludedGraphPr) : null;
     const openPrs = sweep ? sweep.openPrs : this.refreshFacts && !only ? this.openPrFacts(parent, children, prGraph) : null;
+    const rowStates = this.rowFacts(parent, children, outcomes, prGraph, comments);
     if (closing && !sweep) this.pass.planning();
     this.pass.phaseAt('planning');
-    return { issues, subIssues, blockedBy, prs, outcomes, journals, references, comments, prPages, prHeads, prUpdated, discovery, additions, prGraph, closing, openPrs,
+    return { issues, subIssues, blockedBy, prs, outcomes, journals, references, comments, prPages, prHeads, prUpdated, discovery, additions, prGraph, closing, openPrs, rowStates,
       ...(sweep ? { sweep: { ...sweep.result, scoped } } : {}) };
   }
 
@@ -6474,7 +6519,9 @@ class Reconciler {
           const heads=own.filter(pr=>isSha(pr.head)).map(pr=>({pr:pr.number,head:pr.head})).sort((a,b)=>a.pr-b.pr);
           // The merged PRs with their bodies, for the rows line check (ROWS_UNTICKED); held for this pass only.
           const merged=own.filter(pr=>pr.state==='MERGED').map(pr=>({number:pr.number,merged_at:pr.merged_at,body:typeof pr.body==='string' ? pr.body : null}));
-          const result={complete:true,candidates,heads,merged}; discovery.set(number,result);
+          // Every PR of the task with its state and body, for the rows' ticks (rowFacts); this pass only.
+          const all=own.map(pr=>({number:pr.number,state:pr.state,merged_at:pr.merged_at||null,head:isSha(pr.head) ? pr.head : null,body:typeof pr.body==='string' ? pr.body : null}));
+          const result={complete:true,candidates,heads,merged,prs:all}; discovery.set(number,result);
           // A superseded PR: the task follows a newer PR that claims it (closing links and keyword
           // references, read this pass), by the rules in replacementPr. The issue read this pass also
           // counts, so a task closed in this same pass is already finished or retired.
@@ -6695,33 +6742,87 @@ class Reconciler {
     }
   }
 
-  // ROWS_UNTICKED (work queue, INT-TK421-1427): a PR that names this task with Closes or Refs merged on
-  // or after ROWS_LINE_SINCE with no rows line for it (programme-rows.cjs), raised on the first pass that
-  // sees the merge. A record comment on the task (a record ID of the binding's prefix) that names the PR
-  // and holds a readable rows line for the task settles it, as does an edited body. Train carriers are
-  // left out (their members answer). A pass that did not read the task's PRs or comments decides
-  // nothing: its open finding is carried as it stands.
+  // A PR's body: the one discovery read, else (a saved PR confirmed by number comes back without it)
+  // one REST read, kept for the plan. Null when it could not be read.
+  prBody(pr) {
+    if (typeof pr.body === 'string' && pr.body) return pr.body;
+    this.prBodies = this.prBodies || new Map();
+    if (!this.prBodies.has(pr.number)) {
+      let body = null;
+      try {
+        const response = this.reader.transport.request('GET', `repos/${this.binding.repository}/pulls/${pr.number}`);
+        if (response.status === 200) body = String(response.json?.body || '');
+      } catch (error) { if (STOPS_PASS.has(error.code)) throw error; }
+      this.prBodies.set(pr.number, body);
+    }
+    return this.prBodies.get(pr.number);
+  }
+
+  // Each set row's state from GitHub facts (programme-rows.cjs rowState), per task with rows:
+  // Map<issue, { <id>: { state, to? } }>. Facts: the task's PRs (discovery) with their bodies' `Rows:`
+  // claims and `Reverts` lines, the newest trusted G2 verdict of each merged PR that claims the task
+  // (prComments, one request per 20 PRs), and record lines on the task from accounts that can write
+  // here. A task whose discovery, a PR body, its comments or a verdict read is incomplete is left out,
+  // so it keeps the states it has (unknown never ticks or unticks a row).
+  rowFacts(parent, children, outcomes, prGraph, comments) {
+    const facts = new Map();
+    if (!prGraph) return facts;
+    const { prClaims, newestVerdict, rowState, rowRecords, revertsOf } = rowsReader();
+    const { carryFloor } = require('./g2-verdict.cjs');
+    const ready = new Map();
+    for (const outcome of outcomes) {
+      const rows = children.get(outcome.issue)?.doc?.private?.rows;
+      const seen = prGraph.discovery?.get(outcome.issue);
+      const said = comments.get(outcome.issue);
+      if (!rows || !seen?.complete || !Array.isArray(seen.prs) || !Array.isArray(said) || said.some(comment => !comment.author_association)) continue;
+      const prs = seen.prs.map(pr => ({ ...pr, body: this.prBody(pr) }));
+      if (prs.some(pr => pr.body === null)) continue;
+      ready.set(outcome.issue, { rows, comments: said, prs: prs.map(pr => ({ ...pr, claim: prClaims(pr.body, { parent: parent.parent_issue, repository: this.binding.repository }).claims.get(outcome.issue) || null })) });
+    }
+    const merged = [...new Set([...ready.values()].flatMap(task => task.prs.filter(pr => pr.state === 'MERGED' && pr.claim && !pr.claim.none).map(pr => pr.number)))];
+    let verdicts = new Map();
+    if (merged.length && typeof this.reader?.prComments !== 'function') return facts;
+    if (merged.length) {
+      try { verdicts = this.reader.prComments(merged); } catch (error) { if (error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error; return facts; }
+    }
+    const { entriesFromComments, writerComments } = require('./decision-history.cjs');
+    for (const [issue, task] of ready) {
+      if (task.prs.some(pr => pr.state === 'MERGED' && pr.claim && !pr.claim.none && !verdicts.has(pr.number))) continue;
+      const records = rowRecords(entriesFromComments(issue, writerComments(task.comments), { repo: this.binding.repository, prefix: this.binding.record_prefix }).entries, issue);
+      const states = {};
+      for (const item of task.rows.items) {
+        const prs = task.prs.map(pr => ({ number: pr.number, state: pr.state, merged_at: pr.merged_at,
+          kind: pr.claim && !pr.claim.none ? pr.claim.items.find(entry => entry.id === item.id)?.kind || null : null,
+          verdict: pr.state === 'MERGED' ? newestVerdict(verdicts.get(pr.number), { carryFloor }) : null, reverts: revertsOf(pr.body, this.binding.repository) }));
+        const claiming = prs.filter(pr => pr.kind).map(pr => pr.number).slice(0, 20);
+        let found = rowState(item.id, { owner: item.slice === 'You', prs, records: records.get(item.id) || [] });
+        // A test row also ticks on its recorded result: a `You` row when the owner's UAT PASSED, a `UAT`
+        // row when the agent's did, at the head of a merged PR that claims it whole (DELTA-1).
+        const doc = children.get(issue)?.doc;
+        const tested = head => (item.slice === 'You' ? doc?.uat?.state === 'PASSED' && doc.uat.at_head === head : item.slice === 'UAT' && agentUatAt(doc, head) === 'PASSED');
+        const reopened = prs.some(pr => ['OPEN', 'DRAFT'].includes(pr.state) && pr.kind && pr.kind !== 'undo');
+        if (found.state === 'in work' && !reopened && task.prs.some(pr => pr.state === 'MERGED' && isSha(pr.head) && pr.claim && !pr.claim.none
+          && pr.claim.items.some(entry => entry.id === item.id && entry.kind === 'done') && tested(pr.head))) found = { state: 'done' };
+        states[item.id] = { ...found, ...(claiming.length ? { prs: claiming } : {}) };
+      }
+      facts.set(issue, states);
+    }
+    return facts;
+  }
+
+  // ROWS_UNTICKED (work queue, INT-TK421-1427): a PR that names this task (programme-rows.cjs namedTasks)
+  // merged on or after ROWS_LINE_SINCE with no rows line for it, raised on the first pass that sees the
+  // merge. A record comment on the task (a record ID of the binding's prefix, from an account that can
+  // write here) that names the PR and holds a readable rows line for the task settles it, as does an
+  // edited body. Train carriers are left out (their members answer). A pass that did not read the task's
+  // PRs or comments decides nothing: its open finding is carried as it stands.
   rowsUnticked(parent, outcome, observed, findings) {
     const { prClaims, recordSettles } = require('./programme-rows.cjs');
     const seen = observed.prGraph?.discovery?.get(outcome.issue);
     const carry = () => findings.push(...openFindings(parent.attention || []).filter(entry => entry.code === 'ROWS_UNTICKED' && entry.issue === outcome.issue)
       .map(entry => ({ code: entry.code, issue: entry.issue, detail: entry.detail })));
     if (!seen?.complete || !Array.isArray(seen.merged)) return carry();
-    // A saved PR confirmed by number comes back without its body: read it once in the plan.
-    this.prBodies = this.prBodies || new Map();
-    const bodyOf = pr => {
-      if (typeof pr.body === 'string' && pr.body) return pr.body;
-      if (!this.prBodies.has(pr.number)) {
-        let body = null;
-        try {
-          const response = this.reader.transport.request('GET', `repos/${this.binding.repository}/pulls/${pr.number}`);
-          if (response.status === 200) body = String(response.json?.body || '');
-        } catch (error) { if (STOPS_PASS.has(error.code)) throw error; }
-        this.prBodies.set(pr.number, body);
-      }
-      return this.prBodies.get(pr.number);
-    };
-    const due = seen.merged.filter(pr => Date.parse(pr.merged_at || '') >= ROWS_LINE_SINCE).map(pr => ({ ...pr, body: bodyOf(pr) }));
+    const due = seen.merged.filter(pr => Date.parse(pr.merged_at || '') >= ROWS_LINE_SINCE).map(pr => ({ ...pr, body: this.prBody(pr) }));
     if (due.some(pr => pr.body === null)) return carry();
     const unlined = due.filter(pr => { const { tasks, claims } = prClaims(pr.body, { parent: parent.parent_issue, repository: this.binding.repository }); return tasks.includes(outcome.issue) && !claims.has(outcome.issue); });
     if (!unlined.length) return undefined;
@@ -7002,11 +7103,15 @@ class Reconciler {
     }
     const seen = observed.prGraph?.discovery.get(outcome.issue);
     child = notePrHeads(child, seen?.complete ? seen.heads : []);
+    // The rows' states this pass worked out from GitHub facts (rowFacts) are kept with the rows, so the
+    // table and the count draw the same whether or not a later pass can read the facts.
+    const states = observed.rowStates?.get(outcome.issue);
+    if (states && child.private?.rows) child.private = { ...child.private, rows: { ...child.private.rows, facts: { ...child.private.rows.facts, states } } };
     child = noteDoneWhen(child, issue);
     const journals = observed.journals?.get(outcome.issue) || null;
-    if (!journals) return { doc: child, checks, journals, findings: [], holds: [] };
+    if (!journals) return { doc: noteStarted(child, this.now()), checks, journals, findings: [], holds: [] };
     const folded = foldJournals(child, journals);
-    return { doc: folded.doc, checks, journals, findings: folded.findings, holds: folded.holds };
+    return { doc: noteStarted(folded.doc, this.now()), checks, journals, findings: folded.findings, holds: folded.holds };
   }
 
   diffChild(outcome, existing, desired, checks, observed, findings, effects, journals = null) {
@@ -8272,7 +8377,7 @@ class Reconciler {
         // completion time taken from the issue and the journals read in this pass belong to it: the
         // gate is re-folded from those journals on the document read at apply time, so an
         // assignment issued since planning is never overwritten.
-        const fields = effect.kind === 'create_state' ? ['pr', ...(effect.record ? ['candidate'] : []), ...(desired.private?.pr_heads || desired.private?.done_when ? ['private'] : []), ...(desired.prs ? ['prs'] : []), ...(desired.added_by_sweep ? ['added_by_sweep'] : []), ...(!this.refreshFacts && desired.completed_at ? ['completed_at'] : [])] : effect.fields.filter(key => !effect.journals || !FOLD_FIELDS.includes(key));
+        const fields = effect.kind === 'create_state' ? ['pr', ...(effect.record ? ['candidate'] : []), ...(desired.private?.pr_heads || desired.private?.done_when || desired.private?.started_at ? ['private'] : []), ...(desired.prs ? ['prs'] : []), ...(desired.added_by_sweep ? ['added_by_sweep'] : []), ...(!this.refreshFacts && desired.completed_at ? ['completed_at'] : [])] : effect.fields.filter(key => !effect.journals || !FOLD_FIELDS.includes(key));
         const result = mutateDoc('child', effect.target.issue, {
           create: () => newChild({ repository: this.binding.repository, outcome: outcomes.get(effect.target.issue) }),
           onConflict: checkFreshState,
@@ -8282,10 +8387,16 @@ class Reconciler {
             const copy = plan.effects.find(entry => entry.kind === 'copy_child_lifecycle' && entry.target.issue === effect.target.issue);
             if (copy) doc = copyLifecycle(doc, copy);
             for (const key of fields) {
-              // Of `private`, the sweep writes only the PR heads and the DONE WHEN count; the rest stays
-              // as the controller left it.
+              // Of `private`, the sweep writes only the PR heads, the DONE WHEN count, the rows' states
+              // (only onto the rows it read: a set since planning keeps its own) and the started mark (only
+              // when the document has none); the rest stays as the controller left it.
               if (key === 'private') {
                 if (desired.private?.pr_heads) doc.private = { ...doc.private, pr_heads: clone(desired.private.pr_heads) };
+                if (desired.private?.started_at && !doc.private?.started_at) doc.private = { ...doc.private, started_at: desired.private.started_at };
+                const states = desired.private?.rows?.facts?.states;
+                if (states && doc.private?.rows && doc.private.rows.record === desired.private.rows.record) {
+                  doc.private = { ...doc.private, rows: { ...doc.private.rows, facts: { ...doc.private.rows.facts, states: clone(states) } } };
+                }
                 if (desired.private?.done_when) doc.private = { ...doc.private, done_when: clone(desired.private.done_when) };
                 else if (doc.private?.done_when) { doc.private = { ...doc.private }; delete doc.private.done_when; }
                 continue;

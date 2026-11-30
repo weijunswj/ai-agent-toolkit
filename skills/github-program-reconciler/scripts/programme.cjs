@@ -1330,14 +1330,12 @@ const commands = {
   // draws the rows under DONE WHEN and takes that list off the page while it is unchanged. --dry-run
   // checks everything, writes nothing and shows the rows it would write. Row text is screened for
   // personal data and attribution lines as `file` screens a task, since the table is on the public page.
-  // Until the sweep ticks rows from GitHub facts, a real write is refused (ROWS_NOT_YET): set rows would
-  // read 0 of n done and could put a started task back to QUEUED.
   rows(args, context, deps = {}) {
     const spec = readJsonFile(args.file, 'rows');
     if (!spec || typeof spec !== 'object' || Array.isArray(spec) || Object.keys(spec).some(key => !['items', 'plan'].includes(key))) throw usage('The rows file holds { "items": [...], "plan": { "url": ..., "tier": ... } } (plan is optional).');
     if (!/^[1-9][0-9]{0,19}$/.test(String(args.record))) throw usage('--record takes the id of the record comment on the task that sets the rows.');
     const parentDoc = readParent(context);
-    if (!args['dry-run']) requireParentHolder(context, parentDoc);
+    const writer = args['dry-run'] ? null : requireParentHolder(context, parentDoc);
     outcomeFor(parentDoc, args.issue);
     const { doc } = context.store.read('child', args.issue);
     if (!doc) throw new ProgrammeError('STATE_MISSING', `#${args.issue} has no state document yet. Nothing was written.`);
@@ -1374,10 +1372,19 @@ const commands = {
     const personal = (Array.isArray(spec.items) ? spec.items : []).flatMap(item => detectPrText(typeof item?.text === 'string' ? item.text : '', true)
       .map(finding => `row ${item.id}: text holds personal data or an attribution line (${finding.rule})`));
     if (personal.length) throw new ProgrammeError('ROWS_REFUSED', `The rows were not set: ${[...new Set(personal)].join('; ')}. Nothing was written.`);
-    const summary = { rows: Array.isArray(spec.items) ? spec.items.length : 0, replaces };
-    state.setRows(doc, rows);
-    if (args['dry-run']) return { mode: 'dry-run', issue: args.issue, ...summary, would_write: rows, next_action: 'Controller: set the rows once the sweep ticks them from GitHub facts' };
-    throw new ProgrammeError('ROWS_NOT_YET', `The rows of #${args.issue} were not set: until the sweep ticks rows from GitHub facts, set rows would read 0 of ${summary.rows} done. Check them with --dry-run; nothing was written.`);
+    // Ticked lines of the list the rows replace: rows tick only from facts, so each reads not done until a
+    // merged claiming PR or a record line (`Rows #<task>: <ids>`) settles its row. The task stays started.
+    const unticks = replaces.filter(text => /^ {0,3}(?:[-+*]|\d{1,9}[.)])[ \t]+\[[xX]\]/.test(text));
+    const summary = { rows: Array.isArray(spec.items) ? spec.items.length : 0, replaces, unticks };
+    if (args['dry-run']) {
+      state.setRows(doc, rows);
+      return { mode: 'dry-run', issue: args.issue, ...summary, would_write: rows,
+        next_action: unticks.length ? `Controller: ${unticks.length} ticked line(s) will read not done once the rows are set: post a record line Rows #${args.issue}: <ids> for the rows they settle, then run this again with --controller --session <id>`
+          : 'Controller: run this again with --controller --session <id> to set the rows' };
+    }
+    const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: current => state.setRows(current, rows) });
+    return { ...writeResult('child', args.issue, result, writer), ...summary,
+      next_action: 'Controller: run refresh; the page then shows the rows under DONE WHEN, ticked from GitHub facts, and the list they replace leaves it while it is unchanged' };
   },
 
   interrupt(args, context, deps = {}) {

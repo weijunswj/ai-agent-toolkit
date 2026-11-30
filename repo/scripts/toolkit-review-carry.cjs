@@ -33,7 +33,8 @@ const instructionSync = require('./sync-agent-instruction-shims.cjs');
 const docContractSync = require('./sync-repo-doc-contract.cjs');
 const { detectPrText } = require('../../skills/secure-ci-cd/scripts/personal-data-guard.cjs');
 
-const CARRY = /^Carry: body-only uat=(NOT_REQUIRED|OWNER_TEST_NEEDED|PASSED)[ \t]*$/;
+// The carry line and its reader live with the verdict reader, which the programme sweep also loads.
+const { CARRY, carryFloor } = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
 const SHARD_BRANCH = 'toolkit/shard-timings-';
 const OUTPUTS = Object.freeze(new Map([...instructionSync.PROJECTED_OUTPUTS, ...docContractSync.PROJECTED_OUTPUTS].map(entry => [entry.path, entry.blocks])));
 const { WORDING_EFFORT } = require('./toolkit-gate-route.cjs');
@@ -41,12 +42,6 @@ const { WORDING_EFFORT } = require('./toolkit-gate-route.cjs');
 const SYNC_WORKFLOW = '.github/workflows/validate.yml';
 const SYNC_SCRIPTS = Object.freeze(['repo/scripts/sync-repo-doc-contract.cjs', 'repo/scripts/sync-agent-instruction-shims.cjs']);
 
-// The UAT state a body-only carry names, from the verdict comment's lines after its first; null
-// without exactly one Carry line.
-function carryFloor(lines) {
-  const found = lines.map(line => CARRY.exec(String(line).trim())).filter(Boolean);
-  return found.length === 1 ? found[0][1] : null;
-}
 
 // Whether a fixed body's UAT state keeps the reviewer's: the same state, or OWNER_TEST_NEEDED, the
 // strictest. Anything else (NOT_REQUIRED or PASSED in place of a needed test) needs a G2.

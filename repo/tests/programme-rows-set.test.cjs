@@ -62,15 +62,8 @@ function fixture(body = PAGE) {
       return { result: JSON.parse(output.split(/\n(?=\{)/).at(-1)), error: null };
     } catch (error) { return { result: null, error }; }
   };
-  fx.command = (record, items = ITEMS, extra = {}) => fx.run(['rows', '--issue', '30', '--file', fx.file({ items }), '--record', String(record), ...(extra.dryRun ? ['--dry-run'] : [])], extra);
-  // Until the row ticks land the command refuses a real write (ROWS_NOT_YET), so rows are set here by
-  // its dry run, which checks everything, and the same state.setRows step on the value it would write.
-  fx.set = (record, items = ITEMS, extra = {}) => {
-    const dry = fx.command(record, items, { ...extra, dryRun: true, writer: false });
-    if (dry.error || extra.dryRun) return dry;
-    store.mutate('child', 30, { writer: controller, parentDoc: store.read('parent', 421).doc, change: current => state.setRows(current, dry.result.would_write) });
-    return { result: dry.result, error: null };
-  };
+  fx.set = (record, items = ITEMS, extra = {}) => fx.run(['rows', '--issue', '30', '--file', fx.file({ items }), '--record', String(record), ...(extra.dryRun ? ['--dry-run'] : [])], extra);
+  fx.command = fx.set;
   fx.confirm = () => github.addComment(30, { body: 'SCOPE-CONFIRMED\n---\nINT-TK421-100: the owner confirmed the scope.' });
   fx.record = (text = 'Rows set from the confirmed scope.') => github.addComment(30, { body: `Task 30 rows\n---\nINT-TK421-${github.clock % 100000}: ${text}` });
   fx.pass = () => new state.Reconciler({ store, reader: new state.ProgrammeGraphReader({ transport: github, repository }), mutator: new state.GitHubMutator({ transport: github, repository }),
@@ -135,18 +128,15 @@ test('R4: rows set after the scope is confirmed draw as a table under DONE WHEN,
   assert.deepEqual(fx.child().private.done_when, { ticked: 0, total: 4 }, 'the progress count is the rows\'');
 });
 
-test('red-first: until the sweep ticks rows from facts a real rows write is refused and nothing is written; the dry run shows what it would write', () => {
+test('now that the sweep ticks rows from facts a real rows write sets them, and the dry run shows what it writes', () => {
   const fx = fixture();
   fx.confirm();
   const record = fx.record();
-  const before = JSON.stringify(fx.child());
-  const refused = fx.command(record);
-  assert.equal(refused.error?.code, 'ROWS_NOT_YET', refused.error?.message);
-  assert.match(refused.error.message, /would read 0 of 4 done/);
-  assert.equal(JSON.stringify(fx.child()), before, 'no rows, so a started task keeps its ticked count and its place on the board');
-  assert.equal(fx.command(record, [{ id: 1, slice: 'S1', text: 'a <!-- hidden --> note' }]).error?.code, 'ROWS_REFUSED', 'unsound rows are still named as such');
   const dry = fx.command(record, ITEMS, { dryRun: true, writer: false });
   assert.deepEqual([dry.result.would_write.record, dry.result.would_write.items], [String(record), ITEMS]);
+  const set = fx.command(record);
+  assert.equal(set.error, null, set.error?.message);
+  assert.deepEqual(fx.child().private.rows.items, ITEMS);
 });
 
 test('row text with personal data or an attribution line is refused, as a filed task is', () => {
