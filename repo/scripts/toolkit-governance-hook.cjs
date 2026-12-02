@@ -11,9 +11,9 @@
 //                     folder refuses a merge the user has not typed "merge N" for (toolkit-merge-hold.cjs),
 //                     and a gate session off its pinned route or a wrong route stamp (toolkit-gate-route.cjs);
 //                     points an agent's own merge question (AskUserQuestion) at the merge card; and
-//                     tells Claude Code "allow" for one exact `gh pr merge N --merge --match-head-commit
-//                     <full SHA>` the merge hold has checked in full, so auto mode does not refuse a
-//                     merge already approved (the host's own deny and ask rules still apply).
+//                     tells Claude Code "allow" for the one exact merge command (head pinned, merge
+//                     commit, nothing else) the merge hold has checked in full, so auto mode does not
+//                     refuse a merge already approved (the host's own deny and ask rules still apply).
 //   PostToolUse       records the answer tapped on the governance card or on the merge card
 //                     (AskUserQuestion).
 //   SessionStart      runs as a reader of the Toolkit checkout (toolkit-update-marker.cjs): it
