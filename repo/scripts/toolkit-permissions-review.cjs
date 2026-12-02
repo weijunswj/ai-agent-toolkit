@@ -22,7 +22,8 @@
 //   missing  in the block, not in a main file: Toolkit's Enter adds it (never to worktree copies).
 //   old      a node line for a script Toolkit has ever shipped in a block, not in today's block, in a
 //            main file: Toolkit's Enter removes it.
-//   dead     names an absolute path that does not exist (read by readPaths, default-deny).
+//   dead     names an absolute path that does not exist (read by readPaths, default-deny), neither as
+//            written nor, on Windows, in any packaged app's private AppData copy.
 //   risky    matches a named rule below.
 //   own      everything else.
 // Dead, risky and own lines stay unless the owner names their id. Ids are R1.., D1.., Y1.. per class,
@@ -94,6 +95,16 @@ function absolutePath(token, { platform, home, fileTool }) {
   }
   if (!real || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(real)) return null;
   return real;
+}
+
+// A Windows AppData folder named by the environment, read default-deny: an absolute drive path of
+// letters, digits, space and _ . - / \ with no . or .. part. Returned with forward slashes and no
+// trailing slash; null for anything else.
+function appDataFolder(value) {
+  if (typeof value !== 'string' || value.length > 400) return null;
+  const text = value.replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!/^[A-Za-z]:\/[\p{L}\p{N} _.\-/]*$/u.test(text) || text.includes('//') || text.split('/').some(part => part === '.' || part === '..')) return null;
+  return text;
 }
 
 // Risky rules, each with the plain words the owner reads. The merge, close, delete, rewrite, secret,
@@ -309,7 +320,7 @@ class PermissionReview {
     const { built, files, repoName, note, repoRoot: commandRoot } = this.files({ repoRoot });
     const shipped = shippedScripts(this.#rows);
     const rules = riskyRules(this.#never);
-    const exists = file => { try { return this.#fs.existsSync(file); } catch { return true; } };
+    const present = this.#presence();
     const items = new Map();
     const toolkit = [];
     for (const [index, file] of files.entries()) {
@@ -336,7 +347,7 @@ class PermissionReview {
         for (const line of new Set(have(key))) {
           if (file.block && file.block[key].includes(line)) continue;
           if (file.main && oldToolkitLine(line, shipped)) { file.old[key].push(line); continue; }
-          const gone = readPaths(line, { platform: this.#platform, home: this.#home }).find(found => !exists(found.real));
+          const gone = readPaths(line, { platform: this.#platform, home: this.#home }).find(found => !present(found.real));
           const reason = gone ? null : riskyReason(line, rules);
           const cls = gone ? 'dead' : reason ? 'risky' : 'own';
           const keyText = `${key}\u0000${line}\u0000${file.writable ? 'w' : 'git'}`;
@@ -355,6 +366,44 @@ class PermissionReview {
     const governed = files.some(file => file.kind === 'repo' && file.block.governed !== false);
     return { managed: built.managed, home: this.#home, built, files, repoName, note, governed, repoRoot: commandRoot, items: listed, missing, old, counts: { ...counters, other: listed.length },
       unreadable: files.filter(file => file.unreadable).map(file => file.label) };
+  }
+
+  // Whether a path a line names is on this computer, the same in every shell on it. On Windows a
+  // packaged app (the Claude desktop app is one) keeps a private copy of AppData
+  // (AppData\Local\Packages\<package>\LocalCache\Local, \LocalLow and \Roaming) that only its own
+  // processes see merged in: an agent shell in the app sees a file written there, the owner's own
+  // terminal does not, so the two would class the line differently and number every later id
+  // differently. A path counts
+  // as present when it exists as written or under any package's copy; a check that fails counts as
+  // present, so a line is never called dead on a guess. The package list is read once per review, at
+  // the first path under AppData that is not there as written. Elsewhere only the path as written counts.
+  #presence() {
+    const exists = file => { try { return this.#fs.existsSync(file); } catch { return true; } };
+    if (this.#platform !== 'win32') return exists;
+    const environment = this.#environment || {};
+    const home = appDataFolder(this.#home);
+    const local = appDataFolder(environment.LOCALAPPDATA) || (home && `${home}/AppData/Local`);
+    const roaming = appDataFolder(environment.APPDATA) || (home && `${home}/AppData/Roaming`);
+    // No variable names LocalLow: it sits beside Local.
+    const lowLocal = local && /\/Local$/i.test(local) ? `${local}Low` : home && `${home}/AppData/LocalLow`;
+    let caches = null;
+    const packageCaches = () => {
+      if (caches) return caches;
+      caches = [];
+      let entries = [];
+      try { entries = local ? this.#fs.readdirSync(`${local}/Packages`, { withFileTypes: true }) : []; } catch { entries = []; }
+      for (const entry of entries) {
+        const cache = `${local}/Packages/${entry.name}/LocalCache`;
+        if (entry.isDirectory() && /^[A-Za-z0-9._-]+$/.test(entry.name) && exists(cache)) caches.push(cache);
+      }
+      return caches;
+    };
+    return real => {
+      if (exists(real)) return true;
+      const text = String(real).replace(/\\/g, '/');
+      return [[local, 'Local'], [lowLocal, 'LocalLow'], [roaming, 'Roaming']].some(([root, part]) => root && text.toLowerCase().startsWith(`${root.toLowerCase()}/`)
+        && packageCaches().some(cache => exists(`${cache}/${part}/${text.slice(root.length + 1)}`)));
+    };
   }
 
   // The bytes of a file that is not valid settings, for the preview code only; null when unreadable.
@@ -397,14 +446,32 @@ function readDrop(text, model = null) {
 
 // ---- preview code ---------------------------------------------------------------------------------
 
-// 8 hex of a sha256 over the picked ids with their lines, every file in scope with its current bytes,
-// and Toolkit's own changes. A file, a line or a pick that changed gives another code.
-function previewCode(model, ids) {
-  const picked = ids.map(id => model.items.find(item => item.id === id)).filter(Boolean)
+// 24 hex in three parts of 8, each the start of its own sha256: every file in scope with its current
+// bytes, Toolkit's own changes, and the picked ids with their lines. A file, a Toolkit line or a pick
+// that changed gives another code, and --apply names the first part that differs, in this order. Each
+// part alone is as strong as the old one-part 8-hex code.
+const PREVIEW_PARTS = Object.freeze(['files', 'toolkit', 'picks']);
+const PREVIEW_WIDTH = 8;
+
+function previewParts(model, ids) {
+  const hash = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, PREVIEW_WIDTH);
+  const picks = ids.map(id => model.items.find(item => item.id === id)).filter(Boolean)
     .map(item => [item.id, item.list, item.line]).sort((a, b) => (a[0] < b[0] ? -1 : 1));
   const files = model.files.map(file => [file.target, file.sha]).sort((a, b) => (a[0] < b[0] ? -1 : 1));
   const toolkit = model.files.map(file => [file.target, file.missing, file.old, file.auto]);
-  return crypto.createHash('sha256').update(JSON.stringify({ picked, files, toolkit })).digest('hex').slice(0, 8);
+  return { files: hash(files), toolkit: hash(toolkit), picks: hash(picks) };
+}
+
+function previewCode(model, ids) {
+  const parts = previewParts(model, ids);
+  return PREVIEW_PARTS.map(part => parts[part]).join('');
+}
+
+// The part names of a code the review printed whose part differs from this list's, in PREVIEW_PARTS
+// order.
+function previewDiffers(model, ids, code) {
+  const parts = previewParts(model, ids);
+  return PREVIEW_PARTS.filter((part, index) => String(code).slice(index * PREVIEW_WIDTH, (index + 1) * PREVIEW_WIDTH) !== parts[part]);
 }
 
 // ---- renderers ------------------------------------------------------------------------------------
@@ -675,4 +742,4 @@ function shortPath(file, model) {
   return home && target.toLowerCase().startsWith(`${home.toLowerCase()}/`) ? `~${target.slice(home.length)}` : target;
 }
 
-module.exports = Object.freeze({ PermissionReview, ReviewStop, RETIRED_SCRIPTS, MAX_DROP, shippedScripts, oldToolkitLine, nodeScript, readPaths, riskyRules, riskyReason, mask, shortRaw, plainWords, shellWords, readDrop, previewCode, chatList, picksText, terminalScreen, toolkitRows, backupWords, applyCommand, toolkitStatus, AUTO_WORDS });
+module.exports = Object.freeze({ PermissionReview, ReviewStop, RETIRED_SCRIPTS, MAX_DROP, shippedScripts, oldToolkitLine, nodeScript, readPaths, riskyRules, riskyReason, mask, shortRaw, plainWords, shellWords, readDrop, previewCode, previewDiffers, chatList, picksText, terminalScreen, toolkitRows, backupWords, applyCommand, toolkitStatus, AUTO_WORDS });
