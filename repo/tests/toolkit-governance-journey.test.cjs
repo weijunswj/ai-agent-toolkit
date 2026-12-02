@@ -23,14 +23,28 @@ const repositoryId = ctx => governance.governanceState(ctx.repo, ctx.registryOpt
 const kept = ctx => new journey.JourneyRecords({ registryOptions: ctx.registryOptions }).answers(repositoryId(ctx));
 const headings = text => [...text.matchAll(/^\*\*Step (\d) of 7: [^*]+\*\*$/gm)].map(match => Number(match[1]));
 
-// The text each step shows, cut at its Agents line: its heading and at most three lines (what it is,
-// its question, then its done line once it is done).
+// A question in the owner's shape (toolkit-owner-format.cjs): the numbered bold question, then one
+// nested bullet per choice with its bold letter and label and its reason.
+const QUESTION_BLOCK = /^1\. \*\*Question: [^*\n]+\?\*\*(?:\n {3}- \*\*[A-C]\. [^*\n]+:\*\* [^\n]+)+$/;
+
+// The text each step shows, cut at its Agents line and at the next step: its heading, at most one line
+// on what it is, its question block (or what is running), at most one rule under it, and its done line
+// once it is done. Each part but the question block is one line of at most two sentences.
 function assertStep(text, number) {
-  const owner = text.split('\nAgents:')[0].trim().split('\n');
+  const owner = text.split('\nAgents:')[0].trim().split('\n').reduce((kept, line) => {
+    if (/^ {3}- \*\*[A-C]\. /.test(line) && kept.length) kept[kept.length - 1] += `\n${line}`;
+    else if (line !== '') kept.push(line);
+    return kept;
+  }, []);
   const at = owner.findIndex(line => line.startsWith(`**Step ${number} of 7: `));
   assert.ok(at !== -1, `step ${number} is shown:\n${text}`);
-  const block = owner.slice(at, owner.findIndex((line, index) => index > at && line === '') === -1 ? undefined : owner.findIndex((line, index) => index > at && line === ''));
-  assert.ok(block.length <= 4, `step ${number} has its heading and at most three lines:\n${block.join('\n')}`);
+  const next = owner.findIndex((line, index) => index > at && /^\*\*Step \d of 7: /.test(line));
+  const block = owner.slice(at, next === -1 ? undefined : next);
+  assert.ok(block.length <= 5, `step ${number} has its heading and at most four parts:\n${block.join('\n')}`);
+  for (const part of block.slice(1)) {
+    if (part.startsWith('1. **Question: ')) assert.match(part, QUESTION_BLOCK);
+    else assert.ok(!/^ /.test(part), `no plain indented line: ${part}`);
+  }
   assert.deepEqual(journey.ownerTextProblems(text), [], 'no agent text, gh command, file list or second table');
 }
 
@@ -82,17 +96,41 @@ test('the readers refuse every hostile shape: look-alike letters, invisible char
   for (const step of [STEP.governance, STEP.store, STEP['auto-merge']]) hostile.expectDefaultDeny(assert, accepts(step), [...list, ...shaped, ...odd]);
 });
 
-test('each card shows "Step N of 7", at most three lines, and no agent text (J37)', () => {
+test('each card shows "Step N of 7", one short line, its question in the owner\'s shape, and no agent text (J37)', () => {
   const facts = { slug: SLUG, store: { repository: STORE, folder: `state/${SLUG}/`, exists: false } };
-  for (const step of [STEP.governance, STEP.store, STEP['auto-merge']]) {
+  for (const step of [STEP.governance, STEP.store, STEP['auto-merge'], STEP['pull-request']]) {
     for (const variant of [facts, { ...facts, disabled: true }, { ...facts, publicRepo: true }]) {
       const lines = journey.cardLines(step, variant);
+      const label = `${step.key} ${JSON.stringify(variant)}`;
       assert.equal(lines[0], `**Step ${step.number} of 7: ${step.title}**`);
-      assert.ok(lines.length <= 3);
+      // Heading, at most one line on what it is, the question block, then at most one rule apart from
+      // the list by an empty line (a plain line right after a list would join its last bullet).
+      const at = lines.findIndex(line => line.startsWith('1. **Question: '));
+      assert.ok(at === 1 || at === 2, `${label}: the question comes after at most one line`);
+      assert.match(lines[at], QUESTION_BLOCK, label);
+      const after = lines.slice(at + 1);
+      assert.ok(after.length === 0 || (after.length === 2 && after[0] === '' && !after[1].includes('\n')), `${label}: at most one rule, after an empty line`);
+      for (const line of [...lines.slice(1, at), ...after]) assert.ok(!line.includes('\n') && (line.match(/[.!?](?=\s|$)/g) || []).length <= 2, `${label}: short line: ${line}`);
+      // One bullet per choice, best first, the first marked recommended; the letters still read the same.
+      const list = journey.choices(step.key, { disabled: Boolean(variant.disabled) && step.key === 'governance' });
+      assert.deepEqual(lines[at].split('\n').slice(1), list.map((choice, index) => `   - **${'ABC'[index]}. ${choice.label}${index === 0 ? ' (recommended)' : ''}:** ${choice.reason}`), label);
       assert.deepEqual(journey.ownerTextProblems(lines.join('\n')), []);
+      // Two sentences at most in every part and reason: the test-time rule, never a run-time refusal.
+      assert.deepEqual(require(path.join(scripts, 'toolkit-owner-format.cjs')).ownerFormat.longLines(lines.join('\n')), [], label);
     }
   }
-  assert.match(journey.cardLines(STEP.store, { ...facts, publicRepo: true })[1], /This repository is public: its programme file names the store, never its contents\./);
+  // Step 3 as the owner asked for it: the On and Off lines are the reasons, and the rule that holds
+  // either way is one short line under the question.
+  assert.deepEqual(journey.cardLines(STEP['auto-merge'], facts), [
+    '**Step 3 of 7: Task auto-merge with merge train**',
+    '1. **Question: Turn on task auto-merge with merge trains?**\n'
+      + '   - **A. Yes (recommended):** a reviewed task pull request with green checks lands on its own in a merge train, and you get a notice after.\n'
+      + '   - **B. No:** each one waits for your approval.',
+    '',
+    'Setup, hooks and CI changes always wait for you.',
+  ]);
+  assert.match(journey.cardLines(STEP.governance, facts)[2], /^1\. \*\*Question: Turn on GitHub governance for [^*]+\?\*\*\n {3}- \*\*A\. Yes \(recommended\):\*\* .+\n {3}- \*\*B\. Later:\*\* .+\n {3}- \*\*C\. No:\*\* .+$/);
+  assert.equal(journey.cardLines(STEP.store, { ...facts, publicRepo: true }).at(-1), 'This repository is public: its programme file names the store, never its contents.');
   // The check itself catches what the old setup printed.
   assert.ok(journey.ownerTextProblems('It holds: .github/a.yml, .github/b.yml, .github/c.yml.').length);
   assert.ok(journey.ownerTextProblems('Show the owner its external effects and current checks.').length);
@@ -131,7 +169,7 @@ test('in the owner\'s terminal: one step at a time, the store made at step 2, th
   assert.deepEqual(headings(result.out), [1, 2, 3, 4], 'each step once, in order');
   const [one, two] = [result.out.split('**Step 2 of 7')[0], result.out.split('**Step 3 of 7')[0].split('**Step 2 of 7')[1]];
   assert.match(one, /^Done: yes\. It turns on when the setup pull request merges in step 4\.$/m);
-  assert.match(two, /Suggested: toolkit-test-fixture\/TRANSPORT-fresh, folder state\/toolkit-test-fixture\/fresh\/ \(Toolkit creates it\)\./);
+  assert.match(two, /Question: Use toolkit-test-fixture\/TRANSPORT-fresh, folder state\/toolkit-test-fixture\/fresh\/ \(Toolkit creates it\), as the evidence store\?/);
   assert.match(result.out, /^Done: Toolkit created toolkit-test-fixture\/TRANSPORT-fresh\. It is private and this computer can write to it\.$/m);
   assert.match(result.out, /^Done: on\. It applies when the setup pull request merges\.$/m);
   for (const number of [1, 2, 3]) assertStep(result.out.split('\nDone: on.')[0], number);
