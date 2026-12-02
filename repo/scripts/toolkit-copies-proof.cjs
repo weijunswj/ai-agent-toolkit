@@ -13,7 +13,10 @@
 //
 // It reads only local git: the repository's checkout (the pull request's head and its merge base with
 // origin's default branch must be fetched there) and this computer's Toolkit checkout (the managed
-// one for a plugin copy). No network read, nothing written outside one scratch folder it removes.
+// one for a plugin copy). No network read, nothing written outside one scratch folder it removes and,
+// when it proves, one receipt in Toolkit's user-state folder (toolkit-copies-receipt.cjs). A matching
+// receipt stands in for the render, so `--land-refresh` and the merge hold agree on the same head
+// whichever runs first; the cheap checks still run each time.
 //
 // The proof holds only when all of these do:
 //   - the repository is governed (ENABLED, its merged binding read in the last 24 hours) and is not the
@@ -68,18 +71,23 @@ class RefreshProof {
   #workflows;
   #refresh;
   #governance;
+  #receipts;
 
   // `root` is the governed repository's checkout. `toolkitRoot` is a Toolkit git checkout (default:
   // this copy's, or the managed checkout for a plugin copy); `workflows` its installer.
-  // `governance(root)` gives the repository's governance state.
-  constructor({ root, toolkitRoot = null, workflows = null, governance = null }) {
+  // `governance(root)` gives the repository's governance state. `receipts` (a ProofReceipts, or null
+  // for none) stores and reads proofs; `refresh` is the refresh module, loaded only when a proof renders.
+  constructor({ root, toolkitRoot = null, workflows = null, governance = null, receipts = null, refresh = null }) {
     const installer = require('./toolkit-cloud-workflows.cjs');
     this.#root = root;
     this.#toolkitRoot = toolkitRoot || installer.sourceRoot();
     this.#workflows = workflows || installer.installerAt(this.#toolkitRoot);
-    this.#refresh = require('./toolkit-cloud-workflows-refresh.cjs');
+    this.#refresh = refresh;
     this.#governance = governance || (target => require('./toolkit-governance-state.cjs').governanceState(target));
+    this.#receipts = receipts;
   }
+
+  #refreshModule() { return (this.#refresh ??= require('./toolkit-cloud-workflows-refresh.cjs')); }
 
   // { proved: true, commit, files } or { proved: false, reason, hold } (hold: try again later).
   // `base` is origin's default branch head and `head` the pull request's head, both full commits in the
@@ -89,7 +97,7 @@ class RefreshProof {
     // `hold`: a later read may prove it (something is not fetched or read yet), so no typed merge yet.
     const no = (reason, hold = false) => ({ proved: false, reason, hold });
     const late = () => globalThis.performance.now() > deadline;
-    const LATE = 'the copy proof did not finish within this call\'s time; run the same merge again';
+    const LATE = `the copy proof did not finish within this call's time; run ${landCommand(this.#root)} (it has no time limit and stores its proof on this computer), then run the same merge again`;
     if (!SHA.test(String(base)) || !SHA.test(String(head))) return no('the base and head must be full commits');
     if (this.#workflows.isToolkitCheckout(this.#root)) return no('this is the Toolkit repository, whose copies are its own source');
     let state;
@@ -100,33 +108,42 @@ class RefreshProof {
     if (!BRANCH.test(String(branch || ''))) return no('the default branch is not known on this computer; run toolkit-governance.cjs status online', true);
     const message = messageOf(this.#root, head);
     if (message === null) return no(`the head ${head.slice(0, 7)} is not in this checkout; fetch the pull request first`, true);
-    const commit = commitLine(message, this.#refresh.TITLE);
-    if (!commit) return no(`the head commit's message is not exactly the refresh's ("${this.#refresh.TITLE}" and one "Toolkit commit: <full commit>" line)`);
-    if (!git(this.#toolkitRoot, ['cat-file', '-e', `${commit}^{commit}`]).ok) return no(`Toolkit commit ${commit.slice(0, 7)} is not in this computer's Toolkit checkout; update it, then try again`, true);
-    if (!git(this.#toolkitRoot, ['merge-base', '--is-ancestor', commit, 'refs/remotes/origin/main']).ok) return no(`Toolkit commit ${commit.slice(0, 7)} is not on Toolkit main as this computer's Toolkit checkout last fetched it`);
     const from = git(this.#root, ['merge-base', base, head]).stdout.trim();
     if (!SHA.test(from)) return no('the pull request\'s merge base with the default branch could not be read here', true);
     const listed = git(this.#root, ['diff', '--raw', '--no-renames', '-z', '--no-abbrev', from, head]);
     if (!listed.ok) return no('the pull request\'s changes could not be read here');
     const changed = rawEntries(listed.stdout);
     if (!changed || !changed.length) return no('the pull request\'s changes could not be read here, or it changes nothing');
+    // A receipt for exactly these commits and this renderer stands in for the render. The head's
+    // message must still name its Toolkit commit, and that commit must still be on Toolkit main.
+    const facts = this.#receipts ? this.#facts(state, branch, from, head) : null;
+    const receipt = facts ? this.#receipts.find(facts) : null;
+    if (receipt && receiptHolds(receipt, message, changed) && this.#onMain(receipt.toolkit_commit) === true) {
+      return { proved: true, commit: receipt.toolkit_commit, files: changed.map(entry => entry.file), receipt: true };
+    }
+    const refresh = this.#refreshModule();
+    const commit = commitLine(message, refresh.TITLE);
+    if (!commit) return no(`the head commit's message is not exactly the refresh's ("${refresh.TITLE}" and one "Toolkit commit: <full commit>" line)`);
+    const onMain = this.#onMain(commit);
+    if (onMain === null) return no(`Toolkit commit ${commit.slice(0, 7)} is not in this computer's Toolkit checkout; update it, then try again`, true);
+    if (!onMain) return no(`Toolkit commit ${commit.slice(0, 7)} is not on Toolkit main as this computer's Toolkit checkout last fetched it`);
     if (late()) return no(LATE, true);
     let snapshot;
-    try { snapshot = new this.#refresh.BranchSnapshot(this.#root, from, branch, { fetch: false }).write(); } catch (error) {
+    try { snapshot = new refresh.BranchSnapshot(this.#root, from, branch, { fetch: false }).write(); } catch (error) {
       return no(error?.name === 'RefreshError' ? error.message : 'the merge base\'s files could not be read');
     }
     try {
       if (late()) return no(LATE, true);
       let expected;
       try {
-        expected = this.#refresh.changes({ target: snapshot, root: this.#toolkitRoot, commit, defaultBranch: branch, workflows: this.#workflows }).files;
+        expected = refresh.changes({ target: snapshot, root: this.#toolkitRoot, commit, defaultBranch: branch, workflows: this.#workflows }).files;
       } catch (error) {
         if (error?.name === 'RefreshError' || error?.name === 'InstallError') return no(`a refresh at ${commit.slice(0, 7)} would not run here: ${error.message}`);
         throw error;
       }
       // Only files a refresh writes; a retired file it removes is a deletion, which fails below.
       const texts = new Map(expected.filter(entry => !entry.remove).map(entry => [entry.file, entry.text]));
-      const guardConfig = this.#refresh.GUARD_CONFIG;
+      const guardConfig = refresh.GUARD_CONFIG;
       if (late()) return no(LATE, true);
       for (const entry of changed) {
         if (entry.status !== 'A' && entry.status !== 'M') return no(`${entry.file} is ${entry.status === 'D' ? 'deleted' : 'changed in a way a refresh never makes'}`);
@@ -136,11 +153,45 @@ class RefreshProof {
         const bytes = git(this.#root, ['cat-file', 'blob', entry.blob], { buffer: true });
         if (!bytes.ok || !Buffer.from(texts.get(entry.file), 'utf8').equals(bytes.stdout)) return no(`${entry.file} differs from Toolkit commit ${commit.slice(0, 7)}'s render`);
       }
-      return { proved: true, commit, files: changed.map(entry => entry.file) };
+      const files = changed.map(entry => entry.file);
+      if (facts) this.#receipts.save(facts, { toolkit_commit: commit, files });
+      return { proved: true, commit, files };
     } finally {
       fs.rmSync(snapshot, { recursive: true, force: true });
     }
   }
+
+  // Whether `commit` is on Toolkit main as this computer's Toolkit checkout last fetched it: true,
+  // false, or null when the checkout does not have it.
+  #onMain(commit) {
+    if (!git(this.#toolkitRoot, ['cat-file', '-e', `${commit}^{commit}`]).ok) return null;
+    return git(this.#toolkitRoot, ['merge-base', '--is-ancestor', commit, 'refs/remotes/origin/main']).ok;
+  }
+
+  // The commits a receipt is keyed on, or null when one cannot be read (then no receipt is read or
+  // written, and the proof renders as before).
+  #facts(state, branch, mergeBase, head) {
+    const renderer = git(this.#toolkitRoot, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).stdout.trim();
+    return SHA.test(renderer) && typeof state.repository === 'string' ? { repository: state.repository, branch, merge_base: mergeBase, head, renderer } : null;
+  }
+}
+
+// Whether a receipt still fits what git shows now: the head's message ends in exactly its Toolkit
+// commit line (the full proof read the whole message when it wrote the receipt, and a commit's message
+// never changes), and the pull request adds or changes, in git's plain file mode, exactly the files
+// it proved.
+function receiptHolds(receipt, message, changed) {
+  const named = /\n\nToolkit commit: ([0-9a-f]{40})\n?$/.exec(message);
+  if (!named || named[1] !== receipt.toolkit_commit) return false;
+  if (changed.some(entry => (entry.status !== 'A' && entry.status !== 'M') || entry.mode !== '100644')) return false;
+  return changed.length === receipt.files.length && changed.every(entry => receipt.files.includes(entry.file));
+}
+
+// The command that proves a refresh with no time limit, run for this repository's folder.
+function landCommand(root) {
+  let script = 'repo/scripts/toolkit-cloud-workflows.cjs';
+  try { script = require('./toolkit-user-state.cjs').managedScript('toolkit-cloud-workflows.cjs'); } catch { /* the plain path still names it */ }
+  return `node ${script} --repo "${String(root).replace(/\\/g, '/')}" --land-refresh`;
 }
 
 // The merge scope (toolkit-auto-merge-eligible.cjs eligibilityOf, which loads only Node's own modules)
@@ -152,15 +203,17 @@ class RefreshProof {
 // `proved_refresh: { toolkit_commit, files }` when lifted or `proof: <why not>` when the proof was tried
 // and failed; null when git cannot read the scope. `registryOptions` pass to the governance read;
 // `deadline` bounds the proof (RefreshProof prove).
-function scopeWithProof(cwd, base, head, { prove = null, registryOptions = {}, deadline = Infinity } = {}) {
+function scopeWithProof(cwd, base, head, { prove = null, registryOptions = {}, deadline = Infinity, receipts = undefined } = {}) {
   const scope = require('./toolkit-auto-merge-eligible.cjs').eligibilityOf(cwd, base, head);
   if (!scope || scope.eligible || !scope.reasons.every(entry => entry.why === 'a CI workflow')) return scope;
   if (!/^Toolkit commit: /m.test(git(cwd, ['log', '-1', '--format=%B', head]).stdout)) return scope;
   let proof;
   try {
-    proof = prove ? prove(base, head) : new RefreshProof({ root: cwd, governance: target => require('./toolkit-governance-state.cjs').governanceState(target, registryOptions) }).prove(base, head, { deadline });
+    const stored = receipts === undefined ? new (require('./toolkit-copies-receipt.cjs').ProofReceipts)({ registryOptions }) : receipts;
+    proof = prove ? prove(base, head) : new RefreshProof({ root: cwd, receipts: stored, governance: target => require('./toolkit-governance-state.cjs').governanceState(target, registryOptions) }).prove(base, head, { deadline });
   } catch { proof = { proved: false, reason: 'the copy proof could not run' }; }
-  if (!proof?.proved) return { ...scope, proof: proof?.reason || 'the copy proof did not hold' };
+  // `proof_hold`: the proof may still pass later (it ran out of time, or something is not fetched yet).
+  if (!proof?.proved) return { ...scope, proof: proof?.reason || 'the copy proof did not hold', ...(proof?.hold ? { proof_hold: true } : {}) };
   if (!scope.reasons.every(entry => proof.files.includes(entry.path))) return { ...scope, proof: 'the proof does not cover every changed workflow' };
   return { ...scope, eligible: true, reasons: [], proved_refresh: { toolkit_commit: proof.commit, files: proof.files } };
 }

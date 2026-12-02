@@ -109,7 +109,65 @@ test('PR read refusals identify metadata or commits and timeout or HTTP status',
     // A fixed clock keeps each per-read timeout at exactly the 30 s deadline on a slow runner.
     const result = new IssueClosureGuard({ transport, repository: repo, now: () => 0 }).checkPullRequest(7, { head: SHA });
     assert.equal(result.status, 'unknown');
-    assert.ok(result.reason.includes(`GET ${endpoint} failed: ${failure === 'timeout' ? 'timeout' : 'HTTP 403'}`), result.reason);
+    assert.ok(result.reason.includes(`GET ${endpoint} failed: ${failure === 'timeout' ? 'timeout (GitHub did not answer within gh\'s own time limit)' : 'HTTP 403'}`), result.reason);
+  }
+});
+
+// #827 (SQAG, 2 Dec 2026): the merge hook said "GET repos/.../pulls/466 failed: timeout" three times
+// while `gh api` read the same pull request in 0.9 s. The read was killed by the hook's own leftover
+// deadline, not by GitHub. Red before: the same text for both, and a read started with no time to finish.
+test('PR reads name Toolkit\'s own time as the cause, and start none without the time they need', () => {
+  const pr = { number: 7, title: 'Safe change', body: 'Refs #1', commits: 0, head: { sha: SHA } };
+  const answer = endpoint => ({ status: 0, stdout: 'HTTP/2.0 200\n\n' + JSON.stringify(/\/commits\?/.test(endpoint) ? [] : pr) });
+  // Under the floor one read needs: no read starts, and the reason says Toolkit's time ran out.
+  const clock = { now: 0 };
+  const calls = [];
+  const counting = new GitHubTransport({ ghPath: process.execPath, timeoutMs: 30000, run(file, args) { calls.push(args[4]); clock.now += 400; return answer(args[4]); } });
+  const short = new IssueClosureGuard({ transport: counting, repository: repo, now: () => clock.now, deadline: 900, readFloorMs: 1000 }).checkPullRequest(7, { head: SHA });
+  assert.equal(short.status, 'unknown');
+  assert.equal(short.reason, `Toolkit's check ran out of its own time for this call before GET repos/${repo}/pulls/7 (900 ms left; a GitHub read needs about 1000 ms), so it was not started; GitHub did not fail. Retry the same command.`);
+  assert.deepEqual(calls, [], 'no gh read started');
+  // Reads that each finish in time all run; the one that would start too late does not.
+  clock.now = 0;
+  assert.equal(new IssueClosureGuard({ transport: counting, repository: repo, now: () => clock.now, deadline: 3000, readFloorMs: 1000 }).checkPullRequest(7, { head: SHA }).status, 'allowed');
+  assert.equal(calls.length, 3, 'the pull request, its commits and the pull request again');
+  calls.length = 0;
+  clock.now = 0;
+  const third = new IssueClosureGuard({ transport: counting, repository: repo, now: () => clock.now, deadline: 1300, readFloorMs: 1000 }).checkPullRequest(7, { head: SHA });
+  assert.match(third.reason, /before GET repos\/example\.test\/app\/pulls\/7\/commits\?per_page=100&page=1 \(900 ms left/);
+  assert.equal(calls.length, 1);
+  // A read gh stopped at the time Toolkit handed it (what was left of the call): Toolkit's own time.
+  const slow = new GitHubTransport({ ghPath: process.execPath, timeoutMs: 30000, run(file, args, options) {
+    if (/\/commits\?/.test(args[4])) { clock.now += options.timeout; return { error: Object.assign(new Error('spawnSync gh ETIMEDOUT'), { code: 'ETIMEDOUT' }) }; }
+    clock.now += 900;
+    return answer(args[4]);
+  } });
+  clock.now = 0;
+  const killed = new IssueClosureGuard({ transport: slow, repository: repo, now: () => clock.now, deadline: 4000 }).checkPullRequest(7, { head: SHA });
+  assert.equal(killed.status, 'unknown');
+  assert.match(killed.reason, /Toolkit's check ran out of its own time for this call while GET repos\/example\.test\/app\/pulls\/7\/commits\?per_page=100&page=1 was still waiting, so Toolkit stopped that read; GitHub did not fail\./);
+  assert.doesNotMatch(killed.reason, /failed: timeout/);
+  // An answer that arrives after the call's time is not used, and says so.
+  const late = new GitHubTransport({ ghPath: process.execPath, timeoutMs: 30000, run(file, args) { clock.now += 5000; return answer(args[4]); } });
+  clock.now = 0;
+  const after = new IssueClosureGuard({ transport: late, repository: repo, now: () => clock.now, deadline: 4000 }).checkPullRequest(7, { head: SHA });
+  assert.match(after.reason, /Toolkit's check ran out of its own time for this call while GET repos\/example\.test\/app\/pulls\/7 was answering, so its answer was not used; GitHub did not fail\./);
+});
+
+// #827: the owner name in the report was mixed case. GitHub's owner and repository names are
+// case-insensitive, so the guard's lower-cased read is the same repository; kept so nobody "fixes" it.
+test('a mixed-case repository name reads the same pull request through its lower-cased path', () => {
+  const seen = [];
+  const transport = new GitHubTransport({ ghPath: process.execPath, timeoutMs: 30000, run(file, args) {
+    seen.push(args[4]);
+    // GitHub answers either case for the same repository.
+    if (!/^repos\/swooshz-com\/swooshz-quote-auto-generator\/pulls\/466(?:\/commits\?per_page=100&page=1)?$/i.test(args[4])) return { status: 1, stdout: 'HTTP/2.0 404\n\n{}' };
+    return { status: 0, stdout: 'HTTP/2.0 200\n\n' + JSON.stringify(/\/commits\?/.test(args[4]) ? [] : { number: 466, title: 'Refresh', body: '', commits: 0, head: { sha: SHA } }) };
+  } });
+  for (const name of ['Swooshz-Com/Swooshz-Quote-Auto-Generator', 'swooshz-com/swooshz-quote-auto-generator']) {
+    seen.length = 0;
+    assert.equal(new IssueClosureGuard({ transport, repository: name, now: () => 0 }).checkPullRequest(466, { head: SHA }).status, 'allowed', name);
+    assert.ok(seen.every(endpoint => endpoint.startsWith('repos/swooshz-com/swooshz-quote-auto-generator/')), seen.join(', '));
   }
 });
 function setup({ child = 'open', nested = false } = {}) {
