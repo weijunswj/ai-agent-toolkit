@@ -356,6 +356,39 @@ test('S4.12 a later start of that title, another task\'s UAT, a PASSED record an
   }
 });
 
+// G2 Low on PR 1658 (L3): update's WAITING_LAUNCH read and the turn-end read skipped copied rows by
+// different rules, so a continuation's copied refusals could block here while the turn end did not list
+// them, or the other way round. Both now read the same start calls (the turn end's scanTranscript): a
+// continuation's copied rows count unless the chat they name went on after this one began.
+test('S4.12b a refusal copied in from a chat that went on blocks nothing, as the turn end reads it; one from a chat that stopped still blocks', () => {
+  const OTHER = '00000000-0000-4000-8000-0000000000d2';
+  const owed = require('../scripts/toolkit-owed-check-hook.cjs');
+  const waitingModule = require('../scripts/toolkit-claude-waiting-launches.cjs');
+  for (const [why, otherAfterBegan, expected] of [['the chat it was copied from went on', true, null], ['the chat it was copied from stopped', false, 'WAITING_LAUNCH']]) {
+    const fx = fixture();
+    const config = tmp();
+    const folder = path.join(config, 'projects', 'fixture');
+    fs.mkdirSync(folder, { recursive: true });
+    const clock = new Date(fx.github.clock).getTime();
+    const at = hours => new Date(clock - hours * 3600000).toISOString();
+    const rows = [
+      // Copied in from OTHER (a continuation under a new id): the refused UAT start.
+      { type: 'assistant', sessionId: CHAT, requestSessionId: OTHER, timestamp: at(3), message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_c', name: 'mcp__ccd_session__start_session', input: { title: 'Agent UAT #423', prompt: UAT_BRIEF } }] } },
+      { type: 'user', sessionId: CHAT, timestamp: at(3), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_c', content: REFUSED, is_error: true }] } },
+      // This chat's own first turn: when it began.
+      { type: 'assistant', sessionId: CHAT, timestamp: at(2), message: { role: 'assistant', content: [{ type: 'text', text: 'Carrying on.' }] } },
+    ];
+    fs.writeFileSync(path.join(folder, `${CHAT}.jsonl`), `${rows.map(row => JSON.stringify(row)).join('\n')}\n`);
+    fs.writeFileSync(path.join(folder, `${OTHER}.jsonl`), `${JSON.stringify({ type: 'user', sessionId: OTHER, timestamp: at(otherAfterBegan ? 1 : 4), message: { role: 'user', content: 'next' } })}\n`);
+    const environment = { CLAUDE_CONFIG_DIR: config, CLAUDE_CODE_SESSION_ID: CHAT };
+    // The turn end's own read of the same transcript agrees.
+    const turnEnd = waitingModule.waitingLaunches({ ...owed.scanTranscript(path.join(folder, `${CHAT}.jsonl`), CHAT, clock).starts, nowMs: clock }).entries.length;
+    assert.equal(turnEnd, expected ? 1 : 0, `turn end: ${why}`);
+    const run = started(fx, environment);
+    assert.equal(run.error?.code ?? null, expected, `update: ${why}: ${run.error?.message}`);
+  }
+});
+
 test('S4.13 outside a Claude Code chat, or with no readable transcript, the STARTED record is written with one note', () => {
   const fx = fixture();
   const none = started(fx, {});

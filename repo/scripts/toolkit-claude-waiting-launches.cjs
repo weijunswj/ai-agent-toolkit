@@ -91,32 +91,6 @@ function line(entries) {
   return `Waiting on you: ${where} to start ${entries.length} session${entries.length === 1 ? '' : 's'}: ${entries.map(entry => entry.title).join('; ')}`;
 }
 
-// The start_session calls and their results in a transcript, from this session's own rows only (no
-// sidechain, no row of another session, no row copied into a branch). Throws when the file cannot be read.
-function readStartCalls(file, sessionId) {
-  const calls = [];
-  const results = new Map();
-  const errors = new Set();
-  const wanted = new Set();
-  for (const raw of fs.readFileSync(file, 'utf8').split('\n')) {
-    if (!raw.includes('start_session') && !raw.includes('tool_result')) continue;
-    let row;
-    try { row = JSON.parse(raw); } catch { continue; }
-    if (!row || row.isSidechain || row.forkedFrom !== undefined || (typeof row.sessionId === 'string' && sessionId && row.sessionId !== sessionId)) continue;
-    for (const part of Array.isArray(row.message?.content) ? row.message.content : []) {
-      if (!part || typeof part !== 'object') continue;
-      if (part.type === 'tool_use' && START.test(String(part.name || ''))) {
-        calls.push({ id: part.id, name: part.name, input: part.input, at: Date.parse(row.timestamp) });
-        wanted.add(part.id);
-      } else if (part.type === 'tool_result' && wanted.has(part.tool_use_id)) {
-        results.set(part.tool_use_id, part.content);
-        if (part.is_error === true) errors.add(part.tool_use_id);
-      }
-    }
-  }
-  return { calls, results, errors };
-}
-
 function describe(entry) {
   const uat = entry.agentUat ? `#${entry.agentUat.issue}${entry.agentUat.head ? ` at ${entry.agentUat.head}` : ''}` : 'none';
   return [`- ${entry.title} (${entry.kind === 'desktop' ? 'refused over Remote Control: say go in the desktop app' : 'refused: say go'})`,
@@ -146,7 +120,9 @@ function read(environment, { nowMs = Date.now(), localAppData } = {}) {
   const file = route().transcriptFor(environment);
   if (!file) return { entries: [], note: 'no transcript for this chat was found (CLAUDE_CODE_SESSION_ID), so refused session starts were not checked' };
   let calls;
-  try { calls = readStartCalls(file, environment.CLAUDE_CODE_SESSION_ID); } catch { return { entries: [], note: `this chat's transcript could not be read (${path.basename(file)}), so refused session starts were not checked` }; }
+  // The start calls the turn-end check reads (its scanTranscript), so both skip copied rows by one rule:
+  // a branch's copied rows never count, and a continuation's count unless the chat they name went on.
+  try { calls = require('./toolkit-owed-check-hook.cjs').scanTranscript(file, environment.CLAUDE_CODE_SESSION_ID, nowMs).starts; } catch { return { entries: [], note: `this chat's transcript could not be read (${path.basename(file)}), so refused session starts were not checked` }; }
   const first = waitingLaunches({ ...calls, nowMs }).entries;
   if (!first.length) return { entries: [], note: null };
   // Only the session files written since the oldest refusal can clear one.
@@ -163,6 +139,6 @@ function main(argv = process.argv.slice(2), { environment = process.env, stdout 
   return 0;
 }
 
-module.exports = Object.freeze({ WINDOW_MS, line, main, read, readStartCalls, refusalKind, startedFromHere, waitingLaunches });
+module.exports = Object.freeze({ WINDOW_MS, line, main, read, refusalKind, startedFromHere, waitingLaunches });
 
 if (require.main === module) process.exitCode = main();
