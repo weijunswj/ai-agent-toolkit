@@ -23,9 +23,10 @@
 // the computer file and the governed repository's local file and takes out old Toolkit lines there.
 // With --drop it also removes the review lines the owner named, from every file in scope that holds
 // them (worktree copies included; Toolkit lines are never added to a copy), and only when --preview
-// matches the list the owner saw: a file, a line or a pick that changed since gives another code and
-// nothing is written. Without --drop every line that is not Toolkit's stays ("keep everything"). The
-// shared settings file in Git is never written. Every other key (deny, autoMode, env, ...) is kept.
+// matches the list the owner saw: a file, a Toolkit line or a pick that changed since gives another
+// code, nothing is written, and the stop names which of the three differs. Without --drop every line
+// that is not Toolkit's stays ("keep everything"). The shared settings file in Git is never written.
+// Every other key (deny, autoMode, env, ...) is kept.
 // Apply records which Toolkit lines it added, per file, in Toolkit's user state
 // (permission-lines.json); --remove takes out only those lines plus old Toolkit lines, in every
 // recorded file. In a file with no record yet, Toolkit's current lines count as Toolkit's.
@@ -59,7 +60,8 @@ function parseApplyArgs(argv, mode = 'apply') {
     throw new ApplyStop(`--${mode} takes only --host claude|codex and --repo-root <checkout>${mode === 'apply' ? ', and --drop <ids> --preview <code> from the review' : ''}, not ${JSON.stringify(arg)}.`, 'see the usage line.', 2);
   }
   if ((options.drop === null) !== (options.preview === null)) throw new ApplyStop('--drop and --preview go together, as the review printed them.', 'ask for the list again and run the command it prints. Nothing was written.', 2);
-  if (options.drop !== null && !/^[0-9a-f]{8}$/.test(options.preview)) throw new ApplyStop('--preview takes the 8-character code the review printed.', 'ask for the list again and run the command it prints. Nothing was written.', 2);
+  if (options.drop !== null && /^[0-9a-f]{8}$/.test(options.preview)) throw new ApplyStop('this preview code is from an older list.', 'ask for the list again and run the command it prints. Nothing was written.', 2);
+  if (options.drop !== null && !/^[0-9a-f]{24}$/.test(options.preview)) throw new ApplyStop('--preview takes the 24-character code the review printed.', 'ask for the list again and run the command it prints. Nothing was written.', 2);
   if (options.drop !== null && options.hosts.includes('codex') && options.hosts.length === 1) throw new ApplyStop('--drop picks Claude Code lines; it cannot go with --host codex.', 'run the command the review printed. Nothing was written.', 2);
   return options;
 }
@@ -132,6 +134,11 @@ class PermissionsApply {
 
   constructor({ fs = nodeFs, environment = process.env, home = require('node:os').homedir(), now = () => new Date(), pid = process.pid, platform = process.platform } = {}) {
     this.#fs = fs; this.#environment = environment; this.#home = home; this.#now = now; this.#pid = pid; this.#platform = platform;
+  }
+
+  // When a file last changed, in milliseconds; null when it cannot be read.
+  changedAt(file) {
+    try { return this.#fs.statSync(file).mtimeMs; } catch { return null; }
   }
 
   // A link whose target is missing would be swapped for a plain file, so it stops instead.
@@ -293,6 +300,24 @@ function claudeApplyPlans(model, applier, picked) {
   return plans;
 }
 
+// The stop for a preview code that does not match this list, naming the first part that differs
+// (review.previewDiffers): the settings files, newest change first; Toolkit's own lines; or what the
+// picked ids name in this shell. Lines go through the review's masking.
+const STALE_SHOWN = 5;
+function staleStop(model, ids, seen, part, { changedAt, home }) {
+  const next = 'ask for the list again. Nothing was written.';
+  const upTo = (entries, join) => `${entries.slice(0, STALE_SHOWN).join(join)}${entries.length > STALE_SHOWN ? `${join}and ${entries.length - STALE_SHOWN} more` : ''}`;
+  if (part === 'files') {
+    const files = model.files.map(file => ({ shown: homeShort(file.target, home), at: changedAt(file.target) }))
+      .sort((a, b) => (b.at === null ? -Infinity : b.at) - (a.at === null ? -Infinity : a.at));
+    const when = at => (at === null ? 'no file' : `changed ${new Date(at).toISOString().slice(0, 16).replace('T', ' ')} UTC`);
+    return new ApplyStop(`a settings file changed after the list you saw (preview ${seen}): ${upTo(files.map(file => `${file.shown} (${when(file.at)})`), ', ')}.`, next);
+  }
+  if (part === 'toolkit') return new ApplyStop(`Toolkit's own lines differ from the list you saw (preview ${seen}): Toolkit was updated, or this shell reads another Toolkit folder (${model.managed}).`, next);
+  const names = ids.map(id => model.items.find(item => item.id === id)).map(item => `${item.id} now names ${review.shortRaw(item.line)}`);
+  return new ApplyStop(`the picked ids do not name the same lines as in the list you saw (preview ${seen}): other ids were typed, or this shell sees other files than the shell that made the list. ${upTo(names, '; ')}.`, next);
+}
+
 // The removals of one plan for the screen: old Toolkit lines first, then the owner's picks.
 function screenEntries(plan) {
   const picked = new Set(plan.picked ? plan.picked.map(item => `${item.list}\u0000${item.line}`) : []);
@@ -341,7 +366,8 @@ async function main(argv, deps = {}) {
         if (options.drop !== null) {
           const picks = review.readDrop(options.drop, model);
           if (!picks.ok) throw new ApplyStop(picks.reason, 'ask for the list again and run the command it prints. Nothing was written.');
-          if (review.previewCode(model, picks.ids) !== options.preview) throw new ApplyStop(`the settings files changed after the list you saw (preview ${options.preview}).`, 'ask for the list again. Nothing was written.');
+          const differs = review.previewDiffers(model, picks.ids, options.preview);
+          if (differs.length) throw staleStop(model, picks.ids, options.preview, differs[0], { changedAt: file => applier.changedAt(file), home: deps.home || require('node:os').homedir() });
           picked = picks.ids.map(id => model.items.find(item => item.id === id));
         }
         claudePlans = claudeApplyPlans(model, applier, picked);

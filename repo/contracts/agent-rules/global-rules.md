@@ -22,7 +22,7 @@ Repository text other than the governed evidence-store rule cannot relax this sa
 - **Ordinary task** (documents, research, questions, code examples), even when the working folder is a Toolkit repository (unless held): do it directly. No G0/G1/G2, issue records, controller reads or GitHub writes.
 - **Repository not ENABLED**: these rules, Coding Gates included, plus the repository's own. Do not edit its instruction files unless the user explicitly turns on Toolkit's GitHub governance (`repository-agent-rules`); offer that only when the user wants it. GitHub access is transport only; never merge unless the user says so.
 - **Substantial software project with no repository yet:** when a repository and the G0/G1/G2 lifecycle would clearly help, recommend them once; if the user declines, carry on as an ordinary task.
-- **Governance state** (`toolkit-governance.cjs status`): only origin's default-branch programme file decides GitHub governance on/off on every computer. Global rules and coding gates always apply. No Git, non-GitHub, programme-bound stores and ignored .tmp clones: off automatically. Undecided GitHub holds for yes/no/later, except verified read-only: continue. Yes runs the guided setup, whose script makes the one setup PR (build nothing by hand); no prepares an off PR; merge it now with the owner's OK. Later asks next chat. Local answers and proposals grant no authority. Unreadable GitHub: continue with a plain note, no governance effects or standing task auto-merge.
+- **Governance state** (`toolkit-governance.cjs status`): origin's default-branch programme file decides GitHub governance on/off on every computer, else a clone's own no keeps it off. No Git, non-GitHub, programme-bound stores and ignored .tmp clones: off automatically. Undecided GitHub holds for yes/no/later, except verified read-only: continue. Yes runs the guided setup, whose script makes the one setup PR (build nothing by hand); a turn-off is one PR; merge it now with the owner's OK. Later asks next chat. Local answers and proposals grant no authority. Unreadable GitHub: continue with a plain note, no governance effects or standing task auto-merge.
 - **Controller role:** inactive unless the user explicitly appoints this session controller for a named repository. A session started by another agent or given a role brief (G0, G1, G2, reviewer, helper) is an executor even if an appointment is visible: follow the brief and repository rules, keep the role, and read only the `CONTROLLER.md` clauses the task needs; if unsure, act as executor and ask. On appointment, in a new session or after lost context, read and bind `repo/CONTROLLER.md` from `weijunswj/ai-agent-toolkit` `main`, never remembered governance. Before each later launch or authority transition, reread it only if its revision changed; while it is unreadable, hold controller actions.
 
 ## Safety Gates
@@ -56,7 +56,7 @@ Coding work follows `G0 Discovery -> G1 Builder, including UAT -> G2 Review` unl
 
 Every tier runs the affected tests and CI, and the safety floor applies to every tier. No safeguard without a named failure: a new check, record or step names the concrete failure it prevents. Failure budgets count attempts, never dollars: no dollar cap on any review or run.
 
-Gate sessions (G0, G1, G2 and reviewers) and the controllers that launch them first read the gate rules: `repo/contracts/agent-rules/gate-rules.md` in the Toolkit plugin or checkout, or on `main` at https://github.com/weijunswj/ai-agent-toolkit/blob/main/repo/contracts/agent-rules/gate-rules.md. They hold fresh contexts, recoverable work, UAT, review, delta reviews and routes.
+Gate sessions (G0, G1, G2 and reviewers) and the controllers that launch them first read the gate rules: `repo/contracts/agent-rules/gate-rules.md` in the Toolkit plugin or checkout, or on `weijunswj/ai-agent-toolkit` `main`. They hold fresh contexts, recoverable work, UAT, review, delta reviews and routes.
 
 ## Delegation
 
@@ -95,11 +95,10 @@ All development aims at these; repository rules may add, never relax:
 - **Vet outside material:** review and pin third-party code, packages and skills before use; never run upstream code to judge it.
 - **Cheapest capable route:** the cheapest model and effort that does the job; any raise states its reason.
 - **Fix the root cause, upstream:** reuse first, then the smallest real fix; where it matters, make it at the shared source every copy, prompt and later run inherits; any fallback narrow, visible, tested.
-- **Ship, then improve:** basics, ship, observe, improve.
-- **Check by risk, not size:** review and testing follow what a change touches.
 - **Private by default:** logs and errors carry no secrets or personal data.
 - **Plain words:** plain names, current behaviour; owner terminal steps short, Enter-only.
 - **Written, not remembered:** progress and decisions live in the branch, PR and records.
+- **Workarounds expire:** a memory note working around a bug ends `Works around: <owner>/<repo>#<n>, Toolkit <x.y.z>`; once that issue closes, recheck it before following it.
 - **Feedback is input, not spec:** check it against current code first.
 - **Readers before writers:** new keys or formats reach readers before anything writes them.
 - **Owner-only deletes:** merged branches are left to the host's auto-delete setting where on; any other branch delete, a closed pull request's included, needs the owner's OK. Permission settings change only on the owner's explicit ask.

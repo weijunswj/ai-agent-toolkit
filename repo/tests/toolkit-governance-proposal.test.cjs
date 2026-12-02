@@ -85,7 +85,8 @@ test('a yes proposal leaves out the retired schedule_folder key, from a v1 or v2
 });
 test('publication discovers, writes once and reads back; another chat sees the pending PR', t => {
   let open = [], writes = 0;
-  const f = fixture(t, { list: () => open, publish() { writes++; open = [proposal()]; return open[0]; }, read: () => open[0] });
+  // A no is the one turn-off pull request (publishOff).
+  const f = fixture(t, { list: () => open, publishOff() { writes++; open = [proposal()]; return open[0]; }, read: () => open[0] });
   const request = f.owner.request(f.cwd, 'no', run);
   // The agent runs the merge in the same turn so the merge hold is the only ask, never a question of its own first.
   assert.match(f.owner.publish(f.cwd, request.run).text, /run its merge in the same turn: Toolkit's merge hold asks the owner, so ask no merge question of your own first\./);
@@ -139,7 +140,9 @@ test('being asked is same run only; a concurrent chat is asked itself and does n
   assert.equal(new gate.GovernanceGate(options).evaluate(f.cwd, { sessionId: 'owner' }).reason, 'asked');
   assert.equal(new gate.GovernanceGate(options).evaluate(f.cwd, { sessionId: 'other' }).reason, 'undecided');
   assert.equal(hold.decide({ cwd: f.cwd, sessionId: 'owner', prompt: 'toolkit governance disable' }).action, 'pass');
-  assert.equal(new gate.GovernanceGate(options).evaluate(f.cwd, { sessionId: 'owner' }).reason, 'pending');
+  // The no is kept in this clone (rule L1): decided here, for every chat.
+  assert.equal(new gate.GovernanceGate(options).evaluate(f.cwd, { sessionId: 'owner' }).reason, 'decided');
+  assert.equal(new gate.GovernanceGate(options).evaluate(f.cwd, { sessionId: 'other' }).reason, 'decided');
 });
 test('hostile proposal metadata and answer shapes never pass validation', t => {
   const f = fixture(t);
@@ -167,7 +170,7 @@ test('a busy receipt store refuses the answer without losing another chat reques
 });
 
 test('a failed publication readback never reports success or activates the proposal', t => {
-  const f = fixture(t, { list: () => [], publish: () => proposal(), read: () => ({ ...proposal(), head: 'b'.repeat(40) }) });
+  const f = fixture(t, { list: () => [], publishOff: () => proposal(), read: () => ({ ...proposal(), head: 'b'.repeat(40) }) });
   const request = f.owner.request(f.cwd, 'no', run);
   assert.throws(() => f.owner.publish(f.cwd, request.run), /READBACK_FAILED/);
   assert.equal(f.owner.pending(f.cwd, run).kind, 'preparing');
@@ -187,9 +190,8 @@ test('merge readback discards only the completed run receipt', t => {
   assert.equal(f.owner.pending(f.cwd, { ...run, sessionId: 'other' }).answer, 'yes');
 });
 
-test('CLI transport authenticates before writing and writes only the proposal branch', () => {
+test('CLI transport authenticates before writing and writes only the turn-off branch, deleting the programme file', () => {
   const calls = [], repository = 'example-owner/example-repo';
-  const off = { schema: 'toolkit.programme-binding.v2', repository, governance: 'disabled' };
   const transport = new GitHubProposalTransport({ run(args, input) {
     calls.push({ args, input });
     const endpoint = args[1];
@@ -198,24 +200,26 @@ test('CLI transport authenticates before writing and writes only the proposal br
     if (endpoint === `repos/${repository}`) return JSON.stringify({ default_branch: 'main' });
     if (endpoint.includes('/git/ref/heads/toolkit/')) throw Object.assign(Error('missing'), { code: 'PROPOSAL_NOT_FOUND' });
     if (endpoint.endsWith('/git/ref/heads/main')) return JSON.stringify({ object: { sha: 'a'.repeat(40) } });
+    if (endpoint.startsWith(`repos/${repository}/contents/.github/toolkit-programme.json?ref=`)) return JSON.stringify({ type: 'file', encoding: 'base64', content: Buffer.from('{"governance":"enabled"}').toString('base64') });
+    if (endpoint.includes('/contents/')) throw Object.assign(Error('missing'), { code: 'PROPOSAL_NOT_FOUND' });
     if (endpoint.includes('/git/commits/')) return JSON.stringify({ tree: { sha: 'b'.repeat(40) } });
-    if (endpoint.includes('/git/trees/')) return JSON.stringify({ truncated: false, tree: [] });
+    if (endpoint.endsWith('/git/trees')) return JSON.stringify({ sha: 'd'.repeat(40) });
+    if (endpoint.endsWith('/git/commits')) return JSON.stringify({ sha: 'c'.repeat(40) });
     if (endpoint.endsWith('/git/refs')) return '{}';
-    if (endpoint.includes('/contents/')) return JSON.stringify({ commit: { sha: 'c'.repeat(40) } });
     if (endpoint.endsWith('/pulls')) return JSON.stringify({ number: 1 });
-    throw Error('unexpected endpoint');
+    throw Error(`unexpected endpoint ${endpoint}`);
   } });
-  assert.deepEqual(transport.publish(repository, off), { number: 1, head: 'c'.repeat(40) });
+  assert.deepEqual(transport.publishOff(repository), { number: 1, head: 'c'.repeat(40), kept: [] });
   const firstWrite = calls.findIndex(item => item.input);
   assert.equal(calls[0].args.join(' '), 'auth status');
   assert.equal(calls[1].args.join(' '), 'api user');
   assert.ok(firstWrite > 1);
-  const ref = calls.find(item => item.input?.ref)?.input.ref;
-  assert.match(ref, /^refs\/heads\/toolkit\/governance-off-/);
-  const fileWrite = calls.find(item => item.input?.content)?.input;
-  assert.ok(calls.find(item => item.input?.content).args.includes('PUT'), 'Contents API writes require PUT');
-  assert.equal(`refs/heads/${fileWrite.branch}`, ref);
-  assert.deepEqual(JSON.parse(Buffer.from(fileWrite.content, 'base64')), off);
+  assert.deepEqual(calls.find(item => item.input?.base_tree)?.input.tree, [{ path: '.github/toolkit-programme.json', mode: '100644', type: 'blob', sha: null }]);
+  const ref = calls.find(item => item.input?.ref)?.input;
+  assert.match(ref.ref, /^refs\/heads\/toolkit\/governance-off-/);
+  assert.equal(ref.sha, 'c'.repeat(40), 'the branch is made at the prepared commit, never at the default branch');
+  assert.ok(!calls.some(item => item.args.includes('PUT')), 'no programme file is written');
+  assert.match(calls.find(item => item.args[1]?.endsWith('/pulls'))?.input.body, /^<!-- toolkit-governance-decision -->\n\nThis turns Toolkit governance off/);
   assert.ok(!calls.some(item => item.args.join(' ').includes('/merge')));
 });
 
@@ -272,11 +276,9 @@ for (const answer of ['no', 'yes']) test(`transport reads a complete ${answer} p
   assert.ok(calls.some(endpoint => endpoint.endsWith(`?ref=${expected.head}`)));
 });
 
-test('interrupted publication reuses only its exact unchanged proposal branch', () => {
+test('an interrupted turn-off reuses only its exact unchanged branch', () => {
   const repository = 'example-owner/example-repo';
-  const binding = { schema: 'toolkit.programme-binding.v2', repository, governance: 'disabled' };
-  const text = `${JSON.stringify(binding, null, 2)}\n`;
-  for (const stage of ['branch-only', 'committed', 'changed']) {
+  for (const stage of ['committed', 'changed', 'at-base']) {
     const calls = [];
     const transport = new GitHubProposalTransport({ run(args, input) {
       calls.push({ args, input }); const endpoint = args[1];
@@ -284,25 +286,23 @@ test('interrupted publication reuses only its exact unchanged proposal branch', 
       if (endpoint === 'user') return JSON.stringify({ login: 'example-owner' });
       if (endpoint === `repos/${repository}`) return JSON.stringify({ default_branch: 'main' });
       if (endpoint.endsWith('/git/ref/heads/main')) return JSON.stringify({ object: { sha: 'a'.repeat(40) } });
-      if (endpoint.includes('/git/ref/heads/toolkit/')) return JSON.stringify({ object: { sha: (stage === 'branch-only' ? 'a' : 'c').repeat(40) } });
-      if (endpoint.includes('/git/commits/')) return JSON.stringify({ tree: { sha: 'b'.repeat(40) } });
-      if (endpoint.includes('/git/trees/')) return JSON.stringify({ truncated: false, tree: [] });
-      if (endpoint.includes('/compare/')) return JSON.stringify({ total_commits: 1, merge_base_commit: { sha: 'a'.repeat(40) }, files: [{ filename: stage === 'changed' ? 'other.txt' : '.github/toolkit-programme.json' }] });
-      if (endpoint.includes('/contents/') && !input) return JSON.stringify({ type: 'file', encoding: 'base64', content: Buffer.from(text).toString('base64') });
-      if (endpoint.includes('/contents/') && input) return JSON.stringify({ commit: { sha: 'c'.repeat(40) } });
+      if (endpoint.includes('/git/ref/heads/toolkit/')) return JSON.stringify({ object: { sha: (stage === 'at-base' ? 'a' : 'c').repeat(40) } });
+      if (endpoint.startsWith(`repos/${repository}/contents/.github/toolkit-programme.json?ref=`)) return JSON.stringify({ type: 'file', encoding: 'base64', content: Buffer.from('{"governance":"enabled"}').toString('base64') });
+      if (endpoint.includes('/contents/')) throw Object.assign(Error('missing'), { code: 'PROPOSAL_NOT_FOUND' });
+      if (endpoint.includes('/compare/')) return JSON.stringify({ total_commits: stage === 'at-base' ? 0 : 1, merge_base_commit: { sha: 'a'.repeat(40) }, files: stage === 'at-base' ? [] : [{ filename: stage === 'changed' ? 'other.txt' : '.github/toolkit-programme.json', status: stage === 'changed' ? 'added' : 'removed' }] });
       if (endpoint.endsWith('/pulls')) return JSON.stringify({ number: 1 });
-      throw Error('unexpected endpoint');
+      throw Error(`unexpected endpoint ${endpoint}`);
     } });
-    if (stage === 'changed') assert.throws(() => transport.publish(repository, binding), /BRANCH_CHANGED/);
-    else assert.deepEqual(transport.publish(repository, binding), { number: 1, head: 'c'.repeat(40) });
-    assert.equal(calls.filter(item => item.input?.ref).length, 0, 'existing branch is never recreated or reset');
-    assert.equal(calls.filter(item => item.input?.content).length, stage === 'branch-only' ? 1 : 0);
-    if (stage === 'changed') assert.equal(calls.filter(item => item.input).length, 0, 'foreign changes receive no writes');
+    if (stage === 'committed') assert.deepEqual(transport.publishOff(repository), { number: 1, head: 'c'.repeat(40), kept: [] });
+    else assert.throws(() => transport.publishOff(repository), /BRANCH_CHANGED/, stage);
+    assert.equal(calls.filter(item => item.input?.ref || item.input?.base_tree).length, 0, 'an existing branch is never recreated, reset or written to');
+    if (stage !== 'committed') assert.equal(calls.filter(item => item.input).length, 0, 'a branch someone changed receives no writes');
   }
 });
 
 test('real runner handles large GitHub responses, projects the PR list and reads only shallow trees', t => {
-  const f = fixture(t), github = fakeGitHub(f, { large: true });
+  // A governed default branch: the turn-off deletes its programme file.
+  const f = fixture(t), github = fakeGitHub(f, { large: true, files: { '.github/toolkit-programme.json': '{"governance":"enabled"}' } });
   const owner = new GovernanceProposals({ registryOptions: f.registryOptions, transport: github.transport });
   const request = owner.request(f.cwd, 'no', run);
   assert.equal(owner.publish(f.cwd, request.run).proposal.answer, 'no');
@@ -476,7 +476,7 @@ for (const permission of ['write', 'read-only', 'unavailable']) test(`startup pe
 
 for (const closed of ['merged', 'unmerged']) test(`next prompt after ${closed} closure stops the old merge request, without network on tools`, t => {
   let open = [proposal()], reads = 0, refreshes = 0;
-  const transport = { list() { reads++; return open; }, state() { reads++; return open.length ? 'open' : 'closed'; }, publish: () => proposal(), read: () => proposal() };
+  const transport = { list() { reads++; return open; }, state() { reads++; return open.length ? 'open' : 'closed'; }, publishOff: () => proposal(), read: () => proposal() };
   const f = fixture(t, transport);
   const request = f.owner.request(f.cwd, 'no', run);
   f.owner.publish(f.cwd, request.run);
@@ -590,7 +590,11 @@ test('publication errors explain read-only access, conflicting proposals and exp
     ['PROPOSAL_RECEIPT_REQUIRED', /No live pending owner answer/],
   ]) {
     const transport = { canWrite: () => code !== 'PROPOSAL_WRITE_REQUIRED', list: () => code === 'PROPOSAL_CONFLICT' ? [proposal(), proposal('yes', 2)] : [] };
-    const f = fixture(t, transport), request = f.owner.request(f.cwd, 'no', run);
+    // Governance is on here, so the recorded no is the turn-off pull request (with no programme file it
+    // would be kept in this clone, with nothing to publish).
+    const f = fixture(t, transport);
+    seedMerged(f.cwd, 'enable', f.options);
+    const request = f.owner.request(f.cwd, 'no', run);
     if (code === 'PROPOSAL_RECEIPT_REQUIRED') {
       const directory = path.join(f.home, '.ai-agent-toolkit/user-state/governance-proposals');
       const file = path.join(directory, fs.readdirSync(directory)[0]);
@@ -600,6 +604,7 @@ test('publication errors explain read-only access, conflicting proposals and exp
     }
     const stdout = [], stderr = [];
     const cli = new ToolkitGovernanceCli({ cwd: f.cwd, registryOptions: f.registryOptions, proposalTransport: transport,
+      offRulesets: { list: () => ({ ok: true, rulesets: [] }), remove: () => ({ ok: true }) },
       stdout: { write: text => stdout.push(text) }, stderr: { write: text => stderr.push(text) } });
     assert.equal(await cli.main(['publish', '--run', request.run]), 2);
     assert.match(stderr.join(''), pattern, code);
@@ -648,7 +653,7 @@ test('yes carries fresh cloud sweep copies with the binding, moves a v1 binding 
   }
   // No receipt reaches the renderer when the answer is no.
   let rendered = 0;
-  const f = fixture(t, { list: () => [], publish: () => proposal('no'), read: () => proposal('no') });
+  const f = fixture(t, { list: () => [], publishOff: () => proposal('no'), read: () => proposal('no') });
   const owner = new GovernanceProposals({ ...f.options, cloudWorkflows: () => { rendered++; return { files: {}, warning: null }; } });
   owner.publish(f.cwd, owner.request(f.cwd, 'no', run).run);
   assert.equal(rendered, 0);
@@ -733,10 +738,9 @@ test('answering again updates the open turn-on branch, and guard settings alread
   assert.deepEqual(tree.map(entry => entry.path).sort(), Object.keys(files).filter(name => name !== config).sort());
 });
 
-test('no removes the marked cloud sweep copies in the same pull request, and only those', () => {
+test('a turn-off deletes the marked cloud sweep copies in the same pull request, and only those', () => {
   const repository = 'example-owner/example-repo';
   const [sweep, gate] = require('./support/default-cloud-workflows.cjs').SWEEPS.map(row => row.file);
-  const off = { schema: 'toolkit.programme-binding.v2', repository, governance: 'disabled' };
   const marked = Buffer.from(`# AI-AGENT-TOOLKIT:cloud-workflows:RENDERED programme-sweep toolkit=${'f'.repeat(40)} sha256=${'0'.repeat(12)}\nname: x\n`).toString('base64');
   const shardsCopy = Buffer.from(`# AI-AGENT-TOOLKIT:cloud-workflows:RENDERED test-shards toolkit=${'f'.repeat(40)} sha256=${'0'.repeat(12)}\nname: x\n`).toString('base64');
   const calls = [];
@@ -755,21 +759,22 @@ test('no removes the marked cloud sweep copies in the same pull request, and onl
     if (endpoint.includes(`/contents/${sweep}`)) return JSON.stringify({ type: 'file', encoding: 'base64', content: marked });
     // The gate here is someone's own file with the same name: never removed.
     if (endpoint.includes(`/contents/${gate}`)) return JSON.stringify({ type: 'file', encoding: 'base64', content: Buffer.from('name: mine\n').toString('base64') });
+    if (endpoint.includes('/contents/.github/toolkit-programme.json?ref=')) return JSON.stringify({ type: 'file', encoding: 'base64', content: Buffer.from('{"governance":"enabled"}').toString('base64') });
+    if (endpoint.includes('/contents/')) throw Object.assign(Error('missing'), { code: 'PROPOSAL_NOT_FOUND' });
     if (endpoint.endsWith('/git/commits') && input) return JSON.stringify({ sha: 'c'.repeat(40) });
     if (endpoint.includes('/git/commits/')) return JSON.stringify({ tree: { sha: 'b'.repeat(40) } });
     if (endpoint.endsWith('/git/trees') && input) return JSON.stringify({ sha: 'e'.repeat(40) });
     if (endpoint.includes('/git/trees/')) return JSON.stringify({ truncated: false, tree: [] });
     if (endpoint.endsWith('/git/refs')) return '{}';
-    if (endpoint.includes('/git/refs/heads/')) return '{}';
     if (endpoint.endsWith('/pulls')) return JSON.stringify({ number: 1 });
     throw Error(`unexpected endpoint ${endpoint}`);
   } });
-  assert.deepEqual(transport.publish(repository, off), { number: 1, head: 'c'.repeat(40) });
+  assert.deepEqual(transport.publishOff(repository), { number: 1, head: 'c'.repeat(40), kept: [] });
   const tree = calls.find(item => item.args[1].endsWith('/git/trees') && item.input).input.tree;
-  assert.deepEqual(tree.map(entry => [entry.path, entry.sha === null ? 'removed' : 'written']), [['.github/toolkit-programme.json', 'written'], [sweep, 'removed'], ['.github/workflows/shards.yml', 'removed']]);
+  assert.deepEqual(tree.map(entry => [entry.path, entry.sha === null ? 'removed' : 'written']), [['.github/toolkit-programme.json', 'removed'], [sweep, 'removed'], ['.github/workflows/shards.yml', 'removed']]);
   const body = calls.find(item => item.args[1].endsWith('/pulls') && item.input).input.body;
-  const removed = body.slice(body.indexOf('Removed files'));
-  assert.ok(body.includes('Removed files') && removed.split('\n')[1] === `- ${sweep}` && removed.split('\n')[2] === '- .github/workflows/shards.yml', body);
+  const removed = body.slice(body.indexOf('Deleted files'));
+  assert.ok(body.includes('Deleted files') && removed.split('\n')[1] === '- .github/toolkit-programme.json' && removed.split('\n')[2] === `- ${sweep}` && removed.split('\n')[3] === '- .github/workflows/shards.yml', body);
   assert.ok(!body.includes('ci.yml'), 'a workflow without the marker is never removed');
   assert.ok(!body.includes(gate), 'the unmarked gate file is never listed');
 });
@@ -815,8 +820,7 @@ test('an off pull request may remove the marked cloud sweep copies, and nothing 
 test('recovering an interrupted off branch needs every listed removal done, and nothing extra', () => {
   const repository = 'example-owner/example-repo';
   const [sweep, gate] = require('./support/default-cloud-workflows.cjs').SWEEPS.map(row => row.file);
-  const binding = { schema: 'toolkit.programme-binding.v2', repository, governance: 'disabled' };
-  const text = `${JSON.stringify(binding, null, 2)}\n`;
+  const text = '{"governance":"enabled"}';
   const marked = Buffer.from(`# AI-AGENT-TOOLKIT:cloud-workflows:RENDERED programme-sweep toolkit=${'f'.repeat(40)} sha256=${'0'.repeat(12)}\n`).toString('base64');
   const attempt = diffFiles => {
     const calls = [];
@@ -835,17 +839,19 @@ test('recovering an interrupted off branch needs every listed removal done, and 
       if (endpoint.includes('/git/trees/')) return JSON.stringify({ truncated: false, tree: [] });
       if (endpoint.includes('/compare/')) return JSON.stringify({ total_commits: 1, merge_base_commit: { sha: 'a'.repeat(40) }, files: diffFiles });
       if (endpoint.includes('/contents/.github/toolkit-programme.json') && !input) return JSON.stringify({ type: 'file', encoding: 'base64', content: Buffer.from(text).toString('base64') });
+      if (endpoint.includes('/contents/')) throw Object.assign(Error('missing'), { code: 'PROPOSAL_NOT_FOUND' });
       if (endpoint.endsWith('/pulls')) return JSON.stringify({ number: 1 });
       throw Error(`unexpected endpoint ${endpoint}`);
     } });
-    const result = (() => { try { return transport.publish(repository, binding); } catch (error) { return error; } })();
-    return { result, writes: calls.filter(item => item.input).length };
+    const result = (() => { try { return transport.publishOff(repository); } catch (error) { return error; } })();
+    return { result, writes: calls.filter(item => item.input && !item.args[1].endsWith('/pulls')).length };
   };
-  const bindingFile = { filename: '.github/toolkit-programme.json', status: 'modified' };
-  // Exact branch: the binding and the listed removal.
+  const bindingFile = { filename: '.github/toolkit-programme.json', status: 'removed' };
+  // Exact branch: the programme file and the listed removal, both deleted.
   const exact = attempt([bindingFile, { filename: sweep, status: 'removed' }]);
-  assert.deepEqual(exact.result, { number: 1, head: 'c'.repeat(40) });
-  // Binding only: the removal never happened, so the branch is not this proposal.
+  assert.deepEqual(exact.result, { number: 1, head: 'c'.repeat(40), kept: [] });
+  assert.equal(exact.writes, 0, 'the branch is reused as it is');
+  // The programme file only: the removal never happened, so the branch is not this turn-off.
   const bindingOnly = attempt([bindingFile]);
   assert.match(String(bindingOnly.result.code), /BRANCH_CHANGED/);
   assert.equal(bindingOnly.writes, 0, 'a changed branch receives no writes and no pull request');

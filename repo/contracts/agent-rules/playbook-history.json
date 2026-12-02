@@ -29,7 +29,8 @@
     ],
     "closing-comments.md": [
       "b47d8692fbf7ee85",
-      "0d4b5fdd140237f5"
+      "0d4b5fdd140237f5",
+      "c64d8b15e4696389"
     ],
     "decision-trace.md": [
       "52f9f7080c9370eb",
@@ -172,7 +173,9 @@
       "6327a4e25e7b9f4f",
       "5543e385ad3ce098",
       "eaaf95cf480a65f7",
-      "7ec08a3c3b02e963"
+      "7ec08a3c3b02e963",
+      "f974e19cbd41e3dd",
+      "af4c8167991d2399"
     ],
     "windows-command-hygiene.md": [
       "82560ee1a6693611",

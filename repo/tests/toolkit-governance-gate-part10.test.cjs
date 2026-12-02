@@ -40,9 +40,9 @@ test('H-09: a damaged legacy file and a leftover in the retired held-messages pl
   fs.mkdirSync(path.join(ctx.heldPath, 'kept'), { recursive: true });
   const fresh = hold(ctx).decide({ cwd: repo, prompt: 'go', sessionId: 's1' });
   assert.ok(asksIn(fresh));
-  assert.match(hold(ctx).decide({ cwd: repo, prompt: 'toolkit governance disable', sessionId: 's1' }).context, /no is pending/);
+  assert.match(hold(ctx).decide({ cwd: repo, prompt: 'toolkit governance disable', sessionId: 's1' }).context, /kept in this copy of the repository only|DISABLED for this repository/);
   assert.deepEqual(fs.readdirSync(ctx.heldPath), ['kept']);
-  assert.equal(stateOf(ctx, repo).state, 'UNDECIDED');
+  assert.equal(stateOf(ctx, repo).state, 'DISABLED');
   fs.rmSync(ctx.heldPath, { recursive: true });
   // The hook turns any throw into a hold inside a repository, and into no decision outside one.
   const broken = { PromptHold: class { decide() { throw new Error('boom'); } }, ToolGate: class { decide() { throw new Error('boom'); } },
@@ -268,6 +268,37 @@ test('red: a session start inside an ENABLED repository shows no attention or st
   assert.deepEqual(world.started, { refresh: [], stale: [] }, 'no background job from session start');
 });
 
+// C7, I15: "No controller yet" only from a fresh attention cache whose read of the parent found setup's
+// reserved holder; a real holder, an unheld parent, no cache, an unreadable or a stale one say nothing.
+test('session start says No controller yet only from a fresh read that found setup\'s holder (C7)', t => {
+  const world = cloudProgrammeWorld(t);
+  const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
+  const LINE = 'No controller yet: type controller takeover in a new chat to keep this repository\'s programme.';
+  const file = path.join(world.programmeDeps.attentionDir, 'example-owner--governed.json');
+  const write = (holder, asOf = '2026-11-22T09:30:00.000Z') => {
+    fs.rmSync(file, { force: true });
+    assert.equal(cache.writeCache('example-owner/governed', { complete: true, net: [], holder }, { attentionDir: world.programmeDeps.attentionDir, now: () => asOf }), true);
+  };
+  const said = () => world.start(world.repo, {}).includes(LINE);
+  write('setup');
+  assert.equal(said(), true, 'fresh, setup holds the parent');
+  for (const holder of ['controller', 'unheld']) { write(holder); assert.equal(said(), false, holder); }
+  write('setup', '2026-11-22T08:00:00.000Z');
+  assert.equal(said(), false, 'a read over an hour old says nothing');
+  write('setup', '2026-11-22T11:00:00.000Z');
+  assert.equal(said(), false, 'a read from the future says nothing');
+  // No cache, a damaged one, one an earlier Toolkit wrote without the holder, or a made-up holder.
+  fs.rmSync(file, { force: true });
+  assert.equal(said(), false, 'no cache');
+  fs.writeFileSync(file, '{damaged');
+  assert.equal(said(), false, 'damaged');
+  write(null);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).parent_holder, undefined);
+  assert.equal(said(), false, 'no holder recorded');
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), as_of: '2026-11-22T09:30:00.000Z', parent_holder: 'toolkit-setup' }));
+  assert.equal(said(), false, 'only the known kinds count, never a session name');
+});
+
 test('a cloud session with no repository at or under its start folder gets no governance text', (t) => {
   const ctx = scratch(t);
   fs.mkdirSync(path.join(ctx.root, 'empty'));
@@ -325,10 +356,11 @@ test('hosts: the Claude hook script asks once and records the answer end to end 
   assert.doesNotMatch(JSON.stringify(run('UserPromptSubmit', { cwd: repo, prompt: 'more', session_id: 's2' })), /Turn on GitHub governance/);
   // `decline` is the older word for `disable` and still answers.
   const answered = run('UserPromptSubmit', { cwd: repo, prompt: 'toolkit governance decline', session_id: 's1' });
-  assert.match(answered.hookSpecificOutput.additionalContext, /no is pending/);
+  assert.match(answered.hookSpecificOutput.additionalContext, /kept in this copy of the repository only|DISABLED for this repository/);
   assert.doesNotMatch(answered.hookSpecificOutput.additionalContext, /1\. go/);
-  assert.match(run('UserPromptSubmit', { cwd: repo, prompt: 'go', session_id: 's1' }).hookSpecificOutput.additionalContext, /no is pending/);
-  assert.match(run('SessionStart', { cwd: repo }).hookSpecificOutput.additionalContext, /not decided yet, so this repository counts as off/);
+  // Kept in this clone: no question again, and a new session reads it off.
+  assert.doesNotMatch(String(run('UserPromptSubmit', { cwd: repo, prompt: 'go', session_id: 's1' })?.hookSpecificOutput?.additionalContext || ''), /not decided yet/);
+  assert.match(run('SessionStart', { cwd: repo }).hookSpecificOutput.additionalContext, /Toolkit governance: DISABLED for this repository/);
   assert.equal(fs.existsSync(path.join(home, '.ai-agent-toolkit', 'user-state', 'repository-governance.v1.json')), false);
   // An unknown event name is a broken install and holds.
   const broken = childProcess.execFileSync(process.execPath, [path.join(scripts, 'toolkit-governance-hook.cjs'), '--event', 'Nope'],
@@ -377,7 +409,7 @@ test('hosts: the Codex helper hook lets prompts and tools through in an undecide
   assert.equal(noticeOf(contextOf(resumed)), gate.QUESTION.join('\n').replace('TRANSPORT-<repository name>', 'TRANSPORT-example-repo'));
   assert.equal(ticketOf(contextOf(resumed)), undefined);
   const homeRegistry = { registryPath: path.join(home, '.ai-agent-toolkit', 'user-state', 'repository-governance.v1.json'), testOnly: true };
-  assert.doesNotMatch(gate.sessionLine(repo, { registryOptions: homeRegistry, sessionId: 'codex-session' }), /is pending/);
+  assert.doesNotMatch(gate.sessionLine(repo, { registryOptions: homeRegistry, sessionId: 'codex-session' }), /is pending|DISABLED for this repository/);
   assert.equal(governance.governanceState(repo, homeRegistry).state, 'UNDECIDED');
   // The user's short reply to the question comes to the agent with a ticket, and the ticket records it.
   const reply = run({ hook_event_name: 'UserPromptSubmit', cwd: repo, session_id: 'codex-session', prompt: 'yes' });

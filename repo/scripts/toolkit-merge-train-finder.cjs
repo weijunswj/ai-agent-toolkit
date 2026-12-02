@@ -300,8 +300,12 @@ function reviewFor(pull, facts, verdict, files, uatState, byFiles, tiers) {
   if (verdict && verdict.verdict === 'PASS') {
     // A pull request that would board as a scripted carry with no review at all keeps that route when it
     // also got a G2 PASS (a bot's shard refresh has no G1 stamp, so the reviewed route's RISKY stamp rule
-    // would skip it, as PR 1611 was): only an off-pin G1 stamp counts against it.
-    const scripted = (isShard || isSync) && !text && !carryProblem();
+    // would skip it, as PR 1611 was): only an off-pin G1 stamp counts against it. The PASS stands on its
+    // own, so a carry read that fails (merge base, file text) only leaves it on the reviewed route.
+    let scripted = false;
+    if ((isShard || isSync) && !text) {
+      try { scripted = !carryProblem(); } catch { scripted = false; }
+    }
     return { verdict, tier: higher(byFiles, verdict.tier), g2: verdict.link, route: scripted ? { scripted: true } : { wording } };
   }
   if (verdict) {
@@ -332,15 +336,15 @@ function reviewFor(pull, facts, verdict, files, uatState, byFiles, tiers) {
 }
 
 // The open train pull requests: { pr, branch, base, head, aboard, closed }, oldest first, with
-// `aboard` the members its table holds and `closed` a failed boarding in its body (landing-route.cjs
-// failedBoarding). A train is a pull request from this repository (its head repository is
-// `repository`) whose body holds the merge-train member table; a fork's pull request with such a body
-// is not a train here.
-function openTrains(pulls, repository) {
+// `aboard` the members its table holds and `closed` a failed boarding in its body or a writer's comment
+// on it (landing-route.cjs failedBoarding; `commentsOf(number)` reads a train's comments, none when not
+// given). A train is a pull request from this repository (its head repository is `repository`) whose
+// body holds the merge-train member table; a fork's pull request with such a body is not a train here.
+function openTrains(pulls, repository, commentsOf = null) {
   const here = String(repository || '').toLowerCase();
   return pulls.filter(pull => here && String(pull.head && pull.head.repo && pull.head.repo.full_name || '').toLowerCase() === here && mergeTrainMembers(pull.body))
     .map(pull => ({ pr: pull.number, branch: pull.head && pull.head.ref, base: pull.base && pull.base.ref, head: pull.head && pull.head.sha,
-      aboard: mergeTrainMembers(pull.body).length, closed: failedBoarding(pull.body) }))
+      aboard: mergeTrainMembers(pull.body).length, closed: failedBoarding(pull.body, commentsOf ? commentsOf(pull.number) : []) }))
     .sort((a, b) => a.pr - b.pr);
 }
 
@@ -445,9 +449,11 @@ function find(cwd, options, maxMembers) {
   const facts = options.live ? new LiveFacts(options.live, repository) : new GitHubFacts(repository);
   const branch = facts.defaultBranch();
   const pulls = facts.pulls().slice().sort((a, b) => a.number - b.number);
-  // A failed boarding this computer saw closes its train at once, whatever the body says yet.
-  const failed = new BoardingFailures(options.registryOptions || {}).closedBranches(repository, openTrains(pulls, repository).map(entry => entry.branch));
-  const trains = openTrains(pulls, repository).map(entry => (failed.has(entry.branch) ? { ...entry, closed: true } : entry));
+  // A failed boarding this computer saw closes its train at once, whatever the body says yet; on every
+  // other computer the `Ejected:` comment posted on the train pull request does.
+  const open = openTrains(pulls, repository, number => facts.comments(number));
+  const failed = new BoardingFailures(options.registryOptions || {}).closedBranches(repository, open.map(entry => entry.branch));
+  const trains = open.map(entry => (failed.has(entry.branch) ? { ...entry, closed: true } : entry));
   const held = new Set(pulls.filter(pull => trains.some(entry => entry.pr === pull.number)).flatMap(pull => mergeTrainMembers(pull.body)));
   const { tip, others } = stackTip(trains);
   if (tip && (!PLAIN_REF.test(tip.branch || '') || tip.branch.includes('..') || !SHA40.test(tip.head || ''))) {
@@ -501,7 +507,7 @@ function find(cwd, options, maxMembers) {
   const next = [];
   if (!onto && members.length === 1) next.push(`#${members[0].pr} starts a train on main: ${state}, so it does not land alone; later ready pull requests join it until they finish`);
   if (onto) {
-    if (tip.closed && !options.nextTrain) next.push(`train #${onto.pr} had a failed boarding (its body records an ejected or conflicting member), so it takes no more joiners and lands with the rest: this starts the next train behind it`);
+    if (tip.closed && !options.nextTrain) next.push(`train #${onto.pr} had a failed boarding (its body, or a comment on it, records an ejected or conflicting member), so it takes no more joiners and lands with the rest: this starts the next train behind it`);
     else if (!options.nextTrain) next.push(`train #${onto.pr} closed to joiners (${state}) and lands next: this starts the next train behind it`);
     next.push(`stack ${members.map(member => `#${member.pr}`).join(', ')} onto train #${onto.pr} (${onto.branch} at ${onto.head.slice(0, 12)}): fetch it, then build takes onto from this manifest`);
     if (others.length) next.push(`${others.map(entry => `#${entry.pr}`).join(', ')} ${others.length > 1 ? 'are' : 'is'} also open on a chain of its own: this train stacks onto the newest, #${onto.pr}`);
@@ -511,4 +517,4 @@ function find(cwd, options, maxMembers) {
     ...(onto ? { onto } : {}), next };
 }
 
-module.exports = { VERDICT, BoardingFailures, GitHubFacts, LiveFacts, find, mainRunning, missingChecks, openTrains, packChanges, readOpenTrains, stackTip, stackedOn, verdictFor };
+module.exports = { VERDICT, BoardingFailures, GitHubFacts, LiveFacts, find, mainRunning, missingChecks, openTrains, packChanges, readOpenTrains, reviewFor, stackTip, stackedOn, verdictFor };
