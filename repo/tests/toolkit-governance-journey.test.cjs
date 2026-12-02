@@ -62,13 +62,17 @@ const READS = [
   ['store', `2B ${OWNER}/records`, { value: 'another', store: `${OWNER}/records` }], ['store', `${OWNER}/records`, { value: 'another', store: `${OWNER}/records` }],
   ['store', `another ${OWNER}/records`, { value: 'another', store: `${OWNER}/records` }], ['store', `Another ${OWNER}/records`, { value: 'another', store: `${OWNER}/records` }],
   ['store', '2B', /needs its name as owner\/name/], ['store', '2B not-a-repo', /not a repository name/], ['store', `2A ${OWNER}/records`, /not one of this step's answers/],
-  ['store', '1A', /answers step 1, but this is step 2/], ['store', 'yes', /not one of this step's answers/],
+  ['store', 'yes', /not one of this step's answers/],
+  // Each card numbers its one question 1, so its 1 is this card's own number (owner rerun 2 Dec 2026).
+  ['store', '1A', { value: 'use' }], ['store', '1. A', { value: 'use' }], ['store', '1.c', { value: 'none' }], ['store', `1B ${OWNER}/records`, { value: 'another', store: `${OWNER}/records` }],
+  ['store', '3A', /answers step 3, but this is step 2/], ['store', '0A', /not one of this step's answers/], ['store', '1..A', /not one of this step's answers/],
+  ['store', '3. A', /"3\. A" answers step 3, but this is step 2\./], ['governance', '2. A', /"2\. A" answers step 2, but this is step 1\./], ['auto-merge', '5.b', /answers step 5, but this is step 3\./],
   // Step 3 (J12, J13).
-  ['auto-merge', 'yes', { value: 'on' }], ['auto-merge', '3A', { value: 'on' }], ['auto-merge', 'off', { value: 'off' }], ['auto-merge', 'B', { value: 'off' }],
-  ['auto-merge', '3C', /not one of this step's answers/], ['auto-merge', '2A', /answers step 2/],
+  ['auto-merge', 'yes', { value: 'on' }], ['auto-merge', '3A', { value: 'on' }], ['auto-merge', '1A', { value: 'on' }], ['auto-merge', '1 b', { value: 'off' }], ['auto-merge', 'off', { value: 'off' }], ['auto-merge', 'B', { value: 'off' }],
+  ['auto-merge', '3C', /not one of this step's answers/], ['auto-merge', '1C', /not one of this step's answers/], ['auto-merge', '2A', /answers step 2/], ['auto-merge', '4A', /answers step 4, but this is step 3/],
 ];
 
-test('each step reads only its own answers: plain words, its letters, or its own number and letter (J1 to J4, J7 to J13)', () => {
+test('each step reads only its own answers: plain words, its letters, or a letter after its card\'s own number (J1 to J4, J7 to J13)', () => {
   for (const [key, said, expected] of READS) {
     if (expected instanceof RegExp) assert.throws(() => journey.parseStep(STEP[key], said), error => error instanceof journey.AnswerError && expected.test(error.message), `${key}: ${JSON.stringify(said)}`);
     else assert.deepEqual(journey.parseStep(STEP[key], said), expected, `${key}: ${JSON.stringify(said)}`);
@@ -260,6 +264,111 @@ test('in chat: each reply comes with its own ticket and answers only the step sh
   assert.equal(three.code, 0, three.err + three.out);
   assert.equal(three.published.length, 1);
   assert.match(three.out, /^Agents: this line is for you alone\. Show the owner the lines above exactly as printed, leaving out this line\. Then, in this same turn: wait for the checks of pull request #4/m);
+});
+
+// ---- owner rerun 2 Dec 2026 on 3.224.0 ---------------------------------------------------------------
+// Step 2's card numbered its one question "1." (the shared owner question shape), the owner replied A,
+// the agent sent "1A" as its ticket context's example said, and the reader took the 1 for step 1 and
+// asked again. These run the chat route end to end: the card as shown, the form an agent sends for it,
+// then the real reader behind setup --answers with the owner's ticket.
+
+// The card a run shows last: from its last step heading on.
+const lastCard = text => text.slice(text.lastIndexOf('**Step '));
+// What an agent may send for the first choice of the card shown, read off the card itself: the bare
+// letter, the question's own number as printed with it (so a card that numbered its question any other
+// way fails here), that number with its dot, the heading's step number with it, and the choice's words.
+function sentForms(text) {
+  const card = lastCard(text);
+  const number = /^(\d+)\. \*\*Question: /m.exec(card)[1];
+  const step = /^\*\*Step (\d) of 7: /.exec(card)[1];
+  const label = /^ {3}- \*\*A\. ([^*:]+?)(?: \(recommended\))?:\*\*/m.exec(card)[1];
+  return { letter: 'A', number: `${number}A`, spaced: `${number} a`, dotted: `${number}. A`, step: `${step}A`, words: label.toLowerCase() };
+}
+// The answer form the agent is told to send (the ticket context's own example), for a plain choice.
+function instructedForm() {
+  const context = require(path.join(scripts, 'toolkit-governance-bank.cjs')).bankTicketContext({ repository_id: 'r', bank_reference: 'ref' }, 'f'.repeat(32));
+  const example = /put it as the one answer for the step shown[^.]*?, such as ([^,\s]+),/.exec(context);
+  assert.ok(example, `the ticket context names an example answer:\n${context}`);
+  return example[1];
+}
+function chat(ctx, github) {
+  const epochs = new gate.SessionEpochs({ registryOptions: ctx.registryOptions });
+  epochs.start(SESSION, 'startup', repositoryId(ctx));
+  const tickets = new BankTickets({ registryOptions: ctx.registryOptions });
+  return answer => run(ctx, ['setup', '--answers', `${tickets.pendingFor(SESSION, epochs.get(SESSION)).bank_reference}: ${answer}`, '--ticket', tickets.issue(SESSION, epochs.get(SESSION))], github);
+}
+
+test('in chat, every card step takes what its card shows and what the agent is told to send: the letter, the card\'s own number with it, or the choice\'s words (owner rerun 2 Dec 2026)', async t => {
+  for (const kind of ['letter', 'number', 'spaced', 'dotted', 'step', 'words', 'instructed']) {
+    const ctx = fixture(t);
+    const github = fakeGitHub();
+    const reply = chat(ctx, github);
+    let shown = (await run(ctx, ['setup'], github)).out;
+    for (const number of [1, 2, 3]) {
+      assert.deepEqual(headings(shown), [number], `${kind}: step ${number} is on screen`);
+      const said = kind === 'instructed' ? instructedForm() : sentForms(shown)[kind];
+      const answered = await reply(said);
+      assert.equal(answered.code, 0, `${kind} at step ${number}: ${JSON.stringify(said)}\n${answered.err}${answered.out}`);
+      assert.doesNotMatch(answered.out, /Nothing was written/, `${kind} at step ${number}: ${JSON.stringify(said)} is taken`);
+      shown = answered.out;
+    }
+    assert.deepEqual(kept(ctx), { governance: 'yes', store: { repository: STORE, named: false, created: true }, task_auto_merge: 'on' }, kind);
+    assert.equal(github.calls.filter(call => call[0] === 'create').length, 1, `${kind}: one store`);
+  }
+});
+
+test('in chat, step 4 (shown when setup resumes there) takes what its card shows too (owner rerun 2 Dec 2026)', async t => {
+  for (const kind of ['letter', 'number', 'dotted', 'step', 'words', 'instructed']) {
+    const ctx = fixture(t);
+    const github = fakeGitHub({ failIssue: true });
+    await run(ctx, ['setup'], github, { interactive: true, answers: ['1A', '2A', '3B'] });
+    const retry = fakeGitHub({ repos: github.world.repos });
+    const reply = chat(ctx, retry);
+    const shown = await run(ctx, ['setup'], retry);
+    assert.deepEqual(headings(shown.out), [4], kind);
+    const said = kind === 'instructed' ? instructedForm() : sentForms(shown.out)[kind];
+    const made = await reply(said);
+    assert.equal(made.code, 0, `${kind}: ${JSON.stringify(said)}\n${made.err}${made.out}`);
+    assert.equal(made.published.length, 1, `${kind}: ${JSON.stringify(said)} makes the setup pull request`);
+  }
+});
+
+test('in chat, a number that names another step\'s card, a doubled or stale answer and every hostile shape are refused at each card step, with nothing written (owner rerun 2 Dec 2026)', async t => {
+  const ctx = fixture(t);
+  const github = fakeGitHub();
+  const reply = chat(ctx, github);
+  let shown = (await run(ctx, ['setup'], github)).out;
+  const odd = text => [
+    ...hostile.variants(`${text}\nno`).map(item => item.text),
+    `${text}${String.fromCodePoint(0x200b)}`, `${String.fromCodePoint(0xa0)}${text}x`,
+    // A full-width digit, and a Cyrillic letter that looks like A.
+    ...(/\d/.test(text) ? [text.replace(/\d/, digit => String.fromCodePoint(0xff10 + Number(digit)))] : []), text.replace('A', String.fromCodePoint(0x410)),
+  ];
+  for (const number of [1, 2, 3]) {
+    const before = { calls: github.calls.length, kept: kept(ctx) };
+    const otherSteps = [2, 3, 4, 5, 6, 7].filter(other => other !== number);
+    const refused = [
+      ...otherSteps.map(other => [`${other}A`, new RegExp(`"${other}A" answers step ${other}, but this is step ${number}\\.`)]),
+      // Its wording is pinned in the reader table; here only that it is refused, so this test reaches the
+      // card's own answer below on the old reader too (G2 round 1 L1).
+      ...otherSteps.map(other => [`${other}. A`, /answers step \d, but this is step|not one of this step's answers/]),
+      ...[`${number}A ${number}A`, '1A 1A', '1A 2A', '2A 2A 3A', 'A B', 'A, A', '1D', 'D', '0A', '8A', '11A', '1AA', 'A1', '1.A.A', '1..A', '1:A', '#1A', 'step 1A', 'yes please', 'all recommended']
+        .map(text => [text, /not one of this step's answers|answers step \d, but this is step/]),
+      ...[...odd('1A'), ...odd('A'), ...odd(`${number}A`)].map(text => [text, /not one of this step's answers|answers step|too long|empty/]),
+    ];
+    for (const [said, why] of refused) {
+      const answered = await reply(said);
+      assert.match(answered.out, /Nothing was written\./, `step ${number}: ${JSON.stringify(said)} is refused\n${answered.out}`);
+      assert.match(answered.out, why, `step ${number}: ${JSON.stringify(said)}`);
+      assert.deepEqual({ calls: github.calls.length, kept: kept(ctx) }, before, `step ${number}: ${JSON.stringify(said)} wrote nothing`);
+    }
+    // The step on screen is still the one answered: the card's own form now moves it on. On the old
+    // reader this is where the test fails: step 2's "1A" was refused as step 1's answer.
+    const answered = await reply(sentForms(shown).number);
+    assert.doesNotMatch(answered.out, /Nothing was written/, `step ${number}: the card's own ${sentForms(shown).number} moves it on\n${answered.out}`);
+    assert.notDeepEqual(kept(ctx), before.kept, `step ${number}: its answer is kept`);
+    shown = answered.out;
+  }
 });
 
 test('setup that resumes at step 4 asks for the owner\'s yes before it makes anything: kept answers never make a pull request on their own (J17)', async t => {
@@ -612,6 +721,35 @@ test('step 6 is said once as setup passes it, even when it has nothing to do; la
   assertStep(first.out.split(/^\*\*Step 7/m)[0], 6);
   const again = await setupRun(ctx, readers);
   assert.deepEqual(headings(again.out), [7], 'step 7 was shown: step 6 is not said again');
+});
+
+test('in chat, steps 5 to 7 take no answer: a card-shaped reply sent with the owner\'s ticket writes nothing and changes no step (owner rerun 2 Dec 2026)', async t => {
+  const never = what => () => assert.fail(`${what} is never run on an answer`);
+  const quiet = { rulesetCreator: never('a ruleset write'), protectionWriter: never('a protection write'), parentSeed: never('the parent state write'), sweepStarter: never('the sweep'),
+    parentHolder: () => null, sweepRunReader: () => null, parentPageReader: () => 'Programme parent.', environment: { TOOLKIT_HOST_SESSION: SESSION } };
+  const upToDate = { permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }) };
+  const cases = [
+    { step: 5, ctx: merged(t), readers: {} },
+    { step: 6, ctx: pastStep5(t), readers: { permissionsChecker: () => ({ checked: true, host: 'claude', missing: 3, stale: 1, update: 'node fixture-apply.cjs --apply' }), appReader: appAnswer(false) } },
+    { step: 7, ctx: pastStep5(t), readers: { ...upToDate, appReader: appAnswer(false) }, before: true },
+  ];
+  for (const { step, ctx, readers, before } of cases) {
+    // Step 7 is reached once step 6 reads back, as setup passes it.
+    if (before) assert.deepEqual(headings((await setupRun(ctx, readers)).out), [6, 7]);
+    const epochs = new gate.SessionEpochs({ registryOptions: ctx.registryOptions });
+    epochs.start(SESSION, 'startup', ctx.id);
+    const tickets = new BankTickets({ registryOptions: ctx.registryOptions });
+    const records = () => new journey.JourneyRecords({ registryOptions: ctx.registryOptions }).answers(ctx.id);
+    const was = records();
+    for (const said of ['1A', `${step}A`, 'done']) {
+      tickets.shown(SESSION, { epoch: epochs.get(SESSION), repositoryId: ctx.id, root: ctx.repo, bankReference: 'shown-step' });
+      const answered = await setupRun(ctx, { ...quiet, ...readers }, ['setup', '--answers', `shown-step: ${said}`, '--ticket', tickets.issue(SESSION, epochs.get(SESSION))]);
+      assert.equal(answered.code, 0, `step ${step}: ${said}\n${answered.out}`);
+      assert.match(answered.out, /^The answer was not used\.$/m, `step ${step}: ${said}`);
+      assert.deepEqual(records(), was, `step ${step}: ${JSON.stringify(said)} wrote nothing`);
+    }
+    for (const card of [STEP.protection, STEP.permissions, STEP.app]) assert.throws(() => journey.parseStep(card, '1A'), /takes no answer/);
+  }
 });
 
 test('step 5 and the final table read the same facts: "off" in step 5 exactly where the table says Disabled for GitHub Free', () => {

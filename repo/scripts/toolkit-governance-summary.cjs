@@ -658,22 +658,28 @@ function renderSummary(facts, { held = false } = {}) {
 // number, one at a time.
 function parseChange(text, { copies = false, rows = false, update = false, fix = false } = {}) {
   const { AnswerError } = require('./toolkit-governance-journey.cjs');
-  const lower = String(text || '').trim().replace(/[.!]+$/, '').toLowerCase().replace(/\s+/g, ' ');
+  const questions = [update ? 'update' : null, fix ? 'fix' : null].filter(Boolean);
+  const asked = questions.length === 2 ? ', or answer question 1 or 2 with A or B, one at a time (for example 2A)' : questions.length ? ', or answer question 1 with A or B' : '';
+  const said = String(text ?? '').trim();
+  const refused = () => new AnswerError(`This was not read as a change: "${said.slice(0, 60)}". Say turn off governance, task auto-merge on or off, or change store${asked}.`);
+  // Plain characters only, as the step reader reads them (toolkit-governance-journey.cjs parseStep): a
+  // look-alike letter, an invisible character or a line break is not a change.
+  if (said.length > 200 || !/^[\x20-\x7e]+$/.test(said)) throw refused();
+  const lower = said.replace(/[.!]+$/, '').toLowerCase().replace(/ +/g, ' ');
   if (/^(?:turn (?:it )?off governance|turn governance off|governance off)$/.test(lower)) return { governance: 'off' };
   const merge = /^(?:turn )?(?:task )?auto[ -]?merge(?: with merge trains?)? ?(?:=|:)? ?(on|off|yes|no)$/.exec(lower) || /^turn (on|off) (?:task )?auto[ -]?merge$/.exec(lower);
   if (merge) return { taskAutoMerge: ['on', 'yes'].includes(merge[1]) ? 'on' : 'off' };
   if (/^change (?:the )?store$/.test(lower)) return { changeStore: true };
   if (copies && /^clean ?up (?:the )?(?:instruction )?copies$/.test(lower)) return { cleanCopies: true };
   if (rows && /^convert (?:the )?done[ -]?when rows$/.test(lower)) return { convertRows: true };
-  const questions = [update ? 'update' : null, fix ? 'fix' : null].filter(Boolean);
-  const numbered = /^(\d) ?(?:(a)(?:\W+yes)?|b(?:\W+no)?)$/.exec(lower);
+  // A letter after its question's number as printed (1A, 1 A, 1. A, 2.b), or alone with one question open.
+  const numbered = /^(\d)(?: ?\. ?| )?(?:(a)(?:\W+yes)?|b(?:\W+no)?)$/.exec(lower);
   if (numbered && questions[Number(numbered[1]) - 1]) return { [questions[Number(numbered[1]) - 1]]: numbered[2] ? 'yes' : 'no' };
   const bare = /^(?:(a)(?:\W+yes)?|(yes)|b(?:\W+no)?|no)$/.exec(lower);
   if (bare && questions.length === 1) return { [questions[0]]: bare[1] || bare[2] ? 'yes' : 'no' };
   if (update && /^(?:update|bring) (?:the )?programme file(?: up to date)?$/.test(lower)) return { update: 'yes' };
   if (fix && /^fix (?:the )?(?:drifted )?(?:github )?settings$/.test(lower)) return { fix: 'yes' };
-  const asked = questions.length === 2 ? ', or answer question 1 or 2 with A or B, one at a time (for example 2A)' : questions.length ? ', or answer question 1 with A or B' : '';
-  throw new AnswerError(`This was not read as a change: "${String(text || '').trim()}". Say turn off governance, task auto-merge on or off, or change store${asked}.`);
+  throw refused();
 }
 
 module.exports = Object.freeze({ DOES, FILES_TASKS, WHERE, branchRequiredChecks, summaryParts, finishRows, fixResultLines, mergedFiles, mergedOwnChecks, parseChange, programmeUpdate, programmeUpdateText, questionNumbers, renderFinalTable, renderSummary, rowConversionOffered, settingsRows, settingsStatusLine, summaryRows, updateWords, withTasks });

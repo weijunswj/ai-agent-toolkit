@@ -149,11 +149,15 @@ test('a reply that lists only one change leaves every other row as it is', async
 
 test('the one question reads its letters: A (or 1A) is yes, B (or 1B) is no, and a message that only starts with "a" answers nothing', async (t) => {
   const home = claudeHome(t);
-  for (const reply of ['B', '1b.']) {
+  // The question is printed numbered 1, so its 1 may come before the letter as printed (1B, 1 b, 1. B),
+  // the same forms the setup step cards take (G2 round 1 L2).
+  for (const reply of ['B', '1b.', '1 b', '1. B', '1.b']) {
     const declined = await answer([reply]);
     assert.equal(declined.result.declined, true, reply);
     assert.deepEqual(home.read(), {}, reply);
   }
+  for (const reply of ['1. A', '1 a.']) assert.equal((await answer([reply])).result.answer_source, 'user-approved defaults', reply);
+  assert.equal((await answer(['1. A 3.2=B'])).result.answer_source, 'user-approved defaults');
   const yes = await answer(['A']);
   assert.equal(yes.result.answer_source, 'user-approved defaults');
   // A letter counts only as the first word: before changes it reads, after a change it is refused.
@@ -384,13 +388,13 @@ test('the approval reader refuses every shared hostile input shape, keeping only
   const { parseStrongDefaultAnswer } = require('../scripts/toolkit-question-bank.cjs');
   const cp = (...points) => String.fromCodePoint(...points);
   const read = (text) => { try { const result = parseStrongDefaultAnswer(text, [], { requireBankReference: false }); return result ? result.mode : null; } catch { return null; } };
-  const words = ['A', '1A', 'a.', 'B', '1b', 'b.', 'yes', 'no'];
+  const words = ['A', '1A', 'a.', 'B', '1b', 'b.', '1. A', '1 b', 'yes', 'no'];
   const shaped = words.flatMap((word) => [
     ...hostile.variants(`${word}\nno`).map((item) => ({ ...item, id: `${word}|${item.id}` })),
     { id: `${word}|zwsp-after`, text: word + cp(0x200b) }, { id: `${word}|zwsp-before`, text: cp(0x200b) + word }, { id: `${word}|nbsp-x`, text: word + cp(0xa0) + 'x' },
   ]);
   const lookalikes = [cp(0x430), cp(0x410), cp(0x391), cp(0xff21), cp(0xff11) + cp(0xff21), cp(0x412), cp(0x1d400)].map((text, index) => ({ id: `lookalike-${index}`, text }));
-  const plain = ['a question about setup', 'be quick', 'ab', 'A then B', 'a b', 'A B', 'B A', '1 a', '2A', '1C', 'c', 'aa', 'A!', 'A?', '(A)', '"A"', '`A`', 'A:', '**A**', '- A', 'A, B', 'A\nB', '1A 1B', 'yes a', 'A yes', 'a'.repeat(201)].map((text) => ({ id: JSON.stringify(text).slice(0, 30), text }));
+  const plain = ['a question about setup', 'be quick', 'ab', 'A then B', 'a b', 'A B', 'B A', '2A', '2. A', '1C', '1. C', 'c', 'aa', 'A!', 'A?', '(A)', '"A"', '`A`', 'A:', '**A**', '- A', 'A, B', 'A\nB', '1A 1B', '1. A 1. B', '1 a 1 b', '1..A', '1.:A', '11. A', '1 . . a', 'yes a', 'A yes', 'a'.repeat(201)].map((text) => ({ id: JSON.stringify(text).slice(0, 30), text }));
   const accepted = [...hostile.cases(hostile.FAMILIES, ['text', 'shell']), ...shaped, ...lookalikes, ...plain].filter((item) => read(item.text) !== null).map((item) => item.id);
   assert.deepEqual(accepted, [], 'no hostile shape reads as an answer');
   // The named exception: a leading byte-order mark, which String.prototype.trim removes, reads as the word after it.

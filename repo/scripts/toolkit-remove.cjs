@@ -619,12 +619,24 @@ function noteQuestion(plan, governance, { environment, registryOptions }) {
 
 // The repositories an answer to Turn governance off first? chooses from `listed`: all for A, none for C,
 // the ones named for B (owner/name, or a name only one listed repository has); null for anything else.
+// Default deny: A and C count only as the whole answer, and B only with names that are all on the list,
+// so a second answer or a change of mind in one message ("1A 2A", "A, no wait, C") turns nothing off
+// (G2 round 1 M1). The question is printed numbered 1 (toolkit-owner-format.cjs), so a letter after that
+// 1 (1A, 1 B, 1. C) is the same answer; any other number is not.
+const ANSWER_MAX = 2000;
 function chosenRepositories(answer, listed) {
-  const text = String(answer).trim();
-  const end = '(?=$|[\\s.,:;!)])';
-  if (new RegExp(`^(?:a|turn off all|all)${end}`, 'i').test(text)) return [...listed];
-  if (new RegExp(`^(?:c|keep all on|keep all|none)${end}`, 'i').test(text)) return [];
-  const words = text.replace(new RegExp(`^(?:b|choose which)${end}[\\s.,:;-]*`, 'i'), '').split(/[\s,;]+/).map(word => word.replace(/[.:!)]+$/, '')).filter(word => word && !/^and$/i.test(word));
+  const said = String(answer ?? '');
+  if (said.length > ANSWER_MAX) return null;
+  const trimmed = said.trim().replace(/[.!]+$/, '').trim();
+  // Plain characters only: a look-alike letter, an invisible character or a line break is not an answer.
+  if (!/^[\x20-\x7e]+$/.test(trimmed)) return null;
+  const text = trimmed.replace(/ +/g, ' ');
+  const lower = text.toLowerCase();
+  const card = '(?:1(?: ?\\. ?| )?)?';
+  if (new RegExp(`^(?:${card}a(?: \\(turn off all\\))?|turn off all|all)$`).test(lower)) return [...listed];
+  if (new RegExp(`^(?:${card}c(?: \\(keep all on\\))?|keep all on|keep all|none)$`).test(lower)) return [];
+  const lettered = new RegExp(`^(?:${card}b(?: \\(choose which\\))?|choose which)(?:[ .,:;]+|$)`).exec(lower);
+  const words = text.slice(lettered ? lettered[0].length : 0).split(/[\s,;]+/).map(word => word.replace(/[.:!)]+$/, '')).filter(word => word && !/^and$/i.test(word));
   if (!words.length) return null;
   const chosen = [];
   for (const word of words) {
