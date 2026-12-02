@@ -361,3 +361,62 @@ test('#1703 T4: a writer\'s verdict on an older head of the open PR counts; anyo
   assert.deepEqual(g2.verdictHeads(comments), [sha('7'), HEAD]);
   assert.deepEqual(g2.verdictHeads(null), []);
 });
+
+// G2 L1 on PR 1708: the tracked `pr` is refreshed every pass, but `prs` only by a complete discovery, so a
+// PR closed and then reopened can read CLOSED in `prs` while `pr` says OPEN. The shared head-to-PR map lets
+// the `prs` entry win; read alone, a READY head on that reopened PR (its head moved on since) went quiet.
+test('#1703 G2 L1: a stale CLOSED entry in prs does not hide a reopened PR the tracked pr shows open', () => {
+  const H2 = sha('2');
+  const reopened = () => {
+    const doc = withPr(shape1602(), 50, 'CLOSED');
+    doc.prs = doc.prs.filter(pr => pr.number === 50);
+    doc.pr = { ...doc.pr, state: 'OPEN', head: H2 };
+    doc.private.pr_heads = [{ pr: 50, head: H1 }, { pr: 50, head: H2 }];
+    return doc;
+  };
+  // The reviewer's reproducer: READY at H1 on PR #50, which moved to H2; the open list holds H2 only.
+  assert.deepEqual(state.reviewDueOf(reopened(), iso(START), { openHeads: new Set([H2]) }), unboundAtH1);
+  // The same through the unmapped branch: H1 on no PR the task knows.
+  const unmapped = reopened();
+  unmapped.private.pr_heads = [{ pr: 50, head: H2 }];
+  assert.deepEqual(state.reviewDueOf(unmapped, iso(START), { openHeads: new Set([H2]) }), unboundAtH1);
+  // Control: both records say CLOSED, so the PR is finished and no review is owed.
+  const closed = reopened();
+  closed.pr = { ...closed.pr, state: 'CLOSED' };
+  assert.equal(state.reviewDueOf(closed, iso(START), { openHeads: new Set([OTHER]) }), null);
+});
+
+// G2 L2 on PR 1708: REVIEW_DUE reads the open list's heads, so a pass that could not read every open pull
+// request holds its open findings and judges nothing: a READY head on an unread open PR would otherwise be
+// judged by the task's own facts alone, and an open finding could settle.
+test('#1703 G2 L2: a pass whose open pull request list is incomplete holds REVIEW_DUE: none raised, none settled', () => {
+  const fx = fixture();
+  fx.pass();
+  const before = fx.open();
+  assert.deepEqual(before.map(entry => [entry.issue, entry.head]), [[5, HEAD]], 'control: a pass that read every open PR raised it');
+  // A writer's verdict for the head would settle it, but this pass cannot read the whole open list.
+  fx.github.addComment(50, { body: `Toolkit-G2: PASS ${HEAD} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus` });
+  const request = fx.github.request.bind(fx.github);
+  fx.github.request = (method, path, ...rest) => method === 'GET' && /\/pulls\?state=open&per_page=100&sort=updated/.test(path) ? { status: 502, json: null, headers: {} } : request(method, path, ...rest);
+  fx.pass();
+  assert.deepEqual(fx.open(), before, 'held as it stood');
+  // The next pass that reads the whole list settles it.
+  fx.github.request = request;
+  fx.pass();
+  assert.deepEqual(fx.open(), []);
+});
+
+// The same hold where it guards the open heads read itself: on the sweep the boarding read is skipped
+// when the open list is incomplete, so this calls the check with a boarding read present.
+test('#1703 G2 L2: REVIEW_DUE never reads a partial open list, even with a boarding read present', () => {
+  const doc = withPr(shape1602(), 50, 'OPEN');
+  const parent = { outcomes: [{ issue: 5, class: 'COMMITTED', parent: 421, order: 1 }], attention: [{ id: 'held-1', code: 'REVIEW_DUE', issue: 5, head: H1, state: 'new' }] };
+  const check = openComplete => {
+    const reconciler = Object.assign(Object.create(state.Reconciler.prototype), { now: () => iso(START) });
+    const findings = [];
+    reconciler.diffReviewDue(parent, new Map([[5, doc]]), { openPrs: { boarding: { reviewed: [], verdicts: [] } }, prGraph: { openComplete, openListed: [] }, issues: new Map() }, findings);
+    return { findings: findings.map(row => [row.code, row.issue, row.head]), holds: reconciler.reviewDueHolds };
+  };
+  assert.deepEqual(check(false), { findings: [], holds: ['held-1'] });
+  assert.deepEqual(check(true), { findings: [['REVIEW_DUE', 5, H1]], holds: [] }, 'control: a complete list judges the task');
+});

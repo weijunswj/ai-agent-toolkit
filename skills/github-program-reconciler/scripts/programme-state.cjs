@@ -6094,16 +6094,22 @@ function boardingOf(read, open, required, now, options = {}) {
 
 // Whether a builder's READY head is still open work, so a review can be owed for it: it is the
 // head of an open pull request in the repository (`openHeads`, linked to the task or not); else the task
-// knows no PR (nothing to judge by); else the head's PR (taskPrHeads) is not merged or closed, a PR the
-// task's list does not hold counting as not finished; else, with the head on no PR the task knows (it
-// moved on after the READY, or its entry was dropped), the task has a PR still open or draft. Without
-// `openHeads` only the task's own PR facts are read. Pure.
+// knows no PR (nothing to judge by); else the head's PR (taskPrHeads) is not finished; else, with the head
+// on no PR the task knows (it moved on after the READY, or its entry was dropped), the task has a PR still
+// open or draft. A PR is finished only when it has a record and every record of it (the tracked `pr`,
+// refreshed each pass, and its `prs` entry, replaced only by a complete discovery) says MERGED or CLOSED,
+// so a stale entry never hides a reopened PR. Without `openHeads` only the task's own PR facts are read.
+// Pure.
 function readyHeadOpen(doc, head, openHeads = null) {
   if (openHeads?.has(head)) return true;
   const { prs, headPr } = taskPrHeads(doc);
   if (!prs.size) return true;
-  if (headPr.has(head)) return !['MERGED', 'CLOSED'].includes(prs.get(headPr.get(head))?.state);
-  return [...prs.values()].some(pr => ['OPEN', 'DRAFT'].includes(pr.state));
+  const records = [doc.pr, ...(Array.isArray(doc.prs) ? doc.prs : [])].filter(pr => isInt(pr?.number, 1));
+  if (headPr.has(head)) {
+    const own = records.filter(pr => pr.number === headPr.get(head));
+    return !own.length || !own.every(pr => ['MERGED', 'CLOSED'].includes(pr.state));
+  }
+  return records.some(pr => ['OPEN', 'DRAFT'].includes(pr.state));
 }
 
 // The builder return a task still owes a review for, or null: its newest return from a G1 assignment
