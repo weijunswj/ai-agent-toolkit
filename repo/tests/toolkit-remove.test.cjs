@@ -387,8 +387,7 @@ test('Codex settings: damaged markers left alone while the rules blocks go is th
 const parts = require('../scripts/toolkit-remove-parts.cjs');
 const { ClaudeSubagentDepthSetting } = require('../scripts/toolkit-claude-subagent-depth.cjs');
 const { OfficialN8nSkills } = require('../scripts/toolkit-n8n-official-skills.cjs');
-const claudeHelpers = require('../scripts/toolkit-claude-helper-agents.cjs');
-const codexHelpers = require('../scripts/toolkit-codex-helper-agents.cjs');
+const { CLAUDE_MARKER, CODEX_MARKER } = require('../scripts/toolkit-helper-preset-retirement.cjs');
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
 
 // A home with everything a full setup leaves behind, built through the owning modules where they run offline.
@@ -404,9 +403,9 @@ function fullHome(t) {
   new ClaudeUserSettings({ environment, controlRoot: control }).apply({ attribution: 'enable' });
   const agents = { claude: path.join(environment.CLAUDE_CONFIG_DIR, 'agents'), codex: path.join(environment.CODEX_HOME, 'agents') };
   fs.mkdirSync(agents.claude, { recursive: true }); fs.mkdirSync(agents.codex, { recursive: true });
-  fs.writeFileSync(path.join(agents.claude, 'toolkit-g0.md'), `---\nname: toolkit-g0\n---\n${claudeHelpers.MARKER}\n`);
+  fs.writeFileSync(path.join(agents.claude, 'toolkit-g0.md'), `---\nname: toolkit-g0\n---\n${CLAUDE_MARKER}\n`);
   fs.writeFileSync(path.join(agents.claude, 'my-reviewer.md'), '---\nname: my-reviewer\n---\nMine.\n');
-  fs.writeFileSync(path.join(agents.codex, 'toolkit-g1.toml'), `${codexHelpers.MARKER}\nname = "toolkit-g1"\n`);
+  fs.writeFileSync(path.join(agents.codex, 'toolkit-g1.toml'), `${CODEX_MARKER}\nname = "toolkit-g1"\n`);
   const n8n = new OfficialN8nSkills({ toolkitRoot: REPO_ROOT, host: 'claude-code', homeDir: home });
   assert.ok(n8n.install().copied.length > 0);
   fs.mkdirSync(path.join(home, '.claude', 'skills', 'my-skill'), { recursive: true });

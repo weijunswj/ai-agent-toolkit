@@ -116,15 +116,19 @@ test('outside a V3-governed checkout and without a binding the hook makes no dec
   } finally { fs.rmSync(elsewhere, { recursive: true, force: true }); }
 });
 
-// A Toolkit launcher marks a gate run; only those get the named-helper policy.
+// A Toolkit launcher marks a gate run; only those get the gate-run helper refusal.
 const GATE = { TOOLKIT_GATE_ROLE: 'G1' };
 
-test('in a gate run in the V3-governed Toolkit checkout a helper request without installed agent files is blocked before dispatch', () => {
+// B5 of the #1466 plan (owner pick 2A): Codex has no cost check yet, so a Codex gate run starts no
+// helper at all, a retired preset name included, with one plain reason.
+test('B5: in a gate run in a governed repository every Codex helper launch, a retired preset name included, is refused with one plain reason', () => {
   for (const tool of ['spawn_agent', 'Agent', 'collaborationspawn_agent']) {
-    const r = run({ tool_name: tool, hook_event_name: 'PreToolUse', cwd: ROOT, tool_input: { agent_type: 'toolkit-g1-helper', fork_turns: 'none' } }, GATE);
-    assert.equal(r.status, 2, tool);
-    assert.equal(r.output.hookSpecificOutput.permissionDecision, 'deny');
-    assert.match(r.stderr, /no toolkit-g1-helper agent file is installed/);
+    for (const agent of ['toolkit-g1-helper', 'toolkit-g0-helper', 'explorer', undefined]) {
+      const r = run({ tool_name: tool, hook_event_name: 'PreToolUse', cwd: ROOT, tool_input: { agent_type: agent, fork_turns: 'none' } }, GATE);
+      assert.equal(r.status, 2, `${tool} ${agent}`);
+      assert.equal(r.output.hookSpecificOutput.permissionDecision, 'deny');
+      assert.equal(r.output.hookSpecificOutput.permissionDecisionReason, 'Toolkit: Codex gate runs start no helpers yet; do the work in this session.');
+    }
   }
   // Outside a gate run the rules let the main session start any agent, in a governed repository too.
   for (const agent of ['toolkit-g1-helper', 'explorer', undefined]) {
@@ -147,7 +151,7 @@ test('F1: an unbound spawn under any host-valid Codex namespace, hyphenated ones
     const r = run({ tool_name: tool, hook_event_name: 'PreToolUse', cwd: ROOT, tool_input: { task_name: 'leaf', message: 'x', fork_turns: 'none' } }, GATE);
     assert.equal(r.status, 2, tool);
     assert.equal(r.output.hookSpecificOutput.permissionDecision, 'deny', tool);
-    assert.match(r.stderr, /allows only the toolkit-g0-helper and toolkit-g1-helper agents/, tool);
+    assert.match(r.stderr, /Codex gate runs start no helpers yet/, tool);
   }
   // Both registrations carry the one helper-hook matcher: every spawn name the recogniser holds, plus
   // every shell tool name Codex may report.
@@ -319,7 +323,7 @@ test('a hook whose decision modules cannot load blocks a governed spawn with exi
     assert.equal(JSON.parse(broken.stdout).hookSpecificOutput.permissionDecision, 'deny');
     // Same boundary, intact modules: the guard itself decides.
     const intact = run(event, GATE);
-    assert.equal(intact.status, 2); assert.match(intact.stderr, /allows only the toolkit-g0-helper and toolkit-g1-helper agents/);
+    assert.equal(intact.status, 2); assert.match(intact.stderr, /Codex gate runs start no helpers yet/);
     // Outside a gate run the broken adapter is never reached, in the governed checkout too.
     const ungated = blocked(ADAPTER, event, clean);
     assert.equal(ungated.status, 0); assert.equal(ungated.stdout, '');
@@ -356,11 +360,11 @@ test('A19: a repository with the Toolkit-governed rules block is governed on Cod
     // In a gate run there the named-helper policy holds; outside one the main session's launch runs.
     for (const cwd of [managed, nested, ROOT]) {
       const held = run(spawn(cwd), GATE);
-      assert.equal(held.status, 2, cwd); assert.match(held.stderr, /allows only the toolkit-g0-helper and toolkit-g1-helper agents/, cwd);
+      assert.equal(held.status, 2, cwd); assert.match(held.stderr, /Codex gate runs start no helpers yet/, cwd);
       assert.deepEqual(run(spawn(cwd)).output, {}, `${cwd}: no gate run`);
     }
     const marked = run(spawn(plain), { TOOLKIT_GATE_ROLE: 'G1' });
-    assert.equal(marked.status, 2); assert.match(marked.stderr, /allows only the toolkit-g0-helper/);
+    assert.equal(marked.status, 2); assert.match(marked.stderr, /Codex gate runs start no helpers yet/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 

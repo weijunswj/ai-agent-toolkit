@@ -1,9 +1,8 @@
 'use strict';
 
-// The one Claude Code helper specification. Both Claude definition sources render
-// from it: the saved user agent (toolkit-claude-helper-agents.cjs) and a launcher's
-// session `--agents` definition (toolkit-v3-native-helper-adapter.cjs). Model and
-// effort are not here; they come only from the selected stack registry route.
+// The Claude Code helper specification a launcher's session `--agents` definition renders from
+// (toolkit-v3-native-helper-adapter.cjs). Setup no longer saves helper agents (the presets are
+// retired). Model and effort are not here; they come only from the selected stack registry route.
 
 const os = require('node:os');
 const path = require('node:path');

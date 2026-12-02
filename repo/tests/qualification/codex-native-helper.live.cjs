@@ -111,23 +111,21 @@ r = hook(ok, hyphen(ok, { fork_turns: 'none' }));
 record('22-v2-hyphenated-namespace-correct-route', 'admitted: exit 0, no output', r, admitted(r));
 r = hook(ok, hyphen(ok));
 record('23-v2-hyphenated-omitted-fork-turns', 'deny', r, denied(r, /SESSION_TRANSITION/));
-// Unbound in governed work (a gate-role marker, no launcher binding): the named-helper policy decides, for the
-// default and hyphenated V2 names. With no helper file installed the launch is refused; a file rendered from the
-// stack is admitted. A scratch CODEX_HOME keeps the real helper files out of it.
-const { CodexHelperAgentRenderer } = require(path.join(ROOT, 'repo/scripts/toolkit-codex-helper-agents.cjs'));
+// Unbound in governed work (a gate-role marker, no launcher binding): Codex gate runs start no helpers,
+// with or without an agent file under a retired Toolkit preset name (owner pick 2A on #1466), for the
+// default and hyphenated V2 names. A scratch CODEX_HOME keeps the real agent files out of it.
 const unboundHome = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-codex-q-unbound-')));
 const unbound = { TOOLKIT_NATIVE_HELPER_BINDING: '', TOOLKIT_NATIVE_HELPER_BINDING_SHA256: '', TOOLKIT_GATE_ROLE: 'G1', CODEX_HOME: unboundHome };
 const spawnNames = ['collaborationspawn_agent', 'multi-agentspawn_agent'];
 for (const tool of spawnNames) {
   r = hook(ok, { ...v2(ok, { fork_turns: 'none' }), tool_name: tool }, unbound);
-  record(`24-unbound-${tool}-no-helper-file-refused`, 'deny', r, denied(r, /agent file is installed/));
+  record(`24-unbound-${tool}-no-helper-file-refused`, 'deny', r, denied(r, /Codex gate runs start no helpers yet/));
 }
-const rendered = CodexHelperAgentRenderer.fromRepository('owner-gpt', ROOT).render('G1');
 fs.mkdirSync(path.join(unboundHome, 'agents'));
-fs.writeFileSync(path.join(unboundHome, 'agents', rendered.file), rendered.text);
+fs.writeFileSync(path.join(unboundHome, 'agents', 'toolkit-g1-helper.toml'), 'name = "toolkit-g1-helper"\n');
 for (const tool of spawnNames) {
-  r = hook(ok, { ...v2(ok, { fork_turns: 'none' }), tool_name: tool }, unbound);
-  record(`24b-unbound-${tool}-matching-helper-admitted`, 'admitted: exit 0, no output', r, admitted(r));
+  r = hook(ok, { ...v2(ok, { fork_turns: 'none', agent_type: 'toolkit-g1-helper' }), tool_name: tool }, unbound);
+  record(`24b-unbound-${tool}-retired-preset-name-refused`, 'deny', r, denied(r, /Codex gate runs start no helpers yet/));
 }
 const registered = new native.CodexHookMatcher(JSON.parse(fs.readFileSync(path.join(ROOT, '.codex-plugin', 'hooks', 'hooks.json'), 'utf8')).hooks.PreToolUse[0].matcher);
 const reached = ['spawn_agent', 'Agent', 'collaborationspawn_agent', 'multi-agentspawn_agent'].every(name => registered.matches(name));

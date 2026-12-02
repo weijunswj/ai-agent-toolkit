@@ -7,9 +7,6 @@ const os = require('node:os');
 const path = require('node:path');
 const codexSetup = require('../scripts/setup-codex-toolkit-plugin.cjs');
 const parts = require('../scripts/toolkit-remove-parts.cjs');
-const note = require('../scripts/toolkit-reinstall-note.cjs');
-const { ClaudeHelperDefinitions, ClaudeHelperAgentRenderer, AgentDirectoryInstaller } = require('../scripts/toolkit-claude-helper-agents.cjs');
-const { CodexHelperDefinitions } = require('../scripts/toolkit-codex-helper-agents.cjs');
 const { parseTomlDocument } = require('../scripts/codex-delegation-common.cjs');
 const { leftoverTaskLines, cloudSweepSkipLines } = require('../scripts/setup-toolkit-core.cjs');
 
@@ -146,82 +143,6 @@ test('an MCP key helper is not named when its folder entry stays: one that is no
   }
 });
 
-// Installs each app's helpers the way the generators do, in a temporary home. Each app renders only
-// the stacks whose routes it runs natively (Claude Code: owner-claude; Codex: owner-gpt).
-function installHelpers(h, { claude = null, codex = null }) {
-  if (claude) {
-    const renderer = ClaudeHelperAgentRenderer.fromRepository(claude, ROOT);
-    new AgentDirectoryInstaller(path.join(h.environment.CLAUDE_CONFIG_DIR, 'agents'), ['G0', 'G1'].map(role => renderer.render(role))).apply(path.join(h.dir, 'b1'));
-  }
-  if (codex) new CodexHelperDefinitions({ environment: h.environment, repositoryRoot: ROOT, backupRoot: path.join(h.dir, 'b2') }).refresh({ stack: codex });
-}
-
-test('remove, then setup: the helpers come back for the stack they had, and the note is pruned', (t) => {
-  const h = home(t);
-  installHelpers(h, { claude: 'owner-claude', codex: 'owner-gpt' });
-  const claude = () => new ClaudeHelperDefinitions({ environment: h.environment, repositoryRoot: ROOT, backupRoot: path.join(h.dir, 'b1') });
-  const codex = () => new CodexHelperDefinitions({ environment: h.environment, repositoryRoot: ROOT, backupRoot: path.join(h.dir, 'b2') });
-  assert.equal(claude().check().status, 'current');
-  assert.equal(codex().check().status, 'current');
-  const registry = { readRegistry: () => ({ status: 'ok', tasks: [] }) };
-  const removal = [new parts.ReinstallNotePart({ environment: h.environment, home: h.dir, registry }), new parts.HelperAgentFilesPart({ environment: h.environment, home: h.dir })];
-  const planned = removal.map(part => part.plan());
-  assert.equal(planned[0][0].action, 'save');
-  assert.match(planned[0][0].text, /Claude Code helpers \(stack owner-claude\) and the Codex helpers \(stack owner-gpt\)/);
-  removal.forEach((part, index) => part.apply(planned[index]));
-  assert.equal(claude().check().status, 'not-installed');
-  assert.equal(codex().check().status, 'not-installed');
-  assert.deepEqual(note.readNote(h.dir).helpers, { 'claude-code': 'owner-claude', codex: 'owner-gpt' });
-
-  assert.match(note.restoreHelpersLine('claude-code', claude(), { home: h.dir }), /Claude Code helpers: put back for stack owner-claude/);
-  assert.match(note.restoreHelpersLine('codex', codex(), { home: h.dir }), /Codex helpers: put back for stack owner-gpt/);
-  assert.equal(claude().check().status, 'current');
-  assert.equal(codex().check().status, 'current');
-  assert.equal(note.readNote(h.dir), null);
-  assert.ok(!fs.existsSync(note.notePath(h.dir)));
-  assert.equal(note.restoreHelpersLine('codex', codex(), { home: h.dir }), null);
-});
-
-test('setup never installs helpers without a note, and leaves helpers the owner already has', (t) => {
-  const h = home(t);
-  const codex = new CodexHelperDefinitions({ environment: h.environment, repositoryRoot: ROOT, backupRoot: path.join(h.dir, 'b2') });
-  assert.equal(note.restoreHelpersLine('codex', codex, { home: h.dir }), null);
-  assert.equal(codex.check().status, 'not-installed');
-  installHelpers(h, { codex: 'owner-gpt' });
-  note.saveNote(h.dir, { helpers: { codex: 'some-other-stack' } });
-  assert.equal(note.restoreHelpersLine('codex', codex, { home: h.dir }), null);
-  assert.equal(codex.check().files[0].stack, 'owner-gpt');
-  assert.equal(note.readNote(h.dir), null);
-});
-
-test('a task list an older removal noted is never offered: it reads as empty and the next write drops it', (t) => {
-  const h = home(t);
-  const file = note.notePath(h.dir);
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify({ schema: note.SCHEMA, saved_at: '2026-11-01T00:00:00.000Z', helpers: { codex: 'owner-gpt' },
-    tasks: [{ checkout: path.join(h.dir, 'repo'), folder: 'AI-AGENT-TOOLKIT', repository: 'example/ai-agent-toolkit' }] }));
-  assert.deepEqual(note.readNote(h.dir), { helpers: { codex: 'owner-gpt' }, saved_at: '2026-11-01T00:00:00.000Z' });
-  assert.equal(note.taskOffers, undefined, 'the task offer is gone');
-  note.saveNote(h.dir, { helpers: { 'claude-code': 'owner-claude' } });
-  const written = JSON.parse(fs.readFileSync(file, 'utf8'));
-  assert.equal('tasks' in written, false);
-  assert.deepEqual(written.helpers, { codex: 'owner-gpt', 'claude-code': 'owner-claude' });
-  // A note holding only an old task list is no note at all.
-  fs.writeFileSync(file, JSON.stringify({ schema: note.SCHEMA, tasks: [{ checkout: 'C:\\repo', folder: 'REPO' }] }));
-  assert.equal(note.readNote(h.dir), null);
-});
-
-test('the removal note never records scheduled tasks, even when Toolkit tasks are still recorded', (t) => {
-  const h = home(t);
-  const registry = { readRegistry: () => ({ status: 'ok', tasks: [{ host: 'windows', checkout: 'C:\\Users\\me\\GitHub\\repo', folder: 'REPO', repository: 'me/repo' }] }) };
-  assert.deepEqual(new parts.ReinstallNotePart({ home: h.dir, registry, helpers: () => ({ 'claude-code': null, codex: null }) }).plan(), []);
-  const part = new parts.ReinstallNotePart({ home: h.dir, registry, helpers: () => ({ 'claude-code': null, codex: 'owner-gpt' }) });
-  const [item] = part.plan();
-  assert.doesNotMatch(item.text, /scheduled task/);
-  assert.deepEqual(part.apply([item]), [{ what: item.what, result: 'saved' }]);
-  assert.equal('tasks' in JSON.parse(fs.readFileSync(note.notePath(h.dir), 'utf8')), false);
-});
-
 test('setup names leftover Toolkit tasks once and points to remove toolkit, without touching them', () => {
   const calls = [];
   const registry = (tasks) => ({ readRegistry: home => { calls.push(home); return { status: 'ok', tasks }; } });
@@ -251,21 +172,4 @@ test('setup names each governed repository the cloud sweep skips, one line per r
   assert.deepEqual(cloudSweepSkipLines({ bindings: () => [bindings[2]] }), [lines[2]]);
   assert.deepEqual(cloudSweepSkipLines({ bindings: () => [] }), []);
   assert.deepEqual(cloudSweepSkipLines({ bindings: () => { throw new Error('unreadable'); } }), []);
-});
-
-test('the removal plan and result show the reinstall note as saved, not kept', (t) => {
-  const h = home(t);
-  const { ToolkitRemoval, describePlan, describeResult } = require('../scripts/toolkit-remove.cjs');
-  const registry = { readRegistry: () => ({ status: 'ok', tasks: [] }), registryPath: () => '', updateRegistry: () => {} };
-  const notePart = new parts.ReinstallNotePart({ home: h.dir, registry, helpers: () => ({ 'claude-code': 'owner-claude' }) });
-  const removal = new ToolkitRemoval({ home: h.dir, registry, parts: [notePart] });
-  const plan = removal.plan();
-  const text = describePlan(plan).join('\n');
-  assert.match(text, /\*\*Kept\*\*\n- \*\*Reinstall note:\*\* saved with this removal's backup, so `setup toolkit` can put back the Claude Code helpers \(stack owner-claude\); it holds no keys\n/);
-  const result = removal.apply(plan.code);
-  assert.ok(result.ok);
-  const lines = describeResult(result);
-  assert.ok(lines.includes('- **Reinstall note:** ~/.ai-agent-toolkit/backups/remove-toolkit/reinstall.json'), lines.join('\n'));
-  assert.ok(!lines.some(line => /reinstall\.json: kept|Removed/.test(line)));
-  assert.deepEqual(note.readNote(h.dir).helpers, { 'claude-code': 'owner-claude' });
 });

@@ -50,7 +50,6 @@
     "repo/source-watch/**",
     "repo/contracts/ci/**",
     "repo/contracts/plain-references/**",
-    "repo/contracts/host-qualification/**",
     "repo/contracts/topology-scope-policy.json",
     "repo/contracts/claude-model-ladder.json",
     "repo/contracts/cloud-jobs.json",

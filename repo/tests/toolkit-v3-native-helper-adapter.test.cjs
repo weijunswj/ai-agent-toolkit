@@ -199,7 +199,7 @@ test('Codex namespaced MultiAgentV2 spawns are guarded like spawn_agent, and onl
   // checkout, through the real hook process: an unnamed agent is refused before any agent file is read.
   const script=path.resolve(__dirname,'../scripts/toolkit-codex-helper-hook.cjs'),env={...process.env,TOOLKIT_GATE_ROLE:'G1'};delete env.TOOLKIT_NATIVE_HELPER_BINDING;delete env.TOOLKIT_NATIVE_HELPER_BINDING_SHA256;
   const r=spawnSync(process.execPath,[script],{input:JSON.stringify({hook_event_name:'PreToolUse',tool_name:'collaborationspawn_agent',cwd:path.resolve(__dirname,'../..'),tool_input:{task_name:'x',message:'x',fork_turns:'none'}}),encoding:'utf8',env,timeout:10000});
-  assert.equal(r.status,2);assert.match(r.stderr,/allows only the toolkit-g0-helper and toolkit-g1-helper agents \(requested: the default agent\)/);
+  assert.equal(r.status,2);assert.match(r.stderr,/Codex gate runs start no helpers yet/);
 });
 test('native aliases, variants and inherited context cannot hide conflicting invocation values', async () => {
   for (const [entry, change] of [

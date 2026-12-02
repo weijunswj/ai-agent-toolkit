@@ -27,12 +27,11 @@ function defineClaudeDialect({ HostDialect }) {
       if (!route || route.provider !== 'anthropic' || !CLAUDE_NATIVE_MODELS[route.model]) fail('CLAUDE_NATIVE_ROUTE_UNSUPPORTED');
       return CLAUDE_NATIVE_MODELS[route.model];
     }
-    // One helper name per role on every Claude definition source: the saved user agent
-    // (toolkit-claude-helper-agents.cjs) and a launcher's session --agents definition both
-    // load as `toolkit-<role>-helper`. Toolkit ships no plugin agent, so no plugin-scoped
+    // One helper name per role: a launcher's session --agents definition loads as
+    // `toolkit-<role>-helper`. Toolkit ships no plugin agent, so no plugin-scoped
     // identity exists. Which source was loaded is a launcher observation, not this name.
-    // Tools, limits, description and instructions come from the same helper spec as the
-    // saved user agent, so a session definition never inherits the parent's tools.
+    // Tools, limits, description and instructions come from the helper spec, so a session
+    // definition never inherits the parent's tools.
     nativeDefinition(name, route, callerRole) {
       const spec = helperSpec.roleSpec(callerRole);
       if (spec.name !== name) fail('NATIVE_HELPER_DEFINITION_SELECTION_INVALID');

@@ -74,7 +74,7 @@ test('the controller takeover playbook is RISKY while other playbooks stay NORMA
 
 test('tests and other scripts are NORMAL, docs are LIGHT, skills are NORMAL', () => {
   assert.equal(tierOf('repo/tests/toolkit-risk-tier.test.cjs'), 'NORMAL');
-  assert.equal(tierOf('repo/tests/qualification/claude-helper-matrix.live.cjs'), 'NORMAL');
+  assert.equal(tierOf('repo/tests/qualification/claude-native-helper.live.cjs'), 'NORMAL');
   assert.equal(tierOf('skills/github-program-reconciler/scripts/decision-history.cjs'), 'RISKY', 'programme.cjs trace loads the decision history');
   assert.equal(tierOf('skills/github-program-reconciler/scripts/programme-state.cjs'), 'RISKY', 'programme state is authority');
   for (const glob of TOOLKIT.risky.filter(entry => entry.startsWith('!'))) assert.equal(tierOf(glob.slice(1)), 'NORMAL', glob);
@@ -181,7 +181,7 @@ test('everything RISKY code loads, starts, copies out or runs with a write token
   // command, a shell path from the script's folder, and a write-token workflow step.
   const linked = (from, to) => assert.ok(reached.links(from).includes(to), `${from} links to ${to}`);
   linked('repo/scripts/audit-published-surfaces.cjs', 'repo/contracts/topology-scope-policy.json');
-  linked('repo/scripts/toolkit-install-health.cjs', 'repo/contracts/host-qualification/claude-code.json');
+  linked('repo/scripts/toolkit-local-bridge.cjs', 'repo/scripts/validate-toolkit.cjs');
   linked('.claude-plugin/hooks/hooks.json', 'repo/scripts/toolkit-governance-hook.cjs');
   linked('skills/codex-ssh-hostinger-coolify-setup-maintainer/scripts/install-daily-security-check-systemd.sh', 'skills/codex-ssh-hostinger-coolify-setup-maintainer/templates/daily-security-check.env.example');
   linked('.github/workflows/source-watch-pr.yml', 'repo/scripts/check-project-source-updates.cjs');

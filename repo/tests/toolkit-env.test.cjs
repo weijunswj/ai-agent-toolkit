@@ -809,7 +809,7 @@ test('install check: silent until used, then reports missing keys, drift and the
   assert.match(missing.actions.join(' '), /need keys that are not in the store: X1_TEST_COOLIFY_TOKEN/);
   const check = new ToolkitInstallHealthCheck({
     toolkitRoot: home, expectedVersion: '0.0.0', hubPath: path.join(home, 'hub'),
-    helperDefinitions: { refresh: () => ({ status: 'current' }), check: () => ({ status: 'current', project_overrides: [] }) },
+    helperPresets: { retire: () => ({ app: 'claude-code', status: 'none', kept: [] }), check: () => ({ app: 'claude-code', status: 'none', toolkit: [], kept: [], project_copies: [] }) },
     globalRules: { refresh: () => ({ status: 'current', files: [], covered: [], backup_dir: null, detail: '' }) },
     depthSetting: { inspect: () => ({ state: 'toolkit-one-layer', value: '1' }) },
     envHealth: h.env,
@@ -820,7 +820,7 @@ test('install check: silent until used, then reports missing keys, drift and the
   assert.doesNotMatch(JSON.stringify(check), new RegExp(value));
   const none = new ToolkitInstallHealthCheck({
     toolkitRoot: home, expectedVersion: '0.0.0', hubPath: path.join(home, 'hub'),
-    helperDefinitions: { refresh: () => ({ status: 'current' }), check: () => ({ status: 'current', project_overrides: [] }) },
+    helperPresets: { retire: () => ({ app: 'claude-code', status: 'none', kept: [] }), check: () => ({ app: 'claude-code', status: 'none', toolkit: [], kept: [], project_copies: [] }) },
     globalRules: { refresh: () => ({ status: 'current', files: [], covered: [], backup_dir: null, detail: '' }) },
     depthSetting: { inspect: () => ({ state: 'toolkit-one-layer', value: '1' }) },
     envHealth: quiet.env,

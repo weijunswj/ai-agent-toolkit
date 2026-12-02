@@ -275,7 +275,7 @@ test('Claude\'s install check never reports Codex, even with an older Codex Tool
   process.env.CODEX_HOME = codexHome;
   t.after(() => { if (before === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = before; });
   const result = new ToolkitInstallHealthCheck({ toolkitRoot: managed, expectedVersion: '9.9.1', hubPath: path.join(os.tmpdir(), 'toolkit-no-hub-here'),
-    helperDefinitions: { refresh: () => ({ status: 'current' }), check: () => ({ status: 'current', project_overrides: [], detail: '' }) },
+    helperPresets: { retire: () => ({ app: 'claude-code', status: 'none', kept: [] }), check: () => ({ app: 'claude-code', status: 'none', toolkit: [], kept: [], project_copies: [] }) },
     globalRules: { refresh: () => ({ status: 'current', files: [], covered: [], backup_dir: null, detail: '' }) },
     depthSetting: { inspect: () => ({ state: 'toolkit-one-layer', value: '1' }) },
     // An old caller passing the removed reader is ignored, not reported.

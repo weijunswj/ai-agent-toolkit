@@ -2,15 +2,14 @@
 require('./toolkit-test-temp-guard.cjs'); // private temp; fails if real update reports appear
 
 // The install check never reports a check it could not complete as passed. Unit cases use
-// stand-in helper and depth owners; the setup cases run setup.cjs against a temporary home,
+// stand-in helper-file and depth owners; the setup cases run setup.cjs against a temporary home,
 // Claude config folder and fake setup repo.
 
 const test = require('node:test');
 const os = require('node:os');
 const { ToolkitInstallHealthCheck, STATUS } = require('../scripts/toolkit-install-health.cjs');
 const { accountCopyBehind, claudeAccountPluginFolders, claudeAccountToolkitVersion, claudeAppCopyLine } = require('../scripts/toolkit-claude-account-copy.cjs');
-const { ClaudeHelperAgentRenderer } = require('../scripts/toolkit-claude-helper-agents.cjs');
-const { ClaudeNamedHelperPolicy } = require('../scripts/toolkit-claude-helper-policy.cjs');
+const { CLAUDE_MARKER } = require('../scripts/toolkit-helper-preset-retirement.cjs');
 const {
   assert, fs, path, repoRoot, tmpRoot, isolatedHomeEnv, writeFile, run, runTestGit, createGitBackedSetupRepo, escapeRegExp,
 } = require('./toolkit-setup-test-support.cjs');
@@ -18,6 +17,7 @@ const {
 const VERSION = JSON.parse(fs.readFileSync(path.join(repoRoot, '.claude-plugin', 'plugin.json'), 'utf8')).version;
 
 const CURRENT_GLOBAL_RULES = Object.freeze({ status: 'current', files: [], covered: [], backup_dir: null, detail: '' });
+const NO_HELPER_FILES = Object.freeze({ retire: () => ({ app: 'claude-code', status: 'none', kept: [] }), check: () => ({ app: 'claude-code', status: 'none', toolkit: [], kept: [], project_copies: [] }) });
 const fakeGlobalRules = (result = CURRENT_GLOBAL_RULES) => ({ refresh: () => { if (result instanceof Error) throw result; return result; } });
 
 test('setup names the Claude app copy and points to the steps only when it is behind', () => {
@@ -29,16 +29,16 @@ test('setup names the Claude app copy and points to the steps only when it is be
   assert.equal(claudeAppCopyLine('9.8.0', 'unknown'), 'claude.ai copy 9.8.0, which only claude.ai updates');
 });
 
-function unit(t, { helpers = { status: 'current' }, depth = { state: 'toolkit-one-layer', value: '1' }, recorded = null, globalRules = CURRENT_GLOBAL_RULES } = {}) {
+function unit(t, { helpers = { app: 'claude-code', status: 'none', kept: [] }, projectCopies = [], depth = { state: 'toolkit-one-layer', value: '1' }, recorded = null, globalRules = CURRENT_GLOBAL_RULES } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-install-health-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const hubPath = path.join(root, 'hub');
   if (recorded) writeFile(path.join(hubPath, 'state.json'), JSON.stringify({ bridge_versions_by_source: recorded }));
-  const helperDefinitions = {
-    refresh: () => { if (helpers instanceof Error) throw helpers; return helpers; },
-    check: () => ({ status: 'current', project_overrides: [], detail: '' }),
+  const helperPresets = {
+    retire: () => { if (helpers instanceof Error) throw helpers; return helpers; },
+    check: () => ({ ...(helpers instanceof Error ? {} : helpers), project_copies: projectCopies }),
   };
-  return new ToolkitInstallHealthCheck({ toolkitRoot: root, expectedVersion: VERSION, hubPath, helperDefinitions,
+  return new ToolkitInstallHealthCheck({ toolkitRoot: root, expectedVersion: VERSION, hubPath, helperPresets,
     globalRules: fakeGlobalRules(globalRules), depthSetting: { inspect: () => depth } });
 }
 
@@ -67,26 +67,7 @@ test('everything current passes with no actions', (t) => {
   const passed = unit(t).run({ topology: 'root-only' });
   assert.equal(passed.status, STATUS.PASSED);
   assert.deepEqual(passed.actions, []);
-  assert.deepEqual(passed.checks.map((entry) => entry.id), ['update-record', 'helpers', 'global-rules', 'depth', 'helper-routes']);
-});
-
-test('the helper routes line reports the stored native result for this platform and the known limits', (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-install-health-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const record = JSON.parse(fs.readFileSync(path.join(repoRoot, 'repo', 'contracts', 'host-qualification', 'claude-code.json'), 'utf8'));
-  writeFile(path.join(root, 'repo', 'contracts', 'host-qualification', 'claude-code.json'), JSON.stringify(record));
-  const check = (platform, toolkitRoot = root) => new ToolkitInstallHealthCheck({ toolkitRoot, expectedVersion: VERSION, hubPath: path.join(root, 'hub'),
-    helperDefinitions: { refresh: () => ({ status: 'current' }), check: () => ({ status: 'current', project_overrides: [] }) },
-    globalRules: fakeGlobalRules(), depthSetting: { inspect: () => ({}) }, platform }).run();
-  const linux = byId(check('linux'), 'helper-routes');
-  assert.equal(linux.status, STATUS.PASSED, 'informational: nothing for the owner to fix');
-  assert.match(linux.summary, /^Qualified on Claude Code 2\.1\.309 \(Linux, 2026-10-23\)\./);
-  assert.match(linux.summary, /Known limit: A session started with --agents can redefine a Toolkit helper name/);
-  assert.match(byId(check('win32'), 'helper-routes').summary, /^Qualified on Claude Code 2\.1\.310 \(Windows, 2026-10-25\)\./);
-  assert.match(byId(check('darwin'), 'helper-routes').summary, /^Not yet qualified on macOS; last qualified on Claude Code 2\.1\.310 \(Windows, 2026-10-25\)\./);
-  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-install-health-'));
-  t.after(() => fs.rmSync(empty, { recursive: true, force: true }));
-  assert.equal(byId(check('win32', empty), 'helper-routes').summary, 'Not yet qualified: no stored native result.');
+  assert.deepEqual(passed.checks.map((entry) => entry.id), ['update-record', 'helpers', 'global-rules', 'depth']);
 });
 
 test('the plugin check follows the setup facts and the copy Claude Code runs', (t) => {
@@ -106,7 +87,7 @@ test('a same-run install is restart-required, not passed and not action-required
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-install-health-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const check = new ToolkitInstallHealthCheck({ toolkitRoot: root, expectedVersion: VERSION, hubPath: path.join(root, 'hub'),
-    helperDefinitions: { refresh: () => ({ status: 'not-installed' }), check: () => ({ project_overrides: [] }) }, globalRules: fakeGlobalRules(),
+    helperPresets: NO_HELPER_FILES, globalRules: fakeGlobalRules(),
     depthSetting: { inspect: () => ({ state: 'toolkit-one-layer', value: '1' }) } });
   const result = check.run({ plugin: plugin(root, { updated_this_run: true }), topology: 'root-only' });
   assert.equal(result.status, STATUS.RESTART);
@@ -121,17 +102,27 @@ test('a recorded version newer than the install is action-required with the one-
   assert.match(result.actions[0], /--sync-source claude-plugin --force-downgrade/);
 });
 
-test('helper definitions: refreshed passes, held or failed is action-required, never passed', (t) => {
-  assert.match(byId(unit(t, { helpers: { status: 'updated', backup_dir: 'B' } }).run(), 'helpers').summary, /updated this run \(backup: B\)/);
-  // Seen on a fresh computer (24 Nov 2026): "not installed" read as passed with nothing to say why. The
-  // presets are retiring (agents set a subagent's route at launch), so the line says none are needed.
-  assert.equal(byId(unit(t, { helpers: { status: 'not-installed' } }).run(), 'helpers').summary, "not installed; none are needed, because each subagent's model and effort are set when it is started (agent-cost-control skill)");
-  const held = unit(t, { helpers: { status: 'held', detail: 'toolkit-g1-helper.md was not written by Toolkit.' } }).run();
-  assert.equal(held.status, STATUS.ACTION);
-  assert.equal(held.actions[0], 'toolkit-g1-helper.md was not written by Toolkit.');
+// The retired helper presets (#1466 S1): a refresh that removed them passes and asks for a new session,
+// one still installed (a check that did not refresh) or a removal that failed is action-required, and a
+// user's own file or a project copy is reported, never acted on.
+test('retired helper files: removed passes, pending or failed is action-required, never passed', (t) => {
+  const removed = unit(t, { helpers: { app: 'claude-code', status: 'removed', removed: ['/h/.claude/agents/toolkit-g0-helper.md', '/h/.claude/agents/toolkit-g1-helper.md'], backup_dir: 'B', kept: [] } }).run();
+  assert.equal(removed.status, STATUS.PASSED);
+  assert.equal(byId(removed, 'helpers').summary, 'removed the retired Toolkit helper files toolkit-g0-helper.md and toolkit-g1-helper.md (backup: B). Subagents now get their model and effort when they start (agent-cost-control skill).');
+  assert.equal(byId(removed, 'helpers').updated, true, 'a removal asks for a new session, so open sessions stop loading the files');
+  // Seen on a fresh computer (24 Nov 2026): a bare "not installed" read as passed with nothing to say why.
+  assert.equal(byId(unit(t).run(), 'helpers').summary, "no Toolkit helper files; none are needed, because each subagent's model and effort are set when it starts (agent-cost-control skill).");
+  const kept = byId(unit(t, { helpers: { app: 'claude-code', status: 'none', kept: [{ file: '/h/.claude/agents/toolkit-g1-helper.md', why: 'not-toolkit' }] }, projectCopies: ['/p/.claude/agents/toolkit-g0-helper.md'] })
+    .run({ projectDirectories: ['/p/.claude/agents'] }), 'helpers');
+  assert.equal(kept.status, STATUS.PASSED);
+  assert.ok(kept.summary.includes('left /h/.claude/agents/toolkit-g1-helper.md in place (not written by Toolkit). Toolkit no longer uses it'), kept.summary);
+  assert.ok(kept.summary.includes('the project copy /p/.claude/agents/toolkit-g0-helper.md is not used by Toolkit any more'), kept.summary);
+  const pending = unit(t, { helpers: { app: 'claude-code', status: 'pending', toolkit: ['/h/.claude/agents/toolkit-g0-helper.md'], kept: [] } }).run({ refreshHelpers: false });
+  assert.equal(pending.status, STATUS.ACTION);
+  assert.equal(pending.actions[0], 'Run `setup toolkit` to remove the retired Toolkit helper files.');
   const failed = unit(t, { helpers: new Error('disk full') }).run();
   assert.equal(failed.status, STATUS.ACTION);
-  assert.match(byId(failed, 'helpers').summary, /could not be checked: disk full/);
+  assert.match(byId(failed, 'helpers').summary, /could not be removed: disk full/);
 });
 
 test('the depth setting must match the selected topology', (t) => {
@@ -195,10 +186,12 @@ test('a clean Claude setup passes the install check and exits 0', () => {
   // Codex refreshes its own file and limit at its own session start.
   const result = claudeSetup(root, setupRepo, origin, ['--enable-codex-doc-limit']);
   assert.equal(result.status, 0, result.stderr || result.stdout);
-  assert.match(result.stdout, /## Install check\nInstall check: passed\nClaude Code plugin: Claude Code runs Toolkit .+ from the managed checkout\.\nUpdate record: .+\nToolkit helpers: not installed; none are needed[^\n]*\nGlobal rules: Claude Code \(~\/\.claude\/CLAUDE\.md\): created\nClaude Code depth setting: CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1 is set/);
+  assert.match(result.stdout, /## Install check\nInstall check: passed\nClaude Code plugin: Claude Code runs Toolkit .+ from the managed checkout\.\nUpdate record: .+\nToolkit helpers: no Toolkit helper files; none are needed[^\n]*\nGlobal rules: Claude Code \(~\/\.claude\/CLAUDE\.md\): created\nClaude Code depth setting: CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1 is set/);
   assert.match(fs.readFileSync(path.join(root, '.claude', 'CLAUDE.md'), 'utf8'), /^<!-- AI-AGENT-TOOLKIT:repo\/contracts\/agent-rules\/global-rules\.md:BEGIN GLOBAL-RULES v2 /);
   assert.equal(fs.existsSync(path.join(root, '.codex', 'AGENTS.md')), false, 'Claude setup leaves the Codex rules file alone');
   assert.equal(fs.existsSync(path.join(root, '.codex', 'config.toml')), false, 'Claude setup leaves Codex config alone');
+  // B1 of the #1466 plan: setup writes no Toolkit helper preset.
+  for (const name of ['toolkit-g0-helper.md', 'toolkit-g1-helper.md']) assert.equal(fs.existsSync(path.join(root, '.claude', 'agents', name)), false, `setup writes no ${name}`);
   const installCheck = result.stdout.slice(result.stdout.indexOf('## Install check'));
   assert.doesNotMatch(installCheck, /Codex|\.codex/, 'the Claude install check never describes Codex');
 });
@@ -212,7 +205,7 @@ test('a same-run plugin install reports its facts and new session needed, never 
   assert.match(result.stdout, /Claude plugin status: installed this run/);
   assert.doesNotMatch(result.stdout, /Claude plugin status: refreshed/);
   assert.match(result.stdout, /Install check: new session needed\n/);
-  assert.match(result.stdout, /Next step:\n1\. Start a new Claude Code session, and close sessions opened before the update, so it loads Toolkit \S+\. After that, each session start rechecks the update record, helper definitions, global rules and depth setting, and reports only a problem\./);
+  assert.match(result.stdout, /Next step:\n1\. Start a new Claude Code session, and close sessions opened before the update, so it loads Toolkit \S+\. After that, each session start rechecks the update record, the retired helper files, global rules and depth setting, and reports only a problem\./);
   // Setup's last words name the app whose open sessions keep the old skill files.
   assert.match(result.stdout, /\n## Start a new session\nStart a new session in Claude Code, and close sessions opened before this run: this run changed Toolkit skill files or rules, and open sessions keep using the old ones\.\n$/);
 });
@@ -231,34 +224,27 @@ test('setup ends with the new-session line only when the run changed skill files
   assert.doesNotMatch(again.stdout, /## Start a new session/, 'nothing changed, so no line');
 });
 
-test('setup refreshes Toolkit helper definitions made stale by a stack registry change', () => {
+// B2 of the #1466 plan, through setup itself: the presets Toolkit wrote are backed up and removed, a
+// user's own file under a preset name stays byte for byte, and setup says both in plain words.
+test('setup removes the helper presets Toolkit installed, after a backup, and keeps a file the user wrote', () => {
   const root = tmpRoot();
   const { origin, setupRepo } = createGitBackedSetupRepo(root);
-  // Registry A: the definitions are rendered from the real registry and installed.
-  const registryRel = path.join('repo', 'contracts', 'controller-kernel', 'stack-registry-v3.json');
-  writeFile(path.join(setupRepo, registryRel), fs.readFileSync(path.join(repoRoot, registryRel), 'utf8'));
   const agents = path.join(root, '.claude', 'agents');
-  for (const role of ['G0', 'G1']) {
-    const { file, text } = ClaudeHelperAgentRenderer.fromRepository('owner-claude', setupRepo).render(role);
-    writeFile(path.join(agents, file), text);
-  }
-  // Registry A': one byte changes, as an auto-update of the managed checkout would.
-  fs.appendFileSync(path.join(setupRepo, registryRel), '\n');
-  runTestGit(setupRepo, ['add', '.']);
-  runTestGit(setupRepo, ['commit', '-m', 'registry A prime']);
-  runTestGit(setupRepo, ['push', 'origin', 'main']);
-  const policy = new ClaudeNamedHelperPolicy({ toolkitRoot: setupRepo, environment: { CLAUDE_CONFIG_DIR: path.join(root, '.claude') } });
-  const launch = { tool_input: { subagent_type: 'toolkit-g0-helper' }, cwd: root };
-  assert.equal(policy.decide(launch, {}).hookSpecificOutput?.permissionDecision, 'deny', 'stale before setup');
-
+  const toolkitCopy = `---\nname: toolkit-g0-helper\nmodel: claude-haiku-5-5\neffort: xhigh\n---\n\n${CLAUDE_MARKER}\n\n# Planning helper\n`;
+  const userCopy = '---\nname: toolkit-g1-helper\nmodel: claude-sonnet-5-5\n---\n\nMy own helper.\n';
+  writeFile(path.join(agents, 'toolkit-g0-helper.md'), toolkitCopy);
+  writeFile(path.join(agents, 'toolkit-g1-helper.md'), userCopy);
+  writeFile(path.join(agents, 'reviewer.md'), '---\nname: reviewer\n---\n\nUnrelated.\n');
   const result = claudeSetup(root, setupRepo, origin);
   assert.equal(result.status, 0, result.stderr || result.stdout);
-  assert.match(result.stdout, /Toolkit helpers: updated this run \(backup: .+\)/);
-  // In a gate run the helper also passes the cost test against its lead (Opus high), read from a lead
-  // transcript started after the refresh.
-  const lead = path.join(root, 'lead.jsonl');
-  fs.writeFileSync(lead, `${JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5', content: [{ type: 'text', text: 'ok' }] }, effort: 'high' })}\n`);
-  assert.deepEqual(policy.decide({ ...launch, transcript_path: lead }, {}), {}, 'the hook policy admits the refreshed helper');
+  assert.match(result.stdout, /Toolkit helpers: removed the retired Toolkit helper file toolkit-g0-helper\.md \(backup: [^)]+claude-helper-agents\/[^)]+\)\./);
+  assert.match(result.stdout, /left [^\n]*\.claude\/agents\/toolkit-g1-helper\.md in place \(not written by Toolkit\)/);
+  assert.equal(fs.existsSync(path.join(agents, 'toolkit-g0-helper.md')), false, 'the Toolkit copy is removed');
+  assert.equal(fs.readFileSync(path.join(agents, 'toolkit-g1-helper.md'), 'utf8'), userCopy, 'the user copy stays byte for byte');
+  assert.ok(fs.existsSync(path.join(agents, 'reviewer.md')), 'other agents are untouched');
+  const backups = path.join(root, '.ai-agent-toolkit', 'backups', 'claude-helper-agents');
+  const [folder] = fs.readdirSync(backups);
+  assert.equal(fs.readFileSync(path.join(backups, folder, 'toolkit-g0-helper.md'), 'utf8'), toolkitCopy, 'the backup holds the exact bytes');
 });
 
 test('the Projects controller skill check compares the synced claude.ai copy with the repo and blocks nothing', (t) => {
@@ -267,7 +253,7 @@ test('the Projects controller skill check compares the synced claude.ai copy wit
   const repoVersion = /^Version:\s*(\S+)$/m.exec(fs.readFileSync(path.join(repoRoot, 'repo', 'contracts', 'claude-projects', 'web-controller-projects', 'SKILL.md'), 'utf8'))[1];
   const synced = path.join(root, 'synced');
   const check = () => new ToolkitInstallHealthCheck({ toolkitRoot: repoRoot, expectedVersion: VERSION, hubPath: path.join(root, 'hub'),
-    helperDefinitions: { refresh: () => ({ status: 'current' }), check: () => ({ status: 'current', project_overrides: [], detail: '' }) },
+    helperPresets: NO_HELPER_FILES,
     globalRules: fakeGlobalRules(), depthSetting: { inspect: () => ({ state: 'toolkit-one-layer', value: '1' }) }, syncedSkillsDir: synced })
     .run({ refreshHelpers: false }).checks.find((entry) => entry.id === 'projects-skill');
   assert.equal(check(), undefined, 'no synced copy: nothing is shown');
@@ -312,7 +298,7 @@ test('a Projects skill body too large for a skill card gets no card and no hand 
   const synced = path.join(root, 'synced');
   writeFile(path.join(synced, 'abc_def', 'web-controller-projects', 'SKILL.md'), 'Version: 2026-01-01.1\n');
   const check = () => new ToolkitInstallHealthCheck({ toolkitRoot, expectedVersion: VERSION, hubPath: path.join(root, 'hub'),
-    helperDefinitions: { refresh: () => ({ status: 'current' }), check: () => ({ status: 'current', project_overrides: [], detail: '' }) },
+    helperPresets: NO_HELPER_FILES,
     globalRules: fakeGlobalRules(), depthSetting: { inspect: () => ({ state: 'toolkit-one-layer', value: '1' }) }, syncedSkillsDir: synced })
     .run({ refreshHelpers: false }).checks.find((entry) => entry.id === 'projects-skill');
   const frontmatter = '---\nname: "web-controller-projects"\ndescription: "' + 'd'.repeat(500) + '"\n---\n';
@@ -346,7 +332,7 @@ test('the Claude app account copy check reports an older claude.ai copy with the
   const folder = path.join(localAppData, 'Claude-Data', 'claude_example', 'rpm', 'aaa', 'bbb');
   const put = (rel, value) => { fs.mkdirSync(path.dirname(path.join(folder, rel)), { recursive: true }); fs.writeFileSync(path.join(folder, rel), JSON.stringify(value)); };
   const check = (folders) => new ToolkitInstallHealthCheck({ toolkitRoot: repoRoot, expectedVersion: '9.9.1', hubPath: path.join(root, 'hub'),
-    helperDefinitions: { refresh: () => ({ status: 'current' }), check: () => ({ status: 'current', project_overrides: [], detail: '' }) },
+    helperPresets: NO_HELPER_FILES,
     globalRules: fakeGlobalRules(), depthSetting: { inspect: () => ({ state: 'toolkit-one-layer', value: '1' }) }, accountPluginFolders: folders })
     .run({ refreshHelpers: false });
   const find = (result) => result.checks.find((entry) => entry.id === 'account-plugin');
