@@ -16,6 +16,7 @@ const HOOK = path.join(ROOT, 'repo', 'scripts', 'toolkit-owed-check-hook.cjs');
 const hook = require(HOOK);
 const cache = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-attention-cache.cjs'));
 const support = require('./toolkit-governed-fixture-support.cjs');
+const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 const { LAUNCHER_MARKERS } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governed-repo.cjs'));
 
 // This session's id, and the id of a chat its transcript may be copied from.
@@ -37,12 +38,15 @@ function fixture(t, { governed = true } = {}) {
   const sessions = path.join(dir, 'local', 'Claude-Data', 'claude_fx', 'claude-code-sessions', 'a', 'b');
   fs.mkdirSync(sessions, { recursive: true });
   const transcript = path.join(dir, `${SESSION}.jsonl`);
+  // GitHub as the live landing read sees it: no open pull request unless a test adds one.
+  const github = new FakeGitHub({ repository: 'toolkit-test-fixture/owed', store: 'toolkit-test-fixture/store' });
   const fx = {
-    dir, home, work, sessions, transcript, repository: 'toolkit-test-fixture/owed',
+    dir, home, work, sessions, transcript, repository: 'toolkit-test-fixture/owed', github,
     deps: { home, nowMs: NOW, localAppData: path.join(dir, 'local'), startRefresh: () => {}, governanceState: () => (governed ? { state: 'ENABLED', programme_records_bind: true } : { state: 'DISABLED' }),
       env: { CLAUDE_CODE_HOST_SESSION_ID: SELF },
       // This computer's Toolkit permission lines, up to date unless a test says otherwise.
-      permissions: () => ({ checked: true, app: 'Claude Code', missing: 0, stale: 0 }) },
+      permissions: () => ({ checked: true, app: 'Claude Code', missing: 0, stale: 0 }),
+      landingTransport: github },
     rows: [],
     // Transcript rows, in order; each call is { name, input, at (hours ago), result, error }.
     brief(text) { fx.rows.unshift({ type: 'user', sessionId: SESSION, message: { role: 'user', content: text }, timestamp: iso(NOW - 30 * HOUR) }); return fx; },
@@ -71,8 +75,8 @@ function fixture(t, { governed = true } = {}) {
     controller() { return fx.shell('node programme.cjs ack --finding abcdefabcdef --next "x" --session ctl --controller'); },
     writeTranscript() { fs.writeFileSync(transcript, fx.rows.map(row => JSON.stringify(row)).join('\n') + '\n'); return fx; },
     // The cache as today's programme.cjs writes it: open net findings and the owner steps (none unless given).
-    net(entries, ownerSteps = [], { asOf = NOW } = {}) {
-      cache.writeCache(fx.repository, { complete: true, ownerSteps,
+    net(entries, ownerSteps = [], { asOf = NOW, heldLandings = [] } = {}) {
+      cache.writeCache(fx.repository, { complete: true, ownerSteps, heldLandings,
         net: entries.map((entry, index) => ({ id: entry.id || `00000000000${index}`.slice(-12), issue: 7, kind: null, due: null, ...entry })) }, { home, now: () => iso(asOf) });
       return fx;
     },
@@ -784,6 +788,130 @@ function routeSaysGate(text) {
   const gateRoute = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-gate-route.cjs'));
   return gateRoute.evaluate({ environment: {}, transcript: { brief: text, model: null, effort: null } }).gate !== null;
 }
+
+// #1430 row 5 (INT-TK421-1443): a ready pull request left waiting against the landing rule is named at
+// the same turn end, from a live read, not when the attention cache next refreshes. Red on the parent
+// (67b33a5): the check read only the cache, so a ready pull request with main free was named nowhere.
+const GREEN_RUN = [{ __typename: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: iso(NOW - HOUR), checkSuite: { app: { databaseId: 15368 } }, isRequired: false }];
+function ready(fx, number, head) {
+  fx.github.addPr(number, { head, contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR) });
+  fx.github.addComment(number, { body: `Toolkit-G2: PASS ${head} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus`, association: 'OWNER' });
+  return fx;
+}
+
+test('O-37 a ready pull request left waiting with main free stops the controller\'s turn once per pull request and head, with the find step', t => {
+  const fx = fixture(t).controller().writeTranscript().desktop().net([]);
+  fx.github.mainContexts = GREEN_RUN;
+  ready(fx, 2, 'a'.repeat(40));
+  const first = fx.run();
+  assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
+  assert.match(first.output.reason, /Ready pull requests left waiting \(read live from GitHub\) \(1\):\n- LAND_DUE on PR #2: ready at aaaaaaa \(a G2 PASS for its head, required checks green\) with main free and nothing landing: it merges alone/);
+  assert.match(first.output.reason, /run node repo\/scripts\/toolkit-merge-train\.cjs find --pr <n>\. With main free one ready pull request merges alone and two or more go as one train/);
+  assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null }, 'the same pull request at the same head stops once');
+  // A new head is a new entry.
+  fx.github.prs.get(2).head = 'b'.repeat(40);
+  fx.github.prs.get(2).rollupOid = 'b'.repeat(40);
+  fx.github.addComment(2, { body: `Toolkit-G2: PASS ${'b'.repeat(40)} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus`, association: 'OWNER' });
+  assert.equal(fx.run().outcome, 'BLOCK');
+  // The cache's own LAND_DUE for it is left to the live read, so it is not listed twice.
+  const again = fixture(t).controller().writeTranscript().desktop().net([{ id: 'aaaaaaaaaaaa', code: 'LAND_DUE', issue: 2, state: 'new', changed_at: iso(NOW - 5 * HOUR) }]);
+  again.github.mainContexts = GREEN_RUN;
+  ready(again, 2, 'a'.repeat(40));
+  const once = again.run().output.reason;
+  assert.doesNotMatch(once, /Findings due/);
+  assert.match(once, /- LAND_DUE on PR #2: /);
+});
+
+// G2 Low on PR 1641 (R2-L4): a ready pull request held on purpose, its LAND_DUE disposed with the
+// reason, still stopped every controller session once per head, because the live read never saw the
+// dispose. The cache now lists disposed landing findings by PR and head, and the live read honours them.
+test('O-37b a disposed LAND_DUE quiets the live read at that head only; a new head is listed again', t => {
+  const fx = fixture(t).controller().writeTranscript().desktop().net([], [], { heldLandings: [{ pr: 2, head: 'a'.repeat(40) }] });
+  fx.github.mainContexts = GREEN_RUN;
+  ready(fx, 2, 'a'.repeat(40));
+  assert.notEqual(fx.run().outcome, 'BLOCK', 'held at this head: no stop');
+  // Control: a held entry for another pull request holds nothing here.
+  const other = fixture(t).controller().writeTranscript().desktop().net([], [], { heldLandings: [{ pr: 3, head: 'a'.repeat(40) }] });
+  other.github.mainContexts = GREEN_RUN;
+  ready(other, 2, 'a'.repeat(40));
+  assert.equal(other.run().outcome, 'BLOCK');
+  // The head moves: the dispose was for the old head, so the new one is listed.
+  fx.github.prs.get(2).head = 'b'.repeat(40);
+  fx.github.prs.get(2).rollupOid = 'b'.repeat(40);
+  fx.github.addComment(2, { body: `Toolkit-G2: PASS ${'b'.repeat(40)} tier=NORMAL
+Route: host-verified opus-5.5/xhigh pin=owner-claude/opus`, association: 'OWNER' });
+  const moved = fx.run();
+  assert.equal(moved.outcome, 'BLOCK');
+  assert.match(moved.output.reason, /- LAND_DUE on PR #2: ready at bbbbbbb/);
+});
+
+test('O-38 a live read that fails or runs out of time is one note, never a stop; other owed entries still stop the turn', t => {
+  const failing = { request() { throw new (require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-state.cjs')).ProgrammeError)('GH_FAILED', 'gh could not run: the read deadline passed'); } };
+  const fx = fixture(t).controller().writeTranscript().desktop().net([]);
+  fx.deps.landingTransport = failing;
+  const first = fx.run();
+  assert.equal(first.outcome, 'NOTE', JSON.stringify(first));
+  assert.match(first.output.systemMessage, /the live read of the open pull requests did not finish \(GH_FAILED\), so ready pull requests left waiting were not checked here/);
+  assert.deepEqual(fx.run(), { outcome: 'NOTHING_OWED', output: null }, 'the same note is not shown again');
+  // With the cache's landing finding kept, and another entry owed, the turn is still stopped.
+  const busy = fixture(t).controller().writeTranscript().desktop().net([{ id: 'aaaaaaaaaaaa', code: 'LAND_DUE', issue: 2, state: 'new', changed_at: iso(NOW - HOUR) }]);
+  busy.deps.landingTransport = failing;
+  const stop = busy.run();
+  assert.equal(stop.outcome, 'BLOCK');
+  assert.match(stop.output.reason, /Findings due \(1\):\n- LAND_DUE on PR #2 \(aaaaaaaaaaaa\), new for 1 h/);
+  assert.match(stop.output.reason, /Toolkit could not read everything: the live read of the open pull requests did not finish/);
+  // An unreadable programme file is a note too.
+  const bad = fixture(t).controller().writeTranscript().desktop().net([]);
+  fs.writeFileSync(path.join(bad.work, '.github', 'toolkit-programme.json'), '{ not json');
+  ready(bad, 2, 'a'.repeat(40));
+  assert.equal(bad.run().outcome, 'NOT_GOVERNED', 'an unreadable programme file is no governed repository');
+});
+
+test('O-39 gate, helper and non-controller sessions make no live read and are never stopped for a ready pull request', t => {
+  const counted = fx => {
+    let calls = 0;
+    const real = fx.github;
+    fx.deps.landingTransport = { request: (...args) => { calls += 1; return real.request(...args); } };
+    return () => calls;
+  };
+  const gate = fixture(t).brief('Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nBuild it.').controller().writeTranscript();
+  ready(gate, 2, 'a'.repeat(40));
+  const gateCalls = counted(gate);
+  assert.deepEqual(gate.run(), { outcome: 'GATE', output: null });
+  const helper = fixture(t).controller().writeTranscript();
+  ready(helper, 2, 'a'.repeat(40));
+  const helperCalls = counted(helper);
+  helper.deps.env = { CLAUDE_CODE_HOST_SESSION_ID: SELF, [LAUNCHER_MARKERS[0]]: '1' };
+  assert.deepEqual(helper.run(), { outcome: 'EXECUTOR', output: null });
+  const plain = fixture(t).brief('Fix the typo.').shell('node programme.cjs attention').writeTranscript();
+  ready(plain, 2, 'a'.repeat(40));
+  const plainCalls = counted(plain);
+  assert.deepEqual(plain.run(), { outcome: 'NOT_CONTROLLER', output: null });
+  assert.deepEqual([gateCalls(), helperCalls(), plainCalls()], [0, 0, 0], 'none of them read GitHub');
+  // With governance reads switched off and no transport given, a controller reads nothing either.
+  const offline = fixture(t).controller().writeTranscript().desktop().net([]);
+  ready(offline, 2, 'a'.repeat(40));
+  delete offline.deps.landingTransport;
+  offline.deps.env = { CLAUDE_CODE_HOST_SESSION_ID: SELF, TOOLKIT_GOVERNANCE_OFFLINE: '1' };
+  assert.equal(offline.run().outcome, 'NOTHING_OWED');
+});
+
+// G2 round 1 M2: a live landing read restates only the cache's new landing findings. An acknowledged one
+// (taken before these codes became act-only) still stops the turn again once past its due time, as on the
+// parent 67b33a5. Red on 5db4df2: the live read dropped every cached landing entry, so the overdue
+// acknowledgement was silent.
+test('O-42 an acknowledged landing finding that runs past its due time stops the turn again beside the live read', t => {
+  const RUNNING_RUN = [{ __typename: 'CheckRun', name: 'validate', status: 'IN_PROGRESS', conclusion: null, completedAt: null, checkSuite: { app: { databaseId: 15368 } }, isRequired: false }];
+  const fx = fixture(t).controller().writeTranscript().desktop()
+    .net([{ id: 'aaaaaaaaaaaa', code: 'TRAIN_BOARD_DUE', issue: 2, state: 'acknowledged', changed_at: iso(NOW - 6 * HOUR), due: iso(NOW + HOUR) }]);
+  fx.github.mainContexts = RUNNING_RUN;
+  ready(fx, 2, 'a'.repeat(40));
+  assert.equal(fx.run().outcome, 'BLOCK', 'the live read names #2');
+  fx.net([{ id: 'aaaaaaaaaaaa', code: 'TRAIN_BOARD_DUE', issue: 2, state: 'acknowledged', changed_at: iso(NOW - 6 * HOUR), due: iso(NOW - HOUR) }]);
+  const second = fx.run();
+  assert.equal(second.outcome, 'BLOCK', 'an overdue acknowledgement stops the turn again');
+  assert.match(second.output.reason, /- TRAIN_BOARD_DUE on PR #2 \(aaaaaaaaaaaa\), acknowledged and 1 h past its due time/);
+});
 
 // Governance setup's fix task reaches the controller at its next turn end (#1592 DELTA-2 row C5): the
 // sweep stores SETUP_TASK_FILED on the parent, the attention cache carries it, and the owed list names

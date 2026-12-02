@@ -44,6 +44,8 @@
 const { WRITERS } = require('./g2-verdict.cjs');
 
 const ROUTES = Object.freeze(['NONE', 'LAND_ALONE', 'TRAIN_NEW', 'JOIN', 'STACK_ONTO', 'WAIT_FOR']);
+// A train's cap: `toolkit-merge-train.cjs build` refuses a seventh member.
+const TRAIN_CAP = 6;
 
 // The train new members stack onto: the newest open train no other open train is stacked on, and the
 // other chain ends, if any. { tip: null, others: [] } when no train is open.
@@ -96,4 +98,4 @@ function landingRoute({ branch, mainRunning = false, lone = [], trains = [], rea
   return out('STACK_ONTO', ready.slice(0, maxMembers), ready.slice(maxMembers), { tip, others });
 }
 
-module.exports = { ROUTES, failedBoarding, landingRoute, stackTip };
+module.exports = { ROUTES, TRAIN_CAP, failedBoarding, landingRoute, stackTip };

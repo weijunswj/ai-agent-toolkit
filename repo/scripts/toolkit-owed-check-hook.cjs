@@ -32,11 +32,15 @@
 //   archived gate session whose close is not recorded. A record is what programme.cjs accepted, read
 //   from this computer's own cache (programme-attention-cache.cjs), never the words of a command. A
 //   gate held at its first turn (HELD_LINE) owes its record only once it was sent its go-ahead.
-// It reads only local files (no git, gh or network) and stops a turn when the list has an entry it has not
-// shown this session before, and again a day after its last stop while an entry not yet answered stays
-// (anything but a finding acknowledged past its due time, which stops once, and a refused archive, which
-// is listed in one stop only). The failure it prevents: a
-// finding never answered stays silent for the rest of a long chat after its one stop.
+// - ready pull requests left waiting: read live from GitHub at this turn end (landingRead: the open list
+//   and one batched boarding read with gh, within 8 seconds), each ready pull request the landing rule
+//   says should be landing now (LAND_DUE with main free, TRAIN_BOARD_DUE while a landing is in flight).
+// Apart from that one bounded gh read, made only for a controller's session, it reads only local files
+// (no git or other network call). It stops a turn when the list has an entry it has not shown this
+// session before, and again a day after its last stop while an entry not yet answered stays (anything
+// but a finding acknowledged past its due time, which stops once, and a refused archive, which is
+// listed in one stop only). The failure it prevents: a finding never answered stays silent for the
+// rest of a long chat after its one stop.
 //
 // Who counts as the controller is decided the same in every Claude Code entry point (desktop app, CLI in
 // a terminal, IDE extensions, headless): no variable the host sets decides it, only this session's
@@ -318,17 +322,62 @@ function startRefresh({ root, repository, cache, cacheModule, env, deps }) {
   } catch { return false; }
 }
 
-function owedList({ repository, transcript, cache, cacheModule, refreshing = false, self, env, deps }) {
+// The live landing read at a controller's turn end (#1430): a ready pull request left waiting against
+// the landing rule (programme-state.cjs landingDue: LAND_DUE with main free, TRAIN_BOARD_DUE while a
+// landing is in flight) is listed at this same turn end, not when the attention cache next refreshes
+// (up to an hour later). It reads GitHub with gh: the open list, then one batched boarding read, all
+// within LANDING_DEADLINE_MS (about 1 to 3 seconds as a rule). Any failure, timeout or unreadable
+// programme file is one note, never a stop. Where governance reads are switched off (a test run) it reads
+// nothing unless a transport is given. A ready pull request held on purpose (its LAND_DUE or
+// TRAIN_BOARD_DUE disposed with the reason, at that head) is left out: the attention cache lists those
+// (`held_landings`), so the dispose quiets it here too until the head moves.
+const LANDING_DEADLINE_MS = 8000;
+function landingRead({ root, repository, env, deps }) {
+  if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return { read: false, items: [], note: null };
+  const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
+  let binding;
+  try { binding = state.validateBinding(JSON.parse(fs.readFileSync(path.join(root, BINDING_FILE), 'utf8').replace(/^﻿/, ''))); }
+  catch { return { read: false, items: [], note: 'the programme file could not be read, so ready pull requests left waiting were not checked' }; }
+  try {
+    const transport = deps.landingTransport || deadlineTransport(state, LANDING_DEADLINE_MS);
+    const due = state.landingDue({ reader: new state.ProgrammeGraphReader({ transport, repository }), binding, now: new Date(deps.nowMs ?? Date.now()).toISOString() });
+    return { read: true, note: null, items: due.ready.map(entry => ({ key: `landing:${entry.code}:${entry.number}:${entry.head}`, section: 'landing',
+      pr: entry.number, head: entry.head, text: `${entry.code} on PR #${entry.number}: ${oneLine(entry.detail, 200)}` })) };
+  } catch (error) {
+    return { read: false, items: [], note: `the live read of the open pull requests did not finish (${oneLine(error.code || 'unreadable', 40)}), so ready pull requests left waiting were not checked here` };
+  }
+}
+
+// A gh transport whose calls all end by one deadline from now.
+function deadlineTransport(state, budgetMs) {
+  const { spawnSync } = require('node:child_process');
+  const deadline = Date.now() + budgetMs;
+  const run = (command, args, options) => {
+    const left = deadline - Date.now();
+    if (left <= 0) return { error: new Error('the read deadline passed') };
+    return spawnSync(command, args, { ...options, timeout: Math.max(1, Math.min(options.timeout || left, left)) });
+  };
+  return new state.GitHubTransport({ ghPath: state.resolveExecutable('gh'), timeoutMs: budgetMs, run });
+}
+
+function owedList({ root, repository, transcript, cache, cacheModule, refreshing = false, self, env, deps }) {
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
   const command = args => require('./toolkit-user-state.cjs').programmeCommand(args, { userHome: deps.home });
   const attention = command('attention');
   const nowMs = deps.nowMs ?? Date.now();
   const items = [];
   const notes = [];
+  const landing = transcript && transcript.controller ? landingRead({ root, repository, env, deps }) : { read: false, items: [], note: null };
+  if (landing.note) notes.push(landing.note);
+  const held = new Set((cache?.held_landings || []).map(entry => `${entry.pr}:${entry.head}`));
+  items.push(...landing.items.filter(item => !held.has(`${item.pr}:${item.head}`)).map(({ pr, head, ...item }) => item));
   if (!cache || !Array.isArray(cache.net)) {
     notes.push(`the attention cache for ${repository} is missing or older than this check, so findings due were not checked (${refreshing ? 'a refresh has started in the background' : `run ${attention} to refresh it`})`);
   } else {
-    const callout = state.netCallout(cache.net.filter(entry => entry.code !== 'CLOSE_DUE'), nowMs);
+    // A live landing read restates the cache's new landing findings, so those are left to it; an
+    // acknowledged one (from before they became act-only) still stops the turn once past its due time.
+    const live = landing.read ? new Set(['LAND_DUE', 'TRAIN_BOARD_DUE']) : new Set();
+    const callout = state.netCallout(cache.net.filter(entry => entry.code !== 'CLOSE_DUE' && !(live.has(entry.code) && entry.state === 'new')), nowMs);
     for (const entry of callout.entries) {
       items.push({ key: `finding:${entry.id}:${entry.state}`, section: 'findings', daily: entry.state === 'new',
         text: `${entry.code} on ${entry.ref} (${entry.id}), ${entry.state === 'overdue' ? `acknowledged and ${entry.hours} h past its due time` : `new for ${entry.hours} h`}` });
@@ -430,6 +479,7 @@ const CLOSED = '--issue <n> --assignment <id> --closed';
 // that input archives it; a second refusal makes it the owner's to archive by hand.
 const RETRY = 'If the app refuses and quotes an input, call it once more with exactly that input (its `session` label included; never build the label yourself). If it refuses again, leave it:';
 const SECTIONS = Object.freeze({
+  landing: { title: 'Ready pull requests left waiting (read live from GitHub)', step: () => 'Land each this turn by the landing rule: run node repo/scripts/toolkit-merge-train.cjs find --pr <n>. With main free one ready pull request merges alone and two or more go as one train; while a landing is in flight it joins or starts a train. Where its merge waits for the owner\'s merge card, put the card up this turn.' },
   owner: { title: 'Steps waiting on the owner that can run now', step: command => `Name each one to the owner in your closing message, in one plain line in your own words with what it needs. From then on this check shows its own line to the owner at every turn end until the step is recorded; in a chat the owner did not start it cannot, so name each in every message to the owner. When the owner decides, record it on the task (${command('update --issue <n> --patch <file>')}, or ${command('return')} for a gate's return), file any follow-up and act on it.` },
   findings: { title: 'Findings due', step: command => `Answer each as the parent's holder: fix it, or run ${command('ack --finding <id> --next "<step>"')} or ${command('dispose --finding <id> --reason "<why>"')} (${command('attention')} lists them).` },
   close: { title: 'Gate sessions due to close', step: command => `Run ${command('attention')} for each session, archive it with the app's archive_session tool (never this session), then run ${command(`gate-session ${CLOSED}`)}. ${RETRY} give the owner that chat's name and its link (the app's get_session tool gives its \`link\`) with a plain ask to archive it themselves, run ${command('ack --finding <id> --next "owner archives it by hand: the app refused archive_session"')}, and once it is archived run the gate-session line above.` },
@@ -639,7 +689,7 @@ function owedCheck(input, deps = {}) {
   const cacheModule = require(path.join(SCRIPTS, 'programme-attention-cache.cjs'));
   const cache = cacheModule.readCache(repository, deps);
   const refreshing = startRefresh({ root, repository, cache, cacheModule, env, deps });
-  const owed = transcript ? owedList({ repository, transcript, cache, cacheModule, refreshing, self, env, deps }) : { items: [], notes: [], command: null };
+  const owed = transcript ? owedList({ root, repository, transcript, cache, cacheModule, refreshing, self, env, deps }) : { items: [], notes: [], command: null };
   owed.notes.unshift(...notes);
   // The owner steps lead the list; they need the transcript too, since only a controller's chat shows them.
   const nowMs = deps.nowMs ?? Date.now();
