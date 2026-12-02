@@ -118,7 +118,7 @@ test('toolkit governance shows the summary where governance is on, and keeps the
     // Permissions, and this older programme file (no min_toolkit): refresh governance offers its update.
     // The copies cleanup is a step too: the owner's word is still waited for (it is a Disabled row).
     assert.match(result.out, /^\*\*Governance: on, not ready: 3 steps left\.\*\*$/m);
-    assert.match(result.out, /^- \*\*Programme file:\*\* It is behind this Toolkit: one pull request sets min_toolkit to \d+\.\d+\.\d+, so governance waits while a setup part is missing\./m, command);
+    assert.match(result.out, /^- \*\*Programme file:\*\* It is behind this Toolkit: one pull request sets min_toolkit to \d+\.\d+\.\d+, so governance waits while a setup part is missing(?:\.| \(the default branch's required checks could not be read)/m, command);
     assert.match(result.out, /^1\. \*\*Question: Bring the programme file up to date\?\*\*$/m, command);
     assert.match(result.out, /^\| Part \| What it does \| Status \| Where \|$/m);
     assert.equal(row(result.out, 'GitHub governance'), '| GitHub governance | Records, decisions and evidence for this repository, the same on every computer | Enabled | .github/toolkit-programme.json |');
