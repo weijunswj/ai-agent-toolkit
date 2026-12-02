@@ -511,7 +511,7 @@ const FINDING_CODES = Object.freeze({
   // A builder's READY return is recorded at a head and no review is assigned or started for it (row 10,
   // INT-TK421-1449): act-only, on the work queue; it clears once a G2 is assigned or a verdict names that
   // head, or by a dispose with the reason it cannot be reviewed yet.
-  REVIEW_DUE: { source: 'reconcile', queue: true, callout_now: true, next_action: 'Controller: this turn, assign and start the G2 review for the head the builder returned READY (`assign --role G2`, then its launch); only when it cannot be reviewed yet (the owner said hold, or a fix is already on its way), dispose it with that reason' },
+  REVIEW_DUE: { source: 'reconcile', queue: true, callout_now: true, next_action: 'Controller: this turn, assign the G2 review for the head the builder returned READY (`assign --role G2`), then start it or send the reviewer parked with the builder its go-ahead; only when it cannot be reviewed yet (the owner said hold, or a fix is on its way), dispose it with that reason' },
   // A merge waiting for the owner's card while work could go on: a free lane and an unblocked queued
   // task, or a task waiting on that pull request's task with no live gate (diffMergeWait).
   MERGE_WAIT_IDLE: { source: 'reconcile', net: true, no_dispose: true, callout_now: true, ack_max_hours: 24, next_action: 'Controller: a merge waiting for the owner\'s card holds nothing. This turn, start the named task\'s gate in a free lane; a task that waits on the pending pull request is built stacked on that pull request\'s branch (its PR targets that branch and is retargeted to main once it lands). Ack it only for a deliberate pause, such as the usage pace, with the reason' },
@@ -1875,7 +1875,11 @@ function assignmentUsed(doc, id) {
 }
 
 // The controller (or the lane holding this child) issues an assignment. Only the session bound to the
-// current assignment may journal; nothing else can make a gate live.
+// current assignment may journal; nothing else can make a gate live. A G2 never takes over a live G1
+// that has not returned (ASSIGNED or ACTIVE, no unconsumed return of its own): its READY could then no longer be
+// recorded (only the live assignment returns), so REVIEW_DUE could never name it. A reviewer parked
+// with its builder (INT-TK421-1452) is launched early but assigned here at its go-ahead, after the
+// READY return is recorded; to review without one, the builder is interrupted first.
 function assignGate(doc, { assignment, role, supersede = false, reason = null, now = null }) {
   if (!ASSIGNMENT_ID.test(String(assignment || ''))) throw new ProgrammeError('USAGE', 'assign needs --assignment <id> (letters, digits, dot, dash or underscore; up to 60).');
   if (!GATE_ROLES.includes(role)) throw new ProgrammeError('USAGE', '--role must be G0, G1 or G2.');
@@ -1890,6 +1894,11 @@ function assignGate(doc, { assignment, role, supersede = false, reason = null, n
   const live = LIVE_GATE_STATES.includes(gate.state);
   if (supersede) {
     if (!live) throw new ProgrammeError('GATE_STATE', `--supersede replaces a live assignment, and #${next.issue} has none (${gate.state || 'no gate'}).`);
+    const submitted = gate.returns.some(entry => entry.assignment === gate.assignment?.id && !entry.consumed);
+    if (role === 'G2' && gate.role === 'G1' && ['ASSIGNED', 'ACTIVE'].includes(gate.state) && !submitted) {
+      const builder = gate.assignment?.id || '(none recorded)';
+      throw new ProgrammeError('READY_NOT_RECORDED', `#${next.issue}'s builder ${builder} has not returned READY (${gate.state}), so its review is not assigned yet. Controller: record its READY return first (return --record <id> --issue ${next.issue} --assignment ${builder} --at-head <sha>), then assign the G2; a reviewer parked with its builder is launched early but assigned at its go-ahead. To review without a return, interrupt the builder first (interrupt --issue ${next.issue} --reason <why>).`);
+    }
     endAssignment(next, 'SUPERSEDED', needsReason(reason, 'assign --supersede'));
   } else if (live) {
     throw new ProgrammeError('ASSIGNMENT_LIVE', `#${next.issue} has a live ${gate.role} assignment ${gate.assignment?.id || '(none recorded)'} (${gate.state}). Controller: interrupt it first, or assign with --supersede --reason.`);

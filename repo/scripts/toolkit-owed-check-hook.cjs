@@ -392,6 +392,11 @@ function readyWork({ transcript, side, cache, cacheModule, landing, env, deps, n
     }
     for (const verdict of owed) {
       const builder = cache.builders.find(entry => entry.pr === verdict.number);
+      // A PR with no builder session recorded for its task is never checked silently.
+      if (!builder) {
+        notes.push(`PR #${verdict.number} has ${verdict.verdict === 'FAIL' ? 'a FAIL' : 'Lows'} at ${verdict.head.slice(0, 7)}, but no builder session is recorded for its task, so whether its builder sits idle was not checked (record the builder with gate-session --host claude-code --host-session <session_id>)`);
+        continue;
+      }
       const at = Date.parse(verdict.at);
       const where = builder && byHash.get(builder.builder);
       if (!where || !Number.isFinite(at)) continue;
@@ -410,6 +415,9 @@ function readyWork({ transcript, side, cache, cacheModule, landing, env, deps, n
   for (const entry of side.started) {
     if (entry.archived || entry.running || entry.turns < 1 || !Number.isFinite(entry.endedAt) || nowMs - entry.endedAt > RESULT_WINDOW_MS || finished.has(entry.session)) continue;
     const launch = transcript.launches.find(item => item.session === entry.session);
+    // A session still held at its first turn (its brief's first-turn line, no go-ahead sent yet) replied
+    // READY as asked: that is no result to act on until its go-ahead (a reviewer parked with its builder).
+    if (launch?.held) continue;
     const names = [...entry.names, ...(launch ? launch.names : [])];
     const acted = sentTo(names, entry.endedAt) || transcript.archived.includes(entry.session)
       || transcript.records.some(record => record.at > entry.endedAt && (record.command.includes(entry.session) || (launch?.assignment && record.command.includes(launch.assignment))));

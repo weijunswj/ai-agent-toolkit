@@ -141,3 +141,61 @@ test('the cache builders part: hashes only, refused whole when malformed, patche
     assert.deepEqual(state.prBuilders({ outcomes: [{ issue: 5 }] }, new Map([[5, { ...doc, pr: { ...doc.pr, state: 'MERGED' } }]])), []);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
+
+// G2 r2 M1 on PR 1653 (disputed; the controller chose to fix the real path, option A). The reviewer's
+// probe built a task whose parked G2 was recorded after the builder's G1 and whose READY return was
+// recorded after that, and expected REVIEW_DUE. Through the state machine that order cannot happen: only
+// the live assignment returns, so once a G2 is assigned the builder's READY is refused (STALE_ASSIGNMENT).
+// A recorded return with a G2 assigned after it means the G2 was assigned after the READY: the go-ahead,
+// as #1592 ran on 2 Dec 2026. The real gap was the other order: a reviewer assigned at launch made the
+// READY unrecordable, so REVIEW_DUE could never fire. Now such an assign is refused.
+const H = 'a'.repeat(40);
+const blankTask = () => { const doc = state.newChild({ repository: 'acme/app', outcome: { issue: 5, class: 'COMMITTED', parent: 421, order: 1 } }); doc.lifecycle = 'ACTIVE'; doc.pr = { ...doc.pr, number: 50, state: 'OPEN', head: H }; return doc; };
+const assignAt = (doc, assignment, role, at, supersede = false) => state.assignGate(doc, { assignment, role, supersede, reason: supersede ? 'next gate' : null, now: at });
+
+test('M1 path B: a G2 assigned over a builder that has not returned READY is refused, naming both routes', () => {
+  for (const gateState of ['ASSIGNED', 'ACTIVE']) {
+    const doc = assignAt(blankTask(), 'g1-5', 'G1', '2026-11-30T08:00:00Z');
+    doc.gate.state = gateState;
+    assert.throws(() => assignAt(doc, 'g2-5', 'G2', '2026-11-30T08:00:30Z', true), error => error.code === 'READY_NOT_RECORDED'
+      && /record its READY return first \(return --record <id> --issue 5 --assignment g1-5 --at-head <sha>\)/.test(error.message)
+      && /a reviewer parked with its builder is launched early but assigned at its go-ahead/.test(error.message)
+      && /interrupt the builder first \(interrupt --issue 5 --reason <why>\)/.test(error.message), gateState);
+  }
+  // The second route: interrupt the builder, then assign the review.
+  const interrupted = state.interruptGate(assignAt(blankTask(), 'g1-5', 'G1', '2026-11-30T08:00:00Z'), { reason: 'review what is pushed' });
+  assert.equal(assignAt(interrupted, 'g2-5', 'G2', '2026-11-30T08:00:30Z').gate.role, 'G2');
+  // Controls: a G2 over a submitted builder, and over a planning gate, are taken as before.
+  const submitted = state.recordReturn(assignAt(blankTask(), 'g1-5', 'G1', '2026-11-30T08:00:00Z'), { returnId: 'r1', assignment: 'g1-5', atHead: H });
+  assert.equal(assignAt(submitted, 'g2-5', 'G2', '2026-11-30T08:00:30Z', true).gate.state, 'ASSIGNED');
+  assert.equal(assignAt(assignAt(blankTask(), 'g0-5', 'G0', '2026-11-30T08:00:00Z'), 'g2-5', 'G2', '2026-11-30T08:00:30Z', true).gate.role, 'G2');
+});
+
+test('M1 path A: REVIEW_DUE is raised at the recorded READY and clears when the G2 is assigned at its go-ahead', () => {
+  let doc = assignAt(blankTask(), 'g1-5', 'G1', '2026-11-30T08:00:00Z');
+  assert.equal(state.reviewDueOf(doc), null, 'no READY yet');
+  doc = state.recordReturn(doc, { returnId: 'r1', assignment: 'g1-5', atHead: H });
+  assert.deepEqual(state.reviewDueOf(doc), { head: H, assignment: 'g1-5' });
+  doc = assignAt(doc, 'g2-5', 'G2', '2026-11-30T08:00:30Z', true);
+  assert.equal(state.reviewDueOf(doc), null, 'the go-ahead: the review is assigned for that head');
+  // A builder that returns again later (a new G1 after a FAIL) owes a new review at its new head.
+  const fixed = 'b'.repeat(40);
+  doc.gate.state = 'RETIRED';
+  doc = state.recordReturn(assignAt(doc, 'g1-5b', 'G1', '2026-11-30T09:00:00Z'), { returnId: 'r2', assignment: 'g1-5b', atHead: fixed });
+  assert.deepEqual(state.reviewDueOf(doc), { head: fixed, assignment: 'g1-5b' });
+});
+
+// The reviewer's probe (store evidence/g2-1430-r2/probes/r3-s2c-review-due-parked.test.cjs), its state
+// kept as given, with the expectation corrected: this is the go-ahead state of path A, not a parked one.
+test('M1 probe, corrected: a G1 return followed by a G2 assignment is the go-ahead, so no review is owed', () => {
+  const doc = {
+    issue: 5, pr: { number: 50, state: 'OPEN', head: H },
+    gate: { role: 'G2', state: 'ASSIGNED', session_id: null, assignment: { id: 'g2-5', role: 'G2' }, route: null,
+      returns: [{ return_id: 'r1', verdict: 'ACCEPT', consumed: false, epoch: 0, assignment: 'g1-5', at_head: H }] },
+    review: { verdicts: [] },
+    private: { gate_sessions: [
+      { assignment: 'g1-5', role: 'G1', at: '2026-11-30T08:00:00Z', host: 'claude-code', session: 'local_00000000-0000-4000-8000-000000000001', closed_at: null },
+      { assignment: 'g2-5', role: 'G2', at: '2026-11-30T08:00:30Z', host: 'claude-code', session: 'local_00000000-0000-4000-8000-000000000002', closed_at: null }] },
+  };
+  assert.equal(state.reviewDueOf(doc), null);
+});

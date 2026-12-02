@@ -595,11 +595,11 @@ test('O-25 a session held before its go-ahead owes no record; the go-ahead makes
 test('O-26 the desktop app\'s own file shows a held session that went on: it owes its record', t => {
   const child = extra => ({ sessionId: CHILD(1), isArchived: false, prs: [], ...extra });
   const run = extra => fixture(t).held(1).writeTranscript().net([]).desktop({}, [child(extra)]).run();
-  // Its one turn ended with READY, and nothing came since: no launch record is owed yet, but its READY
-  // waits for the go-ahead, which is ready work nobody is on (row 10, RESULT_UNREAD).
+  // Its one turn ended with READY, and nothing came since: no launch record is owed yet, and its READY
+  // is what its brief asked for, so it is no result to act on until its go-ahead (G2 Low L1 on PR 1653:
+  // a reviewer parked with its builder gets its go-ahead only once the builder is READY).
   const ready = run({ completedTurns: 1, lastTurnEdgeAt: NOW - HOUR, latestUserFrameAt: NOW - 2 * HOUR });
-  assert.doesNotMatch(ready.output.reason, /Gate launches with no gate-session record/);
-  assert.match(ready.output.reason, /Session results not acted on \(1\):\n- Side 100: session_id /);
+  assert.deepEqual(ready, { outcome: 'NOTHING_OWED', output: null }, 'held: no record owed and no result unread');
   assert.deepEqual(run({ latestUserFrameAt: NOW - 2 * HOUR }), { outcome: 'NOTHING_OWED', output: null }, 'still in its first turn');
   assert.deepEqual(run({ completedTurns: 0, lastTurnEdgeAt: NOW - 3 * HOUR, latestUserFrameAt: NOW - 2 * HOUR }), { outcome: 'NOTHING_OWED', output: null }, 'no turn of it ended yet');
   // The owner or another chat sent it on: a message after its first turn, or a second turn.
@@ -1030,10 +1030,37 @@ function resultUnread(t, { child = {}, then = fx => fx, env = null } = {}) {
   return fx.run();
 }
 
+// G2 Low on PR 1653 (L2): FIX_DUE skipped a PR silently when its task had no builder session recorded,
+// so a FAIL with an unrecorded builder was named nowhere. It is now one note naming the PR.
+test('O-44b FIX_DUE: a FAIL on a PR with no builder session recorded is one note, never silence', t => {
+  const fx = fixture(t).controller().writeTranscript();
+  fx.builders = [];
+  fx.net([]).desktop();
+  fx.github.addPr(2, { head: 'a'.repeat(40), contexts: [], createdAt: iso(NOW - 5 * HOUR) });
+  fx.github.clock = NOW - 2 * HOUR;
+  fx.github.addComment(2, { body: `Toolkit-G2: FAIL ${'a'.repeat(40)} tier=NORMAL\n${VERDICT_ROUTE}`, association: 'OWNER' });
+  const result = fx.run();
+  assert.notEqual(result.outcome, 'BLOCK', JSON.stringify(result));
+  assert.match(result.output.systemMessage, /PR #2 has a FAIL at aaaaaaa, but no builder session is recorded for its task, so whether its builder sits idle was not checked/);
+  // Control: with its builder recorded, the same FAIL is checked (and stops the turn while the builder is idle).
+  assert.equal(fixDue(t).outcome, 'BLOCK');
+});
+
 test('O-45 RESULT_UNREAD: a started session that ended a turn with nothing done about it here stops the turn once', t => {
   const first = resultUnread(t);
   assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
   assert.match(first.output.reason, /Session results not acted on \(1\):\n- Side 100: session_id local_00000000-0000-4000-9000-000000000100, its turn ended at 2026-11-23T10:00Z\nRead each session's final report now and act on it this turn/);
+});
+
+// G2 Low on PR 1653 (L1): a reviewer parked with its builder (INT-TK421-1452) replies READY at its first
+// turn as its brief asks; RESULT_UNREAD named that as a result not acted on, pointing at an early go-ahead.
+// A launch still held is skipped; once its go-ahead is sent, its later turn ends count as before.
+test('O-45b RESULT_UNREAD skips a session still held at its first turn, and counts it once its go-ahead is sent', t => {
+  const unread = result => Boolean(result.output && /Session results not acted on/.test(result.output.reason || ''));
+  assert.equal(unread(resultUnread(t, { then: fx => fx.held(100, { hoursAgo: 3 }) })), false, 'held: its READY is no result yet');
+  assert.equal(unread(resultUnread(t, { then: fx => fx.held(100, { hoursAgo: 3 }).send({ to: CHILD(100) }, { hoursAgo: 2.5 }) })), true, 'after its go-ahead, a turn end with nothing done stops');
+  // Control: the same launch without the first-turn line is counted at once.
+  assert.equal(unread(resultUnread(t, { then: fx => fx.launch(100, { hoursAgo: 3 }) })), true);
 });
 
 test('O-46 RESULT_UNREAD clears on a message, an archive or a record naming it, and skips running, old and non-desktop cases', t => {
