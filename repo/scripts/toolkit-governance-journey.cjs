@@ -69,7 +69,7 @@ function choices(key, { disabled = false } = {}) {
         { value: 'no', label: 'No', reason: 'governance stays off in this clone only, and nothing goes to GitHub.', words: ['no', 'n'] }];
   }
   if (key === 'store') {
-    return [{ value: 'use', label: 'Use it', recommended: true, reason: 'records go to the suggested private repository and folder.', words: ['use it', 'use'] },
+    return [{ value: 'use', label: 'Use it', recommended: true, reason: 'records go to the suggested private repository.', words: ['use it', 'use'] },
       { value: 'another', label: 'Another repository (type owner/name)', reason: 'records go to a private repository of yours that you name.', words: [] },
       { value: 'none', label: 'No store (governance stays off)', reason: 'setup stops here, and nothing is made.', words: ['no store', 'none'] }];
   }
