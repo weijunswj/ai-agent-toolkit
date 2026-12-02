@@ -656,6 +656,9 @@ const MAX_RELAYS_PER_PASS = 10;
 const TASK_IDLE_HOURS = 6;
 // A task whose PRs have all merged or closed needs its next step sooner: this long after the last change.
 const TASK_MERGED_OPEN_HOURS = 1;
+// A review assigned at its go-ahead binds within minutes (its session journals at once); a G2 assignment
+// still unbound this long after it was issued was never sent its go-ahead, so its READY is owed a review again.
+const REVIEW_BIND_HOURS = 1;
 // A merged task the controller keeps open on purpose comes back to the work queue once nothing has worked
 // it for this long. The mark says why the task is not closed, not why nothing works it: with no lane it
 // is an idle task, so it gets the idle window. A longer planned wait is a dispose with a reason, which
@@ -6081,18 +6084,25 @@ function boardingOf(read, open, required, now, options = {}) {
 
 // The builder return a task still owes a review for, or null: its newest return from a G1 assignment
 // (its role from the gate session record, or the live gate) at a head, not consumed REOPEN, with no G2
-// assignment issued after that G1's (gate session order) and no verdict for the head in its state.
-function reviewDueOf(doc) {
+// assignment issued after that G1's (gate session order) and no verdict for the head in its state. A
+// G2 assigned after it that is still the live gate, unbound (ASSIGNED) REVIEW_BIND_HOURS after it was
+// issued, does not count: the reviewer parked with the builder was assigned but never sent its go-ahead
+// (returned as `unbound`: { assignment, at }). Once it binds (ACTIVE) or ends, it counts again.
+function reviewDueOf(doc, now = new Date().toISOString()) {
   const sessions = Array.isArray(doc?.private?.gate_sessions) ? doc.private.gate_sessions : [];
   const roleOf = assignment => sessions.find(entry => entry.assignment === assignment)?.role || (doc.gate?.assignment?.id === assignment ? doc.gate.assignment.role : null);
   const ret = [...(doc?.gate?.returns || [])].reverse().find(entry => isSha(entry.at_head) && roleOf(entry.assignment) === 'G1');
   if (!ret || (ret.consumed && ret.verdict === 'REOPEN')) return null;
+  if ((doc.review?.verdicts || []).some(verdict => verdict.head === ret.at_head)) return null;
   const at = sessions.findIndex(entry => entry.assignment === ret.assignment);
   const reviewer = at >= 0 ? sessions.slice(at + 1).some(entry => entry.role === 'G2')
     : doc.gate?.role === 'G2' && GATE_STATES.includes(doc.gate.state) && doc.gate.state !== 'RETIRED';
-  if (reviewer) return null;
-  if ((doc.review?.verdicts || []).some(verdict => verdict.head === ret.at_head)) return null;
-  return { head: ret.at_head, assignment: ret.assignment };
+  if (!reviewer) return { head: ret.at_head, assignment: ret.assignment };
+  const live = doc.gate?.role === 'G2' && doc.gate.state === 'ASSIGNED'
+    ? sessions.find(entry => entry.assignment === doc.gate.assignment?.id && entry.role === 'G2') : null;
+  const issued = Date.parse(live?.at);
+  if (!live || !Number.isFinite(issued) || Date.parse(now) - issued < REVIEW_BIND_HOURS * 3600000) return null;
+  return { head: ret.at_head, assignment: ret.assignment, unbound: { assignment: live.assignment, at: live.at } };
 }
 
 // The builder of each task's open pull request (its newest G1 assignment with a recorded session), from
@@ -7398,8 +7408,9 @@ class Reconciler {
   // REVIEW_DUE (row 10, INT-TK421-1449), on a refresh pass that read the open list and the boarding read
   // (each open pull request's verdict at its head): a task whose newest builder (G1) return names a head
   // H, was not sent back (consumed REOPEN), has no G2 assignment issued after that builder's (gate session
-  // order), and no verdict for H, neither in its state nor on its pull request. Anything unread holds the
-  // open findings and raises none.
+  // order) or only one still unbound an hour after it was issued (never sent its go-ahead), and no
+  // verdict for H, neither in its state nor on its pull request. Anything unread holds the open findings
+  // and raises none.
   diffReviewDue(parent, docs, observed, findings) {
     const facts = observed.openPrs;
     this.reviewDueHolds = [];
@@ -7411,10 +7422,13 @@ class Reconciler {
     for (const outcome of parent.outcomes) {
       const doc = docs.get(outcome.issue);
       if (!doc || observed.issues.get(outcome.issue)?.state === 'closed' || ['COMPLETED', 'RETIRED'].includes(statusText(outcome, doc))) continue;
-      const due = reviewDueOf(doc);
+      const due = reviewDueOf(doc, this.now());
       if (!due || commented.has(`${doc.pr?.number}:${due.head}`)) continue;
+      const pr = doc.pr?.number ? ` (PR #${doc.pr.number})` : '';
       findings.push({ code: 'REVIEW_DUE', issue: outcome.issue, head: due.head,
-        detail: `builder ${due.assignment} returned READY at ${shortSha(due.head)}${doc.pr?.number ? ` (PR #${doc.pr.number})` : ''}, and no G2 review is assigned or started for that head` });
+        detail: due.unbound
+          ? `builder ${due.assignment} returned READY at ${shortSha(due.head)}${pr}, and its review ${due.unbound.assignment}, assigned at ${due.unbound.at}, has not bound: send the reviewer its go-ahead, or start it`
+          : `builder ${due.assignment} returned READY at ${shortSha(due.head)}${pr}, and no G2 review is assigned or started for that head` });
     }
   }
 
@@ -9883,7 +9897,7 @@ module.exports = Object.freeze({
   ProgrammeInventory, INVENTORY_CLASSES, INVENTORY_DEADLINE_MS, registeredParents,
   STATE_BRANCH, STATE_PATH, STATE_SCHEMA, SIDECAR_KEEP, BranchStateStore, STATE_BACKENDS, openStore, publicView, validatePublic, documentName,
   refreshWriter, isDecisionHolder, sha256, sessionsOf,
-  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, NET_CODES, NET_CALLOUT_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, readOpenPrFacts, boardingOf, landingDue, reviewDueOf, fixDueOf, prBuilders,
+  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, NET_CODES, NET_CALLOUT_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, readOpenPrFacts, boardingOf, landingDue, reviewDueOf, fixDueOf, prBuilders,
   contextCommentIds, excludedGraphPr, StateBatch, validateSweepRecord, validateSweepHistory, SWEEP_HISTORY_SCHEMA, ROTATION_PASSES, PASS_PHASES, STOPS_PASS,
   DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText,
 });

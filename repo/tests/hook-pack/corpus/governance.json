@@ -2663,7 +2663,7 @@
     },
     {
       "id": "GOV.owed-check-fix-due-no-builder-note",
-      "source": "G2 Low L2 on PR 1653 (#1430 row 10): a FAIL on a pull request whose task has no builder session recorded is named in one note, never skipped silently",
+      "source": "G2 Low L2 on PR 1653 (#1430 row 10): a FAIL on a pull request with no builder session recorded (no task owns it, or its task recorded none) is named in one note that assumes no task, never skipped silently (r3 L3)",
       "hosts": [
         "claude"
       ],
@@ -2716,7 +2716,7 @@
       "expect": {
         "decision": "allow",
         "context_contains": [
-          "no builder session is recorded for its task"
+          "no builder session is recorded for it (no programme task owns it, or its task recorded none)"
         ]
       },
       "status": "pass"
