@@ -31,7 +31,7 @@ test('Codex closure deadline shrinks across reads and leaves manifest shutdown m
   const result=await hook.decide({cwd:dir,tool_name:'Bash',tool_input:{command:'gh issue close 1 -R example.test/app'}},{},{transport});
   assert.equal(result.hookSpecificOutput.permissionDecision,'deny');
   // The read the hook's own deadline stopped names Toolkit's time, not GitHub (#827).
-  assert.match(result.hookSpecificOutput.permissionDecisionReason,/Toolkit's check ran out of its own time for this call while GET repos\/example\.test\/app\/issues\/\d+ was still waiting, so Toolkit stopped that read; GitHub did not fail\./);
+  assert.match(result.hookSpecificOutput.permissionDecisionReason,/Toolkit's check ran out of its own time for this call while GET repos\/example\.test\/app\/issues\/\d+ was still waiting, so Toolkit stopped that read; GitHub had not answered yet\./);
   assert.ok(timeouts.length>=2 && timeouts.length<=3);
   for(let i=1;i<timeouts.length;i++) assert.ok(timeouts[i]<timeouts[i-1]);
   assert.ok(clock<=50000,'the remaining-time timeout denies before the native hook limit');
