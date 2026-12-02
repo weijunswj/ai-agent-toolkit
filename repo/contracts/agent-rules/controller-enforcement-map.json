@@ -262,7 +262,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Roles and routes](controller/roles-and-routes.md)",
-      "rule_sha": "c53dc740749d",
+      "rule_sha": "15b51d7413b8",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
