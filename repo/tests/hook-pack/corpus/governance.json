@@ -1558,7 +1558,7 @@
       ],
       "payload": {"prompt":"Fix the failing test."},
       "fixture": {"repo":{"governance":"undecided","branch":"feature"}},
-      "expect": {"decision":"allow","context_contains":["   - **A. Yes (recommended):**","   - **B. Later:**","   - **C. No:**","Nothing waits on your answer, and Toolkit asks again next session."],"context_excludes":["Reply `toolkit governance enable`","toolkit governance enable` or"]},
+      "expect": {"decision":"allow","context_contains":["   - **A. Yes (recommended):**","   - **B. Later:**","   - **C. No:** governance stays off in this clone only, and nothing goes to GitHub.","Nothing waits on your answer, and Toolkit asks again next session."],"context_excludes":["Reply `toolkit governance enable`","toolkit governance enable` or"]},
       "status": "pass"
     },
     {

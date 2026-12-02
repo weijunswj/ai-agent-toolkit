@@ -35,15 +35,12 @@ test('a question is a numbered bold list item with one bold-lettered bullet per 
 test('a question that would break the shape is refused, never printed', () => {
   const refused = [
     [{ ...AUTO_MERGE, text: 'Turn it on' }, /question mark/],
-    [{ ...AUTO_MERGE, text: 'Turn\non?' }, /more than one line/],
-    [{ ...AUTO_MERGE, text: '**Turn it on?**' }, /its own bold/],
     [{ ...AUTO_MERGE, number: 0 }, /whole number/],
     [{ ...AUTO_MERGE, choices: [AUTO_MERGE.choices[0]] }, /2 to 8 choices/],
     [{ ...AUTO_MERGE, choices: [AUTO_MERGE.choices[1], AUTO_MERGE.choices[0]] }, /recommended choice comes first/],
     [{ ...AUTO_MERGE, choices: [AUTO_MERGE.choices[0], { ...AUTO_MERGE.choices[1], recommended: true }] }, /At most one/],
     [{ ...AUTO_MERGE, choices: [AUTO_MERGE.choices[0], { label: 'No', reason: '' }] }, /reason is empty/],
     [{ ...AUTO_MERGE, choices: [AUTO_MERGE.choices[0], { label: 'No', reason: 'One. Two. Three.' }] }, /more than 2 sentences/],
-    [{ ...AUTO_MERGE, choices: [AUTO_MERGE.choices[0], { label: 'No\nmore', reason: 'x.' }] }, /more than one line/],
   ];
   for (const [spec, message] of refused) assert.throws(() => ownerFormat.questionLines(spec), error => error instanceof OwnerFormatError && message.test(error.message), JSON.stringify(spec));
 });
@@ -61,8 +58,6 @@ test('owner text that is not a question is short bold-labelled bullets under an 
   for (const [spec, message] of [
     [{ points: [] }, /at least one point/],
     [{ points: [{ label: 'One', text: 'One. Two. Three.' }] }, /more than 2 sentences/],
-    [{ points: [{ label: '**One**', text: 'x.' }] }, /its own bold/],
-    [{ heading: 'Two\nlines', points: [{ label: 'One', text: 'x.' }] }, /more than one line/],
   ]) assert.throws(() => ownerFormat.pointLines(spec), error => error instanceof OwnerFormatError && message.test(error.message), JSON.stringify(spec));
 });
 
@@ -70,4 +65,17 @@ test('a line of plain prose over two sentences is found; headings, bullets, numb
   const long = 'Nothing changed. Type it again. Then wait.';
   assert.deepEqual(ownerFormat.longLines(['**Heading.** One. Two.', long, '- **A:** One. Two. Three.', '1. **Question: x?**', '| a. b. c. |', '```', 'one. two. three.', '```', 'One. Two.'].join('\n')), [long]);
   assert.deepEqual(ownerFormat.longLines('Version 3.223.0 is on https://example.com/a.b. It runs.'), [], 'dots inside words and versions are not sentence ends');
+});
+
+test('text read from GitHub never breaks the shape: a ** pattern shows as itself, a line break folds, a quoted name is no sentence', () => {
+  const reason = 'Toolkit changes the repository\'s own ruleset "Release. Rules" (it covers the default branch and releases/**/*), then reads each one back. Nothing else changes.';
+  const lines = ownerFormat.questionLines({ number: 2, text: 'Fix the drifted\nGitHub settings?', choices: [{ label: 'Yes', recommended: true, reason }, { label: 'No', reason: 'nothing is written.' }] });
+  assert.equal(lines[0], '2. **Question: Fix the drifted GitHub settings?**');
+  assert.equal(lines[1], '   - **A. Yes (recommended):** Toolkit changes the repository\'s own ruleset "Release. Rules" (it covers the default branch and releases/\\*\\*/\\*), then reads each one back. Nothing else changes.');
+  // A code span keeps its text; bold written by hand is escaped, never rendered.
+  assert.deepEqual(ownerFormat.questionLines({ text: 'Keep `a/**` as it is?', choices: [{ label: '**Yes**', reason: 'x.' }, { label: 'No', reason: 'y.' }] }),
+    ['1. **Question: Keep `a/**` as it is?**', '   - **A. \\*\\*Yes\\*\\*:** x.', '   - **B. No:** y.']);
+  // Points take outside text the same way: a quoted name is no sentence, ** is escaped, a line break folds.
+  assert.deepEqual(ownerFormat.pointLines({ heading: 'Two\nlines', points: [{ label: '**Check**', text: '"lint. test" is required. It runs first.' }] }),
+    ['**Two lines**', '- **\\*\\*Check\\*\\*:** "lint. test" is required. It runs first.']);
 });
