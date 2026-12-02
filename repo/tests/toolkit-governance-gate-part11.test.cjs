@@ -110,7 +110,7 @@ test('card: no question card is refused or noted, whatever it carries, and the g
 
 test('card: a tap is the reply: it reaches the agent with the one reply ticket, and the agent records what it means', (t) => {
   const ctx = scratch(t);
-  for (const [label, word, pattern, line] of [['A. Yes', 'yes', /answered yes[\s\S]*guided setup[\s\S]*toolkit-governance\.cjs" setup/, /not decided yet/], ['C. No', 'no', /no is pending/, /no is pending/], ['B. Later', 'later', /answered "later"/, /not decided yet/]]) {
+  for (const [label, word, pattern, line] of [['A. Yes', 'yes', /answered yes[\s\S]*guided setup[\s\S]*toolkit-governance\.cjs" setup/, /not decided yet/], ['C. No', 'no', /kept in this copy of the repository only|DISABLED for this repository/, /kept in this copy of the repository only|DISABLED for this repository/], ['B. Later', 'later', /answered "later"/, /not decided yet/]]) {
     const repo = gitRepo(ctx, `tap-${word}`, { remote: `https://github.com/example-owner/tap-${word}.git` });
     const c = card(ctx);
     const session = `tap-${word}`;
@@ -153,7 +153,7 @@ test('card: a tap counts only as the first reply in the run that was asked', (t)
   // The resumed run is asked again, and its typed answer then counts.
   assert.ok(c.send(repo, 'again', 's1').context.includes(QUESTION_LINE));
   assert.equal(c.typed(repo, 'toolkit governance disable', 's1').action, 'pass');
-  assert.match(gate.sessionLine(repo, { registryOptions: ctx.options, sessionId: 's1' }), /no is pending/);
+  assert.match(gate.sessionLine(repo, { registryOptions: ctx.options, sessionId: 's1' }), /kept in this copy of the repository only|DISABLED for this repository/);
 });
 
 test('card: a typed answer still works, and the Claude hook gives a tap its reply ticket end to end', (t) => {
@@ -257,7 +257,7 @@ test('state matrix: every state and event gives its one result, with no message 
       cache.writeCache(dir, { ...cache.readBindingCache(governance.readIdentity(repo), dir), refresh_error: 'remote-unreachable' });
     }
     if (state !== 'bare') gate.startSession({ session_id: 's', source: 'startup', cwd: repo }, { registryOptions: ctx.options, environment });
-    if (state === 'P') { say('set up the site'); assert.match(say('toolkit governance disable').context, /proposal is pending/); }
+    if (state === 'L') { say('set up the site'); assert.match(say('toolkit governance disable').context, /kept in this copy of the repository only/); }
     if (state === 'U1' || state === 'U2') assert.ok(String(say('set up the site').context).includes(QUESTION_LINE), state);
     if (state === 'U2') assert.match(say('and the tests').context, / ANSWER [0-9a-f]{32}\n/);
     const tool = (tool_name, tool_input) => toolGate.decide({ tool_name, cwd: repo, session_id: 's', tool_input });
@@ -268,20 +268,21 @@ test('state matrix: every state and event gives its one result, with no message 
     const context = String(result.context || '');
     if (context.includes(QUESTION_LINE)) return 'ask';
     if (/ ANSWER [0-9a-f]{32}\n/.test(context)) return 'ticket';
-    if (/proposal is pending/.test(context) && /the user answered/.test(context)) return 'recorded';
+    if (/kept in this copy of the repository only/.test(context) && /the user answered/.test(context)) return 'recorded';
     if (/couldn't check governance/.test(context)) return 'pass+unchecked';
     if (/is pending/.test(context)) return 'pass+pending';
     if (/started before Toolkit could note it/.test(context)) return 'pass+terminal';
     return context ? `pass+${context.slice(0, 40)}` : 'pass';
   };
-  const STATES = ['N', 'D', 'U?', 'P', 'U0', 'U1', 'U2', 'auto', 'bare'];
+  // L: a no kept in this clone (rule L1), which reads as off.
+  const STATES = ['N', 'D', 'U?', 'L', 'U0', 'U1', 'U2', 'auto', 'bare'];
   const row = (...cells) => Object.fromEntries(STATES.map((state, index) => [state, cells[index]]));
   // The full phrase counts only in a run that was asked, so as a run's first message it is asked about,
   // not recorded: a session started just to send it cannot answer.
   const PROMPTS = {
-    'Fix the failing test.':     row('pass', 'pass', 'pass+unchecked', 'pass+pending', 'ask', 'ticket', 'pass', 'pass', 'pass+terminal'),
-    'toolkit governance disable': row('pass', 'pass', 'pass+unchecked', 'pass+pending', 'ask', 'recorded', 'recorded', 'refused', 'refused'),
-    yes:                         row('pass', 'pass', 'pass+unchecked', 'pass+pending', 'ask', 'ticket', 'pass', 'pass', 'pass+terminal'),
+    'Fix the failing test.':     row('pass', 'pass', 'pass+unchecked', 'pass', 'ask', 'ticket', 'pass', 'pass', 'pass+terminal'),
+    'toolkit governance disable': row('pass', 'pass', 'pass+unchecked', 'pass', 'ask', 'recorded', 'recorded', 'refused', 'refused'),
+    yes:                         row('pass', 'pass', 'pass+unchecked', 'pass', 'ask', 'ticket', 'pass', 'pass', 'pass+terminal'),
   };
   const stateFile = ctx => path.join(path.dirname(ctx.registryPath), 'repository-governance.v1.json');
   const TOOLS = {

@@ -160,5 +160,5 @@ function ghKeepStateRulesetCreator(slug, { spawn = childProcess.spawnSync } = {}
   return created.value && Number.isInteger(created.value.id) ? { ok: true, id: created.value.id } : { ok: false, reason: 'gh-output-invalid' };
 }
 
-module.exports = Object.freeze({ RULESET_NAME, rulesetVerdict, noForcePushRulesetBody, ghRulesetReader, ghRulesetCreator, noForcePushRuleset,
+module.exports = Object.freeze({ RULESET_NAME, ghJson, rulesetVerdict, noForcePushRulesetBody, ghRulesetReader, ghRulesetCreator, noForcePushRuleset,
   KEEP_STATE_RULESET_NAME, STATE_BRANCH, keepStateRulesetBody, keepStateVerdict, keepStateRuleset, ghKeepStateRulesetCreator });

@@ -42,6 +42,14 @@ test('T1 generic journey is ordered, with governance-only checks guarded', () =>
   contract(text);
 });
 
+test('T1a a governed takeover runs memory tidy once, and nothing changes without the owner\'s yes to the exact preview', () => {
+  const checks = read(PLAYBOOK).split('### 9. Governance checks')[1].split('### 10.')[0];
+  const step = checks.split('\n').find(line => line.startsWith('- **9d Memory tidy:**'));
+  assert.ok(step, 'step 9d is in the governed checks');
+  assert.match(step, /after done, run `toolkit memory tidy` once and show the owner its list/);
+  assert.match(step, /nothing changes without their yes to the exact preview\./);
+});
+
 test('T2 removing any safety clause fails the contract', () => {
   const text = read(PLAYBOOK);
   contract(text);
@@ -398,7 +406,8 @@ test('the evidence-store record line is the one the dry run prints', () => {
 // 30,100 from 30,000 (owner record 1397, 28 November): step 10's status points to the bold line each
 // Toolkit pull request gets at the end of the owner post, after one was missed inside a takeover status.
 test('the playbook stays under its size cap', () => {
-  assert.ok(Buffer.byteLength(read(PLAYBOOK).replace(/\n/g, '\r\n')) <= 30100);
+  // Raised from 30,100 to 30,230 for step 9d, the memory tidy run at every governed takeover.
+  assert.ok(Buffer.byteLength(read(PLAYBOOK).replace(/\n/g, '\r\n')) <= 30230);
 });
 
 test('forbidden phrases require a preceding prohibition in the same clause', () => {

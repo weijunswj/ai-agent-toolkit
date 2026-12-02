@@ -67,6 +67,11 @@ function choices(key, { disabled = false } = {}) {
   if (key === 'auto-merge') return [{ value: 'on', label: 'Yes', words: ['yes', 'y', 'on'] }, { value: 'off', label: 'No', words: ['no', 'n', 'off'] }];
   // Asked only when setup resumes at step 4 (the answer to step 3 makes the pull request at once).
   if (key === 'pull-request') return [{ value: 'yes', label: 'Yes', words: ['yes', 'y'] }, { value: 'no', label: 'Not now', words: ['no', 'n', 'not now', 'later'] }];
+  // The turn-off cards (toolkit-governance-turnoff.cjs): its pull request, the same after that pull
+  // request closed unmerged, and the Governance App.
+  if (key === 'off-pr') return [{ value: 'off', label: 'Turn off', words: ['turn off', 'turn it off', 'off'] }, { value: 'keep', label: 'Keep on', words: ['keep on', 'keep it on', 'keep'] }];
+  if (key === 'off-closed') return [{ value: 'keep', label: 'Keep on (put them back)', words: ['keep on', 'keep it on', 'keep', 'put them back'] }, { value: 'off', label: 'Turn off (a new pull request)', words: ['turn off', 'turn it off', 'off'] }];
+  if (key === 'off-app') return [{ value: 'keep', label: 'Keep it', words: ['keep it', 'keep'] }, { value: 'remove', label: 'Remove it', words: ['remove it', 'remove'] }];
   return [];
 }
 
@@ -358,5 +363,5 @@ function ownerTextProblems(text) {
 
 module.exports = Object.freeze({
   STEPS, STEP, TOTAL, STORE_NAME, AnswerError, JourneyRecords, RECORDS_BASENAME,
-  SWEEP_WAIT_MINUTES, appLines, cardLines, choices, currentStep, doneLine, drawnLine, heading, mergedLines, permissionsLines, ownerTextProblems, parseStep, protectionLines, pullRequestLines, stepReference, stoppedLine, sweepLines,
+  SWEEP_WAIT_MINUTES, appLines, cardLines, choiceLine, choices, currentStep, doneLine, drawnLine, heading, mergedLines, permissionsLines, ownerTextProblems, parseStep, protectionLines, pullRequestLines, stepReference, stoppedLine, sweepLines,
 });

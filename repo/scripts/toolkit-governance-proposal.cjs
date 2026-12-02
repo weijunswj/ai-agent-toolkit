@@ -24,6 +24,7 @@ const cloudFiles = () => require('./toolkit-cloud-workflows.cjs').DEFAULT_FILES;
 // The Dependabot settings the turn-on adds where missing (toolkit-governance-adopt.cjs).
 const securityFiles = () => require('./toolkit-governance-security.cjs').DEPENDABOT_NAMES;
 const ownerFiles = () => require('./toolkit-governance-owner-files.cjs');
+const turnoff = () => require('./toolkit-governance-turnoff.cjs');
 const READBACK_TRIES = 4, READBACK_WAIT_MS = 500;
 function key(value) { return crypto.createHash('sha256').update(String(value)).digest('hex').slice(0, 32); }
 // A yes is published only by the governance question bank, whose script makes every piece itself.
@@ -261,7 +262,9 @@ class GovernanceProposals {
   }
   settle(cwd, state) {
     const identity = this.#identity(cwd);
-    if (!state?.merged?.fresh || !['M1', 'M2'].includes(state.rule) || !this.#read(identity.repository_id)) return;
+    // A no completes once the default branch reads off: no programme file (R7, or L1 with this clone's
+    // own no), or an older disabled one (M2).
+    if (!state?.merged?.fresh || !['M1', 'M2', 'R7', 'L1'].includes(state.rule) || !this.#read(identity.repository_id)) return;
     const answer = state.rule === 'M1' ? 'yes' : 'no';
     this.#update(identity.repository_id, value => {
       const completed = value.requests.filter(item => item.answer === answer && Date.parse(state.merged.fetched_at) >= Date.parse(item.at));
@@ -279,6 +282,15 @@ class GovernanceProposals {
     const proposal = request.answer === 'no' ? { schema: BINDING_V2, repository, governance: 'disabled' } : withoutRetiredKeys(bindingV2(binding));
     if (!proposal || governance.bindingProblems(proposal, identity).length || (request.answer === 'yes' && proposal.governance === 'disabled')) fail('PROPOSAL_ADOPTION_INCOMPLETE');
     return { identity, request, repository, binding: proposal, text: `${JSON.stringify(proposal, null, 2)}\n` };
+  }
+  // Before a turn-off changes anything on GitHub: the reads publish starts with, so an unread GitHub, a
+  // read-only account or an open turn-on pull request stops it before Toolkit's rulesets are removed.
+  preflightOff(cwd) {
+    if (!this.#transport) fail('PROPOSAL_TRANSPORT_UNAVAILABLE');
+    const checked = this.refresh(cwd);
+    if (!checked.ok) fail('PROPOSAL_DISCOVERY_UNAVAILABLE');
+    if (checked.canWrite === false) fail('PROPOSAL_WRITE_REQUIRED');
+    if (checked.proposals.some(item => item.answer !== 'no') || checked.proposals.length > 1) fail('PROPOSAL_CONFLICT');
   }
   // `bank` is true only for the governance question bank's own answer, and `rendered` is the folder
   // outside the checkout its turn-on rendered the missing CI files into (null: none).
@@ -307,8 +319,9 @@ class GovernanceProposals {
         files[cache.BINDING_PATH] = prepared.text;
       }
     }
+    // A no is the one turn-off pull request, which deletes the programme file (publishOff).
     const proposal = refresh ? this.#transport.update(prepared.repository, matches[0].number, prepared.binding, files)
-      : matches[0] || this.#transport.publish(prepared.repository, prepared.binding, files);
+      : matches[0] || (yes ? this.#transport.publish(prepared.repository, prepared.binding, files) : this.#transport.publishOff(prepared.repository));
     let readback = this.#transport.read(prepared.repository, proposal.number);
     // Right after its branch moves, GitHub can still show the pull request's earlier head for a moment,
     // so an update is read again briefly before it counts as unverified.
@@ -326,7 +339,7 @@ class GovernanceProposals {
     const left = new Set(proposal.left || []), there = new Set([...left, ...(proposal.onBase || [])]);
     const notes = [...new Set([...(cloud.notes || []), ...(proposal.notes || [])])];
     const entryFile = id => require('./toolkit-cloud-workflows.cjs').DEFAULT_CLOUD_WORKFLOWS.find(entry => entry.id === id)?.file;
-    return { proposal: readback, text: proposalText([readback]), files: files ? Object.keys(files).filter(name => !left.has(name)) : null, reused: Boolean(matches[0]), updated: proposal.updated === true, ...(bank && yes && files ? { requiredChecks: prepared.binding.required_checks } : {}), ...(cloud.warning ? { warning: cloud.warning } : {}), ...(notes.length ? { notes } : {}), ...(cloud.added ? { added: cloud.added.filter(id => !there.has(entryFile(id))) } : {}) };
+    return { proposal: readback, text: proposalText([readback]), files: files ? Object.keys(files).filter(name => !left.has(name)) : null, ...(yes ? {} : { kept: proposal.kept || [] }), reused: Boolean(matches[0]), updated: proposal.updated === true, ...(bank && yes && files ? { requiredChecks: prepared.binding.required_checks } : {}), ...(cloud.warning ? { warning: cloud.warning } : {}), ...(notes.length ? { notes } : {}), ...(cloud.added ? { added: cloud.added.filter(id => !there.has(entryFile(id))) } : {}) };
   }
 }
 
@@ -456,7 +469,8 @@ class GitHubProposalTransport {
     if (pr.base?.ref !== repo.default_branch) fail('PROPOSAL_BASE_INVALID');
     const commit = this.#api(`repos/${repository}/git/commits/${pr.head.sha}`);
     const entry = this.#bindingEntry(repository, commit.tree?.sha);
-    if (!entry) fail('PROPOSAL_BINDING_INVALID');
+    // A turn-off deletes the programme file with every Toolkit file it found unchanged (publishOff).
+    if (!entry) return this.#readOff(repository, pr);
     const file = this.#api(`repos/${repository}/contents/${cache.BINDING_PATH}?ref=${pr.head.sha}`);
     if (file.type !== 'file' || file.sha !== entry.sha || file.encoding !== 'base64' || typeof file.content !== 'string' || !Number.isSafeInteger(file.size) || file.size > 65536) fail('PROPOSAL_BINDING_INVALID');
     const binding = JSON.parse(Buffer.from(file.content, 'base64').toString('utf8'));
@@ -480,6 +494,56 @@ class GitHubProposalTransport {
       }
     }
     return { repository, number: pr.number, head: pr.head.sha, url: pr.html_url, answer: binding.governance === 'disabled' ? 'no' : 'yes', state: pr.state };
+  }
+  // A turn-off pull request (publishOff): only deletions, the programme file among them, each a file a
+  // turn-off may delete or a Toolkit cloud workflow copy marked where the pull request started.
+  #readOff(repository, pr) {
+    const files = this.#api(`repos/${repository}/pulls/${pr.number}/files?per_page=100`);
+    const allowed = new Set(turnoff().candidateFiles());
+    const valid = Array.isArray(files) && files.length < 100 && pr.changed_files === files.length && files.every(file => file.status === 'removed')
+      && files.some(file => file.filename === cache.BINDING_PATH);
+    if (!valid) fail('PROPOSAL_SCOPE_INVALID');
+    const others = files.map(file => file.filename).filter(name => !allowed.has(name));
+    if (others.length) {
+      const marked = SHA.test(pr.base?.sha || '') ? this.#cloudCopies(repository, pr.base.sha) : [];
+      if (others.some(name => !marked.includes(name))) fail('PROPOSAL_SCOPE_INVALID');
+    }
+    return { repository, number: pr.number, head: pr.head.sha, url: pr.html_url, answer: 'no', state: pr.state };
+  }
+  // The one turn-off pull request: it deletes the programme file, every other file a turn-off may delete
+  // that is still Toolkit's own text on the default branch (toolkit-governance-turnoff.cjs offFiles), and
+  // the Toolkit's marked cloud workflow copies. A file that differs from Toolkit's copy stays, and is
+  // named in the pull request and in the result. Built through the API, so nothing is written locally;
+  // an unchanged branch from an earlier run is reused, and one someone changed is never overwritten.
+  publishOff(repository) {
+    this.#auth();
+    const repo = this.#api(`repos/${repository}`), branch = repo.default_branch;
+    if (!cache.parseSymref(`ref: refs/heads/${branch}\tHEAD`)) fail('PROPOSAL_BASE_INVALID');
+    const base = this.#api(`repos/${repository}/git/ref/heads/${branch}`);
+    if (!SHA.test(base.object?.sha)) fail('PROPOSAL_BASE_INVALID');
+    const textOf = name => { const text = this.#held(repository, name, base.object.sha); return text === ownerFiles().UNREADABLE ? turnoff().UNREADABLE : text; };
+    const { remove, kept } = turnoff().offFiles(textOf);
+    if (!remove.includes(cache.BINDING_PATH)) fail('PROPOSAL_BINDING_INVALID');
+    const removals = [...new Set([...remove, ...this.#cloudCopies(repository, base.object.sha)])];
+    const head = `toolkit/governance-off-${key(JSON.stringify(removals) + base.object.sha)}`;
+    const previous = this.#optional(`repos/${repository}/git/ref/heads/${head}`);
+    let headSha;
+    if (previous) {
+      if (!SHA.test(previous.object?.sha)) fail('PROPOSAL_BRANCH_CHANGED');
+      const diff = this.#api(`repos/${repository}/compare/${base.object.sha}...${previous.object.sha}`);
+      if (diff.total_commits !== 1 || diff.merge_base_commit?.sha !== base.object.sha || !Array.isArray(diff.files) || diff.files.length !== removals.length
+        || diff.files.some(file => file.status !== 'removed' || !removals.includes(file.filename))) fail('PROPOSAL_BRANCH_CHANGED');
+      headSha = previous.object.sha;
+    } else {
+      const commit = this.#api(`repos/${repository}/git/commits/${base.object.sha}`);
+      const tree = this.#api(`repos/${repository}/git/trees`, { base_tree: commit.tree.sha, tree: removals.map(name => ({ path: name, mode: '100644', type: 'blob', sha: null })) });
+      const result = this.#api(`repos/${repository}/git/commits`, { message: 'Turn repository governance off', tree: tree.sha, parents: [base.object.sha] });
+      headSha = result.sha;
+      if (!SHA.test(headSha || '')) fail('PROPOSAL_COMMIT_INVALID');
+      this.#api(`repos/${repository}/git/refs`, { ref: `refs/heads/${head}`, sha: headSha });
+    }
+    const pr = this.#api(`repos/${repository}/pulls`, { title: 'Turn repository governance off', head, base: branch, body: offBody(removals, kept) });
+    return { number: pr.number, head: headSha, kept };
   }
   list(repository) {
     const prs = this.#api(`repos/${repository}/pulls?state=open&per_page=100`, undefined, null, `map({number, marked: ((.body // "") | contains("${MARKER}"))})`);
@@ -571,21 +635,18 @@ class GitHubProposalTransport {
     const pr = this.#api(`repos/${repository}/pulls`, { title, head, base: branch, body: `This ${words} in \`${cache.BINDING_PATH}\`${retired ? `, and deletes ${retired}` : ''}. Nothing else changes.\n\n${why}\n\nIt applies only after the owner merges it. After the merge, \`refresh governance\` reads it back on each computer.` });
     return { number: pr.number, url: pr.html_url, head: result.commit.sha };
   }
-  publish(repository, binding, wanted = { [cache.BINDING_PATH]: `${JSON.stringify(binding, null, 2)}\n` }) {
-    if (binding.governance !== 'disabled' && missingFiles(wanted).length) fail('PROPOSAL_ADOPTION_INCOMPLETE');
+  // The one turn-on pull request; a turn-off is publishOff.
+  publish(repository, binding, wanted) {
+    if (binding.governance === 'disabled' || missingFiles(wanted).length) fail('PROPOSAL_ADOPTION_INCOMPLETE');
     this.#auth();
     const repo = this.#api(`repos/${repository}`), branch = repo.default_branch;
     if (!cache.parseSymref(`ref: refs/heads/${branch}\tHEAD`)) fail('PROPOSAL_BASE_INVALID');
     const base = this.#api(`repos/${repository}/git/ref/heads/${branch}`);
     if (!SHA.test(base.object?.sha)) fail('PROPOSAL_BASE_INVALID');
-    const text = `${JSON.stringify(binding, null, 2)}\n`;
-    const { files, ...judged } = binding.governance === 'disabled' ? { files: wanted } : new (ownerFiles().OwnerFiles)(wanted, { held: name => this.#held(repository, name, base.object.sha) }).judge();
-    // Turning governance off also removes the Toolkit's cloud sweep copies that the default branch
-    // holds. Only a file carrying the Toolkit's rendered-copy marker is removed; anything else stays.
-    const removals = binding.governance === 'disabled' ? this.#cloudCopies(repository, base.object.sha) : [];
-    const head = `toolkit/governance-${binding.governance === 'disabled' ? 'off' : 'on'}-${key(JSON.stringify(files) + JSON.stringify(removals) + base.object.sha)}`;
+    const { files, ...judged } = new (ownerFiles().OwnerFiles)(wanted, { held: name => this.#held(repository, name, base.object.sha) }).judge();
+    // The empty list keeps the branch name an earlier copy gave the same files, so a rerun finds it.
+    const head = `toolkit/governance-on-${key(JSON.stringify(files) + JSON.stringify([]) + base.object.sha)}`;
     const commit = this.#api(`repos/${repository}/git/commits/${base.object.sha}`);
-    const existing = this.#bindingEntry(repository, commit.tree.sha);
     const previous = this.#optional(`repos/${repository}/git/ref/heads/${head}`);
     if (previous && !SHA.test(previous.object?.sha)) fail('PROPOSAL_BRANCH_CHANGED');
     let headSha = previous?.object.sha || base.object.sha;
@@ -593,31 +654,21 @@ class GitHubProposalTransport {
     if (headSha !== base.object.sha) {
       // Recover only our exact prepared commit. A branch someone changed is never overwritten.
       const diff = this.#api(`repos/${repository}/compare/${base.object.sha}...${headSha}`);
-      // The branch must hold exactly this proposal: its files, and every removal it lists, done.
+      // The branch must hold exactly this proposal's files.
       if (diff.total_commits !== 1 || diff.merge_base_commit?.sha !== base.object.sha || !diff.files?.length
-        || diff.files.some(file => !Object.hasOwn(files, file.filename) && !(removals.includes(file.filename) && file.status === 'removed'))
-        || removals.some(name => !diff.files.some(file => file.filename === name && file.status === 'removed'))) fail('PROPOSAL_BRANCH_CHANGED');
+        || diff.files.some(file => !Object.hasOwn(files, file.filename))) fail('PROPOSAL_BRANCH_CHANGED');
       for (const [name, content] of Object.entries(files)) {
         const file = this.#api(`repos/${repository}/contents/${name}?ref=${headSha}`);
         if (file.type !== 'file' || file.encoding !== 'base64' || typeof file.content !== 'string' || Buffer.from(file.content, 'base64').toString('utf8') !== content) fail('PROPOSAL_BRANCH_CHANGED');
       }
     } else {
-      if (binding.governance === 'disabled' && !removals.length) {
-        const result = this.#api(`repos/${repository}/contents/${cache.BINDING_PATH}`, { message: 'Set repository governance off', content: Buffer.from(text).toString('base64'), branch: head, ...(existing ? { sha: existing.sha } : {}) }, 'PUT');
-        headSha = result.commit?.sha;
-      } else {
-        const tree = this.#api(`repos/${repository}/git/trees`, { base_tree: commit.tree.sha, tree: [
-          ...Object.entries(files).map(([name, content]) => ({ path: name, mode: '100644', type: 'blob', content })),
-          ...removals.map(name => ({ path: name, mode: '100644', type: 'blob', sha: null })),
-        ] });
-        const result = this.#api(`repos/${repository}/git/commits`, { message: binding.governance === 'disabled' ? 'Set repository governance off' : 'Prepare repository governance and checks', tree: tree.sha, parents: [base.object.sha] });
-        headSha = result.sha;
-        if (!SHA.test(headSha)) fail('PROPOSAL_COMMIT_INVALID');
-        this.#api(`repos/${repository}/git/refs/heads/${head}`, { sha: headSha, force: false }, 'PATCH');
-      }
+      const tree = this.#api(`repos/${repository}/git/trees`, { base_tree: commit.tree.sha, tree: Object.entries(files).map(([name, content]) => ({ path: name, mode: '100644', type: 'blob', content })) });
+      const result = this.#api(`repos/${repository}/git/commits`, { message: 'Prepare repository governance and checks', tree: tree.sha, parents: [base.object.sha] });
+      headSha = result.sha;
       if (!SHA.test(headSha)) fail('PROPOSAL_COMMIT_INVALID');
+      this.#api(`repos/${repository}/git/refs/heads/${head}`, { sha: headSha, force: false }, 'PATCH');
     }
-    const pr = this.#api(`repos/${repository}/pulls`, { title: `Set repository governance ${binding.governance === 'disabled' ? 'off' : 'on'}`, head, base: branch, body: proposalBody(binding, files, removals, [], judged.notes) });
+    const pr = this.#api(`repos/${repository}/pulls`, { title: 'Set repository governance on', head, base: branch, body: proposalBody(binding, files, [], [], judged.notes) });
     return { number: pr.number, head: headSha, ...judged };
   }
   // A re-run while the turn-on pull request is still open: the owner's new answer goes onto that same
@@ -669,6 +720,11 @@ class GitHubProposalTransport {
 // copy that the new answer no longer renders, and a default cloud workflow's own files stay when this
 // run could not make the copies.
 const TURN_ON_NAMES = [name => /^\.github\/workflows\/[A-Za-z0-9][A-Za-z0-9._-]*\.ya?ml$/.test(name), name => cloudFiles().includes(name)];
+
+// The turn-off pull request's text: what it deletes, what it keeps, and that the owner merges it.
+function offBody(removals, kept) {
+  return `${MARKER}\n\nThis turns Toolkit governance off for this repository on every computer: it deletes the programme file and each Toolkit file below that is still Toolkit's own copy. Toolkit's rulesets were removed before it was opened, so it can merge. The evidence store, the parent issue and its tasks, and GitHub's security settings stay. It does not change credentials or deployment.\n\nDeleted files:\n${removals.map(name => `- ${name}`).join('\n')}\n\n${kept.length ? `Kept (each differs from Toolkit's own copy):\n${kept.map(name => `- ${name}`).join('\n')}\n\n` : ''}Merge it once its checks pass; the owner's merge permission is still required.`;
+}
 
 function proposalBody(binding, files, removals, dropped = [], notes = []) {
   return `${MARKER}\n\nThe programme file on the default branch decides governance on every computer. This proposal sets it to ${binding.governance === 'disabled' ? 'disabled' : 'enabled, with its CI checks; the installed Toolkit gives sessions the governed rules'}. Global coding rules still apply. It does not change credentials or deployment.${switchNote(binding)}\n\nPrepared files:\n${Object.keys(files).map(name => `- ${name}`).join('\n')}\n\n${removals.length ? `Removed files (the Toolkit's cloud workflow copies):\n${removals.map(name => `- ${name}`).join('\n')}\n\n` : ''}${dropped.length ? `No longer in this pull request (the latest answers do not make them):\n${dropped.map(name => `- ${name}`).join('\n')}\n\n` : ''}${notes.length ? `Already on GitHub:\n${notes.map(note => `- ${note}`).join('\n')}\n\n` : ''}Please merge this decision now after checking its effects and required checks. Owner merge permission is still required.`;

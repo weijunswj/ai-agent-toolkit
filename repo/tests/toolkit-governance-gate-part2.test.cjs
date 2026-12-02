@@ -54,12 +54,12 @@ test('adding a GitHub origin brings the question once on both hosts, and a "no" 
     assert.equal(first.context.includes('AskUserQuestion'), false, `${host}: the same text question, never a forced card (INT-TK421-1389)`);
     assert.equal(replyTicket(first), undefined, 'a pre-question no gets no ticket');
     assert.equal(stateOf(f.ctx, f.target).state, 'UNDECIDED', 'a pre-question no cannot answer');
-    assert.doesNotMatch(gate.sessionLine(f.target, { registryOptions: f.ctx.options, sessionId: 'owner', now: f.now }), /is pending/);
+    assert.doesNotMatch(gate.sessionLine(f.target, { registryOptions: f.ctx.options, sessionId: 'owner', now: f.now }), /is pending|DISABLED for this repository/);
     // The next "no" is the reply: it goes to the agent with a ticket, and the hook records nothing itself.
     const second = say('no');
     assert.equal(second.action, 'pass');
     assert.ok(replyTicket(second));
-    assert.doesNotMatch(gate.sessionLine(f.target, { registryOptions: f.ctx.options, sessionId: 'owner', now: f.now }), /is pending/);
+    assert.doesNotMatch(gate.sessionLine(f.target, { registryOptions: f.ctx.options, sessionId: 'owner', now: f.now }), /is pending|DISABLED for this repository/);
     assert.deepEqual(say('no'), { action: 'pass' }, 'later messages are ordinary work');
   }
 });
@@ -78,7 +78,7 @@ test('adding a GitHub origin brings the question once on both hosts, and a "no" 
         if (answer === 'confirm') {
           const confirmation = f.prompts().answerTicket(ticket, 'confirm-no');
           assert.equal(confirmation.ok, true, confirmation.text);
-          assert.match(confirmation.text, /prepare a pull request to turn GitHub governance off/);
+          assert.match(confirmation.text, /keep GitHub governance off in this copy of the repository, with nothing added to it/);
           f.tick(1);
           const bound = boundOf(f.say(projects.wake('yes', { now: f.now })).context);
           assert.ok(bound);
@@ -86,7 +86,8 @@ test('adding a GitHub origin brings the question once on both hosts, and a "no" 
           assert.equal(f.prompts().answerTicket(bound.ticket, 'no').ok, true);
         } else assert.equal(f.prompts().answerTicket(ticket, 'no').ok, true);
       }
-      assert.equal(stateOf(f.ctx, f.target).state, 'UNDECIDED', answer);
+      // A recorded no is kept in this clone (rule L1); a reply the agent has not recorded decides nothing.
+      assert.equal(stateOf(f.ctx, f.target).state, answer === 'ur rec' || answer === 'confirm' ? 'DISABLED' : 'UNDECIDED', answer);
     }
   });
 
@@ -119,7 +120,7 @@ test('adding a GitHub origin brings the question once on both hosts, and a "no" 
       assert.equal(result.action, 'pass', prompt);
       assert.equal(replyTicket(result), undefined, prompt);
       assert.equal(boundOf(result.context), null, prompt);
-      assert.doesNotMatch(gate.sessionLine(each.target, { registryOptions: each.ctx.options, sessionId: 'owner', now: each.now }), /is pending/, prompt);
+      assert.doesNotMatch(gate.sessionLine(each.target, { registryOptions: each.ctx.options, sessionId: 'owner', now: each.now }), /is pending|DISABLED for this repository/, prompt);
     }
     // Automation is let through, gets no ticket and cannot send the full answer.
     const launchers = [...gate.LAUNCHER_MARKERS.map(name => ({ [name]: 'fixture' })), { [gate.HOST_SESSION_VARIABLE]: 'another-run' }];
@@ -144,7 +145,7 @@ test('adding a GitHub origin brings the question once on both hosts, and a "no" 
     assert.match(shared.context, /repeated, too old, from before this question/);
     // Change only the body: replay identity still refuses the full answer.
     assert.equal(f.say(reply.replace('ur rec', PHRASE), 'another').action, 'block');
-    assert.doesNotMatch(gate.sessionLine(f.target, { registryOptions: f.ctx.options, sessionId: 'another', now: f.now }), /is pending/);
+    assert.doesNotMatch(gate.sessionLine(f.target, { registryOptions: f.ctx.options, sessionId: 'another', now: f.now }), /is pending|DISABLED for this repository/);
     f.tick(25 * 60 * 60 * 1000);
     f.start('third'); f.ask('third');
     assert.equal(replyTicket(f.say(reply, 'third')), undefined, 'old message cannot rearm after receipt expiry');
@@ -178,13 +179,13 @@ test('adding a GitHub origin brings the question once on both hosts, and a "no" 
       assert.equal(reply.action, 'pass');
       assert.match(reply.context, failure === 'damaged' ? /reply state could not be read/ : /delivery-receipt store is full/);
       assert.equal(replyTicket(reply), undefined);
-      assert.doesNotMatch(line(f), /is pending/);
+      assert.doesNotMatch(line(f), /is pending|DISABLED for this repository/);
       assert.equal(f.say(projects.wake('toolkit governance enable', { now: f.now })).action, 'block', 'a wrapped full answer still needs working receipts');
-      assert.doesNotMatch(line(f), /is pending/);
+      assert.doesNotMatch(line(f), /is pending|DISABLED for this repository/);
       const typed = f.say('toolkit governance enable');
       assert.equal(typed.action, 'pass', 'the typed full answer does not use receipts');
       assert.match(typed.context, /answered yes[\s\S]*guided setup/);
-      assert.doesNotMatch(line(f), /is pending/, 'a yes opens the bank and records nothing');
+      assert.doesNotMatch(line(f), /is pending|DISABLED for this repository/, 'a yes opens the bank and records nothing');
       assert.equal(stateOf(f.ctx, f.target).state, 'UNDECIDED');
       assert.equal(fs.readFileSync(file, 'utf8'), stored, 'spent receipts are preserved');
     }
@@ -200,9 +201,9 @@ test('with damaged receipts the typed full answer still records, and a bare "no"
     const result = f.say(answer);
     assert.equal(result.action, 'pass');
     assert.equal(replyTicket(result), undefined);
-    if (answer === PHRASE) assert.match(line(f), /no is pending/);
-    else { assert.match(result.context, /reply state could not be read/); assert.doesNotMatch(line(f), /is pending/); }
-    assert.equal(stateOf(f.ctx, f.target).state, 'UNDECIDED');
+    if (answer === PHRASE) assert.match(line(f), /kept in this copy of the repository only|DISABLED for this repository/);
+    else { assert.match(result.context, /reply state could not be read/); assert.doesNotMatch(line(f), /is pending|DISABLED for this repository/); }
+    assert.equal(stateOf(f.ctx, f.target).state, answer === PHRASE ? 'DISABLED' : 'UNDECIDED');
     assert.equal(fs.readFileSync(file, 'utf8'), '{broken', 'no receipt reset');
   }
 });
@@ -228,7 +229,7 @@ test('Projects full answers in an asked run still reject deliveries from before 
   assert.equal(fs.existsSync(f.ctx.heldPath), false, 'nothing is ever kept');
   const stale = f.say(projects.wake('toolkit governance enable', { at: earlier }));
   assert.equal(stale.action, 'block');
-  assert.doesNotMatch(line(f), /is pending/);
+  assert.doesNotMatch(line(f), /is pending|DISABLED for this repository/);
   const current = f.say(projects.wake('toolkit governance enable', { now: f.now }));
   assert.equal(current.action, 'pass');
   assert.match(current.context, /answered yes[\s\S]*guided setup/);
