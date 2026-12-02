@@ -288,7 +288,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Evidence, progress and finish](controller/evidence-and-finish.md)",
-      "rule_sha": "964b1013ee25",
+      "rule_sha": "ae9bcb7b8838",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -751,7 +751,7 @@
     {
       "file": "repo/controller/evidence-and-finish.md",
       "rule": "**Merge trains:**",
-      "rule_sha": "79fd6a043189",
+      "rule_sha": "5fc1b0b4d9b7",
       "covers": "The merge-train script refuses a train that holds anything but member merges at their reviewed heads, clean main catch-up merges and one reproducible bump, and its land check refuses a moved main, a moved member head, a RISKY member with no owner OK, or a member whose live UAT line is missing, invalid or stricter than the manifest's. Its eject command takes a boarded member off a pushed train with recorded reverts only, which verify accepts exactly, and land refuses while an ejected pull request still points into the train. Verify, catchup and eject also refuse a train whose tree differs from a fresh build of its members on main, so no train merged onto the main land checked undoes merged work; governance's up-to-date check (P6) makes GitHub refuse a merge onto any other main. Find follows the landing rule from one shared function (landing-route.cjs): main free and one ready writes nothing (merge it alone), two or more ready make one train, main's checks running start or join a train, a lone landing still in CI writes nothing so no train is built on the old main, and a train whose body records a failed boarding takes no joiners, so the next ready ones stack behind it. Stacking is the script's default: find writes onto while a train pull request is closed to joiners, and build on main refuses beside an open train unless --separate gives a reason; a ready land lists the closing stories, sessions and worktrees owed after the merge. Choosing which PRs ride together, posting those stories and running the merge stay instruction-only.",
       "enforced_by": [
         {

@@ -505,6 +505,9 @@ function checkedOut(cwd, branch) {
 
 // This computer's record of failed boardings, which find reads (toolkit-merge-train-finder.cjs).
 const failures = options => new finder.BoardingFailures(options.registryOptions || {});
+// The line every other computer reads (landing-route.cjs failedBoarding): posted as a comment on the
+// train pull request at once, since its body is not edited while its CI runs.
+const ejectedComment = (pr, head, reason) => `Ejected: #${pr} at ${String(head || '').slice(0, 12) || 'unknown'} (${String(reason || 'no reason recorded').replace(/[\r\n]+/g, ' ').slice(0, 200)}); this train takes no more joiners.`;
 
 function join(cwd, manifest, options) {
   if (!options.add) throw new TrainError('--add is required: the manifest find wrote for the pull requests that join');
@@ -559,7 +562,7 @@ function join(cwd, manifest, options) {
     // (from body) carries it for every other reader.
     const conflicts = dropped.filter(entry => entry.reason === JOIN_CONFLICT);
     const unsaved = conflicts.filter(entry => !failures(options).record(manifest.repository, branch, entry.pr, JOIN_CONFLICT)).map(entry => `#${entry.pr}`);
-    const closedStep = conflicts.length ? [`train ${branch} takes no more joiners: ${unsaved.length ? `this computer could not record that for find (${unsaved.join(', ')}), so ` : ''}update the train pull request body from body now (it lists the dropped joiner under Ejected); the next ready pull requests start the next train behind it`] : [];
+    const closedStep = conflicts.length ? [`train ${branch} takes no more joiners: ${unsaved.length ? `this computer could not record that for find (${unsaved.join(', ')}), so ` : ''}post ${conflicts.map(entry => `"${ejectedComment(entry.pr, entry.head, JOIN_CONFLICT)}"`).join(' and ')} as a comment on the train pull request now, so find and attention on every computer see it (a comment does not restart its CI), and update its body from body once no CI runs (it lists the dropped joiner under Ejected); the next ready pull requests start the next train behind it`] : [];
     if (!joined.length) {
       const dropRows = dropped.map(({ pr, head: sha, reason }) => ({ pr, head: sha, reason }));
       const known = new Set((manifest.ejected || []).map(row => `${row.pr}:${row.head}`));
@@ -724,11 +727,13 @@ function eject(cwd, manifest, options) {
     fs.writeFileSync(options.out || options.manifest, `${JSON.stringify(out, null, 2)}\n`);
     // An ejected member is a failed boarding: the train takes no more joiners, recorded at once for find.
     const recorded = failures(options).record(manifest.repository, branch, member.pr, reason);
+    const comment = ejectedComment(member.pr, member.head, reason);
     return {
       ok: true,
       pr: member.pr,
-      closed: recorded ? `train ${branch} takes no more joiners from now on (recorded for find on this computer; the train body says so once updated after CI)`
-        : `train ${branch} takes no more joiners, but this computer could not record that for find: until the train body is updated, run find with --next-train`,
+      closed: `${recorded ? `train ${branch} takes no more joiners from now on (recorded for find on this computer)`
+        : `train ${branch} takes no more joiners, but this computer could not record that for find: run find with --next-train until the comment below is posted`}; post "${comment}" as a comment on the train pull request now, so find and attention on every computer see it (a comment does not restart its CI); the train body says so once updated after CI`,
+      comment,
       head,
       main,
       reverts: made,

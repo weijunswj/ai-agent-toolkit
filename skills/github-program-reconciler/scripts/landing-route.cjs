@@ -20,8 +20,9 @@
 //     (JOIN) while it waits behind another train, or, at the front, while main's required checks run.
 //     It is closed to joiners once they finish, once a boarding failed (a member ejected after red CI,
 //     or a joiner or member dropped for a conflict: the train body's `Ejected:` lines and `### Ejected`
-//     conflict rows), or with `nextTrain`: the ready ones then start the next train behind it
-//     (STACK_ONTO). A full train boards none and the rest start the next train (`later`).
+//     conflict rows, or an `Ejected:` line in a writer's comment on the train pull request, posted at
+//     once because its body is not edited while its CI runs), or with `nextTrain`: the ready ones then
+//     start the next train behind it (STACK_ONTO). A full train boards none and the rest start the next train (`later`).
 //   - With an open train, a lone landing in flight is not looked at: the train rules hold (a rare case).
 //
 //   landingRoute({ branch, mainRunning, lone, trains, ready, maxMembers, nextTrain })
@@ -40,6 +41,8 @@
 //     board     the ready pull requests the route takes now; later: the ones left for the next train
 //     wait_for  the lone landing waited for (WAIT_FOR only), else null
 
+const { WRITERS } = require('./g2-verdict.cjs');
+
 const ROUTES = Object.freeze(['NONE', 'LAND_ALONE', 'TRAIN_NEW', 'JOIN', 'STACK_ONTO', 'WAIT_FOR']);
 
 // The train new members stack onto: the newest open train no other open train is stacked on, and the
@@ -54,10 +57,15 @@ function stackTip(trains) {
 // Whether a train pull request's body records a failed boarding: an `Ejected:` line (a member that
 // boarded and left again, after red CI or a failed delta review) or a row of its `### Ejected` table
 // whose reason is a conflict with the train (build's or join's). A row for a member already on main
-// is not a failure.
-function failedBoarding(body) {
+// is not a failure. `comments` are the train pull request's comments (REST `author_association` or
+// GraphQL `authorAssociation`): an `Ejected:` line in one from an account that can write here counts
+// too, since eject and join have it posted there at once while the body waits for the train's CI.
+function failedBoarding(body, comments = []) {
+  const ejected = line => /^Ejected: #\d+ /.test(line.trim());
+  const writer = comment => WRITERS.includes(comment && (comment.author_association || comment.authorAssociation));
+  if ((Array.isArray(comments) ? comments : []).some(comment => writer(comment) && String(comment.body || '').split(/\r?\n/).some(ejected))) return true;
   const lines = String(body || '').split(/\r?\n/).map(line => line.trim());
-  if (lines.some(line => /^Ejected: #\d+ /.test(line))) return true;
+  if (lines.some(ejected)) return true;
   const start = lines.findIndex(line => /^#{2,3} Ejected$/.test(line));
   if (start < 0) return false;
   for (const line of lines.slice(start + 1)) {
