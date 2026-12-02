@@ -20,7 +20,6 @@ const DOES = Object.freeze({
   governance: 'Records, decisions and evidence for this repository, the same on every computer',
   store: 'Keeps programme records, plans and reviews apart from the code',
   parent: 'Tracks every task as a sub-issue, drawn by the sweep',
-  controller: 'Keeps the parent issue and programme state',
   'controller-tasks': "Fixes Toolkit found in this repository's CI, for your controller",
   'task-auto-merge': 'Reviewed, green task pull requests land on their own, in merge trains',
   checks: 'Every pull request passes these before it lands',
@@ -166,16 +165,13 @@ function presenceRow(entries, files, { defaultBranch = null } = {}) {
 // finish's record (toolkit-governance-finish.cjs), else the background check's drift, else not
 // checked, saying why (`unread`).
 function finishRows(finish, drift, unread = 'GitHub was not read') {
-  const on = finish?.on || [], unavailable = finish?.unavailable || [], held = finish?.held || [];
-  const isRule = name => /protection|ruleset/.test(name);
-  const isSecurity = name => /security/.test(name);
-  const rulesOn = on.filter(isRule), rulesOff = unavailable.filter(isRule), rulesHeld = held.filter(isRule);
-  const securityOn = on.filter(isSecurity), securityHeld = held.filter(isSecurity);
+  // The same split step 5 says (toolkit-governance-journey.cjs protectionFacts), so the two never disagree.
+  const { rulesOn, rulesOff, rulesHeld, securityOn, securityHeld, free: allOff } = require('./toolkit-governance-journey.cjs').protectionFacts(finish);
   const rulesDrift = (drift || []).filter(id => /^(?:RULESET|PROTECTION)_/.test(id));
   const securityDrift = (drift || []).filter(id => /^SECURITY_/.test(id));
   let protection, security, free = false;
   if (finish && (rulesOn.length || rulesOff.length || rulesHeld.length)) {
-    free = rulesOff.length > 0 && !rulesOn.length && !rulesHeld.length;
+    free = allOff;
     protection = free ? 'Not available on GitHub Free (private)'
       : [rulesOn.length ? `On: ${listed(rulesOn)}` : '', rulesOff.length ? `Not available on GitHub Free: ${listed(rulesOff)}` : '', rulesHeld.length ? `Waiting for you: ${listed(rulesHeld)}` : ''].filter(Boolean).join('. ');
   } else protection = rulesDrift.length ? `Drift found (${rulesDrift.length}); refresh governance offers the fix once it can read GitHub` : `Not checked here yet: ${unread}`;
@@ -431,7 +427,8 @@ const tableLines = rows => ['| Part | What it does | Status | Where |', '|---|--
 // The table setup shows once at its end, after step 7 drew the parent: every part, then how to change one.
 function renderFinalTable(facts) {
   const { rows } = summaryRows(facts);
-  return [`**Governance is set up for ${facts.repository}.**`, '', ...tableLines(rows.map(([part, does, status, where]) => [part, does, status, String(where).endsWith(LISTED_BELOW) ? String(where).slice(0, -LISTED_BELOW.length) : where])), '',
+  return [`**Governance is set up for ${facts.repository}.**`, '', ...tableLines(rows.map(([part, does, status, where]) => [part, does, status, String(where).endsWith(LISTED_BELOW) ? String(where).slice(0, -LISTED_BELOW.length) : where])),
+    ...controllerLines(facts.controller), '',
     'To change something later, say: turn off governance, task auto-merge on or off, or change store.'];
 }
 
@@ -472,7 +469,6 @@ function summaryRows(facts) {
     rows.push(['Parent issue', DOES.parent, 'Disabled', `${listedParents}: no programme state yet`]);
     steps.push({ part: 'Parent issue', text: `${listedParents} has no programme state yet, so the sweep cannot draw it. Say toolkit governance to finish setup, which writes it.` });
   } else rows.push(['Parent issue', DOES.parent, parents.length ? 'Enabled' : 'Disabled', parents.length ? listedParents : 'None yet']);
-  rows.push(['Controller', DOES.controller, ...controllerCell(facts.controller)]);
   const task = facts.task || {};
   const auto = task.auto_merge === 'after-gates';
   rows.push(['Task auto-merge with merge train', DOES['task-auto-merge'], auto ? 'Enabled' : 'Disabled', `Programme file, task_prs${auto && task.merge_train !== 'on' ? '; merge trains off' : ''}`]);
@@ -561,16 +557,16 @@ function summaryRows(facts) {
   return { rows, steps, details, waiting };
 }
 
-// The Controller row from the parent document (programme.cjs ownerParentHolder): undefined where it is
-// not read here, null with no parent state yet (a takeover would find nothing to take), else { holder }:
-// the holder's name once one holds the parent, else no controller. 'toolkit-setup' is the reserved setup
-// holder (programme-state.cjs SETUP_HOLDER), which counts as no controller.
-function controllerCell(parent) {
-  if (parent === undefined) return ['Disabled', 'Not read here yet'];
-  if (parent === null) return ['Disabled', 'Say toolkit governance to finish setup first'];
-  const holder = parent?.holder;
-  if (realHolder(holder)) return ['Enabled', holder];
-  return ['Disabled', 'Type controller takeover in a new chat'];
+// The controller is not a part of the setup, so it has no table row: under the table, one Next line
+// while the parent has programme state and no controller holds it (the failure it prevents: a final
+// table that read Controller Disabled, as if setup had left a part off, owner test 30 Nov 2026).
+// `parent` is the parent document (programme.cjs ownerParentHolder): undefined where it is not read here,
+// null with no parent state yet (setup is not finished, and the Parent issue step says so), else
+// { holder }. 'toolkit-setup' is the reserved setup holder (programme-state.cjs SETUP_HOLDER), which
+// counts as no controller.
+const NEXT_CONTROLLER = 'Next: type controller takeover in a new chat.';
+function controllerLines(parent) {
+  return parent && typeof parent === 'object' && !realHolder(parent.holder) ? ['', NEXT_CONTROLLER] : [];
 }
 const realHolder = holder => typeof holder === 'string' && holder !== '' && holder !== 'toolkit-setup';
 
@@ -637,6 +633,7 @@ function renderSummary(facts, { held = false } = {}) {
     ...steps.flatMap(step => [`**${step.part}:** ${step.text}`, '', ...(step.command ? [...fenced(step.command), ''] : [])]),
     ...(steps.some(step => step.command) ? [`Say done when you have run ${steps.filter(step => step.command).length === 1 ? 'it' : 'them'}.`, ''] : []),
     ...tableLines(rows),
+    ...controllerLines(facts.controller),
     '',
     ...details.flatMap(([part, items]) => [`**${part}:**`, ...items.map(item => `- ${item}`), '']),
     ...(facts.stale ? [`GitHub could not be read just now (${facts.stale}), so the programme file values are the ones this computer last read.`, ''] : []),

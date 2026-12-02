@@ -60,7 +60,7 @@ const GUARDS = Object.freeze({
   readOnly: 'Read-only: it lists or prints and changes nothing.',
   cleanup: 'The script checks every path itself: inside a scratch root after links are resolved, a clean and fully pushed worktree, and the evidence store read back first. Anything else is reported, never deleted.',
   comment: 'The owner approved comment lines. Nothing checks the target or the words: the footer hook and the footer sweep check only the footer, so the repository rules on what to post still bind the agent.',
-  bank: "Exact `setup` shows the guided governance setup (its summary where governance is on) and notes it for this session; it reads GitHub and writes nothing there. `setup --answers` writes only with the owner's live one-use reply ticket for this session, repository and what was shown, which the tool gate and the script both check and the script spends; without it nothing is written. With it, it makes only what the owner's answer asks for: at most one governance pull request for the owner to merge, plus, on a turn-on, the parent issue and private evidence store that pull request needs.",
+  bank: "Exact `setup` shows the guided governance setup (its summary where governance is on) and notes it for this session; it reads GitHub and writes nothing there. `setup --wait` runs that same exact `setup` once a minute, for at most 15 minutes, while a step reads Running, then prints the result. `setup --answers` writes only with the owner's live one-use reply ticket for this session, repository and what was shown, which the tool gate and the script both check and the script spends; without it nothing is written. With it, it makes only what the owner's answer asks for: at most one governance pull request for the owner to merge, plus, on a turn-on, the parent issue and private evidence store that pull request needs.",
   store: 'The store command checks every step itself: the merged binding\'s store, a checkout whose fetch and push addresses are that store and whose own config holds no push, rewrite or program setting, a private writable store on its default branch, a secret scan of exactly what it commits, a plain push of the bound branch only, no file deletions, and a branch delete only when the branch is already merged.',
 });
 
@@ -102,7 +102,7 @@ const ROWS = Object.freeze([
   // The governance question bank, so the owner clicks Allow once, not on every run. Exact forms:
   // `refresh`, `--json` and every other governance subcommand still prompt. Codex would allow any
   // flag after `setup`, so it prompts there.
-  scriptRow('governance-bank', GOVERNANCE, 'setup', GUARDS.bank, { forms: ['', ' --answers *'], codex: false }),
+  scriptRow('governance-bank', GOVERNANCE, 'setup', GUARDS.bank, { forms: ['', ' --wait', ' --answers *'], codex: false }),
   Object.freeze({ id: 'gh-pr-comment', scope: 'repo', kind: 'command', command: 'gh pr comment', guard: GUARDS.comment, codex: false }),
   Object.freeze({ id: 'gh-issue-comment', scope: 'repo', kind: 'command', command: 'gh issue comment', guard: GUARDS.comment, codex: false }),
 ]);

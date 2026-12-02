@@ -342,7 +342,7 @@ function merged(t, { requiredChecks = [] } = {}) {
   finishing.markPending(registryOptions, id, { proposal: 4 });
   return { repo, registryOptions, id, commit };
 }
-async function setupRun(ctx, readers) {
+async function setupRun(ctx, readers, argv = ['setup']) {
   const { ToolkitGovernanceCli } = require(path.join(scripts, 'toolkit-governance.cjs'));
   let out = '';
   const cli = new ToolkitGovernanceCli({
@@ -353,7 +353,7 @@ async function setupRun(ctx, readers) {
     protectionReader: () => ({ ok: false, reason: 'gh-unavailable' }), securityReader: () => ({ ok: false, reason: 'gh-unavailable' }),
     ...readers,
   });
-  const code = await cli.main(['setup']);
+  const code = await cli.main(argv);
   return { code, out };
 }
 const freeSecurity = ctx => () => ({ ok: true, binding: { status: 'ok', text: fs.readFileSync(path.join(ctx.repo, '.github', 'toolkit-programme.json'), 'utf8') }, visibility: 'private', allow_auto_merge: false, delete_branch_on_merge: 'enabled', alerts: 'enabled', security_updates: 'enabled',
@@ -366,10 +366,13 @@ test('after the merge, setup reads step 4 back once and runs step 5 itself; GitH
   assert.equal(first.code, 0, first.out);
   assert.match(first.out, new RegExp(`^\\*\\*Step 4 of 7: Setup pull request\\*\\*\\nDone: merged at ${ctx.commit.slice(0, 7)}\\. Governance is on\\.$`, 'm'));
   assert.match(first.out, /^\*\*Step 5 of 7: Protection and security\*\*$/m);
-  assert.match(first.out, /^Done: on and read back\. GitHub Free cannot enforce protection on a private repository, so Toolkit's local guards stand in\.$/m);
+  assert.match(first.out, /^Done: security settings on and read back\. Branch protection and rulesets are off: GitHub Free cannot enforce them on a private repository, so Toolkit's local guards stand in\.$/m);
+  assert.doesNotMatch(first.out, /Done: on and read back/, 'never "on" beside a Disabled protection row');
   assertStep(first.out, 5);
-  // Step 5 done, setup carries on: step 6 reads back up to date, and step 7 checks the App.
-  assert.deepEqual(headings(first.out), [4, 5, 7]);
+  // Step 5 done, setup carries on: step 6 reads back up to date and says so on its own line, and step 7
+  // checks the App. The steps never jump from 5 to 7 (owner test 30 Nov 2026).
+  assert.deepEqual(headings(first.out), [4, 5, 6, 7]);
+  assert.match(first.out, /^\*\*Step 6 of 7: Toolkit permissions\*\*\nDone: already up to date for Claude Code on this computer\.$/m);
   assert.equal(kept(ctx).protection, 'done');
   // Shown as step 5 here, so the next session start does not say it again as a paragraph.
   assert.deepEqual(finishing.sessionLines(governance.governanceState(ctx.repo, ctx.registryOptions), ctx.registryOptions, { startFinish: () => assert.fail('no second finish') }), []);
@@ -457,7 +460,7 @@ test('step 7 shows the one App command, says not done yet until the App reads ba
   const readers = { permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), parentHolder: () => (seeds.length ? { holder: 'toolkit-setup' } : null),
     parentSeed: (root, catalogue) => { seeds.push(catalogue); return { ok: true }; }, sweepStarter: slug => { starts.push(slug); return true; }, sweepRunReader: () => null, parentPageReader: () => body };
   const noApp = await setupRun(ctx, { ...readers, appReader: appAnswer(false) });
-  assert.deepEqual(headings(noApp.out), [7]);
+  assert.deepEqual(headings(noApp.out), [6, 7], "step 6 is said as setup passes it");
   assert.match(noApp.out, /^Run this in PowerShell, press Enter, click Create and Install on GitHub, then say done:$/m);
   assert.match(noApp.out, /^```powershell\n[^\n]*toolkit-governance-app-setup\.cjs[^\n]*\n```$/m);
   const notYet = await setupRun(ctx, { ...readers, appReader: appAnswer(false) });
@@ -468,7 +471,9 @@ test('step 7 shows the one App command, says not done yet until the App reads ba
   // J23b: the task a held setting waits for goes first, as P0.
   assert.deepEqual(seeds, [{ outcomes: [{ issue: 41, class: 'COMMITTED', order: 1, priority: 'P0' }, { issue: 42, class: 'COMMITTED', order: 2 }] }]);
   assert.deepEqual(starts, ['example-owner/example-repo']);
-  assert.match(drawing.out, /^Running: the first sweep is drawing parent issue #3\. Say toolkit governance again in a few minutes\.$/m);
+  assert.match(drawing.out, /^Running: the first sweep is drawing parent issue #3\. Toolkit waits for it, up to 15 minutes, and carries on\.$/m);
+  assert.match(drawing.out, /^Agents: [^\n]*setup --wait once, in the background/m, 'the agent starts the one wait');
+  assert.doesNotMatch(drawing.out.split(/^Agents:/m)[0], /Say toolkit governance again/, 'the owner is never asked to type it again');
   body = DRAWN;
   const drawn = await setupRun(ctx, { ...readers, appReader: appAnswer(true) });
   assert.equal(drawn.code, 0, drawn.out);
@@ -476,7 +481,8 @@ test('step 7 shows the one App command, says not done yet until the App reads ba
   assert.match(drawn.out, /^Done: the App is set up and the first sweep drew parent issue #3\.$/m);
   assert.match(drawn.out, /^\*\*Governance is set up for example-owner\/example-repo\.\*\*$/m);
   assert.equal((drawn.out.match(/^\| Part \| What it does \| Status \| Where \|$/gm) || []).length, 1, 'one table');
-  assert.match(drawn.out, /^\| Controller \| Keeps the parent issue and programme state \| Disabled \| Type controller takeover in a new chat \|$/m, 'setup names no controller');
+  assert.doesNotMatch(drawn.out, /^\| Controller \|/m, 'the controller is not a part of the setup');
+  assert.match(drawn.out, /^\| Governance App \|[^\n]*\|\n\nNext: type controller takeover in a new chat\.$/m, 'setup names no controller: the next step is under the table');
   assert.deepEqual(journey.ownerTextProblems(drawn.out), []);
   assert.deepEqual(kept(ctx), {}, 'drawn: the setup answers are forgotten');
   const after = await setupRun(ctx, { ...readers, appReader: appAnswer(true) });
@@ -490,7 +496,8 @@ test('a parent a controller already holds is left as it is: nothing written or s
     parentSeed: (root, catalogue) => { seeds.push(catalogue); return { ok: true }; }, sweepStarter: slug => { starts.push(slug); return true }, sweepRunReader: () => null, parentPageReader: () => DRAWN });
   assert.equal(drawn.code, 0, drawn.out);
   assert.deepEqual([seeds, starts], [[], []]);
-  assert.match(drawn.out, /^\| Controller \| Keeps the parent issue and programme state \| Enabled \| desk-controller-2 \|$/m);
+  assert.doesNotMatch(drawn.out, /^\| Controller \|/m);
+  assert.doesNotMatch(drawn.out, /Next: type controller takeover/, 'a controller holds it: no next step');
 });
 
 test('step 7 stops when the parent state cannot be written or GitHub cannot be read, and never draws on a guess', async t => {
@@ -571,7 +578,7 @@ test('a repository governed before setup wrote the parent state gets it from set
     parentSeed: (root, catalogue) => { seeds.push(catalogue); return { ok: true }; }, sweepStarter: slug => { starts.push(slug); return true; }, sweepRunReader: () => null, parentPageReader: () => body };
   const first = await setupRun(ctx, readers);
   assert.equal(first.code, 0, first.out);
-  assert.deepEqual(headings(first.out), [7], 'its finish is done, so setup goes on at step 7');
+  assert.deepEqual(headings(first.out), [6, 7], 'its finish is done, so setup goes on at step 6, then 7');
   assert.deepEqual([seeds, starts], [[{ outcomes: [] }], ['example-owner/example-repo']]);
   const parts = require(path.join(scripts, 'toolkit-governance-parts.cjs'));
   assert.deepEqual(parts.saved(ctx.registryOptions, ctx.id).parent, { state: 'present' }, 'the readiness parent part reads present once written');
@@ -588,4 +595,107 @@ test('a repository governed before setup wrote the parent state gets it from set
   new journey.JourneyRecords({ registryOptions: pending.registryOptions }).forget(pending.id);
   const fromFive = await setupRun(pending, { ...readers, parentHolder: () => null });
   assert.ok(headings(fromFive.out).includes(5), fromFive.out);
+});
+
+
+// ---- owner test 30 Nov 2026 and INT-TK421-1482 ------------------------------------------------------
+
+test('step 6 is said once as setup passes it, even when it has nothing to do; later runs start at step 7', async t => {
+  const ctx = pastStep5(t);
+  const readers = { permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), appReader: appAnswer(false) };
+  const first = await setupRun(ctx, readers);
+  assert.deepEqual(headings(first.out), [6, 7]);
+  assert.match(first.out, /^\*\*Step 6 of 7: Toolkit permissions\*\*\nDone: already up to date for Claude Code on this computer\.$/m);
+  assertStep(first.out.split(/^\*\*Step 7/m)[0], 6);
+  const again = await setupRun(ctx, readers);
+  assert.deepEqual(headings(again.out), [7], 'step 7 was shown: step 6 is not said again');
+});
+
+test('step 5 and the final table read the same facts: "off" in step 5 exactly where the table says Disabled for GitHub Free', () => {
+  const summary = require(path.join(scripts, 'toolkit-governance-summary.cjs'));
+  const SECURITY = 'the free dependency and security settings';
+  const cases = [
+    ['GitHub Free, private', { result: 'done', on: [SECURITY], unavailable: ['default-branch protection', 'the "toolkit-no-force-push" ruleset'], held: [] },
+      /^Done: security settings on and read back\. Branch protection and rulesets are off: GitHub Free cannot enforce them on a private repository, so Toolkit's local guards stand in\.$/, 'Disabled'],
+    ['all on', { result: 'done', on: [SECURITY, 'default-branch protection', 'the "toolkit-no-force-push" ruleset'], unavailable: [], held: [] }, /^Done: on and read back\.$/, 'Enabled'],
+    ['rulesets only off', { result: 'done', on: [SECURITY, 'default-branch protection'], unavailable: ['the "toolkit-no-force-push" ruleset'], held: [] },
+      /^Done: on and read back, except the "toolkit-no-force-push" ruleset, which GitHub Free cannot enforce on a private repository\.$/, 'Disabled'],
+  ];
+  for (const [name, outcome, line, status] of cases) {
+    const step = journey.protectionLines(outcome);
+    assert.equal(step.done, true, name);
+    assert.match(step.lines[2], line, name);
+    const row = summary.summaryRows({ repository: 'example-owner/example-repo', finish: outcome, parents: [3], task: {} }).rows.find(([part]) => part === 'Branch protection and rulesets');
+    assert.equal(row[2], status, name);
+    assert.equal(/are off: GitHub Free/.test(step.lines[2]), summary.finishRows(outcome).free, name);
+  }
+});
+
+test('a step that reads Running says Toolkit waits by itself, and its Agents line names the one wait', () => {
+  const step = journey.protectionLines({ result: 'not-ready' });
+  assert.deepEqual([step.done, step.running], [false, true]);
+  assert.equal(step.lines[2], 'Running: the setup pull request is merged, but this computer has not read it back yet. Toolkit waits for it, up to 15 minutes, and carries on.');
+  assert.deepEqual(journey.sweepLines(3), ['Running: the first sweep is drawing parent issue #3. Toolkit waits for it, up to 15 minutes, and carries on.']);
+  const { agentsWait } = require(path.join(scripts, 'toolkit-governance-bank.cjs'));
+  assert.match(agentsWait(), /^Agents: this line is for you alone\. .*setup --wait once, in the background where your app has one, .*up to 15 minutes.*Never start a second wait for the same step/);
+  assert.deepEqual(journey.ownerTextProblems([...step.lines, '', agentsWait()].join('\n')), []);
+});
+
+// A clock for setup --wait: sleeping moves it on, and each sleep is counted.
+function waitClock(start = Date.now()) {
+  const clock = { at: start, sleeps: [] };
+  clock.now = () => clock.at;
+  clock.sleep = async ms => { clock.sleeps.push(ms); clock.at += ms; };
+  return clock;
+}
+
+test('setup --wait waits on a running sweep by itself, prints nothing meanwhile, then shows the drawn result once', async t => {
+  const ctx = pastStep5(t);
+  const clock = waitClock();
+  let reads = 0;
+  const run = { status: 'in_progress', conclusion: '', url: 'https://github.com/example-owner/example-repo/actions/runs/9', created_at: new Date().toISOString() };
+  const readers = { permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), appReader: appAnswer(true), parentHolder: () => ({ holder: 'toolkit-setup' }),
+    parentSeed: () => ({ ok: true }), sweepStarter: () => true, sweepRunReader: () => run,
+    // The start read it once and each pass reads it once: drawn on the wait's third pass.
+    parentPageReader: () => (++reads > 3 ? DRAWN : 'Programme parent.'), waitClock: clock };
+  const started = await setupRun(ctx, readers);
+  assert.match(started.out, /^Running: the first sweep is drawing parent issue #3\./m);
+  const waited = await setupRun(ctx, readers, ['setup', '--wait']);
+  assert.equal(waited.code, 0, waited.out);
+  assert.equal(clock.sleeps.length, 2, 'one look a minute while it ran');
+  assert.ok(clock.sleeps.every(ms => ms === 60000));
+  assert.doesNotMatch(waited.out, /^Running:/m, 'nothing from the passes that were still running');
+  assert.match(waited.out, /^Done: the App is set up and the first sweep drew parent issue #3\.$/m);
+  assert.equal((waited.out.match(/^\| Part \| What it does \| Status \| Where \|$/gm) || []).length, 1, 'one table');
+  assert.deepEqual(journey.ownerTextProblems(waited.out), []);
+});
+
+test('setup --wait ends at its limit with the stop line and the run link, never a second wait', async t => {
+  const ctx = pastStep5(t);
+  const clock = waitClock();
+  const run = { status: 'in_progress', conclusion: '', url: 'https://github.com/example-owner/example-repo/actions/runs/9', created_at: new Date().toISOString() };
+  const readers = { permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), appReader: appAnswer(true), parentHolder: () => ({ holder: 'toolkit-setup' }),
+    parentSeed: () => ({ ok: true }), sweepStarter: () => true, sweepRunReader: () => run, parentPageReader: () => 'Programme parent.', waitClock: clock };
+  await setupRun(ctx, readers);
+  const waited = await setupRun(ctx, readers, ['setup', '--wait']);
+  assert.equal(waited.code, 2, waited.out);
+  assert.equal(clock.sleeps.reduce((sum, ms) => sum + ms, 0), journey.SWEEP_WAIT_MINUTES * 60000, 'it waits the limit and no longer');
+  assert.match(waited.out, /^\*\*Step 7 of 7: Governance App\*\*\nStopped: the first sweep was still drawing parent issue #3 after 15 minutes \(https:\/\/github\.com\/example-owner\/example-repo\/actions\/runs\/9\)\. Fix: open that run, then say toolkit governance once it ends\.$/m);
+  assert.doesNotMatch(waited.out, /setup --wait/, 'the stop line names no further wait');
+  assert.deepEqual(journey.ownerTextProblems(waited.out), []);
+});
+
+test('setup --wait on a step that is not running shows it at once; --wait takes no other argument', async t => {
+  const ctx = pastStep5(t);
+  const clock = waitClock();
+  const readers = { permissionsChecker: () => ({ checked: true, host: 'claude', missing: 3, stale: 0, update: 'node fixture-apply.cjs --apply' }), appReader: appAnswer(false), waitClock: clock };
+  const shown = await setupRun(ctx, readers, ['setup', '--wait']);
+  assert.equal(shown.code, 0, shown.out);
+  assert.deepEqual(headings(shown.out), [6]);
+  assert.deepEqual(clock.sleeps, []);
+  for (const argv of [['setup', '--wait', '--json'], ['refresh', '--wait'], ['setup', '--wait', 'now']]) {
+    const refused = await setupRun(ctx, readers, argv);
+    assert.equal(refused.code, 2, argv.join(' '));
+    assert.match(refused.out, /^Usage: /, argv.join(' '));
+  }
 });
