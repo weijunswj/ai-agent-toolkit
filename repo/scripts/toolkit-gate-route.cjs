@@ -118,9 +118,17 @@ function parseBrief(text) {
   if (typeof text !== 'string') return out;
   const spawn = /<relay\b[^>]*\breason="spawn"[^>]*>[\s\S]*?<note>([\s\S]*?)<\/note>/.exec(text);
   if (!spawn) return { ...out, ...briefFields(text.split(/\r?\n/)) };
-  // A Projects spawn relay is read from its note, and the host's <session-context> block never counts.
-  // A brief that declares a gate itself (a Gate line naming one, with a Route line) outside a relay it
-  // only quotes is read as written, without the quoted relay.
+  // A genuine Projects spawn relay: nothing but the host's closed <session-context> blocks comes before
+  // it. Then only the coordinator's note decides, read from <note> to the last </note>, with any relay it
+  // quotes removed, so no Gate or Route line quoted in the note, after the relay or in the session context
+  // can change the gate.
+  if (!text.slice(0, spawn.index).replace(/<session-context>[\s\S]*?<\/session-context>/g, '').trim()) {
+    const open = text.indexOf('<note>', spawn.index) + '<note>'.length;
+    const note = text.slice(open, text.lastIndexOf('</note>')).replace(/<relay\b[^>]*>[\s\S]*?<\/relay>/g, '');
+    return { ...out, ...briefFields(note.split(/\r?\n/)), relay: true };
+  }
+  // Otherwise the message is a brief that quotes a relay: a brief that declares a gate itself (a Gate line
+  // naming one, with a Route line) is read as written, without the quoted relay; else the relay's note.
   const after = text.slice(spawn.index + spawn[0].length).replace(/^[\s\S]*?<\/relay>/, '');
   const own = briefFields(`${text.slice(0, spawn.index)}\n${after}`.replace(/<session-context>[\s\S]*?<\/session-context>/g, '').split(/\r?\n/));
   if (typeof own.gate === 'string' && own.gate !== 'none' && own.route !== null) return { ...out, ...own };
