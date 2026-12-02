@@ -116,7 +116,7 @@ test('a governed repository shows its steps left, Toolkit permissions first with
   assert.equal(lines[1], 'Waiting for you: Programme file, Toolkit permissions, Governance App and Toolkit instruction copies.', 'one short line says what waits');
   // The third step: that older programme file is offered its update, asked as the last question.
   assert.ok(lines.includes(`**Programme file:** It is behind this Toolkit: one pull request sets min_toolkit to ${RUNNING}, so governance waits while a setup part is missing. The default branch's required checks could not be read, so only Toolkit's own are added. Answer question 1 below.`));
-  assert.equal(lines.at(lines.findIndex(line => line.startsWith('Agents:')) - 2), '   - **B. No:** Nothing is written, and Toolkit asks again next time.', 'the question is the last thing before the Agents line');
+  assert.equal(lines.at(lines.findIndex(line => line.startsWith('Agents:')) - 2), '   - **B. No:** nothing is written, and Toolkit asks again next time.', 'the question is the last thing before the Agents line');
   const permissions = lines.findIndex(line => line.startsWith('**Toolkit permissions (Claude Code, this computer):**'));
   const app = lines.findIndex(line => line.startsWith('**Governance App:**'));
   assert.ok(permissions > 0 && app > permissions, 'Toolkit permissions first, then the Governance App');
@@ -179,12 +179,12 @@ test('an older programme file gets one update pull request on the owner\'s yes: 
     publishProgrammeUpdate: (...args) => { published.push(args); return { number: 31, url: `https://github.com/${SLUG}/pull/31`, head: 'b'.repeat(40) }; },
     publishSwitch: (...args) => { writes.push(args); throw new Error('not this one'); },
   } };
-  const words = `sets min_toolkit to ${RUNNING} (now 3.137.0), so governance waits while a setup part is missing, and adds ${RULESET_CHECK} and plain-text to the required checks`;
+  const words = `sets min_toolkit to ${RUNNING} (now 3.137.0), so governance waits while a setup part is missing, and adds "${RULESET_CHECK}" and "plain-text" to the required checks`;
   const shown = await run(ctx, ['setup']);
   assert.equal(shown.code, 0, shown.err);
   assert.equal(shown.out.split('\n')[0], '**Governance: on, not ready: 1 step left.**');
   assert.ok(shown.out.split('\n').includes(`**Programme file:** It is behind this Toolkit: one pull request ${words}. Answer question 1 below.`));
-  assert.match(shown.out, /^\*\*1\. Question: Bring the programme file up to date\?\*\*\n {3}- \*\*A\. Yes \(my pick\):\*\* One pull request [^\n]+ Nothing else changes, and it applies only after you merge it\.\n {3}- \*\*B\. No:\*\* Nothing is written, and Toolkit asks again next time\.$/m);
+  assert.match(shown.out, /^1\. \*\*Question: Bring the programme file up to date\?\*\*\n {3}- \*\*A\. Yes \(recommended\):\*\* one pull request [^\n]+ Nothing else changes, and it applies only after you merge it\.\n {3}- \*\*B\. No:\*\* nothing is written, and Toolkit asks again next time\.$/m);
   agentsLast(shown.out);
   assert.deepEqual(published, [], 'nothing is written before the owner\'s yes');
   const no = await reply(ctx, '1B');
@@ -500,7 +500,7 @@ test('an already-governed repository with squash and rebase allowed beside an ac
   assert.doesNotMatch(shown.out, /\*\*Security settings:\*\*/, 'nothing to list for a part that is all on');
   assert.equal(shown.out.split('\n')[0], '**Governance: on, not ready: 1 step left.**');
   assert.ok(shown.out.split('\n').includes('**GitHub settings:** They have drifted from what governance needs, as the table shows. One yes fixes them the way a turn-on sets them up. Answer question 1 below.'));
-  assert.match(shown.out, /^\*\*1\. Question: Fix the drifted GitHub settings\?\*\*\n {3}- \*\*A\. Yes \(my pick\):\*\* Toolkit adds the "Toolkit: protected default branch" ruleset on the default branch \(pull requests only, the programme file's required checks pinned to GitHub Actions, branches up to date before merging, merge commits only, nobody can bypass it\), then reads each one back\. Nothing else changes\.\n {3}- \*\*B\. No:\*\* Nothing is written, and Toolkit asks again next time\.$/m);
+  assert.match(shown.out, /^1\. \*\*Question: Fix the drifted GitHub settings\?\*\*\n {3}- \*\*A\. Yes \(recommended\):\*\* Toolkit adds the "Toolkit: protected default branch" ruleset on the default branch \(pull requests only, the programme file's required checks pinned to GitHub Actions, branches up to date before merging, merge commits only, nobody can bypass it\), then reads each one back\. Nothing else changes\.\n {3}- \*\*B\. No:\*\* nothing is written, and Toolkit asks again next time\.$/m);
   agentsLast(shown.out);
   assert.deepEqual(github.writes, [], 'nothing is written before the owner\'s yes');
   const no = await reply(ctx, '1B');
@@ -557,7 +557,7 @@ test('security drift Toolkit turns on is offered with protection drift in one ye
   const shown = await run(ctx, ['setup']);
   assert.equal(rowOf(shown.out, 'Security settings'), '| Security settings | Flags and updates vulnerable dependencies | Disabled | Drift: 1 item, listed below |');
   assert.ok(shown.out.includes('\n**Security settings:**\n- Drift: Dependabot alerts is off\n'), shown.out);
-  assert.match(shown.out, /^ {3}- \*\*A\. Yes \(my pick\):\*\* Toolkit adds the "Toolkit: protected default branch" ruleset [^\n]+ and turns on Dependabot alerts, then reads each one back\. Nothing else changes\.$/m);
+  assert.match(shown.out, /^ {3}- \*\*A\. Yes \(recommended\):\*\* Toolkit adds the "Toolkit: protected default branch" ruleset [^\n]+ and turns on Dependabot alerts, then reads each one back\. Nothing else changes\.$/m);
   // Both questions open: a bare answer is refused, a numbered one picks its question.
   assert.deepEqual(summary.parseChange('2A', { update: true, fix: true }), { fix: 'yes' });
   assert.deepEqual(summary.parseChange('1 b', { update: true, fix: true }), { update: 'no' });
@@ -578,8 +578,8 @@ test('with no required checks in the programme file, the merge-method drift stil
   assert.equal(shown.code, 0, shown.err);
   assert.equal(rowOf(shown.out, 'Branch protection and rulesets'), '| Branch protection and rulesets | Pull requests only, required checks and no force pushes on the default branch | Disabled | Drift: 1 item; Waiting for you: 1 item, listed below |');
   assert.ok(shown.out.includes('\n**Branch protection and rulesets:**\n- Drift: no ruleset blocks force pushes\n- Waiting for you: default-branch protection: main allows merge, squash, rebase (repository settings); only merge commits are allowed. Toolkit\'s ruleset fixes this once the programme file lists required checks (the programme file update adds them); then refresh governance offers it\n'), shown.out);
-  assert.match(shown.out, /^\*\*1\. Question: Bring the programme file up to date\?\*\*$/m);
-  assert.match(shown.out, /^\*\*2\. Question: Fix the drifted GitHub settings\?\*\*\n {3}- \*\*A\. Yes \(my pick\):\*\* Toolkit adds the "Toolkit: no force pushes" ruleset \(every branch, no bypass\), then reads each one back\. Nothing else changes\.$/m);
+  assert.match(shown.out, /^1\. \*\*Question: Bring the programme file up to date\?\*\*$/m);
+  assert.match(shown.out, /^2\. \*\*Question: Fix the drifted GitHub settings\?\*\*\n {3}- \*\*A\. Yes \(recommended\):\*\* Toolkit adds the "Toolkit: no force pushes" ruleset \(every branch, no bypass\), then reads each one back\. Nothing else changes\.$/m);
   assert.ok(shown.out.split('\n').includes('**GitHub settings:** They have drifted from what governance needs, as the table shows. One yes fixes them the way a turn-on sets them up. Answer question 2 below.'));
   assert.deepEqual(github.writes, []);
 });
@@ -670,12 +670,12 @@ test('while Toolkit\'s refresh pull request adds a check of its own, the program
   const landed = fixture(t, { quiet: true, minToolkit: '3.137.0', requiredChecks: [], commitFiles: { '.github/workflows/plain-text.yml': PLAIN_TEXT, '.github/workflows/personal-data-guard.yml': PERSONAL_DATA } });
   landed.cli = { ...pending.cli, switchTransport: { ...pending.cli.switchTransport, openRefresh: () => null } };
   const offered = await run(landed, ['setup']);
-  assert.match(offered.out, /^\*\*1\. Question: Bring the programme file up to date\?\*\*$/m);
-  assert.ok(offered.out.includes(`adds ${RULESET_CHECK}, personal-data and plain-text to the required checks`), offered.out);
+  assert.match(offered.out, /^1\. \*\*Question: Bring the programme file up to date\?\*\*$/m);
+  assert.ok(offered.out.includes(`adds "${RULESET_CHECK}", "personal-data" and "plain-text" to the required checks`), offered.out);
   // A refresh that adds only a check the update already lists holds nothing.
   const same = fixture(t, { quiet: true, minToolkit: '3.137.0', requiredChecks: [], commitFiles: { '.github/workflows/plain-text.yml': PLAIN_TEXT } });
   same.cli = { ...pending.cli, switchTransport: { ...pending.cli.switchTransport, openRefresh: () => ({ number: 40, url: refreshUrl, checks: ['plain-text'] }) } };
-  assert.match((await run(same, ['setup'])).out, /^\*\*1\. Question: Bring the programme file up to date\?\*\*$/m);
+  assert.match((await run(same, ['setup'])).out, /^1\. \*\*Question: Bring the programme file up to date\?\*\*$/m);
 });
 
 // Owner decision INT-TK421-1398, the SQAG shape: the repository's own ruleset allows merge, squash and
@@ -724,7 +724,7 @@ test('a repository\'s own ruleset that allows squash and rebase gets its exact c
   assert.equal(shown.code, 0, shown.err);
   assert.equal(shown.out.split('\n')[0], '**Governance: on, not ready: 1 step left.**', 'one offer');
   // Toolkit's ruleset is written only where the own change leaves it needed (G2 of PR 1580 round 2, L8).
-  assert.ok(shown.out.includes(`   - **A. Yes (my pick):** Toolkit ${OWN_WORDS} and adds the "Toolkit: protected default branch" ruleset on the default branch where still needed after the change to the repository's own ruleset (`), shown.out);
+  assert.ok(shown.out.includes(`   - **A. Yes (recommended):** Toolkit ${OWN_WORDS} and adds the "Toolkit: protected default branch" ruleset on the default branch where still needed after the change to the repository's own ruleset (`), shown.out);
   assert.deepEqual(github.writes, [], 'nothing before the yes');
   const no = await reply(ctx, '1B');
   assert.equal(no.code, 0, no.err);
@@ -749,7 +749,7 @@ test('a repository\'s own ruleset that allows squash and rebase gets its exact c
 test('where Toolkit\'s ruleset is not offered, the yes to the own ruleset change never lists what it changes as by hand', async t => {
   const { ctx, own, github } = ownRulesetGitHub(t, { requiredChecks: ['ghost-check', 'plain-text', 'validate'] });
   const shown = await run(ctx, ['setup']);
-  assert.ok(shown.out.includes(`   - **A. Yes (my pick):** Toolkit ${OWN_WORDS} and ${summary.FILES_TASKS}, then reads each one back. Nothing else changes.`), shown.out);
+  assert.ok(shown.out.includes(`   - **A. Yes (recommended):** Toolkit ${OWN_WORDS} and ${summary.FILES_TASKS}, then reads each one back. Nothing else changes.`), shown.out);
   const listed = shown.out.slice(shown.out.indexOf('**Branch protection and rulesets:**'));
   assert.match(listed, /^- Drift: main allows merge, squash, rebase \(rulesets\); only merge commits are allowed$/m, 'what the yes fixes is drift, not by hand');
   // Why Toolkit's ruleset waits is a note, not a step counted as the owner's (G2 of PR 1582 round 2, L2).
@@ -910,7 +910,7 @@ test('a Dependabot file gap goes to the controller and is filed as its task, and
   const gap = '.github/dependabot.yml has no "npm" entry for /';
   assert.ok(shown.out.includes(`\n- Your controller fixes this in a pull request: ${gap}. Filed as #42 under #1.\n`), shown.out);
   assert.doesNotMatch(shown.out, /change by hand: \.github\/dependabot\.yml/);
-  const question = shown.out.split('\n').find(line => line.startsWith('   - **A. Yes (my pick):** Toolkit '));
+  const question = shown.out.split('\n').find(line => line.startsWith('   - **A. Yes (recommended):** Toolkit '));
   assert.ok(question && question.endsWith(` and ${summary.FILES_TASKS}, then reads each one back. Nothing else changes.`), `the question names the filing: ${question}`);
   // Shown after the summary filed it, so the question says it files only what is not filed yet (G2 of PR 1583, L2).
   assert.ok(question.includes('files each weakness listed for your controller that is not filed yet, once, as a task under the programme parent issue'), question);
@@ -925,7 +925,7 @@ test('the yes question names the filing only when there is a weakness for the co
   const ctx = governedSince(t);
   fakeGitHub(ctx);
   const shown = await run(ctx, ['setup']);
-  assert.match(shown.out, /\*\*A\. Yes \(my pick\):\*\* Toolkit adds the "Toolkit: protected default branch" ruleset/);
+  assert.match(shown.out, /\*\*A\. Yes \(recommended\):\*\* Toolkit adds the "Toolkit: protected default branch" ruleset/);
   assert.ok(!shown.out.includes(summary.FILES_TASKS), 'nothing to file, so the question does not say it files');
 });
 
@@ -1019,7 +1019,7 @@ test('with the security settings unread, the yes files no Dependabot gap the que
     return { ok: false, reason: 'gh-request-failed' };
   } }) };
   const shown = await run(ctx, ['setup']);
-  const question = shown.out.split('\n').find(line => line.startsWith('   - **A. Yes (my pick):** Toolkit '));
+  const question = shown.out.split('\n').find(line => line.startsWith('   - **A. Yes (recommended):** Toolkit '));
   assert.ok(question && !question.includes(summary.FILES_TASKS), `no filing named: ${question}`);
   const yes = await reply(ctx, '1A');
   assert.equal(yes.code, 2, 'not finished: the security settings are still to read');
@@ -1143,3 +1143,36 @@ test('the DONE WHEN backfill is offered only while no real controller holds the 
   }
   assert.equal(summary.rowConversionOffered({ ...COMPLETE, doneWhen: { pages: [], missing: [8] }, controller: null }), false, 'nothing to convert, nothing offered');
 });
+
+// G2 round 1 (PR 1690 M1): the repository's own ruleset also covers a branch pattern with GitHub's `**`
+// syntax, and its name holds ". ". Both go into the reason of "Fix the drifted GitHub settings?"; the
+// summary still shows, with the pattern as written and no bold.
+for (const [name, include, rename] of [['default branch only', ['~DEFAULT_BRANCH'], null], ['a ** branch pattern and a name with ". "', ['~DEFAULT_BRANCH', 'refs/heads/releases/**/*'], 'Release. Rules']]) {
+  test(`the drift fix question shows whatever the repository's own ruleset covers (${name})`, async t => {
+    const { ctx } = ownRulesetGitHub(t, { requiredChecks: ['plain-text', 'validate'] });
+    const read = ctx.cli.protectionReader;
+    ctx.cli.protectionReader = (...args) => {
+      const result = read(...args);
+      return { ...result, rulesets: result.rulesets.map(entry => (entry.id === 7 ? { ...entry, ...(rename ? { name: rename } : {}), branches: { include, exclude: [] } } : entry)) };
+    };
+    const shown = await run(ctx, ['setup']);
+    assert.equal(shown.code, 0, shown.err);
+    assert.match(shown.out, /^\d\. \*\*Question: Fix the drifted GitHub settings\?\*\*$/m);
+    if (rename) assert.match(shown.out, /^ {3}- \*\*A\. Yes \(recommended\):\*\* [^\n]*"Release\. Rules" \(it covers the default branch and releases\/\\\*\\\*\/\\\*\)/m);
+  });
+}
+
+// G2 delta 1 (DM1, PROBE J): the default branch requires a check whose name holds a sentence break.
+// The programme file update names it in the step and in the question's reason, quoted; the summary
+// still shows, and its text passes the two-sentence rule.
+for (const check of ['Quote Basis click budget', 'Build. Test', 'lint! then test.']) {
+  test(`the summary with a programme file update shows whatever a required check is called (${check})`, async t => {
+    const ctx = fixture(t, { quiet: true, minToolkit: '3.137.0', requiredChecks: [], commitFiles: { '.github/workflows/plain-text.yml': PLAIN_TEXT } });
+    ctx.cli = { ...QUIET, protectionReader: protectedBy(check), switchTransport: { openProgrammeUpdate: () => null, publishProgrammeUpdate: () => { throw new Error('not expected'); }, publishSwitch: () => { throw new Error('not expected'); } } };
+    const shown = await run(ctx, ['setup']);
+    assert.equal(shown.code, 0, shown.err);
+    assert.match(shown.out, /^1\. \*\*Question: Bring the programme file up to date\?\*\*$/m);
+    assert.ok(shown.out.includes(`"${check}"`), 'the check name is quoted');
+    assert.deepEqual(require(path.join(scripts, 'toolkit-owner-format.cjs')).ownerFormat.longLines(shown.out.split('\nAgents:')[0]), []);
+  });
+}

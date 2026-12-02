@@ -12,6 +12,7 @@
 
 const fenced = command => ['```powershell', command, '```'];
 const cell = text => String(text || '').replace(/\r?\n/g, ' ').replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
+const { ownerFormat } = require('./toolkit-owner-format.cjs');
 const listed = items => (items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}` : items[0] || '');
 
 // What each part does, the same in every repository.
@@ -640,18 +641,15 @@ function renderSummary(facts, { held = false } = {}) {
     ...details.flatMap(([part, items]) => [`**${part}:**`, ...items.map(item => `- ${item}`), '']),
     ...(facts.stale ? [`GitHub could not be read just now (${facts.stale}), so the programme file values are the ones this computer last read.`, ''] : []),
     'To change something later, say: turn off governance, task auto-merge on or off, or change store.',
-    ...(questionNumbers(facts).update ? [
-      '',
-      `**${questionNumbers(facts).update}. Question: Bring the programme file up to date?**`,
-      `   - **A. Yes (my pick):** One pull request ${updateWords(facts.update.offer)}. Nothing else changes, and it applies only after you merge it.`,
-      '   - **B. No:** Nothing is written, and Toolkit asks again next time.',
-    ] : []),
-    ...(questionNumbers(facts).fix ? [
-      '',
-      `**${questionNumbers(facts).fix}. Question: Fix the drifted GitHub settings?**`,
-      `   - **A. Yes (my pick):** Toolkit ${listed(facts.settings.fix.changes)}, then reads each one back. Nothing else changes.`,
-      '   - **B. No:** Nothing is written, and Toolkit asks again next time.',
-    ] : []),
+    // In the owner's question shape (toolkit-owner-format.cjs); parseChange reads the replies.
+    ...(questionNumbers(facts).update ? ['', ...ownerFormat.questionLines({ number: questionNumbers(facts).update, text: 'Bring the programme file up to date?', choices: [
+      { label: 'Yes', recommended: true, reason: `one pull request ${updateWords(facts.update.offer)}. Nothing else changes, and it applies only after you merge it.` },
+      { label: 'No', reason: 'nothing is written, and Toolkit asks again next time.' },
+    ] })] : []),
+    ...(questionNumbers(facts).fix ? ['', ...ownerFormat.questionLines({ number: questionNumbers(facts).fix, text: 'Fix the drifted GitHub settings?', choices: [
+      { label: 'Yes', recommended: true, reason: `Toolkit ${listed(facts.settings.fix.changes)}, then reads each one back. Nothing else changes.` },
+      { label: 'No', reason: 'nothing is written, and Toolkit asks again next time.' },
+    ] })] : []),
   ].join('\n');
 }
 

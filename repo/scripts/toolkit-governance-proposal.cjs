@@ -364,7 +364,8 @@ function updateWords(update) {
   const listed = items => (items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}` : items[0] || '');
   return [
     update.min_toolkit ? `sets min_toolkit to ${update.min_toolkit.to}${update.min_toolkit.from ? ` (now ${update.min_toolkit.from})` : ''}, so governance waits while a setup part is missing` : '',
-    update.added.length ? `adds ${listed(update.added)} to the required checks${update.required_checks.length > update.added.length ? ', keeping the ones already listed' : ''}` : '',
+    // Check names are read from GitHub, so each is quoted: one named "Build. Test" reads as a name, never a sentence.
+    update.added.length ? `adds ${listed(update.added.map(name => `"${name}"`))} to the required checks${update.required_checks.length > update.added.length ? ', keeping the ones already listed' : ''}` : '',
   ].filter(Boolean).join(', and ');
 }
 // The retired binding keys (programme-state.cjs) the merged text holds and the new text leaves out,
