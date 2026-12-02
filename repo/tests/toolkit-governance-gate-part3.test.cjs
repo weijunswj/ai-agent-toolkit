@@ -168,10 +168,11 @@ test('nothing is held: the first message of a run carries the question once, and
   assert.deepEqual(noticeOf(first.context).split('\n'), [
     `${QUESTION_LINE} Records and evidence would go to this repository's own private TRANSPORT-example-repo store on GitHub, found or created. Nothing waits on your answer, and Toolkit asks again next session.`,
     '',
-    '**1. Question: Turn on GitHub governance (issues, records, evidence store) for this repository?**',
-    '   - **A. Yes (my pick):** Setup goes on one step at a time: the evidence store, task auto-merge, then the setup pull request for you to merge.',
-    '   - **B. Later:** Nothing changes; Toolkit asks again next session.',
-    '   - **C. No:** Toolkit prepares a pull request that records governance off; the coding rules still apply.',
+    // Setup step 1's own choices and reasons (toolkit-governance-journey.cjs), in the owner's shape.
+    '1. **Question: Turn on GitHub governance (issues, records, evidence store) for this repository?**',
+    '   - **A. Yes (recommended):** setup goes on one step at a time: the evidence store, task auto-merge, then the setup pull request for you to merge.',
+    '   - **B. Later:** nothing is written, and Toolkit asks again next session.',
+    '   - **C. No:** governance stays off in this clone only, and nothing goes to GitHub.',
   ]);
   assert.doesNotMatch(first.context, /AskUserQuestion|\{"questions"/);
   assert.match(first.context, /1\. Do what the user asked in the message above\./);

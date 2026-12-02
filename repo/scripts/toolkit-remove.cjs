@@ -447,7 +447,15 @@ function describePlan(plan, { full = false } = {}) {
     const bare = (plan.governance || []).filter(entry => entry.state === 'on' && entry.unprotected).map(entry => entry.repository);
     if (bare.length) lines.push(bullet('Protection off', `${listOf(bare)}: Toolkit's rulesets came off for a turn-off that did not finish. Turning ${bare.length === 1 ? 'it' : 'them'} off finishes it; to keep ${bare.length === 1 ? 'it' : 'them'} on, say toolkit governance in a copy of ${bare.length === 1 ? 'it' : 'each'} first, which puts them back`));
     if (unchecked.length) lines.push(bullet('Not checked', `${listOf(unchecked)} (GitHub could not be read just now)`));
-    if (governed.length) lines.push(`Turn governance off first? A. Turn off all, B. Choose which, C. Keep all on.`);
+    // In the owner's question shape (toolkit-owner-format.cjs); chosenRepositories reads the reply. No
+    // choice is marked: whether each repository stays governed is the owner's call alone.
+    if (governed.length) {
+      lines.push('', ...require('./toolkit-owner-format.cjs').ownerFormat.questionLines({ text: 'Turn governance off first?', choices: [
+        { label: 'Turn off all', reason: `one turn-off pull request for each of the ${governed.length === 1 ? 'one repository' : `${governed.length} repositories`} above, for you to merge.` },
+        { label: 'Choose which', reason: 'name the ones to turn off (owner/name); the rest stay on.' },
+        { label: 'Keep all on', reason: 'governance stays as it is, and the repositories are left alone.' },
+      ] }));
+    }
     lines.push('');
   }
   lines.push('**Never touched**', governed.length ? NEVER_TOUCHED.replace('Your repositories,', 'Your repositories (unless you turn governance off above),') : NEVER_TOUCHED);
