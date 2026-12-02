@@ -271,6 +271,9 @@ function costVerdict(input, { environment = process.env, managedAgentsDirectory:
   const out = verdict => ({ verdict, shown, target, caller: { model: modelName(caller.model), effort: callerEffort || 'unknown effort' } });
   const ranks = { caller: familyRank(modelName(caller.model)), target: familyRank(target.model) };
   if (ranks.caller === null || ranks.target === null || target.effort === null) return out('unknown');
+  // A subagent whose transcript records no effort may be on max, and a launch that sets no effort may
+  // serve it, so that launch cannot be checked.
+  if (subagent && !callerEffort && target.effort === 'default') return out('unknown');
   // A launch that sets no effort may serve the caller's own effort even on another model, so under a
   // max-effort caller it counts as max.
   if (target.effort === 'max' || (target.effort === 'default' && callerEffort === 'max')) return out('max');
@@ -306,8 +309,10 @@ function subagentTranscript(input) {
 
 // Outside a gate run a subagent may start another under the same cost test, against its own route
 // (owner decision on #1466; no skill read, which a subagent's transcript does not show). Cannot check
-// means ask: an unreadable subagent transcript or route gets Claude Code's permission prompt, which
-// reaches the person for foreground and background subagents (sub-agents docs).
+// means ask: an unreadable subagent transcript or route gets an ask. The sub-agents docs say permission
+// prompts from foreground and background subagents surface in the main session; they do not say how a
+// hook's ask inside a subagent is shown, so the owner's test on a real session checks that it reaches
+// the person.
 function subagentCostDecision(input, options = {}) {
   const file = subagentTranscript(input);
   return costDecision(input, { ...options, tail: file ? readTail(file, TAIL_BYTES) : null, requireSkill: false, subagent: true });

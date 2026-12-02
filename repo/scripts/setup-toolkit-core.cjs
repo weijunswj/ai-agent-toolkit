@@ -2076,7 +2076,7 @@ function setupQuestionSpecs(args, current) {
       choices: [
         wizardChoice('root-only', 'Every launch passes the cost check; gate runs start only helpers cheaper than the lead.', 'The Toolkit hook checks every launch, a subagent\'s included, against the agent starting it, in every folder: a cheaper launch runs, anything else asks, and in a gate run it is refused. Claude Code\'s own subagent limit applies; a value you set yourself is kept.'),
         wizardChoice('broader-native', 'Broader native behaviour', 'Outside Toolkit repos a subagent\'s own launches are left to Claude Code; every main-session launch, and every launch in a Toolkit repo, still passes the cost check.'),
-        wizardChoice('keep', 'Keep current', `Preserve this effective behavior: ${topologyCurrent} Stale, unverifiable or retired topology state falls back safely to root-only, and the subagent depth setting is left as it is.`),
+        wizardChoice('keep', 'Keep current', `Preserve this effective behavior: ${topologyCurrent} Stale, unverifiable or retired topology state falls back safely to root-only. Toolkit's old subagent depth value is removed; a value you set yourself is kept.`),
       ],
       // Root-only and its depth setting are already in place. Setup resolves keep to root-only after the
       // answers anyway, so root-only is the one kept under the Keep current label.
@@ -3893,7 +3893,7 @@ function printFinalSummary({ args, current, managed, localClone, nativeCache, de
     console.log('## Claude Code agent topology');
     console.log(`Selected topology: ${unknown(delegation.topology)}`);
     console.log('Governed workers: launched only by the Toolkit worker launcher pinned in the stack registry, under an authorised controller');
-    console.log('Native, built-in, team, plugin, user-created, and third-party workers: blocked at the installed hook in Toolkit-governed repositories when root-only (only the Toolkit planning (G0) and build (G1) leaf helpers are admitted); outside Toolkit control when broader-native');
+    console.log('Native, built-in, team, plugin, user-created, and third-party workers: the installed hook checks every launch against the agent starting it (a cheaper launch runs, anything else asks, and in a gate run it is refused); when broader-native, a subagent\'s own launches outside Toolkit repos are left to Claude Code');
     console.log(`Profile outcome this run: ${profileOutcomeSummary(delegation)}`);
     console.log(`Toolkit's old subagent depth setting this run: ${subagentDepthOutcomeSummary(subagentDepth)}`);
     if (claudeSettings) console.log(`Claude Code settings this run: ${claudeSettingsOutcome(claudeSettings)}${claudeSettings.some((entry) => entry.changed) ? ' Start a new Claude Code session to use them.' : ''}`);

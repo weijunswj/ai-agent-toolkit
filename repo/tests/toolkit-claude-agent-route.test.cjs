@@ -332,6 +332,13 @@ test('subagentCostDecision holds a subagent\'s launch to its own route, never th
     writeSubagent('sub-3', [sidechainEntry('claude-haiku-5-5', 'xhigh'), sidechainEntry('claude-sonnet-5-5', 'medium')]);
     assert.deepEqual(decide({ agent_id: 'sub-3' }, launch('general-purpose', { model: 'haiku' })), {}, 'Haiku is cheaper than the newest entry, Sonnet');
     assert.equal(decisionOf(decide({ agent_id: 'sub-3' }, launch('general-purpose', { model: 'sonnet' }))), 'ask');
+    // G2 of PR 1709, L3: a subagent whose transcript records no effort may be on max, and a launch that
+    // sets no effort may serve that effort on a cheaper model, so it cannot be checked and asks. A launch
+    // that names its effort is still decided by the model and that effort.
+    writeSubagent('sub-4', [sidechainEntry('claude-opus-5-5', undefined)]);
+    assert.equal(reason(decide({ agent_id: 'sub-4' }, launch('general-purpose', { model: 'haiku' }))), COULD_NOT_CHECK, 'unknown subagent effort, launch sets no effort');
+    assert.deepEqual(decide({ agent_id: 'sub-4' }, launch('general-purpose', { model: 'haiku', effort: 'low' })), {}, 'unknown subagent effort, launch names its effort');
+    assert.equal(reason(decide({ agent_id: 'sub-4' }, launch('general-purpose', { model: 'haiku', effort: 'max' }))), route.MAX_REASON('general-purpose'));
   } finally { scratch.remove(); }
 });
 
