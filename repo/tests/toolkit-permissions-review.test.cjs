@@ -204,7 +204,7 @@ const NEXT = ' Next: ask for the list again. Nothing was written.';
 const STALE = Object.freeze([
   // [change, what the stop says after "Stopped: "]
   ['edit', code => new RegExp(`^Stopped: a settings file changed after the list you saw \\(preview ${code}\\): /work/automation/\\.claude/settings\\.local\\.json \\(changed 2030-01-02 03:04 UTC\\), (?:[^,]+ \\(changed \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d UTC\\), ){4}and 1 more\\.${NEXT}\n$`)],
-  ['worktree', code => new RegExp(`^Stopped: a settings file changed after the list you saw \\(preview ${code}\\): /work/automation/\\.claude/worktrees/wt-new/\\.claude/settings\\.local\\.json \\(changed 2030-01-02 03:04 UTC\\), .* and 2 more\\.${NEXT}\n$`)],
+  ['worktree', code => new RegExp(`^Stopped: a settings file changed after the list you saw \\(preview ${code}\\): (?:[A-Z]:)?/work/automation/\\.claude/worktrees/wt-new/\\.claude/settings\\.local\\.json \\(changed 2030-01-02 03:04 UTC\\), .* and 2 more\\.${NEXT}\n$`)],
   ['toolkit', code => new RegExp(`^Stopped: Toolkit's own lines differ from the list you saw \\(preview ${code}\\): Toolkit was updated, or this shell reads another Toolkit folder \\(/opt/toolkit-next\\)\\.${NEXT}\n$`)],
   ['pick', code => new RegExp(`^Stopped: the picked ids do not name the same lines as in the list you saw \\(preview ${code}\\): other ids were typed, or this shell sees other files than the shell that made the list\\. D2 now names bash \\.\\.\\./probe-a\\.sh\\.${NEXT}\n$`)],
 ]);
@@ -504,7 +504,7 @@ function appCopyComputer(t, { platform = 'win32', environment } = {}) {
 }
 const node = file => `Bash(node ${file})`;
 
-// G0 1688 T1: the review in the app's agent shell and the apply in the owner's own terminal give the
+// the review in the app's agent shell and the apply in the owner's own terminal give the
 // same ids and the same preview code, so the command the review prints goes ahead.
 test('a line naming a file only the Claude app can see keeps its id in the owner\'s terminal, so the printed command applies (Local and Roaming)', async t => {
   for (const part of ['Local', 'Roaming']) {
@@ -526,7 +526,7 @@ test('a line naming a file only the Claude app can see keeps its id in the owner
   }
 });
 
-// G0 1688 T2: the class of a line by where its file is and which shell reads it. Every row gives the
+// the class of a line by where its file is and which shell reads it. Every row gives the
 // same class in the app's shell and in the owner's terminal.
 const PLACES = Object.freeze([
   // [where the file is, the file the line names, the file written (null: none), class]
@@ -564,7 +564,7 @@ test('closure matrix: a line\'s class is the same in the app\'s shell and the ow
   }
 });
 
-// G0 1688 T5: hostile LOCALAPPDATA and APPDATA values never throw and never make a missing file
+// hostile LOCALAPPDATA and APPDATA values never throw and never make a missing file
 // present; hostile file names never gain presence from an app copy.
 test('hostile inputs: AppData folder values and line paths never throw and never mark a missing path present', t => {
   const pc = appCopyComputer(t);
