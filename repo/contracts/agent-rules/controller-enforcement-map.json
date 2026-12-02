@@ -262,7 +262,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Roles and routes](controller/roles-and-routes.md)",
-      "rule_sha": "cf69c53d9a27",
+      "rule_sha": "c53dc740749d",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -597,9 +597,14 @@
     {
       "file": "repo/controller/roles-and-routes.md",
       "rule": "G2 begins after builder readiness",
-      "rule_sha": "6cc2ad627d74",
-      "covers": "Stack selection resolves the full reviewer set from the same selection. The sweep's free-lane count (MERGE_WAIT_IDLE) counts a G1 builder and its G2 reviewer on one task as one lane and every other live gate session as its own. Starting the parked reviewer with its builder, and fresh contexts and independence when G2 starts, are instruction-only.",
+      "rule_sha": "3560d30fb93c",
+      "covers": "Stack selection resolves the full reviewer set from the same selection. The sweep's free-lane count (MERGE_WAIT_IDLE) counts a G1 builder and its G2 reviewer on one task as one lane and every other live gate session as its own. After a gate start below its pin, the gate launch hook prints the parked reviewer's steps: a READY-only first turn, the raise to its pinned effort, then the go-ahead (host contract). Starting the parked reviewer with its builder, and fresh contexts and independence when G2 starts, are instruction-only.",
       "enforced_by": [
+        {
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-claude-gate-launch-hook.cjs",
+          "test": "repo/tests/toolkit-claude-gate-launch-hook.test.cjs"
+        },
         {
           "kind": "script",
           "path": "repo/scripts/toolkit-stack-selection.cjs",
