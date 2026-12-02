@@ -2537,9 +2537,10 @@ function main(argv = process.argv.slice(2)) {
   return 0;
 }
 
-if (require.main === module) process.exitCode = main();
-
+// Exports first: the refresh landing check loads this module for its merge card, inside a require cycle.
 module.exports = Object.freeze({
   APPROVALS_BASENAME, APPROVALS_SCHEMA, CHECK_FAILED, CONNECTOR_MERGE, MAX_AGE_MS, MAX_COMMAND_CHARS, MergeApprovals, MergeHoldError, PROMPT_TOOLS: Object.freeze([...PROMPT_TOOLS]),
   approvalsIn, cardAnswered, cardAsked, cardOf, cardRedirect, check, connectorMergeArgs, decide, main, mergeCard, mayMerge, mergeWording, recordPrompt, recordPromptNote, shellMerges, standingAnswer,
 });
+
+if (require.main === module) process.exitCode = main();
