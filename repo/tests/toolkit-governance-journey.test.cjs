@@ -620,15 +620,21 @@ test('step 5 and the final table read the same facts: "off" in step 5 exactly wh
       /^Done: security settings on and read back\. Branch protection and rulesets are off: GitHub Free cannot enforce them on a private repository, so Toolkit's local guards stand in\.$/, 'Disabled'],
     ['all on', { result: 'done', on: [SECURITY, 'default-branch protection', 'the "toolkit-no-force-push" ruleset'], unavailable: [], held: [] }, /^Done: on and read back\.$/, 'Enabled'],
     ['rulesets only off', { result: 'done', on: [SECURITY, 'default-branch protection'], unavailable: ['the "toolkit-no-force-push" ruleset'], held: [] },
-      /^Done: on and read back, except the "toolkit-no-force-push" ruleset, which GitHub Free cannot enforce on a private repository\.$/, 'Disabled'],
+      /^Done: on and read back, except the "toolkit-no-force-push" ruleset \(GitHub Free cannot enforce it on a private repository\)\.$/, 'Disabled'],
+    // G2 round 1 M2: protection held for the controller's CI fix (no owner step), as the finish returns it.
+    ['held for the controller\'s CI fix', { result: 'done', on: [SECURITY, 'the no-force-push ruleset'], unavailable: [], held: [{ name: 'default-branch protection', step: 'it waits until your controller\'s workflow fix above has landed. Then say refresh governance, and Toolkit offers its ruleset.' }] },
+      /^Done: on and read back, except default-branch protection \(waits, as the table shows\)\.$/, 'Disabled'],
   ];
   for (const [name, outcome, line, status] of cases) {
     const step = journey.protectionLines(outcome);
     assert.equal(step.done, true, name);
     assert.match(step.lines[2], line, name);
-    const row = summary.summaryRows({ repository: 'example-owner/example-repo', finish: outcome, parents: [3], task: {} }).rows.find(([part]) => part === 'Branch protection and rulesets');
+    const recorded = { on: outcome.on, unavailable: outcome.unavailable, held: outcome.held.map(item => item.name) };
+    const row = summary.summaryRows({ repository: 'example-owner/example-repo', finish: recorded, parents: [3], task: {} }).rows.find(([part]) => part === 'Branch protection and rulesets');
     assert.equal(row[2], status, name);
-    assert.equal(/are off: GitHub Free/.test(step.lines[2]), summary.finishRows(outcome).free, name);
+    assert.equal(/are off: GitHub Free/.test(step.lines[2]), summary.finishRows(recorded).free, name);
+    assert.deepEqual(journey.protectionFacts(outcome), journey.protectionFacts(recorded), `${name}: one split from either shape`);
+    if (status !== 'Enabled') assert.doesNotMatch(step.lines[2], /^Done: on and read back\.$/, `${name}: never on beside a row that is not Enabled`);
   }
 });
 
@@ -699,4 +705,43 @@ test('setup --wait on a step that is not running shows it at once; --wait takes 
     assert.equal(refused.code, 2, argv.join(' '));
     assert.match(refused.out, /^Usage: /, argv.join(' '));
   }
+});
+
+test('setup --wait that started on step 5 shows every step it passed: step 5 done, step 6, then step 7 (G2 round 1 M1)', async t => {
+  const ctx = merged(t);
+  const lock = finishing.claim(ctx.registryOptions, ctx.id);
+  assert.ok(lock, 'another setup run holds the lock');
+  let sleeps = 0;
+  const clock = { at: Date.now(), now() { return this.at; }, async sleep(ms) { sleeps += 1; this.at += ms; if (sleeps === 1) lock.release(); } };
+  const seeds = [];
+  const run = { status: 'in_progress', conclusion: '', url: 'https://github.com/example-owner/example-repo/actions/runs/9', created_at: new Date().toISOString() };
+  // The App already reads back (set up again after a turn-off that kept it), so the pass that finishes
+  // step 5 also passes step 6 and starts the first sweep.
+  const readers = { rulesetReader: () => ({ ok: false, reason: 'plan-has-no-rulesets' }), protectionReader: () => ({ ok: false, reason: 'plan-has-no-protection' }), securityReader: freeSecurity(ctx),
+    permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }), appReader: appAnswer(true),
+    parentHolder: () => (seeds.length ? { holder: 'toolkit-setup' } : null), parentSeed: (root, catalogue) => { seeds.push(catalogue); return { ok: true }; },
+    sweepStarter: () => true, sweepRunReader: () => run, parentPageReader: () => 'Programme parent.', waitClock: clock };
+  const before = await setupRun(ctx, readers);
+  assert.match(before.out, /^Running: another governance setup run is working here\./m, before.out);
+  const waited = await setupRun(ctx, readers, ['setup', '--wait']);
+  assert.equal(waited.code, 0, waited.out);
+  assert.deepEqual(headings(waited.out).filter(number => number >= 5), [5, 6, 7], waited.out);
+  assert.match(waited.out, /^Done: security settings on and read back\./m, "step 5's done line reaches the owner");
+  assert.match(waited.out, /^Running: the first sweep is drawing parent issue #3\./m);
+  assert.match(waited.out, /setup --wait once/, 'step 7 gets its own wait from its own Agents line');
+  assert.equal(sleeps, 1, 'the wait ended on the pass that left step 5');
+});
+
+test('setup --wait has one limit for the whole wait, however the running step reads (G2 round 1 M1)', async t => {
+  const ctx = merged(t);
+  const lock = finishing.claim(ctx.registryOptions, ctx.id);
+  t.after(() => lock.release());
+  const clock = waitClock();
+  const readers = { waitClock: clock, permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0 }) };
+  // The owner first saw step 5 Running (step 4 read back once with it); the agent then starts the wait.
+  assert.match((await setupRun(ctx, readers)).out, /^Running: another governance setup run is working here./m);
+  const waited = await setupRun(ctx, readers, ['setup', '--wait']);
+  assert.equal(waited.code, 2, waited.out);
+  assert.equal(clock.sleeps.reduce((sum, ms) => sum + ms, 0), journey.SWEEP_WAIT_MINUTES * 60000);
+  assert.match(waited.out, /^Stopped: another governance setup run was still working here after 15 minutes\. Fix: say toolkit governance once it ends\.$/m);
 });

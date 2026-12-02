@@ -208,10 +208,15 @@ function protectionLines(outcome, { parent = null } = {}) {
   if (owner) return { done: false, lines: [...head, stoppedLine(owner.name, `${String(owner.step).replace(/ Then say refresh governance[^.]*\.?$/, '')} Then say toolkit governance`)] };
   // What is on and what GitHub Free leaves off, from the same split the final table reads (protectionFacts),
   // so step 5 never says "on" beside a Disabled row.
+  // A setting held without an owner step (waiting for the controller's CI fix, for example) is said as
+  // waiting, as the table shows it, never as on.
   const facts = protectionFacts(outcome);
+  const held = [...facts.rulesHeld, ...facts.securityHeld];
+  const waiting = held.length ? `${listed(held)} (${held.length === 1 ? 'waits' : 'wait'}, as the table shows)` : '';
+  const offFree = facts.rulesOff.length ? `${listed(facts.rulesOff)} (GitHub Free cannot enforce ${facts.rulesOff.length === 1 ? 'it' : 'them'} on a private repository)` : '';
   const said = facts.free
-    ? `Done: ${facts.securityOn.length ? 'security settings on and read back' : 'nothing else to turn on'}. Branch protection and rulesets are off: GitHub Free cannot enforce them on a private repository, so Toolkit's local guards stand in.`
-    : facts.rulesOff.length ? `Done: on and read back, except ${listed(facts.rulesOff)}, which GitHub Free cannot enforce on a private repository.` : 'Done: on and read back.';
+    ? `Done: ${facts.securityOn.length ? 'security settings on and read back' : 'nothing else to turn on'}${waiting ? `, except ${waiting}` : ''}. Branch protection and rulesets are off: GitHub Free cannot enforce them on a private repository, so Toolkit's local guards stand in.`
+    : offFree || waiting ? `Done: on and read back, except ${[offFree, waiting].filter(Boolean).join(' and ')}.` : 'Done: on and read back.';
   const tasks = (outcome.controller || []).length;
   const filed = tasks ? ownerFormat.pointLines({ points: [{ label: 'Controller tasks', text: `${tasks} ${tasks === 1 ? 'fix' : 'fixes'} in this repository's CI ${tasks === 1 ? 'is' : 'are'} filed for your controller${Number.isSafeInteger(parent) ? ` under #${parent}` : ''}.` }] }) : [];
   return { done: true, lines: [...head, said, ...filed] };
@@ -221,7 +226,11 @@ function protectionLines(outcome, { parent = null } = {}) {
 // step 5 and the final table (toolkit-governance-summary.cjs finishRows) both read them. `free` is a
 // plan with no rule GitHub can enforce here: every rule unavailable, none on or held.
 function protectionFacts(finish) {
-  const on = finish?.on || [], unavailable = finish?.unavailable || [], held = finish?.held || [];
+  // The finish's own outcome holds { name, step } entries where its record holds names: read the name
+  // either way, so both callers split the same settings (the failure it prevents: step 5 never saw a
+  // held setting the table showed as waiting).
+  const names = list => (list || []).map(item => (typeof item === 'string' ? item : String(item?.name ?? '')));
+  const on = names(finish?.on), unavailable = names(finish?.unavailable), held = names(finish?.held);
   const isRule = name => /protection|ruleset/.test(name);
   const isSecurity = name => /security/.test(name);
   const facts = { rulesOn: on.filter(isRule), rulesOff: unavailable.filter(isRule), rulesHeld: held.filter(isRule), securityOn: on.filter(isSecurity), securityHeld: held.filter(isSecurity) };
