@@ -312,7 +312,7 @@ test('the review covers worktree folders git lists and ones left over', async t 
 test('a repository Toolkit does not govern is reviewed and cleaned too, and gets no Toolkit line', async t => {
   const fix = fixture.setup(t);
   fixture.populate(fix, { permissions });
-  fs.writeFileSync(path.join(fix.real, '.github', 'toolkit-programme.json'), JSON.stringify({ ...fixture.ENABLED_BINDING, governance: 'disabled' }));
+  fix.setMerged(null);
   const listed = await run(fix, ['--review', '--repo-root', fix.root]);
   assert.equal(listed.code, 0, listed.err);
   assert.match(listed.out, /^\*\*Toolkit permissions \(Claude Code\):\*\* Toolkit lines 2 missing · Other lines 23 to review\n/, 'only the computer misses Toolkit lines');

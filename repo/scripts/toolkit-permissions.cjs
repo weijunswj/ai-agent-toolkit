@@ -77,13 +77,13 @@ const PROGRAMME_ASK = Object.freeze({
   'done-when-rows': 'With --apply it edits the DONE WHEN rows of many task pages at once; the controller runs it after reading its dry run.',
   shape: 'It rewrites the hand-written text of a task page in the fixed shape; agents run it through a holder order, which the cloud sweep applies.',
 });
-// Whether the repository's programme file turns governance on, read as the sweep reads it.
-const PROGRAMME_STATE = path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts', 'programme-state.cjs');
-function governanceEnabled(binding) {
-  if (!binding) return false;
-  const { validateBinding, bindingEnabled } = require(PROGRAMME_STATE);
-  try { return bindingEnabled(validateBinding(binding)); } catch { return false; }
-}
+// The programme file that turns governance on for the repository at `root`, read as governance reads
+// it (toolkit-governance-state.cjs mergedBinding): origin's default-branch file in this computer's
+// cache, checked as the sweep checks it (validateBinding, then bindingEnabled), or null. The working
+// tree's copy decides nothing: right after a turn-on merges it is not there yet, and after a turn-off
+// merges it still is (the failure this prevents: governance setup's step 6 said Done with no
+// repository block, while the summary then wanted it).
+const mergedBindingOf = root => require('./toolkit-governance-state.cjs').mergedBinding(root);
 
 // Why a row is left out of the Codex block. A Codex prefix rule allows any arguments after its
 // prefix, so it cannot hold an exact line or ask for a flag that appears later in the command.
@@ -208,10 +208,12 @@ function githubSlug(remote) {
 
 class PermissionBlocks {
   // #path follows the platform the lines are for, so a path is read the way that computer reads it.
-  #fs; #home; #platform; #environment; #run; #cwd; #path;
+  #fs; #home; #platform; #environment; #run; #cwd; #path; #mergedBinding;
 
-  constructor({ fs = nodeFs, home = os.homedir(), platform = process.platform, environment = process.env, run = spawnSync, cwd = process.cwd() } = {}) {
-    this.#fs = fs; this.#home = home; this.#platform = platform; this.#environment = environment; this.#run = run; this.#cwd = cwd;
+  // `mergedBinding` (root => the merged programme file or null) is mergedBindingOf unless a test's
+  // temporary computer gives its own.
+  constructor({ fs = nodeFs, home = os.homedir(), platform = process.platform, environment = process.env, run = spawnSync, cwd = process.cwd(), mergedBinding = mergedBindingOf } = {}) {
+    this.#fs = fs; this.#home = home; this.#platform = platform; this.#environment = environment; this.#run = run; this.#cwd = cwd; this.#mergedBinding = mergedBinding;
     this.#path = platform === 'win32' ? path.win32 : path.posix;
   }
 
@@ -244,10 +246,10 @@ class PermissionBlocks {
     if (!common) return { ok: false, reason: 'this folder is not inside a Git repository.' };
     const root = this.#path.basename(common) === '.git' ? this.#path.dirname(common) : this.#git(start, ['rev-parse', '--show-toplevel']);
     if (!root) return { ok: false, reason: 'the repository\'s main folder could not be found.' };
-    const binding = this.#readJson(this.#path.join(root, '.github', 'toolkit-programme.json'));
-    // Read as the sweep reads it: programme-state's validateBinding, then bindingEnabled. A version 1
-    // file reads as enabled; a hand-broken one (say, carrying governance: "disabled") is invalid, so off.
-    if (!governanceEnabled(binding)) return { ok: false, reason: 'this repository has no Toolkit programme file with governance enabled.' };
+    // A read that fails is off, as an unread merged file is everywhere else.
+    let binding = null;
+    try { binding = this.#mergedBinding(root); } catch { binding = null; }
+    if (!binding) return { ok: false, reason: 'this repository\'s default branch has no Toolkit programme file with governance enabled.' };
     return { ok: true, root, binding };
   }
 
@@ -558,7 +560,10 @@ function permissionsState(root, { host = require('./agent-host-markers.cjs').det
   // were never set up on this computer (toolkit-governance-ready.cjs holds on that, not on drift).
   const sum = key => states.reduce((total, state) => total + state[key], 0);
   const [wanted, missing, stale] = [sum('wanted'), sum('missing'), sum('stale')];
-  return { checked: true, host, app: host === 'codex' ? 'Codex' : 'Claude Code', wanted, missing, stale, update: applyLine(built, '--apply', host).command, remove: applyLine(built, '--remove', host).command };
+  // The repository's own block, counted in the totals whenever governance is on here; null when not.
+  const repoState = states.find(state => state.scope === 'repo');
+  const repo = repoState ? { missing: repoState.missing, stale: repoState.stale } : null;
+  return { checked: true, host, app: host === 'codex' ? 'Codex' : 'Claude Code', wanted, missing, stale, repo, update: applyLine(built, '--apply', host).command, remove: applyLine(built, '--remove', host).command };
 }
 
 // Exports first: --apply loads toolkit-permissions-apply.cjs, which reads PermissionBlocks from here.

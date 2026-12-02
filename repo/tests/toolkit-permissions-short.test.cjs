@@ -20,15 +20,15 @@ const ENABLED = { schema: 'toolkit.programme-binding.v2', repository: 'Owner/Rep
 const OFFER = 'Want to see what these lines let an agent do and what still checks them? Say yes for the details.';
 
 // A fake Linux computer with Toolkit at TK and, unless governed is false, the governed repository
-// /work/repo, whose files live in a real temporary folder (so the test runs the same on Windows).
+// /work/repo (origin's merged programme file turns governance on), whose files live in a real
+// temporary folder (so the test runs the same on Windows).
 function computer(t, { governed = true } = {}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tk-perm-short-'));
   t.after(() => fs.rmSync(home, { recursive: true, force: true }));
   fs.mkdirSync(path.join(home, '.ai-agent-toolkit', 'current'), { recursive: true });
   fs.writeFileSync(path.join(home, '.ai-agent-toolkit', 'current', 'state.json'), JSON.stringify({ repo_path: TK }));
   const real = path.join(home, 'repo');
-  fs.mkdirSync(path.join(real, '.github'), { recursive: true });
-  if (governed) fs.writeFileSync(path.join(real, '.github', 'toolkit-programme.json'), JSON.stringify(ENABLED));
+  fs.mkdirSync(real, { recursive: true });
   const map = arg => {
     if (typeof arg !== 'string') return arg;
     const text = slashed(arg).replace(/^[A-Za-z]:(?=\/)/, '');
@@ -41,7 +41,7 @@ function computer(t, { governed = true } = {}) {
     settings: path.join(home, '.claude', 'settings.json'),
     local: path.join(real, '.claude', 'settings.local.json'),
     rules: path.join(home, '.codex', 'rules', 'toolkit.rules'),
-    deps: { home, platform: 'linux', environment: {}, cwd: VROOT, fs: repoFs, run },
+    deps: { home, platform: 'linux', environment: {}, cwd: VROOT, fs: repoFs, run, mergedBinding: folder => (governed && slashed(folder).replace(/^[A-Za-z]:(?=\/)/, '') === VROOT ? ENABLED : null) },
   };
 }
 const write = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
@@ -121,13 +121,13 @@ test('5: outside a governed repository the stop line shows, the computer part st
   const run = print(pc);
   assert.equal(run.code, 1);
   assert.match(run.lines[0], /^Toolkit permission lines for Claude Code: computer settings \(`.+settings\.json`\) \d+ missing\.$/);
-  assert.ok(run.lines.includes('Stopped: no repo block: this repository has no Toolkit programme file with governance enabled. Next: run toolkit permissions inside a repository with Toolkit governance on.'));
+  assert.ok(run.lines.includes("Stopped: no repo block: this repository's default branch has no Toolkit programme file with governance enabled. Next: run toolkit permissions inside a repository with Toolkit governance on."));
   assert.ok(run.text.includes(fenced(`node "${TK}/repo/scripts/toolkit-permissions.cjs" --apply`)));
   assert.equal(run.lines.at(-1), OFFER);
   // Only the repo block asked for, and it stopped: no empty state line, no command.
   const repoOnly = print(pc, ['--scope', 'repo']);
   assert.equal(repoOnly.code, 1);
-  assert.deepEqual(repoOnly.lines, ['Stopped: no repo block: this repository has no Toolkit programme file with governance enabled. Next: run toolkit permissions inside a repository with Toolkit governance on.', '', OFFER]);
+  assert.deepEqual(repoOnly.lines, ["Stopped: no repo block: this repository's default branch has no Toolkit programme file with governance enabled. Next: run toolkit permissions inside a repository with Toolkit governance on.", '', OFFER]);
 });
 
 test('6: a settings file that is not JSON is named, never counted, gets no command and exits 1', t => {

@@ -1,7 +1,8 @@
 'use strict';
 
 // A fake computer and governed repository for the permission review and --apply tests, in the shapes
-// found on a real computer: the computer settings file with Toolkit's block (two lines missing), web,
+// found on a real computer (governed: origin's merged programme file, as this computer's cache holds
+// it, turns governance on; setMerged(null) turns it off): the computer settings file with Toolkit's block (two lines missing), web,
 // MCP and scratch-script lines; a repository "automation" whose local settings hold broad, dead and
 // own lines; three worktree copies of that file; and a shared settings file in Git.
 //
@@ -34,8 +35,6 @@ function setup(t, { codex = false, answer = true, copies = 3, shared = true, com
   fs.mkdirSync(path.join(home, '.ai-agent-toolkit', 'current'), { recursive: true });
   fs.writeFileSync(path.join(home, '.ai-agent-toolkit', 'current', 'state.json'), JSON.stringify({ repo_path: TK }));
   if (codex) fs.mkdirSync(path.join(home, '.codex'), { recursive: true });
-  fs.mkdirSync(path.join(real, '.github'), { recursive: true });
-  fs.writeFileSync(path.join(real, '.github', 'toolkit-programme.json'), JSON.stringify(ENABLED_BINDING));
   for (const folder of ['tools', 'docs']) fs.mkdirSync(path.join(real, folder), { recursive: true });
   fs.writeFileSync(path.join(real, 'tools', 'report.py'), '');
   fs.writeFileSync(path.join(real, 'tools', 'ping.js'), '');
@@ -61,11 +60,13 @@ function setup(t, { codex = false, answer = true, copies = 3, shared = true, com
     if (rest === 'ls-files --error-unmatch .claude/settings.json') return { status: shared ? 0 : 1, stdout: shared ? '.claude/settings.json\n' : '' };
     return { status: 1, stdout: '' };
   };
+  let merged = ENABLED_BINDING;
+  const mergedBinding = folder => (slashed(folder).replace(/^[A-Za-z]:(?=\/)/, '') === VROOT ? merged : null);
   const out = [];
   const err = [];
   const asked = [];
   const deps = {
-    home, platform: 'linux', environment: {}, cwd: VROOT, fs: fixFs, run, now: () => new Date('2026-11-26T10:15:00Z'),
+    home, platform: 'linux', environment: {}, cwd: VROOT, fs: fixFs, run, mergedBinding, now: () => new Date('2026-11-26T10:15:00Z'),
     tty: () => ({ stdin: true, stdout: true }), confirm: effect => { asked.push(effect); return typeof answer === 'function' ? answer(effect) : answer; },
     stdout: text => out.push(text), stderr: text => err.push(text),
   };
@@ -80,7 +81,7 @@ function setup(t, { codex = false, answer = true, copies = 3, shared = true, com
     fs.writeFileSync(file, `${bom ? '﻿' : ''}${JSON.stringify(value, null, indent).replace(/\n/g, eol)}${eol}`);
   };
   const read = file => JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, ''));
-  return { home, real, root: VROOT, deps, out, err, asked, files, write, read, worktrees, setRegistered: list => { registered = list; } };
+  return { home, real, root: VROOT, deps, out, err, asked, files, write, read, worktrees, setRegistered: list => { registered = list; }, setMerged: value => { merged = value; } };
 }
 
 // Writes the walk's shapes: Toolkit's computer block less `computerMissing` lines (the gate-session

@@ -320,13 +320,12 @@ test('H1 and H2: the real script in a terminal ignores a typed-ahead blank line,
 
 const ENABLED_BINDING = { schema: 'toolkit.programme-binding.v2', repository: 'Owner/Repo', governance: 'enabled', parents: [{ issue: 7, record_prefix: 'TEST-' }], store: { kind: 'github', repository: 'Owner/Store', branch: 'main', path: 'state/' }, required_checks: [] };
 // The repository lives at the POSIX path /work/repo, as the Linux computer() sees it; every file call
-// under that path goes to a real temporary folder, so the test runs the same on Windows.
+// under that path goes to a real temporary folder, so the test runs the same on Windows. `binding` is
+// origin's merged programme file as this computer's cache holds it (null: governance is not on).
 const VROOT = '/work/repo';
 function governedRepo(t, pc, { binding = ENABLED_BINDING } = {}) {
   const real = fs.mkdtempSync(path.join(os.tmpdir(), 'tk-perm-repo-'));
   t.after(() => fs.rmSync(real, { recursive: true, force: true }));
-  fs.mkdirSync(path.join(real, '.github'), { recursive: true });
-  fs.writeFileSync(path.join(real, '.github', 'toolkit-programme.json'), JSON.stringify(binding));
   const map = arg => {
     if (typeof arg !== 'string') return arg;
     // On Windows, path.resolve gives the POSIX path a drive letter; it is still the same folder.
@@ -335,7 +334,8 @@ function governedRepo(t, pc, { binding = ENABLED_BINDING } = {}) {
   };
   const repoFs = new Proxy(hostFs, { get: (target, name) => (typeof target[name] === 'function' ? (...args) => target[name](...args.map(map)) : target[name]) });
   const run = (cmd, args) => (slashed(args[1]) === VROOT && args.slice(2).join(' ') === 'rev-parse --path-format=absolute --git-common-dir' ? { status: 0, stdout: `${VROOT}/.git\n` } : { status: 1, stdout: '' });
-  return { root: VROOT, local: path.join(real, '.claude', 'settings.local.json'), realRoot: real, deps: { ...pc.deps, fs: repoFs, run } };
+  const mergedBinding = folder => (slashed(folder).replace(/^[A-Za-z]:(?=\/)/, '') === VROOT ? binding : null);
+  return { root: VROOT, local: path.join(real, '.claude', 'settings.local.json'), realRoot: real, deps: { ...pc.deps, fs: repoFs, run, mergedBinding } };
 }
 
 test('run from a governed repository, --apply also merges its Claude Code repo block and reads it back', async t => {
@@ -366,7 +366,7 @@ test('--repo-root names the repository; one Toolkit does not govern gets no line
   assert.ok(fs.existsSync(repo.local), 'a new local settings file is made for the repo block');
 
   const other = computer(t, { codex: false });
-  const off = governedRepo(t, other, { binding: { ...ENABLED_BINDING, governance: 'disabled' } });
+  const off = governedRepo(t, other, { binding: null });
   // A repository Toolkit does not govern gets no Toolkit line; the computer's lines still come up to date.
   assert.equal(await cli.main(['--apply', '--repo-root', off.root], off.deps), 0, other.err.join(''));
   assert.match(other.out.join(''), /\nrepo is not governed by Toolkit, so Toolkit adds no lines there\.\n/);
