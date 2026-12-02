@@ -728,18 +728,21 @@ const NOTHING_PENDING_CHANGE_TERMINAL = 'To change one, run setup again with its
 // The reply line under the bank: the approval question for the same count of pending settings, then the reply grammar.
 // In a chat it is asked in the owner's question shape (toolkit-owner-format.cjs): the question, Yes
 // (recommended) and No with their reasons, then one rule line for changing single settings. A reply of
-// A or B (also 1A or 1B) reads as yes or no.
-const strongDefaultReply = (pending) => [
+// A or B (also 1A or 1B) reads as yes or no. In the owner's own terminal (markdown false) the same
+// lines print plainly, without Markdown's bold marks or bullets.
+const plainTerminal = line => line.replace(/\*\*/g, '').replace(/^(\s*)- /, '$1').replace(/\\\*/g, '*');
+const strongDefaultReply = (pending, { markdown = true } = {}) => [
   ...require('./toolkit-owner-format.cjs').ownerFormat.questionLines({ text: approvalQuestion(pending).replace(/\?.*$/, '?'), choices: [
     { label: 'Yes', recommended: true, reason: 'setup applies the Setup applies column; your own values and offs stay.' },
     { label: 'No', reason: 'nothing is written.' },
-  ] }),
+  ] }).map(line => (markdown ? line : plainTerminal(line))),
   '',
   'To change a setting, add its number and choice to your reply, for example yes 3.5=B (on and off work too); a setting you do not list keeps its current value unless you also say yes.',
 ].join('\n');
 
 const YES_WORDS = new Set(['yes', 'y', 'all-recommended', 'a', '1a']);
 const NO_WORDS = new Set(['no', 'n', 'b', '1b']);
+const LETTER_WORDS = new Set(['a', '1a', 'b', '1b']);
 const STRONG_DEFAULT_ITEM = /^(\d+\.\d+)=([A-Za-z][A-Za-z-]{0,23})$/;
 // A letter counts only alone or before changes ("A", "1B.", "A 3.5=B"), so a message that merely starts
 // with the word "a" is never read as an answer.
@@ -786,7 +789,9 @@ function parseStrongDefaultAnswer(input, specs, options = {}) {
   let yes = false;
   const byReference = new Map(specs.map((spec) => [spec.presentation.question_ref, spec]));
   const overrides = new Map();
-  for (const token of tokens) {
+  for (const [index, token] of tokens.entries()) {
+    // A letter answers the question only as the reply's first word ("A", "A 3.5=B"), never after a change.
+    if (LETTER_WORDS.has(token.toLowerCase()) && index > 0) throw new Error(`${label} question bank answer has a letter after the first word: ${token}. Put A or B first, or reply yes, no, or changes such as 3.5=B.`);
     if (YES_WORDS.has(token.toLowerCase())) {
       if (yes) throw new Error(`${label} question bank answer says yes twice.`);
       yes = true;
