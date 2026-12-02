@@ -2349,7 +2349,7 @@ function renderStrongDefaultSetupBank(specs, markdown) {
   // With every setting answered by a flag, or none left to set, there is no question, so the reply line
   // is left out (the bank's own summary says how to change one row).
   const pending = pendingDefaults(specs).length;
-  const reply = answerable(specs).every((spec) => spec.selected) || !pending ? [] : [strongDefaultReply(pending), ''];
+  const reply = answerable(specs).every((spec) => spec.selected) || !pending ? [] : [strongDefaultReply(pending, { markdown }), ''];
   return [QUESTION_BANK_BEGIN, ...renderStrongDefaultBank(specs, { markdown }), '', EXPLAIN_HINT, '', ...reply, QUESTION_BANK_COMPLETE, ''].join('\n');
 }
 
@@ -2901,7 +2901,7 @@ function printConfirmedChoices(args, current, confirmedSpecs, heading) {
 }
 
 // The terminal prompt: the same approval question as the bank, for the same count of pending settings.
-const strongDefaultPrompt = (specs) => `${approvalQuestion(pendingDefaults(specs).length)} Enter yes, no, or changes such as 3.5=off: `;
+const strongDefaultPrompt = (specs) => `${approvalQuestion(pendingDefaults(specs).length)} Enter A (yes), B (no), or changes such as 3.5=off: `;
 
 async function promptForStrongDefaultAnswer(specs, rl, fixed) {
   for (;;) {

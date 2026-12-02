@@ -314,18 +314,19 @@ function turnOffByName(slug, { transport, rulesets = ghRulesets, records = null 
 
 // ---- the cards ------------------------------------------------------------------------------------
 
-// The lines one turn-off card shows: heading, what it is, its question.
+// The lines one turn-off card shows, in the setup cards' shape (journey.cardParts): heading, what it
+// is, its question block, then any rule that holds either way.
 function cardLines(step, { slug, url = null } = {}) {
   const journey = require('./toolkit-governance-journey.cjs');
-  const question = (text, key) => journey.choiceLine(text, journey.choices(key));
+  const card = (intro, question, rule = null) => journey.cardParts(heading(step), intro, question, journey.choices(step.key), rule);
   if (step.key === 'off-pr') {
-    return [heading(step), `One pull request turns governance off for ${slug} on every computer and deletes each Toolkit file you have not changed; Toolkit's own rulesets come off first so it can merge. The store, parent issue and its tasks stay.`, question('Turn it off?', step.key)];
+    return card(`One pull request turns governance off for ${slug} on every computer.`, `Turn off governance for ${slug}?`, 'The store, parent issue and its tasks stay.');
   }
   if (step.key === 'off-closed') {
-    return [heading(step), url ? `The turn-off pull request ${url} was closed without merging, so governance is still on for ${slug} but Toolkit's rulesets are off.` : `The turn-off did not finish, so governance is still on for ${slug} but Toolkit's rulesets are off.`, question('Put them back?', step.key)];
+    return card(url ? `The turn-off pull request ${url} was closed without merging, so governance is still on for ${slug} but Toolkit's rulesets are off.` : `The turn-off did not finish, so governance is still on for ${slug} but Toolkit's rulesets are off.`, 'Put Toolkit\'s rulesets back?');
   }
   if (step.key === 'off-app') {
-    return [heading(step), `The Governance App can still reach ${slug}. Keep it if you plan to set governance up again.`, question('Keep it or remove it?', step.key)];
+    return card(`The Governance App can still reach ${slug}.`, `Keep the Governance App on ${slug}?`);
   }
   throw new Error(`No turn-off card ${step.key}.`);
 }

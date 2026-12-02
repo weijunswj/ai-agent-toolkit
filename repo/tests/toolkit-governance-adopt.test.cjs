@@ -28,14 +28,14 @@ test('a fresh repository asks one step at a time: the store is named at step 2, 
   // Step 1 is shown alone: no store is named before it is answered, and showing it makes nothing.
   const first = await run(fixture(t), ['setup'], github, { interactive: true, answers: [''] });
   assert.match(first.out, /^\*\*Step 1 of 7: GitHub governance\*\*$/m);
-  assert.match(first.out, /^Turn it on\? A\. Yes, B\. Later, C\. No\.$/m);
-  assert.doesNotMatch(first.out, /Step 2 of 7|Suggested:/, 'the store is named only at step 2');
+  assert.match(first.out, /^1\. \*\*Question: Turn on GitHub governance for [^*\n]+\?\*\*\n {3}- \*\*A\. Yes \(recommended\):\*\* [^\n]+\n {3}- \*\*B\. Later:\*\* [^\n]+\n {3}- \*\*C\. No:\*\* [^\n]+$/m);
+  assert.doesNotMatch(first.out, /Step 2 of 7|as the evidence store\?/, 'the store is named only at step 2');
   assert.equal(github.calls.length, 0, 'showing the questions makes nothing');
   // Step 2 names the store before its answer: this repository's own TRANSPORT-<name>, to be created.
   const second = await run(fixture(t), ['setup'], fakeGitHub(), { interactive: true, answers: ['1A'] });
   assert.match(second.out, /^\*\*Step 2 of 7: Evidence store\*\*$/m);
-  assert.match(second.out, /Suggested: toolkit-test-fixture\/TRANSPORT-fresh, folder state\/toolkit-test-fixture\/fresh\/ \(Toolkit creates it\)\./);
-  assert.match(second.out, /^Use it\? A\. Use it, B\. Another repository \(type owner\/name\), C\. No store \(governance stays off\)\.$/m);
+  assert.match(second.out, /Question: Use toolkit-test-fixture\/TRANSPORT-fresh, folder state\/toolkit-test-fixture\/fresh\/ \(Toolkit creates it\), as the evidence store\?/);
+  assert.match(second.out, /^1\. \*\*Question: Use [^*\n]+ as the evidence store\?\*\*\n {3}- \*\*A\. Use it \(recommended\):\*\* [^\n]+\n {3}- \*\*B\. Another repository \(type owner\/name\):\*\* [^\n]+\n {3}- \*\*C\. No store \(governance stays off\):\*\* [^\n]+$/m);
 
   const before = fs.readFileSync(path.join(ctx.repo, 'AGENTS.md'), 'utf8');
   const result = await run(ctx, ['setup'], github, { interactive: true, answers: ['1A', '2A', '3A'] });
@@ -44,7 +44,7 @@ test('a fresh repository asks one step at a time: the store is named at step 2, 
   assert.deepEqual(github.calls, [['create', STORE], ['put', STORE, 'archives/README.md'], ['issue', SLUG, 'Programme: fresh']]);
   // The store is made at step 2 and said there; step 4 makes the parent issue.
   assert.match(result.out, /^Done: Toolkit created toolkit-test-fixture\/TRANSPORT-fresh\. It is private and this computer can write to it\.$/m);
-  assert.match(result.out, /^https:\/\/github\.com\/toolkit-test-fixture\/fresh\/pull\/4 turns governance on for toolkit-test-fixture\/fresh: the programme file, parent issue #7 and Toolkit's checks/m);
+  assert.match(result.out, /^- \*\*Pull request:\*\* https:\/\/github\.com\/toolkit-test-fixture\/fresh\/pull\/4 turns governance on for toolkit-test-fixture\/fresh: the programme file, parent issue #7 and Toolkit's checks/m);
   assert.doesNotMatch(result.out, /Made on GitHub|^Store: /m, 'step 4 names the parent issue; step 2 already said the store');
   assert.equal(result.published.length, 1, 'one turn-on pull request');
   const { binding, files } = result.published[0];
@@ -85,7 +85,7 @@ test('the one turn-on pull request carries every default cloud workflow, says wh
   assert.equal(result.published.length, 1, 'one pull request');
   for (const file of [...SWEEPS.map(row => row.file), ...COPIED_FILES]) assert.equal(typeof result.published[0].files[file], 'string', file);
   // Said before the owner approves the merge, since step 5 turns these on and runs the sweep without asking again.
-  assert.match(result.out, /After the merge, step 5 turns on branch protection, a no-force-push ruleset and the free security settings, and files a task for your controller for each CI weakness it finds; it also runs one report-only personal data sweep of what is already there\. It changes no credentials or deployment\./);
+  assert.match(result.out, /^- \*\*After the merge:\*\* step 5 turns on branch protection, a no-force-push ruleset and the free security settings, and files a task for your controller for each CI weakness it finds\. It also runs one report-only personal data sweep of what is already there, and changes no credentials or deployment\.$/m);
   for (const name of ['personal-data-guard.yml', 'dependency-auto-merge.yml']) assert.equal(fs.existsSync(path.join(ctx.repo, '.github', 'workflows', name)), false, 'the working tree is not written');
   assert.equal(noted(ctx), true);
   // Someone's own file in the guard's place: it stays, the rest is carried, the owner is told, and no sweep is noted.
@@ -131,7 +131,7 @@ test('a turn-on leaves the checkout exactly as it was, carries the same 13 files
   // The checks the pull request's own workflows run are required, with nothing for the owner to add.
   assert.deepEqual(binding.required_checks, ['personal-data', 'plain-text']);
   assert.deepEqual(JSON.parse(files['.github/toolkit-programme.json']).required_checks, ['personal-data', 'plain-text']);
-  assert.match(result.out, /Toolkit's checks \(required: personal-data, plain-text\)\./);
+  assert.match(result.out, /Toolkit's checks \(required: "personal-data", "plain-text"\)\./);
   // No owner step to edit required_checks, run migrate or pull, and every owner command in a PowerShell block.
   const answered = result.out.slice(result.out.indexOf('The plain-text check files travel'));
   assert.ok(answered.length < result.out.length, 'the answer follows the bank');
@@ -154,7 +154,7 @@ test('answering no store makes nothing: no pull request, store or parent issue, 
   const github = fakeGitHub();
   const answered = await run(ctx, ['setup'], github, { interactive: true, answers: ['1A', '2C'] });
   assert.equal(answered.code, 0, answered.err + answered.out);
-  assert.match(answered.out, /^No store: governance needs one, so it stays off\. Nothing was made\. Toolkit asks again next session\.$/m);
+  assert.match(answered.out, /^No store: governance needs one, so it stays off\. Nothing was made, and Toolkit asks again next session\.$/m);
   assert.deepEqual(github.calls, []);
   assert.equal(answered.published.length, 0);
   assert.equal(require(path.join(scripts, 'toolkit-governance-state.cjs')).governanceState(ctx.repo, ctx.registryOptions).state, 'UNDECIDED');
@@ -169,7 +169,7 @@ test('answering no store makes nothing: no pull request, store or parent issue, 
 test('the setup takes a plain yes, no or later at step 1', async t => {
   const shown = await run(fixture(t), ['setup'], fakeGitHub(), { interactive: true, answers: [''] });
   assert.match(shown.out, /^\*\*Step 1 of 7: GitHub governance\*\*$/m);
-  assert.match(shown.out, /^Turn it on\? A\. Yes, B\. Later, C\. No\.$/m);
+  assert.match(shown.out, /^1\. \*\*Question: Turn on GitHub governance for [^*\n]+\?\*\*\n {3}- \*\*A\. Yes \(recommended\):\*\* [^\n]+\n {3}- \*\*B\. Later:\*\* [^\n]+\n {3}- \*\*C\. No:\*\* [^\n]+$/m);
   const yesGitHub = fakeGitHub();
   const yes = await run(fixture(t), ['setup'], yesGitHub, { interactive: true, answers: ['Yes.', 'use it', 'yes'] });
   assert.equal(yes.code, 0, yes.err + yes.out);
@@ -238,7 +238,7 @@ test('a failed step stops with what was made, and answering again reuses it inst
   const done = await run(ctx, ['setup'], retry, { interactive: true, answers: ['4A'] });
   assert.match(done.out, /^\*\*Step 4 of 7: Setup pull request\*\*$/m);
   assert.equal(done.code, 0, done.err + done.out);
-  assert.doesNotMatch(done.out, /Step 2 of 7|Suggested:/, 'the store made last time is kept, not offered again');
+  assert.doesNotMatch(done.out, /Step 2 of 7|as the evidence store\?/, 'the store made last time is kept, not offered again');
   assert.deepEqual(retry.calls, [['issue', SLUG, 'Programme: fresh']], 'no second store');
   assert.equal(done.published[0].binding.store.repository, STORE);
 });
@@ -263,7 +263,7 @@ test('another repository\'s store is never picked on its own: the own TRANSPORT 
   const github = fakeGitHub({ repos: { [other]: { private: true, dirs: ['archives', 'state'] }, [`${OWNER}/fresh-evidence`]: { private: true, dirs: ['archives'] } }, issues: [parent] });
   const shown = await run(fixture(t), ['setup'], github, { interactive: true, answers: ['1A'] });
   assert.match(shown.out, /^\*\*Step 2 of 7: Evidence store\*\*$/m);
-  assert.match(shown.out, /Suggested: toolkit-test-fixture\/TRANSPORT-fresh, folder state\/toolkit-test-fixture\/fresh\/ \(Toolkit creates it\)\./);
+  assert.match(shown.out, /Question: Use toolkit-test-fixture\/TRANSPORT-fresh, folder state\/toolkit-test-fixture\/fresh\/ \(Toolkit creates it\), as the evidence store\?/);
   assert.doesNotMatch(shown.out, /TRANSPORT-elsewhere|fresh-evidence/, 'the other stores are not offered');
   const made = await run(ctx, ['setup'], github, { interactive: true, answers: ['1A', '2A', '3A'] });
   assert.equal(made.code, 0, made.err + made.out);
@@ -309,7 +309,7 @@ test('when GitHub cannot be searched, the questions are not shown and nothing is
   for (const answers of [[''], ['1A']]) {
     const shown = await run(ctx, ['setup'], offline, { interactive: true, answers });
     assert.equal(shown.code, 1);
-    assert.match(shown.out, /^GitHub could not be read just now, so Toolkit cannot find or suggest the evidence store and parent issue yet, and the setup questions are not shown\. Nothing changed\. Type toolkit governance again in a moment\.$/m);
+    assert.match(shown.out, /^GitHub could not be read just now, so Toolkit cannot find or suggest the evidence store and parent issue yet, and the setup questions are not shown\. Nothing changed; type toolkit governance again in a moment\.$/m);
     assert.doesNotMatch(shown.out, /Question: |gh-unavailable/, 'no questions, and no internal reason');
   }
   assert.deepEqual(github.calls, [], 'no store or issue is made on a guess');
