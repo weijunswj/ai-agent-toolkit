@@ -1,5 +1,23 @@
 # Toolkit Changelog
 
+## 3.224.0
+
+### Changed
+
+- **Governance questions:** every setup and turn-off card asks in one shape, from one shared formatter: a numbered, bold question, then one nested bullet per choice, best first, with a short reason and the recommended one marked. A rule that holds whichever choice is made stays one short line under the question. Replies, their letters and their words are read the same as before.
+- **Every step shows its line:** step 6 (Toolkit permissions) is said even when it has nothing to do ("Done: already up to date"), so setup never jumps from step 5 to step 7.
+- **Step 5 says what is on:** on GitHub Free for a private repository it says the security settings are on and branch protection and rulesets are off, read from the same facts as the final table, and a setting held back (waiting for the controller's CI fix, for example) is said as waiting.
+- **No Controller row:** the controller is not a part of the setup, so the final table and the summary no longer list it; while no controller holds the parent issue, one line under the table says "Next: type controller takeover in a new chat."
+- **Short owner text:** governance setup and its summary print short bullets led by a bold label, one point each, instead of paragraphs: step 4's pull request and what follows its merge, step 5's controller tasks, and each step the summary lists. No line of owner text runs past two sentences, and the tests check every setup step's output for it.
+- **Shared formatter:** the owner question formatter also lays out bold-labelled points and finds a line of prose over two sentences, so every script keeps owner text short the same way.
+- **Owner questions:** the session-start governance question, the governance summary's two questions (bring the programme file up to date, fix the drifted GitHub settings) and remove toolkit's "Turn governance off first?" now use the shared question shape: a numbered bold question, one nested bullet per choice with a short reason, and the recommended one marked where there is one. Replies are read the same as before.
+- **Session-start question says what No does:** it now gives setup step 1's own choices and reasons, so No reads "governance stays off in this clone only, and nothing goes to GitHub" instead of the old pull request wording.
+- **Setup toolkit's question:** in a chat, Claude Code's setup asks its one question in the shared question shape, A Yes (recommended) and B No with a reason each, then one line on changing single settings. A reply of A or 1A reads as yes and B or 1B as no; a letter counts only as the reply's first word, alone or before changes such as 3.5=B, so a message that merely starts with the word "a" is never an answer. In the owner's own terminal the question prints plainly, and the prompt names A and B.
+
+### Added
+
+- **Setup waits by itself:** a governance setup step that reads Running (the first sweep drawing the parent issue, or step 5 waiting for the merge to read back) ends with one agent wait, `toolkit-governance.cjs setup --wait`. It looks again once a minute, for up to 15 minutes in all, and shows the first result that is not that step running, with every step setup passed on the way; at the limit it shows the step's stop line with the run link. The owner never types the command again. Toolkit permissions allow this exact line.
+
 ## 3.223.1
 
 ### Fixed
