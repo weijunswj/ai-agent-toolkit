@@ -40,7 +40,6 @@ test('a question that would break the shape is refused, never printed', () => {
     [{ ...AUTO_MERGE, choices: [AUTO_MERGE.choices[1], AUTO_MERGE.choices[0]] }, /recommended choice comes first/],
     [{ ...AUTO_MERGE, choices: [AUTO_MERGE.choices[0], { ...AUTO_MERGE.choices[1], recommended: true }] }, /At most one/],
     [{ ...AUTO_MERGE, choices: [AUTO_MERGE.choices[0], { label: 'No', reason: '' }] }, /reason is empty/],
-    [{ ...AUTO_MERGE, choices: [AUTO_MERGE.choices[0], { label: 'No', reason: 'One. Two. Three.' }] }, /more than 2 sentences/],
   ];
   for (const [spec, message] of refused) assert.throws(() => ownerFormat.questionLines(spec), error => error instanceof OwnerFormatError && message.test(error.message), JSON.stringify(spec));
 });
@@ -55,15 +54,17 @@ test('owner text that is not a question is short bold-labelled bullets under an 
     '- **Kept:** the store, parent issue and its tasks.',
   ]);
   assert.deepEqual(ownerFormat.pointLines({ points: [{ label: 'One', text: 'a. b.' }] }), ['- **One:** a. b.'], 'no heading, two sentences');
+  // A long point is printed, never refused at run time; longLines finds it for the tests.
+  const long = ownerFormat.pointLines({ points: [{ label: 'Checks', text: 'One. Two. Three.' }] });
+  assert.deepEqual(ownerFormat.longLines(long.join('\n')), long);
   for (const [spec, message] of [
     [{ points: [] }, /at least one point/],
-    [{ points: [{ label: 'One', text: 'One. Two. Three.' }] }, /more than 2 sentences/],
   ]) assert.throws(() => ownerFormat.pointLines(spec), error => error instanceof OwnerFormatError && message.test(error.message), JSON.stringify(spec));
 });
 
 test('a line of plain prose over two sentences is found; headings, bullets, numbered items, tables and code are not', () => {
   const long = 'Nothing changed. Type it again. Then wait.';
-  assert.deepEqual(ownerFormat.longLines(['**Heading.** One. Two.', long, '- **A:** One. Two. Three.', '1. **Question: x?**', '| a. b. c. |', '```', 'one. two. three.', '```', 'One. Two.'].join('\n')), [long]);
+  assert.deepEqual(ownerFormat.longLines(['**Heading.** One. Two.', long, '- **A:** One. Two. Three.', '1. **Question: x?**', '| a. b. c. |', '```', 'one. two. three.', '```', 'One. Two.'].join('\n')), [long, '- **A:** One. Two. Three.']);
   assert.deepEqual(ownerFormat.longLines('Version 3.223.0 is on https://example.com/a.b. It runs.'), [], 'dots inside words and versions are not sentence ends');
 });
 
@@ -78,4 +79,30 @@ test('text read from GitHub never breaks the shape: a ** pattern shows as itself
   // Points take outside text the same way: a quoted name is no sentence, ** is escaped, a line break folds.
   assert.deepEqual(ownerFormat.pointLines({ heading: 'Two\nlines', points: [{ label: '**Check**', text: '"lint. test" is required. It runs first.' }] }),
     ['**Two lines**', '- **\\*\\*Check\\*\\*:** "lint. test" is required. It runs first.']);
+});
+
+test('a long reason is never refused at run time; longLines finds it for the tests, quoted names and code spans aside', () => {
+  // A required check named "Build. Test" (data from GitHub) never stops the page.
+  const lines = ownerFormat.questionLines({ text: 'Bring the programme file up to date?', choices: [
+    { label: 'Yes', recommended: true, reason: 'one pull request adds the "Build. Test" check. Nothing else changes, and it applies only after you merge it.' },
+    { label: 'No', reason: 'One. Two. Three.' },
+  ] });
+  assert.deepEqual(ownerFormat.longLines(lines.join('\n')), ['   - **B. No:** One. Two. Three.']);
+  assert.deepEqual(ownerFormat.longLines(['**Programme file:** One. Two. Three.', '- **A:** One. Two. Three.', '**Heading. With. Dots.**', '| a. b. c. |', '# A. B. C.', '```', 'one. two. three.', '```', 'One. Two.', 'Name `a. b. c.` here.'].join('\n')),
+    ['**Programme file:** One. Two. Three.', '- **A:** One. Two. Three.'], 'a bold-led paragraph is checked; a line bold as a whole, a table, a heading and code are not');
+});
+
+test('every line break folds, an escaped backslash before ** stays plain, and a long run of spaces is read in linear time', () => {
+  const cp = code => String.fromCharCode(code);
+  const choices = [{ label: 'Yes', reason: 'x.' }, { label: 'No', reason: 'y.' }];
+  for (const code of [0x0d, 0x0a, 0x85, 0x2028, 0x2029]) {
+    assert.equal(ownerFormat.questionLines({ text: `Fix${cp(code)}it?`, choices })[0], '1. **Question: Fix it?**', code.toString(16));
+  }
+  // Two backslashes then **: each * still gets its own escape, so nothing turns into emphasis.
+  assert.equal(ownerFormat.questionLines({ text: 'Keep it?', choices: [{ label: 'Yes', reason: 'a \\\\**b\\\\** c.' }, choices[1]] })[1], '   - **A. Yes:** a \\\\\\*\\*b\\\\\\*\\* c.');
+  // An already escaped * keeps its one backslash.
+  assert.equal(ownerFormat.questionLines({ text: 'Keep it?', choices: [{ label: 'Yes', reason: 'a \\*b.' }, choices[1]] })[1], '   - **A. Yes:** a \\*b.');
+  const started = Date.now();
+  ownerFormat.questionLines({ text: `a${" ".repeat(100000)}b?`, choices });
+  assert.ok(Date.now() - started < 1000, 'linear on a long run of spaces');
 });

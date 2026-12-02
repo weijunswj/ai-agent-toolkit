@@ -481,7 +481,7 @@ test('the programme file update refuses a moved default branch or a second open 
   assert.equal(pr.input.base, 'main');
   assert.equal(pr.input.title, 'Bring the programme file up to date');
   assert.ok(!pr.input.body.includes(MARKER), 'never read as a governance decision');
-  assert.match(pr.input.body, /^This sets min_toolkit to 3\.202\.0 \(now 3\.137\.0\), so governance waits while a setup part is missing, and adds Quote Basis click budget and plain-text to the required checks in `\.github\/toolkit-programme\.json`\. Nothing else changes\./);
+  assert.match(pr.input.body, /^This sets min_toolkit to 3\.202\.0 \(now 3\.137\.0\), so governance waits while a setup part is missing, and adds "Quote Basis click budget" and "plain-text" to the required checks in `\.github\/toolkit-programme\.json`\. Nothing else changes\./);
   assert.match(pr.input.body, /the checks already listed stay.*It applies only after the owner merges it\./s);
 });
 

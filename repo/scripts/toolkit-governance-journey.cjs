@@ -182,7 +182,8 @@ function cardLines(step, facts = {}) {
 // { url, parent, checks: [names], sweep (the pull request adds the personal data guard, so step 5 runs its
 // first report-only sweep) }.
 function pullRequestLines(pull, { slug = 'this repository' } = {}) {
-  const checks = pull.checks?.length ? ` (required: ${pull.checks.join(', ')})` : '';
+  // Check names come from GitHub, so each is quoted: one named "Build. Test" reads as a name, never a sentence.
+  const checks = pull.checks?.length ? ` (required: ${pull.checks.map(name => `"${name}"`).join(', ')})` : '';
   // Short bold-labelled points (INT-TK421-1481), never one paragraph.
   return [heading(STEP['pull-request']), ...ownerFormat.pointLines({ points: [
     { label: 'Pull request', text: `${pull.url} turns governance on for ${slug}: the programme file, parent issue #${pull.parent} and Toolkit's checks${checks}.` },

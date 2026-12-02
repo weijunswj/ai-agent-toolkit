@@ -14,7 +14,10 @@
 // how a reply is read stay with the script that asks.
 
 const LETTERS = 'ABCDEFGH';
-// A reason is a short plain line: one or two sentences.
+// A reason is a short plain line: one or two sentences. The formatter never refuses a long one at run
+// time, since reasons carry names read from GitHub: longLines() finds them, and the tests run every
+// owner text through it (the failure it prevents: a required check named "Build. Test" made the
+// formatter throw, and toolkit governance showed no summary).
 const MAX_SENTENCES = 2;
 
 class OwnerFormatError extends Error {
@@ -30,13 +33,18 @@ const sentences = text => (String(text).replace(/`[^`]*`|"[^"]*"/g, 'X').match(/
 
 // A line of owner text as the formatter prints it. Text often carries words read from GitHub (ruleset
 // names, branch patterns such as releases/**/*, check names), so nothing in it may change the layout
-// or stop the page: a line break folds to a space and every * outside a code span is escaped, so it
-// shows as itself and never as bold (the failure it prevents: a ** branch pattern in the drift fix's
+// or stop the page: any line break (CR, LF, NEL, LS or PS) folds to a space, and every * outside a code
+// span that is not already escaped (an odd run of backslashes before it) gets a backslash, so it shows
+// as itself and never as emphasis (the failure it prevents: a ** branch pattern in the drift fix's
 // reason threw, and toolkit governance showed no summary at all). Only an empty line is refused.
+const BREAK = '\r\n\u0085\u2028\u2029';
+const BREAKS = new RegExp(`[${BREAK}]+`);
 function plainLine(value, what) {
-  const text = String(value ?? '').replace(/\s*[\r\n]+\s*/g, ' ').trim();
+  // Split at the breaks and trim each piece: linear on any input, unlike one whitespace-and-break regex.
+  const text = String(value ?? '').split(BREAKS).map(piece => piece.trim()).filter(Boolean).join(' ');
   if (!text) throw new OwnerFormatError(`${what} is empty.`);
-  return text.split(/(`[^`]*`)/).map(part => (part.startsWith('`') ? part : part.replace(/\\?\*/g, '\\*'))).join('');
+  return text.split(/(`[^`]*`)/).map(part => (part.startsWith('`') ? part
+    : part.replace(/(\\*)\*/g, (match, slashes) => (slashes.length % 2 ? match : `${slashes}\\*`)))).join('');
 }
 
 class OwnerFormat {
@@ -53,7 +61,6 @@ class OwnerFormat {
     return [`${number}. **Question: ${question}**`, ...choices.map((choice, index) => {
       const label = plainLine(choice.label, `Choice ${LETTERS[index]}'s label`);
       const reason = plainLine(choice.reason, `Choice ${LETTERS[index]}'s reason`);
-      if (sentences(reason) > MAX_SENTENCES) throw new OwnerFormatError(`Choice ${LETTERS[index]}'s reason is more than ${MAX_SENTENCES} sentences.`);
       return `   - **${LETTERS[index]}. ${label}${choice.recommended ? ' (recommended)' : ''}:** ${reason}`;
     })];
   }
@@ -68,14 +75,14 @@ class OwnerFormat {
   //   - **Effect:** the programme file and Toolkit's checks are gone from the default branch.
   //   - **Kept:** the store, parent issue and its tasks.
   //
-  // { heading?, points: [{ label, text }] }; each text is one or two sentences. Returns its lines.
+  // { heading?, points: [{ label, text }] }; each text is one or two sentences (longLines checks it in
+  // the tests; a point carrying GitHub data is never refused at run time). Returns its lines.
   pointLines({ heading = null, points }) {
     if (!Array.isArray(points) || !points.length) throw new OwnerFormatError('Owner text has at least one point.');
     const head = heading === null ? [] : [`**${plainLine(heading, 'The heading')}**`];
     return [...head, ...points.map((point, index) => {
       const label = plainLine(point.label, `Point ${index + 1}'s label`).replace(/:$/, '');
       const text = plainLine(point.text, `Point ${index + 1}'s text`);
-      if (sentences(text) > MAX_SENTENCES) throw new OwnerFormatError(`Point ${index + 1} is more than ${MAX_SENTENCES} sentences.`);
       return `- **${label}:** ${text}`;
     })];
   }
@@ -83,13 +90,20 @@ class OwnerFormat {
   // The lines of owner text that break the short-text rule: a line of plain prose (not a heading,
   // bullet, numbered item, table row or code) of more than two sentences, the "huge text chunk" the
   // owner asked never to see. Code blocks are skipped. Returns the lines found ([] when clean).
+
+  // The lines of owner text that break the short-text rule: more than two sentences in a line of prose,
+  // a bullet, a numbered item or a question's choice, counted after any list mark and bold label (a
+  // bold-led paragraph is checked too). Headings, lines bold as a whole, table rows and code are
+  // skipped; quoted names and code spans are not counted. Tests run every owner text through it; it
+  // never stops a page at run time. Returns the lines found ([] when clean).
   longLines(text) {
     const found = [];
     let code = false;
     for (const line of String(text).split(/\r?\n/)) {
       if (/^\s*```/.test(line)) { code = !code; continue; }
-      if (code || !line.trim() || /^\s*(?:[-*|#>]|\d+\.\s)/.test(line)) continue;
-      if (sentences(line) > MAX_SENTENCES) found.push(line);
+      if (code || !line.trim() || /^\s*[|#>]/.test(line)) continue;
+      const body = line.replace(/^\s*(?:[-*+]\s+|\d+\.\s+)/, '').replace(/^\*\*(?:\\.|[^*\\])*\*\*\s*/, '');
+      if (sentences(body) > MAX_SENTENCES) found.push(line);
     }
     return found;
   }

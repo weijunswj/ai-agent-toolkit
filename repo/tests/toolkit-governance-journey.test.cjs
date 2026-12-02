@@ -115,6 +115,8 @@ test('each card shows "Step N of 7", one short line, its question in the owner\'
       const list = journey.choices(step.key, { disabled: Boolean(variant.disabled) && step.key === 'governance' });
       assert.deepEqual(lines[at].split('\n').slice(1), list.map((choice, index) => `   - **${'ABC'[index]}. ${choice.label}${index === 0 ? ' (recommended)' : ''}:** ${choice.reason}`), label);
       assert.deepEqual(journey.ownerTextProblems(lines.join('\n')), []);
+      // Two sentences at most in every part and reason: the test-time rule, never a run-time refusal.
+      assert.deepEqual(require(path.join(scripts, 'toolkit-owner-format.cjs')).ownerFormat.longLines(lines.join('\n')), [], label);
     }
   }
   // Step 3 as the owner asked for it: the On and Off lines are the reasons, and the rule that holds
@@ -744,4 +746,16 @@ test('setup --wait has one limit for the whole wait, however the running step re
   assert.equal(waited.code, 2, waited.out);
   assert.equal(clock.sleeps.reduce((sum, ms) => sum + ms, 0), journey.SWEEP_WAIT_MINUTES * 60000);
   assert.match(waited.out, /^Stopped: another governance setup run was still working here after 15 minutes\. Fix: say toolkit governance once it ends\.$/m);
+});
+
+test('step 4 names whatever the required checks are called, quoted, and never stops on them (G2 delta 1 DM1)', () => {
+  const { ownerFormat } = require(path.join(scripts, 'toolkit-owner-format.cjs'));
+  for (const checks of [['validate'], ['Build. Test', 'lint! then test.', 'a**b']]) {
+    const lines = journey.pullRequestLines({ url: 'https://github.com/example-owner/example-repo/pull/4', parent: 3, checks, sweep: true }, { slug: 'example-owner/example-repo' });
+    const text = lines.join('\n');
+    for (const name of checks) assert.ok(text.includes(`"${name.replace(/\*/g, '\\*')}"`), name);
+    assert.deepEqual(ownerFormat.longLines(text), [], checks.join(', '));
+    assert.deepEqual(journey.ownerTextProblems(text), [], checks.join(', '));
+    assert.match(text, /^Running: waiting for its checks, then Toolkit's merge card asks you\.$/m, 'the step reaches its Running line');
+  }
 });

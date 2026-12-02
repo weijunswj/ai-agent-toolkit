@@ -131,7 +131,7 @@ test('a turn-on leaves the checkout exactly as it was, carries the same 13 files
   // The checks the pull request's own workflows run are required, with nothing for the owner to add.
   assert.deepEqual(binding.required_checks, ['personal-data', 'plain-text']);
   assert.deepEqual(JSON.parse(files['.github/toolkit-programme.json']).required_checks, ['personal-data', 'plain-text']);
-  assert.match(result.out, /Toolkit's checks \(required: personal-data, plain-text\)\./);
+  assert.match(result.out, /Toolkit's checks \(required: "personal-data", "plain-text"\)\./);
   // No owner step to edit required_checks, run migrate or pull, and every owner command in a PowerShell block.
   const answered = result.out.slice(result.out.indexOf('The plain-text check files travel'));
   assert.ok(answered.length < result.out.length, 'the answer follows the bank');

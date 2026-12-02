@@ -183,7 +183,7 @@ test('an older programme file gets one update pull request on the owner\'s yes: 
     publishProgrammeUpdate: (...args) => { published.push(args); return { number: 31, url: `https://github.com/${SLUG}/pull/31`, head: 'b'.repeat(40) }; },
     publishSwitch: (...args) => { writes.push(args); throw new Error('not this one'); },
   } };
-  const words = `sets min_toolkit to ${RUNNING} (now 3.137.0), so governance waits while a setup part is missing, and adds ${RULESET_CHECK} and plain-text to the required checks`;
+  const words = `sets min_toolkit to ${RUNNING} (now 3.137.0), so governance waits while a setup part is missing, and adds "${RULESET_CHECK}" and "plain-text" to the required checks`;
   const shown = await run(ctx, ['setup']);
   assert.equal(shown.code, 0, shown.err);
   assert.equal(shown.out.split('\n')[0], '**Governance: on, not ready: 1 step left.**');
@@ -674,7 +674,7 @@ test('while Toolkit\'s refresh pull request adds a check of its own, the program
   landed.cli = { ...pending.cli, switchTransport: { ...pending.cli.switchTransport, openRefresh: () => null } };
   const offered = await run(landed, ['setup']);
   assert.match(offered.out, /^1\. \*\*Question: Bring the programme file up to date\?\*\*$/m);
-  assert.ok(offered.out.includes(`adds ${RULESET_CHECK}, personal-data and plain-text to the required checks`), offered.out);
+  assert.ok(offered.out.includes(`adds "${RULESET_CHECK}", "personal-data" and "plain-text" to the required checks`), offered.out);
   // A refresh that adds only a check the update already lists holds nothing.
   const same = fixture(t, { quiet: true, minToolkit: '3.137.0', requiredChecks: [], commitFiles: { '.github/workflows/plain-text.yml': PLAIN_TEXT } });
   same.cli = { ...pending.cli, switchTransport: { ...pending.cli.switchTransport, openRefresh: () => ({ number: 40, url: refreshUrl, checks: ['plain-text'] }) } };
@@ -1167,5 +1167,20 @@ for (const [name, include, rename] of [['default branch only', ['~DEFAULT_BRANCH
     assert.equal(shown.code, 0, shown.err);
     assert.match(shown.out, /^\d\. \*\*Question: Fix the drifted GitHub settings\?\*\*$/m);
     if (rename) assert.match(shown.out, /^ {3}- \*\*A\. Yes \(recommended\):\*\* [^\n]*"Release\. Rules" \(it covers the default branch and releases\/\\\*\\\*\/\\\*\)/m);
+  });
+}
+
+// G2 delta 1 (DM1, PROBE J): the default branch requires a check whose name holds a sentence break.
+// The programme file update names it in the step and in the question's reason, quoted; the summary
+// still shows, and its text passes the two-sentence rule.
+for (const check of ['Quote Basis click budget', 'Build. Test', 'lint! then test.']) {
+  test(`the summary with a programme file update shows whatever a required check is called (${check})`, async t => {
+    const ctx = fixture(t, { quiet: true, minToolkit: '3.137.0', requiredChecks: [], commitFiles: { '.github/workflows/plain-text.yml': PLAIN_TEXT } });
+    ctx.cli = { ...QUIET, protectionReader: protectedBy(check), switchTransport: { openProgrammeUpdate: () => null, publishProgrammeUpdate: () => { throw new Error('not expected'); }, publishSwitch: () => { throw new Error('not expected'); } } };
+    const shown = await run(ctx, ['setup']);
+    assert.equal(shown.code, 0, shown.err);
+    assert.match(shown.out, /^1\. \*\*Question: Bring the programme file up to date\?\*\*$/m);
+    assert.ok(shown.out.includes(`"${check}"`), 'the check name is quoted');
+    assert.deepEqual(require(path.join(scripts, 'toolkit-owner-format.cjs')).ownerFormat.longLines(shown.out.split('\nAgents:')[0]), []);
   });
 }
