@@ -233,6 +233,10 @@ test('the controller core, every page and the gate rules name no harness; the ho
   assert.ok(roles.includes('G1 starts its G2 parked (host contract); the pair is one lane.'));
   assert.ok(section.includes("a builder's reviewer starts at the controller's effort with its first turn held to `READY`"));
   assert.ok(section.includes("right after that first reply the controller raises it to its pinned effort (`set_session_effort`, read back with `get_session`)"));
+  // r3 L5: the gate launch hook's printed steps still say to assign the G2 at once, so the contract names the
+  // controller, not the hook, as the one who follows them.
+  assert.ok(section.includes('The controller follows these steps itself.'));
+  assert.doesNotMatch(section, /gate launch hook prints these steps/);
   assert.ok(read('repo/controller/evidence-and-finish.md').includes('A host may keep its own list instead ([host contract](../docs/HOST-CONTRACT.md))'));
   // The host contract names every host it covers, the Codex CLI beside the app.
   assert.ok(contract.includes('(Claude Code on a computer and in the cloud, Claude Projects, Remote Control, and Codex as the app and the CLI; Antigravity gets portable skills only)'));
