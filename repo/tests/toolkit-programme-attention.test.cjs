@@ -484,7 +484,8 @@ test('E3: refresh and attention write this computer\'s cache, and a cloud surfac
   const written = cache.readCache('acme/app', { attentionDir: fx.attentionDir });
   assert.equal(written.repository, 'acme/app');
   assert.ok(Array.isArray(written.net));
-  assert.deepEqual(Object.keys(written).sort(), ['as_of', 'complete', 'net', 'owner_steps', 'owner_steps_as_of', 'owner_steps_unknown', 'repository', 'schema'], 'no line, counts or finding text in the cache');
+  assert.deepEqual(Object.keys(written).sort(), ['as_of', 'complete', 'held_landings', 'net', 'owner_steps', 'owner_steps_as_of', 'owner_steps_unknown', 'parent_holder', 'repository', 'schema'], 'no line, counts or finding text in the cache');
+  assert.ok(cache.HOLDERS.includes(written.parent_holder), 'who holds the parent, as a kind only');
   assert.deepEqual([written.owner_steps, written.owner_steps_unknown], [[], null], 'no task waits on the owner: an empty list that was read, not an unread one');
   const block = fx.github.issues.get(421).body;
   assert.match(block, /AI-AGENT-TOOLKIT:programme-state:BEGIN CURRENT[^]*\*\*Attention: 1 new, 0 acknowledged\*\*[^]*END CURRENT/);
@@ -1072,6 +1073,27 @@ test('a work-queue finding code whose next step is over 300 characters is refuse
   assert.deepEqual(state.findingCodeProblems({ EDGE: { source: 'reconcile', queue: true, next_action: 'z'.repeat(300) } }), [], '300 characters is allowed');
   assert.deepEqual(state.findingCodeProblems(state.FINDING_CODES), []);
   assert.ok(Object.values(state.FINDING_CODES).some(row => row.queue === true), 'the real table has work-queue codes to check');
+});
+
+// G2 Low on PR 1641 (R2-L4): a disposed LAND_DUE or TRAIN_BOARD_DUE (a ready pull request held on
+// purpose) is written to the cache by PR and head, so the turn-end live read can honour the dispose.
+test('E4b: attention writes the disposed landing findings to the cache by PR and head; a malformed list holds nothing', () => {
+  const fx = fixture();
+  fx.run(['refresh']);
+  const at = '2026-11-13T00:03:00.000Z';
+  const row = (code, issue, head, findingState) => ({ id: state.findingId('reconcile', code, issue, head), source: 'reconcile', code, issue, head, state: findingState, first_seen: at, changed_at: at });
+  fx.store.mutate('parent', 421, { writer: controller, change: doc => ({ ...doc, attention: [...(doc.attention || []),
+    row('LAND_DUE', 1600, SHA_A, 'disposed'), row('TRAIN_BOARD_DUE', 1601, SHA_A, 'disposed'), row('LAND_DUE', 1602, SHA_A, 'new'), row('LAND_DUE', 1603, SHA_A, 'resolved')] }) });
+  fx.run(['attention']);
+  const written = cache.readCache('acme/app', { attentionDir: fx.attentionDir });
+  assert.deepEqual(written.held_landings, [{ pr: 1600, head: SHA_A }, { pr: 1601, head: SHA_A }], 'only disposed ones; a new or resolved one holds nothing');
+  // An older cache, or a malformed list, holds nothing (the live read then lists every ready pull request).
+  const deps = { attentionDir: tmp() };
+  stepsCache(deps, {});
+  assert.deepEqual(cache.readCache('acme/app', deps).held_landings, []);
+  stepsCache(deps, { held_landings: [{ pr: 1600, head: 'abc1234' }] });
+  assert.deepEqual(cache.readCache('acme/app', deps).held_landings, []);
+  assert.equal(cache.heldLandingsOf([{ pr: '1600', head: SHA_A }]), null);
 });
 
 // ---- owner steps in the cache (#1602 S1) ----

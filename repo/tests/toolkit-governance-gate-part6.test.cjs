@@ -157,7 +157,7 @@ test('session marks: a later process that resumes the session is asked again and
         const resumed = send({ cwd: repo, session_id: slug, prompt: reply }, 'resume');
         assert.ok(asks(resumed), `${host} ${reply} ${round}`);
         assert.equal(ticketOf(resumed.context), undefined, `${host} ${reply} ${round}`);
-        assert.doesNotMatch(pending(repo, slug), /is pending/, `${host} ${reply} ${round}`);
+        assert.doesNotMatch(pending(repo, slug), /is pending|DISABLED for this repository/, `${host} ${reply} ${round}`);
       }
       assert.equal(stateAt(repo), 'UNDECIDED', `${host} ${reply}`);
     }
@@ -166,7 +166,7 @@ test('session marks: a later process that resumes the session is asked again and
     assert.ok(asks(send({ cwd: later, session_id: `later-${host}`, prompt: 'hello' }, 'startup')));
     assert.ok(ticketOf(send({ cwd: later, session_id: `later-${host}`, prompt: 'later' }).context), host);
     assert.ok(asks(send({ cwd: later, session_id: `later-${host}`, prompt: 'toolkit governance enable' }, 'resume')), host);
-    assert.doesNotMatch(pending(later, `later-${host}`), /is pending/, host);
+    assert.doesNotMatch(pending(later, `later-${host}`), /is pending|DISABLED for this repository/, host);
     assert.equal(stateAt(later), 'UNDECIDED', host);
     // The user's own run still answers once it was shown the question.
     const own = gitRepo(ctx, `own-${host}`, { remote: `https://github.com/example-owner/own-${host}.git` });
@@ -195,7 +195,7 @@ test('session marks: no mark means no answer in chat; /clear and compaction keep
     assert.match(refused.reason, /started before Toolkit could note it[\s\S]*Start a new session and answer there \(in Codex, trust Toolkit's SessionStart hook in \/hooks first, or no session can be noted\), or run .*toolkit-governance\.cjs" enable or .*toolkit-governance\.cjs" disable in your own terminal/);
   }
   assert.equal(fs.existsSync(ctx.heldPath), false, 'no message is kept anywhere');
-  assert.doesNotMatch(pending(repo, 'u1'), /is pending/);
+  assert.doesNotMatch(pending(repo, 'u1'), /is pending|DISABLED for this repository/);
   assert.equal(stateOf(ctx, repo).state, 'UNDECIDED');
   // /clear and compaction keep the run's mark, so the reply is still read and the answer still counts.
   for (const source of ['clear', 'compact']) {
@@ -214,7 +214,7 @@ test('session marks: no mark means no answer in chat; /clear and compaction keep
   const cleared = gitRepo(ctx, 'cleared', { remote: 'https://github.com/example-owner/cleared.git' });
   start('c1', 'clear');
   assert.ok(asksIn(raw().decide({ cwd: cleared, prompt: 'hello', sessionId: 'c1' })));
-  assert.match(raw().decide({ cwd: cleared, prompt: 'toolkit governance disable', sessionId: 'c1' }).context, /no is pending/);
+  assert.match(raw().decide({ cwd: cleared, prompt: 'toolkit governance disable', sessionId: 'c1' }).context, /kept in this copy of the repository only|DISABLED for this repository/);
   // The user resumes their own session: asked again, and the next reply is read.
   const own = gitRepo(ctx, 'own', { remote: 'https://github.com/example-owner/own.git' });
   start('o1', 'startup');
@@ -236,7 +236,7 @@ test('session marks: no mark means no answer in chat; /clear and compaction keep
   assert.match(pending(later, 'l1'), /not decided yet, so this repository counts as off/);
   assert.equal(tools(ctx).decide({ tool_name: 'Bash', cwd: later, session_id: 'l1', tool_input: { command: 'ls' } }), null);
   assert.ok(asksIn(raw().decide({ cwd: later, prompt: 'toolkit governance enable', sessionId: 'l1' })));
-  assert.doesNotMatch(pending(later, 'l1'), /is pending/);
+  assert.doesNotMatch(pending(later, 'l1'), /is pending|DISABLED for this repository/);
   assert.equal(stateOf(ctx, later).state, 'UNDECIDED');
   // Recent session marks are kept past the newest few hundred (the age and cap rules are tested with
   // the merge card), so this run keeps its mark however many sessions start after it.
@@ -251,8 +251,8 @@ test('an unrelated chat cannot invalidate this run\'s accepted answer', t => {
     const reply = f.say(route === 'phrase' ? 'toolkit governance disable' : 'no');
     assert.equal(reply.action, 'pass');
     if (route === 'ticket') assert.equal(f.prompts().answerTicket(ticketOf(reply.context), 'no').ok, true);
-    assert.equal(stateOf(f.ctx, f.target).state, 'UNDECIDED');
-    assert.match(gate.sessionLine(f.cwd, { ...f.options, sessionId: 'owner' }), /no is pending/, route);
+    assert.equal(stateOf(f.ctx, f.target).state, 'DISABLED');
+    assert.match(gate.sessionLine(f.cwd, { ...f.options, sessionId: 'owner' }), /kept in this copy of the repository only|DISABLED for this repository/, route);
   }
 });
 
@@ -276,7 +276,7 @@ test('a mark that cannot be replaced fails safe: the resumed or continued run ca
   assert.match(unmarked.context, /This session started before Toolkit could note it/);
   assert.equal(ticketOf(unmarked.context), undefined);
   assert.equal(raw().decide({ cwd: resumed, prompt: 'toolkit governance enable', sessionId: 'user' }).action, 'block');
-  assert.doesNotMatch(pending(resumed, 'user'), /is pending/);
+  assert.doesNotMatch(pending(resumed, 'user'), /is pending|DISABLED for this repository/);
   // The repository's mark, with a continued run reporting a new id: the mark is removed, so the old
   // session's reply, short or full, is not read and the question goes out again.
   for (const [index, reply] of ['yes', 'toolkit governance enable'].entries()) {
@@ -289,7 +289,7 @@ test('a mark that cannot be replaced fails safe: the resumed or continued run ca
     assert.ok(asksIn(moved), reply);
     assert.match(moved.context, /another session started in this repository since Toolkit asked, so nothing was recorded and Toolkit asks again/, reply);
     assert.equal(ticketOf(moved.context), undefined, reply);
-    assert.doesNotMatch(pending(continued, `first-${index}`), /is pending/, reply);
+    assert.doesNotMatch(pending(continued, `first-${index}`), /is pending|DISABLED for this repository/, reply);
     // The user's next reply counts.
     const next = raw().decide({ cwd: continued, prompt: reply, sessionId: `first-${index}` });
     assert.equal(next.action, 'pass');

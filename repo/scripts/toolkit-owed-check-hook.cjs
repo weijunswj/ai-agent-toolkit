@@ -19,6 +19,15 @@
 // - gate sessions due: open CLOSE_DUE findings (a finished gate whose session close is not recorded);
 // - finished side sessions: sessions this one started in the Claude desktop app that are not archived,
 //   not running, have every pull request merged or closed and no step waiting on the owner;
+// - archives the app refused: a finished side session whose archive_session call this chat's own rows
+//   show refused twice (the call, then the one retry with the input the refusal quotes). It leaves the
+//   side list, is listed once so the owner gets the chat's name and link to archive it by hand, and is
+//   never asked for again in this chat. The failure it prevents: a session the app will not archive is
+//   asked for again at every later stop, so the controller keeps calling a refused tool. Read from each
+//   call's is_error field only, never its text. Accepted gaps: a gate session due to close (CLOSE_DUE
+//   names no session id) is not tied to its refusals, so the controller acknowledges that finding; two
+//   refusals for a passing reason (live work, an owner's no) also list the session, which the owner then
+//   archives by hand;
 // - gate records owed: a gate this session launched with no `programme.cjs gate-session` record, and an
 //   archived gate session whose close is not recorded. A record is what programme.cjs accepted, read
 //   from this computer's own cache (programme-attention-cache.cjs), never the words of a command. A
@@ -29,8 +38,9 @@
 // Apart from that one bounded gh read, made only for a controller's session, it reads only local files
 // (no git or other network call). It stops a turn when the list has an entry it has not shown this
 // session before, and again a day after its last stop while an entry not yet answered stays (anything
-// but a finding acknowledged past its due time, which stops once). The failure it prevents: a finding
-// never answered stays silent for the rest of a long chat after its one stop.
+// but a finding acknowledged past its due time, which stops once, and a refused archive, which is
+// listed in one stop only). The failure it prevents: a finding never answered stays silent for the
+// rest of a long chat after its one stop.
 //
 // Who counts as the controller is decided the same in every Claude Code entry point (desktop app, CLI in
 // a terminal, IDE extensions, headless): no variable the host sets decides it, only this session's
@@ -65,6 +75,8 @@ const TAIL_BYTES = 1024 * 1024;
 // Desktop session files read per turn end, at most; past it the check says it stopped early.
 const SESSION_FILES_MAX = 5000;
 const LIST_LIMIT = 12;
+// Refused archives remembered as told, per chat, at most.
+const TOLD_LIMIT = 500;
 // An entry not yet answered stops the controller's turn again this long after the last stop.
 const DAY_MS = 24 * 60 * 60 * 1000;
 // A launch record is owed right after the launch, so launches older than LAUNCH_WINDOW_MS are not
@@ -141,7 +153,9 @@ function messageTarget(name, input) {
 
 // What this session's own transcript rows show: whether it acted as the controller (a gate it launched,
 // or programme.cjs run with --controller), the gate sessions it launched, when a held one was sent its
-// go-ahead, and the sessions it archived. Calls the host refused (is_error) do not count.
+// go-ahead, and the sessions it archived. Calls the host refused (is_error) do not count, except that
+// refused archive_session calls are counted per session in `refused`, over the whole chat (no window, so
+// a refusal is never forgotten while the chat lives).
 //
 // Rows Claude Code copied from another chat do not count:
 // - a file copy (the desktop app's Fork, /btw and forked side sessions) keeps the other chat's sessionId;
@@ -155,7 +169,7 @@ function messageTarget(name, input) {
 //   the old transcript is not beside it.
 // A resume after a restart, and a compaction, keep the session id, so those rows are the chat's own.
 function scanTranscript(file, sessionId, nowMs = Date.now()) {
-  const out = { controller: false, launches: [], archived: [] };
+  const out = { controller: false, launches: [], archived: [], refused: new Map() };
   const size = fs.statSync(file).size;
   if (size > TRANSCRIPT_MAX_BYTES) throw Object.assign(new Error('too large'), { note: 'this session\'s transcript is too large to scan' });
   const lines = fs.readFileSync(file, 'utf8').split('\n');
@@ -186,9 +200,14 @@ function scanTranscript(file, sessionId, nowMs = Date.now()) {
   const { parseBrief, declaredGate } = require('./toolkit-gate-route.cjs');
   const copied = [...new Set(calls.map(call => call.from).filter(Boolean))].some(from => wentOn(file, from, beganMs ?? nowMs));
   for (const call of calls) {
-    if (errors.has(call.id) || (call.from && copied)) continue;
+    if (call.from && copied) continue;
     const name = String(call.name || '');
     const input = call.input && typeof call.input === 'object' ? call.input : {};
+    if (errors.has(call.id)) {
+      const session = String(input.session_id);
+      if (/(?:^|__)archive_session$/.test(name) && CLAUDE_SESSION.test(session)) out.refused.set(session, (out.refused.get(session) || 0) + 1);
+      continue;
+    }
     const age = Number.isFinite(call.at) ? nowMs - call.at : Infinity;
     if (/(?:^|__)start_session$/.test(name)) {
       // The brief as the started session reads it. A proposal nobody started is not a launch, nor is a
@@ -309,9 +328,9 @@ function startRefresh({ root, repository, cache, cacheModule, env, deps }) {
 // (up to an hour later). It reads GitHub with gh: the open list, then one batched boarding read, all
 // within LANDING_DEADLINE_MS (about 1 to 3 seconds as a rule). Any failure, timeout or unreadable
 // programme file is one note, never a stop. Where governance reads are switched off (a test run) it reads
-// nothing unless a transport is given. Accepted gap: a ready pull request held on purpose is listed
-// once per head; LAND_DUE and TRAIN_BOARD_DUE take an acknowledgement in the attention records, and no
-// hold list exists for this check to read.
+// nothing unless a transport is given. A ready pull request held on purpose (its LAND_DUE or
+// TRAIN_BOARD_DUE disposed with the reason, at that head) is left out: the attention cache lists those
+// (`held_landings`), so the dispose quiets it here too until the head moves.
 const LANDING_DEADLINE_MS = 8000;
 function landingRead({ root, repository, env, deps }) {
   if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return { read: false, items: [], note: null };
@@ -323,7 +342,7 @@ function landingRead({ root, repository, env, deps }) {
     const transport = deps.landingTransport || deadlineTransport(state, LANDING_DEADLINE_MS);
     const due = state.landingDue({ reader: new state.ProgrammeGraphReader({ transport, repository }), binding, now: new Date(deps.nowMs ?? Date.now()).toISOString() });
     return { read: true, note: null, items: due.ready.map(entry => ({ key: `landing:${entry.code}:${entry.number}:${entry.head}`, section: 'landing',
-      text: `${entry.code} on PR #${entry.number}: ${oneLine(entry.detail, 200)}` })) };
+      pr: entry.number, head: entry.head, text: `${entry.code} on PR #${entry.number}: ${oneLine(entry.detail, 200)}` })) };
   } catch (error) {
     return { read: false, items: [], note: `the live read of the open pull requests did not finish (${oneLine(error.code || 'unreadable', 40)}), so ready pull requests left waiting were not checked here` };
   }
@@ -350,7 +369,8 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   const notes = [];
   const landing = transcript && transcript.controller ? landingRead({ root, repository, env, deps }) : { read: false, items: [], note: null };
   if (landing.note) notes.push(landing.note);
-  items.push(...landing.items);
+  const held = new Set((cache?.held_landings || []).map(entry => `${entry.pr}:${entry.head}`));
+  items.push(...landing.items.filter(item => !held.has(`${item.pr}:${item.head}`)).map(({ pr, head, ...item }) => item));
   if (!cache || !Array.isArray(cache.net)) {
     notes.push(`the attention cache for ${repository} is missing or older than this check, so findings due were not checked (${refreshing ? 'a refresh has started in the background' : `run ${attention} to refresh it`})`);
   } else {
@@ -377,6 +397,11 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     ({ archived, movedOn } = side);
     if (side.note) notes.push(side.note);
     for (const entry of side.due) {
+      // Refused twice: the call and its one retry. It is the owner's to archive now, listed once.
+      if ((transcript?.refused?.get(entry.session) || 0) >= 2) {
+        items.push({ key: `refused:${entry.session}`, section: 'refused', daily: false, text: `${entry.title || '(no title)'}: session_id ${entry.session}` });
+        continue;
+      }
       items.push({ key: `side:${entry.session}`, section: 'side', daily: true,
         text: `${entry.title || '(no title)'}: session_id ${entry.session}${entry.prs.length ? `, PR ${entry.prs.map(n => `#${n}`).join(', ')} merged or closed` : ''}` });
     }
@@ -450,12 +475,16 @@ function ownerStepsDue({ cache, cacheModule, env, deps, nowMs }) {
 
 // Each section's step; `command` builds a runnable programme.cjs line (the shared helper).
 const CLOSED = '--issue <n> --assignment <id> --closed';
+// When the app refuses an archive_session call and quotes the input it wanted, one retry with exactly
+// that input archives it; a second refusal makes it the owner's to archive by hand.
+const RETRY = 'If the app refuses and quotes an input, call it once more with exactly that input (its `session` label included; never build the label yourself). If it refuses again, leave it:';
 const SECTIONS = Object.freeze({
   landing: { title: 'Ready pull requests left waiting (read live from GitHub)', step: () => 'Land each this turn by the landing rule: run node repo/scripts/toolkit-merge-train.cjs find --pr <n>. With main free one ready pull request merges alone and two or more go as one train; while a landing is in flight it joins or starts a train. Where its merge waits for the owner\'s merge card, put the card up this turn.' },
   owner: { title: 'Steps waiting on the owner that can run now', step: command => `Name each one to the owner in your closing message, in one plain line in your own words with what it needs. From then on this check shows its own line to the owner at every turn end until the step is recorded; in a chat the owner did not start it cannot, so name each in every message to the owner. When the owner decides, record it on the task (${command('update --issue <n> --patch <file>')}, or ${command('return')} for a gate's return), file any follow-up and act on it.` },
   findings: { title: 'Findings due', step: command => `Answer each as the parent's holder: fix it, or run ${command('ack --finding <id> --next "<step>"')} or ${command('dispose --finding <id> --reason "<why>"')} (${command('attention')} lists them).` },
-  close: { title: 'Gate sessions due to close', step: command => `Run ${command('attention')} for each session, archive it with the app's archive_session tool (never this session), then run ${command(`gate-session ${CLOSED}`)}.` },
-  side: { title: 'Finished side sessions, not archived', step: () => 'Archive each with the app\'s archive_session tool once its report is stored; one whose work goes on stays open, with no message about it.' },
+  close: { title: 'Gate sessions due to close', step: command => `Run ${command('attention')} for each session, archive it with the app's archive_session tool (never this session), then run ${command(`gate-session ${CLOSED}`)}. ${RETRY} give the owner that chat's name and its link (the app's get_session tool gives its \`link\`) with a plain ask to archive it themselves, run ${command('ack --finding <id> --next "owner archives it by hand: the app refused archive_session"')}, and once it is archived run the gate-session line above.` },
+  side: { title: 'Finished side sessions, not archived', step: () => `Archive each with the app's archive_session tool once its report is stored; one whose work goes on stays open, with no message about it. ${RETRY} this check lists it once for the owner.` },
+  refused: { title: 'Archive refused by the app', step: () => 'Give the owner, in one plain message, each chat\'s name and its link (the app\'s get_session tool gives its `link`) and ask them to archive it themselves in the app. Never call archive_session for these again: this check lists each one once and never asks for it again.' },
   record: { title: 'Gate launches with no gate-session record', step: command => `Record each: ${command('gate-session --issue <n> --assignment <id> --host claude-code --host-session <session_id>')}. If it answers STALE_ASSIGNMENT, the assignment predates session records and needs nothing more.` },
   closed: { title: 'Archived gate sessions with no close record', step: command => `Record each: ${command(`gate-session ${CLOSED}`)}.` },
 });
@@ -473,7 +502,8 @@ function reasonText(items, notes, command, cacheAge = null) {
     lines.push(spec.step(command));
   }
   if (notes.length) lines.push('', ...notes.map(note => `Toolkit could not read everything: ${note}.`));
-  lines.push('', 'This check stops a turn again when an entry is added to this list, and once a day while an entry not yet answered (acknowledged, disposed or done) stays on it.');
+  const refused = items.some(item => item.section === 'refused') ? ' An archive the app refused is listed in this stop only and never again.' : '';
+  lines.push('', `This check stops a turn again when an entry is added to this list, and once a day while an entry not yet answered (acknowledged, disposed or done) stays on it.${refused}`);
   return lines.join('\n');
 }
 
@@ -670,8 +700,15 @@ function owedCheck(input, deps = {}) {
   const ownerLines = owner.lines.length && ownerStartedChat(env, deps) ? owner.lines : [];
   const file = stateFile(sessionId, deps);
   const previous = readState(file);
+  const hashOf = key => sha(key).slice(0, 16);
+  // A refused archive is listed in one stop only: once shown it stays told for the rest of the chat, even
+  // if it drops off the list for a while and comes back.
+  const toldBefore = Array.isArray(previous?.told) ? previous.told.filter(hash => typeof hash === 'string') : [];
+  const told = new Set(toldBefore);
+  owed.items = owed.items.filter(item => item.section !== 'refused' || !told.has(hashOf(item.key)));
+  const telling = owed.items.filter(item => item.section === 'refused').map(item => hashOf(item.key));
   // Entries are remembered by hash only. A shorter list (owed work done) never stops the turn again.
-  const keys = owed.items.map(item => sha(item.key).slice(0, 16)).sort();
+  const keys = owed.items.map(item => hashOf(item.key)).sort();
   const shown = new Set(Array.isArray(previous?.keys) ? previous.keys : []);
   const noteDigest = sha(owed.notes.join('\n'));
   const added = keys.some(key => !shown.has(key));
@@ -681,7 +718,10 @@ function owedCheck(input, deps = {}) {
   const daily = !added && owed.items.some(item => item.daily) && nowMs - stoppedAt >= DAY_MS;
   const stops = added || daily;
   const notesChanged = owed.notes.length > 0 && previous?.notes !== noteDigest;
-  const remembered = writeState(file, { keys, notes: noteDigest, stopped_at: stops ? nowMs : stoppedAt });
+  // A new refused entry always stops the turn (its key is new), so it is told in the stop saved here; the
+  // newest TOLD_LIMIT are kept.
+  const toldNow = [...toldBefore, ...telling].slice(-TOLD_LIMIT);
+  const remembered = writeState(file, { keys, notes: noteDigest, stopped_at: stops ? nowMs : stoppedAt, ...(toldNow.length ? { told: toldNow } : {}) });
   // Without its memory this check would stop every later turn with the same list, so it only notes.
   const withOwner = text => [text, ...ownerLines].filter(Boolean).join('\n');
   if (stops && !remembered) {

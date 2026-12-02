@@ -36,6 +36,7 @@ const COMMANDS = Object.freeze([
   Object.freeze({ group: 'Setup', type: ['toolkit memory tidy'], does: "Compare this repository's Claude memory notes with Toolkit. You see exactly what would change before anything does, keep everything is always an answer, and a backup comes first." }),
   Object.freeze({ group: 'Keys', type: ['toolkit env', 'toolkit show env'], does: 'Open your keys in your editor. Values stay on this computer and never pass through chat.' }),
   Object.freeze({ group: 'Governance', type: ['toolkit governance', 'governance setup'], does: "Set up governance for this repository with three short questions, or, where it is on, show one table of every part and the steps left. Each change is one pull request for you to merge." }),
+  Object.freeze({ group: 'Governance', type: ['turn off governance', 'toolkit governance off'], does: "Turn governance off for this repository: one card, then one pull request for you to merge that deletes Toolkit's files you have not changed, then whether to keep the Governance App." }),
   Object.freeze({ group: 'Controller', type: ['controller takeover'], does: "Make this new chat the controller of the repository it is open in, where Toolkit's GitHub governance is on. It ends in one short status." }),
   Object.freeze({ group: 'Merge', type: ['merge N'], does: 'Approve the merge of pull request N.' }),
 ]);
@@ -49,6 +50,8 @@ const ACTIONS = {
   'toolkit show env': 'env',
   'controller takeover': 'takeover',
   'toolkit memory tidy': 'memory',
+  'turn off governance': 'off',
+  'toolkit governance off': 'off',
 };
 // The guided governance setup (and, where governance is on, its summary): the one governance entry.
 // `setup governance` and `refresh governance`, which Toolkit's own messages tell the user to say, open the same. `toolkit governance enable` and `disable`
@@ -143,6 +146,7 @@ const CONTEXT = Object.freeze({
       + 'Each step is shown once: after their reply, show only what Toolkit prints (the next step included), and never show a step again unless they type toolkit governance. '
       + 'Never answer for the user.';
   },
+  off: () => `Show the user Toolkit's turn-off for this repository. Run exactly \`node "${managedScript('toolkit-governance.cjs')}" off\` in this repository, then do what its paragraph that starts with \`Agents\` says. That paragraph is for you alone: never show the user any of it. Show them the rest of the output once, as printed, never in a code block of your own. Their reply comes back to you with a one-use ticket and the exact command to send it with. Never answer for the user.`,
   takeover: takeoverContext,
   memory: () => "Follow the Memory tidy section of the toolkit-setup skill for the repository of the folder this chat is open in. Only that repository's controller runs it: in a gate, helper or launched session, say so in one line and stop.",
 });

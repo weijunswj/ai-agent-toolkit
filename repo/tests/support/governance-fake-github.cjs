@@ -27,10 +27,18 @@ else if (endpoint === 'repo/pulls?state=open&per_page=100') {
   if (stale) state.stale.reads -= 1;
   result = args.includes('--jq') ? state.pr?.state : stale ? { ...state.pr, head: { ...state.pr.head, sha: state.stale.sha } } : state.pr;
 }
-else if (endpoint === 'repo/pulls/1/files?per_page=100') result = Object.keys(state.files).map(filename => ({ filename, status: 'added' }));
+else if (endpoint === 'repo/pulls/1/files?per_page=100') result = state.removed ? state.removed.map(filename => ({ filename, status: 'removed' })) : Object.keys(state.files).map(filename => ({ filename, status: 'added' }));
 else if (endpoint === 'repo/git/ref/heads/main') result = { object: { sha: base } };
 else if (endpoint?.startsWith('repo/git/ref/heads/toolkit/')) { missing = !state.branch; result = { object: { sha: state.branch?.sha } }; }
-else if (endpoint === 'repo/git/refs') { state.branch = { name: input.ref, sha: input.sha }; result = {}; }
+else if (endpoint === 'repo/git/refs') {
+  state.branch = { name: input.ref, sha: input.sha };
+  // A branch made at a prepared commit (a turn-off) holds that commit's tree: its deletions are done there.
+  if (state.prepared && input.sha === head) {
+    state.removed = state.prepared.filter(entry => entry.sha === null).map(entry => entry.path);
+    for (const name of state.removed) delete state.files[name];
+  }
+  result = {};
+}
 else if (endpoint === `repo/git/commits/${base}` || endpoint === `repo/git/commits/${head}` || endpoint === `repo/git/commits/${updated}`) result = { tree: { sha: root } };
 else if (endpoint === `repo/git/trees/${root}`) result = { tree: [{ path: '.github', type: 'tree', mode: '040000', sha: github }], truncated: false };
 else if (endpoint === `repo/git/trees/${github}`) result = { tree: state.files['.github/toolkit-programme.json'] ? [{ path: 'toolkit-programme.json', type: 'blob', mode: '100644', sha: sha(state.files['.github/toolkit-programme.json']) }] : [], truncated: false };
@@ -59,7 +67,7 @@ else if (endpoint?.startsWith('repo/contents/') && !input) {
   result = { object: { sha: head } };
 } else if (endpoint === 'repo/pulls' && input) {
   if (!input.body.includes(marker) || state.branch.sha !== head) throw Error('unmarked or uncommitted proposal');
-  state.pr = { number: 1, html_url: `https://github.com/${state.repository}/pull/1`, state: 'open', body: input.body, base: { ref: input.base, sha: base }, head: { ref: input.head, sha: head, repo: { full_name: state.repository } }, changed_files: Object.keys(state.files).length };
+  state.pr = { number: 1, html_url: `https://github.com/${state.repository}/pull/1`, state: 'open', body: input.body, base: { ref: input.base, sha: base }, head: { ref: input.head, sha: head, repo: { full_name: state.repository } }, changed_files: state.removed ? state.removed.length : Object.keys(state.files).length };
   result = state.pr;
 } else if (endpoint?.startsWith('repo/compare/')) result = { total_commits: 1, merge_base_commit: { sha: base }, files: [...Object.keys(state.files), ...(state.foreign ? [state.foreign] : [])].map(filename => ({ filename, status: 'added' })) };
 else throw Error(`Unexpected offline GitHub call: ${args.join(' ')}`);

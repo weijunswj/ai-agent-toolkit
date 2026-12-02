@@ -37,6 +37,8 @@ const GIT_CONFIG_READ_LIMIT = 1024 * 1024;
 const LOCAL_NO_SCHEMA = 'toolkit.governance-no.v1';
 const LOCAL_NO_FILE = Object.freeze(['toolkit', 'governance-no.v1.json']);
 const LOCAL_NO_READ_LIMIT = 4096;
+// What the owner is told once their no is kept in this clone.
+const LOCAL_NO_LINE = 'Governance stays off in this copy of the repository, and nothing was added to it. Say toolkit governance any time to set it up.';
 
 class GovernanceStateError extends Error {
   constructor(code) {
@@ -172,6 +174,37 @@ function declinedInThisClone(identity) {
     const value = JSON.parse(bytes.toString('utf8'));
     return typeof value === 'object' && value !== null && value.schema === LOCAL_NO_SCHEMA && value.repository_id === identity.repository_id;
   } catch { return false; }
+}
+
+// Keeps this clone's own "no" (rule L1) for the repository the checkout at `root` names: the one file in
+// the clone's common git folder, never committed, pushed or cloned. Written whole through a temporary
+// file; a link or folder in its place is refused, never followed. Returns the path written.
+function writeLocalNo(root, { now = new Date() } = {}) {
+  const identity = readIdentity(root);
+  if (!identity.valid || !identity.repository_id) fail('LOCAL_NO_IDENTITY');
+  const file = localNoPath(identity.root);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  for (const target of [path.dirname(file), file]) {
+    let stat = null;
+    try { stat = fs.lstatSync(target); } catch { stat = null; }
+    if (stat && (stat.isSymbolicLink() || (target === file ? !stat.isFile() : !stat.isDirectory()))) fail('LOCAL_NO_NOT_REGULAR');
+  }
+  const temp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  try {
+    fs.writeFileSync(temp, `${JSON.stringify({ schema: LOCAL_NO_SCHEMA, repository_id: identity.repository_id, decided_at: now.toISOString() })}\n`, { mode: 0o600, flag: 'wx' });
+    fs.renameSync(temp, file);
+  } finally { fs.rmSync(temp, { force: true }); }
+  return file;
+}
+
+// Drops this clone's own "no", once a turn-on merge reads back (rule M1 wins over it anyway). A link or
+// folder in its place is left as it is. True when a file was removed.
+function forgetLocalNo(root) {
+  let file;
+  try { file = localNoPath(readIdentity(root).root); } catch { return false; }
+  try { if (!fs.lstatSync(file).isFile()) return false; } catch { return false; }
+  fs.rmSync(file, { force: true });
+  return true;
 }
 
 // { root, valid, reason, repository_id, remote } where `remote` is the parsed remote identity.
@@ -789,5 +822,8 @@ module.exports = Object.freeze({
   findGitRoot,
   remoteSlug,
   localNoPath,
+  writeLocalNo,
+  LOCAL_NO_LINE,
+  forgetLocalNo,
   LOCAL_NO_SCHEMA,
 });

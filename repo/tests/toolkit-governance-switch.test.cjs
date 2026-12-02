@@ -79,6 +79,8 @@ async function run(ctx, argv, { interactive = false, answers = [], switchTranspo
     ...(switchTransport ? { switchTransport } : {}),
     ...(appReader ? { appReader } : {}),
     ...(proposalTransport ? { proposalTransport, cloudWorkflows: () => ({ files: {}, warning: null }) } : {}),
+    // Toolkit's rulesets on the fake GitHub: none to remove before a turn-off.
+    offRulesets: { list: () => ({ ok: true, rulesets: [] }), remove: () => ({ ok: true }) },
   });
   const code = await cli.main(argv);
   return { code, out, err, asked };
@@ -346,18 +348,31 @@ test('the summary turns governance off without the terminal, and a chat answer n
   const published = [];
   let open = [];
   const proposal = { repository: SLUG, number: 5, head: 'e'.repeat(40), url: `https://github.com/${SLUG}/pull/5`, state: 'open', answer: 'no' };
-  const proposalTransport = { list: () => open, publish: (repository, prepared, files) => { published.push({ prepared, files }); open = [proposal]; return proposal; }, read: () => proposal };
+  let outcome = 'open';
+  const proposalTransport = { list: () => open, canWrite: () => true, outcome: () => outcome,
+    publishOff: repository => { published.push(repository); open = [proposal]; return { number: 5, head: proposal.head, kept: [] }; }, read: () => proposal };
   const noTicket = await run(ctx, ['setup', '--answers', 'AAAA-AAAA-AAAA-AAAA: turn off governance', '--ticket', 'a'.repeat(32)], { proposalTransport });
   assert.equal(noTicket.code, 2);
   assert.equal(published.length, 0, 'nothing is prepared without the owner\'s ticket');
-  const off = await answerBank(ctx, 'turn off governance', { proposalTransport });
-  assert.equal(off.code, 0, off.err);
-  assert.equal(published.length, 1);
-  assert.equal(JSON.parse(published[0].files['.github/toolkit-programme.json']).governance, 'disabled');
+  // The summary's turn off governance shows the turn-off card; its Turn off, with the owner's own ticket, opens the pull request.
+  const card = await answerBank(ctx, 'turn off governance', { proposalTransport });
+  assert.equal(card.code, 0, card.err);
+  assert.match(card.out, /^Turn it off\? A\. Turn off, B\. Keep on\.$/m);
+  assert.equal(published.length, 0, 'the card first');
+  const epoch = new gate.SessionEpochs({ registryOptions: ctx.registryOptions }).get(SESSION);
+  const tickets = new BankTickets({ registryOptions: ctx.registryOptions });
+  const off = await run(ctx, ['setup', '--answers', `${tickets.pendingFor(SESSION, epoch).bank_reference}: Turn off`, '--ticket', tickets.issue(SESSION, epoch)], { proposalTransport });
+  assert.equal(off.code, 0, off.err + off.out);
+  assert.deepEqual(published, [SLUG]);
 
+  // It merged (here as an older disabled programme file): the turn-off ends, with no App to ask about.
+  outcome = 'merged';
   recordMerged(ctx.repo, { registryPath: ctx.registryPath, text: JSON.stringify({ schema: 'toolkit.programme-binding.v2', repository: SLUG, governance: 'disabled' }) });
   startOwnerSession(ctx);
-  const disabled = await run(ctx, ['setup']);
+  const noApp = args => ({ ok: true, value: { total_count: 0, [/variables/.test(args[0]) ? 'variables' : 'secrets']: [] } });
+  const ended = await run(ctx, ['setup'], { proposalTransport, appReader: noApp });
+  assert.match(ended.out, /^Done: no App on /m, ended.out + ended.err);
+  const disabled = await run(ctx, ['setup'], { appReader: noApp });
   assert.equal(disabled.code, 0);
   assert.match(disabled.out, /^Turn it back on\? A\. Yes, B\. No\.$/m);
   const kept = await answerBank(ctx, '1B');
