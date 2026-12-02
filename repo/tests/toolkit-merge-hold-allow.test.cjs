@@ -3,10 +3,10 @@
 // The host allow (#827, owner option A, INT-TK421-1497): once the merge hold has checked a merge in
 // full, the Claude Code hook tells the host "allow" for that one exact command, so auto mode does not
 // refuse a merge the owner's switch, typed line or card tap already approved. The closure matrix: route
-// x call shape x host x pass. Only the final pass of the Claude Code hook, in a local session, for
-// exactly `gh pr merge N --merge --match-head-commit <40 hex>` as the whole Bash or PowerShell command,
-// on a standing, typed or card route, gets it; every other call is judged as before and gets no allow.
-// Red before: no allow anywhere (decide returned only refusals).
+// x call shape x host x pass. Only the Claude Code hook, in a local session, for exactly
+// `gh pr merge N --merge --match-head-commit <40 hex>` as the whole Bash or PowerShell command, on a
+// standing, typed or card route, gives it; every other call is judged as before and gets no allow.
+// Red before: the hook never gave an allow (the merge hold returned only refusals).
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -14,6 +14,7 @@ const path = require('node:path');
 const test = require('node:test');
 
 const hold = require('../scripts/toolkit-merge-hold.cjs');
+const hook = require('../scripts/toolkit-governance-hook.cjs');
 const gate = require('../scripts/toolkit-governance-gate.cjs');
 const hostile = require('./support/hostile-inputs.cjs');
 const { SLUG, context, git } = require('./support/refresh-proof-fixture.cjs');
@@ -37,8 +38,12 @@ function setup() {
   git(ctx.repo, ['checkout', '-q', 'feature']);
   ctx.session = 'owner-session';
   gate.startSession({ session_id: ctx.session, source: 'startup', cwd: ctx.repo }, { registryOptions: ctx.registryOptions, environment: {}, host: 'claude' });
-  ctx.call = (command, { tool = 'Bash', extra = {} } = {}) => ({ cwd: ctx.repo, session_id: ctx.session, tool_name: tool, tool_input: { command, ...extra } });
-  ctx.decide = (input, options = {}) => hold.decide(input, { registryOptions: ctx.registryOptions, environment: {}, host: 'claude', closureGuard: allowed, hostAllowed: true, ...options });
+  ctx.call = (command, { tool = 'Bash', extra = {} } = {}) => ({ cwd: ctx.repo, session_id: ctx.session, hook_event_name: 'PreToolUse', tool_name: tool, tool_input: { command, ...extra } });
+  // What the Claude Code hook tells the host: { allow }, { deny } or null (it says nothing).
+  ctx.hook = (input, options = {}) => {
+    const out = hook.respond('PreToolUse', input, { registryOptions: ctx.registryOptions, environment: {}, closureGuard: allowed, ...options }).hookSpecificOutput || {};
+    return out.permissionDecision ? { [out.permissionDecision]: out.permissionDecisionReason } : null;
+  };
   ctx.typed = prompt => hold.recordPrompt({ cwd: ctx.repo, prompt, session_id: ctx.session }, { environment: {}, registryOptions: ctx.registryOptions });
   ctx.tapped = (pr, sha) => new hold.MergeApprovals({ registryOptions: ctx.registryOptions }).add([{ repository: SLUG, pr, sha, session: ctx.session, card: true }]);
   shared = ctx;
@@ -55,15 +60,15 @@ const WHY = {
 
 test('each checked route gets the host allow for the exact command, on Bash and PowerShell', () => {
   const ctx = setup();
-  assert.deepEqual(ctx.decide(ctx.call(exact(5, ctx.head))), allowFor(5, ctx.head, WHY.standing));
-  assert.deepEqual(ctx.decide(ctx.call(exact(5, ctx.head), { tool: 'PowerShell' })), allowFor(5, ctx.head, WHY.standing));
-  assert.deepEqual(ctx.decide(ctx.call(exact(5, ctx.head), { extra: { description: 'Merge it', timeout: 60000 } })), allowFor(5, ctx.head, WHY.standing));
+  assert.deepEqual(ctx.hook(ctx.call(exact(5, ctx.head))), allowFor(5, ctx.head, WHY.standing));
+  assert.deepEqual(ctx.hook(ctx.call(exact(5, ctx.head), { tool: 'PowerShell' })), allowFor(5, ctx.head, WHY.standing));
+  assert.deepEqual(ctx.hook(ctx.call(exact(5, ctx.head), { extra: { description: 'Merge it', timeout: 60000 } })), allowFor(5, ctx.head, WHY.standing));
   // A typed approval and a card tap: each allows once, then the next call has no approval.
   assert.equal(ctx.typed(`merge ${SLUG}#8`), 1);
-  assert.deepEqual(ctx.decide(ctx.call(exact(8, OTHER))), allowFor(8, OTHER, WHY.typed));
+  assert.deepEqual(ctx.hook(ctx.call(exact(8, OTHER))), allowFor(8, OTHER, WHY.typed));
   ctx.tapped(9, OTHER);
-  assert.deepEqual(ctx.decide(ctx.call(exact(9, OTHER))), allowFor(9, OTHER, WHY.card));
-  assert.match(ctx.decide(ctx.call(exact(9, OTHER)))?.deny || '', /changes|approval|scope|read/i, 'used once');
+  assert.deepEqual(ctx.hook(ctx.call(exact(9, OTHER))), allowFor(9, OTHER, WHY.card));
+  assert.ok(ctx.hook(ctx.call(exact(9, OTHER)))?.deny, 'used once');
 });
 
 test('closure matrix: every other call shape, pass, host or route gets no host allow', () => {
@@ -91,41 +96,42 @@ test('closure matrix: every other call shape, pass, host or route gets no host a
     ['the sandbox turned off', ctx.call(exact(5, sha), { extra: { dangerouslyDisableSandbox: true } })],
     ['a description that is not text', ctx.call(exact(5, sha), { extra: { description: ['x'] } })],
     ['the Monitor tool', ctx.call(exact(5, sha), { tool: 'Monitor' })],
-    ['the pre-pass', ctx.call(exact(5, sha)), { consume: false }],
-    ['the Codex hook', ctx.call(exact(5, sha)), { host: 'codex' }],
     ['a cloud session', ctx.call(exact(5, sha)), { environment: { CLAUDE_CODE_REMOTE: 'true' } }],
-    ['a caller that did not ask for it', ctx.call(exact(5, sha)), { hostAllowed: false }],
     ['a closure read that did not pass', ctx.call(exact(5, sha)), { closureGuard: { checkPullRequest: () => ({ status: 'unknown', reason: 'Toolkit ran out of its own time.' }) } }],
     ['no standing for an unmarked session', { ...ctx.call(exact(5, sha)), session_id: 'executor-session' }],
   ];
   for (const [what, input, options = {}] of rows) {
-    const result = ctx.decide(input, options);
+    const result = ctx.hook(input, options);
     assert.equal(result?.allow, undefined, `${what}: ${JSON.stringify(result)}`);
   }
+  // The merge hold names a checked merge only on a final pass that asks for it: never the pre-pass,
+  // never the Codex hook (which does not ask), never by default.
+  const options = { registryOptions: ctx.registryOptions, environment: {}, closureGuard: allowed };
+  assert.equal(hold.decide(ctx.call(exact(5, sha)), { ...options, host: 'claude', consume: false, checked: true }), null, 'pre-pass');
+  assert.equal(hold.decide(ctx.call(exact(5, sha)), { ...options, host: 'codex' }), null, 'Codex');
+  assert.equal(hold.decide(ctx.call(exact(5, sha)), { ...options, host: 'claude' }), null, 'by default');
+  assert.equal(hold.decide(ctx.call(exact(5, sha)), { ...options, host: 'claude', checked: true }).checked.command, exact(5, sha));
   // Two merges in one call, each one approved: judged as before, no allow.
   assert.equal(ctx.typed(`merge ${SLUG}#8`), 1);
   ctx.tapped(9, OTHER);
-  const two = ctx.decide(ctx.call(`${exact(8, OTHER)}; ${exact(9, OTHER)}`));
+  const two = ctx.hook(ctx.call(`${exact(8, OTHER)}; ${exact(9, OTHER)}`));
   assert.equal(two?.allow, undefined, JSON.stringify(two));
   // An approval for another head is refused as before.
   assert.equal(ctx.typed(`merge ${SLUG}#11 at 62405eb`), 1);
-  assert.match(ctx.decide(ctx.call(exact(11, 'd'.repeat(40))))?.deny || '', /approved .* but this merge names/);
+  assert.match(ctx.hook(ctx.call(exact(11, 'd'.repeat(40))))?.deny || '', /approved .* but this merge names/);
 });
 
-test('the exact-command reader is default-deny', () => {
+test('the host-allow shape reader is default-deny', () => {
   const sha = 'a'.repeat(40);
+  const checked = command => ({ checked: { command, why: 'Checked.' } });
   const good = { tool_name: 'Bash', tool_input: { command: exact(5, sha) } };
-  assert.deepEqual(hold.exactMerge(good), { pr: 5, sha });
-  const reads = text => hold.exactMerge({ tool_name: 'Bash', tool_input: { command: text } }) !== null;
+  assert.equal(hook.hostAllow(good, checked(exact(5, sha))), 'Checked. Claude Code\'s own deny and ask rules still apply.');
+  // Only the command the merge hold checked, character for character.
+  const reads = text => hook.hostAllow({ tool_name: 'Bash', tool_input: { command: text } }, checked(exact(5, sha))) !== null;
   hostile.expectDefaultDeny(assert, reads, hostile.shapes);
-  // Every other line break, a byte order mark and tabs around the one good line.
   hostile.expectDefaultDeny(assert, reads, hostile.variants(`${exact(5, sha)}\necho ok`));
-  for (const command of [exact(0, sha), exact(1234567, sha), exact('05', sha), exact(5, sha.toUpperCase()), exact(5, sha.slice(1)), exact(5, `${sha}a`), `${exact(5, sha)}\n`, `${exact(5, sha)}\r`, `${exact(5, sha)} `]) {
-    assert.equal(reads(command), false, JSON.stringify(command));
-  }
-  for (const value of [null, undefined, 5, { command: exact(5, sha) }, [exact(5, sha)]]) assert.equal(hold.exactMerge({ tool_name: 'Bash', tool_input: { command: value } }), null);
-  assert.equal(hold.exactMerge({ tool_name: 'Bash', tool_input: null }), null);
-  assert.equal(hold.exactMerge(null), null);
-  const timed = hostile.timing(text => hold.exactMerge({ tool_name: 'Bash', tool_input: { command: text } }), size => `gh pr merge 5 --merge --match-head-commit ${'a'.repeat(size)}`);
-  assert.ok(timed.ok, timed.message);
+  for (const command of [`${exact(5, sha)}\n`, `${exact(5, sha)}\r`, `${exact(5, sha)} `, exact(5, sha.toUpperCase()), exact(6, sha)]) assert.equal(reads(command), false, JSON.stringify(command));
+  // Nothing checked, or a checked merge with no command, gives nothing.
+  for (const merge of [null, undefined, {}, { deny: 'x' }, { checked: null }, { checked: { why: 'x' } }, { checked: { command: exact(5, sha) } }]) assert.equal(hook.hostAllow(good, merge), null, JSON.stringify(merge));
+  for (const input of [null, {}, { tool_name: 'Bash' }, { tool_name: 'Bash', tool_input: [exact(5, sha)] }, { tool_name: 'exec_command', tool_input: { command: exact(5, sha) } }, { tool_name: 'bash', tool_input: { command: exact(5, sha) } }]) assert.equal(hook.hostAllow(input, checked(exact(5, sha))), null, JSON.stringify(input));
 });

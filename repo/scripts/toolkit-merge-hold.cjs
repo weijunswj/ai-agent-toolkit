@@ -2284,17 +2284,16 @@ function readClosureFile(file) {
   return fs.readFileSync(file, 'utf8');
 }
 
-// The host allow (owner decision, #827 option A): in Claude Code, once this hold has checked a merge
-// in full, the hook may tell the host "allow" for that one exact command, so its auto mode does not
-// refuse a merge the owner's switch, typed line or card tap already approved. Only this shape, as the
-// whole command with nothing before, after or around it (no chaining, wrapper, redirection, quote,
-// variable, `--repo` or other flag), and only these input fields. Default-deny: anything else gets no
-// allow, and is judged exactly as before (let through silently or refused). Accepted gap, as for the
-// hold itself: a `gh` the shell resolves to something else (a function, alias or another program on
-// its path) is not seen.
-const HOST_ALLOW_COMMAND = /^gh pr merge ([1-9]\d{0,5}) --merge --match-head-commit ([0-9a-f]{40})$/;
-const HOST_ALLOW_TOOLS = new Set(['Bash', 'PowerShell']);
-const HOST_ALLOW_FIELDS = new Set(['command', 'description', 'timeout']);
+// A checked merge (owner decision, #827 option A): once this hold has checked a merge in full, a
+// host's hook may tell the host to run that one exact command without its own permission check, so
+// the host does not refuse a merge the owner's switch, typed line or card tap already approved. This
+// policy names the merge only when the call's whole command is this one shape, with nothing before,
+// after or around it (no chaining, wrapper, redirection, quote, variable, `--repo` or other flag);
+// each host's hook decides what its own tool input may hold besides. Default-deny: anything else is
+// judged exactly as before (let through silently or refused). Accepted gap, as for the hold itself: a
+// `gh` the shell resolves to something else (a function, alias or another program on its path) is
+// not seen.
+const CHECKED_COMMAND = /^gh pr merge ([1-9]\d{0,5}) --merge --match-head-commit ([0-9a-f]{40})$/;
 const ROUTE_WHY = Object.freeze({
   refresh: 'task auto-merge is on for this repository and every changed file is proved to be Toolkit main\'s own render',
   standing: 'task auto-merge is on for this repository and the change is in its scope',
@@ -2302,31 +2301,23 @@ const ROUTE_WHY = Object.freeze({
   card: 'the user tapped Merge on Toolkit\'s merge card for this head',
 });
 
-// The merge a Claude Code shell call's input is in the exact host-allow shape, { pr, sha }, or null.
-function exactMerge(input) {
-  if (!HOST_ALLOW_TOOLS.has(String(input && input.tool_name || ''))) return null;
-  const toolInput = input.tool_input;
-  if (!plainObject(toolInput) || Object.keys(toolInput).some(key => !HOST_ALLOW_FIELDS.has(key))) return null;
-  if ((toolInput.description !== undefined && typeof toolInput.description !== 'string') || (toolInput.timeout !== undefined && !Number.isFinite(toolInput.timeout))) return null;
-  const exact = typeof toolInput.command === 'string' ? HOST_ALLOW_COMMAND.exec(toolInput.command) : null;
-  return exact ? { pr: Number(exact[1]), sha: exact[2] } : null;
-}
-
-// { allow } for one fully checked merge in the exact shape above, else null. `routes` holds how each
-// merge of the call passed (refresh, standing, typed, card or evidence).
-function hostAllow(input, merges, routes, { host, environment }) {
-  if (host !== 'claude' || (environment || {}).CLAUDE_CODE_REMOTE === 'true') return null;
-  const exact = exactMerge(input);
-  if (!exact || merges.length !== 1 || routes.length !== 1 || !ROUTE_WHY[routes[0]]) return null;
+// { checked: { repository, pr, sha, route, command, why } } for one fully checked merge whose command
+// is exactly the shape above, else null. `routes` holds how each merge of the call passed (refresh,
+// standing, typed, card or evidence); the evidence store route is never named.
+function checkedMerge(input, merges, routes) {
+  if (merges.length !== 1 || routes.length !== 1 || !ROUTE_WHY[routes[0]]) return null;
+  const call = ShellCall.from(input);
+  const exact = call.isShell && typeof call.text === 'string' ? CHECKED_COMMAND.exec(call.text) : null;
   const [merge] = merges;
-  if (merge.kind !== 'gh' || merge.connector || merge.explicit || merge.auto || merge.pr !== exact.pr || String(merge.sha || '').toLowerCase() !== exact.sha) return null;
-  return { allow: `Toolkit's merge hold checked this exact merge of ${merge.repository}#${merge.pr} at ${exact.sha.slice(0, 7)}: ${ROUTE_WHY[routes[0]]}, and the pull request's closing references were read. Claude Code's own deny and ask rules still apply.` };
+  if (!exact || merge.kind !== 'gh' || merge.connector || merge.explicit || merge.auto || merge.pr !== Number(exact[1]) || String(merge.sha || '').toLowerCase() !== exact[2]) return null;
+  return { checked: { repository: merge.repository, pr: merge.pr, sha: exact[2], route: routes[0], command: exact[0],
+    why: `Toolkit's merge hold checked this exact merge of ${merge.repository}#${merge.pr} at ${exact[2].slice(0, 7)}: ${ROUTE_WHY[routes[0]]}, and the pull request's closing references were read.` } };
 }
 
-// The PreToolUse decision: { deny } or null; with `hostAllowed` (the Claude Code hook's final pass
-// only), { allow } for one fully checked merge in the exact host-allow shape.
+// The PreToolUse decision: { deny } or null; with `checked` (a hook's final pass that may give its host
+// an allow), { checked } for one fully checked merge in the exact shape above (checkedMerge).
 // `host` is the hook's own host ('claude' or 'codex'), set by the entry point, never read from the payload.
-function decide(input, { registryOptions = {}, now, environment = process.env, host = null, consume = true, hostAllowed = false, readEvidenceGitHub, refreshEvidenceBinding, evidenceResponses, scopeProofs, closureGuard, transport, deadline, timeoutMs = 30000, deadlineMs = 120000, maxRequests = 500 } = {}) {
+function decide(input, { registryOptions = {}, now, environment = process.env, host = null, consume = true, checked = false, readEvidenceGitHub, refreshEvidenceBinding, evidenceResponses, scopeProofs, closureGuard, transport, deadline, timeoutMs = 30000, deadlineMs = 120000, maxRequests = 500 } = {}) {
   deadline ??= globalThis.performance.now() + (host === 'claude' ? 7500 : host === 'codex' ? 50000 : deadlineMs);
   const tool = String(input && (input.tool_name || input.toolName) || '');
   let merges;
@@ -2453,7 +2444,7 @@ function decide(input, { registryOptions = {}, now, environment = process.env, h
     if (approval) used.push(approval);
   }
   if (consume) for (const approval of used) approvals.use(approval);
-  return consume && hostAllowed ? hostAllow(input, merges, routes, { host, environment }) : null;
+  return consume && checked ? checkedMerge(input, merges, routes) : null;
 }
 
 // Tools that deliver text an agent writes as a future user prompt: a session brief, a message to
@@ -2550,5 +2541,5 @@ if (require.main === module) process.exitCode = main();
 
 module.exports = Object.freeze({
   APPROVALS_BASENAME, APPROVALS_SCHEMA, CHECK_FAILED, CONNECTOR_MERGE, MAX_AGE_MS, MAX_COMMAND_CHARS, MergeApprovals, MergeHoldError, PROMPT_TOOLS: Object.freeze([...PROMPT_TOOLS]),
-  approvalsIn, cardAnswered, cardAsked, cardOf, cardRedirect, check, connectorMergeArgs, decide, exactMerge, main, mergeCard, mayMerge, mergeWording, recordPrompt, recordPromptNote, shellMerges, standingAnswer,
+  approvalsIn, cardAnswered, cardAsked, cardOf, cardRedirect, check, connectorMergeArgs, decide, main, mergeCard, mayMerge, mergeWording, recordPrompt, recordPromptNote, shellMerges, standingAnswer,
 });

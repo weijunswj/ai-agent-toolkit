@@ -188,10 +188,11 @@ function respondSteady(event, input, options) {
       }
       const closure = closureDecision(input, options);
       if (closure.hookSpecificOutput) return closure;
-      // The final pass: one exact merge the hold has checked in full gets the host's allow (decide).
-      const merge = mergeDecision(input, { ...options, hostAllowed: true });
+      // The final pass: one exact merge the hold has checked in full gets Claude Code's allow.
+      const merge = mergeDecision(input, { ...options, checked: true });
       if (merge?.deny) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: merge.deny } };
-      if (merge?.allow && !closure.systemMessage) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: merge.allow } };
+      const allow = cloud ? null : hostAllow(input, merge);
+      if (allow && !closure.systemMessage) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: allow } };
       // A cloud closure advisory (closure.systemMessage) shows only when nothing refuses the call.
       return closure;
     }
@@ -359,13 +360,30 @@ function closureDecision(input, options) {
 // The merge hold's decision (toolkit-merge-hold.cjs), failing closed for a call that may merge
 // when the module cannot run.
 function mergeDecision(input, options = {}) {
-  try { return (options.mergeHold || mergeHold()).decide(input, { registryOptions: options.registryOptions, now: options.now, environment: options.environment || process.env, host: 'claude', consume: options.consume !== false, hostAllowed: options.hostAllowed === true, readEvidenceGitHub: options.readEvidenceGitHub, evidenceResponses: options.evidenceResponses, scopeProofs: options.scopeProofs, closureGuard: options.closureGuard, transport: options.transport, deadline: options.deadline }); } catch {
+  try { return (options.mergeHold || mergeHold()).decide(input, { registryOptions: options.registryOptions, now: options.now, environment: options.environment || process.env, host: 'claude', consume: options.consume !== false, checked: options.checked === true, readEvidenceGitHub: options.readEvidenceGitHub, evidenceResponses: options.evidenceResponses, scopeProofs: options.scopeProofs, closureGuard: options.closureGuard, transport: options.transport, deadline: options.deadline }); } catch {
     let mayMerge = true;
     try { mayMerge = (options.mergeHold || mergeHold()).mayMerge(input); } catch { mayMerge = STATE_CHANGING_TOOLS.test(String(input && input.tool_name || '')) && /merge|push/i.test(JSON.stringify(input || {})); }
     return mayMerge ? { deny: MERGE_CHECK_FAILED } : null;
   }
 }
 const MERGE_CHECK_FAILED = 'Toolkit: the merge check failed, so this merge or push is refused. Retry it; if this repeats, run `setup toolkit` to repair the Toolkit plugin.';
+
+// Claude Code's shape for the host allow (#827, owner option A): the merge hold named one checked
+// merge (its exact command), and the call is that command alone in Claude Code's own shell tool, with
+// no input field but the command, its description and its timeout (so not run in the background or
+// outside the sandbox). Default-deny: anything else gets no allow and is judged as before. Returns
+// the allow's reason, or null.
+const HOST_ALLOW_TOOLS = new Set(['Bash', 'PowerShell']);
+const HOST_ALLOW_FIELDS = new Set(['command', 'description', 'timeout']);
+function hostAllow(input, merge) {
+  const checked = merge && merge.checked;
+  if (!checked || typeof checked.command !== 'string' || typeof checked.why !== 'string') return null;
+  if (!HOST_ALLOW_TOOLS.has(String(input && input.tool_name || ''))) return null;
+  const toolInput = input.tool_input;
+  if (!toolInput || typeof toolInput !== 'object' || Array.isArray(toolInput) || Object.keys(toolInput).some(key => !HOST_ALLOW_FIELDS.has(key))) return null;
+  if ((toolInput.description !== undefined && typeof toolInput.description !== 'string') || (toolInput.timeout !== undefined && !Number.isFinite(toolInput.timeout))) return null;
+  return toolInput.command === checked.command ? `${checked.why} Claude Code's own deny and ask rules still apply.` : null;
+}
 
 // The gate's never-act line, spelled out here because the gate module may be what failed to load.
 const NEVER_OWNER = 'Never act as the user: do not answer the governance question yourself, start a session or script to answer it, or click a confirmation through a UI or computer use.';
@@ -414,4 +432,4 @@ function main(argv = process.argv.slice(2), stdin = () => fs.readFileSync(0, 'ut
 
 if (require.main === module) process.exitCode = main();
 
-module.exports = Object.freeze({ EVENTS, ASKING_LINE, CLOUD_LINE, NEVER_OWNER, STATE_CHANGING_TOOLS, TREE_MOVING, exportHostSession, respond, main });
+module.exports = Object.freeze({ EVENTS, ASKING_LINE, CLOUD_LINE, NEVER_OWNER, STATE_CHANGING_TOOLS, TREE_MOVING, exportHostSession, hostAllow, respond, main });
