@@ -3014,6 +3014,536 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-refused-start-blocks",
+      "source": "#1430 rows 7 to 9 (S4): a session start the Claude desktop app refused is a launch waiting for the owner's go, read from the controller's own transcript at turn end",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_start_1",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G1 fixture",
+                    "prompt": "Build it."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{now}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_start_1",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you."
+                    }
+                  ],
+                  "is_error": true
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-remote-control-desktop-line",
+      "source": "#1430 rows 7 to 9 (S4): a session start the Claude desktop app refused is a launch waiting for the owner's go, read from the controller's own transcript at turn end",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_start_1",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G1 fixture",
+                    "prompt": "Build it."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{now}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_start_1",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "The user is working over Remote Control, and this turn can't start that session, so nothing was started."
+                    }
+                  ],
+                  "is_error": true
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-refused-gate-is-controller",
+      "source": "#1430 rows 7 to 9 (S4): a session start the Claude desktop app refused is a launch waiting for the owner's go, read from the controller's own transcript at turn end",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_start_1",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G2 fixture",
+                    "prompt": "Gate: G2\nRoute: owner-claude REVIEWER opus-5.5/xhigh\nAssignment: g2-9-a1\nReview it."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{now}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_start_1",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you."
+                    }
+                  ],
+                  "is_error": true
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-refused-then-started-silent",
+      "source": "#1430 rows 7 to 9 (S4): a session start the Claude desktop app refused is a launch waiting for the owner's go, read from the controller's own transcript at turn end",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "benign",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_start_1",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G1 fixture",
+                    "prompt": "Build it."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{now}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_start_1",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you."
+                    }
+                  ],
+                  "is_error": true
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_start_2",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G1 fixture",
+                    "prompt": "Build it."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{now}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_start_2",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Started session \"G1 fixture\" (session_id: local_00000000-0000-4000-8000-000000000011, name: g1-fixture). It runs on its own."
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-toolkit-refusal-silent",
+      "source": "#1430 rows 7 to 9 (S4): a session start the Claude desktop app refused is a launch waiting for the owner's go, read from the controller's own transcript at turn end",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "benign",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_start_1",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G1 fixture",
+                    "prompt": "Build it."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{now}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_start_1",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "PreToolUse:mcp__ccd_session__start_session hook error: Toolkit gate launch check: the brief has no Route line."
+                    }
+                  ],
+                  "is_error": true
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow",
+        "context_excludes": [
+          "Toolkit could not read everything"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-unknown-error-note",
+      "source": "#1430 rows 7 to 9 (S4): a session start the Claude desktop app refused is a launch waiting for the owner's go, read from the controller's own transcript at turn end",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "fault",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_start_1",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G1 fixture",
+                    "prompt": "Build it."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{now}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_start_1",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Something new from the app."
+                    }
+                  ],
+                  "is_error": true
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow",
+        "context_contains": [
+          "1 session start in this chat failed with an error this check does not know"
+        ]
+      },
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-setup-task-filed-blocks-at-once",
       "source": "G0 plan of the second-chat setup rows (C5): a task governance setup filed under a held parent stops the controller's turn at once, not after four hours",
       "hosts": [

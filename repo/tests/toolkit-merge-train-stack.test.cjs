@@ -157,6 +157,6 @@ test('S3.1 a ready land names each owner-test member\'s agent UAT start with its
   assert.equal(landing.ok, true, JSON.stringify(landing));
   const owed = landing.steps.filter(line => /^agent UAT/.test(line));
   assert.equal(owed.length, 2, landing.steps.join('\n'));
-  assert.match(owed[0], /^agent UAT owed: #1 \(task #34\): start it in its own lane now, in parallel with the gate lane, then record STARTED on each task: node .*programme\.cjs update --issue <n> --patch <file> with private\.agent_uat state STARTED at the head its UAT is recorded at; the landing is not done until it is recorded$/);
+  assert.match(owed[0], /^agent UAT owed: #1 \(task #34\): start it in its own lane now, in parallel with the gate lane, with the line Agent UAT: #<task> at <the head its UAT is recorded at> in its brief, then record STARTED on each task: node .*programme\.cjs update --issue <n> --patch <file> with private\.agent_uat state STARTED at the head its UAT is recorded at; the landing is not done until it is recorded$/);
   assert.equal(owed[1], 'agent UAT: none owed: #2');
 });

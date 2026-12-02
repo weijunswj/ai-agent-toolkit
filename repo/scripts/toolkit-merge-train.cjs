@@ -1125,7 +1125,7 @@ function afterLanding(cwd, manifest, options) {
   const agentUat = owed.length
     ? [...manifest.members.filter(member => owed.includes(`#${member.pr}`)).map(member => {
       const tasks = tasksOf(member);
-      return `agent UAT owed: #${member.pr}${tasks.length ? ` (task ${tasks.join(', ')})` : ''}: start it in its own lane now, in parallel with the gate lane, then record STARTED on ${tasks.length ? 'each task' : 'its task'}: node ${command} update --issue <n> --patch <file> with private.agent_uat state STARTED at the head its UAT is recorded at; the landing is not done until it is recorded`;
+      return `agent UAT owed: #${member.pr}${tasks.length ? ` (task ${tasks.join(', ')})` : ''}: start it in its own lane now, in parallel with the gate lane, with the line Agent UAT: #<task> at <the head its UAT is recorded at> in its brief, then record STARTED on ${tasks.length ? 'each task' : 'its task'}: node ${command} update --issue <n> --patch <file> with private.agent_uat state STARTED at the head its UAT is recorded at; the landing is not done until it is recorded`;
     }), ...(done.length ? [`agent UAT: none owed: ${done.join(', ')}`] : [])]
     : ['agent UAT: none owed'];
   const steps = [

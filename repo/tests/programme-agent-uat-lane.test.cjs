@@ -47,10 +47,10 @@ function fixture({ agent = null, uat = { state: 'PENDING', at_head: HEAD } } = {
   fx.parent = () => store.read('parent', 421).doc;
   fx.child = n => store.read('child', n).doc;
   // As the controller (the default), or with no session for a read such as attention.
-  fx.run = (argv, { controllerRun = true } = {}) => {
+  fx.run = (argv, { controllerRun = true, environment = {} } = {}) => {
     fx.output = '';
     const deps = { transport: github, binding, originUrl: 'https://github.com/acme/app.git', repoRoot: tmp(), toolkitVersion: '3.9.0', lockFile: path.join(tmp(), 'pass.lock'),
-      attentionDir: fx.attentionDir, environment: {}, now: () => new Date(github.clock).toISOString(), stdout: { write: text => { fx.output += text; } }, stderr: { write: () => {} } };
+      attentionDir: fx.attentionDir, environment, localAppData: tmp(), now: () => new Date(github.clock).toISOString(), stdout: { write: text => { fx.output += text; } }, stderr: { write: () => {} } };
     try {
       cli.main([...argv, ...(controllerRun ? ['--session', controller.session, '--controller'] : []), '--json'], deps);
       return { result: JSON.parse(fx.output.split(/\n(?=\{)/).at(-1)), error: null };
@@ -310,6 +310,107 @@ test('S3.3 and S3.4: an accepted update that leaves the agent UAT owed lists it 
   owed.sweep();
   assert.equal(owed.run(['attention'], { controllerRun: false }).error, null);
   assert.deepEqual(cache.readCache('acme/app', { attentionDir: owed.attentionDir }).agent_uats, [{ issue: LANDED, at_head: HEAD, pr: 22 }]);
+});
+
+// #1430 S4 row 9: an agent UAT start the Claude desktop app refused is no start. The STARTED record is
+// refused while this chat's own transcript shows that refusal (WAITING_LAUNCH), and goes ahead with a
+// note when the transcript cannot be read. Red on 372a1bc: every STARTED record was written.
+const CHAT = '00000000-0000-4000-8000-0000000000d1';
+const REFUSED = "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you.";
+// A Claude Code config folder holding this chat's transcript: start calls [title, prompt, refused?].
+function chat(fx, starts) {
+  const config = tmp();
+  const folder = path.join(config, 'projects', 'fixture');
+  fs.mkdirSync(folder, { recursive: true });
+  const at = new Date(new Date(fx.github.clock).getTime() - 3600000).toISOString();
+  const rows = starts.flatMap(([title, prompt, refused], index) => [
+    { type: 'assistant', sessionId: CHAT, timestamp: at, message: { role: 'assistant', content: [{ type: 'tool_use', id: `toolu_${index}`, name: 'mcp__ccd_session__start_session', input: { title, prompt } }] } },
+    { type: 'user', sessionId: CHAT, timestamp: at, message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `toolu_${index}`, ...(refused ? { content: REFUSED, is_error: true } : { content: `Started session "${title}" (session_id: local_00000000-0000-4000-8000-000000000009, name: u).` }) }] } },
+  ]);
+  fs.writeFileSync(path.join(folder, `${CHAT}.jsonl`), `${rows.map(row => JSON.stringify(row)).join('\n')}\n`);
+  return { CLAUDE_CONFIG_DIR: config, CLAUDE_CODE_SESSION_ID: CHAT };
+}
+const UAT_BRIEF = `Agent UAT: #${LANDED} at ${HEAD}\nTry the landed change.`;
+const started = (fx, environment, agentState = 'STARTED') => fx.run(['update', '--issue', String(LANDED), '--patch', fx.patch({ private: { agent_uat: record(agentState) } })], { environment });
+
+test('S4.11 a STARTED record for a UAT whose start the app refused is refused, and nothing is written', () => {
+  const fx = fixture();
+  const run = started(fx, chat(fx, [['Agent UAT #423', UAT_BRIEF, true]]));
+  assert.equal(run.error?.code, 'WAITING_LAUNCH');
+  assert.match(run.error.message, /The agent UAT start for #423, "Agent UAT #423", was refused by the app and has not started since\. Nothing was written\. Say the waiting line to the owner \(Waiting on you: say go to start 1 session: Agent UAT #423\)/);
+  assert.equal(fx.child(LANDED).private.agent_uat, undefined, 'the store is unchanged');
+});
+
+test('S4.12 a later start of that title, another task\'s UAT, a PASSED record and a brief with no Agent UAT line are written', () => {
+  for (const [why, starts, agentState] of [
+    ['started again after the refusal', [['Agent UAT #423', UAT_BRIEF, true], ['Agent UAT #423', UAT_BRIEF, false]], 'STARTED'],
+    ['the refused UAT is another task\'s', [['Agent UAT #424', `Agent UAT: #${TASK}\nTry it.`, true]], 'STARTED'],
+    ['a PASSED record is not checked', [['Agent UAT #423', UAT_BRIEF, true]], 'PASSED'],
+    ['the refused brief has no Agent UAT line (accepted gap)', [['Agent UAT #423', 'Try the landed change of #423.', true]], 'STARTED'],
+  ]) {
+    const fx = fixture();
+    const run = started(fx, chat(fx, starts), agentState);
+    assert.equal(run.error, null, `${why}: ${run.error?.message}`);
+    assert.equal(fx.child(LANDED).private.agent_uat.state, agentState, why);
+    assert.equal(run.result.note, undefined, why);
+  }
+});
+
+// G2 Low on PR 1658 (L3): update's WAITING_LAUNCH read and the turn-end read skipped copied rows by
+// different rules, so a continuation's copied refusals could block here while the turn end did not list
+// them, or the other way round. Both now read the same start calls (the turn end's scanTranscript): a
+// continuation's copied rows count unless the chat they name went on after this one began.
+test('S4.12b a refusal copied in from a chat that went on blocks nothing, as the turn end reads it; one from a chat that stopped still blocks', () => {
+  const OTHER = '00000000-0000-4000-8000-0000000000d2';
+  const owed = require('../scripts/toolkit-owed-check-hook.cjs');
+  const waitingModule = require('../scripts/toolkit-claude-waiting-launches.cjs');
+  for (const [why, otherAfterBegan, expected] of [['the chat it was copied from went on', true, null], ['the chat it was copied from stopped', false, 'WAITING_LAUNCH']]) {
+    const fx = fixture();
+    const config = tmp();
+    const folder = path.join(config, 'projects', 'fixture');
+    fs.mkdirSync(folder, { recursive: true });
+    const clock = new Date(fx.github.clock).getTime();
+    const at = hours => new Date(clock - hours * 3600000).toISOString();
+    const rows = [
+      // Copied in from OTHER (a continuation under a new id): the refused UAT start.
+      { type: 'assistant', sessionId: CHAT, requestSessionId: OTHER, timestamp: at(3), message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_c', name: 'mcp__ccd_session__start_session', input: { title: 'Agent UAT #423', prompt: UAT_BRIEF } }] } },
+      { type: 'user', sessionId: CHAT, timestamp: at(3), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_c', content: REFUSED, is_error: true }] } },
+      // This chat's own first turn: when it began.
+      { type: 'assistant', sessionId: CHAT, timestamp: at(2), message: { role: 'assistant', content: [{ type: 'text', text: 'Carrying on.' }] } },
+    ];
+    fs.writeFileSync(path.join(folder, `${CHAT}.jsonl`), `${rows.map(row => JSON.stringify(row)).join('\n')}\n`);
+    fs.writeFileSync(path.join(folder, `${OTHER}.jsonl`), `${JSON.stringify({ type: 'user', sessionId: OTHER, timestamp: at(otherAfterBegan ? 1 : 4), message: { role: 'user', content: 'next' } })}\n`);
+    const environment = { CLAUDE_CONFIG_DIR: config, CLAUDE_CODE_SESSION_ID: CHAT };
+    // The turn end's own read of the same transcript agrees.
+    const turnEnd = waitingModule.waitingLaunches({ ...owed.scanTranscript(path.join(folder, `${CHAT}.jsonl`), CHAT, clock).starts, nowMs: clock }).entries.length;
+    assert.equal(turnEnd, expected ? 1 : 0, `turn end: ${why}`);
+    const run = started(fx, environment);
+    assert.equal(run.error?.code ?? null, expected, `update: ${why}: ${run.error?.message}`);
+  }
+});
+
+test('S4.13 outside a Claude Code chat, or with no readable transcript, the STARTED record is written with one note', () => {
+  const fx = fixture();
+  const none = started(fx, {});
+  assert.equal(none.error, null, none.error?.message);
+  assert.match(none.result.note, /not a Claude Code chat \(no CLAUDE_CODE_SESSION_ID\), so refused session starts were not checked/);
+  const missing = started(fixture(), { CLAUDE_CONFIG_DIR: tmp(), CLAUDE_CODE_SESSION_ID: CHAT });
+  assert.match(missing.result.note, /no transcript for this chat was found/);
+  const config = tmp();
+  fs.mkdirSync(path.join(config, 'projects', 'fixture', `${CHAT}.jsonl`), { recursive: true });
+  const unreadable = started(fixture(), { CLAUDE_CONFIG_DIR: config, CLAUDE_CODE_SESSION_ID: CHAT });
+  assert.equal(unreadable.error, null);
+  assert.match(unreadable.result.note, /this chat's transcript could not be read/);
+});
+
+test('S4.14 the role check comes first: a session that does not hold the parent is refused as before', () => {
+  const fx = fixture();
+  const environment = chat(fx, [['Agent UAT #423', UAT_BRIEF, true]]);
+  const argv = ['update', '--issue', String(LANDED), '--patch', fx.patch({ private: { agent_uat: record('STARTED') } }), '--session', 'someone-else', '--controller'];
+  const refused = fx.run(argv, { controllerRun: false, environment });
+  const plain = fx.run(argv, { controllerRun: false });
+  assert.ok(refused.error && refused.error.code !== 'WAITING_LAUNCH', refused.error?.code);
+  assert.equal(refused.error.code, plain.error?.code);
 });
 
 // G2 Low on PR 1644 (R2-L7): AGENT_UAT_UNSTARTED's own next step offers a reasoned dispose, but the cache's

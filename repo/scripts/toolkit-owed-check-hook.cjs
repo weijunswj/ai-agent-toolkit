@@ -175,7 +175,7 @@ function messageTarget(name, input) {
 //   the old transcript is not beside it.
 // A resume after a restart, and a compaction, keep the session id, so those rows are the chat's own.
 function scanTranscript(file, sessionId, nowMs = Date.now()) {
-  const out = { controller: false, launches: [], archived: [], messages: [], records: [], refused: new Map() };
+  const out = { controller: false, launches: [], archived: [], messages: [], records: [], refused: new Map(), starts: { calls: [], results: new Map(), errors: new Set() } };
   const size = fs.statSync(file).size;
   if (size > TRANSCRIPT_MAX_BYTES) throw Object.assign(new Error('too large'), { note: 'this session\'s transcript is too large to scan' });
   const lines = fs.readFileSync(file, 'utf8').split('\n');
@@ -209,17 +209,28 @@ function scanTranscript(file, sessionId, nowMs = Date.now()) {
     if (call.from && copied) continue;
     const name = String(call.name || '');
     const input = call.input && typeof call.input === 'object' ? call.input : {};
+    const age = Number.isFinite(call.at) ? nowMs - call.at : Infinity;
+    const start = /(?:^|__)start_session$/.test(name);
+    // The brief as the started session reads it.
+    const brief = start ? [input.context === 'fork' ? null : input.background, input.prompt].filter(text => typeof text === 'string').join('\n\n') : '';
+    const gate = start ? declaredGate(parseBrief(brief)) : null;
+    if (start) {
+      // Every start of this chat's own, refused or not, for the waiting launches (#1430 S4).
+      out.starts.calls.push(call);
+      if (results.has(call.id)) out.starts.results.set(call.id, results.get(call.id));
+      if (errors.has(call.id)) out.starts.errors.add(call.id);
+    }
     if (errors.has(call.id)) {
+      // A refused gate start is still the controller's act (a refused start never launched anything).
+      if (gate) out.controller = true;
+      // An archive the app refused, counted per session: the call and its one retry.
       const session = String(input.session_id);
       if (/(?:^|__)archive_session$/.test(name) && CLAUDE_SESSION.test(session)) out.refused.set(session, (out.refused.get(session) || 0) + 1);
       continue;
     }
-    const age = Number.isFinite(call.at) ? nowMs - call.at : Infinity;
-    if (/(?:^|__)start_session$/.test(name)) {
-      // The brief as the started session reads it. A proposal nobody started is not a launch, nor is a
-      // cloud start, whose result names no session of this app (accepted gap).
-      const brief = [input.context === 'fork' ? null : input.background, input.prompt].filter(text => typeof text === 'string').join('\n\n');
-      const gate = declaredGate(parseBrief(brief));
+    if (start) {
+      // A proposal nobody started is not a launch, nor is a cloud start, whose result names no session
+      // of this app (accepted gap).
       const started = /\(session_id: (local_[0-9a-f-]{36})(?:, name: ([^)\n]+))?/.exec(results.get(call.id) || '');
       if (!gate || !started) continue;
       out.controller = true;
@@ -296,7 +307,7 @@ function finishedSideSessions(self, env, deps) {
     if (doc?.spawnedFrom?.sessionId !== self) continue;
     if (typeof doc.isArchived !== 'boolean' || (doc.prs !== undefined && !Array.isArray(doc.prs)) || !CLAUDE_SESSION.test(String(doc.sessionId))) return none(FORMAT_NOTE);
     if (doc.isArchived) archived.add(doc.sessionId);
-    started.push({ session: doc.sessionId, names: [doc.sessionId, doc.title, doc.spawnedFrom.title].filter(Boolean).map(String), title: oneLine(doc.spawnedFrom.title || doc.title),
+    started.push({ session: doc.sessionId, names: [doc.sessionId, doc.title, doc.spawnedFrom.title].filter(Boolean).map(String), title: oneLine(doc.spawnedFrom.title || doc.title), at: Number(doc.createdAt),
       archived: doc.isArchived, turns: Number(doc.completedTurns) || 0, endedAt: Number(doc.lastTurnEdgeAt), running: !(Number(doc.lastTurnEdgeAt) >= Number(doc.latestUserFrameAt || 0)) });
     // Past its first turn: a second turn ended, or a message came after the first one did.
     if (doc.completedTurns >= 2 || (doc.completedTurns >= 1 && doc.latestUserFrameAt > doc.lastTurnEdgeAt)) movedOn.add(doc.sessionId);
@@ -472,8 +483,20 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   }
   let archived = new Set();
   let movedOn = new Set();
-  if (self) {
-    const side = finishedSideSessions(self, env, deps);
+  const side = self ? finishedSideSessions(self, env, deps) : null;
+  if (transcript) {
+    // Session starts the app refused, waiting for the owner's go (#1430 S4). Only this chat's own record
+    // and the sessions the app shows it started decide them.
+    const waiting = require('./toolkit-claude-waiting-launches.cjs');
+    const startedTitles = side && !side.note ? side.started.map(entry => ({ title: entry.title, at: entry.at })) : [];
+    const found = waiting.waitingLaunches({ ...transcript.starts, startedTitles, nowMs });
+    for (const entry of found.entries) {
+      items.push({ key: `waiting:${entry.id}`, section: 'waiting', title: entry.title, kind: entry.kind,
+        text: `"${entry.title || '(no title)'}", ${entry.kind === 'desktop' ? 'refused over Remote Control' : 'refused'} at ${new Date(entry.at).toISOString().slice(0, 16)}Z${entry.gate ? ` (${entry.gate}${entry.assignment ? `, assignment ${entry.assignment}` : ''})` : ''}` });
+    }
+    if (found.unknown) notes.push(`${found.unknown} session start${found.unknown === 1 ? '' : 's'} in this chat failed with an error this check does not know, so ${found.unknown === 1 ? 'it is' : 'they are'} not listed as waiting for the owner`);
+  }
+  if (side) {
     ({ archived, movedOn } = side);
     if (side.note) notes.push(side.note);
     for (const entry of side.due) {
@@ -565,8 +588,9 @@ const CLOSED = '--issue <n> --assignment <id> --closed';
 // that input archives it; a second refusal makes it the owner's to archive by hand.
 const RETRY = 'If the app refuses and quotes an input, call it once more with exactly that input (its `session` label included; never build the label yourself). If it refuses again, leave it:';
 const SECTIONS = Object.freeze({
+  waiting: { title: 'Session starts the app refused, waiting for the owner', step: (command, rows) => `This needs the owner. End your reply with this exact line: ${require('./toolkit-claude-waiting-launches.cjs').line(rows)}. When the owner says go, start each again with its same title and brief (node repo/scripts/toolkit-claude-waiting-launches.cjs list prints them); never retry a refused start in the same turn.` },
   landing: { title: 'Ready pull requests left waiting (read live from GitHub)', step: () => 'Land each this turn by the landing rule: run node repo/scripts/toolkit-merge-train.cjs find --pr <n>. With main free one ready pull request merges alone and two or more go as one train; while a landing is in flight it joins or starts a train. Where its merge waits for the owner\'s merge card, put the card up this turn.' },
-  agentuat: { title: 'Landed tasks whose agent UAT has not started', step: command => `Start each now in its own lane, in parallel with the gate lane, then record its start: ${command('update --issue <n> --patch <file>')} with private.agent_uat { "state": "STARTED", "at_head": "<its head>", "evidence": "<where it runs>" }. A landing is not done until each start is recorded.` },
+  agentuat: { title: 'Landed tasks whose agent UAT has not started', step: command => `Start each now in its own lane, in parallel with the gate lane, with the line Agent UAT: #<n> at <its head> in its brief, then record its start: ${command('update --issue <n> --patch <file>')} with private.agent_uat { "state": "STARTED", "at_head": "<its head>", "evidence": "<where it runs>" }. A landing is not done until each start is recorded.` },
   fixdue: { title: 'Fixes owed, with the builder idle', step: () => 'Send each builder its findings this turn (the verdict comment and its report), so it fixes them at its next turn; or say in the PR why the fix waits.' },
   result: { title: 'Session results not acted on', step: () => 'Read each session\'s final report now and act on it this turn: record it (gate-session, return, update), send the next step, or archive the session once its work is stored.' },
   owner: { title: 'Steps waiting on the owner that can run now', step: command => `Name each one to the owner in your closing message, in one plain line in your own words with what it needs. From then on this check shows its own line to the owner at every turn end until the step is recorded; in a chat the owner did not start it cannot, so name each in every message to the owner. When the owner decides, record it on the task (${command('update --issue <n> --patch <file>')}, or ${command('return')} for a gate's return), file any follow-up and act on it.` },
@@ -588,7 +612,7 @@ function reasonText(items, notes, command, cacheAge = null) {
     const asOf = cacheAge && (section === 'findings' || section === 'close') ? `, from the attention cache as of ${cacheAge} ago` : '';
     lines.push('', `${spec.title} (${rows.length}${asOf}):`, ...rows.slice(0, LIST_LIMIT).map(item => `- ${item.text}`));
     if (rows.length > LIST_LIMIT) lines.push(`- and ${rows.length - LIST_LIMIT} more`);
-    lines.push(spec.step(command));
+    lines.push(spec.step(command, rows));
   }
   if (notes.length) lines.push('', ...notes.map(note => `Toolkit could not read everything: ${note}.`));
   const refused = items.some(item => item.section === 'refused') ? ' An archive the app refused is listed in this stop only and never again.' : '';
@@ -840,6 +864,6 @@ function main(deps = {}) {
   return 0;
 }
 
-if (require.main === module) process.exitCode = main();
+module.exports = Object.freeze({ check, main, ownerStartedChat, scanTranscript, sessionFiles, finishedSideSessions, owedList, reasonText, STATE_SCHEMA });
 
-module.exports = Object.freeze({ check, main, ownerStartedChat, scanTranscript, finishedSideSessions, owedList, reasonText, STATE_SCHEMA });
+if (require.main === module) process.exitCode = main();
