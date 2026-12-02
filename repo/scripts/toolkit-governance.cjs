@@ -39,9 +39,9 @@ const { DoneWhenBackfillStep } = require('./toolkit-governance-done-when.cjs');
 const { managedToolkitFile } = require('./toolkit-user-state.cjs');
 
 const CMD = subcommand => `\`${governance.governanceCommand(subcommand)}\``;
-const ADOPTION_NOT_READY = 'The turn-on pull request is not ready: it needs the programme file and the plain-text check. Run toolkit governance where GitHub can be read: its setup steps make the missing private evidence store and parent issue and add the CI checks to one setup pull request. Build none of it by hand.';
+const ADOPTION_NOT_READY = 'The turn-on pull request is not ready: it needs the programme file and the plain-text check. Run toolkit governance where GitHub can be read: its setup steps make the missing private evidence store and parent issue and add the CI checks to one setup pull request, so build none of it by hand.';
 const PROPOSAL_ERRORS = Object.freeze({
-  PROPOSAL_WRITE_REQUIRED: 'This GitHub account cannot write to this repository. Continue with global rules, without governance effects or standing task auto-merge. An owner with write access can publish the proposal.',
+  PROPOSAL_WRITE_REQUIRED: 'This GitHub account cannot write to this repository, so work continues under the global rules, without governance effects or standing task auto-merge. An owner with write access can publish the proposal.',
   PROPOSAL_CONFLICT: 'Conflicting governance proposals are open. Show their links and ask the owner which to keep before publishing again. None decides governance.',
   PROPOSAL_RECEIPT_REQUIRED: 'No live pending owner answer remains for this run. Check the existing decision pull request; if it closed, ask the owner again in this chat before preparing another.',
 });
@@ -50,7 +50,7 @@ const publishStopped = error => /^PROPOSAL_[A-Z_]+$/.test(String(error.code));
 // The one line for a decision pull request that was not published.
 function publishError(error) {
   return PROPOSAL_ERRORS[error.code] || (error.code === 'PROPOSAL_ADOPTION_INCOMPLETE' ? ADOPTION_NOT_READY
-    : `Proposal publication is unverified (${error.code || 'PROPOSAL_UNAVAILABLE'}). Check GitHub access and matching open proposals before retrying. No local governance decision was written.`);
+    : `Proposal publication is unverified (${error.code || 'PROPOSAL_UNAVAILABLE'}), so check GitHub access and matching open proposals before retrying. No local governance decision was written.`);
 }
 
 const COMMANDS = Object.freeze(['status', 'discover', 'enable', 'disable', 'check', 'publish', 'security', 'migrate', 'setup', 'refresh', 'finish', 'off']);
@@ -63,7 +63,7 @@ const TERMINAL_TRIES = 5;
 // limit for each git step than the first read had (a slow fetch or a lock held by another git process).
 const BANK_REREAD_TIMEOUT_MS = 3 * bindingCache.GIT_TIMEOUT_MS;
 // When even that read fails: the owner gets a plain line to type the command again, never a status.
-const BANK_UNREAD = 'Toolkit governance could not be shown because GitHub could not be read just now, so this computer cannot confirm the settings merged for this repository. Nothing changed. Type toolkit governance again in a moment.';
+const BANK_UNREAD = 'Toolkit governance could not be shown because GitHub could not be read just now, so this computer cannot confirm the settings merged for this repository. Nothing changed; type toolkit governance again in a moment.';
 const BANK_UNREAD_AGENTS = 'Agents: this line is for you alone. Show the owner the line above exactly as printed, leaving out this line, then stop. Run no other governance command, and never show a status or check in place of it.';
 const ANSWER_UNREAD = 'Nothing changed, and this answer was not used: GitHub could not be read just now, so this computer cannot confirm the settings merged for this repository. Type toolkit governance again in a moment.';
 // Causes that stay until someone changes this computer's or repository's settings: the unread line
@@ -71,7 +71,7 @@ const ANSWER_UNREAD = 'Nothing changed, and this answer was not used: GitHub cou
 const LASTING_REFRESH_CAUSES = Object.freeze(['remote-redirected', 'hooks-unguarded', 'cache-unwritable']);
 function bankUnreadLine(error) {
   if (!LASTING_REFRESH_CAUSES.includes(error)) return BANK_UNREAD;
-  return `Toolkit governance could not be shown because the settings merged for this repository could not be read: ${bindingCache.refreshReason(error)}. Nothing changed. This does not clear on its own: fix that, then type toolkit governance again.`;
+  return `Toolkit governance could not be shown because the settings merged for this repository could not be read: ${bindingCache.refreshReason(error)}. Nothing changed, and this does not clear on its own: fix that, then type toolkit governance again.`;
 }
 const CLOUD_BANK = `This is a cloud session, where Toolkit cannot check that a reply is the owner's own, so an answer in this chat cannot be recorded. Answer from a Remote Control session on your computer, or run ${CMD('setup')} in your own terminal.`;
 // The line after a reply that could not be used, asking for the reply again.
@@ -85,10 +85,14 @@ const REFERENCE_PREFIX = /^\s*[0-9A-Za-z-]{16,19}\s*:\s*/;
 // A plain word that answers only the first time: yes, no or later on its own.
 const PLAIN_WORD = /^\s*(?:yes|y|no|later|not now)\s*[.!]*\s*$/i;
 const ALIASES = Object.freeze({ decline: 'disable' });
+// How often setup --wait looks at a running step again.
+const WAIT_INTERVAL_MS = 60000;
+
 const USAGE = `Usage: ${governance.governanceCommand('<status|discover|enable|disable|publish|security> [--json]')}\n`
   + `       ${governance.governanceCommand('check [--json] [--offline]')}\n`
   + `       ${governance.governanceCommand('publish --run <pending receipt>')}\n`
   + `       ${governance.governanceCommand('<setup|refresh> [--json]')} (setup one step at a time, or the summary where governance is on; refresh is the same)\n`
+  + `       ${governance.governanceCommand('setup --wait')} (an agent's one background wait on a setup step that reads Running: up to ${journey.SWEEP_WAIT_MINUTES} minutes, then its result)\n`
   + `       ${governance.governanceCommand('setup --answers "<reference>: <answer>" --ticket <owner reply ticket>')}\n`
   + `       ${governance.governanceCommand('off')} (turn governance off one card at a time; its answers come back through setup --answers)\n`
   + `       ${governance.governanceCommand('migrate [--root <folder>]...')} (protection/security maintenance only; no local decisions)\n`
@@ -99,7 +103,7 @@ const RULES_TEXT = Object.freeze({
   UNAVAILABLE: "Couldn't check governance. Continue with global rules and coding gates; no governance effects or standing task auto-merge until it can be checked.",
   ERROR: 'Global rules and coding gates. The binding merged on the default branch cannot be used, so governed records, gate admission and finality hold until a pull request fixes it.',
   DISABLED: 'Global rules and coding gates, without GitHub governance. Any governed block in AGENTS.md is an old copy and is not followed.',
-  UNDECIDED: `GitHub governance is not decided yet, so it counts as off: work continues under the global rules, without governance effects or standing task auto-merge, and nothing waits on the answer. Toolkit asks once per session. An account that can write decides by answering yes, no or later when Toolkit asks, or by saying toolkit governance and following its steps.`,
+  UNDECIDED: `GitHub governance is not decided yet, so it counts as off: work continues under the global rules, without governance effects or standing task auto-merge, and nothing waits on the answer, and Toolkit asks once per session. An account that can write decides by answering yes, no or later when Toolkit asks, or by saying toolkit governance and following its steps.`,
 });
 
 class GovernanceCliError extends Error {
@@ -111,7 +115,7 @@ class GovernanceCliError extends Error {
 }
 
 class ToolkitGovernanceCli {
-  #proposals; #proposalsLive; #pullOutcome; #stdout; #stderr; #ask; #confirm; #interactive; #cwd; #registryOptions; #discoveryGh; #refresh; #rulesetReader; #rulesetCreator; #stateRulesetCreator; #protectionReader; #protectionWriter; #ownRulesetWriter; #securityReader; #securityWriter; #securityFileWriter; #hookReader; #queueReader; #appReader; #switchTransport; #permissionsChecker; #environment; #adoptionWriter; #plainTextInstaller; #firstSweep; #weaknessTasks; #copiesReader; #doneWhen; #parentHolder; #parentSeed; #sweepStarter; #sweepRunReader; #parentPageReader; #offRulesets; #appRemover;
+  #proposals; #proposalsLive; #pullOutcome; #stdout; #stderr; #ask; #confirm; #interactive; #cwd; #registryOptions; #discoveryGh; #refresh; #rulesetReader; #rulesetCreator; #stateRulesetCreator; #protectionReader; #protectionWriter; #ownRulesetWriter; #securityReader; #securityWriter; #securityFileWriter; #hookReader; #queueReader; #appReader; #switchTransport; #permissionsChecker; #environment; #adoptionWriter; #plainTextInstaller; #firstSweep; #weaknessTasks; #copiesReader; #doneWhen; #parentHolder; #parentSeed; #sweepStarter; #sweepRunReader; #parentPageReader; #offRulesets; #appRemover; #waitClock; #running;
 
   // `ask(question)` resolves to the typed line; `interactive` says whether a person is at a
   // terminal. `registryOptions` ({ registryPath, testOnly: true }), `rulesetReader`,
@@ -124,7 +128,7 @@ class ToolkitGovernanceCli {
   // ticket is bound to) are for tests too, as are `firstSweep` (the finish's first-install sweep),
   // `copiesReader` (version => the release identity check's read of this computer's Toolkit copies) and
   // `doneWhenBackfill` ((root, { apply }) => the DONE WHEN backfill's result, toolkit-governance-done-when.cjs).
-  constructor({ stdout = process.stdout, stderr = process.stderr, ask = terminalAsk, confirm = null, interactive = isInteractiveTerminal(), cwd = process.cwd(), registryOptions = {}, discoveryGh = null, refresh = null, rulesetReader = null, rulesetCreator = null, stateRulesetCreator = null, protectionReader = null, protectionWriter = null, ownRulesetWriter = null, securityReader = null, securityWriter = null, securityFileWriter = null, hookReader = null, queueReader = null, proposalTransport = null, appReader = null , cloudWorkflows = null, switchTransport = null, permissionsChecker = null, environment = process.env, adoptionWriter = null, plainTextInstaller = null, firstSweep = null, weaknessTasks = null, copiesReader = null, doneWhenBackfill = null, parentHolder = null, parentSeed = null, sweepStarter = null, sweepRunReader = null, parentPageReader = null, offRulesets = null, appRemover = null } = {}) {
+  constructor({ stdout = process.stdout, stderr = process.stderr, ask = terminalAsk, confirm = null, interactive = isInteractiveTerminal(), cwd = process.cwd(), registryOptions = {}, discoveryGh = null, refresh = null, rulesetReader = null, rulesetCreator = null, stateRulesetCreator = null, protectionReader = null, protectionWriter = null, ownRulesetWriter = null, securityReader = null, securityWriter = null, securityFileWriter = null, hookReader = null, queueReader = null, proposalTransport = null, appReader = null , cloudWorkflows = null, switchTransport = null, permissionsChecker = null, environment = process.env, adoptionWriter = null, plainTextInstaller = null, firstSweep = null, weaknessTasks = null, copiesReader = null, doneWhenBackfill = null, parentHolder = null, parentSeed = null, sweepStarter = null, sweepRunReader = null, parentPageReader = null, offRulesets = null, appRemover = null, waitClock = null } = {}) {
     const pulls = proposalTransport || (registryOptions.testOnly || process.env.TOOLKIT_GOVERNANCE_OFFLINE === '1' ? null : new GitHubProposalTransport());
     this.#proposals = new GovernanceProposals({ registryOptions, ...(cloudWorkflows ? { cloudWorkflows } : {}), transport: pulls });
     // The turn-on pull request's outcome, read before a post-merge finish (offline and in tests: unread).
@@ -177,6 +181,8 @@ class ToolkitGovernanceCli {
     this.#appRemover = appRemover || (live ? slug => turnoff.removeApp(slug) : null);
     this.#parentPageReader = parentPageReader || (steps ? steps.parentBody : null);
     this.#queueReader = queueReader || (root => require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs').queueSummary(root));
+    // The clock `setup --wait` waits by: { now (ms), sleep (ms => Promise) }; a test passes its own.
+    this.#waitClock = waitClock || { now: () => Date.now(), sleep: ms => new Promise(resolve => { setTimeout(resolve, ms); }) };
     // The Toolkit copies on this computer against a release (toolkit-release-identity.cjs); read only.
     this.#copiesReader = copiesReader || (version => new (require('./toolkit-release-identity.cjs').ReleaseIdentityCheck)({ environment: this.#environment }).check({ minVersion: version }));
   }
@@ -198,6 +204,8 @@ class ToolkitGovernanceCli {
     let requestedRun = null;
     let answers = null;
     let ticket = null;
+    let wait = false;
+    if (rest.length === 2 && rest[0] === 'setup' && rest[1] === '--wait' && !json) { wait = true; rest = ['setup']; }
     if (['setup', 'refresh'].includes(rest[0]) && rest.length === 5 && rest[1] === '--answers' && rest[3] === '--ticket') {
       answers = String(rest[2]);
       ticket = String(rest[4]);
@@ -236,7 +244,7 @@ class ToolkitGovernanceCli {
       if (command === 'setup' || command === 'refresh') {
         this.#turnOnNumber = null;
         this.#turnOffNumber = null;
-        const code = await this.#bank(json, answers, ticket);
+        const code = wait ? await this.#waitForStep() : await this.#bank(json, answers, ticket);
         // Every output that follows an answer ends with the one Agents line: after the answer that
         // prepared the setup pull request, the steps that carry the setup through.
         if (answers !== null) this.#stdout.write(`\n${this.#turnOnNumber ? governanceBank.agentsAfterTurnOn(this.#turnOnNumber) : this.#turnOffNumber ? governanceBank.agentsAfterTurnOff(this.#turnOffNumber) : governanceBank.agentsAfterAnswer()}\n`);
@@ -247,7 +255,7 @@ class ToolkitGovernanceCli {
       const [text, code] = PROPOSAL_ERRORS[error.code] ? [PROPOSAL_ERRORS[error.code], 2]
         : error.code === 'PROPOSAL_ADOPTION_INCOMPLETE' ? [ADOPTION_NOT_READY, 2]
           : error instanceof GovernanceCliError ? [error.message, error.exitCode]
-            : [`Toolkit governance stopped because of an unexpected problem (${error?.name || 'Error'}${error?.code ? ` ${error.code}` : ''}). The operation did not finish or could not be verified. Read back its result before retrying.`, 2];
+            : [`Toolkit governance stopped because of an unexpected problem (${error?.name || 'Error'}${error?.code ? ` ${error.code}` : ''}). The operation did not finish or could not be verified, so read back its result before retrying.`, 2];
       this.#stderr.write(`${text}\n${answers !== null ? `\n${governanceBank.agentsAfterAnswer()}\n` : ''}`);
       return code;
     }
@@ -510,7 +518,7 @@ class ToolkitGovernanceCli {
       return this.#switchTransport.publishSwitch(proposal.repository, entry.text, switchText(kept.text, kept.binding, changes), changes);
     } catch (error) {
       throw new GovernanceCliError(error.code === 'SWITCH_BASE_CHANGED'
-        ? `The binding on the default branch changed since this computer read it. Run ${CMD('status')}, then ask again. Nothing was written.`
+        ? `The binding on the default branch changed since this computer read it. Run ${CMD('status')}, then ask again; nothing was written.`
         : `The switch pull request could not be prepared (${error.code || 'unavailable'}). Check GitHub access and open pull requests before retrying.`);
     }
   }
@@ -726,7 +734,7 @@ class ToolkitGovernanceCli {
       return { kind: 'summary', show: shown, parts: summary.summaryParts(facts), agents: governanceBank.agentsSummary(), update: facts.update, fix, table, parse: reply => summary.parseChange(reply, { copies: cleanable, rows: summary.rowConversionOffered(facts), update: Boolean(asked.update), fix: Boolean(asked.fix) }) };
     }
     // The search's own reason is for the logs, not the owner: nothing can be set up until it works.
-    if (adoption && adoption.blocked) return { kind: 'line', code: 1, lines: ['GitHub could not be read just now, so Toolkit cannot find or suggest the evidence store and parent issue yet, and the setup questions are not shown. Nothing changed. Type toolkit governance again in a moment.'] };
+    if (adoption && adoption.blocked) return { kind: 'line', code: 1, lines: ['GitHub could not be read just now, so Toolkit cannot find or suggest the evidence store and parent issue yet, and the setup questions are not shown. Nothing changed; type toolkit governance again in a moment.'] };
     if (found && found.status === 'pending') return { kind: 'line', code: 0, lines: [`${String(found.reason).replace(/^Toolkit: /, '')} Merge it, or close it and type toolkit governance to answer again. Nothing was written.`] };
     return this.#journeyView(state, adoption);
   }
@@ -778,7 +786,7 @@ class ToolkitGovernanceCli {
       } else if (step.key === 'store') {
         if (chosen.value === 'none') {
           records.forget(id);
-          this.#print(false, {}, ['No store: governance needs one, so it stays off. Nothing was made. Toolkit asks again next session.']);
+          this.#print(false, {}, ['No store: governance needs one, so it stays off. Nothing was made, and Toolkit asks again next session.']);
           return 0;
         }
         const made = [];
@@ -841,7 +849,9 @@ class ToolkitGovernanceCli {
     if (answers.protection !== 'done') {
       const lock = finishing.claim(this.#registryOptions, id);
       if (!lock) {
-        this.#print(false, {}, [journey.heading(journey.STEP.protection), 'Running: another governance setup run is working here. Say toolkit governance again once it ends.', '', governanceBank.agentsAfterAnswer()]);
+        const head = journey.heading(journey.STEP.protection);
+        this.#running = { step: 5, head, late: `another governance setup run was still working here after ${journey.SWEEP_WAIT_MINUTES} minutes`, fix: 'say toolkit governance once it ends' };
+        this.#print(false, {}, [head, journey.runningLine('another governance setup run is working here'), '', governanceBank.agentsWait()]);
         return 0;
       }
       let step;
@@ -858,7 +868,12 @@ class ToolkitGovernanceCli {
         if (step.done) records.keep(id, { protection: 'done', tasks });
       } finally { lock.release(); }
       this.#print(false, {}, [...step.lines, '']);
-      if (!step.done) { this.#print(false, {}, [governanceBank.agentsAfterAnswer()]); return outcome.result === 'not-ready' ? 0 : 2; }
+      if (step.running) {
+        this.#running = { step: 5, head: journey.heading(journey.STEP.protection), late: `the setup pull request's merge was still not read back here after ${journey.SWEEP_WAIT_MINUTES} minutes`, fix: 'say toolkit governance again in a moment' };
+        this.#print(false, {}, [governanceBank.agentsWait()]);
+        return 0;
+      }
+      if (!step.done) { this.#print(false, {}, [governanceBank.agentsAfterAnswer()]); return 2; }
       answers = records.answers(id);
     }
     // Step 6: read back each time; shown once, then "Not done yet" after a done that did not read back.
@@ -868,7 +883,9 @@ class ToolkitGovernanceCli {
       this.#print(false, {}, [...six.lines, '', governanceBank.agentsSummary()]);
       return 0;
     }
-    if ((answers.shown || []).includes('permissions')) this.#print(false, {}, [...six.lines, '']);
+    // Said once, as the run passes it: steps never jump from 5 to 7 (owner test 30 Nov 2026). Once step 7
+    // was shown or its sweep started, later runs start at step 7.
+    if (!(answers.shown || []).includes('app') && !answers.sweep_started) this.#print(false, {}, [...six.lines, '']);
     // Step 7: the App read back, then the parent drawn.
     const seven = journey.appLines(view.app, { command: view.appCommand, shown: (answers.shown || []).includes('app') });
     if (!seven.done) {
@@ -877,6 +894,39 @@ class ToolkitGovernanceCli {
       return 0;
     }
     return this.#drawParent(state, records, records.answers(id), parent, view);
+  }
+
+  // setup --wait (INT-TK421-1482): the one bounded background wait an agent starts when a step reads
+  // Running. It runs setup again once a minute, showing nothing meanwhile, while a pass shows only that
+  // same step still Running. The first pass that shows anything else (the step done, a later step, a
+  // question, the summary, or a later step now Running) is printed as it stands and ends the wait, so
+  // every step setup passed reaches the owner and a later Running step gets its own wait from that
+  // output's Agents line (the failure it prevents: a wait that ran on through step 5 into step 7 threw
+  // away step 5's done line and step 6). One limit, SWEEP_WAIT_MINUTES from the start: a step still
+  // running then ends the wait with its stop line, never a second wait for it.
+  async #waitForStep() {
+    const out = this.#stdout;
+    const deadline = this.#waitClock.now() + journey.SWEEP_WAIT_MINUTES * 60000;
+    let step = null;
+    for (;;) {
+      let buffer = '';
+      this.#running = null;
+      this.#stdout = { write: text => { buffer += text; return true; } };
+      let code;
+      try { code = await this.#bank(false, null, null); } finally { this.#stdout = out; }
+      const running = this.#running;
+      this.#running = null;
+      const shown = [...buffer.matchAll(/^\*\*Step (\d) of \d+: /gm)].map(match => Number(match[1]));
+      const same = running && shown.every(number => number === running.step) && (step === null || running.step === step);
+      if (!same) { out.write(buffer); return code; }
+      step = running.step;
+      const now = this.#waitClock.now();
+      if (now >= deadline) {
+        out.write(`${[running.head, journey.stoppedLine(running.late, running.fix), '', governanceBank.agentsAfterAnswer()].join('\n')}\n`);
+        return 2;
+      }
+      await this.#waitClock.sleep(Math.min(WAIT_INTERVAL_MS, deadline - now));
+    }
   }
 
   // Step 7 once the App reads back: the parent's programme state written once, only where none exists,
@@ -913,14 +963,19 @@ class ToolkitGovernanceCli {
       startedNow = true;
     }
     if (!drawn()) {
-      const running = () => { this.#print(false, {}, [head, ...journey.sweepLines(parent), '', governanceBank.agentsAfterAnswer()]); return 0; };
+      const running = (run = null) => {
+        const where = run?.url ? ` (${run.url})` : '';
+        this.#running = { step: 7, head, late: `the first sweep was still drawing parent issue #${parent} after ${journey.SWEEP_WAIT_MINUTES} minutes${where}`, fix: where ? 'open that run, then say toolkit governance once it ends' : 'say toolkit governance again' };
+        this.#print(false, {}, [head, ...journey.sweepLines(parent), '', governanceBank.agentsWait()]);
+        return 0;
+      };
       if (startedNow || controllerHolds) return running();
       // The newest sweep run since setup started it: still going, finished without drawing, or none yet.
       let run = null;
       try { run = this.#sweepRunReader(state.repository); } catch { run = null; }
       const since = Date.parse(answers.sweep_started);
       const ours = run && Date.parse(run.created_at) >= since - 60000;
-      if (ours && run.status !== 'completed') return running();
+      if (ours && run.status !== 'completed') return running(run);
       if (!ours && records.since(answers.sweep_started) < journey.SWEEP_WAIT_MINUTES * 60000) return running();
       if (ours && drawn()) return this.#drawnTable(state, records, parent, view, head);
       // Finished undrawn, or no run listed in the wait: say why, and start a fresh sweep next time.
@@ -1113,9 +1168,9 @@ class ToolkitGovernanceCli {
       return this.#switchTransport.publishProgrammeUpdate(proposal.repository, entry.text, text, update);
     } catch (error) {
       throw new GovernanceCliError(error.code === 'SWITCH_BASE_CHANGED'
-        ? `The binding on the default branch changed since this computer read it. Run ${CMD('status')}, then ask again. Nothing was written.`
+        ? `The binding on the default branch changed since this computer read it. Run ${CMD('status')}, then ask again; nothing was written.`
         : error.code === 'UPDATE_PR_OPEN'
-          ? `A programme file update is already open, so no second one was prepared: ${error.url}. Merge it, or close it and answer again. Nothing was written.`
+          ? `A programme file update is already open, so no second one was prepared: ${error.url}. Merge it, or close it and answer again; nothing was written.`
           : `The programme file update could not be prepared (${error.code || 'unavailable'}). Check GitHub access and open pull requests before retrying.`);
     }
   }
@@ -1223,7 +1278,7 @@ class ToolkitGovernanceCli {
     }
     if (chosen.update === 'yes') {
       if (!update?.offer || update.open) {
-        this.#print(false, {}, [update?.open ? `A programme file update is already open: ${update.open.url}. Merge it, or close it and answer again. Nothing was written.` : 'The programme file is already up to date. Nothing was written.']);
+        this.#print(false, {}, [update?.open ? `A programme file update is already open: ${update.open.url}. Merge it, or close it and answer again; nothing was written.` : 'The programme file is already up to date. Nothing was written.']);
         return 0;
       }
       const prepared = this.#prepareProgrammeUpdate(state.root, update.offer);
@@ -1272,7 +1327,7 @@ class ToolkitGovernanceCli {
       // A governance pull request is already open: it is the one to merge or close, never a second.
       const open = this.#proposals.pending(this.#cwd)?.proposals || [];
       this.#print(false, {}, [open.length
-        ? `A governance pull request is already open, so no second one was prepared: ${open.map(item => `${item.url} (turns governance ${item.answer === 'yes' ? 'on' : 'off'})`).join(', ')}. Merge it, or close it and type toolkit governance to answer again. Nothing was written, and the rest of this answer was not used.`
+        ? `A governance pull request is already open, so no second one was prepared: ${open.map(item => `${item.url} (turns governance ${item.answer === 'yes' ? 'on' : 'off'})`).join(', ')}. Merge it, or close it and type toolkit governance to answer again; nothing was written, and the rest of this answer was not used.`
         : `${String(found.reason).replace(/^Toolkit: /, '')} Nothing was written.`]);
       return open.length ? 0 : 2;
     }
@@ -1379,7 +1434,7 @@ class ToolkitGovernanceCli {
     }
     // Only a repository that reads as on has anything to turn off; anything else is said, not guessed.
     if (before.state !== 'ENABLED') {
-      this.#print(json, { state: before.state, writes: 0 }, ['GitHub could not be read just now, so Toolkit cannot tell whether governance is on here. Nothing changed. Say it again in a moment.']);
+      this.#print(json, { state: before.state, writes: 0 }, ['GitHub could not be read just now, so Toolkit cannot tell whether governance is on here. Nothing changed; say it again in a moment.']);
       return 1;
     }
     if (heading) this.#stderr.write(`${heading}\n`);

@@ -161,7 +161,7 @@ test('managed explicit flags without yes-recommended complete with non-TTY stdin
   // Claude Code's bank shows each flag's choice and asks nothing.
   assert.match(result.stdout, /Your setup flags answer every setting, so setup asks nothing and applies them as shown\./);
   assert.match(result.stdout, /\| 3\.1 \| Keep Toolkit available in Claude Code\? \|[^\n]*\| [A-C]\. Show instructions only \(set by your setup flag\) \| - \|/);
-  assert.doesNotMatch(result.stdout, /Reply yes to apply|Reply with either:|Reply with one line for each unresolved question/);
+  assert.doesNotMatch(result.stdout, /Reply yes to apply|Question: Apply Toolkit's defaults|Reply with either:|Reply with one line for each unresolved question/);
 });
 
 test('managed partial explicit flags preserve one bank and truthful child guidance', async () => {
@@ -181,7 +181,7 @@ test('managed partial explicit flags preserve one bank and truthful child guidan
   // Claude Code's one question: the flagged row shows the flag's choice, and the reply line covers the rest.
   assert.match(result.stdout, /1 setting is set by your setup flags, and the reply cannot change it\./);
   assert.match(result.stdout, /\| 1\.2 \| Update reports \|[^\n]*\(set by your setup flag\) \| - \|/);
-  assert.equal((result.stdout.match(/^Apply Toolkit's defaults to the \d+ Claude Code settings that have no value yet\? Your own values and offs stay\. Reply yes to apply the Setup applies column/gm) || []).length, 1);
+  assert.equal((result.stdout.match(/^1\. \*\*Question: Apply Toolkit's defaults to the \d+ Claude Code settings that have no value yet\?\*\*\n {3}- \*\*A\. Yes \(recommended\):\*\* setup applies the Setup applies column; your own values and offs stay\.\n {3}- \*\*B\. No:\*\* nothing is written\.$/gm) || []).length, 1);
   assert.doesNotMatch(result.stdout, /Reply with either:|Reply with one line for each unresolved question/);
   assert.equal(fs.existsSync(path.join(fixture.managedPath, 'BRIDGE_ARGS.log')), false);
 });
