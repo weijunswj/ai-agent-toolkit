@@ -371,8 +371,9 @@ class PermissionReview {
   // Whether a path a line names is on this computer, the same in every shell on it. On Windows a
   // packaged app (the Claude desktop app is one) keeps a private copy of AppData
   // (AppData\Local\Packages\<package>\LocalCache\Local, \LocalLow and \Roaming) that only its own
-  // processes see merged in: an agent shell in the app sees a file written there, the owner's own terminal does not,
-  // so the two would class the line differently and number every later id differently. A path counts
+  // processes see merged in: an agent shell in the app sees a file written there, the owner's own
+  // terminal does not, so the two would class the line differently and number every later id
+  // differently. A path counts
   // as present when it exists as written or under any package's copy; a check that fails counts as
   // present, so a line is never called dead on a guess. The package list is read once per review, at
   // the first path under AppData that is not there as written. Elsewhere only the path as written counts.
