@@ -91,19 +91,22 @@ function agentsLast(out) {
 const tableOf = out => out.split('\n').filter(line => /^\| (?!Part |---)/.test(line));
 const cellsOf = line => line.slice(2, -2).split(' | ');
 
-test('the Controller row reads who holds the parent document: Disabled with the takeover step until a controller holds it', async t => {
+test('the controller is no table row: a Next line under the table says takeover until a controller holds the parent document', async t => {
   const ctx = fixture(t, { quiet: true });
-  const row = async holder => {
+  const shown = async holder => {
     ctx.cli = { ...QUIET, parentHolder: () => { if (holder instanceof Error) throw holder; return holder; } };
-    return tableOf((await run(ctx, ['setup'])).out).find(line => line.startsWith('| Controller |'));
+    return (await run(ctx, ['setup'])).out;
   };
+  const NEXT = /^\| [^\n]*\|\n\nNext: type controller takeover in a new chat\.$/m;
   // (No parent document at all takes setup's steps instead, which write it: the journey test's legacy row.)
   for (const holder of [{ holder: null }, { holder: 'toolkit-setup' }]) {
-    assert.equal(await row(holder), '| Controller | Keeps the parent issue and programme state | Disabled | Type controller takeover in a new chat |', String(holder));
+    const out = await shown(holder);
+    assert.match(out, NEXT, String(holder));
+    assert.equal(tableOf(out).find(line => line.startsWith('| Controller |')), undefined, String(holder));
   }
-  assert.equal(await row({ holder: 'desk-controller-2' }), '| Controller | Keeps the parent issue and programme state | Enabled | desk-controller-2 |');
+  assert.doesNotMatch(await shown({ holder: 'desk-controller-2' }), /Next: type controller takeover/);
   // A read that fails is never shown as "no controller", which could lead the owner to take over a working seat.
-  assert.doesNotMatch(await row(new Error('GitHub could not be read')), /Type controller takeover/);
+  assert.doesNotMatch(await shown(new Error('GitHub could not be read')), /controller takeover/);
 });
 
 test('a governed repository shows its steps left, Toolkit permissions first with the owner\'s own lines counted, never listed, then one table', async t => {
@@ -129,7 +132,6 @@ test('a governed repository shows its steps left, Toolkit permissions first with
     '| GitHub governance | Records, decisions and evidence for this repository, the same on every computer | Enabled | .github/toolkit-programme.json |',
     '| Evidence store | Keeps programme records, plans and reviews apart from the code | Disabled | toolkit-test-fixture/store (not checked) |',
     '| Parent issue | Tracks every task as a sub-issue, drawn by the sweep | Enabled | #1 |',
-    '| Controller | Keeps the parent issue and programme state | Disabled | Not read here yet |',
     '| Task auto-merge with merge train | Reviewed, green task pull requests land on their own, in merge trains | Disabled | Programme file, task_prs |',
     '| Required checks | Every pull request passes these before it lands | Enabled | validate |',
     '| Branch protection and rulesets | Pull requests only, required checks and no force pushes on the default branch | Disabled | Not checked here yet: this run does not read GitHub |',
@@ -262,7 +264,6 @@ test('the summary after a GitHub Free finish says what is on and what GitHub Fre
     '| GitHub governance | Records, decisions and evidence for this repository, the same on every computer | Enabled | .github/toolkit-programme.json |',
     '| Evidence store | Keeps programme records, plans and reviews apart from the code | Enabled | example-owner/TRANSPORT-toolkit-uat-v4 (private), state/example-owner/toolkit-uat-v4/ |',
     '| Parent issue | Tracks every task as a sub-issue, drawn by the sweep | Enabled | #1 |',
-    '| Controller | Keeps the parent issue and programme state | Disabled | Type controller takeover in a new chat |',
     '| Task auto-merge with merge train | Reviewed, green task pull requests land on their own, in merge trains | Enabled | Programme file, task_prs |',
     '| Required checks | Every pull request passes these before it lands | Enabled | plain-text, personal-data |',
     '| Branch protection and rulesets | Toolkit\'s guards on each computer stand in | Disabled | GitHub Free: local guards stand in |',
@@ -1081,15 +1082,20 @@ for (const [name, facts] of Object.entries(FIXTURES)) {
   });
 }
 
-test('the Controller row is Disabled with the takeover words while no controller holds the parent, and Enabled with its name once one does', () => {
-  for (const [controller, status, where] of [
-    [{ holder: null }, 'Disabled', 'Type controller takeover in a new chat'],
-    [{ holder: 'toolkit-setup' }, 'Disabled', 'Type controller takeover in a new chat'],
-    [{ holder: 'claude-code-desktop-controller-4' }, 'Enabled', 'claude-code-desktop-controller-4'],
+test('the summary and the final table carry no Controller row; the Next line shows only while the parent has state and no controller holds it', () => {
+  for (const [controller, next] of [
+    [{ holder: null }, true],
+    [{ holder: 'toolkit-setup' }, true],
+    [{ holder: 'claude-code-desktop-controller-4' }, false],
     // No parent document yet: a takeover would find nothing to take (programme-takeover STATE_MISSING).
-    [null, 'Disabled', 'Say toolkit governance to finish setup first'],
+    [null, false],
+    // Not read here: never shown as no controller.
+    [undefined, false],
   ]) {
-    assert.equal(rowOf(summary.renderSummary({ ...COMPLETE, controller }), 'Controller'), `| Controller | Keeps the parent issue and programme state | ${status} | ${where} |`, String(controller));
+    for (const text of [summary.renderSummary({ ...COMPLETE, controller }), summary.renderFinalTable({ ...COMPLETE, controller }).join('\n')]) {
+      assert.equal(rowOf(text, 'Controller'), undefined, String(controller));
+      assert.equal(/^\| [^\n]*\|\n\nNext: type controller takeover in a new chat\.$/m.test(text), next, `${String(controller)}: ${text}`);
+    }
   }
 });
 
