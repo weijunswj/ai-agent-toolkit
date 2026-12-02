@@ -25,7 +25,8 @@
 // them (worktree copies included; Toolkit lines are never added to a copy), and only when --preview
 // matches the list the owner saw: a file, a Toolkit line or a pick that changed since gives another
 // code, nothing is written, and the stop names which of the three differs. Without --drop every line
-// that is not Toolkit's stays ("keep everything"). The shared settings file in Git is never written. Every other key (deny, autoMode, env, ...) is kept.
+// that is not Toolkit's stays ("keep everything"). The shared settings file in Git is never written.
+// Every other key (deny, autoMode, env, ...) is kept.
 // Apply records which Toolkit lines it added, per file, in Toolkit's user state
 // (permission-lines.json); --remove takes out only those lines plus old Toolkit lines, in every
 // recorded file. In a file with no record yet, Toolkit's current lines count as Toolkit's.
@@ -60,7 +61,7 @@ function parseApplyArgs(argv, mode = 'apply') {
   }
   if ((options.drop === null) !== (options.preview === null)) throw new ApplyStop('--drop and --preview go together, as the review printed them.', 'ask for the list again and run the command it prints. Nothing was written.', 2);
   if (options.drop !== null && /^[0-9a-f]{8}$/.test(options.preview)) throw new ApplyStop('this preview code is from an older list.', 'ask for the list again and run the command it prints. Nothing was written.', 2);
-  if (options.drop !== null && !/^[0-9a-f]{12}$/.test(options.preview)) throw new ApplyStop('--preview takes the 12-character code the review printed.', 'ask for the list again and run the command it prints. Nothing was written.', 2);
+  if (options.drop !== null && !/^[0-9a-f]{24}$/.test(options.preview)) throw new ApplyStop('--preview takes the 24-character code the review printed.', 'ask for the list again and run the command it prints. Nothing was written.', 2);
   if (options.drop !== null && options.hosts.includes('codex') && options.hosts.length === 1) throw new ApplyStop('--drop picks Claude Code lines; it cannot go with --host codex.', 'run the command the review printed. Nothing was written.', 2);
   return options;
 }

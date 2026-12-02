@@ -370,8 +370,8 @@ class PermissionReview {
 
   // Whether a path a line names is on this computer, the same in every shell on it. On Windows a
   // packaged app (the Claude desktop app is one) keeps a private copy of AppData
-  // (AppData\Local\Packages\<package>\LocalCache\Local and \Roaming) that only its own processes see
-  // merged in: an agent shell in the app sees a file written there, the owner's own terminal does not,
+  // (AppData\Local\Packages\<package>\LocalCache\Local, \LocalLow and \Roaming) that only its own
+  // processes see merged in: an agent shell in the app sees a file written there, the owner's own terminal does not,
   // so the two would class the line differently and number every later id differently. A path counts
   // as present when it exists as written or under any package's copy; a check that fails counts as
   // present, so a line is never called dead on a guess. The package list is read once per review, at
@@ -383,6 +383,8 @@ class PermissionReview {
     const home = appDataFolder(this.#home);
     const local = appDataFolder(environment.LOCALAPPDATA) || (home && `${home}/AppData/Local`);
     const roaming = appDataFolder(environment.APPDATA) || (home && `${home}/AppData/Roaming`);
+    // No variable names LocalLow: it sits beside Local.
+    const lowLocal = local && /\/Local$/i.test(local) ? `${local}Low` : home && `${home}/AppData/LocalLow`;
     let caches = null;
     const packageCaches = () => {
       if (caches) return caches;
@@ -398,7 +400,7 @@ class PermissionReview {
     return real => {
       if (exists(real)) return true;
       const text = String(real).replace(/\\/g, '/');
-      return [[local, 'Local'], [roaming, 'Roaming']].some(([root, part]) => root && text.toLowerCase().startsWith(`${root.toLowerCase()}/`)
+      return [[local, 'Local'], [lowLocal, 'LocalLow'], [roaming, 'Roaming']].some(([root, part]) => root && text.toLowerCase().startsWith(`${root.toLowerCase()}/`)
         && packageCaches().some(cache => exists(`${cache}/${part}/${text.slice(root.length + 1)}`)));
     };
   }
@@ -443,11 +445,12 @@ function readDrop(text, model = null) {
 
 // ---- preview code ---------------------------------------------------------------------------------
 
-// 12 hex in three parts of 4, each the start of its own sha256: every file in scope with its current
+// 24 hex in three parts of 8, each the start of its own sha256: every file in scope with its current
 // bytes, Toolkit's own changes, and the picked ids with their lines. A file, a Toolkit line or a pick
-// that changed gives another code, and --apply names the first part that differs, in this order.
+// that changed gives another code, and --apply names the first part that differs, in this order. Each
+// part alone is as strong as the old one-part 8-hex code.
 const PREVIEW_PARTS = Object.freeze(['files', 'toolkit', 'picks']);
-const PREVIEW_WIDTH = 4;
+const PREVIEW_WIDTH = 8;
 
 function previewParts(model, ids) {
   const hash = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, PREVIEW_WIDTH);
