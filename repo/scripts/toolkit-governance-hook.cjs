@@ -372,7 +372,10 @@ const MERGE_CHECK_FAILED = 'Toolkit: the merge check failed, so this merge or pu
 // merge (its exact command), and the call is that command alone in Claude Code's own shell tool, with
 // no input field but the command, its description and its timeout (so not run in the background or
 // outside the sandbox). Default-deny: anything else gets no allow and is judged as before. Returns
-// the allow's reason, or null.
+// the allow's reason, or null. Accepted gaps, the merge hold's own, which the allow carries with no
+// Claude Code prompt behind it: a `gh` the shell resolves to something else (a function, alias or
+// another program on its path), and GH_REPO set outside the command (an env file or a shell
+// profile), which points the merge at another repository than the folder's.
 const HOST_ALLOW_TOOLS = new Set(['Bash', 'PowerShell']);
 const HOST_ALLOW_FIELDS = new Set(['command', 'description', 'timeout']);
 function hostAllow(input, merge) {

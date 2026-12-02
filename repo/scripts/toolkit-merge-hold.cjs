@@ -2296,9 +2296,10 @@ function readClosureFile(file) {
 // policy names the merge only when the call's whole command is this one shape, with nothing before,
 // after or around it (no chaining, wrapper, redirection, quote, variable, `--repo` or other flag);
 // each host's hook decides what its own tool input may hold besides. Default-deny: anything else is
-// judged exactly as before (let through silently or refused). Accepted gap, as for the hold itself: a
-// `gh` the shell resolves to something else (a function, alias or another program on its path) is
-// not seen.
+// judged exactly as before (let through silently or refused). Accepted gaps, the hold's own, which a
+// host allow now carries with no host prompt behind it: a `gh` the shell resolves to something else
+// (a function, alias or another program on its path), and GH_REPO set outside the command (an env
+// file or a shell profile), which points the merge at another repository than the folder's.
 const CHECKED_COMMAND = /^gh pr merge ([1-9]\d{0,5}) --merge --match-head-commit ([0-9a-f]{40})$/;
 const ROUTE_WHY = Object.freeze({
   refresh: 'task auto-merge is on for this repository and every changed file is proved to be Toolkit main\'s own render',
