@@ -515,7 +515,7 @@
     {
       "file": "repo/controller/roles-and-routes.md",
       "rule": "Resolve DISCOVERY, BUILDER, required reviewers",
-      "rule_sha": "d75ce72ab5f8",
+      "rule_sha": "c6d407439f4f",
       "covers": "Stack selection resolves each role and the reviewer set only from the pinned registry, with no default or fallback.",
       "enforced_by": [
         {
