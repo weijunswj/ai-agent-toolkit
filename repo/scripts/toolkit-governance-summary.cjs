@@ -508,10 +508,12 @@ function summaryRows(facts) {
     const missing = permissions.missing || 0, stale = permissions.stale || 0;
     const outdated = missing > 0 || stale > 0;
     const waiting = `Waiting: ${[missing ? `${missing} to add` : '', stale ? `${stale} old to update` : ''].filter(Boolean).join(', ')}`;
-    rows.push(['Toolkit permissions', DOES.permissions, outdated ? 'Disabled' : 'Enabled', outdated ? `${waiting} (${appName}, this computer)` : `${appName} on this computer`]);
+    // The counts cover this repository's own block too whenever governance is on (permissions.repo).
+    const places = permissions.repo ? 'this computer and this repository' : 'this computer';
+    rows.push(['Toolkit permissions', DOES.permissions, outdated ? 'Disabled' : 'Enabled', outdated ? `${waiting} (${appName}, ${places})` : `${appName} on this computer${permissions.repo ? ' and in this repository' : ''}`]);
     if (outdated && permissions.update) {
       const own = Number.isInteger(permissions.other) && permissions.other > 0 ? `; your ${permissions.other} own ${permissions.other === 1 ? 'line stays' : 'lines stay'} as ${permissions.other === 1 ? 'it is' : 'they are'}` : '';
-      steps.push({ part: `Toolkit permissions (${appName}, this computer)`, row: 'Toolkit permissions', text: `Lets agents run Toolkit's own commands without asking each time: it adds ${missing} Toolkit ${missing === 1 ? 'line' : 'lines'}${stale ? ` and updates ${stale} old ${stale === 1 ? 'one' : 'ones'}` : ''}${own}. Run it in PowerShell; it shows the changes and waits for Enter.`, command: permissions.update });
+      steps.push({ part: `Toolkit permissions (${appName}, ${places})`, row: 'Toolkit permissions', text: `Lets agents run Toolkit's own commands without asking each time: it adds ${missing} Toolkit ${missing === 1 ? 'line' : 'lines'}${stale ? ` and updates ${stale} old ${stale === 1 ? 'one' : 'ones'}` : ''}${own}. Run it in PowerShell; it shows the changes and waits for Enter.`, command: permissions.update });
     }
   } else rows.push(['Toolkit permissions', DOES.permissions, 'Disabled', `Not checked here (${appName}, this computer)`]);
   const app = facts.app;
