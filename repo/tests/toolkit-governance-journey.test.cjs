@@ -66,6 +66,7 @@ const READS = [
   // Each card numbers its one question 1, so its 1 is this card's own number (owner rerun 2 Dec 2026).
   ['store', '1A', { value: 'use' }], ['store', '1. A', { value: 'use' }], ['store', '1.c', { value: 'none' }], ['store', `1B ${OWNER}/records`, { value: 'another', store: `${OWNER}/records` }],
   ['store', '3A', /answers step 3, but this is step 2/], ['store', '0A', /not one of this step's answers/], ['store', '1..A', /not one of this step's answers/],
+  ['store', '3. A', /"3\. A" answers step 3, but this is step 2\./], ['governance', '2. A', /"2\. A" answers step 2, but this is step 1\./], ['auto-merge', '5.b', /answers step 5, but this is step 3\./],
   // Step 3 (J12, J13).
   ['auto-merge', 'yes', { value: 'on' }], ['auto-merge', '3A', { value: 'on' }], ['auto-merge', '1A', { value: 'on' }], ['auto-merge', '1 b', { value: 'off' }], ['auto-merge', 'off', { value: 'off' }], ['auto-merge', 'B', { value: 'off' }],
   ['auto-merge', '3C', /not one of this step's answers/], ['auto-merge', '1C', /not one of this step's answers/], ['auto-merge', '2A', /answers step 2/], ['auto-merge', '4A', /answers step 4, but this is step 3/],
@@ -348,7 +349,9 @@ test('in chat, a number that names another step\'s card, a doubled or stale answ
     const otherSteps = [2, 3, 4, 5, 6, 7].filter(other => other !== number);
     const refused = [
       ...otherSteps.map(other => [`${other}A`, new RegExp(`"${other}A" answers step ${other}, but this is step ${number}\\.`)]),
-      ...otherSteps.map(other => [`${other}. A`, new RegExp(`answers step ${other}, but this is step ${number}\\.`)]),
+      // Its wording is pinned in the reader table; here only that it is refused, so this test reaches the
+      // card's own answer below on the old reader too (G2 round 1 L1).
+      ...otherSteps.map(other => [`${other}. A`, /answers step \d, but this is step|not one of this step's answers/]),
       ...[`${number}A ${number}A`, '1A 1A', '1A 2A', '2A 2A 3A', 'A B', 'A, A', '1D', 'D', '0A', '8A', '11A', '1AA', 'A1', '1.A.A', '1..A', '1:A', '#1A', 'step 1A', 'yes please', 'all recommended']
         .map(text => [text, /not one of this step's answers|answers step \d, but this is step/]),
       ...[...odd('1A'), ...odd('A'), ...odd(`${number}A`)].map(text => [text, /not one of this step's answers|answers step|too long|empty/]),
@@ -359,9 +362,11 @@ test('in chat, a number that names another step\'s card, a doubled or stale answ
       assert.match(answered.out, why, `step ${number}: ${JSON.stringify(said)}`);
       assert.deepEqual({ calls: github.calls.length, kept: kept(ctx) }, before, `step ${number}: ${JSON.stringify(said)} wrote nothing`);
     }
-    // The step on screen is still the one answered: the card's own form now moves it on.
+    // The step on screen is still the one answered: the card's own form now moves it on. On the old
+    // reader this is where the test fails: step 2's "1A" was refused as step 1's answer.
     const answered = await reply(sentForms(shown).number);
-    assert.equal(answered.code, 0, answered.err + answered.out);
+    assert.doesNotMatch(answered.out, /Nothing was written/, `step ${number}: the card's own ${sentForms(shown).number} moves it on\n${answered.out}`);
+    assert.notDeepEqual(kept(ctx), before.kept, `step ${number}: its answer is kept`);
     shown = answered.out;
   }
 });

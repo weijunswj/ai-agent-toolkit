@@ -19,6 +19,8 @@ const governance = require(path.join(scripts, 'toolkit-governance-state.cjs'));
 const gate = require(path.join(scripts, 'toolkit-governance-gate.cjs'));
 const { BankTickets } = require(path.join(scripts, 'toolkit-governance-bank.cjs'));
 const summary = require(path.join(scripts, 'toolkit-governance-summary.cjs'));
+const journey = require(path.join(scripts, 'toolkit-governance-journey.cjs'));
+const hostile = require('./support/hostile-inputs.cjs');
 const governanceApp = require(path.join(scripts, 'toolkit-governance-app.cjs'));
 const SESSION = 'session-card-1';
 const SLUG = 'toolkit-test-fixture/card';
@@ -569,6 +571,29 @@ test('security drift Toolkit turns on is offered with protection drift in one ye
   assert.throws(() => summary.parseChange('yes', { update: true, fix: true }), /answer question 1 or 2 with A or B, one at a time \(for example 2A\)/);
   assert.throws(() => summary.parseChange('2A', { update: true }), /answer question 1 with A or B\./);
   assert.equal(summary.questionNumbers({ update: { offer: {} }, settings: { fix: { changes: ['x'] } } }).fix, 2);
+});
+
+// G2 round 1 L2 (#1592 row 14): the summary's questions are printed numbered, so a letter after the
+// question's own number as printed (1A, 1 A, 1. A) answers it, as the setup step cards read it; anything
+// else, and every hostile shape, is refused.
+test('the summary questions take what they show: 1. A, 2. b and 2.A pick their question; other numbers, doubled answers and hostile shapes are refused', () => {
+  const both = { update: true, fix: true };
+  for (const [said, expected] of [['1. A', { update: 'yes' }], ['2. b', { fix: 'no' }], ['2.A', { fix: 'yes' }], ['1 a', { update: 'yes' }], ['2A.', { fix: 'yes' }], ['1. B, no', { update: 'no' }]]) {
+    assert.deepEqual(summary.parseChange(said, both), expected, said);
+  }
+  assert.deepEqual(summary.parseChange('1. A', { fix: true }), { fix: 'yes' });
+  const accepts = options => text => { try { summary.parseChange(text, options); return true; } catch (error) { if (error instanceof journey.AnswerError) return false; throw error; } };
+  const cp = (...points) => String.fromCodePoint(...points);
+  assert.throws(() => summary.parseChange('2. A', { update: true }), journey.AnswerError, 'with one question open, 2 names no question');
+  const near = ['3. A', '0A', '1. C', '1..A', '1.:A', '11. A', '1. A 2. B', '1A 1A', '1A, actually 2A', 'A A', 'a'.repeat(201)];
+  const shaped = ['1. A', '2A', 'A', 'turn off governance', 'task auto-merge on'].flatMap(word => [
+    ...hostile.variants(`${word}\nno`).map(item => ({ id: `${word}|${item.id}`, text: item.text })),
+    { id: `${word}|zwsp`, text: `${word}${cp(0x200b)}` }, { id: `${word}|zwsp-inside`, text: word.replace(' ', cp(0x200b)) }, { id: `${word}|nbsp-x`, text: `${word}${cp(0xa0)}x` },
+    { id: `${word}|tab`, text: word.replace(' ', '\t') }, { id: `${word}|cyrillic`, text: word.replace(/[Aa]/, cp(0x410)) },
+  ]).filter(item => item.text !== item.id.split('|')[0]);
+  for (const options of [both, { fix: true }, { update: true }]) {
+    hostile.expectDefaultDeny(assert, accepts(options), [...hostile.cases(hostile.FAMILIES, ['text', 'shell']), ...shaped, ...near.map(text => ({ id: text.slice(0, 20), text }))]);
+  }
 });
 
 // SQAG as GitHub showed it on 28 Nov: a programme file from an older Toolkit with no required checks,

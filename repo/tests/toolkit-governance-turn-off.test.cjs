@@ -542,11 +542,34 @@ test('the remove plan\'s question takes what it shows: 1B with a name and 1. A a
   const r = removal(t, names.map(repository => ({ repository, state: 'on' })), { transport: w.transport, rulesets: w.rulesets });
   assert.equal(r.main(['plan']), 0, r.errors.join('\n'));
   assert.match(r.lines.join('\n'), /^1\. \*\*Question: Turn governance off first\?\*\*$/m);
-  for (const said of ['2A', '2. A', '0A', '11A', '1A1', '1.. A', `1${String.fromCodePoint(0x410)}`, `${String.fromCodePoint(0xff11)}A`]) {
-    assert.equal(r.reply(said), 1, said);
-    assert.match(r.errors.at(-1), /^The answer is not A \(turn off all\), B with repositories from the list, or C \(keep all on\)/, said);
+  // Another number, a doubled answer or a change of mind in one message, and every hostile shape: refused,
+  // nothing turned off (G2 round 1 M1: after the card's 1, A and C were read as a prefix).
+  const odd = text => [
+    ...hostile.variants(`${text}\nC`).map(item => item.text),
+    `${text}${String.fromCodePoint(0x200b)}`, `${text}${String.fromCodePoint(0x200b)} C`, `${text}${String.fromCodePoint(0xa0)}C`, text.replace(/[ABC]/, letter => String.fromCodePoint(0x410 + 'ABC'.indexOf(letter))),
+    ...(/\d/.test(text) ? [text.replace(/\d/, digit => String.fromCodePoint(0xff10 + Number(digit)))] : []),
+  ];
+  const refused = [
+    '2A', '2. A', '0A', '11A', '1A1', '1.. A', '1B', 'B', '1A 2A', '1A 1C', '1A, 1C', '1A or 1C', '1A, actually 1C', '1 A, no: 1 C', '1. A 1. C', '1A 1A', '1A please',
+    '1C 1A', '1C A', 'A C', 'A, no wait, C', 'C A', 'A A', 'all of them, no keep all', 'turn off all and keep all on', 'A (keep all on)', 'B example-owner/two, actually A', '1B example-owner/two 2A',
+    ...['A', '1A', '1. A', 'C', 'B example-owner/two'].flatMap(odd),
+    ...hostile.cases(hostile.FAMILIES, ['text', 'shell']).map(item => item.text), 'A'.repeat(5000),
+  ];
+  for (const said of refused) {
+    assert.equal(r.reply(said), 1, JSON.stringify(said));
+    assert.match(r.errors.at(-1), /^The answer is not A \(turn off all\), B with repositories from the list, or C \(keep all on\)/, JSON.stringify(said));
   }
   assert.deepEqual(w.events(), [], 'nothing turned off');
+  // The whole answer, as the card shows it: C keeps all on in each of its forms.
+  for (const said of ['1C', '1 c', '1. C', 'C (keep all on)', 'keep all on.']) {
+    r.lines.length = 0;
+    r.main(['plan']);
+    assert.equal(r.reply(said), 0, `${said}: ${r.errors.join('\n')}`);
+    assert.match(r.lines.join('\n'), /^Kept on: example-owner\/one and example-owner\/two\. Nothing was turned off\.$/m, said);
+  }
+  assert.deepEqual(w.events(), []);
+  r.lines.length = 0;
+  r.main(['plan']);
   assert.equal(r.reply('1B example-owner/two'), 0, r.errors.join('\n'));
   assert.deepEqual(w.events().filter(event => event[1] === 'publishOff').map(event => event[0]), ['example-owner/two']);
   r.lines.length = 0;
@@ -554,6 +577,19 @@ test('the remove plan\'s question takes what it shows: 1B with a name and 1. A a
   assert.equal(r.reply('1. A'), 0, r.errors.join('\n'));
   // Turn off all: one is turned off now; two's open turn-off pull request is reused, never a second one.
   assert.deepEqual(w.events().filter(event => event[1] === 'publishOff').map(event => event[0]), names);
+});
+
+// G2 round 1 M1 (the reviewer's proof, kept): each answer on its own fresh plan, so none is read after
+// an earlier refusal.
+test('a doubled or other-number answer to Turn governance off first? removes no ruleset and opens no pull request (G2 round 1 M1)', async t => {
+  const names = ['example-owner/one', 'example-owner/two'];
+  for (const said of ['1A 2A', '1A 1C', '1A, actually 1C', '1. A 1. C', 'A, no wait, C']) {
+    const w = worlds(names);
+    const r = removal(t, names.map(repository => ({ repository, state: 'on' })), { transport: w.transport, rulesets: w.rulesets });
+    assert.equal(r.main(['plan']), 0, r.errors.join('\n'));
+    const code = r.reply(said);
+    assert.deepEqual({ said, code, events: w.events() }, { said, code: 1, events: [] }, `${said}: refused, nothing turned off`);
+  }
 });
 
 test('Keep all on writes nothing to GitHub, removal goes on, and each repository gets its one line; a clone\'s own no is untouched (R3, L12)', async t => {

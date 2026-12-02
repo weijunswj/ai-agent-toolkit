@@ -745,8 +745,10 @@ const NO_WORDS = new Set(['no', 'n', 'b', '1b']);
 const LETTER_WORDS = new Set(['a', '1a', 'b', '1b']);
 const STRONG_DEFAULT_ITEM = /^(\d+\.\d+)=([A-Za-z][A-Za-z-]{0,23})$/;
 // A letter counts only alone or before changes ("A", "1B.", "A 3.5=B"), so a message that merely starts
-// with the word "a" is never read as an answer.
-const looksLikeStrongDefaultAnswer = (value) => /^(?:yes|no|y|n|all[\s_-]*recommended)\b|^\d+\.\d+\s*=|^1?[ab]\.?(?=$|[\s,;]+\d+\.\d+\s*=)/i.test(String(value || '').trim());
+// with the word "a" is never read as an answer. The question is printed numbered 1, so its 1 may come
+// before the letter as printed: 1A, 1 A, 1. A (CARD_LETTER turns each into 1A before the words are read).
+const CARD_LETTER = /^1(?: ?\. ?| )(?=[ab](?:\.?$|\.?[ ,;]))/i;
+const looksLikeStrongDefaultAnswer = (value) => /^(?:yes|no|y|n|all[\s_-]*recommended)\b|^\d+\.\d+\s*=|^(?:1(?: ?\. ?| )?)?[ab]\.?(?=$|[\s,;]+\d+\.\d+\s*=)/i.test(String(value || '').trim());
 
 function strongDefaultChoice(spec, word) {
   const lower = word.toLowerCase();
@@ -782,7 +784,7 @@ function parseStrongDefaultAnswer(input, specs, options = {}) {
   } else if (!looksLikeStrongDefaultAnswer(text)) return null;
   const identity = specs[0]?.presentation.bank_identity || questionBankSemanticIdentity(specs);
   specs = answerable(specs);
-  const tokens = answerText.replace(/all[\s_-]*recommended/ig, 'all-recommended').replace(/\s+/g, ' ').replace(/ ?= ?/g, '=')
+  const tokens = answerText.trim().replace(CARD_LETTER, '1').replace(/all[\s_-]*recommended/ig, 'all-recommended').replace(/\s+/g, ' ').replace(/ ?= ?/g, '=')
     .replace(/\.$/, '').split(/ ?[,;] ?| /).filter(Boolean);
   const base = { binding_mode: requireBankReference ? 'displayed-reference' : 'same-process', bank_reference: suppliedReference, bank_identity: identity };
   if (tokens.length === 1 && NO_WORDS.has(tokens[0].toLowerCase())) return { ...base, mode: 'declined', selections: [], overrides: [] };
