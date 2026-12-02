@@ -140,7 +140,7 @@ test('missing pieces stop with a plain line and leave only the safe part', t => 
 
   // A merged programme file that does not turn governance on (none, off, or one the sweep would
   // refuse) is off; a working-tree file decides nothing.
-  for (const status of ['none', 'disabled', 'invalid', 'foreign', 'no-origin']) {
+  for (const status of ['none', 'disabled', 'invalid', 'foreign', 'no-origin', 'other-host']) {
     const off = new permissions.PermissionBlocks({ ...computer(t), fs: hostFs, mergedRead: () => ({ binding: null, status }), run: fakeGit() }).build({});
     assert.deepEqual(off.blocks.map(block => block.scope), ['computer'], status);
     assert.match(off.stops[0].stopped, /^no repo block: this repository's default branch has no Toolkit programme file with governance enabled/);

@@ -71,8 +71,8 @@ const permissions = require(path.join(scripts, 'toolkit-permissions.cjs'));
 
 // merged: 'enabled' (origin's file turns governance on), 'absent' (origin has none: a turn-off
 // merged), 'unread' (this computer never read origin) or 'corrupt' (what it saved cannot be read).
-// working: the local checkout still holds an enabled programme file.
-function computer(t, { merged, working = false }) {
+// working: the local checkout still holds an enabled programme file. origin: its remote.
+function computer(t, { merged, working = false, origin = `https://github.com/${SLUG}.git` }) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'tk-perm-merged-'));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   const home = path.join(base, 'home');
@@ -81,7 +81,7 @@ function computer(t, { merged, working = false }) {
   fs.writeFileSync(path.join(home, '.ai-agent-toolkit', 'current', 'state.json'), JSON.stringify({ repo_path: ROOT }));
   fs.mkdirSync(repo);
   git(repo, ['init', '-q']);
-  git(repo, ['remote', 'add', 'origin', `https://github.com/${SLUG}.git`]);
+  git(repo, ['remote', 'add', 'origin', origin]);
   if (working) {
     fs.mkdirSync(path.join(repo, '.github'));
     fs.writeFileSync(path.join(repo, '.github', 'toolkit-programme.json'), JSON.stringify(ENABLED));
@@ -187,4 +187,16 @@ test('toolkit permissions names an unread or unreadable saved copy as such, with
   // Read and off: the off line, never the unread one.
   const off = computer(t, { merged: 'absent', working: true }).run('short');
   assert.match(off.text, /Stopped: no repo block: this repository's default branch has no Toolkit programme file with governance enabled, as this computer last read it\. Next: run toolkit permissions inside a repository with Toolkit governance on\./);
+});
+
+// Governance never reads a programme file from an origin that is not on github.com, so there is
+// nothing to read: off, with the off line, never "not read yet" and its read step (which would loop).
+test('an origin that is not on github.com reads as governance off, never as unread', t => {
+  const pc = computer(t, { merged: 'unread', working: true, origin: 'https://git.example.test/example-owner/governed.git' });
+  assert.equal(governance.mergedBindingRead(pc.repo, { userHome: pc.home, testOnly: true }).status, 'other-host');
+  const short = pc.run('short');
+  assert.equal(short.code, 1, short.text);
+  assert.match(short.text, /Stopped: no repo block: this repository's default branch has no Toolkit programme file with governance enabled, as this computer last read it\. Next: run toolkit permissions inside a repository with Toolkit governance on\./);
+  assert.doesNotMatch(short.text, /has not read|say toolkit governance/);
+  assert.doesNotMatch(pc.run('read').found.update, /--repo-root/);
 });

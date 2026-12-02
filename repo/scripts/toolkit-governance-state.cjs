@@ -288,12 +288,15 @@ function mergedBinding(root, options = {}) {
 // merged text and marks it (refreshBindingCache), and other sessions refresh the same cache, so
 // whatever is shown together reads it once. `status` says why there is no binding: judgeMerged's
 // status ('unknown' when this computer holds no readable cache entry, never read or damaged),
-// 'no-origin' without a supported origin, or 'unreadable' when the read failed.
+// 'no-origin' without a supported origin, 'other-host' for an origin not on github.com (governance
+// never reads a programme file there, so it is off, never unread), or 'unreadable' when the read
+// failed.
 function mergedBindingRead(root, options = {}) {
   const none = status => ({ binding: null, fresh: false, refresh_error: null, status });
   try {
     const identity = readIdentity(root);
     if (!identity.valid) return none('no-origin');
+    if (notGitHubOf(identity)) return none('other-host');
     const judged = judgeMerged(bindingCache.readBindingCache(identity, userStateDirectory(options)), identity, new Date());
     return { binding: judged.status === 'enabled' ? judged.binding : null, fresh: judged.fresh === true, refresh_error: judged.refresh_error || null, status: judged.status };
   } catch { return none('unreadable'); }
