@@ -726,11 +726,24 @@ function renderStrongDefaultBank(specs, { markdown = true } = {}) {
 const NOTHING_PENDING_CHANGE = 'To change one, reply with its number and choice, for example 3.5=B (on and off work too).';
 const NOTHING_PENDING_CHANGE_TERMINAL = 'To change one, run setup again with its flag (--help lists them), or say setup toolkit in a chat and reply there.';
 // The reply line under the bank: the approval question for the same count of pending settings, then the reply grammar.
-const strongDefaultReply = (pending) => `${approvalQuestion(pending)} Reply yes to apply the Setup applies column, or no to change nothing. To change a setting, add its number and choice, for example 3.5=B (on and off work too); a setting you do not list keeps its current value unless you also say yes.`;
+// In a chat it is asked in the owner's question shape (toolkit-owner-format.cjs): the question, Yes
+// (recommended) and No with their reasons, then one rule line for changing single settings. A reply of
+// A or B (also 1A or 1B) reads as yes or no.
+const strongDefaultReply = (pending) => [
+  ...require('./toolkit-owner-format.cjs').ownerFormat.questionLines({ text: approvalQuestion(pending).replace(/\?.*$/, '?'), choices: [
+    { label: 'Yes', recommended: true, reason: 'setup applies the Setup applies column; your own values and offs stay.' },
+    { label: 'No', reason: 'nothing is written.' },
+  ] }),
+  '',
+  'To change a setting, add its number and choice to your reply, for example yes 3.5=B (on and off work too); a setting you do not list keeps its current value unless you also say yes.',
+].join('\n');
 
-const YES_WORDS = new Set(['yes', 'y', 'all-recommended']);
+const YES_WORDS = new Set(['yes', 'y', 'all-recommended', 'a', '1a']);
+const NO_WORDS = new Set(['no', 'n', 'b', '1b']);
 const STRONG_DEFAULT_ITEM = /^(\d+\.\d+)=([A-Za-z][A-Za-z-]{0,23})$/;
-const looksLikeStrongDefaultAnswer = (value) => /^(?:yes|no|y|n|all[\s_-]*recommended)\b|^\d+\.\d+\s*=/i.test(String(value || '').trim());
+// A letter counts only alone or before changes ("A", "1B.", "A 3.5=B"), so a message that merely starts
+// with the word "a" is never read as an answer.
+const looksLikeStrongDefaultAnswer = (value) => /^(?:yes|no|y|n|all[\s_-]*recommended)\b|^\d+\.\d+\s*=|^1?[ab]\.?(?=$|[\s,;]+\d+\.\d+\s*=)/i.test(String(value || '').trim());
 
 function strongDefaultChoice(spec, word) {
   const lower = word.toLowerCase();
@@ -769,7 +782,7 @@ function parseStrongDefaultAnswer(input, specs, options = {}) {
   const tokens = answerText.replace(/all[\s_-]*recommended/ig, 'all-recommended').replace(/\s+/g, ' ').replace(/ ?= ?/g, '=')
     .replace(/\.$/, '').split(/ ?[,;] ?| /).filter(Boolean);
   const base = { binding_mode: requireBankReference ? 'displayed-reference' : 'same-process', bank_reference: suppliedReference, bank_identity: identity };
-  if (tokens.length === 1 && ['no', 'n'].includes(tokens[0].toLowerCase())) return { ...base, mode: 'declined', selections: [], overrides: [] };
+  if (tokens.length === 1 && NO_WORDS.has(tokens[0].toLowerCase())) return { ...base, mode: 'declined', selections: [], overrides: [] };
   let yes = false;
   const byReference = new Map(specs.map((spec) => [spec.presentation.question_ref, spec]));
   const overrides = new Map();

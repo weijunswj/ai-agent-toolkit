@@ -147,6 +147,23 @@ test('a reply that lists only one change leaves every other row as it is', async
   assert.equal(settings.env?.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH, undefined);
 });
 
+test('the one question reads its letters: A (or 1A) is yes, B (or 1B) is no, and a message that only starts with "a" answers nothing', async (t) => {
+  const home = claudeHome(t);
+  for (const reply of ['B', '1b.']) {
+    const declined = await answer([reply]);
+    assert.equal(declined.result.declined, true, reply);
+    assert.deepEqual(home.read(), {}, reply);
+  }
+  const yes = await answer(['A']);
+  assert.equal(yes.result.answer_source, 'user-approved defaults');
+  const { parseStrongDefaultAnswer } = require('../scripts/toolkit-question-bank.cjs');
+  for (const text of ['a question about setup', 'be quick', 'ab', 'A then B']) {
+    let read;
+    try { read = parseStrongDefaultAnswer(text, [], { requireBankReference: false }); } catch (error) { read = error; }
+    assert.ok(read === null || read instanceof Error, `${text} is never read as yes or no`);
+  }
+});
+
 test('no changes nothing, and a refresh with a row still unset asks the one question', async (t) => {
   const home = claudeHome(t);
   const declined = await answer(['no']);
