@@ -724,7 +724,12 @@ function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
   // Who holds the parent, as a kind only: setup's reserved holder means no controller has taken over.
   const session = parentDoc.fence?.holder_session;
   const holder = !session ? 'unheld' : state.isSetupSession(session) ? 'setup' : 'controller';
-  attentionCache.writeCache(context.repository, { complete, net, ...owner, holder }, deps);
+  // A ready pull request held on purpose: its LAND_DUE or TRAIN_BOARD_DUE disposed with a reason, at the
+  // head it was disposed at (the turn-end live read lists it no more there).
+  const heldLandings = (parentDoc.attention || []).filter(entry => ['LAND_DUE', 'TRAIN_BOARD_DUE'].includes(entry.code) && entry.state === 'disposed'
+    && Number.isSafeInteger(entry.issue) && entry.issue > 0 && /^[0-9a-f]{40}$/.test(String(entry.head || ''))).map(entry => ({ pr: entry.issue, head: entry.head }))
+    .slice(-attentionCache.HELD_LIMIT);
+  attentionCache.writeCache(context.repository, { complete, net, ...owner, holder, heldLandings }, deps);
 }
 
 // The GitHub readers owner steps use: the Toolkit version each owed UAT needs, read at its head (heads the

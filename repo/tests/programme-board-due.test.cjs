@@ -202,3 +202,32 @@ test('a fork\'s pull request with a merge-train table is no train: it neither ho
   fx.pass();
   assert.deepEqual(fx.open('LAND_DUE'), [2], 'main is free and #2 is on no train of this repository');
 });
+
+// G2 Low on PR 1641 (R2-L5): a pull request whose head repository is gone (a deleted fork) read as this
+// repository's own train, so its member table held ready pull requests and counted as a landing.
+test('R2-L5: a pull request with no head repository is no train either', () => {
+  const fx = fixture();
+  fx.pr(60, { head: sha('e'), branch: 'toolkit-train/gone', headRepository: null,
+    body: `## Merge train\n\n| Member | Reviewed head | Tier | Bump | Review |\n|---|---|---|---|---|\n| #2 | \`${sha('2')}\` | NORMAL | patch | x |\n` });
+  fx.pr(2, { head: sha('2') }); fx.pass_(2, sha('2'));
+  fx.github.mainContexts = GREEN;
+  fx.pass();
+  assert.deepEqual(fx.open('LAND_DUE'), [2], 'main is free and #2 is on no train of this repository');
+});
+
+// G2 Low on PR 1638 (R2-L1), the sweep's side: a train whose boarding failed is closed to joiners on
+// every computer once its `Ejected:` comment is posted, though its body waits for its CI to end.
+test('R2-L1: an Ejected comment from a writer on the train closes it; the sweep then reads the train as closed', () => {
+  const route = fx => state.landingDue({ reader: new state.ProgrammeGraphReader({ transport: fx.github, repository: 'acme/app' }), binding: fx.binding, now: iso(fx.now) });
+  const build = association => {
+    const fx = fixture();
+    fx.train(50, [[1, sha('1')]]);
+    if (association) fx.github.addComment(50, { body: `Ejected: #1 at ${sha('1').slice(0, 12)} (red CI); this train takes no more joiners.`, association });
+    fx.pr(2, { head: sha('2') }); fx.pass_(2, sha('2'));
+    fx.github.mainContexts = RUNNING;
+    return route(fx);
+  };
+  assert.equal(build(null).route, 'JOIN', 'control: an open train at the front takes joiners while main runs');
+  assert.equal(build('NONE').route, 'JOIN', 'a comment from an account that cannot write here counts for nothing');
+  assert.equal(build('OWNER').route, 'STACK_ONTO', 'the posted comment closes the train');
+});

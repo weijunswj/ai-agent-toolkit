@@ -75,8 +75,8 @@ function fixture(t, { governed = true } = {}) {
     controller() { return fx.shell('node programme.cjs ack --finding abcdefabcdef --next "x" --session ctl --controller'); },
     writeTranscript() { fs.writeFileSync(transcript, fx.rows.map(row => JSON.stringify(row)).join('\n') + '\n'); return fx; },
     // The cache as today's programme.cjs writes it: open net findings and the owner steps (none unless given).
-    net(entries, ownerSteps = [], { asOf = NOW } = {}) {
-      cache.writeCache(fx.repository, { complete: true, ownerSteps,
+    net(entries, ownerSteps = [], { asOf = NOW, heldLandings = [] } = {}) {
+      cache.writeCache(fx.repository, { complete: true, ownerSteps, heldLandings,
         net: entries.map((entry, index) => ({ id: entry.id || `00000000000${index}`.slice(-12), issue: 7, kind: null, due: null, ...entry })) }, { home, now: () => iso(asOf) });
       return fx;
     },
@@ -820,6 +820,29 @@ test('O-37 a ready pull request left waiting with main free stops the controller
   const once = again.run().output.reason;
   assert.doesNotMatch(once, /Findings due/);
   assert.match(once, /- LAND_DUE on PR #2: /);
+});
+
+// G2 Low on PR 1641 (R2-L4): a ready pull request held on purpose, its LAND_DUE disposed with the
+// reason, still stopped every controller session once per head, because the live read never saw the
+// dispose. The cache now lists disposed landing findings by PR and head, and the live read honours them.
+test('O-37b a disposed LAND_DUE quiets the live read at that head only; a new head is listed again', t => {
+  const fx = fixture(t).controller().writeTranscript().desktop().net([], [], { heldLandings: [{ pr: 2, head: 'a'.repeat(40) }] });
+  fx.github.mainContexts = GREEN_RUN;
+  ready(fx, 2, 'a'.repeat(40));
+  assert.notEqual(fx.run().outcome, 'BLOCK', 'held at this head: no stop');
+  // Control: a held entry for another pull request holds nothing here.
+  const other = fixture(t).controller().writeTranscript().desktop().net([], [], { heldLandings: [{ pr: 3, head: 'a'.repeat(40) }] });
+  other.github.mainContexts = GREEN_RUN;
+  ready(other, 2, 'a'.repeat(40));
+  assert.equal(other.run().outcome, 'BLOCK');
+  // The head moves: the dispose was for the old head, so the new one is listed.
+  fx.github.prs.get(2).head = 'b'.repeat(40);
+  fx.github.prs.get(2).rollupOid = 'b'.repeat(40);
+  fx.github.addComment(2, { body: `Toolkit-G2: PASS ${'b'.repeat(40)} tier=NORMAL
+Route: host-verified opus-5.5/xhigh pin=owner-claude/opus`, association: 'OWNER' });
+  const moved = fx.run();
+  assert.equal(moved.outcome, 'BLOCK');
+  assert.match(moved.output.reason, /- LAND_DUE on PR #2: ready at bbbbbbb/);
 });
 
 test('O-38 a live read that fails or runs out of time is one note, never a stop; other owed entries still stop the turn', t => {

@@ -5971,10 +5971,13 @@ function boardingOf(read, open, required, now, { repository = null, trainsOff = 
   const { mainCheckMayStart } = require('./issue-closure.cjs');
   const { TRAIN_CAP, failedBoarding, landingRoute } = require('./landing-route.cjs');
   const branch = read.main.branch;
-  // A train is this repository's own pull request with the member table (a fork's never is), as the
-  // merge-train finder reads it. With merge trains off there are none: each ready pull request merges alone.
+  // A train is this repository's own pull request with the member table (a fork's never is, nor one whose
+  // head repository is gone), as the merge-train finder reads it. A train is closed to joiners once its body
+  // or a writer's comment on it records a failed boarding (failedBoarding): eject and join have the
+  // `Ejected:` comment posted at once, since the body waits for the train's CI. With merge trains off there
+  // are none: each ready pull request merges alone.
   const here = String(repository || '').toLowerCase();
-  const ownTrain = pr => !here || !pr.head_repo || String(pr.head_repo).toLowerCase() === here;
+  const ownTrain = pr => !here || (Boolean(pr.head_repo) && String(pr.head_repo).toLowerCase() === here);
   const trainPrs = trainsOff ? [] : open.filter(pr => (pr.train || []).length && ownTrain(pr)).sort((a, b) => a.number - b.number);
   const held = new Set(trainPrs.flatMap(pr => pr.train.map(row => row.pr)));
   const isTrain = number => trainPrs.some(train => train.number === number);
@@ -6013,7 +6016,7 @@ function boardingOf(read, open, required, now, { repository = null, trainsOff = 
       ready: waiting ? [] : ready.map(entry => ({ ...entry, code: 'LAND_DUE', detail: `ready at ${shortSha(entry.head)} ${basis} with merge trains off here: it merges alone` })) };
   }
   const trains = trainPrs.map(pr => ({ pr: pr.number, branch: read.pulls.get(pr.number)?.branch || pr.branch || null, base: read.pulls.get(pr.number)?.base || branch,
-    head: pr.head, aboard: pr.train.length, closed: failedBoarding(pr.body) }));
+    head: pr.head, aboard: pr.train.length, closed: failedBoarding(pr.body, read.pulls.get(pr.number)?.comments || []) }));
   const plan = landingRoute({ branch, mainRunning: running, lone, trains, ready: ready.map(entry => entry.number), maxMembers: TRAIN_CAP });
   const inflight = trainPrs.length ? `train #${trainPrs[trainPrs.length - 1].number}` : plan.main === 'lone' ? `#${plan.wait_for} landing alone` : running ? 'main\'s required checks' : null;
   const due = plan.route === 'NONE' || plan.route === 'WAIT_FOR' ? [] : ready.map(entry => {

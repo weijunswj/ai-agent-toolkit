@@ -328,9 +328,9 @@ function startRefresh({ root, repository, cache, cacheModule, env, deps }) {
 // (up to an hour later). It reads GitHub with gh: the open list, then one batched boarding read, all
 // within LANDING_DEADLINE_MS (about 1 to 3 seconds as a rule). Any failure, timeout or unreadable
 // programme file is one note, never a stop. Where governance reads are switched off (a test run) it reads
-// nothing unless a transport is given. Accepted gap: a ready pull request held on purpose is listed
-// once per head; LAND_DUE and TRAIN_BOARD_DUE take an acknowledgement in the attention records, and no
-// hold list exists for this check to read.
+// nothing unless a transport is given. A ready pull request held on purpose (its LAND_DUE or
+// TRAIN_BOARD_DUE disposed with the reason, at that head) is left out: the attention cache lists those
+// (`held_landings`), so the dispose quiets it here too until the head moves.
 const LANDING_DEADLINE_MS = 8000;
 function landingRead({ root, repository, env, deps }) {
   if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return { read: false, items: [], note: null };
@@ -342,7 +342,7 @@ function landingRead({ root, repository, env, deps }) {
     const transport = deps.landingTransport || deadlineTransport(state, LANDING_DEADLINE_MS);
     const due = state.landingDue({ reader: new state.ProgrammeGraphReader({ transport, repository }), binding, now: new Date(deps.nowMs ?? Date.now()).toISOString() });
     return { read: true, note: null, items: due.ready.map(entry => ({ key: `landing:${entry.code}:${entry.number}:${entry.head}`, section: 'landing',
-      text: `${entry.code} on PR #${entry.number}: ${oneLine(entry.detail, 200)}` })) };
+      pr: entry.number, head: entry.head, text: `${entry.code} on PR #${entry.number}: ${oneLine(entry.detail, 200)}` })) };
   } catch (error) {
     return { read: false, items: [], note: `the live read of the open pull requests did not finish (${oneLine(error.code || 'unreadable', 40)}), so ready pull requests left waiting were not checked here` };
   }
@@ -369,7 +369,8 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   const notes = [];
   const landing = transcript && transcript.controller ? landingRead({ root, repository, env, deps }) : { read: false, items: [], note: null };
   if (landing.note) notes.push(landing.note);
-  items.push(...landing.items);
+  const held = new Set((cache?.held_landings || []).map(entry => `${entry.pr}:${entry.head}`));
+  items.push(...landing.items.filter(item => !held.has(`${item.pr}:${item.head}`)).map(({ pr, head, ...item }) => item));
   if (!cache || !Array.isArray(cache.net)) {
     notes.push(`the attention cache for ${repository} is missing or older than this check, so findings due were not checked (${refreshing ? 'a refresh has started in the background' : `run ${attention} to refresh it`})`);
   } else {
