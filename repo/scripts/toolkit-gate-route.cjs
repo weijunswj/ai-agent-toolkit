@@ -110,6 +110,21 @@ function pinFor(registry, profile, member) {
 
 const LINE = name => new RegExp(`^[ \\t]*(?:[-*][ \\t]+)?(?:\\*\\*)?${name}:(?:\\*\\*)?[ \\t]*(.*?)[ \\t]*$`, 'i');
 
+// The host's session context: the real opening record's nonce form (toolkit-projects-cloud.cjs), whose
+// closing tag repeats the opening nonce, and the bare form.
+const SESSION_CONTEXT = /<session-context nonce="([A-Za-z0-9]{8,128})">[\s\S]*?<\/session-context nonce="\1">|<session-context>[\s\S]*?<\/session-context>/g;
+const CONTEXT_OPENING = /^\s*<session-context(?: nonce="([A-Za-z0-9]{8,128})")?>/;
+
+// The text before a spawn relay that is not session context. A context block left open before the relay
+// (the host always closes its own, and Projects treats an unclosed one as untrusted) is context too, so
+// lines in it never decide a gate; a block that closes after the relay holds the relay, which is quoted.
+function beforeRelay(text, at) {
+  const rest = text.slice(0, at).replace(SESSION_CONTEXT, '');
+  const opening = CONTEXT_OPENING.exec(rest);
+  if (opening && !text.includes(opening[1] ? `</session-context nonce="${opening[1]}">` : '</session-context>', at)) return '';
+  return rest.trim();
+}
+
 // The Gate, Route and Assignment lines of a brief, and the retired Route override line's text (kept
 // only so the check can refuse it). Each is the first such line; the Assignment line is kept as
 // written, for the launch check.
@@ -118,11 +133,11 @@ function parseBrief(text) {
   if (typeof text !== 'string') return out;
   const spawn = /<relay\b[^>]*\breason="spawn"[^>]*>[\s\S]*?<note>([\s\S]*?)<\/note>/.exec(text);
   if (!spawn) return { ...out, ...briefFields(text.split(/\r?\n/)) };
-  // A genuine Projects spawn relay: nothing but the host's closed <session-context> blocks comes before
-  // it. Then only the coordinator's note decides, read from <note> to the last </note>, with any relay it
-  // quotes removed, so no Gate or Route line quoted in the note, after the relay or in the session context
-  // can change the gate.
-  if (!text.slice(0, spawn.index).replace(/<session-context>[\s\S]*?<\/session-context>/g, '').trim()) {
+  // A genuine Projects spawn relay: nothing but the host's session context comes before it. Then only the
+  // coordinator's note decides, read from <note> to the last </note>, with any relay it quotes removed, so
+  // no Gate or Route line quoted in the note, after the relay or in the session context (project
+  // instructions included) can change the gate.
+  if (!beforeRelay(text, spawn.index)) {
     const open = text.indexOf('<note>', spawn.index) + '<note>'.length;
     const note = text.slice(open, text.lastIndexOf('</note>')).replace(/<relay\b[^>]*>[\s\S]*?<\/relay>/g, '');
     return { ...out, ...briefFields(note.split(/\r?\n/)), relay: true };
@@ -130,7 +145,7 @@ function parseBrief(text) {
   // Otherwise the message is a brief that quotes a relay: a brief that declares a gate itself (a Gate line
   // naming one, with a Route line) is read as written, without the quoted relay; else the relay's note.
   const after = text.slice(spawn.index + spawn[0].length).replace(/^[\s\S]*?<\/relay>/, '');
-  const own = briefFields(`${text.slice(0, spawn.index)}\n${after}`.replace(/<session-context>[\s\S]*?<\/session-context>/g, '').split(/\r?\n/));
+  const own = briefFields(`${text.slice(0, spawn.index)}\n${after}`.replace(SESSION_CONTEXT, '').split(/\r?\n/));
   if (typeof own.gate === 'string' && own.gate !== 'none' && own.route !== null) return { ...out, ...own };
   return { ...out, ...briefFields(spawn[1].split(/\r?\n/)), relay: true };
 }
