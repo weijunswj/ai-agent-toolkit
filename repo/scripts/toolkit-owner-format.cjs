@@ -68,6 +68,25 @@ class OwnerFormat {
   // The question as one block of text, its lines joined.
   questionText(spec) { return this.questionLines(spec).join('\n'); }
 
+  // Owner text that is not a question (INT-TK421-1481): an optional one-line bold heading, then one
+  // short bullet per point, led by its bold label (the merge summary's shape):
+  //
+  //   **Governance is off for owner/repo.**
+  //   - **Effect:** the programme file and Toolkit's checks are gone from the default branch.
+  //   - **Kept:** the store, parent issue and its tasks.
+  //
+  // { heading?, points: [{ label, text }] }; each text is one or two sentences (longLines checks it in
+  // the tests; a point carrying GitHub data is never refused at run time). Returns its lines.
+  pointLines({ heading = null, points }) {
+    if (!Array.isArray(points) || !points.length) throw new OwnerFormatError('Owner text has at least one point.');
+    const head = heading === null ? [] : [`**${plainLine(heading, 'The heading')}**`];
+    return [...head, ...points.map((point, index) => {
+      const label = plainLine(point.label, `Point ${index + 1}'s label`).replace(/:$/, '');
+      const text = plainLine(point.text, `Point ${index + 1}'s text`);
+      return `- **${label}:** ${text}`;
+    })];
+  }
+
   // The lines of owner text that break the short-text rule: more than two sentences in a line of prose,
   // a bullet, a numbered item or a question's choice, counted after any list mark and bold label (a
   // bold-led paragraph is checked too). Headings, lines bold as a whole, table rows and code are

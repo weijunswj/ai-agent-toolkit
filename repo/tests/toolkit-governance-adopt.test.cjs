@@ -44,7 +44,7 @@ test('a fresh repository asks one step at a time: the store is named at step 2, 
   assert.deepEqual(github.calls, [['create', STORE], ['put', STORE, 'archives/README.md'], ['issue', SLUG, 'Programme: fresh']]);
   // The store is made at step 2 and said there; step 4 makes the parent issue.
   assert.match(result.out, /^Done: Toolkit created toolkit-test-fixture\/TRANSPORT-fresh\. It is private and this computer can write to it\.$/m);
-  assert.match(result.out, /^https:\/\/github\.com\/toolkit-test-fixture\/fresh\/pull\/4 turns governance on for toolkit-test-fixture\/fresh: the programme file, parent issue #7 and Toolkit's checks/m);
+  assert.match(result.out, /^- \*\*Pull request:\*\* https:\/\/github\.com\/toolkit-test-fixture\/fresh\/pull\/4 turns governance on for toolkit-test-fixture\/fresh: the programme file, parent issue #7 and Toolkit's checks/m);
   assert.doesNotMatch(result.out, /Made on GitHub|^Store: /m, 'step 4 names the parent issue; step 2 already said the store');
   assert.equal(result.published.length, 1, 'one turn-on pull request');
   const { binding, files } = result.published[0];
@@ -85,7 +85,7 @@ test('the one turn-on pull request carries every default cloud workflow, says wh
   assert.equal(result.published.length, 1, 'one pull request');
   for (const file of [...SWEEPS.map(row => row.file), ...COPIED_FILES]) assert.equal(typeof result.published[0].files[file], 'string', file);
   // Said before the owner approves the merge, since step 5 turns these on and runs the sweep without asking again.
-  assert.match(result.out, /After the merge, step 5 turns on branch protection, a no-force-push ruleset and the free security settings, and files a task for your controller for each CI weakness it finds; it also runs one report-only personal data sweep of what is already there\. It changes no credentials or deployment\./);
+  assert.match(result.out, /^- \*\*After the merge:\*\* step 5 turns on branch protection, a no-force-push ruleset and the free security settings, and files a task for your controller for each CI weakness it finds\. It also runs one report-only personal data sweep of what is already there, and changes no credentials or deployment\.$/m);
   for (const name of ['personal-data-guard.yml', 'dependency-auto-merge.yml']) assert.equal(fs.existsSync(path.join(ctx.repo, '.github', 'workflows', name)), false, 'the working tree is not written');
   assert.equal(noted(ctx), true);
   // Someone's own file in the guard's place: it stays, the rest is carried, the owner is told, and no sweep is noted.
@@ -131,7 +131,7 @@ test('a turn-on leaves the checkout exactly as it was, carries the same 13 files
   // The checks the pull request's own workflows run are required, with nothing for the owner to add.
   assert.deepEqual(binding.required_checks, ['personal-data', 'plain-text']);
   assert.deepEqual(JSON.parse(files['.github/toolkit-programme.json']).required_checks, ['personal-data', 'plain-text']);
-  assert.match(result.out, /Toolkit's checks \(required: personal-data, plain-text\)\./);
+  assert.match(result.out, /Toolkit's checks \(required: "personal-data", "plain-text"\)\./);
   // No owner step to edit required_checks, run migrate or pull, and every owner command in a PowerShell block.
   const answered = result.out.slice(result.out.indexOf('The plain-text check files travel'));
   assert.ok(answered.length < result.out.length, 'the answer follows the bank');
@@ -154,7 +154,7 @@ test('answering no store makes nothing: no pull request, store or parent issue, 
   const github = fakeGitHub();
   const answered = await run(ctx, ['setup'], github, { interactive: true, answers: ['1A', '2C'] });
   assert.equal(answered.code, 0, answered.err + answered.out);
-  assert.match(answered.out, /^No store: governance needs one, so it stays off\. Nothing was made\. Toolkit asks again next session\.$/m);
+  assert.match(answered.out, /^No store: governance needs one, so it stays off\. Nothing was made, and Toolkit asks again next session\.$/m);
   assert.deepEqual(github.calls, []);
   assert.equal(answered.published.length, 0);
   assert.equal(require(path.join(scripts, 'toolkit-governance-state.cjs')).governanceState(ctx.repo, ctx.registryOptions).state, 'UNDECIDED');
@@ -309,7 +309,7 @@ test('when GitHub cannot be searched, the questions are not shown and nothing is
   for (const answers of [[''], ['1A']]) {
     const shown = await run(ctx, ['setup'], offline, { interactive: true, answers });
     assert.equal(shown.code, 1);
-    assert.match(shown.out, /^GitHub could not be read just now, so Toolkit cannot find or suggest the evidence store and parent issue yet, and the setup questions are not shown\. Nothing changed\. Type toolkit governance again in a moment\.$/m);
+    assert.match(shown.out, /^GitHub could not be read just now, so Toolkit cannot find or suggest the evidence store and parent issue yet, and the setup questions are not shown\. Nothing changed; type toolkit governance again in a moment\.$/m);
     assert.doesNotMatch(shown.out, /Question: |gh-unavailable/, 'no questions, and no internal reason');
   }
   assert.deepEqual(github.calls, [], 'no store or issue is made on a guess');

@@ -376,9 +376,9 @@ test('first yes opens the guided setup, a hand-built yes is refused, and the set
   // The fixed summary: what merging does, what the pull request holds and what finishes after the merge,
   // then one closing line after the owner's commands.
   const said = stdout.join('');
-  assert.match(said, /^https:\/\/github\.com\/example-owner\/example-repo\/pull\/1 turns governance on for example-owner\/example-repo: /m);
+  assert.match(said, /^- \*\*Pull request:\*\* https:\/\/github\.com\/example-owner\/example-repo\/pull\/1 turns governance on for example-owner\/example-repo: /m);
   assert.doesNotMatch(said, /It holds: /, 'no file list');
-  assert.match(said, /After the merge, step 5 turns on branch protection/);
+  assert.match(said, /After the merge:\*\* step 5 turns on branch protection/);
   assert.doesNotMatch(said, /no required checks yet/, 'a binding with required checks has no protection wait line');
   assert.doesNotMatch(said, /Nothing was written to your checkout/, 'no after-merge paragraph');
   assert.doesNotMatch(said, /before pulling|untracked files/, 'no pull step for the owner');
@@ -449,7 +449,7 @@ test('a re-run while the turn-on pull request is open updates that pull request 
   assert.match(published.pr.body, /No longer in this pull request[^]*toolkit-test-shards\.yml/);
   assert.equal(published.files[MINE], 'name: mine\n', 'a workflow without the Toolkit marker is left on the branch');
   assert.doesNotMatch(published.pr.body, /mine\.yml/);
-  assert.match(stdout.join(''), /^https:\/\/github\.com\/example-owner\/example-repo\/pull\/1 turns governance on for example-owner\/example-repo: /m);
+  assert.match(stdout.join(''), /^- \*\*Pull request:\*\* https:\/\/github\.com\/example-owner\/example-repo\/pull\/1 turns governance on for example-owner\/example-repo: /m);
   // A branch that also holds a file Toolkit did not put there is not ours to change.
   fs.writeFileSync(path.join(f.root, 'github.json'), JSON.stringify({ ...published, foreign: 'product.txt' }));
   answers.push('4A');
@@ -881,7 +881,7 @@ test('a disabled repository turned back on: the turn-on names the post-merge set
   assert.equal(await cli.main(['setup']), 0, stdout.join(''));
   assert.match(shown[0], /^\*\*Step 1 of 7: GitHub governance\*\*$/m);
   assert.match(shown[0], /^1\. \*\*Question: Turn GitHub governance back on for [^*\n]+\?\*\*\n {3}- \*\*A\. Yes \(recommended\):\*\* [^\n]+\n {3}- \*\*B\. No:\*\* [^\n]+$/m);
-  assert.match(stdout.join('').slice(shown[0].length), /After the merge, step 5 turns on branch protection, a no-force-push ruleset and the free security settings, and files a task for your controller for each CI weakness it finds/, 'step 4 names what step 5 also turns on, before the owner approves the merge');
+  assert.match(stdout.join('').slice(shown[0].length), /After the merge:\*\* step 5 turns on branch protection, a no-force-push ruleset and the free security settings, and files a task for your controller for each CI weakness it finds/, 'step 4 names what step 5 also turns on, before the owner approves the merge');
   const id = governance.readIdentity(f.cwd).repository_id;
   assert.equal(finishing.entryFor(f.registryOptions, id)?.status, 'pending', 'the turn-on is marked for the post-merge finish');
   const after = stdout.join('').slice(shown[0].length);
