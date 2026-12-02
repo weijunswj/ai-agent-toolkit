@@ -44,7 +44,7 @@ test('a fresh repository asks one step at a time: the store is named at step 2, 
   assert.deepEqual(github.calls, [['create', STORE], ['put', STORE, 'archives/README.md'], ['issue', SLUG, 'Programme: fresh']]);
   // The store is made at step 2 and said there; step 4 makes the parent issue.
   assert.match(result.out, /^Done: Toolkit created toolkit-test-fixture\/TRANSPORT-fresh\. It is private and this computer can write to it\.$/m);
-  assert.match(result.out, /^https:\/\/github\.com\/toolkit-test-fixture\/fresh\/pull\/4 turns governance on for toolkit-test-fixture\/fresh: the programme file, parent issue #7 and Toolkit's checks/m);
+  assert.match(result.out, /^- \*\*Pull request:\*\* https:\/\/github\.com\/toolkit-test-fixture\/fresh\/pull\/4 turns governance on for toolkit-test-fixture\/fresh: the programme file, parent issue #7 and Toolkit's checks/m);
   assert.doesNotMatch(result.out, /Made on GitHub|^Store: /m, 'step 4 names the parent issue; step 2 already said the store');
   assert.equal(result.published.length, 1, 'one turn-on pull request');
   const { binding, files } = result.published[0];
@@ -154,7 +154,7 @@ test('answering no store makes nothing: no pull request, store or parent issue, 
   const github = fakeGitHub();
   const answered = await run(ctx, ['setup'], github, { interactive: true, answers: ['1A', '2C'] });
   assert.equal(answered.code, 0, answered.err + answered.out);
-  assert.match(answered.out, /^No store: governance needs one, so it stays off\. Nothing was made\. Toolkit asks again next session\.$/m);
+  assert.match(answered.out, /^No store: governance needs one, so it stays off\. Nothing was made, and Toolkit asks again next session\.$/m);
   assert.deepEqual(github.calls, []);
   assert.equal(answered.published.length, 0);
   assert.equal(require(path.join(scripts, 'toolkit-governance-state.cjs')).governanceState(ctx.repo, ctx.registryOptions).state, 'UNDECIDED');
@@ -309,7 +309,7 @@ test('when GitHub cannot be searched, the questions are not shown and nothing is
   for (const answers of [[''], ['1A']]) {
     const shown = await run(ctx, ['setup'], offline, { interactive: true, answers });
     assert.equal(shown.code, 1);
-    assert.match(shown.out, /^GitHub could not be read just now, so Toolkit cannot find or suggest the evidence store and parent issue yet, and the setup questions are not shown\. Nothing changed\. Type toolkit governance again in a moment\.$/m);
+    assert.match(shown.out, /^GitHub could not be read just now, so Toolkit cannot find or suggest the evidence store and parent issue yet, and the setup questions are not shown\. Nothing changed; type toolkit governance again in a moment\.$/m);
     assert.doesNotMatch(shown.out, /Question: |gh-unavailable/, 'no questions, and no internal reason');
   }
   assert.deepEqual(github.calls, [], 'no store or issue is made on a guess');

@@ -39,9 +39,9 @@ const { DoneWhenBackfillStep } = require('./toolkit-governance-done-when.cjs');
 const { managedToolkitFile } = require('./toolkit-user-state.cjs');
 
 const CMD = subcommand => `\`${governance.governanceCommand(subcommand)}\``;
-const ADOPTION_NOT_READY = 'The turn-on pull request is not ready: it needs the programme file and the plain-text check. Run toolkit governance where GitHub can be read: its setup steps make the missing private evidence store and parent issue and add the CI checks to one setup pull request. Build none of it by hand.';
+const ADOPTION_NOT_READY = 'The turn-on pull request is not ready: it needs the programme file and the plain-text check. Run toolkit governance where GitHub can be read: its setup steps make the missing private evidence store and parent issue and add the CI checks to one setup pull request, so build none of it by hand.';
 const PROPOSAL_ERRORS = Object.freeze({
-  PROPOSAL_WRITE_REQUIRED: 'This GitHub account cannot write to this repository. Continue with global rules, without governance effects or standing task auto-merge. An owner with write access can publish the proposal.',
+  PROPOSAL_WRITE_REQUIRED: 'This GitHub account cannot write to this repository, so work continues under the global rules, without governance effects or standing task auto-merge. An owner with write access can publish the proposal.',
   PROPOSAL_CONFLICT: 'Conflicting governance proposals are open. Show their links and ask the owner which to keep before publishing again. None decides governance.',
   PROPOSAL_RECEIPT_REQUIRED: 'No live pending owner answer remains for this run. Check the existing decision pull request; if it closed, ask the owner again in this chat before preparing another.',
 });
@@ -50,7 +50,7 @@ const publishStopped = error => /^PROPOSAL_[A-Z_]+$/.test(String(error.code));
 // The one line for a decision pull request that was not published.
 function publishError(error) {
   return PROPOSAL_ERRORS[error.code] || (error.code === 'PROPOSAL_ADOPTION_INCOMPLETE' ? ADOPTION_NOT_READY
-    : `Proposal publication is unverified (${error.code || 'PROPOSAL_UNAVAILABLE'}). Check GitHub access and matching open proposals before retrying. No local governance decision was written.`);
+    : `Proposal publication is unverified (${error.code || 'PROPOSAL_UNAVAILABLE'}), so check GitHub access and matching open proposals before retrying. No local governance decision was written.`);
 }
 
 const COMMANDS = Object.freeze(['status', 'discover', 'enable', 'disable', 'check', 'publish', 'security', 'migrate', 'setup', 'refresh', 'finish', 'off']);
@@ -63,7 +63,7 @@ const TERMINAL_TRIES = 5;
 // limit for each git step than the first read had (a slow fetch or a lock held by another git process).
 const BANK_REREAD_TIMEOUT_MS = 3 * bindingCache.GIT_TIMEOUT_MS;
 // When even that read fails: the owner gets a plain line to type the command again, never a status.
-const BANK_UNREAD = 'Toolkit governance could not be shown because GitHub could not be read just now, so this computer cannot confirm the settings merged for this repository. Nothing changed. Type toolkit governance again in a moment.';
+const BANK_UNREAD = 'Toolkit governance could not be shown because GitHub could not be read just now, so this computer cannot confirm the settings merged for this repository. Nothing changed; type toolkit governance again in a moment.';
 const BANK_UNREAD_AGENTS = 'Agents: this line is for you alone. Show the owner the line above exactly as printed, leaving out this line, then stop. Run no other governance command, and never show a status or check in place of it.';
 const ANSWER_UNREAD = 'Nothing changed, and this answer was not used: GitHub could not be read just now, so this computer cannot confirm the settings merged for this repository. Type toolkit governance again in a moment.';
 // Causes that stay until someone changes this computer's or repository's settings: the unread line
@@ -71,7 +71,7 @@ const ANSWER_UNREAD = 'Nothing changed, and this answer was not used: GitHub cou
 const LASTING_REFRESH_CAUSES = Object.freeze(['remote-redirected', 'hooks-unguarded', 'cache-unwritable']);
 function bankUnreadLine(error) {
   if (!LASTING_REFRESH_CAUSES.includes(error)) return BANK_UNREAD;
-  return `Toolkit governance could not be shown because the settings merged for this repository could not be read: ${bindingCache.refreshReason(error)}. Nothing changed. This does not clear on its own: fix that, then type toolkit governance again.`;
+  return `Toolkit governance could not be shown because the settings merged for this repository could not be read: ${bindingCache.refreshReason(error)}. Nothing changed, and this does not clear on its own: fix that, then type toolkit governance again.`;
 }
 const CLOUD_BANK = `This is a cloud session, where Toolkit cannot check that a reply is the owner's own, so an answer in this chat cannot be recorded. Answer from a Remote Control session on your computer, or run ${CMD('setup')} in your own terminal.`;
 // The line after a reply that could not be used, asking for the reply again.
@@ -103,7 +103,7 @@ const RULES_TEXT = Object.freeze({
   UNAVAILABLE: "Couldn't check governance. Continue with global rules and coding gates; no governance effects or standing task auto-merge until it can be checked.",
   ERROR: 'Global rules and coding gates. The binding merged on the default branch cannot be used, so governed records, gate admission and finality hold until a pull request fixes it.',
   DISABLED: 'Global rules and coding gates, without GitHub governance. Any governed block in AGENTS.md is an old copy and is not followed.',
-  UNDECIDED: `GitHub governance is not decided yet, so it counts as off: work continues under the global rules, without governance effects or standing task auto-merge, and nothing waits on the answer. Toolkit asks once per session. An account that can write decides by answering yes, no or later when Toolkit asks, or by saying toolkit governance and following its steps.`,
+  UNDECIDED: `GitHub governance is not decided yet, so it counts as off: work continues under the global rules, without governance effects or standing task auto-merge, and nothing waits on the answer, and Toolkit asks once per session. An account that can write decides by answering yes, no or later when Toolkit asks, or by saying toolkit governance and following its steps.`,
 });
 
 class GovernanceCliError extends Error {
@@ -255,7 +255,7 @@ class ToolkitGovernanceCli {
       const [text, code] = PROPOSAL_ERRORS[error.code] ? [PROPOSAL_ERRORS[error.code], 2]
         : error.code === 'PROPOSAL_ADOPTION_INCOMPLETE' ? [ADOPTION_NOT_READY, 2]
           : error instanceof GovernanceCliError ? [error.message, error.exitCode]
-            : [`Toolkit governance stopped because of an unexpected problem (${error?.name || 'Error'}${error?.code ? ` ${error.code}` : ''}). The operation did not finish or could not be verified. Read back its result before retrying.`, 2];
+            : [`Toolkit governance stopped because of an unexpected problem (${error?.name || 'Error'}${error?.code ? ` ${error.code}` : ''}). The operation did not finish or could not be verified, so read back its result before retrying.`, 2];
       this.#stderr.write(`${text}\n${answers !== null ? `\n${governanceBank.agentsAfterAnswer()}\n` : ''}`);
       return code;
     }
@@ -518,7 +518,7 @@ class ToolkitGovernanceCli {
       return this.#switchTransport.publishSwitch(proposal.repository, entry.text, switchText(kept.text, kept.binding, changes), changes);
     } catch (error) {
       throw new GovernanceCliError(error.code === 'SWITCH_BASE_CHANGED'
-        ? `The binding on the default branch changed since this computer read it. Run ${CMD('status')}, then ask again. Nothing was written.`
+        ? `The binding on the default branch changed since this computer read it. Run ${CMD('status')}, then ask again; nothing was written.`
         : `The switch pull request could not be prepared (${error.code || 'unavailable'}). Check GitHub access and open pull requests before retrying.`);
     }
   }
@@ -734,7 +734,7 @@ class ToolkitGovernanceCli {
       return { kind: 'summary', show: shown, parts: summary.summaryParts(facts), agents: governanceBank.agentsSummary(), update: facts.update, fix, table, parse: reply => summary.parseChange(reply, { copies: cleanable, rows: summary.rowConversionOffered(facts), update: Boolean(asked.update), fix: Boolean(asked.fix) }) };
     }
     // The search's own reason is for the logs, not the owner: nothing can be set up until it works.
-    if (adoption && adoption.blocked) return { kind: 'line', code: 1, lines: ['GitHub could not be read just now, so Toolkit cannot find or suggest the evidence store and parent issue yet, and the setup questions are not shown. Nothing changed. Type toolkit governance again in a moment.'] };
+    if (adoption && adoption.blocked) return { kind: 'line', code: 1, lines: ['GitHub could not be read just now, so Toolkit cannot find or suggest the evidence store and parent issue yet, and the setup questions are not shown. Nothing changed; type toolkit governance again in a moment.'] };
     if (found && found.status === 'pending') return { kind: 'line', code: 0, lines: [`${String(found.reason).replace(/^Toolkit: /, '')} Merge it, or close it and type toolkit governance to answer again. Nothing was written.`] };
     return this.#journeyView(state, adoption);
   }
@@ -786,7 +786,7 @@ class ToolkitGovernanceCli {
       } else if (step.key === 'store') {
         if (chosen.value === 'none') {
           records.forget(id);
-          this.#print(false, {}, ['No store: governance needs one, so it stays off. Nothing was made. Toolkit asks again next session.']);
+          this.#print(false, {}, ['No store: governance needs one, so it stays off. Nothing was made, and Toolkit asks again next session.']);
           return 0;
         }
         const made = [];
@@ -1164,9 +1164,9 @@ class ToolkitGovernanceCli {
       return this.#switchTransport.publishProgrammeUpdate(proposal.repository, entry.text, text, update);
     } catch (error) {
       throw new GovernanceCliError(error.code === 'SWITCH_BASE_CHANGED'
-        ? `The binding on the default branch changed since this computer read it. Run ${CMD('status')}, then ask again. Nothing was written.`
+        ? `The binding on the default branch changed since this computer read it. Run ${CMD('status')}, then ask again; nothing was written.`
         : error.code === 'UPDATE_PR_OPEN'
-          ? `A programme file update is already open, so no second one was prepared: ${error.url}. Merge it, or close it and answer again. Nothing was written.`
+          ? `A programme file update is already open, so no second one was prepared: ${error.url}. Merge it, or close it and answer again; nothing was written.`
           : `The programme file update could not be prepared (${error.code || 'unavailable'}). Check GitHub access and open pull requests before retrying.`);
     }
   }
@@ -1274,7 +1274,7 @@ class ToolkitGovernanceCli {
     }
     if (chosen.update === 'yes') {
       if (!update?.offer || update.open) {
-        this.#print(false, {}, [update?.open ? `A programme file update is already open: ${update.open.url}. Merge it, or close it and answer again. Nothing was written.` : 'The programme file is already up to date. Nothing was written.']);
+        this.#print(false, {}, [update?.open ? `A programme file update is already open: ${update.open.url}. Merge it, or close it and answer again; nothing was written.` : 'The programme file is already up to date. Nothing was written.']);
         return 0;
       }
       const prepared = this.#prepareProgrammeUpdate(state.root, update.offer);
@@ -1323,7 +1323,7 @@ class ToolkitGovernanceCli {
       // A governance pull request is already open: it is the one to merge or close, never a second.
       const open = this.#proposals.pending(this.#cwd)?.proposals || [];
       this.#print(false, {}, [open.length
-        ? `A governance pull request is already open, so no second one was prepared: ${open.map(item => `${item.url} (turns governance ${item.answer === 'yes' ? 'on' : 'off'})`).join(', ')}. Merge it, or close it and type toolkit governance to answer again. Nothing was written, and the rest of this answer was not used.`
+        ? `A governance pull request is already open, so no second one was prepared: ${open.map(item => `${item.url} (turns governance ${item.answer === 'yes' ? 'on' : 'off'})`).join(', ')}. Merge it, or close it and type toolkit governance to answer again; nothing was written, and the rest of this answer was not used.`
         : `${String(found.reason).replace(/^Toolkit: /, '')} Nothing was written.`]);
       return open.length ? 0 : 2;
     }
@@ -1430,7 +1430,7 @@ class ToolkitGovernanceCli {
     }
     // Only a repository that reads as on has anything to turn off; anything else is said, not guessed.
     if (before.state !== 'ENABLED') {
-      this.#print(json, { state: before.state, writes: 0 }, ['GitHub could not be read just now, so Toolkit cannot tell whether governance is on here. Nothing changed. Say it again in a moment.']);
+      this.#print(json, { state: before.state, writes: 0 }, ['GitHub could not be read just now, so Toolkit cannot tell whether governance is on here. Nothing changed; say it again in a moment.']);
       return 1;
     }
     if (heading) this.#stderr.write(`${heading}\n`);

@@ -55,6 +55,39 @@ class OwnerFormat {
 
   // The question as one block of text, its lines joined.
   questionText(spec) { return this.questionLines(spec).join('\n'); }
+
+  // Owner text that is not a question (INT-TK421-1481): an optional one-line bold heading, then one
+  // short bullet per point, led by its bold label (the merge summary's shape):
+  //
+  //   **Governance is off for owner/repo.**
+  //   - **Effect:** the programme file and Toolkit's checks are gone from the default branch.
+  //   - **Kept:** the store, parent issue and its tasks.
+  //
+  // { heading?, points: [{ label, text }] }; each text is one or two sentences. Returns its lines.
+  pointLines({ heading = null, points }) {
+    if (!Array.isArray(points) || !points.length) throw new OwnerFormatError('Owner text has at least one point.');
+    const head = heading === null ? [] : [`**${plainLine(heading, 'The heading')}**`];
+    return [...head, ...points.map((point, index) => {
+      const label = plainLine(point.label, `Point ${index + 1}'s label`).replace(/:$/, '');
+      const text = plainLine(point.text, `Point ${index + 1}'s text`);
+      if (sentences(text) > MAX_SENTENCES) throw new OwnerFormatError(`Point ${index + 1} is more than ${MAX_SENTENCES} sentences.`);
+      return `- **${label}:** ${text}`;
+    })];
+  }
+
+  // The lines of owner text that break the short-text rule: a line of plain prose (not a heading,
+  // bullet, numbered item, table row or code) of more than two sentences, the "huge text chunk" the
+  // owner asked never to see. Code blocks are skipped. Returns the lines found ([] when clean).
+  longLines(text) {
+    const found = [];
+    let code = false;
+    for (const line of String(text).split(/\r?\n/)) {
+      if (/^\s*```/.test(line)) { code = !code; continue; }
+      if (code || !line.trim() || /^\s*(?:[-*|#>]|\d+\.\s)/.test(line)) continue;
+      if (sentences(line) > MAX_SENTENCES) found.push(line);
+    }
+    return found;
+  }
 }
 
 const ownerFormat = Object.freeze(new OwnerFormat());

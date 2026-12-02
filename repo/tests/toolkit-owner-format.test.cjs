@@ -47,3 +47,27 @@ test('a question that would break the shape is refused, never printed', () => {
   ];
   for (const [spec, message] of refused) assert.throws(() => ownerFormat.questionLines(spec), error => error instanceof OwnerFormatError && message.test(error.message), JSON.stringify(spec));
 });
+
+test('owner text that is not a question is short bold-labelled bullets under an optional bold heading (INT-TK421-1481)', () => {
+  assert.deepEqual(ownerFormat.pointLines({ heading: 'Governance is off for example-owner/example-repo.', points: [
+    { label: 'Effect', text: 'the programme file and the Toolkit checks are gone from the default branch.' },
+    { label: 'Kept:', text: 'the store, parent issue and its tasks.' },
+  ] }), [
+    '**Governance is off for example-owner/example-repo.**',
+    '- **Effect:** the programme file and the Toolkit checks are gone from the default branch.',
+    '- **Kept:** the store, parent issue and its tasks.',
+  ]);
+  assert.deepEqual(ownerFormat.pointLines({ points: [{ label: 'One', text: 'a. b.' }] }), ['- **One:** a. b.'], 'no heading, two sentences');
+  for (const [spec, message] of [
+    [{ points: [] }, /at least one point/],
+    [{ points: [{ label: 'One', text: 'One. Two. Three.' }] }, /more than 2 sentences/],
+    [{ points: [{ label: '**One**', text: 'x.' }] }, /its own bold/],
+    [{ heading: 'Two\nlines', points: [{ label: 'One', text: 'x.' }] }, /more than one line/],
+  ]) assert.throws(() => ownerFormat.pointLines(spec), error => error instanceof OwnerFormatError && message.test(error.message), JSON.stringify(spec));
+});
+
+test('a line of plain prose over two sentences is found; headings, bullets, numbered items, tables and code are not', () => {
+  const long = 'Nothing changed. Type it again. Then wait.';
+  assert.deepEqual(ownerFormat.longLines(['**Heading.** One. Two.', long, '- **A:** One. Two. Three.', '1. **Question: x?**', '| a. b. c. |', '```', 'one. two. three.', '```', 'One. Two.'].join('\n')), [long]);
+  assert.deepEqual(ownerFormat.longLines('Version 3.223.0 is on https://example.com/a.b. It runs.'), [], 'dots inside words and versions are not sentence ends');
+});

@@ -183,8 +183,11 @@ function cardLines(step, facts = {}) {
 // first report-only sweep) }.
 function pullRequestLines(pull, { slug = 'this repository' } = {}) {
   const checks = pull.checks?.length ? ` (required: ${pull.checks.join(', ')})` : '';
-  return [heading(STEP['pull-request']),
-    `${pull.url} turns governance on for ${slug}: the programme file, parent issue #${pull.parent} and Toolkit's checks${checks}. After the merge, step 5 turns on branch protection, a no-force-push ruleset and the free security settings, and files a task for your controller for each CI weakness it finds${pull.sweep ? '; it also runs one report-only personal data sweep of what is already there' : ''}. It changes no credentials or deployment.`,
+  // Short bold-labelled points (INT-TK421-1481), never one paragraph.
+  return [heading(STEP['pull-request']), ...ownerFormat.pointLines({ points: [
+    { label: 'Pull request', text: `${pull.url} turns governance on for ${slug}: the programme file, parent issue #${pull.parent} and Toolkit's checks${checks}.` },
+    { label: 'After the merge', text: `step 5 turns on branch protection, a no-force-push ruleset and the free security settings, and files a task for your controller for each CI weakness it finds. ${pull.sweep ? 'It also runs one report-only personal data sweep of what is already there, and changes no credentials or deployment.' : 'It changes no credentials or deployment.'}` },
+  ] }),
     'Running: waiting for its checks, then Toolkit\'s merge card asks you.'];
 }
 
@@ -210,8 +213,8 @@ function protectionLines(outcome, { parent = null } = {}) {
     ? `Done: ${facts.securityOn.length ? 'security settings on and read back' : 'nothing else to turn on'}. Branch protection and rulesets are off: GitHub Free cannot enforce them on a private repository, so Toolkit's local guards stand in.`
     : facts.rulesOff.length ? `Done: on and read back, except ${listed(facts.rulesOff)}, which GitHub Free cannot enforce on a private repository.` : 'Done: on and read back.';
   const tasks = (outcome.controller || []).length;
-  const filed = tasks ? ` ${tasks} ${tasks === 1 ? 'fix' : 'fixes'} in this repository's CI ${tasks === 1 ? 'is' : 'are'} filed for your controller${Number.isSafeInteger(parent) ? ` under #${parent}` : ''}.` : '';
-  return { done: true, lines: [...head, `${said}${filed}`] };
+  const filed = tasks ? ownerFormat.pointLines({ points: [{ label: 'Controller tasks', text: `${tasks} ${tasks === 1 ? 'fix' : 'fixes'} in this repository's CI ${tasks === 1 ? 'is' : 'are'} filed for your controller${Number.isSafeInteger(parent) ? ` under #${parent}` : ''}.` }] }) : [];
+  return { done: true, lines: [...head, said, ...filed] };
 }
 
 // The protection and security settings a finish turned on, left unavailable or held, split the one way
@@ -395,8 +398,10 @@ function currentStep(answers, { agreed = false, storeAsked = true } = {}) {
 
 // ---- owner text ---------------------------------------------------------------------------------
 
-// What owner-facing lines must never carry: text meant for the agent, a gh command, a file list or a
-// second table. Returns the problems found ([] when clean). The steps' tests run every output through it.
+// What owner-facing lines must never carry: text meant for the agent, a gh command, a file list, a
+// second table, or a line of prose over two sentences (INT-TK421-1481: short bold-labelled bullets,
+// never large text blocks). Returns the problems found ([] when clean). The steps' tests run every
+// output through it.
 function ownerTextProblems(text) {
   const all = String(text).split(/\r?\n/);
   // The one Agents line ends what the owner reads.
@@ -408,6 +413,7 @@ function ownerTextProblems(text) {
     if (/(?:^|[\s`(])gh\s+(?:api|pr|repo|secret|variable|issue|auth)\b/.test(line)) problems.push(`gh command: ${line}`);
     if (/It holds: |(?:\.github\/[^\s,]+,\s*){2,}/.test(line)) problems.push(`file list: ${line}`);
   }
+  for (const line of ownerFormat.longLines(lines.join('\n'))) problems.push(`long text: ${line}`);
   const tables = lines.filter(line => /^\|\s*Part\s*\|/.test(line)).length;
   if (tables > 1) problems.push(`${tables} tables`);
   return problems;
