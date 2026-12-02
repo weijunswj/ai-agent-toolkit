@@ -10,7 +10,10 @@
 //   PreToolUse        refuses an agent's own answer to that question, everywhere; and in every
 //                     folder refuses a merge the user has not typed "merge N" for (toolkit-merge-hold.cjs),
 //                     and a gate session off its pinned route or a wrong route stamp (toolkit-gate-route.cjs);
-//                     points an agent's own merge question (AskUserQuestion) at the merge card.
+//                     points an agent's own merge question (AskUserQuestion) at the merge card; and
+//                     tells Claude Code "allow" for the one exact merge command (head pinned, merge
+//                     commit, nothing else) the merge hold has checked in full, so auto mode does not
+//                     refuse a merge already approved (the host's own deny and ask rules still apply).
 //   PostToolUse       records the answer tapped on the governance card or on the merge card
 //                     (AskUserQuestion).
 //   SessionStart      runs as a reader of the Toolkit checkout (toolkit-update-marker.cjs): it
@@ -185,9 +188,13 @@ function respondSteady(event, input, options) {
       }
       const closure = closureDecision(input, options);
       if (closure.hookSpecificOutput) return closure;
-      const merge = mergeDecision(input, options);
+      // The final pass: one exact merge the hold has checked in full gets Claude Code's allow.
+      const merge = mergeDecision(input, { ...options, checked: true });
+      if (merge?.deny) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: merge.deny } };
+      const allow = cloud ? null : hostAllow(input, merge);
+      if (allow && !closure.systemMessage) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: allow } };
       // A cloud closure advisory (closure.systemMessage) shows only when nothing refuses the call.
-      return merge ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: merge.deny } } : closure;
+      return closure;
     }
     if (event === 'PostToolUse') {
       if (input.tool_name !== 'AskUserQuestion') return {};
@@ -353,13 +360,33 @@ function closureDecision(input, options) {
 // The merge hold's decision (toolkit-merge-hold.cjs), failing closed for a call that may merge
 // when the module cannot run.
 function mergeDecision(input, options = {}) {
-  try { return (options.mergeHold || mergeHold()).decide(input, { registryOptions: options.registryOptions, now: options.now, environment: options.environment || process.env, host: 'claude', consume: options.consume !== false, readEvidenceGitHub: options.readEvidenceGitHub, evidenceResponses: options.evidenceResponses, scopeProofs: options.scopeProofs, closureGuard: options.closureGuard, transport: options.transport, deadline: options.deadline }); } catch {
+  try { return (options.mergeHold || mergeHold()).decide(input, { registryOptions: options.registryOptions, now: options.now, environment: options.environment || process.env, host: 'claude', consume: options.consume !== false, checked: options.checked === true, readEvidenceGitHub: options.readEvidenceGitHub, evidenceResponses: options.evidenceResponses, scopeProofs: options.scopeProofs, closureGuard: options.closureGuard, transport: options.transport, deadline: options.deadline }); } catch {
     let mayMerge = true;
     try { mayMerge = (options.mergeHold || mergeHold()).mayMerge(input); } catch { mayMerge = STATE_CHANGING_TOOLS.test(String(input && input.tool_name || '')) && /merge|push/i.test(JSON.stringify(input || {})); }
     return mayMerge ? { deny: MERGE_CHECK_FAILED } : null;
   }
 }
 const MERGE_CHECK_FAILED = 'Toolkit: the merge check failed, so this merge or push is refused. Retry it; if this repeats, run `setup toolkit` to repair the Toolkit plugin.';
+
+// Claude Code's shape for the host allow (#827, owner option A): the merge hold named one checked
+// merge (its exact command), and the call is that command alone in Claude Code's own shell tool, with
+// no input field but the command, its description and its timeout (so not run in the background or
+// outside the sandbox). Default-deny: anything else gets no allow and is judged as before. Returns
+// the allow's reason, or null. Accepted gaps, the merge hold's own, which the allow carries with no
+// Claude Code prompt behind it: a `gh` the shell resolves to something else (a function, alias or
+// another program on its path), and GH_REPO set outside the command (an env file or a shell
+// profile), which points the merge at another repository than the folder's.
+const HOST_ALLOW_TOOLS = new Set(['Bash', 'PowerShell']);
+const HOST_ALLOW_FIELDS = new Set(['command', 'description', 'timeout']);
+function hostAllow(input, merge) {
+  const checked = merge && merge.checked;
+  if (!checked || typeof checked.command !== 'string' || typeof checked.why !== 'string') return null;
+  if (!HOST_ALLOW_TOOLS.has(String(input && input.tool_name || ''))) return null;
+  const toolInput = input.tool_input;
+  if (!toolInput || typeof toolInput !== 'object' || Array.isArray(toolInput) || Object.keys(toolInput).some(key => !HOST_ALLOW_FIELDS.has(key))) return null;
+  if ((toolInput.description !== undefined && typeof toolInput.description !== 'string') || (toolInput.timeout !== undefined && !Number.isFinite(toolInput.timeout))) return null;
+  return toolInput.command === checked.command ? `${checked.why} Claude Code's own deny and ask rules still apply.` : null;
+}
 
 // The gate's never-act line, spelled out here because the gate module may be what failed to load.
 const NEVER_OWNER = 'Never act as the user: do not answer the governance question yourself, start a session or script to answer it, or click a confirmation through a UI or computer use.';
@@ -408,4 +435,4 @@ function main(argv = process.argv.slice(2), stdin = () => fs.readFileSync(0, 'ut
 
 if (require.main === module) process.exitCode = main();
 
-module.exports = Object.freeze({ EVENTS, ASKING_LINE, CLOUD_LINE, NEVER_OWNER, STATE_CHANGING_TOOLS, TREE_MOVING, exportHostSession, respond, main });
+module.exports = Object.freeze({ EVENTS, ASKING_LINE, CLOUD_LINE, NEVER_OWNER, STATE_CHANGING_TOOLS, TREE_MOVING, exportHostSession, hostAllow, respond, main });

@@ -217,7 +217,7 @@ const OTHER_ROWS = Object.freeze({
   A9: { proof: 'config', note: 'The Agent|Task hook is registered with onFailure "block", so Claude Code blocks the launch when the hook times out or fails (hooks docs).' },
   A10: { proof: 'other-test', file: 'repo/tests/toolkit-install-health.test.cjs', note: 'Setup\'s install check reports a missing, disabled or stale plugin as action required and says its hooks are not enforced. A disabled plugin runs no SessionStart hook, so only setup can report it.' },
   A11: { proof: 'retired', note: `Helper definition not a valid agent file. ${RETIRED}` },
-  A12: { proof: 'retired', note: `Definition rewritten after the session started. ${RETIRED}` },
+  A12: { proof: 'retired', note: 'Definition rewritten after the session started. The presets are retired; the cost check reads any definition as it is on disk now, so one edited mid-session is judged by its new route (an accepted gap, named in the cost check and the bridge doc).' },
   A16: { proof: 'retired', note: 'A live run with no helper requested; the live runner checked the presets\' served routes and is retired with them.' },
   A19: { proof: 'other-host', note: 'Codex managed-block repositories.' },
   A20: { proof: 'other-host', note: 'Codex Windows launcher exit codes.' },

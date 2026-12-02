@@ -65,7 +65,14 @@ test('--details prints both blocks from the table, parse as JSON and print the s
   assert.deepEqual(built.blocks[0].allow, wanted);
   assert.ok(built.blocks[0].allow.includes(`Bash(node "${TK}/repo/scripts/toolkit-store.cjs" *)`), 'the store command is one computer line');
   assert.deepEqual(built.blocks[1].allow, ['Bash(gh pr comment *)', 'Bash(gh issue comment *)']);
-  assert.ok(built.blocks.every(block => [...block.allow, ...block.ask].every(line => !/merge|git -C|push/.test(line))), 'no merge and no raw git push line');
+  // The merge train's land check is a script whose name holds "merge"; it only checks (its guard
+  // text), so its one line is set aside and every other line still holds no merge at all.
+  const trainLand = `Bash(node "${TK}/repo/scripts/toolkit-merge-train.cjs" land *)`;
+  assert.ok(built.blocks[0].allow.includes(trainLand), 'the train land check is one computer line');
+  assert.ok(built.blocks.every(block => [...block.allow, ...block.ask].filter(line => line !== trainLand).every(line => !/merge|git -C|push/.test(line))), 'no merge and no raw git push line');
+  // The refresh land check is one exact form: the same script also opens refresh pull requests.
+  assert.ok(built.blocks[0].allow.includes(`Bash(node "${TK}/repo/scripts/toolkit-cloud-workflows.cjs" --repo * --land-refresh)`));
+  assert.ok(built.blocks[0].allow.every(line => !/toolkit-cloud-workflows\.cjs" \*\)|--refresh-pr/.test(line)), 'never the whole refresh script');
   assert.match(built.blocks[0].target.replace(/\\/g, '/'), /\/\.claude\/settings\.json$/);
   assert.match(built.blocks[1].target.replace(/\\/g, '/'), /\/work\/repo\/\.claude\/settings\.local\.json$/);
   assert.equal(built.coverage.length, built.blocks.reduce((sum, block) => sum + block.allow.length, 0), 'every allow line has its guard text');
@@ -102,7 +109,7 @@ test('no printed line holds a never class, and the never list catches each class
   assert.ok(lines.includes('Bash(node "C:/tk/repo/scripts/toolkit-store.cjs" *)') && lines.includes('PowerShell(node "C:/tk/repo/scripts/toolkit-store.cjs" *)'), 'the store line is printed for a Windows path');
   for (const line of lines) {
     assert.equal(permissions.NEVER.find(([, pattern]) => pattern.test(line)), undefined, line);
-    assert.match(line, /^(?:Bash|PowerShell)\((?:node "C:\/tk\/(?:skills\/github-program-reconciler\/scripts|repo\/scripts)\/[a-z-]+\.cjs"(?: [a-z-]+)? \*|node "C:\/tk\/repo\/scripts\/toolkit-governance\.cjs" setup(?: --wait| --answers \*)?|gh pr comment \*|gh issue comment \*)\)$/);
+    assert.match(line, /^(?:Bash|PowerShell)\((?:node "C:\/tk\/(?:skills\/github-program-reconciler\/scripts|repo\/scripts)\/[a-z-]+\.cjs"(?: [a-z-]+)? \*|node "C:\/tk\/repo\/scripts\/toolkit-governance\.cjs" setup(?: --wait| --answers \*)?|node "C:\/tk\/repo\/scripts\/toolkit-cloud-workflows\.cjs" --repo \* --land-refresh|gh pr comment \*|gh issue comment \*)\)$/);
   }
   assert.ok(built.blocks[0].allow.every(line => !/owner|"C:\/store"|work\/repo/i.test(line)), 'the computer block names no repository');
   const bad = ['Bash', 'Bash(*)', 'PowerShell(*)', 'Bash(node *)', 'Bash(python3 *)', 'Bash(* --version)', 'Bash(gh pr close *)', 'Bash(gh issue close *)', 'Bash(rm *)',
@@ -210,6 +217,25 @@ test('--check reads a settings file and reports missing and stale lines without 
   assert.equal(permissions.main(['--check', file, '--scope', 'computer'], { ...deps, stdout: () => {} }), 0);
 });
 
+// #827: the old rule allowed a merge "when Toolkit's merge hold hook let the command through", which the
+// auto mode classifier cannot see. The rule now names the exact command and what in the conversation
+// approves it, and the old one reads as Toolkit's old rule, so --apply replaces it.
+test('the auto mode rule names only what the classifier can see, and the old hook-based rule reads as old', t => {
+  const [rule] = permissions.AUTO_MODE_ALLOW;
+  assert.equal(permissions.AUTO_MODE_ALLOW.length, 1);
+  assert.match(rule, /^Toolkit: merging a pull request with exactly `gh pr merge <number> --merge --match-head-commit <full commit>` is allowed when the conversation shows Toolkit named that exact command \(its `--land-refresh` or merge train `land` check\), or the user approved that merge in their own message or by tapping Merge on Toolkit's merge card\./);
+  assert.doesNotMatch(rule, /hook let the command through/);
+  const deps = { ...computer(t), fs: hostFs, mergedRead: mergedAt(), run: fakeGit() };
+  const built = new permissions.PermissionBlocks(deps).build({ scope: 'computer' });
+  const file = path.join(deps.home, 'settings.json');
+  const old = "Toolkit: merging a pull request with the GitHub command line is allowed when Toolkit's merge hold hook let the command through. That hook runs first and lets a merge through only for that exact head, after the owner typed merge with its number, tapped Toolkit's merge card, or turned task auto-merge on for a pull request with a ready answer.";
+  fs.writeFileSync(file, JSON.stringify({ permissions: { allow: built.blocks[0].allow, ask: built.blocks[0].ask }, autoMode: { allow: ['$defaults', old] } }));
+  const out = [];
+  assert.equal(permissions.main(['--check', file, '--scope', 'computer', '--json'], { ...deps, stdout: text => out.push(text) }), 1);
+  const [check] = JSON.parse(out.join('')).check;
+  assert.deepEqual([check.auto_missing, check.auto_old], [[rule], [old]]);
+});
+
 test('a node line for another repository\'s own script is the owner\'s, never an old Toolkit line', t => {
   const deps = { ...computer(t), fs: hostFs, mergedRead: mergedAt(), run: fakeGit() };
   const built = new permissions.PermissionBlocks(deps).build({ scope: 'computer' });
@@ -232,7 +258,7 @@ test('the real script prints the allowed-tools form and refuses unknown argument
   const run = args => spawnSync(process.execPath, [path.join(ROOT, 'repo', 'scripts', 'toolkit-permissions.cjs'), ...args], { encoding: 'utf8', env: { ...process.env, HOME: deps.home, USERPROFILE: deps.home }, cwd: os.tmpdir() });
   const listed = run(['--scope', 'computer', '--format', 'allowed-tools']);
   assert.equal(listed.status, 0, listed.stderr);
-  assert.ok(listed.stdout.trim().split('\n').every(line => /^(?:Bash|PowerShell)\(node ".+\.cjs"(?: [a-z-]+)?(?: \*| --apply| --json| --apply --json| --wait| --answers \*)?\)$/.test(line)));
+  assert.ok(listed.stdout.trim().split('\n').every(line => /^(?:Bash|PowerShell)\(node ".+\.cjs"(?: [a-z-]+)?(?: \*| --apply| --json| --apply --json| --wait| --answers \*| --repo \* --land-refresh)?\)$/.test(line)));
   assert.equal(run(['--write']).status, 2);
   assert.equal(run(['--host', 'cursor']).status, 2);
 });

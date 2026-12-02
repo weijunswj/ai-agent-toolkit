@@ -117,15 +117,28 @@ function parseBrief(text) {
   const out = { gate: null, route: null, override: null, assignment: null, agentUat: null, wording: false, relay: false };
   if (typeof text !== 'string') return out;
   const spawn = /<relay\b[^>]*\breason="spawn"[^>]*>[\s\S]*?<note>([\s\S]*?)<\/note>/.exec(text);
-  out.relay = Boolean(spawn);
-  const lines = (spawn ? spawn[1] : text).split(/\r?\n/);
-  const first = name => { for (const line of lines) { const match = LINE(name).exec(line); if (match) return match[1]; } return null; };
-  const gate = first('Gate');
-  if (gate !== null) {
-    const value = gate.toLowerCase().replace(/[`*]/g, '').trim();
-    const match = /^(g0|g1|g2 recheck|g2|delta review|delta g2|recheck|design challenge|none)\b/.exec(value);
-    out.gate = !match ? { unknown: gate } : match[1] === 'g0' ? 'G0' : match[1] === 'g1' ? 'G1' : match[1] === 'design challenge' ? 'DESIGN_CHALLENGE' : match[1] === 'none' ? 'none' : 'G2';
-  }
+  if (!spawn) return { ...out, ...briefFields(text.split(/\r?\n/)) };
+  // A Projects spawn relay is read from its note, and the host's <session-context> block never counts.
+  // A brief that declares a gate itself (a Gate line naming one, with a Route line) outside a relay it
+  // only quotes is read as written, without the quoted relay.
+  const after = text.slice(spawn.index + spawn[0].length).replace(/^[\s\S]*?<\/relay>/, '');
+  const own = briefFields(`${text.slice(0, spawn.index)}\n${after}`.replace(/<session-context>[\s\S]*?<\/session-context>/g, '').split(/\r?\n/));
+  if (typeof own.gate === 'string' && own.gate !== 'none' && own.route !== null) return { ...out, ...own };
+  return { ...out, ...briefFields(spawn[1].split(/\r?\n/)), relay: true };
+}
+
+// The brief's fields from its lines, each from the first such line, except Gate: the first Gate line
+// that names a gate (or none) wins over an earlier one that names nothing, so a note above the brief
+// such as "Gate: please check" never hides the brief's own Gate line.
+function briefFields(lines) {
+  const out = { gate: null, route: null, override: null, assignment: null, agentUat: null, wording: false };
+  const all = name => lines.map(line => LINE(name).exec(line)).filter(Boolean).map(match => match[1]);
+  const first = name => all(name)[0] ?? null;
+  const gates = all('Gate').map(gate => {
+    const match = /^(g0|g1|g2 recheck|g2|delta review|delta g2|recheck|design challenge|none)\b/.exec(gate.toLowerCase().replace(/[`*]/g, '').trim());
+    return !match ? { unknown: gate } : match[1] === 'g0' ? 'G0' : match[1] === 'g1' ? 'G1' : match[1] === 'design challenge' ? 'DESIGN_CHALLENGE' : match[1] === 'none' ? 'none' : 'G2';
+  });
+  if (gates.length) out.gate = gates.find(gate => typeof gate === 'string') ?? gates[0];
   const route = first('Route');
   if (route !== null) {
     const match = /^`?([a-z0-9-]+) ([A-Za-z0-9_-]+) ([A-Za-z0-9._-]+)\/(low|medium|high|xhigh|max)`?$/.exec(route);
