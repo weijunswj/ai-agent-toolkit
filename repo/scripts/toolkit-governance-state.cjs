@@ -284,17 +284,22 @@ function mergedBinding(root, options = {}) {
 }
 
 // The same from one read of this computer's cache, with whether that read is fresh and, when GitHub
-// could not be read last time, why: { binding, fresh, refresh_error }. A failed read keeps the merged
-// text and marks it (refreshBindingCache), and other sessions refresh the same cache, so whatever is
-// shown together reads it once.
+// could not be read last time, why: { binding, fresh, refresh_error, status }. A failed read keeps the
+// merged text and marks it (refreshBindingCache), and other sessions refresh the same cache, so
+// whatever is shown together reads it once. `status` says why there is no binding: judgeMerged's
+// status ('unknown' when this computer holds no readable cache entry, never read or damaged),
+// 'no-origin' without a supported origin, 'other-host' for an origin not on github.com (governance
+// never reads a programme file there, so it is off, never unread), or 'unreadable' when the read
+// failed.
 function mergedBindingRead(root, options = {}) {
-  const none = { binding: null, fresh: false, refresh_error: null };
+  const none = status => ({ binding: null, fresh: false, refresh_error: null, status });
   try {
     const identity = readIdentity(root);
-    if (!identity.valid) return none;
+    if (!identity.valid) return none('no-origin');
+    if (notGitHubOf(identity)) return none('other-host');
     const judged = judgeMerged(bindingCache.readBindingCache(identity, userStateDirectory(options)), identity, new Date());
-    return { binding: judged.status === 'enabled' ? judged.binding : null, fresh: judged.fresh === true, refresh_error: judged.refresh_error || null };
-  } catch { return none; }
+    return { binding: judged.status === 'enabled' ? judged.binding : null, fresh: judged.fresh === true, refresh_error: judged.refresh_error || null, status: judged.status };
+  } catch { return none('unreadable'); }
 }
 
 // The evidence store the merged binding names ("owner/name"), or null. Kept out of the state result,

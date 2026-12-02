@@ -98,7 +98,7 @@ function parentPart(saved) {
 function permissionsPart(found) {
   if (!found || found.checked !== true || !Number.isInteger(found.wanted) || !Number.isInteger(found.missing) || !Number.isInteger(found.stale)) return { state: 'unknown' };
   if (found.wanted > 0 && found.missing >= found.wanted && found.stale === 0) {
-    return { state: 'missing', name: `Toolkit permissions (${found.app || 'this app'}, this computer)`, detail: 'not set up', step: 'say `toolkit permissions` for the one command' };
+    return { state: 'missing', name: `Toolkit permissions (${found.app || 'this app'}, ${found.repo ? 'this computer and this repository' : 'this computer'})`, detail: 'not set up', step: 'say `toolkit permissions` for the one command' };
   }
   return { state: 'complete' };
 }

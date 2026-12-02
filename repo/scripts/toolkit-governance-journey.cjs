@@ -250,18 +250,28 @@ function protectionFacts(finish) {
 }
 const listed = items => (items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}` : items[0] || '');
 
-// Step 6 from the permissions read: { done, lines }. `permissions` is { checked, missing, stale, app,
-// update (the one command) }; `cloud` is a cloud session, which has no computer part; `shown` says the
-// step was shown before, so a reply of done that did not read back says "Not done yet".
+// Step 6 from the permissions read (toolkit-permissions.cjs permissionsState, the read the summary's
+// row uses too): { done, lines }. `permissions` is { checked, missing, stale, app, repo, update (the
+// one command) }, its counts covering the computer block and, where governance is on, this
+// repository's block (`repo`, its own counts); `cloud` is a cloud session, which has no computer part;
+// `shown` says the step was shown before, so a reply of done that did not read back says "Not done yet".
 function permissionsLines(permissions, { cloud = false, shown = false } = {}) {
   const head = heading(STEP.permissions);
   const app = permissions?.app || 'this app';
   if (cloud) return { done: true, lines: [head, 'Done: a cloud session has no computer part to set.'] };
   if (!permissions?.checked) return { done: true, lines: [head, 'Done: they could not be checked on this computer; say toolkit permissions to see them.'] };
+  const repo = permissions.repo || null;
+  const places = repo ? 'on this computer and in this repository' : 'on this computer';
   const left = (permissions.missing || 0) + (permissions.stale || 0);
-  if (!left) return { done: true, lines: [head, `Done: ${shown ? '' : 'already '}up to date for ${app} on this computer.`] };
+  if (!left) return { done: true, lines: [head, `Done: ${shown ? '' : 'already '}up to date for ${app} ${places}.`] };
   if (shown) return { done: false, lines: [head, `Not done yet: ${left} ${left === 1 ? 'line is' : 'lines are'} still missing or old. Run the command above, then say done.`] };
-  return { done: false, lines: [head, `Lets agents run Toolkit's own commands on this computer without asking each time: ${left} ${left === 1 ? 'line' : 'lines'} for ${app}; your own lines stay.`,
+  const lines = count => `${count} ${count === 1 ? 'line' : 'lines'}`;
+  // Where the lines go, each place named only when it has some.
+  const here = repo ? (repo.missing || 0) + (repo.stale || 0) : 0;
+  const there = left - here;
+  const what = !repo ? `on this computer without asking each time: ${lines(left)} for ${app}`
+    : `without asking each time: ${lines(there || here)} for ${app} ${there ? 'on this computer' : 'in this repository'}${there && here ? ` and ${lines(here)} in this repository` : ''}`;
+  return { done: false, lines: [head, `Lets agents run Toolkit's own commands ${what}; your own lines stay.`,
     'Run this in PowerShell, check the changes, press Enter, then say done:', '```powershell', permissions.update, '```'] };
 }
 

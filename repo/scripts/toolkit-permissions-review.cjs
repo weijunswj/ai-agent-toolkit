@@ -293,7 +293,11 @@ class PermissionReview {
       if (root) {
         repo = { scope: 'repo', target: path.join(root, '.claude', 'settings.local.json'), allow: [], ask: [], autoMode: [], governed: false };
         repoRootSafe = this.#safePath ? this.#safePath(root, this.#platform) : null;
-        note = `${path.basename(root)} is not governed by Toolkit, so Toolkit adds no lines there; its lines are listed for you to keep or pick`;
+        // This computer never read the repository's merged programme file (or cannot read what it
+        // saved): Toolkit cannot tell yet, so the note says how to read it rather than "not governed".
+        note = built.stops.some(stop => stop.scope === 'repo' && stop.unread)
+          ? `this computer has not read ${path.basename(root)}'s programme file yet, so Toolkit adds no lines there for now; its lines are listed for you to keep or pick, and saying toolkit governance there reads it`
+          : `${path.basename(root)} is not governed by Toolkit, so Toolkit adds no lines there; its lines are listed for you to keep or pick`;
       }
     }
     const files = [{ kind: 'computer', place: 'computer', label: 'Computer settings', target: computer.target, block: computer, writable: true, main: true }];

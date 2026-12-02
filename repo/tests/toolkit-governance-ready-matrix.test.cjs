@@ -228,7 +228,8 @@ test('RM-6 standing task auto-merge waits while not ready, with the held line; a
   };
   const held = check(chokeRepo(t, HOLD_FROM));
   assert.equal(held.code, 1, held.text);
-  assert.match(held.text, /^Toolkit governance is on but held until setup is complete, so task auto-merge waits\. Toolkit permissions \(Claude Code, this computer\): not set up; say `toolkit permissions`/);
+  // Governance is on here (origin's merged file), so the count covers this repository's block too.
+  assert.match(held.text, /^Toolkit governance is on but held until setup is complete, so task auto-merge waits\. Toolkit permissions \(Claude Code, this computer and this repository\): not set up; say `toolkit permissions`/);
   const older = check(chokeRepo(t, '3.137.0'));
   assert.equal(older.code, 0, older.text);
 });

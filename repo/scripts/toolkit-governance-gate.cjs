@@ -1563,7 +1563,8 @@ function permissionsLine(state, deps = {}, host = null) {
     const found = (deps.permissions || ((root, app) => require('./toolkit-permissions.cjs').permissionsState(root, app ? { host: app } : {})))(state.root, host);
     if (!found || found.checked !== true || !(found.missing > 0 || found.stale > 0)) return [];
     const what = [found.missing > 0 ? `${found.missing} missing` : '', found.stale > 0 ? `${found.stale} old` : ''].filter(Boolean).join(', ');
-    return [`Toolkit permissions: ${found.app || 'this app'}'s Toolkit permission lines on this computer are out of date (${what}). In your first reply, tell the user once, in one line, that saying \`toolkit permissions\` gives the one command that brings them up to date; nothing waits on it.`];
+    const places = require('./toolkit-permissions.cjs').linesPlaces(found);
+    return [`Toolkit permissions: ${found.app || 'this app'}'s Toolkit permission lines ${places} are out of date (${what}). In your first reply, tell the user once, in one line, that saying \`toolkit permissions\` gives the one command that brings them up to date; nothing waits on it.`];
   } catch { return []; }
 }
 

@@ -135,6 +135,10 @@ test('S-3 a governed session start names out-of-date Toolkit permissions in one 
   assert.match(outdated, /Toolkit permissions: Claude Code's Toolkit permission lines on this computer are out of date \(3 missing, 1 old\)\. In your first reply, tell the user once, in one line, that saying `toolkit permissions` gives the one command that brings them up to date; nothing waits on it\./);
   assert.equal(outdated.split('Toolkit permissions:').length, 2, 'one line');
   assert.match(line(() => ({ checked: true, host: 'codex', app: 'Codex', missing: 0, stale: 2 })), /Codex's Toolkit permission lines on this computer are out of date \(2 old\)/);
+  // Where governance is on the count includes this repository's lines, and the line names where they go.
+  assert.match(line(() => ({ checked: true, host: 'claude', app: 'Claude Code', missing: 8, stale: 0, repo: { missing: 8, stale: 0 } })), /Claude Code's Toolkit permission lines in this repository are out of date \(8 missing\)\./);
+  assert.match(line(() => ({ checked: true, host: 'claude', app: 'Claude Code', missing: 10, stale: 1, repo: { missing: 8, stale: 0 } })), /Claude Code's Toolkit permission lines on this computer and in this repository are out of date \(10 missing, 1 old\)\./);
+  assert.match(line(() => ({ checked: true, host: 'claude', app: 'Claude Code', missing: 2, stale: 0, repo: { missing: 0, stale: 0 } })), /Claude Code's Toolkit permission lines on this computer are out of date \(2 missing\)\./);
   for (const [label, permissions] of [['up to date', () => ({ checked: true, host: 'claude', missing: 0, stale: 0 })], ['not checked', () => ({ checked: false })], ['the check fails', () => { throw new Error('boom'); }]]) {
     assert.doesNotMatch(line(permissions), /Toolkit permissions:/, label);
   }
