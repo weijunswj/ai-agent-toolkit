@@ -24,14 +24,19 @@ class OwnerFormatError extends Error {
   }
 }
 
-const sentences = text => (String(text).match(/[.!?](?=\s|$)/g) || []).length;
+// Sentences are counted outside quoted names ("...") and code spans (`...`): text read from GitHub,
+// such as a ruleset or check name, never makes a reason too long.
+const sentences = text => (String(text).replace(/`[^`]*`|"[^"]*"/g, 'X').match(/[.!?](?=\s|$)/g) || []).length;
 
+// A line of owner text as the formatter prints it. Text often carries words read from GitHub (ruleset
+// names, branch patterns such as releases/**/*, check names), so nothing in it may change the layout
+// or stop the page: a line break folds to a space and every * outside a code span is escaped, so it
+// shows as itself and never as bold (the failure it prevents: a ** branch pattern in the drift fix's
+// reason threw, and toolkit governance showed no summary at all). Only an empty line is refused.
 function plainLine(value, what) {
-  const text = String(value ?? '').trim();
+  const text = String(value ?? '').replace(/\s*[\r\n]+\s*/g, ' ').trim();
   if (!text) throw new OwnerFormatError(`${what} is empty.`);
-  if (/[\r\n]/.test(text)) throw new OwnerFormatError(`${what} is more than one line.`);
-  if (text.includes('**')) throw new OwnerFormatError(`${what} carries its own bold.`);
-  return text;
+  return text.split(/(`[^`]*`)/).map(part => (part.startsWith('`') ? part : part.replace(/\\?\*/g, '\\*'))).join('');
 }
 
 class OwnerFormat {
