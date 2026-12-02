@@ -119,7 +119,7 @@ test('toolkit governance shows the summary where governance is on, and keeps the
     // The copies cleanup is a step too: the owner's word is still waited for (it is a Disabled row).
     assert.match(result.out, /^\*\*Governance: on, not ready: 3 steps left\.\*\*$/m);
     assert.match(result.out, /^\*\*Programme file:\*\* It is behind this Toolkit: one pull request sets min_toolkit to \d+\.\d+\.\d+, so governance waits while a setup part is missing\./m, command);
-    assert.match(result.out, /^\*\*1\. Question: Bring the programme file up to date\?\*\*$/m, command);
+    assert.match(result.out, /^1\. \*\*Question: Bring the programme file up to date\?\*\*$/m, command);
     assert.match(result.out, /^\| Part \| What it does \| Status \| Where \|$/m);
     assert.equal(row(result.out, 'GitHub governance'), '| GitHub governance | Records, decisions and evidence for this repository, the same on every computer | Enabled | .github/toolkit-programme.json |');
     assert.match(row(result.out, 'Task auto-merge with merge train'), /^\| Task auto-merge with merge train \| Reviewed, green task pull requests land on their own, in merge trains \| Disabled \|/);
@@ -481,7 +481,7 @@ test('the programme file update refuses a moved default branch or a second open 
   assert.equal(pr.input.base, 'main');
   assert.equal(pr.input.title, 'Bring the programme file up to date');
   assert.ok(!pr.input.body.includes(MARKER), 'never read as a governance decision');
-  assert.match(pr.input.body, /^This sets min_toolkit to 3\.202\.0 \(now 3\.137\.0\), so governance waits while a setup part is missing, and adds Quote Basis click budget and plain-text to the required checks in `\.github\/toolkit-programme\.json`\. Nothing else changes\./);
+  assert.match(pr.input.body, /^This sets min_toolkit to 3\.202\.0 \(now 3\.137\.0\), so governance waits while a setup part is missing, and adds "Quote Basis click budget" and "plain-text" to the required checks in `\.github\/toolkit-programme\.json`\. Nothing else changes\./);
   assert.match(pr.input.body, /the checks already listed stay.*It applies only after the owner merges it\./s);
 });
 

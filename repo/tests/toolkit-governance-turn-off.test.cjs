@@ -459,7 +459,9 @@ test('the remove plan lists governed repositories and those not checked, with th
   const text = r.lines.join('\n');
   assert.match(text, /^- \*\*On:\*\* example-owner\/one and example-owner\/two\. Removing Toolkit leaves each as it is, unless you turn governance off first: one pull request each for you to merge$/m);
   assert.match(text, /^- \*\*Not checked:\*\* example-owner\/three \(GitHub could not be read just now\)$/m);
-  assert.match(text, /^Turn governance off first\? A\. Turn off all, B\. Choose which, C\. Keep all on\.$/m);
+  // The question in the owner's shape: numbered and bold, one reasoned choice per bullet, none marked.
+  assert.match(text, /^\n1\. \*\*Question: Turn governance off first\?\*\*\n {3}- \*\*A\. Turn off all:\*\* one turn-off pull request for each of the 2 repositories above, for you to merge\.\n {3}- \*\*B\. Choose which:\*\* name the ones to turn off \(owner\/name\); the rest stay on\.\n {3}- \*\*C\. Keep all on:\*\* governance stays as it is, and the repositories are left alone\.$/m);
+  assert.doesNotMatch(text, /recommended/);
   assert.deepEqual(w.events, []);
 });
 
