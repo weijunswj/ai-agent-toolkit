@@ -9,7 +9,7 @@ const { fakeClosureEnvironment } = require('./support/issue-closure-transport.cj
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const HOOK = path.join(ROOT, 'repo', 'scripts', 'toolkit-codex-helper-hook.cjs');
-const { CodexHookMatcher } = require('../scripts/toolkit-v3-native-helper-adapter.cjs');
+const { CodexHookMatcher } = require('../scripts/toolkit-v3-native-helper-adapter-codex.cjs');
 // The launcher markers and the host session id, which a test run from a Claude Code shell inherits.
 const MARKERS = ['TOOLKIT_NATIVE_HELPER_BINDING', 'TOOLKIT_NATIVE_HELPER_BINDING_SHA256', 'TOOLKIT_NATIVE_HELPER_IDENTITY', 'TOOLKIT_GATE_ROLE', 'TOOLKIT_CLAUDE_TASK_PROFILE_SHA256',
   require('../scripts/toolkit-governance-gate.cjs').HOST_SESSION_VARIABLE];
@@ -143,7 +143,7 @@ test('B5: in a gate run in a governed repository every Codex helper launch, a re
 // V2 spawn hook `<namespace>spawn_agent`. A hyphenated namespace must reach the hook through
 // both registered matchers and be held unless bound, never admitted as an unrecognised name.
 test('F1: an unbound spawn under any host-valid Codex namespace, hyphenated ones included, reaches the hook and is held', () => {
-  const { CODEX_HELPER_HOOK_MATCHER, CodexHookMatcher } = require('../scripts/toolkit-v3-native-helper-adapter.cjs');
+  const { CODEX_HELPER_HOOK_MATCHER, CodexHookMatcher } = require('../scripts/toolkit-v3-native-helper-adapter-codex.cjs');
   const plugin = JSON.parse(fs.readFileSync(path.join(ROOT, '.codex-plugin', 'hooks', 'hooks.json'), 'utf8'));
   const contract = JSON.parse(fs.readFileSync(path.join(ROOT, 'repo', 'contracts', 'toolkit-local-bridge', 'codex-plugin', 'hooks', 'hooks.json'), 'utf8'));
   for (const tool of ['multi-agentspawn_agent', 'collab-v2spawn_agent', 'Team_Alpha-2spawn_agent', '-spawn_agent']) {
@@ -297,12 +297,14 @@ test('input that is not JSON is refused in governed work and in a gate run, and 
   assert.equal(raw(elsewhere, { ...clean, ...GATE }).status, 2, 'a gate run');
 });
 
-test('a drifted pinned binding is blocked wherever it is supplied', () => {
+test('a session that still sets the retired helper binding is a gate run: its spawn gets the plain refusal, never a binding check', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-codex-hook-'));
   try {
     const binding = path.join(dir, 'binding.json'); fs.writeFileSync(binding, '{}');
-    const r = run({ tool_name: 'spawn_agent', cwd: dir, tool_input: {} }, { TOOLKIT_NATIVE_HELPER_BINDING: binding, TOOLKIT_NATIVE_HELPER_BINDING_SHA256: '0'.repeat(64) });
-    assert.equal(r.status, 2); assert.match(r.stderr, /NATIVE_BINDING_DRIFT/);
+    const r = run({ tool_name: 'spawn_agent', hook_event_name: 'PreToolUse', cwd: dir, tool_input: {} }, { TOOLKIT_NATIVE_HELPER_BINDING: binding, TOOLKIT_NATIVE_HELPER_BINDING_SHA256: '0'.repeat(64) });
+    assert.equal(r.status, 2);
+    assert.equal(r.output.hookSpecificOutput.permissionDecisionReason, 'Toolkit: Codex gate runs start no helpers yet; do the work in this session.');
+    assert.doesNotMatch(r.stderr, /NATIVE_BINDING/);
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
@@ -317,7 +319,7 @@ test('a hook whose decision modules cannot load blocks a governed spawn with exi
     const gate = { ...clean, ...GATE };
     const blocked = (modules, input = event, env = gate) => spawnSync(process.execPath, ['--require', PRELOAD, HOOK],
       { input: JSON.stringify(input), env: { ...env, TOOLKIT_TEST_BLOCKED_MODULES: modules }, encoding: 'utf8', timeout: 20000 });
-    const ADAPTER = 'toolkit-v3-native-helper-adapter.cjs';
+    const ADAPTER = 'toolkit-v3-native-helper-adapter-codex.cjs';
     const broken = blocked(ADAPTER);
     assert.equal(broken.status, 2); assert.match(broken.stderr, /Toolkit helper guard failed\. Never act as the user/);
     assert.equal(JSON.parse(broken.stdout).hookSpecificOutput.permissionDecision, 'deny');

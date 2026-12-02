@@ -136,9 +136,8 @@ test('every documented profile row projects the registry routes and complete rev
   assert.equal(rows.length, Object.keys(registry.profiles).length);
   for (const [id, profile] of Object.entries(registry.profiles)) {
     assert.deepEqual(profile.routes.DISCOVERY, profile.routes.BUILDER);
-    assert.deepEqual(profile.routes.DISCOVERY_HELPER, profile.routes.BUILDER_HELPER);
     assert.equal(profile.reviewers.length, 1);
-    const expected = `| \`${id}\` | ${label(profile.routes.DISCOVERY)} | ${label(profile.routes.DISCOVERY_HELPER)} | ${label(profile.routes.DESIGN_CHALLENGE)} | One ${label(profile.reviewers[0])} review |`;
+    const expected = `| \`${id}\` | ${label(profile.routes.DISCOVERY)} | ${label(profile.routes.DESIGN_CHALLENGE)} | One ${label(profile.reviewers[0])} review |`;
     assert.equal(rows.filter(row => row === expected).length, 1, expected);
   }
 });
@@ -250,9 +249,9 @@ test('present surfaces document only the portable Antigravity route that the bri
 const FINISH_BEFORE_STOP = '**Finish authorised work before stopping.** For admitted, already-authorised work, carry every dependency-ready safe step through to the actual deliverable in one sustained run where practical: implementation, targeted tests, relevant CI or status, authorised publication with conflict controls, custody and readback, then one complete return instead of asking whether to continue. A plan, green focused test, commit, PR draft, helper return, checkpoint, evidence upload, CI watcher start or progress note is not a terminal outcome. A genuine owner UAT or decision, new scope, trust or spend, host-native permission, missing credential or route, unknown external effect, incomplete CI or independent G2 holds only its dependent steps; continue independent authorised work and report the exact HOLD and next action. This never authorises working around a denial, an unsafe retry, a duplicate writer, an unapproved model launch, claimed background execution or self-launching G2.';
 const V3_DOC = 'repo/docs/TOOLKIT-DELIVERY.md';
 const GLOBAL = 'repo/contracts/agent-rules/global-rules.md';
-const LAUNCH_OWNERSHIP_V3 = "Model and effort follow launch ownership. A human's direct model/effort choice for the first manually launched agent, including a directly opened G2 chat, is advisory relative to the stack and is not itself a blocker; record the actual route where observable and never label it as the recommended one. Every automation-launched G0/G1/G2 worker or successor, even when it is root of its own session, and every G0/G1 helper receives the exact pinned-stack route for its role and member, without fallback or weaker effort. A root label is not a human override, and no root-level model lock is installed into a human-run entrypoint. Native permissions, independence, reviewer obligations and delegation limits still apply.";
+const LAUNCH_OWNERSHIP_V3 = "Model and effort follow launch ownership. A human's direct model/effort choice for the first manually launched agent, including a directly opened G2 chat, is advisory relative to the stack and is not itself a blocker; record the actual route where observable and never label it as the recommended one. Every automation-launched G0/G1/G2 worker or successor, even when it is root of its own session, receives the exact pinned-stack route for its role and member, without fallback or weaker effort. A root label is not a human override, and no root-level model lock is installed into a human-run entrypoint. Native permissions, independence, reviewer obligations and delegation limits still apply.";
 const LAUNCH_CLAUSES = [/Model and effort follow launch ownership/, /advisory, not a blocker/, /never labelled the recommended one/,
-  /Every automation-launched G0\/G1\/G2 worker or successor/, /every G0\/G1 helper/, /(?:with no|without) fallback or weaker effort/,
+  /Every automation-launched G0\/G1\/G2 worker or successor/, /(?:with no|without) fallback or weaker effort/,
   /A root label is not a human override/, /Native permissions, independence, reviewer obligations and delegation limits still apply/];
 const LAUNCH_SURFACES = [...GATE_SURFACES, ...RENEWAL_SURFACES];
 const GATE = GATE_SURFACES[0];

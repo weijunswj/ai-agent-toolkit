@@ -2,7 +2,7 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),crypto=require('node:crypto'),compiler=require('../scripts/toolkit-gate-contract-compiler.cjs'),{StackRegistrySnapshot}=require('../scripts/toolkit-stack-selection.cjs');
 function snapshot(registry,revision='controlled-revision'){const bytes=Buffer.from(JSON.stringify(registry));return new StackRegistrySnapshot({reference:{id:'controlled-registry',repository:'controlled/fixture',revision,path:'repo/contracts/controller-kernel/stack-registry-v3.json',content_sha256:crypto.createHash('sha256').update(bytes).digest('hex'),blob_sha1:crypto.createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex')},content_base64:bytes.toString('base64')});}
 const current=()=>JSON.parse(fs.readFileSync(path.resolve(__dirname,'../contracts/controller-kernel/stack-registry-v3.json')));
-test('actual restricted validator accepts current closed registry and resolves every complete member set',()=>{const r=current();compiler.checkCoreSchema(r,compiler.contractSchema('stack-registry-v3.schema.json'));const s=snapshot(r);assert.deepEqual([...s.profileIds].sort(),['owner-claude','owner-gpt']);for(const[id,ids]of [['owner-gpt',['sol']],['owner-claude',['opus']]]){const v=s.resolve(id);assert.deepEqual(v.reviewers.map(m=>m.reviewer_id),ids);for(const member of v.reviewers){const {reviewer_id,...route}=member;assert.deepEqual(s.role(v,'REVIEW',reviewer_id).route,route);}for(const role of ['DISCOVERY','DISCOVERY_HELPER','BUILDER','BUILDER_HELPER','DESIGN_CHALLENGE'])assert.deepEqual(s.role(v,role).route,r.profiles[id].routes[role]);}assert.deepEqual(s.role(s.resolve('owner-gpt'),'DESIGN_CHALLENGE').route,{provider:'openai',model:'gpt-6.1-sol',reasoning:'xhigh'});assert.equal(s.role(s.resolve('owner-claude'),'DESIGN_CHALLENGE').route.reasoning,'xhigh');});
+test('actual restricted validator accepts current closed registry and resolves every complete member set',()=>{const r=current();compiler.checkCoreSchema(r,compiler.contractSchema('stack-registry-v3.schema.json'));const s=snapshot(r);assert.deepEqual([...s.profileIds].sort(),['owner-claude','owner-gpt']);for(const[id,ids]of [['owner-gpt',['sol']],['owner-claude',['opus']]]){const v=s.resolve(id);assert.deepEqual(v.reviewers.map(m=>m.reviewer_id),ids);for(const member of v.reviewers){const {reviewer_id,...route}=member;assert.deepEqual(s.role(v,'REVIEW',reviewer_id).route,route);}for(const role of ['DISCOVERY','BUILDER','DESIGN_CHALLENGE'])assert.deepEqual(s.role(v,role).route,r.profiles[id].routes[role]);}assert.deepEqual(s.role(s.resolve('owner-gpt'),'DESIGN_CHALLENGE').route,{provider:'openai',model:'gpt-6.1-sol',reasoning:'xhigh'});assert.equal(s.role(s.resolve('owner-claude'),'DESIGN_CHALLENGE').route.reasoning,'xhigh');});
 test('missing blank alias foreign role/member and duplicate identity never choose alternatives',()=>{const s=snapshot(current());for(const id of [undefined,'',' ','owner-openai-default','owner-openai-continuous-v1','missing'])assert.throws(()=>s.resolve(id));const v=s.resolve('owner-gpt');for(const [role,id]of [['REVIEW',null],['REVIEW','opus'],['REVIEW_SCOPE',null],['BUILDER','sol']])assert.throws(()=>s.role(v,role,id));const r=current();r.profiles['owner-gpt'].reviewers.push({...r.profiles['owner-gpt'].reviewers[0],reasoning:'max'});assert.throws(()=>snapshot(r),/DUPLICATE/);});
 test('captured revision cannot hot-swap and caller route/member forgery cannot pass exact binding',()=>{const r=current(),s=snapshot(r),v=s.resolve('owner-gpt');r.profiles['owner-gpt'].routes.BUILDER.reasoning='max';assert.equal(s.role(v,'BUILDER').route.reasoning,'high');const adopted=snapshot(r,'explicit-new-adoption');assert.equal(adopted.role(adopted.resolve('owner-gpt'),'BUILDER').route.reasoning,'max');assert.throws(()=>adopted.assertSelection(v),/DRIFT/);const changed=JSON.parse(JSON.stringify(v));changed.reviewers[0].model='caller-forged';assert.throws(()=>s.role(changed,'REVIEW','sol'),/DRIFT/);});
 
@@ -20,7 +20,19 @@ test('the bundled registry holds exactly the two owner profiles and no mixed nam
  const registry=current(),s=snapshot(registry);
  assert.deepEqual(Object.keys(registry.profiles).sort(),['owner-claude','owner-gpt']);
  for(const id of MIXED_IDS)assert.throws(()=>s.resolve(id),{code:'STACK_SELECTION_UNKNOWN'},id);
- for(const id of ['owner-gpt','owner-claude'])assert.deepEqual(Object.keys(s.resolve(id).routes).sort(),['BUILDER','BUILDER_HELPER','DESIGN_CHALLENGE','DISCOVERY','DISCOVERY_HELPER']);
+ for(const id of ['owner-gpt','owner-claude'])assert.deepEqual(Object.keys(s.resolve(id).routes).sort(),['BUILDER','DESIGN_CHALLENGE','DISCOVERY']);
+});
+
+test('every profile routes exactly the lead, design challenge and discovery roles, and a helper route is refused',()=>{
+ const registry=current(),s=snapshot(registry);
+ for(const[id,profile]of Object.entries(registry.profiles)){
+  assert.deepEqual(Object.keys(profile.routes).sort(),['BUILDER','DESIGN_CHALLENGE','DISCOVERY'],id);
+  assert.ok(profile.reviewers.length>0,id);
+ }
+ const schema=compiler.contractSchema('stack-registry-v3.schema.json');
+ const withHelper=current();withHelper.profiles['owner-gpt'].routes.DISCOVERY_HELPER={...withHelper.profiles['owner-gpt'].routes.DISCOVERY};
+ assert.throws(()=>compiler.checkCoreSchema(withHelper,schema),'a helper route is no registry role');
+ assert.throws(()=>s.role(s.resolve('owner-gpt'),'DISCOVERY_HELPER'),{code:'STACK_ROLE_UNADMITTED'});
 });
 
 test('a captured registry that still carries a mixed profile is refused, under either name and with or without a gatekeeper',()=>{
