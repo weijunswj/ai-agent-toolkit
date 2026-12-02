@@ -85,7 +85,7 @@ test('the one turn-on pull request carries every default cloud workflow, says wh
   assert.equal(result.published.length, 1, 'one pull request');
   for (const file of [...SWEEPS.map(row => row.file), ...COPIED_FILES]) assert.equal(typeof result.published[0].files[file], 'string', file);
   // Said before the owner approves the merge, since step 5 turns these on and runs the sweep without asking again.
-  assert.match(result.out, /After the merge, step 5 turns on branch protection, a no-force-push ruleset and the free security settings, and files a task for your controller for each CI weakness it finds; it also runs one report-only personal data sweep of what is already there\. It changes no credentials or deployment\./);
+  assert.match(result.out, /^- \*\*After the merge:\*\* step 5 turns on branch protection, a no-force-push ruleset and the free security settings, and files a task for your controller for each CI weakness it finds\. It also runs one report-only personal data sweep of what is already there, and changes no credentials or deployment\.$/m);
   for (const name of ['personal-data-guard.yml', 'dependency-auto-merge.yml']) assert.equal(fs.existsSync(path.join(ctx.repo, '.github', 'workflows', name)), false, 'the working tree is not written');
   assert.equal(noted(ctx), true);
   // Someone's own file in the guard's place: it stays, the rest is carried, the owner is told, and no sweep is noted.
