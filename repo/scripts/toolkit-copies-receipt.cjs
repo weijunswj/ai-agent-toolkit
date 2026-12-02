@@ -17,10 +17,12 @@
 // exactly, or any receipt with an unknown key, a malformed value or a time outside the last 24 hours,
 // counts as no receipt, and the proof runs in full.
 //
-// Accepted gap: a receipt written by one Toolkit copy on this computer (the managed checkout running
+// Accepted gaps: a receipt written by one Toolkit copy on this computer (the managed checkout running
 // `--land-refresh`) is read by another (the plugin copy the hook runs from), though their versions
 // may differ. Both compare the same bytes against the same renderer's output; only the code that
-// compares may differ.
+// compares may differ. And a script that loads this module from any Toolkit checkout writes a receipt
+// without naming the user-state folder, so neither hook sees it: the same gap as any script that calls
+// git or GitHub itself, which the merge hold already lists as not covered.
 
 const fs = require('node:fs');
 const path = require('node:path');

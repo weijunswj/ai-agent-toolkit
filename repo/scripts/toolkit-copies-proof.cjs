@@ -191,7 +191,9 @@ function receiptHolds(receipt, message, changed) {
 function landCommand(root) {
   let script = 'repo/scripts/toolkit-cloud-workflows.cjs';
   try { script = require('./toolkit-user-state.cjs').managedScript('toolkit-cloud-workflows.cjs'); } catch { /* the plain path still names it */ }
-  return `node ${script} --repo "${String(root).replace(/\\/g, '/')}" --land-refresh`;
+  // Quoted and with forward slashes, as programmeCommand gives it: a folder may hold a space, and Git
+  // Bash drops backslashes (G2 L1).
+  return `node "${String(script).replace(/\\/g, '/')}" --repo "${String(root).replace(/\\/g, '/')}" --land-refresh`;
 }
 
 // The merge scope (toolkit-auto-merge-eligible.cjs eligibilityOf, which loads only Node's own modules)

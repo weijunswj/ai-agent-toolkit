@@ -125,7 +125,7 @@ test('PR reads name Toolkit\'s own time as the cause, and start none without the
   const counting = new GitHubTransport({ ghPath: process.execPath, timeoutMs: 30000, run(file, args) { calls.push(args[4]); clock.now += 400; return answer(args[4]); } });
   const short = new IssueClosureGuard({ transport: counting, repository: repo, now: () => clock.now, deadline: 900, readFloorMs: 1000 }).checkPullRequest(7, { head: SHA });
   assert.equal(short.status, 'unknown');
-  assert.equal(short.reason, `Toolkit's check ran out of its own time for this call before GET repos/${repo}/pulls/7 (900 ms left; a GitHub read needs about 1000 ms), so it was not started; GitHub did not fail. Retry the same command.`);
+  assert.equal(short.reason, `Toolkit's check ran out of its own time for this call before GET repos/${repo}/pulls/7 (900 ms left; a GitHub read needs about 1000 ms), so it was not started; GitHub was not asked. Retry the same command.`);
   assert.deepEqual(calls, [], 'no gh read started');
   // Reads that each finish in time all run; the one that would start too late does not.
   clock.now = 0;
@@ -145,13 +145,13 @@ test('PR reads name Toolkit\'s own time as the cause, and start none without the
   clock.now = 0;
   const killed = new IssueClosureGuard({ transport: slow, repository: repo, now: () => clock.now, deadline: 4000 }).checkPullRequest(7, { head: SHA });
   assert.equal(killed.status, 'unknown');
-  assert.match(killed.reason, /Toolkit's check ran out of its own time for this call while GET repos\/example\.test\/app\/pulls\/7\/commits\?per_page=100&page=1 was still waiting, so Toolkit stopped that read; GitHub did not fail\./);
+  assert.match(killed.reason, /Toolkit's check ran out of its own time for this call while GET repos\/example\.test\/app\/pulls\/7\/commits\?per_page=100&page=1 was still waiting, so Toolkit stopped that read; GitHub had not answered yet\./);
   assert.doesNotMatch(killed.reason, /failed: timeout/);
   // An answer that arrives after the call's time is not used, and says so.
   const late = new GitHubTransport({ ghPath: process.execPath, timeoutMs: 30000, run(file, args) { clock.now += 5000; return answer(args[4]); } });
   clock.now = 0;
   const after = new IssueClosureGuard({ transport: late, repository: repo, now: () => clock.now, deadline: 4000 }).checkPullRequest(7, { head: SHA });
-  assert.match(after.reason, /Toolkit's check ran out of its own time for this call while GET repos\/example\.test\/app\/pulls\/7 was answering, so its answer was not used; GitHub did not fail\./);
+  assert.match(after.reason, /Toolkit's check ran out of its own time for this call while GET repos\/example\.test\/app\/pulls\/7 was answering, so its answer came too late to use\./);
 });
 
 // #827: the owner name in the report was mixed case. GitHub's owner and repository names are

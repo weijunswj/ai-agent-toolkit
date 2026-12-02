@@ -319,7 +319,7 @@ test('the hook lets a proved refresh merge through within its own deadline on a 
   const late = scopeWithProof(ctx.repo, ctx.main, head, { registryOptions: ctx.registryOptions, deadline: globalThis.performance.now() - 1, receipts: null });
   assert.equal(late.eligible, false);
   assert.equal(late.proof_hold, true);
-  assert.match(late.proof, /the copy proof did not finish within this call's time; run node \S*toolkit-cloud-workflows\.cjs --repo ".+" --land-refresh \(it has no time limit and stores its proof on this computer\), then run the same merge again/);
+  assert.match(late.proof, /the copy proof did not finish within this call's time; run node "[^"]*toolkit-cloud-workflows\.cjs" --repo ".+" --land-refresh \(it has no time limit and stores its proof on this computer\), then run the same merge again/);
   // The hook's own proof stored its receipt, so the same head with no time left is proved from it.
   const stored = scopeWithProof(ctx.repo, ctx.main, head, { registryOptions: ctx.registryOptions, deadline: globalThis.performance.now() - 1 });
   assert.equal(stored.eligible, true, stored.proof);
@@ -355,11 +355,40 @@ test('a refresh --land-refresh proved passes the hold from its stored proof, tho
   const decide = (command, deadline) => hold.decide(ctx.input(command), { registryOptions: ctx.registryOptions, environment: {}, host: 'claude', closureGuard: allow, deadline });
   assert.equal(decide(landed.merge, globalThis.performance.now() + 2000), null, 'the land line\'s merge passes from the receipt');
   // A head the receipt does not name is proved again under the same short deadline, runs out and
-  // names the step that finishes it; it is never let through and never sent to the user's merge.
+  // names the step that finishes it first; it is never let through.
   const moved = ctx.refreshHead({ commit: ctx.toolkit.main, change: repo => fs.writeFileSync(path.join(repo, '.github', 'workflows', 'toolkit-extra-note.yml'), 'name: x\n') });
   const refused = decide(`gh pr merge 7 --merge --match-head-commit ${moved}`, globalThis.performance.now() + 2000)?.deny || '';
-  assert.match(refused, /is a Toolkit refresh, but its copy proof is not done here: the copy proof did not finish within this call's time; run node \S*toolkit-cloud-workflows\.cjs --repo ".+" --land-refresh/);
-  assert.doesNotMatch(refused, /type|merge card/i, refused);
+  assert.match(refused, /is a Toolkit refresh, but its copy proof is not done here: the copy proof did not finish within this call's time; run node "[^"]*toolkit-cloud-workflows\.cjs" --repo ".+" --land-refresh/);
+});
+
+// G2 M1 on the first round, the reviewer's probe kept: on a machine too slow to prove a refresh inside
+// the hook's call, a refresh that will never prove (here an edited copy) must still reach the user. The
+// held proof names --land-refresh first; that proof, with no time limit, fails and stores nothing, so
+// the next merge runs out again. Red on that round: the hold dropped the card and the typed line for a
+// held proof, so this looped with no card, where main offered the card at the first refusal.
+test('a held copy proof names --land-refresh first and keeps the merge card and typed line as the fallback', t => {
+  const ctx = holdContext(t);
+  const edited = ctx.refreshHead({ commit: ctx.toolkit.main, change: repo => fs.appendFileSync(path.join(repo, '.github', 'workflows', 'toolkit-programme-sweep.yml'), ' ') });
+  const allow = { checkPullRequest: () => ({ status: 'allowed' }) };
+  // 2 s left of the call: the proof's share (deadline - 2500 ms) is already over.
+  const decide = () => hold.decide(ctx.input(`gh pr merge 7 --merge --match-head-commit ${edited}`), { registryOptions: ctx.registryOptions, environment: {}, host: 'claude', closureGuard: allow, deadline: globalThis.performance.now() + 2000 })?.deny || '';
+  const check = refused => {
+    const step = refused.indexOf('--land-refresh');
+    const card = refused.indexOf('Toolkit\'s merge card is how the user approves this merge');
+    assert.ok(step > 0 && card > step, `the step comes first, then the card: ${refused}`);
+    assert.match(refused, /Only if that step says the refresh is not proved, or this merge is refused again: Toolkit's merge card is how the user approves this merge/);
+    assert.match(refused, new RegExp(`call AskUserQuestion once with exactly this input, adding no answers field, and retry this merge only after Toolkit says the tap was recorded: ${JSON.stringify(hold.mergeCard(SLUG, 7, edited)).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+    assert.match(refused, /If the user would rather type: Ask the user to type/);
+  };
+  check(decide());
+  // The step with no time limit fails this head and stores nothing, so the retry is held the same way
+  // and still offers the card.
+  const landed = landStored(ctx, edited);
+  assert.equal(landed.route, 'owner', landed.line);
+  check(decide());
+  // Codex shows no card, but its refusal still ends with the typed line after the step.
+  const codex = hold.decide(ctx.input(`gh pr merge 7 --merge --match-head-commit ${edited}`), { registryOptions: ctx.registryOptions, environment: {}, host: 'codex', closureGuard: allow, deadline: globalThis.performance.now() + 2000 })?.deny || '';
+  assert.match(codex, /--land-refresh.*the user's approval lands it\. Ask the user to type/s, codex);
 });
 
 // #827: the hold's GitHub reads, at about 0.9 s each as the SQAG controller measured them, after a
