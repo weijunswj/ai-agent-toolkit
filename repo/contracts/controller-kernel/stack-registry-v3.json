@@ -9,20 +9,10 @@
           "model": "gpt-6.1-sol",
           "reasoning": "high"
         },
-        "DISCOVERY_HELPER": {
-          "provider": "openai",
-          "model": "gpt-6-luna",
-          "reasoning": "max"
-        },
         "BUILDER": {
           "provider": "openai",
           "model": "gpt-6.1-sol",
           "reasoning": "high"
-        },
-        "BUILDER_HELPER": {
-          "provider": "openai",
-          "model": "gpt-6-luna",
-          "reasoning": "max"
         },
         "DESIGN_CHALLENGE": {
           "provider": "openai",
@@ -46,20 +36,10 @@
           "model": "opus-5.5",
           "reasoning": "high"
         },
-        "DISCOVERY_HELPER": {
-          "provider": "anthropic",
-          "model": "haiku-5.5",
-          "reasoning": "xhigh"
-        },
         "BUILDER": {
           "provider": "anthropic",
           "model": "opus-5.5",
           "reasoning": "high"
-        },
-        "BUILDER_HELPER": {
-          "provider": "anthropic",
-          "model": "haiku-5.5",
-          "reasoning": "xhigh"
         },
         "DESIGN_CHALLENGE": {
           "provider": "anthropic",
