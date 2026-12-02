@@ -421,5 +421,5 @@ function ownerTextProblems(text) {
 
 module.exports = Object.freeze({
   STEPS, STEP, TOTAL, STORE_NAME, AnswerError, JourneyRecords, RECORDS_BASENAME,
-  SWEEP_WAIT_MINUTES, appLines, cardLines, cardParts, choiceLine, choices, currentStep, doneLine, drawnLine, heading, mergedLines, permissionsLines, ownerTextProblems, parseStep, protectionFacts, protectionLines, pullRequestLines, runningLine, stepReference, stoppedLine, sweepLines,
+  SWEEP_WAIT_MINUTES, appLines, cardLines, cardParts, choices, currentStep, doneLine, drawnLine, heading, mergedLines, permissionsLines, ownerTextProblems, parseStep, protectionFacts, protectionLines, pullRequestLines, runningLine, stepReference, stoppedLine, sweepLines,
 });
