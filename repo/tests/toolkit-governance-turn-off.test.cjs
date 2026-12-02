@@ -141,6 +141,7 @@ test('each turn-off card asks in the owner\'s question shape: numbered bold ques
     assert.equal(block[0], question, name);
     assert.deepEqual(block.slice(1).map(line => /^ {3}- \*\*[AB]\. (.+?):\*\* \S/.exec(line)?.[1]), labels, name);
     assert.deepEqual(journey.ownerTextProblems(lines.join('\n')), [], name);
+    assert.deepEqual(require(path.join(__dirname, '..', 'scripts', 'toolkit-owner-format.cjs')).ownerFormat.longLines(lines.join('\n')), [], name);
   }
   // The rule that holds either way stays one short line, apart from the list.
   assert.deepEqual(turnoff.cardLines(turnoff.STEPS.pr, { slug }).slice(-2), ['', 'The store, parent issue and its tasks stay.']);
