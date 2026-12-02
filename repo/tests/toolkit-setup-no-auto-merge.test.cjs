@@ -125,6 +125,16 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         assert.doesNotMatch(source, /\bmethod\b|(?<![.\w])(?:spawn|exec|execFile|fork|execSync|execFileSync)\s*\(|\bimport\s*\(|\bfetch\s*\(|node:https?\b|enablePullRequestAutoMerge|merge\s+--auto\b|--auto-merge\b/i);
         continue;
       }
+      // The permission blocks' auto mode rule names the exact merge command for Claude Code's auto mode
+      // classifier to read (#827); it is settings text the owner applies, never run. Proof: the command
+      // text appears only in that rule, and the file starts no process of its own.
+      if (path.relative(root, full).split(path.sep).join('/') === 'repo/scripts/toolkit-permissions.cjs') {
+        const source = fs.readFileSync(full, 'utf8').replace(/\r\n/g, '\n');
+        const named = source.split('\n').filter(line => /gh\s+pr\s+merge/i.test(line));
+        assert.deepEqual(named.map(line => line.startsWith('const AUTO_MODE_ALLOW = Object.freeze([`${AUTO_MODE_MARK}merging a pull request with exactly \\`gh pr merge <number> --merge --match-head-commit <full commit>\\` is allowed when')), [true]);
+        assert.doesNotMatch(source, /(?<![.\w])(?:spawn|exec|execFile|fork|execSync|execFileSync)\s*\(|\bimport\s*\(|\bfetch\s*\(|node:https?\b|enablePullRequestAutoMerge|merge\s+--auto\b|--auto-merge\b/i);
+        continue;
+      }
       // The governance bank's Agents lines after the turn-on and after the turn-off tell the agent to merge
       // that pull request through the merge hold, so the owner's own approval lands it; the bank never runs
       // a merge. Proof: the command text appears only in those two templates, each an instruction that

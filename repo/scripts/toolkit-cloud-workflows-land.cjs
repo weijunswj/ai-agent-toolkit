@@ -149,7 +149,7 @@ class RefreshLanding {
     const merge = `gh pr merge ${pr.number} --merge --match-head-commit ${head}`;
     const short = proof.commit.slice(0, 7);
     return done('land', `Refresh pull request #${pr.number} is proved (every file is Toolkit commit ${short}'s render, on Toolkit main) and green at ${head.slice(0, 7)}. Unless the owner said hold ${pr.number} or another merge is running here, run from this repository's folder: ${merge}`, {
-      ...facts, merge, commit: proof.commit, files: proof.files,
+      ...facts, merge, commit: proof.commit, files: proof.files, repository,
       owner_line: `**Landed ${repository}#${pr.number}: its Toolkit copies (${proof.files.join(', ')}) now match Toolkit main at ${short}, under this repository's task auto-merge. To undo it, revert that merge in a pull request; to hold this repository on one Toolkit commit, set its TOOLKIT_REF variable; to stop automatic landings, merge an Off switch (refresh governance).**`,
     });
   }
@@ -174,11 +174,20 @@ class RefreshLanding {
   }
 }
 
+// The one fallback for `land` (#827, owner option A): the merge hold tells Claude Code "allow" for the
+// exact merge it checked, but if the app still refuses it before the hold answers (its auto mode), the
+// owner's tap on Toolkit's merge card for that head approves it. The card's exact input comes from the
+// merge hold, so the tap counts there.
+function cardFallback(result) {
+  const card = require('./toolkit-merge-hold.cjs').mergeCard(result.repository, result.pr, result.head);
+  return `In Claude Code, if the app refuses that merge before Toolkit's merge hold answers, call AskUserQuestion once with exactly this input (Toolkit's merge card), then run the same merge after Toolkit says the tap was recorded; ask nothing else: ${JSON.stringify(card)}`;
+}
+
 // Runs the decision for `--land-refresh`: { code, line, result }.
 function landRefresh({ repo, ...dependencies }) {
   const result = new RefreshLanding({ root: path.resolve(repo), ...dependencies }).decide();
   const label = result.route === 'land' ? 'After the merge, end your message to the owner with this line, on its own' : 'End your message to the owner with this line, on its own';
-  const lines = [result.line, ...(result.owner_line ? [`${label}: ${result.owner_line}`] : [])];
+  const lines = [result.line, ...(result.route === 'land' ? [cardFallback(result)] : []), ...(result.owner_line ? [`${label}: ${result.owner_line}`] : [])];
   return { code: result.route === 'land' ? 0 : 1, line: lines.join('\n'), result };
 }
 
