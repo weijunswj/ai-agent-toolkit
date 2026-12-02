@@ -190,7 +190,7 @@ test('the prompt names both routes in plain words and never echoes odd caller te
   } finally { scratch.remove(); }
 });
 
-test('the agent hook: asks outside gate runs, refuses in gate runs, one layer for subagents', () => {
+test('the agent hook: asks outside gate runs, refuses in gate runs, a subagent takes the cost test on its own route', () => {
   const scratch = new Scratch();
   const control = path.join(scratch.base, 'control');
   fs.mkdirSync(control);
@@ -204,7 +204,14 @@ test('the agent hook: asks outside gate runs, refuses in gate runs, one layer fo
     assert.equal(decisionOf(call({ tool_name: 'Task' })), 'ask', 'Task too');
     assert.deepEqual(call({ tool_input: launch('Explore', { model: 'haiku' }) }), {});
     assert.deepEqual(call({ tool_name: 'Read' }), {}, 'other tools are untouched');
-    assert.match(reason(call({ agent_id: 'sub-1', tool_input: launch('general-purpose', { model: 'haiku' }) })), /one layer only/, 'a subagent caller keeps one layer');
+    // A subagent caller outside a gate run is no longer refused: with no transcript of its own its route cannot be told, so it asks.
+    const subCall = call({ agent_id: 'sub-1', tool_input: launch('general-purpose', { model: 'haiku' }) });
+    assert.equal(decisionOf(subCall), 'ask');
+    assert.equal(reason(subCall), COULD_NOT_CHECK);
+    assert.doesNotMatch(reason(subCall), /one layer/);
+    scratch.write('session/subagents/agent-sub-1.jsonl', `${JSON.stringify({ ...said('claude-haiku-5-5', 'xhigh'), isSidechain: true })}\n`);
+    assert.deepEqual(call({ agent_id: 'sub-1', tool_input: launch('general-purpose', { model: 'haiku', effort: 'low' }) }), {}, 'a cheaper launch from a Haiku xhigh subagent runs');
+    assert.equal(decisionOf(call({ agent_id: 'sub-1', tool_input: launch('general-purpose', { model: 'sonnet' }) })), 'ask', 'a Sonnet launch from that subagent is not cheaper');
     // A gate run: the same cost test against the lead, but anything not cheaper is refused, never asked.
     scratch.entries([{ type: 'user', message: { role: 'user', content: 'Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\n\nBuild it.' } }, said('claude-opus-5-5', 'high')]);
     const gate = { TOOLKIT_GATE_ROLE: 'G1' };
@@ -233,6 +240,108 @@ test('the agent hook: asks outside gate runs, refuses in gate runs, one layer fo
   } finally { scratch.remove(); }
 });
 
+// A subagent's own transcript sits beside the main one: <session>/subagents/agent-<agent_id>.jsonl.
+const sidechainEntry = (model, effort) => ({ ...said(model, effort), isSidechain: true });
+const SUBAGENT_ID = /^[A-Za-z0-9_-]{1,128}$/;
+
+test('subagentTranscript finds only the subagent\'s own file, and a hostile agent id never names a path outside the subagents folder', () => {
+  const scratch = new Scratch();
+  try {
+    const main = scratch.transcript; // <base>/session.jsonl
+    const folder = path.join(scratch.base, 'session', 'subagents');
+    const own = path.join(folder, 'agent-sub-1.jsonl');
+    // [case, input, expected]
+    const rows = [
+      ['derived from the main transcript', { agent_id: 'sub-1', transcript_path: main }, own],
+      ['a main transcript with an upper-case extension is not trusted', { agent_id: 'sub-1', transcript_path: main.replace('.jsonl', '.JSONL') }, null],
+      ['an agent-<id>.jsonl transcript_path is used as is', { agent_id: 'sub-1', transcript_path: own }, own],
+      ['an agent file for another id is not the subagent\'s: it is treated as a main transcript name', { agent_id: 'sub-2', transcript_path: own }, path.join(folder, 'agent-sub-1', 'subagents', 'agent-sub-2.jsonl')],
+      ['no agent id', { transcript_path: main }, null],
+      ['no transcript path', { agent_id: 'sub-1' }, null],
+      ['an empty transcript path', { agent_id: 'sub-1', transcript_path: '' }, null],
+      ['a transcript path that is not a .jsonl file', { agent_id: 'sub-1', transcript_path: path.join(scratch.base, 'session.txt') }, null],
+      ['a transcript path that is not a string', { agent_id: 'sub-1', transcript_path: 7 }, null],
+      ['dot dot slash', { agent_id: '../x', transcript_path: main }, null],
+      ['a slash', { agent_id: 'a/b', transcript_path: main }, null],
+      ['a backslash', { agent_id: 'a\\b', transcript_path: main }, null],
+      ['an empty id', { agent_id: '', transcript_path: main }, null],
+      ['129 characters', { agent_id: 'a'.repeat(129), transcript_path: main }, null],
+      ['128 characters is allowed', { agent_id: 'a'.repeat(128), transcript_path: main }, path.join(folder, `agent-${'a'.repeat(128)}.jsonl`)],
+      ['a number', { agent_id: 5, transcript_path: main }, null],
+      ['an object', { agent_id: {}, transcript_path: main }, null],
+      ['an array', { agent_id: ['a'], transcript_path: main }, null],
+      ['null', { agent_id: null, transcript_path: main }, null],
+      ['no input at all', null, null],
+    ];
+    for (const [name, input, expected] of rows) assert.equal(route.subagentTranscript(input), expected, name);
+    // Every hostile text shape: never a path unless the id is plain, and then only the one file inside the subagents folder.
+    for (const shape of hostile.cases(hostile.FAMILIES, ['text', 'shell', 'yaml']).filter(item => typeof item.text === 'string')) {
+      const found = route.subagentTranscript({ agent_id: shape.text, transcript_path: main });
+      if (found === null) continue;
+      assert.match(shape.text, SUBAGENT_ID, shape.id);
+      assert.equal(path.dirname(found), folder, shape.id);
+      assert.equal(path.basename(found), `agent-${shape.text}.jsonl`, shape.id);
+    }
+  } finally { scratch.remove(); }
+});
+
+test('subagentCostDecision holds a subagent\'s launch to its own route, never the main session\'s', () => {
+  const scratch = new Scratch();
+  try {
+    const environment = scratch.environment();
+    const subagentFile = id => path.join(scratch.base, 'session', 'subagents', `agent-${id}.jsonl`);
+    const writeSubagent = (id, entries) => scratch.write(path.relative(scratch.base, subagentFile(id)), `${entries.map(entry => JSON.stringify(entry)).join('\n')}\n`);
+    // The main session serves Opus high and has read the skill; a subagent's own file serves Haiku xhigh.
+    scratch.entries(caller('opus-5-5', 'high'));
+    writeSubagent('sub-1', [sidechainEntry('claude-haiku-5-5', 'xhigh')]);
+    const decide = (extra, tool_input) => route.subagentCostDecision({ ...scratch.input(tool_input), agent_id: 'sub-1', ...extra }, { environment, managedAgentsDirectory: scratch.managed });
+    const NOT_CHEAPER = target => route.NOT_CHEAPER_REASON('general-purpose', target, 'haiku-5.5/xhigh');
+    // [case, extra hook-input fields, tool_input, expected decision, expected reason (null for no decision)]
+    const rows = [
+      ['a cheaper Haiku launch at low effort passes', {}, launch('general-purpose', { model: 'haiku', effort: 'low' }), 'pass', null],
+      ['Sonnet is not cheaper than a Haiku subagent, though the main session is on Opus', {}, launch('general-purpose', { model: 'sonnet' }), 'ask', NOT_CHEAPER('sonnet-5.5 at its default effort')],
+      ['no model inherits the subagent\'s own route, so it is not cheaper', {}, launch('general-purpose'), 'ask', NOT_CHEAPER('haiku-5.5/xhigh')],
+      ['Haiku at the same effort is not cheaper', {}, launch('general-purpose', { model: 'haiku', effort: 'xhigh' }), 'ask', NOT_CHEAPER('haiku-5.5/xhigh')],
+      ['a max effort launch asks with the max reason', {}, launch('general-purpose', { model: 'haiku', effort: 'max' }), 'ask', route.MAX_REASON('general-purpose')],
+      ['a hook-input effort of max does not change a subagent\'s result', { effort: { level: 'max' } }, launch('general-purpose', { model: 'haiku', effort: 'low' }), 'pass', null],
+      ['a hook-input effort of low does not make an inheriting launch cheaper', { effort: { level: 'low' } }, launch('general-purpose'), 'ask', NOT_CHEAPER('haiku-5.5/xhigh')],
+      ['the subagent transcript named directly is used as is', { transcript_path: subagentFile('sub-1') }, launch('general-purpose', { model: 'haiku', effort: 'low' }), 'pass', null],
+      ['a subagent with no transcript of its own cannot be checked', { agent_id: 'sub-9' }, launch('general-purpose', { model: 'haiku', effort: 'low' }), 'ask', COULD_NOT_CHECK],
+      ['a hostile agent id cannot be checked', { agent_id: '../session' }, launch('general-purpose', { model: 'haiku', effort: 'low' }), 'ask', COULD_NOT_CHECK],
+      ['a path-like agent id cannot be checked', { agent_id: 'a/b' }, launch('general-purpose', { model: 'haiku', effort: 'low' }), 'ask', COULD_NOT_CHECK],
+      ['a backslash agent id cannot be checked', { agent_id: 'a\\b' }, launch('general-purpose', { model: 'haiku', effort: 'low' }), 'ask', COULD_NOT_CHECK],
+      ['an empty agent id cannot be checked', { agent_id: '' }, launch('general-purpose', { model: 'haiku', effort: 'low' }), 'ask', COULD_NOT_CHECK],
+      ['a 129-character agent id cannot be checked', { agent_id: 'a'.repeat(129) }, launch('general-purpose', { model: 'haiku', effort: 'low' }), 'ask', COULD_NOT_CHECK],
+      ['a number agent id cannot be checked', { agent_id: 4 }, launch('general-purpose', { model: 'haiku', effort: 'low' }), 'ask', COULD_NOT_CHECK],
+      ['no transcript path cannot be checked', { transcript_path: undefined }, launch('general-purpose', { model: 'haiku', effort: 'low' }), 'ask', COULD_NOT_CHECK],
+    ];
+    for (const [name, extra, tool_input, expected, expectedReason] of rows) {
+      const output = decide(extra, tool_input);
+      assert.equal(decisionOf(output), expected, name);
+      assert.equal(reason(output), expectedReason, name);
+      assert.notEqual(decisionOf(output), 'deny', `${name}: a subagent's launch outside a gate run is asked about, never refused`);
+    }
+    // The skill read is not required of a subagent: its transcript does not show it.
+    assert.deepEqual(decide({}, launch('general-purpose', { model: 'haiku', effort: 'low' })), {});
+    // The main session's own route is still read from the main transcript for the main session.
+    assert.equal(decisionOf(costDecision(scratch.input(launch('general-purpose', { model: 'sonnet' })), { environment, managedAgentsDirectory: scratch.managed })), 'pass');
+    // A subagent file whose last served route is unknown cannot be checked.
+    writeSubagent('sub-2', [{ type: 'user', message: { role: 'user', content: 'hi' } }]);
+    assert.equal(reason(decide({ agent_id: 'sub-2' }, launch('general-purpose', { model: 'haiku', effort: 'low' }))), COULD_NOT_CHECK, 'no served route in the subagent file');
+    // The newest assistant entry in the subagent file decides, whichever model the main session or older lines served.
+    writeSubagent('sub-3', [sidechainEntry('claude-haiku-5-5', 'xhigh'), sidechainEntry('claude-sonnet-5-5', 'medium')]);
+    assert.deepEqual(decide({ agent_id: 'sub-3' }, launch('general-purpose', { model: 'haiku' })), {}, 'Haiku is cheaper than the newest entry, Sonnet');
+    assert.equal(decisionOf(decide({ agent_id: 'sub-3' }, launch('general-purpose', { model: 'sonnet' }))), 'ask');
+    // G2 of PR 1709, L3: a subagent whose transcript records no effort may be on max, and a launch that
+    // sets no effort may serve that effort on a cheaper model, so it cannot be checked and asks. A launch
+    // that names its effort is still decided by the model and that effort.
+    writeSubagent('sub-4', [sidechainEntry('claude-opus-5-5', undefined)]);
+    assert.equal(reason(decide({ agent_id: 'sub-4' }, launch('general-purpose', { model: 'haiku' }))), COULD_NOT_CHECK, 'unknown subagent effort, launch sets no effort');
+    assert.deepEqual(decide({ agent_id: 'sub-4' }, launch('general-purpose', { model: 'haiku', effort: 'low' })), {}, 'unknown subagent effort, launch names its effort');
+    assert.equal(reason(decide({ agent_id: 'sub-4' }, launch('general-purpose', { model: 'haiku', effort: 'max' }))), route.MAX_REASON('general-purpose'));
+  } finally { scratch.remove(); }
+});
+
 test('the transcript tail reader: last served route, skill since compaction, partial first line', () => {
   const scratch = new Scratch();
   try {
@@ -240,6 +349,11 @@ test('the transcript tail reader: last served route, skill since compaction, par
     const read = tail.readTail(scratch.transcript, 1 << 20);
     assert.equal(read.complete, true);
     assert.deepEqual(tail.servedRoute(read.entries), { model: 'claude-opus-5-5', effort: 'high' });
+    // A sidechain entry counts only when asked for: the main session's route never reads a subagent's line.
+    const sidechainLast = [said('claude-sonnet-5-5', 'low'), { ...said('claude-haiku-5-5', 'xhigh'), isSidechain: true }];
+    assert.deepEqual(tail.servedRoute(sidechainLast), { model: 'claude-sonnet-5-5', effort: 'low' });
+    assert.deepEqual(tail.servedRoute(sidechainLast, { sidechain: false }), { model: 'claude-sonnet-5-5', effort: 'low' });
+    assert.deepEqual(tail.servedRoute(sidechainLast, { sidechain: true }), { model: 'claude-haiku-5-5', effort: 'xhigh' });
     assert.equal(tail.skillLoadedSinceCompaction(read, 'agent-cost-control'), true);
     assert.equal(tail.skillLoadedSinceCompaction(read, 'cost-control'), false, 'a name is matched whole');
     // A slice that starts mid-file drops its partial first line, and a skill read past the slice counts as not read.

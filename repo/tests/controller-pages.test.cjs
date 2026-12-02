@@ -216,7 +216,7 @@ test('the controller core, every page and the gate rules name no harness; the ho
     'a Projects controller also passes `toolkit-controller-check.cjs` the Projects inputs it names',
     "the controller's harness means a Projects thread or Remote Control session, or a same-tool Claude Code or Codex session",
     'Before every Codex gate launch the Codex hold (section 4) runs',
-    'Claude Code sets `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1`; Codex sets `agents.max_depth = 1`, accepted by Codex 0.164',
+    'Claude Code keeps its own nesting limit (Toolkit no longer sets `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH`) and gate helpers never launch; Codex sets `agents.max_depth = 1`, accepted by Codex 0.164',
     'Codex `multi_agent_v2` has no depth setting, so policy plus the hook hold it',
     "in Claude Projects the train's merge ask goes up in the train thread (the Projects skill's `reference/cloud-hook-parity.md`)",
     'a Projects controller keeps its promises as a plain list in project memory instead (Projects skill), read by its hourly nudge',
@@ -227,7 +227,8 @@ test('the controller core, every page and the gate rules name no harness; the ho
   assert.ok(read('repo/CONTROLLER.md').includes('owner custom instructions and a harness controller skill (host contract) > CONTROLLER.md > AGENTS.md'));
   const roles = read('repo/controller/roles-and-routes.md');
   assert.ok(roles.includes("fresh in the controller's harness, by that host's launch route and hold ([host contract](../docs/HOST-CONTRACT.md))"));
-  assert.ok(roles.includes("spawn depth stays 1 (each host's setting: host contract)"));
+  assert.ok(roles.includes('in gates helpers never launch; elsewhere a subagent may start a cheaper one (cost rule)'));
+  assert.doesNotMatch(roles, /spawn depth stays 1/);
   // A builder's parked reviewer is raised to its pinned effort right after its first reply: the roles page points
   // to the host contract, which says how the Claude desktop app does it (start_session caps effort at the starter's).
   assert.ok(roles.includes('G1 starts its G2 parked (host contract); the pair is one lane.'));

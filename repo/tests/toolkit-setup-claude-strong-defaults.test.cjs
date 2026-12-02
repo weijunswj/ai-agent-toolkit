@@ -86,7 +86,7 @@ const stateOf = (id) => new ClaudeUserSettings().inspect().find((entry) => entry
 test('a fresh Claude Code shows one question, and yes writes and records every Toolkit default', async (t) => {
   const home = claudeHome(t);
   const run = await answer(['yes']);
-  assert.match(run.written, /1 question: Apply Toolkit's defaults to the 4 Claude Code settings that have no value yet\? Your own values and offs stay\./);
+  assert.match(run.written, /1 question: Apply Toolkit's defaults to the 3 Claude Code settings that have no value yet\? Your own values and offs stay\./);
   assert.doesNotMatch(run.written, /\d+ questions across/);
   assert.equal(run.prompts.length, 1, 'one prompt');
   assert.equal(run.result.answer_source, 'user-approved defaults');
@@ -95,9 +95,9 @@ test('a fresh Claude Code shows one question, and yes writes and records every T
   assert.equal(settings.attribution, false);
   assert.equal(settings.crossSessionInbound, 'accept');
   assert.equal(agentsMd(settings), 'claude-md-and-agents-md');
-  assert.equal(settings.env?.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH, '1');
+  assert.equal(settings.env?.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH, undefined, 'Toolkit no longer sets the depth value');
   for (const id of ['attribution', 'cross-session-inbound', 'agents-md']) assert.equal(stateOf(id), STATES.TOOLKIT, `${id} is recorded as Toolkit's value`);
-  assert.equal(new ClaudeSubagentDepthSetting().inspect().state, DEPTH_STATES.TOOLKIT);
+  assert.equal(new ClaudeSubagentDepthSetting().inspect().state, DEPTH_STATES.DEFAULT);
 });
 
 test('the AGENTS.md setting goes where the running Claude Code reads it, and nowhere on a version without it', (t) => {
@@ -306,14 +306,17 @@ test('an unreadable settings file with no usable agent profile says setup still 
   }
 });
 
-test('a subagent limit setup could read says nothing about one it could not read, even with no usable agent profile', (t) => {
+test('a subagent limit the owner set is shown on row 2.1 and kept, but no longer makes the row an owner value, even with no usable agent profile', (t) => {
   const home = claudeHome(t);
   fs.mkdirSync(path.join(home.root, '.claude'), { recursive: true });
   fs.writeFileSync(path.join(home.root, '.claude', 'settings.json'), JSON.stringify({ env: { CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: '3' } }));
   const args = core.parseArgs(['--execute', '--profile', 'auto-main', '--host', 'claude-code']);
   const row = core.setupQuestionSpecs(args, currentState({ profile: { supported: false, topology: 'root-only' } })).find((spec) => spec.presentation.question_ref === '2.1');
-  assert.equal(row.default_state, 'owner-value');
-  assert.equal(row.recommendation_reason, 'This is your own value, so setup keeps it.');
+  // Root-only needs no depth value any more, so the owner's own limit sits beside the default instead of replacing it.
+  assert.equal(row.default_state, 'toolkit-default');
+  assert.equal(row.current_short, 'Gates: cheaper helpers only; elsewhere every launch cost-checked (your Claude Code limit: 3)');
+  assert.equal(core.applyClaudeSubagentDepth({}, new ClaudeSubagentDepthSetting()).status, 'owner-value-kept');
+  assert.equal(JSON.parse(fs.readFileSync(path.join(home.root, '.claude', 'settings.json'), 'utf8')).env.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH, '3');
 });
 
 test('with a default left to apply, the one question still names the settings it could not read', async (t) => {
@@ -406,7 +409,7 @@ test('in the owner\'s own terminal the one question prints plainly and the promp
   const run = await answer(['A']);
   const lines = run.written.split('\n').filter((line) => /Question: Apply|A\. Yes|B\. No/.test(line));
   assert.deepEqual(lines, [
-    "1. Question: Apply Toolkit's defaults to the 4 Claude Code settings that have no value yet?",
+    "1. Question: Apply Toolkit's defaults to the 3 Claude Code settings that have no value yet?",
     '   A. Yes (recommended): setup applies the Setup applies column; your own values and offs stay.',
     '   B. No: nothing is written.',
   ]);

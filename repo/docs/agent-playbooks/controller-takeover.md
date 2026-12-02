@@ -26,7 +26,7 @@ The controller does all the thinking: plans, judges, verifies and decides what t
 2. An executor it starts.
 3. An owner relay.
 
-Try route 3 only when routes 1 and 2 cannot reach the ability. Executors (a subagent, helper session, thread, Remote Control, CLI run or gatekeeper, as available) get a minimal self-contained brief. Spawn depth stays one; helpers never launch agents; a gatekeeper is the authorised launcher, not a helper. A hook refusal is a hold, never a reason to change routes.
+Try route 3 only when routes 1 and 2 cannot reach the ability. Executors (a subagent, helper session, thread, Remote Control, CLI run or gatekeeper, as available) get a minimal self-contained brief. Gate helpers never launch agents; a gatekeeper is the authorised launcher, not a helper. A hook refusal is a hold, never a reason to change routes.
 
 Never infer a capability from a surface name. Recognise the harness from host evidence (role line, tool inventory and probe results), never from the model's own claim. Each probe starts with a harmless read; a write capability remains provisional until an authorised write and its independent read-back succeed.
 

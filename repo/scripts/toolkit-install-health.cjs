@@ -234,31 +234,22 @@ class ToolkitInstallHealthCheck {
     return this.#check('global-rules', label, STATUS.PASSED, notes);
   }
 
-  // The Toolkit-owned depth setting must match the selected topology.
-  #depthSetting(topology) {
+  // Toolkit no longer sets Claude Code's subagent depth (#1466): setup removes the one-layer value Toolkit
+  // recorded writing, and keeps a value the owner set. The check reports a leftover Toolkit value.
+  #depthSetting() {
     const label = 'Claude Code depth setting';
     const depth = this.#depth.inspect();
     if (depth.state === DEPTH.UNREADABLE) {
       return this.#check('depth', label, STATUS.ACTION, depth.detail, 'Fix the Claude Code user settings file, then run `setup toolkit` again.');
     }
-    if (topology === 'root-only') {
-      if (depth.state === DEPTH.TOOLKIT || (depth.state === DEPTH.OWNER && depth.value === '1')) {
-        return this.#check('depth', label, STATUS.PASSED, `${DEPTH_SETTING}=1 is set in your Claude Code user settings.`);
-      }
-      if (depth.state === DEPTH.OWNER) {
-        return this.#check('depth', label, STATUS.ACTION,
-          `Your Claude Code user settings set ${DEPTH_SETTING}=${depth.value}, which allows more nesting than root-only. Toolkit does not change a value you set.`,
-          `Change ${DEPTH_SETTING} to 1 in your Claude Code user settings, or remove it and run \`setup toolkit\`.`);
-      }
-      return this.#check('depth', label, STATUS.ACTION, `Root-only is selected, but ${DEPTH_SETTING} is not set in your Claude Code user settings.`,
-        'Run `setup toolkit` and choose root-only to set it.');
+    if (depth.state === DEPTH.TOOLKIT) {
+      return this.#check('depth', label, STATUS.ACTION, `Toolkit's old ${DEPTH_SETTING}=${depth.value} is still in your Claude Code user settings; Toolkit no longer sets it.`,
+        'Run `setup toolkit` to remove it; a value you set yourself is kept.');
     }
-    if (topology === 'broader-native' && depth.state === DEPTH.TOOLKIT) {
-      return this.#check('depth', label, STATUS.ACTION, `Broader native behaviour is selected, but Toolkit's ${DEPTH_SETTING}=1 is still in your Claude Code user settings.`,
-        'Run `setup toolkit` and choose broader native behaviour again.');
-    }
-    return this.#check('depth', label, STATUS.PASSED, 'matches the selected topology.');
+    if (depth.state === DEPTH.OWNER) return this.#check('depth', label, STATUS.PASSED, `your own ${DEPTH_SETTING}=${depth.value} is kept; Toolkit does not change it.`);
+    return this.#check('depth', label, STATUS.PASSED, "not set by Toolkit; Claude Code's own subagent limit applies.");
   }
+
 
   // Shown only once toolkit env is in use (or an entry still uses the old ~/.codex/.env helper).
   #envCheck() {
@@ -279,7 +270,7 @@ class ToolkitInstallHealthCheck {
     checks.push(this.#updateRecord());
     checks.push(this.#helperPresets(refreshHelpers, projectDirectories));
     checks.push(this.#globalRulesCheck());
-    if (topology === 'root-only' || topology === 'broader-native') checks.push(this.#depthSetting(topology));
+    if (topology === 'root-only' || topology === 'broader-native') checks.push(this.#depthSetting());
     const env = this.#env ? this.#envCheck() : null;
     if (env) checks.push(env);
     const projectsSkill = this.#projectsSkillCheck();
