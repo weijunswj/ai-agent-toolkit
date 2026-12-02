@@ -1,8 +1,8 @@
 'use strict';
 
-// Codex lane of the native helper adapter: hook-name vocabulary, the Codex hook matcher,
-// the Codex dialect and the `hooks/list` registration check. The shared core
-// (toolkit-v3-native-helper-adapter.cjs) composes it and keeps the public exports.
+// Codex hook vocabulary: the spawn names Codex reports, the registered hook matcher and the
+// `hooks/list` registration check. The launcher-bound helper route binding this lane once served is
+// retired with the stack's helper routes (#1466); the Codex hook refuses every helper in a gate run.
 const compiler = require('./toolkit-gate-contract-compiler.cjs');
 
 function fail(code) { throw Object.assign(new Error(code), { code }); }
@@ -42,34 +42,8 @@ class CodexHookMatcher {
   }
 }
 
-// The dialect extends the core's HostDialect, which the core passes in, so this file never
-// requires the core back.
-function defineCodexDialect({ HostDialect, HELPER_PROMPT }) {
-  return class CodexDialect extends HostDialect {
-    constructor() {
-      super({ host: 'codex', provider: 'openai',
-        overrideFields: [['provider', 'provider'], ['model_provider', 'provider'], ['model', 'model'], ['reasoning_effort', 'reasoning'], ['effort', 'reasoning']] });
-    }
-    nativeDefinition(name, route) {
-      return { agent_type: name, agent_config: { model: route.model, model_provider: route.provider,
-        model_reasoning_effort: route.reasoning, developer_instructions: HELPER_PROMPT } };
-    }
-    static isSpawnRequest(toolName) { return typeof toolName === 'string' && CODEX_SPAWN_TOOL.test(toolName); }
-    handles(toolName) { return CodexDialect.isSpawnRequest(toolName); }
-    entryFor(toolName) { return toolName === 'Agent' ? 'codex_agent_alias' : 'codex_spawn_agent'; }
-    // The guard entry name for a native hook name: namespaced spawns map to spawn_agent.
-    canonicalName(toolName) { return toolName === 'Agent' ? 'Agent' : 'spawn_agent'; }
-    // A fresh child only. V1 (`multi_agent`) forks with fork_context:true; V2 (`multi_agent_v2`) forks the
-    // full history unless fork_turns is exactly "none" (omitted, "all" or a count fork).
-    forksSession(toolName, args) {
-      if (args.fork_context === true) return true;
-      const v2 = (toolName !== 'spawn_agent' && toolName !== 'Agent') || Object.hasOwn(args, 'task_name') || Object.hasOwn(args, 'fork_turns');
-      return v2 && (typeof args.fork_turns !== 'string' || args.fork_turns.trim().toLowerCase() !== 'none');
-    }
-    // Codex hook input names the caller model, so the pinned binding also fixes it.
-    callerBinding(envelope) { return { caller_model: envelope.caller_model }; }
-  };
-}
+// A Codex spawn request under any name Codex reports for it.
+function isCodexSpawnRequest(toolName) { return typeof toolName === 'string' && CODEX_SPAWN_TOOL.test(toolName); }
 
 // Checks a Codex `hooks/list` response. This is an acceptance check run on that output (manually or by a
 // qualification harness); no production launcher calls it. `tool_namespace` is the configured
@@ -92,4 +66,4 @@ function verifyCodexHelperRegistration(response, { cwd, command, tool_namespace 
   return Object.freeze({ state: 'REGISTRATION_VERIFIED', qualification: 'UNQUALIFIED_UNTIL_NATIVE_MATRIX', cwd });
 }
 
-module.exports = Object.freeze({ CODEX_SPAWN_MATCHER, CODEX_HELPER_HOOK_MATCHER, CodexHookMatcher, defineCodexDialect, verifyCodexHelperRegistration });
+module.exports = Object.freeze({ CODEX_SPAWN_MATCHER, CODEX_HELPER_HOOK_MATCHER, CodexHookMatcher, isCodexSpawnRequest, verifyCodexHelperRegistration });

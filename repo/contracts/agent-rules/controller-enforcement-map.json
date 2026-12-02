@@ -514,8 +514,8 @@
     },
     {
       "file": "repo/controller/roles-and-routes.md",
-      "rule": "Resolve DISCOVERY, DISCOVERY_HELPER, BUILDER",
-      "rule_sha": "a6ac00c723e0",
+      "rule": "Resolve DISCOVERY, BUILDER, required reviewers",
+      "rule_sha": "d75ce72ab5f8",
       "covers": "Stack selection resolves each role and the reviewer set only from the pinned registry, with no default or fallback.",
       "enforced_by": [
         {
@@ -569,13 +569,13 @@
     {
       "file": "repo/controller/roles-and-routes.md",
       "rule": "Subagents are helpers, never gates",
-      "rule_sha": "a343ddaca0c8",
-      "covers": "The helper guard checks a helper launch against its pinned route and refuses one that would launch another agent, when a host hook calls it; the depth setting keeps spawn depth at one. Reading run logs is instruction-only.",
+      "rule_sha": "debf81a36b40",
+      "covers": "The Claude agent hook refuses, in a gate run, a helper launch not strictly cheaper than its lead and any launch by a helper; the depth setting keeps spawn depth at one. Reading run logs is instruction-only.",
       "enforced_by": [
         {
           "kind": "hook",
-          "path": "repo/scripts/toolkit-v3-helper-guard.cjs",
-          "test": "repo/tests/toolkit-v3-helper-guard.test.cjs"
+          "path": "repo/scripts/toolkit-claude-helper-policy.cjs",
+          "test": "repo/tests/toolkit-claude-helper-policy.test.cjs"
         },
         {
           "kind": "script",
