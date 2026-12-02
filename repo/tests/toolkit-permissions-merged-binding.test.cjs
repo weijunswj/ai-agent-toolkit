@@ -154,3 +154,17 @@ test('a working-tree programme file this computer never saw merged adds no repos
   assert.deepEqual([read.found.missing, read.found.stale], [0, 0]);
   assert.doesNotMatch(read.found.update, /--repo-root/);
 });
+
+test('step 6 names each place that still has lines, and only those', () => {
+  const journey = require('../scripts/toolkit-governance-journey.cjs');
+  const said = facts => journey.permissionsLines({ checked: true, app: 'Claude Code', update: 'the command', ...facts }).lines[1];
+  const rows = [
+    [{ missing: 6, stale: 1, repo: { missing: 4, stale: 0 } }, "Lets agents run Toolkit's own commands without asking each time: 3 lines for Claude Code on this computer and 4 lines in this repository; your own lines stay."],
+    [{ missing: 2, stale: 0, repo: { missing: 0, stale: 0 } }, "Lets agents run Toolkit's own commands without asking each time: 2 lines for Claude Code on this computer; your own lines stay."],
+    [{ missing: 1, stale: 0, repo: { missing: 1, stale: 0 } }, "Lets agents run Toolkit's own commands without asking each time: 1 line for Claude Code in this repository; your own lines stay."],
+    [{ missing: 2, stale: 0, repo: null }, "Lets agents run Toolkit's own commands on this computer without asking each time: 2 lines for Claude Code; your own lines stay."],
+    [{ missing: 0, stale: 0, repo: { missing: 0, stale: 0 } }, 'Done: already up to date for Claude Code on this computer and in this repository.'],
+    [{ missing: 0, stale: 0, repo: null }, 'Done: already up to date for Claude Code on this computer.'],
+  ];
+  for (const [facts, line] of rows) assert.equal(said(facts), line, JSON.stringify(facts));
+});

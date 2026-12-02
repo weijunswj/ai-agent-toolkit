@@ -249,7 +249,7 @@ class PermissionBlocks {
     // A read that fails is off, as an unread merged file is everywhere else.
     let binding = null;
     try { binding = this.#mergedBinding(root); } catch { binding = null; }
-    if (!binding) return { ok: false, reason: 'this repository\'s default branch has no Toolkit programme file with governance enabled.' };
+    if (!binding) return { ok: false, reason: 'this repository\'s default branch has no Toolkit programme file with governance enabled, as this computer last read it.' };
     return { ok: true, root, binding };
   }
 

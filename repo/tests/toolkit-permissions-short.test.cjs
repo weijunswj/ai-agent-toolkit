@@ -121,13 +121,13 @@ test('5: outside a governed repository the stop line shows, the computer part st
   const run = print(pc);
   assert.equal(run.code, 1);
   assert.match(run.lines[0], /^Toolkit permission lines for Claude Code: computer settings \(`.+settings\.json`\) \d+ missing\.$/);
-  assert.ok(run.lines.includes("Stopped: no repo block: this repository's default branch has no Toolkit programme file with governance enabled. Next: run toolkit permissions inside a repository with Toolkit governance on."));
+  assert.ok(run.lines.includes("Stopped: no repo block: this repository's default branch has no Toolkit programme file with governance enabled, as this computer last read it. Next: run toolkit permissions inside a repository with Toolkit governance on."));
   assert.ok(run.text.includes(fenced(`node "${TK}/repo/scripts/toolkit-permissions.cjs" --apply`)));
   assert.equal(run.lines.at(-1), OFFER);
   // Only the repo block asked for, and it stopped: no empty state line, no command.
   const repoOnly = print(pc, ['--scope', 'repo']);
   assert.equal(repoOnly.code, 1);
-  assert.deepEqual(repoOnly.lines, ["Stopped: no repo block: this repository's default branch has no Toolkit programme file with governance enabled. Next: run toolkit permissions inside a repository with Toolkit governance on.", '', OFFER]);
+  assert.deepEqual(repoOnly.lines, ["Stopped: no repo block: this repository's default branch has no Toolkit programme file with governance enabled, as this computer last read it. Next: run toolkit permissions inside a repository with Toolkit governance on.", '', OFFER]);
 });
 
 test('6: a settings file that is not JSON is named, never counted, gets no command and exits 1', t => {
