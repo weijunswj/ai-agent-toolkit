@@ -45,7 +45,7 @@ const EVENTS = Object.freeze(['PreToolUse', 'PostToolUse', 'UserPromptSubmit', '
 // host-session variable the app sets.
 const DESKTOP_SELF = 'local_00000000-0000-4000-8000-000000000001';
 const STATUSES = Object.freeze(['pass', 'known-bad']);
-const FAULTS = Object.freeze(['deleted-plugin-root', 'remove-file', 'throw-module', 'stall-module', 'bad-json', 'empty-input', 'next-release']);
+const FAULTS = Object.freeze(['deleted-plugin-root', 'remove-file', 'throw-module', 'empty-module', 'stall-module', 'bad-json', 'empty-input', 'next-release']);
 // The line a next-release copy adds to its governed rules, so a row can see which copy's rules it got.
 const NEXT_RELEASE_LINE = 'Hook pack next release: this line exists only in the moved copy.';
 const GOVERNANCE = Object.freeze(['enabled', 'disabled', 'undecided', 'none']);
@@ -127,7 +127,7 @@ function rowErrors(row) {
   } else if (row.known_bad_on !== undefined || row.lane !== undefined || row.added !== undefined || row.issue !== undefined) errors.push('only a known-bad row has known_bad_on, lane, added or issue');
   if (row.fault !== undefined) {
     if (!FAULTS.includes(row.fault?.type)) errors.push(`fault.type must be one of ${FAULTS.join(', ')}`);
-    else if (['remove-file', 'throw-module', 'stall-module'].includes(row.fault.type) && (typeof row.fault.file !== 'string' || !/^repo\/scripts\/[A-Za-z0-9._-]+$/.test(row.fault.file))) errors.push('this fault names a file under repo/scripts');
+    else if (['remove-file', 'throw-module', 'empty-module', 'stall-module'].includes(row.fault.type) && (typeof row.fault.file !== 'string' || !/^repo\/scripts\/[A-Za-z0-9._-]+$/.test(row.fault.file))) errors.push('this fault names a file under repo/scripts');
   }
   errors.push(...fixtureErrors(row.fixture));
   if (row.steps !== undefined) {
@@ -411,7 +411,7 @@ class PluginRoots {
     if (!fault) return this.#base;
     if (fault.type === 'deleted-plugin-root') return path.join(this.#dir, 'deleted-version');
     if (fault.type === 'next-release') return this.#nextRelease();
-    if (!['remove-file', 'throw-module', 'stall-module'].includes(fault.type)) return this.#base;
+    if (!['remove-file', 'throw-module', 'empty-module', 'stall-module'].includes(fault.type)) return this.#base;
     const key = `${fault.type}:${fault.file}`;
     if (this.#faulted.has(key)) return this.#faulted.get(key);
     const copy = path.join(this.#dir, `fault-${this.#faulted.size + 1}`);
@@ -419,6 +419,8 @@ class PluginRoots {
     const file = path.join(copy, ...fault.file.split('/'));
     if (fault.type === 'remove-file') fs.rmSync(file, { force: true });
     else if (fault.type === 'throw-module') fs.writeFileSync(file, "'use strict';\nthrow new Error('hook pack fault: this module throws when loaded');\n");
+    // A 0-byte file, as a module can look while an update rewrites it: it loads with no exports.
+    else if (fault.type === 'empty-module') fs.writeFileSync(file, '');
     else fs.writeFileSync(file, "'use strict';\nfor (;;) { /* hook pack fault: this module never finishes loading */ }\n");
     this.#faulted.set(key, copy);
     return copy;

@@ -34,15 +34,19 @@ function readInput() {
 // naming a gate, with any `Route:` line, or inside a Projects spawn relay the note's Gate line alone.
 // Desktop gate sessions a controller starts with start_session carry no launcher marker, only this
 // brief (owner pick 1A on #1466). A brief that cannot be read declares nothing, so an unreadable
-// transcript never turns a session into a gate run or out of one. A brief reader that cannot load is
-// a hook failure, not "no gate": it throws, and the failure path decides.
+// transcript never turns a session into a gate run or out of one. A brief reader that cannot load, or
+// loads with no exports (a 0-byte file mid-update), is a hook failure, not "no gate": only a file
+// read error (one with an error code) reads as no brief; anything else throws, and the failure path decides.
 function briefGate(input) {
   const file = typeof input?.transcript_path === 'string' ? input.transcript_path : '';
   if (!file) return null;
   const route = require('./toolkit-gate-route.cjs');
   try {
     return route.declaredGate(route.parseBrief(route.readTranscript(file, { brief: true, served: false }).brief));
-  } catch { return null; }
+  } catch (error) {
+    if (typeof error?.code === 'string') return null;
+    throw error;
+  }
 }
 
 // The failure path's gate: the brief's, or, when the brief reader itself cannot load, UNKNOWN in a
