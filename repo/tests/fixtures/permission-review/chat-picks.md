@@ -9,5 +9,5 @@
 Run this in your own PowerShell. It shows the same changes and waits for your Enter:
 
 ```powershell
-node "/opt/toolkit/repo/scripts/toolkit-permissions.cjs" --apply --host claude --repo-root "/work/automation" --drop R2,D1-D8 --preview 7897d53f
+node "/opt/toolkit/repo/scripts/toolkit-permissions.cjs" --apply --host claude --repo-root "/work/automation" --drop R2,D1-D8 --preview 7897d53f0000
 ```
