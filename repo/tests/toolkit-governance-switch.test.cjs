@@ -118,7 +118,7 @@ test('toolkit governance shows the summary where governance is on, and keeps the
     // Permissions, and this older programme file (no min_toolkit): refresh governance offers its update.
     // The copies cleanup is a step too: the owner's word is still waited for (it is a Disabled row).
     assert.match(result.out, /^\*\*Governance: on, not ready: 3 steps left\.\*\*$/m);
-    assert.match(result.out, /^\*\*Programme file:\*\* It is behind this Toolkit: one pull request sets min_toolkit to \d+\.\d+\.\d+, so governance waits while a setup part is missing\./m, command);
+    assert.match(result.out, /^- \*\*Programme file:\*\* It is behind this Toolkit: one pull request sets min_toolkit to \d+\.\d+\.\d+, so governance waits while a setup part is missing\./m, command);
     assert.match(result.out, /^1\. \*\*Question: Bring the programme file up to date\?\*\*$/m, command);
     assert.match(result.out, /^\| Part \| What it does \| Status \| Where \|$/m);
     assert.equal(row(result.out, 'GitHub governance'), '| GitHub governance | Records, decisions and evidence for this repository, the same on every computer | Enabled | .github/toolkit-programme.json |');
@@ -143,7 +143,7 @@ test('once the merged switch is read back, refresh and status remove the old per
   ctx.merge(bindingText({ task_prs: { auto_merge: 'after-gates' } }), 25 * 60 * 60 * 1000);
   const stale = await run(ctx, ['refresh']);
   assert.equal(stale.code, 1);
-  assert.match(stale.out, /^Toolkit governance could not be shown because GitHub could not be read just now.*Type toolkit governance again in a moment\.$/m);
+  assert.match(stale.out, /^Toolkit governance could not be shown because GitHub could not be read just now.*Nothing changed; type toolkit governance again in a moment\.$/m);
   assert.equal(present().length, 2, 'a stale read is not a read-back');
   ctx.merge(bindingText({ task_prs: { auto_merge: 'after-gates' } }));
   const result = await run(ctx, ['refresh']);
@@ -240,7 +240,7 @@ test('the permissions step gives the owner one command to run themselves when li
   startOwnerSession(ctx);
   const update = await run(ctx, ['setup'], { missing: 3 });
   assert.equal(update.code, 0, update.err);
-  assert.match(update.out, /^\*\*Toolkit permissions \(Claude Code, this computer\):\*\* Lets agents run Toolkit's own commands without asking each time\. Adds 3 Toolkit lines\. Run it in PowerShell; it shows the changes and waits for Enter\.$/m);
+  assert.match(update.out, /^- \*\*Toolkit permissions \(Claude Code, this computer\):\*\* Lets agents run Toolkit's own commands without asking each time: it adds 3 Toolkit lines\. Run it in PowerShell; it shows the changes and waits for Enter\.$/m);
   assert.ok(update.out.includes('\n```powershell\nnode fixture-apply.cjs --apply\n```\n'), 'the command sits in Toolkit\'s own PowerShell block, so the app keeps its quotes straight and gives it a Run button');
   assert.match(update.out, /Never run a command above yourself\./);
   assert.equal(update.out.match(/^Agents: /gm).length, 1, 'one Agents line, the last');
@@ -397,7 +397,7 @@ test('turning governance back on from off says the two commands come after the m
   assert.match(kept.out, /^Kept off\. Nothing changed\.$/m);
   const on = await run(ctx, ['setup'], { interactive: true, answers: ['1A', '3A'], proposalTransport });
   assert.equal(on.code, 0, on.err + on.out);
-  assert.match(on.out, /^https:\/\/github\.com\/toolkit-test-fixture\/switch\/pull\/6 turns governance on for toolkit-test-fixture\/switch: /m);
+  assert.match(on.out, /^- \*\*Pull request:\*\* https:\/\/github\.com\/toolkit-test-fixture\/switch\/pull\/6 turns governance on for toolkit-test-fixture\/switch: /m);
   assert.match(on.out, /^Running: waiting for its checks, then Toolkit's merge card asks you\.$/m);
 });
 
