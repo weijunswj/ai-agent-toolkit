@@ -850,7 +850,7 @@ class ToolkitGovernanceCli {
       const lock = finishing.claim(this.#registryOptions, id);
       if (!lock) {
         const head = journey.heading(journey.STEP.protection);
-        this.#running = { key: 'protection-lock', head, late: `another governance setup run was still working here after ${journey.SWEEP_WAIT_MINUTES} minutes`, fix: 'say toolkit governance once it ends' };
+        this.#running = { step: 5, head, late: `another governance setup run was still working here after ${journey.SWEEP_WAIT_MINUTES} minutes`, fix: 'say toolkit governance once it ends' };
         this.#print(false, {}, [head, journey.runningLine('another governance setup run is working here'), '', governanceBank.agentsWait()]);
         return 0;
       }
@@ -869,7 +869,7 @@ class ToolkitGovernanceCli {
       } finally { lock.release(); }
       this.#print(false, {}, [...step.lines, '']);
       if (step.running) {
-        this.#running = { key: 'protection', head: journey.heading(journey.STEP.protection), late: `the setup pull request's merge was still not read back here after ${journey.SWEEP_WAIT_MINUTES} minutes`, fix: 'say toolkit governance again in a moment' };
+        this.#running = { step: 5, head: journey.heading(journey.STEP.protection), late: `the setup pull request's merge was still not read back here after ${journey.SWEEP_WAIT_MINUTES} minutes`, fix: 'say toolkit governance again in a moment' };
         this.#print(false, {}, [governanceBank.agentsWait()]);
         return 0;
       }
@@ -897,15 +897,17 @@ class ToolkitGovernanceCli {
   }
 
   // setup --wait (INT-TK421-1482): the one bounded background wait an agent starts when a step reads
-  // Running. It runs setup again once a minute, showing nothing meanwhile, until the step no longer
-  // reads Running, then prints that run's output (the next step, its question, or the summary). A step
-  // still running after SWEEP_WAIT_MINUTES ends the wait with its stop line instead, so no agent ever
-  // starts a second wait for it (the failure it prevents: the owner had to type toolkit governance again
-  // to see a step that finished on its own). Each step that reads Running gets its own limit.
+  // Running. It runs setup again once a minute, showing nothing meanwhile, while a pass shows only that
+  // same step still Running. The first pass that shows anything else (the step done, a later step, a
+  // question, the summary, or a later step now Running) is printed as it stands and ends the wait, so
+  // every step setup passed reaches the owner and a later Running step gets its own wait from that
+  // output's Agents line (the failure it prevents: a wait that ran on through step 5 into step 7 threw
+  // away step 5's done line and step 6). One limit, SWEEP_WAIT_MINUTES from the start: a step still
+  // running then ends the wait with its stop line, never a second wait for it.
   async #waitForStep() {
     const out = this.#stdout;
-    let key = null;
-    let deadline = 0;
+    const deadline = this.#waitClock.now() + journey.SWEEP_WAIT_MINUTES * 60000;
+    let step = null;
     for (;;) {
       let buffer = '';
       this.#running = null;
@@ -914,9 +916,11 @@ class ToolkitGovernanceCli {
       try { code = await this.#bank(false, null, null); } finally { this.#stdout = out; }
       const running = this.#running;
       this.#running = null;
-      if (!running) { out.write(buffer); return code; }
+      const shown = [...buffer.matchAll(/^\*\*Step (\d) of \d+: /gm)].map(match => Number(match[1]));
+      const same = running && shown.every(number => number === running.step) && (step === null || running.step === step);
+      if (!same) { out.write(buffer); return code; }
+      step = running.step;
       const now = this.#waitClock.now();
-      if (running.key !== key) { key = running.key; deadline = now + journey.SWEEP_WAIT_MINUTES * 60000; }
       if (now >= deadline) {
         out.write(`${[running.head, journey.stoppedLine(running.late, running.fix), '', governanceBank.agentsAfterAnswer()].join('\n')}\n`);
         return 2;
@@ -961,7 +965,7 @@ class ToolkitGovernanceCli {
     if (!drawn()) {
       const running = (run = null) => {
         const where = run?.url ? ` (${run.url})` : '';
-        this.#running = { key: 'sweep', head, late: `the first sweep was still drawing parent issue #${parent} after ${journey.SWEEP_WAIT_MINUTES} minutes${where}`, fix: where ? 'open that run, then say toolkit governance once it ends' : 'say toolkit governance again' };
+        this.#running = { step: 7, head, late: `the first sweep was still drawing parent issue #${parent} after ${journey.SWEEP_WAIT_MINUTES} minutes${where}`, fix: where ? 'open that run, then say toolkit governance once it ends' : 'say toolkit governance again' };
         this.#print(false, {}, [head, ...journey.sweepLines(parent), '', governanceBank.agentsWait()]);
         return 0;
       };
