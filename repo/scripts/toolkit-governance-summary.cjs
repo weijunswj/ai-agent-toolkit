@@ -12,6 +12,7 @@
 
 const fenced = command => ['```powershell', command, '```'];
 const cell = text => String(text || '').replace(/\r?\n/g, ' ').replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
+const { ownerFormat } = require('./toolkit-owner-format.cjs');
 const listed = items => (items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}` : items[0] || '');
 
 // What each part does, the same in every repository.
@@ -19,7 +20,6 @@ const DOES = Object.freeze({
   governance: 'Records, decisions and evidence for this repository, the same on every computer',
   store: 'Keeps programme records, plans and reviews apart from the code',
   parent: 'Tracks every task as a sub-issue, drawn by the sweep',
-  controller: 'Keeps the parent issue and programme state',
   'controller-tasks': "Fixes Toolkit found in this repository's CI, for your controller",
   'task-auto-merge': 'Reviewed, green task pull requests land on their own, in merge trains',
   checks: 'Every pull request passes these before it lands',
@@ -165,16 +165,13 @@ function presenceRow(entries, files, { defaultBranch = null } = {}) {
 // finish's record (toolkit-governance-finish.cjs), else the background check's drift, else not
 // checked, saying why (`unread`).
 function finishRows(finish, drift, unread = 'GitHub was not read') {
-  const on = finish?.on || [], unavailable = finish?.unavailable || [], held = finish?.held || [];
-  const isRule = name => /protection|ruleset/.test(name);
-  const isSecurity = name => /security/.test(name);
-  const rulesOn = on.filter(isRule), rulesOff = unavailable.filter(isRule), rulesHeld = held.filter(isRule);
-  const securityOn = on.filter(isSecurity), securityHeld = held.filter(isSecurity);
+  // The same split step 5 says (toolkit-governance-journey.cjs protectionFacts), so the two never disagree.
+  const { rulesOn, rulesOff, rulesHeld, securityOn, securityHeld, free: allOff } = require('./toolkit-governance-journey.cjs').protectionFacts(finish);
   const rulesDrift = (drift || []).filter(id => /^(?:RULESET|PROTECTION)_/.test(id));
   const securityDrift = (drift || []).filter(id => /^SECURITY_/.test(id));
   let protection, security, free = false;
   if (finish && (rulesOn.length || rulesOff.length || rulesHeld.length)) {
-    free = rulesOff.length > 0 && !rulesOn.length && !rulesHeld.length;
+    free = allOff;
     protection = free ? 'Not available on GitHub Free (private)'
       : [rulesOn.length ? `On: ${listed(rulesOn)}` : '', rulesOff.length ? `Not available on GitHub Free: ${listed(rulesOff)}` : '', rulesHeld.length ? `Waiting for you: ${listed(rulesHeld)}` : ''].filter(Boolean).join('. ');
   } else protection = rulesDrift.length ? `Drift found (${rulesDrift.length}); refresh governance offers the fix once it can read GitHub` : `Not checked here yet: ${unread}`;
@@ -430,7 +427,8 @@ const tableLines = rows => ['| Part | What it does | Status | Where |', '|---|--
 // The table setup shows once at its end, after step 7 drew the parent: every part, then how to change one.
 function renderFinalTable(facts) {
   const { rows } = summaryRows(facts);
-  return [`**Governance is set up for ${facts.repository}.**`, '', ...tableLines(rows.map(([part, does, status, where]) => [part, does, status, String(where).endsWith(LISTED_BELOW) ? String(where).slice(0, -LISTED_BELOW.length) : where])), '',
+  return [`**Governance is set up for ${facts.repository}.**`, '', ...tableLines(rows.map(([part, does, status, where]) => [part, does, status, String(where).endsWith(LISTED_BELOW) ? String(where).slice(0, -LISTED_BELOW.length) : where])),
+    ...controllerLines(facts.controller), '',
     'To change something later, say: turn off governance, task auto-merge on or off, or change store.'];
 }
 
@@ -471,7 +469,6 @@ function summaryRows(facts) {
     rows.push(['Parent issue', DOES.parent, 'Disabled', `${listedParents}: no programme state yet`]);
     steps.push({ part: 'Parent issue', text: `${listedParents} has no programme state yet, so the sweep cannot draw it. Say toolkit governance to finish setup, which writes it.` });
   } else rows.push(['Parent issue', DOES.parent, parents.length ? 'Enabled' : 'Disabled', parents.length ? listedParents : 'None yet']);
-  rows.push(['Controller', DOES.controller, ...controllerCell(facts.controller)]);
   const task = facts.task || {};
   const auto = task.auto_merge === 'after-gates';
   rows.push(['Task auto-merge with merge train', DOES['task-auto-merge'], auto ? 'Enabled' : 'Disabled', `Programme file, task_prs${auto && task.merge_train !== 'on' ? '; merge trains off' : ''}`]);
@@ -481,13 +478,13 @@ function summaryRows(facts) {
   const update = facts.update;
   if (update?.open && update.refresh) {
     const checks = update.refresh.checks;
-    steps.push({ part: 'Programme file', text: `An update waits in ${update.open.url}, but Toolkit's refresh pull request ${update.refresh.url} adds the ${listed(checks)} ${checks.length === 1 ? 'check' : 'checks'}, which that update does not list. Merge the refresh pull request first, then tell your agent to close the update (it adds a closing comment) and say toolkit governance: one update then covers ${checks.length === 1 ? 'it' : 'them'} too. Merging the update now means a second one afterwards.` });
+    steps.push({ part: 'Programme file', text: `An update waits in ${update.open.url}, but Toolkit's refresh pull request ${update.refresh.url} adds the ${listed(checks)} ${checks.length === 1 ? 'check' : 'checks'}, which that update does not list. Merge the refresh pull request first, then tell your agent to close the update and say toolkit governance, so one update covers ${checks.length === 1 ? 'it' : 'them'} too.` });
   } else if (update?.open) steps.push({ part: 'Programme file', text: `An update waits in ${update.open.url}: merge it, then say toolkit governance.` });
   else if (update?.refresh) {
     const checks = update.refresh.checks;
     steps.push({ part: 'Programme file', text: `It is behind this Toolkit, and Toolkit's refresh pull request ${update.refresh.url} adds the ${listed(checks)} ${checks.length === 1 ? 'check' : 'checks'}. Once it has merged, say toolkit governance: one pull request then brings the programme file up to date, with ${checks.length === 1 ? 'that check' : 'those checks'} included.` });
   }
-  else if (update?.offer) steps.push({ part: 'Programme file', text: `It is behind this Toolkit: one pull request ${updateWords(update.offer)}.${update.offer.branchUnread ? " The default branch's required checks could not be read, so only Toolkit's own are added." : ''} Answer question 1 below.` });
+  else if (update?.offer) steps.push({ part: 'Programme file', text: `It is behind this Toolkit: one pull request ${updateWords(update.offer)}${update.offer.branchUnread ? " (the default branch's required checks could not be read, so only Toolkit's own are added)" : ''}. Answer question 1 below.` });
   const finish = facts.settings || finishRows(facts.finish, facts.drift, facts.unread || undefined);
   if (finish.protection !== 'Nothing to check') {
     const [status, where] = protectionCell(finish, facts);
@@ -500,7 +497,7 @@ function summaryRows(facts) {
   // What the short cells count, listed under the table.
   const details = [['Branch protection and rulesets', finish.details?.protection || []], ['Security settings', finish.details?.security || []]].filter(([, items]) => items.length);
   // Settings drift Toolkit fixes: asked after the programme file update, when that is asked too.
-  if (finish.fix) steps.push({ part: 'GitHub settings', text: `They have drifted from what governance needs, as the table shows. One yes fixes them the way a turn-on sets them up. Answer question ${questionNumbers(facts).fix} below.` });
+  if (finish.fix) steps.push({ part: 'GitHub settings', text: `They have drifted from what governance needs, as the table shows, and one yes fixes them the way a turn-on sets them up. Answer question ${questionNumbers(facts).fix} below.` });
   const workflows = presenceRow(WORKFLOW_FILES, facts.files, { defaultBranch: facts.defaultBranch });
   rows.push(['Cloud workflows', DOES.workflows, ...presenceCell(workflows)]);
   const guards = presenceRow(GUARD_FILES, facts.files);
@@ -513,8 +510,8 @@ function summaryRows(facts) {
     const waiting = `Waiting: ${[missing ? `${missing} to add` : '', stale ? `${stale} old to update` : ''].filter(Boolean).join(', ')}`;
     rows.push(['Toolkit permissions', DOES.permissions, outdated ? 'Disabled' : 'Enabled', outdated ? `${waiting} (${appName}, this computer)` : `${appName} on this computer`]);
     if (outdated && permissions.update) {
-      const own = Number.isInteger(permissions.other) && permissions.other > 0 ? ` Your ${permissions.other} own ${permissions.other === 1 ? 'line stays' : 'lines stay'} as ${permissions.other === 1 ? 'it is' : 'they are'}.` : '';
-      steps.push({ part: `Toolkit permissions (${appName}, this computer)`, row: 'Toolkit permissions', text: `Lets agents run Toolkit's own commands without asking each time. Adds ${missing} Toolkit ${missing === 1 ? 'line' : 'lines'}${stale ? ` and updates ${stale} old ${stale === 1 ? 'one' : 'ones'}` : ''}.${own} Run it in PowerShell; it shows the changes and waits for Enter.`, command: permissions.update });
+      const own = Number.isInteger(permissions.other) && permissions.other > 0 ? `; your ${permissions.other} own ${permissions.other === 1 ? 'line stays' : 'lines stay'} as ${permissions.other === 1 ? 'it is' : 'they are'}` : '';
+      steps.push({ part: `Toolkit permissions (${appName}, this computer)`, row: 'Toolkit permissions', text: `Lets agents run Toolkit's own commands without asking each time: it adds ${missing} Toolkit ${missing === 1 ? 'line' : 'lines'}${stale ? ` and updates ${stale} old ${stale === 1 ? 'one' : 'ones'}` : ''}${own}. Run it in PowerShell; it shows the changes and waits for Enter.`, command: permissions.update });
     }
   } else rows.push(['Toolkit permissions', DOES.permissions, 'Disabled', `Not checked here (${appName}, this computer)`]);
   const app = facts.app;
@@ -560,16 +557,16 @@ function summaryRows(facts) {
   return { rows, steps, details, waiting };
 }
 
-// The Controller row from the parent document (programme.cjs ownerParentHolder): undefined where it is
-// not read here, null with no parent state yet (a takeover would find nothing to take), else { holder }:
-// the holder's name once one holds the parent, else no controller. 'toolkit-setup' is the reserved setup
-// holder (programme-state.cjs SETUP_HOLDER), which counts as no controller.
-function controllerCell(parent) {
-  if (parent === undefined) return ['Disabled', 'Not read here yet'];
-  if (parent === null) return ['Disabled', 'Say toolkit governance to finish setup first'];
-  const holder = parent?.holder;
-  if (realHolder(holder)) return ['Enabled', holder];
-  return ['Disabled', 'Type controller takeover in a new chat'];
+// The controller is not a part of the setup, so it has no table row: under the table, one Next line
+// while the parent has programme state and no controller holds it (the failure it prevents: a final
+// table that read Controller Disabled, as if setup had left a part off, owner test 30 Nov 2026).
+// `parent` is the parent document (programme.cjs ownerParentHolder): undefined where it is not read here,
+// null with no parent state yet (setup is not finished, and the Parent issue step says so), else
+// { holder }. 'toolkit-setup' is the reserved setup holder (programme-state.cjs SETUP_HOLDER), which
+// counts as no controller.
+const NEXT_CONTROLLER = 'Next: type controller takeover in a new chat.';
+function controllerLines(parent) {
+  return parent && typeof parent === 'object' && !realHolder(parent.holder) ? ['', NEXT_CONTROLLER] : [];
 }
 const realHolder = holder => typeof holder === 'string' && holder !== '' && holder !== 'toolkit-setup';
 
@@ -633,25 +630,23 @@ function renderSummary(facts, { held = false } = {}) {
     top,
     ...(waiting.length ? [`Waiting for you: ${listed([...new Set(waiting)])}.`] : []),
     '',
-    ...steps.flatMap(step => [`**${step.part}:** ${step.text}`, '', ...(step.command ? [...fenced(step.command), ''] : [])]),
+    ...steps.flatMap(step => [...ownerFormat.pointLines({ points: [{ label: step.part, text: step.text }] }), '', ...(step.command ? [...fenced(step.command), ''] : [])]),
     ...(steps.some(step => step.command) ? [`Say done when you have run ${steps.filter(step => step.command).length === 1 ? 'it' : 'them'}.`, ''] : []),
     ...tableLines(rows),
+    ...controllerLines(facts.controller),
     '',
     ...details.flatMap(([part, items]) => [`**${part}:**`, ...items.map(item => `- ${item}`), '']),
     ...(facts.stale ? [`GitHub could not be read just now (${facts.stale}), so the programme file values are the ones this computer last read.`, ''] : []),
     'To change something later, say: turn off governance, task auto-merge on or off, or change store.',
-    ...(questionNumbers(facts).update ? [
-      '',
-      `**${questionNumbers(facts).update}. Question: Bring the programme file up to date?**`,
-      `   - **A. Yes (my pick):** One pull request ${updateWords(facts.update.offer)}. Nothing else changes, and it applies only after you merge it.`,
-      '   - **B. No:** Nothing is written, and Toolkit asks again next time.',
-    ] : []),
-    ...(questionNumbers(facts).fix ? [
-      '',
-      `**${questionNumbers(facts).fix}. Question: Fix the drifted GitHub settings?**`,
-      `   - **A. Yes (my pick):** Toolkit ${listed(facts.settings.fix.changes)}, then reads each one back. Nothing else changes.`,
-      '   - **B. No:** Nothing is written, and Toolkit asks again next time.',
-    ] : []),
+    // In the owner's question shape (toolkit-owner-format.cjs); parseChange reads the replies.
+    ...(questionNumbers(facts).update ? ['', ...ownerFormat.questionLines({ number: questionNumbers(facts).update, text: 'Bring the programme file up to date?', choices: [
+      { label: 'Yes', recommended: true, reason: `one pull request ${updateWords(facts.update.offer)}. Nothing else changes, and it applies only after you merge it.` },
+      { label: 'No', reason: 'nothing is written, and Toolkit asks again next time.' },
+    ] })] : []),
+    ...(questionNumbers(facts).fix ? ['', ...ownerFormat.questionLines({ number: questionNumbers(facts).fix, text: 'Fix the drifted GitHub settings?', choices: [
+      { label: 'Yes', recommended: true, reason: `Toolkit ${listed(facts.settings.fix.changes)}, then reads each one back. Nothing else changes.` },
+      { label: 'No', reason: 'nothing is written, and Toolkit asks again next time.' },
+    ] })] : []),
   ].join('\n');
 }
 

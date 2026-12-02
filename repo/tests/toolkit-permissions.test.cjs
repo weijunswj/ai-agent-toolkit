@@ -103,7 +103,7 @@ test('no printed line holds a never class, and the never list catches each class
   assert.ok(lines.includes('Bash(node "C:/tk/repo/scripts/toolkit-store.cjs" *)') && lines.includes('PowerShell(node "C:/tk/repo/scripts/toolkit-store.cjs" *)'), 'the store line is printed for a Windows path');
   for (const line of lines) {
     assert.equal(permissions.NEVER.find(([, pattern]) => pattern.test(line)), undefined, line);
-    assert.match(line, /^(?:Bash|PowerShell)\((?:node "C:\/tk\/(?:skills\/github-program-reconciler\/scripts|repo\/scripts)\/[a-z-]+\.cjs"(?: [a-z-]+)? \*|node "C:\/tk\/repo\/scripts\/toolkit-governance\.cjs" setup(?: --answers \*)?|gh pr comment \*|gh issue comment \*)\)$/);
+    assert.match(line, /^(?:Bash|PowerShell)\((?:node "C:\/tk\/(?:skills\/github-program-reconciler\/scripts|repo\/scripts)\/[a-z-]+\.cjs"(?: [a-z-]+)? \*|node "C:\/tk\/repo\/scripts\/toolkit-governance\.cjs" setup(?: --wait| --answers \*)?|gh pr comment \*|gh issue comment \*)\)$/);
   }
   assert.ok(built.blocks[0].allow.every(line => !/owner|"C:\/store"|work\/repo/i.test(line)), 'the computer block names no repository');
   const bad = ['Bash', 'Bash(*)', 'PowerShell(*)', 'Bash(node *)', 'Bash(python3 *)', 'Bash(* --version)', 'Bash(gh pr close *)', 'Bash(gh issue close *)', 'Bash(rm *)',
@@ -225,7 +225,7 @@ test('the real script prints the allowed-tools form and refuses unknown argument
   const run = args => spawnSync(process.execPath, [path.join(ROOT, 'repo', 'scripts', 'toolkit-permissions.cjs'), ...args], { encoding: 'utf8', env: { ...process.env, HOME: deps.home, USERPROFILE: deps.home }, cwd: os.tmpdir() });
   const listed = run(['--scope', 'computer', '--format', 'allowed-tools']);
   assert.equal(listed.status, 0, listed.stderr);
-  assert.ok(listed.stdout.trim().split('\n').every(line => /^(?:Bash|PowerShell)\(node ".+\.cjs"(?: [a-z-]+)?(?: \*| --apply| --json| --apply --json| --answers \*)?\)$/.test(line)));
+  assert.ok(listed.stdout.trim().split('\n').every(line => /^(?:Bash|PowerShell)\(node ".+\.cjs"(?: [a-z-]+)?(?: \*| --apply| --json| --apply --json| --wait| --answers \*)?\)$/.test(line)));
   assert.equal(run(['--write']).status, 2);
   assert.equal(run(['--host', 'cursor']).status, 2);
 });

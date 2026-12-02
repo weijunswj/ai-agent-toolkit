@@ -147,6 +147,27 @@ test('a reply that lists only one change leaves every other row as it is', async
   assert.equal(settings.env?.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH, undefined);
 });
 
+test('the one question reads its letters: A (or 1A) is yes, B (or 1B) is no, and a message that only starts with "a" answers nothing', async (t) => {
+  const home = claudeHome(t);
+  for (const reply of ['B', '1b.']) {
+    const declined = await answer([reply]);
+    assert.equal(declined.result.declined, true, reply);
+    assert.deepEqual(home.read(), {}, reply);
+  }
+  const yes = await answer(['A']);
+  assert.equal(yes.result.answer_source, 'user-approved defaults');
+  // A letter counts only as the first word: before changes it reads, after a change it is refused.
+  assert.equal((await answer(['A 3.2=B'])).result.answer_source, 'user-approved defaults');
+  const late = await answer(['3.2=B a']).catch((error) => ({ error }));
+  assert.match(String(late.error?.message), /requires an answer/, 'a letter after a change is refused and asked again');
+  const { parseStrongDefaultAnswer } = require('../scripts/toolkit-question-bank.cjs');
+  for (const text of ['a question about setup', 'be quick', 'ab', 'A then B']) {
+    let read;
+    try { read = parseStrongDefaultAnswer(text, [], { requireBankReference: false }); } catch (error) { read = error; }
+    assert.ok(read === null || read instanceof Error, `${text} is never read as yes or no`);
+  }
+});
+
 test('no changes nothing, and a refresh with a row still unset asks the one question', async (t) => {
   const home = claudeHome(t);
   const declined = await answer(['no']);
@@ -356,4 +377,36 @@ test('the Codex questions are unchanged: the generated Codex reference and the C
   assert.equal(digest(codexPart(checkedIn)), '8350d49eaeef3c76637fdc4c4fdca3cadb8466071cc7ce584e8ed0f1e22287ef');
   assert.equal(digest(codexPart(core.renderSetupQuestionDocumentation())), '8350d49eaeef3c76637fdc4c4fdca3cadb8466071cc7ce584e8ed0f1e22287ef');
   assert.equal(digest(core.renderSetupQuestionBank(core.setupQuestionDocumentationSpecs())), 'b603ee9b96ab5117ab9a4ba32e17d52c91b5add9bf9c81b35f746e3eda78dc6d');
+});
+
+test('the approval reader refuses every shared hostile input shape, keeping only the byte-order mark JavaScript trims, as yes and no always did', () => {
+  const hostile = require('./support/hostile-inputs.cjs');
+  const { parseStrongDefaultAnswer } = require('../scripts/toolkit-question-bank.cjs');
+  const cp = (...points) => String.fromCodePoint(...points);
+  const read = (text) => { try { const result = parseStrongDefaultAnswer(text, [], { requireBankReference: false }); return result ? result.mode : null; } catch { return null; } };
+  const words = ['A', '1A', 'a.', 'B', '1b', 'b.', 'yes', 'no'];
+  const shaped = words.flatMap((word) => [
+    ...hostile.variants(`${word}\nno`).map((item) => ({ ...item, id: `${word}|${item.id}` })),
+    { id: `${word}|zwsp-after`, text: word + cp(0x200b) }, { id: `${word}|zwsp-before`, text: cp(0x200b) + word }, { id: `${word}|nbsp-x`, text: word + cp(0xa0) + 'x' },
+  ]);
+  const lookalikes = [cp(0x430), cp(0x410), cp(0x391), cp(0xff21), cp(0xff11) + cp(0xff21), cp(0x412), cp(0x1d400)].map((text, index) => ({ id: `lookalike-${index}`, text }));
+  const plain = ['a question about setup', 'be quick', 'ab', 'A then B', 'a b', 'A B', 'B A', '1 a', '2A', '1C', 'c', 'aa', 'A!', 'A?', '(A)', '"A"', '`A`', 'A:', '**A**', '- A', 'A, B', 'A\nB', '1A 1B', 'yes a', 'A yes', 'a'.repeat(201)].map((text) => ({ id: JSON.stringify(text).slice(0, 30), text }));
+  const accepted = [...hostile.cases(hostile.FAMILIES, ['text', 'shell']), ...shaped, ...lookalikes, ...plain].filter((item) => read(item.text) !== null).map((item) => item.id);
+  assert.deepEqual(accepted, [], 'no hostile shape reads as an answer');
+  // The named exception: a leading byte-order mark, which String.prototype.trim removes, reads as the word after it.
+  for (const word of words) assert.notEqual(read(cp(0xfeff) + word), null, word);
+});
+
+test('in the owner\'s own terminal the one question prints plainly and the prompt names A and B', async (t) => {
+  claudeHome(t);
+  const run = await answer(['A']);
+  const lines = run.written.split('\n').filter((line) => /Question: Apply|A\. Yes|B\. No/.test(line));
+  assert.deepEqual(lines, [
+    "1. Question: Apply Toolkit's defaults to the 4 Claude Code settings that have no value yet?",
+    '   A. Yes (recommended): setup applies the Setup applies column; your own values and offs stay.',
+    '   B. No: nothing is written.',
+  ]);
+  assert.ok(lines.every((line) => !/\*|^\s*- /.test(line)), 'no Markdown marks or bullets');
+  assert.match(run.prompts[0], /Enter A \(yes\), B \(no\), or changes such as 3\.5=off: $/);
+  assert.equal(run.result.answer_source, 'user-approved defaults');
 });

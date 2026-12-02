@@ -1,8 +1,9 @@
 'use strict';
 
 // Governance setup, one step at a time. `toolkit governance` in a repository that is not governed
-// shows only the step that is not done yet, as "Step N of 7: <name>" with at most three lines: what
-// the step is, the one thing the owner does (or "Running"), and, once it reads back, its done line.
+// shows only the step that is not done yet, as "Step N of 7: <name>": what the step is, the one thing
+// the owner does (a question in the owner's question shape, or "Running"), and, once it reads back,
+// its done line.
 // The next step starts only after this one is done. The failure this prevents: setup printed every
 // question at once, read "2A 2A 3A" (an answer that never answered the first question) as a yes, and
 // made a store, a parent issue and a pull request the owner had to close.
@@ -25,6 +26,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 
+const { ownerFormat } = require('./toolkit-owner-format.cjs');
 const { userStateDirectory } = require('./toolkit-user-state.cjs');
 
 const STEPS = Object.freeze([
@@ -53,30 +55,54 @@ class AnswerError extends Error {
 
 function heading(step) { return `**Step ${step.number} of ${TOTAL}: ${step.title}**`; }
 
-// The choices a card step offers, in the order shown (A, B, C). `disabled` is governance already off
-// on the default branch, where step 1 asks whether to turn it back on.
+// The choices a card step offers, in the order shown (A, B, C), best first: each with the words its
+// reply may use, its short reason and, on the first, the recommended mark. `disabled` is governance
+// already off on the default branch, where step 1 asks whether to turn it back on. The order and the
+// words are what replies are read by, so a choice never moves letter.
 function choices(key, { disabled = false } = {}) {
   if (key === 'governance') {
     return disabled
-      ? [{ value: 'yes', label: 'Yes', words: ['yes', 'y', 'turn it back on', 'turn it on'] }, { value: 'no', label: 'No', words: ['no', 'n', 'keep it off'] }]
-      : [{ value: 'yes', label: 'Yes', words: ['yes', 'y'] }, { value: 'later', label: 'Later', words: ['later', 'not now'] }, { value: 'no', label: 'No', words: ['no', 'n'] }];
+      ? [{ value: 'yes', label: 'Yes', recommended: true, reason: 'one setup pull request turns it back on, and only after you merge it.', words: ['yes', 'y', 'turn it back on', 'turn it on'] },
+        { value: 'no', label: 'No', reason: 'governance stays off, and nothing changes.', words: ['no', 'n', 'keep it off'] }]
+      : [{ value: 'yes', label: 'Yes', recommended: true, reason: 'setup goes on one step at a time: the evidence store, task auto-merge, then the setup pull request for you to merge.', words: ['yes', 'y'] },
+        { value: 'later', label: 'Later', reason: 'nothing is written, and Toolkit asks again next session.', words: ['later', 'not now'] },
+        { value: 'no', label: 'No', reason: 'governance stays off in this clone only, and nothing goes to GitHub.', words: ['no', 'n'] }];
   }
   if (key === 'store') {
-    return [{ value: 'use', label: 'Use it', words: ['use it', 'use'] }, { value: 'another', label: 'Another repository (type owner/name)', words: [] }, { value: 'none', label: 'No store (governance stays off)', words: ['no store', 'none'] }];
+    return [{ value: 'use', label: 'Use it', recommended: true, reason: 'records go to the suggested private repository.', words: ['use it', 'use'] },
+      { value: 'another', label: 'Another repository (type owner/name)', reason: 'records go to a private repository of yours that you name.', words: [] },
+      { value: 'none', label: 'No store (governance stays off)', reason: 'setup stops here, and nothing is made.', words: ['no store', 'none'] }];
   }
-  if (key === 'auto-merge') return [{ value: 'on', label: 'Yes', words: ['yes', 'y', 'on'] }, { value: 'off', label: 'No', words: ['no', 'n', 'off'] }];
+  if (key === 'auto-merge') {
+    return [{ value: 'on', label: 'Yes', recommended: true, reason: 'a reviewed task pull request with green checks lands on its own in a merge train, and you get a notice after.', words: ['yes', 'y', 'on'] },
+      { value: 'off', label: 'No', reason: 'each one waits for your approval.', words: ['no', 'n', 'off'] }];
+  }
   // Asked only when setup resumes at step 4 (the answer to step 3 makes the pull request at once).
-  if (key === 'pull-request') return [{ value: 'yes', label: 'Yes', words: ['yes', 'y'] }, { value: 'no', label: 'Not now', words: ['no', 'n', 'not now', 'later'] }];
+  if (key === 'pull-request') {
+    return [{ value: 'yes', label: 'Yes', recommended: true, reason: 'Toolkit makes it now; it turns governance on only after you merge it.', words: ['yes', 'y'] },
+      { value: 'no', label: 'Not now', reason: 'nothing is made, and your answers are kept.', words: ['no', 'n', 'not now', 'later'] }];
+  }
   // The turn-off cards (toolkit-governance-turnoff.cjs): its pull request, the same after that pull
   // request closed unmerged, and the Governance App.
-  if (key === 'off-pr') return [{ value: 'off', label: 'Turn off', words: ['turn off', 'turn it off', 'off'] }, { value: 'keep', label: 'Keep on', words: ['keep on', 'keep it on', 'keep'] }];
-  if (key === 'off-closed') return [{ value: 'keep', label: 'Keep on (put them back)', words: ['keep on', 'keep it on', 'keep', 'put them back'] }, { value: 'off', label: 'Turn off (a new pull request)', words: ['turn off', 'turn it off', 'off'] }];
-  if (key === 'off-app') return [{ value: 'keep', label: 'Keep it', words: ['keep it', 'keep'] }, { value: 'remove', label: 'Remove it', words: ['remove it', 'remove'] }];
+  if (key === 'off-pr') {
+    return [{ value: 'off', label: 'Turn off', recommended: true, reason: 'Toolkit\'s rulesets come off, then one pull request for you to merge deletes the programme file and each Toolkit file you have not changed.', words: ['turn off', 'turn it off', 'off'] },
+      { value: 'keep', label: 'Keep on', reason: 'nothing changes.', words: ['keep on', 'keep it on', 'keep'] }];
+  }
+  if (key === 'off-closed') {
+    return [{ value: 'keep', label: 'Keep on (put them back)', recommended: true, reason: 'Toolkit puts its rulesets back, and governance stays on.', words: ['keep on', 'keep it on', 'keep', 'put them back'] },
+      { value: 'off', label: 'Turn off (a new pull request)', reason: 'Toolkit opens a new turn-off pull request for you to merge.', words: ['turn off', 'turn it off', 'off'] }];
+  }
+  if (key === 'off-app') {
+    return [{ value: 'keep', label: 'Keep it', recommended: true, reason: 'nothing changes, and setting governance up again needs no new App step.', words: ['keep it', 'keep'] },
+      { value: 'remove', label: 'Remove it', reason: 'Toolkit takes this repository off the App and deletes its variable and secret.', words: ['remove it', 'remove'] }];
+  }
   return [];
 }
 
+// A card's question, in the owner's question shape (toolkit-owner-format.cjs): a numbered, bold
+// question, then one nested bullet per choice with its reason. The block is the card's last part.
 function choiceLine(question, list) {
-  return `${question} ${list.map((choice, index) => `${LETTERS[index]}. ${choice.label}`).join(', ')}.`;
+  return ownerFormat.questionText({ text: question, choices: list });
 }
 
 // The owner's answer to one card step: { value, store? }. `step` is the step shown now. Only that
@@ -120,28 +146,33 @@ function storeAnswer(name, step) {
   return { value: 'another', store: name };
 }
 
-// The lines one card step shows: heading, what it is, the question (at most three lines in all).
+// The parts one card shows: its heading, at most one short line on what it is, its question block
+// (toolkit-owner-format.cjs), and, apart from the list by an empty line, at most one short rule that
+// holds whichever choice is made. `rule` is that line or null.
+function cardParts(head, intro, question, list, rule = null) {
+  return [head, ...(intro ? [intro] : []), choiceLine(question, list), ...(rule ? ['', rule] : [])];
+}
+
+// The lines one card step shows (cardParts).
 // `facts`: { slug, disabled, store: { repository, folder, exists } | null, publicRepo }.
 function cardLines(step, facts = {}) {
   const slug = facts.slug || 'this repository';
   if (step.key === 'governance') {
     return facts.disabled
-      ? [heading(step), `Governance is off for ${slug}. Turning it back on is one setup pull request that applies only after you merge it.`, choiceLine('Turn it back on?', choices('governance', { disabled: true }))]
-      : [heading(step), `Toolkit keeps tasks, decisions and review evidence for ${slug} on GitHub, the same on every computer.`, choiceLine('Turn it on?', choices('governance'))];
+      ? cardParts(heading(step), `Governance is off for ${slug}.`, `Turn GitHub governance back on for ${slug}?`, choices('governance', { disabled: true }))
+      : cardParts(heading(step), `Toolkit keeps tasks, decisions and review evidence for ${slug} on GitHub, the same on every computer.`, `Turn on GitHub governance for ${slug}?`, choices('governance'));
   }
   if (step.key === 'store') {
     const store = facts.store || {};
-    const visible = facts.publicRepo ? ' This repository is public: its programme file names the store, never its contents.' : '';
-    return [heading(step), `A private repository that keeps programme records, plans and reviews apart from your code. Suggested: ${store.repository}, folder ${store.folder} (${store.exists ? 'already there' : 'Toolkit creates it'}).${visible}`,
-      choiceLine('Use it?', choices('store'))];
+    return cardParts(heading(step), 'The evidence store is a private repository that keeps programme records, plans and reviews apart from your code.',
+      `Use ${store.repository}, folder ${store.folder} (${store.exists ? 'already there' : 'Toolkit creates it'}), as the evidence store?`, choices('store'),
+      facts.publicRepo ? 'This repository is public: its programme file names the store, never its contents.' : null);
   }
   if (step.key === 'auto-merge') {
-    return [heading(step), 'On: a reviewed task pull request with green checks lands on its own, in one merge train with others ready then, and you get a notice after. Off: each waits for your approval. Setup, hooks and CI changes always wait for you.',
-      choiceLine('Turn it on?', choices('auto-merge'))];
+    return cardParts(heading(step), null, 'Turn on task auto-merge with merge trains?', choices('auto-merge'), 'Setup, hooks and CI changes always wait for you.');
   }
   if (step.key === 'pull-request') {
-    return [heading(step), `Toolkit makes one pull request for ${slug} with your answers to steps 1 to 3. It turns governance on only after you merge it.`,
-      choiceLine('Make it now?', choices('pull-request'))];
+    return cardParts(heading(step), `Toolkit makes one pull request for ${slug} with your answers to steps 1 to 3.`, 'Make the setup pull request now?', choices('pull-request'));
   }
   throw new Error(`Step ${step.number} has no card.`);
 }
@@ -151,9 +182,13 @@ function cardLines(step, facts = {}) {
 // { url, parent, checks: [names], sweep (the pull request adds the personal data guard, so step 5 runs its
 // first report-only sweep) }.
 function pullRequestLines(pull, { slug = 'this repository' } = {}) {
-  const checks = pull.checks?.length ? ` (required: ${pull.checks.join(', ')})` : '';
-  return [heading(STEP['pull-request']),
-    `${pull.url} turns governance on for ${slug}: the programme file, parent issue #${pull.parent} and Toolkit's checks${checks}. After the merge, step 5 turns on branch protection, a no-force-push ruleset and the free security settings, and files a task for your controller for each CI weakness it finds${pull.sweep ? '; it also runs one report-only personal data sweep of what is already there' : ''}. It changes no credentials or deployment.`,
+  // Check names come from GitHub, so each is quoted: one named "Build. Test" reads as a name, never a sentence.
+  const checks = pull.checks?.length ? ` (required: ${pull.checks.map(name => `"${name}"`).join(', ')})` : '';
+  // Short bold-labelled points (INT-TK421-1481), never one paragraph.
+  return [heading(STEP['pull-request']), ...ownerFormat.pointLines({ points: [
+    { label: 'Pull request', text: `${pull.url} turns governance on for ${slug}: the programme file, parent issue #${pull.parent} and Toolkit's checks${checks}.` },
+    { label: 'After the merge', text: `step 5 turns on branch protection, a no-force-push ruleset and the free security settings, and files a task for your controller for each CI weakness it finds. ${pull.sweep ? 'It also runs one report-only personal data sweep of what is already there, and changes no credentials or deployment.' : 'It changes no credentials or deployment.'}` },
+  ] }),
     'Running: waiting for its checks, then Toolkit\'s merge card asks you.'];
 }
 
@@ -168,16 +203,41 @@ function mergedLines(commit) {
 const OWNER_STEP = /^(?:change by hand|GitHub refused)/;
 function protectionLines(outcome, { parent = null } = {}) {
   const head = [heading(STEP.protection), 'Toolkit sets default-branch protection, a ruleset that blocks force pushes and the free dependency and security settings, then reads each back.'];
-  if (outcome.result === 'not-ready') return { done: false, lines: [...head, 'Running: the setup pull request is merged, but this computer has not read it back yet. Say toolkit governance again in a moment.'] };
+  if (outcome.result === 'not-ready') return { done: false, running: true, lines: [...head, runningLine('the setup pull request is merged, but this computer has not read it back yet')] };
   if (outcome.result !== 'done') return { done: false, lines: [...head, stoppedLine(`a setting did not read back (${outcome.reason || 'GitHub could not be written'})`, 'say toolkit governance to try again')] };
   const owner = (outcome.held || []).find(item => OWNER_STEP.test(String(item.step || '')));
   if (owner) return { done: false, lines: [...head, stoppedLine(owner.name, `${String(owner.step).replace(/ Then say refresh governance[^.]*\.?$/, '')} Then say toolkit governance`)] };
-  const notes = [];
-  if ((outcome.unavailable || []).length) notes.push('GitHub Free cannot enforce protection on a private repository, so Toolkit\'s local guards stand in.');
+  // What is on and what GitHub Free leaves off, from the same split the final table reads (protectionFacts),
+  // so step 5 never says "on" beside a Disabled row.
+  // A setting held without an owner step (waiting for the controller's CI fix, for example) is said as
+  // waiting, as the table shows it, never as on.
+  const facts = protectionFacts(outcome);
+  const held = [...facts.rulesHeld, ...facts.securityHeld];
+  const waiting = held.length ? `${listed(held)} (${held.length === 1 ? 'waits' : 'wait'}, as the table shows)` : '';
+  const offFree = facts.rulesOff.length ? `${listed(facts.rulesOff)} (GitHub Free cannot enforce ${facts.rulesOff.length === 1 ? 'it' : 'them'} on a private repository)` : '';
+  const said = facts.free
+    ? `Done: ${facts.securityOn.length ? 'security settings on and read back' : 'nothing else to turn on'}${waiting ? `, except ${waiting}` : ''}. Branch protection and rulesets are off: GitHub Free cannot enforce them on a private repository, so Toolkit's local guards stand in.`
+    : offFree || waiting ? `Done: on and read back, except ${[offFree, waiting].filter(Boolean).join(' and ')}.` : 'Done: on and read back.';
   const tasks = (outcome.controller || []).length;
-  if (tasks) notes.push(`${tasks} ${tasks === 1 ? 'fix' : 'fixes'} in this repository's CI ${tasks === 1 ? 'is' : 'are'} filed for your controller${Number.isSafeInteger(parent) ? ` under #${parent}` : ''}.`);
-  return { done: true, lines: [...head, `Done: on and read back.${notes.length ? ` ${notes.join(' ')}` : ''}`] };
+  const filed = tasks ? ownerFormat.pointLines({ points: [{ label: 'Controller tasks', text: `${tasks} ${tasks === 1 ? 'fix' : 'fixes'} in this repository's CI ${tasks === 1 ? 'is' : 'are'} filed for your controller${Number.isSafeInteger(parent) ? ` under #${parent}` : ''}.` }] }) : [];
+  return { done: true, lines: [...head, said, ...filed] };
 }
+
+// The protection and security settings a finish turned on, left unavailable or held, split the one way
+// step 5 and the final table (toolkit-governance-summary.cjs finishRows) both read them. `free` is a
+// plan with no rule GitHub can enforce here: every rule unavailable, none on or held.
+function protectionFacts(finish) {
+  // The finish's own outcome holds { name, step } entries where its record holds names: read the name
+  // either way, so both callers split the same settings (the failure it prevents: step 5 never saw a
+  // held setting the table showed as waiting).
+  const names = list => (list || []).map(item => (typeof item === 'string' ? item : String(item?.name ?? '')));
+  const on = names(finish?.on), unavailable = names(finish?.unavailable), held = names(finish?.held);
+  const isRule = name => /protection|ruleset/.test(name);
+  const isSecurity = name => /security/.test(name);
+  const facts = { rulesOn: on.filter(isRule), rulesOff: unavailable.filter(isRule), rulesHeld: held.filter(isRule), securityOn: on.filter(isSecurity), securityHeld: held.filter(isSecurity) };
+  return { ...facts, free: facts.rulesOff.length > 0 && !facts.rulesOn.length && !facts.rulesHeld.length };
+}
+const listed = items => (items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}` : items[0] || '');
 
 // Step 6 from the permissions read: { done, lines }. `permissions` is { checked, missing, stale, app,
 // update (the one command) }; `cloud` is a cloud session, which has no computer part; `shown` says the
@@ -188,7 +248,7 @@ function permissionsLines(permissions, { cloud = false, shown = false } = {}) {
   if (cloud) return { done: true, lines: [head, 'Done: a cloud session has no computer part to set.'] };
   if (!permissions?.checked) return { done: true, lines: [head, 'Done: they could not be checked on this computer; say toolkit permissions to see them.'] };
   const left = (permissions.missing || 0) + (permissions.stale || 0);
-  if (!left) return { done: true, lines: [head, `Done: up to date for ${app} on this computer.`] };
+  if (!left) return { done: true, lines: [head, `Done: ${shown ? '' : 'already '}up to date for ${app} on this computer.`] };
   if (shown) return { done: false, lines: [head, `Not done yet: ${left} ${left === 1 ? 'line is' : 'lines are'} still missing or old. Run the command above, then say done.`] };
   return { done: false, lines: [head, `Lets agents run Toolkit's own commands on this computer without asking each time: ${left} ${left === 1 ? 'line' : 'lines'} for ${app}; your own lines stay.`,
     'Run this in PowerShell, check the changes, press Enter, then say done:', '```powershell', permissions.update, '```'] };
@@ -211,13 +271,18 @@ function appLines(app, { command, shown = false } = {}) {
 
 // Step 7 while the first sweep runs, and once a finished sweep left the parent undrawn (its run linked).
 function sweepLines(parent, run = null) {
-  if (!run) return [`Running: the first sweep is drawing parent issue #${parent}. Say toolkit governance again in a few minutes.`];
+  if (!run) return [runningLine(`the first sweep is drawing parent issue #${parent}`)];
   const where = run.url ? ` (${run.url})` : '';
   return [stoppedLine(run.missing ? `no sweep run started in ${SWEEP_WAIT_MINUTES} minutes, so parent issue #${parent} was not drawn` : `the first sweep finished${run.conclusion ? ` (${run.conclusion})` : ''} without drawing parent issue #${parent}${where}`,
     run.missing ? 'say toolkit governance to start it again' : 'open that run, fix what its warning names, then say toolkit governance to start it again')];
 }
-// How long setup waits for the first sweep's run to be listed before it starts another.
+// How long setup waits for the first sweep's run to be listed before it starts another, and how long
+// one wait on a running step lasts (toolkit-governance.cjs setup --wait).
 const SWEEP_WAIT_MINUTES = 15;
+
+// A step that is still running (INT-TK421-1482): the owner is told Toolkit waits by itself, never to say
+// the command again. The agent starts the one bounded wait its Agents line names.
+function runningLine(what) { return `Running: ${String(what).replace(/\.$/, '')}. Toolkit waits for it, up to ${SWEEP_WAIT_MINUTES} minutes, and carries on.`; }
 
 // Step 7's done line, once the first sweep drew the parent page.
 function drawnLine(parent) { return `Done: the App is set up and the first sweep drew parent issue #${parent}.`; }
@@ -343,8 +408,10 @@ function currentStep(answers, { agreed = false, storeAsked = true } = {}) {
 
 // ---- owner text ---------------------------------------------------------------------------------
 
-// What owner-facing lines must never carry: text meant for the agent, a gh command, a file list or a
-// second table. Returns the problems found ([] when clean). The steps' tests run every output through it.
+// What owner-facing lines must never carry: text meant for the agent, a gh command, a file list, a
+// second table, or a line of prose over two sentences (INT-TK421-1481: short bold-labelled bullets,
+// never large text blocks). Returns the problems found ([] when clean). The steps' tests run every
+// output through it.
 function ownerTextProblems(text) {
   const all = String(text).split(/\r?\n/);
   // The one Agents line ends what the owner reads.
@@ -356,6 +423,7 @@ function ownerTextProblems(text) {
     if (/(?:^|[\s`(])gh\s+(?:api|pr|repo|secret|variable|issue|auth)\b/.test(line)) problems.push(`gh command: ${line}`);
     if (/It holds: |(?:\.github\/[^\s,]+,\s*){2,}/.test(line)) problems.push(`file list: ${line}`);
   }
+  for (const line of ownerFormat.longLines(lines.join('\n'))) problems.push(`long text: ${line}`);
   const tables = lines.filter(line => /^\|\s*Part\s*\|/.test(line)).length;
   if (tables > 1) problems.push(`${tables} tables`);
   return problems;
@@ -363,5 +431,5 @@ function ownerTextProblems(text) {
 
 module.exports = Object.freeze({
   STEPS, STEP, TOTAL, STORE_NAME, AnswerError, JourneyRecords, RECORDS_BASENAME,
-  SWEEP_WAIT_MINUTES, appLines, cardLines, choiceLine, choices, currentStep, doneLine, drawnLine, heading, mergedLines, permissionsLines, ownerTextProblems, parseStep, protectionLines, pullRequestLines, stepReference, stoppedLine, sweepLines,
+  SWEEP_WAIT_MINUTES, appLines, cardLines, cardParts, choices, currentStep, doneLine, drawnLine, heading, mergedLines, permissionsLines, ownerTextProblems, parseStep, protectionFacts, protectionLines, pullRequestLines, runningLine, stepReference, stoppedLine, sweepLines,
 });
