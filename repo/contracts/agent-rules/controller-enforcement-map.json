@@ -262,7 +262,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Roles and routes](controller/roles-and-routes.md)",
-      "rule_sha": "cf69c53d9a27",
+      "rule_sha": "c53dc740749d",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -288,7 +288,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Evidence, progress and finish](controller/evidence-and-finish.md)",
-      "rule_sha": "ae9bcb7b8838",
+      "rule_sha": "15eede6719e1",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -597,9 +597,14 @@
     {
       "file": "repo/controller/roles-and-routes.md",
       "rule": "G2 begins after builder readiness",
-      "rule_sha": "6cc2ad627d74",
-      "covers": "Stack selection resolves the full reviewer set from the same selection. The sweep's free-lane count (MERGE_WAIT_IDLE) counts a G1 builder and its G2 reviewer on one task as one lane and every other live gate session as its own. Starting the parked reviewer with its builder, and fresh contexts and independence when G2 starts, are instruction-only.",
+      "rule_sha": "3560d30fb93c",
+      "covers": "Stack selection resolves the full reviewer set from the same selection. The sweep's free-lane count (MERGE_WAIT_IDLE) counts a G1 builder and its G2 reviewer on one task as one lane and every other live gate session as its own. After a gate start below its pin, the gate launch hook prints the parked reviewer's steps: a READY-only first turn, the raise to its pinned effort, then the go-ahead (host contract). Starting the parked reviewer with its builder, and fresh contexts and independence when G2 starts, are instruction-only.",
       "enforced_by": [
+        {
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-claude-gate-launch-hook.cjs",
+          "test": "repo/tests/toolkit-claude-gate-launch-hook.test.cjs"
+        },
         {
           "kind": "script",
           "path": "repo/scripts/toolkit-stack-selection.cjs",
@@ -764,7 +769,7 @@
     {
       "file": "repo/controller/evidence-and-finish.md",
       "rule": "**Merge trains:**",
-      "rule_sha": "5fc1b0b4d9b7",
+      "rule_sha": "eeb927e1630e",
       "covers": "The merge-train script refuses a train that holds anything but member merges at their reviewed heads, clean main catch-up merges and one reproducible bump, and its land check refuses a moved main, a moved member head, a RISKY member with no owner OK, or a member whose live UAT line is missing, invalid or stricter than the manifest's. Its eject command takes a boarded member off a pushed train with recorded reverts only, which verify accepts exactly, and land refuses while an ejected pull request still points into the train. Verify, catchup and eject also refuse a train whose tree differs from a fresh build of its members on main, so no train merged onto the main land checked undoes merged work; governance's up-to-date check (P6) makes GitHub refuse a merge onto any other main. Find follows the landing rule from one shared function (landing-route.cjs): main free and one ready writes nothing (merge it alone), two or more ready make one train, main's checks running start or join a train, a lone landing still in CI writes nothing so no train is built on the old main, and a train whose body records a failed boarding takes no joiners, so the next ready ones stack behind it. Stacking is the script's default: find writes onto while a train pull request is closed to joiners, and build on main refuses beside an open train unless --separate gives a reason; a ready land lists the closing stories, sessions and worktrees owed after the merge. Choosing which PRs ride together, posting those stories and running the merge stay instruction-only.",
       "enforced_by": [
         {
