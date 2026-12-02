@@ -87,10 +87,6 @@ class OwnerFormat {
     })];
   }
 
-  // The lines of owner text that break the short-text rule: a line of plain prose (not a heading,
-  // bullet, numbered item, table row or code) of more than two sentences, the "huge text chunk" the
-  // owner asked never to see. Code blocks are skipped. Returns the lines found ([] when clean).
-
   // The lines of owner text that break the short-text rule: more than two sentences in a line of prose,
   // a bullet, a numbered item or a question's choice, counted after any list mark and bold label (a
   // bold-led paragraph is checked too). Headings, lines bold as a whole, table rows and code are
