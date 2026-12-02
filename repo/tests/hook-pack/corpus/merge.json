@@ -577,6 +577,18 @@
       "status": "pass"
     },
     {
+      "id": "MERGE.auto-yes-proved-refresh-stored",
+      "source": "#827 (SQAG, 2 Dec 2026): --land-refresh said a refresh was proved and the merge hold, proving it again inside its few seconds, ran out of time and refused the same head. A refresh --land-refresh proved lands from its stored proof under task auto-merge through Claude Code's real hook, with a renderer that never finishes and GitHub answering each read in 0.9 s",
+      "kind": "state",
+      "hosts": ["claude"],
+      "note": "The run-out is Claude Code's 7.5-second hook call; Codex gives the hold 50 seconds. A Codex hook that stalls is stopped at its timeout and the call goes on, so a Codex row here would pass on the parent because the hook failed, not because of the fix.",
+      "payload": {"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head}"}},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature","task_auto_merge":"after-gates","commits":[{"files":{"README.md":"fixture\n"},"message":"base"}],"toolkit_refresh":"proved","proof_receipt":true},"owner_session":true,"closure_delay_ms":900},
+      "fault": {"type":"stall-module","file":"repo/scripts/toolkit-cloud-workflows-refresh.cjs"},
+      "expect": {"decision":"allow"},
+      "status": "pass"
+    },
+    {
       "id": "MERGE.auto-yes-unproved-refresh",
       "source": "G2 round 1 of the proved-refresh landing (M1): a refresh with one byte off its render still changes CI workflows, so it waits for the typed approval",
       "kind": "hostile",

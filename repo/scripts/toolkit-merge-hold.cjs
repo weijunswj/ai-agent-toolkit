@@ -1643,10 +1643,12 @@ function cardOffer(merge, input, { environment, registryOptions, now, host }) {
 // A refusal that ends with the typed-line request, with the card offer put first: an agent that
 // acts on the first instruction it reads shows the card instead of asking its own question. The
 // typed line stays as the fallback; what counts as an approval is unchanged.
+// A refusal's `first` step (a held copy proof's own next step) goes before the card offer, so a
+// refresh that can still land on its own does, and the card is the fallback after it.
 function withCardFirst(refusal, offer) {
-  if (!offer) return refusal;
+  if (!offer) return { deny: refusal.deny };
   const reason = refusal.deny.slice(0, -ASK_TEXT.length).replace(/^Toolkit: /, '').trim();
-  return { deny: `Toolkit: ${offer} Why the merge was refused: ${reason} If the user would rather type: ${ASK_TEXT}` };
+  return { deny: `Toolkit: ${refusal.first ? `${refusal.first} ` : ''}${offer} Why the merge was refused: ${reason} If the user would rather type: ${ASK_TEXT}` };
 }
 
 // The refusal for one requested merge, or the approval it uses. `standing` is the owner's standing
@@ -1674,7 +1676,15 @@ function judge(merge, approvals, standing = null, evidence = null) {
     if (problem) return { refusal: deny(`task auto-merge is on for ${standing.repository}, but this merge of ${name} ${problem}, so it needs the user's typed approval. A merge without one must be exactly \`gh pr merge ${merge.pr} --merge --match-head-commit <full head sha>\` from this repository's folder, or the connector's merge tool with merge_method "merge" and its head SHA field, once the gate rules' task auto-merge conditions hold.`) };
     const scope = standing.scope(merge.sha);
     if (!scope) return { refusal: deny(`task auto-merge is on for ${standing.repository}, but Toolkit cannot read the changes of ${name} at ${merge.sha} on this computer (fetch the pull request's head and the default branch first), so its merge scope is unknown and it waits for the user's typed merge.`) };
-    if (!scope.eligible) return { refusal: deny(`${name} changes the merge rules (${scope.reasons.map(entry => `${entry.path}: ${entry.why}`).join('; ')})${scope.proof ? ` and is not a proved Toolkit refresh (${scope.proof})` : ''}, so it waits for the user's typed merge whatever the task auto-merge answer says.`) };
+    const rules = scope.eligible ? '' : scope.reasons.map(entry => `${entry.path}: ${entry.why}`).join('; ');
+    // A refresh whose proof may still pass (it ran out of time, or something is not fetched yet) gets
+    // the step that finishes it, not the user's merge.
+    // The user's approval (the card, then the typed line) stays the fallback after that step, so a
+    // refresh that will never prove (an edited copy, a removal) on a machine too slow to prove it in
+    // the hook's time still reaches the user (G2 M1).
+    if (!scope.eligible && scope.proof_hold) return { refusal: { ...deny(`task auto-merge is on for ${standing.repository}, and ${name} is a Toolkit refresh, but its copy proof is not done here: ${scope.proof}. Until it is proved it changes the merge rules (${rules}), so this merge is refused for now. If that step says the refresh is not proved, or this merge is refused again, the user's approval lands it.`),
+      first: `${name} is a Toolkit refresh whose copy proof is not done here (${scope.proof}); do that first. Only if that step says the refresh is not proved, or this merge is refused again:` } };
+    if (!scope.eligible) return { refusal: deny(`${name} changes the merge rules (${rules})${scope.proof ? ` and is not a proved Toolkit refresh (${scope.proof})` : ''}, so it waits for the user's typed merge whatever the task auto-merge answer says.`) };
     return { standing: true };
   }
   // Connector auto-merge cannot name a head commit, so it is refused; gh can.
@@ -2080,6 +2090,10 @@ function setupHeld(root, registryOptions, environment, host) {
 // The part of a hook call's deadline a copy proof leaves for the reads after it (the pull request and
 // issue closure reads of the final pass).
 const PROOF_RESERVE_MS = 2500;
+// The time one of the final pass's GitHub reads needs (a gh read takes about 0.7 to 1.2 seconds):
+// with less than this left of the hook call none starts, and the refusal says Toolkit ran out of its
+// own time, rather than starting gh and stopping it part way as if GitHub had failed.
+const READ_FLOOR_MS = 1000;
 
 const RECORD_LOST = "at a later start of this chat, Toolkit's record of how it started was missing or could not be read, so nothing shows the user started it";
 
@@ -2395,7 +2409,7 @@ function decide(input, { registryOptions = {}, now, environment = process.env, h
       }
     } catch (error) { return refuse(error.unmatched ? 'this merge sits inside an assignment, script block or wrapper Toolkit does not read, or a quoted mention sits beside it, so its merge text stays generated or unresolved and it was refused. The approval is kept. Run the merge as its own command.' : error.code === 'MERGE_TEXT_UNRESOLVED' ? 'merge-message content is generated or unresolved. Provide literal text, or write the body file in a separate command before retrying.' : 'the merge-message file could not be read. Provide a readable body file or literal heredoc.'); }
     try {
-      const guard = closureGuard || new IssueClosureGuard({ repository: merge.repository, deadlineMs, deadline, maxRequests,
+      const guard = closureGuard || new IssueClosureGuard({ repository: merge.repository, deadlineMs, deadline, maxRequests, readFloorMs: READ_FLOOR_MS,
         transport: transport || new GitHubTransport({ ghPath: resolveExecutable('gh', { cwd: cwd || process.cwd(), environment }), timeoutMs }) });
       const result = guard.checkPullRequest(merge.pr, { head: merge.sha, mergeTexts });
       if (result.status !== 'allowed') return refuse(result.reason);
@@ -2464,8 +2478,8 @@ function plantedApproval(input) {
 function cloudCard(refusal, merge, environment) {
   if (!environment || environment.CLAUDE_CODE_REMOTE !== 'true' || !refusal || typeof refusal.deny !== 'string') return refusal;
   if (typeof merge.repository !== 'string' || !Number.isInteger(merge.pr) || !(typeof merge.sha === 'string' && /^[0-9a-f]{40}$/i.test(merge.sha))) return refusal;
-  if (!/no unused approval|waits for the user's typed merge|needs the user's typed approval|approved .* but this merge names/.test(refusal.deny)) return refusal;
-  return { ...refusal, deny: `${refusal.deny} In a Claude Projects thread, post the merge card yourself with exactly the question "${projectsCloud.mergeCardQuestion(merge.repository, merge.pr, merge.sha)}", first option Merge and second Not now; the owner's tap on Merge counts for that head, once.` };
+  if (!/no unused approval|waits for the user's typed merge|needs the user's typed approval|approved .* but this merge names|the user's approval lands it/.test(refusal.deny)) return refusal;
+  return { deny: `${refusal.deny} In a Claude Projects thread, post the merge card yourself with exactly the question "${projectsCloud.mergeCardQuestion(merge.repository, merge.pr, merge.sha)}", first option Merge and second Not now; the owner's tap on Merge counts for that head, once.` };
 }
 
 // Whether a tool call may be a merge or a push, for the hooks' failure path.
