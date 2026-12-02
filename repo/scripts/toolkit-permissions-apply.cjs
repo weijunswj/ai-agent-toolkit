@@ -24,8 +24,8 @@
 // With --drop it also removes the review lines the owner named, from every file in scope that holds
 // them (worktree copies included; Toolkit lines are never added to a copy), and only when --preview
 // matches the list the owner saw: a file, a Toolkit line or a pick that changed since gives another
-// code, nothing is written, and the stop names which of the three differs. Without --drop every line that is not Toolkit's stays ("keep everything"). The
-// shared settings file in Git is never written. Every other key (deny, autoMode, env, ...) is kept.
+// code, nothing is written, and the stop names which of the three differs. Without --drop every line
+// that is not Toolkit's stays ("keep everything"). The shared settings file in Git is never written. Every other key (deny, autoMode, env, ...) is kept.
 // Apply records which Toolkit lines it added, per file, in Toolkit's user state
 // (permission-lines.json); --remove takes out only those lines plus old Toolkit lines, in every
 // recorded file. In a file with no record yet, Toolkit's current lines count as Toolkit's.
