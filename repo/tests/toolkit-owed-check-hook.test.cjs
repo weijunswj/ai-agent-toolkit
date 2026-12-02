@@ -1041,7 +1041,10 @@ test('O-44b FIX_DUE: a FAIL on a PR with no builder session recorded is one note
   fx.github.addComment(2, { body: `Toolkit-G2: FAIL ${'a'.repeat(40)} tier=NORMAL\n${VERDICT_ROUTE}`, association: 'OWNER' });
   const result = fx.run();
   assert.notEqual(result.outcome, 'BLOCK', JSON.stringify(result));
-  assert.match(result.output.systemMessage, /PR #2 has a FAIL at aaaaaaa, but no builder session is recorded for its task, so whether its builder sits idle was not checked/);
+  // G2 r3 L3: PR #2 here belongs to no programme task (another lane's or a bot's), so the note does not
+  // assume a task: it names both cases and asks for a builder record only if a task owns the PR.
+  assert.match(result.output.systemMessage, /PR #2 has a FAIL at aaaaaaa, but no builder session is recorded for it \(no programme task owns it, or its task recorded none\), so whether a builder sits idle was not checked; if a task owns it, record its builder with gate-session --issue <n> --assignment <id>/);
+  assert.doesNotMatch(result.output.systemMessage, /recorded for its task/);
   // Control: with its builder recorded, the same FAIL is checked (and stops the turn while the builder is idle).
   assert.equal(fixDue(t).outcome, 'BLOCK');
 });

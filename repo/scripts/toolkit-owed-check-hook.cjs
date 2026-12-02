@@ -403,9 +403,10 @@ function readyWork({ transcript, side, cache, cacheModule, landing, env, deps, n
     }
     for (const verdict of owed) {
       const builder = cache.builders.find(entry => entry.pr === verdict.number);
-      // A PR with no builder session recorded for its task is never checked silently.
+      // A PR with no builder recorded is never checked silently. The cache lists builders only, so it cannot
+      // tell a programme task's PR with none recorded from a PR no task owns (another lane's or a bot's).
       if (!builder) {
-        notes.push(`PR #${verdict.number} has ${verdict.verdict === 'FAIL' ? 'a FAIL' : 'Lows'} at ${verdict.head.slice(0, 7)}, but no builder session is recorded for its task, so whether its builder sits idle was not checked (record the builder with gate-session --host claude-code --host-session <session_id>)`);
+        notes.push(`PR #${verdict.number} has ${verdict.verdict === 'FAIL' ? 'a FAIL' : 'Lows'} at ${verdict.head.slice(0, 7)}, but no builder session is recorded for it (no programme task owns it, or its task recorded none), so whether a builder sits idle was not checked; if a task owns it, record its builder with gate-session --issue <n> --assignment <id> --host claude-code --host-session <session_id>`);
         continue;
       }
       const at = Date.parse(verdict.at);

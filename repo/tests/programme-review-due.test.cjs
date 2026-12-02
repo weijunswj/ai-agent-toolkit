@@ -21,7 +21,7 @@ const GREEN = [{ __typename: 'CheckRun', name: 'validate', status: 'COMPLETED', 
 const session = (assignment, role, n) => ({ assignment, role, at: iso(START - (10 - n) * 600000), host: 'claude-code', session: `local_00000000-0000-4000-8000-${String(n).padStart(12, '0')}`, closed_at: null });
 
 // Task #5: its builder g1-5 returned READY at HEAD on open PR #50 and the controller accepted it.
-function fixture({ reviewer = false, comment = null, recorded = null, sentBack = false } = {}) {
+function fixture({ reviewer = false, reviewerMinutes = 10, reviewerState = 'ASSIGNED', comment = null, recorded = null, sentBack = false } = {}) {
   const repository = 'acme/app';
   const github = new FakeGitHub({ repository, store: 'acme/state-store' });
   github.clock = START;
@@ -37,9 +37,9 @@ function fixture({ reviewer = false, comment = null, recorded = null, sentBack =
   const doc = state.newChild({ repository, outcome: catalogue[0] });
   Object.assign(doc, {
     lifecycle: 'ACTIVE', pr: { ...doc.pr, number: 50, state: 'OPEN', head: HEAD },
-    gate: { role: reviewer ? 'G2' : 'G1', state: reviewer ? 'ASSIGNED' : 'RETIRED', session_id: null, assignment: reviewer ? { id: 'g2-5', role: 'G2' } : { id: 'g1-5', role: 'G1' }, route: null,
+    gate: { role: reviewer ? 'G2' : 'G1', state: reviewer ? reviewerState : 'RETIRED', session_id: null, assignment: reviewer ? { id: 'g2-5', role: 'G2' } : { id: 'g1-5', role: 'G1' }, route: null,
       returns: [{ return_id: 'ret1', verdict: sentBack ? 'REOPEN' : 'ACCEPT', consumed: true, epoch: 0, assignment: 'g1-5', at_head: HEAD }] },
-    private: { ...doc.private, gate_sessions: [session('g1-5', 'G1', 1), ...(reviewer ? [session('g2-5', 'G2', 2)] : [])] },
+    private: { ...doc.private, gate_sessions: [session('g1-5', 'G1', 1), ...(reviewer ? [{ ...session('g2-5', 'G2', 2), at: iso(START - reviewerMinutes * 60000) }] : [])] },
     ...(recorded ? { review: { state: 'PASSED', verdicts: [{ reviewer: 'g2-5', head: recorded, verdict: 'PASSED' }] } } : {}),
   });
   store.write('child', 5, doc, { sha: null, previous: null });
@@ -67,7 +67,8 @@ test('REVIEW_DUE: a READY return with no review after it is named at its head, a
 
 test('REVIEW_DUE clears or never opens once a review is assigned, a verdict names the head, or the return was sent back', () => {
   for (const [why, options] of [
-    ['a G2 assigned after the builder', { reviewer: true }],
+    ['a G2 assigned after the builder (10 minutes ago, not bound yet)', { reviewer: true }],
+    ['a G2 assigned after the builder that has bound', { reviewer: true, reviewerMinutes: 300, reviewerState: 'ACTIVE' }],
     ['a verdict comment for the head', { comment: `Toolkit-G2: FAIL ${HEAD} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0` }],
     ['a verdict recorded in state', { recorded: HEAD }],
     ['the return consumed REOPEN', { sentBack: true }],
@@ -80,6 +81,32 @@ test('REVIEW_DUE clears or never opens once a review is assigned, a verdict name
   const other = fixture({ comment: `Toolkit-G2: PASS ${sha('6')} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus` });
   other.pass();
   assert.equal(other.open().length, 1);
+});
+
+// G2 r3 L2 on PR 1653: under option A the G2 is assigned at the reviewer's go-ahead, so REVIEW_DUE cleared
+// at the assignment and a parked reviewer assigned but never sent its go-ahead was named by nothing. It now
+// stays owed while that assignment is the live gate and unbound an hour after it was issued; a go-ahead
+// binds within minutes, so a pass right after one stays quiet (no stop after every go-ahead).
+test('L2 REVIEW_DUE stays while the assigned review has not bound an hour after it was issued', () => {
+  const fx = fixture({ reviewer: true, reviewerMinutes: 61 });
+  const report = fx.pass();
+  assert.deepEqual(fx.open().map(entry => [entry.issue, entry.head]), [[5, HEAD]]);
+  assert.equal(report.findings.find(row => row.code === 'REVIEW_DUE').detail,
+    `builder g1-5 returned READY at 5555555 (PR #50), and its review g2-5, assigned at ${iso(START - 61 * 60000)}, has not bound: send the reviewer its go-ahead, or start it`);
+  assert.equal(state.REVIEW_BIND_HOURS, 1);
+  // Inside the hour, once bound, or once the assignment ended: quiet.
+  for (const [why, options] of [
+    ['59 minutes after the assignment', { reviewer: true, reviewerMinutes: 59 }],
+    ['bound (ACTIVE)', { reviewer: true, reviewerMinutes: 300, reviewerState: 'ACTIVE' }],
+    ['returned (SUBMITTED)', { reviewer: true, reviewerMinutes: 300, reviewerState: 'SUBMITTED' }],
+    ['interrupted', { reviewer: true, reviewerMinutes: 300, reviewerState: 'INTERRUPTED' }],
+    ['a verdict comment for the head', { reviewer: true, reviewerMinutes: 300, comment: `Toolkit-G2: PASS ${HEAD} tier=NORMAL
+Route: host-verified opus-5.5/xhigh pin=owner-claude/opus` }],
+  ]) {
+    const quiet = fixture(options);
+    quiet.pass();
+    assert.deepEqual(quiet.open(), [], why);
+  }
 });
 
 test('the Lows line: a verdict carries its Low count after the route stamp; none is unknown', () => {
@@ -177,7 +204,9 @@ test('M1 path A: REVIEW_DUE is raised at the recorded READY and clears when the 
   doc = state.recordReturn(doc, { returnId: 'r1', assignment: 'g1-5', atHead: H });
   assert.deepEqual(state.reviewDueOf(doc), { head: H, assignment: 'g1-5' });
   doc = assignAt(doc, 'g2-5', 'G2', '2026-11-30T08:00:30Z', true);
-  assert.equal(state.reviewDueOf(doc), null, 'the go-ahead: the review is assigned for that head');
+  assert.equal(state.reviewDueOf(doc, '2026-11-30T08:01:00Z'), null, 'the go-ahead: the review is assigned for that head');
+  // L2: a review assigned but never bound is owed again an hour later, naming the unbound assignment.
+  assert.deepEqual(state.reviewDueOf(doc, '2026-11-30T09:00:30Z'), { head: H, assignment: 'g1-5', unbound: { assignment: 'g2-5', at: '2026-11-30T08:00:30Z' } });
   // A builder that returns again later (a new G1 after a FAIL) owes a new review at its new head.
   const fixed = 'b'.repeat(40);
   doc.gate.state = 'RETIRED';
@@ -197,5 +226,5 @@ test('M1 probe, corrected: a G1 return followed by a G2 assignment is the go-ahe
       { assignment: 'g1-5', role: 'G1', at: '2026-11-30T08:00:00Z', host: 'claude-code', session: 'local_00000000-0000-4000-8000-000000000001', closed_at: null },
       { assignment: 'g2-5', role: 'G2', at: '2026-11-30T08:00:30Z', host: 'claude-code', session: 'local_00000000-0000-4000-8000-000000000002', closed_at: null }] },
   };
-  assert.equal(state.reviewDueOf(doc), null);
+  assert.equal(state.reviewDueOf(doc, '2026-11-30T08:01:00Z'), null);
 });

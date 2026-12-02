@@ -26,6 +26,6 @@ Record standing authority's owner/provenance, repository/destination, purpose, o
 ## Pages
 These pages are part of this file: their rules bind like the rules above and were moved here word for word. Read every page on adoption, and the matching page again before its step. The hash is each page's content hash (`node repo/scripts/sync-controller-pages.cjs --write`), so a page change changes this file's blob.
 - [Design principles](controller/principles.md) `a0404120cae9`: on adoption and before every plan, review, merge decision or owner post.
-- [Roles and routes](controller/roles-and-routes.md) `71832c0aa0e1`: before resolving a route or launching, relaying or reviewing a gate, helper or merge-train lane.
+- [Roles and routes](controller/roles-and-routes.md) `d1966b88cff8`: before resolving a route or launching, relaying or reviewing a gate, helper or merge-train lane.
 - [Gates](controller/gates.md) `781d78c0d314`: before admitting, running, accepting, reviewing or retiring a gate, and for human-facing text.
-- [Evidence, progress and finish](controller/evidence-and-finish.md) `d582f96412d3`: before merging, storing evidence, cleaning up, recording a promise, acting on a finding or finishing.
+- [Evidence, progress and finish](controller/evidence-and-finish.md) `0a9a844d8a90`: before merging, storing evidence, cleaning up, recording a promise, acting on a finding or finishing.
