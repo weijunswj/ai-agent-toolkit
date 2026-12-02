@@ -311,3 +311,24 @@ test('S3.3 and S3.4: an accepted update that leaves the agent UAT owed lists it 
   assert.equal(owed.run(['attention'], { controllerRun: false }).error, null);
   assert.deepEqual(cache.readCache('acme/app', { attentionDir: owed.attentionDir }).agent_uats, [{ issue: LANDED, at_head: HEAD, pr: 22 }]);
 });
+
+// G2 Low on PR 1644 (R2-L7): AGENT_UAT_UNSTARTED's own next step offers a reasoned dispose, but the cache's
+// agent-UAT list ignored it, so a disposed one still stopped every controller session once per head.
+test('R2-L7: a disposed AGENT_UAT_UNSTARTED leaves the cached agent-UAT list at that head; a new head lists it again', () => {
+  const cache = require('../../skills/github-program-reconciler/scripts/programme-attention-cache.cjs');
+  const fx = fixture();
+  const listed = () => cache.readCache('acme/app', { attentionDir: fx.attentionDir })?.agent_uats;
+  fx.refreshPass();
+  const entry = fx.finding();
+  assert.ok(entry && entry.state === 'new', 'the sweep raised it');
+  assert.equal(fx.run(['attention'], { controllerRun: false }).error, null);
+  assert.deepEqual(listed(), [{ issue: LANDED, at_head: HEAD, pr: 22 }], 'control: listed while not disposed');
+  const disposed = fx.run(['dispose', '--finding', entry.id, '--reason', 'the owner runs this UAT by hand']);
+  assert.equal(disposed.error, null, disposed.error?.message);
+  assert.equal(fx.run(['attention'], { controllerRun: false }).error, null);
+  assert.deepEqual(listed(), [], 'disposed at this head: not listed');
+  // The UAT is owed at a new head: the dispose was for the old one.
+  const moved = fx.run(['update', '--issue', String(LANDED), '--patch', fx.patch({ uat: { state: 'PENDING', at_head: OLDER } })]);
+  assert.equal(moved.error, null, moved.error?.message);
+  assert.deepEqual(listed(), [{ issue: LANDED, at_head: OLDER, pr: null }]);
+});

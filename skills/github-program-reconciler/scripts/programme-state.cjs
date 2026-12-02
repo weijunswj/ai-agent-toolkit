@@ -2733,12 +2733,14 @@ function agentUatUnstarted(outcome, child) {
 
 // Every landed task whose owed agent UAT has not started (agentUatUnstarted), from the documents given
 // (`docs`, issue -> child document): [{ issue, at_head, pr }], for this computer's attention cache, so
-// the controller's turn end stops until each start is recorded.
+// the controller's turn end stops until each start is recorded. One whose AGENT_UAT_UNSTARTED at that head
+// is disposed with a reason is left out, as unstartedAgentUats leaves it: the dispose quiets it there too.
 function agentUatsOwed(parent, docs) {
+  const disposed = new Set((parent?.attention || []).filter(entry => entry.code === 'AGENT_UAT_UNSTARTED' && entry.state === 'disposed').map(entry => `${entry.issue}:${entry.head}`));
   return (parent?.outcomes || []).flatMap(outcome => {
     const doc = docs.get(outcome.issue);
     const head = agentUatUnstarted(outcome, doc);
-    return head ? [{ issue: outcome.issue, at_head: head, pr: uatPr(doc) }] : [];
+    return head && !disposed.has(`${outcome.issue}:${head}`) ? [{ issue: outcome.issue, at_head: head, pr: uatPr(doc) }] : [];
   });
 }
 

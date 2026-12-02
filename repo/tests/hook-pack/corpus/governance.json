@@ -2457,6 +2457,58 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-agent-uat-older-list-stops",
+      "source": "G2 Low R2-L6 on PR 1644 (#1430 row 1): ack and dispose keep the agent-UAT list as it was read, so the sweep's AGENT_UAT_UNSTARTED raised after that read still stops the controller's turn",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [
+          {
+            "code": "AGENT_UAT_UNSTARTED",
+            "state": "new",
+            "age_hours": 5,
+            "issue": 34
+          }
+        ],
+        "agent_uats": [],
+        "agent_uats_read_hours_ago": 6
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook"
+      },
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-agent-uat-none-owed",
       "source": "owner, 21 Nov 2026 (\"can u not miss this step always\"), #1430 row 1: a landed task whose agent UAT has not started stops the controller's turn at once",
       "hosts": [

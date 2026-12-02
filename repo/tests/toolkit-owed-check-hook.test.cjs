@@ -916,6 +916,32 @@ test('O-40 a landed task whose agent UAT has not started stops the controller\'s
   assert.equal(fx.run().outcome, 'NOTHING_OWED');
 });
 
+// G2 Low on PR 1644 (R2-L6): ack and dispose rewrite the cache's findings but keep its agent-UAT list as
+// it was read. A UAT recorded owed from another computer reached the net (the sweep's
+// AGENT_UAT_UNSTARTED) while the older list did not hold it, and the check dropped the finding anyway, so
+// nothing stopped. The list now covers a finding only when it decided that task after the finding was raised.
+test('O-40b the sweep\'s AGENT_UAT_UNSTARTED stops the turn when the cached list is older than it; a newer list or task write covers it', t => {
+  const finding = { id: 'aaaaaaaaaaaa', code: 'AGENT_UAT_UNSTARTED', issue: 34, state: 'new', changed_at: iso(NOW - 5 * HOUR) };
+  // The list was read 6 hours ago, before the finding: the finding stops the turn.
+  const older = fixture(t).controller().writeTranscript().desktop();
+  older.agentUats = [];
+  older.net([finding], [], { asOf: NOW - 6 * HOUR });
+  const first = older.run();
+  assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
+  assert.match(first.output.reason, /Findings due \(1, from the attention cache as of 6 h ago\):\n- AGENT_UAT_UNSTARTED on #34 \(aaaaaaaaaaaa\), new for 5 h/);
+  // Control: a list read after the finding restates it, so the finding is left to it (none owed now).
+  const newer = fixture(t).controller().writeTranscript().desktop();
+  newer.agentUats = [];
+  newer.net([finding], [], { asOf: NOW - HOUR });
+  assert.equal(newer.run().outcome, 'NOTHING_OWED');
+  // A controller write on #34 after the finding (its start recorded) covers it too, though the whole list is older.
+  const patched = fixture(t).controller().writeTranscript().desktop();
+  patched.agentUats = [{ issue: 34, at_head: 'c'.repeat(40), pr: 22 }];
+  patched.net([finding], [], { asOf: NOW - 6 * HOUR });
+  assert.equal(cache.patchAgentUats(patched.repository, 34, [], { home: patched.home, now: () => iso(NOW - HOUR) }), true);
+  assert.equal(patched.run().outcome, 'NOTHING_OWED');
+});
+
 test('O-41 an attention cache without a readable agent-UAT list is one note, never a stop', t => {
   const fx = fixture(t).controller().writeTranscript().desktop();
   // Written by an older Toolkit: no agent_uats key.
