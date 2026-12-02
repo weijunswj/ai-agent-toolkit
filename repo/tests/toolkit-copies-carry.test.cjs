@@ -195,7 +195,15 @@ test('closure matrix: a proved refresh lands pinned with a notice; everything el
   const out = { write: text => printed.push(text) };
   const landing = { registryOptions: ctx.registryOptions, github: github(ctx, head), proof: () => ctx.proof(), fetch: () => true };
   assert.equal(workflows.main(['--repo', ctx.repo, '--land-refresh'], { out, err: out, refresh: () => {}, landing }), 0, printed.join(''));
-  assert.match(printed.join(''), new RegExp(`gh pr merge 7 --merge --match-head-commit ${head}\\nAfter the merge, end your message to the owner with this line, on its own: \\*\\*Landed ${SLUG}#7: `));
+  // #827 (owner option A): the land line ends with the one fallback, Toolkit's exact merge card for
+  // that pull request and head, which the merge hold counts. Red before: no card, so an app that
+  // refused the merge left the owner typing.
+  const text = printed.join('');
+  const fallback = new RegExp(`gh pr merge 7 --merge --match-head-commit ${head}\\nIn Claude Code, if the app refuses that merge before Toolkit's merge hold answers, call AskUserQuestion once with exactly this input \\(Toolkit's merge card\\), then run the same merge after Toolkit says the tap was recorded; ask nothing else: (\\{.*\\})\\nAfter the merge, end your message to the owner with this line, on its own: \\*\\*Landed ${SLUG}#7: `).exec(text);
+  assert.ok(fallback, text);
+  const card = JSON.parse(fallback[1]);
+  assert.deepEqual(card, hold.mergeCard(SLUG, 7, head));
+  assert.deepEqual(hold.cardOf(card), { repository: SLUG, pr: 7, sha: head, question: `Merge ${SLUG}#7 at ${head.slice(0, 7)}?` }, 'the exact card the hold counts');
   printed.length = 0;
   assert.equal(workflows.main(['--repo', ctx.repo, '--land-refresh'], { out, err: out, refresh: () => {}, landing: { ...landing, github: github(ctx, head, { checks: [['validate', 'queued', null]] }) } }), 1);
   const waiting = printed.join('').trim().split('\n');
@@ -276,6 +284,11 @@ test('the merge hold lets an owner-started session merge a proved refresh pinned
   assert.match(decide(`gh pr merge 7 --merge --match-head-commit ${head}`)?.deny || '', /Standing task auto-merge is unavailable/);
 });
 
+// What the Claude Code hook tells the host for the exact merge of a proved refresh, pull request 7 at
+// `head` in owner/a: allow, with the route it checked.
+const refreshAllow = head => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow',
+  permissionDecisionReason: `Toolkit's merge hold checked this exact merge of ${SLUG}#7 at ${head.slice(0, 7)}: task auto-merge is on for this repository and every changed file is proved to be Toolkit main's own render, and the pull request's closing references were read. Claude Code's own deny and ask rules still apply.` } });
+
 // Red on the first round (G2 H1): the hook ran the merge hold twice per call, each pass with its own
 // full copy proof, inside one 7.5-second deadline the proof never looked at, so on a repository with a
 // shard list and 600 test files the pinned merge `--land-refresh` names was refused for lack of time.
@@ -311,7 +324,7 @@ test('the hook lets a proved refresh merge through within its own deadline on a 
   const started = Date.now();
   const out = hook.respond('PreToolUse', { cwd: ctx.repo, session_id: session, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: `gh pr merge 7 --merge --match-head-commit ${head}` } },
     { registryOptions: ctx.registryOptions, environment: {}, transport, scopeProofs });
-  assert.deepEqual(out, {}, `allowed through both passes (${Date.now() - started} ms): ${JSON.stringify(out)}`);
+  assert.deepEqual(out, refreshAllow(head), `allowed through both passes (${Date.now() - started} ms): ${JSON.stringify(out)}`);
   assert.equal(scopeProofs.size, 1, 'one scope for both passes');
   assert.equal([...scopeProofs.values()][0].proved_refresh.toolkit_commit, named);
   // A proof with no time left and no stored proof stops at once, holds and names the step with no
@@ -381,7 +394,7 @@ test('with a stored proof the hook lets a proved refresh through within its call
   const started = globalThis.performance.now();
   const out = hook.respond('PreToolUse', ctx.input(`gh pr merge 7 --merge --match-head-commit ${ctx.head}`), { registryOptions: ctx.registryOptions, environment: {}, transport });
   const took = globalThis.performance.now() - started;
-  assert.deepEqual(out, {}, `allowed (${Math.round(took)} ms, ${reads.length} reads): ${JSON.stringify(out)}`);
+  assert.deepEqual(out, refreshAllow(ctx.head), `allowed (${Math.round(took)} ms, ${reads.length} reads): ${JSON.stringify(out)}`);
   assert.ok(took < 7500, `${Math.round(took)} ms`);
   assert.ok(reads.length >= 3, 'the pull request, its commits and the pull request again were read');
 });

@@ -10,7 +10,10 @@
 //   PreToolUse        refuses an agent's own answer to that question, everywhere; and in every
 //                     folder refuses a merge the user has not typed "merge N" for (toolkit-merge-hold.cjs),
 //                     and a gate session off its pinned route or a wrong route stamp (toolkit-gate-route.cjs);
-//                     points an agent's own merge question (AskUserQuestion) at the merge card.
+//                     points an agent's own merge question (AskUserQuestion) at the merge card; and
+//                     tells Claude Code "allow" for one exact `gh pr merge N --merge --match-head-commit
+//                     <full SHA>` the merge hold has checked in full, so auto mode does not refuse a
+//                     merge already approved (the host's own deny and ask rules still apply).
 //   PostToolUse       records the answer tapped on the governance card or on the merge card
 //                     (AskUserQuestion).
 //   SessionStart      runs as a reader of the Toolkit checkout (toolkit-update-marker.cjs): it
@@ -185,9 +188,12 @@ function respondSteady(event, input, options) {
       }
       const closure = closureDecision(input, options);
       if (closure.hookSpecificOutput) return closure;
-      const merge = mergeDecision(input, options);
+      // The final pass: one exact merge the hold has checked in full gets the host's allow (decide).
+      const merge = mergeDecision(input, { ...options, hostAllowed: true });
+      if (merge?.deny) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: merge.deny } };
+      if (merge?.allow && !closure.systemMessage) return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow', permissionDecisionReason: merge.allow } };
       // A cloud closure advisory (closure.systemMessage) shows only when nothing refuses the call.
-      return merge ? { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: merge.deny } } : closure;
+      return closure;
     }
     if (event === 'PostToolUse') {
       if (input.tool_name !== 'AskUserQuestion') return {};
@@ -353,7 +359,7 @@ function closureDecision(input, options) {
 // The merge hold's decision (toolkit-merge-hold.cjs), failing closed for a call that may merge
 // when the module cannot run.
 function mergeDecision(input, options = {}) {
-  try { return (options.mergeHold || mergeHold()).decide(input, { registryOptions: options.registryOptions, now: options.now, environment: options.environment || process.env, host: 'claude', consume: options.consume !== false, readEvidenceGitHub: options.readEvidenceGitHub, evidenceResponses: options.evidenceResponses, scopeProofs: options.scopeProofs, closureGuard: options.closureGuard, transport: options.transport, deadline: options.deadline }); } catch {
+  try { return (options.mergeHold || mergeHold()).decide(input, { registryOptions: options.registryOptions, now: options.now, environment: options.environment || process.env, host: 'claude', consume: options.consume !== false, hostAllowed: options.hostAllowed === true, readEvidenceGitHub: options.readEvidenceGitHub, evidenceResponses: options.evidenceResponses, scopeProofs: options.scopeProofs, closureGuard: options.closureGuard, transport: options.transport, deadline: options.deadline }); } catch {
     let mayMerge = true;
     try { mayMerge = (options.mergeHold || mergeHold()).mayMerge(input); } catch { mayMerge = STATE_CHANGING_TOOLS.test(String(input && input.tool_name || '')) && /merge|push/i.test(JSON.stringify(input || {})); }
     return mayMerge ? { deny: MERGE_CHECK_FAILED } : null;
