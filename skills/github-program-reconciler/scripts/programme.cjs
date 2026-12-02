@@ -932,8 +932,26 @@ function g2Review(context, child, returnId) {
   return found ? { verdict: found.verdict, head, link: found.link } : null;
 }
 
+// The live lanes the controller settings allow, for MERGE_WAIT_IDLE: read from the evidence store's
+// controller-settings.json with toolkit-controller-settings.cjs's default-deny reader. Returns a function
+// that gives the count or throws: no file, a file for another repository, a store that cannot hold one
+// (not a GitHub store) or a copy of the skill without Toolkit's scripts.
+function controllerLanes(store, repository) {
+  return () => {
+    if (typeof store?.controllerSettings !== 'function') throw new ProgrammeError('SETTINGS_UNREAD', 'This evidence store holds no controller settings.');
+    const bytes = store.controllerSettings();
+    if (!bytes) throw new ProgrammeError('SETTINGS_MISSING', 'The evidence store has no controller settings file.');
+    let settings;
+    try { settings = require('../../../repo/scripts/toolkit-controller-settings.cjs').readSettings(bytes, null); }
+    catch (error) { throw new ProgrammeError(error.code === 'SETTINGS_INVALID' ? 'SETTINGS_INVALID' : 'SETTINGS_UNREAD', 'The controller settings could not be read.'); }
+    if (String(settings.repository).toLowerCase() !== String(repository).toLowerCase()) throw new ProgrammeError('SETTINGS_OTHER_REPOSITORY', 'The controller settings name another repository.');
+    return settings.live_lanes;
+  };
+}
+
 function makeReconciler(context) {
   return new state.Reconciler({
+    lanes: controllerLanes(context.store, context.repository),
     store: context.store,
     reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository, login: context.login || null }),
     mutator: new state.GitHubMutator({ transport: context.transport, repository: context.repository }),
@@ -2042,4 +2060,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = Object.freeze({ ownerDoneWhenBackfill, ownerParentHolder, cloudLayoutFindings, parseArgs, traceArgs, passBudgetMs, sweepRequestCap, toolkitVersion, takeLock, lockState, defaultLockFile, againFile, LOCK_STALE_MS, LOCK_ABANDONED_MS, MAX_PASSES, openContext, commands, localCommands, formatReport, main, MergedSweepBindingReader });
+module.exports = Object.freeze({ controllerLanes, ownerDoneWhenBackfill, ownerParentHolder, cloudLayoutFindings, parseArgs, traceArgs, passBudgetMs, sweepRequestCap, toolkitVersion, takeLock, lockState, defaultLockFile, againFile, LOCK_STALE_MS, LOCK_ABANDONED_MS, MAX_PASSES, openContext, commands, localCommands, formatReport, main, MergedSweepBindingReader });

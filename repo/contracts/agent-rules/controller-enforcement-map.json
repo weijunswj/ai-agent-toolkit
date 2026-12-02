@@ -262,7 +262,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Roles and routes](controller/roles-and-routes.md)",
-      "rule_sha": "d1d0de134ff4",
+      "rule_sha": "c53dc740749d",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -431,11 +431,19 @@
       "file": "repo/controller/principles.md",
       "rule": "**Finish fast:**",
       "rule_sha": "93822f215822",
-      "instruction_only": {
-        "basis": "planned",
-        "why": "Batch size and lane use stay a judgement; stacking a ready pull request onto an open merge train is code-decidable.",
-        "planned": "#1030 S1: the train finder stacks onto an open train by default, and a separate build needs a reason."
-      }
+      "covers": "The train finder stacks or joins ready pull requests by the landing rule, so none waits alone, and the sweep raises MERGE_WAIT_IDLE when a merge waiting for the owner's card leaves a lane free with an unblocked queued task, or a task waiting on that pull request with no live gate. Batch size and other lane use stay a judgement.",
+      "enforced_by": [
+        {
+          "kind": "script",
+          "path": "repo/scripts/toolkit-merge-train-finder.cjs",
+          "test": "repo/tests/toolkit-merge-train-finder.test.cjs"
+        },
+        {
+          "kind": "reconciler",
+          "path": "skills/github-program-reconciler/scripts/programme-state.cjs",
+          "test": "repo/tests/programme-merge-wait-idle.test.cjs"
+        }
+      ]
     },
     {
       "file": "repo/controller/principles.md",
@@ -548,7 +556,7 @@
     {
       "file": "repo/controller/roles-and-routes.md",
       "rule": "**Merge-train lanes:**",
-      "rule_sha": "cc852a094498",
+      "rule_sha": "aa06c47e9822",
       "covers": "The merge-train script's verify lists the files two or more members change, so the controller sees when a train needs a delta review; a hand-resolved or edited merge fails verify, so a lane cannot fix a conflict inside the train. For route owner, land prints the merge step: the agent gives the effects and runs the exact merge, and the merge guard asks; it asks first only where no guard is known to run or task auto-merge would let the merge through unasked. The lane's model tier, skipping G0 and G1, and following that step stay instruction-only.",
       "enforced_by": [
         {
@@ -561,7 +569,7 @@
     {
       "file": "repo/controller/roles-and-routes.md",
       "rule": "Subagents are helpers, never gates",
-      "rule_sha": "9089aa1b6f83",
+      "rule_sha": "a343ddaca0c8",
       "covers": "The helper guard checks a helper launch against its pinned route and refuses one that would launch another agent, when a host hook calls it; the depth setting keeps spawn depth at one. Reading run logs is instruction-only.",
       "enforced_by": [
         {
@@ -589,13 +597,23 @@
     {
       "file": "repo/controller/roles-and-routes.md",
       "rule": "G2 begins after builder readiness",
-      "rule_sha": "a1d84758d40d",
-      "covers": "Stack selection resolves the full reviewer set from the same selection. When G2 starts, fresh contexts and independence are instruction-only.",
+      "rule_sha": "3560d30fb93c",
+      "covers": "Stack selection resolves the full reviewer set from the same selection. The sweep's free-lane count (MERGE_WAIT_IDLE) counts a G1 builder and its G2 reviewer on one task as one lane and every other live gate session as its own. After a gate start below its pin, the gate launch hook prints the parked reviewer's steps: a READY-only first turn, the raise to its pinned effort, then the go-ahead (host contract). Starting the parked reviewer with its builder, and fresh contexts and independence when G2 starts, are instruction-only.",
       "enforced_by": [
+        {
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-claude-gate-launch-hook.cjs",
+          "test": "repo/tests/toolkit-claude-gate-launch-hook.test.cjs"
+        },
         {
           "kind": "script",
           "path": "repo/scripts/toolkit-stack-selection.cjs",
           "test": "repo/tests/toolkit-stack-selection.test.cjs"
+        },
+        {
+          "kind": "script",
+          "path": "skills/github-program-reconciler/scripts/programme-state.cjs",
+          "test": "repo/tests/programme-merge-wait-idle.test.cjs"
         }
       ]
     },

@@ -228,6 +228,15 @@ test('the controller core, every page and the gate rules name no harness; the ho
   const roles = read('repo/controller/roles-and-routes.md');
   assert.ok(roles.includes("fresh in the controller's harness, by that host's launch route and hold ([host contract](../docs/HOST-CONTRACT.md))"));
   assert.ok(roles.includes("spawn depth stays 1 (each host's setting: host contract)"));
+  // A builder's parked reviewer is raised to its pinned effort right after its first reply: the roles page points
+  // to the host contract, which says how the Claude desktop app does it (start_session caps effort at the starter's).
+  assert.ok(roles.includes('G1 starts its G2 parked (host contract); the pair is one lane.'));
+  assert.ok(section.includes("a builder's reviewer starts at the controller's effort with its first turn held to `READY`"));
+  assert.ok(section.includes("right after that first reply the controller raises it to its pinned effort (`set_session_effort`, read back with `get_session`)"));
+  // r3 L5: the gate launch hook's printed steps still say to assign the G2 at once, so the contract names the
+  // controller, not the hook, as the one who follows them.
+  assert.ok(section.includes('The controller follows these steps itself.'));
+  assert.doesNotMatch(section, /gate launch hook prints these steps/);
   assert.ok(read('repo/controller/evidence-and-finish.md').includes('A host may keep its own list instead ([host contract](../docs/HOST-CONTRACT.md))'));
   // The host contract names every host it covers, the Codex CLI beside the app.
   assert.ok(contract.includes('(Claude Code on a computer and in the cloud, Claude Projects, Remote Control, and Codex as the app and the CLI; Antigravity gets portable skills only)'));
