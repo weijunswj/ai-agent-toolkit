@@ -415,7 +415,7 @@ test('the controller, the changelog guide and the repo map describe the train th
   assert.match(finish, /Never hand-fix a train: a boarding that turns CI red or conflicts, a moved head or a failed bump is unboarded \(`eject` after `join`, else `split`\), the train closes to joiners, and the PR boards a later train once fixed and re-reviewed/);
   // The old boarding wording (ready PRs board a train stacked on the landing) is gone.
   assert.doesNotMatch(finish, /ready PRs board the open train stacked on it/);
-  assert.match(finish, /RISKY members each need the owner's typed OK/);
+  assert.match(finish, /RISKY members each need the owner's typed OK; the train's tier and UAT line are its strictest member's/);
   const guide = read('repo/docs/changelog.d/README.md');
   for (const command of ['build', 'verify', 'body', 'land', 'eject']) assert.match(guide, new RegExp(`toolkit-merge-train\\.cjs ${command} --manifest`));
   assert.match(guide, /\*\*Eject after boarding:\*\* .*It never rewrites the branch/);
