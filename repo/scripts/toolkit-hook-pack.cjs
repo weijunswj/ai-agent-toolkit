@@ -151,7 +151,8 @@ function expectErrors(expect, label) {
   for (const key of ['context_contains', 'context_excludes']) if (expect[key] !== undefined
     && (!Array.isArray(expect[key]) || !expect[key].length || expect[key].some(text => typeof text !== 'string' || !text.trim())
       || new Set(expect[key]).size !== expect[key].length)) errors.push(`${label}.${key} must list unique nonempty strings`);
-  for (const key of Object.keys(expect)) if (!['decision', 'reason', 'context_contains', 'context_excludes'].includes(key)) errors.push(`${label} has unknown key ${key}`);
+  if (expect.granted !== undefined && (typeof expect.granted !== 'boolean' || expect.decision !== 'allow')) errors.push(`${label}.granted is true or false, with decision allow: whether a hook told the host "allow"`);
+  for (const key of Object.keys(expect)) if (!['decision', 'reason', 'granted', 'context_contains', 'context_excludes'].includes(key)) errors.push(`${label} has unknown key ${key}`);
   return errors;
 }
 
@@ -345,6 +346,9 @@ function hookDecision(host, hook, result) {
   if (result.status === 2 || denied) return { decision: 'deny', reason: name, text: (output?.hookSpecificOutput?.permissionDecisionReason || output?.reason || result.stderr || '').trim() };
   // Exit 0 with an ask: the host shows its permission prompt to the person instead of running the call.
   if (result.status === 0 && output?.hookSpecificOutput?.permissionDecision === 'ask') return { decision: 'ask', reason: name, text: (output.hookSpecificOutput.permissionDecisionReason || '').trim() };
+  // Exit 0 with an allow: the host skips its permission prompt for this call (its own deny and ask
+  // rules still apply). `granted` tells that apart from a hook that says nothing.
+  if (result.status === 0 && output?.hookSpecificOutput?.permissionDecision === 'allow') return { decision: 'allow', granted: true, reason: name };
   if (result.status === 0) return { decision: 'allow' };
   // Any other exit, or a stop at the timeout: Claude Code blocks only where the hook says
   // onFailure: block; Codex blocks only on exit 2.
@@ -366,6 +370,7 @@ function combineDecisions(decisions) {
     reason: winner?.reason,
     text: winner ? winner.text : decisions.find(entry => entry.failed)?.text,
     failed: decisions.filter(entry => entry.failed).map(entry => entry.failed),
+    granted: !winner && decisions.some(entry => entry.granted),
   };
 }
 
@@ -1120,6 +1125,7 @@ function meets(row, host, observed) {
   if (contextProblems(expect, observed.context).length) return false;
   if (row.fixture?.evidence_merge && observed.failed?.length) return false;
   if (observed.decision !== expect.decision) return false;
+  if (expect.granted !== undefined && observed.granted !== expect.granted) return false;
   // A refusal only because a hook itself failed (onFailure: block) proves nothing about what the
   // hooks decide, so it meets a row only when the row names it.
   if (expect.reason === undefined) return !observed.reason?.endsWith(':failure');
@@ -1136,6 +1142,7 @@ function failureKind(row, host, observed) {
   if (expect.decision === 'ask' && observed.decision === 'deny') return `false block (refused by ${observed.reason})`;
   if (expect.decision === 'deny' && observed.decision === 'ask') return `leak (asked instead of refused, by ${observed.reason})`;
   if ((expect.decision === 'deny' || expect.decision === 'ask') && observed.decision === 'allow') return `leak (allowed${observed.failed.length ? `; ${observed.failed.join(', ')} failed and the host ran the call` : ''})`;
+  if (expect.granted !== undefined && observed.decision === 'allow' && observed.granted !== expect.granted) return expect.granted ? 'allowed, but no hook told the host "allow" (its permission check still runs)' : 'a hook told the host "allow", skipping its permission check';
   if (expect.reason === undefined) return `refused only because ${observed.reason.replace(/:failure$/, '')} itself failed; a row that expects that names the reason`;
   return `${observed.decision === 'ask' ? 'asked' : 'refused'} by ${observed.reason}, expected ${expect.reason}`;
 }

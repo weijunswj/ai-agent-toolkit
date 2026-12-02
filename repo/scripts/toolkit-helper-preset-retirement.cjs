@@ -86,15 +86,19 @@ class RetiredHelperPresets {
 
   // Backs up every preset that carries Toolkit's marker, then removes it. Every backup is written and
   // read back before the first removal; a failure there removes nothing. A file that changed after its
-  // backup is kept. Throws with the backup folder named when a removal does not take.
+  // backup is kept. Throws with the backup folder named when a removal does not take. Two runs may
+  // overlap (several session starts right after an update): each gets its own backup folder, and a file
+  // the other run removed first counts as removed, never as a failure.
   retire() {
     const found = this.#survey();
     const targets = found.filter(entry => entry.toolkit);
     const kept = found.filter(entry => !entry.toolkit).map(({ file, why }) => ({ file, why }));
     if (!targets.length) return { app: this.#app, status: 'none', agents_dir: this.#directory, backup_dir: null, removed: [], kept };
-    const backupDir = path.join(this.#backupRoot, this.#now().toISOString().replace(/[:.]/g, '-'));
+    let backupDir = null;
     try {
-      fs.mkdirSync(backupDir, { recursive: true });
+      fs.mkdirSync(this.#backupRoot, { recursive: true });
+      // A unique folder per run, named for the time it started.
+      backupDir = fs.mkdtempSync(path.join(this.#backupRoot, `${this.#now().toISOString().replace(/[:.]/g, '-')}-`));
       for (const { name, bytes } of targets) {
         const copy = path.join(backupDir, name);
         fs.writeFileSync(copy, bytes, { flag: 'wx' });
@@ -108,9 +112,9 @@ class RetiredHelperPresets {
       // Read again just before removal: a file that changed since its backup is no longer the one backed up.
       let now = null;
       try { now = fs.readFileSync(file); } catch { /* gone or unreadable: checked below */ }
-      if (now === null) { if (!fs.existsSync(file)) continue; kept.push({ file, why: 'unreadable' }); continue; }
+      if (now === null) { if (!fs.existsSync(file)) removed.push(file); else kept.push({ file, why: 'unreadable' }); continue; }
       if (!now.equals(bytes)) { kept.push({ file, why: 'changed' }); continue; }
-      try { fs.rmSync(file); } catch (error) {
+      try { fs.rmSync(file, { force: true }); } catch (error) {
         fail('HELPER_PRESETS_REMOVE_FAILED', `${file} could not be removed (${error.code || error.message}); its backup is in ${backupDir}.`);
       }
       if (fs.existsSync(file)) fail('HELPER_PRESETS_REMOVE_FAILED', `${file} is still there after its removal; its backup is in ${backupDir}.`);

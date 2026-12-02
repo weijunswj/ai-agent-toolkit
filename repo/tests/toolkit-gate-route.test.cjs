@@ -128,6 +128,28 @@ test('only the launch brief counts: text outside the spawn note and later entrie
   assert.equal(route.registryModel('gpt-6.1-sol'), 'gpt-6.1-sol');
 });
 
+// Probes H6 and H7 of the S0 recheck on #1466 (carried as L6 of PR 1706's G2): a brief that only quotes a
+// spawn relay, or has an earlier Gate line naming nothing, keeps its own gate; a real relay is read from
+// its note, and the host's session context never declares a gate.
+test('a brief keeps its own gate when it quotes a relay or has an earlier Gate line naming nothing', () => {
+  const G1 = 'Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high';
+  const relay = note => `<relay from="coordinator" session="s" reason="spawn">\n  <note>\n${note}\n  </note>\n</relay>`;
+  const cases = [
+    ['brief quoting a relay whose note names no gate', `${G1}\n\nThe controller quoted: ${relay('Build the docs.')}`, 'G1', false],
+    ['brief quoting a relay whose note names G2', `${G1}\n\nQuoted: ${relay('Gate: G2\nReview it.')}`, 'G1', false],
+    ['earlier Gate line naming nothing', `Gate: please check this\n\n${G1}\n\nBuild it.`, 'G1', false],
+    ['earlier Gate line naming none wins', `Gate: none\n${G1}`, null, false],
+    ['real relay after session context', `<session-context>ctx</session-context>\n${relay('Gate: G1\n\nBuild it.')}`, 'G1', true],
+    ['session context declaring a gate around a plain relay', `<session-context>\n${G1}\n</session-context>\n${relay('Keep the records.')}`, null, true],
+    ['other text before a relay that declares no gate', `Hi\n${relay('Gate: G2\n\nReview.')}`, 'G2', true],
+  ];
+  for (const [name, text, gate, relayed] of cases) {
+    const brief = route.parseBrief(text);
+    assert.equal(route.declaredGate(brief), gate, name);
+    assert.equal(brief.relay, relayed, `${name}: relay`);
+  }
+});
+
 test('verdicts and G1 bodies carry the session\'s own stamp; an off-pin gate can still report', t => {
   const dir = scratch(t);
   const g2 = transcript(dir, { brief: G2, effort: 'xhigh' });

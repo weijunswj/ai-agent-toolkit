@@ -105,6 +105,49 @@ test('a preset that changes after its backup is kept', t => {
   assert.match(fs.readFileSync(target, 'utf8'), /edited/);
 });
 
+// G2 of PR 1706, L1: several session starts right after an update can retire the presets at once.
+// Neither interleaving may report a failure for files that are gone with backups.
+test('two overlapping runs: a file the other run removed counts as removed, and each run gets its own backup folder', t => {
+  // (a) The other run removes a file between this run's re-read and its removal.
+  const raced = home(t, 'claude-code', { 'toolkit-g0-helper': 'toolkit', 'toolkit-g1-helper': 'toolkit' });
+  const target = path.join(raced.directory, 'toolkit-g0-helper.md');
+  const read = fs.readFileSync, unlink = fs.unlinkSync;
+  let reads = 0;
+  t.mock.method(fs, 'readFileSync', function (file, ...rest) {
+    const result = read.call(this, file, ...rest);
+    if (path.resolve(String(file)) === target && (reads += 1) === 2) unlink(target);
+    return result;
+  });
+  const first = raced.presets.retire();
+  t.mock.restoreAll();
+  assert.equal(first.status, 'removed');
+  assert.deepEqual(first.removed.map(file => path.basename(file)).sort(), ['toolkit-g0-helper.md', 'toolkit-g1-helper.md']);
+  assert.deepEqual(first.kept, []);
+  // (b) Two runs in the same millisecond, same backup root: separate folders, both succeed, every backup kept.
+  const twin = home(t, 'claude-code', { 'toolkit-g0-helper': 'toolkit', 'toolkit-g1-helper': 'toolkit' });
+  const again = new RetiredHelperPresets({ app: 'claude-code', directory: twin.directory, backupRoot: twin.backupRoot, now: NOW });
+  const one = twin.presets.retire();
+  for (const name of ['toolkit-g0-helper', 'toolkit-g1-helper']) fs.writeFileSync(path.join(twin.directory, `${name}.md`), TEXT['claude-code'].toolkit(name));
+  const two = again.retire();
+  assert.equal(one.status, 'removed');
+  assert.equal(two.status, 'removed');
+  assert.notEqual(one.backup_dir, two.backup_dir, 'each run has its own backup folder');
+  for (const dir of [one.backup_dir, two.backup_dir]) assert.deepEqual(fs.readdirSync(dir).sort(), ['toolkit-g0-helper.md', 'toolkit-g1-helper.md']);
+  assert.ok(path.basename(one.backup_dir).startsWith('2026-12-02T12-00-00-000Z-'), 'the folder is still named for the run time');
+  // A file already gone when this run re-reads it (the other run finished first) is removed, not a failure.
+  const late = home(t, 'codex', { 'toolkit-g0-helper': 'toolkit' });
+  const lateTarget = path.join(late.directory, 'toolkit-g0-helper.toml');
+  let lateReads = 0;
+  t.mock.method(fs, 'readFileSync', function (file, ...rest) {
+    if (path.resolve(String(file)) === lateTarget && (lateReads += 1) === 2) { unlink(lateTarget); return read.call(this, lateTarget, ...rest); }
+    return read.call(this, file, ...rest);
+  });
+  const lateResult = late.presets.retire();
+  t.mock.restoreAll();
+  assert.equal(lateResult.status, 'removed');
+  assert.deepEqual(lateResult.kept, []);
+});
+
 test('project copies are listed, never touched', t => {
   const { base, presets } = home(t, 'claude-code', {});
   const project = path.join(base, 'project', '.claude', 'agents');
