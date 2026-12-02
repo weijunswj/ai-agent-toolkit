@@ -219,7 +219,7 @@ test('a Claude hook whose decision modules cannot load still denies Agent and Ta
   // The test preload makes the named modules fail to load inside the real hook file.
   const HOOK = path.join(__dirname, '..', 'scripts', 'toolkit-claude-agent-hook.cjs');
   const PRELOAD = path.join(__dirname, 'toolkit-test-module-blocker-preload.cjs');
-  const DECISION_MODULES = 'toolkit-agent-control.cjs,toolkit-v3-native-helper-adapter.cjs,toolkit-claude-helper-policy.cjs';
+  const DECISION_MODULES = 'toolkit-agent-control.cjs,toolkit-claude-helper-policy.cjs';
   const ONE_LAYER = /^Toolkit: a subagent can't start another agent \(one layer only\)\. Do the work in this subagent, or hand it back to the main session\.$/;
   const CHECKOUT = path.resolve(__dirname, '..', '..');
   const dir = root();

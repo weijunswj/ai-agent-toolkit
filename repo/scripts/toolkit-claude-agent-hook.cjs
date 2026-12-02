@@ -5,7 +5,6 @@ const fs = require('node:fs');
 // Decision modules load inside the guarded path: a missing or broken module becomes a
 // handled deny, not a process crash that Claude Code treats as a non-blocking error.
 const control = () => require('./toolkit-agent-control.cjs');
-const nativeAdapter = () => require('./toolkit-v3-native-helper-adapter.cjs');
 const governedRepo = () => require('./toolkit-governed-repo.cjs');
 const helperPolicy = () => require('./toolkit-claude-helper-policy.cjs');
 const agentRoute = () => require('./toolkit-claude-agent-route.cjs');
@@ -87,11 +86,7 @@ function decision(input, options = {}) {
     const taskProfile = task.readPinnedTaskProfile(root, taskPin, authorityPins);
     const context = taskProfile.qualification_override ? options.context_observation || task.readPinnedContextObservation(root,
       options.context_report_sha256 || process.env.TOOLKIT_CLAUDE_CONTEXT_REPORT_SHA256) : undefined;
-    return task.taskPrecheck(input, { profile: taskProfile, native_guard: {
-      binding_path: process.env.TOOLKIT_NATIVE_HELPER_BINDING,
-      binding_sha256: process.env.TOOLKIT_NATIVE_HELPER_BINDING_SHA256,
-      ...options.native_guard
-    }, authority_pins: authorityPins, context_observation: context,
+    return task.taskPrecheck(input, { profile: taskProfile, agent_route: options.agent_route, authority_pins: authorityPins, context_observation: context,
       expected_launch_fingerprint: options.expected_launch_fingerprint || process.env.TOOLKIT_CLAUDE_LAUNCH_FINGERPRINT });
   }
   // Outside a Toolkit gate run only one layer applies, in a governed repository too: a subagent never
@@ -109,19 +104,9 @@ function decision(input, options = {}) {
     if (!input.agent_id) return agentRoute().costDecision(input, { environment, ...options.agent_route });
     return !governance.governed && readProfile('claude-code', options).topology === TOPOLOGIES.BROADER_NATIVE ? {} : ONE_LAYER_DENIAL;
   }
-  // The pinned binding path applies only when a launcher bound this session to a helper route
-  // (it sets TOOLKIT_NATIVE_HELPER_BINDING). Setup writes no binding, so without one a broader-native
-  // profile gets the same gate-run helper policy as every other profile.
-  const profile = readProfile('claude-code', options);
-  const bindingPath = options.native_guard?.binding_path ?? environment.TOOLKIT_NATIVE_HELPER_BINDING;
-  if (profile.topology === TOPOLOGIES.BROADER_NATIVE && bindingPath) return nativeAdapter().commandDecision(input, 'claude-code', {
-    binding_path: bindingPath,
-    binding_sha256: environment.TOOLKIT_NATIVE_HELPER_BINDING_SHA256,
-    helper_identity: environment.TOOLKIT_NATIVE_HELPER_IDENTITY,
-    ...options.native_guard
-  });
-  // Root-only, named-helpers, unconfigured and unbound broader-native profiles all get the gate-run
-  // helper policy: leaves only, no helpers in G2, and only launches strictly cheaper than the lead.
+  // Every profile gets the gate-run helper policy: leaves only, no helpers in G2, and only launches
+  // strictly cheaper than the lead. The stack no longer pins helper routes (#1466), so no launcher
+  // binding to a helper route exists to check.
   const { ClaudeGateHelperPolicy } = helperPolicy();
   return new ClaudeGateHelperPolicy({ environment, ...options.helper_policy }).decide(input, { ...governance, gate_role: gateRole(governance, gate) });
 }
@@ -161,14 +146,13 @@ function traceDecision(input, output) {
 }
 
 if (require.main === module) {
-  const input = process.argv[2] === '--print-helper-definition' ? null : readInput();
-  Promise.resolve().then(() => input === null
-    ? nativeAdapter().renderNativeHelperDefinition('claude-code', process.argv[3], nativeAdapter().readNativeSelectionFromEnvironment()) : decision(input)).then(output => {
-    if (input !== null) traceDecision(input, output);
+  const input = readInput();
+  Promise.resolve().then(() => decision(input)).then(output => {
+    traceDecision(input, output);
     process.stdout.write(`${JSON.stringify(output)}\n`);
   }).catch(() => {
-    const output = input === null ? CHECK_FAILED_DENIAL : outputAfterFailure(input);
-    if (input !== null) traceDecision(input, output);
+    const output = outputAfterFailure(input);
+    traceDecision(input, output);
     process.stdout.write(`${JSON.stringify(output)}\n`);
   });
 }

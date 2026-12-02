@@ -127,6 +127,7 @@ const TRANSCRIPTS = Object.freeze({
 });
 const READ = Object.freeze({ environment: NO_GATE, transcript: 'skill-opus' });
 const BRIEF = Object.freeze({ transcript: 'gate-brief' });
+const BINDING_ONLY = Object.freeze({ environment: { TOOLKIT_GATE_ROLE: '', TOOLKIT_NATIVE_HELPER_BINDING: 'retired-binding.json' }, transcript: 'opus-no-skill', cwd: c => c.plain });
 const configureTopology = topology => c => require(path.join(SCRIPTS, 'toolkit-agent-control.cjs'))
   .configureProfile('claude-code', { topology, capacity_mode: 'root-only' }, { root: c.controlRoot });
 
@@ -137,6 +138,11 @@ const HOOK_CASES = [
   ['A1', 'G0 lead launches a cheaper built-in agent', launch('Explore', HAIKU), 'pass', null, BRIEF],
   ['A2', 'G1 lead launches a cheaper general-purpose agent', launch('general-purpose', HAIKU), 'pass', null, BRIEF],
   ['A2', 'broader-native profile without a launcher binding: a cheaper agent is allowed', launch('general-purpose', HAIKU), 'pass', null, { setup: configureTopology('broader-native'), ...BRIEF }],
+  // The retired helper binding variable alone still marks a gate run, even in an ungoverned folder with no
+  // brief or skill read: a cheaper agent runs (outside a gate run it would wait on the skill read) and a
+  // launch on the lead's own model is refused, never asked.
+  ['A2', 'a session marked only by the retired helper binding variable: a cheaper agent is allowed', launch('general-purpose', HAIKU), 'pass', null, BINDING_ONLY],
+  ['A2', 'a session marked only by the retired helper binding variable: the lead\'s own model is refused', launch('general-purpose', { model: 'opus' }), 'deny', GATE_NOT_CHEAPER, BINDING_ONLY],
   ['A5', 'CLAUDE_CODE_SUBAGENT_MODEL forced to the lead model: a haiku launch would run on opus, so refused', launch('general-purpose', HAIKU), 'deny', GATE_NOT_CHEAPER,
     { ...BRIEF, environment: { CLAUDE_CODE_SUBAGENT_MODEL: 'opus', CLAUDE_CODE_SUBAGENT_MODEL_FORCE: '1' } }],
   ['A5', 'CLAUDE_CODE_EFFORT_LEVEL at max: refused, whatever the model', launch('general-purpose', HAIKU), 'deny', /no helper runs at max/,

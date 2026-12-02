@@ -34,11 +34,14 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { OFF_VALUES, managedAgentsDirectory } = require('./toolkit-claude-helper-policy.cjs');
-const { claudeUserAgentsDirectory } = require('./toolkit-claude-helper-spec.cjs');
 const { GovernedRepoPredicate } = require('./toolkit-governed-repo.cjs');
 const { registryModel } = require('./toolkit-gate-route.cjs');
 const { readTail, servedRoute, skillLoadedSinceCompaction } = require('./toolkit-transcript-tail.cjs');
 const LADDER = require('../contracts/claude-model-ladder.json');
+// The Claude user agents folder Claude Code reads: CLAUDE_CONFIG_DIR, else ~/.claude.
+function claudeUserAgentsDirectory(environment = process.env) {
+  return path.join(environment.CLAUDE_CONFIG_DIR || path.join(require('node:os').homedir(), '.claude'), 'agents');
+}
 
 const EFFORT_RANK = Object.freeze(Object.fromEntries(LADDER.efforts.map((level, index) => [level, index])));
 const SKILL = 'agent-cost-control';

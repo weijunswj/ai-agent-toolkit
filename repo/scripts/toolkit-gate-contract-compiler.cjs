@@ -120,7 +120,6 @@ function checkKeys(value, required, optional, location) {
 
 // Continuous profiles are prospective: only the current registry and controller-decision v2 are read.
 const CONTINUOUS_ROLES = Object.freeze(['DISCOVERY', 'BUILDER', 'REVIEW', 'DESIGN_CHALLENGE']);
-const HELPER_ROLES = Object.freeze(['DISCOVERY_HELPER', 'BUILDER_HELPER']);
 const CHEAP_QUALIFIERS = Object.freeze(['bounded_scope', 'understood_interfaces', 'settled_product_trust', 'understood_effects', 'bounded_recovery', 'inspectable_acceptance', 'qualified_realization']);
 
 function contractSchema(name) {
@@ -314,7 +313,6 @@ function planV3Delegation(input, decisionInput) {
     if (value.tasks.length || value.exception !== null) fail('G2 cannot delegate');
     return canonicalize({ stage: 'G2', action: 'INDEPENDENT_REVIEW', helpers: [], exception: null });
   }
-  const role = value.stage === 'G0' ? 'DISCOVERY_HELPER' : 'BUILDER_HELPER';
   const ids = new Set();
   for (const task of value.tasks) {
     checkKeys(task, ['id', 'instruction', 'paths'], [], 'delegation.tasks[]');
@@ -334,7 +332,8 @@ function planV3Delegation(input, decisionInput) {
   if (!value.tasks.length && value.substantial && value.exception === null) fail('substantial direct work requires a brief exception');
   if (value.tasks.length && value.exception !== null) fail('delegation and whole-work exception conflict');
   return canonicalize({ stage: value.stage, action: value.tasks.length ? 'DELEGATE_SUITABLE_LEAVES' : 'DIRECT_WORK',
-    helpers: value.tasks.map(task => ({ ...task, role, route: decision.selection.routes[role], depth: 1, may_delegate: false })),
+    // Helpers carry no stack route: each runs under the cost rule, strictly cheaper than its lead (#1466).
+    helpers: value.tasks.map(task => ({ ...task, route_rule: 'COST_RULE', depth: 1, may_delegate: false })),
     exception: value.exception, authority: 'PLAN_ONLY_NATIVE_PERMISSION_REQUIRED', lead_owns: ['reasoning', 'architecture', 'decisive_proof', 'integration', 'uat_readiness', 'final_quality'] });
 }
 
@@ -375,6 +374,6 @@ function compileControllerDecision(input, observations) {
 
 module.exports = {
   trustedJsonCopy, canonicalize, hashCanonical, checkCoreSchema, contractSchema, corePath,
-  CONTINUOUS_ROLES, HELPER_ROLES, CHEAP_QUALIFIERS,
+  CONTINUOUS_ROLES, CHEAP_QUALIFIERS,
   validateControllerDecision, resolveContinuousProfile, resolveControllerRole, compileControllerDecision, decisionReferences, planV3Delegation,
 };

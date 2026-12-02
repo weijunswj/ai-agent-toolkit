@@ -112,7 +112,7 @@ Claude Code (rows refer to the launch matrix in `repo/tests/support/claude-helpe
 | Route proof | Served model and effort from Claude Code's run records (subagent transcript and `.meta.json`), never the helper's report |
 | Known limit | A session `--agents` definition is not on disk, so the cost check cannot read its route and treats it as unknown: asked outside a gate run, refused in one |
 
-Codex (hook-process cases in `repo/tests/qualification/codex-native-helper.live.cjs`; the [Bridge's hook policy](TOOLKIT-LOCAL-BRIDGE.md#hook-policy) has the detail):
+Codex (hook-process cases in `repo/tests/toolkit-codex-helper-hook.test.cjs`; the [Bridge's hook policy](TOOLKIT-LOCAL-BRIDGE.md#hook-policy) has the detail):
 
 | Need | How Codex meets it |
 |---|---|
