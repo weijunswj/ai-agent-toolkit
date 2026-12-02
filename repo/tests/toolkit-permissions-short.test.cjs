@@ -41,7 +41,7 @@ function computer(t, { governed = true } = {}) {
     settings: path.join(home, '.claude', 'settings.json'),
     local: path.join(real, '.claude', 'settings.local.json'),
     rules: path.join(home, '.codex', 'rules', 'toolkit.rules'),
-    deps: { home, platform: 'linux', environment: {}, cwd: VROOT, fs: repoFs, run, mergedBinding: folder => (governed && slashed(folder).replace(/^[A-Za-z]:(?=\/)/, '') === VROOT ? ENABLED : null) },
+    deps: { home, platform: 'linux', environment: {}, cwd: VROOT, fs: repoFs, run, mergedRead: folder => (governed && slashed(folder).replace(/^[A-Za-z]:(?=\/)/, '') === VROOT ? { binding: ENABLED, status: 'enabled' } : { binding: null, status: 'none' }) },
   };
 }
 const write = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };

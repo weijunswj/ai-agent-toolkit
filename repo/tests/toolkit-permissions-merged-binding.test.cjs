@@ -34,9 +34,9 @@ function git(cwd, args) {
   return result.stdout.trim();
 }
 
-// The child: `read` writes Toolkit's current computer lines (as --apply leaves them) unless asked not
-// to, then prints what step 6 reads and shows; `apply` runs the --apply step 6 printed, with the
-// owner's Enter given.
+// The child: `computer` writes Toolkit's current computer lines (as --apply leaves them); `read` prints
+// what step 6 reads and shows; `short` prints the owner's `toolkit permissions` output; `apply` runs
+// the --apply step 6 printed, with the owner's Enter given.
 const DRIVER = `'use strict';
 const [scripts, repo, mode, args] = process.argv.slice(2);
 const fs = require('node:fs');
@@ -55,6 +55,12 @@ const permissions = require(path.join(scripts, 'toolkit-permissions.cjs'));
     process.stdout.write(JSON.stringify({ code, text: out.join('') }));
     return;
   }
+  if (mode === 'short') {
+    const out = [];
+    const code = permissions.main(['--host', 'claude'], { stdout: text => out.push(text), stderr: text => out.push(text) });
+    process.stdout.write(JSON.stringify({ code, text: out.join('') }));
+    return;
+  }
   const found = require(path.join(scripts, 'toolkit-permissions-cli.cjs')).permissionsWithReview(repo, { host: 'claude' });
   const six = require(path.join(scripts, 'toolkit-governance-journey.cjs')).permissionsLines(found, {});
   const summary = require(path.join(scripts, 'toolkit-governance-summary.cjs')).summaryRows({ repository: 'example-owner/governed', permissions: found });
@@ -64,8 +70,8 @@ const permissions = require(path.join(scripts, 'toolkit-permissions.cjs'));
 `;
 
 // merged: 'enabled' (origin's file turns governance on), 'absent' (origin has none: a turn-off
-// merged) or 'unread' (this computer never read origin). working: the local checkout still holds an
-// enabled programme file.
+// merged), 'unread' (this computer never read origin) or 'corrupt' (what it saved cannot be read).
+// working: the local checkout still holds an enabled programme file.
 function computer(t, { merged, working = false }) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), 'tk-perm-merged-'));
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
@@ -87,6 +93,7 @@ function computer(t, { merged, working = false }) {
       schema: bindingCache.CACHE_SCHEMA, repository_id: identity.repository_id, remote: identity.remote.canonical, default_branch: 'main', commit: 'a'.repeat(40),
       fetched_at: new Date().toISOString(), status: text === null ? 'absent' : 'present', bytes_sha256: text === null ? null : crypto.createHash('sha256').update(text, 'utf8').digest('hex'), text, problem: null,
     });
+    if (merged === 'corrupt') fs.writeFileSync(bindingCache.cacheFileFor(governance.userStateDirectory({ userHome: home, testOnly: true }), identity.repository_id), '{ not json');
   }
   const driver = path.join(base, 'driver.cjs');
   fs.writeFileSync(driver, DRIVER);
@@ -167,4 +174,17 @@ test('step 6 names each place that still has lines, and only those', () => {
     [{ missing: 0, stale: 0, repo: null }, 'Done: already up to date for Claude Code on this computer.'],
   ];
   for (const [facts, line] of rows) assert.equal(said(facts), line, JSON.stringify(facts));
+});
+
+test('toolkit permissions names an unread or unreadable saved copy as such, with the step that reads it', t => {
+  const STOP = "Stopped: no repo block: this computer has not read this repository's programme file from its default branch yet, or could not read what it saved. Next: say toolkit governance in this repository, which reads it, then ask for toolkit permissions again.";
+  for (const merged of ['unread', 'corrupt']) {
+    const short = computer(t, { merged, working: true }).run('short');
+    assert.equal(short.code, 1, merged);
+    assert.ok(short.text.split('\n').includes(STOP), `${merged}: ${short.text}`);
+    assert.doesNotMatch(short.text, /has no Toolkit programme file/, merged);
+  }
+  // Read and off: the off line, never the unread one.
+  const off = computer(t, { merged: 'absent', working: true }).run('short');
+  assert.match(off.text, /Stopped: no repo block: this repository's default branch has no Toolkit programme file with governance enabled, as this computer last read it\. Next: run toolkit permissions inside a repository with Toolkit governance on\./);
 });

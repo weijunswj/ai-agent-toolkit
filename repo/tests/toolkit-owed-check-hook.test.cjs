@@ -706,6 +706,13 @@ test('O-32 out-of-date permission lines get one line to the owner at the first t
   gate.deps.permissions = outdated;
   gate.deps.env = { CLAUDE_CODE_HOST_SESSION_ID: SELF, [LAUNCHER_MARKERS[0]]: '1' };
   assert.match(gate.run().output.systemMessage, LINE);
+  // Where governance is on the count includes this repository's lines, and the line names where they go.
+  for (const [repo, missing, where] of [[{ missing: 8, stale: 0 }, 8, 'in this repository'], [{ missing: 8, stale: 0 }, 11, 'on this computer and in this repository'], [{ missing: 0, stale: 0 }, 3, 'on this computer']]) {
+    const here = fixture(t).brief('Fix the typo.').writeTranscript();
+    here.deps.permissions = () => ({ checked: true, app: 'Claude Code', missing, stale: 0, repo });
+    const said = here.run().output.systemMessage.split('\n');
+    assert.ok(said.some(line => line.startsWith(`Toolkit permissions: Claude Code's Toolkit permission lines ${where} are out of date (${missing} missing).`)), where);
+  }
 });
 
 // G2 Low on the setup hold: the turn-end wording for permissions that hold governance had no test.
@@ -721,6 +728,7 @@ test('O-33 permission lines never set up here, where the setup hold applies, say
   };
   const never = { checked: true, app: 'Claude Code', wanted: 5, missing: 5, stale: 0 };
   assert.match(turnEnd({ permissions: never, minToolkit: '3.199.0' }), HELD, 'never set up, hold applies: held');
+  assert.match(turnEnd({ permissions: { ...never, wanted: 13, missing: 13, repo: { missing: 8, stale: 0 } }, minToolkit: '3.199.0' }), /^Toolkit permissions: Claude Code's Toolkit permission lines are not set up on this computer and in this repository, so governance here is held until they are:/m, 'both places never set up: both named');
   assert.match(turnEnd({ permissions: { ...never, missing: 2 }, minToolkit: '3.199.0' }), NAG, 'some lines missing beside others is drift: the nag');
   assert.match(turnEnd({ permissions: never, minToolkit: '3.137.0' }), NAG, 'an older programme file: warnings only');
   assert.doesNotMatch(turnEnd({ permissions: never, minToolkit: '3.137.0' }), HELD);

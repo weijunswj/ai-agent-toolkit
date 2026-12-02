@@ -2,7 +2,7 @@
 
 // A fake computer and governed repository for the permission review and --apply tests, in the shapes
 // found on a real computer (governed: origin's merged programme file, as this computer's cache holds
-// it, turns governance on; setMerged(null) turns it off): the computer settings file with Toolkit's block (two lines missing), web,
+// it, turns governance on; setMerged(null) turns it off, setMerged(null, 'unknown') leaves it unread): the computer settings file with Toolkit's block (two lines missing), web,
 // MCP and scratch-script lines; a repository "automation" whose local settings hold broad, dead and
 // own lines; three worktree copies of that file; and a shared settings file in Git.
 //
@@ -61,12 +61,16 @@ function setup(t, { codex = false, answer = true, copies = 3, shared = true, com
     return { status: 1, stdout: '' };
   };
   let merged = ENABLED_BINDING;
-  const mergedBinding = folder => (slashed(folder).replace(/^[A-Za-z]:(?=\/)/, '') === VROOT ? merged : null);
+  let why = 'none';
+  const mergedRead = folder => {
+    const binding = slashed(folder).replace(/^[A-Za-z]:(?=\/)/, '') === VROOT ? merged : null;
+    return { binding, status: binding ? 'enabled' : why };
+  };
   const out = [];
   const err = [];
   const asked = [];
   const deps = {
-    home, platform: 'linux', environment: {}, cwd: VROOT, fs: fixFs, run, mergedBinding, now: () => new Date('2026-11-26T10:15:00Z'),
+    home, platform: 'linux', environment: {}, cwd: VROOT, fs: fixFs, run, mergedRead, now: () => new Date('2026-11-26T10:15:00Z'),
     tty: () => ({ stdin: true, stdout: true }), confirm: effect => { asked.push(effect); return typeof answer === 'function' ? answer(effect) : answer; },
     stdout: text => out.push(text), stderr: text => err.push(text),
   };
@@ -81,7 +85,7 @@ function setup(t, { codex = false, answer = true, copies = 3, shared = true, com
     fs.writeFileSync(file, `${bom ? '﻿' : ''}${JSON.stringify(value, null, indent).replace(/\n/g, eol)}${eol}`);
   };
   const read = file => JSON.parse(fs.readFileSync(file, 'utf8').replace(/^﻿/, ''));
-  return { home, real, root: VROOT, deps, out, err, asked, files, write, read, worktrees, setRegistered: list => { registered = list; }, setMerged: value => { merged = value; } };
+  return { home, real, root: VROOT, deps, out, err, asked, files, write, read, worktrees, setRegistered: list => { registered = list; }, setMerged: (value, status = 'none') => { merged = value; why = status; } };
 }
 
 // Writes the walk's shapes: Toolkit's computer block less `computerMissing` lines (the gate-session

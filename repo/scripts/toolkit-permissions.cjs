@@ -78,12 +78,24 @@ const PROGRAMME_ASK = Object.freeze({
   shape: 'It rewrites the hand-written text of a task page in the fixed shape; agents run it through a holder order, which the cloud sweep applies.',
 });
 // The programme file that turns governance on for the repository at `root`, read as governance reads
-// it (toolkit-governance-state.cjs mergedBinding): origin's default-branch file in this computer's
-// cache, checked as the sweep checks it (validateBinding, then bindingEnabled), or null. The working
-// tree's copy decides nothing: right after a turn-on merges it is not there yet, and after a turn-off
-// merges it still is (the failure this prevents: governance setup's step 6 said Done with no
-// repository block, while the summary then wanted it).
-const mergedBindingOf = root => require('./toolkit-governance-state.cjs').mergedBinding(root);
+// it (toolkit-governance-state.cjs mergedBindingRead): origin's default-branch file in this computer's
+// cache, checked as the sweep checks it (validateBinding, then bindingEnabled), as { binding, status }
+// (binding null when it does not turn governance on; status says why). The working tree's copy
+// decides nothing: right after a turn-on merges it is not there yet, and after a turn-off merges it
+// still is (the failure this prevents: governance setup's step 6 said Done with no repository block,
+// while the summary then wanted it).
+const mergedReadOf = root => require('./toolkit-governance-state.cjs').mergedBindingRead(root);
+// A merged read that did not happen: no cache entry this computer can read, or a read that failed.
+const UNREAD = Object.freeze(['unknown', 'unreadable']);
+
+// Where Toolkit's lines are still missing or old, in the owner's words, from permissionsState:
+// "on this computer", "in this repository" or both; "on this computer" when nothing is left.
+function linesPlaces(found) {
+  const left = (found?.missing || 0) + (found?.stale || 0);
+  const here = found?.repo ? (found.repo.missing || 0) + (found.repo.stale || 0) : 0;
+  if (here && left > here) return 'on this computer and in this repository';
+  return here ? 'in this repository' : 'on this computer';
+}
 
 // Why a row is left out of the Codex block. A Codex prefix rule allows any arguments after its
 // prefix, so it cannot hold an exact line or ask for a flag that appears later in the command.
@@ -208,12 +220,12 @@ function githubSlug(remote) {
 
 class PermissionBlocks {
   // #path follows the platform the lines are for, so a path is read the way that computer reads it.
-  #fs; #home; #platform; #environment; #run; #cwd; #path; #mergedBinding;
+  #fs; #home; #platform; #environment; #run; #cwd; #path; #mergedRead;
 
-  // `mergedBinding` (root => the merged programme file or null) is mergedBindingOf unless a test's
-  // temporary computer gives its own.
-  constructor({ fs = nodeFs, home = os.homedir(), platform = process.platform, environment = process.env, run = spawnSync, cwd = process.cwd(), mergedBinding = mergedBindingOf } = {}) {
-    this.#fs = fs; this.#home = home; this.#platform = platform; this.#environment = environment; this.#run = run; this.#cwd = cwd; this.#mergedBinding = mergedBinding;
+  // `mergedRead` (root => { binding, status }) is mergedReadOf unless a test's temporary computer
+  // gives its own.
+  constructor({ fs = nodeFs, home = os.homedir(), platform = process.platform, environment = process.env, run = spawnSync, cwd = process.cwd(), mergedRead = mergedReadOf } = {}) {
+    this.#fs = fs; this.#home = home; this.#platform = platform; this.#environment = environment; this.#run = run; this.#cwd = cwd; this.#mergedRead = mergedRead;
     this.#path = platform === 'win32' ? path.win32 : path.posix;
   }
 
@@ -246,11 +258,15 @@ class PermissionBlocks {
     if (!common) return { ok: false, reason: 'this folder is not inside a Git repository.' };
     const root = this.#path.basename(common) === '.git' ? this.#path.dirname(common) : this.#git(start, ['rev-parse', '--show-toplevel']);
     if (!root) return { ok: false, reason: 'the repository\'s main folder could not be found.' };
-    // A read that fails is off, as an unread merged file is everywhere else.
-    let binding = null;
-    try { binding = this.#mergedBinding(root); } catch { binding = null; }
-    if (!binding) return { ok: false, reason: 'this repository\'s default branch has no Toolkit programme file with governance enabled, as this computer last read it.' };
-    return { ok: true, root, binding };
+    // A read that fails adds no block, as an unread merged file decides nothing everywhere else, and
+    // says so with the step that reads it.
+    let read = null;
+    try { read = this.#mergedRead(root); } catch { read = null; }
+    if (read && read.binding) return { ok: true, root, binding: read.binding };
+    if (!read || UNREAD.includes(read.status)) {
+      return { ok: false, reason: 'this computer has not read this repository\'s programme file from its default branch yet, or could not read what it saved.', next: 'say toolkit governance in this repository, which reads it, then ask for toolkit permissions again.', unread: true };
+    }
+    return { ok: false, reason: 'this repository\'s default branch has no Toolkit programme file with governance enabled, as this computer last read it.' };
   }
 
   // Builds the blocks. Returns { blocks: [...], stops: [...], coverage: [...] }.
@@ -296,7 +312,7 @@ class PermissionBlocks {
 
     if (scope === 'repo' || scope === 'all') {
       const repo = this.repository(repoRoot);
-      if (!repo.ok) stops.push({ scope: 'repo', stopped: `no repo block: ${repo.reason}`, next: 'run toolkit permissions inside a repository with Toolkit governance on.' });
+      if (!repo.ok) stops.push({ scope: 'repo', stopped: `no repo block: ${repo.reason}`, next: repo.next || 'run toolkit permissions inside a repository with Toolkit governance on.', ...(repo.unread ? { unread: true } : {}) });
       else {
         const made = emit(ROWS.filter(row => row.scope === 'repo'));
         blocks.push(this.#block({ host, scope: 'repo', made, excluded: made.prompts, root: safePath(repo.root, this.#platform),
@@ -567,6 +583,6 @@ function permissionsState(root, { host = require('./agent-host-markers.cjs').det
 }
 
 // Exports first: --apply loads toolkit-permissions-apply.cjs, which reads PermissionBlocks from here.
-module.exports = Object.freeze({ CLI_MARK, AUTO_MODE_MARK, AUTO_MODE_ALLOW, RETIRED_SCRIPTS, USAGE, nodeScript, shippedScripts, oldToolkitLine, ruleKeys, PermissionBlocks, permissionsState, PermissionsError, applyLine, permissionsTable, TABLE_GROUPS, ROWS, ASK_NETS, NEVER, GUARDS, githubSlug, PROGRAMME_ALLOW, PROGRAMME_ASK, safePath, parseArgs, main });
+module.exports = Object.freeze({ CLI_MARK, AUTO_MODE_MARK, AUTO_MODE_ALLOW, RETIRED_SCRIPTS, USAGE, nodeScript, shippedScripts, oldToolkitLine, ruleKeys, PermissionBlocks, permissionsState, linesPlaces, PermissionsError, applyLine, permissionsTable, TABLE_GROUPS, ROWS, ASK_NETS, NEVER, GUARDS, githubSlug, PROGRAMME_ALLOW, PROGRAMME_ASK, safePath, parseArgs, main });
 
 if (require.main === module) Promise.resolve(main()).then((code) => { process.exitCode = code; });

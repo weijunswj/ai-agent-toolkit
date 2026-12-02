@@ -508,12 +508,14 @@ function permissionsNote(input, deps = {}) {
     pruneStamps(path.dirname(stamp), deps.nowMs ?? Date.now());
     const found = (deps.permissions || (where => require('./toolkit-permissions.cjs').permissionsState(where, { host: 'claude' })))(root);
     if (!found || found.checked !== true || !(found.missing > 0 || found.stale > 0)) return null;
+    // Where the lines go: this computer, this repository or both (the count covers both).
+    const places = require('./toolkit-permissions.cjs').linesPlaces(found);
     // Never set up here, where the readiness hold applies (toolkit-governance-ready.cjs): governance waits.
     if (permissionsHold(root, found, deps)) {
-      return `Toolkit permissions: ${found.app || 'Claude Code'}'s Toolkit permission lines are not set up on this computer, so governance here is held until they are: programme records, gate records and task auto-merge wait. Say toolkit permissions for the one command that sets them up.`;
+      return `Toolkit permissions: ${found.app || 'Claude Code'}'s Toolkit permission lines are not set up ${places}, so governance here is held until they are: programme records, gate records and task auto-merge wait. Say toolkit permissions for the one command that sets them up.`;
     }
     const what = [found.missing > 0 ? `${found.missing} missing` : '', found.stale > 0 ? `${found.stale} old` : ''].filter(Boolean).join(', ');
-    return `Toolkit permissions: ${found.app || 'Claude Code'}'s Toolkit permission lines on this computer are out of date (${what}). Say toolkit permissions for the one command that brings them up to date; nothing waits on it.`;
+    return `Toolkit permissions: ${found.app || 'Claude Code'}'s Toolkit permission lines ${places} are out of date (${what}). Say toolkit permissions for the one command that brings them up to date; nothing waits on it.`;
   } catch { return null; }
 }
 

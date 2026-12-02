@@ -334,8 +334,11 @@ function governedRepo(t, pc, { binding = ENABLED_BINDING } = {}) {
   };
   const repoFs = new Proxy(hostFs, { get: (target, name) => (typeof target[name] === 'function' ? (...args) => target[name](...args.map(map)) : target[name]) });
   const run = (cmd, args) => (slashed(args[1]) === VROOT && args.slice(2).join(' ') === 'rev-parse --path-format=absolute --git-common-dir' ? { status: 0, stdout: `${VROOT}/.git\n` } : { status: 1, stdout: '' });
-  const mergedBinding = folder => (slashed(folder).replace(/^[A-Za-z]:(?=\/)/, '') === VROOT ? binding : null);
-  return { root: VROOT, local: path.join(real, '.claude', 'settings.local.json'), realRoot: real, deps: { ...pc.deps, fs: repoFs, run, mergedBinding } };
+  const mergedRead = folder => {
+    const found = slashed(folder).replace(/^[A-Za-z]:(?=\/)/, '') === VROOT ? binding : null;
+    return { binding: found, status: found ? 'enabled' : 'none' };
+  };
+  return { root: VROOT, local: path.join(real, '.claude', 'settings.local.json'), realRoot: real, deps: { ...pc.deps, fs: repoFs, run, mergedRead } };
 }
 
 test('run from a governed repository, --apply also merges its Claude Code repo block and reads it back', async t => {

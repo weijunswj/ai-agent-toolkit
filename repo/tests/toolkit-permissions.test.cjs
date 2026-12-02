@@ -50,10 +50,10 @@ const ENABLED = { schema: 'toolkit.programme-binding.v2', repository: 'Owner/Rep
 const V1 = { schema: 'toolkit.programme-binding.v1', repository: 'Owner/Repo', parent_issue: 7, record_prefix: 'TEST-', writer_prefix: 'TEST-', store: STORE, required_checks: [] };
 // Origin's merged programme file for /work/repo, as governance reads it from this computer's cache
 // (already checked as the sweep checks it); null for any other folder.
-const mergedAt = (binding = ENABLED) => root => (slashed(root) === '/work/repo' ? binding : null);
+const mergedAt = (binding = ENABLED) => root => (slashed(root) === '/work/repo' ? { binding, status: 'enabled' } : { binding: null, status: 'none' });
 
 test('--details prints both blocks from the table, parse as JSON and print the same bytes twice', t => {
-  const deps = { ...computer(t), fs: hostFs, mergedBinding: mergedAt(), run: fakeGit() };
+  const deps = { ...computer(t), fs: hostFs, mergedRead: mergedAt(), run: fakeGit() };
   const print = () => { const out = []; const code = permissions.main(['--details'], { ...deps, stdout: text => out.push(text) }); return [code, out.join('')]; };
   const [code, text] = print();
   assert.equal(code, 0);
@@ -95,7 +95,7 @@ test('every subcommand of the multi-command programme script is classified as al
 });
 
 test('no printed line holds a never class, and the never list catches each class', t => {
-  const deps = { ...computer(t, { platform: 'win32', managed: 'C:\\tk' }), fs: { ...hostFs, existsSync: () => true }, mergedBinding: mergedAt(), run: fakeGit() };
+  const deps = { ...computer(t, { platform: 'win32', managed: 'C:\\tk' }), fs: { ...hostFs, existsSync: () => true }, mergedRead: mergedAt(), run: fakeGit() };
   const built = new permissions.PermissionBlocks(deps).build();
   const lines = built.blocks.flatMap(block => block.allow);
   assert.ok(lines.length > 40);
@@ -134,22 +134,30 @@ test('missing pieces stop with a plain line and leave only the safe part', t => 
   assert.equal(permissions.main([], { ...computer(t, { managed: '/opt/empty' }), stderr: text => errors.push(text) }), 1);
   assert.match(errors.pop(), /^Stopped: the recorded Toolkit folder does not hold the Toolkit scripts/);
 
-  const noHold = new permissions.PermissionBlocks({ ...computer(t, { claude: false }), fs: hostFs, mergedBinding: mergedAt(), run: fakeGit() }).build();
+  const noHold = new permissions.PermissionBlocks({ ...computer(t, { claude: false }), fs: hostFs, mergedRead: mergedAt(), run: fakeGit() }).build();
   assert.deepEqual(noHold.blocks[1].allow, ['Bash(gh pr comment *)', 'Bash(gh issue comment *)']);
   assert.deepEqual(noHold.stops, []);
 
-  // No merged programme file turning governance on (none, off, or one the sweep would refuse, which
-  // the merged read gives as null), or a read that fails, is off; a working-tree file decides nothing.
-  for (const mergedBinding of [() => null, () => { throw new Error('unreadable'); }]) {
-    const off = new permissions.PermissionBlocks({ ...computer(t), fs: hostFs, mergedBinding, run: fakeGit() }).build({});
-    assert.deepEqual(off.blocks.map(block => block.scope), ['computer']);
+  // A merged programme file that does not turn governance on (none, off, or one the sweep would
+  // refuse) is off; a working-tree file decides nothing.
+  for (const status of ['none', 'disabled', 'invalid', 'foreign', 'no-origin']) {
+    const off = new permissions.PermissionBlocks({ ...computer(t), fs: hostFs, mergedRead: () => ({ binding: null, status }), run: fakeGit() }).build({});
+    assert.deepEqual(off.blocks.map(block => block.scope), ['computer'], status);
     assert.match(off.stops[0].stopped, /^no repo block: this repository's default branch has no Toolkit programme file with governance enabled/);
+    assert.equal(off.stops[0].next, 'run toolkit permissions inside a repository with Toolkit governance on.');
+  }
+  // One this computer never read, cannot read back, or a read that fails adds nothing either, and
+  // says so with the step that reads it, never that the file is off.
+  for (const mergedRead of [() => ({ binding: null, status: 'unknown' }), () => ({ binding: null, status: 'unreadable' }), () => { throw new Error('unreadable'); }]) {
+    const unread = new permissions.PermissionBlocks({ ...computer(t), fs: hostFs, mergedRead, run: fakeGit() }).build({});
+    assert.deepEqual(unread.blocks.map(block => block.scope), ['computer']);
+    assert.deepEqual(unread.stops, [{ scope: 'repo', stopped: "no repo block: this computer has not read this repository's programme file from its default branch yet, or could not read what it saved.", next: 'say toolkit governance in this repository, which reads it, then ask for toolkit permissions again.', unread: true }]);
   }
   // A version 1 programme file has no governance key and reads as enabled, as everywhere else.
-  const v1 = new permissions.PermissionBlocks({ ...computer(t), fs: hostFs, mergedBinding: mergedAt(V1), run: fakeGit() }).build({});
+  const v1 = new permissions.PermissionBlocks({ ...computer(t), fs: hostFs, mergedRead: mergedAt(V1), run: fakeGit() }).build({});
   assert.deepEqual(v1.blocks.map(block => block.scope), ['computer', 'repo']);
   assert.deepEqual(v1.stops, []);
-  const codex = new permissions.PermissionBlocks({ ...computer(t), fs: hostFs, mergedBinding: mergedAt(), run: fakeGit() }).build({ host: 'codex' });
+  const codex = new permissions.PermissionBlocks({ ...computer(t), fs: hostFs, mergedRead: mergedAt(), run: fakeGit() }).build({ host: 'codex' });
   assert.ok(codex.blocks[1].allow.every(line => !line.includes('merge')), 'no block carries a merge line');
   assert.match(codex.blocks[0].text, /prefix_rule\(\n {4}pattern = \["node","[^"]+programme\.cjs","refresh"\],\n {4}decision = "allow"/);
   assert.match(codex.blocks[0].text, /pattern = \["node","[^"]+programme\.cjs","claim"\],\n {4}decision = "prompt"/);
@@ -162,7 +170,7 @@ test('the command cannot write: no write call in its source, and none attempted 
   const guarded = new Proxy(hostFs, { get: (target, key) => (/^(?:read|exists|lstat|stat|realpath)/.test(String(key)) || typeof target[key] !== 'function' ? target[key] : (...args) => { attempts.push(String(key)); throw new Error(`write attempted: ${String(key)}`); }) });
   const runs = [];
   const run = (cmd, args) => { runs.push(args.slice(2).join(' ')); return fakeGit()(cmd, args); };
-  assert.equal(permissions.main(['--json'], { ...computer(t), fs: guarded, mergedBinding: mergedAt(), run, stdout: () => {} }), 0);
+  assert.equal(permissions.main(['--json'], { ...computer(t), fs: guarded, mergedRead: mergedAt(), run, stdout: () => {} }), 0);
   assert.deepEqual(attempts, []);
   assert.deepEqual([...new Set(runs)].sort(), ['rev-parse --path-format=absolute --git-common-dir']);
   assert.equal(permissions.main(['--store', '/work/store'], { ...computer(t), stdout: () => {}, stderr: () => {} }), 2, 'the old store option is gone');
@@ -171,7 +179,7 @@ test('the command cannot write: no write call in its source, and none attempted 
 // The owner's one command is the first thing after the opening line and the last line again, and
 // each guard text is said once for all the lines it covers, not once per line.
 test('--details: the one --apply command comes first and last, and each guard is said once', t => {
-  const deps = { ...computer(t), fs: hostFs, mergedBinding: mergedAt(), run: fakeGit() };
+  const deps = { ...computer(t), fs: hostFs, mergedRead: mergedAt(), run: fakeGit() };
   const out = [];
   assert.equal(permissions.main(['--details'], { ...deps, stdout: text => out.push(text) }), 0);
   const lines = out.join('').trimEnd().split('\n');
@@ -187,7 +195,7 @@ test('--details: the one --apply command comes first and last, and each guard is
 });
 
 test('--check reads a settings file and reports missing and stale lines without changing it', t => {
-  const deps = { ...computer(t), fs: hostFs, mergedBinding: mergedAt(), run: fakeGit() };
+  const deps = { ...computer(t), fs: hostFs, mergedRead: mergedAt(), run: fakeGit() };
   const built = new permissions.PermissionBlocks(deps).build({ scope: 'computer' });
   const file = path.join(deps.home, 'settings.json');
   const stale = 'Bash(node "/old/place/repo/scripts/toolkit-tasks.cjs" *)';
@@ -203,7 +211,7 @@ test('--check reads a settings file and reports missing and stale lines without 
 });
 
 test('a node line for another repository\'s own script is the owner\'s, never an old Toolkit line', t => {
-  const deps = { ...computer(t), fs: hostFs, mergedBinding: mergedAt(), run: fakeGit() };
+  const deps = { ...computer(t), fs: hostFs, mergedRead: mergedAt(), run: fakeGit() };
   const built = new permissions.PermissionBlocks(deps).build({ scope: 'computer' });
   const file = path.join(deps.home, 'settings.json');
   const own = ['Bash(node "/work/other/repo/scripts/build.cjs" *)', 'Bash(node "C:/work/other/skills/x/scripts/report.cjs" run *)'];
@@ -244,7 +252,7 @@ const verdict = (blocks, tool, command) => (blocks.some(block => block.ask.some(
   : blocks.some(block => block.allow.some(rule => ruleMatches(rule, tool, command))) ? 'allow' : 'prompt');
 
 test('evidence store work is one store command line on both hosts, and no raw git push is allowed', t => {
-  const deps = { ...computer(t, { platform: 'win32', managed: 'C:\\tk' }), fs: { ...hostFs, existsSync: () => true }, mergedBinding: mergedAt(), run: fakeGit() };
+  const deps = { ...computer(t, { platform: 'win32', managed: 'C:\\tk' }), fs: { ...hostFs, existsSync: () => true }, mergedRead: mergedAt(), run: fakeGit() };
   const { blocks } = new permissions.PermissionBlocks(deps).build();
   const tk = 'node "C:/tk/repo/scripts/toolkit-store.cjs"';
   for (const tool of ['Bash', 'PowerShell']) {
@@ -261,7 +269,7 @@ test('evidence store work is one store command line on both hosts, and no raw gi
 });
 
 test('script lines allow only what their guard text says; approval-bearing flags ask', t => {
-  const deps = { ...computer(t, { platform: 'win32', managed: 'C:\\tk' }), fs: { ...hostFs, existsSync: () => true }, mergedBinding: mergedAt(), run: fakeGit() };
+  const deps = { ...computer(t, { platform: 'win32', managed: 'C:\\tk' }), fs: { ...hostFs, existsSync: () => true }, mergedRead: mergedAt(), run: fakeGit() };
   const { blocks } = new permissions.PermissionBlocks(deps).build({ storePath: 'C:\\store' });
   const node = script => `node "C:/tk/repo/scripts/${script}"`;
   const rows = [
@@ -305,7 +313,7 @@ test('script lines allow only what their guard text says; approval-bearing flags
 });
 
 test('Codex gets no allow rule for a command that needs an exact form or an ask line', t => {
-  const deps = { ...computer(t, { platform: 'win32', managed: 'C:\\tk' }), fs: { ...hostFs, existsSync: () => true }, mergedBinding: mergedAt(), run: fakeGit() };
+  const deps = { ...computer(t, { platform: 'win32', managed: 'C:\\tk' }), fs: { ...hostFs, existsSync: () => true }, mergedRead: mergedAt(), run: fakeGit() };
   const codex = new permissions.PermissionBlocks(deps).build({ host: 'codex' });
   const rules = codex.blocks.flatMap(block => [...block.text.matchAll(/pattern = (\[[^\n]+\]),\n {4}decision = "(\w+)"/g)].map(match => [JSON.parse(match[1]), match[2]]));
   // A Codex prefix rule matches when its tokens start the command; the strictest decision wins.
@@ -336,7 +344,7 @@ test('Codex gets no allow rule for a command that needs an exact form or an ask 
 });
 
 test('the governance setup is two exact lines: showing it, and sending the reply with its ticket', t => {
-  const deps = { ...computer(t, { platform: 'win32', managed: 'C:\\tk' }), fs: { ...hostFs, existsSync: () => true }, mergedBinding: mergedAt(), run: fakeGit() };
+  const deps = { ...computer(t, { platform: 'win32', managed: 'C:\\tk' }), fs: { ...hostFs, existsSync: () => true }, mergedRead: mergedAt(), run: fakeGit() };
   const { blocks, table } = new permissions.PermissionBlocks(deps).build({ scope: 'computer' });
   const bank = 'node "C:/tk/repo/scripts/toolkit-governance.cjs"';
   for (const tool of ['Bash', 'PowerShell']) {

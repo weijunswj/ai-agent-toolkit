@@ -309,6 +309,18 @@ test('the review covers worktree folders git lists and ones left over', async t 
   assert.equal(leftOnly.files.filter(file => file.kind === 'copy').length, 3, 'folders under .claude/worktrees are read without git');
 });
 
+// A repository whose merged programme file this computer never read (or cannot read back) is not
+// called ungoverned: the note says how to read it, and Toolkit adds no line there for now.
+test('a repository whose programme file this computer has not read gets the read step, not "not governed"', async t => {
+  const fix = fixture.setup(t);
+  fixture.populate(fix, { permissions });
+  fix.setMerged(null, 'unknown');
+  const listed = await run(fix, ['--review', '--repo-root', fix.root]);
+  assert.equal(listed.code, 0, listed.err);
+  assert.ok(listed.out.includes("\nthis computer has not read automation's programme file yet, so Toolkit adds no lines there for now; its lines are listed for you to keep or pick, and saying toolkit governance there reads it.\n"), listed.out);
+  assert.doesNotMatch(listed.out, /is not governed by Toolkit/);
+});
+
 test('a repository Toolkit does not govern is reviewed and cleaned too, and gets no Toolkit line', async t => {
   const fix = fixture.setup(t);
   fixture.populate(fix, { permissions });
