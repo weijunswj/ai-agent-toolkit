@@ -161,6 +161,46 @@ test('F1: an unbound spawn under any host-valid Codex namespace, hyphenated ones
   assert.equal(new CodexHookMatcher(CODEX_HELPER_HOOK_MATCHER).matches('write_stdin'), false, 'write_stdin does not run PreToolUse again');
 });
 
+// The `hooks/list` registration check (an acceptance check run on that output) refuses a missing,
+// disabled or untrusted helper hook, and a matcher Codex reads as an exact list that misses V2 names.
+test('the registration check refuses missing, disabled and untrusted Codex helper hook registrations', () => {
+  const { verifyCodexHelperRegistration } = require('../scripts/toolkit-v3-native-helper-adapter-codex.cjs');
+  const clone = value => JSON.parse(JSON.stringify(value));
+  const options = { cwd: 'owned', command: 'approved-hook' };
+  const response = { data: [{ cwd: 'owned', hooks: [{ eventName: 'preToolUse', command: 'approved-hook', matcher: '^(?:Agent|[A-Za-z0-9_-]*spawn_agent)$', enabled: true, trustStatus: 'trusted' }], errors: [], warnings: [] }] };
+  assert.equal(verifyCodexHelperRegistration(response, options).state, 'REGISTRATION_VERIFIED');
+  for (const field of ['enabled', 'trustStatus']) {
+    const r = clone(response); r.data[0].hooks[0][field] = field === 'enabled' ? false : 'untrusted';
+    assert.throws(() => verifyCodexHelperRegistration(r, options), /NOT_TRUSTED/, field);
+  }
+  // Codex treats a pattern of only names and pipes as an exact list, which misses the flattened V2 name.
+  for (const matcher of ['spawn_agent|Agent', '^(spawn_agent|Agent)$']) {
+    const r = clone(response); r.data[0].hooks[0].matcher = matcher;
+    assert.throws(() => verifyCodexHelperRegistration(r, options), /NOT_TRUSTED/, matcher);
+  }
+  for (const broken of [r => { r.data[0].hooks = []; }, r => { r.data[0].cwd = 'other'; }, r => { r.data[0].warnings = ['w']; }]) {
+    const r = clone(response); broken(r);
+    assert.throws(() => verifyCodexHelperRegistration(r, options), /CODEX_(?:REQUIRED_HOOK_NOT_TRUSTED|HOOK_REGISTRATION_UNVERIFIED)/);
+  }
+});
+
+// Codex validates a MultiAgentV2 tool_namespace as [A-Za-z0-9_-]+. Registration is verified for the default,
+// V1, default-V2, a hyphenated and the configured namespace; a matcher that omits any holds.
+test('F1: the registration check probes a hyphenated and the configured tool namespace', () => {
+  const { CODEX_SPAWN_MATCHER, verifyCodexHelperRegistration } = require('../scripts/toolkit-v3-native-helper-adapter-codex.cjs');
+  const options = { cwd: 'owned', command: 'approved-hook' };
+  const response = matcher => ({ data: [{ cwd: 'owned', hooks: [{ eventName: 'preToolUse', command: 'approved-hook', enabled: true, trustStatus: 'trusted', matcher }], errors: [], warnings: [] }] });
+  // A matcher without `-` reported verified while hyphenated spawns escaped.
+  assert.throws(() => verifyCodexHelperRegistration(response('^(?:Agent|[A-Za-z0-9_]*spawn_agent)$'), options), /CODEX_REQUIRED_HOOK_NOT_TRUSTED/);
+  assert.equal(verifyCodexHelperRegistration(response(CODEX_SPAWN_MATCHER), options).state, 'REGISTRATION_VERIFIED');
+  for (const ns of ['collaboration', 'multi-agent', 'Team_Alpha-2', '-']) assert.equal(verifyCodexHelperRegistration(response(CODEX_SPAWN_MATCHER), { ...options, tool_namespace: ns }).state, 'REGISTRATION_VERIFIED', ns);
+  // A matcher covering only the probe namespaces still holds for a different configured namespace.
+  const narrow = '^(?:Agent|(?:collaboration|multi-agent)?spawn_agent)$';
+  assert.equal(verifyCodexHelperRegistration(response(narrow), options).state, 'REGISTRATION_VERIFIED');
+  assert.throws(() => verifyCodexHelperRegistration(response(narrow), { ...options, tool_namespace: 'team_x' }), /CODEX_REQUIRED_HOOK_NOT_TRUSTED/);
+  for (const ns of ['team.x', 'team x', '', 7, null]) assert.throws(() => verifyCodexHelperRegistration(response(CODEX_SPAWN_MATCHER), { ...options, tool_namespace: ns }), /CODEX_TOOL_NAMESPACE_INVALID/, String(ns));
+});
+
 test('a push the check cannot check is refused in Codex, under every Codex shell tool name; other commands still run', t => {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-codex-hook-git-'));
   t.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
