@@ -1312,6 +1312,15 @@ function noteGateSession(next, { assignment, role, now }) {
   return dropped;
 }
 
+// The PRs a task knows and which PR each head it saw belongs to: { prs: Map(number -> PR), headPr:
+// Map(head -> number) }, from the heads the sweep saw (private.pr_heads), then each known PR's own head.
+function taskPrHeads(doc) {
+  const prs = new Map([doc?.pr, ...(Array.isArray(doc?.prs) ? doc.prs : [])].filter(pr => isInt(pr?.number, 1)).map(pr => [pr.number, pr]));
+  const headPr = new Map((Array.isArray(doc?.private?.pr_heads) ? doc.private.pr_heads : []).map(entry => [entry.head, entry.pr]));
+  for (const pr of prs.values()) if (isSha(pr.head) && !headPr.has(pr.head)) headPr.set(pr.head, pr.number);
+  return { prs, headPr };
+}
+
 // The open gate sessions of a task that are due to close: each entry with no close recorded, not a
 // `codex-exec` run, whose assignment is finished. Finished: it is not the live assignment (the slot
 // holds another one, or holds it RETIRED or INTERRUPTED); for a G1 also every PR its returns name is
@@ -1321,9 +1330,7 @@ function noteGateSession(next, { assignment, role, now }) {
 function closeDueOf(doc) {
   const list = Array.isArray(doc?.private?.gate_sessions) ? doc.private.gate_sessions : [];
   const gate = doc?.gate || {};
-  const prs = new Map([doc?.pr, ...(Array.isArray(doc?.prs) ? doc.prs : [])].filter(pr => isInt(pr?.number, 1)).map(pr => [pr.number, pr]));
-  const headPr = new Map((Array.isArray(doc?.private?.pr_heads) ? doc.private.pr_heads : []).map(entry => [entry.head, entry.pr]));
-  for (const pr of prs.values()) if (isSha(pr.head) && !headPr.has(pr.head)) headPr.set(pr.head, pr.number);
+  const { prs, headPr } = taskPrHeads(doc);
   const due = [];
   list.forEach((entry, index) => {
     if (entry.closed_at || entry.host === 'codex-exec') return;
@@ -6013,7 +6020,7 @@ const VERSION_FILE = 'repo/contracts/toolkit-local-bridge/version.json';
 // still running at its head. Pure.
 function boardingOf(read, open, required, now, options = {}) {
   const { repository = null, trainsOff = false } = options;
-  const { verdictFor } = require('./g2-verdict.cjs');
+  const { verdictFor, verdictHeads } = require('./g2-verdict.cjs');
   const { mainCheckMayStart } = require('./issue-closure.cjs');
   const { TRAIN_CAP, failedBoarding, landingRoute } = require('./landing-route.cjs');
   const branch = read.main.branch;
@@ -6045,6 +6052,9 @@ function boardingOf(read, open, required, now, options = {}) {
     const found = verdictFor(pr.comments, pr.head);
     return found ? { number, head: pr.head, verdict: found.verdict, lows: found.lows, at: found.at } : null;
   }).filter(Boolean).sort((a, b) => a.number - b.number);
+  // Every head a writer's verdict names on each open pull request, its current head or an older one
+  // (REVIEW_DUE: a review was written for that head).
+  const reviewed = [...read.pulls].flatMap(([number, pr]) => verdictHeads(pr.comments).map(head => ({ number, head }))).sort((a, b) => a.number - b.number);
   const ready = [];
   const lone = [];
   for (const [number, pr] of read.pulls) {
@@ -6065,7 +6075,7 @@ function boardingOf(read, open, required, now, options = {}) {
     const waiting = lone.length ? Math.min(...lone) : null;
     return { inflight: waiting ? `#${waiting} landing alone` : null, main: waiting ? 'lone' : running ? 'running' : 'free', route: waiting ? 'WAIT_FOR' : ready.length ? 'LAND_ALONE' : 'NONE',
       ready: waiting ? [] : ready.map(({ tier, ...entry }) => ({ ...entry, code: 'LAND_DUE', detail: `ready at ${shortSha(entry.head)} ${basis} with merge trains off here: it merges alone` })),
-      owner_wait: ownerMergeWaits(read, [], ready, required, options), verdicts };
+      owner_wait: ownerMergeWaits(read, [], ready, required, options), verdicts, reviewed };
   }
   const trains = trainPrs.map(pr => ({ pr: pr.number, branch: read.pulls.get(pr.number)?.branch || pr.branch || null, base: read.pulls.get(pr.number)?.base || branch,
     head: pr.head, aboard: pr.train.length, closed: failedBoarding(pr.body, read.pulls.get(pr.number)?.comments || []) }));
@@ -6079,7 +6089,21 @@ function boardingOf(read, open, required, now, options = {}) {
     }
     return { ...entry, code: 'TRAIN_BOARD_DUE', detail: `${at} while ${inflight} ${inflight.startsWith('train') ? 'is open' : 'run'}, and no train holds it` };
   });
-  return { inflight, main: plan.main, route: plan.route, ready: due.map(({ tier, ...entry }) => entry), owner_wait: ownerMergeWaits(read, trainPrs, ready, required, options), verdicts };
+  return { inflight, main: plan.main, route: plan.route, ready: due.map(({ tier, ...entry }) => entry), owner_wait: ownerMergeWaits(read, trainPrs, ready, required, options), verdicts, reviewed };
+}
+
+// Whether a builder's READY head is still open work, so a review can be owed for it: it is the
+// head of an open pull request in the repository (`openHeads`, linked to the task or not); else the task
+// knows no PR (nothing to judge by); else the head's PR (taskPrHeads) is not merged or closed, a PR the
+// task's list does not hold counting as not finished; else, with the head on no PR the task knows (it
+// moved on after the READY, or its entry was dropped), the task has a PR still open or draft. Without
+// `openHeads` only the task's own PR facts are read. Pure.
+function readyHeadOpen(doc, head, openHeads = null) {
+  if (openHeads?.has(head)) return true;
+  const { prs, headPr } = taskPrHeads(doc);
+  if (!prs.size) return true;
+  if (headPr.has(head)) return !['MERGED', 'CLOSED'].includes(prs.get(headPr.get(head))?.state);
+  return [...prs.values()].some(pr => ['OPEN', 'DRAFT'].includes(pr.state));
 }
 
 // The builder return a task still owes a review for, or null: its newest return from a G1 assignment
@@ -6088,11 +6112,14 @@ function boardingOf(read, open, required, now, options = {}) {
 // G2 assigned after it that is still the live gate, unbound (ASSIGNED) REVIEW_BIND_HOURS after it was
 // issued, does not count: the reviewer parked with the builder was assigned but never sent its go-ahead
 // (returned as `unbound`: { assignment, at }). Once it binds (ACTIVE) or ends, it counts again.
-function reviewDueOf(doc, now = new Date().toISOString()) {
+// Before those gate-order rules, the head must still be open work (readyHeadOpen); `openHeads` is the
+// set of every open pull request's head in the repository, where the caller read it.
+function reviewDueOf(doc, now = new Date().toISOString(), { openHeads = null } = {}) {
   const sessions = Array.isArray(doc?.private?.gate_sessions) ? doc.private.gate_sessions : [];
   const roleOf = assignment => sessions.find(entry => entry.assignment === assignment)?.role || (doc.gate?.assignment?.id === assignment ? doc.gate.assignment.role : null);
   const ret = [...(doc?.gate?.returns || [])].reverse().find(entry => isSha(entry.at_head) && roleOf(entry.assignment) === 'G1');
   if (!ret || (ret.consumed && ret.verdict === 'REOPEN')) return null;
+  if (!readyHeadOpen(doc, ret.at_head, openHeads)) return null;
   if ((doc.review?.verdicts || []).some(verdict => verdict.head === ret.at_head)) return null;
   const at = sessions.findIndex(entry => entry.assignment === ret.assignment);
   const reviewer = at >= 0 ? sessions.slice(at + 1).some(entry => entry.role === 'G2')
@@ -7406,23 +7433,25 @@ class Reconciler {
   }
 
   // REVIEW_DUE (row 10, INT-TK421-1449), on a refresh pass that read the open list and the boarding read
-  // (each open pull request's verdict at its head): a task whose newest builder (G1) return names a head
-  // H, was not sent back (consumed REOPEN), has no G2 assignment issued after that builder's (gate session
-  // order) or only one still unbound an hour after it was issued (never sent its go-ahead), and no
-  // verdict for H, neither in its state nor on its pull request. Anything unread holds the open findings
-  // and raises none.
+  // (every head a writer's verdict names on each open pull request): a task whose newest builder (G1)
+  // return names a head H that is still open work (on an open pull request, or on a task PR not merged or
+  // closed: readyHeadOpen), was not sent back (consumed REOPEN), has no G2 assignment issued after that
+  // builder's (gate session order) or only one still unbound an hour after it was issued (never sent its
+  // go-ahead), and no verdict for H, neither in its state nor on its pull request (at its current head or
+  // an older one). Anything unread holds the open findings and raises none.
   diffReviewDue(parent, docs, observed, findings) {
     const facts = observed.openPrs;
     this.reviewDueHolds = [];
-    if (!facts?.boarding || observed.prGraph?.openComplete !== true || !Array.isArray(facts.boarding.verdicts)) {
+    if (!facts?.boarding || observed.prGraph?.openComplete !== true || !Array.isArray(facts.boarding.reviewed)) {
       this.reviewDueHolds = (parent.attention || []).filter(entry => entry.code === 'REVIEW_DUE').map(entry => entry.id);
       return;
     }
-    const commented = new Set(facts.boarding.verdicts.map(entry => `${entry.number}:${entry.head}`));
+    const commented = new Set(facts.boarding.reviewed.map(entry => `${entry.number}:${entry.head}`));
+    const openHeads = new Set(observed.prGraph.openListed.map(pr => pr.head_sha).filter(isSha));
     for (const outcome of parent.outcomes) {
       const doc = docs.get(outcome.issue);
       if (!doc || observed.issues.get(outcome.issue)?.state === 'closed' || ['COMPLETED', 'RETIRED'].includes(statusText(outcome, doc))) continue;
-      const due = reviewDueOf(doc, this.now());
+      const due = reviewDueOf(doc, this.now(), { openHeads });
       if (!due || commented.has(`${doc.pr?.number}:${due.head}`)) continue;
       const pr = doc.pr?.number ? ` (PR #${doc.pr.number})` : '';
       findings.push({ code: 'REVIEW_DUE', issue: outcome.issue, head: due.head,
