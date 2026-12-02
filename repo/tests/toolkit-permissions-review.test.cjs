@@ -7,6 +7,7 @@
 // (support/permission-fixture.cjs).
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const permissions = require('../scripts/toolkit-permissions.cjs');
@@ -73,7 +74,7 @@ test('golden screens: the chat list, the picks and the owner\'s terminal match t
   const fix = fixture.setup(t);
   fixture.populate(fix, { permissions });
   // The preview code covers each file's full path, which is a new temporary folder each run.
-  const steady = text => text.replace(/\r\n/g, '\n').replace(/--preview [0-9a-f]{8}/g, '--preview <code>');
+  const steady = text => text.replace(/\r\n/g, '\n').replace(/--preview [0-9a-f]{24}/g, '--preview <code>');
   const golden = name => steady(fs.readFileSync(path.join(__dirname, 'fixtures', 'permission-review', name), 'utf8'));
   assert.equal((await run(fix, ['--review', '--repo-root', fix.root])).out, golden('chat-list.md'));
   assert.equal(steady((await run(fix, ['--review', '--repo-root', fix.root, '--drop', 'D1-D8,R2'])).out), golden('chat-picks.md'));
@@ -149,7 +150,7 @@ test('--review --drop gives the picks and the one command; an unknown id or a li
   const picks = await run(fix, ['--review', '--repo-root', fix.root, '--drop', 'D1-D8,R2']);
   assert.equal(picks.code, 0);
   assert.match(picks.out, /^\*\*Toolkit permissions \(Claude Code\): your picks\*\*\n\n- \*\*Remove:\*\* 9 lines: R2 and D1 to D8\n- \*\*From:\*\* computer \(1\), automation \(8\), 3 worktree copies \(8 each\)\n- \*\*Keep:\*\* 14 other lines, and every other setting\n/);
-  assert.match(picks.out, /--drop R2,D1-D8 --preview [0-9a-f]{8}\n```\n$/);
+  assert.match(picks.out, /--drop R2,D1-D8 --preview [0-9a-f]{24}\n```\n$/);
   for (const [drop, why] of [['D9', /D9 is not in the list/], ['R4', /shared settings file in Git/], ['D1;rm', /something other than ids/]]) {
     const stopped = await run(fix, ['--review', '--repo-root', fix.root, '--drop', drop]);
     assert.equal(stopped.code, 1, drop);
@@ -197,31 +198,67 @@ test('--apply --drop: one backup folder first, picked lines gone everywhere, eve
   assert.equal(again.toolkit.status, 'up to date');
 });
 
-test('a stale preview stops with nothing written and no backup folder: a file edited, a pick changed, a worktree added', async t => {
-  for (const change of ['edit', 'pick', 'worktree']) {
+// A stale preview stops with nothing written and no backup folder, and the stop names the part of the
+// code that differs (files, then Toolkit's own lines, then the picks), so a miss says what changed.
+const NEXT = ' Next: ask for the list again. Nothing was written.';
+const STALE = Object.freeze([
+  // [change, what the stop says after "Stopped: "]
+  ['edit', code => new RegExp(`^Stopped: a settings file changed after the list you saw \\(preview ${code}\\): /work/automation/\\.claude/settings\\.local\\.json \\(changed 2030-01-02 03:04 UTC\\), (?:[^,]+ \\(changed \\d{4}-\\d\\d-\\d\\d \\d\\d:\\d\\d UTC\\), ){4}and 1 more\\.${NEXT}\n$`)],
+  ['worktree', code => new RegExp(`^Stopped: a settings file changed after the list you saw \\(preview ${code}\\): (?:[A-Z]:)?/work/automation/\\.claude/worktrees/wt-new/\\.claude/settings\\.local\\.json \\(changed 2030-01-02 03:04 UTC\\), .* and 2 more\\.${NEXT}\n$`)],
+  ['toolkit', code => new RegExp(`^Stopped: Toolkit's own lines differ from the list you saw \\(preview ${code}\\): Toolkit was updated, or this shell reads another Toolkit folder \\(/opt/toolkit-next\\)\\.${NEXT}\n$`)],
+  ['pick', code => new RegExp(`^Stopped: the picked ids do not name the same lines as in the list you saw \\(preview ${code}\\): other ids were typed, or this shell sees other files than the shell that made the list\\. D2 now names bash \\.\\.\\./probe-a\\.sh\\.${NEXT}\n$`)],
+]);
+
+test('a stale preview stops with nothing written and no backup folder, naming what changed: a file edited, a worktree added, Toolkit updated, a pick changed', async t => {
+  for (const [change, says] of STALE) {
     const fix = fixture.setup(t);
     fixture.populate(fix, { permissions });
     const { preview } = await reviewJson(fix, ['--drop', 'D1']);
+    assert.match(preview, /^[0-9a-f]{24}$/, 'a 24-character code: files, Toolkit lines and picks');
     let drop = 'D1';
-    if (change === 'edit') fix.write(fix.files.repo, { permissions: { allow: [...fixture.REPO_OTHER, 'Bash(echo new)'] } });
-    if (change === 'pick') drop = 'D2';
+    let deps = fix.deps;
+    const later = new Date('2030-01-02T03:04:00Z');
+    if (change === 'edit') {
+      fix.write(fix.files.repo, { permissions: { allow: [...fixture.REPO_OTHER, 'Bash(echo new)'] } });
+      fs.utimesSync(fix.files.repo, later, later);
+    }
     if (change === 'worktree') {
       const extra = path.join(fix.real, '.claude', 'worktrees', 'wt-new', '.claude', 'settings.local.json');
       fix.write(extra, { permissions: { allow: ['Bash(cat /work/scratch/run-1.log)'] } });
+      fs.utimesSync(extra, later, later);
     }
+    if (change === 'toolkit') {
+      // Toolkit moved to another folder: its lines name the new folder, the settings files are the same.
+      fs.writeFileSync(path.join(fix.home, '.ai-agent-toolkit', 'current', 'state.json'), JSON.stringify({ repo_path: '/opt/toolkit-next' }));
+      const next = arg => (typeof arg === 'string' && fixture.slashed(arg).startsWith('/opt/toolkit-next/') ? `${fixture.TK}/${fixture.slashed(arg).slice('/opt/toolkit-next/'.length)}` : arg);
+      deps = { ...fix.deps, fs: new Proxy(fix.deps.fs, { get: (target, name) => (typeof target[name] === 'function' ? (...args) => target[name](...args.map(next)) : target[name]) }) };
+    }
+    if (change === 'pick') drop = 'D2';
     const before = bytes(fix);
-    const stopped = await run(fix, ['--apply', '--host', 'claude', '--repo-root', fix.root, '--drop', drop, '--preview', preview]);
-    assert.equal(stopped.code, 1, change);
-    assert.match(stopped.err, /the settings files changed after the list you saw \(preview [0-9a-f]{8}\)\. Next: ask for the list again\. Nothing was written\./, change);
+    fix.out.length = 0; fix.err.length = 0;
+    const code = await cli.main(['--apply', '--host', 'claude', '--repo-root', fix.root, '--drop', drop, '--preview', preview], deps);
+    assert.equal(code, 1, change);
+    assert.match(fix.err.join(''), says(preview), change);
     assert.deepEqual(fix.asked, [], change);
     assert.deepEqual(bytes(fix), before, change);
     assert.equal(fs.existsSync(backupRoot(fix)), false, change);
   }
   const fix = fixture.setup(t);
   fixture.populate(fix, { permissions });
-  for (const args of [['--drop', 'D1'], ['--preview', 'abcd1234'], ['--drop', 'D1', '--preview', 'nothex!!']]) {
-    assert.equal((await run(fix, ['--apply', '--host', 'claude', '--repo-root', fix.root, ...args])).code, 2, args.join(' '));
+  const { preview } = await reviewJson(fix, ['--drop', 'D1']);
+  for (const [args, says] of [
+    [['--drop', 'D1'], /--drop and --preview go together/], [['--preview', preview], /--drop and --preview go together/],
+    [['--drop', 'D1', '--preview', preview.slice(0, 8)], /^Stopped: this preview code is from an older list\. Next: ask for the list again and run the command it prints\. Nothing was written\.\n$/],
+    [['--drop', 'D1', '--preview', 'nothex!!nope'.repeat(2)], /^Stopped: --preview takes the 24-character code the review printed\./],
+    [['--drop', 'D1', '--preview', preview.slice(0, 12)], /^Stopped: --preview takes the 24-character code the review printed\./],
+    [['--drop', 'D1', '--preview', preview.toUpperCase()], /^Stopped: --preview takes the 24-character code the review printed\./],
+    [['--drop', 'D1', '--preview', `${preview}0`], /^Stopped: --preview takes the 24-character code the review printed\./],
+  ]) {
+    const stopped = await run(fix, ['--apply', '--host', 'claude', '--repo-root', fix.root, ...args]);
+    assert.equal(stopped.code, 2, args.join(' '));
+    assert.match(stopped.err, says, args.join(' '));
   }
+  assert.deepEqual(fix.asked, []);
 });
 
 test('keep everything: --apply without --drop removes no other line; Ctrl+C on a --drop run writes nothing and makes no folder', async t => {
@@ -401,4 +438,153 @@ test('a long Toolkit add list is folded in the chat and listed in full on show a
   assert.match(toolkit, /\n- \d+ more to add, computer(?:, automation)?\. Say show all to list them\.$/);
   const all = (await run(fix, ['--review', '--repo-root', fix.root, '--all'])).out;
   assert.ok(!/more to add/.test(all));
+});
+
+// ---- the Claude desktop app's private AppData copy (closure matrix) ------------------------------
+// On Windows the Claude desktop app is a packaged app: a shell its agents start sees AppData merged
+// with the app's private copy (AppData/Local/Packages/<package>/LocalCache/Local or Roaming), where
+// every file the app's agents wrote under AppData lives, while the owner's own terminal sees only the
+// real folders. A computer whose home folder is a fixed path mapped onto a real temporary folder, seen
+// both ways: `app` (agent markers set, the app's copy merged in) and `owner` (the real folders).
+const ROOT = path.resolve(__dirname, '..', '..');
+const APP = 'Claude_tk0test';
+const OTHER_APP = 'Other.App_tk1test';
+
+function appCopyComputer(t, { platform = 'win32', environment } = {}) {
+  const win = platform === 'win32';
+  const home = win ? 'C:/Users/tk-owner' : '/home/tk-owner';
+  const tk = win ? 'C:/opt/toolkit' : '/opt/toolkit';
+  const local = `${home}/AppData/Local`;
+  const roaming = `${home}/AppData/Roaming`;
+  const lowLocal = `${home}/AppData/LocalLow`;
+  const real = fs.mkdtempSync(path.join(os.tmpdir(), 'tk-perm-app-'));
+  t.after(() => fs.rmSync(real, { recursive: true, force: true }));
+  const lower = text => text.toLowerCase();
+  const under = (text, folder) => lower(text) === lower(folder) || lower(text).startsWith(`${lower(folder)}/`);
+  const toReal = arg => {
+    if (typeof arg !== 'string') return arg;
+    const text = fixture.slashed(arg);
+    if (under(text, home)) return path.join(real, text.slice(home.length));
+    if (under(text, tk)) return path.join(ROOT, text.slice(tk.length + 1));
+    return arg;
+  };
+  // The app's view: a path under AppData (Packages aside) reads the app's own copy when it holds it.
+  const appSees = arg => {
+    if (!win || typeof arg !== 'string') return toReal(arg);
+    const text = fixture.slashed(arg);
+    for (const [folder, part] of [[local, 'Local'], [lowLocal, 'LocalLow'], [roaming, 'Roaming']]) {
+      if (!under(text, folder) || text.length === folder.length || under(text, `${local}/Packages`)) continue;
+      const copy = toReal(`${local}/Packages/${APP}/LocalCache/${part}${text.slice(folder.length)}`);
+      if (fs.existsSync(copy)) return copy;
+    }
+    return toReal(arg);
+  };
+  const viewFs = map => new Proxy(fs, { get: (target, name) => (typeof target[name] === 'function' ? (...args) => target[name](...args.map(map)) : target[name]) });
+  const put = (logical, text = '') => {
+    const file = toReal(logical);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text);
+  };
+  put(`${home}/.ai-agent-toolkit/current/state.json`, JSON.stringify({ repo_path: tk }));
+  const env = environment !== undefined ? environment : win ? { LOCALAPPDATA: local.replace(/\//g, '\\'), APPDATA: roaming.replace(/\//g, '\\') } : { LOCALAPPDATA: local, APPDATA: roaming };
+  const out = [];
+  const err = [];
+  const asked = [];
+  const base = { home, platform, cwd: home, run: () => ({ status: 1, stdout: '' }), now: () => new Date('2026-12-02T09:00:00Z'),
+    tty: () => ({ stdin: true, stdout: true }), confirm: effect => { asked.push(effect); return true; }, stdout: text => out.push(text), stderr: text => err.push(text) };
+  const views = { app: { ...base, fs: viewFs(appSees), environment: { ...env, CLAUDECODE: '1' } }, owner: { ...base, fs: viewFs(toReal), environment: { ...env } } };
+  const settings = `${home}/.claude/settings.json`;
+  const block = new permissions.PermissionBlocks(views.owner).build({ host: 'claude', scope: 'computer' }).blocks[0];
+  return {
+    home, local, roaming, lowLocal, views, asked, toReal,
+    put,
+    write: other => put(settings, JSON.stringify({ permissions: { allow: [...block.allow, ...other], ask: block.ask }, autoMode: { allow: ['$defaults', ...permissions.AUTO_MODE_ALLOW] } }, null, 2)),
+    read: () => JSON.parse(fs.readFileSync(toReal(settings), 'utf8')),
+    cli: async (args, view) => { out.length = 0; err.length = 0; const code = await cli.main(args, views[view]); return { code, out: out.join(''), err: err.join('') }; },
+    collect: (view, extra = {}) => new review.PermissionReview({ blocks: new permissions.PermissionBlocks(views[view]), rows: permissions.ROWS, never: permissions.NEVER, safePath: permissions.safePath, ...views[view], ...extra }).collect({}),
+  };
+}
+const node = file => `Bash(node ${file})`;
+
+// the review in the app's agent shell and the apply in the owner's own terminal give the
+// same ids and the same preview code, so the command the review prints goes ahead.
+test('a line naming a file only the Claude app can see keeps its id in the owner\'s terminal, so the printed command applies (Local, LocalLow and Roaming)', async t => {
+  for (const part of ['Local', 'LocalLow', 'Roaming']) {
+    const pc = appCopyComputer(t);
+    const folder = { Local: pc.local, LocalLow: pc.lowLocal, Roaming: pc.roaming }[part];
+    pc.put(`${pc.local}/Packages/${APP}/LocalCache/${part}/tools/edit-cc.cjs`);
+    const appOnly = node(`${folder}/tools/edit-cc.cjs`);
+    const gone = node(`${pc.home}/scratch/gone.cjs`);
+    pc.write([appOnly, gone, 'Bash(npm test)']);
+    const listed = await pc.cli(['--review', '--json', '--drop', 'D1'], 'app');
+    assert.equal(listed.code, 0, listed.err);
+    const { preview } = JSON.parse(listed.out);
+    const applied = await pc.cli(['--apply', '--host', 'claude', '--drop', 'D1', '--preview', preview], 'owner');
+    assert.equal(applied.code, 0, `${part}: ${applied.err}`);
+    assert.match(applied.out, /remove {2}D1 node \.\.\.\/gone\.cjs/, part);
+    const after = pc.read().permissions.allow;
+    assert.ok(!after.includes(gone), `${part}: the picked line went`);
+    assert.ok(after.includes(appOnly) && after.includes('Bash(npm test)'), `${part}: the app-only line and the owner's line stay`);
+  }
+});
+
+// the class of a line by where its file is and which shell reads it. Every row gives the
+// same class in the app's shell and in the owner's terminal.
+const PLACES = Object.freeze([
+  // [where the file is, the file the line names, the file written (null: none), class]
+  ['the real folder only', pc => `${pc.local}/tools/real.cjs`, pc => `${pc.local}/tools/real.cjs`, 'own'],
+  ['the app\'s own copy only (Local)', pc => `${pc.local}/tools/mine.cjs`, pc => `${pc.local}/Packages/${APP}/LocalCache/Local/tools/mine.cjs`, 'own'],
+  ['the app\'s own copy only (Roaming)', pc => `${pc.roaming}/tools/mine.cjs`, pc => `${pc.local}/Packages/${APP}/LocalCache/Roaming/tools/mine.cjs`, 'own'],
+  ['the app\'s own copy only (LocalLow)', pc => `${pc.lowLocal}/tools/low.cjs`, pc => `${pc.local}/Packages/${APP}/LocalCache/LocalLow/tools/low.cjs`, 'own'],
+  ['LocalLow is not Local', pc => `${pc.lowLocal}/tools/split.cjs`, pc => `${pc.local}/Packages/${APP}/LocalCache/Local/tools/split.cjs`, 'dead'],
+  ['another app\'s copy only', pc => `${pc.roaming}/tools/theirs.cjs`, pc => `${pc.local}/Packages/${OTHER_APP}/LocalCache/Roaming/tools/theirs.cjs`, 'own'],
+  ['nowhere', pc => `${pc.local}/tools/nowhere.cjs`, () => null, 'dead'],
+  ['a package folder with no LocalCache', pc => `${pc.local}/tools/plain.cjs`, pc => `${pc.local}/Packages/Plain_tk2test/Local/tools/plain.cjs`, 'dead'],
+  ['outside AppData, though a copy holds the same name', pc => `${pc.home}/work/z.cjs`, pc => `${pc.local}/Packages/${APP}/LocalCache/Local/work/z.cjs`, 'dead'],
+  ['a folder whose name only starts like Local', pc => `${pc.home}/AppData/Localx/z.cjs`, pc => `${pc.local}/Packages/${APP}/LocalCache/Local/x/z.cjs`, 'dead'],
+]);
+// Elsewhere only the path as written counts: an app copy is a Windows thing.
+const POSIX_PLACES = Object.freeze([
+  ['the path as written', pc => `${pc.local}/tools/real.cjs`, pc => `${pc.local}/tools/real.cjs`, 'own'],
+  ['a folder shaped like an app copy', pc => `${pc.local}/tools/mine.cjs`, pc => `${pc.local}/Packages/${APP}/LocalCache/Local/tools/mine.cjs`, 'dead'],
+  ['nowhere', pc => `${pc.local}/tools/nowhere.cjs`, () => null, 'dead'],
+]);
+
+test('closure matrix: a line\'s class is the same in the app\'s shell and the owner\'s terminal, on Windows and elsewhere', async t => {
+  for (const [platform, environment, rows] of [
+    ['win32', undefined, PLACES],
+    ['win32', {}, PLACES], // no LOCALAPPDATA or APPDATA: the home folder's AppData
+    ['linux', undefined, POSIX_PLACES],
+  ]) {
+    const pc = appCopyComputer(t, { platform, environment });
+    for (const [, , written] of rows) if (written(pc)) pc.put(written(pc));
+    pc.write(rows.map(([, named]) => node(named(pc))));
+    for (const view of ['app', 'owner']) {
+      const listed = await pc.cli(['--review', '--json', '--all'], view);
+      assert.equal(listed.code, 0, listed.err);
+      const classOf = Object.fromEntries(JSON.parse(listed.out).items.map(item => [item.line, item.class]));
+      for (const [where, named, , want] of rows) assert.equal(classOf[node(named(pc))], want, `${platform} ${JSON.stringify(environment)} ${view}: ${where}`);
+    }
+  }
+});
+
+// hostile LOCALAPPDATA and APPDATA values never throw and never make a missing file
+// present; hostile file names never gain presence from an app copy.
+test('hostile inputs: AppData folder values and line paths never throw and never mark a missing path present', t => {
+  const pc = appCopyComputer(t);
+  pc.put(`${pc.local}/Packages/${APP}/LocalCache/Local/tools/edit.cjs`);
+  const appOnly = node(`${pc.local}/tools/edit.cjs`);
+  const gone = node(`${pc.local}/tools/gone.cjs`);
+  pc.write([appOnly, gone]);
+  for (const shape of hostile.cases(hostile.FAMILIES)) {
+    const model = pc.collect('owner', { environment: { LOCALAPPDATA: shape.text, APPDATA: shape.text } });
+    const classOf = line => model.items.find(item => item.line === line).cls;
+    assert.equal(classOf(gone), 'dead', `${shape.id}: a missing file stays dead`);
+    assert.equal(classOf(appOnly), 'own', `${shape.id}: an unreadable folder value falls back to the home folder's AppData`);
+  }
+  pc.write(hostile.cases(hostile.FAMILIES).map(shape => node(`${pc.local}/tools/edit${shape.text}.cjs`)));
+  const classes = model => Object.fromEntries(model.items.map(item => [item.line, item.cls]));
+  const withCopy = classes(pc.collect('owner'));
+  fs.rmSync(pc.toReal(`${pc.local}/Packages/${APP}`), { recursive: true });
+  assert.deepEqual(withCopy, classes(pc.collect('owner')), 'an app copy never makes a hostile name present');
 });
