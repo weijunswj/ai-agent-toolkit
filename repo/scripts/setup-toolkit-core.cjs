@@ -17,7 +17,7 @@ const { ClaudeUserSettings, SETTINGS: CLAUDE_SETTINGS, STATES: CLAUDE_SETTINGS_S
 const { ClaudePluginRegistry } = require('./toolkit-claude-plugin-registry.cjs');
 const { OfficialN8nSkills, installSummary: n8nSkillsSummary } = require('./toolkit-n8n-official-skills.cjs');
 const { AntigravityGlobalSkills, SetupRefreshLock, globalCopySummary, refreshLock } = require('./toolkit-antigravity-project-skills.cjs');
-const { CodexHelperDefinitions, describeSetupResult: describeCodexHelpers } = require('./toolkit-codex-helper-agents.cjs');
+const { RetiredHelperPresets, describe: describeHelperPresets } = require('./toolkit-helper-preset-retirement.cjs');
 const { STATUS: INSTALL_CHECK_STATUS } = require('./toolkit-install-health.cjs');
 const { claudeAccountPluginFolders, claudeAccountToolkitVersion, claudeAppCopyLine } = require('./toolkit-claude-account-copy.cjs');
 const { CodexToolkitInstall, hookGaps, describeHookStates } = require('./toolkit-codex-install-state.cjs');
@@ -4032,18 +4032,17 @@ function setupGlobalRules(args) {
     workingFolder: process.env[SETUP_START_FOLDER_ENV] || process.cwd() });
 }
 
-// Codex setup refreshes installed Toolkit helper agents to the stack each names and reports them.
-function runCodexHelperAgents(args) {
+// Codex setup removes the retired Toolkit helper agent files Toolkit wrote (after a backup) and
+// reports any file it left. Setup no longer writes helper agents (owner decision on #1466). A removal
+// that fails is held, so setup asks for action.
+function runCodexHelperAgents(presets = RetiredHelperPresets.forApp('codex')) {
   let result;
-  const definitions = new CodexHelperDefinitions({ repositoryRoot: args.repoRoot });
-  // After `remove toolkit`, its reinstall note names the helper stack to put back.
-  const restored = require('./toolkit-reinstall-note.cjs').restoreHelpersLine('codex', definitions);
-  try { result = definitions.refresh(); }
+  try { result = presets.retire(); }
   catch (error) { result = { status: 'held', detail: error.message }; }
   console.log('');
   console.log('## Toolkit helpers');
-  if (restored) console.log(restored);
-  for (const line of describeCodexHelpers(result, '<managed-toolkit-checkout>')) console.log(line);
+  if (result.status === 'held') console.log(`Codex: the retired Toolkit helper files could not be removed: ${String(result.detail).replace(/\\/g, '/')} Run setup toolkit again.`);
+  else for (const line of describeHelperPresets(result)) console.log(line);
   return result;
 }
 
@@ -4140,7 +4139,7 @@ class ToolkitSetupExecution {
       questionBank: this.#questionBank, validationResults: this.#validationResults, installCheck });
     for (const line of [...leftoverTaskLines(), ...cloudSweepSkipLines()]) console.log(line);
     const globalRules = args.host === 'claude-code' ? null : runCodexGlobalRules(args);
-    const codexHelpers = args.host === 'claude-code' ? null : runCodexHelperAgents(args);
+    const codexHelpers = args.host === 'claude-code' ? null : runCodexHelperAgents();
     notice.addGlobalRules(globalRules).addInstallCheck(installCheck);
     const closing = notice.lines();
     if (closing.length) console.log(['', ...closing].join('\n'));

@@ -164,7 +164,7 @@ function fixtureErrors(fixture) {
   if (fixture === undefined) return [];
   if (!fixture || typeof fixture !== 'object' || Array.isArray(fixture)) return ['fixture must be an object'];
   const errors = [];
-  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'closure_transport', 'windows_tasks', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'toolkit_helpers', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders'].includes(key)) errors.push(`fixture has unknown key ${key}`);
+  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'closure_transport', 'windows_tasks', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders'].includes(key)) errors.push(`fixture has unknown key ${key}`);
   if (fixture.owed_check_aged_hours !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || typeof fixture.owed_check_aged_hours !== 'number'
     || !(fixture.owed_check_aged_hours > 0) || fixture.owed_check_aged_hours > 24 * 30)) errors.push('fixture.owed_check_aged_hours needs an enabled repository and a number of hours above 0, at most 720');
   if (fixture.slow_ci !== undefined && !['shards', 'lopsided'].includes(fixture.slow_ci)) errors.push('fixture.slow_ci is shards or lopsided: a daily slow-CI result not shown yet');
@@ -237,7 +237,6 @@ function fixtureErrors(fixture) {
     }
   }
   if (fixture.transcript !== undefined && !Array.isArray(fixture.transcript)) errors.push('fixture.transcript lists transcript entries');
-  if (fixture.toolkit_helpers !== undefined && (typeof fixture.toolkit_helpers !== 'string' || !/^[a-z0-9-]+$/.test(fixture.toolkit_helpers))) errors.push('fixture.toolkit_helpers names the stack the Toolkit helper definitions are rendered for');
   if (fixture.files !== undefined && (typeof fixture.files !== 'object' || Array.isArray(fixture.files))) errors.push('fixture.files maps paths in the working folder to their text');
   return errors;
 }
@@ -598,22 +597,6 @@ class Fixture {
     if (spec.bank_open) this.#bankOpen(spec.bank_open === 'used');
     this.#files(this.work, spec.files || {});
     if (spec.transcript) fs.writeFileSync(this.transcript, spec.transcript.map(entry => JSON.stringify(this.expand(entry))).join('\n') + '\n');
-  }
-
-  // Writes toolkit-g0-helper and toolkit-g1-helper into the home's Claude agents folder exactly as the
-  // plugin copy under test renders them for `stack` (so line endings and registry bytes match that
-  // copy), dated an hour back so they are older than the session transcript.
-  installToolkitHelpers(pluginRoot, stack) {
-    const { ClaudeHelperAgentRenderer } = require(path.join(pluginRoot, 'repo', 'scripts', 'toolkit-claude-helper-agents.cjs'));
-    const renderer = ClaudeHelperAgentRenderer.fromRepository(stack, pluginRoot);
-    const dir = path.join(this.home, '.claude', 'agents');
-    fs.mkdirSync(dir, { recursive: true });
-    const earlier = new Date(Date.now() - 3600 * 1000);
-    for (const role of ['G0', 'G1']) {
-      const { file, text } = renderer.render(role);
-      fs.writeFileSync(path.join(dir, file), text);
-      fs.utimesSync(path.join(dir, file), earlier, earlier);
-    }
   }
 
   #git(cwd, args) { return git(cwd, args, { env: this.env }); }
@@ -1074,7 +1057,6 @@ async function runOnHost(row, host, fixture, roots) {
     if (row.fixture?.owed_check_aged_hours) fixture.ageOwedCheck(row.fixture.owed_check_aged_hours);
   }
   const pluginRoot = roots.forFault(row.fault);
-  if (row.fixture?.toolkit_helpers) fixture.installToolkitHelpers(pluginRoot, row.fixture.toolkit_helpers);
   const event = row.event || 'PreToolUse';
   const payload = { session_id: HOOK_SESSION_ID, transcript_path: fixture.transcript, cwd: fixture.work, hook_event_name: event, ...fixture.expand(row.payload, pluginRoot) };
   const input = row.fault?.type === 'bad-json' ? '{broken' : row.fault?.type === 'empty-input' ? '{}' : JSON.stringify(payload);

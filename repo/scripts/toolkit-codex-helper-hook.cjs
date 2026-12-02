@@ -89,10 +89,11 @@ async function decide(input, environment = process.env, { notes, transport } = {
     binding_sha256: environment.TOOLKIT_NATIVE_HELPER_BINDING_SHA256,
     helper_identity: environment.TOOLKIT_NATIVE_HELPER_IDENTITY
   });
-  // Otherwise only the Toolkit's own helpers, with the agent files setup installs, may launch.
-  const { CodexNamedHelperPolicy } = require('./toolkit-codex-helper-policy.cjs');
-  return new CodexNamedHelperPolicy({ environment }).decide(input, state);
+  // Otherwise no helper launches: the Toolkit helper presets are retired, and Codex does not have the
+  // subagent cost check yet, so a Codex gate run does the work itself (owner pick 2A on #1466).
+  return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: CODEX_GATE_NO_HELPERS } };
 }
+const CODEX_GATE_NO_HELPERS = 'Toolkit: Codex gate runs start no helpers yet; do the work in this session.';
 
 // The merge hold's decision, failing closed for a call that may merge when the module cannot run.
 function mergeDecision(input, options = {}) {
