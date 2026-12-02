@@ -542,7 +542,6 @@ function setupPlan(options = {}) {
           ? [`manage only the Toolkit-owned ${runtimeLabel(options.codexRuntime || RUNTIMES.UNKNOWN)} helper-capacity block in ${delegation.codexConfigPath()}`]
           : (host === 'claude-code' ? [
               ...(choices.claudeTopology !== 'keep' ? ['write only the Claude Code profile under ~/.ai-agent-toolkit/agent-control/profiles/claude-code.json'] : []),
-              ...(claudeSubagentDepthChoice(options) === 'enable' ? ['set the Toolkit-owned env.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH = "1" in the Claude Code user settings unless you set that key yourself'] : []),
               ...(claudeSubagentDepthChoice(options) === 'disable' ? ['remove env.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH from the Claude Code user settings only if Toolkit set it'] : []),
             ] : [])
       },
@@ -638,7 +637,7 @@ function printHelp() {
     '  --codex-plugin-behavior keep|instructions|install',
     '                               Codex only; leave the Codex Toolkit plugin as it is, show the refresh commands, or verify and refresh it',
     '  --claude-topology root-only|broader-native|keep',
-    '                               Claude-only topology; root-only keeps Toolkit repos to one subagent layer (gate runs start only cheaper helpers) and sets the one-layer CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1 elsewhere',
+    '                               Claude-only topology; root-only cost-checks every launch, a subagent\'s included; broader-native leaves a subagent\'s launches outside Toolkit repos to Claude Code. Either way setup removes Toolkit\'s old CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH value',
     '  --claude-plugin-behavior keep|instructions|install',
     '                               Claude Code only; verify/report, show native refresh instructions, or install/enable via claude plugin marketplace add + install --scope user',
     '  --explain <ref>              print the full text of one setup question, for example --explain 1.2',
@@ -1379,9 +1378,10 @@ function currentManagedSourceOutcome(current, args) {
   return 'The configured update source could not be verified safely, so a safe source must be selected.';
 }
 
-// Root-only sets the one-layer depth outside Toolkit repos; broader-native returns to Claude
-// Code's own limit by removing only Toolkit's value; keep changes nothing.
-const SUBAGENT_DEPTH_FOR_TOPOLOGY = Object.freeze({ 'root-only': 'enable', 'broader-native': 'disable', keep: 'keep' });
+// Toolkit no longer sets Claude Code's subagent depth (owner decision on #1466): whatever the agent
+// answer, setup removes the one-layer value only where Toolkit recorded writing it, keeps a value the
+// owner set, and holds on unreadable settings. Claude Code's own limit applies.
+const SUBAGENT_DEPTH_FOR_TOPOLOGY = Object.freeze({ 'root-only': 'disable', 'broader-native': 'disable', keep: 'disable' });
 
 function claudeSubagentDepthChoice(options) {
   return options.claudeSubagentDepthChoice || SUBAGENT_DEPTH_FOR_TOPOLOGY[options.setupChoices?.claudeTopology] || '';
@@ -1553,9 +1553,9 @@ function applyAntigravitySkills(args, owner = new AntigravityGlobalSkills({ tool
 }
 
 function claudeSubagentDepthOutcome(depth) {
-  if (depth?.state === SUBAGENT_DEPTH_STATES.TOOLKIT) return 'Your Claude Code user settings set CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1 (set by Toolkit). In Claude Code 2.1.217 or later this allows one layer: the main session may start subagents; subagents never start another. Project, local or managed Claude settings can override it in a folder.';
+  if (depth?.state === SUBAGENT_DEPTH_STATES.TOOLKIT) return 'Your Claude Code user settings still hold Toolkit\'s old CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1; Toolkit no longer sets it, and setup removes it.';
   if (depth?.state === SUBAGENT_DEPTH_STATES.OWNER) return `You set CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=${depth.value} in your Claude Code user settings yourself; Toolkit leaves it unchanged.`;
-  if (depth?.state === SUBAGENT_DEPTH_STATES.DEFAULT) return 'CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH is not set in your Claude Code user settings, so Claude Code\'s own default applies.';
+  if (depth?.state === SUBAGENT_DEPTH_STATES.DEFAULT) return 'CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH is not set in your Claude Code user settings, so Claude Code\'s own subagent limit applies.';
   if (depth?.state === SUBAGENT_DEPTH_STATES.UNREADABLE) return `${depth.detail} Toolkit will not change it.`;
   return 'The Claude Code subagent setting could not be verified; setup will not claim a limit is active.';
 }
@@ -1564,8 +1564,8 @@ function claudeSubagentDepthOutcome(depth) {
 // checked before approval, so this states the rule the installed hook applies.
 function claudeHookNormalFolderOutcome(topology) {
   return topology === agentControl.TOPOLOGIES.BROADER_NATIVE
-    ? 'The Toolkit hook does not refuse nested launches in normal folders.'
-    : 'The Toolkit hook refuses nested launches in normal folders once this Toolkit version\'s plugin is installed and active.';
+    ? 'Outside Toolkit repos the Toolkit hook leaves a subagent\'s own launches to Claude Code; every main-session launch still passes the cost check.'
+    : 'The Toolkit hook checks every launch, a subagent\'s included, against the agent starting it once this Toolkit version\'s plugin is installed and active: a cheaper launch runs, anything else asks.';
 }
 
 // The normal-folder result of this run: the topology actually applied, the depth setting
@@ -1573,21 +1573,12 @@ function claudeHookNormalFolderOutcome(topology) {
 function normalFolderOutcomeSummary(delegation, depth) {
   const native = claudeSubagentDepthOutcome(depth).replace(/\.$/, '');
   if (delegation.topology === agentControl.TOPOLOGIES.BROADER_NATIVE) {
-    return `Claude Code's own limit; Toolkit does not refuse nested launches. ${native}.`;
+    return `outside Toolkit repos, Claude Code's own rules for a subagent's launches. ${native}.`;
   }
-  const nativeOneLayer = depth?.state === SUBAGENT_DEPTH_STATES.TOOLKIT
-    || (depth?.state === SUBAGENT_DEPTH_STATES.OWNER && depth.value === '1');
   const hookVerified = delegation.status === 'configured' && delegation.selected_strict_state_applied === true;
-  const oneLayer = 'one layer; the main session may start subagents; subagents never start another';
-  const pending = 'The Toolkit hook also refuses nested launches once the plugin is installed and active.';
-  if (nativeOneLayer) {
-    return hookVerified
-      ? `${oneLayer} (the Claude Code user setting CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1, read by Claude Code 2.1.217 or later, and the installed Toolkit hook, verified this run).`
-      : `${oneLayer} (the Claude Code user setting CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1, read by Claude Code 2.1.217 or later). ${pending}`;
-  }
   return hookVerified
-    ? `one layer, refused at the installed Toolkit hook (verified this run). ${native}.`
-    : `${native}. ${pending}`;
+    ? `every launch, a subagent's included, passes the cost check at the installed Toolkit hook (verified this run). ${native}.`
+    : `${native}. The Toolkit hook checks every launch, a subagent's included, once the plugin is installed and active.`;
 }
 
 function currentBooleanOutcome(value, enabledText, disabledText, unknownText) {
@@ -1619,16 +1610,16 @@ function shortCodexHelpers(delegation) {
   return 'Not verified';
 }
 
-// Gate runs admit only helpers cheaper than the lead whatever the choice, and Toolkit repos keep one
-// subagent layer outside them; the choice sets the rule only in other folders. The note names the
-// Claude Code limit only when it is not the one the choice expects.
+// Gate runs admit only helpers cheaper than the lead whatever the choice; the choice decides whether a
+// subagent's own launches outside Toolkit repos take the cost check. The note names a depth value only
+// when one is still set.
 function shortClaudeTopology(profile, depth) {
   const broader = profile?.topology === agentControl.TOPOLOGIES.BROADER_NATIVE;
-  const outsideGates = broader ? 'Toolkit repos: one subagent layer; elsewhere Claude Code\'s own rules' : 'elsewhere one subagent layer';
-  let note = ' (Claude Code limit unknown)';
-  if (depth?.state === SUBAGENT_DEPTH_STATES.TOOLKIT) note = broader ? ' (Toolkit\'s Claude Code limit of 1 still set)' : '';
+  const outsideGates = broader ? 'elsewhere subagents follow Claude Code' : 'elsewhere every launch cost-checked';
+  let note = '';
+  if (depth?.state === SUBAGENT_DEPTH_STATES.TOOLKIT) note = ' (Toolkit\'s old limit of 1 still set)';
   else if (depth?.state === SUBAGENT_DEPTH_STATES.OWNER) note = ` (your Claude Code limit: ${depth.value})`;
-  else if (depth?.state === SUBAGENT_DEPTH_STATES.DEFAULT) note = broader ? '' : ' (Claude Code limit not set yet)';
+  else if (depth?.state === SUBAGENT_DEPTH_STATES.UNREADABLE) note = ' (Claude Code settings unreadable)';
   return `Gates: cheaper helpers only; ${outsideGates}${note}`;
 }
 
@@ -1662,21 +1653,19 @@ function recommendedUpdateSource(current, args) {
   return recommendedChoice('managedCheckout', current, args) === 'keep' ? current.managed.currentPath : defaultManagedSourcePath();
 }
 
-// Root-only is stored and the one-layer depth setting is already in place (set by Toolkit, or 1 set
-// by you), so choosing root-only would change nothing. Keep resolves to root-only here too, whether or
-// not the stored profile still verifies.
+// Root-only is stored and no Toolkit depth value is left to remove, so choosing root-only would change
+// nothing. Keep resolves to root-only here too, whether or not the stored profile still verifies.
 function claudeRootOnlyUnchanged(profile, depth) {
   return profile?.topology === agentControl.TOPOLOGIES.ROOT_ONLY
-    && (depth?.state === SUBAGENT_DEPTH_STATES.TOOLKIT || (depth?.state === SUBAGENT_DEPTH_STATES.OWNER && depth.value === '1'));
+    && depth?.state !== SUBAGENT_DEPTH_STATES.TOOLKIT && depth?.state !== SUBAGENT_DEPTH_STATES.UNREADABLE;
 }
 
-// The strong-default state of the Claude Code agents row: root-only with its depth setting is the Toolkit
-// default; broader native behaviour or a depth you set yourself is your own value; an unreadable depth setting
-// writes nothing.
+// The strong-default state of the Claude Code agents row: root-only with no Toolkit depth value left is the
+// Toolkit default; broader native behaviour is your own value; unreadable Claude settings write nothing.
 function claudeTopologyDefaultState(profile, depth) {
   if (depth?.state === SUBAGENT_DEPTH_STATES.UNREADABLE) return STRONG_DEFAULT_STATES.UNREADABLE;
   if (claudeRootOnlyUnchanged(profile, depth)) return STRONG_DEFAULT_STATES.TOOLKIT_DEFAULT;
-  if ((profile?.supported === true && profile.topology === agentControl.TOPOLOGIES.BROADER_NATIVE) || depth?.state === SUBAGENT_DEPTH_STATES.OWNER) return STRONG_DEFAULT_STATES.OWNER_VALUE;
+  if (profile?.supported === true && profile.topology === agentControl.TOPOLOGIES.BROADER_NATIVE) return STRONG_DEFAULT_STATES.OWNER_VALUE;
   return STRONG_DEFAULT_STATES.UNSET;
 }
 
@@ -2083,27 +2072,27 @@ function setupQuestionSpecs(args, current) {
       section: 'Computer performance',
       title: 'How should Claude Code use agents?',
       prompt: 'Claude Code agent topology choice',
-      whatThisControls: 'How Claude Code may use agents. In Toolkit-governed repositories the installed Toolkit hook allows one layer: the main session may start subagents, and in a gate run only ones cheaper than it. Elsewhere the limit is one layer: the main session may start subagents; subagents never start another. For this Toolkit sets `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` in your Claude Code user settings (read by Claude Code 2.1.217 or later; project, local or managed settings can override it in a folder) and records that it owns that value. Broader native behaviour permits native agent behavior outside Toolkit control. Governed workers use only the Toolkit worker launcher pinned in the stack registry.',
+      whatThisControls: 'How Claude Code may use agents. The installed Toolkit hook checks every subagent launch against the agent starting it: a strictly cheaper launch runs with no prompt, anything else gets Claude Code\'s permission prompt, and in a Toolkit gate run it is refused; a helper in a gate run never starts another. Subagents nest within Claude Code\'s own limit: Toolkit no longer sets `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH`, and setup removes the value it set before (a value you set yourself is kept). Broader native behaviour leaves a subagent\'s own launches outside Toolkit repos to Claude Code. Governed workers use only the Toolkit worker launcher pinned in the stack registry.',
       choices: [
-        wizardChoice('root-only', 'One layer of subagents; gate runs start only helpers cheaper than the lead.', 'In Toolkit-governed repositories a subagent never starts another, and a gate run starts only helpers cheaper than its lead. Also set the Toolkit-owned `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` in the Claude Code user settings, which holds Claude Code 2.1.217 or later to one layer of subagents unless project, local or managed Claude settings override it in a folder; a value you set yourself is kept as it is.'),
-        wizardChoice('broader-native', 'Broader native behaviour', 'Permit native Claude agent behavior outside Toolkit control and its resource guarantees. Outside Toolkit repos Claude Code\'s own defaults apply: a Toolkit-set `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` is removed (a value you set yourself is kept), and the Toolkit hook no longer refuses a subagent that starts another.'),
+        wizardChoice('root-only', 'Every launch passes the cost check; gate runs start only helpers cheaper than the lead.', 'The Toolkit hook checks every launch, a subagent\'s included, against the agent starting it, in every folder: a cheaper launch runs, anything else asks, and in a gate run it is refused. Claude Code\'s own subagent limit applies; a value you set yourself is kept.'),
+        wizardChoice('broader-native', 'Broader native behaviour', 'Outside Toolkit repos a subagent\'s own launches are left to Claude Code; every main-session launch, and every launch in a Toolkit repo, still passes the cost check.'),
         wizardChoice('keep', 'Keep current', `Preserve this effective behavior: ${topologyCurrent} Stale, unverifiable or retired topology state falls back safely to root-only, and the subagent depth setting is left as it is.`),
       ],
       // Root-only and its depth setting are already in place. Setup resolves keep to root-only after the
       // answers anyway, so root-only is the one kept under the Keep current label.
       currentChoice: claudeRootOnlyUnchanged(activeProfile, current.claudeSubagentDepth) ? 'root-only' : '',
-      keepAs: 'Keep root-only: one layer of subagents, and gate runs start only helpers cheaper than the lead. Both settings are already in place, so nothing changes.',
+      keepAs: 'Keep root-only: every launch passes the cost check; gate runs start only helpers cheaper than the lead. It is already in place, so nothing changes.',
       selected: args.setupChoices.claudeTopology,
       current: topologyCurrent,
       currentShort: shortClaudeTopology(activeProfile, current.claudeSubagentDepth),
       // Read from the stored profile and the Claude Code user settings; setup does not test the hook itself.
       currentVerification: current.claudeSubagentDepth && current.claudeSubagentDepth.state !== SUBAGENT_DEPTH_STATES.UNREADABLE ? 'state-derived' : 'unverified',
-      afterApplying: 'A changed choice updates the Claude Toolkit profile and the one Toolkit-owned `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` key in the Claude Code user settings (`settings.json` in your Claude Code config folder). Start a new Claude Code session before relying on it. Claude Code 2.1.217 or later reads the depth setting; earlier versions ignore it.',
+      afterApplying: 'A changed choice updates the Claude Toolkit profile. Every run also removes Toolkit\'s old `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` from the Claude Code user settings (`settings.json` in your Claude Code config folder) where Toolkit set it. Start a new Claude Code session before relying on it.',
       defaultState: claudeTopologyDefaultState(activeProfile, current.claudeSubagentDepth),
       unreadableNote: activeProfile.supported === true ? '' : "Toolkit's own agent profile is still set to root-only, because no saved one can be used.",
       defaultChoice: 'root-only',
-      defaultOutcome: 'One layer of subagents; gate runs start only helpers cheaper than the lead.',
-      defaultReason: 'Root-only is the verified default: outside Toolkit repos the Claude Code user setting CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1 holds Claude Code 2.1.217 or later to one layer, the Toolkit hook refuses the same nested launches as a backstop, and governed workers use the Toolkit worker launcher pinned in the stack registry.',
+      defaultOutcome: 'Every launch passes the cost check; gate runs start only helpers cheaper than the lead.',
+      defaultReason: 'Root-only is the verified default: every launch, at any layer, passes the cost check against the agent starting it, and gate runs start only helpers cheaper than the lead; governed workers use the Toolkit worker launcher pinned in the stack registry.',
     }));
     specs.push(strongDefaultRow({
       id: 'claude-toolkit-plugin',
@@ -3906,7 +3895,7 @@ function printFinalSummary({ args, current, managed, localClone, nativeCache, de
     console.log('Governed workers: launched only by the Toolkit worker launcher pinned in the stack registry, under an authorised controller');
     console.log('Native, built-in, team, plugin, user-created, and third-party workers: blocked at the installed hook in Toolkit-governed repositories when root-only (only the Toolkit planning (G0) and build (G1) leaf helpers are admitted); outside Toolkit control when broader-native');
     console.log(`Profile outcome this run: ${profileOutcomeSummary(delegation)}`);
-    console.log(`One-layer subagent setting this run: ${subagentDepthOutcomeSummary(subagentDepth)}`);
+    console.log(`Toolkit's old subagent depth setting this run: ${subagentDepthOutcomeSummary(subagentDepth)}`);
     if (claudeSettings) console.log(`Claude Code settings this run: ${claudeSettingsOutcome(claudeSettings)}${claudeSettings.some((entry) => entry.changed) ? ' Start a new Claude Code session to use them.' : ''}`);
     console.log(`Normal folders: ${normalFolderOutcomeSummary(delegation, subagentDepth)}`);
     console.log('');

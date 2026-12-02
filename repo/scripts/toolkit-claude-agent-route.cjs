@@ -251,7 +251,7 @@ const routeText = route => route.effort === 'default' ? `${route.model} at its d
 // `skill` (the skill was not read; only when `requireSkill`), `unknown` (a route cannot be worked
 // out), `max` or `not-cheaper`. `tail` supplies the transcript slice ({ entries, complete }, or null
 // when it cannot be read) instead of reading it.
-function costVerdict(input, { environment = process.env, managedAgentsDirectory: managed = managedAgentsDirectory(), tail, requireSkill = true } = {}) {
+function costVerdict(input, { environment = process.env, managedAgentsDirectory: managed = managedAgentsDirectory(), tail, requireSkill = true, subagent = false } = {}) {
   const args = input && input.tool_input;
   if (!isPlain(args)) return { verdict: 'unknown', shown: 'agent' };
   const env = environment || {};
@@ -259,9 +259,11 @@ function costVerdict(input, { environment = process.env, managedAgentsDirectory:
   const transcript = tail !== undefined ? tail : readTail(input.transcript_path, TAIL_BYTES);
   if (!transcript) return { verdict: 'unknown', shown: shownType(type) };
   if (requireSkill && !skillLoadedSinceCompaction(transcript, SKILL)) return { verdict: 'skill', shown: shownType(type) };
-  const served = servedRoute(transcript.entries);
-  const level = isPlain(input.effort) ? effortLevel(input.effort.level) : null;
-  const caller = { model: served.model, effort: level || effortLevel(env.CLAUDE_EFFORT) || served.effort };
+  // A subagent caller's route is only what its own transcript served: the hook input's effort and
+  // CLAUDE_EFFORT are not documented as the subagent's own, so they are not read for it.
+  const served = servedRoute(transcript.entries, { sidechain: subagent });
+  const level = !subagent && isPlain(input.effort) ? effortLevel(input.effort.level) : null;
+  const caller = { model: served.model, effort: subagent ? served.effort : level || effortLevel(env.CLAUDE_EFFORT) || served.effort };
   const target = targetRoute(input, { environment: env, managedAgentsDirectory: managed, caller });
   const shown = target.fork ? 'fork' : shownType(type);
   const callerEffort = effortLevel(caller.effort);
@@ -287,6 +289,29 @@ function costDecision(input, options = {}) {
   return ask(COULD_NOT_CHECK);
 }
 
+// A subagent's own transcript, beside the main one as Claude Code keeps it:
+// <session>.jsonl -> <session>/subagents/agent-<agent_id>.jsonl (sub-agents docs; seen on Claude Code
+// 2026-12-02). The hook input's transcript_path may name either, which the docs do not say, so both are
+// read. An agent id outside [A-Za-z0-9_-] names no file, so hostile input never reaches a path.
+const AGENT_ID = /^[A-Za-z0-9_-]{1,128}$/;
+function subagentTranscript(input) {
+  const id = input && input.agent_id, main = input && input.transcript_path;
+  if (typeof id !== 'string' || !AGENT_ID.test(id) || typeof main !== 'string' || !main) return null;
+  const own = `agent-${id}.jsonl`;
+  if (path.basename(main) === own) return main;
+  if (path.extname(main) !== '.jsonl') return null;
+  return path.join(path.dirname(main), path.basename(main, '.jsonl'), 'subagents', own);
+}
+
+// Outside a gate run a subagent may start another under the same cost test, against its own route
+// (owner decision on #1466; no skill read, which a subagent's transcript does not show). Cannot check
+// means ask: an unreadable subagent transcript or route gets Claude Code's permission prompt, which
+// reaches the person for foreground and background subagents (sub-agents docs).
+function subagentCostDecision(input, options = {}) {
+  const file = subagentTranscript(input);
+  return costDecision(input, { ...options, tail: file ? readTail(file, TAIL_BYTES) : null, requireSkill: false, subagent: true });
+}
+
 // The same test for a gate lead's launch: {} or a one-line refusal, never a prompt, so an unattended
 // gate never waits on an approval (owner decision on #1466). No skill read is required here.
 function gateCostDecision(input, options = {}) {
@@ -297,5 +322,5 @@ function gateCostDecision(input, options = {}) {
   return deny(GATE_UNKNOWN_REASON(result.shown));
 }
 
-module.exports = Object.freeze({ costDecision, gateCostDecision, costVerdict, targetRoute, readFrontMatter, modelName, familyRank, routeText, shownType,
+module.exports = Object.freeze({ costDecision, gateCostDecision, subagentCostDecision, subagentTranscript, costVerdict, targetRoute, readFrontMatter, modelName, familyRank, routeText, shownType,
   SKILL_REASON, NOT_CHEAPER_REASON, MAX_REASON, COULD_NOT_CHECK, GATE_NOT_CHEAPER_REASON, GATE_MAX_REASON, GATE_UNKNOWN_REASON });

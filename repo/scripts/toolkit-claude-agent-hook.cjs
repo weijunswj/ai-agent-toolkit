@@ -9,11 +9,6 @@ const governedRepo = () => require('./toolkit-governed-repo.cjs');
 const helperPolicy = () => require('./toolkit-claude-helper-policy.cjs');
 const agentRoute = () => require('./toolkit-claude-agent-route.cjs');
 
-// Normal-folder refusal for an agent launched by a subagent. It lives here, not in a decision
-// module, so the module-failure path can give the same plain reason.
-const ONE_LAYER_DENIAL = Object.freeze({ hookSpecificOutput: Object.freeze({ hookEventName: 'PreToolUse', permissionDecision: 'deny',
-  permissionDecisionReason: "Toolkit: a subagent can't start another agent (one layer only). Do the work in this subagent, or hand it back to the main session." }) });
-
 // Claude Code runs this hook only for the Agent|Task matcher, so input that is not a JSON object,
 // or names no tool, is an agent launch Toolkit cannot check. A Toolkit gate run refuses it;
 // elsewhere it is left to Claude Code, as any main-session launch is.
@@ -89,20 +84,21 @@ function decision(input, options = {}) {
     return task.taskPrecheck(input, { profile: taskProfile, agent_route: options.agent_route, authority_pins: authorityPins, context_observation: context,
       expected_launch_fingerprint: options.expected_launch_fingerprint || process.env.TOOLKIT_CLAUDE_LAUNCH_FINGERPRINT });
   }
-  // Outside a Toolkit gate run only one layer applies, in a governed repository too: a subagent never
-  // launches another unless the owner chose broader native behaviour outside governed repositories,
-  // and a main-session launch goes through the cost check (toolkit-claude-agent-route.cjs): the
-  // agent-cost-control skill first, then no prompt only for a launch strictly cheaper than the
-  // caller, Claude Code's permission prompt otherwise. A missing or unreadable profile reads as root-only, so
-  // the refusal stays. `agent_id` marks a subagent or teammate caller;
-  // `agent_type` alone also appears in a main session started with --agent.
+  // Outside a Toolkit gate run, in a governed repository too, every launch goes through the cost check
+  // (toolkit-claude-agent-route.cjs): no prompt only for a launch strictly cheaper than its caller,
+  // Claude Code's permission prompt otherwise. A main-session launch reads the agent-cost-control skill
+  // first; a subagent's launch is tested against the subagent's own route, within Claude Code's own
+  // nesting limit (Toolkit no longer sets one, #1466). Broader native behaviour outside governed
+  // repositories leaves a subagent's launch to Claude Code. `agent_id` marks a subagent or teammate
+  // caller; `agent_type` alone also appears in a main session started with --agent.
   const environment = options.environment || process.env;
   const governance = options.governance || governedRepo().governedRepo(input.cwd, environment);
   const { readProfile, TOPOLOGIES } = control();
   const gate = governance.governed ? briefGate(input) : null;
   if (!governance.governed || !gateRun(environment, gate)) {
     if (!input.agent_id) return agentRoute().costDecision(input, { environment, ...options.agent_route });
-    return !governance.governed && readProfile('claude-code', options).topology === TOPOLOGIES.BROADER_NATIVE ? {} : ONE_LAYER_DENIAL;
+    if (!governance.governed && readProfile('claude-code', options).topology === TOPOLOGIES.BROADER_NATIVE) return {};
+    return agentRoute().subagentCostDecision(input, { environment, ...options.agent_route });
   }
   // Every profile gets the gate-run helper policy: leaves only, no helpers in G2, and only launches
   // strictly cheaper than the lead. The stack no longer pins helper routes (#1466), so no launcher
@@ -121,15 +117,14 @@ const CHECK_FAILED_DENIAL = Object.freeze({ hookSpecificOutput: Object.freeze({ 
 // After a decision failure, refuse only what a working hook could refuse: an Agent/Task call, or
 // one whose tool name is unreadable, in a gate run (launcher-marked or brief-declared) or where a
 // broken brief reader leaves that unknown in a governed repository (failureGate; governance is read
-// only then, so a readable gate brief counts even where it would not); elsewhere a subagent's call
-// gets the plain one-layer reason, since the profile that could lift it was not read, and a
-// main-session call gets Claude Code's permission prompt, since the cost check could not show the
-// launch is cheaper.
+// only then, so a readable gate brief counts even where it would not); elsewhere an Agent/Task call,
+// from the main session or a subagent, gets Claude Code's permission prompt, since the cost check
+// could not show the launch is cheaper.
 function outputAfterFailure(input) {
   const toolName = String(input?.tool_name || input?.toolName || '');
   if (toolName && !/^(Agent|Task)$/.test(toolName)) return {};
   if (gateRun(process.env, failureGate(input))) return toolName ? CHECK_FAILED_DENIAL : UNREADABLE_DENIAL;
-  return input?.agent_id ? ONE_LAYER_DENIAL : toolName ? COULD_NOT_CHECK_ASK : {};
+  return toolName ? COULD_NOT_CHECK_ASK : {};
 }
 
 // Optional qualification evidence: when a launcher sets TOOLKIT_HOOK_DECISION_LOG to an
