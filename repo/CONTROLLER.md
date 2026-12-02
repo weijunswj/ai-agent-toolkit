@@ -28,4 +28,4 @@ These pages are part of this file: their rules bind like the rules above and wer
 - [Design principles](controller/principles.md) `a0404120cae9`: on adoption and before every plan, review, merge decision or owner post.
 - [Roles and routes](controller/roles-and-routes.md) `81e75ce75897`: before resolving a route or launching, relaying or reviewing a gate, helper or merge-train lane.
 - [Gates](controller/gates.md) `de16ac2f5722`: before admitting, running, accepting, reviewing or retiring a gate, and for human-facing text.
-- [Evidence, progress and finish](controller/evidence-and-finish.md) `d582f96412d3`: before merging, storing evidence, cleaning up, recording a promise, acting on a finding or finishing.
+- [Evidence, progress and finish](controller/evidence-and-finish.md) `0a9a844d8a90`: before merging, storing evidence, cleaning up, recording a promise, acting on a finding or finishing.
