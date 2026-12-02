@@ -13,7 +13,7 @@ test('what the agent is told: the user answers in chat (typed, or on a card the 
   const question = hold(ctx).decide({ cwd: repo, prompt: 'hello', sessionId: 's1' }).context;
   for (const text of [line, refused, question]) {
     // The question the user reads offers yes, no or later; agent texts name the commands to recognise.
-    assert.match(text, text === question ? /^   - \*\*A\. Yes \(my pick\):\*\* .*\n   - \*\*B\. Later:\*\* .*\n   - \*\*C\. No:\*\* /m : /`toolkit governance enable` or `toolkit governance disable` as (?:a|their own) message/, text);
+    assert.match(text, text === question ? /^   - \*\*A\. Yes \(recommended\):\*\* .*\n   - \*\*B\. Later:\*\* .*\n   - \*\*C\. No:\*\* /m : /`toolkit governance enable` or `toolkit governance disable` as (?:a|their own) message/, text);
     assert.doesNotMatch(text, /run the command|in (?:your|their) own terminal|toolkit-governance\.cjs/, text);
     assert.ok(text.endsWith(gate.NEVER_OWNER), text);
   }

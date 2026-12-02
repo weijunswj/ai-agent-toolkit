@@ -246,6 +246,10 @@ const agentsAfterTurnOn = number => `Agents: this line is for you alone. Show th
 // through the merge hold, then the App step.
 const agentsAfterTurnOff = number => `Agents: this line is for you alone. Show the owner the lines above exactly as printed, leaving out this line. Then, in this same turn: wait for the checks of pull request #${number} in one wait, in the background where your app has one (gh pr checks ${number} --watch --interval 30), and ask the owner nothing meanwhile. When they pass, or gh reports no checks (Toolkit's own workflows were its only ones, and the pull request deletes them), merge it with gh pr merge ${number} --merge and do what Toolkit's merge hold says: the owner approves the merge there, never you. After it has merged, run node "${script()}" off and show its output as printed: it reads the merge back and shows step 2. Only if a check fails, the merge is refused for a reason other than Toolkit's merge card, or the owner does not approve, tell them in one line and stop. Never merge any other way, and never run a command shown to the owner.`;
 
+// Under a setup step that reads Running (INT-TK421-1482): the agent waits for it once, in the
+// background, and shows the result, so the owner never types the command again to see it.
+const agentsWait = () => `Agents: this line is for you alone. Show the owner the lines above exactly as printed, leaving out this line. Then, in this same turn, run node "${script()}" setup --wait once, in the background where your app has one, and ask the owner nothing meanwhile: it waits for this step by itself, up to ${require('./toolkit-governance-journey.cjs').SWEEP_WAIT_MINUTES} minutes, and prints the result. Show that result as printed and follow its own Agents line. Never start a second wait for the same step, and never run a command shown to the owner.`;
+
 // Under a setup step (toolkit-governance-journey.cjs).
 const agentsJourney = () => 'Agents: this line is for you alone. Put the step above in your closing message as printed, leaving out this line, and end your turn; how its question shows (text, a card or the end-of-turn box) is the app\'s choice. The reply, typed or tapped, comes back to you with a one-use ticket: send it as that ticket says. Never answer for them, and never show the step again after they reply.';
 
@@ -498,5 +502,5 @@ function removeTicketCommand(text, sessionId, tickets) {
 
 module.exports = Object.freeze({
   APP_NAMES, BANK_HOST, REMOVE_QUESTION, REMOVE_TURN_OFF, TICKETS_BASENAME, BankTickets, governanceBankSpecs, bankReference, shownParts, changedParts,
-  agentsAfterAnswer, agentsAfterTurnOff, agentsAfterTurnOn, agentsJourney, agentsSummary, bankTicketContext, bankTicketCommand, removeReference, removeTicketCommand,
+  agentsAfterAnswer, agentsAfterTurnOff, agentsAfterTurnOn, agentsJourney, agentsSummary, agentsWait, bankTicketContext, bankTicketCommand, removeReference, removeTicketCommand,
 });

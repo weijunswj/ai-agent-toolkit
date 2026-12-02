@@ -287,7 +287,11 @@ Setup applies the Toolkit default to 6 settings not set yet and keeps every othe
 | 3.5 | Claude Code setting: Read AGENTS.md (in all local repos) too? | Off (Claude Code default) | B. Turn on: Sets "instructionFiles": "claude-md-and-agents-md" in settings.json. (Toolkit default) | A. Keep current<br>C. Turn off |
 | 3.6 | Copy Toolkit's skills into Antigravity? | Not copied | B. Copy and keep updated: Copy Toolkit's skills into Antigravity and keep them current. (Toolkit default) | A. Keep current<br>C. Do not copy |
 
-Apply Toolkit's defaults to the 6 Claude Code settings that have no value yet? Your own values and offs stay. Reply yes to apply the Setup applies column, or no to change nothing. To change a setting, add its number and choice, for example 3.5=B (on and off work too); a setting you do not list keeps its current value unless you also say yes.
+1. **Question: Apply Toolkit's defaults to the 6 Claude Code settings that have no value yet?**
+   - **A. Yes (recommended):** setup applies the Setup applies column; your own values and offs stay.
+   - **B. No:** nothing is written.
+
+To change a setting, add its number and choice to your reply, for example yes 3.5=B (on and off work too); a setting you do not list keeps its current value unless you also say yes.
 
 ## Claude Code rows in full
 

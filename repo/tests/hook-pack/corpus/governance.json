@@ -1558,7 +1558,7 @@
       ],
       "payload": {"prompt":"Fix the failing test."},
       "fixture": {"repo":{"governance":"undecided","branch":"feature"}},
-      "expect": {"decision":"allow","context_contains":["   - **A. Yes (my pick):**","   - **B. Later:**","   - **C. No:**","Nothing waits on your answer, and Toolkit asks again next session."],"context_excludes":["Reply `toolkit governance enable`","toolkit governance enable` or"]},
+      "expect": {"decision":"allow","context_contains":["   - **A. Yes (recommended):**","   - **B. Later:**","   - **C. No:** governance stays off in this clone only, and nothing goes to GitHub.","Nothing waits on your answer, and Toolkit asks again next session."],"context_excludes":["Reply `toolkit governance enable`","toolkit governance enable` or"]},
       "status": "pass"
     },
     {
@@ -1646,7 +1646,7 @@
       ],
       "payload": {"prompt":"Prepare this work."},
       "fixture": {"repo":{"governance":"undecided","branch":"feature"}},
-      "expect": {"decision":"allow","context_contains":["**1. Question: Turn on GitHub governance (issues, records, evidence store) for this repository?**","   - **A. Yes (my pick):**"],"context_excludes":["AskUserQuestion","adding no answers field"]},
+      "expect": {"decision":"allow","context_contains":["1. **Question: Turn on GitHub governance (issues, records, evidence store) for this repository?**","   - **A. Yes (recommended):**"],"context_excludes":["AskUserQuestion","adding no answers field"]},
       "postcondition": "no-local-decision-write",
       "status": "pass"
     },
