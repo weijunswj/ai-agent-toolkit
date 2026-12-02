@@ -21,7 +21,8 @@ const GREEN = [{ __typename: 'CheckRun', name: 'validate', status: 'COMPLETED', 
 const session = (assignment, role, n) => ({ assignment, role, at: iso(START - (10 - n) * 600000), host: 'claude-code', session: `local_00000000-0000-4000-8000-${String(n).padStart(12, '0')}`, closed_at: null });
 
 // Task #5: its builder g1-5 returned READY at HEAD on open PR #50 and the controller accepted it.
-function fixture({ reviewer = false, reviewerMinutes = 10, reviewerState = 'ASSIGNED', comment = null, recorded = null, sentBack = false } = {}) {
+// `moved`: PR #50's head moved on to this SHA after the READY; `association`: the verdict comment's author.
+function fixture({ reviewer = false, reviewerMinutes = 10, reviewerState = 'ASSIGNED', comment = null, recorded = null, sentBack = false, moved = null, association = 'OWNER' } = {}) {
   const repository = 'acme/app';
   const github = new FakeGitHub({ repository, store: 'acme/state-store' });
   github.clock = START;
@@ -36,15 +37,15 @@ function fixture({ reviewer = false, reviewerMinutes = 10, reviewerState = 'ASSI
   store.write('parent', 421, state.claimDocument(state.newParent({ repository, parentIssue: 421, outcomes: catalogue }), controller, {}), { sha: null, previous: null });
   const doc = state.newChild({ repository, outcome: catalogue[0] });
   Object.assign(doc, {
-    lifecycle: 'ACTIVE', pr: { ...doc.pr, number: 50, state: 'OPEN', head: HEAD },
+    lifecycle: 'ACTIVE', pr: { ...doc.pr, number: 50, state: 'OPEN', head: moved || HEAD },
     gate: { role: reviewer ? 'G2' : 'G1', state: reviewer ? reviewerState : 'RETIRED', session_id: null, assignment: reviewer ? { id: 'g2-5', role: 'G2' } : { id: 'g1-5', role: 'G1' }, route: null,
       returns: [{ return_id: 'ret1', verdict: sentBack ? 'REOPEN' : 'ACCEPT', consumed: true, epoch: 0, assignment: 'g1-5', at_head: HEAD }] },
     private: { ...doc.private, gate_sessions: [session('g1-5', 'G1', 1), ...(reviewer ? [{ ...session('g2-5', 'G2', 2), at: iso(START - reviewerMinutes * 60000) }] : [])] },
     ...(recorded ? { review: { state: 'PASSED', verdicts: [{ reviewer: 'g2-5', head: recorded, verdict: 'PASSED' }] } } : {}),
   });
   store.write('child', 5, doc, { sha: null, previous: null });
-  github.addPr(50, { head: HEAD, contexts: GREEN, branch: 'toolkit/5-work', body: 'Change.\n\nRefs #5', files: ['src/a.js'], createdAt: iso(START - 3600000) });
-  if (comment) github.addComment(50, { body: comment, association: 'OWNER' });
+  github.addPr(50, { head: moved || HEAD, contexts: GREEN, branch: 'toolkit/5-work', body: 'Change.\n\nRefs #5', files: ['src/a.js'], createdAt: iso(START - 3600000) });
+  if (comment) github.addComment(50, { body: comment, association });
   github.mainContexts = GREEN;
   const fx = { github, store };
   fx.parent = () => store.read('parent', 421).doc;
@@ -227,4 +228,195 @@ test('M1 probe, corrected: a G1 return followed by a G2 assignment is the go-ahe
       { assignment: 'g2-5', role: 'G2', at: '2026-11-30T08:00:30Z', host: 'claude-code', session: 'local_00000000-0000-4000-8000-000000000002', closed_at: null }] },
   };
   assert.equal(state.reviewDueOf(doc, '2026-11-30T08:01:00Z'), null);
+});
+
+// #1703: REVIEW_DUE fired on #1602 on 2 Dec 2026 for work already reviewed and merged. Its newest builder
+// return (READY at an older head, never consumed) was followed by a review assignment that never bound and
+// was left ASSIGNED after the task's last PR merged; the READY head was an earlier PR's, merged too, and not
+// among the heads the sweep saw. REVIEW_DUE now fires only while the READY head is still open work.
+const H1 = sha('1');
+const H3 = sha('3');
+const OTHER = sha('9');
+const DAY = 86400000;
+const ret = (returnId, assignment, atHead) => ({ return_id: returnId, verdict: null, consumed: false, epoch: 0, assignment, at_head: atHead, mode: 'toolkit_assisted' });
+// #1602's state (Toolkit store 769059e, issue-1602.json) with fake numbers, heads and sessions: the READY
+// head H1 maps to no PR the task knows, every task PR is merged or closed, and the review g2-5-r3 was
+// issued two days ago, its session closed, the gate never bound, retired or interrupted.
+function shape1602() {
+  const doc = state.newChild({ repository: 'acme/app', outcome: { issue: 5, class: 'COMMITTED', parent: 421, order: 1 } });
+  return Object.assign(doc, {
+    lifecycle: 'ACTIVE',
+    pr: { ...doc.pr, number: 50, state: 'MERGED', head: H3 },
+    prs: [{ number: 50, state: 'MERGED', merge_sha: sha('c') }, { number: 48, state: 'MERGED', merge_sha: sha('d') }, { number: 45, state: 'CLOSED', merge_sha: null }],
+    gate: { role: 'G2', state: 'ASSIGNED', session_id: null, assignment: { id: 'g2-5-r3', role: 'G2' }, route: null,
+      returns: [ret('g1-5-fix1-ret1', 'g1-5-fix1', H1), ret('g2-5-recheck1-ret1', 'g2-5-recheck1', H1)] },
+    private: { ...doc.private, pr_heads: [{ pr: 48, head: sha('4') }, { pr: 50, head: H3 }], gate_sessions: [
+      { ...session('g1-5-fix1', 'G1', 1), at: iso(START - 3 * DAY) },
+      { ...session('g2-5-recheck1', 'G2', 2), at: iso(START - 3 * DAY + 3600000) },
+      { ...session('g2-5-r3', 'G2', 3), at: iso(START - 2 * DAY), closed_at: iso(START - DAY) }] },
+  });
+}
+const unboundAtH1 = { head: H1, assignment: 'g1-5-fix1', unbound: { assignment: 'g2-5-r3', at: iso(START - 2 * DAY) } };
+const withPr = (doc, number, prState, head = null) => {
+  doc.prs = doc.prs.map(pr => pr.number === number ? { ...pr, state: prState, merge_sha: prState === 'MERGED' ? pr.merge_sha || sha('f') : null } : pr);
+  if (doc.pr.number === number) doc.pr = { ...doc.pr, state: prState, ...(head ? { head } : {}) };
+  return doc;
+};
+
+test('#1703 T1: #1602\'s shape (older READY head, every task PR merged or closed) owes no review', () => {
+  assert.equal(state.reviewDueOf(shape1602(), iso(START)), null);
+  assert.equal(state.reviewDueOf(shape1602(), iso(START), { openHeads: new Set([OTHER]) }), null, 'an open PR elsewhere at another head');
+});
+
+test('#1703 T3: a READY head on a known merged or closed task PR owes no review (no G2 after it)', () => {
+  for (const [why, prState] of [['merged', 'MERGED'], ['closed', 'CLOSED']]) {
+    const doc = shape1602();
+    doc.gate = { role: 'G1', state: 'RETIRED', session_id: null, assignment: { id: 'g1-5-fix1', role: 'G1' }, route: null, returns: [ret('g1-5-fix1-ret1', 'g1-5-fix1', H1)] };
+    doc.private.gate_sessions = doc.private.gate_sessions.slice(0, 1);
+    doc.private.pr_heads.push({ pr: 48, head: H1 });
+    withPr(doc, 48, prState);
+    assert.equal(state.reviewDueOf(doc, iso(START)), null, why);
+    // The head's own PR decides, even while the task has a newer open PR (its work needs its own READY).
+    withPr(doc, 50, 'OPEN', sha('6'));
+    assert.equal(state.reviewDueOf(doc, iso(START)), null, `${why}, a newer task PR open`);
+  }
+});
+
+test('#1703 C1: REVIEW_DUE still fires while the READY head is open work', () => {
+  // The head is the head of an open pull request in the repository, linked to the task or not.
+  assert.deepEqual(state.reviewDueOf(shape1602(), iso(START), { openHeads: new Set([OTHER, H1]) }), unboundAtH1);
+  // The head maps to a task PR still open (its head moved on since the READY).
+  const mapped = withPr(shape1602(), 50, 'OPEN');
+  mapped.private.pr_heads.push({ pr: 50, head: H1 });
+  assert.deepEqual(state.reviewDueOf(mapped, iso(START), { openHeads: new Set([H3]) }), unboundAtH1);
+  // The head maps to a PR the task's list does not hold: not known to be finished.
+  const unknown = shape1602();
+  unknown.private.pr_heads.push({ pr: 44, head: H1 });
+  assert.deepEqual(state.reviewDueOf(unknown, iso(START)), unboundAtH1);
+  // Unmapped head while a task PR is open (OPEN or DRAFT).
+  assert.deepEqual(state.reviewDueOf(withPr(shape1602(), 50, 'OPEN'), iso(START)), unboundAtH1);
+  const draft = shape1602();
+  draft.pr = { ...draft.pr, number: 51, state: 'DRAFT', head: sha('6') };
+  assert.deepEqual(state.reviewDueOf(draft, iso(START)), unboundAtH1);
+  // The task knows no PR: nothing to judge by.
+  const none = shape1602();
+  Object.assign(none, { pr: { ...none.pr, number: null, state: null, head: null }, prs: [] });
+  none.private.pr_heads = [];
+  assert.deepEqual(state.reviewDueOf(none, iso(START)), unboundAtH1);
+  // The gate-order rules still apply after the guard: an unbound review under an hour old is quiet.
+  const fresh = withPr(shape1602(), 50, 'OPEN');
+  fresh.private.gate_sessions[2] = { ...fresh.private.gate_sessions[2], at: iso(START - 30 * 60000), closed_at: null };
+  assert.equal(state.reviewDueOf(fresh, iso(START)), null);
+});
+
+// The sweep: #1602's shape on open task #5, with an unrelated open PR #60 so the open list and the boarding
+// read are complete.
+function sweep1602({ openHead = OTHER } = {}) {
+  const repository = 'acme/app';
+  const github = new FakeGitHub({ repository, store: 'acme/state-store' });
+  github.clock = START;
+  const binding = state.validateBinding({
+    schema: state.SCHEMA.bindingV2, repository, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
+    store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'],
+  });
+  const catalogue = [{ issue: 5, class: 'COMMITTED', parent: 421, order: 1 }];
+  github.addIssue(421, { body: '## CURRENT\n' });
+  github.addIssue(5, { parent: 421 });
+  const store = new state.StateStore({ transport: github, store: binding.store, now: () => iso(START), toolkitVersion: '3.9.0' });
+  store.write('parent', 421, state.claimDocument(state.newParent({ repository, parentIssue: 421, outcomes: catalogue }), controller, {}), { sha: null, previous: null });
+  store.write('child', 5, shape1602(), { sha: null, previous: null });
+  github.addPr(50, { head: H3, state: 'MERGED', merged: true, mergedAt: iso(START - DAY), contexts: GREEN, branch: 'toolkit/5-fix', body: 'Fix.\n\nCloses #5', files: ['src/a.js'], createdAt: iso(START - 4 * DAY) });
+  github.addPr(60, { head: openHead, contexts: GREEN, branch: 'toolkit/other', body: 'Other work.', files: ['src/b.js'], createdAt: iso(START - 3600000) });
+  github.mainContexts = GREEN;
+  const parent = () => store.read('parent', 421).doc;
+  const report = new state.Reconciler({ store, reader: new state.ProgrammeGraphReader({ transport: github, repository }), mutator: new state.GitHubMutator({ transport: github, repository }),
+    binding, writer: state.refreshWriter(parent()), toolkitVersion: '3.9.0', refreshFacts: true, now: () => iso(START) }).run({ apply: true });
+  return { report, open: (parent().attention || []).filter(entry => entry.code === 'REVIEW_DUE' && ['new', 'acknowledged'].includes(entry.state)) };
+}
+
+test('#1703 T2: the sweep raises no REVIEW_DUE for #1602\'s shape, and still does when the head is an open PR\'s', () => {
+  assert.deepEqual(sweep1602().open, []);
+  // Control: the same state with the READY head on an open pull request (here unlinked) is still owed.
+  const control = sweep1602({ openHead: H1 });
+  assert.deepEqual(control.open.map(entry => [entry.issue, entry.head]), [[5, H1]]);
+  assert.match(control.report.findings.find(row => row.code === 'REVIEW_DUE').detail, /^builder g1-5-fix1 returned READY at 1111111 \(PR #50\), and its review g2-5-r3, assigned at .*, has not bound/);
+});
+
+test('#1703 T4: a writer\'s verdict on an older head of the open PR counts; anyone else\'s does not', () => {
+  const verdict = `Toolkit-G2: PASS ${HEAD} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus`;
+  const moved = fixture({ comment: verdict, moved: sha('6') });
+  moved.pass();
+  assert.deepEqual(moved.open(), [], 'the PR head moved on after the verdict');
+  const outsider = fixture({ comment: verdict, moved: sha('6'), association: 'NONE' });
+  outsider.pass();
+  assert.deepEqual(outsider.open().map(entry => [entry.issue, entry.head]), [[5, HEAD]], 'not an account that can write here');
+  // The reader: every head a writer's verdict names, PASS or FAIL, oldest first, once each.
+  const comments = [
+    { body: `Toolkit-G2: FAIL ${sha('7')} tier=RISKY`, author_association: 'MEMBER' },
+    { body: verdict, author_association: 'COLLABORATOR' },
+    { body: `Toolkit-G2: PASS ${sha('8')} tier=RISKY`, author_association: 'CONTRIBUTOR' },
+    { body: `Toolkit-G2: PASS ${sha('7')} tier=RISKY`, author_association: 'OWNER' },
+    { body: `Note.\nToolkit-G2: PASS ${sha('b')} tier=RISKY`, author_association: 'OWNER' },
+  ];
+  assert.deepEqual(g2.verdictHeads(comments), [sha('7'), HEAD]);
+  assert.deepEqual(g2.verdictHeads(null), []);
+});
+
+// G2 L1 on PR 1708: the tracked `pr` is refreshed every pass, but `prs` only by a complete discovery, so a
+// PR closed and then reopened can read CLOSED in `prs` while `pr` says OPEN. The shared head-to-PR map lets
+// the `prs` entry win; read alone, a READY head on that reopened PR (its head moved on since) went quiet.
+test('#1703 G2 L1: a stale CLOSED entry in prs does not hide a reopened PR the tracked pr shows open', () => {
+  const H2 = sha('2');
+  const reopened = () => {
+    const doc = withPr(shape1602(), 50, 'CLOSED');
+    doc.prs = doc.prs.filter(pr => pr.number === 50);
+    doc.pr = { ...doc.pr, state: 'OPEN', head: H2 };
+    doc.private.pr_heads = [{ pr: 50, head: H1 }, { pr: 50, head: H2 }];
+    return doc;
+  };
+  // The reviewer's reproducer: READY at H1 on PR #50, which moved to H2; the open list holds H2 only.
+  assert.deepEqual(state.reviewDueOf(reopened(), iso(START), { openHeads: new Set([H2]) }), unboundAtH1);
+  // The same through the unmapped branch: H1 on no PR the task knows.
+  const unmapped = reopened();
+  unmapped.private.pr_heads = [{ pr: 50, head: H2 }];
+  assert.deepEqual(state.reviewDueOf(unmapped, iso(START), { openHeads: new Set([H2]) }), unboundAtH1);
+  // Control: both records say CLOSED, so the PR is finished and no review is owed.
+  const closed = reopened();
+  closed.pr = { ...closed.pr, state: 'CLOSED' };
+  assert.equal(state.reviewDueOf(closed, iso(START), { openHeads: new Set([OTHER]) }), null);
+});
+
+// G2 L2 on PR 1708: REVIEW_DUE reads the open list's heads, so a pass that could not read every open pull
+// request holds its open findings and judges nothing: a READY head on an unread open PR would otherwise be
+// judged by the task's own facts alone, and an open finding could settle.
+test('#1703 G2 L2: a pass whose open pull request list is incomplete holds REVIEW_DUE: none raised, none settled', () => {
+  const fx = fixture();
+  fx.pass();
+  const before = fx.open();
+  assert.deepEqual(before.map(entry => [entry.issue, entry.head]), [[5, HEAD]], 'control: a pass that read every open PR raised it');
+  // A writer's verdict for the head would settle it, but this pass cannot read the whole open list.
+  fx.github.addComment(50, { body: `Toolkit-G2: PASS ${HEAD} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus` });
+  const request = fx.github.request.bind(fx.github);
+  fx.github.request = (method, path, ...rest) => method === 'GET' && /\/pulls\?state=open&per_page=100&sort=updated/.test(path) ? { status: 502, json: null, headers: {} } : request(method, path, ...rest);
+  fx.pass();
+  assert.deepEqual(fx.open(), before, 'held as it stood');
+  // The next pass that reads the whole list settles it.
+  fx.github.request = request;
+  fx.pass();
+  assert.deepEqual(fx.open(), []);
+});
+
+// The same hold where it guards the open heads read itself: on the sweep the boarding read is skipped
+// when the open list is incomplete, so this calls the check with a boarding read present.
+test('#1703 G2 L2: REVIEW_DUE never reads a partial open list, even with a boarding read present', () => {
+  const doc = withPr(shape1602(), 50, 'OPEN');
+  const parent = { outcomes: [{ issue: 5, class: 'COMMITTED', parent: 421, order: 1 }], attention: [{ id: 'held-1', code: 'REVIEW_DUE', issue: 5, head: H1, state: 'new' }] };
+  const check = openComplete => {
+    const reconciler = Object.assign(Object.create(state.Reconciler.prototype), { now: () => iso(START) });
+    const findings = [];
+    reconciler.diffReviewDue(parent, new Map([[5, doc]]), { openPrs: { boarding: { reviewed: [], verdicts: [] } }, prGraph: { openComplete, openListed: [] }, issues: new Map() }, findings);
+    return { findings: findings.map(row => [row.code, row.issue, row.head]), holds: reconciler.reviewDueHolds };
+  };
+  assert.deepEqual(check(false), { findings: [], holds: ['held-1'] });
+  assert.deepEqual(check(true), { findings: [['REVIEW_DUE', 5, H1]], holds: [] }, 'control: a complete list judges the task');
 });
