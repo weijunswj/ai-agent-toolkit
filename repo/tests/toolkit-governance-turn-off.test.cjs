@@ -239,6 +239,26 @@ test('once merged, this clone keeps its own no and the App card follows; Keep it
   assert.equal(new turnoff.TurnOffRecords({ registryOptions: ctx.registryOptions }).get(ctx.id), null);
 });
 
+// Owner rerun 2 Dec 2026: each card numbers its one question 1, so the App card (step 2 of 2) takes 1A,
+// the form its card shows; a number naming another card is still refused.
+test('in chat, the App card takes what it shows: 1A (its question\'s own number) keeps the App; 3A is refused (owner rerun 2 Dec 2026)', async t => {
+  const ctx = governed(t);
+  const w = world();
+  const reply = replier(ctx, w);
+  await cli(ctx, w, ['off']);
+  await reply('1A');
+  w.outcome = 'merged';
+  mergedOff(ctx);
+  const card = await cli(ctx, w, ['off']);
+  assert.match(card.out, /^\*\*Turn off governance, step 2 of 2: Governance App\*\*$/m);
+  assert.match(card.out, /^1\. \*\*Question: Keep the Governance App on /m);
+  const other = await reply('3A');
+  assert.match(other.out, /"3A" answers step 3, but this is step 2\. .*Nothing was written\./);
+  const keep = await reply('1A');
+  assert.match(keep.out, /^Done: kept\.$/m);
+  assert.deepEqual(w.events.filter(event => event[0] === 'removeApp'), []);
+});
+
 test('Remove it takes the repository off the App\'s installation and deletes its variable and secret; only GitHub\'s refusal links the installations page; no App: done without asking (T6, T7, M3)', async t => {
   const ctx = governed(t);
   const w = world();
@@ -514,6 +534,26 @@ test('turn-off runs only on the owner\'s own reply with its ticket, for the list
   r.lines.length = 0;
   assert.equal(r.main(['apply', '--confirm', code, '--turn-off', 'example-owner/one,example-owner/two']), 0, r.errors.join('\n'));
   assert.match(r.lines.join('\n'), /^- \*\*Governance:\*\* example-owner\/one: turned off, its turn-off pull request merged$/m);
+});
+
+test('the remove plan\'s question takes what it shows: 1B with a name and 1. A answer it, other numbers do not (owner rerun 2 Dec 2026)', async t => {
+  const names = ['example-owner/one', 'example-owner/two'];
+  const w = worlds(names);
+  const r = removal(t, names.map(repository => ({ repository, state: 'on' })), { transport: w.transport, rulesets: w.rulesets });
+  assert.equal(r.main(['plan']), 0, r.errors.join('\n'));
+  assert.match(r.lines.join('\n'), /^1\. \*\*Question: Turn governance off first\?\*\*$/m);
+  for (const said of ['2A', '2. A', '0A', '11A', '1A1', '1.. A', `1${String.fromCodePoint(0x410)}`, `${String.fromCodePoint(0xff11)}A`]) {
+    assert.equal(r.reply(said), 1, said);
+    assert.match(r.errors.at(-1), /^The answer is not A \(turn off all\), B with repositories from the list, or C \(keep all on\)/, said);
+  }
+  assert.deepEqual(w.events(), [], 'nothing turned off');
+  assert.equal(r.reply('1B example-owner/two'), 0, r.errors.join('\n'));
+  assert.deepEqual(w.events().filter(event => event[1] === 'publishOff').map(event => event[0]), ['example-owner/two']);
+  r.lines.length = 0;
+  r.main(['plan']);
+  assert.equal(r.reply('1. A'), 0, r.errors.join('\n'));
+  // Turn off all: one is turned off now; two's open turn-off pull request is reused, never a second one.
+  assert.deepEqual(w.events().filter(event => event[1] === 'publishOff').map(event => event[0]), names);
 });
 
 test('Keep all on writes nothing to GitHub, removal goes on, and each repository gets its one line; a clone\'s own no is untouched (R3, L12)', async t => {

@@ -620,8 +620,10 @@ function noteQuestion(plan, governance, { environment, registryOptions }) {
 // The repositories an answer to Turn governance off first? chooses from `listed`: all for A, none for C,
 // the ones named for B (owner/name, or a name only one listed repository has); null for anything else.
 function chosenRepositories(answer, listed) {
-  const text = String(answer).trim();
   const end = '(?=$|[\\s.,:;!)])';
+  // The question is printed numbered 1 (toolkit-owner-format.cjs), so a letter after that 1 (1A, 1 B,
+  // 1. C) is the same answer; any other number is not (owner rerun 2 Dec 2026).
+  const text = String(answer).trim().replace(new RegExp(`^1 ?(?:\\. ?)?(?=[abc]${end})`, 'i'), '');
   if (new RegExp(`^(?:a|turn off all|all)${end}`, 'i').test(text)) return [...listed];
   if (new RegExp(`^(?:c|keep all on|keep all|none)${end}`, 'i').test(text)) return [];
   const words = text.replace(new RegExp(`^(?:b|choose which)${end}[\\s.,:;-]*`, 'i'), '').split(/[\s,;]+/).map(word => word.replace(/[.:!)]+$/, '')).filter(word => word && !/^and$/i.test(word));

@@ -35,7 +35,7 @@ test('the owner\'s next own message after a bank gets one ticket, bound to that 
   assert.match(reply.context, /^Toolkit governance: the user's message above is their own reply\. It is their first since Toolkit's governance questions were shown or Toolkit asked them to reply again\./);
   // Toolkit checks the reply, so the agent never asks again in its own words or shows the questions
   // again. Only a reply whose meaning is plain is put as one answer for the step shown; anything else is sent as given.
-  assert.match(reply.context, /where their meaning is plain, put it as the one answer for the step shown, such as 1A, or 2B you\/TRANSPORT-project for another store, or, after setup, as turn off governance, task auto-merge on, task auto-merge off or change store\. Send anything else exactly as given/);
+  assert.match(reply.context, /where their meaning is plain, put it as the one answer for the step shown, as its card letters it, such as A, or B you\/TRANSPORT-project for another store, or, after setup, as turn off governance, task auto-merge on, task auto-merge off or change store\. Send anything else exactly as given/);
   assert.match(reply.context, /Never show the questions again yourself/);
   assert.doesNotMatch(reply.context, /run `setup` again|show the bank before|ask one short question/);
   // The script it names is this checkout's or the managed one, whichever this computer resolves (both are accepted below).

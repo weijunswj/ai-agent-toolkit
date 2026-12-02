@@ -17,7 +17,8 @@
 //   7. Governance App           one command the owner runs; setup ends when the parent is drawn
 //
 // Each card step reads its answer with its own default-deny reader: only that step's choices, their
-// letters, or the step's own number and letter (such as 1A at step 1). Anything else, an answer to
+// letters, or a letter after the card's own number (its question's 1, or the step number in its heading,
+// such as 1A or 2A at step 2). Anything else, an answer to
 // another step or to several steps included, is refused with nothing written and the same step asked
 // again. The answers given so far are kept per repository on this computer (JourneyRecords), so a
 // step that stops never asks the earlier ones again.
@@ -105,9 +106,16 @@ function choiceLine(question, list) {
   return ownerFormat.questionText({ text: question, choices: list });
 }
 
+// The number a card prints before its one question (toolkit-owner-format.cjs questionLines numbers a
+// lone question 1), so every card step reads its own question's number with a letter.
+const CARD_QUESTION = 1;
+
 // The owner's answer to one card step: { value, store? }. `step` is the step shown now. Only that
-// step's choices count: its plain words, its letters (A to C, as many as it offers) or its own number
-// and letter (1A at step 1). Another repository needs its owner/name, after the letter or alone.
+// step's choices count: its plain words, its letters (A to C, as many as it offers), or a letter after
+// the card's own number: its question's 1 (1A, 1 A, 1. A) or its heading's step number (2A at step 2).
+// Any other number names another step's card and is refused, so an answer meant for one step never
+// lands on another (owner rerun 2 Dec 2026: step 2 showed "1. Question", and 1A was refused as step 1's).
+// Another repository needs its owner/name, after the letter or alone.
 function parseStep(step, text, { disabled = false } = {}) {
   const list = choices(step.key, { disabled });
   if (!list.length) throw new AnswerError(`Step ${step.number} takes no answer.`);
@@ -120,10 +128,13 @@ function parseStep(step, text, { disabled = false } = {}) {
   const lower = body.toLowerCase().replace(/\s+/g, ' ');
   const offered = `Step ${step.number} takes ${list.map((choice, index) => `${LETTERS[index]} (${choice.label.replace(/ \(.*\)$/, '')})`).join(', ')}.`;
   for (const choice of list) if (choice.words.includes(lower)) return { value: choice.value };
-  // A letter, with or without this step's number in front: 1A, 1 A, A; another store after it.
-  const lettered = /^(?:(\d)\s*)?([a-z])(?:\s+(\S+))?$/.exec(lower);
+  // A letter, alone or after the card's own number (with the dot it is printed with or not): A, 1A,
+  // 1 A, 1. A, 2A at step 2; another store after it.
+  const lettered = /^(?:(\d)(?: ?\. ?| )?)?([a-z])(?: (\S+))?$/.exec(lower);
   if (lettered) {
-    if (lettered[1] !== undefined && Number(lettered[1]) !== step.number) throw new AnswerError(`"${body}" answers step ${lettered[1]}, but this is step ${step.number}. ${offered}`);
+    const number = lettered[1] === undefined ? null : Number(lettered[1]);
+    if (number === 0) throw new AnswerError(`"${body}" is not one of this step's answers. ${offered}`);
+    if (number !== null && number !== CARD_QUESTION && number !== step.number) throw new AnswerError(`"${body}" answers step ${number}, but this is step ${step.number}. ${offered}`);
     const choice = list[LETTERS.toLowerCase().indexOf(lettered[2])];
     if (!choice) throw new AnswerError(`"${body}" is not one of this step's answers. ${offered}`);
     if (lettered[3] !== undefined) {
