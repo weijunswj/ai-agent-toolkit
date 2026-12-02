@@ -265,3 +265,37 @@ test('a body-only carry takes the higher of its verdict tier and the risk list, 
   assert.deepEqual(members.map(member => member.tier), ['RISKY', 'NORMAL'], 'the verdict said NORMAL; the workflow file is RISKY');
   assert.match(skipped, /#3: its title or body has text the personal-data guard reports \(PDG-AI-SESSION-LINK\)/);
 });
+
+// Live on PR 1611 (30 Nov 2026): the shard-timing bot's manifest-only refresh got a G2 PASS (tier RISKY)
+// and has no G1 route stamp. The PASS sent it down the reviewed route, whose RISKY rule wants an on-pin G1
+// stamp, so it was skipped while the same PR with no review would board. A PASS on a PR that qualifies as
+// a scripted carry keeps the scripted route: only an off-pin G1 stamp counts against it.
+test('a shard refresh with a RISKY G2 PASS and no G1 stamp boards, like the same refresh with no review', t => {
+  const good = manifest(['repo/tests/b.test.cjs', 'repo/tests/a.test.cjs']);
+  const noStamp = 'Refresh the test shards.\n\nBump: none\nUAT: NOT_REQUIRED (manifest-only redistribution)\n';
+  const passed = refresh(1, good, { pull: { body: noStamp } });
+  passed.comments = [verdict(sha(1), { tier: 'RISKY' })];
+  const plain = refresh(2, good, { pull: { body: noStamp } });
+  // Control: an ordinary RISKY pull request with a PASS and no G1 stamp stays off.
+  const ordinary = entry(3, { pull: { body: 'Change.\n\nBump: patch\nUAT: NOT_REQUIRED (internal)\n' }, comments: [verdict(sha(3), { tier: 'RISKY' })] });
+  const { ready, skipped } = judge(t, [passed, plain, ordinary]);
+  assert.deepEqual(ready, ['#1', '#2'], skipped);
+  assert.match(skipped, /#3: a RISKY pull request needs a verified or launcher-attested G1 route stamp \(missing\)/);
+});
+
+// G2 Low on PR 1638 (R2-L2): since the 1611 fix, a PASS on a shard or sync pull request also runs the
+// carry check's reads (merge base, file text). A read that failed threw the whole of `find`, where the
+// PASS used to answer at once. The PASS stands on its own: a failed read only keeps the reviewed route.
+test('a PASS on a shard refresh stands when the carry reads fail; it only keeps the reviewed route', () => {
+  const finder = require('../scripts/toolkit-merge-train-finder.cjs');
+  const { pull: refreshPull } = refresh(1, manifest(['repo/tests/b.test.cjs', 'repo/tests/a.test.cjs']));
+  const passed = { verdict: 'PASS', head: sha(1), tier: 'RISKY', link: 'https://example.test/c/1111' };
+  const failing = { mergeBase() { throw new Error(`could not compare main...${sha(1)}`); }, text() { throw new Error('could not read the manifest'); } };
+  const review = finder.reviewFor(refreshPull, failing, passed, [MANIFEST], 'NOT_REQUIRED', 'RISKY', riskTier.DEFAULT_CONFIG);
+  assert.equal(review.verdict, passed);
+  assert.equal(review.route.scripted, undefined, 'not shown to be a scripted carry');
+  // Control: with the reads answering, the same PASS keeps the scripted route (the 1611 fix).
+  const good = refresh(1, manifest(['repo/tests/b.test.cjs', 'repo/tests/a.test.cjs']));
+  const reading = { mergeBase: () => BASE, text: (ref, file) => good.contents[`${ref}:${file}`] ?? null };
+  assert.equal(finder.reviewFor(good.pull, reading, passed, [MANIFEST], 'NOT_REQUIRED', 'RISKY', riskTier.DEFAULT_CONFIG).route.scripted, true);
+});
