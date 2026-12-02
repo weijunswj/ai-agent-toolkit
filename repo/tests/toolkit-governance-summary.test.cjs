@@ -1143,3 +1143,21 @@ test('the DONE WHEN backfill is offered only while no real controller holds the 
   }
   assert.equal(summary.rowConversionOffered({ ...COMPLETE, doneWhen: { pages: [], missing: [8] }, controller: null }), false, 'nothing to convert, nothing offered');
 });
+
+// G2 round 1 (PR 1690 M1): the repository's own ruleset also covers a branch pattern with GitHub's `**`
+// syntax, and its name holds ". ". Both go into the reason of "Fix the drifted GitHub settings?"; the
+// summary still shows, with the pattern as written and no bold.
+for (const [name, include, rename] of [['default branch only', ['~DEFAULT_BRANCH'], null], ['a ** branch pattern and a name with ". "', ['~DEFAULT_BRANCH', 'refs/heads/releases/**/*'], 'Release. Rules']]) {
+  test(`the drift fix question shows whatever the repository's own ruleset covers (${name})`, async t => {
+    const { ctx } = ownRulesetGitHub(t, { requiredChecks: ['plain-text', 'validate'] });
+    const read = ctx.cli.protectionReader;
+    ctx.cli.protectionReader = (...args) => {
+      const result = read(...args);
+      return { ...result, rulesets: result.rulesets.map(entry => (entry.id === 7 ? { ...entry, ...(rename ? { name: rename } : {}), branches: { include, exclude: [] } } : entry)) };
+    };
+    const shown = await run(ctx, ['setup']);
+    assert.equal(shown.code, 0, shown.err);
+    assert.match(shown.out, /^\d\. \*\*Question: Fix the drifted GitHub settings\?\*\*$/m);
+    if (rename) assert.match(shown.out, /^ {3}- \*\*A\. Yes \(recommended\):\*\* [^\n]*"Release\. Rules" \(it covers the default branch and releases\/\\\*\\\*\/\\\*\)/m);
+  });
+}
