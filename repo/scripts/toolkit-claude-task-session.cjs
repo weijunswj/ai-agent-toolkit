@@ -208,7 +208,8 @@ async function taskPrecheck(input, { profile, agent_route = {}, authority_pins =
   if (event.session_id !== p.session_id || event.cwd !== p.cwd || event.agent_id || event.agent_type) {
     outcome = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny',
       permissionDecisionReason: 'CLAUDE_TASK_CALLER_MISMATCH' } };
-  } else outcome = require('./toolkit-claude-agent-route.cjs').gateCostDecision(event, agent_route);
+  } else outcome = require('./toolkit-claude-helper-policy.cjs').transitionDenial(event)
+    || require('./toolkit-claude-agent-route.cjs').gateCostDecision(event, agent_route);
   const permission = outcome.hookSpecificOutput ? outcome.hookSpecificOutput.permissionDecision : 'allow';
   const receipt = { schema: 'toolkit.v3.claude-parent-precheck.v1', profile_digest: digest(p),
     session_id: p.session_id, tool_use_id: event.tool_use_id, tool_name: event.tool_name,

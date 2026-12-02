@@ -73,3 +73,14 @@ test('installed command entry reads only pinned task profile and writes exact pr
  assert.equal(receiptOf(f,inherits).decision,'DENY');
  assert.equal(fs.existsSync(path.join(f.root,'profiles/claude-code.json')),false,'qualification never rewrites/selects global production topology');
 });
+// A resumed or forked agent keeps the route it already has, so a cheaper model named beside a session
+// transition proves nothing: the precheck refuses every transition field before the cost check, with
+// the same list and reason as the gate-run helper policy.
+for(const [field,value] of [['resume','agent-1'],['fork',true],['fork_context',true],['fork_turns','all'],['session_id','old-session'],['sessionID','old-session']]){
+ test(`a parent launch that sets ${field} is refused before the cost check, even on a cheaper model`,async t=>{
+  const f=fixture(t),launch=f.event(`transition-${field}`,{model:'haiku',[field]:value}),denied=await f.pre(launch);
+  assert.equal(denied.hookSpecificOutput.permissionDecision,'deny');
+  assert.ok(denied.hookSpecificOutput.permissionDecisionReason.includes(`cannot resume or fork a session (${field});`),denied.hookSpecificOutput.permissionDecisionReason);
+  assert.equal(receiptOf(f,launch).decision,'DENY');
+ });
+}
