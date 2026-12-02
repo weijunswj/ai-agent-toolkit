@@ -74,7 +74,7 @@ test('golden screens: the chat list, the picks and the owner\'s terminal match t
   const fix = fixture.setup(t);
   fixture.populate(fix, { permissions });
   // The preview code covers each file's full path, which is a new temporary folder each run.
-  const steady = text => text.replace(/\r\n/g, '\n').replace(/--preview [0-9a-f]{12}/g, '--preview <code>');
+  const steady = text => text.replace(/\r\n/g, '\n').replace(/--preview [0-9a-f]{24}/g, '--preview <code>');
   const golden = name => steady(fs.readFileSync(path.join(__dirname, 'fixtures', 'permission-review', name), 'utf8'));
   assert.equal((await run(fix, ['--review', '--repo-root', fix.root])).out, golden('chat-list.md'));
   assert.equal(steady((await run(fix, ['--review', '--repo-root', fix.root, '--drop', 'D1-D8,R2'])).out), golden('chat-picks.md'));
@@ -150,7 +150,7 @@ test('--review --drop gives the picks and the one command; an unknown id or a li
   const picks = await run(fix, ['--review', '--repo-root', fix.root, '--drop', 'D1-D8,R2']);
   assert.equal(picks.code, 0);
   assert.match(picks.out, /^\*\*Toolkit permissions \(Claude Code\): your picks\*\*\n\n- \*\*Remove:\*\* 9 lines: R2 and D1 to D8\n- \*\*From:\*\* computer \(1\), automation \(8\), 3 worktree copies \(8 each\)\n- \*\*Keep:\*\* 14 other lines, and every other setting\n/);
-  assert.match(picks.out, /--drop R2,D1-D8 --preview [0-9a-f]{12}\n```\n$/);
+  assert.match(picks.out, /--drop R2,D1-D8 --preview [0-9a-f]{24}\n```\n$/);
   for (const [drop, why] of [['D9', /D9 is not in the list/], ['R4', /shared settings file in Git/], ['D1;rm', /something other than ids/]]) {
     const stopped = await run(fix, ['--review', '--repo-root', fix.root, '--drop', drop]);
     assert.equal(stopped.code, 1, drop);
@@ -214,7 +214,7 @@ test('a stale preview stops with nothing written and no backup folder, naming wh
     const fix = fixture.setup(t);
     fixture.populate(fix, { permissions });
     const { preview } = await reviewJson(fix, ['--drop', 'D1']);
-    assert.match(preview, /^[0-9a-f]{12}$/, 'a 12-character code: files, Toolkit lines and picks');
+    assert.match(preview, /^[0-9a-f]{24}$/, 'a 24-character code: files, Toolkit lines and picks');
     let drop = 'D1';
     let deps = fix.deps;
     const later = new Date('2030-01-02T03:04:00Z');
@@ -249,9 +249,10 @@ test('a stale preview stops with nothing written and no backup folder, naming wh
   for (const [args, says] of [
     [['--drop', 'D1'], /--drop and --preview go together/], [['--preview', preview], /--drop and --preview go together/],
     [['--drop', 'D1', '--preview', preview.slice(0, 8)], /^Stopped: this preview code is from an older list\. Next: ask for the list again and run the command it prints\. Nothing was written\.\n$/],
-    [['--drop', 'D1', '--preview', 'nothex!!nope'], /^Stopped: --preview takes the 12-character code the review printed\./],
-    [['--drop', 'D1', '--preview', preview.toUpperCase()], /^Stopped: --preview takes the 12-character code the review printed\./],
-    [['--drop', 'D1', '--preview', `${preview}0`], /^Stopped: --preview takes the 12-character code the review printed\./],
+    [['--drop', 'D1', '--preview', 'nothex!!nope'.repeat(2)], /^Stopped: --preview takes the 24-character code the review printed\./],
+    [['--drop', 'D1', '--preview', preview.slice(0, 12)], /^Stopped: --preview takes the 24-character code the review printed\./],
+    [['--drop', 'D1', '--preview', preview.toUpperCase()], /^Stopped: --preview takes the 24-character code the review printed\./],
+    [['--drop', 'D1', '--preview', `${preview}0`], /^Stopped: --preview takes the 24-character code the review printed\./],
   ]) {
     const stopped = await run(fix, ['--apply', '--host', 'claude', '--repo-root', fix.root, ...args]);
     assert.equal(stopped.code, 2, args.join(' '));
@@ -455,6 +456,7 @@ function appCopyComputer(t, { platform = 'win32', environment } = {}) {
   const tk = win ? 'C:/opt/toolkit' : '/opt/toolkit';
   const local = `${home}/AppData/Local`;
   const roaming = `${home}/AppData/Roaming`;
+  const lowLocal = `${home}/AppData/LocalLow`;
   const real = fs.mkdtempSync(path.join(os.tmpdir(), 'tk-perm-app-'));
   t.after(() => fs.rmSync(real, { recursive: true, force: true }));
   const lower = text => text.toLowerCase();
@@ -470,7 +472,7 @@ function appCopyComputer(t, { platform = 'win32', environment } = {}) {
   const appSees = arg => {
     if (!win || typeof arg !== 'string') return toReal(arg);
     const text = fixture.slashed(arg);
-    for (const [folder, part] of [[local, 'Local'], [roaming, 'Roaming']]) {
+    for (const [folder, part] of [[local, 'Local'], [lowLocal, 'LocalLow'], [roaming, 'Roaming']]) {
       if (!under(text, folder) || text.length === folder.length || under(text, `${local}/Packages`)) continue;
       const copy = toReal(`${local}/Packages/${APP}/LocalCache/${part}${text.slice(folder.length)}`);
       if (fs.existsSync(copy)) return copy;
@@ -494,7 +496,7 @@ function appCopyComputer(t, { platform = 'win32', environment } = {}) {
   const settings = `${home}/.claude/settings.json`;
   const block = new permissions.PermissionBlocks(views.owner).build({ host: 'claude', scope: 'computer' }).blocks[0];
   return {
-    home, local, roaming, views, asked, toReal,
+    home, local, roaming, lowLocal, views, asked, toReal,
     put,
     write: other => put(settings, JSON.stringify({ permissions: { allow: [...block.allow, ...other], ask: block.ask }, autoMode: { allow: ['$defaults', ...permissions.AUTO_MODE_ALLOW] } }, null, 2)),
     read: () => JSON.parse(fs.readFileSync(toReal(settings), 'utf8')),
@@ -506,10 +508,10 @@ const node = file => `Bash(node ${file})`;
 
 // the review in the app's agent shell and the apply in the owner's own terminal give the
 // same ids and the same preview code, so the command the review prints goes ahead.
-test('a line naming a file only the Claude app can see keeps its id in the owner\'s terminal, so the printed command applies (Local and Roaming)', async t => {
-  for (const part of ['Local', 'Roaming']) {
+test('a line naming a file only the Claude app can see keeps its id in the owner\'s terminal, so the printed command applies (Local, LocalLow and Roaming)', async t => {
+  for (const part of ['Local', 'LocalLow', 'Roaming']) {
     const pc = appCopyComputer(t);
-    const folder = part === 'Local' ? pc.local : pc.roaming;
+    const folder = { Local: pc.local, LocalLow: pc.lowLocal, Roaming: pc.roaming }[part];
     pc.put(`${pc.local}/Packages/${APP}/LocalCache/${part}/tools/edit-cc.cjs`);
     const appOnly = node(`${folder}/tools/edit-cc.cjs`);
     const gone = node(`${pc.home}/scratch/gone.cjs`);
@@ -533,6 +535,8 @@ const PLACES = Object.freeze([
   ['the real folder only', pc => `${pc.local}/tools/real.cjs`, pc => `${pc.local}/tools/real.cjs`, 'own'],
   ['the app\'s own copy only (Local)', pc => `${pc.local}/tools/mine.cjs`, pc => `${pc.local}/Packages/${APP}/LocalCache/Local/tools/mine.cjs`, 'own'],
   ['the app\'s own copy only (Roaming)', pc => `${pc.roaming}/tools/mine.cjs`, pc => `${pc.local}/Packages/${APP}/LocalCache/Roaming/tools/mine.cjs`, 'own'],
+  ['the app\'s own copy only (LocalLow)', pc => `${pc.lowLocal}/tools/low.cjs`, pc => `${pc.local}/Packages/${APP}/LocalCache/LocalLow/tools/low.cjs`, 'own'],
+  ['LocalLow is not Local', pc => `${pc.lowLocal}/tools/split.cjs`, pc => `${pc.local}/Packages/${APP}/LocalCache/Local/tools/split.cjs`, 'dead'],
   ['another app\'s copy only', pc => `${pc.roaming}/tools/theirs.cjs`, pc => `${pc.local}/Packages/${OTHER_APP}/LocalCache/Roaming/tools/theirs.cjs`, 'own'],
   ['nowhere', pc => `${pc.local}/tools/nowhere.cjs`, () => null, 'dead'],
   ['a package folder with no LocalCache', pc => `${pc.local}/tools/plain.cjs`, pc => `${pc.local}/Packages/Plain_tk2test/Local/tools/plain.cjs`, 'dead'],
