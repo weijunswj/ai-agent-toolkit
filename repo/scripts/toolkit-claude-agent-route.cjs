@@ -25,7 +25,8 @@
 // project `.claude/agents` from the working directory up to the git root (closest first), then the
 // user agents folder. Plugin agents (`<plugin>:<agent>`) are looked up best-effort under the user's
 // plugins folder. Accepted gaps (written in the bridge doc): session `--agents` and SDK definitions
-// are not on disk, and a plugin copy found may not be the enabled version.
+// are not on disk, a plugin copy found may not be the enabled version, and a definition edited after
+// the session started is judged as it is on disk now, though Claude Code loaded it at session start.
 //
 // Cannot check means ask: a launch or caller route this module cannot read gets the prompt with a
 // "could not check" reason, never a silent pass, and the hook asks the same way when this throws.
