@@ -16,6 +16,7 @@ const HOOK = path.join(ROOT, 'repo', 'scripts', 'toolkit-owed-check-hook.cjs');
 const hook = require(HOOK);
 const cache = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-attention-cache.cjs'));
 const support = require('./toolkit-governed-fixture-support.cjs');
+const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 const { LAUNCHER_MARKERS } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governed-repo.cjs'));
 
 // This session's id, and the id of a chat its transcript may be copied from.
@@ -37,12 +38,15 @@ function fixture(t, { governed = true } = {}) {
   const sessions = path.join(dir, 'local', 'Claude-Data', 'claude_fx', 'claude-code-sessions', 'a', 'b');
   fs.mkdirSync(sessions, { recursive: true });
   const transcript = path.join(dir, `${SESSION}.jsonl`);
+  // GitHub as the live landing read sees it: no open pull request unless a test adds one.
+  const github = new FakeGitHub({ repository: 'toolkit-test-fixture/owed', store: 'toolkit-test-fixture/store' });
   const fx = {
-    dir, home, work, sessions, transcript, repository: 'toolkit-test-fixture/owed',
+    dir, home, work, sessions, transcript, repository: 'toolkit-test-fixture/owed', github,
     deps: { home, nowMs: NOW, localAppData: path.join(dir, 'local'), startRefresh: () => {}, governanceState: () => (governed ? { state: 'ENABLED', programme_records_bind: true } : { state: 'DISABLED' }),
       env: { CLAUDE_CODE_HOST_SESSION_ID: SELF },
       // This computer's Toolkit permission lines, up to date unless a test says otherwise.
-      permissions: () => ({ checked: true, app: 'Claude Code', missing: 0, stale: 0 }) },
+      permissions: () => ({ checked: true, app: 'Claude Code', missing: 0, stale: 0 }),
+      landingTransport: github },
     rows: [],
     // Transcript rows, in order; each call is { name, input, at (hours ago), result, error }.
     brief(text) { fx.rows.unshift({ type: 'user', sessionId: SESSION, message: { role: 'user', content: text }, timestamp: iso(NOW - 30 * HOUR) }); return fx; },
@@ -70,9 +74,14 @@ function fixture(t, { governed = true } = {}) {
     archive(n, opts = {}) { return fx.call({ name: 'mcp__ccd_session_mgmt__archive_session', input: { session_id: CHILD(n) }, ...opts }); },
     controller() { return fx.shell('node programme.cjs ack --finding abcdefabcdef --next "x" --session ctl --controller'); },
     writeTranscript() { fs.writeFileSync(transcript, fx.rows.map(row => JSON.stringify(row)).join('\n') + '\n'); return fx; },
-    // The cache as today's programme.cjs writes it: open net findings and the owner steps (none unless given).
-    net(entries, ownerSteps = [], { asOf = NOW } = {}) {
-      cache.writeCache(fx.repository, { complete: true, ownerSteps,
+    // The owed agent UATs the cache holds, as programme.cjs attention writes them (none unless a test sets them).
+    agentUats: [],
+    // The open pull requests' builders the cache holds (none unless a test sets them).
+    builders: [],
+    // The cache as today's programme.cjs writes it: open net findings, the owner steps (none unless given),
+    // the owed agent UATs and the builders.
+    net(entries, ownerSteps = [], { asOf = NOW, heldLandings = [] } = {}) {
+      cache.writeCache(fx.repository, { complete: true, ownerSteps, agentUats: fx.agentUats, builders: fx.builders, heldLandings,
         net: entries.map((entry, index) => ({ id: entry.id || `00000000000${index}`.slice(-12), issue: 7, kind: null, due: null, ...entry })) }, { home, now: () => iso(asOf) });
       return fx;
     },
@@ -586,8 +595,11 @@ test('O-25 a session held before its go-ahead owes no record; the go-ahead makes
 test('O-26 the desktop app\'s own file shows a held session that went on: it owes its record', t => {
   const child = extra => ({ sessionId: CHILD(1), isArchived: false, prs: [], ...extra });
   const run = extra => fixture(t).held(1).writeTranscript().net([]).desktop({}, [child(extra)]).run();
-  // Its one turn ended with READY, and nothing came since.
-  assert.deepEqual(run({ completedTurns: 1, lastTurnEdgeAt: NOW - HOUR, latestUserFrameAt: NOW - 2 * HOUR }), { outcome: 'NOTHING_OWED', output: null });
+  // Its one turn ended with READY, and nothing came since: no launch record is owed yet, and its READY
+  // is what its brief asked for, so it is no result to act on until its go-ahead (G2 Low L1 on PR 1653:
+  // a reviewer parked with its builder gets its go-ahead only once the builder is READY).
+  const ready = run({ completedTurns: 1, lastTurnEdgeAt: NOW - HOUR, latestUserFrameAt: NOW - 2 * HOUR });
+  assert.deepEqual(ready, { outcome: 'NOTHING_OWED', output: null }, 'held: no record owed and no result unread');
   assert.deepEqual(run({ latestUserFrameAt: NOW - 2 * HOUR }), { outcome: 'NOTHING_OWED', output: null }, 'still in its first turn');
   assert.deepEqual(run({ completedTurns: 0, lastTurnEdgeAt: NOW - 3 * HOUR, latestUserFrameAt: NOW - 2 * HOUR }), { outcome: 'NOTHING_OWED', output: null }, 'no turn of it ended yet');
   // The owner or another chat sent it on: a message after its first turn, or a second turn.
@@ -793,6 +805,288 @@ function routeSaysGate(text) {
   return gateRoute.evaluate({ environment: {}, transcript: { brief: text, model: null, effort: null } }).gate !== null;
 }
 
+// #1430 row 5 (INT-TK421-1443): a ready pull request left waiting against the landing rule is named at
+// the same turn end, from a live read, not when the attention cache next refreshes. Red on the parent
+// (67b33a5): the check read only the cache, so a ready pull request with main free was named nowhere.
+const GREEN_RUN = [{ __typename: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: iso(NOW - HOUR), checkSuite: { app: { databaseId: 15368 } }, isRequired: false }];
+function ready(fx, number, head) {
+  fx.github.addPr(number, { head, contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR) });
+  fx.github.addComment(number, { body: `Toolkit-G2: PASS ${head} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus`, association: 'OWNER' });
+  return fx;
+}
+
+test('O-37 a ready pull request left waiting with main free stops the controller\'s turn once per pull request and head, with the find step', t => {
+  const fx = fixture(t).controller().writeTranscript().desktop().net([]);
+  fx.github.mainContexts = GREEN_RUN;
+  ready(fx, 2, 'a'.repeat(40));
+  const first = fx.run();
+  assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
+  assert.match(first.output.reason, /Ready pull requests left waiting \(read live from GitHub\) \(1\):\n- LAND_DUE on PR #2: ready at aaaaaaa \(a G2 PASS for its head, required checks green\) with main free and nothing landing: it merges alone/);
+  assert.match(first.output.reason, /run node repo\/scripts\/toolkit-merge-train\.cjs find --pr <n>\. With main free one ready pull request merges alone and two or more go as one train/);
+  assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null }, 'the same pull request at the same head stops once');
+  // A new head is a new entry.
+  fx.github.prs.get(2).head = 'b'.repeat(40);
+  fx.github.prs.get(2).rollupOid = 'b'.repeat(40);
+  fx.github.addComment(2, { body: `Toolkit-G2: PASS ${'b'.repeat(40)} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus`, association: 'OWNER' });
+  assert.equal(fx.run().outcome, 'BLOCK');
+  // The cache's own LAND_DUE for it is left to the live read, so it is not listed twice.
+  const again = fixture(t).controller().writeTranscript().desktop().net([{ id: 'aaaaaaaaaaaa', code: 'LAND_DUE', issue: 2, state: 'new', changed_at: iso(NOW - 5 * HOUR) }]);
+  again.github.mainContexts = GREEN_RUN;
+  ready(again, 2, 'a'.repeat(40));
+  const once = again.run().output.reason;
+  assert.doesNotMatch(once, /Findings due/);
+  assert.match(once, /- LAND_DUE on PR #2: /);
+});
+
+// G2 Low on PR 1641 (R2-L4): a ready pull request held on purpose, its LAND_DUE disposed with the
+// reason, still stopped every controller session once per head, because the live read never saw the
+// dispose. The cache now lists disposed landing findings by PR and head, and the live read honours them.
+test('O-37b a disposed LAND_DUE quiets the live read at that head only; a new head is listed again', t => {
+  const fx = fixture(t).controller().writeTranscript().desktop().net([], [], { heldLandings: [{ pr: 2, head: 'a'.repeat(40) }] });
+  fx.github.mainContexts = GREEN_RUN;
+  ready(fx, 2, 'a'.repeat(40));
+  assert.notEqual(fx.run().outcome, 'BLOCK', 'held at this head: no stop');
+  // Control: a held entry for another pull request holds nothing here.
+  const other = fixture(t).controller().writeTranscript().desktop().net([], [], { heldLandings: [{ pr: 3, head: 'a'.repeat(40) }] });
+  other.github.mainContexts = GREEN_RUN;
+  ready(other, 2, 'a'.repeat(40));
+  assert.equal(other.run().outcome, 'BLOCK');
+  // The head moves: the dispose was for the old head, so the new one is listed.
+  fx.github.prs.get(2).head = 'b'.repeat(40);
+  fx.github.prs.get(2).rollupOid = 'b'.repeat(40);
+  fx.github.addComment(2, { body: `Toolkit-G2: PASS ${'b'.repeat(40)} tier=NORMAL
+Route: host-verified opus-5.5/xhigh pin=owner-claude/opus`, association: 'OWNER' });
+  const moved = fx.run();
+  assert.equal(moved.outcome, 'BLOCK');
+  assert.match(moved.output.reason, /- LAND_DUE on PR #2: ready at bbbbbbb/);
+});
+
+test('O-38 a live read that fails or runs out of time is one note, never a stop; other owed entries still stop the turn', t => {
+  const failing = { request() { throw new (require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-state.cjs')).ProgrammeError)('GH_FAILED', 'gh could not run: the read deadline passed'); } };
+  const fx = fixture(t).controller().writeTranscript().desktop().net([]);
+  fx.deps.landingTransport = failing;
+  const first = fx.run();
+  assert.equal(first.outcome, 'NOTE', JSON.stringify(first));
+  assert.match(first.output.systemMessage, /the live read of the open pull requests did not finish \(GH_FAILED\), so ready pull requests left waiting were not checked here/);
+  assert.deepEqual(fx.run(), { outcome: 'NOTHING_OWED', output: null }, 'the same note is not shown again');
+  // With the cache's landing finding kept, and another entry owed, the turn is still stopped.
+  const busy = fixture(t).controller().writeTranscript().desktop().net([{ id: 'aaaaaaaaaaaa', code: 'LAND_DUE', issue: 2, state: 'new', changed_at: iso(NOW - HOUR) }]);
+  busy.deps.landingTransport = failing;
+  const stop = busy.run();
+  assert.equal(stop.outcome, 'BLOCK');
+  assert.match(stop.output.reason, /Findings due \(1\):\n- LAND_DUE on PR #2 \(aaaaaaaaaaaa\), new for 1 h/);
+  assert.match(stop.output.reason, /Toolkit could not read everything: the live read of the open pull requests did not finish/);
+  // An unreadable programme file is a note too.
+  const bad = fixture(t).controller().writeTranscript().desktop().net([]);
+  fs.writeFileSync(path.join(bad.work, '.github', 'toolkit-programme.json'), '{ not json');
+  ready(bad, 2, 'a'.repeat(40));
+  assert.equal(bad.run().outcome, 'NOT_GOVERNED', 'an unreadable programme file is no governed repository');
+});
+
+test('O-39 gate, helper and non-controller sessions make no live read and are never stopped for a ready pull request', t => {
+  const counted = fx => {
+    let calls = 0;
+    const real = fx.github;
+    fx.deps.landingTransport = { request: (...args) => { calls += 1; return real.request(...args); } };
+    return () => calls;
+  };
+  const gate = fixture(t).brief('Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nBuild it.').controller().writeTranscript();
+  ready(gate, 2, 'a'.repeat(40));
+  const gateCalls = counted(gate);
+  assert.deepEqual(gate.run(), { outcome: 'GATE', output: null });
+  const helper = fixture(t).controller().writeTranscript();
+  ready(helper, 2, 'a'.repeat(40));
+  const helperCalls = counted(helper);
+  helper.deps.env = { CLAUDE_CODE_HOST_SESSION_ID: SELF, [LAUNCHER_MARKERS[0]]: '1' };
+  assert.deepEqual(helper.run(), { outcome: 'EXECUTOR', output: null });
+  const plain = fixture(t).brief('Fix the typo.').shell('node programme.cjs attention').writeTranscript();
+  ready(plain, 2, 'a'.repeat(40));
+  const plainCalls = counted(plain);
+  assert.deepEqual(plain.run(), { outcome: 'NOT_CONTROLLER', output: null });
+  assert.deepEqual([gateCalls(), helperCalls(), plainCalls()], [0, 0, 0], 'none of them read GitHub');
+  // With governance reads switched off and no transport given, a controller reads nothing either.
+  const offline = fixture(t).controller().writeTranscript().desktop().net([]);
+  ready(offline, 2, 'a'.repeat(40));
+  delete offline.deps.landingTransport;
+  offline.deps.env = { CLAUDE_CODE_HOST_SESSION_ID: SELF, TOOLKIT_GOVERNANCE_OFFLINE: '1' };
+  assert.equal(offline.run().outcome, 'NOTHING_OWED');
+});
+
+// #1430 row 1: a landed task whose agent UAT has not started stops the controller's turn at once, from
+// the cache's agent_uats list (patched on each accepted controller write). Red on the parent (67b33a5):
+// the check had no such list, so the start was named only by a later sweep's work-queue finding.
+test('O-40 a landed task whose agent UAT has not started stops the controller\'s turn once; recording its start clears it', t => {
+  const fx = fixture(t).controller().writeTranscript().desktop();
+  fx.agentUats = [{ issue: 34, at_head: 'c'.repeat(40), pr: 22 }];
+  fx.net([{ id: 'aaaaaaaaaaaa', code: 'AGENT_UAT_UNSTARTED', issue: 34, state: 'new', changed_at: iso(NOW - 5 * HOUR) }]);
+  const first = fx.run();
+  assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
+  assert.match(first.output.reason, /Landed tasks whose agent UAT has not started \(1\):\n- #34 at ccccccc \(PR #22\)\nStart each now in its own lane, in parallel with the gate lane, with the line Agent UAT: #<n> at <its head> in its brief, then record its start: .*update --issue <n> --patch <file> with private\.agent_uat \{ "state": "STARTED"/);
+  assert.doesNotMatch(first.output.reason, /Findings due/, 'the work-queue finding for the same start is not listed twice');
+  assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null });
+  fx.agentUats = [];
+  fx.net([]);
+  assert.equal(fx.run().outcome, 'NOTHING_OWED');
+});
+
+// G2 Low on PR 1644 (R2-L6): ack and dispose rewrite the cache's findings but keep its agent-UAT list as
+// it was read. A UAT recorded owed from another computer reached the net (the sweep's
+// AGENT_UAT_UNSTARTED) while the older list did not hold it, and the check dropped the finding anyway, so
+// nothing stopped. The list now covers a finding only when it decided that task after the finding was raised.
+test('O-40b the sweep\'s AGENT_UAT_UNSTARTED stops the turn when the cached list is older than it; a newer list or task write covers it', t => {
+  const finding = { id: 'aaaaaaaaaaaa', code: 'AGENT_UAT_UNSTARTED', issue: 34, state: 'new', changed_at: iso(NOW - 5 * HOUR) };
+  // The list was read 6 hours ago, before the finding: the finding stops the turn.
+  const older = fixture(t).controller().writeTranscript().desktop();
+  older.agentUats = [];
+  older.net([finding], [], { asOf: NOW - 6 * HOUR });
+  const first = older.run();
+  assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
+  assert.match(first.output.reason, /Findings due \(1, from the attention cache as of 6 h ago\):\n- AGENT_UAT_UNSTARTED on #34 \(aaaaaaaaaaaa\), new for 5 h/);
+  // Control: a list read after the finding restates it, so the finding is left to it (none owed now).
+  const newer = fixture(t).controller().writeTranscript().desktop();
+  newer.agentUats = [];
+  newer.net([finding], [], { asOf: NOW - HOUR });
+  assert.equal(newer.run().outcome, 'NOTHING_OWED');
+  // A controller write on #34 after the finding (its start recorded) covers it too, though the whole list is older.
+  const patched = fixture(t).controller().writeTranscript().desktop();
+  patched.agentUats = [{ issue: 34, at_head: 'c'.repeat(40), pr: 22 }];
+  patched.net([finding], [], { asOf: NOW - 6 * HOUR });
+  assert.equal(cache.patchAgentUats(patched.repository, 34, [], { home: patched.home, now: () => iso(NOW - HOUR) }), true);
+  assert.equal(patched.run().outcome, 'NOTHING_OWED');
+});
+
+test('O-41 an attention cache without a readable agent-UAT list is one note, never a stop', t => {
+  const fx = fixture(t).controller().writeTranscript().desktop();
+  // Written by an older Toolkit: no agent_uats key.
+  cache.writeCache(fx.repository, { complete: true, net: [] }, { home: fx.home, now: () => iso(NOW) });
+  const first = fx.run();
+  assert.equal(first.outcome, 'NOTE', JSON.stringify(first));
+  assert.match(first.output.systemMessage, /does not hold the owed agent UATs \(NOT_RECORDED\), so landed tasks whose agent UAT has not started were not checked/);
+  // A malformed list is refused whole and reads the same way.
+  const file = cache.cacheFile(fx.repository, { home: fx.home });
+  const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.writeFileSync(file, JSON.stringify({ ...value, agent_uats: [{ issue: 34, at_head: 'not-a-sha', pr: null }] }));
+  const bad = fixture(t).controller().writeTranscript().desktop();
+  fs.mkdirSync(path.dirname(cache.cacheFile(bad.repository, { home: bad.home })), { recursive: true });
+  fs.writeFileSync(cache.cacheFile(bad.repository, { home: bad.home }), fs.readFileSync(file));
+  const malformed = bad.run();
+  assert.equal(malformed.outcome, 'NOTE');
+  assert.match(malformed.output.systemMessage, /\(MALFORMED\)/);
+});
+
+// G2 round 1 M2: a live landing read restates only the cache's new landing findings. An acknowledged one
+// (taken before these codes became act-only) still stops the turn again once past its due time, as on the
+// parent 67b33a5. Red on 5db4df2: the live read dropped every cached landing entry, so the overdue
+// acknowledgement was silent.
+test('O-42 an acknowledged landing finding that runs past its due time stops the turn again beside the live read', t => {
+  const RUNNING_RUN = [{ __typename: 'CheckRun', name: 'validate', status: 'IN_PROGRESS', conclusion: null, completedAt: null, checkSuite: { app: { databaseId: 15368 } }, isRequired: false }];
+  const fx = fixture(t).controller().writeTranscript().desktop()
+    .net([{ id: 'aaaaaaaaaaaa', code: 'TRAIN_BOARD_DUE', issue: 2, state: 'acknowledged', changed_at: iso(NOW - 6 * HOUR), due: iso(NOW + HOUR) }]);
+  fx.github.mainContexts = RUNNING_RUN;
+  ready(fx, 2, 'a'.repeat(40));
+  assert.equal(fx.run().outcome, 'BLOCK', 'the live read names #2');
+  fx.net([{ id: 'aaaaaaaaaaaa', code: 'TRAIN_BOARD_DUE', issue: 2, state: 'acknowledged', changed_at: iso(NOW - 6 * HOUR), due: iso(NOW - HOUR) }]);
+  const second = fx.run();
+  assert.equal(second.outcome, 'BLOCK', 'an overdue acknowledgement stops the turn again');
+  assert.match(second.output.reason, /- TRAIN_BOARD_DUE on PR #2 \(aaaaaaaaaaaa\), acknowledged and 1 h past its due time/);
+});
+
+// #1430 row 10 (INT-TK421-1449, -1451): ready work nobody is on, in a Claude desktop controller chat.
+// FIX_DUE: an open PR's newest verdict at its head is a FAIL, or a PASS listing Lows, and its builder sits
+// idle with no message from here since. RESULT_UNREAD: a session this chat started ended a turn and
+// nothing here names it since. Red on S3's head: neither section existed.
+const VERDICT_ROUTE = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
+function fixDue(t, { verdict = 'FAIL', lows = null, builder = {}, message = null, env = null } = {}) {
+  const fx = fixture(t).controller();
+  if (message) fx.send({ to: message.to }, { hoursAgo: message.hoursAgo });
+  fx.writeTranscript();
+  fx.builders = [{ issue: 7, pr: 2, builder: cache.gateSessionHash(CHILD(9)) }];
+  fx.net([]).desktop();
+  // The builder's own session file, not one this chat started.
+  fs.writeFileSync(path.join(fx.sessions, `${CHILD(9)}.json`), JSON.stringify({ sessionId: CHILD(9), title: 'G1 builder 7', isArchived: false, completedTurns: 3,
+    lastTurnEdgeAt: NOW - HOUR, latestUserFrameAt: NOW - 3 * HOUR, ...builder }));
+  fx.github.addPr(2, { head: 'a'.repeat(40), contexts: [], createdAt: iso(NOW - 5 * HOUR) });
+  fx.github.clock = NOW - 2 * HOUR;
+  fx.github.addComment(2, { body: `Toolkit-G2: ${verdict} ${'a'.repeat(40)} tier=NORMAL\n${VERDICT_ROUTE}${lows === null ? '' : `\nLows: ${lows}`}`, association: 'OWNER' });
+  if (env) fx.deps.env = env;
+  return fx.run();
+}
+
+test('O-43 FIX_DUE: a FAIL or a PASS with Lows whose builder is idle with no message since stops the turn once', t => {
+  const failed = fixDue(t);
+  assert.equal(failed.outcome, 'BLOCK', JSON.stringify(failed));
+  assert.match(failed.output.reason, /Fixes owed, with the builder idle \(1\):\n- PR #2 at aaaaaaa: a FAIL, and its builder G1 builder 7 \(session_id local_00000000-0000-4000-9000-000000000009\) is idle with no message from here since the verdict\nSend each builder its findings this turn/);
+  assert.match(fixDue(t, { verdict: 'PASS', lows: 2 }).output.reason, /- PR #2 at aaaaaaa: a PASS with 2 Lows, and its builder/);
+});
+
+test('O-44 FIX_DUE stays quiet for a clean PASS, a message after the verdict, a running builder, or a chat outside the desktop app', t => {
+  const quiet = result => assert.ok(!result.output || !/Fixes owed/.test(result.output.reason || ''), JSON.stringify(result));
+  quiet(fixDue(t, { verdict: 'PASS', lows: 0 }));
+  quiet(fixDue(t, { verdict: 'PASS' }));
+  quiet(fixDue(t, { message: { to: CHILD(9), hoursAgo: 1 } }));
+  quiet(fixDue(t, { builder: { latestUserFrameAt: NOW - HOUR / 2 } }));
+  quiet(fixDue(t, { builder: { isArchived: true } }));
+  quiet(fixDue(t, { env: {} }));
+  // A message sent before the verdict does not count.
+  assert.match(fixDue(t, { message: { to: CHILD(9), hoursAgo: 3 } }).output.reason, /Fixes owed, with the builder idle \(1\)/);
+});
+
+function resultUnread(t, { child = {}, then = fx => fx, env = null } = {}) {
+  const fx = then(fixture(t).controller()).writeTranscript().net([]);
+  fx.desktop({}, [{ sessionId: CHILD(100), isArchived: false, prs: [], completedTurns: 1, lastTurnEdgeAt: NOW - 2 * HOUR, latestUserFrameAt: NOW - 3 * HOUR, ...child }]);
+  if (env) fx.deps.env = env;
+  return fx.run();
+}
+
+// G2 Low on PR 1653 (L2): FIX_DUE skipped a PR silently when its task had no builder session recorded,
+// so a FAIL with an unrecorded builder was named nowhere. It is now one note naming the PR.
+test('O-44b FIX_DUE: a FAIL on a PR with no builder session recorded is one note, never silence', t => {
+  const fx = fixture(t).controller().writeTranscript();
+  fx.builders = [];
+  fx.net([]).desktop();
+  fx.github.addPr(2, { head: 'a'.repeat(40), contexts: [], createdAt: iso(NOW - 5 * HOUR) });
+  fx.github.clock = NOW - 2 * HOUR;
+  fx.github.addComment(2, { body: `Toolkit-G2: FAIL ${'a'.repeat(40)} tier=NORMAL\n${VERDICT_ROUTE}`, association: 'OWNER' });
+  const result = fx.run();
+  assert.notEqual(result.outcome, 'BLOCK', JSON.stringify(result));
+  // G2 r3 L3: PR #2 here belongs to no programme task (another lane's or a bot's), so the note does not
+  // assume a task: it names both cases and asks for a builder record only if a task owns the PR.
+  assert.match(result.output.systemMessage, /PR #2 has a FAIL at aaaaaaa, but no builder session is recorded for it \(no programme task owns it, or its task recorded none\), so whether a builder sits idle was not checked; if a task owns it, record its builder with gate-session --issue <n> --assignment <id>/);
+  assert.doesNotMatch(result.output.systemMessage, /recorded for its task/);
+  // Control: with its builder recorded, the same FAIL is checked (and stops the turn while the builder is idle).
+  assert.equal(fixDue(t).outcome, 'BLOCK');
+});
+
+test('O-45 RESULT_UNREAD: a started session that ended a turn with nothing done about it here stops the turn once', t => {
+  const first = resultUnread(t);
+  assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
+  assert.match(first.output.reason, /Session results not acted on \(1\):\n- Side 100: session_id local_00000000-0000-4000-9000-000000000100, its turn ended at 2026-11-23T10:00Z\nRead each session's final report now and act on it this turn/);
+});
+
+// G2 Low on PR 1653 (L1): a reviewer parked with its builder (INT-TK421-1452) replies READY at its first
+// turn as its brief asks; RESULT_UNREAD named that as a result not acted on, pointing at an early go-ahead.
+// A launch still held is skipped; once its go-ahead is sent, its later turn ends count as before.
+test('O-45b RESULT_UNREAD skips a session still held at its first turn, and counts it once its go-ahead is sent', t => {
+  const unread = result => Boolean(result.output && /Session results not acted on/.test(result.output.reason || ''));
+  assert.equal(unread(resultUnread(t, { then: fx => fx.held(100, { hoursAgo: 3 }) })), false, 'held: its READY is no result yet');
+  assert.equal(unread(resultUnread(t, { then: fx => fx.held(100, { hoursAgo: 3 }).send({ to: CHILD(100) }, { hoursAgo: 2.5 }) })), true, 'after its go-ahead, a turn end with nothing done stops');
+  // Control: the same launch without the first-turn line is counted at once.
+  assert.equal(unread(resultUnread(t, { then: fx => fx.launch(100, { hoursAgo: 3 }) })), true);
+});
+
+test('O-46 RESULT_UNREAD clears on a message, an archive or a record naming it, and skips running, old and non-desktop cases', t => {
+  const quiet = (result, why) => assert.ok(!result.output || !/Session results not acted on/.test(result.output.reason || ''), `${why}: ${JSON.stringify(result)}`);
+  quiet(resultUnread(t, { then: fx => fx.send({ to: CHILD(100) }, { hoursAgo: 1 }) }), 'a message after its turn ended');
+  quiet(resultUnread(t, { then: fx => fx.archive(100, { hoursAgo: 1 }) }), 'archived');
+  quiet(resultUnread(t, { then: fx => fx.shell(`node programme.cjs gate-session --issue 9 --assignment g1-9 --host claude-code --host-session ${CHILD(100)} --session ctl --controller`, { hoursAgo: 1 }) }), 'a record naming it');
+  quiet(resultUnread(t, { child: { latestUserFrameAt: NOW - HOUR } }), 'running');
+  quiet(resultUnread(t, { child: { lastTurnEdgeAt: NOW - 30 * HOUR, latestUserFrameAt: NOW - 31 * HOUR } }), 'over a day old');
+  quiet(resultUnread(t, { child: { isArchived: true } }), 'archived by the app');
+  quiet(resultUnread(t, { env: {} }), 'outside the desktop app');
+  // A message before its turn ended does not count.
+  assert.match(resultUnread(t, { then: fx => fx.send({ to: CHILD(100) }, { hoursAgo: 3 }) }).output.reason, /Session results not acted on \(1\)/);
+});
+
 // Governance setup's fix task reaches the controller at its next turn end (#1592 DELTA-2 row C5): the
 // sweep stores SETUP_TASK_FILED on the parent, the attention cache carries it, and the owed list names
 // the task at once, with no four-hour wait. A plain CHILD_ADDED is not on the stale-work net at all.
@@ -941,6 +1235,86 @@ test('owner steps 2.3 five turn ends, a chat answer, then the record', t => {
   assert.equal(fx.run().output.systemMessage, 'Waiting on you: a decision on #1599.', 'answered in chat, not recorded yet');
   cache.patchOwnerSteps(fx.repository, 1599, [], { home: fx.home });
   assert.deepEqual(fx.run(), { outcome: 'NOTHING_OWED', output: null });
+});
+
+// #1430 S4 (rows 7 to 9): a session start the app refused is a launch waiting for the owner's go, read
+// from this chat's own transcript (toolkit-claude-waiting-launches.cjs). Red on 372a1bc: refused starts
+// were parsed and thrown away, so the turn ended with nothing owed and a chat whose only controller act
+// was a refused gate start was not a controller.
+const REFUSED_GO = "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you.";
+const REFUSED_REMOTE = "The user is working over Remote Control, and this turn can't start that session, so nothing was started.";
+const WAITING = /Session starts the app refused, waiting for the owner/;
+const refuseStart = (fx, title, { text = REFUSED_GO, hoursAgo = 1, prompt = `Build ${title}.` } = {}) =>
+  fx.call({ name: 'mcp__ccd_session__start_session', hoursAgo, error: true, result: text, input: { initiation: 'user_asked', title, prompt } });
+const startOk = (fx, title, n, hoursAgo = 0.5) => fx.call({ name: 'mcp__ccd_session__start_session', hoursAgo,
+  input: { initiation: 'user_asked', title, prompt: `Build ${title}.` }, result: `Started session "${title}" (session_id: ${CHILD(n)}, name: s-${n}). It runs on its own.` });
+const said = result => [result.output?.reason, result.output?.systemMessage].filter(Boolean).join('\n');
+
+test('S4.3 a refused start stops the controller\'s turn once with the say-go line and the list step; the next turn end is quiet', t => {
+  const fx = refuseStart(fixture(t).controller(), 'G1 fixture').writeTranscript().desktop().net([]);
+  const first = fx.run();
+  assert.equal(first.outcome, 'BLOCK');
+  assert.match(first.output.reason, /Session starts the app refused, waiting for the owner \(1\):\n- "G1 fixture", refused at 2026-11-23T11:00Z\n/);
+  assert.ok(first.output.reason.includes('End your reply with this exact line: Waiting on you: say go to start 1 session: G1 fixture. When the owner says go'), first.output.reason);
+  assert.ok(first.output.reason.includes('node repo/scripts/toolkit-claude-waiting-launches.cjs list'));
+  assert.equal(fx.run().outcome, 'SHOWN');
+  // The owner said go and the start was refused again: a new refusal stops the turn once more.
+  refuseStart(fx, 'G1 fixture', { hoursAgo: 0.5 }).writeTranscript();
+  assert.equal(fx.run().outcome, 'BLOCK');
+});
+
+test('S4.4 a Remote Control refusal asks for the go in the desktop app, for every title in the one line', t => {
+  const fx = refuseStart(refuseStart(fixture(t).controller(), 'A', { hoursAgo: 2 }), 'B', { text: REFUSED_REMOTE }).writeTranscript().desktop().net([]);
+  const result = fx.run();
+  assert.equal(result.outcome, 'BLOCK');
+  assert.ok(result.output.reason.includes('this exact line: Waiting on you: say go in the desktop app to start 2 sessions: A; B.'), result.output.reason);
+  assert.match(result.output.reason, /- "B", refused over Remote Control at /);
+});
+
+test('S4.5 and S4.6 a later real start of the same title clears it; a desktop session started from here after it clears it, one started before does not', t => {
+  const fx = startOk(refuseStart(fixture(t).controller(), 'A'), 'A', 5).writeTranscript().desktop().net([]);
+  assert.doesNotMatch(said(fx.run()), WAITING, 'S4.5: started again in this chat');
+  const side = (createdAt) => ({ isArchived: false, createdAt, spawnedFrom: { sessionId: SELF, title: 'B' }, title: 'B' });
+  const after = refuseStart(fixture(t).controller(), 'B', { hoursAgo: 2 }).writeTranscript().desktop({}, [side(NOW - HOUR)]).net([]);
+  assert.doesNotMatch(said(after.run()), WAITING, 'S4.6: the app shows it started after the refusal');
+  const before = refuseStart(fixture(t).controller(), 'B', { hoursAgo: 2 }).writeTranscript().desktop({}, [side(NOW - 3 * HOUR)]).net([]);
+  const listed = before.run();
+  assert.equal(listed.outcome, 'BLOCK', 'S4.6: a session of that title started before the refusal');
+  assert.match(listed.output.reason, /Waiting on you: say go to start 1 session: B\./);
+});
+
+test('S4.7 a chat whose only controller act is a refused gate start is the controller, and is stopped with the line', t => {
+  const fx = refuseStart(fixture(t), 'G2 review #34', { prompt: 'Gate: G2\nRoute: owner-claude REVIEWER opus-5.5/xhigh\nAssignment: g2-34\nReview it.' }).writeTranscript().desktop().net([]);
+  const result = fx.run();
+  assert.equal(result.outcome, 'BLOCK', 'not NOT_CONTROLLER');
+  assert.match(result.output.reason, /- "G2 review #34", refused at 2026-11-23T11:00Z \(G2, assignment g2-34\)/);
+  // A refused start with no gate line does not make a chat the controller.
+  assert.equal(refuseStart(fixture(t), 'Side task').writeTranscript().run().outcome, 'NOT_CONTROLLER');
+});
+
+test('S4.8 and S4.9 Toolkit\'s own refusals wait for nothing and say nothing; an unknown error is one note, never a stop', t => {
+  const known = ['PreToolUse:mcp__ccd_session__start_session hook error: Toolkit gate launch check: the brief has no Route line.',
+    'Proposal task_b0c327da is no longer pending, so there is nothing to start.',
+    'Permission for this action was denied by the Claude Code auto mode classifier. Reason: [...]'];
+  let fx = fixture(t).controller();
+  known.forEach((text, index) => refuseStart(fx, `K${index}`, { text }));
+  fx = fx.writeTranscript().desktop().net([]);
+  assert.deepEqual(fx.run(), { outcome: 'NOTHING_OWED', output: null }, 'S4.8');
+  const odd = refuseStart(fixture(t).controller(), 'U', { text: 'Something new from the app.' }).writeTranscript().desktop().net([]);
+  const result = odd.run();
+  assert.equal(result.outcome, 'NOTE', 'S4.9');
+  assert.match(result.output.systemMessage, /1 session start in this chat failed with an error this check does not know, so it is not listed as waiting for the owner/);
+  assert.equal(odd.run().outcome, 'NOTHING_OWED', 'the same note once');
+});
+
+test('S4.10 a refusal over a day old, a gate session, a launcher-marked session and a second stop wait for nothing', t => {
+  assert.doesNotMatch(said(refuseStart(fixture(t).controller(), 'Old', { hoursAgo: 25 }).writeTranscript().desktop().net([]).run()), WAITING);
+  const gate = refuseStart(fixture(t).brief('Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nBuild it.').controller(), 'Helper').writeTranscript().desktop().net([]);
+  assert.equal(gate.run().outcome, 'GATE');
+  const marked = refuseStart(fixture(t).controller(), 'A').writeTranscript().desktop().net([]);
+  marked.deps.env = { ...marked.deps.env, [LAUNCHER_MARKERS[0]]: '1' };
+  assert.equal(marked.run().outcome, 'EXECUTOR');
+  assert.equal(refuseStart(fixture(t).controller(), 'A').writeTranscript().desktop().net([]).run({ stop_hook_active: true }).outcome, 'ALREADY_BLOCKED');
 });
 
 // Added row 2 (INT-TK421-1439): an owed item still unanswered (never acknowledged, disposed or done) stops

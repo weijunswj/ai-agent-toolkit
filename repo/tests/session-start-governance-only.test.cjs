@@ -62,7 +62,7 @@ test('S-2 the stale check, its stamp and the session-start cache readers are gon
   const net = [{ id: 'abcdefabcdef', code: 'TASK_IDLE', issue: 4, kind: null, state: 'new', changed_at: '2026-11-23T01:00:00.000Z', due: null }];
   assert.equal(cache.writeCache('acme/app', { complete: true, net }, { attentionDir: dir }), true);
   const written = JSON.parse(fs.readFileSync(cache.cacheFile('acme/app', { attentionDir: dir }), 'utf8'));
-  assert.deepEqual(Object.keys(written).sort(), ['as_of', 'complete', 'net', 'repository', 'schema']);
+  assert.deepEqual(Object.keys(written).sort(), ['as_of', 'complete', 'held_landings', 'net', 'repository', 'schema']);
   assert.deepEqual(cache.readCache('acme/app', { attentionDir: dir }).net, net);
   // A cache an earlier Toolkit wrote is not read: the turn-end check says so and refreshes it.
   const old = tmp();

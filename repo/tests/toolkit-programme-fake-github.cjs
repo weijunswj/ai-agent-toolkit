@@ -83,8 +83,8 @@ class FakeGitHub {
     this.issues.get(parent).updated_at = this.tick();
   }
 
-  addPr(number, { head, state = 'OPEN', isDraft = false, merged = false, mergedAt = merged ? this.tick() : null, contexts = [], rollupOid = head, hasNextPage = false, branch = null, body = '', base = 'main', title = undefined, author = undefined, headRepository = undefined, createdAt = new Date(this.clock).toISOString() } = {}) {
-    this.prs.set(number, { number, head, state, isDraft, merged, mergedAt, createdAt, contexts, rollupOid, hasNextPage, branch, body, base, ...(title === undefined ? {} : { title }),
+  addPr(number, { head, files = [], state = 'OPEN', isDraft = false, merged = false, mergedAt = merged ? this.tick() : null, contexts = [], rollupOid = head, hasNextPage = false, branch = null, body = '', base = 'main', title = undefined, author = undefined, headRepository = undefined, createdAt = new Date(this.clock).toISOString() } = {}) {
+    this.prs.set(number, { number, head, files, state, isDraft, merged, mergedAt, createdAt, contexts, rollupOid, hasNextPage, branch, body, base, ...(title === undefined ? {} : { title }),
       ...(author === undefined ? {} : { author }), ...(headRepository === undefined ? {} : { headRepository }) });
   }
 
@@ -347,7 +347,7 @@ class FakeGitHub {
         state: pr.merged || pr.state === 'CLOSED' ? 'closed' : 'open', closed_at: pr.mergedAt || pr.closedAt || '2026-11-08T00:00:00Z',
         created_at: pr.createdAt, updated_at: updated(pr), head: {ref: pr.branch || '', sha: pr.head, repo: pr.headRepository === null ? null : { full_name: pr.headRepository || this.repository }},
         user: { login: pr.author || 'fixture-owner' }, merge_commit_sha: pr.merged ? pr.head : null,
-        merged_at: pr.mergedAt, base: { repo: { full_name: this.repository } } })));
+        merged_at: pr.mergedAt, base: { ref: pr.base || 'main', repo: { full_name: this.repository } } })));
     }
     if (rest === 'pulls') {
       const branch = (params.get('head') || '').split(':')[1];
@@ -473,7 +473,7 @@ class FakeGitHub {
     }
     // The boarding read: the default branch's head, when it was committed (mainCommittedAt, else long
     // ago) and its checks (mainHead, mainContexts), and each
-    // pull request's head, base, draft flag, newest twenty comments and checks.
+    // pull request's head and branch, base, draft flag, changed files, newest twenty comments and checks.
     // The rows' verdict read: each pull request's newest hundred comments, oldest first (prComments).
     if (/p\d+: pullRequest/.test(body.query) && body.query.includes('comments(last:100)')) {
       if (this.prCommentsRefused) return ok(502, { message: 'Bad gateway' });
@@ -485,10 +485,13 @@ class FakeGitHub {
       return ok(200, { data: { repository } });
     }
     if (/p\d+: pullRequest/.test(body.query) && body.query.includes('comments(last:20)')) {
-      const repository = { defaultBranchRef: { name: 'main', target: { oid: this.mainHead || 'f'.repeat(40), committedDate: this.mainCommittedAt || '2026-01-01T00:00:00Z', statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: this.mainContexts || [] } } } } };
+      const repository = { defaultBranchRef: { name: 'main', target: { oid: this.mainHead || 'f'.repeat(40), committedDate: this.mainCommittedAt || '2026-01-01T00:00:00Z', statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: this.mainContexts || [] } } } },
+        // The repository's risk-tier list at its default branch (riskTiersText), if a test sets one.
+        riskTiers: typeof this.riskTiersText === 'string' ? { text: this.riskTiersText } : null };
       for (const match of body.query.matchAll(/p(\d+): pullRequest/g)) {
         const pr = this.prs.get(Number(match[1]));
-        repository[`p${match[1]}`] = pr ? { number: pr.number, isDraft: pr.isDraft, headRefOid: pr.head, baseRefName: pr.base || 'main',
+        repository[`p${match[1]}`] = pr ? { number: pr.number, isDraft: pr.isDraft, headRefOid: pr.head, headRefName: pr.branch || '', baseRefName: pr.base || 'main',
+          files: { pageInfo: { hasNextPage: false }, nodes: (pr.files || []).map(file => ({ path: file })) },
           comments: { nodes: this.commentsOf(pr.number).slice(-20).map(comment => ({ body: comment.body, authorAssociation: comment.author_association, createdAt: comment.created_at, updatedAt: comment.updated_at })) },
           commits: { nodes: [{ commit: { oid: pr.rollupOid, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: pr.hasNextPage }, nodes: pr.contexts } } } }] } } : null;
       }

@@ -149,8 +149,8 @@ const LINK_LINE = /^(Closes|Fixes|Resolves|Refs) #\d+$/;
 // rejoining member that has not restored its ejected change.
 const EJECT_TRAILER = 'Train-Eject-Head';
 const EJECT_PR_TRAILER = 'Train-Eject-PR';
-// A train holds at most this many members; the next ready PRs board the next train.
-const MAX_MEMBERS = 6;
+// A train holds at most this many members; the next ready PRs board the next train (landing-route.cjs).
+const MAX_MEMBERS = require('../../skills/github-program-reconciler/scripts/landing-route.cjs').TRAIN_CAP;
 const COMMANDS = Object.freeze(['find', 'build', 'join', 'catchup', 'verify', 'body', 'split', 'land', 'eject']);
 // The commands that start, grow or land a train; the others only check or unwind one.
 const SWITCHED = Object.freeze(['find', 'build', 'join', 'catchup', 'land']);
@@ -503,6 +503,12 @@ function checkedOut(cwd, branch) {
     .find(entry => entry.ref === `refs/heads/${branch}` && entry.tree && fs.existsSync(entry.tree)) || null;
 }
 
+// This computer's record of failed boardings, which find reads (toolkit-merge-train-finder.cjs).
+const failures = options => new finder.BoardingFailures(options.registryOptions || {});
+// The line every other computer reads (landing-route.cjs failedBoarding): posted as a comment on the
+// train pull request at once, since its body is not edited while its CI runs.
+const ejectedComment = (pr, head, reason) => `Ejected: #${pr} at ${String(head || '').slice(0, 12) || 'unknown'} (${String(reason || 'no reason recorded').replace(/[\r\n]+/g, ' ').slice(0, 200)}); this train takes no more joiners.`;
+
 function join(cwd, manifest, options) {
   if (!options.add) throw new TrainError('--add is required: the manifest find wrote for the pull requests that join');
   const add = readManifest(options.add);
@@ -551,7 +557,19 @@ function join(cwd, manifest, options) {
     const nextFor = entries => entries.map(entry => (entry.reason === JOIN_CONFLICT
       ? `#${entry.pr} conflicts with train ${branch}, so it is dropped and boards no train for now: ${CONFLICT_PATH(entry.pr)}`
       : `#${entry.pr}: ${entry.reason}`));
-    if (!joined.length) return { ok: false, branch, head: start, main, joined: [], dropped: dropped.map(({ pr, head, reason }) => ({ pr, head, reason })), problems: ['no pull request joined, so the train is left as it was'], next: nextFor(dropped) };
+    // A joiner dropped for conflicting is a failed boarding: the train takes no more joiners from now on
+    // (the owner's rule). It is recorded here at once for find, and in the manifest, so the train body
+    // (from body) carries it for every other reader.
+    const conflicts = dropped.filter(entry => entry.reason === JOIN_CONFLICT);
+    const unsaved = conflicts.filter(entry => !failures(options).record(manifest.repository, branch, entry.pr, JOIN_CONFLICT)).map(entry => `#${entry.pr}`);
+    const closedStep = conflicts.length ? [`train ${branch} takes no more joiners: ${unsaved.length ? `this computer could not record that for find (${unsaved.join(', ')}), so ` : ''}post ${conflicts.map(entry => `"${ejectedComment(entry.pr, entry.head, JOIN_CONFLICT)}"`).join(' and ')} as a comment on the train pull request now, so find and attention on every computer see it (a comment does not restart its CI), and update its body from body once no CI runs (it lists the dropped joiner under Ejected); the next ready pull requests start the next train behind it`] : [];
+    if (!joined.length) {
+      const dropRows = dropped.map(({ pr, head: sha, reason }) => ({ pr, head: sha, reason }));
+      const known = new Set((manifest.ejected || []).map(row => `${row.pr}:${row.head}`));
+      const fresh = dropRows.filter(row => row.reason === JOIN_CONFLICT && !known.has(`${row.pr}:${row.head}`));
+      if (fresh.length) fs.writeFileSync(options.out || options.manifest, `${JSON.stringify({ ...manifest, ejected: [...(manifest.ejected || []), ...fresh] }, null, 2)}\n`);
+      return { ok: false, branch, head: start, main, joined: [], dropped: dropRows, problems: ['no pull request joined, so the train branch is left as it was'], next: [...nextFor(dropped), ...closedStep] };
+    }
     const members = [...manifest.members, ...joined];
     let bump = null;
     if (!manifest.stacked) {
@@ -575,7 +593,7 @@ function join(cwd, manifest, options) {
     fs.writeFileSync(options.out || options.manifest, `${JSON.stringify(out, null, 2)}\n`);
     return {
       ok: true, branch, head, main, joined: joined.map(member => member.pr), dropped: dropped.map(({ pr, head: sha, reason }) => ({ pr, head: sha, reason })), bump, reverts: made,
-      next: [`push ${branch} (no force: it only moved forward), run verify, then wait for CI; update the train pull request body from body`, ...nextFor(dropped)],
+      next: [`push ${branch} (no force: it only moved forward), run verify, then wait for CI; update the train pull request body from body`, ...nextFor(dropped), ...closedStep],
     };
   });
 }
@@ -707,9 +725,15 @@ function eject(cwd, manifest, options) {
       ejected: [...(manifest.ejected || []), { pr: member.pr, head: member.head, bump: member.bump, reason, merge: board, reverts: made }],
     };
     fs.writeFileSync(options.out || options.manifest, `${JSON.stringify(out, null, 2)}\n`);
+    // An ejected member is a failed boarding: the train takes no more joiners, recorded at once for find.
+    const recorded = failures(options).record(manifest.repository, branch, member.pr, reason);
+    const comment = ejectedComment(member.pr, member.head, reason);
     return {
       ok: true,
       pr: member.pr,
+      closed: `${recorded ? `train ${branch} takes no more joiners from now on (recorded for find on this computer)`
+        : `train ${branch} takes no more joiners, but this computer could not record that for find: run find with --next-train until the comment below is posted`}; post "${comment}" as a comment on the train pull request now, so find and attention on every computer see it (a comment does not restart its CI); the train body says so once updated after CI`,
+      comment,
       head,
       main,
       reverts: made,
@@ -1095,8 +1119,18 @@ function afterLanding(cwd, manifest, options) {
   const programme = path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts', 'programme.cjs');
   const shown = path.relative(cwd, programme);
   const command = (shown && !shown.startsWith('..') && !path.isAbsolute(shown) ? shown : programme).replace(/\\/g, '/');
+  // Each owner-test member owes its agent UAT the moment it lands (gate rules, UAT): its start is a
+  // landing step, recorded on its tasks, so the controller's turn end stops until it is (owed check).
+  const tasksOf = member => [...new Set((member.links || []).map(line => /#(\d+)/.exec(line)).filter(Boolean).map(match => `#${match[1]}`))];
+  const agentUat = owed.length
+    ? [...manifest.members.filter(member => owed.includes(`#${member.pr}`)).map(member => {
+      const tasks = tasksOf(member);
+      return `agent UAT owed: #${member.pr}${tasks.length ? ` (task ${tasks.join(', ')})` : ''}: start it in its own lane now, in parallel with the gate lane, with the line Agent UAT: #<task> at <the head its UAT is recorded at> in its brief, then record STARTED on ${tasks.length ? 'each task' : 'its task'}: node ${command} update --issue <n> --patch <file> with private.agent_uat state STARTED at the head its UAT is recorded at; the landing is not done until it is recorded`;
+    }), ...(done.length ? [`agent UAT: none owed: ${done.join(', ')}`] : [])]
+    : ['agent UAT: none owed'];
   const steps = [
     `closing stories, once GitHub shows the merge: on train #${options.pr} and on each member (${all.join(', ')}), node ${command} closing-comment --pr <n> --body-file <story file> --dry-run, then the same without --dry-run (closing-comments playbook)`,
+    ...agentUat,
     owed.length
       ? `sessions: archive this train's lane${done.length ? ` and the finished gate sessions of ${done.join(', ')}` : ''}; keep ${owed.join(', ')}'s until the owner test passes`
       : `sessions: archive this train's lane and the finished gate sessions of ${all.join(', ')}`,
@@ -1129,16 +1163,17 @@ function worktreeSteps(cwd, heads) {
 // through when task auto-merge is on and the scope holds nothing on the merge-authority list, whatever
 // the members' tiers or UAT.
 function landRoute(cwd, manifest, main, options) {
-  const reasons = [];
+  const { waitsForOwner } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
   const answer = governance.taskAutoMerge(cwd, options.registryOptions || {});
-  if (answer.auto_merge !== 'after-gates') reasons.push(`task auto-merge is off here (${answer.reason})`);
   const scope = autoMerge.eligibilityOf(cwd, main, options.head);
-  if (!scope) reasons.push('the train scope could not be read');
-  else for (const hit of scope.reasons) reasons.push(`${hit.path}: ${hit.why}`);
   const uat = autoMerge.uatVerdict(body(manifest));
-  if (!uat.mergeable) reasons.push(`the train UAT line is ${uat.state}${uat.problem ? ` (${uat.problem})` : ''}`);
   const risky = manifest.members.filter(member => member.tier === 'RISKY').map(member => `#${member.pr}`);
-  if (risky.length) reasons.push(`RISKY members wait for the owner's merge card: ${risky.join(', ')}`);
+  // The owner's merge card or the controller's own merge: one rule (landing-route.cjs waitsForOwner),
+  // plus what only a train can lack (a readable scope, a mergeable UAT line).
+  const reasons = [...waitsForOwner({ autoMerge: answer.auto_merge, autoMergeReason: answer.reason, scopeReasons: scope ? scope.reasons : [] }),
+    ...(scope ? [] : ['the train scope could not be read']),
+    ...(uat.mergeable ? [] : [`the train UAT line is ${uat.state}${uat.problem ? ` (${uat.problem})` : ''}`]),
+    ...waitsForOwner({ autoMerge: 'after-gates', risky })];
   const guardAsks = answer.auto_merge !== 'after-gates' || !scope || scope.reasons.length > 0;
   return { route: reasons.length ? 'owner' : 'auto', route_reasons: reasons, guardAsks };
 }
