@@ -396,3 +396,17 @@ test('the approval reader refuses every shared hostile input shape, keeping only
   // The named exception: a leading byte-order mark, which String.prototype.trim removes, reads as the word after it.
   for (const word of words) assert.notEqual(read(cp(0xfeff) + word), null, word);
 });
+
+test('in the owner\'s own terminal the one question prints plainly and the prompt names A and B', async (t) => {
+  claudeHome(t);
+  const run = await answer(['A']);
+  const lines = run.written.split('\n').filter((line) => /Question: Apply|A\. Yes|B\. No/.test(line));
+  assert.deepEqual(lines, [
+    "1. Question: Apply Toolkit's defaults to the 4 Claude Code settings that have no value yet?",
+    '   A. Yes (recommended): setup applies the Setup applies column; your own values and offs stay.',
+    '   B. No: nothing is written.',
+  ]);
+  assert.ok(lines.every((line) => !/\*|^\s*- /.test(line)), 'no Markdown marks or bullets');
+  assert.match(run.prompts[0], /Enter A \(yes\), B \(no\), or changes such as 3\.5=off: $/);
+  assert.equal(run.result.answer_source, 'user-approved defaults');
+});
