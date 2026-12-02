@@ -75,7 +75,8 @@ class RefreshLanding {
     this.#refresh = require('./toolkit-cloud-workflows-refresh.cjs');
     this.#github = github || this.#refresh.ghApi;
     const state = require('./toolkit-governance-state.cjs');
-    this.#proof = proof || (target => new (require('./toolkit-copies-proof.cjs').RefreshProof)({ root: target, governance: folder => state.governanceState(folder, registryOptions) }));
+    // The proof stores a receipt when it proves, so the merge hold agrees on the same head without rendering again.
+    this.#proof = proof || (target => new (require('./toolkit-copies-proof.cjs').RefreshProof)({ root: target, receipts: new (require('./toolkit-copies-receipt.cjs').ProofReceipts)({ registryOptions }), governance: folder => state.governanceState(folder, registryOptions) }));
     this.#fetchBranches = fetch;
   }
 

@@ -217,9 +217,10 @@ function fixtureErrors(fixture) {
   if (repo !== undefined) {
     if (!repo || typeof repo !== 'object') errors.push('fixture.repo must be an object');
     else {
-      for (const key of Object.keys(repo)) if (!['governance', 'name', 'owner', 'commits', 'worktrees', 'nested_worktrees', 'staged', 'branch', 'task_auto_merge', 'cached_binding_store', 'legacy_answer', 'binding_status', 'can_write', 'remote_main', 'min_toolkit', 'toolkit_refresh', 'origin_copies'].includes(key)) errors.push(`fixture.repo has unknown key ${key}`);
+      for (const key of Object.keys(repo)) if (!['governance', 'name', 'owner', 'commits', 'worktrees', 'nested_worktrees', 'staged', 'branch', 'task_auto_merge', 'cached_binding_store', 'legacy_answer', 'binding_status', 'can_write', 'remote_main', 'min_toolkit', 'toolkit_refresh', 'origin_copies', 'proof_receipt'].includes(key)) errors.push(`fixture.repo has unknown key ${key}`);
       if (repo.origin_copies !== undefined && (repo.origin_copies !== true || repo.governance !== 'enabled')) errors.push('fixture.repo.origin_copies needs governance enabled and is true or left out');
       if (repo.toolkit_refresh !== undefined && (!['proved', 'edited'].includes(repo.toolkit_refresh) || repo.task_auto_merge === undefined)) errors.push('fixture.repo.toolkit_refresh needs task_auto_merge and is proved or edited');
+      if (repo.proof_receipt !== undefined && (repo.proof_receipt !== true || repo.toolkit_refresh !== 'proved')) errors.push('fixture.repo.proof_receipt needs toolkit_refresh proved and is true or left out');
       if (repo.remote_main !== undefined && repo.remote_main !== true) errors.push('remote_main is true or left out');
       if (repo.can_write !== undefined && (repo.can_write !== false || repo.governance !== 'undecided')) errors.push('fixture.repo.can_write needs governance undecided and is false or left out');
       if (repo.owner !== undefined && (repo.governance !== 'undecided' || !/^[A-Za-z0-9-]+$/.test(repo.owner))) errors.push('fixture.repo.owner needs governance undecided and is a plain owner name');
@@ -660,6 +661,7 @@ class Fixture {
       if (spec.task_auto_merge && commit === commits[0]) this.#git(this.work, ['update-ref', 'refs/remotes/origin/main', 'HEAD']);
     }
     if (spec.toolkit_refresh) this.#toolkitRefresh(spec.toolkit_refresh);
+    if (spec.proof_receipt) this.#proofReceipt();
     if (spec.origin_copies) this.#originCopies();
     this.head = this.#git(this.work, ['rev-parse', 'HEAD']).trim();
     if (spec.remote_main) {
@@ -878,8 +880,25 @@ cp.spawnSync = function(file, args, options) {
       this.#git(managed, ['remote', 'add', 'origin', 'https://github.com/weijunswj/ai-agent-toolkit.git']);
       this.#git(managed, ['update-ref', 'refs/remotes/origin/main', named]);
       this.#git(managed, ['update-ref', 'refs/heads/main', named]);
+      this.#git(managed, ['symbolic-ref', 'HEAD', 'refs/heads/main']);
     }
     return { managed, named };
+  }
+
+  // The proof `--land-refresh` stores when it proves the refresh head (toolkit-copies-receipt.cjs), run
+  // as it runs on this computer: the home's user-state folder, the managed Toolkit checkout, and origin's
+  // default branch as this folder last fetched it. A proof that does not pass is a broken fixture.
+  #proofReceipt() {
+    const scripts = path.join(ROOT, 'repo', 'scripts');
+    const { RefreshProof } = require(path.join(scripts, 'toolkit-copies-proof.cjs'));
+    const { ProofReceipts } = require(path.join(scripts, 'toolkit-copies-receipt.cjs'));
+    const governance = require(path.join(scripts, 'toolkit-governance-state.cjs'));
+    const registryOptions = { userHome: this.home, testOnly: true };
+    const head = this.#git(this.work, ['rev-parse', 'HEAD']).trim();
+    const base = this.#git(this.work, ['rev-parse', 'refs/remotes/origin/main']).trim();
+    const proof = new RefreshProof({ root: this.work, toolkitRoot: this.#managedToolkit().managed, receipts: new ProofReceipts({ registryOptions, now: () => this.#now().getTime() }),
+      governance: folder => governance.governanceState(folder, registryOptions) }).prove(base, head);
+    if (!proof.proved) throw new Error(`fixture.repo.proof_receipt: the copy proof did not pass: ${proof.reason}`);
   }
 
   // Origin's default branch ahead of the working folder: one commit on top of the fixture's head

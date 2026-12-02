@@ -79,11 +79,16 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         // subcommands, and takes from the refresh module only its snapshot, its render of the changes
         // and two names: never the code that writes to GitHub.
         const proof = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-copies-proof.cjs'), 'utf8');
-        assert.deepEqual([...new Set([...proof.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()))].sort(), ["'./toolkit-auto-merge-eligible.cjs'", "'./toolkit-cloud-workflows-refresh.cjs'", "'./toolkit-cloud-workflows.cjs'", "'./toolkit-governance-state.cjs'", "'node:child_process'", "'node:fs'", "'node:path'"]);
+        assert.deepEqual([...new Set([...proof.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()))].sort(), ["'./toolkit-auto-merge-eligible.cjs'", "'./toolkit-cloud-workflows-refresh.cjs'", "'./toolkit-cloud-workflows.cjs'", "'./toolkit-copies-receipt.cjs'", "'./toolkit-governance-state.cjs'", "'./toolkit-user-state.cjs'", "'node:child_process'", "'node:fs'", "'node:path'"]);
         assert.deepEqual([...proof.matchAll(/(?<![.\w])(?:spawn|exec|execFile|fork)(?:Sync)?\s*\(([^,]*)/g)].map((match) => match[1].trim()), ["'git'"]);
-        assert.deepEqual([...new Set([...proof.matchAll(/\bgit\([\w.#]+, \['([\w-]+)'/g)].map((match) => match[1]))].sort(), ['cat-file', 'diff', 'log', 'merge-base']);
-        assert.deepEqual([...new Set([...proof.matchAll(/this\.#refresh\.(\w+)/g)].map((match) => match[1]))].sort(), ['BranchSnapshot', 'GUARD_CONFIG', 'TITLE', 'changes']);
+        assert.deepEqual([...new Set([...proof.matchAll(/\bgit\([\w.#]+, \['([\w-]+)'/g)].map((match) => match[1]))].sort(), ['cat-file', 'diff', 'log', 'merge-base', 'rev-parse']);
+        assert.deepEqual([...new Set([...proof.matchAll(/(?<![\w-])refresh\.(\w+)/g)].map((match) => match[1]))].sort(), ['BranchSnapshot', 'GUARD_CONFIG', 'TITLE', 'changes']);
         assert.doesNotMatch(proof, /\bimport\s*\(|\bfetch\s*\(|node:https?\b|node:net\b|ghApi|publish|refreshPr/);
+        // The proof's receipt store loads only Node's file and path modules and the user-state folder's
+        // path, starts nothing and writes only its own file in that folder.
+        const receipts = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-copies-receipt.cjs'), 'utf8');
+        assert.deepEqual([...new Set([...receipts.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()))].sort(), ["'./toolkit-user-state.cjs'", "'node:fs'", "'node:path'"]);
+        assert.doesNotMatch(receipts, /\bimport\s*\(|child_process|(?<![.\w])(?:spawn|exec|execFile|fork)(?:Sync)?\s*\(|\bfetch\s*\(|node:https?\b|node:net\b|\.request\(/);
         // The shell-call reader it loads only reads its input.
         const reader = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-shell-call.cjs'), 'utf8');
         assert.deepEqual([...reader.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:os'", "'node:path'"]);

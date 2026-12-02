@@ -162,6 +162,9 @@ function patchChanges(patch) {
 }
 const sameLines = (a, b) => a.length === b.length && JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
 
+// What a read stopped by this check's own deadline says: Toolkit's time ran out, not GitHub's.
+const OWN_TIME = 'Toolkit\'s check ran out of its own time for this call';
+const ownTime = text => Object.assign(new Error(`${OWN_TIME} ${text}.`), { ownTime: true });
 const allowed = extra => ({ status: 'allowed', ...extra });
 const unknown = reason => ({ status: 'unknown', reason });
 class IssueClosureGuard {
@@ -172,9 +175,12 @@ class IssueClosureGuard {
   // `trainBump`, when given, reads the files of a merge train's bump commit (GitHub's commit `files`)
   // and returns true only when they change nothing but version stamps and changelog notes; without
   // it no train with a bump commit releases a task.
-  constructor({ transport, repository, maxRequests = 500, maxPages = 50, deadlineMs = 30000, deadline, now = () => performance.now(), uatState = null, trainBump = null }) {
+  // `readFloorMs`: the time one GitHub read needs; with less than this left of the deadline no read
+  // starts, and the reason says Toolkit ran out of its own time, not GitHub. GitHub's owner and
+  // repository names are case-insensitive, so the lower-cased name reads the same repository.
+  constructor({ transport, repository, maxRequests = 500, maxPages = 50, deadlineMs = 30000, deadline, now = () => performance.now(), uatState = null, trainBump = null, readFloorMs = 0 }) {
     if (!REPOSITORY.test(repository)) throw new Error('Invalid repository.');
-    Object.assign(this, { transport, repository: repository.toLowerCase(), maxRequests, maxPages, deadlineMs, deadline, now, uatState, trainBump });
+    Object.assign(this, { transport, repository: repository.toLowerCase(), maxRequests, maxPages, deadlineMs, deadline, now, uatState, trainBump, readFloorMs });
   }
 
   // Merged PRs in the same repository that reference the task and still say UAT: OWNER_TEST_NEEDED.
@@ -340,16 +346,21 @@ class IssueClosureGuard {
 
   budget() { return { requests: 0, deadline: Math.min(this.deadline ?? Infinity, this.now() + this.deadlineMs) }; }
   get(apiPath, budget, { missing = false } = {}) {
-    if (++budget.requests > this.maxRequests || this.now() >= budget.deadline) throw new Error('Issue closure reads exceeded their bound or invocation deadline.');
+    if (++budget.requests > this.maxRequests) throw new Error('Issue closure reads exceeded their bound.');
+    const left = Math.floor(budget.deadline - this.now());
+    if (left <= 0 || left < this.readFloorMs) throw ownTime(`before GET ${apiPath} (${Math.max(0, left)} ms left${this.readFloorMs ? `; a GitHub read needs about ${this.readFloorMs} ms` : ''}), so it was not started; GitHub was not asked`);
     let response;
     try { response = this.transport.request('GET', apiPath, undefined, { timeoutMs: Math.max(1, Math.ceil(budget.deadline - this.now())) }); }
     catch (error) {
-      // Report only the operation and a safe failure category, never transport output.
+      // Report only the operation and a safe failure category, never transport output. A read
+      // stopped by this check's own deadline (it hands gh what is left of it) says so; one that
+      // ran out of gh's own time limit first is GitHub not answering in time.
       const timeout = error?.code === 'ETIMEDOUT' || /ETIMEDOUT|timed?\s*out|timeout/i.test(error?.message || '');
+      if (timeout && this.now() >= budget.deadline) throw ownTime(`while GET ${apiPath} was still waiting, so Toolkit stopped that read; GitHub had not answered yet`);
       const category = error?.code === 'GH_AUTH' ? 'gh is not signed in; run gh auth login' : error?.code === 'GH_MISSING' || error?.code === 'EXECUTABLE_NOT_FOUND' ? 'gh is unavailable; run setup toolkit, then gh auth login' : 'gh transport unavailable';
-      throw new Error(`GET ${apiPath} failed: ${timeout ? 'timeout' : category}.`);
+      throw new Error(`GET ${apiPath} failed: ${timeout ? 'timeout (GitHub did not answer within gh\'s own time limit)' : category}.`);
     }
-    if (this.now() > budget.deadline) throw new Error(`GET ${apiPath} failed: timeout (closure read deadline).`);
+    if (this.now() > budget.deadline) throw ownTime(`while GET ${apiPath} was answering, so its answer came too late to use`);
     if (missing && [404, 410].includes(response?.status)) return null;
     if (response?.status !== 200) throw new Error(`GET ${apiPath} failed: ${Number.isInteger(response?.status) ? `HTTP ${response.status}` : 'missing HTTP status'}.`);
     return response.json;
@@ -470,7 +481,7 @@ class IssueClosureGuard {
       const after = this.pullRequest(number, budget);
       if (JSON.stringify([before.head.sha, before.title, before.body, before.commits]) !== JSON.stringify([after.head.sha, after.title, after.body, after.commits])) return unknown('PR head or text changed during inspection. Read it again and retry.');
       return { ...result, pr: after };
-    } catch (error) { return unknown(`PR metadata or commits could not be read completely. ${error.message} Retry with a current explicit PR and head.`); }
+    } catch (error) { return unknown(error?.ownTime ? `${error.message} Retry the same command.` : `PR metadata or commits could not be read completely. ${error.message} Retry with a current explicit PR and head.`); }
   }
 }
 module.exports = { closingReferences, owedUat, mergeTrainRows, mergeTrainMembers, mainCheckMayStart, patchChanges, trainCarried, TRAIN_MERGE_WINDOW_MS, IssueClosureGuard };

@@ -9,96 +9,22 @@
 // merge-authority list).
 
 const assert = require('node:assert/strict');
-const crypto = require('node:crypto');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 
 const hostile = require('./support/hostile-inputs.cjs');
 const workflows = require('../scripts/toolkit-cloud-workflows.cjs');
 const refresh = require('../scripts/toolkit-cloud-workflows-refresh.cjs');
-const { RefreshProof, commitLine, scopeWithProof } = require('../scripts/toolkit-copies-proof.cjs');
+const { commitLine, scopeWithProof } = require('../scripts/toolkit-copies-proof.cjs');
 const { RefreshLanding } = require('../scripts/toolkit-cloud-workflows-land.cjs');
 const eligible = require('../scripts/toolkit-auto-merge-eligible.cjs');
 const hold = require('../scripts/toolkit-merge-hold.cjs');
 const gate = require('../scripts/toolkit-governance-gate.cjs');
-const governance = require('../scripts/toolkit-governance-state.cjs');
-const bindingCache = require('../scripts/toolkit-governance-binding.cjs');
 
-const ROOT = path.resolve(__dirname, '../..');
+const { ROOT, SLUG, bindingFor, context, git, message } = require('./support/refresh-proof-fixture.cjs');
+
 const UNKNOWN = 'f'.repeat(40);
-const SLUG = 'owner/a';
-
-function git(cwd, args, input = undefined) {
-  const result = spawnSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false', ...args], { cwd, encoding: 'utf8', input, windowsHide: true });
-  assert.equal(result.status, 0, `git ${args.join(' ')}: ${result.stderr}`);
-  return result.stdout.trim();
-}
-
-const message = commit => `${refresh.TITLE}\n\nToolkit commit: ${commit}\n`;
-
-// A Toolkit git checkout sharing this checkout's objects: `main` (this checkout's tree, on its
-// origin/main) and `off` (a child commit that is not on origin/main).
-function toolkitCheckout(root) {
-  const dir = path.join(root, 'toolkit');
-  fs.mkdirSync(dir);
-  git(dir, ['init', '-q']);
-  fs.writeFileSync(path.join(dir, '.git', 'objects', 'info', 'alternates'), `${path.resolve(ROOT, git(ROOT, ['rev-parse', '--git-path', 'objects']))}\n`);
-  const tree = git(ROOT, ['rev-parse', 'HEAD^{tree}']);
-  const main = git(dir, ['commit-tree', tree, '-m', 'main']);
-  const off = git(dir, ['commit-tree', tree, '-p', main, '-m', 'off main']);
-  git(dir, ['update-ref', 'refs/remotes/origin/main', main]);
-  return { dir, main, off };
-}
-
-function bindingFor(extra = {}) {
-  return { schema: 'toolkit.programme-binding.v2', repository: SLUG, governance: 'enabled', parents: [{ issue: 1, record_prefix: 'INT-A-' }],
-    store: { kind: 'github', repository: 'owner/TRANSPORT-a', branch: 'main', path: 'state/owner/a/' }, required_checks: ['validate'], task_prs: { auto_merge: 'after-gates' }, ...extra };
-}
-
-// A governed fixture repository with this computer's read of its merged binding, and the Toolkit
-// fixture checkout the proof reads.
-function context(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-copies-carry-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const repo = path.join(root, 'a');
-  fs.mkdirSync(repo);
-  git(repo, ['init', '-q', '-b', 'feature']);
-  git(repo, ['remote', 'add', 'origin', `https://github.com/${SLUG}.git`]);
-  fs.writeFileSync(path.join(repo, 'README.md'), 'a\n');
-  git(repo, ['add', '-A']);
-  git(repo, ['commit', '-q', '-m', 'start']);
-  const main = git(repo, ['rev-parse', 'HEAD']);
-  git(repo, ['update-ref', 'refs/remotes/origin/main', main]);
-  git(repo, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main']);
-  const registryOptions = { registryPath: path.join(root, 'home', '.ai-agent-toolkit', 'user-state', 'repository-governance.v1.json'), testOnly: true, host: 'claude', home: path.join(root, 'home') };
-  const ctx = { root, repo, main, registryOptions, toolkit: toolkitCheckout(root) };
-  ctx.merged = (value = bindingFor(), { ageMs = 0 } = {}) => {
-    const identity = governance.readIdentity(repo);
-    const text = JSON.stringify(value);
-    const file = bindingCache.cacheFileFor(governance.userStateDirectory(registryOptions), identity.repository_id);
-    fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, JSON.stringify({ schema: bindingCache.CACHE_SCHEMA, repository_id: identity.repository_id, remote: identity.remote.canonical, default_branch: 'main',
-      commit: ctx.main, fetched_at: new Date(Date.now() - ageMs).toISOString(), status: 'present', bytes_sha256: crypto.createHash('sha256').update(text, 'utf8').digest('hex'), text, problem: null }));
-  };
-  ctx.merged();
-  // A refresh branch made from `from` the way the refresh writes it: every copy a refresh renders at
-  // `commit`, committed with the refresh's own message; `change` edits the files first.
-  ctx.refreshHead = ({ from = ctx.main, commit = ctx.toolkit.main, change = null, text = message(commit) } = {}) => {
-    git(repo, ['checkout', '-q', '-B', refresh.BRANCH, from]);
-    workflows.apply(workflows.plan({ repo, root: ctx.toolkit.dir, commit: ctx.toolkit.main }));
-    if (change) change(repo);
-    git(repo, ['add', '-A']);
-    git(repo, ['commit', '-q', '-F', '-'], text);
-    const head = git(repo, ['rev-parse', 'HEAD']);
-    git(repo, ['checkout', '-q', 'feature']);
-    return head;
-  };
-  ctx.proof = () => new RefreshProof({ root: repo, toolkitRoot: ctx.toolkit.dir, workflows, governance: folder => governance.governanceState(folder, registryOptions) });
-  return ctx;
-}
 
 // GitHub as the land check reads it: one open refresh pull request at `head` in a repository `owner`
 // owns (a User, an Organization, or unreadable), its checks, the TOOLKIT_REF variable and, for an
@@ -388,10 +314,105 @@ test('the hook lets a proved refresh merge through within its own deadline on a 
   assert.deepEqual(out, {}, `allowed through both passes (${Date.now() - started} ms): ${JSON.stringify(out)}`);
   assert.equal(scopeProofs.size, 1, 'one scope for both passes');
   assert.equal([...scopeProofs.values()][0].proved_refresh.toolkit_commit, named);
-  // A proof with no time left stops at once, holds and says why; the merge then waits.
-  const late = scopeWithProof(ctx.repo, ctx.main, head, { registryOptions: ctx.registryOptions, deadline: globalThis.performance.now() - 1 });
+  // A proof with no time left and no stored proof stops at once, holds and names the step with no
+  // time limit, which stores its proof (red before: "run the same merge again", which raced again).
+  const late = scopeWithProof(ctx.repo, ctx.main, head, { registryOptions: ctx.registryOptions, deadline: globalThis.performance.now() - 1, receipts: null });
   assert.equal(late.eligible, false);
-  assert.match(late.proof, /the copy proof did not finish within this call's time; run the same merge again/);
+  assert.equal(late.proof_hold, true);
+  assert.match(late.proof, /the copy proof did not finish within this call's time; run node "[^"]*toolkit-cloud-workflows\.cjs" --repo ".+" --land-refresh \(it has no time limit and stores its proof on this computer\), then run the same merge again/);
+  // The hook's own proof stored its receipt, so the same head with no time left is proved from it.
+  const stored = scopeWithProof(ctx.repo, ctx.main, head, { registryOptions: ctx.registryOptions, deadline: globalThis.performance.now() - 1 });
+  assert.equal(stored.eligible, true, stored.proof);
+  assert.equal(stored.proved_refresh.toolkit_commit, named);
+});
+
+// The governed fixture with a refresh pull request at a head that names the Toolkit commit this
+// checkout shares with its origin/main, and an owner-started session, as the hold sees a controller's.
+function holdContext(t) {
+  const ctx = context(t);
+  const named = git(ROOT, ['merge-base', 'HEAD', 'refs/remotes/origin/main']);
+  ctx.toolkit = { dir: ROOT, main: named };
+  ctx.head = ctx.refreshHead({ commit: named });
+  ctx.session = 'owner-session';
+  gate.startSession({ session_id: ctx.session, source: 'startup', cwd: ctx.repo }, { registryOptions: ctx.registryOptions, environment: {}, host: 'claude' });
+  ctx.input = command => ({ cwd: ctx.repo, session_id: ctx.session, hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command } });
+  return ctx;
+}
+
+// What the land check reads with its own default proof (this checkout as the Toolkit, a receipt
+// stored on this computer's user-state folder).
+const landStored = (ctx, head) => new RefreshLanding({ root: ctx.repo, registryOptions: ctx.registryOptions, github: github(ctx, head), fetch: () => true }).decide();
+
+// #827 (SQAG, 2 Dec 2026): `--land-refresh` said a refresh was proved and named its merge, and the
+// merge hold, proving it again inside the hook's few seconds, refused the same head as "not a proved
+// Toolkit refresh (... did not finish ...)". Red before: nothing was stored between the two readers.
+test('a refresh --land-refresh proved passes the hold from its stored proof, though no time is left to render it', t => {
+  const ctx = holdContext(t);
+  const landed = landStored(ctx, ctx.head);
+  assert.equal(landed.route, 'land', landed.line);
+  const allow = { checkPullRequest: () => ({ status: 'allowed' }) };
+  // Too little of the call is left for any render: the proof's own share of it is already over.
+  const decide = (command, deadline) => hold.decide(ctx.input(command), { registryOptions: ctx.registryOptions, environment: {}, host: 'claude', closureGuard: allow, deadline });
+  assert.equal(decide(landed.merge, globalThis.performance.now() + 2000), null, 'the land line\'s merge passes from the receipt');
+  // A head the receipt does not name is proved again under the same short deadline, runs out and
+  // names the step that finishes it first; it is never let through.
+  const moved = ctx.refreshHead({ commit: ctx.toolkit.main, change: repo => fs.writeFileSync(path.join(repo, '.github', 'workflows', 'toolkit-extra-note.yml'), 'name: x\n') });
+  const refused = decide(`gh pr merge 7 --merge --match-head-commit ${moved}`, globalThis.performance.now() + 2000)?.deny || '';
+  assert.match(refused, /is a Toolkit refresh, but its copy proof is not done here: the copy proof did not finish within this call's time; run node "[^"]*toolkit-cloud-workflows\.cjs" --repo ".+" --land-refresh/);
+});
+
+// G2 M1 on the first round, the reviewer's probe kept: on a machine too slow to prove a refresh inside
+// the hook's call, a refresh that will never prove (here an edited copy) must still reach the user. The
+// held proof names --land-refresh first; that proof, with no time limit, fails and stores nothing, so
+// the next merge runs out again. Red on that round: the hold dropped the card and the typed line for a
+// held proof, so this looped with no card, where main offered the card at the first refusal.
+test('a held copy proof names --land-refresh first and keeps the merge card and typed line as the fallback', t => {
+  const ctx = holdContext(t);
+  const edited = ctx.refreshHead({ commit: ctx.toolkit.main, change: repo => fs.appendFileSync(path.join(repo, '.github', 'workflows', 'toolkit-programme-sweep.yml'), ' ') });
+  const allow = { checkPullRequest: () => ({ status: 'allowed' }) };
+  // 2 s left of the call: the proof's share (deadline - 2500 ms) is already over.
+  const decide = () => hold.decide(ctx.input(`gh pr merge 7 --merge --match-head-commit ${edited}`), { registryOptions: ctx.registryOptions, environment: {}, host: 'claude', closureGuard: allow, deadline: globalThis.performance.now() + 2000 })?.deny || '';
+  const check = refused => {
+    const step = refused.indexOf('--land-refresh');
+    const card = refused.indexOf('Toolkit\'s merge card is how the user approves this merge');
+    assert.ok(step > 0 && card > step, `the step comes first, then the card: ${refused}`);
+    assert.match(refused, /Only if that step says the refresh is not proved, or this merge is refused again: Toolkit's merge card is how the user approves this merge/);
+    assert.match(refused, new RegExp(`call AskUserQuestion once with exactly this input, adding no answers field, and retry this merge only after Toolkit says the tap was recorded: ${JSON.stringify(hold.mergeCard(SLUG, 7, edited)).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`));
+    assert.match(refused, /If the user would rather type: Ask the user to type/);
+  };
+  check(decide());
+  // The step with no time limit fails this head and stores nothing, so the retry is held the same way
+  // and still offers the card.
+  const landed = landStored(ctx, edited);
+  assert.equal(landed.route, 'owner', landed.line);
+  check(decide());
+  // Codex shows no card, but its refusal still ends with the typed line after the step.
+  const codex = hold.decide(ctx.input(`gh pr merge 7 --merge --match-head-commit ${edited}`), { registryOptions: ctx.registryOptions, environment: {}, host: 'codex', closureGuard: allow, deadline: globalThis.performance.now() + 2000 })?.deny || '';
+  assert.match(codex, /--land-refresh.*the user's approval lands it\. Ask the user to type/s, codex);
+});
+
+// #827: the hold's GitHub reads, at about 0.9 s each as the SQAG controller measured them, after a
+// stored proof, finish inside the hook's 7.5-second call.
+test('with a stored proof the hook lets a proved refresh through within its call while each GitHub read takes 0.9 s', t => {
+  const ctx = holdContext(t);
+  assert.equal(landStored(ctx, ctx.head).route, 'land');
+  const reads = [];
+  const transport = { request(method, endpoint, body, { timeoutMs } = {}) {
+    reads.push({ endpoint, timeoutMs });
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.min(900, timeoutMs));
+    if (timeoutMs < 900) throw Object.assign(new Error('spawnSync gh ETIMEDOUT'), { code: 'ETIMEDOUT' });
+    const pr = /^repos\/[^/]+\/[^/]+\/pulls\/(\d+)$/.exec(endpoint);
+    if (pr) return { status: 200, json: { number: Number(pr[1]), title: refresh.TITLE, body: 'Refresh', commits: 0, head: { sha: ctx.head } } };
+    if (/\/pulls\/\d+\/commits\?/.test(endpoint)) return { status: 200, json: [] };
+    return { status: 404 };
+  } };
+  const hook = require('../scripts/toolkit-governance-hook.cjs');
+  const started = globalThis.performance.now();
+  const out = hook.respond('PreToolUse', ctx.input(`gh pr merge 7 --merge --match-head-commit ${ctx.head}`), { registryOptions: ctx.registryOptions, environment: {}, transport });
+  const took = globalThis.performance.now() - started;
+  assert.deepEqual(out, {}, `allowed (${Math.round(took)} ms, ${reads.length} reads): ${JSON.stringify(out)}`);
+  assert.ok(took < 7500, `${Math.round(took)} ms`);
+  assert.ok(reads.length >= 3, 'the pull request, its commits and the pull request again were read');
 });
 
 test('the refresh body carries the UAT line the auto-merge check accepts and says who lands it', () => {
