@@ -14,6 +14,7 @@ const {
   assert, fs, path, repoRoot, tmpRoot, isolatedHomeEnv, writeFile, run, runTestGit, createGitBackedSetupRepo, escapeRegExp,
 } = require('./toolkit-setup-test-support.cjs');
 
+const { canonicalPath } = require('../scripts/toolkit-canonical-path.cjs');
 const VERSION = JSON.parse(fs.readFileSync(path.join(repoRoot, '.claude-plugin', 'plugin.json'), 'utf8')).version;
 
 const CURRENT_GLOBAL_RULES = Object.freeze({ status: 'current', files: [], covered: [], backup_dir: null, detail: '' });
@@ -29,7 +30,7 @@ test('setup names the Claude app copy and points to the steps only when it is be
   assert.equal(claudeAppCopyLine('9.8.0', 'unknown'), 'claude.ai copy 9.8.0, which only claude.ai updates');
 });
 
-function unit(t, { helpers = { app: 'claude-code', status: 'none', kept: [] }, projectCopies = [], depth = { state: 'toolkit-one-layer', value: '1' }, recorded = null, globalRules = CURRENT_GLOBAL_RULES } = {}) {
+function unit(t, { helpers = { app: 'claude-code', status: 'none', kept: [] }, projectCopies = [], depth = { state: 'claude-default' }, recorded = null, globalRules = CURRENT_GLOBAL_RULES } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-install-health-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const hubPath = path.join(root, 'hub');
@@ -88,7 +89,7 @@ test('a same-run install is restart-required, not passed and not action-required
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const check = new ToolkitInstallHealthCheck({ toolkitRoot: root, expectedVersion: VERSION, hubPath: path.join(root, 'hub'),
     helperPresets: NO_HELPER_FILES, globalRules: fakeGlobalRules(),
-    depthSetting: { inspect: () => ({ state: 'toolkit-one-layer', value: '1' }) } });
+    depthSetting: { inspect: () => ({ state: 'claude-default' }) } });
   const result = check.run({ plugin: plugin(root, { updated_this_run: true }), topology: 'root-only' });
   assert.equal(result.status, STATUS.RESTART);
   assert.match(result.actions[0], /Start a new Claude Code session, and close sessions opened before the update/);
@@ -125,18 +126,24 @@ test('retired helper files: removed passes, pending or failed is action-required
   assert.match(byId(failed, 'helpers').summary, /could not be removed: disk full/);
 });
 
-test('the depth setting must match the selected topology', (t) => {
+test('the depth check reports the old Toolkit value as an action, whatever the topology, and passes the other states', (t) => {
   const state = (depth, topology) => unit(t, { depth }).run({ topology });
-  assert.equal(state({ state: 'owner-value', value: '1' }, 'root-only').status, STATUS.PASSED);
-  const missing = state({ state: 'claude-default' }, 'root-only');
-  assert.equal(missing.status, STATUS.ACTION);
-  assert.match(missing.actions[0], /choose root-only to set it/);
-  const deeper = state({ state: 'owner-value', value: '2' }, 'root-only');
-  assert.equal(deeper.status, STATUS.ACTION);
-  assert.match(byId(deeper, 'depth').summary, /Toolkit does not change a value you set/);
-  assert.equal(state({ state: 'toolkit-one-layer', value: '1' }, 'broader-native').status, STATUS.ACTION);
-  assert.equal(state({ state: 'claude-default' }, 'broader-native').status, STATUS.PASSED);
-  assert.equal(state({ state: 'unreadable', detail: 'The Claude Code user settings file is not valid JSON.' }, 'root-only').status, STATUS.ACTION);
+  for (const topology of ['root-only', 'broader-native']) {
+    assert.equal(state({ state: 'claude-default' }, topology).status, STATUS.PASSED, topology);
+    assert.match(byId(state({ state: 'claude-default' }, topology), 'depth').summary, /not set by Toolkit; Claude Code's own subagent limit applies./);
+    for (const value of ['1', '2']) {
+      const owner = state({ state: 'owner-value', value }, topology);
+      assert.equal(owner.status, STATUS.PASSED, `${topology} owner ${value}`);
+      assert.equal(byId(owner, 'depth').summary, `your own CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=${value} is kept; Toolkit does not change it.`);
+    }
+    const old = state({ state: 'toolkit-one-layer', value: '1' }, topology);
+    assert.equal(old.status, STATUS.ACTION, topology);
+    assert.equal(byId(old, 'depth').summary, "Toolkit's old CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1 is still in your Claude Code user settings; Toolkit no longer sets it.");
+    assert.equal(old.actions[0], 'Run `setup toolkit` to remove it; a value you set yourself is kept.');
+    const unreadable = state({ state: 'unreadable', detail: 'The Claude Code user settings file is not valid JSON.' }, topology);
+    assert.equal(unreadable.status, STATUS.ACTION, topology);
+    assert.match(unreadable.actions[0], /Fix the Claude Code user settings file/);
+  }
   assert.equal(byId(state({ state: 'claude-default' }, null), 'depth'), undefined, 'no topology, no depth check');
 });
 
@@ -169,14 +176,33 @@ test('the setup install check reads the update record in the hub that --hub name
   assert.equal(fs.existsSync(path.join(root, '.ai-agent-toolkit', 'current', 'state.json')), false, 'the default hub is not read or written');
 });
 
-test('setup reports root-only with a deeper owner depth value as action required', () => {
+test('setup keeps an owner depth value and reports it as passed, never as action required', () => {
   const root = tmpRoot();
   const { origin, setupRepo } = createGitBackedSetupRepo(root);
-  writeFile(path.join(root, '.claude', 'settings.json'), `${JSON.stringify({ env: { CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: '2' } })}\n`);
+  writeFile(path.join(root, '.claude', 'settings.json'), `${JSON.stringify({ env: { CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: '2' } })}
+`);
   const result = claudeSetup(root, setupRepo, origin, ['--claude-topology', 'root-only']);
-  assert.equal(result.status, 24, result.stderr || result.stdout);
-  assert.match(result.stdout, /Claude Code depth setting: Your Claude Code user settings set CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=2/);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.match(result.stdout, /Claude Code depth setting: your own CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=2 is kept; Toolkit does not change it./);
   assert.equal(JSON.parse(fs.readFileSync(path.join(root, '.claude', 'settings.json'), 'utf8')).env.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH, '2', 'owner value kept');
+});
+
+test('setup removes the value Toolkit used to set, and reports it gone', () => {
+  const root = tmpRoot();
+  const { origin, setupRepo } = createGitBackedSetupRepo(root);
+  const settings = path.join(root, '.claude', 'settings.json');
+  writeFile(settings, `${JSON.stringify({ model: 'opus', env: { OTHER: 'x', CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: '1' } })}
+`);
+  const record = path.join(root, '.ai-agent-toolkit', 'agent-control', 'claude-subagent-depth.json');
+  writeFile(record, `${JSON.stringify({ schema: 'ai-agent-toolkit.claude-subagent-depth.v2', entries: { [canonicalPath(settings)]: { settings_path: settings, value: '1', created_env: false, created_file: false } } })}
+`);
+  const result = claudeSetup(root, setupRepo, origin, ['--claude-topology', 'root-only']);
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.match(result.stdout, /Claude Code depth setting: not set by Toolkit; Claude Code's own subagent limit applies./);
+  const after = JSON.parse(fs.readFileSync(settings, 'utf8'));
+  assert.deepEqual(after.env, { OTHER: 'x' }, 'only the Toolkit key is removed from env');
+  assert.equal(after.model, 'opus');
+  assert.equal(fs.existsSync(record), false, 'the ownership record is gone');
 });
 
 test('a clean Claude setup passes the install check and exits 0', () => {
@@ -186,7 +212,8 @@ test('a clean Claude setup passes the install check and exits 0', () => {
   // Codex refreshes its own file and limit at its own session start.
   const result = claudeSetup(root, setupRepo, origin, ['--enable-codex-doc-limit']);
   assert.equal(result.status, 0, result.stderr || result.stdout);
-  assert.match(result.stdout, /## Install check\nInstall check: passed\nClaude Code plugin: Claude Code runs Toolkit .+ from the managed checkout\.\nUpdate record: .+\nToolkit helpers: no Toolkit helper files; none are needed[^\n]*\nGlobal rules: Claude Code \(~\/\.claude\/CLAUDE\.md\): created\nClaude Code depth setting: CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1 is set/);
+  assert.match(result.stdout, /## Install check\nInstall check: passed\nClaude Code plugin: Claude Code runs Toolkit .+ from the managed checkout\.\nUpdate record: .+\nToolkit helpers: no Toolkit helper files; none are needed[^\n]*\nGlobal rules: Claude Code \(~\/\.claude\/CLAUDE\.md\): created\nClaude Code depth setting: not set by Toolkit; Claude Code's own subagent limit applies./);
+  assert.equal(fs.existsSync(path.join(root, '.claude', 'settings.json')) && /CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH/.test(fs.readFileSync(path.join(root, '.claude', 'settings.json'), 'utf8')), false, 'a clean run leaves no depth key in settings.json');
   assert.match(fs.readFileSync(path.join(root, '.claude', 'CLAUDE.md'), 'utf8'), /^<!-- AI-AGENT-TOOLKIT:repo\/contracts\/agent-rules\/global-rules\.md:BEGIN GLOBAL-RULES v2 /);
   assert.equal(fs.existsSync(path.join(root, '.codex', 'AGENTS.md')), false, 'Claude setup leaves the Codex rules file alone');
   assert.equal(fs.existsSync(path.join(root, '.codex', 'config.toml')), false, 'Claude setup leaves Codex config alone');
@@ -254,7 +281,7 @@ test('the Projects controller skill check compares the synced claude.ai copy wit
   const synced = path.join(root, 'synced');
   const check = () => new ToolkitInstallHealthCheck({ toolkitRoot: repoRoot, expectedVersion: VERSION, hubPath: path.join(root, 'hub'),
     helperPresets: NO_HELPER_FILES,
-    globalRules: fakeGlobalRules(), depthSetting: { inspect: () => ({ state: 'toolkit-one-layer', value: '1' }) }, syncedSkillsDir: synced })
+    globalRules: fakeGlobalRules(), depthSetting: { inspect: () => ({ state: 'claude-default' }) }, syncedSkillsDir: synced })
     .run({ refreshHelpers: false }).checks.find((entry) => entry.id === 'projects-skill');
   assert.equal(check(), undefined, 'no synced copy: nothing is shown');
   writeFile(path.join(synced, 'abc_def', 'web-controller-projects', 'SKILL.md'), '---\nname: web-controller-projects\n---\nVersion: 2026-01-01.1\n');
@@ -299,7 +326,7 @@ test('a Projects skill body too large for a skill card gets no card and no hand 
   writeFile(path.join(synced, 'abc_def', 'web-controller-projects', 'SKILL.md'), 'Version: 2026-01-01.1\n');
   const check = () => new ToolkitInstallHealthCheck({ toolkitRoot, expectedVersion: VERSION, hubPath: path.join(root, 'hub'),
     helperPresets: NO_HELPER_FILES,
-    globalRules: fakeGlobalRules(), depthSetting: { inspect: () => ({ state: 'toolkit-one-layer', value: '1' }) }, syncedSkillsDir: synced })
+    globalRules: fakeGlobalRules(), depthSetting: { inspect: () => ({ state: 'claude-default' }) }, syncedSkillsDir: synced })
     .run({ refreshHelpers: false }).checks.find((entry) => entry.id === 'projects-skill');
   const frontmatter = '---\nname: "web-controller-projects"\ndescription: "' + 'd'.repeat(500) + '"\n---\n';
   const head = 'Version: 2026-02-01.1\n';
@@ -333,7 +360,7 @@ test('the Claude app account copy check reports an older claude.ai copy with the
   const put = (rel, value) => { fs.mkdirSync(path.dirname(path.join(folder, rel)), { recursive: true }); fs.writeFileSync(path.join(folder, rel), JSON.stringify(value)); };
   const check = (folders) => new ToolkitInstallHealthCheck({ toolkitRoot: repoRoot, expectedVersion: '9.9.1', hubPath: path.join(root, 'hub'),
     helperPresets: NO_HELPER_FILES,
-    globalRules: fakeGlobalRules(), depthSetting: { inspect: () => ({ state: 'toolkit-one-layer', value: '1' }) }, accountPluginFolders: folders })
+    globalRules: fakeGlobalRules(), depthSetting: { inspect: () => ({ state: 'claude-default' }) }, accountPluginFolders: folders })
     .run({ refreshHelpers: false });
   const find = (result) => result.checks.find((entry) => entry.id === 'account-plugin');
 

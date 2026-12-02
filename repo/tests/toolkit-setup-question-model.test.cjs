@@ -681,7 +681,7 @@ test('Claude agents, the Claude plugin and Codex helpers read Keep current when 
   const claude = (change) => {
     const current = noSource();
     current.agentProfile = { supported: false, topology: 'root-only' };
-    current.claudeSubagentDepth = { state: 'toolkit-one-layer', value: '1' };
+    current.claudeSubagentDepth = { state: 'claude-default' };
     current.nativePlugin = { status: 'verification-deferred', manifest_version: '9.9.9' };
     current.claudePluginInstall = { installed: true, runningRoot: source, version: '9.9.9', recordCurrent: true, enabled: true };
     current.claudeSettings = [{ state: 'claude-default' }];
@@ -695,14 +695,17 @@ test('Claude agents, the Claude plugin and Codex helpers read Keep current when 
   assert.equal(folded['claude-toolkit-plugin'].current, 'Claude Code runs Toolkit 9.9.9 (turned on); this Toolkit copy is 9.9.9.');
   const table = core.renderSetupQuestionBank(Object.values(folded));
   // The Current column holds a short state.
-  assert.match(table, /\| 2\.1 \| How should Claude Code use agents\? \| Gates: cheaper helpers only; elsewhere one subagent layer \| A\. Keep current \| B\. Broader native behaviour \|/);
-  // The 2.1 Current cell names the Claude Code limit only when it is not the one the stored choice expects.
+  assert.match(table, /\| 2\.1 \| How should Claude Code use agents\? \| Gates: cheaper helpers only; elsewhere every launch cost-checked \| A\. Keep current \| B\. Broader native behaviour \|/);
+  // The 2.1 Current cell names a Claude Code depth value only when one is still set.
   for (const [topology, depth, expected] of [
-    ['root-only', { state: 'owner-value', value: '3' }, 'Gates: cheaper helpers only; elsewhere one subagent layer (your Claude Code limit: 3)'],
-    ['root-only', { state: 'claude-default' }, 'Gates: cheaper helpers only; elsewhere one subagent layer (Claude Code limit not set yet)'],
-    ['root-only', undefined, 'Gates: cheaper helpers only; elsewhere one subagent layer (Claude Code limit unknown)'],
-    ['broader-native', { state: 'claude-default' }, "Gates: cheaper helpers only; Toolkit repos: one subagent layer; elsewhere Claude Code's own rules"],
-    ['broader-native', { state: 'toolkit-one-layer', value: '1' }, "Gates: cheaper helpers only; Toolkit repos: one subagent layer; elsewhere Claude Code's own rules (Toolkit's Claude Code limit of 1 still set)"],
+    ['root-only', { state: 'owner-value', value: '3' }, 'Gates: cheaper helpers only; elsewhere every launch cost-checked (your Claude Code limit: 3)'],
+    ['root-only', { state: 'claude-default' }, 'Gates: cheaper helpers only; elsewhere every launch cost-checked'],
+    ['root-only', undefined, 'Gates: cheaper helpers only; elsewhere every launch cost-checked'],
+    ['root-only', { state: 'toolkit-one-layer', value: '1' }, "Gates: cheaper helpers only; elsewhere every launch cost-checked (Toolkit's old limit of 1 still set)"],
+    ['root-only', { state: 'unreadable', detail: 'x' }, 'Gates: cheaper helpers only; elsewhere every launch cost-checked (Claude Code settings unreadable)'],
+    ['broader-native', { state: 'claude-default' }, 'Gates: cheaper helpers only; elsewhere subagents follow Claude Code'],
+    ['broader-native', { state: 'toolkit-one-layer', value: '1' }, "Gates: cheaper helpers only; elsewhere subagents follow Claude Code (Toolkit's old limit of 1 still set)"],
+    ['broader-native', { state: 'owner-value', value: '2' }, 'Gates: cheaper helpers only; elsewhere subagents follow Claude Code (your Claude Code limit: 2)'],
   ]) {
     const rows = claude((c) => { c.agentProfile.topology = topology; c.claudeSubagentDepth = depth; });
     assert.equal(rows['claude-agent-topology'].current_short, expected, `${topology} ${depth?.state}`);
@@ -743,14 +746,15 @@ test('Claude agents, the Claude plugin and Codex helpers read Keep current when 
   assert.equal(duplicated.current_short, 'On, 9.9.9 (Claude Code holds more than one install record for it)');
   assert.match(duplicated.current, /Claude Code holds more than one install record for it, so Install or refresh rewrites it\./);
 
+  // Toolkit's old value still set means root-only is not yet in place, so keep stays a separate choice.
   const changing = claude((c) => {
-    c.claudeSubagentDepth = { state: 'claude-default' };
+    c.claudeSubagentDepth = { state: 'toolkit-one-layer', value: '1' };
     c.claudePluginInstall = { installed: false, runningRoot: '' };
   });
   assert.ok(changing['claude-agent-topology'].choices.some((choice) => choice.value === 'keep'));
   assert.ok(changing['claude-toolkit-plugin'].choices.some((choice) => choice.value === 'keep'));
   // A recommendation whose effect only repeats its label shows the label once, marked as the Toolkit default.
-  const label = 'One layer of subagents; gate runs start only helpers cheaper than the lead.';
+  const label = 'Every launch passes the cost check; gate runs start only helpers cheaper than the lead.';
   assert.match(core.renderSetupQuestionBank(Object.values(changing)), new RegExp(`\\| B\\. ${escapeRegExp(label)} \\(Toolkit default\\) \\|`));
 
   // Keep on the agents question resolves to root-only after the answers, which is the shown choice.
@@ -857,8 +861,11 @@ test('Claude Code settings show one row per setting, each recommending on its ow
     assert.equal(switchOn.recommended, 'keep', entry.state);
     assert.deepEqual(switchOn.choices.map((choice) => [choice.value, choice.label]), [['keep', 'Keep current'], ['disable', 'Turn off']], entry.state);
   }
+  // Unreadable Claude Code settings leave root-only unverified, so the agents question keeps every choice.
+  current.claudeSubagentDepth = { state: 'unreadable', detail: 'The Claude Code user settings file is not valid JSON.' };
+  const unread = core.setupQuestionSpecs(core.parseArgs(['--plan', '--host', 'claude-code']), current);
   for (const id of ['claude-agent-topology', 'claude-toolkit-plugin']) {
-    const row = rows.find((spec) => spec.id === id);
+    const row = unread.find((spec) => spec.id === id);
     assert.equal(row.folded_value, undefined, id);
     assert.ok(row.choices.some((choice) => choice.value === 'keep'), id);
   }

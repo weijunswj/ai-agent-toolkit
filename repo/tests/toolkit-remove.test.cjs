@@ -386,6 +386,7 @@ test('Codex settings: damaged markers left alone while the rules blocks go is th
 // ---- The other parts: app settings, helper agent files, skill copies and the Toolkit folder ----
 const parts = require('../scripts/toolkit-remove-parts.cjs');
 const { ClaudeSubagentDepthSetting } = require('../scripts/toolkit-claude-subagent-depth.cjs');
+const { canonicalPath } = require('../scripts/toolkit-canonical-path.cjs');
 const { OfficialN8nSkills } = require('../scripts/toolkit-n8n-official-skills.cjs');
 const { CLAUDE_MARKER, CODEX_MARKER } = require('../scripts/toolkit-helper-preset-retirement.cjs');
 const REPO_ROOT = path.resolve(__dirname, '..', '..');
@@ -397,8 +398,13 @@ function fullHome(t) {
   const control = path.join(home, '.ai-agent-toolkit', 'agent-control');
   const depth = new ClaudeSubagentDepthSetting({ environment, controlRoot: control });
   fs.mkdirSync(environment.CLAUDE_CONFIG_DIR, { recursive: true });
-  fs.writeFileSync(path.join(environment.CLAUDE_CONFIG_DIR, 'settings.json'), '{\n  "theme": "dark"\n}\n');
-  assert.equal(depth.apply('enable').changed, true);
+  // Toolkit no longer writes its subagent depth value, so the state an older setup run left is written directly:
+  // the value in the settings file and the record that Toolkit wrote it (it created the env object, not the file).
+  const settingsFile = path.join(environment.CLAUDE_CONFIG_DIR, 'settings.json');
+  fs.writeFileSync(settingsFile, '{\n  "theme": "dark",\n  "env": {\n    "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1"\n  }\n}\n');
+  fs.mkdirSync(control, { recursive: true });
+  fs.writeFileSync(path.join(control, 'claude-subagent-depth.json'), `${JSON.stringify({ schema: 'ai-agent-toolkit.claude-subagent-depth.v2', entries: { [canonicalPath(settingsFile)]: { settings_path: settingsFile, value: '1', created_env: true, created_file: false } } }, null, 2)}\n`);
+  assert.equal(depth.inspect().state, 'toolkit-one-layer');
   const { ClaudeUserSettings } = require('../scripts/toolkit-claude-user-settings.cjs');
   new ClaudeUserSettings({ environment, controlRoot: control }).apply({ attribution: 'enable' });
   const agents = { claude: path.join(environment.CLAUDE_CONFIG_DIR, 'agents'), codex: path.join(environment.CODEX_HOME, 'agents') };

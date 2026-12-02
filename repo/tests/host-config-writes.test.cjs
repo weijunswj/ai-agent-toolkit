@@ -12,6 +12,7 @@ const delegation = require('../scripts/codex-delegation-config.cjs');
 const { GlobalRules } = require('../scripts/toolkit-global-rules.cjs');
 const { ClaudeUserSettings } = require('../scripts/toolkit-claude-user-settings.cjs');
 const { ClaudeSubagentDepthSetting } = require('../scripts/toolkit-claude-subagent-depth.cjs');
+const { canonicalPath } = require('../scripts/toolkit-canonical-path.cjs');
 const { CodexFeeder } = require('../scripts/toolkit-env-feeders.cjs');
 
 function fixture(t, initial = Buffer.from('# exact bytes\r\nmodel = "example"\r\n')) {
@@ -155,31 +156,42 @@ test('document limit writer rolls back when Codex refuses the effective config',
 });
 
 test('both Claude settings writers roll back exact bytes on failed JSON read-back', t => {
-  for (const Owner of [ClaudeUserSettings, ClaudeSubagentDepthSetting]) {
+  // Toolkit no longer writes its depth value, so that owner's only write is turning Toolkit's old value off: the
+  // state an older setup run left is written directly (the value and the record that Toolkit wrote it).
+  const depthKey = 'CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH';
+  for (const [Owner, choice, text, seed] of [
+    [ClaudeUserSettings, 'enable', '{\r\n  "theme": "dark"\r\n}\r\n', null],
+    [ClaudeSubagentDepthSetting, 'disable', `{\r\n  "theme": "dark",\r\n  "env": {\r\n    "${depthKey}": "1"\r\n  }\r\n}\r\n`, { created_env: true, created_file: false }],
+  ]) {
     const f = fixture(t);
     const configDir = path.join(f.root, '.claude');
+    const controlRoot = path.join(f.root, 'control');
     fs.mkdirSync(configDir);
     const file = path.join(configDir, 'settings.json');
-    const original = Buffer.from('{\r\n  "theme": "dark"\r\n}\r\n');
+    const original = Buffer.from(text);
     fs.writeFileSync(file, original);
-    const owner = new Owner({ environment: { CLAUDE_CONFIG_DIR: configDir }, controlRoot: path.join(f.root, 'control'),
+    if (seed) {
+      fs.mkdirSync(controlRoot, { recursive: true });
+      fs.writeFileSync(path.join(controlRoot, 'claude-subagent-depth.json'), `${JSON.stringify({ schema: 'ai-agent-toolkit.claude-subagent-depth.v2', entries: { [canonicalPath(file)]: { settings_path: file, value: '1', ...seed } } })}
+`);
+    }
+    const owner = new Owner({ environment: { CLAUDE_CONFIG_DIR: configDir }, controlRoot,
       settingsWriteOptions: { afterReplace: file => fs.writeFileSync(file, '{invalid') },
     });
-    assert.throws(() => owner.apply('enable'), /JSON read-back check.*previous file was restored exactly.*Backup:/);
-    assert.deepEqual(fs.readFileSync(file), original);
+    assert.throws(() => owner.apply(choice), /JSON read-back check.*previous file was restored exactly.*Backup:/, Owner.name);
+    assert.deepEqual(fs.readFileSync(file), original, Owner.name);
   }
 });
 
-test('both Claude settings writers remove a newly-created file on JSON read-back failure', t => {
-  for (const Owner of [ClaudeUserSettings, ClaudeSubagentDepthSetting]) {
-    const f = fixture(t);
-    const configDir = path.join(f.root, '.claude');
-    const owner = new Owner({ environment: { CLAUDE_CONFIG_DIR: configDir }, controlRoot: path.join(f.root, 'control'),
-      settingsWriteOptions: { afterReplace: file => fs.writeFileSync(file, '{invalid') },
-    });
-    assert.throws(() => owner.apply('enable'), /setup-created file was removed/);
-    assert.equal(fs.existsSync(path.join(configDir, 'settings.json')), false);
-  }
+test('the Claude user settings writer removes a newly-created file on JSON read-back failure', t => {
+  // The depth owner creates no file any more (it only removes Toolkit's old value), so only this writer can.
+  const f = fixture(t);
+  const configDir = path.join(f.root, '.claude');
+  const owner = new ClaudeUserSettings({ environment: { CLAUDE_CONFIG_DIR: configDir }, controlRoot: path.join(f.root, 'control'),
+    settingsWriteOptions: { afterReplace: file => fs.writeFileSync(file, '{invalid') },
+  });
+  assert.throws(() => owner.apply('enable'), /setup-created file was removed/);
+  assert.equal(fs.existsSync(path.join(configDir, 'settings.json')), false);
 });
 
 test('broken V1 zero can be discovered through an isolated runtime probe without changing the active file', async t => {

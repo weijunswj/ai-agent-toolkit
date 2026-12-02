@@ -115,17 +115,28 @@ test('outside a gate run a main-session launch runs with no prompt only when che
   assert.deepEqual(hook.decision({ tool_name: 'Read', cwd: f.repo }, { root: f.controlRoot, environment: f.environment }), {});
 });
 
-const ONE_LAYER_REASON = "Toolkit: a subagent can't start another agent (one layer only). Do the work in this subagent, or hand it back to the main session.";
+const COULD_NOT_CHECK = /Toolkit could not tell this launch's route or this agent's own, so it cannot show the launch is cheaper/;
+const asked = output => output?.hookSpecificOutput?.permissionDecision === 'ask';
 
-test('outside a gate run a subagent cannot launch another agent, with a plain one-layer reason, in a governed repository too', t => {
+// Where Claude Code keeps a subagent's own transcript: beside the main one, under <session>/subagents/.
+function subagentTranscriptFile(f, agentId, { model = 'claude-haiku-5-5', effort = 'xhigh' } = {}) {
+  const file = path.join(f.dir, 'lead', 'subagents', `agent-${agentId}.jsonl`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify({ type: 'assistant', isSidechain: true, message: { model, content: [{ type: 'text', text: 'ok' }] }, effort })}\n`);
+  return file;
+}
+
+test('outside a gate run a subagent\'s launch takes the cost test against its own route, in a governed repository too; with no subagent transcript it asks', t => {
   const f = fixture(t);
   for (const cwd of [f.plain, f.dir, f.repo]) {
     for (const tool_name of ['Agent', 'Task']) {
       for (const caller of [{ agent_id: 'a1', agent_type: 'Explore' }, { agent_id: 'a2' }]) {
-        const output = f.decide({ cwd, tool_name, ...caller, tool_input: { subagent_type: 'general-purpose', prompt: 'y' } }, f.open);
-        assert.ok(denied(output), `${cwd} ${tool_name} ${JSON.stringify(caller)}`);
-        assert.equal(reason(output), ONE_LAYER_REASON);
-        assert.doesNotMatch(reason(output), /G0|G1|helper/);
+        // No subagent transcript exists: the route cannot be told, so Claude Code's permission prompt, never a refusal.
+        const output = f.decide({ cwd, tool_name, ...caller, tool_input: { subagent_type: 'general-purpose', model: 'haiku', prompt: 'y' } }, f.open);
+        assert.ok(asked(output), `${cwd} ${tool_name} ${JSON.stringify(caller)}`);
+        assert.equal(denied(output), false);
+        assert.match(reason(output), COULD_NOT_CHECK);
+        assert.doesNotMatch(reason(output), /one layer|G0|G1|helper/);
       }
     }
     // Non-agent tools inside a subagent are untouched.
@@ -133,16 +144,32 @@ test('outside a gate run a subagent cannot launch another agent, with a plain on
   }
 });
 
-test('broader native behaviour lifts the normal-folder refusal; a missing or unreadable profile keeps it; a gate run is unchanged', async t => {
+test('outside a gate run a subagent whose own transcript serves Haiku may launch a cheaper agent, and is asked about any other', t => {
+  const f = fixture(t);
+  subagentTranscriptFile(f, 'a3');
+  for (const cwd of [f.plain, f.dir, f.repo]) {
+    for (const tool_name of ['Agent', 'Task']) {
+      const launch = tool_input => f.decide({ cwd, tool_name, agent_id: 'a3', agent_type: 'Explore', tool_input }, f.open);
+      assert.deepEqual(launch({ subagent_type: 'general-purpose', model: 'haiku', effort: 'low', prompt: 'y' }), {}, `${cwd} ${tool_name} cheaper`);
+      // The main session's Opus route in the lead transcript is not the subagent's: a Sonnet launch is not cheaper than Haiku.
+      const dearer = launch({ subagent_type: 'general-purpose', model: 'sonnet', prompt: 'y' });
+      assert.ok(asked(dearer), `${cwd} ${tool_name} sonnet`);
+      assert.match(reason(dearer), /not cheaper than this agent's haiku-5\.5\/xhigh/);
+      assert.match(reason(launch({ subagent_type: 'general-purpose' })), /not cheaper than this agent's haiku-5\.5\/xhigh/, `${cwd} ${tool_name} no model inherits`);
+    }
+  }
+});
+
+test('broader native behaviour leaves a subagent\'s launch to Claude Code outside governed repositories; a missing or unreadable profile keeps the cost test; a gate run is unchanged', async t => {
   const f = fixture(t);
   const nested = cwd => f.decide({ cwd, agent_id: 'a1', agent_type: 'Explore', tool_input: { subagent_type: 'general-purpose' } }, f.open);
-  // Missing profile: unconfigured reads as root-only, so the one-layer refusal stays.
-  assert.equal(reason(nested(f.plain)), ONE_LAYER_REASON);
+  // Missing profile: unconfigured reads as root-only, so the subagent's launch takes the cost test (no transcript: it asks).
+  assert.match(reason(nested(f.plain)), COULD_NOT_CHECK);
   // Unreadable profile: same fail-safe.
   const profileFile = control.profilePath('claude-code', { root: f.controlRoot });
   fs.mkdirSync(path.dirname(profileFile), { recursive: true });
   fs.writeFileSync(profileFile, '{ not json');
-  assert.equal(reason(nested(f.plain)), ONE_LAYER_REASON);
+  assert.match(reason(nested(f.plain)), COULD_NOT_CHECK);
   // Broader native: Claude's own defaults outside Toolkit repos, so no decision.
   control.configureProfile('claude-code', { topology: control.TOPOLOGIES.BROADER_NATIVE, capacity_mode: control.CAPACITY_MODES.ROOT_ONLY }, { root: f.controlRoot });
   assert.equal(control.readProfile('claude-code', { root: f.controlRoot }).topology, control.TOPOLOGIES.BROADER_NATIVE);
@@ -150,8 +177,8 @@ test('broader native behaviour lifts the normal-folder refusal; a missing or unr
     assert.deepEqual(nested(cwd), {}, cwd);
     assert.deepEqual(f.decide({ cwd, tool_name: 'Task', agent_id: 'a2', tool_input: {} }, f.open), {}, `${cwd} Task`);
   }
-  assert.equal(reason(nested(f.repo)), ONE_LAYER_REASON, 'a governed repository keeps one layer');
-  assert.equal(reason(f.decide({ tool_name: 'Task', agent_id: 'a2', tool_input: {} }, f.open)), ONE_LAYER_REASON, 'Task keeps one layer too');
+  assert.match(reason(nested(f.repo)), COULD_NOT_CHECK, 'a governed repository keeps the cost test');
+  assert.match(reason(f.decide({ tool_name: 'Task', agent_id: 'a2', tool_input: {} }, f.open)), COULD_NOT_CHECK, 'Task keeps the cost test too');
   assert.deepEqual(f.decide({ tool_input: { subagent_type: 'general-purpose', model: 'haiku' } }, f.open), {}, 'the main session may launch a cheaper agent');
   assert.match(reason(f.decide({ tool_input: { subagent_type: 'general-purpose' } }, f.open)), NOT_CHEAPER, 'and is asked about one on its own route');
   // A gate run under broader native without a launcher binding gets the gate-run helper policy: a

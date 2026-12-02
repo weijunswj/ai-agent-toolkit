@@ -125,13 +125,19 @@ const TRANSCRIPTS = Object.freeze({
   'gate-brief-haiku-lead': [{ type: 'user', message: { role: 'user', content: 'Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\n\nBuild it.' } },
     { type: 'assistant', message: { model: 'claude-haiku-5-5', content: [{ type: 'text', text: 'ok' }] }, effort: 'xhigh' }],
 });
+const COULD_NOT_CHECK = /could not tell this launch's route or this agent's own/;
+// A subagent's own transcript, which a case names in `subagentTranscript`: a sidechain that served Haiku xhigh.
+const SUBAGENT_TRANSCRIPTS = Object.freeze({
+  'haiku-xhigh': [{ type: 'assistant', isSidechain: true, message: { model: 'claude-haiku-5-5', content: [{ type: 'text', text: 'ok' }] }, effort: 'xhigh' }],
+});
 const READ = Object.freeze({ environment: NO_GATE, transcript: 'skill-opus' });
+const SUBAGENT = Object.freeze({ environment: NO_GATE, transcript: 'skill-opus', subagentTranscript: 'haiku-xhigh' });
 const BRIEF = Object.freeze({ transcript: 'gate-brief' });
 const configureTopology = topology => c => require(path.join(SCRIPTS, 'toolkit-agent-control.cjs'))
   .configureProfile('claude-code', { topology, capacity_mode: 'root-only' }, { root: c.controlRoot });
 
 // One entry per hook case: [row, case, event, expected, reason pattern, options]. Options: `environment`,
-// `setup(context)`, `cwd(context)`, `transcript` (a TRANSCRIPTS name), `brokenHook` (the decision module
+// `setup(context)`, `cwd(context)`, `transcript` (a TRANSCRIPTS name), `subagentTranscript` (a SUBAGENT_TRANSCRIPTS name, written where Claude Code keeps the calling subagent's own transcript), `brokenHook` (the decision module
 // fails to load), `gate` (the governance hook's PreToolUse event runs instead of the agent hook).
 const HOOK_CASES = [
   ['A1', 'G0 lead launches a cheaper built-in agent', launch('Explore', HAIKU), 'pass', null, BRIEF],
@@ -144,6 +150,9 @@ const HOOK_CASES = [
   ['A6', 'call omits model and effort; a user definition under a retired preset name supplies a cheaper model', launch(G1), 'pass', null, { ...BRIEF, setup: userAgent(G1, 'claude-haiku-5-5') }],
   ['A7', 'call carries a cheaper model and effort', launch(G1, { model: 'haiku', effort: 'low' }), 'pass', null, BRIEF],
   ['A8', 'decision module throws in governed work', launch('general-purpose', HAIKU), 'deny', /could not check this helper launch safely; do the work in this session\. If this repeats, run `setup toolkit` to repair the Toolkit plugin\./, { brokenHook: true }],
+  ['A8', 'decision module throws outside a gate run: the main session launch is asked about', launch('general-purpose', HAIKU), 'ask', COULD_NOT_CHECK, { ...READ, brokenHook: true }],
+  ['A8', 'decision module throws outside a gate run: a subagent Agent call is asked about too, not refused', { agent_id: 'sub-1', ...launch('general-purpose', HAIKU) }, 'ask', COULD_NOT_CHECK, { ...READ, brokenHook: true }],
+  ['A8', 'decision module throws outside a gate run: a subagent Task call is asked about too', { agent_id: 'sub-1', tool_name: 'Task', ...launch('general-purpose', HAIKU) }, 'ask', COULD_NOT_CHECK, { ...READ, brokenHook: true }],
   ['A13', 'resume an earlier helper', launch(G1, { resume: 'agent-1' }), 'deny', /cannot resume or fork/],
   ['A13', 'fork the conversation', launch('Explore', { fork_context: true }), 'deny', /cannot resume or fork/],
   ['A14', 'Task alias with a cheaper agent', { tool_name: 'Task', ...launch('Explore', HAIKU) }, 'pass', null, BRIEF],
@@ -166,14 +175,17 @@ const HOOK_CASES = [
   ['A18', 'ungoverned folder, lead has not read the skill', launch('general-purpose', HAIKU), 'deny', SKILL_FIRST, { environment: NO_GATE, transcript: 'opus-no-skill', cwd: c => c.plain }],
   ['A18', 'ungoverned folder, a retired preset name no longer skips the skill read', launch(G0), 'deny', SKILL_FIRST,
     { environment: NO_GATE, transcript: 'opus-no-skill', cwd: c => c.plain, setup: userAgent(G0, 'claude-haiku-5-5') }],
-  ['A18', 'ungoverned folder, a subagent launches another agent', { agent_id: 'sub-1', ...launch('general-purpose') }, 'deny', /one layer only/, { cwd: c => c.plain, environment: NO_GATE }],
-  ['A18', 'ungoverned folder, broader native behaviour chosen', { agent_id: 'sub-1', ...launch('general-purpose') }, 'pass', null,
+  ['A18', 'ungoverned folder, a subagent with no transcript of its own launches another agent: its route cannot be told, so the person is asked', { agent_id: 'sub-1', ...launch('general-purpose', HAIKU) }, 'ask', COULD_NOT_CHECK, { ...READ, cwd: c => c.plain }],
+  ['A18', 'ungoverned folder, a subagent whose own transcript serves Haiku xhigh launches a cheaper Haiku at low effort', { agent_id: 'sub-1', ...launch('general-purpose', { model: 'haiku', effort: 'low' }) }, 'pass', null, { ...SUBAGENT, cwd: c => c.plain }],
+  ['A18', 'ungoverned folder, a subagent on Haiku launches Sonnet: not cheaper than its own route, though the lead is on Opus, so the person is asked', { agent_id: 'sub-1', ...launch('general-purpose', { model: 'sonnet' }) }, 'ask', /not cheaper than this agent's haiku-5\.5\/xhigh/, { ...SUBAGENT, cwd: c => c.plain }],
+  ['A18', 'ungoverned folder, broader native behaviour chosen: a subagent\'s launch is left to Claude Code', { agent_id: 'sub-1', ...launch('general-purpose') }, 'pass', null,
     { cwd: c => c.plain, setup: configureTopology('broader-native'), environment: NO_GATE }],
   ['A18', 'ENABLED repository outside a gate run, lead launches a cheaper built-in agent', launch('Explore', HAIKU), 'pass', null, READ],
   ['A18', 'ENABLED repository outside a gate run, lead launches a built-in agent with no model', launch('Explore'), 'ask', NOT_CHEAPER, READ],
-  ['A18', 'ENABLED repository outside a gate run, a subagent launches another agent', { agent_id: 'sub-1', ...launch('Explore') }, 'deny', /one layer only/, { environment: NO_GATE }],
-  ['A18', 'ENABLED repository outside a gate run, broader native chosen, a subagent launches another agent', { agent_id: 'sub-1', ...launch('Explore') }, 'deny', /one layer only/,
-    { environment: NO_GATE, setup: configureTopology('broader-native') }],
+  ['A18', 'ENABLED repository outside a gate run, a subagent with no transcript of its own launches another agent: the person is asked', { agent_id: 'sub-1', ...launch('Explore', HAIKU) }, 'ask', COULD_NOT_CHECK, READ],
+  ['A18', 'ENABLED repository outside a gate run, a subagent whose own transcript serves Haiku xhigh launches a cheaper Haiku at low effort', { agent_id: 'sub-1', ...launch('Explore', { model: 'haiku', effort: 'low' }) }, 'pass', null, SUBAGENT],
+  ['A18', 'ENABLED repository outside a gate run, broader native chosen, a subagent with no transcript of its own is still asked', { agent_id: 'sub-1', ...launch('Explore') }, 'ask', COULD_NOT_CHECK,
+    { ...READ, setup: configureTopology('broader-native') }],
   ['A22', 'ENABLED repository is governed: a built-in agent is refused', launch('general-purpose'), 'deny', GATE_REFUSED],
   ['A22', 'DISABLED repository is ungoverned: the lead launches a cheaper agent after the skill', launch('general-purpose', HAIKU), 'pass', null, { ...READ, cwd: c => c.declined }],
   ['A22', 'UNDECIDED repository counts as off: the governance gate lets the launch through', launch('Explore', HAIKU), 'pass', null,
@@ -228,6 +240,12 @@ function runHookCase(context, [row, name, event, expected, pattern, options = {}
       const file = path.join(context.base, `lead-${process.hrtime.bigint()}.jsonl`);
       fs.writeFileSync(file, `${TRANSCRIPTS[options.transcript].map(entry => JSON.stringify(entry)).join('\n')}\n`);
       input = { ...input, transcript_path: file };
+      // A subagent's own transcript sits beside the lead's, under <session>/subagents/.
+      if (options.subagentTranscript) {
+        const own = path.join(path.dirname(file), path.basename(file, '.jsonl'), 'subagents', `agent-${event.agent_id}.jsonl`);
+        fs.mkdirSync(path.dirname(own), { recursive: true });
+        fs.writeFileSync(own, `${SUBAGENT_TRANSCRIPTS[options.subagentTranscript].map(entry => JSON.stringify(entry)).join('\n')}\n`);
+      }
     }
     const observed = runHook(context, input, { environment: options.environment,
       hook: options.gate ? path.join(path.dirname(hook), path.basename(GOVERNANCE_HOOK)) : hook, args: options.gate ? ['--event', 'PreToolUse'] : [],

@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const control = require('../scripts/toolkit-agent-control.cjs');
+const { canonicalPath } = require('../scripts/toolkit-canonical-path.cjs');
 const {
   assert, fs, path, tmpRoot, isolatedHomeEnv, writeFile, run,
   createGitBackedSetupRepo, codexConfig, displayedBankReference,
@@ -41,8 +42,8 @@ test('recommended Claude execution writes a root-only profile and launches no Cl
     '--yes-recommended', '--claude-cli', fake.command, '--claude-plugin-behavior', 'instructions', '--claude-settings', 'keep',
   ], { env: isolatedHomeEnv(root), timeout: 300000 });
   assert.equal(result.status, 0, result.stderr || result.stdout);
-  // The default's effect would only repeat its label, so the cell shows the label once, marked as the Toolkit default.
-  assert.match(result.stdout, /\| 2\.1 \| How should Claude Code use agents\? \|[^\n]*\| B\. One layer of subagents; gate runs start only helpers cheaper than the lead\. \(Toolkit default\) \|/);
+  // Root-only is already in place and no Toolkit depth value is left, so the cell reads Keep current.
+  assert.match(result.stdout, /\| 2\.1 \| How should Claude Code use agents\? \| Gates: cheaper helpers only; elsewhere every launch cost-checked \| A\. Keep current \| B\. Broader native behaviour \|/);
   assert.doesNotMatch(result.stdout, /Direct Toolkit-managed|toolkit-direct|agent capacity choice|Manual maximum|Capacity mode/i);
   assert.match(result.stdout, /Helper-agent capacity questions shown: no/);
   assert.match(result.stdout, /Selected topology: root-only/);
@@ -51,15 +52,15 @@ test('recommended Claude execution writes a root-only profile and launches no Cl
   assert.equal(profile.topology, control.TOPOLOGIES.ROOT_ONLY);
   assert.equal(profile.capacity_mode, control.CAPACITY_MODES.ROOT_ONLY);
   assert.equal(fs.existsSync(codexConfig(root)), false);
-  // The recommended root-only answer also writes only the Toolkit-owned depth key into the temporary Claude settings.
-  assert.match(result.stdout, /One-layer subagent setting this run: changed; Your Claude Code user settings set CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1 \(set by Toolkit\)\. In Claude Code 2\.1\.217 or later this allows one layer/);
-  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(root, '.claude', 'settings.json'), 'utf8')),
-    { env: { CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: '1' } });
+  // The recommended root-only answer no longer sets Toolkit's depth key: nothing is written to the temporary Claude settings.
+  assert.match(result.stdout, /Toolkit's old subagent depth setting this run: unchanged; CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH is not set in your Claude Code user settings, so Claude Code's own subagent limit applies\./);
+  assert.equal(fs.existsSync(path.join(root, '.claude', 'settings.json')), false, 'no depth key and no settings file');
   // Root-only with hook activation verified this run: both protections are named.
-  assert.match(result.stdout, /Normal folders: one layer; the main session may start subagents; subagents never start another \(the Claude Code user setting CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1, read by Claude Code 2\.1\.217 or later, and the installed Toolkit hook, verified this run\)\./);
+  assert.match(result.stdout, /Normal folders: every launch, a subagent's included, passes the cost check at the installed Toolkit hook \(verified this run\)\. CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH is not set in your Claude Code user settings, so Claude Code's own subagent limit applies\./);
+  assert.doesNotMatch(result.stdout, /one layer|One-layer/);
 });
 
-test('broader-native execution reports Claude Code\'s own limit, not a one-layer cap', () => {
+test('broader-native execution reports Claude Code\'s own limit and retires the value Toolkit used to set', () => {
   const root = tmpRoot();
   const { origin, setupRepo } = createGitBackedSetupRepo(root);
   const fake = recordingClaude(root);
@@ -69,13 +70,19 @@ test('broader-native execution reports Claude Code\'s own limit, not a one-layer
     '--yes-recommended', '--claude-cli', fake.command, '--claude-plugin-behavior', 'instructions', '--claude-settings', 'keep'];
   const settings = path.join(root, '.claude', 'settings.json');
   assert.equal(run([...base, '--claude-topology', 'root-only'], { env, timeout: 300000 }).status, 0);
-  assert.equal(fs.existsSync(settings), true);
+  assert.equal(fs.existsSync(settings), false, 'root-only no longer writes the depth key');
   clearLogs(setupRepo);
+  // The state an older Toolkit run left: its depth value and the record that it wrote it.
+  fs.mkdirSync(path.dirname(settings), { recursive: true });
+  fs.writeFileSync(settings, `${JSON.stringify({ env: { CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: '1' } }, null, 2)}\n`);
+  fs.writeFileSync(path.join(profileRootOf(root), 'claude-subagent-depth.json'), `${JSON.stringify({ schema: 'ai-agent-toolkit.claude-subagent-depth.v2', entries: { [canonicalPath(settings)]: { settings_path: settings, value: '1', created_env: true, created_file: true } } }, null, 2)}\n`);
   const broader = run([...base, '--claude-topology', 'broader-native'], { env, timeout: 300000 });
   assert.equal(broader.status, 0, broader.stderr || broader.stdout);
   assert.match(broader.stdout, /Selected topology: broader-native/);
-  assert.doesNotMatch(broader.stdout, /Normal folders: one layer/);
-  assert.match(broader.stdout, /Normal folders: Claude Code's own limit; Toolkit does not refuse nested launches\. CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH is not set in your Claude Code user settings, so Claude Code's own default applies\./);
+  assert.doesNotMatch(broader.stdout, /one layer|One-layer/);
+  assert.match(broader.stdout, /Toolkit's old subagent depth setting this run: changed; CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH is not set in your Claude Code user settings, so Claude Code's own subagent limit applies\./);
+  assert.match(broader.stdout, /Normal folders: outside Toolkit repos, Claude Code's own rules for a subagent's launches\. CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH is not set in your Claude Code user settings, so Claude Code's own subagent limit applies\./);
+  assert.equal(fs.existsSync(path.join(profileRootOf(root), 'claude-subagent-depth.json')), false, 'the ownership record is gone');
   assert.equal(fs.existsSync(settings), false, 'Toolkit-created settings file is removed');
 });
 
@@ -237,10 +244,10 @@ test('keep current resolves a stored direct profile to root-only without probing
     '--execute', '--host', 'claude-code', '--repo-root', setupRepo, '--repo-remote', origin,
     '--yes-recommended', '--claude-cli', fake.command, '--claude-topology', 'keep', '--claude-plugin-behavior', 'instructions',
   ], { env: isolatedHomeEnv(root), timeout: 300000 });
-  // Keep leaves the depth setting alone, so the root-only fallback has no native one-layer setting: the install check says so.
-  assert.equal(kept.status, 24, kept.stderr || kept.stdout);
-  assert.match(kept.stdout, /Install check: action required\n/);
-  assert.match(kept.stdout, /Claude Code depth setting: Root-only is selected, but CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH is not set in your Claude Code user settings\./);
+  // Root-only needs no depth setting any more, so the install check passes with the key absent.
+  assert.equal(kept.status, 0, kept.stderr || kept.stdout);
+  assert.match(kept.stdout, /Install check: passed\n/);
+  assert.match(kept.stdout, /Claude Code depth setting: not set by Toolkit; Claude Code's own subagent limit applies\./);
   assert.match(kept.stdout, /\| 2\.1 \|[^\n]*\| A\. Keep current \(set by your setup flag\) \| - \|/);
   assert.match(kept.stdout, /Selected topology: root-only/);
   assert.equal(sessions(fake).some((entry) => entry.args.includes('--print')), false);
@@ -268,8 +275,8 @@ test('a kept root-only profile becomes the safe root-only policy once current en
   assert.match(downgraded.stdout, /safe-root-only/i);
   // The safe fallback reads as expected, never as a failure or as verified.
   assert.match(downgraded.stdout, /Profile outcome this run: safe-root-only: root-only, Toolkit's safe default\. Setup could not verify the installed Toolkit hook this run \(it was just installed, a setting turns hooks off, or its agent hook did not answer a test launch\), so the Toolkit hook keeps root-only\. This is safe; to verify it, run `setup toolkit` again in a new Claude Code session\./);
-  // Hook activation unverified this run: the native setting is named, the hook only conditionally.
-  assert.match(downgraded.stdout, /Normal folders: one layer; the main session may start subagents; subagents never start another \(the Claude Code user setting CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1, read by Claude Code 2\.1\.217 or later\)\. The Toolkit hook also refuses nested launches once the plugin is installed and active\./);
+  // Hook activation unverified this run: the hook is named only conditionally.
+  assert.match(downgraded.stdout, /Normal folders: CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH is not set in your Claude Code user settings, so Claude Code's own subagent limit applies\. The Toolkit hook checks every launch, a subagent's included, once the plugin is installed and active\./);
   assert.doesNotMatch(downgraded.stdout, /verified this run/);
   const read = control.readProfile('claude-code', { root: profileRootOf(root) });
   assert.equal(read.supported, false);
