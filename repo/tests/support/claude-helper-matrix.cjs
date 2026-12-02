@@ -143,7 +143,7 @@ const HOOK_CASES = [
     { ...BRIEF, environment: { CLAUDE_CODE_EFFORT_LEVEL: 'max' } }],
   ['A6', 'call omits model and effort; a user definition under a retired preset name supplies a cheaper model', launch(G1), 'pass', null, { ...BRIEF, setup: userAgent(G1, 'claude-haiku-5-5') }],
   ['A7', 'call carries a cheaper model and effort', launch(G1, { model: 'haiku', effort: 'low' }), 'pass', null, BRIEF],
-  ['A8', 'decision module throws in governed work', launch('general-purpose', HAIKU), 'deny', /could not check this helper launch safely/, { brokenHook: true }],
+  ['A8', 'decision module throws in governed work', launch('general-purpose', HAIKU), 'deny', /could not check this helper launch safely; do the work in this session\. If this repeats, run `setup toolkit` to repair the Toolkit plugin\./, { brokenHook: true }],
   ['A13', 'resume an earlier helper', launch(G1, { resume: 'agent-1' }), 'deny', /cannot resume or fork/],
   ['A13', 'fork the conversation', launch('Explore', { fork_context: true }), 'deny', /cannot resume or fork/],
   ['A14', 'Task alias with a cheaper agent', { tool_name: 'Task', ...launch('Explore', HAIKU) }, 'pass', null, BRIEF],

@@ -455,4 +455,3 @@ test('session start reports a newer recorded repo version as action required', (
   assert.match(report, /Update record: The update record holds a newer version \(repo 99\.0\.0\)/);
   assert.match(report, /--sync-source repo --force-downgrade/);
 });
-

@@ -131,7 +131,7 @@ const COULD_NOT_CHECK_ASK = Object.freeze({ hookSpecificOutput: Object.freeze({ 
   permissionDecisionReason: "Toolkit could not tell this launch's route or this agent's own, so it cannot show the launch is cheaper. Allow only if you expect it to be." }) });
 
 const CHECK_FAILED_DENIAL = Object.freeze({ hookSpecificOutput: Object.freeze({ hookEventName: 'PreToolUse', permissionDecision: 'deny',
-  permissionDecisionReason: 'Toolkit could not check this helper launch safely; do the work in this session.' }) });
+  permissionDecisionReason: 'Toolkit could not check this helper launch safely; do the work in this session. If this repeats, run `setup toolkit` to repair the Toolkit plugin.' }) });
 
 // After a decision failure, refuse only what a working hook could refuse: an Agent/Task call, or
 // one whose tool name is unreadable, in a gate run (launcher-marked or brief-declared) or where a

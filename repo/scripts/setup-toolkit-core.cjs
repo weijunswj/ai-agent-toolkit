@@ -638,7 +638,7 @@ function printHelp() {
     '  --codex-plugin-behavior keep|instructions|install',
     '                               Codex only; leave the Codex Toolkit plugin as it is, show the refresh commands, or verify and refresh it',
     '  --claude-topology root-only|broader-native|keep',
-    '                               Claude-only topology; root-only admits only the Toolkit planning (G0) and build (G1) helpers in Toolkit repos and sets the one-layer CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1 elsewhere',
+    '                               Claude-only topology; root-only keeps Toolkit repos to one subagent layer (gate runs start only cheaper helpers) and sets the one-layer CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1 elsewhere',
     '  --claude-plugin-behavior keep|instructions|install',
     '                               Claude Code only; verify/report, show native refresh instructions, or install/enable via claude plugin marketplace add + install --scope user',
     '  --explain <ref>              print the full text of one setup question, for example --explain 1.2',
@@ -1619,7 +1619,7 @@ function shortCodexHelpers(delegation) {
   return 'Not verified';
 }
 
-// Gate runs admit only the Toolkit's own helpers whatever the choice, and Toolkit repos keep one
+// Gate runs admit only helpers cheaper than the lead whatever the choice, and Toolkit repos keep one
 // subagent layer outside them; the choice sets the rule only in other folders. The note names the
 // Claude Code limit only when it is not the one the choice expects.
 function shortClaudeTopology(profile, depth) {
@@ -1629,7 +1629,7 @@ function shortClaudeTopology(profile, depth) {
   if (depth?.state === SUBAGENT_DEPTH_STATES.TOOLKIT) note = broader ? ' (Toolkit\'s Claude Code limit of 1 still set)' : '';
   else if (depth?.state === SUBAGENT_DEPTH_STATES.OWNER) note = ` (your Claude Code limit: ${depth.value})`;
   else if (depth?.state === SUBAGENT_DEPTH_STATES.DEFAULT) note = broader ? '' : ' (Claude Code limit not set yet)';
-  return `Gates: Toolkit helpers only; ${outsideGates}${note}`;
+  return `Gates: cheaper helpers only; ${outsideGates}${note}`;
 }
 
 function shortClaudePlugin(current) {
@@ -2083,16 +2083,16 @@ function setupQuestionSpecs(args, current) {
       section: 'Computer performance',
       title: 'How should Claude Code use agents?',
       prompt: 'Claude Code agent topology choice',
-      whatThisControls: 'How Claude Code may use agents. In Toolkit-governed repositories the installed Toolkit hook admits only the main session and the Toolkit planning (G0) and build (G1) leaf helpers. Elsewhere the limit is one layer: the main session may start subagents; subagents never start another. For this Toolkit sets `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` in your Claude Code user settings (read by Claude Code 2.1.217 or later; project, local or managed settings can override it in a folder) and records that it owns that value. Broader native behaviour permits native agent behavior outside Toolkit control. Governed workers use only the Toolkit worker launcher pinned in the stack registry.',
+      whatThisControls: 'How Claude Code may use agents. In Toolkit-governed repositories the installed Toolkit hook allows one layer: the main session may start subagents, and in a gate run only ones cheaper than it. Elsewhere the limit is one layer: the main session may start subagents; subagents never start another. For this Toolkit sets `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` in your Claude Code user settings (read by Claude Code 2.1.217 or later; project, local or managed settings can override it in a folder) and records that it owns that value. Broader native behaviour permits native agent behavior outside Toolkit control. Governed workers use only the Toolkit worker launcher pinned in the stack registry.',
       choices: [
-        wizardChoice('root-only', 'Toolkit repos: main session + Toolkit planning and build helpers only. Elsewhere: one layer of subagents.', 'In Toolkit-governed repositories admit only the Toolkit planning (G0) and build (G1) leaf helpers. Also set the Toolkit-owned `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` in the Claude Code user settings, which holds Claude Code 2.1.217 or later to one layer of subagents unless project, local or managed Claude settings override it in a folder; a value you set yourself is kept as it is.'),
+        wizardChoice('root-only', 'One layer of subagents; gate runs start only helpers cheaper than the lead.', 'In Toolkit-governed repositories a subagent never starts another, and a gate run starts only helpers cheaper than its lead. Also set the Toolkit-owned `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` in the Claude Code user settings, which holds Claude Code 2.1.217 or later to one layer of subagents unless project, local or managed Claude settings override it in a folder; a value you set yourself is kept as it is.'),
         wizardChoice('broader-native', 'Broader native behaviour', 'Permit native Claude agent behavior outside Toolkit control and its resource guarantees. Outside Toolkit repos Claude Code\'s own defaults apply: a Toolkit-set `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` is removed (a value you set yourself is kept), and the Toolkit hook no longer refuses a subagent that starts another.'),
         wizardChoice('keep', 'Keep current', `Preserve this effective behavior: ${topologyCurrent} Stale, unverifiable or retired topology state falls back safely to root-only, and the subagent depth setting is left as it is.`),
       ],
       // Root-only and its depth setting are already in place. Setup resolves keep to root-only after the
       // answers anyway, so root-only is the one kept under the Keep current label.
       currentChoice: claudeRootOnlyUnchanged(activeProfile, current.claudeSubagentDepth) ? 'root-only' : '',
-      keepAs: 'Keep root-only: Toolkit repos admit only the main session and the Toolkit planning and build helpers; elsewhere one layer of subagents. Both settings are already in place, so nothing changes.',
+      keepAs: 'Keep root-only: one layer of subagents, and gate runs start only helpers cheaper than the lead. Both settings are already in place, so nothing changes.',
       selected: args.setupChoices.claudeTopology,
       current: topologyCurrent,
       currentShort: shortClaudeTopology(activeProfile, current.claudeSubagentDepth),
@@ -2102,7 +2102,7 @@ function setupQuestionSpecs(args, current) {
       defaultState: claudeTopologyDefaultState(activeProfile, current.claudeSubagentDepth),
       unreadableNote: activeProfile.supported === true ? '' : "Toolkit's own agent profile is still set to root-only, because no saved one can be used.",
       defaultChoice: 'root-only',
-      defaultOutcome: 'Toolkit repos: main session + Toolkit planning and build helpers only. Elsewhere: one layer of subagents.',
+      defaultOutcome: 'One layer of subagents; gate runs start only helpers cheaper than the lead.',
       defaultReason: 'Root-only is the verified default: outside Toolkit repos the Claude Code user setting CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1 holds Claude Code 2.1.217 or later to one layer, the Toolkit hook refuses the same nested launches as a backstop, and governed workers use the Toolkit worker launcher pinned in the stack registry.',
     }));
     specs.push(strongDefaultRow({

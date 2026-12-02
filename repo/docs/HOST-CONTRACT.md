@@ -95,9 +95,9 @@ Stop or fence the old writer, settle in-flight effects, then assign the successo
 
 ## 6. Helpers
 
-Named helper definitions carry the pinned model and effort. In gate work only a G0 or G1 lead launches helpers; outside gate work the main session may launch them on their installed route, with no admission. Helpers never launch, and G2 has none. How each host carries out the route belongs to that host's own support work.
+Toolkit installs no helper definitions: an agent sets each helper's model and effort when it starts it, under the cost rule of the `agent-cost-control` skill. In gate work only a G0 or G1 lead launches helpers, and only ones strictly cheaper than itself; outside gate work the main session may launch subagents under the same cost rule. Helpers never launch, and G2 has none. How each host carries out the route belongs to that host's own support work.
 
-Claude Code (rows refer to the launch matrix in `repo/tests/support/claude-helper-matrix.cjs`; stored results in `repo/contracts/host-qualification/claude-code.json`):
+Claude Code (rows refer to the launch matrix in `repo/tests/support/claude-helper-matrix.cjs`):
 
 | Need | How Claude Code meets it |
 |---|---|
@@ -105,14 +105,14 @@ Claude Code (rows refer to the launch matrix in `repo/tests/support/claude-helpe
 | Blocking output | JSON `permissionDecision: "deny"` with a plain reason, or `"ask"` for Claude Code's own permission prompt; an allowed launch returns no decision, so Claude Code's own permissions still apply |
 | Failure and timeout | The hook has `onFailure: "block"`; a decision module that fails becomes a deny in a Toolkit gate run and a permission prompt for a main-session launch outside one (matrix and pack rows) |
 | Trust step | None: Claude Code has no separate trust step for plugin hooks. Setup checks that no setting turns hooks off and that the agent hook in the folder Claude Code runs refuses a test launch |
-| Helper definitions | Markdown agent files rendered from the pinned stack, looked up as Claude Code loads them: managed folder, project folders up to the repository root, user folder (a matrix row covers the order) |
+| Helper definitions | None from Toolkit. The cost check reads the definition Claude Code would load for a launch (managed folder, project folders up to the repository root, then the user folder; a matrix row covers the order). Setup and the session-start check remove the retired `toolkit-g0-helper.md` and `toolkit-g1-helper.md` copies that carry Toolkit's marker, after a backup, and leave any other file |
 | Depth | Claude Code's own `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` plus the hook's refusal of any launch from a helper (a matrix row) |
 | Cost outside gate runs | A main-session launch is refused until the agent read `agent-cost-control`, runs with no prompt only when strictly cheaper than the agent, and asks otherwise (`toolkit-claude-agent-route.cjs`; the outside-gate-run rows of the launch matrix) |
 | Gate-run cost | A gate lead may start any agent strictly cheaper than itself; anything else is refused with one line, never asked (the gate-run rows of the launch matrix). A gate run is a session a launcher marked or, in a governed repository, on Claude Code only, one whose first prompt declares a gate as the gate route check reads it (a `Gate:` line naming a gate plus any `Route:` line, or inside a Projects spawn relay the Gate line alone); a declared G2 or design challenge starts no helpers |
-| Route proof | Served model and effort from Claude Code's run records (subagent transcript and `.meta.json`), never the helper's report (the matrix's live rows) |
-| Known limit | A session `--agents` definition of a helper name outranks the files and no hook sees it (a matrix row); Toolkit launchers refuse it with `toolkit-claude-session-agents.cjs` |
+| Route proof | Served model and effort from Claude Code's run records (subagent transcript and `.meta.json`), never the helper's report |
+| Known limit | A session `--agents` definition is not on disk, so the cost check cannot read its route and treats it as unknown: asked outside a gate run, refused in one |
 
-Codex (hook-process cases in `repo/tests/qualification/codex-native-helper.live.cjs`; stored results in `repo/contracts/host-qualification/codex.json`; the helper policy is in `repo/scripts/toolkit-codex-helper-policy.cjs`; the [Bridge's hook policy](TOOLKIT-LOCAL-BRIDGE.md#hook-policy) has the detail):
+Codex (hook-process cases in `repo/tests/qualification/codex-native-helper.live.cjs`; the [Bridge's hook policy](TOOLKIT-LOCAL-BRIDGE.md#hook-policy) has the detail):
 
 | Need | How Codex meets it |
 |---|---|
@@ -120,8 +120,8 @@ Codex (hook-process cases in `repo/tests/qualification/codex-native-helper.live.
 | Blocking output | JSON `permissionDecision: "deny"` with a plain reason, the reason on stderr and exit 2. An allowed launch exits 0 with no output, because Codex records a bare allow as a failed hook run, so Codex's own permissions still apply |
 | Failure and timeout | Codex does not block when a hook cannot start, crashes, exits with another status or times out, or is missing, disabled or untrusted. The decision modules load inside the guarded path, so a broken module denies in a Toolkit gate run. On Windows the PowerShell launcher denies a helper launch or guarded shell write, including `gh issue close`, when it cannot start Node |
 | Trust step | Codex skips a plugin hook until it is reviewed and trusted in `/hooks`. Any file change in the plugin bundle, including `.git`, needs approval again. Setup reports changed or unverified approval and never seeds trust |
-| Helper definitions | `toolkit-g0-helper.toml` and `toolkit-g1-helper.toml` in `<CODEX_HOME or ~/.codex>/agents`, rendered from the pinned stack by `toolkit-codex-helper-agents.cjs`. In a Toolkit gate run, every copy Codex could load (each `.codex/agents` folder from the working folder up to the repository root, and the user folder) must byte-match the rendered file |
-| Admission | In a Toolkit gate run (a session a Toolkit launcher started) only those two helpers launch; elsewhere, governed repositories included, the main session launches any agent. The hook refuses built-in agents, a launch that names no agent, model or effort fields, resume, a V1 `fork_context: true`, a V2 launch whose `fork_turns` is not `none`, and any launch in a G2 session |
+| Helper definitions | None from Toolkit. Setup removes the retired `toolkit-g0-helper.toml` and `toolkit-g1-helper.toml` copies in `<CODEX_HOME or ~/.codex>/agents` that start with Toolkit's marker, after a backup, and leaves any other file |
+| Admission | Codex has no cost check yet, so in a Toolkit gate run (a session a Toolkit launcher started) the hook refuses every helper launch with one plain reason, and the lead does the work; elsewhere, governed repositories included, the main session launches any agent |
 | Depth | Setup keeps V1 `max_depth = 1`. Codex sends hooks no caller-agent identity, so the hook cannot refuse a helper that launches another helper, and leaf depth stays an instruction |
 | Route proof | Served model and effort from the Codex session log, read by the lead, never the helper's report |
 | Known limit | Hook failures fail open (above). In Codex Desktop on Windows, a helper's shell can hit "Requested registry access is not allowed" (Desktop's sandbox for subagents, seen in October 2026) |

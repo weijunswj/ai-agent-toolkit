@@ -1,6 +1,6 @@
 ---
 name: agent-cost-control
-description: Use before starting any subagent, helper agent or spawned thread, and when setting up or reviewing any scheduled task, routine, loop, automation, helper agent, subagent, spawned thread or workflow step that calls a model, when choosing its model or effort, or when agent usage costs too much. Picks the cheapest model tier and effort that can do the job, records every raise with its reason, and keeps long-running threads short by rotating them with handoff files. Planning, build and review sessions and their helpers keep the routes their own workflow rules pin.
+description: Use before starting any subagent, helper agent or spawned thread, and when setting up or reviewing any scheduled task, routine, loop, automation, helper agent, subagent, spawned thread or workflow step that calls a model, when choosing its model or effort, or when agent usage costs too much. Picks the cheapest model tier and effort that can do the job, records every raise with its reason, and keeps long-running threads short by rotating them with handoff files. Planning, build and review sessions keep the routes their own workflow rules pin; the helpers they start follow the cost rule here.
 ---
 
 # Agent Cost Control
@@ -17,7 +17,7 @@ Every automation and every non-gate worker starts on the cheapest model and effo
 
 - **Medium is the floor.** Never pick the lowest effort a host offers; it skips checks on multi-step work. Where "medium" does not exist, use the closest setting above the lowest.
 - **Set both, every time:** the model tier and the effort, in the place the host reads them (table below). A host with no effort setting gets the model alone and a note in the task saying "effort: not settable here", which the agent setting it up also lists in its report (Output) as a host limit, not a gap.
-- **Planning, build and review sessions are outside the ladder.** Those sessions, their reviewers and the helpers a planning or build lead launches keep the models, effort and routes that the repository's own workflow rules pin.
+- **Planning, build and review sessions are outside the ladder.** Those sessions and their reviewers keep the models, effort and routes that the repository's own workflow rules pin. The helpers a planning or build lead launches are on it: they follow the default helper ladder and the cost rule below.
 - **A batch-merge lane is on the ladder.** Building, verifying and landing a batch merge is mechanical and needs no planning or build session: step 1 (small, medium). It never resolves a conflict or edits code; it ejects the member and that member's builder fixes it.
 - **A gatekeeper is on the ladder.** A session that only starts gate runs, waits and relays their reports is no gate: it runs at step 2 (mid, medium), never the small tier, and a raise needs its written reason.
 
@@ -31,6 +31,7 @@ Read this before starting any subagent, helper agent or spawned thread: once per
 - **Full brief:** fetch the data it needs first and put it in the brief, with the files, the scope and what done looks like, so it does not repeat your reads.
 - **Cheaper, or approved:** cheaper means a lower tier at any effort short of the maximum, or the same tier at a lower effort. Anything else (the same route, a higher tier or effort, any maximum effort, or a launch that inherits your route) needs approval first, from the person or session that assigned your work, or the user. Say why it is worth the cost.
 - **Nesting:** a subagent that starts another applies the same test against its own route, so work only gets cheaper going down. A helper given no launch tool stays a leaf.
+- **Helpers do not publish:** a helper never writes programme records, issues, pull requests or evidence, and never pushes; the session that started it does those.
 - **Host checks:** a host may require this section to be read before a launch, and may ask before any launch that is not cheaper, or refuse it where nobody is there to answer; follow the fix its message names.
 - **In a gate run nothing is asked:** a planning or build session, one a launcher marked or, where the host's launch check reads briefs, one whose first message declares a gate (a `Gate:` line naming one, with a `Route:` line outside a spawn relay), has a launch that is not cheaper refused, so do that work yourself. Review sessions start no helpers.
 
@@ -55,7 +56,7 @@ A task that fires into a thread or session it is bound to runs on that thread's 
 
 ## Threads and sessions
 
-These apply to non-gate work. Planning, build and review sessions (including reviewers) and the helpers a planning or build lead launches follow the repository's own workflow rules for fresh context and recoverable work instead.
+These apply to non-gate work. Planning, build and review sessions (including reviewers) follow the repository's own workflow rules for fresh context and recoverable work instead; the helpers they start do one task each and are not rotated.
 
 - **One job per thread or session.** A finished thread is never reused for new work, even on the same topic: start a new one and link the old one.
 - **Rotate long-lived workers automatically** (integrators, review runners, record keepers): after each milestone (a merge, a release, a finished review round), when the thread shows its context was summarised, or, where the host reports context use, when it passes about 40% of the window. The old thread writes a short handoff file (state, open items, ids, next step, under about 2 KB) where the next one can read it, the coordinating session starts a fresh thread on the same tier with a brief that points to that file, and the old one closes once its output is saved and relayed.
