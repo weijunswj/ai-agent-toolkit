@@ -424,7 +424,7 @@ test('the controller, the changelog guide and the repo map describe the train th
   assert.match(guide, /`find --pr <n,n,\.\.\.>` judges only the named pull requests \(the owner-approved members\)/);
   // Stacking is the script's default, and land lists what is owed after the merge.
   assert.match(guide, /A build on main reads the open train pull requests first .* and refuses while one is open, .*`--separate "<reason>"` builds beside it on purpose/);
-  assert.match(guide, /A ready `land` also lists what is owed once the merge is in: the closing story on the train and each member, the sessions to archive/);
+  assert.match(guide, /A ready `land` also lists what is owed once the merge is in: the closing story on the train and each member, each owner-test member's agent UAT start with its tasks .* or "agent UAT: none owed", the sessions to archive/);
   assert.match(read('repo/ARCHITECTURE.md'), /`repo\/scripts\/toolkit-merge-train\.cjs` \(`find` via `toolkit-merge-train-finder\.cjs`, `build`, `catchup`, `verify`, `body`, `split`, `land`, `eject`; never merges/);
   // Every controller type learns the train is its own default: CONTROLLER.md routes the merge step
   // to the page that holds it, the Projects skill puts it ahead of the one-PR bump route, and the
