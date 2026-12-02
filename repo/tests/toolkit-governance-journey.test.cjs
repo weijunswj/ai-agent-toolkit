@@ -115,6 +115,8 @@ test('each card shows "Step N of 7", one short line, its question in the owner\'
       const list = journey.choices(step.key, { disabled: Boolean(variant.disabled) && step.key === 'governance' });
       assert.deepEqual(lines[at].split('\n').slice(1), list.map((choice, index) => `   - **${'ABC'[index]}. ${choice.label}${index === 0 ? ' (recommended)' : ''}:** ${choice.reason}`), label);
       assert.deepEqual(journey.ownerTextProblems(lines.join('\n')), []);
+      // Two sentences at most in every part and reason: the test-time rule, never a run-time refusal.
+      assert.deepEqual(require(path.join(scripts, 'toolkit-owner-format.cjs')).ownerFormat.longLines(lines.join('\n')), [], label);
     }
   }
   // Step 3 as the owner asked for it: the On and Off lines are the reasons, and the rule that holds
