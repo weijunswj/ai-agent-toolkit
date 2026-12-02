@@ -86,12 +86,12 @@ for (const name of ['spawnSync', 'execFileSync']) {
     return original.apply(this, arguments);
   };
 }
-// The temp guard names the real user-level instruction files; a test must never write them.
+// The temp guard names the real user-level instruction and helper preset files; a test must never write them.
 const protectedFiles = new Set(JSON.parse(process.env.TOOLKIT_TEST_PROTECTED_FILES || '[]')
   .map(file => path.resolve(file).toLowerCase()));
 function refuseProtected(target) {
   if (typeof target === 'string' && protectedFiles.has(path.resolve(target).toLowerCase())) {
-    throw new Error(`Toolkit test guard refused a write to the real instruction file ${target}; isolate the test's home.`);
+    throw new Error(`Toolkit test guard refused a write to the real user file ${target}; isolate the test's home.`);
   }
 }
 for (const name of ['writeFileSync', 'appendFileSync', 'rmSync', 'unlinkSync']) {

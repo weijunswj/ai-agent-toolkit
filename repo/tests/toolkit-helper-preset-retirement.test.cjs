@@ -126,6 +126,41 @@ test('each app finds its own folders in the given home and environment', () => {
   assert.throws(() => locations('opencode', {}, homeDir), { code: 'HELPER_PRESETS_APP_UNKNOWN' });
 });
 
+// Seen while building #1466 S1 (2 Dec 2026): a test gave the session-start check an environment whose
+// HOME and USERPROFILE named a temporary folder but no CLAUDE_CONFIG_DIR, and the folders fell back to the
+// process's own home, so the real ~/.claude/agents presets were removed. Every folder comes from the
+// environment given, never from the process.
+test('the folders come from the environment given, never from the process home', t => {
+  const base = scratch(t);
+  const homeVar = process.platform === 'win32' ? 'USERPROFILE' : 'HOME';
+  for (const app of ['claude-code', 'codex']) {
+    const presets = RetiredHelperPresets.forApp(app, { environment: { HOME: base, USERPROFILE: base } });
+    const checked = presets.check();
+    assert.ok(checked.agents_dir.startsWith(base), `${app}: ${checked.agents_dir} is inside the given home`);
+    assert.equal(presets.retire().status, 'none');
+  }
+  assert.deepEqual(locations('claude-code', { [homeVar]: base }), { directory: path.join(base, '.claude', 'agents'), backupRoot: path.join(base, '.ai-agent-toolkit', 'backups', 'claude-helper-agents') });
+  assert.deepEqual(locations('codex', { [homeVar]: base }), { directory: path.join(base, '.codex', 'agents'), backupRoot: path.join(base, '.ai-agent-toolkit', 'backups', 'codex-helper-agents') });
+  // A full removal under that environment touches only the given home.
+  const agents = path.join(base, '.claude', 'agents');
+  fs.mkdirSync(agents, { recursive: true });
+  fs.writeFileSync(path.join(agents, 'toolkit-g0-helper.md'), TEXT['claude-code'].toolkit('toolkit-g0-helper'));
+  const result = RetiredHelperPresets.forApp('claude-code', { environment: { HOME: base, USERPROFILE: base } }).retire();
+  assert.equal(result.status, 'removed');
+  assert.ok(result.backup_dir.startsWith(path.join(base, '.ai-agent-toolkit')), result.backup_dir);
+});
+
+// The backstop for the same leak: the test guard refuses writes and removals of the real preset files
+// in every test process. Only the list is read here, so this test can never touch the real files.
+test('the test guard protects the real preset files', () => {
+  const listed = new Set(JSON.parse(process.env.TOOLKIT_TEST_PROTECTED_FILES).map(file => path.resolve(file).toLowerCase()));
+  const real = locations('claude-code', process.env, os.homedir()).directory;
+  const realCodex = locations('codex', process.env, os.homedir()).directory;
+  for (const file of [path.join(real, 'toolkit-g0-helper.md'), path.join(real, 'toolkit-g1-helper.md'), path.join(realCodex, 'toolkit-g0-helper.toml'), path.join(realCodex, 'toolkit-g1-helper.toml')]) {
+    assert.ok(listed.has(path.resolve(file).toLowerCase()), `${file} is protected`);
+  }
+});
+
 test('setup lines say what was removed and what was left, in plain words', () => {
   assert.deepEqual(describe({ app: 'codex', status: 'removed', removed: ['/h/.codex/agents/toolkit-g0-helper.toml', '/h/.codex/agents/toolkit-g1-helper.toml'], backup_dir: '/h/b/1', kept: [{ file: '/h/.codex/agents/toolkit-g0-helper.toml', why: 'changed' }] }), [
     'Codex: removed the retired Toolkit helper files toolkit-g0-helper.toml and toolkit-g1-helper.toml (backup: /h/b/1). Subagents now get their model and effort when they start (agent-cost-control skill).',

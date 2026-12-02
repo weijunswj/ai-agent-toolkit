@@ -38,15 +38,19 @@ function preloadOption(file) {
   return `--require="${portable.replace(/["\\]/g, '\\$&')}"`;
 }
 
-// The real user-level instruction files the global rules installer owns a block in. The preload
-// refuses writes to them, so a test that forgets to isolate its home cannot change them.
+// The real user-level instruction files the global rules installer owns a block in, and the real
+// retired helper preset files a refresh removes. The preload refuses writes and removals there, so a
+// test that forgets to isolate its home cannot change them (on 2 Dec 2026 one removed the real presets).
 if (!process.env.TOOLKIT_TEST_PROTECTED_FILES) {
   const home = os.homedir();
+  const claude = process.env.CLAUDE_CONFIG_DIR || path.join(home, '.claude');
+  const codex = process.env.CODEX_HOME || path.join(home, '.codex');
   process.env.TOOLKIT_TEST_PROTECTED_FILES = JSON.stringify([
-    path.join(process.env.CLAUDE_CONFIG_DIR || path.join(home, '.claude'), 'CLAUDE.md'),
-    path.join(process.env.CODEX_HOME || path.join(home, '.codex'), 'AGENTS.md'),
-    path.join(process.env.CODEX_HOME || path.join(home, '.codex'), 'config.toml'),
+    path.join(claude, 'CLAUDE.md'),
+    path.join(codex, 'AGENTS.md'),
+    path.join(codex, 'config.toml'),
     path.join(home, '.gemini', 'GEMINI.md'),
+    ...['toolkit-g0-helper', 'toolkit-g1-helper'].flatMap(name => [path.join(claude, 'agents', `${name}.md`), path.join(codex, 'agents', `${name}.toml`)]),
   ]);
 }
 

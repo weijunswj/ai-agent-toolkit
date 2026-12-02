@@ -16,7 +16,6 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { claudeUserAgentsDirectory } = require('./toolkit-claude-helper-spec.cjs');
 
 const PRESETS = Object.freeze(['toolkit-g0-helper', 'toolkit-g1-helper']);
 // The markers and file checks the retired generators used: a Claude definition held its marker in the
@@ -30,14 +29,24 @@ const APPS = Object.freeze({
 
 function fail(code, message) { throw Object.assign(new Error(message || code), { code }); }
 
+// The user's home as the given environment names it (USERPROFILE on Windows, HOME elsewhere, as
+// os.homedir() reads them), so a caller that passes an isolated environment never reaches the process's
+// own home; the process home only when the environment names none.
+function homeOf(environment = process.env, platform = process.platform) {
+  const named = platform === 'win32' ? environment.USERPROFILE || environment.HOME : environment.HOME || environment.USERPROFILE;
+  return named || os.homedir();
+}
+
 // The Codex home Codex itself uses: CODEX_HOME, else ~/.codex.
-function codexHome(environment = process.env, home = os.homedir()) { return environment.CODEX_HOME || path.join(home, '.codex'); }
+function codexHome(environment = process.env, home = homeOf(environment)) { return environment.CODEX_HOME || path.join(home, '.codex'); }
 
 // Where each app's presets were installed, and where their backups have always gone: Claude Code's
-// under ~/.ai-agent-toolkit/backups, Codex's beside the Codex home's owning folder.
-function locations(app, environment = process.env, home = os.homedir()) {
+// under ~/.ai-agent-toolkit/backups, Codex's beside the Codex home's owning folder. Every folder comes
+// from `environment` (and `home`, which defaults to the environment's own).
+function locations(app, environment = process.env, home = homeOf(environment)) {
   if (app === 'claude-code') {
-    return { directory: claudeUserAgentsDirectory(environment), backupRoot: path.join(home, '.ai-agent-toolkit', 'backups', 'claude-helper-agents') };
+    const config = environment.CLAUDE_CONFIG_DIR || path.join(home, '.claude');
+    return { directory: path.join(config, 'agents'), backupRoot: path.join(home, '.ai-agent-toolkit', 'backups', 'claude-helper-agents') };
   }
   if (app === 'codex') {
     const codex = codexHome(environment, home);
@@ -60,7 +69,7 @@ class RetiredHelperPresets {
     this.#now = now;
   }
 
-  static forApp(app, { environment = process.env, home = os.homedir(), now } = {}) {
+  static forApp(app, { environment = process.env, home = homeOf(environment), now } = {}) {
     return new RetiredHelperPresets({ app, ...locations(app, environment, home), now });
   }
 
@@ -159,4 +168,4 @@ function describe(result) {
   return lines;
 }
 
-module.exports = Object.freeze({ APPS, CLAUDE_MARKER, CODEX_MARKER, PRESETS, RetiredHelperPresets, codexHome, describe, locations });
+module.exports = Object.freeze({ APPS, CLAUDE_MARKER, CODEX_MARKER, PRESETS, RetiredHelperPresets, codexHome, describe, homeOf, locations });
