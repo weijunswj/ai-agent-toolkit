@@ -719,13 +719,21 @@ function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
   const net = state.openFindings(parentDoc.attention).filter(entry => state.NET_CODES.has(entry.code)).reverse().slice(0, attentionCache.NET_LIMIT)
     .map(entry => ({ id: entry.id, code: entry.code, issue: entry.issue ?? null, kind: state.KIND_CODES.has(entry.code) ? entry.kind ?? null : null, state: entry.state, changed_at: entry.changed_at, due: entry.due ?? null }));
   const owner = !docs || context.lease?.host === 'cloud' ? {}
-    : docs.map ? { ownerSteps: ownerStepsReader.ownerSteps({ parent: parentDoc, docs: docs.map, ...stepReaders(context, deps) }) }
-      : { ownerSteps: null, ownerStepsUnknown: docs.unknown || 'CHILDREN_UNREADABLE' };
+    : docs.map ? { ownerSteps: ownerStepsReader.ownerSteps({ parent: parentDoc, docs: docs.map, ...stepReaders(context, deps) }), agentUats: state.agentUatsOwed(parentDoc, docs.map), builders: hashedBuilders(parentDoc, docs.map) }
+      : { ownerSteps: null, ownerStepsUnknown: docs.unknown || 'CHILDREN_UNREADABLE', agentUats: null, agentUatsUnknown: docs.unknown || 'CHILDREN_UNREADABLE', builders: null, buildersUnknown: docs.unknown || 'CHILDREN_UNREADABLE' };
   // Who holds the parent, as a kind only: setup's reserved holder means no controller has taken over.
   const session = parentDoc.fence?.holder_session;
   const holder = !session ? 'unheld' : state.isSetupSession(session) ? 'setup' : 'controller';
-  attentionCache.writeCache(context.repository, { complete, net, ...owner, holder }, deps);
+  // A ready pull request held on purpose: its LAND_DUE or TRAIN_BOARD_DUE disposed with a reason, at the
+  // head it was disposed at (the turn-end live read lists it no more there).
+  const heldLandings = (parentDoc.attention || []).filter(entry => ['LAND_DUE', 'TRAIN_BOARD_DUE'].includes(entry.code) && entry.state === 'disposed'
+    && Number.isSafeInteger(entry.issue) && entry.issue > 0 && /^[0-9a-f]{40}$/.test(String(entry.head || ''))).map(entry => ({ pr: entry.issue, head: entry.head }))
+    .slice(-attentionCache.HELD_LIMIT);
+  attentionCache.writeCache(context.repository, { complete, net, ...owner, holder, heldLandings }, deps);
 }
+
+// The open pull requests' builders with each host session as a hash only (the cache holds no session ID).
+const hashedBuilders = (parentDoc, docs) => state.prBuilders(parentDoc, docs).map(({ issue, pr, session }) => ({ issue, pr, builder: attentionCache.gateSessionHash(session) }));
 
 // The GitHub readers owner steps use: the Toolkit version each owed UAT needs, read at its head (heads the
 // cache already read are not read again), and whether a passed review carries to a held merge's PR head.
@@ -739,9 +747,16 @@ function stepReaders(context, deps) {
 // After an accepted controller write on one task, that task's owner steps in the cache, from the
 // document just written: a recorded decision or UAT result clears its step at once, and a new one shows
 // at once. A cache with no readable list is left for the next `attention` or refresh.
+// The task's owed agent UAT is patched the same way, so recording a merge with its UAT owed and no
+// start stops the controller's turn end at once, and recording STARTED clears it at once.
 function cacheOwnerStep(context, parentDoc, issue, result, deps = {}) {
-  if (deps.rehearsal || (deps.originUrl && !deps.attentionDir) || !result?.doc || !attentionCache.readCache(context.repository, deps)?.owner_steps) return;
-  const steps = ownerStepsReader.ownerSteps({ parent: parentDoc, docs: new Map([[issue, result.doc]]), ...stepReaders(context, deps) });
+  if (deps.rehearsal || (deps.originUrl && !deps.attentionDir) || !result?.doc) return;
+  const cached = attentionCache.readCache(context.repository, deps);
+  const docs = new Map([[issue, result.doc]]);
+  if (cached?.agent_uats) attentionCache.patchAgentUats(context.repository, issue, state.agentUatsOwed(parentDoc, docs), deps);
+  if (cached?.builders) attentionCache.patchBuilders(context.repository, issue, hashedBuilders(parentDoc, docs), deps);
+  if (!cached?.owner_steps) return;
+  const steps = ownerStepsReader.ownerSteps({ parent: parentDoc, docs, ...stepReaders(context, deps) });
   attentionCache.patchOwnerSteps(context.repository, issue, steps, deps);
 }
 
@@ -881,6 +896,26 @@ function redact(doc) {
   return copy;
 }
 
+// An agent UAT start the Claude desktop app refused is no start (#1430 S4). Before an agent_uat STARTED
+// record for #issue, this Claude Code chat's own transcript is read: a start refused there whose brief
+// carries `Agent UAT: #<issue>` and that no later start of the same title cleared refuses the write with
+// WAITING_LAUNCH, so the controller says the waiting line and starts it on the owner's go first. It only
+// reads; outside a Claude Code chat, or when the transcript cannot be found or read, the write goes ahead
+// and the returned note says so. The failure it prevents: a refused UAT start recorded as STARTED, so the
+// landing's owed UAT silently never runs.
+function refuseWaitingLaunch(issue, deps) {
+  const environment = deps.environment || process.env;
+  if (!environment.CLAUDE_CODE_SESSION_ID) return 'not a Claude Code chat (no CLAUDE_CODE_SESSION_ID), so refused session starts were not checked';
+  const waiting = require('../../../repo/scripts/toolkit-claude-waiting-launches.cjs');
+  const found = waiting.read(environment, { nowMs: deps.now ? Date.parse(deps.now()) : Date.now(), localAppData: deps.localAppData });
+  if (found.note) return found.note;
+  const entry = found.entries.find(item => item.agentUat?.issue === issue);
+  if (entry) {
+    throw new ProgrammeError('WAITING_LAUNCH', `The agent UAT start for #${issue}, "${entry.title}", was refused by the app and has not started since. Nothing was written. Say the waiting line to the owner (${waiting.line([entry])}), start it on their go, then record STARTED.`);
+  }
+  return null;
+}
+
 function writeResult(kind, number, result, writer) {
   return { document: `${kind === 'parent' ? 'parent' : 'issue'}-${number}.json`, outcome: result.outcome, revision: result.doc?.revision ?? null,
     epoch: result.doc?.fence?.epoch ?? null, acting: { prefix: writer.prefix, session: writer.session } };
@@ -927,8 +962,26 @@ function g2Review(context, child, returnId) {
   return found ? { verdict: found.verdict, head, link: found.link } : null;
 }
 
+// The live lanes the controller settings allow, for MERGE_WAIT_IDLE: read from the evidence store's
+// controller-settings.json with toolkit-controller-settings.cjs's default-deny reader. Returns a function
+// that gives the count or throws: no file, a file for another repository, a store that cannot hold one
+// (not a GitHub store) or a copy of the skill without Toolkit's scripts.
+function controllerLanes(store, repository) {
+  return () => {
+    if (typeof store?.controllerSettings !== 'function') throw new ProgrammeError('SETTINGS_UNREAD', 'This evidence store holds no controller settings.');
+    const bytes = store.controllerSettings();
+    if (!bytes) throw new ProgrammeError('SETTINGS_MISSING', 'The evidence store has no controller settings file.');
+    let settings;
+    try { settings = require('../../../repo/scripts/toolkit-controller-settings.cjs').readSettings(bytes, null); }
+    catch (error) { throw new ProgrammeError(error.code === 'SETTINGS_INVALID' ? 'SETTINGS_INVALID' : 'SETTINGS_UNREAD', 'The controller settings could not be read.'); }
+    if (String(settings.repository).toLowerCase() !== String(repository).toLowerCase()) throw new ProgrammeError('SETTINGS_OTHER_REPOSITORY', 'The controller settings name another repository.');
+    return settings.live_lanes;
+  };
+}
+
 function makeReconciler(context) {
   return new state.Reconciler({
+    lanes: controllerLanes(context.store, context.repository),
     store: context.store,
     reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository, login: context.login || null }),
     mutator: new state.GitHubMutator({ transport: context.transport, repository: context.repository }),
@@ -1483,10 +1536,11 @@ const commands = {
     const parentDoc = readParent(context);
     const writer = requireParentHolder(context, parentDoc);
     const patch = args.patchValue !== undefined ? args.patchValue : readJsonFile(args.patch, 'patch');
+    const note = patch?.private?.agent_uat?.state === 'STARTED' ? refuseWaitingLaunch(Number(args.issue), deps) : null;
     const attention = TERMINAL.includes(patch?.lifecycle) ? showAttention(parentDoc, args, deps) : null;
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => state.applyPatch('child', doc, patch, { writer, parentDoc }) });
     cacheOwnerStep(context, parentDoc, args.issue, result, deps);
-    return { ...writeResult('child', args.issue, result, writer), ...(attention ? { attention } : {}) };
+    return { ...writeResult('child', args.issue, result, writer), ...(attention ? { attention } : {}), ...(note ? { note } : {}) };
   },
 
   return(args, context, deps = {}) {
@@ -2037,4 +2091,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = Object.freeze({ ownerDoneWhenBackfill, ownerParentHolder, cloudLayoutFindings, parseArgs, traceArgs, passBudgetMs, sweepRequestCap, toolkitVersion, takeLock, lockState, defaultLockFile, againFile, LOCK_STALE_MS, LOCK_ABANDONED_MS, MAX_PASSES, openContext, commands, localCommands, formatReport, main, MergedSweepBindingReader });
+module.exports = Object.freeze({ controllerLanes, ownerDoneWhenBackfill, ownerParentHolder, cloudLayoutFindings, parseArgs, traceArgs, passBudgetMs, sweepRequestCap, toolkitVersion, takeLock, lockState, defaultLockFile, againFile, LOCK_STALE_MS, LOCK_ABANDONED_MS, MAX_PASSES, openContext, commands, localCommands, formatReport, main, MergedSweepBindingReader });

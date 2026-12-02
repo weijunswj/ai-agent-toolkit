@@ -114,7 +114,7 @@ const LINE = name => new RegExp(`^[ \\t]*(?:[-*][ \\t]+)?(?:\\*\\*)?${name}:(?:\
 // only so the check can refuse it). Each is the first such line; the Assignment line is kept as
 // written, for the launch check.
 function parseBrief(text) {
-  const out = { gate: null, route: null, override: null, assignment: null, wording: false, relay: false };
+  const out = { gate: null, route: null, override: null, assignment: null, agentUat: null, wording: false, relay: false };
   if (typeof text !== 'string') return out;
   const spawn = /<relay\b[^>]*\breason="spawn"[^>]*>[\s\S]*?<note>([\s\S]*?)<\/note>/.exec(text);
   out.relay = Boolean(spawn);
@@ -135,6 +135,10 @@ function parseBrief(text) {
   out.wording = reviewClass !== null && reviewClass.toLowerCase().replace(/[`*]/g, '').trim() === 'wording-only';
   out.override = first('Route override');
   out.assignment = first('Assignment');
+  // The task an agent UAT start is for (#1430 S4): the first `Agent UAT:` line, read default-deny as
+  // `#<n>` with an optional ` at <full head SHA>`; anything else is no task.
+  const agentUat = /^#([1-9]\d{0,8})(?: at ([0-9a-f]{40}))?$/.exec(String(first('Agent UAT') ?? '').replace(/`/g, ''));
+  out.agentUat = agentUat ? { issue: Number(agentUat[1]), head: agentUat[2] || null } : null;
   return out;
 }
 

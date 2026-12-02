@@ -10,9 +10,18 @@
 //   whole list; an accepted controller write on a task replaces that task's entries. A list that could
 //   not be read is `owner_steps: null` with a reason code, never an empty list. The key is optional, so
 //   an older Toolkit reading or rewriting the cache ignores or drops it, and the check says so.
+// - its owed agent UATs not started (`agent_uats`: issue, head and PR, as programme-state.cjs
+//   agentUatUnstarted decides), written like the owner steps, so a landing whose agent UAT is not recorded
+//   STARTED stops the controller's turn at once. The key is optional like `owner_steps`.
+// - its open pull requests' builders (`builders`: issue, pull request and the builder's host session as a
+//   hash only), so the turn-end check can tell a FAIL or a PASS with Lows whose builder sits idle (FIX_DUE).
+//   Written and read like `agent_uats`.
 // - who holds the parent document as that read found it (`parent_holder`): 'setup' (setup's reserved
 //   holder, so no controller has taken over yet), 'controller' or 'unheld', never a session name. The
 //   session start says "No controller yet" only from a fresh cache that reads 'setup'.
+// - the ready pull requests held on purpose (`held_landings`): each LAND_DUE or TRAIN_BOARD_DUE the
+//   controller disposed with its reason, as the PR number and the head it was disposed at, so the
+//   turn-end live landing read lists it no more at that head. Optional: an older cache holds none.
 // - the gate sessions `programme.cjs gate-session` recorded from this computer, one file per
 //   assignment: the host sessions by hash and whether the close is recorded. Only an accepted result
 //   is written, so a refused command leaves nothing.
@@ -28,8 +37,14 @@ const REPO = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
 const STALE_MS = 60 * 60 * 1000;
 // At most this many open net findings are kept.
 const NET_LIMIT = 200;
+// At most this many held landings are kept; a longer list is refused whole.
+const HELD_LIMIT = 200;
 // At most this many owner steps are kept (one per task); a longer list is refused whole.
 const OWNER_STEP_LIMIT = 200;
+// At most this many owed agent UATs are kept (one per task); a longer list is refused whole.
+const AGENT_UAT_LIMIT = 200;
+// At most this many builder entries are kept (one per task with an open pull request).
+const BUILDER_LIMIT = 200;
 
 function cacheDir(deps = {}) {
   return deps.attentionDir || path.join(deps.home || os.homedir(), '.ai-agent-toolkit', 'user-state', 'programme-attention');
@@ -78,6 +93,17 @@ function ownerStepsOf(value) {
   return out;
 }
 
+// The held landings, when the list and every entry are well formed ({ pr, head }), else null.
+function heldLandingsOf(value) {
+  if (!Array.isArray(value) || value.length > HELD_LIMIT) return null;
+  const out = [];
+  for (const entry of value) {
+    if (!entry || !positive(entry.pr) || !/^[0-9a-f]{40}$/.test(String(entry.head))) return null;
+    out.push({ pr: entry.pr, head: entry.head });
+  }
+  return out;
+}
+
 // The owner-steps part of a cache file as read: { owner_steps, owner_steps_unknown, owner_steps_as_of }.
 // owner_steps is the list, or null with owner_steps_unknown saying why: NOT_RECORDED (an older Toolkit
 // wrote the cache), MALFORMED, or the writer's own reason.
@@ -89,6 +115,74 @@ function ownerStepsPart(value) {
   return steps && asOf ? { owner_steps: steps, owner_steps_unknown: null, owner_steps_as_of: asOf } : { owner_steps: null, owner_steps_unknown: 'MALFORMED', owner_steps_as_of: null };
 }
 
+// The agent UATs owed and not started (programme-state.cjs agentUatUnstarted), one per task:
+// { issue, at_head, pr }, when the list and every entry are well formed, else null (refused whole).
+const SHA40 = /^[0-9a-f]{40}$/;
+function agentUatsOf(value) {
+  if (!Array.isArray(value) || value.length > AGENT_UAT_LIMIT) return null;
+  const out = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !SHA40.test(String(entry.at_head)) || !(entry.pr === null || positive(entry.pr))) return null;
+    if (out.some(other => other.issue === entry.issue)) return null;
+    out.push({ issue: entry.issue, at_head: entry.at_head, pr: entry.pr });
+  }
+  return out;
+}
+
+// The builders of the open pull requests, { issue, pr, builder } with `builder` a session hash
+// (gateSessionHash), one per pull request, when the list and every entry are well formed, else null.
+function buildersOf(value) {
+  if (!Array.isArray(value) || value.length > BUILDER_LIMIT) return null;
+  const out = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !positive(entry.pr) || !/^[0-9a-f]{32}$/.test(String(entry.builder))) return null;
+    if (out.some(other => other.pr === entry.pr)) return null;
+    out.push({ issue: entry.issue, pr: entry.pr, builder: entry.builder });
+  }
+  return out;
+}
+
+// The tasks whose agent UAT a controller write on this computer decided after the whole list was read:
+// [{ issue, at }], one per task, else null.
+function decidedOf(value) {
+  if (!Array.isArray(value) || value.length > AGENT_UAT_LIMIT) return null;
+  const out = [];
+  for (const entry of value) {
+    if (!entry || !positive(entry.issue) || !ISO(entry.at) || out.some(other => other.issue === entry.issue)) return null;
+    out.push({ issue: entry.issue, at: entry.at });
+  }
+  return out;
+}
+
+// The builders part of a cache file as read: { builders, builders_unknown }, as agentUatsPart.
+function buildersPart(value) {
+  if (!Object.hasOwn(value, 'builders')) return { builders: null, builders_unknown: 'NOT_RECORDED' };
+  if (value.builders === null) return { builders: null, builders_unknown: REASON.test(String(value.builders_unknown)) ? value.builders_unknown : 'MALFORMED' };
+  const list = buildersOf(value.builders);
+  return list ? { builders: list, builders_unknown: null } : { builders: null, builders_unknown: 'MALFORMED' };
+}
+
+// The agent-UAT part of a cache file as read: { agent_uats, agent_uats_unknown, agent_uats_as_of,
+// agent_uats_decided }, the list or null with why: NOT_RECORDED (an older Toolkit wrote the cache),
+// MALFORMED, or the writer's own reason. `agent_uats_as_of` is when the whole list was read and
+// `agent_uats_decided` when a controller write here last decided one task's entry (null and [] when not
+// recorded), so the turn end knows which sweep findings the list is newer than (agentUatDecidedAt).
+function agentUatsPart(value) {
+  const times = { agent_uats_as_of: ISO(value.agent_uats_as_of) ? value.agent_uats_as_of : null, agent_uats_decided: decidedOf(value.agent_uats_decided) || [] };
+  if (!Object.hasOwn(value, 'agent_uats')) return { agent_uats: null, agent_uats_unknown: 'NOT_RECORDED', ...times };
+  if (value.agent_uats === null) return { agent_uats: null, agent_uats_unknown: REASON.test(String(value.agent_uats_unknown)) ? value.agent_uats_unknown : 'MALFORMED', ...times };
+  const list = agentUatsOf(value.agent_uats);
+  return list ? { agent_uats: list, agent_uats_unknown: null, ...times } : { agent_uats: null, agent_uats_unknown: 'MALFORMED', ...times };
+}
+
+// When the cache last decided a task's owed agent UAT, in ms: that task's controller write here, else
+// the whole list's read; null when neither is recorded (a cache an older Toolkit wrote).
+function agentUatDecidedAt(cache, issue) {
+  const own = (cache?.agent_uats_decided || []).find(entry => entry.issue === issue);
+  const at = own ? own.at : cache?.agent_uats_as_of;
+  return ISO(at) ? Date.parse(at) : null;
+}
+
 // The cache, or null when there is none, it cannot be read or an earlier Toolkit wrote it.
 function readCache(repository, deps = {}) {
   const file = cacheFile(repository, deps);
@@ -97,7 +191,9 @@ function readCache(repository, deps = {}) {
     const value = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (!value || value.schema !== CACHE_SCHEMA || String(value.repository).toLowerCase() !== String(repository).toLowerCase() || !ISO(value.as_of)) return null;
     const net = netOf(value.net);
-    return net ? { ...value, net, ...ownerStepsPart(value), parent_holder: HOLDERS.includes(value.parent_holder) ? value.parent_holder : null } : null;
+    // A missing or malformed held list holds nothing: the live read then lists every ready pull request.
+    const held = Object.hasOwn(value, 'held_landings') ? heldLandingsOf(value.held_landings) || [] : [];
+    return net ? { ...value, net, held_landings: held, ...ownerStepsPart(value), ...agentUatsPart(value), ...buildersPart(value), parent_holder: HOLDERS.includes(value.parent_holder) ? value.parent_holder : null } : null;
   } catch { return null; }
 }
 
@@ -120,17 +216,80 @@ function ownerStepsKeys(ownerSteps, ownerStepsUnknown, before, asOf) {
   return { owner_steps: null, owner_steps_unknown: ownerSteps === null && REASON.test(String(ownerStepsUnknown)) ? ownerStepsUnknown : 'MALFORMED', owner_steps_as_of: asOf };
 }
 
-// Records what a run on this computer read: { complete, net, ownerSteps, ownerStepsUnknown, holder }. Never
-// throws: a cache that cannot be written (or a malformed net list) only means the turn-end check says
-// it could not check the findings.
-function writeCache(repository, { complete, net, ownerSteps, ownerStepsUnknown = null, holder = null }, deps = {}) {
+// The agent-UAT keys to write, as ownerStepsKeys does for owner steps. Kept as it was (ack, dispose),
+// the list keeps its own read times, so it never reads as newer than a finding the sweep raised since.
+function agentUatsKeys(agentUats, agentUatsUnknown, before, asOf) {
+  if (agentUats === undefined) {
+    if (!before || before.agent_uats_unknown === 'NOT_RECORDED') return {};
+    return { agent_uats: before.agent_uats, agent_uats_unknown: before.agent_uats_unknown, agent_uats_as_of: before.agent_uats_as_of, agent_uats_decided: before.agent_uats_decided };
+  }
+  const list = agentUats === null ? null : agentUatsOf(agentUats);
+  if (list) return { agent_uats: list, agent_uats_unknown: null, agent_uats_as_of: asOf, agent_uats_decided: [] };
+  return { agent_uats: null, agent_uats_unknown: agentUats === null && REASON.test(String(agentUatsUnknown)) ? agentUatsUnknown : 'MALFORMED', agent_uats_as_of: asOf, agent_uats_decided: [] };
+}
+
+// The builders keys to write, as agentUatsKeys does for the agent UATs.
+function buildersKeys(builders, buildersUnknown, before) {
+  if (builders === undefined) {
+    if (!before || before.builders_unknown === 'NOT_RECORDED') return {};
+    return { builders: before.builders, builders_unknown: before.builders_unknown };
+  }
+  const list = builders === null ? null : buildersOf(builders);
+  if (list) return { builders: list, builders_unknown: null };
+  return { builders: null, builders_unknown: builders === null && REASON.test(String(buildersUnknown)) ? buildersUnknown : 'MALFORMED' };
+}
+
+// Records what a run on this computer read: { complete, net, ownerSteps, ownerStepsUnknown, agentUats,
+// agentUatsUnknown, builders, buildersUnknown, holder, heldLandings }. Never throws: a cache that cannot
+// be written (or a malformed net list) only means the turn-end check says it could not check the findings.
+function writeCache(repository, { complete, net, ownerSteps, ownerStepsUnknown = null, agentUats, agentUatsUnknown = null, builders, buildersUnknown = null, holder = null, heldLandings = [] }, deps = {}) {
   const file = cacheFile(repository, deps);
   const kept = netOf(net);
-  if (!file || !kept) return false;
+  const held = heldLandingsOf(heldLandings);
+  if (!file || !kept || !held) return false;
   try {
     const asOf = (deps.now || (() => new Date().toISOString()))();
-    const owner = ownerStepsKeys(ownerSteps, ownerStepsUnknown, ownerSteps === undefined ? readCache(repository, deps) : null, asOf);
-    writeAtomically(file, { schema: CACHE_SCHEMA, repository: String(repository).toLowerCase(), as_of: asOf, complete: complete !== false, net: kept, ...owner, ...(HOLDERS.includes(holder) ? { parent_holder: holder } : {}) });
+    const before = ownerSteps === undefined || agentUats === undefined || builders === undefined ? readCache(repository, deps) : null;
+    const owner = ownerStepsKeys(ownerSteps, ownerStepsUnknown, ownerSteps === undefined ? before : null, asOf);
+    const agent = agentUatsKeys(agentUats, agentUatsUnknown, agentUats === undefined ? before : null, asOf);
+    const built = buildersKeys(builders, buildersUnknown, builders === undefined ? before : null);
+    writeAtomically(file, { schema: CACHE_SCHEMA, repository: String(repository).toLowerCase(), as_of: asOf, complete: complete !== false, net: kept, held_landings: held, ...owner, ...agent, ...built, ...(HOLDERS.includes(holder) ? { parent_holder: holder } : {}) });
+    return true;
+  } catch { return false; }
+}
+
+// Replaces one task's builder entries after an accepted controller write on it, as patchAgentUats does.
+function patchBuilders(repository, issue, entries, deps = {}) {
+  const file = cacheFile(repository, deps);
+  const before = readCache(repository, deps);
+  const own = buildersOf(entries);
+  if (!file || !before || !before.builders || !positive(issue) || !own || own.some(entry => entry.issue !== issue)) return false;
+  const list = buildersOf([...before.builders.filter(entry => entry.issue !== issue && !own.some(other => other.pr === entry.pr)), ...own]);
+  if (!list) return false;
+  if (JSON.stringify(list) === JSON.stringify(before.builders)) return true;
+  try {
+    const { builders: _list, builders_unknown: _unknown, ...value } = before;
+    writeAtomically(file, { ...value, builders: list, builders_unknown: null });
+    return true;
+  } catch { return false; }
+}
+
+// Replaces one task's owed agent UAT after an accepted controller write on it (`entries`: none, or the
+// one entry for that task), keeping every other entry, and records when that task was decided. Nothing is
+// written when the cache holds no readable list: the next `attention` or refresh writes a whole one.
+// Never throws.
+function patchAgentUats(repository, issue, entries, deps = {}) {
+  const file = cacheFile(repository, deps);
+  const before = readCache(repository, deps);
+  const own = agentUatsOf(entries);
+  if (!file || !before || !before.agent_uats || !positive(issue) || !own || own.some(entry => entry.issue !== issue)) return false;
+  const list = agentUatsOf([...before.agent_uats.filter(entry => entry.issue !== issue), ...own]);
+  if (!list) return false;
+  try {
+    const at = (deps.now || (() => new Date().toISOString()))();
+    const decided = [...(before.agent_uats_decided || []).filter(entry => entry.issue !== issue), { issue, at }].slice(-AGENT_UAT_LIMIT);
+    const { agent_uats: _list, agent_uats_unknown: _unknown, agent_uats_decided: _decided, ...value } = before;
+    writeAtomically(file, { ...value, agent_uats: list, agent_uats_unknown: null, agent_uats_decided: decided });
     return true;
   } catch { return false; }
 }
@@ -246,4 +405,4 @@ function readGateSessions(repository, deps = {}) {
   return records;
 }
 
-module.exports = Object.freeze({ CACHE_SCHEMA, HOLDERS, NET_LIMIT, OWNER_STEP_LIMIT, OWNER_KINDS, STALE_MS, START_GAP_MS, GATE_KEEP_MS, netOf, ownerStepsOf, cacheDir, cacheFile, readCache, writeCache, patchOwnerSteps, claimBackgroundStart, ageText, gateSessionHash, readGateSessions, writeGateSession });
+module.exports = Object.freeze({ CACHE_SCHEMA, HOLDERS, HELD_LIMIT, NET_LIMIT, OWNER_STEP_LIMIT, AGENT_UAT_LIMIT, BUILDER_LIMIT, OWNER_KINDS, agentUatsOf, agentUatDecidedAt, patchAgentUats, STALE_MS, START_GAP_MS, GATE_KEEP_MS, netOf, heldLandingsOf, ownerStepsOf, cacheDir, cacheFile, readCache, writeCache, patchOwnerSteps, claimBackgroundStart, ageText, gateSessionHash, readGateSessions, writeGateSession, buildersOf, patchBuilders });

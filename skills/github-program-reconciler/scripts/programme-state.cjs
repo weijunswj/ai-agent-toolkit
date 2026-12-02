@@ -418,7 +418,7 @@ const FINDING_ID = /^[0-9a-f]{12}$/;
 const ATTENTION_KEEP = 200;
 const ATTENTION_LIMIT = 500;
 // Codes whose finding speaks for one PR head; a new head is a new finding.
-const HEAD_BOUND_CODES = new Set(['PR_HEAD_MOVED', 'CHECKS_RED', 'AGENT_UAT_UNSTARTED', 'OWNER_OK_CLOSE', 'PR_RED_UNOWNED', 'TRAIN_BOARD_DUE']);
+const HEAD_BOUND_CODES = new Set(['PR_HEAD_MOVED', 'CHECKS_RED', 'AGENT_UAT_UNSTARTED', 'OWNER_OK_CLOSE', 'PR_RED_UNOWNED', 'TRAIN_BOARD_DUE', 'LAND_DUE', 'REVIEW_DUE']);
 // A row may also carry, for the stale-work net (one lifecycle for every check of work left undone):
 //   net: true          a stale-work net member: one unanswered for NET_CALLOUT_HOURS is called out to the
 //                      controller (netCallout); every work-queue code is a member too;
@@ -504,7 +504,20 @@ const FINDING_CODES = Object.freeze({
   BOT_PR_OPEN: { source: 'reconcile', net: true, no_dispose: true, callout_now: true, ack_max_hours: 24, next_action: 'Controller: today, run `node repo/scripts/toolkit-merge-train.cjs find --pr <n>`: when it can land (a scripted carry the auto-merge check accepts), bring it up to date with main (`gh pr update-branch <n>`) and land it once green, with one notice after; else hand it to the task that acts on it (its `Refs` line) today' },
   // A pull request ready to land (a G2 PASS for its head, required checks green) that no train holds
   // while a landing is in flight (an open train, or main's required checks running), at that head.
-  TRAIN_BOARD_DUE: { source: 'reconcile', net: true, no_dispose: true, callout_now: true, ack_max_hours: 4, next_action: 'Controller: this turn, run `node repo/scripts/toolkit-merge-train.cjs find --pr <n>` and board it: it joins the last train in the queue (`join`) or starts the next one behind it; it never waits alone for its own bump and CI run' },
+  // Act-only (owner decision of 30 Nov 2026): on the work queue, so it takes no acknowledgement; it clears
+  // when the pull request boards, or once disposed with the recorded reason it cannot (its own review
+  // failed, or the owner said hold).
+  TRAIN_BOARD_DUE: { source: 'reconcile', queue: true, callout_now: true, next_action: 'Controller: board it this turn (`node repo/scripts/toolkit-merge-train.cjs find --pr <n>`): it joins the last train (`join`) or starts the next behind it, never waiting alone for its own bump and CI. If it cannot board (its review failed, or the owner said hold), dispose it with that reason' },
+  // A builder's READY return is recorded at a head and no review is assigned or started for it (row 10,
+  // INT-TK421-1449): act-only, on the work queue; it clears once a G2 is assigned or a verdict names that
+  // head, or by a dispose with the reason it cannot be reviewed yet.
+  REVIEW_DUE: { source: 'reconcile', queue: true, callout_now: true, next_action: 'Controller: this turn, assign the G2 review for the head the builder returned READY (`assign --role G2`), then start it or send the reviewer parked with the builder its go-ahead; only when it cannot be reviewed yet (the owner said hold, or a fix is on its way), dispose it with that reason' },
+  // A merge waiting for the owner's card while work could go on: a free lane and an unblocked queued
+  // task, or a task waiting on that pull request's task with no live gate (diffMergeWait).
+  MERGE_WAIT_IDLE: { source: 'reconcile', net: true, no_dispose: true, callout_now: true, ack_max_hours: 24, next_action: 'Controller: a merge waiting for the owner\'s card holds nothing. This turn, start the named task\'s gate in a free lane; a task that waits on the pending pull request is built stacked on that pull request\'s branch (its PR targets that branch and is retargeted to main once it lands). Ack it only for a deliberate pause, such as the usage pace, with the reason' },
+  // A pull request ready to land while main is free and nothing is landing (landing-route.cjs): one
+  // ready merges alone, two or more go as one train. Act-only, like TRAIN_BOARD_DUE.
+  LAND_DUE: { source: 'reconcile', queue: true, callout_now: true, next_action: 'Controller: land it this turn (`node repo/scripts/toolkit-merge-train.cjs find --pr <n>`): one ready PR merges alone, two or more go as one train; put up the owner\'s merge card if it waits for one. If it cannot land (its review failed, or the owner said hold), dispose it with that reason' },
   // inventory source: open issues and registered parents.
   NEEDS_PLACEMENT: { source: 'inventory', next_action: 'Controller: place the issue under a registered parent, or mark it programme:outside' },
   CLOSED_PARENT_OPEN_CHILD: { source: 'inventory', net: true, next_action: 'Controller: reopen the parent, or move or close its open descendants' },
@@ -561,7 +574,9 @@ function pageShapeProblems(body, created, now) {
 // finding's assignment ID, an unowned pull request's `store`.
 const KIND_CODES = new Set(['CLOSING_COMMENT_MISSING', 'CLOSE_DUE', 'PR_UNOWNED']);
 // The open-pull-request findings, and the age from which an unowned one is raised.
-const OPEN_PR_CODES = new Set(['PR_UNOWNED', 'PR_RED_UNOWNED', 'BOT_PR_OPEN', 'TRAIN_BOARD_DUE']);
+const OPEN_PR_CODES = new Set(['PR_UNOWNED', 'PR_RED_UNOWNED', 'BOT_PR_OPEN', 'TRAIN_BOARD_DUE', 'LAND_DUE']);
+// The landing findings, raised from the boarding read (boardingOf).
+const LANDING_CODES = new Set(['TRAIN_BOARD_DUE', 'LAND_DUE']);
 const PR_UNOWNED_HOURS = 24;
 // How a finding's kind and number read after its code in a line of text. A store pull request has no
 // `#`, so its number never links to a task here.
@@ -641,6 +656,9 @@ const MAX_RELAYS_PER_PASS = 10;
 const TASK_IDLE_HOURS = 6;
 // A task whose PRs have all merged or closed needs its next step sooner: this long after the last change.
 const TASK_MERGED_OPEN_HOURS = 1;
+// A review assigned at its go-ahead binds within minutes (its session journals at once); a G2 assignment
+// still unbound this long after it was issued was never sent its go-ahead, so its READY is owed a review again.
+const REVIEW_BIND_HOURS = 1;
 // A merged task the controller keeps open on purpose comes back to the work queue once nothing has worked
 // it for this long. The mark says why the task is not closed, not why nothing works it: with no lane it
 // is an idle task, so it gets the idle window. A longer planned wait is a dispose with a reason, which
@@ -1860,7 +1878,11 @@ function assignmentUsed(doc, id) {
 }
 
 // The controller (or the lane holding this child) issues an assignment. Only the session bound to the
-// current assignment may journal; nothing else can make a gate live.
+// current assignment may journal; nothing else can make a gate live. A G2 never takes over a live G1
+// that has not returned (ASSIGNED or ACTIVE, no unconsumed return of its own): its READY could then no longer be
+// recorded (only the live assignment returns), so REVIEW_DUE could never name it. A reviewer parked
+// with its builder (INT-TK421-1452) is launched early but assigned here at its go-ahead, after the
+// READY return is recorded; to review without one, the builder is interrupted first.
 function assignGate(doc, { assignment, role, supersede = false, reason = null, now = null }) {
   if (!ASSIGNMENT_ID.test(String(assignment || ''))) throw new ProgrammeError('USAGE', 'assign needs --assignment <id> (letters, digits, dot, dash or underscore; up to 60).');
   if (!GATE_ROLES.includes(role)) throw new ProgrammeError('USAGE', '--role must be G0, G1 or G2.');
@@ -1875,6 +1897,11 @@ function assignGate(doc, { assignment, role, supersede = false, reason = null, n
   const live = LIVE_GATE_STATES.includes(gate.state);
   if (supersede) {
     if (!live) throw new ProgrammeError('GATE_STATE', `--supersede replaces a live assignment, and #${next.issue} has none (${gate.state || 'no gate'}).`);
+    const submitted = gate.returns.some(entry => entry.assignment === gate.assignment?.id && !entry.consumed);
+    if (role === 'G2' && gate.role === 'G1' && ['ASSIGNED', 'ACTIVE'].includes(gate.state) && !submitted) {
+      const builder = gate.assignment?.id || '(none recorded)';
+      throw new ProgrammeError('READY_NOT_RECORDED', `#${next.issue}'s builder ${builder} has not returned READY (${gate.state}), so its review is not assigned yet. Controller: record its READY return first (return --record <id> --issue ${next.issue} --assignment ${builder} --at-head <sha>), then assign the G2; a reviewer parked with its builder is launched early but assigned at its go-ahead. To review without a return, interrupt the builder first (interrupt --issue ${next.issue} --reason <why>).`);
+    }
     endAssignment(next, 'SUPERSEDED', needsReason(reason, 'assign --supersede'));
   } else if (live) {
     throw new ProgrammeError('ASSIGNMENT_LIVE', `#${next.issue} has a live ${gate.role} assignment ${gate.assignment?.id || '(none recorded)'} (${gate.state}). Controller: interrupt it first, or assign with --supersede --reason.`);
@@ -2718,6 +2745,19 @@ function agentUatDue(outcome, child) {
 function agentUatUnstarted(outcome, child) {
   if (!child || !agentUatDue(outcome, child) || !isSha(child.uat.at_head)) return null;
   return agentUatAt(child, child.uat.at_head) === null ? child.uat.at_head : null;
+}
+
+// Every landed task whose owed agent UAT has not started (agentUatUnstarted), from the documents given
+// (`docs`, issue -> child document): [{ issue, at_head, pr }], for this computer's attention cache, so
+// the controller's turn end stops until each start is recorded. One whose AGENT_UAT_UNSTARTED at that head
+// is disposed with a reason is left out, as unstartedAgentUats leaves it: the dispose quiets it there too.
+function agentUatsOwed(parent, docs) {
+  const disposed = new Set((parent?.attention || []).filter(entry => entry.code === 'AGENT_UAT_UNSTARTED' && entry.state === 'disposed').map(entry => `${entry.issue}:${entry.head}`));
+  return (parent?.outcomes || []).flatMap(outcome => {
+    const doc = docs.get(outcome.issue);
+    const head = agentUatUnstarted(outcome, doc);
+    return head && !disposed.has(`${outcome.issue}:${head}`) ? [{ issue: outcome.issue, at_head: head, pr: uatPr(doc) }] : [];
+  });
 }
 
 // The agent UATs a new G0 or G1 assignment waits for: each open AGENT_UAT_UNSTARTED finding on the
@@ -3861,6 +3901,15 @@ class StateStore {
 
   encodedContents(docPath) {
     return `repos/${this.store.repository}/contents/${docPath.split('/').map(encodeURIComponent).join('/')}`;
+  }
+
+  // The controller settings file's bytes (state/<owner>/<repo>/controller-settings.json, written by
+  // toolkit-controller-settings.cjs `set`), or null when the store has none. Any other answer throws.
+  controllerSettings() {
+    const response = this.transport.request('GET', `${this.encodedContents(`${this.store.path}controller-settings.json`)}?ref=${encodeURIComponent(this.store.branch)}`);
+    if (response.status === 404) return null;
+    if (response.status !== 200 || typeof response.json?.content !== 'string') throw new ProgrammeError('SETTINGS_UNREAD', `The controller settings could not be read (${response.status}).`);
+    return Buffer.from(response.json.content, 'base64');
   }
 
   // Checkpoint journals: one file per executor session and assignment, written only by that session.
@@ -5144,31 +5193,37 @@ class ProgrammeGraphReader {
   }
 
   // What boarding needs (boardingOf), twenty pull requests to a request: the default branch's head, when
-  // it was committed and its check rollup, and each pull request's head, base, draft flag, newest twenty comments and check
-  // rollup at its head. A refused or partial read throws, so boarding stays unread and holds.
+  // it was committed and its check rollup, and each pull request's head and its branch, base, draft flag,
+  // newest twenty comments, check rollup at its head and first hundred changed files (for the lone-landing
+  // test). A refused or partial read throws, so boarding stays unread and holds.
   boardingFacts(numbers) {
     const unique = [...new Set(numbers)];
     if (!unique.every(number => Number.isSafeInteger(number) && number > 0)) throw new ProgrammeError('USAGE', 'Pull request numbers must be positive integers.');
     const [owner, name] = this.repository.split('/');
     const rollup = required => `statusCheckRollup { contexts(first:100) { pageInfo { hasNextPage } nodes { __typename ... on CheckRun { name status conclusion completedAt checkSuite { app { databaseId } } ${required} } ... on StatusContext { context state ${required} } } } }`;
-    const out = { main: null, pulls: new Map() };
+    const out = { main: null, toolkit: false, pulls: new Map() };
     const batches = [];
     for (let start = 0; start < unique.length; start += 20) batches.push(unique.slice(start, start + 20));
     if (!batches.length) batches.push([]);
     for (const batch of batches) {
-      const selection = batch.map(number => `p${number}: pullRequest(number:${number}) { number isDraft headRefOid baseRefName comments(last:20) { nodes { body authorAssociation createdAt updatedAt } } commits(last:1) { nodes { commit { oid ${rollup(`isRequired(pullRequestNumber:${number})`)} } } } }`).join('\n');
-      const response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){defaultBranchRef{name target{... on Commit{oid committedDate ${rollup('')}}}} ${selection}}}`, variables: { owner, name } });
+      const selection = batch.map(number => `p${number}: pullRequest(number:${number}) { number isDraft headRefOid headRefName baseRefName files(first:100) { pageInfo { hasNextPage } nodes { path } } comments(last:20) { nodes { body authorAssociation createdAt updatedAt } } commits(last:1) { nodes { commit { oid ${rollup(`isRequired(pullRequestNumber:${number})`)} } } } }`).join('\n');
+      const response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){defaultBranchRef{name target{... on Commit{oid committedDate ${rollup('')}}}} toolkitMarker: object(expression:"HEAD:repo/contracts/agent-rules/global-rules.md") { oid } riskTiers: object(expression:"HEAD:.github/toolkit-risk-tiers.json") { ... on Blob { text } } ${selection}}}`, variables: { owner, name } });
       if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
       const repo = response.json?.data?.repository;
       if (response.status !== 200 || response.json?.errors?.length || !repo) throw new ProgrammeError('BOARDING_UNREAD', 'The boarding read was refused.');
       const target = repo.defaultBranchRef?.target;
       if (!isSha(target?.oid) || !isText(repo.defaultBranchRef?.name) || !Number.isFinite(Date.parse(String(target.committedDate || '')))) throw new ProgrammeError('PR_DISCOVERY_INCOMPLETE', 'The default branch head is unreadable.');
+      // The Toolkit repository's own merge rules apply where its global rules source is on the default branch.
+      out.toolkit = Boolean(repo.toolkitMarker?.oid);
+      // The repository's risk-tier list (toolkit-risk-tier.cjs), or null for none (the default list).
+      out.risk_tiers = typeof repo.riskTiers?.text === 'string' ? repo.riskTiers.text : null;
       out.main = { branch: repo.defaultBranchRef.name, head: target.oid, committed_at: target.committedDate, complete: !target.statusCheckRollup?.contexts?.pageInfo?.hasNextPage, contexts: (target.statusCheckRollup?.contexts?.nodes || []).map(rollupContext) };
       for (const number of batch) {
         const pr = repo[`p${number}`];
         if (!pr || pr.number !== number || !isSha(pr.headRefOid)) throw new ProgrammeError('PR_DISCOVERY_INCOMPLETE', 'A batched pull request was not returned.');
         const commit = pr.commits?.nodes?.[0]?.commit;
-        out.pulls.set(number, { head: pr.headRefOid, base: pr.baseRefName, draft: pr.isDraft === true, rollupOid: commit?.oid || null,
+        out.pulls.set(number, { head: pr.headRefOid, branch: typeof pr.headRefName === 'string' ? pr.headRefName : null, base: pr.baseRefName, draft: pr.isDraft === true, rollupOid: commit?.oid || null,
+          files: (pr.files?.nodes || []).map(node => node?.path).filter(isText),
           complete: !commit?.statusCheckRollup?.contexts?.pageInfo?.hasNextPage, contexts: (commit?.statusCheckRollup?.contexts?.nodes || []).map(rollupContext),
           comments: (pr.comments?.nodes || []).map(node => ({ body: node.body, author_association: node.authorAssociation, created_at: node.createdAt, updated_at: node.updatedAt })) });
       }
@@ -5923,11 +5978,11 @@ function readOpenPrFacts({ reader, binding, parent, docs, open, now }) {
   if (store?.kind === 'github' && store.repository.toLowerCase() !== binding.repository.toLowerCase()) {
     attempt(() => { facts.store = reader.storePullRequests(store.repository); }, code => { facts.store = null; facts.store_unread = code; });
   }
-  // Boarding: while a landing is in flight, which open pull requests are ready and on no train. Only
-  // where merge trains are on (no task_prs.merge_train key means on), and only when a pull request
-  // could be ready (one open and not a draft).
-  if (binding.task_prs?.merge_train !== 'off' && open.some(pr => !pr.draft)) {
-    attempt(() => { facts.boarding = boardingOf(reader.boardingFacts(open.filter(pr => !pr.draft).map(pr => pr.number)), open, binding.required_checks || [], now); },
+  // Boarding: which open pull requests are ready and how each lands (merge alone, one train, join or
+  // stack; each alone where merge trains are off), only when a pull request could be ready (one open
+  // and not a draft).
+  if (open.some(pr => !pr.draft)) {
+    attempt(() => { facts.boarding = boardingOf(reader.boardingFacts(open.filter(pr => !pr.draft).map(pr => pr.number)), open, binding.required_checks || [], now, { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off', autoMerge: binding.task_prs?.auto_merge ?? null }); },
       code => { facts.boarding = null; facts.boarding_unread = code; });
   }
   const unowned = openPrRows({ open, parent, docs, now }).filter(row => !row.task).map(row => row.number);
@@ -5942,16 +5997,36 @@ function readOpenPrFacts({ reader, binding, parent, docs, open, now }) {
   return facts;
 }
 
-// What the boarding read shows: { inflight, ready: [{ number, head }] } with inflight the landing in
-// flight ('train #N' for the newest open train, or "main's required checks", which run after a merge),
-// or null with no ready list when nothing is landing. Ready: open, not a draft, on the default branch,
-// not a train, on no open train, its newest `Toolkit-G2:` verdict for its head (from an account that
-// can write here) a PASS, and every required check green at that head. Pure.
-function boardingOf(read, open, required, now) {
+// A pull request that changes this file carries its own release bump and lands alone.
+const VERSION_FILE = 'repo/contracts/toolkit-local-bridge/version.json';
+
+// What the boarding read shows, under the owner's landing rule (landing-route.cjs, the rule `find`
+// follows too): { inflight, main, route, ready: [{ number, head, code, detail }] }. `inflight` names the
+// landing in flight ('train #N' for the newest open train, "main's required checks", which run after a
+// merge, or '#N landing alone'), else null. Each ready pull request left waiting gets its finding:
+// LAND_DUE with main free and nothing landing (one merges alone, two or more go as one train),
+// TRAIN_BOARD_DUE while a train is open or main's checks run (it starts, joins or stacks a train), and
+// none while a lone landing is in flight (it waits for that merge). Ready: open, not a draft, on the
+// default branch, not a train, on no open train, its newest `Toolkit-G2:` verdict for its head (from an
+// account that can write here) a PASS, and every required check green at that head. A lone landing: such
+// a pull request (any review) whose first hundred changed files hold version.json, with a required check
+// still running at its head. Pure.
+function boardingOf(read, open, required, now, options = {}) {
+  const { repository = null, trainsOff = false } = options;
   const { verdictFor } = require('./g2-verdict.cjs');
   const { mainCheckMayStart } = require('./issue-closure.cjs');
-  const trains = open.filter(pr => (pr.train || []).length).sort((a, b) => b.number - a.number);
-  const held = new Set(trains.flatMap(pr => pr.train.map(row => row.pr)));
+  const { TRAIN_CAP, failedBoarding, landingRoute } = require('./landing-route.cjs');
+  const branch = read.main.branch;
+  // A train is this repository's own pull request with the member table (a fork's never is, nor one whose
+  // head repository is gone), as the merge-train finder reads it. A train is closed to joiners once its body
+  // or a writer's comment on it records a failed boarding (failedBoarding): eject and join have the
+  // `Ejected:` comment posted at once, since the body waits for the train's CI. With merge trains off there
+  // are none: each ready pull request merges alone.
+  const here = String(repository || '').toLowerCase();
+  const ownTrain = pr => !here || (Boolean(pr.head_repo) && String(pr.head_repo).toLowerCase() === here);
+  const trainPrs = trainsOff ? [] : open.filter(pr => (pr.train || []).length && ownTrain(pr)).sort((a, b) => a.number - b.number);
+  const held = new Set(trainPrs.flatMap(pr => pr.train.map(row => row.pr)));
+  const isTrain = number => trainPrs.some(train => train.number === number);
   // Main's CI runs while a required check (every check when none is required) has a run not finished,
   // or has no run at main's head yet while that head is new (issue-closure.cjs mainCheckMayStart:
   // GitHub makes a push's check runs a little after it lands); after that, a check with no run on main
@@ -5962,17 +6037,153 @@ function boardingOf(read, open, required, now) {
     const named = read.main.contexts.filter(context => contextName(context) === name);
     return named.length > 0 ? checkResults(named).includes('pending') : mayStart;
   });
-  const inflight = trains.length ? `train #${trains[0].number}` : running ? 'main\'s required checks' : null;
-  if (!inflight) return { inflight: null, ready: [] };
+  // A check still running at a pull request's head; one with no run there yet does not count.
+  const checksRunning = pr => (required.length ? required : [...new Set(pr.contexts.map(contextName))])
+    .some(name => checkResults(pr.contexts.filter(context => contextName(context) === name)).includes('pending'));
+  // Each open pull request's newest verdict at its current head (REVIEW_DUE, and FIX_DUE's verdict side).
+  const verdicts = [...read.pulls].map(([number, pr]) => {
+    const found = verdictFor(pr.comments, pr.head);
+    return found ? { number, head: pr.head, verdict: found.verdict, lows: found.lows, at: found.at } : null;
+  }).filter(Boolean).sort((a, b) => a.number - b.number);
   const ready = [];
+  const lone = [];
   for (const [number, pr] of read.pulls) {
-    if (pr.draft || pr.base !== read.main.branch || held.has(number) || trains.some(train => train.number === number)) continue;
+    if (pr.draft || pr.base !== branch || held.has(number) || isTrain(number)) continue;
+    if ((pr.files || []).includes(VERSION_FILE)) {
+      if (checksRunning(pr)) lone.push(number);
+      continue;
+    }
     const verdict = verdictFor(pr.comments, pr.head);
     if (verdict?.verdict !== 'PASS') continue;
     if (evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, configured: required }).state !== 'GREEN') continue;
-    ready.push({ number, head: pr.head });
+    ready.push({ number, head: pr.head, tier: verdict.tier });
   }
-  return { inflight, ready: ready.sort((a, b) => a.number - b.number) };
+  ready.sort((a, b) => a.number - b.number);
+  const basis = '(a G2 PASS for its head, required checks green)';
+  if (trainsOff) {
+    // Merge trains off here: every ready pull request merges alone, after any lone landing in flight.
+    const waiting = lone.length ? Math.min(...lone) : null;
+    return { inflight: waiting ? `#${waiting} landing alone` : null, main: waiting ? 'lone' : running ? 'running' : 'free', route: waiting ? 'WAIT_FOR' : ready.length ? 'LAND_ALONE' : 'NONE',
+      ready: waiting ? [] : ready.map(({ tier, ...entry }) => ({ ...entry, code: 'LAND_DUE', detail: `ready at ${shortSha(entry.head)} ${basis} with merge trains off here: it merges alone` })),
+      owner_wait: ownerMergeWaits(read, [], ready, required, options), verdicts };
+  }
+  const trains = trainPrs.map(pr => ({ pr: pr.number, branch: read.pulls.get(pr.number)?.branch || pr.branch || null, base: read.pulls.get(pr.number)?.base || branch,
+    head: pr.head, aboard: pr.train.length, closed: failedBoarding(pr.body, read.pulls.get(pr.number)?.comments || []) }));
+  const plan = landingRoute({ branch, mainRunning: running, lone, trains, ready: ready.map(entry => entry.number), maxMembers: TRAIN_CAP });
+  const inflight = trainPrs.length ? `train #${trainPrs[trainPrs.length - 1].number}` : plan.main === 'lone' ? `#${plan.wait_for} landing alone` : running ? 'main\'s required checks' : null;
+  const due = plan.route === 'NONE' || plan.route === 'WAIT_FOR' ? [] : ready.map(entry => {
+    const at = `ready at ${shortSha(entry.head)} ${basis}`;
+    if (plan.main === 'free' && !plan.tip) {
+      const others = ready.filter(other => other.number !== entry.number).map(other => `#${other.number}`);
+      return { ...entry, code: 'LAND_DUE', detail: `${at} with main free and nothing landing: ${others.length ? `it and ${others.join(', ')} go as one train` : 'it merges alone'}` };
+    }
+    return { ...entry, code: 'TRAIN_BOARD_DUE', detail: `${at} while ${inflight} ${inflight.startsWith('train') ? 'is open' : 'run'}, and no train holds it` };
+  });
+  return { inflight, main: plan.main, route: plan.route, ready: due.map(({ tier, ...entry }) => entry), owner_wait: ownerMergeWaits(read, trainPrs, ready, required, options), verdicts };
+}
+
+// The builder return a task still owes a review for, or null: its newest return from a G1 assignment
+// (its role from the gate session record, or the live gate) at a head, not consumed REOPEN, with no G2
+// assignment issued after that G1's (gate session order) and no verdict for the head in its state. A
+// G2 assigned after it that is still the live gate, unbound (ASSIGNED) REVIEW_BIND_HOURS after it was
+// issued, does not count: the reviewer parked with the builder was assigned but never sent its go-ahead
+// (returned as `unbound`: { assignment, at }). Once it binds (ACTIVE) or ends, it counts again.
+function reviewDueOf(doc, now = new Date().toISOString()) {
+  const sessions = Array.isArray(doc?.private?.gate_sessions) ? doc.private.gate_sessions : [];
+  const roleOf = assignment => sessions.find(entry => entry.assignment === assignment)?.role || (doc.gate?.assignment?.id === assignment ? doc.gate.assignment.role : null);
+  const ret = [...(doc?.gate?.returns || [])].reverse().find(entry => isSha(entry.at_head) && roleOf(entry.assignment) === 'G1');
+  if (!ret || (ret.consumed && ret.verdict === 'REOPEN')) return null;
+  if ((doc.review?.verdicts || []).some(verdict => verdict.head === ret.at_head)) return null;
+  const at = sessions.findIndex(entry => entry.assignment === ret.assignment);
+  const reviewer = at >= 0 ? sessions.slice(at + 1).some(entry => entry.role === 'G2')
+    : doc.gate?.role === 'G2' && GATE_STATES.includes(doc.gate.state) && doc.gate.state !== 'RETIRED';
+  if (!reviewer) return { head: ret.at_head, assignment: ret.assignment };
+  const live = doc.gate?.role === 'G2' && doc.gate.state === 'ASSIGNED'
+    ? sessions.find(entry => entry.assignment === doc.gate.assignment?.id && entry.role === 'G2') : null;
+  const issued = Date.parse(live?.at);
+  if (!live || !Number.isFinite(issued) || Date.parse(now) - issued < REVIEW_BIND_HOURS * 3600000) return null;
+  return { head: ret.at_head, assignment: ret.assignment, unbound: { assignment: live.assignment, at: live.at } };
+}
+
+// The builder of each task's open pull request (its newest G1 assignment with a recorded session), from
+// the documents given: [{ issue, pr, session }], for this computer's attention cache (FIX_DUE).
+function prBuilders(parent, docs) {
+  return (parent?.outcomes || []).flatMap(outcome => {
+    const doc = docs.get(outcome.issue);
+    if (!doc || !isInt(doc.pr?.number, 1) || doc.pr.state !== 'OPEN') return [];
+    const sessions = Array.isArray(doc.private?.gate_sessions) ? doc.private.gate_sessions : [];
+    const builder = [...sessions].reverse().find(entry => entry.role === 'G1' && entry.session);
+    return builder ? [{ issue: outcome.issue, pr: doc.pr.number, session: builder.session }] : [];
+  });
+}
+
+// FIX_DUE's verdict side (row 10): the fix a task's builder owes, or null. The newest verdict at the
+// task's pull request head (its verdict comment, else its state record) is a FAIL, or a PASS whose comment
+// lists Lows (`Lows: <n>`, n above 0); the builder is the task's newest G1 assignment with a recorded
+// session. Returns { issue, pr, head, verdict, lows, at, builder: { assignment, host, session } }, where
+// `at` is when the verdict was written (a fix message must come after it). Whether that builder is idle
+// with no fix message since is read where the session facts are (the turn-end check).
+function fixDueOf(doc, verdicts = []) {
+  const head = doc?.pr?.head;
+  if (!isSha(head) || !isInt(doc?.pr?.number, 1) || doc.pr.state !== 'OPEN') return null;
+  const comment = verdicts.find(entry => entry.number === doc.pr.number && entry.head === head) || null;
+  const recorded = [...(doc.review?.verdicts || [])].reverse().find(entry => entry.head === head) || null;
+  const verdict = comment ? comment.verdict : recorded ? (recorded.verdict === 'FAILED' ? 'FAIL' : 'PASS') : null;
+  const lows = comment ? comment.lows : null;
+  if (!verdict || (verdict === 'PASS' && !(lows > 0))) return null;
+  const sessions = Array.isArray(doc.private?.gate_sessions) ? doc.private.gate_sessions : [];
+  const builder = [...sessions].reverse().find(entry => entry.role === 'G1' && entry.session) || null;
+  return { issue: doc.issue, pr: doc.pr.number, head, verdict, lows, at: comment?.at || null,
+    builder: builder ? { assignment: builder.assignment, host: builder.host, session: builder.session } : null };
+}
+
+// The landings ready now that wait only for the owner's merge card (landing-route.cjs waitsForOwner):
+// a ready pull request on no train, and an open train pull request whose required checks are green, each
+// { number, head, branch, members, reasons }. The scope is read from each one's first hundred changed
+// files; a pull request's tier is the higher of its G2 verdict's and the tier the repository's risk-tier
+// list gives those files (as find reads it), a train's from its `Tier:` line; a train names its members,
+// so a task waiting on a member's task is found too. Task auto-merge is the merged binding's switch; the
+// merge train's land route reads the same switch through governance, which may also hold it off for a
+// missing setup part on that computer (then this names fewer owner waits, never more). Null only when
+// Toolkit's scripts are not beside this skill (a portable copy); any other load failure throws.
+function ownerMergeWaits(read, trainPrs, ready, required, { autoMerge = null } = {}) {
+  const scripts = (name, load) => {
+    try { return load(); }
+    catch (error) { if (error.code === 'MODULE_NOT_FOUND' && String(error.message).includes(name)) return null; throw error; }
+  };
+  const eligible = scripts('toolkit-auto-merge-eligible.cjs', () => require('../../../repo/scripts/toolkit-auto-merge-eligible.cjs'));
+  const riskTier = scripts('toolkit-risk-tier.cjs', () => require('../../../repo/scripts/toolkit-risk-tier.cjs'));
+  if (!eligible || !riskTier) return null;
+  const { waitsForOwner } = require('./landing-route.cjs');
+  let tiers = riskTier.DEFAULT_CONFIG;
+  try { if (read.risk_tiers) tiers = riskTier.parseConfig(read.risk_tiers, '.github/toolkit-risk-tiers.json'); } catch { tiers = null; }
+  const ORDER = ['LIGHT', 'NORMAL', 'RISKY'];
+  // An unreadable risk-tier list reads every file as RISKY, so the owner's card is never skipped.
+  const fileTier = files => (tiers ? riskTier.classify(files.map(path => ({ path })), tiers).tier : 'RISKY');
+  const waits = (number, head, tier, members = []) => {
+    const pr = read.pulls.get(number);
+    const files = pr?.files || [];
+    const higher = [tier, fileTier(files)].sort((a, b) => ORDER.indexOf(b) - ORDER.indexOf(a))[0];
+    const reasons = waitsForOwner({ autoMerge, scopeReasons: eligible.eligibility({ files, toolkit: read.toolkit === true }).reasons, risky: higher === 'RISKY' ? [`#${number}`] : [] });
+    return reasons.length ? { number, head, branch: pr?.branch || null, members, reasons } : null;
+  };
+  const trains = trainPrs.filter(train => {
+    const pr = read.pulls.get(train.number);
+    return pr && !pr.draft && evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, configured: required }).state === 'GREEN';
+  }).map(train => waits(train.number, train.head, (/^Tier: (LIGHT|NORMAL|RISKY)[ \t]*$/m.exec(String(train.body || '')) || [])[1] || 'NORMAL', train.train.map(row => row.pr)));
+  return [...ready.map(entry => waits(entry.number, entry.head, entry.tier)), ...trains].filter(Boolean).sort((a, b) => a.number - b.number);
+}
+
+// The landing findings due now, read live from GitHub: the open pull requests, then the boarding read
+// (boardingFacts) of the ones not drafts, judged by boardingOf. For the controller's turn-end check,
+// which shows a ready pull request left waiting at the same turn end. Nothing is read past the open list
+// when no pull request is open outside drafts. Where merge trains are off, each ready pull request
+// merges alone. Throws what the reads throw.
+function landingDue({ reader, binding, now }) {
+  const open = reader.graphPullRequests('open', () => {}).filter(pr => pr.state === 'OPEN');
+  const live = open.filter(pr => !pr.draft).map(pr => pr.number);
+  if (!live.length) return { inflight: null, main: 'free', route: 'NONE', ready: [] };
+  return boardingOf(reader.boardingFacts(live), open, binding.required_checks || [], now, { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off', autoMerge: binding.task_prs?.auto_merge ?? null });
 }
 
 // One row per open pull request, with the owner the records name and the finding owed, if any. Pure.
@@ -6163,9 +6374,11 @@ class Reconciler {
 
   // `frozenReadersSince` is the first release that reads frozen pages (programme-freeze.cjs
   // FROZEN_READERS_SINCE): pages are frozen only once the binding's min_toolkit is at or above it.
-  constructor({ store, reader, mutator, binding, writer = null, toolkitVersion = null, threshold = DEFAULT_THRESHOLD, now = null, refreshFacts = false, pass = null, readCache = null, frozenReadersSince = undefined }) {
+  constructor({ store, reader, mutator, binding, writer = null, toolkitVersion = null, threshold = DEFAULT_THRESHOLD, now = null, refreshFacts = false, pass = null, readCache = null, lanes = null, frozenReadersSince = undefined }) {
     this.frozenReadersSince = frozenReadersSince === undefined ? freezer().FROZEN_READERS_SINCE : frozenReadersSince;
     this.store = store;
+    // The live lanes the controller settings allow (a function; programme.cjs controllerLanes), for MERGE_WAIT_IDLE.
+    this.lanes = lanes;
     // The clock attention findings are dated by (the store's clock dates only its own commits).
     this.now = now || (() => new Date().toISOString());
     this.pass = pass || new RefreshBudget();
@@ -7116,12 +7329,10 @@ class Reconciler {
     const openRead = Boolean(facts) && observed.prGraph.openComplete;
     const storeRead = Boolean(facts) && facts.store !== null;
     const boardRead = openRead && Boolean(facts?.boarding);
-    this.openPrHolds = (parent.attention || []).filter(entry => OPEN_PR_CODES.has(entry.code) && !(entry.kind === 'store' ? storeRead : entry.code === 'TRAIN_BOARD_DUE' ? boardRead : openRead)).map(entry => entry.id);
+    this.openPrHolds = (parent.attention || []).filter(entry => OPEN_PR_CODES.has(entry.code) && !(entry.kind === 'store' ? storeRead : LANDING_CODES.has(entry.code) ? boardRead : openRead)).map(entry => entry.id);
     if (!facts) return;
     if (boardRead) {
-      for (const entry of facts.boarding.ready) {
-        findings.push({ code: 'TRAIN_BOARD_DUE', issue: entry.number, head: entry.head, detail: `ready at ${shortSha(entry.head)} (a G2 PASS for its head, required checks green) while ${facts.boarding.inflight} ${facts.boarding.inflight.startsWith('train') ? 'is open' : 'run'}, and no train holds it` });
-      }
+      for (const entry of facts.boarding.ready) findings.push({ code: entry.code, issue: entry.number, head: entry.head, detail: entry.detail });
     }
     const now = this.now();
     for (const row of openPrRows({ open: openRead ? observed.prGraph.openListed : [], storeOpen: facts.store || [], parent, docs, checks: facts.checks, now })) {
@@ -7131,6 +7342,93 @@ class Reconciler {
         detail: row.code === 'PR_RED_UNOWNED'
           ? `red at ${shortSha(row.head)}${row.failing.length ? ` (failing: ${row.failing.join(', ')})` : ''}, and no task in progress owns it`
           : `${row.code === 'BOT_PR_OPEN' ? 'a bot\'s pull request, ' : ''}open ${row.opened_at ? `since ${row.opened_at}` : 'at an unread time'}, and no task in progress owns it` });
+    }
+  }
+
+  // MERGE_WAIT_IDLE (INT-TK421-1445): a merge waiting for the owner's card holds nothing. On a refresh
+  // pass that read the open list, the boarding read and the controller settings, for the landings that
+  // wait only for the owner (boardingOf owner_wait): each open task with no live gate that waits on such a
+  // landing's task (`after`, or a native blocked-by) is named, to start stacked on its branch; and while
+  // fewer gates are live than the settings' live_lanes, the next unblocked queued task is named, to start
+  // in a free lane. A lane busy with anything else is not this cause, so it is not named. Anything unread
+  // holds the open findings and raises none. Accepted gap: an agent UAT running outside a gate takes no
+  // lane in this count.
+  diffMergeWait(parent, docs, observed, findings) {
+    const facts = observed.openPrs;
+    const held = () => (parent.attention || []).filter(entry => entry.code === 'MERGE_WAIT_IDLE').map(entry => entry.id);
+    this.mergeWaitHolds = [];
+    if (!facts?.boarding || observed.prGraph?.openComplete !== true || !Array.isArray(facts.boarding.owner_wait)) { this.mergeWaitHolds = held(); return; }
+    const waits = facts.boarding.owner_wait;
+    if (!waits.length) return;
+    // The lane count is read only now, when a landing waits for the owner (one store read).
+    let lanes = null;
+    try { lanes = this.lanes ? this.lanes() : null; }
+    catch (error) { if (error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error; }
+    if (!Number.isInteger(lanes)) { this.mergeWaitHolds = held(); return; }
+    // A train's members map to the train's wait, so a task waiting on a member's task is found too.
+    const byPr = new Map(waits.flatMap(entry => [[entry.number, entry], ...entry.members.map(member => [member, entry])]));
+    const live = outcome => LIVE_GATE_STATES.includes(docs.get(outcome.issue)?.gate?.state);
+    const open = outcome => observed.issues.get(outcome.issue)?.state !== 'closed' && !['COMPLETED', 'RETIRED'].includes(statusText(outcome, docs.get(outcome.issue)));
+    const waitOf = number => byPr.get(docs.get(number)?.pr?.number) || null;
+    const named = new Set();
+    for (const outcome of parent.outcomes) {
+      if (!open(outcome) || live(outcome) || waitOf(outcome.issue)) continue;
+      const deps = [...new Set([...(outcome.after || []), ...(observed.blockedBy?.get(outcome.issue) || [])])];
+      const task = deps.find(number => waitOf(number));
+      if (!task) continue;
+      const wait = waitOf(task);
+      const own = docs.get(task)?.pr?.number;
+      named.add(outcome.issue);
+      findings.push({ code: 'MERGE_WAIT_IDLE', issue: outcome.issue, detail: `waits on #${task}, whose PR #${own !== wait.number ? `${own} rides train #${wait.number}, which` : wait.number} is ready and waits only for the owner's merge card (${wait.reasons[0]}), and has no live gate: start its gate now, stacked on ${wait.branch ? `branch ${wait.branch}` : `#${wait.number}'s branch`} (its PR targets that branch and is retargeted to main once #${wait.number} lands)` });
+    }
+    // Lanes in use (INT-TK421-1405, -1452): each task's recorded gate sessions still at work (no close
+    // recorded, not due to close), each its own lane, except that a G1 builder and the G2 reviewer started
+    // with it (parked until READY) on one task are one lane; a live gate with no session recorded counts
+    // one. A codex-exec run counts only while it is the live assignment (it records no close).
+    const lanesOf = doc => {
+      if (!doc) return 0;
+      const due = new Set(closeDueOf(doc).map(item => item.entry.assignment));
+      const working = (Array.isArray(doc.private?.gate_sessions) ? doc.private.gate_sessions : []).filter(entry => !entry.closed_at && !due.has(entry.assignment)
+        && (entry.host !== 'codex-exec' || doc.gate?.assignment?.id === entry.assignment));
+      const pairs = Math.min(working.filter(entry => entry.role === 'G1').length, working.filter(entry => entry.role === 'G2').length);
+      return Math.max(working.length - pairs, LIVE_GATE_STATES.includes(doc.gate?.state) ? 1 : 0);
+    };
+    const gates = parent.outcomes.reduce((sum, outcome) => sum + lanesOf(docs.get(outcome.issue)), 0);
+    if (gates >= lanes) return;
+    const status = number => { const dep = parent.outcomes.find(outcome => outcome.issue === number); return dep ? statusText(dep, docs.get(number)) : null; };
+    const blocked = outcome => (docs.get(outcome.issue)?.blockers || []).length > 0
+      || (observed.blockedBy?.get(outcome.issue) || []).some(number => observed.issues.get(number)?.state !== 'closed')
+      || (outcome.after || []).some(number => status(number) === 'QUEUED');
+    const next = queueOrder(queuedOutcomes(parent, docs)).rows.find(outcome => !named.has(outcome.issue) && open(outcome) && !live(outcome) && !blocked(outcome));
+    if (!next) return;
+    const prs = waits.map(entry => `#${entry.number}`).join(', ');
+    findings.push({ code: 'MERGE_WAIT_IDLE', issue: next.issue, detail: `${lanes - gates} of ${lanes} lanes free (${gates} lane${gates === 1 ? '' : 's'} in use) while ${prs} wait${waits.length === 1 ? 's' : ''} only for the owner's merge card: start #${next.issue}, the next unblocked queued task, in a free lane; a pending owner merge holds nothing` });
+  }
+
+  // REVIEW_DUE (row 10, INT-TK421-1449), on a refresh pass that read the open list and the boarding read
+  // (each open pull request's verdict at its head): a task whose newest builder (G1) return names a head
+  // H, was not sent back (consumed REOPEN), has no G2 assignment issued after that builder's (gate session
+  // order) or only one still unbound an hour after it was issued (never sent its go-ahead), and no
+  // verdict for H, neither in its state nor on its pull request. Anything unread holds the open findings
+  // and raises none.
+  diffReviewDue(parent, docs, observed, findings) {
+    const facts = observed.openPrs;
+    this.reviewDueHolds = [];
+    if (!facts?.boarding || observed.prGraph?.openComplete !== true || !Array.isArray(facts.boarding.verdicts)) {
+      this.reviewDueHolds = (parent.attention || []).filter(entry => entry.code === 'REVIEW_DUE').map(entry => entry.id);
+      return;
+    }
+    const commented = new Set(facts.boarding.verdicts.map(entry => `${entry.number}:${entry.head}`));
+    for (const outcome of parent.outcomes) {
+      const doc = docs.get(outcome.issue);
+      if (!doc || observed.issues.get(outcome.issue)?.state === 'closed' || ['COMPLETED', 'RETIRED'].includes(statusText(outcome, doc))) continue;
+      const due = reviewDueOf(doc, this.now());
+      if (!due || commented.has(`${doc.pr?.number}:${due.head}`)) continue;
+      const pr = doc.pr?.number ? ` (PR #${doc.pr.number})` : '';
+      findings.push({ code: 'REVIEW_DUE', issue: outcome.issue, head: due.head,
+        detail: due.unbound
+          ? `builder ${due.assignment} returned READY at ${shortSha(due.head)}${pr}, and its review ${due.unbound.assignment}, assigned at ${due.unbound.at}, has not bound: send the reviewer its go-ahead, or start it`
+          : `builder ${due.assignment} returned READY at ${shortSha(due.head)}${pr}, and no G2 review is assigned or started for that head` });
     }
   }
 
@@ -8021,7 +8319,7 @@ class Reconciler {
       : sweep && (!sweep.changedComplete || sweep.left.length || sweep.failed.length))).map(entry => entry.id);
     if (!override) folds.push({ source: 'reconcile', complete: !only, seen: seen(),
       hold: [...this.oneTimeHolds(parent.attention, projected), ...incompletePrHolds,
-        ...refreshHolds, ...unreadOpenPrHolds, ...adoptionHolds, ...stoppedHolds, ...sweepStuckHolds, ...layoutHolds, ...unread, ...(this.closeDueHolds || []), ...(this.openPrHolds || []), ...(observed.prGraph?.holdWithoutTask || []),
+        ...refreshHolds, ...unreadOpenPrHolds, ...adoptionHolds, ...stoppedHolds, ...sweepStuckHolds, ...layoutHolds, ...unread, ...(this.closeDueHolds || []), ...(this.openPrHolds || []), ...(this.mergeWaitHolds || []), ...(this.reviewDueHolds || []), ...(observed.prGraph?.holdWithoutTask || []),
         ...(parent.attention || []).filter(entry=>entry.code==='CLOSING_COMMENT_MISSING' && !observed.closing?.checked.has(`${entry.kind}:${entry.issue}`)).map(entry=>entry.id)] });
     if (inventory) folds.push({ source: 'inventory', complete: inventory.complete, seen: inventory.findings });
     if (!folds.length) return;
@@ -8202,6 +8500,8 @@ class Reconciler {
     if (!only) this.diffBlockers(parent, desiredDocs, observed, findings);
     this.diffStaleNet(parent, desiredDocs, observed, only, findings);
     this.diffOpenPrs(parent, desiredDocs, observed, findings);
+    this.diffMergeWait(parent, desiredDocs, observed, findings);
+    this.diffReviewDue(parent, desiredDocs, observed, findings);
     this.diffCloseDue(parent, desiredDocs, observed, only, findings);
     this.diffFreeze(parent, desiredDocs, observed, only, effects, findings);
     if (!only) this.diffDrift(parent, projected, observed, effects, findings, holds);
@@ -9590,14 +9890,14 @@ module.exports = Object.freeze({
   REFRESH_MARK,
   SETUP_HOLDER, isSetupSession, newParent, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, reopenGate, interruptGate,
   recordReturn, consumeReturn, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, queueOrder, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
-  evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, OWED_UAT_STATES, uatOwer, agentUatUnstarted, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
+  evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,
   SECRET_SHAPES, screenSecrets, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, findingId, foldAttention, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, findingText, attentionDigest, bodySizeDiagnostics,
   RefreshBudget, REFRESH_BUDGET_MS, PASS_BUDGETS, PAGE_RESERVE_MS, END_RESERVE_MS, AGAIN_RESERVE_MS, validatePassDiagnostics,
   ProgrammeInventory, INVENTORY_CLASSES, INVENTORY_DEADLINE_MS, registeredParents,
   STATE_BRANCH, STATE_PATH, STATE_SCHEMA, SIDECAR_KEEP, BranchStateStore, STATE_BACKENDS, openStore, publicView, validatePublic, documentName,
   refreshWriter, isDecisionHolder, sha256, sessionsOf,
-  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, NET_CODES, NET_CALLOUT_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, readOpenPrFacts,
+  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, NET_CODES, NET_CALLOUT_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, readOpenPrFacts, boardingOf, landingDue, reviewDueOf, fixDueOf, prBuilders,
   contextCommentIds, excludedGraphPr, StateBatch, validateSweepRecord, validateSweepHistory, SWEEP_HISTORY_SCHEMA, ROTATION_PASSES, PASS_PHASES, STOPS_PASS,
   DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText,
 });

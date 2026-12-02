@@ -304,7 +304,9 @@ test('C-2: an accepted gate-session is kept in this computer\'s cache; a refused
   fx.attentionDir = tmp();
   assert.equal(record('--closed').error, null);
   assert.deepEqual(kept(), [{ issue: 30, assignment: 'g1', sessions: [hash(2)], closed: true }]);
-  // A holder order: its dry run keeps nothing, its run keeps the record.
+  // A holder order: its dry run keeps nothing, its run keeps the record. The builder's READY is recorded
+  // first: a G2 never takes over a builder that has not returned (READY_NOT_RECORDED).
+  assert.equal(fx.run(['return', '--issue', '30', '--record', 'g1.r1', '--assignment', 'g1']).error, null);
   assert.equal(fx.run(['assign', '--issue', '30', '--role', 'G2', '--assignment', 'g2', '--supersede', '--reason', 'next']).error, null);
   const file = path.join(tmp(), 'order.json');
   const order = { schema: holderOrder.SCHEMA, order_id: 'order-2', parent_issue: 421, holder_session: controller.session, record: 'INT-TK421-1', epoch: fx.parent().fence.epoch,
