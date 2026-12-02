@@ -50,7 +50,7 @@ test('a mark that can be neither replaced nor removed fails safe: an asked run f
     const again = raw().decide({ cwd: resumed, prompt: reply, sessionId: 'A' });
     assert.ok(asksIn(again), `${reply}: asked again, not answered`);
     assert.equal(ticketOf(again.context), undefined, reply);
-    assert.doesNotMatch(pending(resumed, 'A'), /is pending/, reply);
+    assert.doesNotMatch(pending(resumed, 'A'), /is pending|DISABLED for this repository/, reply);
     // The same resume started in the repository: the earlier question is forgotten again.
     assert.equal(start('A', 'resume', resumed), null);
   }
@@ -232,7 +232,7 @@ test('a damaged asked-runs file never stops work: the question is asked, the fil
     if (word === 'yes') assert.match(answered.context, /answered yes[\s\S]*guided setup/, reply);
     if (word) assertAnswered(pending(repo), word);
     else assert.ok(ticketOf(answered.context));
-    assert.equal(stateOf(ctx, repo).state, 'UNDECIDED');
+    assert.equal(stateOf(ctx, repo).state, word === 'no' ? 'DISABLED' : 'UNDECIDED');
   }
   // A note that cannot be saved: every message still goes through, with the question and the way
   // to decide outside chat, and nothing is recorded from chat.
@@ -245,6 +245,6 @@ test('a damaged asked-runs file never stops work: the question is asked, the fil
     assert.match(result.context, /could not note that it asked[^\n]*run node "[^"]+toolkit-governance\.cjs" enable or node "[^"]+toolkit-governance\.cjs" disable in your own terminal/, prompt);
     assert.equal(ticketOf(result.context), undefined, prompt);
   }
-  assert.doesNotMatch(pending(repo), /is pending/);
+  assert.doesNotMatch(pending(repo), /is pending|DISABLED for this repository/);
   assert.equal(stateOf(ctx, repo).state, 'UNDECIDED');
 });
