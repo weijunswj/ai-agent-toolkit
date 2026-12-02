@@ -37,7 +37,7 @@ function plainLine(value, what) {
 class OwnerFormat {
   // One owner question: { number, text, choices: [{ label, reason, recommended? }] }. The recommended
   // choice, if any, is the first (best first). Returns its lines.
-  question({ number = 1, text, choices }) {
+  questionLines({ number = 1, text, choices }) {
     if (!Number.isInteger(number) || number < 1) throw new OwnerFormatError('A question number is a whole number from 1.');
     const question = plainLine(text, 'The question');
     if (!question.endsWith('?')) throw new OwnerFormatError('The question ends with a question mark.');
@@ -54,7 +54,7 @@ class OwnerFormat {
   }
 
   // The question as one block of text, its lines joined.
-  questionText(spec) { return this.question(spec).join('\n'); }
+  questionText(spec) { return this.questionLines(spec).join('\n'); }
 }
 
 const ownerFormat = Object.freeze(new OwnerFormat());

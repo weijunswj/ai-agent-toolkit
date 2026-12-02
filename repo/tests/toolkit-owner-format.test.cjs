@@ -19,7 +19,7 @@ const AUTO_MERGE = {
 };
 
 test('a question is a numbered bold list item with one bold-lettered bullet per choice and its reason', () => {
-  assert.deepEqual(ownerFormat.question(AUTO_MERGE), [
+  assert.deepEqual(ownerFormat.questionLines(AUTO_MERGE), [
     '1. **Question: Turn on task auto-merge with merge trains?**',
     '   - **A. Yes (recommended):** a reviewed task pull request with green checks lands on its own in a merge train, and you get a notice after.',
     '   - **B. No:** each one waits for your approval.',
@@ -28,8 +28,8 @@ test('a question is a numbered bold list item with one bold-lettered bullet per 
   // No recommendation is allowed; then no choice is marked.
   assert.doesNotMatch(ownerFormat.questionText({ ...AUTO_MERGE, choices: AUTO_MERGE.choices.map(({ recommended, ...choice }) => choice) }), /recommended/);
   // No line is a plain indented line: each is the question item or a nested bullet.
-  for (const line of ownerFormat.question(AUTO_MERGE)) assert.match(line, /^(?:\d+\. \*\*Question: |   - \*\*[A-H]\. )/);
-  assert.ok(new OwnerFormat().question(AUTO_MERGE).length === 3, 'a fresh formatter gives the same shape');
+  for (const line of ownerFormat.questionLines(AUTO_MERGE)) assert.match(line, /^(?:\d+\. \*\*Question: |   - \*\*[A-H]\. )/);
+  assert.ok(new OwnerFormat().questionLines(AUTO_MERGE).length === 3, 'a fresh formatter gives the same shape');
 });
 
 test('a question that would break the shape is refused, never printed', () => {
@@ -45,5 +45,5 @@ test('a question that would break the shape is refused, never printed', () => {
     [{ ...AUTO_MERGE, choices: [AUTO_MERGE.choices[0], { label: 'No', reason: 'One. Two. Three.' }] }, /more than 2 sentences/],
     [{ ...AUTO_MERGE, choices: [AUTO_MERGE.choices[0], { label: 'No\nmore', reason: 'x.' }] }, /more than one line/],
   ];
-  for (const [spec, message] of refused) assert.throws(() => ownerFormat.question(spec), error => error instanceof OwnerFormatError && message.test(error.message), JSON.stringify(spec));
+  for (const [spec, message] of refused) assert.throws(() => ownerFormat.questionLines(spec), error => error instanceof OwnerFormatError && message.test(error.message), JSON.stringify(spec));
 });
