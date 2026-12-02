@@ -54,6 +54,8 @@ const PROGRAMME = 'skills/github-program-reconciler/scripts/programme.cjs';
 const CLEANUP = 'repo/scripts/toolkit-cleanup.cjs';
 const STORE = 'repo/scripts/toolkit-store.cjs';
 const GOVERNANCE = 'repo/scripts/toolkit-governance.cjs';
+const TRAIN = 'repo/scripts/toolkit-merge-train.cjs';
+const WORKFLOWS = 'repo/scripts/toolkit-cloud-workflows.cjs';
 
 const GUARDS = Object.freeze({
   programme: "The script's own controller-holder check, programme lock and merged binding read. A parent lifecycle write needs the merged binding's permission and the closure guard. refresh --scheduled and --budget-ms set only how long one refresh pass may run, 10 to 50 minutes, under the same checks and request cap. run-order runs only the writes listed here, from an unexpired order for the parent's current holder and epoch, never a claim, takeover, init-parent or migrate-state.",
@@ -61,6 +63,7 @@ const GUARDS = Object.freeze({
   cleanup: 'The script checks every path itself: inside a scratch root after links are resolved, a clean and fully pushed worktree, and the evidence store read back first. Anything else is reported, never deleted.',
   comment: 'The owner approved comment lines. Nothing checks the target or the words: the footer hook and the footer sweep check only the footer, so the repository rules on what to post still bind the agent.',
   bank: "Exact `setup` shows the guided governance setup (its summary where governance is on) and notes it for this session. Until the owner has merged a governance turn-on it writes nothing on GitHub; after that merge it carries out what the turn-on set up: branch protection, rulesets and the free security settings, a task for the controller for each CI fix, the parent issue's programme state and its first sweep. `setup --wait` runs that same exact `setup` once a minute while the step it was started for reads Running, for at most 15 minutes in all, then prints the first result that is not that step running. `setup --answers` writes only with the owner's live one-use reply ticket for this session, repository and what was shown, which the tool gate and the script both check and the script spends; without it nothing is written. With it, it makes only what the owner's answer asks for: at most one governance pull request for the owner to merge, plus, on a turn-on, the parent issue and private evidence store that pull request needs.",
+  landCheck: 'It checks and prints: it reads GitHub with the owner\'s own login, fetches into this computer\'s checkout and (`--land-refresh`) stores its proof receipt on this computer, and never merges, pushes or writes to GitHub. The merge it names still goes through the merge hold.',
   store: 'The store command checks every step itself: the merged binding\'s store, a checkout whose fetch and push addresses are that store and whose own config holds no push, rewrite or program setting, a private writable store on its default branch, a secret scan of exactly what it commits, a plain push of the bound branch only, no file deletions, and a branch delete only when the branch is already merged.',
 });
 
@@ -111,6 +114,11 @@ const ROWS = Object.freeze([
   scriptRow('cleanup-plan', CLEANUP, 'plan', GUARDS.readOnly),
   scriptRow('cleanup-apply', CLEANUP, 'apply', GUARDS.cleanup),
   scriptRow('store', STORE, null, GUARDS.store),
+  // The two checks that name a merge the controller may run, so auto mode does not stop the check
+  // itself. Exact form for the refresh check: the same script also opens refresh pull requests
+  // (--refresh-pr) and refuses two modes at once; Codex would allow any flag after its prefix.
+  scriptRow('train-land', TRAIN, 'land', GUARDS.landCheck),
+  scriptRow('refresh-land', WORKFLOWS, null, GUARDS.landCheck, { forms: [' --repo * --land-refresh'], codex: false }),
   // The governance question bank, so the owner clicks Allow once, not on every run. Exact forms:
   // `refresh`, `--json` and every other governance subcommand still prompt. Codex would allow any
   // flag after `setup`, so it prompts there.
@@ -121,14 +129,15 @@ const ROWS = Object.freeze([
 
 // Auto mode (Claude Code): one plain rule in the computer file's autoMode.allow, so the auto mode
 // classifier does not block a merge Toolkit's merge hold has already let through (the hook still checks
-// every merge). Claude Code reads autoMode from user or managed settings only, as prose rules, and an
+// every merge). The rule names only what the classifier can see in the conversation: the exact command,
+// and the Toolkit check or the user's approval that named it; it cannot see a hook's decision. Claude Code reads autoMode from user or managed settings only, as prose rules, and an
 // allow list without the literal "$defaults" replaces its built-in rules
 // (https://code.claude.com/docs/en/auto-mode-config, read 26 Nov 2026). So Toolkit writes it to the
 // computer file only and puts "$defaults" first in a list it creates. A rule that starts with
 // AUTO_MODE_MARK and is not today's is an old Toolkit rule. Evidence store merges are left out: the
 // store command merges on its own.
 const AUTO_MODE_MARK = 'Toolkit: ';
-const AUTO_MODE_ALLOW = Object.freeze([`${AUTO_MODE_MARK}merging a pull request with the GitHub command line is allowed when Toolkit's merge hold hook let the command through. That hook runs first and lets a merge through only for that exact head, after the owner typed merge with its number, tapped Toolkit's merge card, or turned task auto-merge on for a pull request with a ready answer.`]);
+const AUTO_MODE_ALLOW = Object.freeze([`${AUTO_MODE_MARK}merging a pull request with exactly \`gh pr merge <number> --merge --match-head-commit <full commit>\` is allowed when the conversation shows Toolkit named that exact command (its \`--land-refresh\` or merge train \`land\` check), or the user approved that merge in their own message or by tapping Merge on Toolkit's merge card. Toolkit's merge hold hook checks every merge again before it runs and refuses anything else.`]);
 
 // Scripts Toolkit shipped in a block once and no longer does (from the blocks' git history). A node
 // line for one of these, or for a script in today's rows, is an old Toolkit line wherever it points;
@@ -173,6 +182,7 @@ const TABLE_GROUPS = Object.freeze([
   { key: 'permissions', ids: ['permissions-print'], name: 'Permissions (`toolkit-permissions.cjs`)', does: 'Print these blocks and check a settings file.', asks: [...OWNER_FLAGS], checked: 'Read-only.' },
   { key: 'cleanup', ids: ['cleanup-plan', 'cleanup-apply'], name: 'Cleanup (`toolkit-cleanup.cjs`)', does: "List and remove Toolkit's rebuildable scratch.", asks: [], checked: 'Checks every path; never removes unpushed or unsaved work.' },
   { key: 'bank', ids: ['governance-bank'], name: 'Governance setup (`toolkit-governance.cjs setup`)', does: 'Show the guided setup or summary, and send the owner\'s reply with its one-use ticket.', asks: ['refresh', '--json', 'every other governance subcommand'], checked: 'The reply ticket; changes are pull requests the owner merges.' },
+  { key: 'land-checks', ids: ['train-land', 'refresh-land'], name: 'Land checks (`toolkit-merge-train.cjs land`, `toolkit-cloud-workflows.cjs --land-refresh`)', does: 'Say whether a merge train or a Toolkit refresh may land now, and name its exact merge.', asks: ['--refresh-pr and the train\'s other subcommands'], checked: 'Reads GitHub, fetches, and stores its proof receipt on this computer; never writes to GitHub, and the merge it names still goes through the merge hold.' },
   { key: 'store', ids: ['store'], name: 'Evidence store (`toolkit-store.cjs`)', does: 'Save evidence to the bound evidence store.', asks: [], checked: 'Bound store only, secret scan, plain push, no file deletes.' },
   { key: 'pr-comment', ids: ['gh-pr-comment'], name: '`gh pr comment`', does: "Comment on this repository's pull requests.", asks: ['--delete-last'], checked: 'Footer checks only; the repository rules on what to post.' },
   { key: 'issue-comment', ids: ['gh-issue-comment'], name: '`gh issue comment`', does: "Comment on this repository's issues.", asks: ['--delete-last'], checked: 'Footer checks only; the repository rules on what to post.' },

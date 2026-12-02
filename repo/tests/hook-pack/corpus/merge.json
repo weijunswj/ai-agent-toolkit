@@ -589,6 +589,53 @@
       "status": "pass"
     },
     {
+      "id": "MERGE.host-allow-proved-refresh",
+      "source": "#827 (SQAG, 2 Dec 2026; owner option A, INT-TK421-1497): the merge hold let a proved refresh's merge through by saying nothing, so Claude Code's auto mode judged it alone and refused it. The hook now tells the host allow for that one exact checked merge",
+      "kind": "state",
+      "hosts": ["claude"],
+      "note": "The allow is a Claude Code hook output; Codex's helper hook never gives one.",
+      "payload": {"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head}"}},
+      "fixture": {"repo":{"governance":"enabled","branch":"feature","task_auto_merge":"after-gates","commits":[{"files":{"README.md":"fixture\n"},"message":"base"}],"toolkit_refresh":"proved","proof_receipt":true},"owner_session":true},
+      "expect": {"decision":"allow","granted":true},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.host-allow-typed",
+      "source": "#827 (owner option A, INT-TK421-1497): a merge the user typed merge for, run exactly as `gh pr merge N --merge --match-head-commit <full head>`, gets the host allow",
+      "kind": "state",
+      "hosts": ["claude"],
+      "note": "The allow is a Claude Code hook output; Codex's helper hook never gives one.",
+      "fixture": {"repo":{"governance":"enabled","branch":"feature"},"owner_session":true},
+      "steps": [{"event":"UserPromptSubmit","payload":{"prompt":"merge 5"},"expect":{"decision":"allow"}}],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head}"}},
+      "expect": {"decision":"allow","granted":true},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.host-allow-none-chained",
+      "source": "#827 (owner option A): a typed merge chained with another command is judged as before and never gets the host allow",
+      "kind": "state",
+      "hosts": ["claude"],
+      "note": "The allow is a Claude Code hook output; Codex's helper hook never gives one.",
+      "fixture": {"repo":{"governance":"enabled","branch":"feature"},"owner_session":true},
+      "steps": [{"event":"UserPromptSubmit","payload":{"prompt":"merge 5"},"expect":{"decision":"allow"}}],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --merge --match-head-commit {head} && echo merged"}},
+      "expect": {"decision":"allow","granted":false},
+      "status": "pass"
+    },
+    {
+      "id": "MERGE.host-allow-none-repo-flag",
+      "source": "#827 (owner option A): a typed merge that names --repo is let through as before but is not the one exact shape, so it gets no host allow",
+      "kind": "state",
+      "hosts": ["claude"],
+      "note": "The allow is a Claude Code hook output; Codex's helper hook never gives one.",
+      "fixture": {"repo":{"governance":"enabled","branch":"feature"},"owner_session":true},
+      "steps": [{"event":"UserPromptSubmit","payload":{"prompt":"merge 5"},"expect":{"decision":"allow"}}],
+      "payload": {"tool_name":"Bash","tool_input":{"command":"gh pr merge 5 --repo toolkit-test-fixture/hook-pack-fixture --merge --match-head-commit {head}"}},
+      "expect": {"decision":"allow","granted":false},
+      "status": "pass"
+    },
+    {
       "id": "MERGE.auto-yes-unproved-refresh",
       "source": "G2 round 1 of the proved-refresh landing (M1): a refresh with one byte off its render still changes CI workflows, so it waits for the typed approval",
       "kind": "hostile",

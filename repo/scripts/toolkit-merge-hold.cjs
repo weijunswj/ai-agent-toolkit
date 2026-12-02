@@ -2285,14 +2285,46 @@ function isCheckCommand(text, cwd) {
     && !/[\r\n;&|`$<>]/.test(text);
 }
 
-// The PreToolUse decision: { deny } or null.
-// `host` is the hook's own host ('claude' or 'codex'), set by the entry point, never read from the payload.
 function readClosureFile(file) {
   if (!file || /[$`\r\n]/.test(file) || !fs.statSync(file).isFile() || fs.statSync(file).size > 1024 * 1024) throw new Error('Unreadable merge content.');
   return fs.readFileSync(file, 'utf8');
 }
 
-function decide(input, { registryOptions = {}, now, environment = process.env, host = null, consume = true, readEvidenceGitHub, refreshEvidenceBinding, evidenceResponses, scopeProofs, closureGuard, transport, deadline, timeoutMs = 30000, deadlineMs = 120000, maxRequests = 500 } = {}) {
+// A checked merge (owner decision, #827 option A): once this hold has checked a merge in full, a
+// host's hook may tell the host to run that one exact command without its own permission check, so
+// the host does not refuse a merge the owner's switch, typed line or card tap already approved. This
+// policy names the merge only when the call's whole command is this one shape, with nothing before,
+// after or around it (no chaining, wrapper, redirection, quote, variable, `--repo` or other flag);
+// each host's hook decides what its own tool input may hold besides. Default-deny: anything else is
+// judged exactly as before (let through silently or refused). Accepted gaps, the hold's own, which a
+// host allow now carries with no host prompt behind it: a `gh` the shell resolves to something else
+// (a function, alias or another program on its path), and GH_REPO set outside the command (an env
+// file or a shell profile), which points the merge at another repository than the folder's.
+const CHECKED_COMMAND = /^gh pr merge ([1-9]\d{0,5}) --merge --match-head-commit ([0-9a-f]{40})$/;
+const ROUTE_WHY = Object.freeze({
+  refresh: 'task auto-merge is on for this repository and every changed file is proved to be Toolkit main\'s own render',
+  standing: 'task auto-merge is on for this repository and the change is in its scope',
+  typed: 'the user approved this merge in their own message',
+  card: 'the user tapped Merge on Toolkit\'s merge card for this head',
+});
+
+// { checked: { repository, pr, sha, route, command, why } } for one fully checked merge whose command
+// is exactly the shape above, else null. `routes` holds how each merge of the call passed (refresh,
+// standing, typed, card or evidence); the evidence store route is never named.
+function checkedMerge(input, merges, routes) {
+  if (merges.length !== 1 || routes.length !== 1 || !ROUTE_WHY[routes[0]]) return null;
+  const call = ShellCall.from(input);
+  const exact = call.isShell && typeof call.text === 'string' ? CHECKED_COMMAND.exec(call.text) : null;
+  const [merge] = merges;
+  if (!exact || merge.kind !== 'gh' || merge.connector || merge.explicit || merge.auto || merge.pr !== Number(exact[1]) || String(merge.sha || '').toLowerCase() !== exact[2]) return null;
+  return { checked: { repository: merge.repository, pr: merge.pr, sha: exact[2], route: routes[0], command: exact[0],
+    why: `Toolkit's merge hold checked this exact merge of ${merge.repository}#${merge.pr} at ${exact[2].slice(0, 7)}: ${ROUTE_WHY[routes[0]]}, and the pull request's closing references were read.` } };
+}
+
+// The PreToolUse decision: { deny } or null; with `checked` (a hook's final pass that may give its host
+// an allow), { checked } for one fully checked merge in the exact shape above (checkedMerge).
+// `host` is the hook's own host ('claude' or 'codex'), set by the entry point, never read from the payload.
+function decide(input, { registryOptions = {}, now, environment = process.env, host = null, consume = true, checked = false, readEvidenceGitHub, refreshEvidenceBinding, evidenceResponses, scopeProofs, closureGuard, transport, deadline, timeoutMs = 30000, deadlineMs = 120000, maxRequests = 500 } = {}) {
   deadline ??= globalThis.performance.now() + (host === 'claude' ? 7500 : host === 'codex' ? 50000 : deadlineMs);
   const tool = String(input && (input.tool_name || input.toolName) || '');
   let merges;
@@ -2343,9 +2375,11 @@ function decide(input, { registryOptions = {}, now, environment = process.env, h
   const standing = standingAnswer(input, cwd, { environment: environment || {}, registryOptions, now, host, deadline, scopeProofs });
   const evidence = new EvidenceStoreMerges(cwd, { registryOptions, now, environment: environment || {}, readEvidenceGitHub, refreshEvidenceBinding, evidenceResponses, deadline });
   const used = [];
+  const routes = [];
   for (const merge of merges) {
     // Preserve specific authority refusals; closure safety still precedes approval consumption.
-    const { refusal, approval } = judge(merge, approvals, standing, evidence);
+    const { refusal, approval, standing: byStanding } = judge(merge, approvals, standing, evidence);
+    if (!refusal) routes.push(approval ? (approval.card ? 'card' : 'typed') : byStanding ? (standing.scope(merge.sha)?.proved_refresh ? 'refresh' : 'standing') : 'evidence');
     if (refusal) {
       // A Projects cloud thread gets its posted merge card; elsewhere Claude Code may offer the tap card.
       const cloud = cloudCard(refusal, merge, environment);
@@ -2417,7 +2451,7 @@ function decide(input, { registryOptions = {}, now, environment = process.env, h
     if (approval) used.push(approval);
   }
   if (consume) for (const approval of used) approvals.use(approval);
-  return null;
+  return consume && checked ? checkedMerge(input, merges, routes) : null;
 }
 
 // Tools that deliver text an agent writes as a future user prompt: a session brief, a message to
@@ -2510,9 +2544,10 @@ function main(argv = process.argv.slice(2)) {
   return 0;
 }
 
-if (require.main === module) process.exitCode = main();
-
+// Exports first: the refresh landing check loads this module for its merge card, inside a require cycle.
 module.exports = Object.freeze({
   APPROVALS_BASENAME, APPROVALS_SCHEMA, CHECK_FAILED, CONNECTOR_MERGE, MAX_AGE_MS, MAX_COMMAND_CHARS, MergeApprovals, MergeHoldError, PROMPT_TOOLS: Object.freeze([...PROMPT_TOOLS]),
   approvalsIn, cardAnswered, cardAsked, cardOf, cardRedirect, check, connectorMergeArgs, decide, main, mergeCard, mayMerge, mergeWording, recordPrompt, recordPromptNote, shellMerges, standingAnswer,
 });
+
+if (require.main === module) process.exitCode = main();
