@@ -262,7 +262,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Roles and routes](controller/roles-and-routes.md)",
-      "rule_sha": "15b51d7413b8",
+      "rule_sha": "a966b4538157",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -569,8 +569,8 @@
     {
       "file": "repo/controller/roles-and-routes.md",
       "rule": "Subagents are helpers, never gates",
-      "rule_sha": "fc3806c377ac",
-      "covers": "The Claude agent hook refuses, in a gate run, a helper launch not strictly cheaper than its lead and any launch by a helper; the depth setting keeps spawn depth at one. Reading run logs is instruction-only.",
+      "rule_sha": "bcaf55a40349",
+      "covers": "The Claude agent hook refuses, in a gate run, a helper launch not strictly cheaper than its lead and any launch by a helper; outside gate runs it holds a subagent's launch to the cost check against the subagent's own route. Reading run logs is instruction-only.",
       "enforced_by": [
         {
           "kind": "hook",
@@ -578,9 +578,9 @@
           "test": "repo/tests/toolkit-claude-helper-policy.test.cjs"
         },
         {
-          "kind": "script",
-          "path": "repo/scripts/toolkit-claude-subagent-depth.cjs",
-          "test": "repo/tests/toolkit-claude-subagent-depth.test.cjs"
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-claude-agent-route.cjs",
+          "test": "repo/tests/toolkit-claude-agent-route.test.cjs"
         }
       ]
     },
