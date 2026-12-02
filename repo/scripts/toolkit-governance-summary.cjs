@@ -545,7 +545,7 @@ function summaryRows(facts) {
     const issues = numbers => numbers.map(number => `#${number}`).join(', ');
     const pages = doneWhen.pages || [], missing = doneWhen.missing || [];
     const text = doneWhen.unread ? 'Not read: the task pages could not be read just now'
-      : [pages.length ? `${pages.length} ${pages.length === 1 ? 'page has' : 'pages have'} plain rows (${issues(pages)}); say convert done-when rows` : 'No plain rows to convert',
+      : [pages.length ? `${pages.length} ${pages.length === 1 ? 'page has' : 'pages have'} plain rows (${issues(pages)})${rowConversionOffered(facts) ? '; say convert done-when rows' : ', for your controller to convert'}` : 'No plain rows to convert',
         ...(missing.length ? [`${missing.length} without rows for the controller to write (${issues(missing)})`] : [])].join('; ');
     rows.push(['Task DONE WHEN rows', DOES['done-when'], doneWhen.unread || pages.length || missing.length ? 'Disabled' : 'Enabled', text]);
   }
@@ -555,7 +555,7 @@ function summaryRows(facts) {
     ...steps.map(step => step.row || step.part),
     ...details.flatMap(([part, items]) => items.filter(item => item.startsWith('Waiting for you')).map(() => part)),
     ...(copies && copies.files > 0 ? ['Toolkit instruction copies'] : []),
-    ...(doneWhen && !doneWhen.unread && (doneWhen.pages || []).length ? ['Task DONE WHEN rows'] : []),
+    ...(rowConversionOffered(facts) ? ['Task DONE WHEN rows'] : []),
   ];
   return { rows, steps, details, waiting };
 }
@@ -568,8 +568,19 @@ function controllerCell(parent) {
   if (parent === undefined) return ['Disabled', 'Not read here yet'];
   if (parent === null) return ['Disabled', 'Say toolkit governance to finish setup first'];
   const holder = parent?.holder;
-  if (typeof holder === 'string' && holder && holder !== 'toolkit-setup') return ['Enabled', holder];
+  if (realHolder(holder)) return ['Enabled', holder];
   return ['Disabled', 'Type controller takeover in a new chat'];
+}
+const realHolder = holder => typeof holder === 'string' && holder !== '' && holder !== 'toolkit-setup';
+
+// Whether the owner is offered the DONE WHEN backfill: pages with plain rows to convert, and no real
+// controller holding the parent (facts.controller is the parent document's { holder }, or null or
+// undefined). Under one, the pages its refresh draws are its own, and the sweep's
+// DONE_WHEN_ROWS_MISSING finding already asks it (setup in a second chat never changes what a
+// working controller holds). No holder yet, the setup-only holder or a holder not read here: offered.
+function rowConversionOffered(facts) {
+  const doneWhen = facts?.doneWhen;
+  return Boolean(doneWhen && !doneWhen.unread && (doneWhen.pages || []).length) && !realHolder(facts.controller?.holder);
 }
 
 // A row's cell for the cloud workflows and guards: Enabled when every file is in place, else what is missing.
@@ -670,4 +681,4 @@ function parseChange(text, { copies = false, rows = false, update = false, fix =
   throw new AnswerError(`This was not read as a change: "${String(text || '').trim()}". Say turn off governance, task auto-merge on or off, or change store${asked}.`);
 }
 
-module.exports = Object.freeze({ DOES, FILES_TASKS, WHERE, branchRequiredChecks, summaryParts, finishRows, fixResultLines, mergedFiles, mergedOwnChecks, parseChange, programmeUpdate, programmeUpdateText, questionNumbers, renderFinalTable, renderSummary, settingsRows, settingsStatusLine, summaryRows, updateWords, withTasks });
+module.exports = Object.freeze({ DOES, FILES_TASKS, WHERE, branchRequiredChecks, summaryParts, finishRows, fixResultLines, mergedFiles, mergedOwnChecks, parseChange, programmeUpdate, programmeUpdateText, questionNumbers, renderFinalTable, renderSummary, rowConversionOffered, settingsRows, settingsStatusLine, summaryRows, updateWords, withTasks });

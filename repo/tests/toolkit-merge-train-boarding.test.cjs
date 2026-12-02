@@ -10,6 +10,7 @@ const test = require('node:test');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const { fixture, built } = require('./support/merge-train-fixture.cjs');
 const { failedBoarding } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
+const { userStateDirectory } = require('../scripts/toolkit-user-state.cjs');
 
 const G2_STAMP = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
 const G1_STAMP = 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER';
@@ -57,7 +58,7 @@ test('M1 path 1: a lone joiner that conflicts closes the train at once; the mani
   const after = find(f, liveWithTrain(f, first.result.head, [2]));
   assert.equal(after.manifest.join, undefined, 'find routes the next ready pull request behind the train, not onto it');
   assert.equal(after.manifest.onto.pr, 50);
-  assert.match(joined.next.join('\n'), /train toolkit-train\/one takes no more joiners: update the train pull request body from body now/);
+  assert.match(joined.next.join('\n'), /train toolkit-train\/one takes no more joiners: post "Ejected: #3 at [0-9a-f]{12} \(conflicts with the train\); this train takes no more joiners\." as a comment on the train pull request now/);
   // The manifest now lists the dropped joiner, so the body carries it for every other reader.
   const manifest = JSON.parse(fs.readFileSync(first.out, 'utf8'));
   assert.deepEqual(manifest.ejected.map(row => [row.pr, row.reason]), [[3, 'conflicts with the train']]);
@@ -83,4 +84,35 @@ test('M1 path 2: an eject after red CI closes the train at once, before its body
   // Once that train is gone, a later train on the same branch name starts open.
   find(f, noTrain(f, [4]));
   assert.equal(find(f, liveWithTrain(f, out.head, [4])).manifest.join.pr, 50);
+});
+
+// G2 Low on PR 1638 (R2-L1): the failed-boarding record lives on the computer that ejected, and the
+// train body is not edited while its CI runs, so every other computer (find there, the sweep's
+// attention) went on reading the train as open to joiners. The comment eject asks for closes it there.
+test('R2-L1: on another computer, the posted Ejected comment closes the train; a non-writer one does not', t => {
+  const f = fixture(t);
+  const one = f.branch('pr-1', { 'b.txt': 'b\n' });
+  const two = f.branch('pr-2', { 'c.txt': 'c\n' });
+  const first = built(f, [f.member(1, one), f.member(2, two)]);
+  const out = train.run(['eject', '--manifest', first.out, '--branch', 'toolkit-train/one', '--pr', '2', '--reason', 'red CI', '--main', 'main'], f.repo, f.opts);
+  assert.equal(out.ok, true, JSON.stringify(out));
+  assert.match(out.comment, /^Ejected: #2 at [0-9a-f]{12} \(red CI\); this train takes no more joiners\.$/);
+  assert.match(out.closed, /post "Ejected: #2 at .*" as a comment on the train pull request now/);
+  // Another computer: no local record of the eject.
+  fs.rmSync(path.join(userStateDirectory(f.opts.registryOptions), 'merge-train', 'boarding-failures.json'), { force: true });
+  const withComment = (association) => {
+    const file = liveWithTrain(f, out.head, [4]);
+    const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+    value.comments[50] = [{ body: out.comment, author_association: association, created_at: '2026-11-30T00:02:00Z' }];
+    fs.writeFileSync(file, JSON.stringify(value));
+    return file;
+  };
+  assert.equal(find(f, liveWithTrain(f, out.head, [4])).manifest.join.pr, 50, 'control: no record and no comment, the train still reads open');
+  assert.equal(find(f, withComment('NONE')).manifest.join.pr, 50, 'a comment from an account that cannot write here counts for nothing');
+  const after = find(f, withComment('OWNER'));
+  assert.equal(after.manifest.join, undefined, 'the next ready pull request stacks behind the train');
+  assert.equal(after.manifest.onto.pr, 50);
+  // The same line read by the rule itself, in GraphQL's shape (the sweep's boarding read).
+  assert.equal(failedBoarding('', [{ body: out.comment, authorAssociation: 'MEMBER' }]), true);
+  assert.equal(failedBoarding('', [{ body: `Notes\n${out.comment}`, authorAssociation: 'CONTRIBUTOR' }]), false);
 });

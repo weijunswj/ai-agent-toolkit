@@ -88,7 +88,7 @@ test('S1.4 a front train with an Ejected: line takes no joiners while main\'s ch
   assert.equal(result.written, true, JSON.stringify(result));
   assert.equal(manifest.join, undefined);
   assert.deepEqual(manifest.onto, { pr: 50, branch: 'toolkit-train/one', head: sha(50) });
-  assert.match(result.next[0], /^train #50 had a failed boarding \(its body records an ejected or conflicting member\), so it takes no more joiners and lands with the rest: this starts the next train behind it$/);
+  assert.match(result.next[0], /^train #50 had a failed boarding \(its body, or a comment on it, records an ejected or conflicting member\), so it takes no more joiners and lands with the rest: this starts the next train behind it$/);
 });
 
 test('S1.5 a front train with a conflict row under ### Ejected takes no joiners either', t => {

@@ -1122,3 +1122,24 @@ test('a settings yes names the two settings rows in one line, and a summary prin
   assert.equal(summary.settingsStatusLine(facts), 'Status now: Branch protection and rulesets Disabled; Security settings Enabled.');
   assert.equal(summary.renderSummary(COMPLETE).split('\n').filter(line => line.startsWith('| Part |')).length, 1, 'one table per summary');
 });
+
+// The DONE WHEN backfill under a controller (#1592 DELTA-2 row C6). The failure this prevents: a setup
+// run in a second chat offered "say convert done-when rows" while a working controller held the parent,
+// so the owner's answer rewrote task pages that controller's refresh draws. Under a real holder the
+// sweep's DONE_WHEN_ROWS_MISSING finding already asks the controller, so the row names it instead.
+test('the DONE WHEN backfill is offered only while no real controller holds the parent', () => {
+  const pages = { pages: [7], missing: [8] };
+  // facts.controller is the parent document's { holder } (programme.cjs ownerParentHolder), or null with none.
+  const held = summary.renderSummary({ ...COMPLETE, doneWhen: pages, controller: { holder: 'claude-code-desktop-controller-4' } });
+  assert.equal(rowOf(held, 'Task DONE WHEN rows'), "| Task DONE WHEN rows | Checkbox rows under each open task's DONE WHEN, so the programme graph shows its Progress count | Disabled | 1 page has plain rows (#7), for your controller to convert; 1 without rows for the controller to write (#8) |");
+  assert.doesNotMatch(held, /convert done-when rows/, 'no backfill offer under a real controller');
+  assert.doesNotMatch(held, /Waiting for you: [^\n]*Task DONE WHEN rows/, 'the rows are the controller\'s, not a step for the owner');
+  assert.equal(summary.rowConversionOffered({ ...COMPLETE, doneWhen: pages, controller: { holder: 'claude-code-desktop-controller-4' } }), false);
+  // No parent state yet, no holder, the setup-only holder, or a holder not read here: offered as before.
+  for (const controller of [null, { holder: null }, { holder: 'toolkit-setup' }, undefined]) {
+    const text = summary.renderSummary({ ...COMPLETE, doneWhen: pages, controller });
+    assert.match(rowOf(text, 'Task DONE WHEN rows'), /1 page has plain rows \(#7\); say convert done-when rows; 1 without rows for the controller to write \(#8\) \|$/, String(controller));
+    assert.equal(summary.rowConversionOffered({ ...COMPLETE, doneWhen: pages, controller }), true, String(controller));
+  }
+  assert.equal(summary.rowConversionOffered({ ...COMPLETE, doneWhen: { pages: [], missing: [8] }, controller: null }), false, 'nothing to convert, nothing offered');
+});
