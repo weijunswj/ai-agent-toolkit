@@ -253,7 +253,7 @@ const closureRows = [
   ['required-now', '## Capability routes', 'Required now: (a), (b) and a reachable record write, through (d) or the verified private evidence store. Required before gates: (e). Without (c) on any route, governance is unreadable.'],
   ['relay-owner', '## Capability routes', 'never ask the owner to type shell commands'],
   ['connector-limits', '## Capability routes', 'A connector never supplies the shell, pinned-route gate or hook proofs, and changes no merge, gate, approval or exact-head rule.'],
-  ['depth-one', '## Capability routes', 'Spawn depth stays one; helpers never launch agents; a gatekeeper is the authorised launcher, not a helper.'],
+  ['depth-one', '## Capability routes', 'Gate helpers never launch agents; a gatekeeper is the authorised launcher, not a helper.'],
   ['tap', '## Journey', 'A relayed tap never supplies an owner-only decision or typed merge approval.'],
   ['uncertain-write', '## Journey', 'never replay an uncertain write before reconciliation'],
   ['user-evidence', '## Journey', 'User-supplied evidence is visibly labelled and never becomes independent verification or gate/merge authority.'],

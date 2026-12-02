@@ -1657,7 +1657,7 @@ function recommendedUpdateSource(current, args) {
 // nothing. Keep resolves to root-only here too, whether or not the stored profile still verifies.
 function claudeRootOnlyUnchanged(profile, depth) {
   return profile?.topology === agentControl.TOPOLOGIES.ROOT_ONLY
-    && depth?.state !== SUBAGENT_DEPTH_STATES.TOOLKIT && depth?.state !== SUBAGENT_DEPTH_STATES.UNREADABLE;
+    && [SUBAGENT_DEPTH_STATES.DEFAULT, SUBAGENT_DEPTH_STATES.OWNER].includes(depth?.state);
 }
 
 // The strong-default state of the Claude Code agents row: root-only with no Toolkit depth value left is the
