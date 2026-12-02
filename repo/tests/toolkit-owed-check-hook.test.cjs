@@ -997,6 +997,135 @@ test('D-5 the stop text says when it stops again', t => {
   assert.match(fx.run().output.reason, /This check stops a turn again when an entry is added to this list, and once a day while an entry not yet answered \(acknowledged, disposed or done\) stays on it\.$/);
 });
 
+// Archives the app refused: a finished side session S (CHILD(100)) whose archive_session call this chat's
+// own rows show refused twice is listed once under its own section, never under the side list, and never
+// asked for again. One row per line of the closure matrix in the plan.
+const S = CHILD(100);
+const REFUSED = 'The server-side auto mode classifier gave no verdict for mcp__ccd_session_mgmt__archive_session: a hook changed this call\'s input after auto mode reviewed it';
+const refuse = (fx, times, opts = {}) => { for (let i = 0; i < times; i += 1) fx.archive(100, { error: true, result: REFUSED, ...opts }); return fx; };
+const refusedFx = (t, times, { side = finished(), opts } = {}) => refuse(fixture(t).controller(), times, opts).writeTranscript().net([]).desktop({}, [side]);
+const sideList = reason => reason.split('Finished side sessions, not archived')[1]?.split('\n\n')[0] || '';
+const refusedList = reason => reason.split('Archive refused by the app')[1]?.split('\n\n')[0] || '';
+const ONE_RETRY = /If the app refuses and quotes an input, call it once more with exactly that input \(its `session` label included; never build the label yourself\)\. If it refuses again, leave it: this check lists it once for the owner\./;
+
+const REFUSAL_MATRIX = [
+  ['R1 no refusal: S under the side list, whose step has the one-retry text', t => refusedFx(t, 0), fx => {
+    const { outcome, output } = fx.run();
+    assert.equal(outcome, 'BLOCK');
+    assert.match(sideList(output.reason), new RegExp(S));
+    assert.match(output.reason, ONE_RETRY);
+    assert.doesNotMatch(output.reason, /Archive refused by the app/);
+  }],
+  ['R2 no refusal, already shown: silent', t => refusedFx(t, 0), fx => {
+    fx.run();
+    assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null });
+  }],
+  ['R3 one refusal: S stays under the side list, and the same list again is silent', t => refusedFx(t, 1), fx => {
+    const { output } = fx.run();
+    assert.match(sideList(output.reason), new RegExp(S));
+    assert.equal(refusedList(output.reason), '');
+    assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null });
+  }],
+  ['R4 two refusals: S listed once as refused by the app, not under the side list, with the owner step', t => refusedFx(t, 2), fx => {
+    const { outcome, output } = fx.run();
+    assert.equal(outcome, 'BLOCK');
+    assert.match(output.reason, new RegExp(`Archive refused by the app \\(1\\):\\n- Side 100: session_id ${S}\\nGive the owner, in one plain message, each chat's name and its link \\(the app's get_session tool gives its \`link\`\\) and ask them to archive it themselves in the app\\. Never call archive_session for these again`));
+    assert.doesNotMatch(output.reason, /Finished side sessions, not archived/);
+    assert.match(output.reason, /stays on it\. An archive the app refused is listed in this stop only and never again\.$/, 'the closing line agrees with the refused step');
+  }],
+  ['R5 two refusals, already told, a new finding: the stop lists the finding only', t => refusedFx(t, 2), fx => {
+    assert.equal(fx.run().outcome, 'BLOCK');
+    fx.net([{ code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) }]);
+    const { outcome, output } = fx.run();
+    assert.equal(outcome, 'BLOCK');
+    assert.match(output.reason, /Findings due \(1\)/);
+    assert.doesNotMatch(output.reason, new RegExp(`${S}|Archive refused|Finished side sessions`));
+  }],
+  ['R6 two refusals, already told: silent, a day on too, and after S drops off the list and comes back', t => refusedFx(t, 2), fx => {
+    assert.equal(at(fx, NOW).outcome, 'BLOCK');
+    assert.deepEqual(at(fx, NOW + HOUR), { outcome: 'NOTHING_OWED', output: null });
+    assert.deepEqual(at(fx, NOW + DAY + HOUR), { outcome: 'NOTHING_OWED', output: null }, 'never a daily stop');
+    fx.desktop({}, [finished({ latestUserFrameAt: NOW + 2 * DAY })]);
+    assert.equal(at(fx, NOW + 2 * DAY).outcome, 'NOTHING_OWED', 'running for a while: off the list');
+    fx.desktop({}, [finished()]);
+    assert.deepEqual(at(fx, NOW + 3 * DAY), { outcome: 'NOTHING_OWED', output: null }, 'back on the list: still told');
+  }],
+  ['R7 two refusals, then an archive that worked: S in no section', t => refusedFx(t, 2, { side: finished({ isArchived: true }) }), fx => {
+    assert.deepEqual(fx.run(), { outcome: 'NOTHING_OWED', output: null });
+  }],
+  ['R8 two refusals, then the owner archived S by hand: S in no section', t => refusedFx(t, 2, { side: finished({ isArchived: true, lastTurnEdgeAt: NOW }) }), fx => {
+    assert.deepEqual(fx.run(), { outcome: 'NOTHING_OWED', output: null });
+  }],
+  ['R9 two refusals more than a week ago still count (no window)', t => refusedFx(t, 2, { opts: { hoursAgo: 200 } }), fx => {
+    assert.match(refusedList(fx.run().output.reason), new RegExp(S));
+  }],
+  ['R10 two refusals in rows copied from another chat do not count: S under the side list', t => {
+    const fx = refuse(fixture(t), 2).copied(branched).controller();
+    return fx.writeTranscript().net([]).desktop({}, [finished()]);
+  }, fx => {
+    const { output } = fx.run();
+    assert.match(sideList(output.reason), new RegExp(S));
+    assert.equal(refusedList(output.reason), '');
+  }],
+  ['R10a the same for a file copy (another sessionId)', t => refuse(fixture(t), 2).copied(fileCopy).controller().writeTranscript().net([]).desktop({}, [finished()]), fx => {
+    assert.equal(refusedList(fx.run().output.reason), '');
+  }],
+  ['R11 any error counts, an owner\'s no included (field-based, never the text)', t => {
+    const fx = refuse(fixture(t).controller(), 1);
+    fx.archive(100, { error: true, result: 'The user doesn\'t want to proceed with this tool use.' });
+    return fx.writeTranscript().net([]).desktop({}, [finished()]);
+  }, fx => {
+    assert.match(refusedList(fx.run().output.reason), new RegExp(S));
+  }],
+  ['R11a refusal text on a call that is not an error counts for nothing', t => refusedFx(t, 0), fx => {
+    fx.rows = [];
+    fx.controller().archive(100, { result: REFUSED }).archive(100, { result: REFUSED }).writeTranscript();
+    fx.desktop({}, [finished()]);
+    const { output } = fx.run();
+    assert.match(sideList(output.reason), new RegExp(S));
+  }],
+  ['R12 session files in an unknown format: no side or refused section, one note', t => refusedFx(t, 2, { side: { ...finished(), isArchived: undefined, archived: false } }), fx => {
+    const { outcome, output } = fx.run();
+    assert.equal(outcome, 'NOTE');
+    assert.match(output.systemMessage, /not in the format this check knows/);
+  }],
+  ['R13 refusals of `self` or a malformed id are ignored', t => {
+    const fx = fixture(t).controller();
+    for (const id of ['self', 'self', 'local_xyz', 'local_xyz']) fx.call({ name: 'mcp__ccd_session_mgmt__archive_session', input: { session_id: id }, error: true, result: REFUSED });
+    return fx.writeTranscript().net([]).desktop({}, [finished()]);
+  }, fx => {
+    const { output } = fx.run();
+    assert.match(sideList(output.reason), new RegExp(S));
+    assert.equal(refusedList(output.reason), '');
+  }],
+  ['R14 the host\'s repeat flag: silent before anything is read', t => refusedFx(t, 2), fx => {
+    assert.deepEqual(fx.run({ stop_hook_active: true }), { outcome: 'ALREADY_BLOCKED', output: null });
+  }],
+  ['R15 a gate launch S with no record and two refusals: its record is still owed', t => {
+    const fx = refuse(fixture(t).launch(100), 2);
+    return fx.writeTranscript().net([]).desktop({}, [finished()]);
+  }, fx => {
+    const { output } = fx.run();
+    assert.match(output.reason, new RegExp(`Gate launches with no gate-session record \\(1\\):\\n- G1 "Gate 100": session_id ${S}`));
+    assert.match(refusedList(output.reason), new RegExp(S));
+  }],
+];
+
+for (const [name, build, expect] of REFUSAL_MATRIX) test(`archive refusals ${name}`, t => expect(build(t)));
+
+test('archive refusals: the close step asks for one retry, then the owner, then an acknowledgement', t => {
+  const fx = fixture(t).controller().writeTranscript().desktop().net([{ id: 'dddddddddddd', code: 'CLOSE_DUE', state: 'new', kind: 'g1-1225-a1', changed_at: iso(NOW - HOUR) }]);
+  const { reason } = fx.run().output;
+  assert.match(reason, /call it once more with exactly that input \(its `session` label included; never build the label yourself\)\. If it refuses again, leave it: give the owner that chat's name and its link \(the app's get_session tool gives its `link`\) with a plain ask to archive it themselves, run node "[^"]*programme\.cjs" ack --finding <id> --next "owner archives it by hand: the app refused archive_session"/);
+  // Told keys are hashes only, like the shown keys.
+  const told = refusedFx(t, 2);
+  told.run();
+  const memory = JSON.parse(fs.readFileSync(memoryFile(told), 'utf8'));
+  assert.equal(memory.told.length, 1);
+  assert.match(memory.told[0], /^[0-9a-f]{16}$/);
+  assert.doesNotMatch(JSON.stringify(memory), /local_|Side 100/);
+});
+
 // Added row 1: a merge held for the owner's OK is its own line, "merge OK owed", shown at once, while a
 // test owed on the same task stays silent until its Toolkit version is installed.
 test('M-1 a held merge is named as a merge OK owed; the test owed on the same task waits for its version', t => {

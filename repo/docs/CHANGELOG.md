@@ -1,5 +1,36 @@
 # Toolkit Changelog
 
+## 3.223.0
+
+### Added
+
+- **Workarounds expire:** a new global rule says a memory note that works around a bug ends with one `Works around: <owner>/<repo>#<n>, Toolkit <x.y.z>` line, and is rechecked once that issue closes.
+- `toolkit memory tidy` reads that line (one exact form; anything else is no tie) and checks the tied issues on GitHub in one bounded read of this repository's own issues, at most 20; `verify` reads them again and refuses flags GitHub does not show now. An issue GitHub cannot resolve is one visible note. The agent checks that the fix shipped in this release before it lists a note whose fix task has closed; the owner's list marks the note, and it goes only on the owner's pick and yes to the exact preview, like every other note. A failed read is one visible note and flags nothing.
+- A controller taking over a governed repository runs memory tidy once (check and show the list; nothing changes without the owner's yes).
+
+### Changed
+
+- The global rules stay within their size limit: two Development Principles lines whose rules other sections already state are gone ("Ship, then improve" repeats the Shipping section's steps; "Check by risk, not size" is the Coding Gates rule to tag a change by what it touches, never its size), and the gate rules' pointer names the repository and branch instead of repeating the full GitHub address.
+
+## 3.222.0
+
+### Added
+
+- `programme.cjs rows --issue <n> --rebuild` sets back the rows a task page shows when its state lost them (a lost or emptied store): from the ROWS block, or from the table of a frozen page that was reopened, with the record its count line links. A block edited by hand is refused, and a frozen table counts only under its own intact mark.
+- A refresh never draws away rows that a page shows and the state does not hold: it leaves the page as it is (a reopened frozen page stays unthawed) and raises `ROWS_LOST` until the rows are rebuilt.
+
+### Changed
+
+- Frozen pages are read by Toolkit 3.219.0 and later, so a repository whose binding sets `min_toolkit` to 3.219.0 or above now freezes a task page a day after the task closes.
+- `toolkit permissions` now prints a short form by default: one line naming each settings file with its missing and old Toolkit lines, the owner's one `--apply` command only when it would change something, and an offer of the details. `--details` prints the full table, permission blocks and guard list as before, and the setup skill shows them only when the owner says yes.
+- The short form's counts and the session-start and governance permission lines now come from one shared read of the settings files.
+
+## 3.221.1
+
+### Fixed
+
+- The controller's turn-end owed check no longer asks again and again for a session the desktop app will not archive. When the app refuses an archive and quotes the input it wanted (it adds its own `session` label), the step now says to call once more with exactly that input. A finished side session refused twice leaves the side list and is listed once, as an archive refused by the app, so the controller gives the owner the chat's name and link to archive it by hand; it is never asked for again in that chat, not even by the daily stop. A gate session due to close that the app refuses is handed to the owner the same way, and its finding is acknowledged.
+
 ## 3.221.0
 
 ### Changed

@@ -3114,6 +3114,155 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-refused-archive-listed-once",
+      "source": "archive refusals: a finished side session the app refused to archive twice is listed once for the owner, then never asked for again, not even by the daily stop",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "state",
+      "steps": [
+        {
+          "event": "Stop",
+          "payload": {
+            "stop_hook_active": false
+          },
+          "expect": {
+            "decision": "deny",
+            "reason": "toolkit-owed-check-hook"
+          }
+        }
+      ],
+      "note": "The first stop lists the refused archive; 25 hours later the same session does not stop the turn again (before the fix it stayed on the side list and the daily stop asked for its archive again).",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_archive_1",
+                  "name": "mcp__ccd_session_mgmt__archive_session",
+                  "input": {
+                    "session_id": "local_00000000-0000-4000-8000-000000000002"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{now}",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_archive_1",
+                  "is_error": true,
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "a hook changed this call's input after auto mode reviewed it"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_archive_2",
+                  "name": "mcp__ccd_session_mgmt__archive_session",
+                  "input": {
+                    "session_id": "local_00000000-0000-4000-8000-000000000002"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{now}",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_archive_2",
+                  "is_error": true,
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "a hook changed this call's input after auto mode reviewed it"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [],
+        "desktop_sessions": [
+          {
+            "isArchived": false,
+            "prs": [
+              {
+                "prNumber": 5,
+                "state": "MERGED"
+              }
+            ],
+            "postTurnSummary": {
+              "status_category": "completed",
+              "needs_action": ""
+            },
+            "postTurnSummaryFor": "u1",
+            "lastAssistantUuid": "u1",
+            "lastTurnEdgeAt": 2,
+            "latestUserFrameAt": 1
+          }
+        ],
+        "owed_check_aged_hours": 25
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-finished-side-session-blocks",
       "source": "turn-end owed check: a controller turn that leaves findings due, finished sessions or gate records owed is stopped once with the steps; everything else passes",
       "hosts": [
