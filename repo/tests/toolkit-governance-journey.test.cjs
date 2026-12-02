@@ -750,10 +750,12 @@ test('setup --wait has one limit for the whole wait, however the running step re
 
 test('step 4 names whatever the required checks are called, quoted, and never stops on them (G2 delta 1 DM1)', () => {
   const { ownerFormat } = require(path.join(scripts, 'toolkit-owner-format.cjs'));
-  for (const checks of [['validate'], ['Build. Test', 'lint! then test.', 'a**b']]) {
+  // Each check name with the exact quoted form the owner reads (a * shows escaped, never as bold).
+  for (const shown of [[['validate', '"validate"']], [['Build. Test', '"Build. Test"'], ['lint! then test.', '"lint! then test."'], ['a**b', String.raw`"a\*\*b"`]]]) {
+    const checks = shown.map(([name]) => name);
     const lines = journey.pullRequestLines({ url: 'https://github.com/example-owner/example-repo/pull/4', parent: 3, checks, sweep: true }, { slug: 'example-owner/example-repo' });
     const text = lines.join('\n');
-    for (const name of checks) assert.ok(text.includes(`"${name.replace(/\*/g, '\\*')}"`), name);
+    for (const [name, quoted] of shown) assert.ok(text.includes(quoted), name);
     assert.deepEqual(ownerFormat.longLines(text), [], checks.join(', '));
     assert.deepEqual(journey.ownerTextProblems(text), [], checks.join(', '));
     assert.match(text, /^Running: waiting for its checks, then Toolkit's merge card asks you\.$/m, 'the step reaches its Running line');
