@@ -80,7 +80,7 @@ test('a settings file that cannot be read holds the folder and says so', t => {
 
 test('the default parts list the permission lines before anything else is removed', () => {
   const keys = parts.defaultParts({ environment: { CLAUDE_CONFIG_DIR: '/x/.claude', CODEX_HOME: '/x/.codex' }, home: '/x' }).map(part => part.key);
-  assert.equal(keys.indexOf('permission_lines'), 1);
+  assert.equal(keys.indexOf('permission_lines'), 0);
   // The Toolkit folder is the last part that removes anything; only the MCP report runs after it.
   assert.deepEqual(keys.slice(-2), ['toolkit_folder', 'mcp_key_helpers']);
 });
