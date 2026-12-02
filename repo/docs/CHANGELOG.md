@@ -1,5 +1,66 @@
 # Toolkit Changelog
 
+## 3.223.1
+
+### Fixed
+
+- `toolkit permissions --apply --drop ... --preview ...` no longer refuses the code a review in a Claude chat printed on Windows. The Claude desktop app keeps a private copy of AppData (Local, LocalLow and Roaming) that only its own shells see, so a line naming a file there was Dead in the chat's list and present in the owner's terminal (or the reverse), every later id moved, and the apply always stopped. A path now counts as present when it exists as written or in any packaged app's private copy of Local, LocalLow or Roaming, so the chat and the owner's terminal list the same lines with the same ids.
+- When the code still does not match, the stop says what changed: a settings file (each one in scope with when it last changed, newest first), Toolkit's own lines (Toolkit updated, or another Toolkit folder), or the picked ids (what each now names). The preview code is now 24 characters in three parts; a code from an older list stops with "ask for the list again".
+
+## 3.223.0
+
+### Added
+
+- **Workarounds expire:** a new global rule says a memory note that works around a bug ends with one `Works around: <owner>/<repo>#<n>, Toolkit <x.y.z>` line, and is rechecked once that issue closes.
+- `toolkit memory tidy` reads that line (one exact form; anything else is no tie) and checks the tied issues on GitHub in one bounded read of this repository's own issues, at most 20; `verify` reads them again and refuses flags GitHub does not show now. An issue GitHub cannot resolve is one visible note. The agent checks that the fix shipped in this release before it lists a note whose fix task has closed; the owner's list marks the note, and it goes only on the owner's pick and yes to the exact preview, like every other note. A failed read is one visible note and flags nothing.
+- A controller taking over a governed repository runs memory tidy once (check and show the list; nothing changes without the owner's yes).
+
+### Changed
+
+- The global rules stay within their size limit: two Development Principles lines whose rules other sections already state are gone ("Ship, then improve" repeats the Shipping section's steps; "Check by risk, not size" is the Coding Gates rule to tag a change by what it touches, never its size), and the gate rules' pointer names the repository and branch instead of repeating the full GitHub address.
+
+## 3.222.0
+
+### Added
+
+- `programme.cjs rows --issue <n> --rebuild` sets back the rows a task page shows when its state lost them (a lost or emptied store): from the ROWS block, or from the table of a frozen page that was reopened, with the record its count line links. A block edited by hand is refused, and a frozen table counts only under its own intact mark.
+- A refresh never draws away rows that a page shows and the state does not hold: it leaves the page as it is (a reopened frozen page stays unthawed) and raises `ROWS_LOST` until the rows are rebuilt.
+
+### Changed
+
+- Frozen pages are read by Toolkit 3.219.0 and later, so a repository whose binding sets `min_toolkit` to 3.219.0 or above now freezes a task page a day after the task closes.
+- `toolkit permissions` now prints a short form by default: one line naming each settings file with its missing and old Toolkit lines, the owner's one `--apply` command only when it would change something, and an offer of the details. `--details` prints the full table, permission blocks and guard list as before, and the setup skill shows them only when the owner says yes.
+- The short form's counts and the session-start and governance permission lines now come from one shared read of the settings files.
+
+## 3.221.1
+
+### Fixed
+
+- The controller's turn-end owed check no longer asks again and again for a session the desktop app will not archive. When the app refuses an archive and quotes the input it wanted (it adds its own `session` label), the step now says to call once more with exactly that input. A finished side session refused twice leaves the side list and is listed once, as an archive refused by the app, so the controller gives the owner the chat's name and link to archive it by hand; it is never asked for again in that chat, not even by the daily stop. A gate session due to close that the app refuses is handed to the owner the same way, and its finding is acknowledged.
+
+## 3.221.0
+
+### Changed
+
+- Until someone takes over, each session start in a governed repository says one line: "No controller yet: type controller takeover in a new chat to keep this repository's programme." It shows only when this computer's last read of the parent issue, under an hour old, found setup's own placeholder holder; a parent a controller holds, an unread one or an old read says nothing. The line holds nothing.
+- A task governance setup files under the programme parent now reaches the controller at its next turn, even when setup ran in another chat: the sweep adds it to the catalogue with the new `SETUP_TASK_FILED` finding in place of `CHILD_ADDED`. It is on the stale-work net and called out at once, so the controller's turn-end owed list names the task. When the task says a setting waits on it, the finding says to put it first in the queue.
+- The governance summary no longer offers "say convert done-when rows" while a controller holds the parent: that controller's own finding asks it to convert the rows, and the summary's row says so; typed, those words are not read as a change there either. With no controller yet, the offer stays as before.
+- Saying no to the governance question, where the repository has no programme file, now keeps the no in this copy of the repository only (inside Git's own folder): nothing is written to GitHub, no pull request is opened and no file is added to the repository. Other copies and computers ask once.
+- Turning governance off (`turn off governance`, `toolkit governance off`, or the summary's turn off governance) shows one card first: Turn off or Keep on. Turn off removes Toolkit's own rulesets, then opens one pull request that deletes the programme file and every Toolkit file you have not changed; a file you changed stays and is named. No disabled programme file is written. Once it merges, this copy keeps your no, and a second card asks whether to keep the Governance App; Remove it takes the repository off the App's installation (the App stays) and deletes its variable and secret. Only where GitHub refuses, such as for the App's last repository, does it link where you finish on GitHub.
+- A turn-off pull request closed without merging, or one that failed after the rulesets came off, says protection is off and offers to put the rulesets back.
+- `remove toolkit` lists every repository your account administers that reads governed on GitHub (one read each) and asks whether to turn governance off there first; each one you choose gets the same turn-off pull request, and the removal waits until each has merged. Only your own reply to that question turns anything off: an agent's turn-off without it is refused. A turn-off that stopped after the rulesets came off is named as protection off in the next list and in the result, and running it again reuses its open pull request.
+- The rules now say that the merged programme file decides on or off, and that with none merged a no kept in a copy of the repository keeps that copy off.
+- A turn-on merge drops this copy's earlier no.
+
+## 3.220.0
+
+### Added
+
+- `programme.cjs shape` brings one open task page to the fixed shape from its own words: it refuses any added or dropped word, a changed tick, any part neither written nor marked `Not written yet.`, and a page that changed since it was read; it saves the page as it was first and lists the parts not written yet. A holder order can carry it as a `shape` write.
+- The programme sweep can freeze a closed task's page: a day after the close, once nothing can still need it open, it writes the page whole with its hand-written text, the rows as a plain table, a `# RECORD` part (PRs and their G2 verdicts, the plan in short, decisions, UAT and the closing story) and the frozen mark, after saving the present page. `FREEZE_HELD` names what keeps a page from freezing a day after the close. Freezing stays off until the binding's `min_toolkit` reaches the first release that reads frozen pages.
+- The closing story of a completed task in a governed repository carries one `Plan in short:` line, which the frozen page keeps.
+- A frozen page quotes the closing story, decisions and review verdicts only from accounts that can write here, so a story posted by anyone else is never the one it keeps.
+
 ## 3.219.1
 
 ### Fixed

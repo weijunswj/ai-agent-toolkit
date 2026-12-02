@@ -187,9 +187,8 @@ test('the setup takes a plain yes, no or later at step 1', async t => {
   const no = await run(noCtx, ['setup'], noGitHub, { interactive: true, answers: ['no'] });
   assert.equal(no.code, 0, no.err + no.out);
   assert.deepEqual(noGitHub.calls, [], 'no store or parent issue for an off decision');
-  assert.equal(no.published.length, 1);
-  assert.deepEqual(no.published[0].binding, { schema: 'toolkit.programme-binding.v2', repository: SLUG, governance: 'disabled' });
-  assert.equal(governance.governanceState(noCtx.repo, noCtx.registryOptions).state, 'UNDECIDED', 'nothing decides until it merges');
+  assert.equal(no.published.length, 0, 'no pull request: the no stays in this clone');
+  assert.equal(governance.governanceState(noCtx.repo, noCtx.registryOptions).rule, 'L1');
   // Anything more than a plain word or the letters is not read.
   const unclear = await run(fixture(t), ['setup'], fakeGitHub(), { interactive: true, answers: ['no thanks', ''] });
   assert.match(unclear.out, /"no thanks" is not one of this step's answers/);

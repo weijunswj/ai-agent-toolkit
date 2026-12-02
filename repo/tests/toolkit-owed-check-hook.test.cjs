@@ -80,8 +80,8 @@ function fixture(t, { governed = true } = {}) {
     builders: [],
     // The cache as today's programme.cjs writes it: open net findings, the owner steps (none unless given),
     // the owed agent UATs and the builders.
-    net(entries, ownerSteps = [], { asOf = NOW } = {}) {
-      cache.writeCache(fx.repository, { complete: true, ownerSteps, agentUats: fx.agentUats, builders: fx.builders,
+    net(entries, ownerSteps = [], { asOf = NOW, heldLandings = [] } = {}) {
+      cache.writeCache(fx.repository, { complete: true, ownerSteps, agentUats: fx.agentUats, builders: fx.builders, heldLandings,
         net: entries.map((entry, index) => ({ id: entry.id || `00000000000${index}`.slice(-12), issue: 7, kind: null, due: null, ...entry })) }, { home, now: () => iso(asOf) });
       return fx;
     },
@@ -595,11 +595,11 @@ test('O-25 a session held before its go-ahead owes no record; the go-ahead makes
 test('O-26 the desktop app\'s own file shows a held session that went on: it owes its record', t => {
   const child = extra => ({ sessionId: CHILD(1), isArchived: false, prs: [], ...extra });
   const run = extra => fixture(t).held(1).writeTranscript().net([]).desktop({}, [child(extra)]).run();
-  // Its one turn ended with READY, and nothing came since: no launch record is owed yet, but its READY
-  // waits for the go-ahead, which is ready work nobody is on (row 10, RESULT_UNREAD).
+  // Its one turn ended with READY, and nothing came since: no launch record is owed yet, and its READY
+  // is what its brief asked for, so it is no result to act on until its go-ahead (G2 Low L1 on PR 1653:
+  // a reviewer parked with its builder gets its go-ahead only once the builder is READY).
   const ready = run({ completedTurns: 1, lastTurnEdgeAt: NOW - HOUR, latestUserFrameAt: NOW - 2 * HOUR });
-  assert.doesNotMatch(ready.output.reason, /Gate launches with no gate-session record/);
-  assert.match(ready.output.reason, /Session results not acted on \(1\):\n- Side 100: session_id /);
+  assert.deepEqual(ready, { outcome: 'NOTHING_OWED', output: null }, 'held: no record owed and no result unread');
   assert.deepEqual(run({ latestUserFrameAt: NOW - 2 * HOUR }), { outcome: 'NOTHING_OWED', output: null }, 'still in its first turn');
   assert.deepEqual(run({ completedTurns: 0, lastTurnEdgeAt: NOW - 3 * HOUR, latestUserFrameAt: NOW - 2 * HOUR }), { outcome: 'NOTHING_OWED', output: null }, 'no turn of it ended yet');
   // The owner or another chat sent it on: a message after its first turn, or a second turn.
@@ -830,6 +830,29 @@ test('O-37 a ready pull request left waiting with main free stops the controller
   assert.match(once, /- LAND_DUE on PR #2: /);
 });
 
+// G2 Low on PR 1641 (R2-L4): a ready pull request held on purpose, its LAND_DUE disposed with the
+// reason, still stopped every controller session once per head, because the live read never saw the
+// dispose. The cache now lists disposed landing findings by PR and head, and the live read honours them.
+test('O-37b a disposed LAND_DUE quiets the live read at that head only; a new head is listed again', t => {
+  const fx = fixture(t).controller().writeTranscript().desktop().net([], [], { heldLandings: [{ pr: 2, head: 'a'.repeat(40) }] });
+  fx.github.mainContexts = GREEN_RUN;
+  ready(fx, 2, 'a'.repeat(40));
+  assert.notEqual(fx.run().outcome, 'BLOCK', 'held at this head: no stop');
+  // Control: a held entry for another pull request holds nothing here.
+  const other = fixture(t).controller().writeTranscript().desktop().net([], [], { heldLandings: [{ pr: 3, head: 'a'.repeat(40) }] });
+  other.github.mainContexts = GREEN_RUN;
+  ready(other, 2, 'a'.repeat(40));
+  assert.equal(other.run().outcome, 'BLOCK');
+  // The head moves: the dispose was for the old head, so the new one is listed.
+  fx.github.prs.get(2).head = 'b'.repeat(40);
+  fx.github.prs.get(2).rollupOid = 'b'.repeat(40);
+  fx.github.addComment(2, { body: `Toolkit-G2: PASS ${'b'.repeat(40)} tier=NORMAL
+Route: host-verified opus-5.5/xhigh pin=owner-claude/opus`, association: 'OWNER' });
+  const moved = fx.run();
+  assert.equal(moved.outcome, 'BLOCK');
+  assert.match(moved.output.reason, /- LAND_DUE on PR #2: ready at bbbbbbb/);
+});
+
 test('O-38 a live read that fails or runs out of time is one note, never a stop; other owed entries still stop the turn', t => {
   const failing = { request() { throw new (require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-state.cjs')).ProgrammeError)('GH_FAILED', 'gh could not run: the read deadline passed'); } };
   const fx = fixture(t).controller().writeTranscript().desktop().net([]);
@@ -896,6 +919,32 @@ test('O-40 a landed task whose agent UAT has not started stops the controller\'s
   fx.agentUats = [];
   fx.net([]);
   assert.equal(fx.run().outcome, 'NOTHING_OWED');
+});
+
+// G2 Low on PR 1644 (R2-L6): ack and dispose rewrite the cache's findings but keep its agent-UAT list as
+// it was read. A UAT recorded owed from another computer reached the net (the sweep's
+// AGENT_UAT_UNSTARTED) while the older list did not hold it, and the check dropped the finding anyway, so
+// nothing stopped. The list now covers a finding only when it decided that task after the finding was raised.
+test('O-40b the sweep\'s AGENT_UAT_UNSTARTED stops the turn when the cached list is older than it; a newer list or task write covers it', t => {
+  const finding = { id: 'aaaaaaaaaaaa', code: 'AGENT_UAT_UNSTARTED', issue: 34, state: 'new', changed_at: iso(NOW - 5 * HOUR) };
+  // The list was read 6 hours ago, before the finding: the finding stops the turn.
+  const older = fixture(t).controller().writeTranscript().desktop();
+  older.agentUats = [];
+  older.net([finding], [], { asOf: NOW - 6 * HOUR });
+  const first = older.run();
+  assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
+  assert.match(first.output.reason, /Findings due \(1, from the attention cache as of 6 h ago\):\n- AGENT_UAT_UNSTARTED on #34 \(aaaaaaaaaaaa\), new for 5 h/);
+  // Control: a list read after the finding restates it, so the finding is left to it (none owed now).
+  const newer = fixture(t).controller().writeTranscript().desktop();
+  newer.agentUats = [];
+  newer.net([finding], [], { asOf: NOW - HOUR });
+  assert.equal(newer.run().outcome, 'NOTHING_OWED');
+  // A controller write on #34 after the finding (its start recorded) covers it too, though the whole list is older.
+  const patched = fixture(t).controller().writeTranscript().desktop();
+  patched.agentUats = [{ issue: 34, at_head: 'c'.repeat(40), pr: 22 }];
+  patched.net([finding], [], { asOf: NOW - 6 * HOUR });
+  assert.equal(cache.patchAgentUats(patched.repository, 34, [], { home: patched.home, now: () => iso(NOW - HOUR) }), true);
+  assert.equal(patched.run().outcome, 'NOTHING_OWED');
 });
 
 test('O-41 an attention cache without a readable agent-UAT list is one note, never a stop', t => {
@@ -981,10 +1030,37 @@ function resultUnread(t, { child = {}, then = fx => fx, env = null } = {}) {
   return fx.run();
 }
 
+// G2 Low on PR 1653 (L2): FIX_DUE skipped a PR silently when its task had no builder session recorded,
+// so a FAIL with an unrecorded builder was named nowhere. It is now one note naming the PR.
+test('O-44b FIX_DUE: a FAIL on a PR with no builder session recorded is one note, never silence', t => {
+  const fx = fixture(t).controller().writeTranscript();
+  fx.builders = [];
+  fx.net([]).desktop();
+  fx.github.addPr(2, { head: 'a'.repeat(40), contexts: [], createdAt: iso(NOW - 5 * HOUR) });
+  fx.github.clock = NOW - 2 * HOUR;
+  fx.github.addComment(2, { body: `Toolkit-G2: FAIL ${'a'.repeat(40)} tier=NORMAL\n${VERDICT_ROUTE}`, association: 'OWNER' });
+  const result = fx.run();
+  assert.notEqual(result.outcome, 'BLOCK', JSON.stringify(result));
+  assert.match(result.output.systemMessage, /PR #2 has a FAIL at aaaaaaa, but no builder session is recorded for its task, so whether its builder sits idle was not checked/);
+  // Control: with its builder recorded, the same FAIL is checked (and stops the turn while the builder is idle).
+  assert.equal(fixDue(t).outcome, 'BLOCK');
+});
+
 test('O-45 RESULT_UNREAD: a started session that ended a turn with nothing done about it here stops the turn once', t => {
   const first = resultUnread(t);
   assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
   assert.match(first.output.reason, /Session results not acted on \(1\):\n- Side 100: session_id local_00000000-0000-4000-9000-000000000100, its turn ended at 2026-11-23T10:00Z\nRead each session's final report now and act on it this turn/);
+});
+
+// G2 Low on PR 1653 (L1): a reviewer parked with its builder (INT-TK421-1452) replies READY at its first
+// turn as its brief asks; RESULT_UNREAD named that as a result not acted on, pointing at an early go-ahead.
+// A launch still held is skipped; once its go-ahead is sent, its later turn ends count as before.
+test('O-45b RESULT_UNREAD skips a session still held at its first turn, and counts it once its go-ahead is sent', t => {
+  const unread = result => Boolean(result.output && /Session results not acted on/.test(result.output.reason || ''));
+  assert.equal(unread(resultUnread(t, { then: fx => fx.held(100, { hoursAgo: 3 }) })), false, 'held: its READY is no result yet');
+  assert.equal(unread(resultUnread(t, { then: fx => fx.held(100, { hoursAgo: 3 }).send({ to: CHILD(100) }, { hoursAgo: 2.5 }) })), true, 'after its go-ahead, a turn end with nothing done stops');
+  // Control: the same launch without the first-turn line is counted at once.
+  assert.equal(unread(resultUnread(t, { then: fx => fx.launch(100, { hoursAgo: 3 }) })), true);
 });
 
 test('O-46 RESULT_UNREAD clears on a message, an archive or a record naming it, and skips running, old and non-desktop cases', t => {
@@ -998,6 +1074,20 @@ test('O-46 RESULT_UNREAD clears on a message, an archive or a record naming it, 
   quiet(resultUnread(t, { env: {} }), 'outside the desktop app');
   // A message before its turn ended does not count.
   assert.match(resultUnread(t, { then: fx => fx.send({ to: CHILD(100) }, { hoursAgo: 3 }) }).output.reason, /Session results not acted on \(1\)/);
+});
+
+// Governance setup's fix task reaches the controller at its next turn end (#1592 DELTA-2 row C5): the
+// sweep stores SETUP_TASK_FILED on the parent, the attention cache carries it, and the owed list names
+// the task at once, with no four-hour wait. A plain CHILD_ADDED is not on the stale-work net at all.
+test('O-35 a task governance setup filed stops the controller\'s turn at once and names the task', t => {
+  const fx = fixture(t).controller().writeTranscript().net([
+    { id: 'aaaaaaaaaaaa', code: 'SETUP_TASK_FILED', issue: 43, state: 'new', changed_at: iso(NOW) },
+    { id: 'bbbbbbbbbbbb', code: 'CHILD_ADDED', issue: 44, state: 'new', changed_at: iso(NOW - 9 * HOUR) },
+  ]).desktop();
+  const first = fx.run();
+  assert.equal(first.outcome, 'BLOCK');
+  assert.match(first.output.reason, /Findings due \(1\):\n- SETUP_TASK_FILED on #43 \(aaaaaaaaaaaa\), new for 0 h\n/);
+  assert.doesNotMatch(first.output.reason, /#44/);
 });
 
 // ---- steps waiting on the owner (#1602) ------------------------------------------------------------
@@ -1143,14 +1233,14 @@ test('owner steps 2.3 five turn ends, a chat answer, then the record', t => {
 const REFUSED_GO = "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you.";
 const REFUSED_REMOTE = "The user is working over Remote Control, and this turn can't start that session, so nothing was started.";
 const WAITING = /Session starts the app refused, waiting for the owner/;
-const refuse = (fx, title, { text = REFUSED_GO, hoursAgo = 1, prompt = `Build ${title}.` } = {}) =>
+const refuseStart = (fx, title, { text = REFUSED_GO, hoursAgo = 1, prompt = `Build ${title}.` } = {}) =>
   fx.call({ name: 'mcp__ccd_session__start_session', hoursAgo, error: true, result: text, input: { initiation: 'user_asked', title, prompt } });
 const startOk = (fx, title, n, hoursAgo = 0.5) => fx.call({ name: 'mcp__ccd_session__start_session', hoursAgo,
   input: { initiation: 'user_asked', title, prompt: `Build ${title}.` }, result: `Started session "${title}" (session_id: ${CHILD(n)}, name: s-${n}). It runs on its own.` });
 const said = result => [result.output?.reason, result.output?.systemMessage].filter(Boolean).join('\n');
 
 test('S4.3 a refused start stops the controller\'s turn once with the say-go line and the list step; the next turn end is quiet', t => {
-  const fx = refuse(fixture(t).controller(), 'G1 fixture').writeTranscript().desktop().net([]);
+  const fx = refuseStart(fixture(t).controller(), 'G1 fixture').writeTranscript().desktop().net([]);
   const first = fx.run();
   assert.equal(first.outcome, 'BLOCK');
   assert.match(first.output.reason, /Session starts the app refused, waiting for the owner \(1\):\n- "G1 fixture", refused at 2026-11-23T11:00Z\n/);
@@ -1158,12 +1248,12 @@ test('S4.3 a refused start stops the controller\'s turn once with the say-go lin
   assert.ok(first.output.reason.includes('node repo/scripts/toolkit-claude-waiting-launches.cjs list'));
   assert.equal(fx.run().outcome, 'SHOWN');
   // The owner said go and the start was refused again: a new refusal stops the turn once more.
-  refuse(fx, 'G1 fixture', { hoursAgo: 0.5 }).writeTranscript();
+  refuseStart(fx, 'G1 fixture', { hoursAgo: 0.5 }).writeTranscript();
   assert.equal(fx.run().outcome, 'BLOCK');
 });
 
 test('S4.4 a Remote Control refusal asks for the go in the desktop app, for every title in the one line', t => {
-  const fx = refuse(refuse(fixture(t).controller(), 'A', { hoursAgo: 2 }), 'B', { text: REFUSED_REMOTE }).writeTranscript().desktop().net([]);
+  const fx = refuseStart(refuseStart(fixture(t).controller(), 'A', { hoursAgo: 2 }), 'B', { text: REFUSED_REMOTE }).writeTranscript().desktop().net([]);
   const result = fx.run();
   assert.equal(result.outcome, 'BLOCK');
   assert.ok(result.output.reason.includes('this exact line: Waiting on you: say go in the desktop app to start 2 sessions: A; B.'), result.output.reason);
@@ -1171,24 +1261,24 @@ test('S4.4 a Remote Control refusal asks for the go in the desktop app, for ever
 });
 
 test('S4.5 and S4.6 a later real start of the same title clears it; a desktop session started from here after it clears it, one started before does not', t => {
-  const fx = startOk(refuse(fixture(t).controller(), 'A'), 'A', 5).writeTranscript().desktop().net([]);
+  const fx = startOk(refuseStart(fixture(t).controller(), 'A'), 'A', 5).writeTranscript().desktop().net([]);
   assert.doesNotMatch(said(fx.run()), WAITING, 'S4.5: started again in this chat');
   const side = (createdAt) => ({ isArchived: false, createdAt, spawnedFrom: { sessionId: SELF, title: 'B' }, title: 'B' });
-  const after = refuse(fixture(t).controller(), 'B', { hoursAgo: 2 }).writeTranscript().desktop({}, [side(NOW - HOUR)]).net([]);
+  const after = refuseStart(fixture(t).controller(), 'B', { hoursAgo: 2 }).writeTranscript().desktop({}, [side(NOW - HOUR)]).net([]);
   assert.doesNotMatch(said(after.run()), WAITING, 'S4.6: the app shows it started after the refusal');
-  const before = refuse(fixture(t).controller(), 'B', { hoursAgo: 2 }).writeTranscript().desktop({}, [side(NOW - 3 * HOUR)]).net([]);
+  const before = refuseStart(fixture(t).controller(), 'B', { hoursAgo: 2 }).writeTranscript().desktop({}, [side(NOW - 3 * HOUR)]).net([]);
   const listed = before.run();
   assert.equal(listed.outcome, 'BLOCK', 'S4.6: a session of that title started before the refusal');
   assert.match(listed.output.reason, /Waiting on you: say go to start 1 session: B\./);
 });
 
 test('S4.7 a chat whose only controller act is a refused gate start is the controller, and is stopped with the line', t => {
-  const fx = refuse(fixture(t), 'G2 review #34', { prompt: 'Gate: G2\nRoute: owner-claude REVIEWER opus-5.5/xhigh\nAssignment: g2-34\nReview it.' }).writeTranscript().desktop().net([]);
+  const fx = refuseStart(fixture(t), 'G2 review #34', { prompt: 'Gate: G2\nRoute: owner-claude REVIEWER opus-5.5/xhigh\nAssignment: g2-34\nReview it.' }).writeTranscript().desktop().net([]);
   const result = fx.run();
   assert.equal(result.outcome, 'BLOCK', 'not NOT_CONTROLLER');
   assert.match(result.output.reason, /- "G2 review #34", refused at 2026-11-23T11:00Z \(G2, assignment g2-34\)/);
   // A refused start with no gate line does not make a chat the controller.
-  assert.equal(refuse(fixture(t), 'Side task').writeTranscript().run().outcome, 'NOT_CONTROLLER');
+  assert.equal(refuseStart(fixture(t), 'Side task').writeTranscript().run().outcome, 'NOT_CONTROLLER');
 });
 
 test('S4.8 and S4.9 Toolkit\'s own refusals wait for nothing and say nothing; an unknown error is one note, never a stop', t => {
@@ -1196,10 +1286,10 @@ test('S4.8 and S4.9 Toolkit\'s own refusals wait for nothing and say nothing; an
     'Proposal task_b0c327da is no longer pending, so there is nothing to start.',
     'Permission for this action was denied by the Claude Code auto mode classifier. Reason: [...]'];
   let fx = fixture(t).controller();
-  known.forEach((text, index) => refuse(fx, `K${index}`, { text }));
+  known.forEach((text, index) => refuseStart(fx, `K${index}`, { text }));
   fx = fx.writeTranscript().desktop().net([]);
   assert.deepEqual(fx.run(), { outcome: 'NOTHING_OWED', output: null }, 'S4.8');
-  const odd = refuse(fixture(t).controller(), 'U', { text: 'Something new from the app.' }).writeTranscript().desktop().net([]);
+  const odd = refuseStart(fixture(t).controller(), 'U', { text: 'Something new from the app.' }).writeTranscript().desktop().net([]);
   const result = odd.run();
   assert.equal(result.outcome, 'NOTE', 'S4.9');
   assert.match(result.output.systemMessage, /1 session start in this chat failed with an error this check does not know, so it is not listed as waiting for the owner/);
@@ -1207,13 +1297,13 @@ test('S4.8 and S4.9 Toolkit\'s own refusals wait for nothing and say nothing; an
 });
 
 test('S4.10 a refusal over a day old, a gate session, a launcher-marked session and a second stop wait for nothing', t => {
-  assert.doesNotMatch(said(refuse(fixture(t).controller(), 'Old', { hoursAgo: 25 }).writeTranscript().desktop().net([]).run()), WAITING);
-  const gate = refuse(fixture(t).brief('Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nBuild it.').controller(), 'Helper').writeTranscript().desktop().net([]);
+  assert.doesNotMatch(said(refuseStart(fixture(t).controller(), 'Old', { hoursAgo: 25 }).writeTranscript().desktop().net([]).run()), WAITING);
+  const gate = refuseStart(fixture(t).brief('Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nBuild it.').controller(), 'Helper').writeTranscript().desktop().net([]);
   assert.equal(gate.run().outcome, 'GATE');
-  const marked = refuse(fixture(t).controller(), 'A').writeTranscript().desktop().net([]);
+  const marked = refuseStart(fixture(t).controller(), 'A').writeTranscript().desktop().net([]);
   marked.deps.env = { ...marked.deps.env, [LAUNCHER_MARKERS[0]]: '1' };
   assert.equal(marked.run().outcome, 'EXECUTOR');
-  assert.equal(refuse(fixture(t).controller(), 'A').writeTranscript().desktop().net([]).run({ stop_hook_active: true }).outcome, 'ALREADY_BLOCKED');
+  assert.equal(refuseStart(fixture(t).controller(), 'A').writeTranscript().desktop().net([]).run({ stop_hook_active: true }).outcome, 'ALREADY_BLOCKED');
 });
 
 // Added row 2 (INT-TK421-1439): an owed item still unanswered (never acknowledged, disposed or done) stops
@@ -1276,6 +1366,135 @@ test('D-4 a memory file from before this rule starts the day at its first read, 
 test('D-5 the stop text says when it stops again', t => {
   const fx = fixture(t).controller().writeTranscript().desktop().net([{ code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) }]);
   assert.match(fx.run().output.reason, /This check stops a turn again when an entry is added to this list, and once a day while an entry not yet answered \(acknowledged, disposed or done\) stays on it\.$/);
+});
+
+// Archives the app refused: a finished side session S (CHILD(100)) whose archive_session call this chat's
+// own rows show refused twice is listed once under its own section, never under the side list, and never
+// asked for again. One row per line of the closure matrix in the plan.
+const S = CHILD(100);
+const REFUSED = 'The server-side auto mode classifier gave no verdict for mcp__ccd_session_mgmt__archive_session: a hook changed this call\'s input after auto mode reviewed it';
+const refuse = (fx, times, opts = {}) => { for (let i = 0; i < times; i += 1) fx.archive(100, { error: true, result: REFUSED, ...opts }); return fx; };
+const refusedFx = (t, times, { side = finished(), opts } = {}) => refuse(fixture(t).controller(), times, opts).writeTranscript().net([]).desktop({}, [side]);
+const sideList = reason => reason.split('Finished side sessions, not archived')[1]?.split('\n\n')[0] || '';
+const refusedList = reason => reason.split('Archive refused by the app')[1]?.split('\n\n')[0] || '';
+const ONE_RETRY = /If the app refuses and quotes an input, call it once more with exactly that input \(its `session` label included; never build the label yourself\)\. If it refuses again, leave it: this check lists it once for the owner\./;
+
+const REFUSAL_MATRIX = [
+  ['R1 no refusal: S under the side list, whose step has the one-retry text', t => refusedFx(t, 0), fx => {
+    const { outcome, output } = fx.run();
+    assert.equal(outcome, 'BLOCK');
+    assert.match(sideList(output.reason), new RegExp(S));
+    assert.match(output.reason, ONE_RETRY);
+    assert.doesNotMatch(output.reason, /Archive refused by the app/);
+  }],
+  ['R2 no refusal, already shown: silent', t => refusedFx(t, 0), fx => {
+    fx.run();
+    assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null });
+  }],
+  ['R3 one refusal: S stays under the side list, and the same list again is silent', t => refusedFx(t, 1), fx => {
+    const { output } = fx.run();
+    assert.match(sideList(output.reason), new RegExp(S));
+    assert.equal(refusedList(output.reason), '');
+    assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null });
+  }],
+  ['R4 two refusals: S listed once as refused by the app, not under the side list, with the owner step', t => refusedFx(t, 2), fx => {
+    const { outcome, output } = fx.run();
+    assert.equal(outcome, 'BLOCK');
+    assert.match(output.reason, new RegExp(`Archive refused by the app \\(1\\):\\n- Side 100: session_id ${S}\\nGive the owner, in one plain message, each chat's name and its link \\(the app's get_session tool gives its \`link\`\\) and ask them to archive it themselves in the app\\. Never call archive_session for these again`));
+    assert.doesNotMatch(output.reason, /Finished side sessions, not archived/);
+    assert.match(output.reason, /stays on it\. An archive the app refused is listed in this stop only and never again\.$/, 'the closing line agrees with the refused step');
+  }],
+  ['R5 two refusals, already told, a new finding: the stop lists the finding only', t => refusedFx(t, 2), fx => {
+    assert.equal(fx.run().outcome, 'BLOCK');
+    fx.net([{ code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) }]);
+    const { outcome, output } = fx.run();
+    assert.equal(outcome, 'BLOCK');
+    assert.match(output.reason, /Findings due \(1\)/);
+    assert.doesNotMatch(output.reason, new RegExp(`${S}|Archive refused|Finished side sessions`));
+  }],
+  ['R6 two refusals, already told: silent, a day on too, and after S drops off the list and comes back', t => refusedFx(t, 2), fx => {
+    assert.equal(at(fx, NOW).outcome, 'BLOCK');
+    assert.deepEqual(at(fx, NOW + HOUR), { outcome: 'NOTHING_OWED', output: null });
+    assert.deepEqual(at(fx, NOW + DAY + HOUR), { outcome: 'NOTHING_OWED', output: null }, 'never a daily stop');
+    fx.desktop({}, [finished({ latestUserFrameAt: NOW + 2 * DAY })]);
+    assert.equal(at(fx, NOW + 2 * DAY).outcome, 'NOTHING_OWED', 'running for a while: off the list');
+    fx.desktop({}, [finished()]);
+    assert.deepEqual(at(fx, NOW + 3 * DAY), { outcome: 'NOTHING_OWED', output: null }, 'back on the list: still told');
+  }],
+  ['R7 two refusals, then an archive that worked: S in no section', t => refusedFx(t, 2, { side: finished({ isArchived: true }) }), fx => {
+    assert.deepEqual(fx.run(), { outcome: 'NOTHING_OWED', output: null });
+  }],
+  ['R8 two refusals, then the owner archived S by hand: S in no section', t => refusedFx(t, 2, { side: finished({ isArchived: true, lastTurnEdgeAt: NOW }) }), fx => {
+    assert.deepEqual(fx.run(), { outcome: 'NOTHING_OWED', output: null });
+  }],
+  ['R9 two refusals more than a week ago still count (no window)', t => refusedFx(t, 2, { opts: { hoursAgo: 200 } }), fx => {
+    assert.match(refusedList(fx.run().output.reason), new RegExp(S));
+  }],
+  ['R10 two refusals in rows copied from another chat do not count: S under the side list', t => {
+    const fx = refuse(fixture(t), 2).copied(branched).controller();
+    return fx.writeTranscript().net([]).desktop({}, [finished()]);
+  }, fx => {
+    const { output } = fx.run();
+    assert.match(sideList(output.reason), new RegExp(S));
+    assert.equal(refusedList(output.reason), '');
+  }],
+  ['R10a the same for a file copy (another sessionId)', t => refuse(fixture(t), 2).copied(fileCopy).controller().writeTranscript().net([]).desktop({}, [finished()]), fx => {
+    assert.equal(refusedList(fx.run().output.reason), '');
+  }],
+  ['R11 any error counts, an owner\'s no included (field-based, never the text)', t => {
+    const fx = refuse(fixture(t).controller(), 1);
+    fx.archive(100, { error: true, result: 'The user doesn\'t want to proceed with this tool use.' });
+    return fx.writeTranscript().net([]).desktop({}, [finished()]);
+  }, fx => {
+    assert.match(refusedList(fx.run().output.reason), new RegExp(S));
+  }],
+  ['R11a refusal text on a call that is not an error counts for nothing', t => refusedFx(t, 0), fx => {
+    fx.rows = [];
+    fx.controller().archive(100, { result: REFUSED }).archive(100, { result: REFUSED }).writeTranscript();
+    fx.desktop({}, [finished()]);
+    const { output } = fx.run();
+    assert.match(sideList(output.reason), new RegExp(S));
+  }],
+  ['R12 session files in an unknown format: no side or refused section, one note', t => refusedFx(t, 2, { side: { ...finished(), isArchived: undefined, archived: false } }), fx => {
+    const { outcome, output } = fx.run();
+    assert.equal(outcome, 'NOTE');
+    assert.match(output.systemMessage, /not in the format this check knows/);
+  }],
+  ['R13 refusals of `self` or a malformed id are ignored', t => {
+    const fx = fixture(t).controller();
+    for (const id of ['self', 'self', 'local_xyz', 'local_xyz']) fx.call({ name: 'mcp__ccd_session_mgmt__archive_session', input: { session_id: id }, error: true, result: REFUSED });
+    return fx.writeTranscript().net([]).desktop({}, [finished()]);
+  }, fx => {
+    const { output } = fx.run();
+    assert.match(sideList(output.reason), new RegExp(S));
+    assert.equal(refusedList(output.reason), '');
+  }],
+  ['R14 the host\'s repeat flag: silent before anything is read', t => refusedFx(t, 2), fx => {
+    assert.deepEqual(fx.run({ stop_hook_active: true }), { outcome: 'ALREADY_BLOCKED', output: null });
+  }],
+  ['R15 a gate launch S with no record and two refusals: its record is still owed', t => {
+    const fx = refuse(fixture(t).launch(100), 2);
+    return fx.writeTranscript().net([]).desktop({}, [finished()]);
+  }, fx => {
+    const { output } = fx.run();
+    assert.match(output.reason, new RegExp(`Gate launches with no gate-session record \\(1\\):\\n- G1 "Gate 100": session_id ${S}`));
+    assert.match(refusedList(output.reason), new RegExp(S));
+  }],
+];
+
+for (const [name, build, expect] of REFUSAL_MATRIX) test(`archive refusals ${name}`, t => expect(build(t)));
+
+test('archive refusals: the close step asks for one retry, then the owner, then an acknowledgement', t => {
+  const fx = fixture(t).controller().writeTranscript().desktop().net([{ id: 'dddddddddddd', code: 'CLOSE_DUE', state: 'new', kind: 'g1-1225-a1', changed_at: iso(NOW - HOUR) }]);
+  const { reason } = fx.run().output;
+  assert.match(reason, /call it once more with exactly that input \(its `session` label included; never build the label yourself\)\. If it refuses again, leave it: give the owner that chat's name and its link \(the app's get_session tool gives its `link`\) with a plain ask to archive it themselves, run node "[^"]*programme\.cjs" ack --finding <id> --next "owner archives it by hand: the app refused archive_session"/);
+  // Told keys are hashes only, like the shown keys.
+  const told = refusedFx(t, 2);
+  told.run();
+  const memory = JSON.parse(fs.readFileSync(memoryFile(told), 'utf8'));
+  assert.equal(memory.told.length, 1);
+  assert.match(memory.told[0], /^[0-9a-f]{16}$/);
+  assert.doesNotMatch(JSON.stringify(memory), /local_|Side 100/);
 });
 
 // Added row 1: a merge held for the owner's OK is its own line, "merge OK owed", shown at once, while a

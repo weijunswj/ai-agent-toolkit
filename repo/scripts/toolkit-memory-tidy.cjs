@@ -29,6 +29,18 @@
 // memory, with why). A note goes only with a quote this release holds verbatim in its rules, docs,
 // skills or hooks (or, for outdated, a Toolkit path the note names that this release lacks).
 //
+// Workaround notes: a note that works around a bug names the task that fixes it in one line,
+// `Works around: <owner>/<repo>#<n>, Toolkit <x.y.z>` (a bare `#<n>` is this repository's). check
+// reads that line with a default-deny reader (anything else is no tie) and makes one bounded GitHub
+// read (at most 20 issues, through gh, of this repository's own issues) of the tied issues; a note
+// whose issue has closed is flagged `issue-closed`. A failed read, or an issue GitHub cannot resolve,
+// is one visible note and flags nothing for it. verify reads the same issues again and refuses flags
+// GitHub does not show now, so an edited worksheet cannot mark an open tie as closed. The agent double-checks that the fix shipped in this release before it judges a flagged
+// note out of date (with this release's quote or a path it lacks); the owner's list marks the note,
+// and it goes only on the owner's pick and yes to the exact preview, like every other note. The failure
+// it prevents: a note written to work around a bug outlives the fix, so agents keep working around a
+// bug that is gone.
+//
 // Scope: only the memory folders of the repository it runs for (by Git identity), never another
 // repository's, a parent folder's, Projects or Codex. It writes no file outside those memory folders
 // except the worksheet and its store summary at the path the agent names, and its backups in
@@ -94,6 +106,12 @@ const ROUTE = /^(?:#[1-9][0-9]{0,6}|new)$/;
 // Control and format characters (zero-width, direction and byte-order marks), line and paragraph
 // separators, surrogates and private-use characters.
 const INVISIBLE = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}\p{Co}]/u;
+// A workaround note's tie line: a line that starts `Works around:` (after an optional list marker or
+// bold), and the one exact form it must have. ASCII only, so look-alike letters and spaces never pass.
+const TIE_START = /^(?:[-*+] )?(?:\*\*)?Works around:/;
+const TIE = /^(?:[-*+] )?(?:\*\*)?Works around:(?:\*\*)? (?:([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100}))?#([1-9][0-9]{0,6})(?:, Toolkit [0-9]{1,4}\.[0-9]{1,5}\.[0-9]{1,6})?\.?$/;
+const TIES_READ = 20;
+const TIE_FLAGS = Object.freeze(['issue-closed']);
 
 class TidyError extends Error {
   constructor(code, message) { super(message); this.code = code; }
@@ -169,6 +187,51 @@ function frontmatter(text) {
     if (top) { section = top[2].trim() === '' ? top[1] : null; if (!section) fields[top[1]] = unquote(top[2]); } else if (nested && section) fields[`${section}.${nested[1]}`] = unquote(nested[2]);
   }
   return { name: fields.name || null, description: fields.description || null, type: fields.type || fields['metadata.type'] || null };
+}
+
+// The fix a note is tied to: { repository: 'owner/repo' or null (this repository), issue }, read
+// from its one `Works around:` line (its Toolkit version is for the reader of the note). No such
+// line, two of them, or one in any other form: null.
+function tieOf(text) {
+  const lines = String(text).split('\n').map(line => line.replace(/\r$/, ''));
+  const candidates = lines.filter(line => TIE_START.test(line));
+  if (candidates.length !== 1) return null;
+  const match = TIE.exec(candidates[0]);
+  if (!match) return null;
+  const [, owner, name, issue] = match;
+  return { repository: owner ? `${owner}/${name}` : null, issue: Number(issue) };
+}
+
+// One gh GraphQL request for the state of each named issue: `asks` is [{ owner, name, numbers }].
+// Returns { states, unread }: a Map of 'owner/name#n' to 'CLOSED' or 'OPEN' (issues only; a pull
+// request is answered but gives no state), and how many asked issues got no answer (a number, or a
+// whole repository, GitHub could not resolve). Throws when gh fails with no answer. gh prints the
+// data it got before exiting non-zero for an error, so that answer is still read. `run` is the
+// process runner (spawnSync; tests give gh's answer shapes).
+function readIssueStates(asks, run = spawnSync) {
+  const fields = [];
+  const args = ['api', 'graphql'];
+  const declared = [];
+  asks.forEach((ask, at) => {
+    declared.push(`$o${at}:String!`, `$n${at}:String!`);
+    args.push('-f', `o${at}=${ask.owner}`, '-f', `n${at}=${ask.name}`);
+    fields.push(`r${at}: repository(owner: $o${at}, name: $n${at}) { ${ask.numbers.map(n => `i${n}: issueOrPullRequest(number: ${n}) { __typename ... on Issue { state } }`).join(' ')} }`);
+  });
+  args.push('-f', `query=query(${declared.join(', ')}) { ${fields.join(' ')} }`);
+  const result = run('gh', args, { encoding: 'utf8', windowsHide: true, timeout: 20000, maxBuffer: 1024 * 1024 });
+  let data = null;
+  try { data = JSON.parse(result.stdout).data; } catch { /* no answer */ }
+  if (!data || typeof data !== 'object') throw new Error(result.error ? result.error.code || 'gh did not run' : `gh exited ${result.status}`);
+  const states = new Map();
+  let unread = 0;
+  asks.forEach((ask, at) => {
+    for (const n of ask.numbers) {
+      const found = data[`r${at}`] && data[`r${at}`][`i${n}`];
+      if (!found || typeof found !== 'object') { unread += 1; continue; }
+      if (found.__typename === 'Issue' && ['OPEN', 'CLOSED'].includes(found.state)) states.set(`${ask.owner}/${ask.name}#${n}`, found.state);
+    }
+  });
+  return { states, unread };
 }
 
 // MEMORY.md as lines, each with the local notes it links.
@@ -250,12 +313,13 @@ function readFolder(folder) {
 
 // ---- The worksheet reader: default-deny over the fixed schema ----
 
-const NOTE_KEYS = ['n', 'folder', 'file', 'sha256', 'bytes', 'name', 'description', 'type', 'indexed', 'links_in', 'links_out', 'verdict', 'gist', 'why', 'evidence', 'gap', 'move', 'rewrite'];
-const NOTE_FACTS = NOTE_KEYS.slice(0, 11);
+// `tie` is a fact read again from the note; `flags` is what check's GitHub read found, kept as written.
+const NOTE_KEYS = ['n', 'folder', 'file', 'sha256', 'bytes', 'name', 'description', 'type', 'indexed', 'links_in', 'links_out', 'tie', 'flags', 'verdict', 'gist', 'why', 'evidence', 'gap', 'move', 'rewrite'];
+const NOTE_FACTS = NOTE_KEYS.slice(0, 12);
 const INDEX_KEYS = ['n', 'folder', 'kind', 'line', 'target', 'line_sha256', 'fixable', 'verdict'];
 const INDEX_FACTS = INDEX_KEYS.slice(0, 7);
 const FOLDER_KEYS = ['id', 'path', 'kind', 'index_sha256'];
-const TOP_KEYS = ['schema', 'run', 'release', 'repository', 'folders', 'notes', 'index'];
+const TOP_KEYS = ['schema', 'run', 'release', 'repository', 'folders', 'notes', 'index', 'workarounds'];
 const isObject = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value) && Object.getPrototypeOf(value) === Object.prototype;
 const exactKeys = (value, keys) => isObject(value) && Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 
@@ -273,11 +337,13 @@ function readWorksheetFile(file) {
 // ---- The owner object ----
 
 class MemoryTidy {
-  #root; #repoRoot; #environment; #home; #configDir; #now; #files; #refused;
+  #root; #repoRoot; #environment; #home; #configDir; #now; #files; #refused; #issues;
 
   // `files` holds the file operations apply and restore write with (write, remove); `refused` says
-  // which sessions may not write (toolkit-controller-settings.cjs refusedSession by default).
-  constructor({ root = ROOT, repoRoot = process.cwd(), environment = process.env, now = () => new Date(), files = null, refused = null } = {}) {
+  // which sessions may not write (toolkit-controller-settings.cjs refusedSession by default); `issues`
+  // reads issue states for check (readIssueStates, one gh request, by default).
+  constructor({ root = ROOT, repoRoot = process.cwd(), environment = process.env, now = () => new Date(), files = null, refused = null, issues = readIssueStates } = {}) {
+    this.#issues = issues;
     this.#root = root;
     this.#repoRoot = repoRoot;
     this.#environment = environment;
@@ -438,7 +504,7 @@ class MemoryTidy {
       const { index: file, notes: read } = readFolder(folder.path);
       folderRows.push({ id: folder.id, path: folder.path, kind: folder.kind, index_sha256: file ? sha(file.bytes) : null });
       for (const note of read) {
-        notes.push({ n: 0, folder: folder.id, file: note.file, sha256: sha(note.bytes), bytes: note.bytes.length, name: note.front ? note.front.name : null, description: note.front ? note.front.description : null, type: note.front ? note.front.type : null, indexed: !indexProblems(file, read).some(row => row.kind === 'unindexed' && row.target === note.file), links_in: note.links_in, links_out: note.links_out });
+        notes.push({ n: 0, folder: folder.id, file: note.file, sha256: sha(note.bytes), bytes: note.bytes.length, name: note.front ? note.front.name : null, description: note.front ? note.front.description : null, type: note.front ? note.front.type : null, indexed: !indexProblems(file, read).some(row => row.kind === 'unindexed' && row.target === note.file), links_in: note.links_in, links_out: note.links_out, tie: tieOf(note.text) });
       }
       for (const row of indexProblems(file, read)) index.push({ n: 0, folder: folder.id, ...row });
     }
@@ -458,14 +524,16 @@ class MemoryTidy {
       folders.push({ ...match, kind: 'included' });
     }
     const facts = this.#sheetFacts(folders);
+    const { closed, workarounds } = this.#closedTies(facts.notes, found.repository);
     const sheet = {
       schema: SCHEMA,
       run: crypto.randomBytes(8).toString('hex'),
       release,
       repository: { main: found.repository.main, origin: found.repository.origin() },
       folders: facts.folders,
-      notes: facts.notes.map(row => ({ ...row, verdict: null, gist: null, why: null, evidence: null, gap: null, move: null, rewrite: null })),
+      notes: facts.notes.map(row => ({ ...row, flags: closed.has(row.n) ? ['issue-closed'] : [], verdict: null, gist: null, why: null, evidence: null, gap: null, move: null, rewrite: null })),
       index: facts.index.map(row => ({ ...row, verdict: null })),
+      workarounds,
     };
     fs.mkdirSync(path.dirname(target), { recursive: true });
     try { fs.writeFileSync(target, `${JSON.stringify(sheet, null, 2)}\n`, { flag: 'wx' }); } catch (error) {
@@ -473,6 +541,56 @@ class MemoryTidy {
       throw error;
     }
     return { file: target, sheet };
+  }
+
+  // The repository a tie names, as { owner, name }, when it is this repository's github.com origin
+  // (a bare #n means it), else null: no other repository is read.
+  static #tieRepository(tie, repository) {
+    const match = /^github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(repository.origin() || '');
+    const own = match ? `${match[1]}/${match[2]}` : null;
+    const named = tie.repository ? tie.repository.toLowerCase() : own;
+    if (!named || named !== own) return null;
+    const [owner, name] = named.split('/');
+    return { owner, name };
+  }
+
+  // Which note rows are tied to an issue that has closed, from one bounded read; the worksheet's
+  // `workarounds` record: { tied, read, closed, note } (note says why issues were not checked, or
+  // null); and `failure`, the reason when the read gave no answer.
+  #closedTies(notes, repository) {
+    const closed = new Set();
+    const tied = notes.filter(row => row.tie);
+    const record = (read, note, failure = null) => ({ closed, failure, workarounds: { tied: tied.length, read, closed: closed.size, note } });
+    if (!tied.length) return record(0, null);
+    const wanted = new Map();
+    let skipped = 0;
+    for (const row of tied) {
+      const where = MemoryTidy.#tieRepository(row.tie, repository);
+      if (!where) { skipped += 1; continue; }
+      const key = `${where.owner}/${where.name}#${row.tie.issue}`;
+      if (!wanted.has(key) && wanted.size >= TIES_READ) { skipped += 1; continue; }
+      if (!wanted.has(key)) wanted.set(key, { ...where, number: row.tie.issue, rows: [] });
+      wanted.get(key).rows.push(row.n);
+    }
+    const skippedNote = skipped ? `${plural(skipped, 'tied note')} named an issue this tool does not read (another repository, or past the first ${TIES_READ} issues), so they were not checked` : null;
+    if (!wanted.size) return record(0, skippedNote);
+    const asks = [];
+    for (const entry of wanted.values()) {
+      let ask = asks.find(item => item.owner === entry.owner && item.name === entry.name);
+      if (!ask) asks.push(ask = { owner: entry.owner, name: entry.name, numbers: [] });
+      ask.numbers.push(entry.number);
+    }
+    let answer;
+    try { answer = this.#issues(asks); } catch (error) {
+      const reason = String(error.message || error.code || 'no answer').slice(0, 80);
+      return record(0, `closed issues were not checked: the GitHub read failed (${reason}), so no note is flagged`, reason);
+    }
+    for (const [key, entry] of wanted) if (answer.states.get(key) === 'CLOSED') for (const n of entry.rows) closed.add(n);
+    const unread = Number.isSafeInteger(answer.unread) ? answer.unread : 0;
+    const unresolved = !unread ? null : unread >= wanted.size
+      ? `GitHub could not resolve any of the ${wanted.size} tied issues (a number or repository it does not find), so none was checked`
+      : `GitHub could not resolve ${unread} of the ${wanted.size} tied issues (a number or repository it does not find), so those were not checked`;
+    return record(wanted.size, [skippedNote, unresolved].filter(Boolean).join('; ') || null);
   }
 
   // ---- verify ----
@@ -499,7 +617,13 @@ class MemoryTidy {
       && now.index.length === sheet.index.length && now.index.every((row, at) => exactKeys(sheet.index[at], INDEX_KEYS) && same(row, sheet.index[at], INDEX_FACTS));
     if (!fresh) throw new TidyError('TIDY_STALE', 'The memory changed since this worksheet was made (or the worksheet\'s note facts were edited). Run check again and fill the verdicts again.');
     const problems = [];
-    for (const row of sheet.notes) problems.push(...this.#noteProblems(row, folders));
+    const work = sheet.workarounds;
+    if (!exactKeys(work, ['tied', 'read', 'closed', 'note']) || ![work.tied, work.read, work.closed].every(Number.isSafeInteger) || !(work.note === null || plain(work.note, 400))) problems.push('The workarounds record is not the one check wrote. Run check again.');
+    for (const row of sheet.notes) {
+      const flags = row.flags;
+      if (!Array.isArray(flags) || flags.length > TIE_FLAGS.length || flags.some(flag => !TIE_FLAGS.includes(flag)) || new Set(flags).size !== flags.length || (flags.length && !row.tie)) problems.push(`Row ${row.n} (${row.file}): its flags are not the ones check wrote. Run check again.`);
+      problems.push(...this.#noteProblems(row, folders));
+    }
     for (const row of sheet.index) {
       if (row.verdict === 'fix' && !row.fixable) problems.push(`Row ${row.n}: this index row cannot be fixed by the tool; its verdict is keep.`);
       else if (!['fix', 'keep'].includes(row.verdict)) problems.push(`Row ${row.n}: an index row's verdict is fix or keep.`);
@@ -565,6 +689,7 @@ class MemoryTidy {
 
   verify({ worksheet }) {
     const { sheet, folders, plan } = this.#checked(worksheet);
+    this.#confirmFlags(sheet);
     const list = ownerList(sheet, folders, plan);
     const summaryFile = this.#requireLocalPath(path.join(path.dirname(path.resolve(worksheet)), 'store-summary.md'), 'store summary');
     const summary = storeSummary(sheet, plan, this.#now());
@@ -577,6 +702,21 @@ class MemoryTidy {
     try { earlier = fs.readFileSync(summaryFile, 'utf8').split('\n## Answers\n\n')[1] || ''; } catch { /* first run */ }
     fs.writeFileSync(summaryFile, `${summary}${earlier}`);
     return { plan, list, summaryFile, counts: countsLine(sheet) };
+  }
+
+  // The worksheet's flags must be what GitHub shows now: the same bounded read as check. A flag that
+  // cannot be confirmed (the read fails) or that differs refuses, so the owner's list never marks an
+  // open tie as closed. A sheet with no flags and a failed read needs nothing confirmed.
+  #confirmFlags(sheet) {
+    if (!sheet.notes.some(row => row.tie)) return;
+    const now = this.#closedTies(sheet.notes, this.find().repository);
+    const flagged = sheet.notes.some(row => row.flags.length);
+    if (now.failure) {
+      if (flagged) throw new TidyError('TIDY_STALE', `The workaround flags could not be confirmed on GitHub (${now.failure}). Run check again when GitHub can be read.`);
+      return;
+    }
+    const differ = sheet.notes.filter(row => row.flags.includes('issue-closed') !== now.closed.has(row.n)).map(row => row.file);
+    if (differ.length) throw new TidyError('TIDY_STALE', `The workaround flags differ from what GitHub shows now (${differ.join(', ')}). Run check again.`);
   }
 
   // ---- preview ----
@@ -849,6 +989,8 @@ function actionOf(row) {
   return 'keep';
 }
 
+const tieText = tie => `${tie.repository || ''}#${tie.issue}`;
+
 const capital = text => text.charAt(0).toUpperCase() + text.slice(1);
 // The repository's short name: the last two parts of its origin (owner/name), else its folder name.
 const repoName = (origin, main) => (origin ? origin.split(/[\\/:]+/).filter(Boolean).slice(-2).join('/') : path.basename(main));
@@ -880,6 +1022,7 @@ function ownerList(sheet, folders, plan) {
       const action = actionOf(row);
       if (action !== 'keep') pickable.push(row.n);
       out.push(`- **${row.n}. ${row.file}**${where(row)}: ${row.gist}`);
+      if (row.flags && row.flags.includes('issue-closed')) out.push(`  - **Its fix task ${tieText(row.tie)} has closed**${verdict === 'outdated' ? ' and the agent checked that this release has the fix' : ''}`);
       if (row.evidence && row.evidence.quote) out.push(`  - **Toolkit already says:** "${fold(row.evidence.quote)}" (\`${row.evidence.file}\`)`);
       if (row.evidence && row.evidence.missing_path) out.push(`  - **Toolkit no longer has:** \`${row.evidence.missing_path}\`, which this note relies on`);
       if (verdict === 'default' || (verdict === 'outdated' && action === 'remove')) out.push('  - **If you pick it:** the note goes');
@@ -917,6 +1060,7 @@ function storeSummary(sheet, plan, now) {
     if (row.rewrite) line += '; proposed rewrite';
     if (row.move) line += `; moves to the repository's \`${row.move.file}\` once it holds the line`;
     if (row.gap) line += `; routed to ${row.gap.route === 'new' ? 'a new Toolkit issue' : row.gap.route}`;
+    if (row.flags && row.flags.includes('issue-closed')) line += `; its fix task ${tieText(row.tie)} has closed`;
     out.push(/[."]$/.test(line) ? line : `${line}.`);
   }
   if (sheet.index.length) {
@@ -1022,10 +1166,10 @@ function parseArgs(argv) {
   return options;
 }
 
-function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = process.stderr, environment = process.env, root = ROOT, now, files, refused } = {}) {
+function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = process.stderr, environment = process.env, root = ROOT, now, files, refused, issues } = {}) {
   let options;
   try { options = parseArgs(argv); } catch (error) { stderr.write(`${error.message}\n`); return 2; }
-  const tidy = new MemoryTidy({ root, repoRoot: options['repo-root'] || process.cwd(), environment, now, files, refused });
+  const tidy = new MemoryTidy({ root, repoRoot: options['repo-root'] || process.cwd(), environment, now, files, refused, issues });
   try {
     const say = text => stdout.write(`${text}\n`);
     switch (options.command) {
@@ -1033,6 +1177,9 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
       case 'check': {
         const { file, sheet } = tidy.check({ out: options.out, include: options.include });
         say(`Worksheet written: ${file}\n${plural(sheet.notes.length, 'note')} and ${plural(sheet.index.length, 'index row')} to judge, against Toolkit ${sheet.release.version}. Fill one verdict per note, then run verify. Compare ${sheet.release.version} with the Toolkit version your session started with; if they differ, refresh first.`);
+        const flagged = sheet.notes.filter(row => row.flags.includes('issue-closed'));
+        if (flagged.length) say(`Workaround notes whose fix task has closed: ${flagged.map(row => `${row.n}. ${row.file} (${tieText(row.tie)})`).join(', ')}. Check that the fix shipped in this release before you list it: if it did, give the note the outdated verdict with this release's quote or the path it lacks, and the owner's list marks it; if not, judge it as usual. Nothing goes until the owner picks it and says yes to the exact preview.`);
+        if (sheet.workarounds.note) say(`Note: ${sheet.workarounds.note}.`);
         return 0;
       }
       case 'verify': {
@@ -1058,4 +1205,4 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
 }
 
 if (require.main === module) process.exitCode = main();
-module.exports = Object.freeze({ MemoryTidy, VERDICTS, folderId, frontmatter, indexLines, indexProblems, normOrigin, projectName, main });
+module.exports = Object.freeze({ MemoryTidy, VERDICTS, folderId, frontmatter, indexLines, indexProblems, normOrigin, projectName, readIssueStates, tieOf, main });

@@ -7,15 +7,17 @@ const ownerReply = prompt => gate.ownerMessage(prompt).text;
 const asksIn = result => result.action === 'pass' && result.context.includes(QUESTION_LINE);
 
 // Split to keep the per-file time budget.
-test('a no remains pending in its run; a new chat is asked until a decision proposal is published', t => {
+test('a no is kept in this clone: no proposal, and a new chat in it is not asked again (L7, L8)', t => {
   const ctx = scratch(t), repo = gitRepo(ctx, 'repo'), prompt = hold(ctx);
   assert.ok(asksIn(prompt.decide({ cwd: repo, prompt: 'hello', sessionId: 'owner' })));
   const answered = prompt.decide({ cwd: repo, prompt: 'toolkit governance disable', sessionId: 'owner' });
-  assert.equal(answered.action, 'pass'); assert.match(answered.context, /no is pending/);
+  assert.equal(answered.action, 'pass');
+  assert.match(answered.context, /It is kept in this copy of the repository only: nothing was written to GitHub or added to the repository\./);
+  assert.doesNotMatch(answered.context, /is pending|Prepare and publish/);
+  assert.ok(fs.existsSync(governance.localNoPath(repo)));
   assert.deepEqual(prompt.decide({ cwd: repo, prompt: 'next', sessionId: 'owner' }).action, 'pass');
   const other = prompt.decide({ cwd: repo, prompt: 'next', sessionId: 'new-chat' });
-  assert.ok(asksIn(other), 'another chat is asked once, and its message goes through');
-  assert.deepEqual(prompt.decide({ cwd: repo, prompt: 'next', sessionId: 'new-chat' }).action, 'pass');
+  assert.deepEqual(other, { action: 'pass' }, 'another chat in this clone is not asked');
   assert.equal(registryBytes(ctx), null);
 });
 
@@ -45,10 +47,10 @@ test('short replies after the question go to the agent with a ticket: the hook r
     const ticket = replyTicket(answered);
     assert.ok(ticket, reply);
     assert.doesNotMatch(answered.context, /fix the login bug/, 'nothing was kept to hand back');
-    assert.doesNotMatch(pending(ctx, repo), /is pending/, `${reply}: the hook records nothing by itself`);
+    assert.doesNotMatch(pending(ctx, repo), /is pending|DISABLED for this repository/, `${reply}: the hook records nothing by itself`);
     assert.equal(record(ctx, ticket, word).ok, true);
     assertAnswered(pending(ctx, repo), word, reply);
-    assert.equal(stateOf(ctx, repo).state, 'UNDECIDED', reply);
+    assert.equal(stateOf(ctx, repo).state, word === 'no' ? 'DISABLED' : 'UNDECIDED', reply);
   }
 });
 
@@ -63,11 +65,11 @@ test('a reply sent from a Claude Projects thread answers like a typed one; relay
     assert.equal(answered.action, 'pass', reply);
     if (/^toolkit/.test(reply)) assert.equal(replyTicket(answered), undefined);
     else {
-      assert.doesNotMatch(pending(ctx, repo), /is pending/, reply);
+      assert.doesNotMatch(pending(ctx, repo), /is pending|DISABLED for this repository/, reply);
       assert.equal(record(ctx, replyTicket(answered), word).ok, true, reply);
     }
     assertAnswered(pending(ctx, repo), word, reply);
-    assert.equal(stateOf(ctx, repo).state, 'UNDECIDED', reply);
+    assert.equal(stateOf(ctx, repo).state, word === 'no' ? 'DISABLED' : 'UNDECIDED', reply);
   }
   // "later" from the thread goes the same way, and recording it decides nothing.
   const later = gitRepo(ctx, 'wake-later', { remote: 'https://github.com/example-owner/wake-later.git' });
@@ -75,7 +77,7 @@ test('a reply sent from a Claude Projects thread answers like a typed one; relay
   const laterReply = hold(ctx).decide({ cwd: later, prompt: wake('later'), sessionId: 's1' });
   assert.equal(laterReply.action, 'pass');
   assert.equal(record(ctx, replyTicket(laterReply), 'later').ok, true);
-  assert.doesNotMatch(pending(ctx, later), /is pending/);
+  assert.doesNotMatch(pending(ctx, later), /is pending|DISABLED for this repository/);
   assert.equal(stateOf(ctx, later).state, 'UNDECIDED');
   // Off github.com, "ok" from the thread records DISABLED.
   const local = path.join(ctx.root, 'wake-local');
@@ -114,7 +116,7 @@ test('a reply sent from a Claude Projects thread answers like a typed one; relay
     assert.equal(result.action, 'pass', prompt);
     assert.equal(replyTicket(result), undefined, prompt);
     assert.equal(boundOf(result.context), null, prompt);
-    assert.doesNotMatch(pending(ctx, repo), /is pending/, prompt);
+    assert.doesNotMatch(pending(ctx, repo), /is pending|DISABLED for this repository/, prompt);
     assert.equal(stateOf(ctx, repo).state, 'UNDECIDED', prompt);
   }
   // The same thread reply counts only in the run that was asked, never from a launched session.
@@ -130,7 +132,7 @@ test('a reply sent from a Claude Projects thread answers like a typed one; relay
   const resumed = hold(ctx).decide({ cwd: other, prompt: wake('no'), sessionId: 's1' });
   assert.ok(asksIn(resumed));
   assert.equal(replyTicket(resumed), undefined);
-  assert.doesNotMatch(pending(ctx, other), /is pending/);
+  assert.doesNotMatch(pending(ctx, other), /is pending|DISABLED for this repository/);
   assert.equal(stateOf(ctx, other).state, 'UNDECIDED');
   // The reader on its own: bare text is the reply, entities are decoded, and nothing else wrapped is.
   assert.equal(ownerReply('no'), 'no');
@@ -212,7 +214,7 @@ test('a real thread reply with the host\'s system note answers in the repository
     assert.equal(answered.action, 'pass', reply);
     assert.equal(record(ctx, replyTicket(answered), word).ok, true, reply);
     assertAnswered(pending(ctx, repo), word, reply);
-    assert.equal(stateOf(ctx, repo).state, 'UNDECIDED', reply);
+    assert.equal(stateOf(ctx, repo).state, word === 'no' ? 'DISABLED' : 'UNDECIDED', reply);
   }
 });
 
