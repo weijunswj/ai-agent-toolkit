@@ -198,7 +198,7 @@ test('later writes nothing; no store makes nothing and forgets the answers (J2, 
   assert.match(later.out, /^Later: nothing was written, and governance stays off\. Toolkit asks again next session\.$/m);
   assert.deepEqual([github.calls, later.published, kept(ctx)], [[], [], {}]);
   const none = await run(ctx, ['setup'], github, { interactive: true, answers: ['yes', 'no store'] });
-  assert.match(none.out, /^No store: governance needs one, so it stays off\. Nothing was made\. Toolkit asks again next session\.$/m);
+  assert.match(none.out, /^No store: governance needs one, so it stays off\. Nothing was made, and Toolkit asks again next session\.$/m);
   assert.deepEqual([github.calls, none.published, kept(ctx)], [[], [], {}]);
 });
 
@@ -311,7 +311,8 @@ test('step 4 says what its pull request does and that it waits for its checks: n
   const result = await run(ctx, ['setup'], fakeGitHub(), { interactive: true, answers: ['1A', '2A', '3A'] });
   assert.equal(result.code, 0, result.err + result.out);
   assert.deepEqual(headings(result.out), [1, 2, 3, 4]);
-  assert.match(result.out, /^https:\/\/github\.com\/toolkit-test-fixture\/fresh\/pull\/4 turns governance on for toolkit-test-fixture\/fresh: the programme file, parent issue #7 and Toolkit's checks[^\n]*\. After the merge, step 5 turns on branch protection, a no-force-push ruleset and the free security settings, and files a task for your controller for each CI weakness it finds\. It changes no credentials or deployment\.$/m);
+  // Short bold-labelled points, never one paragraph (INT-TK421-1481).
+  assert.match(result.out, /^- \*\*Pull request:\*\* https:\/\/github\.com\/toolkit-test-fixture\/fresh\/pull\/4 turns governance on for toolkit-test-fixture\/fresh: the programme file, parent issue #7 and Toolkit's checks[^\n]*\.\n- \*\*After the merge:\*\* step 5 turns on branch protection, a no-force-push ruleset and the free security settings, and files a task for your controller for each CI weakness it finds\. (?:It also runs one report-only personal data sweep of what is already there, and changes|It changes) no credentials or deployment\.$/m);
   assert.match(result.out, /^Running: waiting for its checks, then Toolkit's merge card asks you\.$/m);
   assertStep(result.out, 4);
   assert.doesNotMatch(result.out, /It holds:|Made on GitHub|Next: once|Toolkit copies on this computer|travel in the turn-on pull request/);
@@ -745,4 +746,18 @@ test('setup --wait has one limit for the whole wait, however the running step re
   assert.equal(waited.code, 2, waited.out);
   assert.equal(clock.sleeps.reduce((sum, ms) => sum + ms, 0), journey.SWEEP_WAIT_MINUTES * 60000);
   assert.match(waited.out, /^Stopped: another governance setup run was still working here after 15 minutes\. Fix: say toolkit governance once it ends\.$/m);
+});
+
+test('step 4 names whatever the required checks are called, quoted, and never stops on them (G2 delta 1 DM1)', () => {
+  const { ownerFormat } = require(path.join(scripts, 'toolkit-owner-format.cjs'));
+  // Each check name with the exact quoted form the owner reads (a * shows escaped, never as bold).
+  for (const shown of [[['validate', '"validate"']], [['Build. Test', '"Build. Test"'], ['lint! then test.', '"lint! then test."'], ['a**b', String.raw`"a\*\*b"`]]]) {
+    const checks = shown.map(([name]) => name);
+    const lines = journey.pullRequestLines({ url: 'https://github.com/example-owner/example-repo/pull/4', parent: 3, checks, sweep: true }, { slug: 'example-owner/example-repo' });
+    const text = lines.join('\n');
+    for (const [name, quoted] of shown) assert.ok(text.includes(quoted), name);
+    assert.deepEqual(ownerFormat.longLines(text), [], checks.join(', '));
+    assert.deepEqual(journey.ownerTextProblems(text), [], checks.join(', '));
+    assert.match(text, /^Running: waiting for its checks, then Toolkit's merge card asks you\.$/m, 'the step reaches its Running line');
+  }
 });
