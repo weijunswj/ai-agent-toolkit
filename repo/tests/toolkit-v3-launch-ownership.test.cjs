@@ -99,15 +99,6 @@ test('(a) no Toolkit-shipped root entrypoint installs a root model or effort loc
     const manifest = JSON.parse(fs.readFileSync(path.join(ROOT, rel), 'utf8'));
     for (const key of ['model', 'effort', 'effortLevel', 'settings', 'env']) assert.equal(Object.hasOwn(manifest, key), false, `${rel}: root ${key}`);
   }
-  // Claude helper model and effort live only in scoped subagent definitions.
-  const { ClaudeHelperAgentRenderer } = require('../scripts/toolkit-claude-helper-agents.cjs');
-  const renderer = new ClaudeHelperAgentRenderer(capturedStack('owner-claude'));
-  for (const role of ['G0', 'G1']) {
-    const rendered = renderer.render(role);
-    assert.match(rendered.file, /^toolkit-g[01]-helper\.md$/);
-    assert.match(rendered.text, /^model: claude-haiku-5-5$/m);
-    assert.match(rendered.text, /^effort: xhigh$/m);
-  }
 });
 
 test('(c) helpers spawned from a manually selected root stay strictly on their pinned route', async () => {

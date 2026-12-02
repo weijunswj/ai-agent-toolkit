@@ -6,7 +6,7 @@
 // because the cost rule was written only.
 //
 // Outside a gate run a main-session launch is refused until the caller has loaded the
-// agent-cost-control skill since its last compaction (the Toolkit helper presets excepted). It runs
+// agent-cost-control skill since its last compaction. It runs
 // with no prompt only when it is strictly cheaper than the caller: a lower model family at any
 // effort short of max, or the same family at a lower effort. Everything else gets Claude Code's
 // permission prompt (`ask`): equal or costlier, any max effort, a fork, or a route this module
@@ -25,14 +25,15 @@
 // project `.claude/agents` from the working directory up to the git root (closest first), then the
 // user agents folder. Plugin agents (`<plugin>:<agent>`) are looked up best-effort under the user's
 // plugins folder. Accepted gaps (written in the bridge doc): session `--agents` and SDK definitions
-// are not on disk, and a plugin copy found may not be the enabled version.
+// are not on disk, a plugin copy found may not be the enabled version, and a definition edited after
+// the session started is judged as it is on disk now, though Claude Code loaded it at session start.
 //
 // Cannot check means ask: a launch or caller route this module cannot read gets the prompt with a
 // "could not check" reason, never a silent pass, and the hook asks the same way when this throws.
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { HELPER_ROLES, OFF_VALUES, managedAgentsDirectory } = require('./toolkit-claude-helper-policy.cjs');
+const { OFF_VALUES, managedAgentsDirectory } = require('./toolkit-claude-helper-policy.cjs');
 const { claudeUserAgentsDirectory } = require('./toolkit-claude-helper-spec.cjs');
 const { GovernedRepoPredicate } = require('./toolkit-governed-repo.cjs');
 const { registryModel } = require('./toolkit-gate-route.cjs');
@@ -255,8 +256,7 @@ function costVerdict(input, { environment = process.env, managedAgentsDirectory:
   const type = typeof args.subagent_type === 'string' && args.subagent_type !== '' ? args.subagent_type : null;
   const transcript = tail !== undefined ? tail : readTail(input.transcript_path, TAIL_BYTES);
   if (!transcript) return { verdict: 'unknown', shown: shownType(type) };
-  // The Toolkit helper presets pin a cheap route in their own files; the cost test below still runs.
-  if (requireSkill && !(type !== null && Object.hasOwn(HELPER_ROLES, type)) && !skillLoadedSinceCompaction(transcript, SKILL)) return { verdict: 'skill', shown: shownType(type) };
+  if (requireSkill && !skillLoadedSinceCompaction(transcript, SKILL)) return { verdict: 'skill', shown: shownType(type) };
   const served = servedRoute(transcript.entries);
   const level = isPlain(input.effort) ? effortLevel(input.effort.level) : null;
   const caller = { model: served.model, effort: level || effortLevel(env.CLAUDE_EFFORT) || served.effort };

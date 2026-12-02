@@ -122,11 +122,14 @@ const COSTS = [
   ['the skill read before the last compaction', launch('general-purpose', { model: 'haiku' }), [SKILL, compaction, said('claude-opus-5-5', 'high')], 'skill'],
   ['another skill does not count', launch('general-purpose', { model: 'haiku' }), [skillCall('agent-cost-control-extra'), said('claude-opus-5-5', 'high')], 'skill'],
   ['a subagent skill read does not count', launch('general-purpose', { model: 'haiku' }), [{ ...SKILL, isSidechain: true }, said('claude-opus-5-5', 'high')], 'skill'],
-  ['a Toolkit helper preset needs no skill read', launch('toolkit-g0-helper'), [said('claude-opus-5-5', 'high')], 'pass',
+  // The Toolkit helper presets are retired (#1466): their names no longer skip the skill read.
+  ['a retired preset name needs the skill read', launch('toolkit-g0-helper'), [said('claude-opus-5-5', 'high')], 'skill',
     { files: { 'config/agents/toolkit-g0-helper.md': definition('toolkit-g0-helper', 'claude-haiku-5-5', 'xhigh') } }],
-  ['a preset still passes the cost test', launch('toolkit-g1-helper'), [said('claude-haiku-5-5', 'low')], 'ask',
+  ['after the skill, a retired preset name on a cheaper route runs', launch('toolkit-g0-helper'), [SKILL, said('claude-opus-5-5', 'high')], 'pass',
+    { files: { 'config/agents/toolkit-g0-helper.md': definition('toolkit-g0-helper', 'claude-haiku-5-5', 'xhigh') } }],
+  ['a retired preset name passes the cost test like any agent', launch('toolkit-g1-helper'), [SKILL, said('claude-haiku-5-5', 'low')], 'ask',
     { files: { 'config/agents/toolkit-g1-helper.md': definition('toolkit-g1-helper', 'claude-haiku-5-5', 'xhigh') } }],
-  ['a preset that is not installed cannot be checked', launch('toolkit-g0-helper'), [said('claude-opus-5-5', 'high')], 'unknown'],
+  ['a retired preset name with no definition cannot be checked', launch('toolkit-g0-helper'), [SKILL, said('claude-opus-5-5', 'high')], 'unknown'],
   ['a cheaper model after the skill', launch(undefined, { model: 'haiku' }), caller('opus-5-5', 'high'), 'pass'],
   ['owner example: haiku xhigh from opus high', launch('checker'), caller('opus-5-5', 'high'), 'pass', { files: { 'repo/.claude/agents/checker.md': definition('checker', 'haiku', 'xhigh') } }],
   ['owner example: haiku xhigh from sonnet low', launch(undefined, { model: 'haiku', effort: 'xhigh' }), caller('sonnet-5-5', 'low'), 'pass'],
@@ -192,11 +195,8 @@ test('the agent hook: asks outside gate runs, refuses in gate runs, one layer fo
   const control = path.join(scratch.base, 'control');
   fs.mkdirSync(control);
   try {
-    // A Toolkit helper exactly as setup renders it, written before any transcript so it is not
-    // newer than the session.
-    const { ClaudeHelperAgentRenderer } = require('../scripts/toolkit-claude-helper-agents.cjs');
-    const rendered = ClaudeHelperAgentRenderer.fromRepository('owner-claude').render('G1');
-    scratch.write(`config/agents/${rendered.file}`, rendered.text);
+    // A user agent under a retired Toolkit preset name, on Haiku xhigh: the cost test decides it.
+    scratch.write('config/agents/toolkit-g1-helper.md', definition('toolkit-g1-helper', 'claude-haiku-5-5', 'xhigh'));
     const call = (input, extra = {}) => hook.decision({ ...scratch.input(launch('general-purpose')), ...input }, { environment: { ...scratch.environment(), AI_AGENT_TOOLKIT_CONTROL_ROOT: control, ...extra }, root: control, agent_route: { managedAgentsDirectory: scratch.managed },
       helper_policy: { managedAgentsDirectory: scratch.managed } });
     scratch.entries(caller('opus-5-5', 'high'));
@@ -218,8 +218,8 @@ test('the agent hook: asks outside gate runs, refuses in gate runs, one layer fo
     assert.match(reason(call({ tool_input: launch(undefined, { model: 'haiku', effort: 'max' }) }, gate)), /no helper runs at max effort/);
     assert.equal(decisionOf(call({ tool_input: launch('Explore', { model: 'haiku', effort: 'low' }) }, { ...gate, CLAUDE_CODE_EFFORT_LEVEL: 'max' })), 'deny', 'an effort override at max is refused');
     assert.match(reason(call({ agent_id: 'h1', tool_input: launch('Explore', { model: 'haiku', effort: 'xhigh' }) }, gate)), /a helper cannot launch another agent/);
-    // The Toolkit preset passes its file check and then the same cost test: it runs under an Opus
-    // high lead, and is refused under a lead already on its route or at max effort.
+    // An agent under a retired preset name takes the same cost test: it runs under an Opus high lead,
+    // and is refused under a lead already on its route or at max effort.
     assert.deepEqual(call({ tool_input: launch('toolkit-g1-helper') }, gate), {});
     scratch.entries([{ type: 'user', message: { role: 'user', content: 'Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\n\nBuild it.' } }, said('claude-haiku-5-5', 'xhigh')]);
     assert.equal(reason(call({ tool_input: launch('toolkit-g1-helper') }, gate)), route.GATE_NOT_CHEAPER_REASON('toolkit-g1-helper', 'haiku-5.5/xhigh', 'haiku-5.5/xhigh'));

@@ -241,15 +241,17 @@ class CodexHelperLimitPart {
   }
 }
 
-// Helper agent files Toolkit generated, found by their marker; any other file stays.
+// Helper agent files Toolkit generated, found by their marker; any other file stays. Setup no longer
+// writes them and a refresh removes them (toolkit-helper-preset-retirement.cjs); this scan still cleans a
+// computer last set up before that. Keep it until the next major version.
 class HelperAgentFilesPart {
   key = 'helper_agents'; title = 'Toolkit helper agent files'; label = 'Helper agents'; unit = 'Toolkit files';
   #folders; #home;
   constructor({ environment = process.env, home = os.homedir(), folders } = {}) {
     this.#home = home;
     this.#folders = folders || [
-      { dir: path.join(claudeConfigDir(environment, home), 'agents'), marker: require('./toolkit-claude-helper-agents.cjs').MARKER, app: 'claude-code' },
-      { dir: path.join(codexHomeDir(environment, home), 'agents'), marker: require('./toolkit-codex-helper-agents.cjs').MARKER, app: 'codex' },
+      { dir: path.join(claudeConfigDir(environment, home), 'agents'), marker: require('./toolkit-helper-preset-retirement.cjs').CLAUDE_MARKER, app: 'claude-code' },
+      { dir: path.join(codexHomeDir(environment, home), 'agents'), marker: require('./toolkit-helper-preset-retirement.cjs').CODEX_MARKER, app: 'codex' },
     ];
   }
   #found() {
@@ -317,36 +319,6 @@ class SkillCopiesPart {
     }
     return items.filter(item => item.action === 'remove').map(item => removed.has(item.what) ? { what: item.what, result: 'removed' }
       : failures.length ? { what: item.what, result: 'failed', reason: failures.join('; ') } : { what: item.what, result: 'already gone' });
-  }
-}
-
-// The reinstall note (toolkit-reinstall-note.cjs): the helper stack each app's Toolkit helper files
-// name, so `setup toolkit` can put them back later. Scheduled tasks are never noted. Saved
-// first, into the kept backups folder. Its content is in the plan, so the owner sees it.
-class ReinstallNotePart {
-  key = 'reinstall_note'; title = 'Kept for a later reinstall'; label = 'Reinstall note'; app = 'any';
-  #home; #helpers;
-  constructor({ environment = process.env, home = os.homedir(), helpers } = {}) {
-    this.#home = home;
-    this.#helpers = helpers || (() => {
-      const { ClaudeHelperDefinitions } = require('./toolkit-claude-helper-agents.cjs');
-      const { CodexHelperDefinitions } = require('./toolkit-codex-helper-agents.cjs');
-      const env = { ...environment, CLAUDE_CONFIG_DIR: claudeConfigDir(environment, home), CODEX_HOME: codexHomeDir(environment, home) };
-      const stackOf = (make) => { try { return make().check().files.map(file => file.stack).find(Boolean) || null; } catch { return null; } };
-      return { 'claude-code': stackOf(() => new ClaudeHelperDefinitions({ environment: env })), codex: stackOf(() => new CodexHelperDefinitions({ environment: env })) };
-    });
-  }
-  plan() {
-    const stacks = this.#helpers();
-    const helpers = Object.fromEntries(Object.entries(stacks).filter(([, stack]) => stack));
-    const note = require('./toolkit-reinstall-note.cjs');
-    if (!Object.keys(helpers).length) return [];
-    const said = Object.entries(helpers).map(([host, stack]) => `the ${host === 'codex' ? 'Codex' : 'Claude Code'} helpers (stack ${stack})`);
-    return [{ what: display(this.#home, note.notePath(this.#home)), action: 'save', text: `saved with this removal's backup, so \`setup toolkit\` can put back ${said.join(' and ')}; it holds no keys`, note: { helpers } }];
-  }
-  apply(items) {
-    const note = require('./toolkit-reinstall-note.cjs');
-    return items.filter(item => item.action === 'save').map(item => attempt(item, () => { note.saveNote(this.#home, item.note); return { result: 'saved' }; }));
   }
 }
 
@@ -729,14 +701,14 @@ class ToolkitFolderPart {
   }
 }
 
-// The parts in the order apply runs them: the reinstall note first, then settings, then files, then
+// The parts in the order apply runs them: settings first, then files, then
 // the Toolkit folder, and after it the MCP servers that lose their key helper with it (a report only).
 function defaultParts({ environment = process.env, home = os.homedir() } = {}) {
   const lines = new PermissionLinesPart({ environment, home });
   const folder = new ToolkitFolderPart({ home, environment, linesLeft: () => lines.left() });
-  return [new ReinstallNotePart({ environment, home }), lines, new ClaudeAccountCopyPart({ environment, home }), new ClaudeDepthPart({ environment, home }), new ClaudeUserSettingsPart({ environment, home }),
+  return [lines, new ClaudeAccountCopyPart({ environment, home }), new ClaudeDepthPart({ environment, home }), new ClaudeUserSettingsPart({ environment, home }),
     new CodexHelperLimitPart({ environment, home }), new CodexHookStatePart({ environment, home }), new CodexSetupJournalPart({ environment, home }), new HelperAgentFilesPart({ environment, home }),
     new SkillCopiesPart({ environment, home }), new UpdateReportsPart({ environment, home }), folder, new McpKeyHelpersPart({ environment, home, folder })];
 }
 
-module.exports = { ReinstallNotePart, PermissionLinesPart, ClaudeAccountCopyPart, CodexHookStatePart, CodexSetupJournalPart, UpdateReportsPart, McpKeyHelpersPart, withoutHookStates, ClaudeDepthPart, ClaudeUserSettingsPart, CodexHelperLimitPart, HelperAgentFilesPart, SkillCopiesPart, ToolkitFolderPart, FOLDER_ENTRIES, KEPT_ENTRIES, BACKUP_TREES, REMOVAL_BACKUP, FOLD_AT, PLUGIN_ID, MARKETPLACE, PLUGIN_STEPS, defaultParts, pluginState };
+module.exports = { PermissionLinesPart, ClaudeAccountCopyPart, CodexHookStatePart, CodexSetupJournalPart, UpdateReportsPart, McpKeyHelpersPart, withoutHookStates, ClaudeDepthPart, ClaudeUserSettingsPart, CodexHelperLimitPart, HelperAgentFilesPart, SkillCopiesPart, ToolkitFolderPart, FOLDER_ENTRIES, KEPT_ENTRIES, BACKUP_TREES, REMOVAL_BACKUP, FOLD_AT, PLUGIN_ID, MARKETPLACE, PLUGIN_STEPS, defaultParts, pluginState };

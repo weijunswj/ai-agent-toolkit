@@ -34,15 +34,19 @@ function readInput() {
 // naming a gate, with any `Route:` line, or inside a Projects spawn relay the note's Gate line alone.
 // Desktop gate sessions a controller starts with start_session carry no launcher marker, only this
 // brief (owner pick 1A on #1466). A brief that cannot be read declares nothing, so an unreadable
-// transcript never turns a session into a gate run or out of one. A brief reader that cannot load is
-// a hook failure, not "no gate": it throws, and the failure path decides.
+// transcript never turns a session into a gate run or out of one. A brief reader that cannot load, or
+// loads with no exports (a 0-byte file mid-update), is a hook failure, not "no gate": only a file
+// read error (one with an error code) reads as no brief; anything else throws, and the failure path decides.
 function briefGate(input) {
   const file = typeof input?.transcript_path === 'string' ? input.transcript_path : '';
   if (!file) return null;
   const route = require('./toolkit-gate-route.cjs');
   try {
     return route.declaredGate(route.parseBrief(route.readTranscript(file, { brief: true, served: false }).brief));
-  } catch { return null; }
+  } catch (error) {
+    if (typeof error?.code === 'string') return null;
+    throw error;
+  }
 }
 
 // The failure path's gate: the brief's, or, when the brief reader itself cannot load, UNKNOWN in a
@@ -107,8 +111,7 @@ function decision(input, options = {}) {
   }
   // The pinned binding path applies only when a launcher bound this session to a helper route
   // (it sets TOOLKIT_NATIVE_HELPER_BINDING). Setup writes no binding, so without one a broader-native
-  // profile gets the same named-helper policy as every other profile, instead of refusing even the
-  // Toolkit's own helpers for a missing binding.
+  // profile gets the same gate-run helper policy as every other profile.
   const profile = readProfile('claude-code', options);
   const bindingPath = options.native_guard?.binding_path ?? environment.TOOLKIT_NATIVE_HELPER_BINDING;
   if (profile.topology === TOPOLOGIES.BROADER_NATIVE && bindingPath) return nativeAdapter().commandDecision(input, 'claude-code', {
@@ -117,10 +120,10 @@ function decision(input, options = {}) {
     helper_identity: environment.TOOLKIT_NATIVE_HELPER_IDENTITY,
     ...options.native_guard
   });
-  // Root-only, named-helpers, unconfigured and unbound broader-native profiles all admit only the
-  // Toolkit's own leaf helpers in a gate run.
-  const { ClaudeNamedHelperPolicy } = helperPolicy();
-  return new ClaudeNamedHelperPolicy({ environment, ...options.helper_policy }).decide(input, { ...governance, gate_role: gateRole(governance, gate) });
+  // Root-only, named-helpers, unconfigured and unbound broader-native profiles all get the gate-run
+  // helper policy: leaves only, no helpers in G2, and only launches strictly cheaper than the lead.
+  const { ClaudeGateHelperPolicy } = helperPolicy();
+  return new ClaudeGateHelperPolicy({ environment, ...options.helper_policy }).decide(input, { ...governance, gate_role: gateRole(governance, gate) });
 }
 
 // Outside a gate run, a main-session launch the cost check could not decide goes to the person.
@@ -128,7 +131,7 @@ const COULD_NOT_CHECK_ASK = Object.freeze({ hookSpecificOutput: Object.freeze({ 
   permissionDecisionReason: "Toolkit could not tell this launch's route or this agent's own, so it cannot show the launch is cheaper. Allow only if you expect it to be." }) });
 
 const CHECK_FAILED_DENIAL = Object.freeze({ hookSpecificOutput: Object.freeze({ hookEventName: 'PreToolUse', permissionDecision: 'deny',
-  permissionDecisionReason: 'Toolkit could not check this helper launch safely; do the work in this session.' }) });
+  permissionDecisionReason: 'Toolkit could not check this helper launch safely; do the work in this session. If this repeats, run `setup toolkit` to repair the Toolkit plugin.' }) });
 
 // After a decision failure, refuse only what a working hook could refuse: an Agent/Task call, or
 // one whose tool name is unreadable, in a gate run (launcher-marked or brief-declared) or where a

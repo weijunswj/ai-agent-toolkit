@@ -7,7 +7,6 @@ const path = require('node:path');
 const test = require('node:test');
 const { runAgentRulesPreflight } = require('../scripts/toolkit-local-bridge.cjs');
 const { managedAgentsCopy } = require('./support/retired-instruction-copies.cjs');
-const { ClaudeHelperAgentRenderer } = require('../scripts/toolkit-claude-helper-agents.cjs');
 const {
   repoRoot,
   tmpRoot,
@@ -62,11 +61,6 @@ test('Claude hook reports the install check and never runs Codex refresh', () =>
   writeJson(path.join(hub, 'state.json'), {
     schema_version: 1, architecture_version: 2, hub_version: '1.0.0', auto_sync_enabled: true, repo_path: repoRoot
   });
-  const renderer = ClaudeHelperAgentRenderer.fromRepository('owner-claude', repoRoot);
-  const agents = path.join(root, '.claude', 'agents');
-  fs.mkdirSync(agents, { recursive: true });
-  const { file, text } = renderer.render('G0');
-  fs.writeFileSync(path.join(agents, file), text.replace(/SHA-256 `[0-9a-f]{64}`/, `SHA-256 \`${'0'.repeat(64)}\``));
 
   // Repository updates have their own tests; this session start skips them (the flag the delegated
   // sync uses), so it runs only the maintenance under test and never touches the recorded checkout.

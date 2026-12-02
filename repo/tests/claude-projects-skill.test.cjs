@@ -728,10 +728,10 @@ test('Projects keeps its Toolkit base layer current without touching the project
   assert.match(text, /cheapest step of the `agent-cost-control` ladder that fits its brief \(small, mid or top tier; medium effort at least\)/);
   // Restarting on the next step up is for non-gate threads; gates keep their pinned routes.
   assert.match(text, /When a non-gate thread's output falls short \(a missed check, a wrong fact, a shallow review\), restart that work on the next step up/);
-  // The skill itself keeps gate sessions and the helpers a G0 or G1 lead launches off the ladder.
+  // The skill itself keeps gate sessions off the ladder; the helpers a G0 or G1 lead launches are on it (#1466).
   const costSkill = fs.readFileSync(path.join(__dirname, '../../skills/agent-cost-control/SKILL.md'), 'utf8');
-  assert.match(costSkill, /\*\*Planning, build and review sessions are outside the ladder\.\*\* Those sessions, their reviewers and the helpers a planning or build lead launches keep the models, effort and routes that the repository's own workflow rules pin\./);
-  assert.match(costSkill, /Planning, build and review sessions \(including reviewers\) and the helpers a planning or build lead launches follow the repository's own workflow rules for fresh context and recoverable work/);
+  assert.match(costSkill, /\*\*Planning, build and review sessions are outside the ladder\.\*\* Those sessions and their reviewers keep the models, effort and routes that the repository's own workflow rules pin\. The helpers a planning or build lead launches are on it: they follow the default helper ladder and the cost rule below\./);
+  assert.match(costSkill, /Planning, build and review sessions \(including reviewers\) follow the repository's own workflow rules for fresh context and recoverable work instead; the helpers they start do one task each and are not rotated\./);
   assert.match(costSkill, /A task changes at its next rebuild; a non-gate thread is restarted on the new step\./);
   // Only host settings that are confirmed are named.
   assert.doesNotMatch(costSkill, /default_subagent_reasoning_effort/);

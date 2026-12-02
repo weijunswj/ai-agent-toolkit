@@ -10,10 +10,8 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const hook = require('../scripts/toolkit-claude-agent-hook.cjs');
 const control = require('../scripts/toolkit-agent-control.cjs');
 const { governedRepo } = require('../scripts/toolkit-governed-repo.cjs');
-const { ClaudeHelperAgentRenderer } = require('../scripts/toolkit-claude-helper-agents.cjs');
-const { changedSinceSessionStart, managedAgentsDirectory } = require('../scripts/toolkit-claude-helper-policy.cjs');
+const { managedAgentsDirectory } = require('../scripts/toolkit-claude-helper-policy.cjs');
 const { governedHome, makeGoverned, recordAbsent } = require('./toolkit-governed-fixture-support.cjs');
-
 
 function scratch(t) {
   const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-helper-policy-')));
@@ -21,20 +19,18 @@ function scratch(t) {
   return dir;
 }
 
-// A governed repository, a Claude config directory with the rendered helpers, an empty control root and
+// A governed repository, an empty Claude config agents folder, an empty control root and
 // the lead's transcript (it read agent-cost-control and serves on Opus high) for calls outside a gate
 // run, and a fresh gate lead transcript for each call in one.
 // `environment` is a Toolkit gate run (a launcher marker, a G1 lead), the only session the helper-route
 // policy applies to; `open` is any other session.
-function fixture(t, { install = true } = {}) {
+function fixture(t) {
   const dir = scratch(t);
   const repo = path.join(dir, 'repo'), plain = path.join(dir, 'plain'), configDir = path.join(dir, 'claude'), controlRoot = path.join(dir, 'control');
   for (const r of [repo, plain]) fs.mkdirSync(path.join(r, '.git'), { recursive: true });
   makeGoverned(repo, 'helper-policy');
   fs.writeFileSync(path.join(plain, 'AGENTS.md'), '# Project rules\n');
   fs.mkdirSync(path.join(configDir, 'agents'), { recursive: true });
-  const renderer = ClaudeHelperAgentRenderer.fromRepository('owner-claude', ROOT);
-  if (install) for (const role of ['G0', 'G1']) { const { file, text } = renderer.render(role); fs.writeFileSync(path.join(configDir, 'agents', file), text); }
   const transcript = path.join(dir, 'lead.jsonl');
   fs.writeFileSync(transcript, [{ type: 'assistant', message: { model: 'claude-opus-5-5', content: [{ type: 'tool_use', id: 't', name: 'Skill', input: { skill: 'agent-cost-control' } }] }, effort: 'high' },
     { type: 'assistant', message: { model: 'claude-opus-5-5', content: [{ type: 'text', text: 'ok' }] }, effort: 'high' }].map(entry => JSON.stringify(entry)).join('\n') + '\n');
@@ -50,7 +46,7 @@ function fixture(t, { install = true } = {}) {
   const open = { CLAUDE_CONFIG_DIR: configDir };
   const environment = { ...open, TOOLKIT_GATE_ROLE: 'G1' };
   const decide = (input, env = environment) => hook.decision({ tool_name: 'Agent', hook_event_name: 'PreToolUse', cwd: repo, transcript_path: env.TOOLKIT_GATE_ROLE ? gateLead() : transcript, ...input },
-    { root: controlRoot, environment: env, helper_policy: { toolkitRoot: ROOT } });
+    { root: controlRoot, environment: env, helper_policy: {} });
   return { dir, repo, plain, configDir, controlRoot, environment, open, decide, gateLead };
 }
 
@@ -99,7 +95,7 @@ const GATE_REFUSED = /in a gate run a helper must be/;
 test('outside a gate run a main-session launch runs with no prompt only when cheaper than the lead, in a governed repository too; others ask', t => {
   const f = fixture(t);
   for (const cwd of [f.plain, f.dir, f.repo]) {
-    for (const tool_input of [{ subagent_type: 'general-purpose', model: 'haiku' }, { model: 'sonnet' }, { subagent_type: 'toolkit-g0-helper' }]) {
+    for (const tool_input of [{ subagent_type: 'general-purpose', model: 'haiku' }, { model: 'sonnet' }, { subagent_type: 'Explore', model: 'haiku', effort: 'low' }]) {
       assert.deepEqual(f.decide({ cwd, tool_input }, f.open), {}, `${cwd} ${JSON.stringify(tool_input)}`);
       assert.deepEqual(f.decide({ cwd, tool_name: 'Task', tool_input }, f.open), {}, `${cwd} Task ${JSON.stringify(tool_input)}`);
     }
@@ -158,18 +154,18 @@ test('broader native behaviour lifts the normal-folder refusal; a missing or unr
   assert.equal(reason(f.decide({ tool_name: 'Task', agent_id: 'a2', tool_input: {} }, f.open)), ONE_LAYER_REASON, 'Task keeps one layer too');
   assert.deepEqual(f.decide({ tool_input: { subagent_type: 'general-purpose', model: 'haiku' } }, f.open), {}, 'the main session may launch a cheaper agent');
   assert.match(reason(f.decide({ tool_input: { subagent_type: 'general-purpose' } }, f.open)), NOT_CHEAPER, 'and is asked about one on its own route');
-  // A gate run under broader native without a launcher binding gets the helper-route policy: a
-  // subagent caller is refused, the lead may launch a current Toolkit helper, and with no gate brief
-  // nothing else.
+  // A gate run under broader native without a launcher binding gets the gate-run helper policy: a
+  // subagent caller is refused, the lead may launch a cheaper agent, and with no gate brief to show
+  // its own route nothing else.
   assert.match(reason(await f.decide({ agent_id: 'a1', agent_type: 'Explore', tool_input: { subagent_type: 'toolkit-g0-helper' } })), /a helper cannot launch another agent/);
-  assert.deepEqual(await f.decide({ tool_input: { subagent_type: 'toolkit-g0-helper', prompt: 'y' } }), {});
+  assert.deepEqual(await f.decide({ tool_input: { subagent_type: 'Explore', model: 'haiku', prompt: 'y' } }), {});
   assert.match(reason(await f.decide({ tool_input: { subagent_type: 'general-purpose' } })), GATE_REFUSED);
 });
 
 test('in governed work a main session started with --agent is the lead; only an agent_id caller is a helper', t => {
   const f = fixture(t);
   // agent_type without agent_id: a --agent main session, judged like any lead launch.
-  assert.deepEqual(f.decide({ agent_type: 'security-reviewer', tool_input: { subagent_type: 'toolkit-g0-helper', prompt: 'y' } }), {});
+  assert.deepEqual(f.decide({ agent_type: 'security-reviewer', tool_input: { subagent_type: 'Explore', model: 'haiku', prompt: 'y' } }), {});
   assert.match(reason(f.decide({ agent_type: 'security-reviewer', tool_input: { subagent_type: 'general-purpose' } })),
     GATE_REFUSED);
   for (const caller of [{ agent_id: 'a1', agent_type: 'toolkit-g1-helper' }, { agent_id: 'a2' }]) {
@@ -178,40 +174,6 @@ test('in governed work a main session started with --agent is the lead; only an 
   }
 });
 
-test('in governed work the matching Toolkit helpers are allowed and other launches are refused with a plain reason', t => {
-  const f = fixture(t);
-  for (const name of ['toolkit-g0-helper', 'toolkit-g1-helper']) {
-    assert.deepEqual(f.decide({ tool_input: { subagent_type: name, description: 'x', prompt: 'y' } }), {}, name);
-    assert.deepEqual(f.decide({ tool_name: 'Task', tool_input: { subagent_type: name, prompt: 'y' } }), {}, `${name} via Task`);
-  }
-  const cases = [
-    [{ tool_input: { subagent_type: 'general-purpose' } }, /this general-purpose would run on opus-5\.5\/high, not cheaper than the lead's opus-5\.5\/high/],
-    [{ tool_input: { prompt: 'y' } }, /this default \(general-purpose\) would run on opus-5\.5\/high/],
-    // Inherited object keys are not helper names.
-    [{ tool_input: { subagent_type: 'constructor' } }, /this constructor launch's route/],
-    [{ tool_input: { subagent_type: '__proto__' } }, /this __proto__ launch's route/],
-    [{ tool_input: { subagent_type: 'toString' } }, /this toString launch's route/],
-    [{ agent_id: 'a1', agent_type: 'toolkit-g1-helper', tool_input: { subagent_type: 'toolkit-g0-helper' } }, /a helper cannot launch another agent/],
-    [{ tool_input: { subagent_type: 'toolkit-g0-helper', model: 'opus' } }, /cannot override model/],
-    [{ tool_input: { subagent_type: 'toolkit-g0-helper', effort: 'low' } }, /cannot override effort/],
-    [{ tool_input: { subagent_type: 'toolkit-g1-helper', resume: 'agent-1' } }, /cannot resume or fork/],
-    [{ tool_input: { subagent_type: 'toolkit-g1-helper', fork_context: true } }, /cannot resume or fork/],
-  ];
-  for (const [input, expected] of cases) {
-    const output = f.decide(input);
-    assert.ok(denied(output), JSON.stringify(input));
-    assert.match(reason(output), expected);
-    assert.match(reason(output), /^Toolkit: /);
-  }
-  const g2 = f.decide({ tool_input: { subagent_type: 'toolkit-g0-helper' } }, { ...f.environment, TOOLKIT_GATE_ROLE: 'G2' });
-  assert.match(reason(g2), /G2 review sessions launch no helpers/);
-  const forced = f.decide({ tool_input: { subagent_type: 'toolkit-g0-helper' } }, { ...f.environment, CLAUDE_CODE_SUBAGENT_MODEL: 'claude-opus-5-5' });
-  assert.match(reason(forced), /CLAUDE_CODE_SUBAGENT_MODEL/);
-});
-
-// S0 of #1466 (owner pick 1A): a session whose brief declares a gate is a gate run with no launcher
-// marker, in a governed repository. One row per closure-matrix cell of the plan's S0 column, plus the
-// briefs that declare nothing and briefs that cannot be read (they never make a gate run).
 test('a brief-declared gate is a gate run: not-cheaper launches are refused, G2 and design challenge launch nothing; other briefs are unchanged', t => {
   const f = fixture(t);
   let n = 0;
@@ -230,7 +192,7 @@ test('a brief-declared gate is a gate run: not-cheaper launches are refused, G2 
   const inherit = { subagent_type: 'general-purpose' };
   const cheaper = { subagent_type: 'general-purpose', model: 'haiku', effort: 'xhigh' };
   const decide = (transcript_path, input, { cwd = f.repo, env = f.open } = {}) => hook.decision({ tool_name: 'Agent', hook_event_name: 'PreToolUse', cwd, transcript_path, ...input },
-    { root: f.controlRoot, environment: env, helper_policy: { toolkitRoot: ROOT } });
+    { root: f.controlRoot, environment: env, helper_policy: {} });
   const decisionOf = output => output?.hookSpecificOutput?.permissionDecision || 'allow';
   const xhigh = { effort: 'xhigh' };
   const cases = [
@@ -276,57 +238,74 @@ test('a brief-declared gate is a gate run: not-cheaper launches are refused, G2 
   }
 });
 
-test('environment variables that would change the helper model or effort are refused; harmless values pass', t => {
+// S1 of #1466 (owner decision INT-TK421-1283): the presets are retired, so in a gate run a launch named
+// toolkit-g0-helper or toolkit-g1-helper is decided by the cost rule like any agent (plan rows B3 and
+// the closure matrix's preset row): its route comes from whatever definition Claude Code would load, and
+// with none the route cannot be told, so it is refused.
+test('in a gate run the retired preset names are decided by the cost rule like any agent', t => {
   const f = fixture(t);
-  const launch = env => f.decide({ tool_input: { subagent_type: 'toolkit-g0-helper', prompt: 'y' } }, { ...f.environment, ...env });
-  const refusals = [
-    [{ CLAUDE_CODE_SUBAGENT_MODEL_FORCE: '1' }, /^Toolkit: CLAUDE_CODE_SUBAGENT_MODEL_FORCE is set, so Claude Code ignores the helper model; unset it to use Toolkit helpers\.$/],
-    [{ CLAUDE_CODE_SUBAGENT_MODEL_FORCE: 'true' }, /CLAUDE_CODE_SUBAGENT_MODEL_FORCE is set/],
-    [{ CLAUDE_CODE_SUBAGENT_MODEL_FORCE: '1', CLAUDE_CODE_SUBAGENT_MODEL: 'claude-haiku-5-5' }, /CLAUDE_CODE_SUBAGENT_MODEL_FORCE is set/],
-    [{ CLAUDE_CODE_SUBAGENT_MODEL: 'claude-opus-5-5' }, /^Toolkit: CLAUDE_CODE_SUBAGENT_MODEL is set, and some Claude Code versions let it replace the helper model; unset it to use Toolkit helpers\.$/],
-    [{ CLAUDE_CODE_EFFORT_LEVEL: 'low' }, /^Toolkit: CLAUDE_CODE_EFFORT_LEVEL is set to low, which replaces the helper's xhigh effort; unset it to use Toolkit helpers\.$/],
-    [{ CLAUDE_CODE_EFFORT_LEVEL: 'auto' }, /set to auto, which replaces the helper's xhigh effort/],
-    [{ CLAUDE_CODE_EFFORT_LEVEL: 'XHIGH' }, /set to XHIGH/],
+  const agentFile = (dir, name, model) => {
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `${name}.md`), `---\nname: ${name}\ndescription: Policy test agent.\n${model ? `model: ${model}\n` : ''}---\n\nReply OK.\n`);
+  };
+  const user = path.join(f.configDir, 'agents');
+  const decisionOf = output => output?.hookSpecificOutput?.permissionDecision || 'allow';
+  const cases = [
+    // [label, setup, input, expected decision, reason pattern]
+    ['no definition: route unknown', () => {}, { tool_input: { subagent_type: 'toolkit-g1-helper', prompt: 'y' } }, 'deny', /toolkit-g1-helper launch's route or the lead's own cannot be told/],
+    ['a user definition on haiku runs', () => agentFile(user, 'toolkit-g1-helper', 'claude-haiku-5-5'), { tool_input: { subagent_type: 'toolkit-g1-helper', prompt: 'y' } }, 'allow'],
+    ['the same through Task', () => agentFile(user, 'toolkit-g1-helper', 'claude-haiku-5-5'), { tool_name: 'Task', tool_input: { subagent_type: 'toolkit-g1-helper', prompt: 'y' } }, 'allow'],
+    ['a user definition on the lead model is refused', () => agentFile(user, 'toolkit-g0-helper', 'claude-opus-5-5'), { tool_input: { subagent_type: 'toolkit-g0-helper' } }, 'deny', GATE_REFUSED],
+    ['a call may now set a cheaper model', () => {}, { tool_input: { subagent_type: 'toolkit-g0-helper', model: 'haiku', effort: 'low' } }, 'allow'],
+    ['a call setting the lead model is refused', () => {}, { tool_input: { subagent_type: 'toolkit-g0-helper', model: 'opus' } }, 'deny', GATE_REFUSED],
+    ['resume is still refused', () => agentFile(user, 'toolkit-g1-helper', 'claude-haiku-5-5'), { tool_input: { subagent_type: 'toolkit-g1-helper', resume: 'agent-1' } }, 'deny', /cannot resume or fork/],
+    ['a helper caller is still refused', () => agentFile(user, 'toolkit-g0-helper', 'claude-haiku-5-5'), { agent_id: 'a1', agent_type: 'toolkit-g1-helper', tool_input: { subagent_type: 'toolkit-g0-helper' } }, 'deny', /a helper cannot launch another agent/],
+    // Inherited object keys are agent names like any other, never a preset or a crash.
+    ['constructor', () => {}, { tool_input: { subagent_type: 'constructor' } }, 'deny', /this constructor launch's route/],
+    ['__proto__', () => {}, { tool_input: { subagent_type: '__proto__' } }, 'deny', /this __proto__ launch's route/],
   ];
-  for (const [env, expected] of refusals) {
-    const output = launch(env);
-    assert.ok(denied(output), JSON.stringify(env));
-    assert.match(reason(output), expected);
+  for (const [label, setup, input, expected, pattern] of cases) {
+    fs.rmSync(user, { recursive: true, force: true });
+    fs.mkdirSync(user, { recursive: true });
+    setup();
+    const output = f.decide(input);
+    assert.equal(decisionOf(output), expected, `${label}: ${JSON.stringify(output)}`);
+    if (pattern) { assert.match(reason(output), pattern, label); assert.match(reason(output), /^Toolkit: /, label); }
   }
-  // Off values, an empty value and the helper's own effort leave the route unchanged.
-  for (const env of [{ CLAUDE_CODE_SUBAGENT_MODEL_FORCE: '0' }, { CLAUDE_CODE_SUBAGENT_MODEL_FORCE: 'false' }, { CLAUDE_CODE_SUBAGENT_MODEL_FORCE: '' },
-    { CLAUDE_CODE_EFFORT_LEVEL: '' }, { CLAUDE_CODE_EFFORT_LEVEL: 'xhigh' }, { CLAUDE_CODE_EFFORT_LEVEL: ' xhigh ' }]) {
-    assert.deepEqual(launch(env), {}, JSON.stringify(env));
-  }
-  // The effort check reads the definition Claude Code would load, so a stale definition is reported first.
-  const file = path.join(f.configDir, 'agents', 'toolkit-g0-helper.md');
-  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('effort: xhigh', 'effort: low'));
-  assert.match(reason(launch({ CLAUDE_CODE_EFFORT_LEVEL: 'low' })), /does not match the one rendered from the selected stack/);
+  assert.match(reason(f.decide({ tool_input: { subagent_type: 'Explore', model: 'haiku' } }, { ...f.environment, TOOLKIT_GATE_ROLE: 'G2' })), /G2 review sessions launch no helpers/);
 });
 
-test('A14: definitions are looked up the way Claude Code loads them: managed first, then every project folder from the working directory up, then the user folder', t => {
+// Claude Code's own variables still change a launch's route, so a gate run reads them in the cost test:
+// one that would run a cheap call on the lead's route, or at max effort, is refused; off values change nothing.
+test('in a gate run the subagent model and effort variables count in the cost test', t => {
+  const f = fixture(t);
+  const launch = env => f.decide({ tool_input: { subagent_type: 'Explore', model: 'haiku', prompt: 'y' } }, { ...f.environment, ...env });
+  for (const env of [{ CLAUDE_CODE_SUBAGENT_MODEL_FORCE: '1', CLAUDE_CODE_SUBAGENT_MODEL: 'opus' }, { CLAUDE_CODE_SUBAGENT_MODEL_FORCE: 'true', CLAUDE_CODE_SUBAGENT_MODEL: 'claude-opus-5-5' }]) {
+    assert.match(reason(launch(env)), GATE_REFUSED, JSON.stringify(env));
+  }
+  assert.match(reason(launch({ CLAUDE_CODE_EFFORT_LEVEL: 'max' })), /no helper runs at max effort/);
+  for (const env of [{}, { CLAUDE_CODE_SUBAGENT_MODEL_FORCE: '0', CLAUDE_CODE_SUBAGENT_MODEL: 'opus' }, { CLAUDE_CODE_SUBAGENT_MODEL: 'opus' }, { CLAUDE_CODE_EFFORT_LEVEL: '' }]) {
+    assert.deepEqual(launch(env), {}, JSON.stringify(env));
+  }
+});
+
+// A14: Claude Code loads the managed folder first, then every project folder from the working directory
+// up to the git root, then the user folder; the definition it would load sets the route the cost test reads.
+test('A14: the cost test reads the definition Claude Code would load: managed, then project folders upward, then the user folder', t => {
   const f = fixture(t);
   const managed = path.join(f.dir, 'managed', '.claude', 'agents');
-  const decide = (input, cwd = f.repo) => hook.decision({ tool_name: 'Agent', hook_event_name: 'PreToolUse', cwd, transcript_path: f.gateLead(), ...input },
-    { root: f.controlRoot, environment: f.environment, helper_policy: { toolkitRoot: ROOT, managedAgentsDirectory: managed } });
-  const launch = { tool_input: { subagent_type: 'toolkit-g1-helper', prompt: 'y' } };
-  const original = fs.readFileSync(path.join(f.configDir, 'agents', 'toolkit-g1-helper.md'), 'utf8');
-  const changed = original.replace('maxTurns: 60', 'maxTurns: 99');
-  // A copy in a folder between the working directory and the git root is loaded before the root's.
+  const decide = (cwd = f.repo) => hook.decision({ tool_name: 'Agent', hook_event_name: 'PreToolUse', cwd, transcript_path: f.gateLead(), tool_input: { subagent_type: 'toolkit-g1-helper', prompt: 'y' } },
+    { root: f.controlRoot, environment: f.environment, helper_policy: { managedAgentsDirectory: managed } });
+  const write = (dir, model) => { fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'toolkit-g1-helper.md'), `---\nname: toolkit-g1-helper\ndescription: x\nmodel: ${model}\n---\n\nReply OK.\n`); };
+  write(path.join(f.configDir, 'agents'), 'claude-haiku-5-5');
+  assert.deepEqual(decide(), {}, 'the user copy on haiku runs');
   const deep = path.join(f.repo, 'packages', 'app', 'src');
   fs.mkdirSync(deep, { recursive: true });
-  fs.mkdirSync(path.join(f.repo, 'packages', '.claude', 'agents'), { recursive: true });
-  fs.writeFileSync(path.join(f.repo, 'packages', '.claude', 'agents', 'toolkit-g1-helper.md'), changed);
-  assert.match(reason(decide(launch, deep)), /^Toolkit: the project copy .*packages[\\/]\.claude[\\/]agents[\\/]toolkit-g1-helper\.md does not match/);
-  assert.deepEqual(decide(launch, f.repo), {}, 'a folder below the working directory is not loaded');
-  fs.writeFileSync(path.join(f.repo, 'packages', '.claude', 'agents', 'toolkit-g1-helper.md'), original);
-  assert.deepEqual(decide(launch, deep), {}, 'a byte-matching intermediate copy is fine');
-  // A managed copy outranks every other location.
-  fs.mkdirSync(managed, { recursive: true });
-  fs.writeFileSync(path.join(managed, 'toolkit-g1-helper.md'), changed);
-  assert.match(reason(decide(launch)), /^Toolkit: the managed copy .* does not match the one rendered from the selected stack\. Toolkit does not change managed files; ask whoever manages this computer's Claude Code settings to update or remove it\.$/);
-  fs.writeFileSync(path.join(managed, 'toolkit-g1-helper.md'), original);
-  assert.deepEqual(decide(launch), {});
+  write(path.join(f.repo, 'packages', '.claude', 'agents'), 'claude-opus-5-5');
+  assert.match(reason(decide(deep)), GATE_REFUSED, 'a copy between the working directory and the root outranks the user copy');
+  assert.deepEqual(decide(f.repo), {}, 'a folder below the working directory is not loaded');
+  write(managed, 'claude-opus-5-5');
+  assert.match(reason(decide()), GATE_REFUSED, 'a managed copy outranks every other location');
 });
 
 test('the managed agents folder follows the documented managed settings folder on each platform', () => {
@@ -335,69 +314,13 @@ test('the managed agents folder follows the documented managed settings folder o
   assert.equal(managedAgentsDirectory('linux'), '/etc/claude-code/.claude/agents');
 });
 
-test('a helper file rewritten after the session started is refused until a new session', t => {
-  const f = fixture(t);
-  const file = path.join(f.configDir, 'agents', 'toolkit-g0-helper.md');
-  const transcript = path.join(f.configDir, 'session.jsonl');
-  // The lead served on Opus high, so the helper also passes the gate-run cost test.
-  fs.writeFileSync(transcript, JSON.stringify({ type: 'assistant', message: { model: 'claude-opus-5-5', content: [{ type: 'text', text: 'ok' }] }, effort: 'high' }) + '\n');
-  const started = fs.statSync(transcript).birthtimeMs;
-  if (!started) return t.skip('this file system reports no creation time');
-  const input = { transcript_path: transcript, tool_input: { subagent_type: 'toolkit-g0-helper', prompt: 'y' } };
-  fs.utimesSync(file, new Date(started - 60000), new Date(started - 60000));
-  assert.deepEqual(f.decide(input), {}, 'a file older than the session is fine');
-  fs.utimesSync(file, new Date(started + 60000), new Date(started + 60000));
-  const output = f.decide(input);
-  assert.ok(denied(output));
-  assert.match(reason(output), /Helper settings changed after this session started\. Start a new session to use them\./);
-  assert.equal(changedSinceSessionStart(file, { tool_input: input.tool_input }), false, 'without a transcript the check makes no claim');
-});
-
-test('a helper definition that does not byte-match the selected-stack rendering is refused, including a project override', t => {
-  const f = fixture(t);
-  const file = path.join(f.configDir, 'agents', 'toolkit-g0-helper.md');
-  const original = fs.readFileSync(file, 'utf8');
-  fs.writeFileSync(file, original.replace('effort: xhigh', 'effort: low'));
-  const drifted = f.decide({ tool_input: { subagent_type: 'toolkit-g0-helper' } });
-  assert.match(reason(drifted), /does not match the one rendered from the selected stack/);
-  assert.match(reason(drifted), /\) does not match the one rendered from the selected stack\. Run `setup toolkit` to refresh it\.$/);
-  fs.writeFileSync(file, original.replace(/explicitly selected stack `owner-claude`/, 'explicitly selected stack `owner-unknown`'));
-  assert.ok(denied(f.decide({ tool_input: { subagent_type: 'toolkit-g0-helper' } })), 'unknown stack');
-  fs.writeFileSync(file, original);
-  assert.deepEqual(f.decide({ tool_input: { subagent_type: 'toolkit-g0-helper' } }), {});
-  // Project agents outrank user agents, so a differing project copy is what Claude Code would load.
-  fs.mkdirSync(path.join(f.repo, '.claude', 'agents'), { recursive: true });
-  fs.writeFileSync(path.join(f.repo, '.claude', 'agents', 'toolkit-g0-helper.md'), original.replace('maxTurns: 50', 'maxTurns: 99'));
-  assert.match(reason(f.decide({ tool_input: { subagent_type: 'toolkit-g0-helper' } })), /^Toolkit: the project copy .*[\\/]\.claude[\\/]agents[\\/]toolkit-g0-helper\.md does not match the one rendered from the selected stack\. Toolkit does not change project files; update or remove it\.$/);
-  const missing = fixture(t, { install: false });
-  assert.match(reason(missing.decide({ tool_input: { subagent_type: 'toolkit-g1-helper' } })), /no toolkit-g1-helper definition is installed/);
-});
-
-test('refusals give one plain next step: the generator by absolute path when nothing is installed, setup toolkit for a stale user copy, and no repo-relative command', t => {
-  const generator = `node "${ROOT.replace(/\\/g, '/')}/repo/scripts/toolkit-claude-helper-agents.cjs" --stack <stack> --write`;
-  const missing = fixture(t, { install: false });
-  assert.equal(reason(missing.decide({ tool_input: { subagent_type: 'toolkit-g1-helper' } })),
-    `Toolkit: no toolkit-g1-helper definition is installed. Install the Toolkit helpers with ${generator}.`);
-  const stale = fixture(t);
-  const userFile = path.join(stale.configDir, 'agents', 'toolkit-g0-helper.md');
-  fs.writeFileSync(userFile, fs.readFileSync(userFile, 'utf8').replace('effort: xhigh', 'effort: low'));
-  assert.equal(reason(stale.decide({ tool_input: { subagent_type: 'toolkit-g0-helper' } })),
-    `Toolkit: the installed toolkit-g0-helper definition (${userFile}) does not match the one rendered from the selected stack. Run \`setup toolkit\` to refresh it.`);
-  const project = fixture(t);
-  fs.mkdirSync(path.join(project.repo, '.claude', 'agents'), { recursive: true });
-  const projectFile = path.join(project.repo, '.claude', 'agents', 'toolkit-g0-helper.md');
-  fs.writeFileSync(projectFile, fs.readFileSync(path.join(project.configDir, 'agents', 'toolkit-g0-helper.md'), 'utf8').replace('maxTurns: 50', 'maxTurns: 99'));
-  assert.equal(reason(project.decide({ tool_input: { subagent_type: 'toolkit-g0-helper' } })),
-    `Toolkit: the project copy ${projectFile} does not match the one rendered from the selected stack. Toolkit does not change project files; update or remove it.`);
-});
-
 test('the named-helpers topology is a supported profile that older Toolkit hooks read as deny-all', t => {
   const f = fixture(t);
   const profile = control.configureProfile('claude-code', { topology: control.TOPOLOGIES.NAMED_HELPERS, capacity_mode: control.CAPACITY_MODES.ROOT_ONLY }, { root: f.controlRoot });
   assert.equal(profile.topology, 'toolkit-named-helpers');
   assert.equal(profile.enforcement, 'native-agent-hook-named-helpers');
   assert.equal(control.readProfile('claude-code', { root: f.controlRoot }).supported, true);
-  assert.deepEqual(f.decide({ tool_input: { subagent_type: 'toolkit-g1-helper' } }), {});
+  assert.deepEqual(f.decide({ tool_input: { subagent_type: 'Explore', model: 'haiku' } }), {});
   assert.ok(denied(f.decide({ tool_input: { subagent_type: 'general-purpose' } })));
   // 2.10.x knew only root-only and broader-native, so any other stored value reads as unsupported root-only.
   assert.equal(['root-only', 'broader-native'].includes(profile.topology), false);

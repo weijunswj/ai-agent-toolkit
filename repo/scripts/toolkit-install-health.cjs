@@ -9,8 +9,8 @@
 // A check that could not be completed is action-required, never passed.
 //
 // Checks: the Claude Code plugin (setup only; from the setup verifier's summary), the update
-// record in the Toolkit hub, the Toolkit helper definitions and global rules (each refreshed
-// when stale), the Toolkit-owned Claude Code depth setting against the selected topology, and,
+// record in the Toolkit hub, the retired Toolkit helper files (removed when Toolkit wrote them), the
+// global rules (refreshed when stale), the Toolkit-owned Claude Code depth setting against the selected topology, and,
 // once toolkit env is in use, its store and connected MCP entries (by key name only).
 // Notices that block nothing: an older saved Projects controller skill, and an older Toolkit copy
 // from the user's claude.ai account in the Claude desktop app (read only; claude.ai alone updates it).
@@ -26,7 +26,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { samePath } = require('./toolkit-canonical-path.cjs');
-const { ClaudeHelperDefinitions } = require('./toolkit-claude-helper-agents.cjs');
+const { RetiredHelperPresets, describe: describeHelperPresets } = require('./toolkit-helper-preset-retirement.cjs');
 const { GlobalRules, describeResult: describeGlobalRules } = require('./toolkit-global-rules.cjs');
 const { ClaudeSubagentDepthSetting, SETTING: DEPTH_SETTING, STATES: DEPTH } = require('./toolkit-claude-subagent-depth.cjs');
 const { ToolkitEnv } = require('./toolkit-env.cjs');
@@ -54,26 +54,23 @@ function readJsonIfExists(file) {
 function slash(value) { return String(value || '').replace(/\\/g, '/'); }
 
 const PROJECTS_SKILL_REL = path.join('repo', 'contracts', 'claude-projects', 'web-controller-projects', 'SKILL.md');
-const QUALIFICATION_REL = path.join('repo', 'contracts', 'host-qualification', 'claude-code.json');
-const PLATFORM_NAMES = Object.freeze({ win32: 'Windows', darwin: 'macOS', linux: 'Linux' });
 // The claude.ai skill card refuses a SKILL.md body over 48 KB; the exact cut is not published, so the
 // stricter 48,000-byte reading is used. The body is the text after the frontmatter.
 const SKILL_CARD_LIMIT = 48000;
 const skillBody = (buffer) => buffer.toString('utf8').replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, '');
 
 class ToolkitInstallHealthCheck {
-  #toolkitRoot; #expectedVersion; #hubPath; #helpers; #globalRules; #depth; #env; #syncedSkillsDir; #accountPluginFolders; #antigravity; #platform;
+  #toolkitRoot; #expectedVersion; #hubPath; #helpers; #globalRules; #depth; #env; #syncedSkillsDir; #accountPluginFolders; #antigravity;
 
   // envHealth: an object with health() (see toolkit-env.cjs), or null to skip that check.
   // syncedSkillsDir: where Claude Code keeps skills synced from claude.ai, or null to skip the Projects skill check.
   // accountPluginFolders: the Claude desktop app's account-plugin folders, or null to skip that check.
   // antigravitySkills: an AntigravitySessionRefresh (session start only), or null to skip it.
-  constructor({ toolkitRoot, expectedVersion, hubPath, helperDefinitions, globalRules, depthSetting, envHealth = null, syncedSkillsDir = null, accountPluginFolders = null, antigravitySkills = null, platform = process.platform }) {
-    this.#platform = platform;
+  constructor({ toolkitRoot, expectedVersion, hubPath, helperPresets, globalRules, depthSetting, envHealth = null, syncedSkillsDir = null, accountPluginFolders = null, antigravitySkills = null }) {
     this.#toolkitRoot = path.resolve(toolkitRoot);
     this.#expectedVersion = expectedVersion;
     this.#hubPath = hubPath;
-    this.#helpers = helperDefinitions;
+    this.#helpers = helperPresets;
     this.#globalRules = globalRules;
     this.#depth = depthSetting;
     this.#env = envHealth;
@@ -93,7 +90,7 @@ class ToolkitInstallHealthCheck {
       toolkitRoot,
       expectedVersion: manifest.version,
       hubPath: hub,
-      helperDefinitions: new ClaudeHelperDefinitions({ environment, repositoryRoot: toolkitRoot, retentionDays }),
+      helperPresets: RetiredHelperPresets.forApp('claude-code', { environment }),
       globalRules: new GlobalRules({ environment, toolkitRoot, harnesses: ['claude-code'], retentionDays, respectRemoval: true }),
       depthSetting: new ClaudeSubagentDepthSetting({ environment }),
       envHealth: ToolkitEnv.forUser({ environment }),
@@ -170,25 +167,6 @@ class ToolkitInstallHealthCheck {
     return { id, label, status, summary, ...(action ? { action } : {}) };
   }
 
-  // What the stored native results say about the helper route on this computer's platform, and the
-  // known limit. Informational: there is nothing for the owner to fix, so it always passes.
-  #helperRoutes() {
-    const label = 'Helper routes';
-    let record;
-    try { record = readJsonIfExists(path.join(this.#toolkitRoot, QUALIFICATION_REL)); }
-    catch { record = null; }
-    const runs = Array.isArray(record?.runs) ? record.runs : [];
-    const platform = PLATFORM_NAMES[this.#platform] || this.#platform;
-    const here = runs.filter((run) => run.platform === this.#platform).at(-1);
-    const latest = runs.at(-1);
-    const describe = (run) => `Claude Code ${run.claude_code_version} (${PLATFORM_NAMES[run.platform] || run.platform}, ${run.date})`;
-    const status = here ? `Qualified on ${describe(here)}.`
-      : latest ? `Not yet qualified on ${platform}; last qualified on ${describe(latest)}.`
-        : 'Not yet qualified: no stored native result.';
-    const limits = (Array.isArray(record?.known_limits) ? record.known_limits : []).map((limit) => ` Known limit: ${limit.summary}`).join('');
-    return this.#check('helper-routes', label, STATUS.PASSED, `${status}${limits}`);
-  }
-
   // plugin: { installed, current, running_copy, updated_this_run } from setup.
   #plugin(plugin) {
     const label = 'Claude Code plugin';
@@ -202,7 +180,7 @@ class ToolkitInstallHealthCheck {
     }
     if (plugin.updated_this_run === true) {
       return this.#check('plugin', label, STATUS.RESTART, `Toolkit ${this.#expectedVersion} was installed this run.`,
-        `Start a new Claude Code session, and close sessions opened before the update, so it loads Toolkit ${this.#expectedVersion}. After that, each session start rechecks the update record, helper definitions, global rules and depth setting, and reports only a problem.`);
+        `Start a new Claude Code session, and close sessions opened before the update, so it loads Toolkit ${this.#expectedVersion}. After that, each session start rechecks the update record, the retired helper files, global rules and depth setting, and reports only a problem.`);
     }
     return this.#check('plugin', label, STATUS.PASSED, `Claude Code runs Toolkit ${this.#expectedVersion} from the managed checkout.`);
   }
@@ -224,28 +202,21 @@ class ToolkitInstallHealthCheck {
       `If ${this.#expectedVersion} is the version you want, clear the record once with: ${newer.map((source) => `node "${script}" --sync-enabled --write --sync-source ${source} --force-downgrade`).join(' ; ')}. Otherwise run \`setup toolkit\` to install the newer version.`);
   }
 
-  #helperDefinitions(refresh, projectDirectories) {
+  // The retired helper presets (toolkit-helper-preset-retirement.cjs): a refresh removes the copies
+  // Toolkit wrote, after a backup; a user's own file under the same name and project copies are only
+  // reported. Setup no longer installs them: agents set a subagent's route when they start it.
+  #helperPresets(refresh, projectDirectories) {
     const label = 'Toolkit helpers';
     let result;
-    try { result = refresh ? this.#helpers.refresh() : this.#helpers.check(); }
+    try { result = refresh ? this.#helpers.retire() : this.#helpers.check(); }
     catch (error) {
-      return this.#check('helpers', label, STATUS.ACTION, `The Toolkit helper definitions could not be checked: ${error.message}`, 'Run `setup toolkit` again.');
+      return this.#check('helpers', label, STATUS.ACTION, `The retired Toolkit helper files could not be removed: ${slash(error.message)}`, 'Run `setup toolkit` again.');
     }
-    const overrides = projectDirectories.length ? this.#helpers.check({ projectDirectories }) : null;
-    const mismatch = overrides?.project_overrides?.find((entry) => entry.state === 'mismatch');
-    if (result.status === 'held') return this.#check('helpers', label, STATUS.ACTION, `held: ${result.detail}`, result.detail);
-    if (result.status === 'stale') return this.#check('helpers', label, STATUS.ACTION, 'out of date.', 'Run `setup toolkit` to refresh them.');
-    if (mismatch) {
-      const detail = `the project copy ${slash(mismatch.file)} does not match the selected stack. Toolkit does not change project files; update or remove it.`;
-      return this.#check('helpers', label, STATUS.ACTION, `held: ${detail}`, detail);
-    }
-    const note = result.prune_warning ? ` ${slash(result.prune_warning)}` : '';
-    if (result.status === 'updated') {
-      return { ...this.#check('helpers', label, STATUS.PASSED, `updated this run (backup: ${slash(result.backup_dir)}).${note}`), updated: true };
-    }
-    // Setup never installs them: agents set a subagent's route when they start it.
-    if (result.status === 'not-installed') return this.#check('helpers', label, STATUS.PASSED, `not installed; none are needed, because each subagent's model and effort are set when it is started (agent-cost-control skill)${note}`);
-    return this.#check('helpers', label, STATUS.PASSED, `current${note}`);
+    const projectCopies = projectDirectories.length ? this.#helpers.check({ projectDirectories }).project_copies : [];
+    const summary = describeHelperPresets({ ...result, project_copies: projectCopies }).map((line) => line.replace(/^Claude Code: /, '')).join(' ');
+    if (result.status === 'pending') return this.#check('helpers', label, STATUS.ACTION, summary, 'Run `setup toolkit` to remove the retired Toolkit helper files.');
+    if (result.status === 'removed') return { ...this.#check('helpers', label, STATUS.PASSED, summary), updated: true };
+    return this.#check('helpers', label, STATUS.PASSED, summary);
   }
 
   // The Toolkit global rules block in each harness's user-level file, refreshed when stale.
@@ -306,10 +277,9 @@ class ToolkitInstallHealthCheck {
     const checks = [];
     if (plugin) checks.push(this.#plugin(plugin));
     checks.push(this.#updateRecord());
-    checks.push(this.#helperDefinitions(refreshHelpers, projectDirectories));
+    checks.push(this.#helperPresets(refreshHelpers, projectDirectories));
     checks.push(this.#globalRulesCheck());
     if (topology === 'root-only' || topology === 'broader-native') checks.push(this.#depthSetting(topology));
-    checks.push(this.#helperRoutes());
     const env = this.#env ? this.#envCheck() : null;
     if (env) checks.push(env);
     const projectsSkill = this.#projectsSkillCheck();

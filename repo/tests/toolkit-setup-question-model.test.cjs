@@ -695,14 +695,14 @@ test('Claude agents, the Claude plugin and Codex helpers read Keep current when 
   assert.equal(folded['claude-toolkit-plugin'].current, 'Claude Code runs Toolkit 9.9.9 (turned on); this Toolkit copy is 9.9.9.');
   const table = core.renderSetupQuestionBank(Object.values(folded));
   // The Current column holds a short state.
-  assert.match(table, /\| 2\.1 \| How should Claude Code use agents\? \| Gates: Toolkit helpers only; elsewhere one subagent layer \| A\. Keep current \| B\. Broader native behaviour \|/);
+  assert.match(table, /\| 2\.1 \| How should Claude Code use agents\? \| Gates: cheaper helpers only; elsewhere one subagent layer \| A\. Keep current \| B\. Broader native behaviour \|/);
   // The 2.1 Current cell names the Claude Code limit only when it is not the one the stored choice expects.
   for (const [topology, depth, expected] of [
-    ['root-only', { state: 'owner-value', value: '3' }, 'Gates: Toolkit helpers only; elsewhere one subagent layer (your Claude Code limit: 3)'],
-    ['root-only', { state: 'claude-default' }, 'Gates: Toolkit helpers only; elsewhere one subagent layer (Claude Code limit not set yet)'],
-    ['root-only', undefined, 'Gates: Toolkit helpers only; elsewhere one subagent layer (Claude Code limit unknown)'],
-    ['broader-native', { state: 'claude-default' }, "Gates: Toolkit helpers only; Toolkit repos: one subagent layer; elsewhere Claude Code's own rules"],
-    ['broader-native', { state: 'toolkit-one-layer', value: '1' }, "Gates: Toolkit helpers only; Toolkit repos: one subagent layer; elsewhere Claude Code's own rules (Toolkit's Claude Code limit of 1 still set)"],
+    ['root-only', { state: 'owner-value', value: '3' }, 'Gates: cheaper helpers only; elsewhere one subagent layer (your Claude Code limit: 3)'],
+    ['root-only', { state: 'claude-default' }, 'Gates: cheaper helpers only; elsewhere one subagent layer (Claude Code limit not set yet)'],
+    ['root-only', undefined, 'Gates: cheaper helpers only; elsewhere one subagent layer (Claude Code limit unknown)'],
+    ['broader-native', { state: 'claude-default' }, "Gates: cheaper helpers only; Toolkit repos: one subagent layer; elsewhere Claude Code's own rules"],
+    ['broader-native', { state: 'toolkit-one-layer', value: '1' }, "Gates: cheaper helpers only; Toolkit repos: one subagent layer; elsewhere Claude Code's own rules (Toolkit's Claude Code limit of 1 still set)"],
   ]) {
     const rows = claude((c) => { c.agentProfile.topology = topology; c.claudeSubagentDepth = depth; });
     assert.equal(rows['claude-agent-topology'].current_short, expected, `${topology} ${depth?.state}`);
@@ -750,7 +750,7 @@ test('Claude agents, the Claude plugin and Codex helpers read Keep current when 
   assert.ok(changing['claude-agent-topology'].choices.some((choice) => choice.value === 'keep'));
   assert.ok(changing['claude-toolkit-plugin'].choices.some((choice) => choice.value === 'keep'));
   // A recommendation whose effect only repeats its label shows the label once, marked as the Toolkit default.
-  const label = 'Toolkit repos: main session + Toolkit planning and build helpers only. Elsewhere: one layer of subagents.';
+  const label = 'One layer of subagents; gate runs start only helpers cheaper than the lead.';
   assert.match(core.renderSetupQuestionBank(Object.values(changing)), new RegExp(`\\| B\\. ${escapeRegExp(label)} \\(Toolkit default\\) \\|`));
 
   // Keep on the agents question resolves to root-only after the answers, which is the shown choice.

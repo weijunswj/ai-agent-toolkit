@@ -41,7 +41,7 @@ Last reviewed against `main` `51c6bbe`.
 | Gate launch check (Claude Code: a `start_session` gate brief without valid Gate, Route and Assignment lines or a pinned model and effort is refused; after a start, the effort raise, record and wake steps) | `repo/scripts/toolkit-claude-gate-launch-hook.cjs` (reads Route lines through `toolkit-gate-route.cjs`) |
 | Governance gate hooks (hold prompts and tools until a repository has a decision) | `repo/scripts/toolkit-governance-gate.cjs` (the gate), `repo/scripts/toolkit-governance-answer.cjs` (records the user's reply the agent read, under a one-use reply ticket), `repo/scripts/toolkit-governance-hook.cjs` (Claude Code), `repo/scripts/toolkit-codex-helper-hook.cjs` and `repo/scripts/toolkit-codex-session-start.cjs` (Codex) |
 | Helper route guard and adapter | `repo/scripts/toolkit-v3-helper-guard.cjs`, `repo/scripts/toolkit-v3-native-helper-adapter.cjs` (shared core), `repo/scripts/toolkit-v3-native-helper-adapter-claude.cjs`, `repo/scripts/toolkit-v3-native-helper-adapter-codex.cjs` |
-| Claude helper agents | `repo/scripts/toolkit-claude-helper-agents.cjs`, `repo/scripts/toolkit-claude-helper-spec.cjs`, `repo/scripts/toolkit-claude-task-session.cjs` |
+| Claude helper launches | `repo/scripts/toolkit-claude-agent-hook.cjs`, `repo/scripts/toolkit-claude-agent-route.cjs`, `repo/scripts/toolkit-claude-helper-spec.cjs`, `repo/scripts/toolkit-claude-task-session.cjs`; retired preset removal: `repo/scripts/toolkit-helper-preset-retirement.cjs` |
 | Version bump | `repo/scripts/bump-version.cjs` (`--next patch\|minor\|major`, run by the merging agent at merge time; folds notes from `repo/docs/changelog.d/`) |
 | Reconcile older open PRs that already carry a bump after main moves | `repo/scripts/toolkit-rebump-prs.cjs` (re-bump workflow, merging agent or requested computer lane; report by default, `--apply` prepares and fast-forwards eligible branches) |
 | Land several reviewed PRs with one bump and one CI run (merge train) | `repo/scripts/toolkit-merge-train.cjs` (`find` via `toolkit-merge-train-finder.cjs`, `build`, `catchup`, `verify`, `body`, `split`, `land`, `eject`; never merges; rules in `repo/controller/evidence-and-finish.md` and `repo/docs/changelog.d/README.md`) |
@@ -98,7 +98,6 @@ Host config writes reuse `repo/scripts/codex-app-server.cjs` and share `repo/scr
 | Programme binding and state document schemas | `.github/toolkit-programme.json`, `repo/contracts/programme-state/` |
 | Host needs for programme custody | `repo/docs/HOST-CONTRACT.md`, `repo/contracts/programme-state/host-contract-v1.json` |
 | Repository governance decisions | Origin default-branch `.github/toolkit-programme.json`; `repo/scripts/toolkit-governance-binding.cjs` (observations), `repo/scripts/toolkit-governance-proposal.cjs` (pending requests and publication), `repo/scripts/toolkit-repository-identity.cjs` (identity), `repo/scripts/toolkit-user-state.cjs` (operational state directory) |
-| Stored native host results (helper route) | `repo/contracts/host-qualification/claude-code.json` |
 | Release notes | `repo/docs/CHANGELOG.md` |
 
 ## Ownership

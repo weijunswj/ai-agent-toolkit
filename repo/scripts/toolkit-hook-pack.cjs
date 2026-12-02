@@ -45,7 +45,7 @@ const EVENTS = Object.freeze(['PreToolUse', 'PostToolUse', 'UserPromptSubmit', '
 // host-session variable the app sets.
 const DESKTOP_SELF = 'local_00000000-0000-4000-8000-000000000001';
 const STATUSES = Object.freeze(['pass', 'known-bad']);
-const FAULTS = Object.freeze(['deleted-plugin-root', 'remove-file', 'throw-module', 'stall-module', 'bad-json', 'empty-input', 'next-release']);
+const FAULTS = Object.freeze(['deleted-plugin-root', 'remove-file', 'throw-module', 'empty-module', 'stall-module', 'bad-json', 'empty-input', 'next-release']);
 // The line a next-release copy adds to its governed rules, so a row can see which copy's rules it got.
 const NEXT_RELEASE_LINE = 'Hook pack next release: this line exists only in the moved copy.';
 const GOVERNANCE = Object.freeze(['enabled', 'disabled', 'undecided', 'none']);
@@ -127,7 +127,7 @@ function rowErrors(row) {
   } else if (row.known_bad_on !== undefined || row.lane !== undefined || row.added !== undefined || row.issue !== undefined) errors.push('only a known-bad row has known_bad_on, lane, added or issue');
   if (row.fault !== undefined) {
     if (!FAULTS.includes(row.fault?.type)) errors.push(`fault.type must be one of ${FAULTS.join(', ')}`);
-    else if (['remove-file', 'throw-module', 'stall-module'].includes(row.fault.type) && (typeof row.fault.file !== 'string' || !/^repo\/scripts\/[A-Za-z0-9._-]+$/.test(row.fault.file))) errors.push('this fault names a file under repo/scripts');
+    else if (['remove-file', 'throw-module', 'empty-module', 'stall-module'].includes(row.fault.type) && (typeof row.fault.file !== 'string' || !/^repo\/scripts\/[A-Za-z0-9._-]+$/.test(row.fault.file))) errors.push('this fault names a file under repo/scripts');
   }
   errors.push(...fixtureErrors(row.fixture));
   if (row.steps !== undefined) {
@@ -165,7 +165,7 @@ function fixtureErrors(fixture) {
   if (fixture === undefined) return [];
   if (!fixture || typeof fixture !== 'object' || Array.isArray(fixture)) return ['fixture must be an object'];
   const errors = [];
-  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'closure_transport', 'windows_tasks', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'toolkit_helpers', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders'].includes(key)) errors.push(`fixture has unknown key ${key}`);
+  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'closure_transport', 'windows_tasks', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders'].includes(key)) errors.push(`fixture has unknown key ${key}`);
   if (fixture.owed_check_aged_hours !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || typeof fixture.owed_check_aged_hours !== 'number'
     || !(fixture.owed_check_aged_hours > 0) || fixture.owed_check_aged_hours > 24 * 30)) errors.push('fixture.owed_check_aged_hours needs an enabled repository and a number of hours above 0, at most 720');
   if (fixture.slow_ci !== undefined && !['shards', 'lopsided'].includes(fixture.slow_ci)) errors.push('fixture.slow_ci is shards or lopsided: a daily slow-CI result not shown yet');
@@ -239,7 +239,6 @@ function fixtureErrors(fixture) {
     }
   }
   if (fixture.transcript !== undefined && !Array.isArray(fixture.transcript)) errors.push('fixture.transcript lists transcript entries');
-  if (fixture.toolkit_helpers !== undefined && (typeof fixture.toolkit_helpers !== 'string' || !/^[a-z0-9-]+$/.test(fixture.toolkit_helpers))) errors.push('fixture.toolkit_helpers names the stack the Toolkit helper definitions are rendered for');
   if (fixture.files !== undefined && (typeof fixture.files !== 'object' || Array.isArray(fixture.files))) errors.push('fixture.files maps paths in the working folder to their text');
   return errors;
 }
@@ -417,7 +416,7 @@ class PluginRoots {
     if (!fault) return this.#base;
     if (fault.type === 'deleted-plugin-root') return path.join(this.#dir, 'deleted-version');
     if (fault.type === 'next-release') return this.#nextRelease();
-    if (!['remove-file', 'throw-module', 'stall-module'].includes(fault.type)) return this.#base;
+    if (!['remove-file', 'throw-module', 'empty-module', 'stall-module'].includes(fault.type)) return this.#base;
     const key = `${fault.type}:${fault.file}`;
     if (this.#faulted.has(key)) return this.#faulted.get(key);
     const copy = path.join(this.#dir, `fault-${this.#faulted.size + 1}`);
@@ -425,6 +424,8 @@ class PluginRoots {
     const file = path.join(copy, ...fault.file.split('/'));
     if (fault.type === 'remove-file') fs.rmSync(file, { force: true });
     else if (fault.type === 'throw-module') fs.writeFileSync(file, "'use strict';\nthrow new Error('hook pack fault: this module throws when loaded');\n");
+    // A 0-byte file, as a module can look while an update rewrites it: it loads with no exports.
+    else if (fault.type === 'empty-module') fs.writeFileSync(file, '');
     else fs.writeFileSync(file, "'use strict';\nfor (;;) { /* hook pack fault: this module never finishes loading */ }\n");
     this.#faulted.set(key, copy);
     return copy;
@@ -602,22 +603,6 @@ class Fixture {
     if (spec.bank_open) this.#bankOpen(spec.bank_open === 'used');
     this.#files(this.work, spec.files || {});
     if (spec.transcript) fs.writeFileSync(this.transcript, spec.transcript.map(entry => JSON.stringify(this.expand(entry))).join('\n') + '\n');
-  }
-
-  // Writes toolkit-g0-helper and toolkit-g1-helper into the home's Claude agents folder exactly as the
-  // plugin copy under test renders them for `stack` (so line endings and registry bytes match that
-  // copy), dated an hour back so they are older than the session transcript.
-  installToolkitHelpers(pluginRoot, stack) {
-    const { ClaudeHelperAgentRenderer } = require(path.join(pluginRoot, 'repo', 'scripts', 'toolkit-claude-helper-agents.cjs'));
-    const renderer = ClaudeHelperAgentRenderer.fromRepository(stack, pluginRoot);
-    const dir = path.join(this.home, '.claude', 'agents');
-    fs.mkdirSync(dir, { recursive: true });
-    const earlier = new Date(Date.now() - 3600 * 1000);
-    for (const role of ['G0', 'G1']) {
-      const { file, text } = renderer.render(role);
-      fs.writeFileSync(path.join(dir, file), text);
-      fs.utimesSync(path.join(dir, file), earlier, earlier);
-    }
   }
 
   #git(cwd, args) { return git(cwd, args, { env: this.env }); }
@@ -1096,7 +1081,6 @@ async function runOnHost(row, host, fixture, roots) {
     if (row.fixture?.owed_check_aged_hours) fixture.ageOwedCheck(row.fixture.owed_check_aged_hours);
   }
   const pluginRoot = roots.forFault(row.fault);
-  if (row.fixture?.toolkit_helpers) fixture.installToolkitHelpers(pluginRoot, row.fixture.toolkit_helpers);
   const event = row.event || 'PreToolUse';
   const payload = { session_id: HOOK_SESSION_ID, transcript_path: fixture.transcript, cwd: fixture.work, hook_event_name: event, ...fixture.expand(row.payload, pluginRoot) };
   const input = row.fault?.type === 'bad-json' ? '{broken' : row.fault?.type === 'empty-input' ? '{}' : JSON.stringify(payload);

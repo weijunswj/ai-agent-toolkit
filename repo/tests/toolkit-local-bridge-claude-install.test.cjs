@@ -13,7 +13,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 const { BRIDGE_VERSION } = require('../scripts/toolkit-local-bridge.cjs');
-const { ClaudeHelperAgentRenderer } = require('../scripts/toolkit-claude-helper-agents.cjs');
+const { CLAUDE_MARKER } = require('../scripts/toolkit-helper-preset-retirement.cjs');
 const { STEPS, STEPS_TEXT, accountCopyBehind } = require('../scripts/toolkit-claude-account-copy.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
@@ -390,27 +390,24 @@ test('a newer recorded version names the likely cause and the one-step recovery'
   assert.equal(treeDigest(hub), before);
 });
 
-test('session start refreshes a stale Toolkit helper definition and reports it', (t) => {
+// #1466 S1: the session-start install check removes the retired helper presets Toolkit wrote, after a
+// backup, and records it in the update report; a file without Toolkit's marker stays.
+test('session start removes the retired Toolkit helper files and reports it', (t) => {
   const root = tmpRoot(t);
   installToolkit(root, repoRoot);
   const hub = path.join(root, '.ai-agent-toolkit', 'current');
   currentCheckoutHub(root, hub);
-  const renderer = ClaudeHelperAgentRenderer.fromRepository('owner-claude', repoRoot);
   const agents = path.join(root, '.claude', 'agents');
   fs.mkdirSync(agents, { recursive: true });
-  // Rendered from an older stack registry: same stack and route, different registry digest.
-  for (const role of ['G0', 'G1']) {
-    const { file, text } = renderer.render(role);
-    fs.writeFileSync(path.join(agents, file), text.replace(/SHA-256 `[0-9a-f]{64}`/, `SHA-256 \`${'0'.repeat(64)}\``));
-  }
+  for (const name of ['toolkit-g0-helper', 'toolkit-g1-helper']) fs.writeFileSync(path.join(agents, `${name}.md`), `---\nname: ${name}\n---\n\n${CLAUDE_MARKER}\n`);
+  fs.writeFileSync(path.join(agents, 'reviewer.md'), '---\nname: reviewer\n---\n');
   const result = hook(root, hub, repoRoot);
   assert.equal(result.status, 0, result.stderr);
-  for (const role of ['G0', 'G1']) {
-    const { file, text } = renderer.render(role);
-    assert.equal(fs.readFileSync(path.join(agents, file), 'utf8'), text, `${file} refreshed`);
-  }
-  const report = reports().find((text) => /## Install check/.test(text) && /Toolkit helpers: updated this run/.test(text));
-  assert.ok(report, 'the update report records the refresh');
+  assert.deepEqual(fs.readdirSync(agents), ['reviewer.md'], 'only the Toolkit copies are removed');
+  const backups = path.join(root, '.ai-agent-toolkit', 'backups', 'claude-helper-agents');
+  assert.deepEqual(fs.readdirSync(path.join(backups, fs.readdirSync(backups)[0])).sort(), ['toolkit-g0-helper.md', 'toolkit-g1-helper.md']);
+  const report = reports().find((text) => /## Install check/.test(text) && /Toolkit helpers: removed the retired Toolkit helper files/.test(text));
+  assert.ok(report, 'the update report records the removal');
   assert.match(report, /- Result: `passed`/);
 });
 
@@ -457,71 +454,4 @@ test('session start reports a newer recorded repo version as action required', (
   assert.match(report, /Action needed: see Install check below/);
   assert.match(report, /Update record: The update record holds a newer version \(repo 99\.0\.0\)/);
   assert.match(report, /--sync-source repo --force-downgrade/);
-});
-
-// A managed checkout that carries the Toolkit runtime Claude Code runs from it, with stand-in
-// validation so the update path stays fast. Fixture data only: no real Toolkit state is read.
-function runnableManagedCheckout(root) {
-  const origin = path.join(root, 'origin.git');
-  const seed = path.join(root, 'seed');
-  const managed = path.join(root, 'managed');
-  git(root, ['init', '--bare', '-b', 'main', origin]);
-  fs.mkdirSync(seed, { recursive: true });
-  git(seed, ['init', '-b', 'main']);
-  git(seed, ['config', 'user.email', 'test@example.invalid']);
-  git(seed, ['config', 'user.name', 'Test']);
-  for (const dir of ['repo/scripts', 'repo/contracts', '.claude-plugin']) {
-    fs.cpSync(path.join(repoRoot, dir), path.join(seed, dir), { recursive: true });
-  }
-  fs.mkdirSync(path.join(seed, 'skills', 'fixture-skill'), { recursive: true });
-  fs.writeFileSync(path.join(seed, 'skills', 'fixture-skill', 'SKILL.md'), '---\nname: fixture-skill\ndescription: Fixture skill\n---\n');
-  fs.writeFileSync(path.join(seed, 'repo', 'scripts', 'validate-toolkit.cjs'), "'use strict';\n");
-  fs.mkdirSync(path.join(seed, 'repo', 'tests'), { recursive: true });
-  fs.writeFileSync(path.join(seed, 'repo', 'tests', 'toolkit-local-bridge-hook-light.test.cjs'),
-    "'use strict';\nrequire('node:test')('fixture hook-light validation', () => {});\n");
-  git(seed, ['add', '.']);
-  git(seed, ['commit', '-m', 'runnable fixture']);
-  git(seed, ['remote', 'add', 'origin', origin]);
-  git(seed, ['push', 'origin', 'main']);
-  git(root, ['clone', origin, managed]);
-  return { origin, seed, managed };
-}
-
-test('an automatic update that changes the stack registry refreshes the installed helper definitions', (t) => {
-  const root = tmpRoot(t);
-  const { origin, seed, managed } = runnableManagedCheckout(root);
-  installToolkit(root, managed);
-  const hub = path.join(root, '.ai-agent-toolkit', 'current');
-  writeJson(path.join(hub, 'state.json'), {
-    schema_version: 1, architecture_version: 2, hub_version: BRIDGE_VERSION,
-    auto_sync_enabled: true, repo_auto_update_enabled: true, repo_path: managed, repo_branch: 'main', repo_remote: origin,
-    bridge_versions_by_source: { 'claude-plugin': BRIDGE_VERSION },
-  });
-  const agents = path.join(root, '.claude', 'agents');
-  fs.mkdirSync(agents, { recursive: true });
-  for (const role of ['G0', 'G1']) {
-    const { file, text } = ClaudeHelperAgentRenderer.fromRepository('owner-claude', managed).render(role);
-    fs.writeFileSync(path.join(agents, file), text);
-  }
-
-  // Upstream changes the registry bytes (same routes, new digest), so the installed helpers go stale.
-  const registry = path.join(seed, 'repo', 'contracts', 'controller-kernel', 'stack-registry-v3.json');
-  fs.writeFileSync(registry, `${JSON.stringify(JSON.parse(fs.readFileSync(registry, 'utf8')))}\n`);
-  git(seed, ['commit', '-am', 'compact the stack registry']);
-  git(seed, ['push', 'origin', 'main']);
-  const updated = git(seed, ['rev-parse', 'HEAD']);
-
-  const result = spawnSync(process.execPath, [path.join(managed, 'repo', 'scripts', 'toolkit-local-bridge.cjs'),
-    '--hub', hub, '--hook', '--sync-enabled', '--write', '--sync-source', 'claude-plugin'], {
-    cwd: root, encoding: 'utf8', timeout: 300000, env: env(root, { CLAUDE_PLUGIN_ROOT: managed }),
-  });
-  assert.equal(result.status, 0, result.stderr);
-  assert.doesNotMatch(result.stdout, UNINSTALLED_LINE);
-  assert.equal(git(managed, ['rev-parse', 'HEAD']), updated, 'the managed checkout was fast-forwarded');
-  for (const role of ['G0', 'G1']) {
-    const { file, text } = ClaudeHelperAgentRenderer.fromRepository('owner-claude', managed).render(role);
-    assert.equal(fs.readFileSync(path.join(agents, file), 'utf8'), text, `${file} rendered from the updated registry`);
-  }
-  const report = reports().find((text) => /Toolkit helpers: updated this run/.test(text) && text.includes(updated));
-  assert.ok(report, 'the update report records the refresh');
 });

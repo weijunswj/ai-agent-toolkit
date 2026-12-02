@@ -42,7 +42,7 @@ test('recommended Claude execution writes a root-only profile and launches no Cl
   ], { env: isolatedHomeEnv(root), timeout: 300000 });
   assert.equal(result.status, 0, result.stderr || result.stdout);
   // The default's effect would only repeat its label, so the cell shows the label once, marked as the Toolkit default.
-  assert.match(result.stdout, /\| 2\.1 \| How should Claude Code use agents\? \|[^\n]*\| B\. Toolkit repos: main session \+ Toolkit planning and build helpers only\. Elsewhere: one layer of subagents\. \(Toolkit default\) \|/);
+  assert.match(result.stdout, /\| 2\.1 \| How should Claude Code use agents\? \|[^\n]*\| B\. One layer of subagents; gate runs start only helpers cheaper than the lead\. \(Toolkit default\) \|/);
   assert.doesNotMatch(result.stdout, /Direct Toolkit-managed|toolkit-direct|agent capacity choice|Manual maximum|Capacity mode/i);
   assert.match(result.stdout, /Helper-agent capacity questions shown: no/);
   assert.match(result.stdout, /Selected topology: root-only/);
