@@ -85,10 +85,14 @@ const REFERENCE_PREFIX = /^\s*[0-9A-Za-z-]{16,19}\s*:\s*/;
 // A plain word that answers only the first time: yes, no or later on its own.
 const PLAIN_WORD = /^\s*(?:yes|y|no|later|not now)\s*[.!]*\s*$/i;
 const ALIASES = Object.freeze({ decline: 'disable' });
+// How often setup --wait looks at a running step again.
+const WAIT_INTERVAL_MS = 60000;
+
 const USAGE = `Usage: ${governance.governanceCommand('<status|discover|enable|disable|publish|security> [--json]')}\n`
   + `       ${governance.governanceCommand('check [--json] [--offline]')}\n`
   + `       ${governance.governanceCommand('publish --run <pending receipt>')}\n`
   + `       ${governance.governanceCommand('<setup|refresh> [--json]')} (setup one step at a time, or the summary where governance is on; refresh is the same)\n`
+  + `       ${governance.governanceCommand('setup --wait')} (an agent's one background wait on a setup step that reads Running: up to ${journey.SWEEP_WAIT_MINUTES} minutes, then its result)\n`
   + `       ${governance.governanceCommand('setup --answers "<reference>: <answer>" --ticket <owner reply ticket>')}\n`
   + `       ${governance.governanceCommand('off')} (turn governance off one card at a time; its answers come back through setup --answers)\n`
   + `       ${governance.governanceCommand('migrate [--root <folder>]...')} (protection/security maintenance only; no local decisions)\n`
@@ -111,7 +115,7 @@ class GovernanceCliError extends Error {
 }
 
 class ToolkitGovernanceCli {
-  #proposals; #proposalsLive; #pullOutcome; #stdout; #stderr; #ask; #confirm; #interactive; #cwd; #registryOptions; #discoveryGh; #refresh; #rulesetReader; #rulesetCreator; #stateRulesetCreator; #protectionReader; #protectionWriter; #ownRulesetWriter; #securityReader; #securityWriter; #securityFileWriter; #hookReader; #queueReader; #appReader; #switchTransport; #permissionsChecker; #environment; #adoptionWriter; #plainTextInstaller; #firstSweep; #weaknessTasks; #copiesReader; #doneWhen; #parentHolder; #parentSeed; #sweepStarter; #sweepRunReader; #parentPageReader; #offRulesets; #appRemover;
+  #proposals; #proposalsLive; #pullOutcome; #stdout; #stderr; #ask; #confirm; #interactive; #cwd; #registryOptions; #discoveryGh; #refresh; #rulesetReader; #rulesetCreator; #stateRulesetCreator; #protectionReader; #protectionWriter; #ownRulesetWriter; #securityReader; #securityWriter; #securityFileWriter; #hookReader; #queueReader; #appReader; #switchTransport; #permissionsChecker; #environment; #adoptionWriter; #plainTextInstaller; #firstSweep; #weaknessTasks; #copiesReader; #doneWhen; #parentHolder; #parentSeed; #sweepStarter; #sweepRunReader; #parentPageReader; #offRulesets; #appRemover; #waitClock; #running;
 
   // `ask(question)` resolves to the typed line; `interactive` says whether a person is at a
   // terminal. `registryOptions` ({ registryPath, testOnly: true }), `rulesetReader`,
@@ -124,7 +128,7 @@ class ToolkitGovernanceCli {
   // ticket is bound to) are for tests too, as are `firstSweep` (the finish's first-install sweep),
   // `copiesReader` (version => the release identity check's read of this computer's Toolkit copies) and
   // `doneWhenBackfill` ((root, { apply }) => the DONE WHEN backfill's result, toolkit-governance-done-when.cjs).
-  constructor({ stdout = process.stdout, stderr = process.stderr, ask = terminalAsk, confirm = null, interactive = isInteractiveTerminal(), cwd = process.cwd(), registryOptions = {}, discoveryGh = null, refresh = null, rulesetReader = null, rulesetCreator = null, stateRulesetCreator = null, protectionReader = null, protectionWriter = null, ownRulesetWriter = null, securityReader = null, securityWriter = null, securityFileWriter = null, hookReader = null, queueReader = null, proposalTransport = null, appReader = null , cloudWorkflows = null, switchTransport = null, permissionsChecker = null, environment = process.env, adoptionWriter = null, plainTextInstaller = null, firstSweep = null, weaknessTasks = null, copiesReader = null, doneWhenBackfill = null, parentHolder = null, parentSeed = null, sweepStarter = null, sweepRunReader = null, parentPageReader = null, offRulesets = null, appRemover = null } = {}) {
+  constructor({ stdout = process.stdout, stderr = process.stderr, ask = terminalAsk, confirm = null, interactive = isInteractiveTerminal(), cwd = process.cwd(), registryOptions = {}, discoveryGh = null, refresh = null, rulesetReader = null, rulesetCreator = null, stateRulesetCreator = null, protectionReader = null, protectionWriter = null, ownRulesetWriter = null, securityReader = null, securityWriter = null, securityFileWriter = null, hookReader = null, queueReader = null, proposalTransport = null, appReader = null , cloudWorkflows = null, switchTransport = null, permissionsChecker = null, environment = process.env, adoptionWriter = null, plainTextInstaller = null, firstSweep = null, weaknessTasks = null, copiesReader = null, doneWhenBackfill = null, parentHolder = null, parentSeed = null, sweepStarter = null, sweepRunReader = null, parentPageReader = null, offRulesets = null, appRemover = null, waitClock = null } = {}) {
     const pulls = proposalTransport || (registryOptions.testOnly || process.env.TOOLKIT_GOVERNANCE_OFFLINE === '1' ? null : new GitHubProposalTransport());
     this.#proposals = new GovernanceProposals({ registryOptions, ...(cloudWorkflows ? { cloudWorkflows } : {}), transport: pulls });
     // The turn-on pull request's outcome, read before a post-merge finish (offline and in tests: unread).
@@ -177,6 +181,8 @@ class ToolkitGovernanceCli {
     this.#appRemover = appRemover || (live ? slug => turnoff.removeApp(slug) : null);
     this.#parentPageReader = parentPageReader || (steps ? steps.parentBody : null);
     this.#queueReader = queueReader || (root => require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs').queueSummary(root));
+    // The clock `setup --wait` waits by: { now (ms), sleep (ms => Promise) }; a test passes its own.
+    this.#waitClock = waitClock || { now: () => Date.now(), sleep: ms => new Promise(resolve => { setTimeout(resolve, ms); }) };
     // The Toolkit copies on this computer against a release (toolkit-release-identity.cjs); read only.
     this.#copiesReader = copiesReader || (version => new (require('./toolkit-release-identity.cjs').ReleaseIdentityCheck)({ environment: this.#environment }).check({ minVersion: version }));
   }
@@ -198,6 +204,8 @@ class ToolkitGovernanceCli {
     let requestedRun = null;
     let answers = null;
     let ticket = null;
+    let wait = false;
+    if (rest.length === 2 && rest[0] === 'setup' && rest[1] === '--wait' && !json) { wait = true; rest = ['setup']; }
     if (['setup', 'refresh'].includes(rest[0]) && rest.length === 5 && rest[1] === '--answers' && rest[3] === '--ticket') {
       answers = String(rest[2]);
       ticket = String(rest[4]);
@@ -236,7 +244,7 @@ class ToolkitGovernanceCli {
       if (command === 'setup' || command === 'refresh') {
         this.#turnOnNumber = null;
         this.#turnOffNumber = null;
-        const code = await this.#bank(json, answers, ticket);
+        const code = wait ? await this.#waitForStep() : await this.#bank(json, answers, ticket);
         // Every output that follows an answer ends with the one Agents line: after the answer that
         // prepared the setup pull request, the steps that carry the setup through.
         if (answers !== null) this.#stdout.write(`\n${this.#turnOnNumber ? governanceBank.agentsAfterTurnOn(this.#turnOnNumber) : this.#turnOffNumber ? governanceBank.agentsAfterTurnOff(this.#turnOffNumber) : governanceBank.agentsAfterAnswer()}\n`);
@@ -841,7 +849,9 @@ class ToolkitGovernanceCli {
     if (answers.protection !== 'done') {
       const lock = finishing.claim(this.#registryOptions, id);
       if (!lock) {
-        this.#print(false, {}, [journey.heading(journey.STEP.protection), 'Running: another governance setup run is working here. Say toolkit governance again once it ends.', '', governanceBank.agentsAfterAnswer()]);
+        const head = journey.heading(journey.STEP.protection);
+        this.#running = { key: 'protection-lock', head, late: `another governance setup run was still working here after ${journey.SWEEP_WAIT_MINUTES} minutes`, fix: 'say toolkit governance once it ends' };
+        this.#print(false, {}, [head, journey.runningLine('another governance setup run is working here'), '', governanceBank.agentsWait()]);
         return 0;
       }
       let step;
@@ -858,7 +868,12 @@ class ToolkitGovernanceCli {
         if (step.done) records.keep(id, { protection: 'done', tasks });
       } finally { lock.release(); }
       this.#print(false, {}, [...step.lines, '']);
-      if (!step.done) { this.#print(false, {}, [governanceBank.agentsAfterAnswer()]); return outcome.result === 'not-ready' ? 0 : 2; }
+      if (step.running) {
+        this.#running = { key: 'protection', head: journey.heading(journey.STEP.protection), late: `the setup pull request's merge was still not read back here after ${journey.SWEEP_WAIT_MINUTES} minutes`, fix: 'say toolkit governance again in a moment' };
+        this.#print(false, {}, [governanceBank.agentsWait()]);
+        return 0;
+      }
+      if (!step.done) { this.#print(false, {}, [governanceBank.agentsAfterAnswer()]); return 2; }
       answers = records.answers(id);
     }
     // Step 6: read back each time; shown once, then "Not done yet" after a done that did not read back.
@@ -868,7 +883,9 @@ class ToolkitGovernanceCli {
       this.#print(false, {}, [...six.lines, '', governanceBank.agentsSummary()]);
       return 0;
     }
-    if ((answers.shown || []).includes('permissions')) this.#print(false, {}, [...six.lines, '']);
+    // Said once, as the run passes it: steps never jump from 5 to 7 (owner test 30 Nov 2026). Once step 7
+    // was shown or its sweep started, later runs start at step 7.
+    if (!(answers.shown || []).includes('app') && !answers.sweep_started) this.#print(false, {}, [...six.lines, '']);
     // Step 7: the App read back, then the parent drawn.
     const seven = journey.appLines(view.app, { command: view.appCommand, shown: (answers.shown || []).includes('app') });
     if (!seven.done) {
@@ -877,6 +894,35 @@ class ToolkitGovernanceCli {
       return 0;
     }
     return this.#drawParent(state, records, records.answers(id), parent, view);
+  }
+
+  // setup --wait (INT-TK421-1482): the one bounded background wait an agent starts when a step reads
+  // Running. It runs setup again once a minute, showing nothing meanwhile, until the step no longer
+  // reads Running, then prints that run's output (the next step, its question, or the summary). A step
+  // still running after SWEEP_WAIT_MINUTES ends the wait with its stop line instead, so no agent ever
+  // starts a second wait for it (the failure it prevents: the owner had to type toolkit governance again
+  // to see a step that finished on its own). Each step that reads Running gets its own limit.
+  async #waitForStep() {
+    const out = this.#stdout;
+    let key = null;
+    let deadline = 0;
+    for (;;) {
+      let buffer = '';
+      this.#running = null;
+      this.#stdout = { write: text => { buffer += text; return true; } };
+      let code;
+      try { code = await this.#bank(false, null, null); } finally { this.#stdout = out; }
+      const running = this.#running;
+      this.#running = null;
+      if (!running) { out.write(buffer); return code; }
+      const now = this.#waitClock.now();
+      if (running.key !== key) { key = running.key; deadline = now + journey.SWEEP_WAIT_MINUTES * 60000; }
+      if (now >= deadline) {
+        out.write(`${[running.head, journey.stoppedLine(running.late, running.fix), '', governanceBank.agentsAfterAnswer()].join('\n')}\n`);
+        return 2;
+      }
+      await this.#waitClock.sleep(Math.min(WAIT_INTERVAL_MS, deadline - now));
+    }
   }
 
   // Step 7 once the App reads back: the parent's programme state written once, only where none exists,
@@ -913,14 +959,19 @@ class ToolkitGovernanceCli {
       startedNow = true;
     }
     if (!drawn()) {
-      const running = () => { this.#print(false, {}, [head, ...journey.sweepLines(parent), '', governanceBank.agentsAfterAnswer()]); return 0; };
+      const running = (run = null) => {
+        const where = run?.url ? ` (${run.url})` : '';
+        this.#running = { key: 'sweep', head, late: `the first sweep was still drawing parent issue #${parent} after ${journey.SWEEP_WAIT_MINUTES} minutes${where}`, fix: where ? 'open that run, then say toolkit governance once it ends' : 'say toolkit governance again' };
+        this.#print(false, {}, [head, ...journey.sweepLines(parent), '', governanceBank.agentsWait()]);
+        return 0;
+      };
       if (startedNow || controllerHolds) return running();
       // The newest sweep run since setup started it: still going, finished without drawing, or none yet.
       let run = null;
       try { run = this.#sweepRunReader(state.repository); } catch { run = null; }
       const since = Date.parse(answers.sweep_started);
       const ours = run && Date.parse(run.created_at) >= since - 60000;
-      if (ours && run.status !== 'completed') return running();
+      if (ours && run.status !== 'completed') return running(run);
       if (!ours && records.since(answers.sweep_started) < journey.SWEEP_WAIT_MINUTES * 60000) return running();
       if (ours && drawn()) return this.#drawnTable(state, records, parent, view, head);
       // Finished undrawn, or no run listed in the wait: say why, and start a fresh sweep next time.

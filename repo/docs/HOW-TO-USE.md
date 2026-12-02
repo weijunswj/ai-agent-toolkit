@@ -86,6 +86,8 @@ Governance has one entry:
 
 When Toolkit asks whether to turn on governance, reply yes, no or later in your own words. Yes or no prepares a pull request for you to merge, and counts only while that question is open for this repository.
 
+A setup step that is still running, such as the first sweep drawing the parent issue, waits by itself for up to 15 minutes and then shows its result, so you never type the command again to see it. Every step shows its own line, even one with nothing to do. Setup ends with the one table of its parts; while no controller holds the parent issue, one line under it says what is next: type controller takeover in a new chat.
+
 ### Evidence Store
 
 Do you need an evidence store? Only while GitHub governance is on. With governance off (a plain folder, a repository not on github.com, or a GitHub repository whose governance is off) everything else works with no store: the global rules, the coding gates, pull requests and reviews keep their records in the pull request.

@@ -168,16 +168,32 @@ function mergedLines(commit) {
 const OWNER_STEP = /^(?:change by hand|GitHub refused)/;
 function protectionLines(outcome, { parent = null } = {}) {
   const head = [heading(STEP.protection), 'Toolkit sets default-branch protection, a ruleset that blocks force pushes and the free dependency and security settings, then reads each back.'];
-  if (outcome.result === 'not-ready') return { done: false, lines: [...head, 'Running: the setup pull request is merged, but this computer has not read it back yet. Say toolkit governance again in a moment.'] };
+  if (outcome.result === 'not-ready') return { done: false, running: true, lines: [...head, runningLine('the setup pull request is merged, but this computer has not read it back yet')] };
   if (outcome.result !== 'done') return { done: false, lines: [...head, stoppedLine(`a setting did not read back (${outcome.reason || 'GitHub could not be written'})`, 'say toolkit governance to try again')] };
   const owner = (outcome.held || []).find(item => OWNER_STEP.test(String(item.step || '')));
   if (owner) return { done: false, lines: [...head, stoppedLine(owner.name, `${String(owner.step).replace(/ Then say refresh governance[^.]*\.?$/, '')} Then say toolkit governance`)] };
-  const notes = [];
-  if ((outcome.unavailable || []).length) notes.push('GitHub Free cannot enforce protection on a private repository, so Toolkit\'s local guards stand in.');
+  // What is on and what GitHub Free leaves off, from the same split the final table reads (protectionFacts),
+  // so step 5 never says "on" beside a Disabled row.
+  const facts = protectionFacts(outcome);
+  const said = facts.free
+    ? `Done: ${facts.securityOn.length ? 'security settings on and read back' : 'nothing else to turn on'}. Branch protection and rulesets are off: GitHub Free cannot enforce them on a private repository, so Toolkit's local guards stand in.`
+    : facts.rulesOff.length ? `Done: on and read back, except ${listed(facts.rulesOff)}, which GitHub Free cannot enforce on a private repository.` : 'Done: on and read back.';
   const tasks = (outcome.controller || []).length;
-  if (tasks) notes.push(`${tasks} ${tasks === 1 ? 'fix' : 'fixes'} in this repository's CI ${tasks === 1 ? 'is' : 'are'} filed for your controller${Number.isSafeInteger(parent) ? ` under #${parent}` : ''}.`);
-  return { done: true, lines: [...head, `Done: on and read back.${notes.length ? ` ${notes.join(' ')}` : ''}`] };
+  const filed = tasks ? ` ${tasks} ${tasks === 1 ? 'fix' : 'fixes'} in this repository's CI ${tasks === 1 ? 'is' : 'are'} filed for your controller${Number.isSafeInteger(parent) ? ` under #${parent}` : ''}.` : '';
+  return { done: true, lines: [...head, `${said}${filed}`] };
 }
+
+// The protection and security settings a finish turned on, left unavailable or held, split the one way
+// step 5 and the final table (toolkit-governance-summary.cjs finishRows) both read them. `free` is a
+// plan with no rule GitHub can enforce here: every rule unavailable, none on or held.
+function protectionFacts(finish) {
+  const on = finish?.on || [], unavailable = finish?.unavailable || [], held = finish?.held || [];
+  const isRule = name => /protection|ruleset/.test(name);
+  const isSecurity = name => /security/.test(name);
+  const facts = { rulesOn: on.filter(isRule), rulesOff: unavailable.filter(isRule), rulesHeld: held.filter(isRule), securityOn: on.filter(isSecurity), securityHeld: held.filter(isSecurity) };
+  return { ...facts, free: facts.rulesOff.length > 0 && !facts.rulesOn.length && !facts.rulesHeld.length };
+}
+const listed = items => (items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}` : items[0] || '');
 
 // Step 6 from the permissions read: { done, lines }. `permissions` is { checked, missing, stale, app,
 // update (the one command) }; `cloud` is a cloud session, which has no computer part; `shown` says the
@@ -188,7 +204,7 @@ function permissionsLines(permissions, { cloud = false, shown = false } = {}) {
   if (cloud) return { done: true, lines: [head, 'Done: a cloud session has no computer part to set.'] };
   if (!permissions?.checked) return { done: true, lines: [head, 'Done: they could not be checked on this computer; say toolkit permissions to see them.'] };
   const left = (permissions.missing || 0) + (permissions.stale || 0);
-  if (!left) return { done: true, lines: [head, `Done: up to date for ${app} on this computer.`] };
+  if (!left) return { done: true, lines: [head, `Done: ${shown ? '' : 'already '}up to date for ${app} on this computer.`] };
   if (shown) return { done: false, lines: [head, `Not done yet: ${left} ${left === 1 ? 'line is' : 'lines are'} still missing or old. Run the command above, then say done.`] };
   return { done: false, lines: [head, `Lets agents run Toolkit's own commands on this computer without asking each time: ${left} ${left === 1 ? 'line' : 'lines'} for ${app}; your own lines stay.`,
     'Run this in PowerShell, check the changes, press Enter, then say done:', '```powershell', permissions.update, '```'] };
@@ -211,13 +227,18 @@ function appLines(app, { command, shown = false } = {}) {
 
 // Step 7 while the first sweep runs, and once a finished sweep left the parent undrawn (its run linked).
 function sweepLines(parent, run = null) {
-  if (!run) return [`Running: the first sweep is drawing parent issue #${parent}. Say toolkit governance again in a few minutes.`];
+  if (!run) return [runningLine(`the first sweep is drawing parent issue #${parent}`)];
   const where = run.url ? ` (${run.url})` : '';
   return [stoppedLine(run.missing ? `no sweep run started in ${SWEEP_WAIT_MINUTES} minutes, so parent issue #${parent} was not drawn` : `the first sweep finished${run.conclusion ? ` (${run.conclusion})` : ''} without drawing parent issue #${parent}${where}`,
     run.missing ? 'say toolkit governance to start it again' : 'open that run, fix what its warning names, then say toolkit governance to start it again')];
 }
-// How long setup waits for the first sweep's run to be listed before it starts another.
+// How long setup waits for the first sweep's run to be listed before it starts another, and how long
+// one wait on a running step lasts (toolkit-governance.cjs setup --wait).
 const SWEEP_WAIT_MINUTES = 15;
+
+// A step that is still running (INT-TK421-1482): the owner is told Toolkit waits by itself, never to say
+// the command again. The agent starts the one bounded wait its Agents line names.
+function runningLine(what) { return `Running: ${String(what).replace(/\.$/, '')}. Toolkit waits for it, up to ${SWEEP_WAIT_MINUTES} minutes, and carries on.`; }
 
 // Step 7's done line, once the first sweep drew the parent page.
 function drawnLine(parent) { return `Done: the App is set up and the first sweep drew parent issue #${parent}.`; }
@@ -363,5 +384,5 @@ function ownerTextProblems(text) {
 
 module.exports = Object.freeze({
   STEPS, STEP, TOTAL, STORE_NAME, AnswerError, JourneyRecords, RECORDS_BASENAME,
-  SWEEP_WAIT_MINUTES, appLines, cardLines, choiceLine, choices, currentStep, doneLine, drawnLine, heading, mergedLines, permissionsLines, ownerTextProblems, parseStep, protectionLines, pullRequestLines, stepReference, stoppedLine, sweepLines,
+  SWEEP_WAIT_MINUTES, appLines, cardLines, choiceLine, choices, currentStep, doneLine, drawnLine, heading, mergedLines, permissionsLines, ownerTextProblems, parseStep, protectionFacts, protectionLines, pullRequestLines, runningLine, stepReference, stoppedLine, sweepLines,
 });
