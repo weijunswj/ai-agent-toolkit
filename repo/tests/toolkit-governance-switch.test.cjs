@@ -254,7 +254,7 @@ test('where governance is off, task auto-merge is asked only after turning it ba
   startOwnerSession(ctx);
   const shown = await run(ctx, ['setup']);
   assert.match(shown.out, /^\*\*Step 1 of 7: GitHub governance\*\*$/m);
-  assert.match(shown.out, /^Turn it back on\? A\. Yes, B\. No\.$/m);
+  assert.match(shown.out, /^1\. \*\*Question: Turn GitHub governance back on for [^*\n]+\?\*\*\n {3}- \*\*A\. Yes \(recommended\):\*\* [^\n]+\n {3}- \*\*B\. No:\*\* [^\n]+$/m);
   assert.doesNotMatch(shown.out, /Step 3 of 7/, 'task auto-merge is not shown on its own');
   const alone = await answerBank(ctx, '3A');
   assert.match(alone.out, /"3A" answers step 3, but this is step 1\./);
@@ -357,7 +357,7 @@ test('the summary turns governance off without the terminal, and a chat answer n
   // The summary's turn off governance shows the turn-off card; its Turn off, with the owner's own ticket, opens the pull request.
   const card = await answerBank(ctx, 'turn off governance', { proposalTransport });
   assert.equal(card.code, 0, card.err);
-  assert.match(card.out, /^Turn it off\? A\. Turn off, B\. Keep on\.$/m);
+  assert.match(card.out, /^1\. \*\*Question: Turn off governance for [^*\n]+\?\*\*\n {3}- \*\*A\. Turn off \(recommended\):\*\* [^\n]+\n {3}- \*\*B\. Keep on:\*\* [^\n]+$/m);
   assert.equal(published.length, 0, 'the card first');
   const epoch = new gate.SessionEpochs({ registryOptions: ctx.registryOptions }).get(SESSION);
   const tickets = new BankTickets({ registryOptions: ctx.registryOptions });
@@ -374,7 +374,7 @@ test('the summary turns governance off without the terminal, and a chat answer n
   assert.match(ended.out, /^Done: no App on /m, ended.out + ended.err);
   const disabled = await run(ctx, ['setup'], { appReader: noApp });
   assert.equal(disabled.code, 0);
-  assert.match(disabled.out, /^Turn it back on\? A\. Yes, B\. No\.$/m);
+  assert.match(disabled.out, /^1\. \*\*Question: Turn GitHub governance back on for [^*\n]+\?\*\*\n {3}- \*\*A\. Yes \(recommended\):\*\* [^\n]+\n {3}- \*\*B\. No:\*\* [^\n]+$/m);
   const kept = await answerBank(ctx, '1B');
   assert.equal(kept.code, 0, kept.err);
   assert.match(kept.out, /^Kept off\. Nothing changed\.$/m);
