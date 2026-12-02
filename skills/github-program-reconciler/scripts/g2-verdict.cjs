@@ -39,6 +39,16 @@ function verdictFor(comments, head, { carryFloor = () => null } = {}) {
     at: last.comment.updated_at || last.comment.created_at || null, link: last.comment.html_url || `verdict for ${head}` } : null;
 }
 
+// Every head a verdict comment from an account that can write here names, PASS or FAIL, once each in
+// comment order: a review was written for each, whatever the pull request's head is now.
+function verdictHeads(comments) {
+  const heads = (Array.isArray(comments) ? comments : [])
+    .filter(comment => comment && WRITERS.includes(comment.author_association))
+    .map(comment => VERDICT.exec(String(comment.body || '').split(/\r?\n/)[0]))
+    .filter(Boolean).map(match => match[2]);
+  return [...new Set(heads)];
+}
+
 // The first `Lows: <n>` line's count, or null when there is none.
 function lowsOf(lines) {
   for (const line of lines) {
@@ -48,4 +58,4 @@ function lowsOf(lines) {
   return null;
 }
 
-module.exports = Object.freeze({ LOWS, VERDICT, WRITERS, CARRY, carryFloor, lowsOf, verdictFor });
+module.exports = Object.freeze({ LOWS, VERDICT, WRITERS, CARRY, carryFloor, lowsOf, verdictFor, verdictHeads });
