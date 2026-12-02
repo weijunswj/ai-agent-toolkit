@@ -515,7 +515,7 @@
     {
       "file": "repo/controller/roles-and-routes.md",
       "rule": "Resolve DISCOVERY, BUILDER, required reviewers",
-      "rule_sha": "c6d407439f4f",
+      "rule_sha": "b4e77dedd3fb",
       "covers": "Stack selection resolves each role and the reviewer set only from the pinned registry, with no default or fallback.",
       "enforced_by": [
         {
@@ -569,7 +569,7 @@
     {
       "file": "repo/controller/roles-and-routes.md",
       "rule": "Subagents are helpers, never gates",
-      "rule_sha": "debf81a36b40",
+      "rule_sha": "fc3806c377ac",
       "covers": "The Claude agent hook refuses, in a gate run, a helper launch not strictly cheaper than its lead and any launch by a helper; the depth setting keeps spawn depth at one. Reading run logs is instruction-only.",
       "enforced_by": [
         {
@@ -1139,7 +1139,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "Gate models and effort come only from an explicitly selected stack registry",
-      "rule_sha": "9eb6d38a61e3",
+      "rule_sha": "4a20bcb30899",
       "covers": "The gate route check reads each gate's pin from the selected stack registry and refuses a gate session off it; adopting a newer registry stays the controller's.",
       "enforced_by": [
         {
@@ -1152,7 +1152,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "Model and effort follow launch ownership",
-      "rule_sha": "156e7b1e4d28",
+      "rule_sha": "a99d0b708603",
       "instruction_only": {
         "basis": "judgement",
         "why": "Whether a session was opened by a human or launched by automation is read from the launch; the route check applies only to launcher-marked gate sessions."
