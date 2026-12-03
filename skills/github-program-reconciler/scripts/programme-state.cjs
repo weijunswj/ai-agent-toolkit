@@ -2598,6 +2598,10 @@ function applyPatch(kind, doc, patch, { writer = null, parentDoc = null } = {}) 
   for (const key of ['worked_at', 'blockers_at']) {
     if (kind === 'child' && next.private?.[key] !== doc.private?.[key]) throw new ProgrammeError('PATCH_REFUSED', `private.${key} cannot be patched: each write stamps it.`);
   }
+  // So is the agent UAT's time (stampAgentUat): a record patched without it, or removed, is taken.
+  if (kind === 'child' && isObject(next.private?.agent_uat) && next.private.agent_uat.at !== doc.private?.agent_uat?.at) {
+    throw new ProgrammeError('PATCH_REFUSED', 'private.agent_uat.at cannot be patched: the write stamps it when the record shows a new run.');
+  }
   return next;
 }
 
