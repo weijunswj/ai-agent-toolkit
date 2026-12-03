@@ -16,7 +16,10 @@
 // - findings due: open programme findings new for 4 hours or more (at once for those due the same turn:
 //   a pull request ready to board a train while a landing is in flight, a bot's pull request), or
 //   acknowledged past their due time, from this computer's attention cache;
-// - gate sessions due: open CLOSE_DUE findings (a finished gate whose session close is not recorded);
+// - gate sessions due: open CLOSE_DUE findings (a finished gate whose session close is not recorded).
+//   Before a stop that would show either from the cache, the parent document is read once live
+//   (parentRecheck, within 8 seconds): an entry the parent shows answered since the cache was written
+//   drops, and one the parent does not hold at all stays; a failed read keeps the cached ones, with a note;
 // - finished side sessions: sessions this one started in the Claude desktop app that are not archived,
 //   not running, have every pull request merged or closed and no step waiting on the owner;
 // - archives the app refused: a finished side session whose archive_session call this chat's own rows
@@ -50,12 +53,14 @@
 //   and sent nothing, is no result), naming the end of the newest working turn; a transcript that cannot
 //   be read is listed, with a note. Also a message from such a session with nothing sent to it, archived
 //   or recorded for it here since, once per message.
-// Apart from that one bounded gh read, made only for a controller's session, it reads only local files
-// (no git or other network call). It stops a turn when the list has an entry it has not shown this
-// session before, and again a day after its last stop while an entry not yet answered stays (anything
-// but a finding acknowledged past its due time, which stops once, and a refused archive, which is
-// listed in one stop only). The failure it prevents: a finding never answered stays silent for the
-// rest of a long chat after its one stop.
+// - a stop that would show cached findings or closes reads the parent document once first, live and
+//   read-only (parentRecheck, within 8 seconds): what the parent shows answered drops, the rest stays.
+// Apart from those bounded gh reads, made only for a controller's session, it reads only local files
+// (no git or other network call), and it never writes to GitHub. It stops a turn when the list has an
+// entry it has not shown this session before, and again a day after its last stop while an entry not
+// yet answered stays (anything but a finding acknowledged past its due time, which stops once, and a
+// refused archive, which is listed in one stop only). The failure it prevents: a finding never answered
+// stays silent for the rest of a long chat after its one stop.
 //
 // Who counts as the controller is decided the same in every Claude Code entry point (desktop app, CLI in
 // a terminal, IDE extensions, headless): no variable the host sets decides it, only this session's
@@ -459,11 +464,15 @@ function startRefresh({ root, repository, cache, cacheModule, env, deps }) {
 // (`held_landings`), so the dispose quiets it here too until the head moves. It also hands back each
 // open pull request's verdict at its head (FIX_DUE).
 const LANDING_DEADLINE_MS = 8000;
+// The merged programme file, validated (throws when it cannot be read or is not valid).
+function validBinding(root, state) {
+  return state.validateBinding(JSON.parse(fs.readFileSync(path.join(root, BINDING_FILE), 'utf8').replace(/^﻿/, '')));
+}
 function landingRead({ root, repository, env, deps }) {
   if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return { read: false, items: [], verdicts: null, note: null };
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
   let binding;
-  try { binding = state.validateBinding(JSON.parse(fs.readFileSync(path.join(root, BINDING_FILE), 'utf8').replace(/^﻿/, ''))); }
+  try { binding = validBinding(root, state); }
   catch { return { read: false, items: [], verdicts: null, note: 'the programme file could not be read, so ready pull requests left waiting were not checked' }; }
   try {
     const transport = deps.landingTransport || deadlineTransport(state, LANDING_DEADLINE_MS);
@@ -591,6 +600,83 @@ function readyWork({ repository, transcript, side, cache, cacheModule, landing, 
   return { items, notes };
 }
 
+// The findings due and the assignment closes owed, from a list of open net findings in the attention
+// cache's shape (the cache's own, or the parent's as read live before a stop). `live` names the landing
+// codes the live landing read restates.
+function netItems(net, { cache, cacheModule, live, nowMs }) {
+  const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
+  const items = [];
+  const callout = state.netCallout(net.filter(entry => entry.code !== 'CLOSE_DUE' && !(live.has(entry.code) && entry.state === 'new')
+    && !(cache.agent_uats && entry.code === 'AGENT_UAT_UNSTARTED' && (cacheModule.agentUatDecidedAt(cache, entry.issue) ?? -Infinity) >= Date.parse(entry.changed_at))), nowMs);
+  for (const entry of callout.entries) {
+    items.push({ key: `finding:${entry.id}:${entry.state}`, section: 'findings', daily: entry.state === 'new',
+      text: `${entry.code} on ${entry.ref} (${entry.id}), ${entry.state === 'overdue' ? `acknowledged and ${entry.hours} h past its due time` : `new for ${entry.hours} h`}` });
+  }
+  for (const entry of net) {
+    if (entry.code !== 'CLOSE_DUE') continue;
+    const overdue = entry.state === 'acknowledged' && state.netCallout([entry], nowMs).count > 0;
+    if (entry.state !== 'new' && !overdue) continue;
+    items.push({ key: `close:${entry.id}`, section: 'close', daily: entry.state === 'new',
+      text: `assignment ${entry.kind || '(unknown)'} on #${entry.issue} (finding ${entry.id})` });
+  }
+  return items;
+}
+
+// The one live re-check before a stop (#1467 S5): the attention cache can hold a finding or close already
+// answered since it was written (1-2 stops on 2-3 Dec 2026 re-raised one). Before a stop that shows
+// cached findings or closes, the parent document is read once from the state store with the same gh
+// deadline as the landing read: a cached entry the parent shows answered drops, and one the parent does
+// not hold at all (a read behind the cache) stays. Returns { net, held } or { note }; where governance reads are off (a test run) it reads nothing unless a
+// transport is given, and returns null.
+const PARENT_DEADLINE_MS = 8000;
+function parentRecheck({ root, env, deps }) {
+  if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return null;
+  const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
+  const failed = why => ({ note: `the live re-check of the parent's findings did not finish (${oneLine(why, 40)}), so the findings and closes below are as the attention cache holds them` });
+  let binding;
+  try { binding = validBinding(root, state); }
+  catch { return failed('programme file unreadable'); }
+  try {
+    const transport = readOnlyTransport(deps.landingTransport || deadlineTransport(state, PARENT_DEADLINE_MS));
+    const { doc } = state.openStore({ transport, binding }).read('parent', binding.parent_issue);
+    if (!doc) return failed('no parent document');
+    return { net: state.openFindings(doc.attention).filter(entry => state.NET_CODES.has(entry.code))
+      .map(entry => ({ id: entry.id, code: entry.code, issue: entry.issue ?? null, kind: state.KIND_CODES.has(entry.code) ? entry.kind ?? null : null, state: entry.state, changed_at: entry.changed_at, due: entry.due ?? null })),
+      // Every finding the parent holds, answered or open: a cached one it does not hold at all was raised
+      // after the read's copy (a lagging read), so it stays (G2 L1 on PR 1729).
+      held: new Set((Array.isArray(doc.attention) ? doc.attention : []).map(entry => entry?.id).filter(Boolean)) };
+  } catch (error) {
+    return failed(error.readOnly ? 'the store asked to write; nothing sent' : error.code || 'unreadable');
+  }
+}
+
+// The re-check's transport refuses every call that could write before it is sent: a store whose read
+// heals itself (a branch-store binding recomputing its checkpoint or restoring its branch) gives the note
+// instead of writing from a turn-end hook (G2 L2 on PR 1729). GraphQL queries pass; mutations do not.
+function readOnlyTransport(transport) {
+  const refuse = what => Object.assign(new Error(`the turn-end re-check never writes (${what})`), { readOnly: true });
+  const mutation = query => /^\s*mutation\b/.test(String(query || ''));
+  return new Proxy(transport, {
+    get(target, key) {
+      if (key === 'request') {
+        return (method, apiPath, body, options) => {
+          const read = method === 'GET' || (method === 'POST' && apiPath === 'graphql' && !mutation(body?.query));
+          if (!read) throw refuse(`${method} ${apiPath}`);
+          return target.request(method, apiPath, body, options);
+        };
+      }
+      if (key === 'graphql') {
+        return (query, variables) => {
+          if (mutation(query)) throw refuse('a GraphQL mutation');
+          return target.graphql(query, variables);
+        };
+      }
+      const value = target[key];
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
 function owedList({ root, repository, transcript, cache, cacheModule, refreshing = false, self, env, deps }) {
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
   const command = args => require('./toolkit-user-state.cjs').programmeCommand(args, { userHome: deps.home });
@@ -619,19 +705,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     } else {
       notes.push(`the attention cache for ${repository} does not hold the owed agent UATs (${cache.agent_uats_unknown || 'NOT_RECORDED'}), so landed tasks whose agent UAT has not started were not checked (run ${attention} to refresh it)`);
     }
-    const callout = state.netCallout(cache.net.filter(entry => entry.code !== 'CLOSE_DUE' && !(live.has(entry.code) && entry.state === 'new')
-      && !(cache.agent_uats && entry.code === 'AGENT_UAT_UNSTARTED' && (cacheModule.agentUatDecidedAt(cache, entry.issue) ?? -Infinity) >= Date.parse(entry.changed_at))), nowMs);
-    for (const entry of callout.entries) {
-      items.push({ key: `finding:${entry.id}:${entry.state}`, section: 'findings', daily: entry.state === 'new',
-        text: `${entry.code} on ${entry.ref} (${entry.id}), ${entry.state === 'overdue' ? `acknowledged and ${entry.hours} h past its due time` : `new for ${entry.hours} h`}` });
-    }
-    for (const entry of cache.net) {
-      if (entry.code !== 'CLOSE_DUE') continue;
-      const overdue = entry.state === 'acknowledged' && state.netCallout([entry], nowMs).count > 0;
-      if (entry.state !== 'new' && !overdue) continue;
-      items.push({ key: `close:${entry.id}`, section: 'close', daily: entry.state === 'new',
-        text: `assignment ${entry.kind || '(unknown)'} on #${entry.issue} (finding ${entry.id})` });
-    }
+    items.push(...netItems(cache.net, { cache, cacheModule, live, nowMs }));
   }
   if (transcript && transcript.controller) items.push(...unreadRows(repository, deps));
   let archived = new Set();
@@ -685,7 +759,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
       items.push({ key: `closed:${assignment}`, section: 'closed', daily: true, text: `assignment ${assignment} (its session was archived)` });
     }
   }
-  return { items, notes, command };
+  return { items, notes, command, live: landing.read ? new Set(['LAND_DUE', 'TRAIN_BOARD_DUE']) : new Set() };
 }
 
 // The governance rows not read (INT-TK421-1527): one entry naming them, a new stop whenever the set
@@ -994,15 +1068,33 @@ function owedCheck(input, deps = {}) {
   owed.items = owed.items.filter(item => item.section !== 'refused' || !told.has(hashOf(item.key)));
   const telling = owed.items.filter(item => item.section === 'refused').map(item => hashOf(item.key));
   // Entries are remembered by hash only. A shorter list (owed work done) never stops the turn again.
-  const keys = owed.items.map(item => hashOf(item.key)).sort();
   const shown = new Set(Array.isArray(previous?.keys) ? previous.keys : []);
-  const noteDigest = sha(owed.notes.join('\n'));
-  const added = keys.some(key => !shown.has(key));
   // Every stop lists every entry, so every remembered entry was in the last stop. A memory file from
   // before this rule, or a time that cannot be right, starts the day now.
   const stoppedAt = Number.isSafeInteger(previous?.stopped_at) && previous.stopped_at > 0 && previous.stopped_at <= nowMs ? previous.stopped_at : nowMs;
-  const daily = !added && owed.items.some(item => item.daily) && nowMs - stoppedAt >= DAY_MS;
-  const stops = added || daily;
+  const decide = () => {
+    const keys = owed.items.map(item => hashOf(item.key)).sort();
+    const added = keys.some(key => !shown.has(key));
+    const daily = !added && owed.items.some(item => item.daily) && nowMs - stoppedAt >= DAY_MS;
+    return { keys, stops: added || daily };
+  };
+  let { keys, stops } = decide();
+  // A stop that would show findings or closes from the cache reads them live once first (S5): entries
+  // answered since the cache was written drop, and the stop is decided again on what is left. A read that
+  // fails keeps the cached entries, with a note.
+  let rechecked = false;
+  if (stops && owed.live && owed.items.some(item => item.section === 'findings' || item.section === 'close')) {
+    const fresh = parentRecheck({ root, env, deps });
+    if (fresh?.note) owed.notes.push(fresh.note);
+    else if (fresh) {
+      const kept = cache.net.filter(entry => !fresh.held.has(entry.id));
+      owed.items = [...owed.items.filter(item => item.section !== 'findings' && item.section !== 'close'), ...netItems([...fresh.net, ...kept], { cache, cacheModule, live: owed.live, nowMs })];
+      // Only a list read wholly live carries no cache age.
+      rechecked = kept.length === 0;
+      ({ keys, stops } = decide());
+    }
+  }
+  const noteDigest = sha(owed.notes.join('\n'));
   const notesChanged = owed.notes.length > 0 && previous?.notes !== noteDigest;
   // A new refused entry always stops the turn (its key is new), so it is told in the stop saved here; the
   // newest TOLD_LIMIT are kept.
@@ -1015,7 +1107,8 @@ function owedCheck(input, deps = {}) {
   }
   // A stop shows no owner line: the turn goes on, and the line comes at the turn end that follows.
   if (stops) {
-    const ageMs = cache ? nowMs - Date.parse(cache.as_of) : 0;
+    // Findings read live just now carry no cache age.
+    const ageMs = cache && !rechecked ? nowMs - Date.parse(cache.as_of) : 0;
     const cacheAge = ageMs > cacheModule.STALE_MS ? cacheModule.ageText(ageMs) : null;
     return { outcome: 'BLOCK', output: { decision: 'block', reason: reasonText(owed.items, owed.notes, owed.command, cacheAge) } };
   }
