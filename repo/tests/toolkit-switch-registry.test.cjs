@@ -20,7 +20,7 @@ const SCHEMA = path.join(ROOT, 'repo/contracts/programme-state/binding-v2.schema
 
 // Silent today: settings nobody chose and nobody is shown. Entries may leave this list as slices land,
 // never join it.
-const FROZEN_SILENT = Object.freeze(['finished-task-tidy-up', 'dependabot-auto-merge', 'dependabot-actions', 'state-branch', 'projection', 'toolkit-ref', 'visibility-change', 'release-data-updates']);
+const FROZEN_SILENT = Object.freeze(['finished-task-tidy-up', 'dependabot-auto-merge', 'dependabot-actions', 'state-branch', 'projection', 'visibility-change', 'release-data-updates']);
 const KINDS = Object.freeze(['owner-choice', 'mandatory', 'exception', 'not-a-switch']);
 const SIDES = Object.freeze({ repository: 'repositories', computer: 'computers' });
 // The only places an entry may say it is asked or shown, each with the source that must hold the name.

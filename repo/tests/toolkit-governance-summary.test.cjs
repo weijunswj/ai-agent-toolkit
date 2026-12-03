@@ -2,9 +2,9 @@
 
 // The governance summary (INT-TK421-1386): where governance is on, `toolkit governance` shows one top
 // line, the owner's steps left with their commands in PowerShell blocks (Toolkit permissions first, then
-// the Governance App), and one table of every part: Part | What it does | Status | Where. Changes are said in
-// words. Red on the parent: it showed the old bank, a table of codes to answer (1.2=B), and listed the
-// owner's own permission lines as raw commands.
+// the GitHub App), and one settings table: What | Description | Status | Recommended | Other options, the
+// owner's choices first. Changes are said in words. Red on the parent: it showed the old bank, a table of
+// codes to answer (1.2=B), and listed the owner's own permission lines as raw commands.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -28,7 +28,7 @@ const SLUG = 'toolkit-test-fixture/card';
 const RUNNING = require(path.join(scripts, 'toolkit-version.cjs')).readToolkitVersion();
 // `minToolkit` defaults to none for the full summary (an older programme file) and to the running
 // release where every part is in place; `commitFiles` makes the merged commit a real one holding them.
-function fixture(t, { quiet = false, taskPrs = null, minToolkit = quiet ? RUNNING : null, requiredChecks = ['validate'], commitFiles = null } = {}) {
+function fixture(t, { quiet = false, taskPrs = null, dependencyUpdates = null, minToolkit = quiet ? RUNNING : null, requiredChecks = ['validate'], commitFiles = null } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-governance-summary-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const home = path.join(root, 'home');
@@ -40,6 +40,7 @@ function fixture(t, { quiet = false, taskPrs = null, minToolkit = quiet ? RUNNIN
     store: { kind: 'github', repository: 'toolkit-test-fixture/store', branch: 'main', path: 'state/' },
     required_checks: requiredChecks,
     ...(taskPrs ? { task_prs: taskPrs } : {}),
+    ...(dependencyUpdates ? { dependency_updates: dependencyUpdates } : {}),
     ...(minToolkit ? { min_toolkit: minToolkit } : {}),
   }, null, 2)}\n`;
   fs.writeFileSync(path.join(repo, '.github', 'toolkit-programme.json'), text);
@@ -90,7 +91,7 @@ function agentsLast(out) {
   assert.match(paragraphs.at(-1), /^Agents: [^\n]+$/, 'the last paragraph is the one Agents line');
   for (const paragraph of paragraphs.slice(0, -1)) assert.doesNotMatch(paragraph, /^Agents:|AskUserQuestion|\{"questions"/m, 'no agent instruction outside it');
 }
-const tableOf = out => out.split('\n').filter(line => /^\| (?!Part |---)/.test(line));
+const tableOf = out => out.split('\n').filter(line => /^\| (?!What \||---)/.test(line));
 const cellsOf = line => line.slice(2, -2).split(' | ');
 
 test('the controller is no table row: a Next line under the table says takeover until a controller holds the parent document', async t => {
@@ -118,14 +119,14 @@ test('a governed repository shows its steps left, Toolkit permissions first with
   assert.equal(shown.code, 0, shown.err);
   const lines = shown.out.split('\n');
   assert.equal(lines[0], '**Governance: on, not ready: 4 steps left.**', 'an older programme file, the App and permissions, and the copies cleanup are all waiting for the owner');
-  assert.equal(lines[1], 'Waiting for you: Programme file, Toolkit permissions, Governance App and Toolkit instruction copies.', 'one short line says what waits');
+  assert.equal(lines[1], 'Waiting for you: Programme file, Permissions, GitHub App and Toolkit instruction copies.', 'one short line says what waits');
   // The third step: that older programme file is offered its update, asked as the last question.
   assert.ok(lines.includes(`- **Programme file:** It is behind this Toolkit: one pull request sets min_toolkit to ${RUNNING}, so governance waits while a setup part is missing (the default branch's required checks could not be read, so only Toolkit's own are added). Answer question 1 below.`));
   assert.equal(lines.at(lines.findIndex(line => line.startsWith('Agents:')) - 2), '   - **B. No:** nothing is written, and Toolkit asks again next time.', 'the question is the last thing before the Agents line');
-  const permissions = lines.findIndex(line => line.startsWith('- **Toolkit permissions (Claude Code, this computer):**'));
-  const app = lines.findIndex(line => line.startsWith('- **Governance App:**'));
-  assert.ok(permissions > 0 && app > permissions, 'Toolkit permissions first, then the Governance App');
-  assert.equal(lines[permissions], '- **Toolkit permissions (Claude Code, this computer):** Lets agents run Toolkit\'s own commands without asking each time: it adds 2 Toolkit lines and updates 1 old one; your 12 own lines stay as they are. Run it in PowerShell; it shows the changes and waits for Enter.');
+  const permissions = lines.findIndex(line => line.startsWith('- **Permissions (Claude Code, this computer):**'));
+  const app = lines.findIndex(line => line.startsWith('- **GitHub App:**'));
+  assert.ok(permissions > 0 && app > permissions, 'Permissions first, then the GitHub App');
+  assert.equal(lines[permissions], '- **Permissions (Claude Code, this computer):** Lets agents run Toolkit\'s own commands without asking each time: it adds 2 Toolkit lines and updates 1 old one; your 12 own lines stay as they are. Run it in PowerShell; it shows the changes and waits for Enter.');
   const blocks = [...shown.out.matchAll(/^```powershell\n([\s\S]*?)\n```$/gm)].map(match => match[1]);
   assert.deepEqual(blocks, ['node fixture-apply.cjs --apply', `node "${path.join(scripts, 'toolkit-governance-app-setup.cjs')}" --repo ${SLUG} --store toolkit-test-fixture/store`]);
   assert.doesNotMatch(shown.out, /C:\/own\/thing|Your lines:/, 'the owner\'s own lines are never printed here');
@@ -133,18 +134,16 @@ test('a governed repository shows its steps left, Toolkit permissions first with
   assert.deepEqual(require(path.join(scripts, 'toolkit-governance-journey.cjs')).ownerTextProblems(shown.out), []);
   assert.match(shown.out, /^Say done when you have run them\.$/m);
   assert.deepEqual(tableOf(shown.out), [
-    '| GitHub governance | Records, decisions and evidence for this repository, the same on every computer | Enabled | .github/toolkit-programme.json |',
-    '| Evidence store | Keeps programme records, plans and reviews apart from the code | Disabled | toolkit-test-fixture/store (not checked) |',
-    '| Parent issue | Tracks every task as a sub-issue, drawn by the sweep | Enabled | #1 |',
-    '| Task auto-merge with merge train | Reviewed, green task pull requests land on their own, in merge trains | Disabled | Programme file, task_prs |',
-    '| Required checks | Every pull request passes these before it lands | Enabled | validate |',
-    '| Branch protection and rulesets | Pull requests only, required checks and no force pushes on the default branch | Disabled | Not checked here yet: this run does not read GitHub |',
-    '| Security settings | Flags and updates vulnerable dependencies | Disabled | Not checked here yet: this run does not read GitHub |',
-    '| Cloud workflows | Keep records in step from GitHub, with no computer on | Disabled | Not read |',
-    '| Guards | Check every pull request and push | Disabled | Not read |',
-    '| Toolkit permissions | Agents run Toolkit\'s own commands without asking each time | Disabled | Waiting: 2 to add, 1 old to update (Claude Code, this computer) |',
-    '| Governance App | Lets the cloud workflows act on GitHub | Disabled | Not set up |',
-    '| Toolkit instruction copies | Old Toolkit instruction copies an earlier setup left | Disabled | 1 file left; say clean up copies |',
+    '| Governance | Turns governance on | ON | A. CURRENT | B. OFF |',
+    '| Auto-merge | PRs, merge trains, dependabot | OFF | A. CURRENT | B. ON |',
+    '| Transport Store | To store evidence and data | ON - toolkit-test-fixture/store; not read just now | A. MANDATORY | B. Change Location |',
+    '| Permissions | Update Claude Code permissions | OUT OF DATE - 2 to add, 1 old to update (this computer) | A. MANDATORY | - |',
+    '| GitHub App | For repo automation | NOT SET UP | A. MANDATORY | - |',
+    '| Branch protection and rulesets | Set up with governance, as the visibility allows | ON - per the programme file; not read just now | A. MANDATORY | - |',
+    '| Security settings | Set up with governance, as the plan allows | ON - per the programme file; not read just now | A. MANDATORY | - |',
+    '| Cloud workflows | Keep records in step from GitHub | ON - copied by setup; not read just now | A. MANDATORY | - |',
+    '| Guards | Check every pull request and push | ON - copied by setup; not read just now | A. MANDATORY | - |',
+    '| Toolkit instruction copies | Left by an older setup | OUT OF DATE - 1 file left; say clean up copies | A. MANDATORY | - |',
   ]);
   assert.match(shown.out, /^To change something later, say: turn off governance, task auto-merge on or off, or change store\.$/m);
   assert.doesNotMatch(shown.out, /Bank reference|1\.1=|explain 1\./, 'no bank codes');
@@ -157,15 +156,54 @@ test('a governed repository shows its steps left, Toolkit permissions first with
 });
 
 test('with every part in place the summary says on and ready, with no command and no step', async t => {
-  const ctx = fixture(t, { quiet: true, taskPrs: { auto_merge: 'after-gates' } });
+  const ctx = fixture(t, { quiet: true, taskPrs: { auto_merge: 'after-gates' }, dependencyUpdates: { auto_merge: 'patch-minor', github_actions: 'owner' } });
   const { out } = await run(ctx, ['setup']);
   assert.equal(out.split('\n')[0], '**Governance: on and ready.**');
   assert.doesNotMatch(out, /```|Say done/);
   const table = tableOf(out);
-  assert.ok(table.includes('| Task auto-merge with merge train | Reviewed, green task pull requests land on their own, in merge trains | Enabled | Programme file, task_prs |'), 'no merge_train key means trains on');
-  assert.ok(table.includes('| Toolkit permissions | Agents run Toolkit\'s own commands without asking each time | Enabled | Claude Code on this computer |'));
-  assert.ok(table.includes('| Governance App | Lets the cloud workflows act on GitHub | Enabled | Variable and secret found |'));
-  assert.ok(!table.some(line => line.startsWith('| Toolkit instruction copies')));
+  assert.ok(table.includes('| Auto-merge | PRs, merge trains, dependabot | ON | A. CURRENT | B. OFF |'), 'no merge_train key means trains on');
+  assert.ok(table.includes('| Permissions | Update Claude Code permissions | UPDATED | A. MANDATORY | - |'));
+  assert.ok(table.includes('| GitHub App | For repo automation | ON | A. MANDATORY | - |'));
+  // A part in place that needs nothing has no row: no copies, parent or checks row (the workflow files
+  // are not read in this run, so those rows show what Toolkit's records hold, never as read).
+  assert.ok(!table.some(line => /^\| (Toolkit instruction copies|Parent issue|Required checks) \|/.test(line)), table.join('\n'));
+  assert.ok(table.includes('| Cloud workflows | Keep records in step from GitHub | ON - copied by setup; not read just now | A. MANDATORY | - |'), table.join('\n'));
+});
+
+// One auto-merge answer covers Dependabot (INT-TK421-1511). A programme file from before that (the SQAG
+// shape: task auto-merge on, no dependency_updates) shows the gap and gets one update that adds it; an
+// unanswered auto-merge is the owner's question, never derived. Red on the parent branch: the row said ON
+// and nothing was offered, so Dependabot pull requests waited unseen.
+test('a programme file whose auto-merge answer does not reach Dependabot shows it and offers one update that adds it', async t => {
+  const cases = [
+    { name: 'on, no dependency_updates', taskPrs: { auto_merge: 'after-gates' }, deps: null, status: 'ON - Dependabot off', adds: { auto_merge: 'patch-minor', github_actions: 'owner' } },
+    { name: 'on, Dependabot off', taskPrs: { auto_merge: 'after-gates' }, deps: { auto_merge: 'off', github_actions: 'auto-merge' }, status: 'ON - Dependabot off', adds: { auto_merge: 'patch-minor' } },
+    { name: 'off, Dependabot on', taskPrs: { auto_merge: 'off' }, deps: { auto_merge: 'patch-minor', github_actions: 'owner' }, status: 'OFF - Dependabot on', adds: { auto_merge: 'off' } },
+    { name: 'on, in step', taskPrs: { auto_merge: 'after-gates' }, deps: { auto_merge: 'patch-minor', github_actions: 'owner' }, status: 'ON', adds: null },
+    { name: 'unanswered', taskPrs: null, deps: null, status: 'OFF', adds: null },
+    // G2 M1 on PR 1730: a missing key reads as its readers' default (Dependabot off, GitHub Actions for
+    // the owner, merge trains on), so these are in step. Red before: each was offered an update that
+    // changed nothing, and the repository read "not ready".
+    { name: 'off, trains off, no dependency_updates', taskPrs: { auto_merge: 'off', merge_train: 'off' }, deps: null, status: 'OFF', adds: null },
+    { name: 'on, Dependabot on, no github_actions', taskPrs: { auto_merge: 'after-gates' }, deps: { auto_merge: 'patch-minor' }, status: 'ON', adds: null },
+    { name: 'on, no merge_train (this repository)', taskPrs: { auto_merge: 'after-gates' }, deps: { auto_merge: 'patch-minor', github_actions: 'owner' }, status: 'ON', adds: null },
+  ];
+  for (const item of cases) {
+    const ctx = fixture(t, { quiet: true, taskPrs: item.taskPrs, dependencyUpdates: item.deps });
+    const { out } = await run(ctx, ['setup']);
+    assert.ok(tableOf(out).some(line => line.startsWith(`| Auto-merge | PRs, merge trains, dependabot | ${item.status} |`)), `${item.name}: ${tableOf(out).join('\n')}`);
+    const binding = JSON.parse(fs.readFileSync(path.join(ctx.repo, '.github', 'toolkit-programme.json'), 'utf8'));
+    const update = summary.programmeUpdate({ binding, running: RUNNING, holdFrom: RUNNING, branchChecks: ['validate'], ownChecks: [] });
+    assert.deepEqual(update?.dependency_updates || null, item.adds, item.name);
+    if (!item.adds) {
+      assert.doesNotMatch(out, /sets Dependabot auto-merge/, `${item.name}: no Dependabot update is offered`);
+      continue;
+    }
+    assert.match(out, /^- \*\*Programme file:\*\* It is behind this Toolkit: one pull request sets Dependabot auto-merge (on|off), as your auto-merge answer covers Dependabot too\. Answer question 1 below\.$/m, item.name);
+    const text = summary.programmeUpdateText(JSON.stringify(binding, null, 2), binding, update);
+    assert.deepEqual(JSON.parse(text).dependency_updates, { ...(item.deps || {}), ...item.adds }, `${item.name}: only Dependabot's members change`);
+    assert.deepEqual({ ...JSON.parse(text), dependency_updates: null }, { ...binding, dependency_updates: null }, `${item.name}: nothing else changes`);
+  }
 });
 
 // ---- the programme file update ----------------------------------------------------------------
@@ -264,28 +302,31 @@ test('the summary after a GitHub Free finish says what is on and what GitHub Fre
   };
   const text = summary.renderSummary(facts);
   assert.equal(text.split('\n')[0], '**Governance: on and ready.**');
+  // The owner's five rows word for word (INT-TK421-1511), then the settings rows; nothing else needs a row.
   assert.deepEqual(tableOf(text), [
-    '| GitHub governance | Records, decisions and evidence for this repository, the same on every computer | Enabled | .github/toolkit-programme.json |',
-    '| Evidence store | Keeps programme records, plans and reviews apart from the code | Enabled | example-owner/TRANSPORT-toolkit-uat-v4 (private), state/example-owner/toolkit-uat-v4/ |',
-    '| Parent issue | Tracks every task as a sub-issue, drawn by the sweep | Enabled | #1 |',
-    '| Task auto-merge with merge train | Reviewed, green task pull requests land on their own, in merge trains | Enabled | Programme file, task_prs |',
-    '| Required checks | Every pull request passes these before it lands | Enabled | plain-text, personal-data |',
-    '| Branch protection and rulesets | Toolkit\'s guards on each computer stand in | Disabled | GitHub Free: local guards stand in |',
-    '| Security settings | Flags and updates vulnerable dependencies | Enabled | https://github.com/example-owner/toolkit-uat-v4/settings/security_analysis |',
-    '| Cloud workflows | Keep records in step from GitHub, with no computer on | Enabled | programme sweep, sweep gate, personal data sweep and dependency auto-merge |',
-    '| Guards | Check every pull request and push | Enabled | plain-text check and personal data guard |',
-    '| Toolkit permissions | Agents run Toolkit\'s own commands without asking each time | Enabled | Claude Code on this computer |',
-    '| Governance App | Lets the cloud workflows act on GitHub | Enabled | Variable and secret found |',
+    '| Governance | Turns governance on | ON | A. CURRENT | B. OFF |',
+    '| Auto-merge | PRs, merge trains, dependabot | ON | A. CURRENT | B. OFF |',
+    '| Transport Store | To store evidence and data | ON - example-owner/TRANSPORT-toolkit-uat-v4 | A. MANDATORY | B. Change Location |',
+    '| Permissions | Update Claude Code permissions | UPDATED | A. MANDATORY | - |',
+    '| GitHub App | For repo automation | ON | A. MANDATORY | - |',
+    // GitHub's settings were not read in this summary: the rows are the turn-on record, said as such.
+    '| Branch protection and rulesets | Set up with governance, as the visibility allows | NOT AVAILABLE - GitHub Free (private): local guards stand in, per the turn-on record; not read just now | A. MANDATORY | - |',
+    '| Security settings | Set up with governance, as the plan allows | ON - per the turn-on record; not read just now | A. MANDATORY | - |',
   ]);
+  assert.equal(text.split('\n').find(line => line.startsWith('| What |')), summary.TABLE_HEADER);
+  assert.equal(summary.TABLE_HEADER, '| What | Description | Status | Recommended | Other options |');
+  // Live lanes, where this run read them: one MANDATORY row the owner may change.
+  assert.equal(tableOf(summary.renderSummary({ ...facts, liveLanes: 1 })).at(-1), '| Live lanes | Tasks worked at once | ON - 1 | A. MANDATORY | B. Change |');
   // Held: the top line says what waits; a store that cannot be used is a step; an unread App is never missing.
   const held = summary.renderSummary({ ...facts, store: { repository: 'example-owner/TRANSPORT-toolkit-uat-v4', state: 'not-private' }, app: { variable: 'unverified', secret: 'found' } }, { held: true });
   assert.equal(held.split('\n')[0], '**Governance: on, not ready: 1 step left.** Programme records, gate records and task auto-merge are held until then.');
-  assert.match(held, /^- \*\*Evidence store:\*\* example-owner\/TRANSPORT-toolkit-uat-v4 is not private: make it private again on GitHub/m);
-  assert.ok(tableOf(held).includes('| Governance App | Lets the cloud workflows act on GitHub | Disabled | Not read |'));
-  assert.ok(held.split('\n').includes('Waiting for you: Evidence store.'), 'the one line names the store as the thing that waits');
+  assert.match(held, /^- \*\*Transport Store:\*\* example-owner\/TRANSPORT-toolkit-uat-v4 is not private: make it private again on GitHub/m);
+  assert.ok(tableOf(held).includes('| GitHub App | For repo automation | ON - per the programme file; not read just now | A. MANDATORY | - |'), tableOf(held).join('\n'));
+  assert.ok(tableOf(held).includes('| Transport Store | To store evidence and data | NOT SET UP - example-owner/TRANSPORT-toolkit-uat-v4 is not private | A. MANDATORY | B. Change Location |'), tableOf(held).join('\n'));
+  assert.ok(held.split('\n').includes('Waiting for you: Transport Store.'), 'the one line names the store as the thing that waits');
   // Missing workflow files are named.
   const missing = new Set([...files].filter(file => !file.endsWith('plain-text.yml')));
-  assert.ok(tableOf(summary.renderSummary({ ...facts, files: missing })).includes('| Guards | Check every pull request and push | Disabled | On: personal data guard. Missing: plain-text check |'));
+  assert.ok(tableOf(summary.renderSummary({ ...facts, files: missing })).includes('| Guards | Check every pull request and push | NOT SET UP - On: personal data guard. Missing: plain-text check | A. MANDATORY | - |'));
   // One command to run is "it", never "them" (owner UAT, 28 November 2026).
   const one = summary.renderSummary({ ...facts, app: { variable: 'missing', secret: 'missing' } });
   assert.equal([...one.matchAll(/^```powershell$/gm)].length, 1);
@@ -339,7 +380,7 @@ async function reply(ctx, answer) {
 }
 
 test('a change in words is one pull request; a reply that is not one gets one line and the same summary stays open', async t => {
-  const ctx = fixture(t, { quiet: true });
+  const ctx = fixture(t, { quiet: true, taskPrs: { auto_merge: 'off', merge_train: 'off' }, dependencyUpdates: { auto_merge: 'off', github_actions: 'owner' } });
   const calls = [];
   ctx.cli = { ...QUIET, switchTransport: { publishSwitch: (...args) => { calls.push(args); return { number: 12, url: `https://github.com/${SLUG}/pull/12`, head: 'a'.repeat(40) }; } } };
   await run(ctx, ['setup']);
@@ -350,12 +391,12 @@ test('a change in words is one pull request; a reply that is not one gets one li
   assert.doesNotMatch(unclear.out, /^\| /m, 'the table is not shown again');
   agentsLast(unclear.out);
   const already = await reply(ctx, 'task auto-merge off');
-  assert.match(already.out, /^Task auto-merge is already off\. Nothing changed\.$/m);
+  assert.match(already.out, /^Auto-merge is already off for task pull requests, merge trains and Dependabot\. Nothing changed\.$/m);
   const on = await reply(ctx, 'task auto-merge on');
   assert.equal(on.code, 0, on.err);
   assert.equal(calls.length, 1, 'one switch pull request');
-  assert.deepEqual(calls[0][3], { auto_merge: 'after-gates', merge_train: 'on' }, 'on comes with merge trains, as the guided setup asks it');
-  assert.match(on.out, /^Prepared https:\/\/github\.com\/toolkit-test-fixture\/card\/pull\/12: it sets task auto-merge on with merge trains and changes nothing else\. It applies only after you merge it\.$/m);
+  assert.deepEqual(calls[0][3], { task_prs: { auto_merge: 'after-gates', merge_train: 'on' }, dependency_updates: { auto_merge: 'patch-minor' } }, 'one answer sets all three; the GitHub Actions answer stays');
+  assert.match(on.out, /^Prepared https:\/\/github\.com\/toolkit-test-fixture\/card\/pull\/12: it sets auto-merge on for task pull requests, merge trains and Dependabot patch and minor updates, and changes nothing else\. It applies only after you merge it\.$/m);
   const store = await reply(ctx, 'change store');
   assert.match(store.out, /^A new evidence store is set up with the controller: say change store in your controller chat, and it sets up the new store with you\. Nothing changed here\.$/m);
   // After a used change, a bare ok is told the answer was used.
@@ -373,7 +414,7 @@ test('a reply after what was shown changed is not used, and the summary as it st
   const changed = await reply(ctx, 'turn off governance');
   assert.equal(changed.code, 0, changed.err);
   // The reason names what changed (owner UAT, 28 Nov: a dropped "2A" said only that something had).
-  assert.match(changed.out, /^What Toolkit showed has changed since, so the answer was not used and nothing was written\. What changed: Toolkit permissions\. Here it is as it stands now:$/m);
+  assert.match(changed.out, /^What Toolkit showed has changed since, so the answer was not used and nothing was written\. What changed: Permissions\. Here it is as it stands now:$/m);
   assert.match(changed.out, /^\*\*Governance: on, not ready: 1 step left\.\*\*$/m);
   assert.ok(tickets(ctx).pendingFor(SESSION, epochOf(ctx)), 'the owner\'s next reply answers the summary as it is now');
 });
@@ -499,9 +540,9 @@ test('an already-governed repository with squash and rebase allowed beside an ac
   const github = fakeGitHub(ctx);
   const shown = await run(ctx, ['setup']);
   assert.equal(shown.code, 0, shown.err);
-  assert.equal(rowOf(shown.out, 'Branch protection and rulesets'), '| Branch protection and rulesets | Pull requests only, required checks and no force pushes on the default branch | Disabled | On: 1 item; Drift: 1 item, listed below |');
+  assert.equal(rowOf(shown.out, 'Branch protection and rulesets'), '| Branch protection and rulesets | Set up with governance, as the visibility allows | OUT OF DATE - On: 1 item; Drift: 1 item, listed below | A. MANDATORY | - |');
   assert.ok(shown.out.includes('\n**Branch protection and rulesets:**\n- On: the no-force-push ruleset\n- Drift: main allows merge, squash, rebase (repository settings); only merge commits are allowed\n'), shown.out);
-  assert.equal(rowOf(shown.out, 'Security settings'), '| Security settings | Flags and updates vulnerable dependencies | Enabled | https://github.com/toolkit-test-fixture/card/settings/security_analysis |');
+  assert.equal(rowOf(shown.out, 'Security settings'), '| Security settings | Set up with governance, as the plan allows | ON | A. MANDATORY | - |');
   assert.doesNotMatch(shown.out, /\*\*Security settings:\*\*/, 'nothing to list for a part that is all on');
   assert.equal(shown.out.split('\n')[0], '**Governance: on, not ready: 1 step left.**');
   assert.ok(shown.out.split('\n').includes('- **GitHub settings:** They have drifted from what governance needs, as the table shows, and one yes fixes them the way a turn-on sets them up. Answer question 1 below.'));
@@ -517,11 +558,11 @@ test('an already-governed repository with squash and rebase allowed beside an ac
   assert.deepEqual(github.writes, [['protection ruleset', SLUG, ['plain-text'], null]], 'only Toolkit\'s own ruleset is written, as the finish writes it');
   assert.ok(yes.out.startsWith('**Changed and read back:**\n- The "Toolkit: protected default branch" ruleset on the default branch, added\n\n'), yes.out);
   // The settings read again after the write, in one line: the table is shown once, in the summary.
-  assert.match(yes.out, /^Status now: Branch protection and rulesets Enabled; Security settings Enabled\.$/m);
-  assert.doesNotMatch(yes.out, /^\| Part \|/m, 'no second table after the fix');
+  assert.match(yes.out, /^Status now: Branch protection and rulesets ON; Security settings ON\.$/m);
+  assert.doesNotMatch(yes.out, /^\| What \|/m, 'no second table after the fix');
   assert.doesNotMatch(yes.out, /Left to do/, 'nothing is left');
   const after = await run(ctx, ['setup']);
-  assert.equal(rowOf(after.out, 'Branch protection and rulesets'), '| Branch protection and rulesets | Pull requests only, required checks and no force pushes on the default branch | Enabled | https://github.com/toolkit-test-fixture/card/settings/rules |');
+  assert.equal(rowOf(after.out, 'Branch protection and rulesets'), '| Branch protection and rulesets | Set up with governance, as the visibility allows | ON | A. MANDATORY | - |');
   assert.equal(after.out.split('\n')[0], '**Governance: on and ready.**');
   assert.doesNotMatch(after.out, /Question:/);
 });
@@ -531,8 +572,8 @@ test('a fully conformant governed repository shows On for protection and securit
   const github = fakeGitHub(ctx, { squash: false });
   const shown = await run(ctx, ['setup']);
   assert.equal(shown.code, 0, shown.err);
-  assert.equal(rowOf(shown.out, 'Branch protection and rulesets'), '| Branch protection and rulesets | Pull requests only, required checks and no force pushes on the default branch | Enabled | https://github.com/toolkit-test-fixture/card/settings/rules |');
-  assert.equal(rowOf(shown.out, 'Security settings'), '| Security settings | Flags and updates vulnerable dependencies | Enabled | https://github.com/toolkit-test-fixture/card/settings/security_analysis |');
+  assert.equal(rowOf(shown.out, 'Branch protection and rulesets'), '| Branch protection and rulesets | Set up with governance, as the visibility allows | ON | A. MANDATORY | - |');
+  assert.equal(rowOf(shown.out, 'Security settings'), '| Security settings | Set up with governance, as the plan allows | ON | A. MANDATORY | - |');
   assert.equal(shown.out.split('\n')[0], '**Governance: on and ready.**');
   assert.doesNotMatch(shown.out, /Question:|GitHub settings/);
   // The full read is saved for the session-start line, so drift saved earlier ends.
@@ -541,7 +582,7 @@ test('a fully conformant governed repository shows On for protection and securit
   assert.deepEqual(github.writes, []);
 });
 
-test('GitHub that cannot be read keeps Not checked here yet with the reason, offers nothing and clears no saved drift', async t => {
+test('GitHub that cannot be read shows what the records hold with the reason, offers nothing and clears no saved drift', async t => {
   const ctx = governedSince(t);
   const parts = require(path.join(scripts, 'toolkit-governance-parts.cjs'));
   const id = governance.governanceState(ctx.repo, ctx.registryOptions).repository_id;
@@ -549,18 +590,29 @@ test('GitHub that cannot be read keeps Not checked here yet with the reason, off
   const github = fakeGitHub(ctx, { unreadable: 'gh-unavailable' });
   const shown = await run(ctx, ['setup']);
   assert.equal(shown.code, 0, shown.err);
-  assert.equal(rowOf(shown.out, 'Branch protection and rulesets'), '| Branch protection and rulesets | Pull requests only, required checks and no force pushes on the default branch | Disabled | Not checked here yet: GitHub could not be read (the GitHub CLI could not run) |');
-  assert.equal(rowOf(shown.out, 'Security settings'), '| Security settings | Flags and updates vulnerable dependencies | Disabled | Not checked here yet: GitHub could not be read (the GitHub CLI could not run) |');
+  assert.equal(rowOf(shown.out, 'Branch protection and rulesets'), '| Branch protection and rulesets | Set up with governance, as the visibility allows | ON - per the programme file; not read just now | A. MANDATORY | - |');
+  assert.equal(rowOf(shown.out, 'Security settings'), '| Security settings | Set up with governance, as the plan allows | ON - per the programme file; not read just now | A. MANDATORY | - |');
   assert.doesNotMatch(shown.out, /Question: Fix/);
   assert.deepEqual(parts.saved(ctx.registryOptions, id).settings.drift, ['PROTECTION_MERGE_METHODS'], 'an unread read never clears saved drift');
   assert.deepEqual(github.writes, []);
+  // Raised, never dropped (INT-TK421-1527): the run tells its agent in the Agents line, and saves the
+  // rows so each session start here and the controller's turn end name them until a read.
+  const agents = shown.out.trim().split(/\n\s*\n/).at(-1);
+  assert.match(agents, /^Agents: [^\n]* Also: Toolkit could not read [^\n]*Branch protection and rulesets[^\n]*Security settings[^\n]* just now \([^\n]*the GitHub CLI could not run[^\n]*\)[^\n]*Find out why and fix it yourself/);
+  const kept = parts.unreadOf(ctx.registryOptions, governance.governanceState(ctx.repo, ctx.registryOptions).repository);
+  assert.deepEqual(kept.unread.filter(item => ['protection', 'security'].includes(item.key)), [{ key: 'protection', why: 'the GitHub CLI could not run' }, { key: 'security', why: 'the GitHub CLI could not run' }]);
+  // Once GitHub answers, the next run reads them, and they leave the list.
+  fakeGitHub(ctx);
+  assert.equal((await run(ctx, ['setup'])).code, 0);
+  const after = parts.unreadOf(ctx.registryOptions, governance.governanceState(ctx.repo, ctx.registryOptions).repository);
+  assert.deepEqual((after?.unread || []).filter(item => ['protection', 'security'].includes(item.key)), []);
 });
 
 test('security drift Toolkit turns on is offered with protection drift in one yes; with the programme file update too, each answer names its question', async t => {
   const ctx = governedSince(t);
   fakeGitHub(ctx, { alerts: 'disabled' });
   const shown = await run(ctx, ['setup']);
-  assert.equal(rowOf(shown.out, 'Security settings'), '| Security settings | Flags and updates vulnerable dependencies | Disabled | Drift: 1 item, listed below |');
+  assert.equal(rowOf(shown.out, 'Security settings'), '| Security settings | Set up with governance, as the plan allows | OUT OF DATE - Drift: 1 item, listed below | A. MANDATORY | - |');
   assert.ok(shown.out.includes('\n**Security settings:**\n- Drift: Dependabot alerts is off\n'), shown.out);
   assert.match(shown.out, /^ {3}- \*\*A\. Yes \(recommended\):\*\* Toolkit adds the "Toolkit: protected default branch" ruleset [^\n]+ and turns on Dependabot alerts, then reads each one back\. Nothing else changes\.$/m);
   // Both questions open: a bare answer is refused, a numbered one picks its question.
@@ -604,7 +656,7 @@ test('with no required checks in the programme file, the merge-method drift stil
   ctx.cli = { ...ctx.cli, switchTransport: { openProgrammeUpdate: () => null } };
   const shown = await run(ctx, ['setup']);
   assert.equal(shown.code, 0, shown.err);
-  assert.equal(rowOf(shown.out, 'Branch protection and rulesets'), '| Branch protection and rulesets | Pull requests only, required checks and no force pushes on the default branch | Disabled | Drift: 1 item; Waiting for you: 1 item, listed below |');
+  assert.equal(rowOf(shown.out, 'Branch protection and rulesets'), '| Branch protection and rulesets | Set up with governance, as the visibility allows | OUT OF DATE - Drift: 1 item; Waiting for you: 1 item, listed below | A. MANDATORY | - |');
   assert.ok(shown.out.includes('\n**Branch protection and rulesets:**\n- Drift: no ruleset blocks force pushes\n- Waiting for you: default-branch protection: main allows merge, squash, rebase (repository settings); only merge commits are allowed. Toolkit\'s ruleset fixes this once the programme file lists required checks (the programme file update adds them); then refresh governance offers it\n'), shown.out);
   assert.match(shown.out, /^1\. \*\*Question: Bring the programme file up to date\?\*\*$/m);
   assert.match(shown.out, /^2\. \*\*Question: Fix the drifted GitHub settings\?\*\*\n {3}- \*\*A\. Yes \(recommended\):\*\* Toolkit adds the "Toolkit: no force pushes" ruleset \(every branch, no bypass\), then reads each one back\. Nothing else changes\.$/m);
@@ -663,9 +715,9 @@ test('a part with many findings keeps a short cell, and lists each finding under
   // Every cell stays short; a settings cell, which can hold three counts, is only counts: each part a
   // label and its count, never a clause.
   for (const line of tableOf(text)) {
-    const where = cellsOf(line)[3];
-    if (/\| (?:Branch protection|Security settings)/.test(line)) assert.match(where, /^(?:(?:On|Drift|Waiting for you|For your controller|Not available on GitHub Free|Not checked here yet): \d+ items?(?:; |, listed below$))+$/, `a short cell: ${line}`);
-    else assert.ok(where.length <= 60, `a short cell: ${line}`);
+    const state = cellsOf(line)[2];
+    if (/\| (?:Branch protection|Security settings)/.test(line)) assert.match(state, /^OUT OF DATE - (?:(?:On|Drift|Waiting for you|For your controller|Not available on GitHub Free|Not checked here yet): \d+ items?(?:; |, listed below$))+$/, `a short cell: ${line}`);
+    else assert.ok(state.length <= 60, `a short cell: ${line}`);
   }
   const listed = text.slice(text.indexOf('**Branch protection and rulesets:**'), text.indexOf('To change something later'));
   assert.equal(listed.split('\n').filter(line => line.startsWith('- ')).length, (1 + 3 + 2 + 1) + (1 + 1), 'every finding and each where line, one per line');
@@ -767,7 +819,7 @@ test('a repository\'s own ruleset that allows squash and rebase gets its exact c
   assert.doesNotMatch(yes.out, /^- toolkit-test-fixture\/card:/m, 'no step log');
   assert.doesNotMatch(yes.out, /by hand/, 'nothing the yes changed is left to change by hand');
   const after = await run(ctx, ['setup']);
-  assert.equal(rowOf(after.out, 'Branch protection and rulesets'), '| Branch protection and rulesets | Pull requests only, required checks and no force pushes on the default branch | Enabled | https://github.com/toolkit-test-fixture/card/settings/rules |');
+  assert.equal(rowOf(after.out, 'Branch protection and rulesets'), '| Branch protection and rulesets | Set up with governance, as the visibility allows | ON | A. MANDATORY | - |');
   assert.equal(after.out.split('\n')[0], '**Governance: on and ready.**');
 });
 
@@ -807,7 +859,7 @@ test('the summary hands a skippable required CI job to the repository\'s control
   assert.equal(shown.code, 0, shown.err);
   const listed = shown.out.slice(shown.out.indexOf('**Branch protection and rulesets:**'));
   assert.ok(listed.includes(`\n- Your controller fixes this in a pull request: ${CI_LINE}. Not filed as a task (this run does not write to GitHub); your controller files it.\n`), listed);
-  assert.equal(rowOf(shown.out, 'Branch protection and rulesets'), '| Branch protection and rulesets | Pull requests only, required checks and no force pushes on the default branch | Disabled | Drift: 4 items; For your controller: 1 item, listed below |');
+  assert.equal(rowOf(shown.out, 'Branch protection and rulesets'), '| Branch protection and rulesets | Set up with governance, as the visibility allows | OUT OF DATE - Drift: 4 items; For your controller: 1 item, listed below | A. MANDATORY | - |');
   assert.doesNotMatch(shown.out, /check the workflow by hand/, 'a workflow file is the controller\'s, not the owner\'s');
 });
 
@@ -847,8 +899,8 @@ test('after the yes, the SQAG shape shows each change once, hands the CI job to 
   // Then the settings read again after the writes, in one line (the table is shown once, in the summary).
   const status = lines.findIndex(line => line.startsWith('Status now: '));
   assert.ok(at('**Changed and read back:**') < at('**Left to do:**') && at('**Left to do:**') < status, out);
-  assert.match(lines[status], /^Status now: Branch protection and rulesets Disabled; Security settings (?:Enabled|Disabled)\.$/);
-  assert.doesNotMatch(out, /^\| Part \|/m, 'no second table after the fix');
+  assert.match(lines[status], /^Status now: Branch protection and rulesets OUT OF DATE; Security settings (?:ON|OUT OF DATE)\.$/);
+  assert.doesNotMatch(out, /^\| What \|/m, 'no second table after the fix');
   assert.doesNotMatch(out, /listed below/);
   // No step log, and no line said twice.
   assert.doesNotMatch(out, /^- toolkit-test-fixture\/card:|These governed GitHub repositories|ruleset covers the default branch|change by hand:/m, 'the raw log stays out');
@@ -998,7 +1050,7 @@ test('with no settings drift, refresh governance files a skippable required job 
   const shown = await run(ctx, ['refresh']);
   assert.equal(shown.code, 0, shown.err);
   assert.doesNotMatch(shown.out, /Question:/, 'no settings drift, so there is no yes to wait for');
-  assert.equal(rowOf(shown.out, 'Branch protection and rulesets'), '| Branch protection and rulesets | Pull requests only, required checks and no force pushes on the default branch | Disabled | On: 1 item; For your controller: 1 item, listed below |');
+  assert.equal(rowOf(shown.out, 'Branch protection and rulesets'), '| Branch protection and rulesets | Set up with governance, as the visibility allows | OUT OF DATE - On: 1 item; For your controller: 1 item, listed below | A. MANDATORY | - |');
   assert.ok(shown.out.includes(`\n- Your controller fixes this in a pull request: ${CI_LINE}. Filed as #41 under #1.\n`), shown.out);
   assert.deepEqual(tracker.issues.map(issue => [issue.number, issue.parent, issue.title]), [[41, 1, 'CI: Required check "validate" can be skipped and still count as passed (.github/workflows/ci.yml)']]);
   assert.ok(tracker.issues[0].body.split('\n').includes('**File:** `.github/workflows/ci.yml`'), tracker.issues[0].body);
@@ -1020,9 +1072,9 @@ test('status, check, a --json read and an answer file nothing; only the summary 
   assert.equal((await run(ctx, ['setup'])).code, 0);
   assert.equal(tracker.issues.length, 1, 'the summary shown files it');
   const before = tracker.requests.length;
-  const answer = await reply(ctx, 'task auto-merge off');
+  const answer = await reply(ctx, 'change store');
   assert.equal(answer.code, 0, answer.err);
-  assert.match(answer.out, /^Task auto-merge is already off\. Nothing changed\.$/m);
+  assert.match(answer.out, /Nothing changed here\.$/m);
   assert.equal(tracker.requests.length, before, 'an answer to the summary reads and files nothing more');
   // An answer that finds the summary changed shows it again as it stands: that showing names the task.
   ctx.cli = { ...ctx.cli, permissionsChecker: () => ({ checked: true, host: 'claude', missing: 3, stale: 0, update: 'node fixture-apply.cjs --apply' }) };
@@ -1057,10 +1109,11 @@ test('with the security settings unread, the yes files no Dependabot gap the que
   assert.doesNotMatch(yes.out, /dependabot\.yml has no/);
 });
 
-// ---- the one table: four columns, Status Enabled or Disabled, a Where on every row -----------------
+// ---- the one table: five columns, a status word, the owner's choices first ---------------------
 // Table-driven over facts the summary draws from, with example names only. A settings branch is a
 // read in the shape protectionOffer and settingsRows take (checks P1 to P6 as the readers give them).
-const TABLE_HEADER = '| Part | What it does | Status | Where |';
+const TABLE_HEADER = '| What | Description | Status | Recommended | Other options |';
+const STATUS_WORD = /^(?:ON|OFF|UPDATED|OUT OF DATE|NOT SET UP|NOT AVAILABLE)(?: - .+)?$/;
 const CHECKS_OK = () => ({ P1: { status: 'ok', details: [], missing: [], extra: [] }, P2: { status: 'ok', details: [] }, P3: { status: 'ok', details: [], missing: [] }, P4: { status: 'ok', details: [] }, P5: { status: 'ok', details: [] }, P6: { status: 'ok', details: [] } });
 const BRANCH = (checks = {}) => ({ status: 'drift', reason: null, toolkit_ruleset: null, checks: { ...CHECKS_OK(), ...checks } });
 const CONFORMANT_BRANCH = { status: 'conformant', reason: null, toolkit_ruleset: null, checks: CHECKS_OK() };
@@ -1095,16 +1148,21 @@ const FIXTURES = {
 };
 
 for (const [name, facts] of Object.entries(FIXTURES)) {
-  test(`the summary table has four columns, Status is Enabled or Disabled, and every row has a Where: ${name}`, () => {
-    const text = summary.renderSummary(facts);
-    assert.equal(text.split('\n').find(line => line.startsWith('| Part |')), TABLE_HEADER);
-    const rows = tableOf(text);
-    assert.ok(rows.length > 2, 'the table has rows');
-    for (const line of rows) {
-      const cells = cellsOf(line);
-      assert.equal(cells.length, 4, line);
-      assert.ok(['Enabled', 'Disabled'].includes(cells[2]), `Status is only Enabled or Disabled: ${line}`);
-      assert.ok(cells[3].length > 0, `every shown row has a Where: ${line}`);
+  test(`the summary table has five columns, Status starts with a status word, and every MANDATORY row comes after the owner's choices: ${name}`, () => {
+    for (const text of [summary.renderSummary({ ...facts, liveLanes: 1 }), summary.renderFinalTable({ ...facts, liveLanes: 1 }).join('\n')]) {
+      assert.equal(text.split('\n').find(line => line.startsWith('| What |')), TABLE_HEADER);
+      const rows = tableOf(text);
+      assert.ok(rows.length > 2, 'the table has rows');
+      assert.deepEqual(rows.slice(0, 2).map(line => cellsOf(line)[0]), ['Governance', 'Auto-merge'], 'the owner\'s choices first');
+      const firstMandatory = rows.findIndex(line => cellsOf(line)[3] === 'A. MANDATORY');
+      for (const [index, line] of rows.entries()) {
+        const cells = cellsOf(line);
+        assert.equal(cells.length, 5, line);
+        assert.match(cells[2], STATUS_WORD, `Status starts with a status word: ${line}`);
+        assert.ok(['A. CURRENT', 'A. MANDATORY'].includes(cells[3]), line);
+        assert.ok(cells[4].length > 0, line);
+        if (index >= firstMandatory) assert.equal(cells[3], 'A. MANDATORY', `every MANDATORY row after every other row: ${line}`);
+      }
     }
   });
 }
@@ -1126,12 +1184,14 @@ test('the summary and the final table carry no Controller row; the Next line sho
   }
 });
 
-test('a parent with no programme state yet is Disabled and is a step left, so the top line is never on and ready', () => {
+test('a parent with no programme state yet is NOT SET UP and is a step left, so the top line is never on and ready', () => {
   const text = summary.renderSummary({ ...COMPLETE, controller: null });
-  assert.equal(rowOf(text, 'Parent issue'), `| Parent issue | Tracks every task as a sub-issue, drawn by the sweep | Disabled | #${COMPLETE.parents[0]}: no programme state yet |`);
+  assert.equal(rowOf(text, 'Parent issue'), `| Parent issue | Tracks every task as a sub-issue | NOT SET UP - #${COMPLETE.parents[0]}: no programme state yet | A. MANDATORY | - |`);
   assert.doesNotMatch(text.split('\n')[0], /on and ready/);
   assert.match(text, /has no programme state yet, so the sweep cannot draw it\. Say toolkit governance to finish setup, which writes it\./);
-  assert.equal(rowOf(summary.renderSummary({ ...COMPLETE, controller: { holder: null } }), 'Parent issue'), `| Parent issue | Tracks every task as a sub-issue, drawn by the sweep | Enabled | #${COMPLETE.parents[0]} |`);
+  assert.equal(rowOf(summary.renderSummary({ ...COMPLETE, controller: { holder: null } }), 'Parent issue'), undefined, 'a parent in place needs no row');
+  assert.equal(rowOf(summary.renderSummary({ ...COMPLETE, parents: [] }), 'Parent issue'), '| Parent issue | Tracks every task as a sub-issue | NOT SET UP | A. MANDATORY | - |');
+  assert.equal(rowOf(summary.renderSummary({ ...COMPLETE, requiredChecks: [] }), 'Required checks'), '| Required checks | Every pull request passes these first | NOT SET UP - none listed | A. MANDATORY | - |');
 });
 
 test('the top line is never on and ready beside a Disabled row that waits for the owner, and one line says what waits', () => {
@@ -1139,21 +1199,47 @@ test('the top line is never on and ready beside a Disabled row that waits for th
   assert.equal(text.split('\n')[0], '**Governance: on, not ready: 2 steps left.**');
   assert.ok(text.split('\n').includes('Waiting for you: Branch protection and rulesets.'), text);
   assert.doesNotMatch(text, /on and ready/);
-  assert.equal(rowOf(text, 'Branch protection and rulesets'), '| Branch protection and rulesets | Pull requests only, required checks and no force pushes on the default branch | Disabled | On: 1 item; Waiting for you: 2 items, listed below |');
+  assert.equal(rowOf(text, 'Branch protection and rulesets'), '| Branch protection and rulesets | Set up with governance, as the visibility allows | OUT OF DATE - On: 1 item; Waiting for you: 2 items, listed below | A. MANDATORY | - |');
   assert.equal(summary.renderSummary(COMPLETE).split('\n')[0], '**Governance: on and ready.**', 'with everything in place it is still ready');
 });
 
-test('the controller tasks are one row, and name the first task a held setting waits on', () => {
+test('filed controller tasks have no row; the protection row names the first task it waits on, and an unfiled one is one row', () => {
   const text = summary.renderSummary(FIXTURES['protection waiting for a controller task that is filed']);
-  assert.equal(rowOf(text, 'Controller tasks'), "| Controller tasks | Fixes Toolkit found in this repository's CI, for your controller | Enabled | 1 task under #1, #41 first |");
-  assert.equal(rowOf(text, 'Branch protection and rulesets'), '| Branch protection and rulesets | Pull requests only, required checks and no force pushes on the default branch | Disabled | Waits for task #41 (first in the queue) |');
-  assert.equal(tableOf(text).filter(line => line.includes('Controller tasks')).length, 1, 'one row for all controller tasks');
+  assert.equal(rowOf(text, 'Controller tasks'), undefined);
+  assert.equal(rowOf(text, 'Branch protection and rulesets'), '| Branch protection and rulesets | Set up with governance, as the visibility allows | OUT OF DATE - waits for task #41 (first in the queue) | A. MANDATORY | - |');
+  assert.match(text, /^- Your controller fixes this in a pull request: no workflow job is named "ghost-check"\. Filed as #41 under #1\.$/m, 'the filed task is named under the table');
+  const unfiled = summary.renderSummary({ ...COMPLETE, settings: summary.withTasks(settingsOf(WAITS_ON_TASK), [{ note: NO_JOB, task: { state: 'not-filed', reason: 'GitHub refused' } }]) });
+  assert.deepEqual(tableOf(unfiled).filter(line => line.includes('Controller tasks')), ["| Controller tasks | Fixes for this repository's CI, for your controller | OUT OF DATE - 1 task under #1; 1 not filed yet | A. MANDATORY | - |"]);
 });
 
 test('a settings yes names the two settings rows in one line, and a summary prints one table', () => {
   const facts = { ...COMPLETE, settings: settingsOf(WAITS_ON_TASK) };
-  assert.equal(summary.settingsStatusLine(facts), 'Status now: Branch protection and rulesets Disabled; Security settings Enabled.');
-  assert.equal(summary.renderSummary(COMPLETE).split('\n').filter(line => line.startsWith('| Part |')).length, 1, 'one table per summary');
+  assert.equal(summary.settingsStatusLine(facts), 'Status now: Branch protection and rulesets OUT OF DATE; Security settings ON.');
+  assert.equal(summary.renderSummary(COMPLETE).split('\n').filter(line => line.startsWith('| What |')).length, 1, 'one table per summary');
+  // The one renderer puts the owner's choices before the MANDATORY rows, whatever order it is given.
+  assert.deepEqual(summary.tableLines([['B', 'b', 'ON', 'A. MANDATORY', '-'], ['A', 'a', 'OFF', 'A. CURRENT', 'B. ON'], ['C', 'c', 'ON', 'A. MANDATORY', '-']]).slice(2),
+    ['| A | a | OFF | A. CURRENT | B. ON |', '| B | b | ON | A. MANDATORY | - |', '| C | c | ON | A. MANDATORY | - |']);
+});
+
+test('setup ends with the TOOLKIT_REF line, and the setup pull request shows the same table for what it sets', () => {
+  const final = summary.renderFinalTable(COMPLETE);
+  assert.equal(final.at(-1), 'The cloud workflows run Toolkit main; to hold this repository on one Toolkit commit, set its TOOLKIT_REF repository variable to that commit.');
+  assert.doesNotMatch(summary.renderSummary(COMPLETE), /TOOLKIT_REF/, 'said once, at the end of setup');
+  // The setup pull request: the rows its programme file sets, rendered by the same table, equal to the summary's rows.
+  const binding = { governance: 'enabled', ...governance.autoMergeChanges(true), store: { repository: COMPLETE.store.repository } };
+  const pr = summary.proposalTable(binding);
+  assert.deepEqual(pr, [TABLE_HEADER, '|---|---|---|---|---|',
+    '| Governance | Turns governance on | ON | A. CURRENT | B. OFF |',
+    '| Auto-merge | PRs, merge trains, dependabot | ON | A. CURRENT | B. OFF |',
+    '| Transport Store | To store evidence and data | ON - toolkit-test-fixture/TRANSPORT-card | A. MANDATORY | B. Change Location |']);
+  for (const line of pr.slice(2)) assert.ok(tableOf(summary.renderSummary(COMPLETE)).includes(line), `the same row in the summary: ${line}`);
+  for (const line of pr.slice(2)) assert.ok(final.includes(line), `the same row at setup's end: ${line}`);
+  assert.deepEqual(summary.proposalTable({ governance: 'enabled', task_prs: { auto_merge: 'off' } }).slice(2), ['| Governance | Turns governance on | ON | A. CURRENT | B. OFF |', '| Auto-merge | PRs, merge trains, dependabot | OFF | A. CURRENT | B. ON |']);
+  assert.deepEqual(summary.proposalTable({ governance: 'disabled' }).slice(2), ['| Governance | Turns governance on | OFF | A. CURRENT | B. ON |']);
+  assert.equal(tableOf(summary.renderSummary({ ...COMPLETE, task: { auto_merge: 'after-gates', merge_train: 'off' } }))[1], '| Auto-merge | PRs, merge trains, dependabot | ON - merge trains off | A. CURRENT | B. OFF |');
+  // The row never says more than the file: a part the one answer does not reach yet is named.
+  assert.equal(summary.proposalTable({ governance: 'enabled', task_prs: { auto_merge: 'after-gates' } })[3], '| Auto-merge | PRs, merge trains, dependabot | ON - Dependabot off | A. CURRENT | B. OFF |');
+  assert.equal(tableOf(summary.renderSummary({ ...COMPLETE, task: { auto_merge: 'after-gates', merge_train: 'off', dependency: 'off' } }))[1], '| Auto-merge | PRs, merge trains, dependabot | ON - merge trains off, Dependabot off | A. CURRENT | B. OFF |');
 });
 
 // The DONE WHEN backfill under a controller (#1592 DELTA-2 row C6). The failure this prevents: a setup
@@ -1164,14 +1250,14 @@ test('the DONE WHEN backfill is offered only while no real controller holds the 
   const pages = { pages: [7], missing: [8] };
   // facts.controller is the parent document's { holder } (programme.cjs ownerParentHolder), or null with none.
   const held = summary.renderSummary({ ...COMPLETE, doneWhen: pages, controller: { holder: 'claude-code-desktop-controller-4' } });
-  assert.equal(rowOf(held, 'Task DONE WHEN rows'), "| Task DONE WHEN rows | Checkbox rows under each open task's DONE WHEN, so the programme graph shows its Progress count | Disabled | 1 page has plain rows (#7), for your controller to convert; 1 without rows for the controller to write (#8) |");
+  assert.equal(rowOf(held, 'Task DONE WHEN rows'), '| Task DONE WHEN rows | Progress rows on each open task | OUT OF DATE - 1 page has plain rows (#7), for your controller to convert; 1 without rows for the controller to write (#8) | A. MANDATORY | - |');
   assert.doesNotMatch(held, /convert done-when rows/, 'no backfill offer under a real controller');
   assert.doesNotMatch(held, /Waiting for you: [^\n]*Task DONE WHEN rows/, 'the rows are the controller\'s, not a step for the owner');
   assert.equal(summary.rowConversionOffered({ ...COMPLETE, doneWhen: pages, controller: { holder: 'claude-code-desktop-controller-4' } }), false);
   // No parent state yet, no holder, the setup-only holder, or a holder not read here: offered as before.
   for (const controller of [null, { holder: null }, { holder: 'toolkit-setup' }, undefined]) {
     const text = summary.renderSummary({ ...COMPLETE, doneWhen: pages, controller });
-    assert.match(rowOf(text, 'Task DONE WHEN rows'), /1 page has plain rows \(#7\); say convert done-when rows; 1 without rows for the controller to write \(#8\) \|$/, String(controller));
+    assert.match(rowOf(text, 'Task DONE WHEN rows'), /1 page has plain rows \(#7\); say convert done-when rows; 1 without rows for the controller to write \(#8\) \| A\. MANDATORY \| - \|$/, String(controller));
     assert.equal(summary.rowConversionOffered({ ...COMPLETE, doneWhen: pages, controller }), true, String(controller));
   }
   assert.equal(summary.rowConversionOffered({ ...COMPLETE, doneWhen: { pages: [], missing: [8] }, controller: null }), false, 'nothing to convert, nothing offered');
@@ -1209,3 +1295,59 @@ for (const check of ['Quote Basis click budget', 'Build. Test', 'lint! then test
     assert.deepEqual(require(path.join(scripts, 'toolkit-owner-format.cjs')).ownerFormat.longLines(shown.out.split('\nAgents:')[0]), []);
   });
 }
+
+// INT-TK421-1527: the table has no NOT CHECKED. A row whose live state could not be read shows what
+// Toolkit's own records hold and says it was not read; the run raises it, with why, to its agent; a run
+// offline by design raises nothing, and a row that was read is never on the list.
+test('rows GitHub could not answer for show the records, are listed for the agent, and a deliberate offline run raises none', () => {
+  const facts = { repository: 'acme/app', store: { repository: 'acme/TRANSPORT-app', state: null }, task: {}, permissions: { checked: true, app: 'Claude Code', missing: 0, stale: 0 },
+    app: { variable: 'unverified', secret: 'unverified', reason: 'gh-unavailable' } };
+  const { rows, unread } = summary.summaryRows(facts);
+  assert.deepEqual(unread.map(item => item.key), ['store', 'app', 'protection', 'security', 'workflows', 'guards'], 'permissions was read, so it is not listed');
+  for (const [part, , state] of rows) assert.doesNotMatch(state, /NOT CHECKED|UNREAD/, part);
+  const cell = part => rows.find(row => row[0] === part)[2];
+  assert.equal(cell('Transport Store'), 'ON - acme/TRANSPORT-app; not read just now');
+  assert.equal(cell('GitHub App'), 'ON - per the programme file; not read just now');
+  // This computer's last read of the App, where one is saved, is what the row shows.
+  const saved = { app: { variable: 'missing', secret: 'missing' }, checked_at: '2026-11-20T08:00:00Z' };
+  assert.equal(summary.summaryRows({ ...facts, appSaved: saved }).rows.find(row => row[0] === 'GitHub App')[2], 'NOT SET UP - last read 2026-11-20; not read just now');
+  // One line for the agent, joined to the Agents paragraph; none when every row was read.
+  const line = summary.unreadAgentLine(unread);
+  assert.match(line, /^Also: Toolkit could not read Transport Store, GitHub App, Branch protection and rulesets, Security settings, Cloud workflows and Guards just now \(/);
+  assert.match(line, /not a live read\. Find out why and fix it yourself [^]*ask the owner only for a step that is truly theirs, as a plain ask\. Then run this command again to read them; until they are read, each session start here names them\.$/);
+  assert.doesNotMatch(line, /\n/);
+  assert.equal(summary.unreadAgentLine([]), null);
+  // Offline by design: the same record cells, and nothing raised.
+  const offline = summary.summaryRows({ ...facts, offline: true });
+  assert.deepEqual(offline.unread, []);
+  assert.equal(offline.rows.find(row => row[0] === 'Transport Store')[2], 'ON - acme/TRANSPORT-app; not read just now');
+  // The store's last background check, used because GitHub did not answer now: shown as that record and
+  // raised, with no owner step for a state no read showed now.
+  for (const [state, shown] of [['usable', 'ON - acme/TRANSPORT-app, last read 2026-11-20; not read just now'], ['missing', /^NOT SET UP - acme\/TRANSPORT-app .*, last read 2026-11-20; not read just now$/]]) {
+    const savedStore = summary.summaryRows({ ...facts, store: { repository: 'acme/TRANSPORT-app', state, saved: true, checked_at: '2026-11-20T08:00:00Z' } });
+    const storeCell = savedStore.rows.find(row => row[0] === 'Transport Store')[2];
+    if (typeof shown === 'string') assert.equal(storeCell, shown); else assert.match(storeCell, shown);
+    assert.ok(savedStore.unread.some(item => item.key === 'store'), state);
+    assert.deepEqual(savedStore.steps.filter(step => step.part === 'Transport Store'), [], state);
+  }
+  // Settings not read, the turn-on record all on: each row says it is that record, and both are raised.
+  const finish = { on: ['the no-force-push ruleset', 'default-branch protection', 'the free dependency and security settings'], unavailable: [], held: [] };
+  const fromRecord = summary.summaryRows({ ...facts, settings: null, unread: 'GitHub could not be read just now', finish });
+  const recordCell = part => fromRecord.rows.find(row => row[0] === part)?.[2];
+  assert.match(recordCell('Branch protection and rulesets'), /^ON - .*per the turn-on record; not read just now$/);
+  assert.match(recordCell('Security settings'), /^ON - .*per the turn-on record; not read just now$/);
+  assert.ok(['protection', 'security'].every(key => fromRecord.unread.some(item => item.key === key && item.why === 'GitHub could not be read just now')), JSON.stringify(fromRecord.unread));
+});
+
+// A run offline by design (a test registry or TOOLKIT_GOVERNANCE_OFFLINE=1, no GitHub settings reader)
+// read nothing, so the rows an earlier run could not read stay saved until a real read takes them off.
+test('an offline setup run leaves the saved unread rows in place', async t => {
+  const parts = require(path.join(scripts, 'toolkit-governance-parts.cjs'));
+  const ctx = fixture(t, { quiet: true });
+  ctx.cli = QUIET;
+  const id = governance.governanceState(ctx.repo, ctx.registryOptions).repository_id;
+  parts.recordUnread(ctx.registryOptions, id, [{ key: 'protection', why: 'the GitHub CLI could not run' }], { repository: SLUG });
+  const shown = await run(ctx, ['setup']);
+  assert.equal(shown.code, 0, shown.err);
+  assert.deepEqual(parts.unreadOf(ctx.registryOptions, SLUG)?.unread, [{ key: 'protection', why: 'the GitHub CLI could not run' }]);
+});

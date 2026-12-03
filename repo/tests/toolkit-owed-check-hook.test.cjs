@@ -2113,6 +2113,32 @@ test('S4-5 a landing or agent-UAT item restating a finding unanswered for 24 hou
   }
 });
 
+// INT-TK421-1527: governance rows a table on this computer could not read reach the controller at its
+// turn end, by repository name, until a read takes them off; other sessions are never stopped for them.
+test('O-47 governance rows not read stop a controller turn once, again when the set changes, and end once read', t => {
+  const parts = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governance-parts.cjs'));
+  const fx = fixture(t).controller().writeTranscript().desktop().net([]);
+  const options = { userHome: fx.home, testOnly: true };
+  const save = unread => parts.recordUnread(options, 'repo-id-owed', unread, { repository: fx.repository, now: new Date(NOW - 2 * HOUR) });
+  save([{ key: 'protection', why: 'the GitHub CLI could not run' }, { key: 'workflows', why: 'the merged commit could not be read here' }]);
+  const first = fx.run();
+  assert.equal(first.outcome, 'BLOCK');
+  assert.match(first.output.reason, /Governance rows Toolkit could not read \(1\):\n- Branch protection and rulesets, Cloud workflows on toolkit-test-fixture\/owed: the GitHub CLI could not run; the merged commit could not be read here \(since 2026-11-23T10:00Z\)/);
+  // The installed copy's command, never a path inside one repository.
+  assert.match(first.output.reason, /Find out why and fix it yourself [^]*then run node "[^"]+toolkit-governance\.cjs" setup to read them again; ask the owner only for a step that is truly theirs/);
+  assert.doesNotMatch(first.output.reason, /node repo\/scripts\/toolkit-governance\.cjs setup/);
+  assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null }, 'the same rows again are silent');
+  save([{ key: 'workflows', why: 'the merged commit could not be read here' }]);
+  assert.equal(fx.run().outcome, 'BLOCK', 'a changed set stops the turn again');
+  save([]);
+  assert.equal(fx.run().outcome, 'NOTHING_OWED', 'read rows end the entry');
+  // A session that is not the controller's is never stopped for them.
+  save([{ key: 'store', why: 'GitHub did not answer for it' }]);
+  const other = fixture(t).writeTranscript().desktop().net([]);
+  parts.recordUnread({ userHome: other.home, testOnly: true }, 'repo-id-owed', [{ key: 'store', why: 'GitHub did not answer for it' }], { repository: other.repository });
+  assert.equal(other.run().output, null);
+});
+
 // G2 M1 on PR 1726: a quiet turn (a "Linked sessions now" wake answered with ".", a background-task wake
 // that only read CI) right after a working turn that sent no message hid that working turn: 33 of 88 such
 // pairs in 40 real side transcripts. Every turn since the controller last acted on the session counts.

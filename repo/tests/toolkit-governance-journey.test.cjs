@@ -126,9 +126,9 @@ test('each card shows "Step N of 7", one short line, its question in the owner\'
   // Step 3 as the owner asked for it: the On and Off lines are the reasons, and the rule that holds
   // either way is one short line under the question.
   assert.deepEqual(journey.cardLines(STEP['auto-merge'], facts), [
-    '**Step 3 of 7: Task auto-merge with merge train**',
-    '1. **Question: Turn on task auto-merge with merge trains?**\n'
-      + '   - **A. Yes (recommended):** a reviewed task pull request with green checks lands on its own in a merge train, and you get a notice after.\n'
+    '**Step 3 of 7: Auto-merge**',
+    '1. **Question: Turn on auto-merge for task pull requests, merge trains and Dependabot?**\n'
+      + '   - **A. Yes (recommended):** a reviewed task pull request with green checks lands on its own in a merge train, a patch or minor Dependabot update merges once its checks pass, and you get a notice after.\n'
       + '   - **B. No:** each one waits for your approval.',
     '',
     'Setup, hooks and CI changes always wait for you.',
@@ -139,7 +139,7 @@ test('each card shows "Step N of 7", one short line, its question in the owner\'
   assert.ok(journey.ownerTextProblems('It holds: .github/a.yml, .github/b.yml, .github/c.yml.').length);
   assert.ok(journey.ownerTextProblems('Show the owner its external effects and current checks.').length);
   assert.ok(journey.ownerTextProblems('Run gh variable delete X.').length);
-  assert.ok(journey.ownerTextProblems('| Part | x |\n| Part | y |').length);
+  assert.ok(journey.ownerTextProblems('| What | Description | x |\n| What | Description | y |').length);
   assert.deepEqual(journey.ownerTextProblems('Step text\nAgents: show the owner the lines above.'), [], 'the Agents line is not owner text');
 });
 
@@ -181,6 +181,7 @@ test('in the owner\'s terminal: one step at a time, the store made at step 2, th
   assert.deepEqual(github.calls, [['create', STORE], ['put', STORE, 'archives/README.md'], ['issue', SLUG, 'Programme: fresh']]);
   assert.equal(result.published.length, 1, 'one setup pull request');
   assert.deepEqual(result.published[0].binding.task_prs, { auto_merge: 'after-gates', merge_train: 'on' });
+  assert.deepEqual(result.published[0].binding.dependency_updates, { auto_merge: 'patch-minor', github_actions: 'owner' }, 'step 3 yes covers Dependabot too');
   assert.equal(result.published[0].binding.store.repository, STORE);
 });
 
@@ -391,6 +392,7 @@ test('setup that resumes at step 4 asks for the owner\'s yes before it makes any
   assert.equal(yes.code, 0, yes.err + yes.out);
   assert.deepEqual(retry.calls, [['issue', SLUG, 'Programme: fresh']], 'the store from step 2 is reused');
   assert.deepEqual(yes.published[0].binding.task_prs, { auto_merge: 'off', merge_train: 'off' });
+  assert.deepEqual(yes.published[0].binding.dependency_updates, { auto_merge: 'off', github_actions: 'owner' }, 'step 3 no writes Dependabot off too');
 });
 
 test('a session-start yes leaves step 1 out (J6)', async t => {
@@ -592,9 +594,12 @@ test('step 7 shows the one App command, says not done yet until the App reads ba
   assert.deepEqual([seeds.length, starts.length], [1, 1], 'written once and started once');
   assert.match(drawn.out, /^Done: the App is set up and the first sweep drew parent issue #3\.$/m);
   assert.match(drawn.out, /^\*\*Governance is set up for example-owner\/example-repo\.\*\*$/m);
-  assert.equal((drawn.out.match(/^\| Part \| What it does \| Status \| Where \|$/gm) || []).length, 1, 'one table');
+  assert.equal((drawn.out.match(/^\| What \| Description \| Status \| Recommended \| Other options \|$/gm) || []).length, 1, 'one table');
   assert.doesNotMatch(drawn.out, /^\| Controller \|/m, 'the controller is not a part of the setup');
-  assert.match(drawn.out, /^\| Governance App \|[^\n]*\|\n\nNext: type controller takeover in a new chat\.$/m, 'setup names no controller: the next step is under the table');
+  assert.match(drawn.out, /^\| [^\n]*\| A\. MANDATORY \|[^\n]*\|\n\nNext: type controller takeover in a new chat\.$/m, 'setup names no controller: the next step is under the table');
+  // Setup's last words before the Agents line: the one TOOLKIT_REF line, never asked as a question.
+  const owner = drawn.out.slice(0, drawn.out.indexOf('\nAgents:')).trim().split('\n');
+  assert.equal(owner.at(-1), 'The cloud workflows run Toolkit main; to hold this repository on one Toolkit commit, set its TOOLKIT_REF repository variable to that commit.');
   assert.deepEqual(journey.ownerTextProblems(drawn.out), []);
   assert.deepEqual(kept(ctx), {}, 'drawn: the setup answers are forgotten');
   const after = await setupRun(ctx, { ...readers, appReader: appAnswer(true) });
@@ -697,10 +702,10 @@ test('a repository governed before setup wrote the parent state gets it from set
   body = DRAWN;
   const drawn = await setupRun(ctx, readers);
   assert.match(drawn.out, /^Done: the App is set up and the first sweep drew parent issue #3\.$/m);
-  assert.equal((drawn.out.match(/^\| Part \| What it does \| Status \| Where \|$/gm) || []).length, 1);
+  assert.equal((drawn.out.match(/^\| What \| Description \| Status \| Recommended \| Other options \|$/gm) || []).length, 1);
   const after = await setupRun(ctx, readers);
   assert.doesNotMatch(after.out, /Step \d of 7/);
-  assert.match(after.out, /^\| Parent issue \| Tracks every task as a sub-issue, drawn by the sweep \| Enabled \| #3 \|$/m);
+  assert.doesNotMatch(after.out, /^\| Parent issue \|/m, 'a parent with programme state needs no row');
   assert.deepEqual([seeds.length, starts.length], [1, 1]);
   // The same repository with its finish still pending runs step 5 first.
   const pending = merged(t);
@@ -752,18 +757,18 @@ test('in chat, steps 5 to 7 take no answer: a card-shaped reply sent with the ow
   }
 });
 
-test('step 5 and the final table read the same facts: "off" in step 5 exactly where the table says Disabled for GitHub Free', () => {
+test('step 5 and the final table read the same facts: "off" in step 5 exactly where the table says NOT AVAILABLE for GitHub Free', () => {
   const summary = require(path.join(scripts, 'toolkit-governance-summary.cjs'));
   const SECURITY = 'the free dependency and security settings';
   const cases = [
     ['GitHub Free, private', { result: 'done', on: [SECURITY], unavailable: ['default-branch protection', 'the "toolkit-no-force-push" ruleset'], held: [] },
-      /^Done: security settings on and read back\. Branch protection and rulesets are off: GitHub Free cannot enforce them on a private repository, so Toolkit's local guards stand in\.$/, 'Disabled'],
-    ['all on', { result: 'done', on: [SECURITY, 'default-branch protection', 'the "toolkit-no-force-push" ruleset'], unavailable: [], held: [] }, /^Done: on and read back\.$/, 'Enabled'],
+      /^Done: security settings on and read back\. Branch protection and rulesets are off: GitHub Free cannot enforce them on a private repository, so Toolkit's local guards stand in\.$/, 'NOT AVAILABLE'],
+    ['all on', { result: 'done', on: [SECURITY, 'default-branch protection', 'the "toolkit-no-force-push" ruleset'], unavailable: [], held: [] }, /^Done: on and read back\.$/, 'ON'],
     ['rulesets only off', { result: 'done', on: [SECURITY, 'default-branch protection'], unavailable: ['the "toolkit-no-force-push" ruleset'], held: [] },
-      /^Done: on and read back, except the "toolkit-no-force-push" ruleset \(GitHub Free cannot enforce it on a private repository\)\.$/, 'Disabled'],
+      /^Done: on and read back, except the "toolkit-no-force-push" ruleset \(GitHub Free cannot enforce it on a private repository\)\.$/, 'OUT OF DATE'],
     // G2 round 1 M2: protection held for the controller's CI fix (no owner step), as the finish returns it.
     ['held for the controller\'s CI fix', { result: 'done', on: [SECURITY, 'the no-force-push ruleset'], unavailable: [], held: [{ name: 'default-branch protection', step: 'it waits until your controller\'s workflow fix above has landed. Then say refresh governance, and Toolkit offers its ruleset.' }] },
-      /^Done: on and read back, except default-branch protection \(waits, as the table shows\)\.$/, 'Disabled'],
+      /^Done: on and read back, except default-branch protection \(waits, as the table shows\)\.$/, 'OUT OF DATE'],
   ];
   for (const [name, outcome, line, status] of cases) {
     const step = journey.protectionLines(outcome);
@@ -771,10 +776,10 @@ test('step 5 and the final table read the same facts: "off" in step 5 exactly wh
     assert.match(step.lines[2], line, name);
     const recorded = { on: outcome.on, unavailable: outcome.unavailable, held: outcome.held.map(item => item.name) };
     const row = summary.summaryRows({ repository: 'example-owner/example-repo', finish: recorded, parents: [3], task: {} }).rows.find(([part]) => part === 'Branch protection and rulesets');
-    assert.equal(row[2], status, name);
+    assert.equal(row[2].split(' - ')[0], status, name);
     assert.equal(/are off: GitHub Free/.test(step.lines[2]), summary.finishRows(recorded).free, name);
     assert.deepEqual(journey.protectionFacts(outcome), journey.protectionFacts(recorded), `${name}: one split from either shape`);
-    if (status !== 'Enabled') assert.doesNotMatch(step.lines[2], /^Done: on and read back\.$/, `${name}: never on beside a row that is not Enabled`);
+    if (status !== 'ON') assert.doesNotMatch(step.lines[2], /^Done: on and read back\.$/, `${name}: never on beside a row that is not ON`);
   }
 });
 
@@ -813,7 +818,7 @@ test('setup --wait waits on a running sweep by itself, prints nothing meanwhile,
   assert.ok(clock.sleeps.every(ms => ms === 60000));
   assert.doesNotMatch(waited.out, /^Running:/m, 'nothing from the passes that were still running');
   assert.match(waited.out, /^Done: the App is set up and the first sweep drew parent issue #3\.$/m);
-  assert.equal((waited.out.match(/^\| Part \| What it does \| Status \| Where \|$/gm) || []).length, 1, 'one table');
+  assert.equal((waited.out.match(/^\| What \| Description \| Status \| Recommended \| Other options \|$/gm) || []).length, 1, 'one table');
   assert.deepEqual(journey.ownerTextProblems(waited.out), []);
 });
 
