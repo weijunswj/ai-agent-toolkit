@@ -258,11 +258,13 @@ test('E2: findings are added, kept without writes, acknowledged, resolved, retur
   // Complete run of its own source: resolved.
   fx.run(['refresh']);
   assert.equal(fx.parentDoc().attention.find(entry => entry.id === found.id).state, 'resolved');
-  // Back again: new, same id.
+  // Back again before the promised step was due: acknowledged again, same id and due time (#1296 S2).
+  const due = fx.parentDoc().attention.find(entry => entry.id === found.id).due;
+  assert.ok(due, 'the resolve keeps the due time');
   fx.github.issues.get(470).labels = [];
   fx.run(['refresh']);
   const back = fx.parentDoc().attention.filter(entry => entry.issue === 470);
-  assert.deepEqual(back.map(entry => [entry.id, entry.state]), [[found.id, 'new']]);
+  assert.deepEqual(back.map(entry => [entry.id, entry.state, entry.due]), [[found.id, 'acknowledged', due]]);
   // dispose: the reason stays private.
   const other = fx.parentDoc().attention.find(entry => entry.issue === 471);
   assert.equal(fx.ctrl(['dispose', '--finding', other.id, '--reason', 'tracked in the other board']).result.state, 'disposed');

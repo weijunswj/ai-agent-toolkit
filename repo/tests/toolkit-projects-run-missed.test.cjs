@@ -40,8 +40,8 @@ test('the checking run sees its own missed fires: its own time covers only the f
   // The hourly nudge checks itself. Its last stamp is 07:10 Singapore (23:12Z on the 17th); the 08:10
   // Singapore run (00:10Z) never happened, and this run answers the 09:10 Singapore fire (01:10Z).
   const self = extra => task({ created_at: '2026-11-17T23:00:00Z', last_fired_at: '2026-11-18T01:10:04Z', stamps: ['20261117T231200Z'], ...extra });
-  assert.deepEqual(missed('2026-11-18T01:12:00Z', [self({ own_run: '2026-11-18T01:12:00Z' })]), ['Hourly nudge 2026-11-18T00:10Z (fired, no stamp)']);
-  assert.deepEqual(missed('2026-11-18T01:35:00Z', [self({ own_run: '2026-11-18T01:35:00Z' })]), ['Hourly nudge 2026-11-18T00:10Z (fired, no stamp)'],
+  assert.deepEqual(missed('2026-11-18T01:12:00Z', [self({ own_run: '2026-11-18T01:12:00Z' })]), ['Hourly nudge 2026-11-18T00:10Z (no stamp)']);
+  assert.deepEqual(missed('2026-11-18T01:35:00Z', [self({ own_run: '2026-11-18T01:35:00Z' })]), ['Hourly nudge 2026-11-18T00:10Z (no stamp)'],
     'a run that starts 25 minutes late still covers the fire it answers, and only that one');
   const three = self({ created_at: '2026-11-17T15:00:00Z', stamps: ['20261117T151200Z'], own_run: '2026-11-18T02:12:00Z' });
   assert.deepEqual(missed('2026-11-18T02:12:00Z', [three]).map(line => line.slice(13, 30)), ['2026-11-17T23:10Z', '2026-11-18T00:10Z', '2026-11-18T01:10Z'],
@@ -144,7 +144,7 @@ test('receipt ledger: long lists keep five lines per task and state, then a coun
   // Hourly runs on a two-hourly cron: the 02:10 to 08:10 runs answer no fire of their own, and 09:10 had no run.
   const out = lines('2026-11-20T11:36:00Z', [ledger(receipts, { created_at: '2026-11-20T01:00:00Z' })]);
   assert.equal(out.length, 7, out.join('\n'));
-  assert.equal(out[0], 'RUN MISSED: Hourly nudge 2026-11-20T09:10Z (fired, no stamp)');
+  assert.equal(out[0], 'RUN MISSED: Hourly nudge 2026-11-20T09:10Z (no stamp)');
   assert.equal(out[1], 'RECEIPT BROKEN: Hourly nudge 20261120T011000Z (empty .done)');
   assert.equal(out[6], 'RECEIPT BROKEN: Hourly nudge and 3 more');
 });
@@ -205,7 +205,7 @@ test('receipt ledger: each first-fire lookup stops at the next fire, and 60 unfi
 test('a fire between two stamps with no stamp of its own is missed', () => {
   // Created 08:00 Singapore; stamps answer the 08:10 and 11:10 Singapore fires; 09:10 and 10:10 left none.
   const gap = task({ created_at: '2026-11-18T00:00:00Z', last_fired_at: '2026-11-18T03:10:04Z', stamps: ['20261118T001300Z', '20261118T031300Z'] });
-  assert.deepEqual(missed('2026-11-18T03:31:00Z', [gap]), ['Hourly nudge 2026-11-18T01:10Z (fired, no stamp)', 'Hourly nudge 2026-11-18T02:10Z (fired, no stamp)']);
+  assert.deepEqual(missed('2026-11-18T03:31:00Z', [gap]), ['Hourly nudge 2026-11-18T01:10Z (no stamp)', 'Hourly nudge 2026-11-18T02:10Z (no stamp)']);
   // Every fire answered: nothing missed. A stamp answers only the newest still-unanswered fire at or before it.
   assert.deepEqual(missed('2026-11-18T03:31:00Z', [task({ ...gap, stamps: ['20261118T001300Z', '20261118T011200Z', '20261118T021500Z', '20261118T031300Z'] })]), []);
   assert.deepEqual(missed('2026-11-18T03:31:00Z', [task({ ...gap, stamps: ['20261118T001300Z', '20261118T005900Z', '20261118T031300Z'] })]).length, 2, 'two stamps for one fire cover only that fire');
@@ -220,14 +220,14 @@ test('a missed fire is listed until a check that listed it is finished, and a la
   const nudge = extra => task({ created_at: '2026-11-18T00:00:00Z', last_fired_at: '2026-11-18T03:10:04Z', ...extra });
   const done = run => ({ relayed: `relayed ${run}`, done: `done ${run}` });
   const first = nudge({ last_fired_at: '2026-11-18T02:10:04Z', stamps: ['20261118T001200Z'], receipts: { '20261118T001200Z': done('20261118T001200Z') }, own_run: '2026-11-18T02:35:00Z' });
-  assert.deepEqual(missed('2026-11-18T02:35:00Z', [first]), ['Hourly nudge 2026-11-18T01:10Z (fired, no stamp)'], 'the first check lists it');
+  assert.deepEqual(missed('2026-11-18T02:35:00Z', [first]), ['Hourly nudge 2026-11-18T01:10Z (no stamp)'], 'the first check lists it');
   // The next check: the 02:35 check's run is finished (.done), so the fire it listed is not listed again.
   const next = nudge({ stamps: ['20261118T001200Z', '20261118T023500Z'], receipts: { '20261118T001200Z': done('20261118T001200Z'), '20261118T023500Z': done('20261118T023500Z') }, own_run: '2026-11-18T03:35:00Z' });
   assert.deepEqual(missed('2026-11-18T03:35:00Z', [next]), []);
   assert.equal(report(check({ now: '2026-11-18T03:35:00Z', tasks: [next] })).split('\n')[0], 'RUN CHECK: tasks 1, checked 1, missed 0 (and 1 missed earlier, already reported), pending 0, broken 0, orphan 0');
   // Until that check's run is finished, it stays listed.
   const unfinished = nudge({ ...next, receipts: { '20261118T001200Z': done('20261118T001200Z'), '20261118T023500Z': { relayed: 'relayed 20261118T023500Z' } } });
-  assert.deepEqual(missed('2026-11-18T03:35:00Z', [unfinished]), ['Hourly nudge 2026-11-18T01:10Z (fired, no stamp)']);
+  assert.deepEqual(missed('2026-11-18T03:35:00Z', [unfinished]), ['Hourly nudge 2026-11-18T01:10Z (no stamp)']);
   // A fire that fell due after the finished check is still listed.
   const later = nudge({ stamps: ['20261118T001200Z', '20261118T023500Z'], receipts: next.receipts, own_run: '2026-11-18T04:35:00Z' });
   assert.deepEqual(missed('2026-11-18T04:35:00Z', [later]), ['Hourly nudge 2026-11-18T03:10Z (fired, no stamp)']);
@@ -248,15 +248,15 @@ test('the checking run counts once when its own stamp is listed beside own_run',
   // 08:10 Singapore (00:10Z) ran, 09:10 (01:10Z) left no stamp; the 10:10 ping stamped at 02:12Z and
   // the coordinator runs the check at 02:35Z, giving that time as own_run.
   assert.deepEqual(missed('2026-11-18T02:35:00Z', [nudge({ stamps: ['20261118T001200Z', '20261118T021200Z'], own_run: '2026-11-18T02:35:00Z' })]),
-    ['Hourly nudge 2026-11-18T01:10Z (fired, no stamp)']);
+    ['Hourly nudge 2026-11-18T01:10Z (no stamp)']);
   // own_run as the run's own stamp name, or a moment before the second its stamp took, is the same run.
   assert.deepEqual(missed('2026-11-18T02:35:00Z', [nudge({ stamps: ['20261118T001200Z', '20261118T021200Z'], own_run: '20261118T021200Z' })]),
-    ['Hourly nudge 2026-11-18T01:10Z (fired, no stamp)']);
+    ['Hourly nudge 2026-11-18T01:10Z (no stamp)']);
   assert.deepEqual(missed('2026-11-18T02:35:00Z', [nudge({ stamps: ['20261118T001200Z', '20261118T021201Z'], own_run: '2026-11-18T02:12:00.900Z' })]),
-    ['Hourly nudge 2026-11-18T01:10Z (fired, no stamp)']);
+    ['Hourly nudge 2026-11-18T01:10Z (no stamp)']);
   // Two misses in a row (01:10Z and 02:10Z) are both listed, so "two in a row" can be seen.
   assert.deepEqual(missed('2026-11-18T03:35:00Z', [nudge({ stamps: ['20261118T001200Z', '20261118T031200Z'], own_run: '2026-11-18T03:35:00Z' })]),
-    ['Hourly nudge 2026-11-18T01:10Z (fired, no stamp)', 'Hourly nudge 2026-11-18T02:10Z (fired, no stamp)']);
+    ['Hourly nudge 2026-11-18T01:10Z (no stamp)', 'Hourly nudge 2026-11-18T02:10Z (no stamp)']);
   // Left out, as before, the own time still answers this run's fire.
   assert.deepEqual(missed('2026-11-18T03:35:00Z', [nudge({ stamps: ['20261118T001200Z'], own_run: '2026-11-18T03:35:00Z' })]).length, 2);
 });
@@ -278,5 +278,33 @@ test('a fire counts as already reported only for a task the finished check cover
   assert.equal(result.earlier, 1, 'the covered task\'s fire was in the finished report');
   // A finished run of its own after that check does not show the check covered it.
   const after = other('After', { '20261118T031300Z': done('20261118T031300Z') });
-  assert.deepEqual(missed('2026-11-18T03:35:00Z', [nudge, after]), ['After 2026-11-18T01:10Z (fired, no stamp)']);
+  assert.deepEqual(missed('2026-11-18T03:35:00Z', [nudge, after]), ['After 2026-11-18T01:10Z (no stamp)']);
+});
+
+// The trigger keeps only its newest fire time, so it proves only that fire ran (#1307 L1). Before, every
+// missed fire at or before it read "fired, no stamp", though the older ones may never have fired.
+test('the label reads each missed fire on its own: only the fire the trigger last fired is "fired, no stamp"', () => {
+  // 09:10 and 10:10 Singapore (01:10Z, 02:10Z) left no stamp.
+  const gap = extra => task({ created_at: '2026-11-18T00:00:00Z', stamps: ['20261118T001300Z'], ...extra });
+  assert.deepEqual(missed('2026-11-18T02:31:00Z', [gap({ last_fired_at: '2026-11-18T02:10:04Z' })]),
+    ['Hourly nudge 2026-11-18T01:10Z (no stamp)', 'Hourly nudge 2026-11-18T02:10Z (fired, no stamp)'], 'the older fire may or may not have fired');
+  assert.deepEqual(missed('2026-11-18T02:31:00Z', [gap({ last_fired_at: '2026-11-18T01:10:04Z' })]),
+    ['Hourly nudge 2026-11-18T01:10Z (fired, no stamp)', 'Hourly nudge 2026-11-18T02:10Z (not fired)'], 'a fire after the last one never fired');
+  assert.deepEqual(missed('2026-11-18T02:31:00Z', [gap({ last_fired_at: null })]),
+    ['Hourly nudge 2026-11-18T01:10Z (not fired)', 'Hourly nudge 2026-11-18T02:10Z (not fired)']);
+});
+
+// The checker walked UTC minutes, so in a zone with daylight saving an hour the clocks go back over
+// fired twice (#1307 L4). Europe/London went back at 02:00 BST on 25 Oct 2026 and forward at 01:00 GMT
+// on 29 Mar 2026.
+test('daylight saving: an hour the clocks go back over fires once, and an hour they skip is not expected', () => {
+  const autumn = fireTimes('CRON_TZ=Europe/London 30 1 * * *', Date.parse('2026-10-24T22:00:00Z'), Date.parse('2026-10-25T04:00:00Z')).map(ms => new Date(ms).toISOString());
+  assert.deepEqual(autumn, ['2026-10-25T00:30:00.000Z'], 'the first 01:30 (BST) only, not the second (GMT)');
+  const spring = fireTimes('CRON_TZ=Europe/London 30 1 * * *', Date.parse('2026-03-28T22:00:00Z'), Date.parse('2026-03-29T04:00:00Z'));
+  assert.deepEqual(spring, [], '01:30 never comes on the day the clocks go forward');
+  // A task that ran the first 01:30 has no missed run in the repeated hour.
+  const nightly = { name: 'Nightly', cron_expression: 'CRON_TZ=Europe/London 30 1 * * *', created_at: '2026-10-24T12:00:00Z', last_fired_at: '2026-10-25T00:30:02Z', stamps: ['20261025T003100Z'] };
+  assert.deepEqual(missed('2026-10-25T03:00:00Z', [nightly]), []);
+  // An hourly cron fires 24 times on the 25-hour day, once per wall-clock hour.
+  assert.equal(fireTimes('CRON_TZ=Europe/London 0 * * * *', Date.parse('2026-10-24T22:59:00Z'), Date.parse('2026-10-25T23:59:00Z')).length, 24);
 });

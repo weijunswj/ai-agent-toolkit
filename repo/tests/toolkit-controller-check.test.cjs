@@ -271,3 +271,26 @@ test('a relative --checkout or file path is resolved against the caller\'s folde
     assert.equal(options.tasks[0].file, path.resolve('d.md'));
   } finally { fs.rmSync(parent, { recursive: true, force: true }); }
 });
+
+// #1307 L3: the owner-wait line `- #1399 UAT at b82dead ...` was counted as finding code `UAT`, and an
+// unanswered finding (listed under the 4-hour callout and again in the full list) counted twice.
+test('owner waits are counted apart from findings, and each finding counts once', () => {
+  const finding = '- aaaaaaaaaaaa new READY_TO_CLOSE #12: Controller: close it';
+  const stdout = ['Attention: 1 new, 0 acknowledged', '', 'Unanswered over 4 h (1): answer each this turn', '- aaaaaaaaaaaa READY_TO_CLOSE #12: new for 5 h', '',
+    'Owner waits (2)', '- #1399 UAT at b82dead · PR #1400 · b82dead', '- #1401 decision', '', 'Open PRs (0)', '', finding].join('\n');
+  const { text } = run([...ALL, '--expand'], { results: { [SCRIPTS.programme]: { status: 0, stdout } } });
+  assert.match(text, /^ATTENTION programme: Attention: 1 new, 0 acknowledged \(READY_TO_CLOSE 1, owner waits 2\)$/m, text);
+  assert.doesNotMatch(text, /\bUAT 1\b|\bdecision 1\b/);
+  assert.ok(text.includes('  - #1399 UAT at b82dead · PR #1400 · b82dead\n'), 'the owner waits are still listed');
+});
+
+// L3b: attention's first line carries where and when its line was stored, so a clear programme read as
+// needing attention.
+test('a clear stored attention line, with where and when it was stored, is ok', () => {
+  const stored = 'Attention: clear (stored on #7, written 5 min ago)';
+  const { code, text } = run(ALL, { results: { [SCRIPTS.programme]: { status: 0, stdout: `${stored}\n` } } });
+  assert.equal(code, 0, text);
+  assert.match(text, /^CONTROLLER CHECK: clear /);
+  const other = run(ALL, { results: { [SCRIPTS.programme]: { status: 0, stdout: 'Attention: clear-ish (stored on #7)\n' } } });
+  assert.equal(other.code, 1, 'only the clear line with its stored note is clear');
+});

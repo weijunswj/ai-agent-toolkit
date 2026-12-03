@@ -32,8 +32,10 @@
 // not listed again. That holds only for a task that check covered, shown by a `.done` receipt on one
 // of the task's own stamps at or before it; any other task (stopped then resumed, added to the
 // SCHEDULED TASKS line later, or held as unknown then) keeps its fires listed. A missed run says
-// "fired, no stamp" when the trigger fired at or after it, else "not fired". A stopped task is
-// skipped. Hours the cron never fires (an hourly task's night) are never missed.
+// "fired, no stamp" when the trigger's last fire is that fire, "not fired" when the trigger has not
+// fired since, and "no stamp" for an older fire the last fire time cannot speak for. A stopped task is
+// skipped. Hours the cron never fires (an hourly task's night, an hour the clocks skip) are never
+// missed, and an hour the clocks go back over fires once.
 // With `receipts`, each stamp is also checked: RUN PENDING when it is over 15 minutes old with no
 // .relayed, or has no .done once the task's next fire after it has passed; RECEIPT BROKEN for a .done
 // without .relayed or an empty receipt; RECEIPT ORPHAN for receipts with no stamp. Each task and
@@ -105,15 +107,21 @@ function parseCron(expression) {
 
 const WEEKDAYS = Object.freeze(['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']);
 
+// The cron zone's wall-clock fields of the minute starting at `ms`.
+const wallClock = (cron, ms) => Object.fromEntries(cron.local.formatToParts(new Date(ms)).map(part => [part.type, part.value]));
+const wallKey = at => `${at.year}-${at.month}-${at.day} ${at.hour}:${at.minute}`;
+
 // True when the cron fires in the minute starting at `ms`. As in cron, a restricted day of month
-// and day of week match when either does.
+// and day of week match when either does. In a zone with daylight saving, a wall-clock minute the
+// clocks go back over fires once (the second pass, an hour later in UTC, does not), and a minute the
+// clocks skip never comes, so nothing is expected then.
 function fires(cron, ms) {
-  const at = Object.fromEntries(cron.local.formatToParts(new Date(ms)).map(part => [part.type, part.value]));
+  const at = wallClock(cron, ms);
   if (!cron.minute.has(Number(at.minute)) || !cron.hour.has(Number(at.hour)) || !cron.month.has(Number(at.month))) return false;
   const day = cron.day.has(Number(at.day));
   const weekday = cron.weekday.has(WEEKDAYS.indexOf(at.weekday));
-  if (cron.anyDay || cron.anyWeekday) return day && weekday;
-  return day || weekday;
+  if (!((cron.anyDay || cron.anyWeekday) ? day && weekday : day || weekday)) return false;
+  return wallKey(wallClock(cron, ms - 60 * MINUTE)) !== wallKey(at);
 }
 
 // The fire times (UTC milliseconds, each on a whole minute) after `from` up to and including `to`, at most
@@ -181,6 +189,16 @@ function receiptStates(task, now) {
 
 const minuteText = ms => `${new Date(ms).toISOString().slice(0, 16)}Z`;
 
+// What the trigger's last fire time says about one missed fire `at`: the trigger records only its
+// newest fire, so it proves only the fire it falls on (at or after `at`, before the next fire):
+// "fired, no stamp". A fire after it never fired: "not fired". An older fire may or may not have fired:
+// "no stamp".
+function firedLabel(task, fires, at) {
+  if (task.lastFired === null || task.lastFired < at) return 'not fired';
+  const next = fires.find(fire => fire > at);
+  return next === undefined || task.lastFired < next ? 'fired, no stamp' : 'no stamp';
+}
+
 function check(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) fail('input');
   const now = time(input.now, 'now');
@@ -210,7 +228,7 @@ function check(input) {
     const covered = task.stamps.some((stamp, index) => stamp <= reported && done(task, index));
     for (const at of fires.filter(fire => fire < now - GRACE_MINUTES * MINUTE && !answered.has(fire))) {
       if (covered && at < reported - GRACE_MINUTES * MINUTE) { earlier += 1; continue; }
-      missed.push({ task: task.name, at: minuteText(at), why: task.lastFired !== null && task.lastFired >= at ? 'fired, no stamp' : 'not fired' });
+      missed.push({ task: task.name, at: minuteText(at), why: firedLabel(task, fires, at) });
     }
   }
   const ledger = tasks.some(entry => entry.receipts !== null);
