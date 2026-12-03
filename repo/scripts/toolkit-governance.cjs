@@ -1002,10 +1002,11 @@ class ToolkitGovernanceCli {
   // The rows this table could not read (INT-TK421-1527): saved for this repository where governance is
   // on, so each session start here and the controller's turn end name them until a read takes them off
   // (toolkit-governance-parts.cjs recordUnread; a table with none clears them), and the run's own words
-  // to its agent for its Agents line, or null when every row was read.
+  // to its agent for its Agents line, or null when every row was read. A run offline by design read
+  // nothing, so it leaves the saved rows as they are.
   #unreadRows(state, facts) {
     const { unread } = summary.summaryRows(facts);
-    if (state.state === 'ENABLED' && state.repository_id) {
+    if (state.state === 'ENABLED' && state.repository_id && !facts.offline) {
       try { require('./toolkit-governance-parts.cjs').recordUnread(this.#registryOptions, state.repository_id, unread, { repository: state.repository }); } catch { /* not saved: this run's line still raises it */ }
     }
     return summary.unreadAgentLine(unread);
@@ -1053,7 +1054,7 @@ class ToolkitGovernanceCli {
     return {
       repository: state.repository,
       defaultBranch: state.merged?.default_branch || null,
-      store: store ? { repository: store, state: storeCheck?.state || null } : null,
+      store: store ? { repository: store, state: storeCheck?.state || null, ...(storeCheck?.saved ? { saved: true, checked_at: storeCheck.checked_at || null } : {}) } : null,
       parents: (merged?.parents || []).map(parent => parent.issue),
       task: { auto_merge: switches.task, merge_train: switches.train, ...(merged ? { dependency: merged.dependency_updates?.auto_merge === 'patch-minor' ? 'patch-minor' : 'off' } : {}) },
       requiredChecks: merged?.required_checks || [],
@@ -1308,7 +1309,11 @@ class ToolkitGovernanceCli {
     if (state.state === 'ENABLED') {
       try { parts.recordRead(this.#registryOptions, state.repository_id, { app, store: live, storeRepository: store }); } catch { /* not saved: the background check catches up */ }
     }
-    return live && live.state !== 'unverified' ? live : parts.savedStore(this.#registryOptions, state.repository_id, store);
+    if (live && live.state !== 'unverified') return live;
+    // The last background check, marked as saved: its row says when it was read and is raised, never
+    // shown as read now.
+    const saved = parts.savedStore(this.#registryOptions, state.repository_id, store);
+    return saved ? { ...saved, saved: true } : null;
   }
 
   // A change the owner asked for after setup, in words (toolkit-governance-summary.cjs parseChange): at
