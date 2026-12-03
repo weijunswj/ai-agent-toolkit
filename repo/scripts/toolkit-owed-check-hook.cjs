@@ -605,9 +605,11 @@ const SECTIONS = Object.freeze({
 function reasonText(items, notes, command, cacheAge = null) {
   // The owner reads none of this (INT-TK421-1365). The reply after a stop is only a Needs-you list or a
   // single "." (INT-TK421-1525): the app refuses an empty reply, so a stop that asked for none got a status
-  // paragraph instead (106 of 116 stop replies on 2-3 Dec 2026). Only this stop's text says so; every other
-  // turn end is as the host does it.
-  const lines = ['Toolkit owed check: this turn leaves work owed. Do each owed item now, or record the reason it waits. Then reply with only a **Needs you:** numbered list of the owner\'s own steps, each item "**Title:** what they do", when a step is theirs (steps below that go to the owner included), or a single "." when none is. No status, summary or list of what you did, and never repeat your last message or ask its question again.'];
+  // paragraph instead (106 of 116 stop replies on 2-3 Dec 2026). Text an owner step needs (the merge summary
+  // the safety floor relies on, an exact line a step gives) stays in its item, and a task auto-merge landing
+  // keeps its one-line notice (INT-TK421-1528). Only this stop's text says so; every other turn end is as the
+  // host does it.
+  const lines = ['Toolkit owed check: this turn leaves work owed. Do each owed item now, or record the reason it waits. Then reply with only a **Needs you:** numbered list of the owner\'s own steps, each item "**Title:** what they do", when a step is theirs (steps below that go to the owner included), or a single "." when none is. An owner step\'s needed text stays in its item as given: the merge summary before Toolkit\'s merge card, and any exact line a step below gives. A pull request landed this turn under task auto-merge adds its one-line notice (what landed, its effect, how to undo it) after the list or the ".". No other status, summary or list of what you did, and never repeat your last message or ask its question again.'];
   for (const [section, spec] of Object.entries(SECTIONS)) {
     const rows = items.filter(item => item.section === section);
     if (!rows.length) continue;
