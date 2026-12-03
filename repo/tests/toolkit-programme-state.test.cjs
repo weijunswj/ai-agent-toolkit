@@ -76,20 +76,27 @@ test('the JSON schemas and the runtime validator agree on valid and invalid docu
   // ci_shards (the retired parallel CI shards offer's answer) is still read and accepted, so a binding
   // an older Toolkit wrote stays valid, but it is retired: every binding writer leaves it out.
   assert.ok(state.RETIRED_BINDING_KEYS.includes('ci_shards'));
+  const current = state.withoutRetiredKeys(binding);
   for (const ci_shards of [{ answer: 'yes' }, { answer: 'not-now', offered_at: '2026-11-14T18:00:00Z' }, { answer: 'never' }]) {
-    assert.equal(validateBinding({ ...binding, ci_shards }), true, JSON.stringify(ci_shards));
-    assert.deepEqual(state.validateBinding({ ...binding, ci_shards }).ci_shards, ci_shards);
-    assert.deepEqual(state.withoutRetiredKeys({ ...binding, ci_shards }), binding, `${JSON.stringify(ci_shards)}: a writer drops it`);
-    const text = `${JSON.stringify({ ...binding, ci_shards }, null, 2)}\n`;
-    assert.equal(state.withoutRetiredKeysText(text), `${JSON.stringify(binding, null, 2)}\n`, 'in the file\'s own layout, only its lines go');
+    assert.equal(validateBinding({ ...current, ci_shards }), true, JSON.stringify(ci_shards));
+    assert.deepEqual(state.validateBinding({ ...current, ci_shards }).ci_shards, ci_shards);
+    assert.deepEqual(state.withoutRetiredKeys({ ...current, ci_shards }), current, `${JSON.stringify(ci_shards)}: a writer drops it`);
+    const text = `${JSON.stringify({ ...current, ci_shards }, null, 2)}\n`;
+    assert.equal(state.withoutRetiredKeysText(text), `${JSON.stringify(current, null, 2)}\n`, 'in the file\'s own layout, only its lines go');
   }
   for (const ci_shards of [{}, { answer: 'maybe' }, { answer: 'yes', shards: 4 }, { answer: 'yes', offered_at: 'yesterday' }, 'yes']) {
     assert.equal(validateBinding({ ...binding, ci_shards }), false, JSON.stringify(ci_shards));
     assert.throws(() => state.validateBinding({ ...binding, ci_shards }), /ci_shards/);
   }
   assert.throws(() => state.validateBinding({ ...v1, ci_shards: { answer: 'yes' } }), /invalid/, 'a version 1 binding carries no ci_shards');
-  const { parent_lifecycle: _policy, ...unboundLifecycle } = binding;
-  assert.equal(state.validateBinding(unboundLifecycle).parent_lifecycle, undefined, 'existing bindings acquire no lifecycle authority');
+  // The tidy-up keys retired when finished-task tidy-up came with governance: a binding that still
+  // carries them reads as valid, and every binding writer drops them, in the file's own layout.
+  for (const key of ['parent_lifecycle', 'detach_finished_children']) assert.ok(state.RETIRED_BINDING_KEYS.includes(key), key);
+  const carried = { ...current, parent_lifecycle: { reopen_incomplete: false, complete_when_children_closed: true }, detach_finished_children: false };
+  assert.equal(validateBinding(carried), true, JSON.stringify(validateBinding.errors));
+  assert.equal(state.validateBinding(carried).parent_issue, 421);
+  assert.deepEqual(state.withoutRetiredKeys(carried), current, 'a writer drops the old tidy-up keys');
+  assert.equal(state.withoutRetiredKeysText(`${JSON.stringify(carried, null, 2)}\n`), `${JSON.stringify(current, null, 2)}\n`, 'only their lines go');
   for (const kind of ['set_parent_state', 'post_parent_repair']) {
     const doc = { ...parent, pending_effects: [{ intent_id: 'lifecycle-intent', kind, target: { issue: 421 }, state: 'UNKNOWN' }] };
     assert.equal(validateParent(doc), true);

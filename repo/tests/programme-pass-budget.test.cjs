@@ -534,7 +534,6 @@ test('M1: one task read-back 502 holds only that task and writes the other pages
 for (const variant of ['unrelated_hold', 'time_stop']) test(`M2: a repair notice survives ${variant} until a later pass posts it`, () => {
   const f = fixture({ count: 1, added: 0 });
   Object.assign(f.binding, { schema: state.SCHEMA.bindingV2, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'TEST-' }] });
-  f.binding.parent_lifecycle = { reopen_incomplete: true };
   Object.assign(f.github.issues.get(421), { state: 'closed', events: [{ id: 10, event: 'closed', created_at: NOW, actor: { login: 'fixture-owner' }, commit_id: null }] });
   let failed = false;
   f.github.intercept(call => {
@@ -565,12 +564,12 @@ for (const variant of ['unrelated_hold', 'time_stop']) test(`M2: a repair notice
   assert.equal(owed().length, 1);
   if (variant === 'time_stop') assert.notEqual(openStop(f).state, 'resolved');
   if (variant === 'time_stop') {
-    const permission = f.binding.parent_lifecycle;
-    delete f.binding.parent_lifecycle;
+    // Governance off: repair is no longer permitted, so the debt stays without posting.
+    f.binding.governance = 'disabled';
     assert.deepEqual(f.make().run({ apply: true }).holds, []);
     assert.equal(owed().length, 1, 'a missing repair permission keeps the debt without posting');
     assert.notEqual(openStop(f).state, 'resolved', 'an otherwise complete pass cannot resolve a stop while a notice is owed');
-    f.binding.parent_lifecycle = permission;
+    f.binding.governance = 'enabled';
   }
   assert.deepEqual(f.make().run({ apply: true }).holds, []);
   assert.equal(notices().length, 1);

@@ -2019,8 +2019,9 @@ const BINDING_V2_KEYS = Object.freeze(['schema', 'repository', 'governance', 'pa
 
 // Retired binding keys: nothing reads them. The reader above still accepts them, so a binding that
 // carries one stays valid, but every binding writer (a governance proposal, a switch pull request,
-// the cleanup) leaves them out, so a carried key goes with the next change.
-const RETIRED_BINDING_KEYS = Object.freeze(['schedule_folder', 'ci_shards']);
+// the cleanup) leaves them out, so a carried key goes with the next change. parent_lifecycle and
+// detach_finished_children retired when finished-task tidy-up came with governance.
+const RETIRED_BINDING_KEYS = Object.freeze(['schedule_folder', 'ci_shards', 'parent_lifecycle', 'detach_finished_children']);
 // The binding without its retired keys; one that has none comes back as the same object.
 function withoutRetiredKeys(binding) {
   if (!isObject(binding) || !RETIRED_BINDING_KEYS.some(key => Object.hasOwn(binding, key))) return binding;
@@ -6603,12 +6604,15 @@ function lifecycleSnapshot(tree) {
   return JSON.stringify([tree.issue.state, tree.descendants.map(child => [child.repository, child.number, child.state]).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)))]);
 }
 
-// The binding's standing permission to unlink finished tasks from their native parent. Removing a
-// sub-issue is `DELETE /issues/{parent}/sub_issue` with the same `sub_issue_id`; the issue itself is
-// untouched, both timelines show the removal, and attaching it again undoes it.
-function detachPermitted(binding) {
-  return binding?.schema === SCHEMA.bindingV2 && binding.governance === 'enabled' && binding.detach_finished_children === true;
+// Finished-task tidy-up comes with governance (owner, INT-TK421-1511): wherever the merged version 2
+// binding says governance is enabled, the reconciler unlinks finished tasks from their native parent
+// and keeps the bound parent's open or closed state in step with its native tree. Governance off, an
+// unread binding or a version 1 binding permits neither. The old keys (parent_lifecycle,
+// detach_finished_children) are retired: read by nothing, whatever they say.
+function tidyUpPermitted(binding) {
+  return binding?.schema === SCHEMA.bindingV2 && binding.governance === 'enabled';
 }
+
 // Every task the reconciler detached stays on record in the parent's private sidecar (newest last),
 // beside the catalogue entry that keeps it on the graph and in the decision history.
 function recordDetached(doc, targets, at) {
@@ -6623,9 +6627,8 @@ const FREEZE_PER_PASS = 10;
 
 class GitHubMutator {
   setIssueState(number, state, { binding, expected, fence }) {
-    const policy = binding.parent_lifecycle;
-    if (binding.governance !== 'enabled' || binding.schema !== SCHEMA.bindingV2 || number !== binding.parent_issue || binding.repository.toLowerCase() !== this.repository.toLowerCase()
-      || !(state === 'open' ? policy?.reopen_incomplete : state === 'closed' && policy?.complete_when_children_closed)) throw new ProgrammeError('LIFECYCLE_REFUSED', 'No bound permission for this parent lifecycle write.');
+    if (!tidyUpPermitted(binding) || number !== binding.parent_issue || binding.repository.toLowerCase() !== this.repository.toLowerCase()
+      || !['open', 'closed'].includes(state)) throw new ProgrammeError('LIFECYCLE_REFUSED', 'No bound permission for this parent lifecycle write.');
     const closure = new (require('./issue-closure.cjs').IssueClosureGuard)({ transport: this.transport, repository: this.repository, deadlineMs: state === 'closed' ? 120000 : 30000 });
     const fresh = closure.tree(this.repository, number, closure.budget(), new Set(), { full: state === 'closed' });
     if (lifecycleSnapshot(fresh) !== expected) throw new ProgrammeError('LIFECYCLE_MOVED', 'Native parent or child state changed; re-plan before writing.');
@@ -6647,10 +6650,11 @@ class GitHubMutator {
     return this.transport.request('POST', `repos/${this.repository}/issues/${parent}/sub_issues`, { sub_issue_id: childId, ...(replaceParent ? { replace_parent: true } : {}) });
   }
 
-  // Unlink a finished task from its native parent. Only an enabled v2 binding that sets
-  // detach_finished_children permits it; the issue itself is never closed, edited or deleted.
+  // Unlink a finished task from its native parent: `DELETE /issues/{parent}/sub_issue` with the same
+  // `sub_issue_id`. Only an enabled v2 binding permits it; the issue itself is never closed, edited or
+  // deleted, both timelines show the removal, and attaching it again undoes it.
   detach(parent, childId, { binding }) {
-    if (!detachPermitted(binding) || binding.repository.toLowerCase() !== this.repository.toLowerCase()) throw new ProgrammeError('DETACH_REFUSED', 'No bound permission to detach finished tasks.');
+    if (!tidyUpPermitted(binding) || binding.repository.toLowerCase() !== this.repository.toLowerCase()) throw new ProgrammeError('DETACH_REFUSED', 'No bound permission to detach finished tasks.');
     this.mutations += 1;
     return this.transport.request('DELETE', `repos/${this.repository}/issues/${parent}/sub_issue`, { sub_issue_id: childId });
   }
@@ -7210,14 +7214,13 @@ class BoardFactsReader {
 
 class Reconciler {
   diffParentLifecycle(parent, observed, effects, findings, holds) {
-    const policy = this.binding.parent_lifecycle;
-    if (!policy || this.binding.schema !== SCHEMA.bindingV2 || this.binding.governance !== 'enabled') return;
+    if (!tidyUpPermitted(this.binding)) return;
     const number = parent.parent_issue;
     try {
       const tree = this.reader.nativeChildState(number);
       observed.lifecycle = tree;
       const open = tree.descendants.some(child => child.state === 'open');
-      if (tree.issue.state === 'closed' && open && policy.reopen_incomplete) {
+      if (tree.issue.state === 'closed' && open) {
         const events = this.reader.issueEvents(number);
         let closed = null;
         for (const event of events) { if (event.event === 'closed') closed = event; else if (event.event === 'reopened') closed = null; }
@@ -7228,8 +7231,8 @@ class Reconciler {
         const repair = { issue: number, marker, body };
         effects.push({ kind: 'set_parent_state', target: { issue: number, state: 'open', expected: lifecycleSnapshot(tree), repair } });
         effects.push({ kind: 'post_parent_repair', target: repair });
-        findings.push({ code: 'PARENT_CLOSED_INCOMPLETE', issue: number, detail: 'The parent closed while native descendants remain open; lifecycle permission permits repair.' });
-      } else if (tree.issue.state === 'open' && tree.descendants.length && !open && policy.complete_when_children_closed
+        findings.push({ code: 'PARENT_CLOSED_INCOMPLETE', issue: number, detail: 'The parent closed while native descendants remain open; governance being on permits repair.' });
+      } else if (tree.issue.state === 'open' && tree.descendants.length && !open
         // Every catalogued task must be finished too: one that is not a native child (it could not
         // attach, or was detached) is not in the tree.
         && !unfinishedOutcomes(parent, number => this.planContext?.children.get(number)?.doc || null, number => observed.issues.get(number)).length) {
@@ -7240,7 +7243,7 @@ class Reconciler {
         effects.push({ kind: 'set_parent_state', target: { issue: number, state: 'closed', expected: lifecycleSnapshot(full) } });
       }
       // A flag intent is recorded before reopening, so interrupted repair never loses its notice.
-      for (const pending of parent.pending_effects.filter(effect => policy.reopen_incomplete && effect.kind === 'post_parent_repair')) {
+      for (const pending of parent.pending_effects.filter(effect => effect.kind === 'post_parent_repair')) {
         if (!effects.some(effect => effect.kind === pending.kind && effect.target.marker === pending.target.marker)
           && !this.reader.comments(number).some(comment => comment.body.includes(pending.target.marker))) effects.push({ kind: pending.kind, target: pending.target });
       }
@@ -8189,9 +8192,15 @@ class Reconciler {
       const reasons = f.freezeReasons({ readersReady, closed: true, completed: String(issue.state_reason || '').toLowerCase() === 'completed', closedAt: issue.closed_at, now: this.now(),
         lifecycle: doc.lifecycle, openPrsRead: observed.prGraph?.openComplete !== false, openPrs: [...new Set([...(observed.references.get(outcome.issue) || []), ...tracked])],
         liveGate: LIVE_GATE_STATES.includes(doc.gate?.state), closeDue: findings.some(entry => entry.code === 'CLOSE_DUE' && entry.issue === outcome.issue),
-        owedUat: OWED_UAT_STATES.includes(doc.uat?.state), pending: effects.some(effect => effect.target?.issue === outcome.issue) || (doc.pending_effects || []).some(effect => effect.state !== 'DONE'),
+        owedUat: OWED_UAT_STATES.includes(doc.uat?.state),
+        pending: effects.some(effect => effect.target?.issue === outcome.issue && effect.kind !== 'detach') || (doc.pending_effects || []).some(effect => effect.state !== 'DONE'),
+        // With tidy-up on, a task still natively under its catalogued parent waits for its unlink, whatever
+        // holds that unlink (open work under it, a failed write, a pass that held it back).
+        underParent: tidyUpPermitted(this.binding) && Boolean(outcome.parent) && issue.parent === outcome.parent,
         story, rowsLeft: doc.private?.rows ? rowsReader().rowsLeft(doc.private.rows).map(item => item.id) : [] });
-      const held = reasons.filter(reason => !f.OWN_FINDING.includes(reason.kind));
+      // The one-pass window while an unlink is planned or held back raises nothing for it.
+      const unlinking = effects.some(effect => effect.kind === 'detach' && effect.target?.issue === outcome.issue) || this.heldDetaches?.has(outcome.issue);
+      const held = reasons.filter(reason => !f.OWN_FINDING.includes(reason.kind) && !(unlinking && reason.kind === 'under_parent'));
       const day = Number.isFinite(closedAt) && Date.parse(this.now()) - closedAt >= f.FREEZE_AFTER_HOURS * 3600000;
       if (reasons.length) {
         if (day && held.length) findings.push({ code: 'FREEZE_HELD', issue: outcome.issue, detail: held.map(reason => reason.text).join('; ') });
@@ -8702,7 +8711,7 @@ class Reconciler {
         findings.push({ code: 'NATIVE_PARENT_WRONG', issue: issueNumber, detail: `under ${typeof issue.parent === 'number' ? `#${issue.parent}` : issue.parent}, expected #${outcome.parent}` });
         effects.push({ kind: 'reparent', target: { issue: issueNumber, parent: outcome.parent }, childId: issue.id, from: issue.parent });
       }
-    } else if (outcome.parent && issue.parent === outcome.parent && detachPermitted(this.binding)) {
+    } else if (outcome.parent && issue.parent === outcome.parent && tidyUpPermitted(this.binding)) {
       // A finished task still under its parent leaves it once nothing can still need it there: no
       // open or draft PR tracks or names it, and the open PR list was read in full.
       const pr = observed.prs.get(issueNumber);
@@ -9553,6 +9562,8 @@ class Reconciler {
     const desiredDocs = new Map();
     // Pages frozen before and open again: laid out from their hand-written text (projectTrace).
     this.thawPages = new Set();
+    // Tasks whose unlink this pass held back (below); none of them freezes this pass.
+    this.heldDetaches = new Set();
     for (const outcome of parent.outcomes) {
       const existing = children.get(outcome.issue)?.doc || null;
       if ((only && outcome.issue !== only) || (this.scope && !this.scope.has(outcome.issue))) { if (existing) desiredDocs.set(outcome.issue, existing); continue; }
@@ -9573,6 +9584,14 @@ class Reconciler {
       holds.push(...journalHolds);
       this.diffChild(outcome, existing, desired, checks, observed, findings, effects, journals);
       desiredDocs.set(outcome.issue, desired);
+    }
+    // A pass that reopens or completes the parent, or could not read its native tree, detaches nothing:
+    // a detach moves the native tree the lifecycle write was planned against, so the write refused as
+    // moved and stayed UNKNOWN, and once every task was detached an empty tree never completed. The next
+    // pass detaches.
+    if (effects.some(effect => effect.kind === 'set_parent_state') || holds.some(hold => hold.code === 'PARENT_LIFECYCLE_UNKNOWN')) {
+      for (let index = effects.length - 1; index >= 0; index -= 1) if (effects[index].kind === 'detach') { this.heldDetaches.add(effects[index].target.issue); effects.splice(index, 1); }
+      for (let index = findings.length - 1; index >= 0; index -= 1) if (findings[index].code === 'NATIVE_DETACH_FINISHED') findings.splice(index, 1);
     }
     const plannedParents = new Map(effects.filter(effect => ['attach', 'reparent', 'detach'].includes(effect.kind)).map(effect => [effect.target.issue, effect.kind === 'detach' ? null : effect.target.parent]));
     if (!only) this.diffOrder(parent, observed, effects, findings, plannedParents, desiredDocs);
@@ -10643,7 +10662,7 @@ class Reconciler {
     for (const effect of plan.effects.filter(entry => ['set_parent_state', 'post_parent_repair'].includes(entry.kind))) {
       if (!plan.complete || holds.length || this.pass.stop()) break;
       if (isHeld(`#${parentNumber}`, 'lifecycle')) { record(effect, 'SKIPPED', 'parent lifecycle held earlier'); continue; }
-      if (effect.kind === 'post_parent_repair' && this.binding.parent_lifecycle?.reopen_incomplete !== true) { record(effect, 'SKIPPED', 'repair permission is absent'); continue; }
+      if (effect.kind === 'post_parent_repair' && !tidyUpPermitted(this.binding)) { record(effect, 'SKIPPED', 'repair permission is absent'); continue; }
       if (effect.kind === 'set_parent_state' && effect.target.state === 'closed' && (!plan.complete || holds.length)) { record(effect, 'SKIPPED', 'the pass is incomplete'); continue; }
       withIntent(effect, () => {
         guard();
