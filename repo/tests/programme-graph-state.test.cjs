@@ -88,7 +88,7 @@ test('fix1 M1: reconcile apply holds all three acknowledged refresh-owned findin
   const codes=['CLOSED_WITHOUT_ACCEPTANCE','CHILD_STATE_CONFLICT','PR_WITHOUT_TASK'];
   assert.deepEqual(openCodes(f),codes.slice().sort());
   for(const entry of f.parent().attention.filter(e=>codes.includes(e.code))) {
-    f.store.mutate('parent',1,{writer:holder,change:doc=>state.answerFinding(doc,{next: 'Fixture next step', due:new Date(epoch+72*3600000).toISOString(), id:entry.id,state:'acknowledged',now:new Date(epoch).toISOString()})});
+    f.store.mutate('parent',1,{writer:holder,change:doc=>state.answerFinding(doc,{next: 'Fixture next step', due:new Date(epoch+26*3600000).toISOString(), id:entry.id,state:'acknowledged',now:new Date(epoch+2*3600000).toISOString()})});
   }
   const before=f.parent().attention.filter(e=>codes.includes(e.code));
   f.time(epoch+25*3600000); f.pass(false).run({apply:true});

@@ -1678,7 +1678,7 @@ test('D-1 an unanswered entry stops again a day after the last stop, each stop s
   assert.match(again.output.reason, /TASK_IDLE on #7 \(aaaaaaaaaaaa\), new for 24 h/);
   assert.equal(at(fx, NOW + 19 * HOUR + 60000).outcome, 'BLOCK', 'and at every turn end after');
   // Answered (acknowledged, not yet due): gone from the list, so nothing stops.
-  fx.net([{ id: 'aaaaaaaaaaaa', code: 'TASK_IDLE', state: 'acknowledged', changed_at: iso(NOW + DAY), due: iso(NOW + 5 * DAY) }]);
+  fx.net([{ id: 'aaaaaaaaaaaa', code: 'TASK_IDLE', state: 'acknowledged', changed_at: iso(NOW + 2 * DAY - 4 * HOUR), due: iso(NOW + 2 * DAY + 10 * HOUR) }]);
   assert.equal(at(fx, NOW + 2 * DAY).outcome, 'NOTHING_OWED');
 });
 
@@ -1897,7 +1897,7 @@ test('S4-1 a finding unanswered for 24 hours or more stops every turn end until 
     ['a gate close due at 30 h', [{ ...CLOSE, changed_at: iso(NOW - 30 * HOUR) }], [{ ...CLOSE, changed_at: iso(NOW - 30 * HOUR) }], ['BLOCK', 'BLOCK', 'BLOCK']],
     ['a net member at 5 h', [young], [young], ['BLOCK', 'SHOWN', 'SHOWN']],
     ['a catch-all member at 23 h', [{ ...old, changed_at: iso(NOW - 23 * HOUR) }], [{ ...old, changed_at: iso(NOW - 23 * HOUR) }], ['NOTHING_OWED', 'NOTHING_OWED', 'NOTHING_OWED']],
-    ['acknowledged with a due time ahead', [old], [{ ...old, state: 'acknowledged', due: iso(NOW + 5 * HOUR) }], ['NOTHING_OWED', 'NOTHING_OWED', 'NOTHING_OWED']],
+    ['acknowledged an hour ago with a due time ahead', [old], [{ ...old, state: 'acknowledged', changed_at: iso(NOW - HOUR), due: iso(NOW + 5 * HOUR) }], ['NOTHING_OWED', 'NOTHING_OWED', 'NOTHING_OWED']],
     ['acknowledged, its due time passed a day ago', [{ ...old, state: 'acknowledged', due: iso(NOW - 25 * HOUR) }], [{ ...old, state: 'acknowledged', due: iso(NOW - 25 * HOUR) }], ['BLOCK', 'BLOCK', 'BLOCK']],
     // An answered finding stays on the parent, disposed (one the read does not hold at all stays listed, S5 L1).
     ['disposed since', [old], [{ ...old, state: 'disposed' }], ['NOTHING_OWED', 'NOTHING_OWED', 'NOTHING_OWED']],
@@ -1973,6 +1973,30 @@ test('S4-4 a full net list in the cache is one note', t => {
   assert.doesNotMatch(under.run().output?.systemMessage || '', /holds only the oldest/);
 });
 
+// #1467 row "An acknowledgement cannot hide a finding for days": #1390's READY_TO_CLOSE waited three days
+// behind acks on an owner UAT nobody asked for. An ack whose next step is the owner's (ack --owner) is
+// listed once, for that turn's Needs-you list; a fresh ack of it is listed again. Red on a2a541a: silent.
+test('S4-7 an acknowledged finding whose next step is the owner\'s stops once for the Needs-you list, and the stop asks for a check of the evidence first', t => {
+  const acked = { id: 'abcabcabcabc', code: 'READY_TO_CLOSE', issue: 1390, state: 'acknowledged', changed_at: iso(NOW - HOUR), due: iso(NOW + 20 * HOUR) };
+  const fx = fixture(t).controller().writeTranscript().desktop();
+  fx.net([{ ...acked, owner_next: 'the owner runs the UAT on the installed build' }]);
+  const first = fx.run();
+  assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
+  assert.match(first.output.reason, /Acknowledged findings whose next step is the owner's \(1\):\n- READY_TO_CLOSE on #1390: the owner runs the UAT on the installed build \(finding abcabcabcabc\)\n/);
+  assert.match(first.output.reason, /Before naming an owner test \(UAT\), check whether evidence you can read settles it/);
+  assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null }, 'once');
+  // A fresh ack the next day is a new entry.
+  fx.net([{ ...acked, changed_at: iso(NOW - 0.5 * HOUR), owner_next: 'the owner runs the UAT on the installed build' }]);
+  assert.equal(fx.run().outcome, 'BLOCK');
+  // The controller's own step is not listed; nor is an owner ack past its due time (it is a finding due again).
+  const own = fixture(t).controller().writeTranscript().desktop();
+  own.net([acked]);
+  assert.equal(own.run().outcome, 'NOTHING_OWED');
+  const late = fixture(t).controller().writeTranscript().desktop();
+  late.net([{ ...acked, due: iso(NOW - HOUR), owner_next: 'the owner runs the UAT' }]);
+  assert.doesNotMatch(late.run().output?.reason || '', /whose next step is the owner's/);
+});
+
 // G2 H1 on PR 1731: a day-old LAND_DUE (or TRAIN_BOARD_DUE) that the live landing read restates, and a
 // day-old AGENT_UAT_UNSTARTED that the cache's agent-UAT list restates, stopped once per head and then
 // never again: the restating item carried no every-turn flag. Red on acb6cef: BLOCK, SHOWN, SHOWN.
@@ -1984,7 +2008,7 @@ test('S4-5 a landing or agent-UAT item restating a finding unanswered for 24 hou
     // [why, cached, live parent, the ready pull request or the owed agent UAT, three turn ends]
     ['a LAND_DUE new for 30 h, read live as ready', [land(30)], [land(30)], 'landing', ['BLOCK', 'BLOCK', 'BLOCK']],
     ['a LAND_DUE new for 5 h', [land(5)], [land(5)], 'landing', ['BLOCK', 'SHOWN', 'SHOWN']],
-    ['a LAND_DUE new for 30 h, acknowledged since with a due time ahead', [land(30)], [{ ...land(30), state: 'acknowledged', due: iso(NOW + 5 * HOUR) }], 'landing', ['BLOCK', 'SHOWN', 'SHOWN']],
+    ['a LAND_DUE new for 30 h, acknowledged an hour ago with a due time ahead', [land(30)], [{ ...land(30), state: 'acknowledged', changed_at: iso(NOW - HOUR), due: iso(NOW + 5 * HOUR) }], 'landing', ['BLOCK', 'SHOWN', 'SHOWN']],
     ['an AGENT_UAT_UNSTARTED new for 30 h, restated by the cached list', [uat(30)], [uat(30)], 'agentuat', ['BLOCK', 'BLOCK', 'BLOCK']],
     ['an AGENT_UAT_UNSTARTED new for 5 h', [uat(5)], [uat(5)], 'agentuat', ['BLOCK', 'SHOWN', 'SHOWN']],
   ];
