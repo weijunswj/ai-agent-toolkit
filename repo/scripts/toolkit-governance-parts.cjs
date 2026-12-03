@@ -25,6 +25,12 @@
 // the bank ends it at once. GitHub that could not be read is unknown and says nothing, never missing.
 // The file holds repository ids, names, states and times only. Offline and test runs start nothing
 // unless deps.startCheck is given; any failure drops the lines.
+//
+// - Rows not read (INT-TK421-1527): the parts a governance summary on this computer could not read
+//   (recordUnread: its table showed what Toolkit's records hold for them). Each session start here names
+//   them to the agent, which finds out why and fixes it, and the controller's turn-end check lists them
+//   (unreadOf), until a later read: the next summary, or this background check for the App, the store
+//   and the settings. Never dropped by a read that failed again.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -37,6 +43,9 @@ const BASENAME = 'governance-parts.v1.json';
 const FRESH_MS = 24 * 60 * 60 * 1000;
 const RETRY_MS = 60 * 60 * 1000;
 const MAX_ENTRIES = 32;
+// The summary rows that can go unread (toolkit-governance-summary.cjs summaryRows), at most this many kept.
+const UNREAD_KEYS = Object.freeze(['store', 'permissions', 'app', 'protection', 'security', 'workflows', 'guards', 'done-when']);
+const MAX_UNREAD = UNREAD_KEYS.length;
 const STORE_STATES = Object.freeze(['usable', 'missing', 'not-private', 'read-only', 'unverified']);
 const APP_STATES = Object.freeze(['found', 'missing', 'unverified']);
 // What is wrong with a store that cannot be used, as the session line and the bank's store row say it.
@@ -135,13 +144,62 @@ function cleanSettings(settings) {
   return { drift: [...new Set(drift)], unread: findings ? findings.some(item => item && item.severity === 'unverified') : settings.unread === true };
 }
 
+// The kept list of rows not read: [{ key, why }] with known keys, or null for none.
+function cleanUnread(list) {
+  if (!Array.isArray(list)) return null;
+  const kept = [];
+  for (const item of list) {
+    if (!item || !UNREAD_KEYS.includes(item.key) || kept.some(entry => entry.key === item.key)) continue;
+    kept.push({ key: item.key, why: String(item.why || 'not read').slice(0, 120) });
+  }
+  return kept.length ? kept.slice(0, MAX_UNREAD) : null;
+}
+
+// An entry with the rows a read answered taken off its unread list (and its since time with the last one).
+function withRead(entry, keys) {
+  const left = (cleanUnread(entry?.unread) || []).filter(item => !keys.includes(item.key));
+  if (!entry || !entry.unread) return entry;
+  const { unread: _unread, unread_since: _since, ...rest } = entry;
+  return left.length ? { ...rest, unread: left, unread_since: entry.unread_since } : rest;
+}
+
 // Saves a result of the background check, unread parts included (they are read again after an hour).
-// `settings` is the governance check's settings findings.
+// `settings` is the governance check's settings findings. A part GitHub answered for leaves the rows
+// not read.
 function record(registryOptions, repositoryId, { app = null, store = null, storeRepository = null, settings = null, parent = null } = {}, { now = new Date() } = {}) {
   if (typeof repositoryId !== 'string' || !repositoryId) return null;
   const saved = { app: cleanApp(app), store: cleanStore(storeRepository, store), settings: cleanSettings(settings), parent: cleanParent(parent) };
   if (!saved.app && !saved.store && !saved.settings && !saved.parent) return null;
-  return update(registryOptions, repositoryId, entry => ({ ...(entry || {}), ...Object.fromEntries(Object.entries(saved).filter(([, value]) => value)), checked_at: now.toISOString() }));
+  const read = [...(saved.app && !unknown(saved.app) ? ['app'] : []), ...(saved.store && saved.store.state !== 'unverified' ? ['store'] : []),
+    ...(saved.settings && !saved.settings.unread ? ['protection', 'security'] : [])];
+  return update(registryOptions, repositoryId, entry => withRead({ ...(entry || {}), ...Object.fromEntries(Object.entries(saved).filter(([, value]) => value)), checked_at: now.toISOString() }, read));
+}
+
+// Saves the rows a governance summary could not read, replacing the last list: an empty list clears
+// it. `repository` is the owner/name the turn-end check finds it by. Kept since the first summary that
+// found any of them unread.
+function recordUnread(registryOptions, repositoryId, unread, { repository = null, now = new Date() } = {}) {
+  if (typeof repositoryId !== 'string' || !repositoryId) return null;
+  const kept = cleanUnread(unread);
+  return update(registryOptions, repositoryId, entry => {
+    if (!kept) return entry?.unread ? withRead(entry, UNREAD_KEYS) : entry;
+    const since = entry?.unread && Number.isFinite(Date.parse(entry.unread_since || '')) ? entry.unread_since : now.toISOString();
+    return { ...(entry || {}), ...(typeof repository === 'string' && repository ? { repository } : {}), unread: kept, unread_since: since };
+  });
+}
+
+// The rows not read for owner/name `repository`, for the controller's turn-end check:
+// { unread: [{ key, why }], since } or null. Local read only; any failure is null.
+function unreadOf(registryOptions, repository) {
+  try {
+    const wanted = String(repository || '').toLowerCase();
+    if (!wanted) return null;
+    for (const entry of Object.values(read(registryOptions).repositories)) {
+      const unread = entry && String(entry.repository || '').toLowerCase() === wanted ? cleanUnread(entry.unread) : null;
+      if (unread) return { unread, since: typeof entry.unread_since === 'string' ? entry.unread_since : null };
+    }
+  } catch { /* nothing saved, or unreadable */ }
+  return null;
 }
 
 // The background check: reads the parts and the settings for the repository checked out at `root` and
@@ -225,8 +283,14 @@ function sessionLines(state, registryOptions = {}, deps = {}) {
       const steps = [...new Set(settings.drift.map(id => SETTINGS[id][1]))].map(step => SETTINGS_STEP[step]);
       lines.push(`Toolkit governance: ${slug}'s settings have drifted from what governance needs: ${settings.drift.map(id => SETTINGS[id][0]).join('; ')}. In your first reply, tell the user once, in one line, what drifted and that one yes from them fixes it: ${steps.join('; and ')}. Never change these settings without that yes; nothing waits on it.`);
     }
+    // Rows a summary here could not read: named until a read takes them off (INT-TK421-1527).
+    const notRead = entry && cleanUnread(entry.unread);
+    if (notRead) {
+      const names = notRead.map(item => require('./toolkit-governance-table.cjs').NAME[item.key] || item.key);
+      lines.push(`Toolkit governance: toolkit governance could not read ${names.join(', ')} on ${slug}${entry.unread_since ? ` (since ${String(entry.unread_since).slice(0, 16)}Z)` : ''}: ${[...new Set(notRead.map(item => item.why))].join('; ')}. Its table shows what Toolkit's own records hold for ${notRead.length === 1 ? 'it' : 'them'}, not a live read. This is for you, the agent: find out why and fix it (the GitHub sign-in with gh auth status, the network, the app's settings file), then say toolkit governance to read ${notRead.length === 1 ? 'it' : 'them'} again; tell the user only a step that is truly theirs, in one plain line.`);
+    }
     const checkedAt = Date.parse(entry?.checked_at || '');
-    const unread = !app || unknown(app) || (store && (!kept || kept.state === 'unverified'));
+    const unread = !app || unknown(app) || (store && (!kept || kept.state === 'unverified')) || Boolean(notRead);
     // A missing or unusable part (it has a line) is read again after an hour too: the owner may be fixing it.
     const notReady = lines.length + inBlock > 0;
     // A result for a store the programme file no longer names is checked again at once.
@@ -255,6 +319,6 @@ function main(argv = process.argv.slice(2)) {
 }
 
 // Exports first: the readiness module and this file require each other through the state module.
-module.exports = Object.freeze({ SCHEMA, BASENAME, STORE_STEP, STORE_WHY, check, record, recordRead, saved, savedStore, sessionLines, startCheck, storeState });
+module.exports = Object.freeze({ SCHEMA, BASENAME, STORE_STEP, STORE_WHY, UNREAD_KEYS, check, record, recordRead, recordUnread, saved, savedStore, sessionLines, startCheck, storeState, unreadOf });
 
 if (require.main === module) process.exitCode = main();

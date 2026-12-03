@@ -120,11 +120,11 @@ test('toolkit governance shows the summary where governance is on, and keeps the
     assert.match(result.out, /^\*\*Governance: on, not ready: 3 steps left\.\*\*$/m);
     assert.match(result.out, /^- \*\*Programme file:\*\* It is behind this Toolkit: one pull request sets min_toolkit to \d+\.\d+\.\d+, so governance waits while a setup part is missing(?:\.| \(the default branch's required checks could not be read)/m, command);
     assert.match(result.out, /^1\. \*\*Question: Bring the programme file up to date\?\*\*$/m, command);
-    assert.match(result.out, /^\| Part \| What it does \| Status \| Where \|$/m);
-    assert.equal(row(result.out, 'GitHub governance'), '| GitHub governance | Records, decisions and evidence for this repository, the same on every computer | Enabled | .github/toolkit-programme.json |');
-    assert.match(row(result.out, 'Task auto-merge with merge train'), /^\| Task auto-merge with merge train \| Reviewed, green task pull requests land on their own, in merge trains \| Disabled \|/);
-    assert.match(row(result.out, 'Toolkit permissions'), /\| Disabled \| Waiting: 6 to add \(Claude Code, this computer\) \|$/);
-    assert.match(row(result.out, 'Toolkit instruction copies'), /\| Disabled \| 1 file left; say clean up copies \|/);
+    assert.match(result.out, /^\| What \| Description \| Status \| Recommended \| Other options \|$/m);
+    assert.equal(row(result.out, 'Governance'), '| Governance | Turns governance on | ON | A. CURRENT | B. OFF |');
+    assert.equal(row(result.out, 'Auto-merge'), '| Auto-merge | PRs, merge trains, dependabot | OFF | A. CURRENT | B. ON |');
+    assert.match(row(result.out, 'Permissions'), /\| OUT OF DATE - 6 to add \(this computer\) \| A\. MANDATORY \| - \|$/);
+    assert.match(row(result.out, 'Toolkit instruction copies'), /\| OUT OF DATE - 1 file left; say clean up copies \|/);
     assert.doesNotMatch(result.out, /shard/i, 'no parallel CI shards row');
     assert.ok(result.out.includes('\n```powershell\nnode fixture-apply.cjs --apply\n```\n'), 'the owner\'s permissions command, in a PowerShell block');
     assert.doesNotMatch(result.out, /Bank reference|1\.1=|could not note this/);
@@ -148,7 +148,7 @@ test('once the merged switch is read back, refresh and status remove the old per
   ctx.merge(bindingText({ task_prs: { auto_merge: 'after-gates' } }));
   const result = await run(ctx, ['refresh']);
   assert.equal(result.code, 0, result.err);
-  assert.match(row(result.out, 'Task auto-merge with merge train'), /^\| Task auto-merge with merge train \| Reviewed, green task pull requests land on their own, in merge trains \| Enabled \| Programme file, task_prs \|$/);
+  assert.equal(row(result.out, 'Auto-merge'), '| Auto-merge | PRs, merge trains, dependabot | ON | A. CURRENT | B. OFF |');
   assert.equal(present().length, 0, 'the summary read the merged switch back, so the old answers went');
   present = legacyAnswers(ctx);
   ctx.merge(bindingText({ task_prs: { auto_merge: 'off' } }));
@@ -213,8 +213,8 @@ test('a ticket answers only what it was given for: a changed state shows the sum
   const result = await run(ctx, ['setup', '--answers', `${reference}: task auto-merge off`, '--ticket', ticket], { switchTransport });
   assert.equal(result.code, 0);
   // The ticket keeps what was shown part by part, so the line names the part that changed.
-  assert.match(result.out, /^What Toolkit showed has changed since, so the answer was not used and nothing was written\. What changed: Task auto-merge with merge train\. Here it is as it stands now:$/m);
-  assert.match(row(result.out, 'Task auto-merge with merge train'), /\| Enabled \| Programme file, task_prs \|/);
+  assert.match(result.out, /^What Toolkit showed has changed since, so the answer was not used and nothing was written\. What changed: Auto-merge\. Here it is as it stands now:$/m);
+  assert.equal(row(result.out, 'Auto-merge'), '| Auto-merge | PRs, merge trains, dependabot | ON | A. CURRENT | B. OFF |');
   assert.equal(calls.length, 0);
   const other = await run(ctx, ['setup', '--answers', `${reference}: task auto-merge off`, '--ticket', ticket], { switchTransport, environment: { TOOLKIT_HOST_SESSION: 'another-session' } });
   assert.equal(other.code, 2, 'another session cannot spend it either');
@@ -226,7 +226,7 @@ test('a cloud session shows the summary but says a chat answer cannot be recorde
   const cloud = { TOOLKIT_HOST_SESSION: SESSION, CLAUDE_CODE_REMOTE: 'true' };
   const shown = await run(ctx, ['setup'], { environment: cloud });
   assert.equal(shown.code, 0, shown.err);
-  assert.ok(row(shown.out, 'Task auto-merge with merge train'));
+  assert.ok(row(shown.out, 'Auto-merge'));
   assert.match(shown.out, /This is a cloud session, .* an answer in this chat cannot be recorded\. Answer from a Remote Control session on your computer, or run .* in your own terminal\./);
   const epoch = new gate.SessionEpochs({ registryOptions: ctx.registryOptions }).get(SESSION);
   assert.equal(new BankTickets({ registryOptions: ctx.registryOptions }).pendingFor(SESSION, epoch), null, 'nothing is noted for a reply');
@@ -240,7 +240,7 @@ test('the permissions step gives the owner one command to run themselves when li
   startOwnerSession(ctx);
   const update = await run(ctx, ['setup'], { missing: 3 });
   assert.equal(update.code, 0, update.err);
-  assert.match(update.out, /^- \*\*Toolkit permissions \(Claude Code, this computer\):\*\* Lets agents run Toolkit's own commands without asking each time: it adds 3 Toolkit lines\. Run it in PowerShell; it shows the changes and waits for Enter\.$/m);
+  assert.match(update.out, /^- \*\*Permissions \(Claude Code, this computer\):\*\* Lets agents run Toolkit's own commands without asking each time: it adds 3 Toolkit lines\. Run it in PowerShell; it shows the changes and waits for Enter\.$/m);
   assert.ok(update.out.includes('\n```powershell\nnode fixture-apply.cjs --apply\n```\n'), 'the command sits in Toolkit\'s own PowerShell block, so the app keeps its quotes straight and gives it a Run button');
   assert.match(update.out, /Never run a command above yourself\./);
   assert.equal(update.out.match(/^Agents: /gm).length, 1, 'one Agents line, the last');
@@ -272,7 +272,7 @@ test('merge trains come with task auto-merge on; turning it off keeps the stored
   startOwnerSession(ctx);
   ctx.merge(bindingText({ task_prs: { auto_merge: 'after-gates', merge_train: 'off' } }));
   startOwnerSession(ctx);
-  assert.match(row((await run(ctx, ['setup'])).out, 'Task auto-merge with merge train'), /\| Enabled \| Programme file, task_prs; merge trains off \|/);
+  assert.equal(row((await run(ctx, ['setup'])).out, 'Auto-merge'), '| Auto-merge | PRs, merge trains, dependabot | ON - merge trains off | A. CURRENT | B. OFF |');
   const answered = await answerBank(ctx, 'task auto-merge off', { switchTransport });
   assert.equal(answered.code, 0, answered.err);
   assert.deepEqual(calls.at(-1)[3], { auto_merge: 'off' }, 'only task auto-merge changes');

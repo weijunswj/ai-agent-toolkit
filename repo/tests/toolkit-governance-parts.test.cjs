@@ -168,8 +168,8 @@ test('P-10 once the governance summary reads the App as set up and the store as 
     permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0, update: 'x', remove: 'y' }),
     environment: { TOOLKIT_HOST_SESSION: 'parts-session' } });
   await cli.main(['setup']);
-  assert.match(out, /\| Governance App \| Lets the cloud workflows act on GitHub \| Enabled \| Variable and secret found \|/);
-  assert.match(out, /\| Evidence store \| Keeps programme records, plans and reviews apart from the code \| Enabled \| toolkit-test-fixture\/store \(private\), state\/[^|]+ \|/, 'the summary shows its own store read, not the saved one');
+  assert.match(out, /^\| GitHub App \| For repo automation \| ON \|/m);
+  assert.match(out, /^\| Transport Store \| To store evidence and data \| ON - toolkit-test-fixture\/store \|/m, 'the summary shows its own store read, not the saved one');
   assert.deepEqual(lines(), [], 'the session start agrees with the bank the owner just read');
   // A bank read GitHub could not answer keeps the saved result: unknown is never "fixed".
   parts.record(registryOptions, state.repository_id, { app: APP_MISSING, store: { state: 'not-private' }, storeRepository: 'toolkit-test-fixture/store' });
@@ -291,4 +291,37 @@ test('P-7 a governed session start carries the lines from the last check; off, u
   assert.match(text, /the evidence store acme\/TRANSPORT-app named in the programme file cannot be found/);
   assert.doesNotMatch(line({ ...fx.state, state: 'DISABLED', rule: 'M2' }), /Governance App|evidence store acme/);
   assert.doesNotMatch(line({ ...fx.state, programme_records_bind: false }), /Governance App is not set up/);
+});
+
+// INT-TK421-1527: a row a governance summary could not read is never dropped. It is saved for the
+// repository, each session start names it to the agent, the controller's turn-end check finds it by
+// name, and only a read takes it off: the next summary with none, or the background check for the
+// App, the store and the settings. A read that failed again keeps it.
+test('P-12 rows a summary could not read are named at each session start until a read takes them off', t => {
+  const fx = fixture(t);
+  fx.save({ app: APP_SET, store: USABLE });
+  const unread = [{ key: 'app', why: 'the GitHub CLI could not run' }, { key: 'protection', why: 'the GitHub CLI could not run' }, { key: 'done-when', why: 'the task pages could not be read' }];
+  parts.recordUnread(fx.registryOptions, fx.state.repository_id, unread, { repository: 'acme/app', now: new Date(NOW) });
+  const lines = fx.lines(2);
+  assert.equal(lines.length, 1, lines.join('\n'));
+  assert.match(lines[0], /^Toolkit governance: toolkit governance could not read GitHub App, Branch protection and rulesets, Task DONE WHEN rows on acme\/app \(since 2026-11-26T10:00Z\): the GitHub CLI could not run; the task pages could not be read\. /);
+  assert.match(lines[0], /This is for you, the agent: find out why and fix it [^]*tell the user only a step that is truly theirs, in one plain line\.$/);
+  assert.equal(fx.started.length, 1, 'rows not read make a check due within the hour, not the day');
+  assert.deepEqual(parts.unreadOf(fx.registryOptions, 'ACME/app'), { unread, since: '2026-11-26T10:00:00.000Z' }, 'found by owner/name for the turn-end check');
+  assert.equal(parts.unreadOf(fx.registryOptions, 'acme/other'), null);
+  // A later summary with the same rows unread keeps the first time; unknown keys and repeats are dropped.
+  parts.recordUnread(fx.registryOptions, fx.state.repository_id, [...unread, { key: 'app', why: 'again' }, { key: 'made-up', why: 'x' }], { repository: 'acme/app', now: new Date(NOW + HOUR) });
+  assert.deepEqual(parts.unreadOf(fx.registryOptions, 'acme/app'), { unread, since: '2026-11-26T10:00:00.000Z' });
+  // A background check that failed again keeps them; one that read the App and the settings takes those off.
+  fx.save({ app: { variable: 'unverified', secret: 'unverified', reason: 'gh-unavailable' }, settings: [{ id: 'RULESET_UNVERIFIED', severity: 'unverified' }] });
+  assert.deepEqual(parts.unreadOf(fx.registryOptions, 'acme/app').unread.map(item => item.key), ['app', 'protection', 'done-when']);
+  fx.save({ app: APP_SET, settings: [] });
+  assert.deepEqual(parts.unreadOf(fx.registryOptions, 'acme/app'), { unread: [unread[2]], since: '2026-11-26T10:00:00.000Z' });
+  assert.match(fx.lines(3)[0], /could not read Task DONE WHEN rows on acme\/app [^]*hold for it, not a live read/);
+  // A summary that read every row clears the rest, and the line ends.
+  parts.recordUnread(fx.registryOptions, fx.state.repository_id, [], { repository: 'acme/app' });
+  assert.equal(parts.unreadOf(fx.registryOptions, 'acme/app'), null);
+  assert.deepEqual(fx.lines(4), []);
+  const entry = JSON.parse(fs.readFileSync(path.join(fx.registryOptions.stateDirectory, parts.BASENAME), 'utf8')).repositories['repo-id-1'];
+  assert.equal('unread' in entry || 'unread_since' in entry, false, 'nothing left behind');
 });
