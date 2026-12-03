@@ -2924,7 +2924,7 @@ function afterLiveGate(outcome, child) {
 //   finished: COMPLETED or RETIRED; never started: QUEUED (its blockers, or the unfinished tasks it
 //   waits on after); live work (liveWork): NOW · IN PROGRESS, and a live session outranks a blocker;
 //   the owner owes a decision: NOW · BLOCKED `Owner: <the task's next action>`; every row done, no open
-//   task PR, no gate left but a retired one, and only the owner's UAT, readable toolkit or owner
+//   task PR, no session at work, and only the owner's UAT, readable toolkit or owner
 //   blockers or nothing left: NOW · AWAITING SIGN-OFF naming them, or `Close: every row done`; a
 //   readable blocker with no open UNBLOCKED: NOW · BLOCKED; anything else started: NOW · PAUSED with the
 //   first reason that applies (pausedReason).
@@ -2946,8 +2946,8 @@ function taskBand(outcome, child, facts) {
   const met = facts.unblocked.has(outcome.issue);
   const ower = uatOwer(child);
   const prOpen = [child.pr, ...(child.prs || [])].some(pr => ['OPEN', 'DRAFT'].includes(pr?.state));
-  const settled = !child.gate?.role || child.gate.state === 'RETIRED';
-  if (rowsDone(child) && !prOpen && settled && ower !== 'agent' && child.lifecycle !== 'HOLD'
+  // No live gate (liveWork above): a gate left behind once every row is done is the close's to tidy.
+  if (rowsDone(child) && !prOpen && ower !== 'agent' && child.lifecycle !== 'HOLD'
     && waits.every(entry => entry.wait && ['toolkit', 'owner'].includes(entry.wait.kind))) {
     const left = [ower === 'owner' ? `Owner: ${owedUat(child)}` : null,
       ...(met ? [] : waits.map(entry => (entry.wait.kind === 'toolkit' ? `Release ${entry.wait.target}` : `Owner: ${publicText(entry.text)}`)))].filter(Boolean);

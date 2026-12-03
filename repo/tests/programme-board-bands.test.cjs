@@ -86,6 +86,9 @@ const MATRIX = [
     status: 'COMPLETED', waiting: '-' },
   { name: 'rows 3 of 3, task PR merged, nothing owed (#1390, SQAG #442)', task: () => shape(442, { gate: { role: 'G2', id: 'sqag-442-g2-450-20261127', state: 'RETIRED', session: 'closed' }, pr: { number: 450, state: 'MERGED', head: SHA }, rows: { ticked: 3, total: 3 } }),
     status: 'NOW · AWAITING SIGN-OFF', waiting: 'Close: every row done' },
+  { name: 'rows 3 of 3, task PR merged, a leftover G1 whose session closed (#1390 on 3 Dec)', task: () => shape(1390, { gate: { role: 'G1', id: 'g1-1390-build', state: 'ACTIVE', session: 'closed' },
+    pr: { number: 1400, state: 'MERGED', head: SHA }, rows: { ticked: 3, total: 3 } }), journal: T0 - 30 * HOUR,
+    status: 'NOW · AWAITING SIGN-OFF', waiting: 'Close: every row done' },
   { name: 'no rows counted, task PR merged, nothing owed', task: () => shape(9, { pr: { number: 90, state: 'MERGED', head: SHA } }),
     status: 'NOW · AWAITING SIGN-OFF', waiting: 'Close: every row done' },
   { name: 'every row ticked, the owner owes the UAT', task: () => shape(10, { pr: { number: 100, state: 'MERGED', head: SHA }, rows: { ticked: 4, total: 4 }, uat: { state: 'PENDING', at_head: SHA },
@@ -322,4 +325,58 @@ test('the same state, facts and clock give the same page bytes; a window running
   f.at(T0 + 25 * HOUR);
   f.run();
   assert.equal(f.graph(), paused, 'the expired window changed the graph once, not every pass');
+});
+
+// --- Readers before writers (I6) -------------------------------------------------------------------
+// The bundle's later slices write four new keys; this release's readers accept each and still refuse
+// anything else, so no computer on this release refuses a document a later one writes. Red-first: on
+// main before this change, a STARTED agent UAT with its time, and a second session on one assignment,
+// are refused; a bad worked_at or promise is not.
+
+test('readers first: private.agent_uat may carry its time, and nothing else new', () => {
+  const { doc } = shape(30, { pr: { number: 300, state: 'MERGED', head: SHA }, uat: { state: 'PENDING', at_head: SHA } });
+  const agent = { state: 'STARTED', at_head: SHA, evidence: 'evidence/uat-30/RUN.md' };
+  const with_ = extra => ({ ...doc, private: { ...doc.private, agent_uat: { ...agent, ...extra } } });
+  assert.deepEqual(state.validateChild(with_({ at: '2026-12-02T15:00:00.000Z' })), []);
+  for (const bad of [{ at: 'yesterday' }, { at: '2026-12-02 15:00' }, { host: 'claude-code' }]) {
+    assert.ok(state.validateChild(with_(bad)).some(error => error.startsWith('private.agent_uat')), JSON.stringify(bad));
+  }
+});
+
+test('readers first: one assignment may hold several gate sessions, never two alike', () => {
+  const { doc } = shape(31, { gate: { role: 'G1', id: 'g1-31-build', state: 'ACTIVE', session: 'open' } });
+  const [entry] = doc.private.gate_sessions;
+  const second = { ...entry, session: 'local_00000000-0000-4000-8000-000000000031', host: 'claude-code', at: '2026-12-02T16:00:00.000Z' };
+  const first = { ...entry, session: 'local_00000000-0000-4000-8000-000000000030' };
+  const listed = list => ({ ...doc, private: { ...doc.private, gate_sessions: list } });
+  assert.deepEqual(state.validateChild(listed([first, second])), [], 'a second builder session on the same assignment');
+  assert.ok(state.validateChild(listed([first, { ...first }])).some(error => error.startsWith('private.gate_sessions')), 'the same session twice');
+  assert.ok(state.validateChild(listed([first, { ...second, extra: 1 }])).some(error => error.startsWith('private.gate_sessions')), 'an unknown key');
+  // Either open session keeps the gate's session open on the board.
+  const facts = { now: T0, journals: new Map([[31, { assignment: 'g1-31-build', at: iso(T0 - HOUR) }]]), unblocked: new Set(), finished: new Set() };
+  const closedFirst = listed([{ ...first, closed_at: '2026-12-02T16:30:00.000Z' }, second]);
+  assert.equal(state.statusCell(shape(31).outcome, closedFirst, facts), 'NOW · IN PROGRESS');
+});
+
+test('readers first: private.worked_at is a UTC time', () => {
+  const { doc } = shape(32);
+  assert.deepEqual(state.validateChild({ ...doc, private: { ...doc.private, worked_at: '2026-12-02T15:00:00.000Z' } }), []);
+  assert.ok(state.validateChild({ ...doc, private: { ...doc.private, worked_at: 'yesterday' } }).some(error => error.startsWith('private.worked_at')));
+});
+
+test('readers first: the parent\'s private.promises are checked strictly', () => {
+  const parent = state.newParent({ repository: REPO, parentIssue: 1, outcomes: [] });
+  const promise = { id: 'INT-TK421-P1', text: 'Tell the owner when the board release ships', when: 'the release merges', by: '1'.repeat(16), at: '2026-12-02T15:00:00.000Z' };
+  const kept = list => ({ ...parent, private: { ...parent.private, promises: list } });
+  assert.deepEqual(state.validateParent(kept([promise, { ...promise, id: 'INT-TK421-P2', issue: 1671, due: '2026-12-05T00:00:00.000Z' },
+    { ...promise, id: 'INT-TK421-P3', done_at: '2026-12-03T00:00:00.000Z', note: 'Told in the controller chat' }])), []);
+  for (const [why, list] of [
+    ['a line break', [{ ...promise, text: 'one\ntwo' }]],
+    ['a path on a computer', [{ ...promise, text: 'see C:\Users\someone\notes.md' }]],
+    ['a repeated id', [promise, { ...promise }]],
+    ['a note on an open promise', [{ ...promise, note: 'early' }]],
+    ['an unknown key', [{ ...promise, owner: 'x' }]],
+    ['a bad maker', [{ ...promise, by: 'controller' }]],
+    ['too many open', Array.from({ length: 31 }, (_, i) => ({ ...promise, id: `INT-TK421-P${i + 1}` }))],
+  ]) assert.ok(state.validateParent(kept(list)).some(error => error.startsWith('private.promises')), why);
 });

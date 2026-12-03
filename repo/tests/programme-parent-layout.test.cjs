@@ -79,11 +79,10 @@ test('a gate at work is the current step and a UAT still owed shows after it; on
   assert.match(currentOf(f), /^- #504 [^\n]* · PR #2017 · G1, then Owner: UAT on PR #2017$/m);
   child.gate.state = 'ASSIGNED';
   assert.equal(board(504), 'NOW · IN PROGRESS | G1, then Owner: UAT on PR #2017', 'an assigned gate that checkpointed is at work too');
-  assert.equal(board(504, DAYS_AGO), 'NOW · PAUSED | Owner: UAT on PR #2017 owed', 'a gate quiet for two days is nobody at work');
-  for (const [idle, expected] of [['SUBMITTED', 'NOW · PAUSED | Owner: UAT on PR #2017 owed'], ['INTERRUPTED', 'NOW · PAUSED | Owner: UAT on PR #2017 owed'],
-    ['RETIRED', 'NOW · AWAITING SIGN-OFF | Owner: UAT on PR #2017']]) {
+  assert.equal(board(504, DAYS_AGO), 'NOW · AWAITING SIGN-OFF | Owner: UAT on PR #2017', 'a gate quiet for two days is nobody at work: merged, only the owner\'s UAT is left');
+  for (const idle of ['SUBMITTED', 'INTERRUPTED', 'RETIRED']) {
     child.gate.state = idle;
-    assert.equal(board(504, null), expected, `a ${idle} gate with no checkpoint`);
+    assert.equal(board(504, null), 'NOW · AWAITING SIGN-OFF | Owner: UAT on PR #2017', `a ${idle} gate with no checkpoint is the close's to tidy`);
     assert.doesNotMatch(currentOf(f, null), /^- #504 /m, 'a task nobody is on is a hold, not in progress');
   }
   child.gate.state = 'ACTIVE';
@@ -349,14 +348,17 @@ test('a task PR opened after the merge ends the sign-off: in progress under a ga
 });
 
 test('a gate still at the task keeps it in progress while its session checkpoints, whatever the merged PR; quiet, interrupted or past its hand-off it does not', () => {
+  // One DONE WHEN row is still unticked, so a task nobody is on is PAUSED with its gate's reason.
   for (const [gateState, live, quiet] of [
-    ['ASSIGNED', 'NOW · IN PROGRESS | G1', 'NOW · PAUSED | G1 quiet since 2026-11-06 08:00 SGT'],
-    ['ACTIVE', 'NOW · IN PROGRESS | G1', 'NOW · PAUSED | G1 quiet since 2026-11-06 08:00 SGT'],
-    ['SUBMITTED', 'NOW · IN PROGRESS | G1 returned, controller\'s step', 'NOW · PAUSED | G1 returned, controller\'s step'],
-    ['INTERRUPTED', 'NOW · PAUSED | G1 interrupted', 'NOW · PAUSED | G1 interrupted'],
-    ['WAITING_OWNER', 'NOW · IN PROGRESS | G1, then Owner: decision', 'NOW · BLOCKED | Owner: decision']]) {
+    ['ASSIGNED', 'NOW · IN PROGRESS | Progress: 1/2, G1', 'NOW · PAUSED | Progress: 1/2, G1 quiet since 2026-11-06 08:00 SGT'],
+    ['ACTIVE', 'NOW · IN PROGRESS | Progress: 1/2, G1', 'NOW · PAUSED | Progress: 1/2, G1 quiet since 2026-11-06 08:00 SGT'],
+    ['SUBMITTED', 'NOW · IN PROGRESS | Progress: 1/2, G1 returned, controller\'s step', 'NOW · PAUSED | Progress: 1/2, G1 returned, controller\'s step'],
+    ['INTERRUPTED', 'NOW · PAUSED | Progress: 1/2, G1 interrupted', 'NOW · PAUSED | Progress: 1/2, G1 interrupted'],
+    ['WAITING_OWNER', 'NOW · IN PROGRESS | Progress: 1/2, G1, then Owner: decision', 'NOW · BLOCKED | Progress: 1/2, Owner: decision']]) {
     const t = mergedFixture();
-    Object.assign(t.merge(500).gate, { role: 'G1', state: gateState, assignment: { id: 'g1-500', role: 'G1' } });
+    const child = t.merge(500);
+    child.private = { ...child.private, done_when: { ticked: 1, total: 2 } };
+    Object.assign(child.gate, { role: 'G1', state: gateState, assignment: { id: 'g1-500', role: 'G1' } });
     assert.equal(t.board(500), live, gateState);
     assert.equal(t.board(500, DAYS_AGO), quiet, `${gateState}, last checkpoint two days ago`);
   }

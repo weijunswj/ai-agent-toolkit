@@ -107,6 +107,21 @@ test('a list and --open give one block per task, --open in graph order with fini
   assert.match(f.run(['status', '--open']).out, /^Status of 3 tasks under #1 \(state revision \d+\)\. Answer the owner from these lines, not from row counts alone\.$/m);
 });
 
+test('red-first: the status read agrees with the board: a gate whose session checkpointed reads NOW · IN PROGRESS, a stored active gate with no checkpoint NOW · PAUSED', () => {
+  const checkpoint = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-checkpoint.cjs'));
+  const f = fixture([{ issue: 2 }, { issue: 3 }]);
+  for (const n of [2, 3]) {
+    f.store.mutate('child', n, { writer: holder, parentDoc: f.store.read('parent', 1).doc, change: doc => {
+      const next = state.assignGate(doc, { assignment: `g1-${n}`, role: 'G1', now: new Date(epoch - 3 * 3600 * 1000).toISOString() });
+      next.gate.state = 'ACTIVE';
+      return next;
+    } });
+  }
+  f.store.writeJournal(2, `g1-2--${'1'.repeat(16)}.json`, checkpoint.newJournal({ repository: 'example.test/app', issue: 2, assignment: 'g1-2', hash: '1'.repeat(16) }), {});
+  const open = f.json(['status', '--open']);
+  assert.deepEqual(open.tasks.map(task => [task.issue, task.status, task.waiting]), [[2, 'NOW · IN PROGRESS', 'G1'], [3, 'NOW · PAUSED', 'G1 active, no checkpoint']]);
+});
+
 test('status writes nothing, needs no --controller and leaves no journal or checkpoint', () => {
   const f = shaped1539();
   const before = { writes: f.writes(), commits: f.github.commits?.length };

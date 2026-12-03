@@ -31,7 +31,9 @@ function settingsText(lanes, repository = 'acme/app') {
 
 // Tasks: #1 to #<live> each run a live gate; #6 has PR #60, ready (G2 PASS, green); #9 is queued; #10 is
 // queued after #6.
-function fixture({ live = 3, lanes = 5, tier = 'RISKY', files = ['skills/example/scripts/a.cjs'], dependentGate = false, settings = true, reviewed = false } = {}) {
+// `finished`: live-gate tasks whose work is done (closed, DONE) with the gate left behind; `quiet`: live-gate
+// tasks whose session last checkpointed two days ago.
+function fixture({ live = 3, lanes = 5, tier = 'RISKY', files = ['skills/example/scripts/a.cjs'], dependentGate = false, settings = true, reviewed = false, finished = [], quiet = [] } = {}) {
   const repository = 'acme/app';
   const github = new FakeGitHub({ repository, store: 'acme/state-store' });
   github.clock = START;
@@ -44,12 +46,14 @@ function fixture({ live = 3, lanes = 5, tier = 'RISKY', files = ['skills/example
   const catalogue = numbers.map((issue, i) => ({ issue, class: 'COMMITTED', parent: 421, order: i + 1, ...(issue === 10 ? { after: [6] } : {}) }));
   github.addIssue(421, { body: '## CURRENT\n' });
   for (const issue of numbers) github.addIssue(issue, { parent: 421 });
-  const store = new state.StateStore({ transport: github, store: binding.store, now: () => iso(START), toolkitVersion: '3.9.0' });
+  let storeNow = START;
+  const store = new state.StateStore({ transport: github, store: binding.store, now: () => iso(storeNow), toolkitVersion: '3.9.0' });
   store.write('parent', 421, state.claimDocument(state.newParent({ repository, parentIssue: 421, outcomes: catalogue }), controller, {}), { sha: null, previous: null });
   const gate = id => ({ role: 'G1', state: 'ACTIVE', session_id: null, assignment: { id, role: 'G1' }, route: null, returns: [] });
   for (const outcome of catalogue) {
     const doc = state.newChild({ repository, outcome });
-    if (outcome.issue <= live) Object.assign(doc, { lifecycle: 'ACTIVE', gate: gate(`g1-${outcome.issue}`) });
+    if (outcome.issue <= live) Object.assign(doc, { lifecycle: finished.includes(outcome.issue) ? 'DONE' : 'ACTIVE', gate: gate(`g1-${outcome.issue}`) });
+    if (finished.includes(outcome.issue)) Object.assign(github.issues.get(outcome.issue), { state: 'closed', state_reason: 'completed', closed_at: iso(START - 3600000) });
     if (outcome.issue === 6) Object.assign(doc, { lifecycle: 'ACTIVE', pr: { ...doc.pr, number: 60, state: 'OPEN', head: sha('6') } });
     if (outcome.issue === 10 && dependentGate) Object.assign(doc, { lifecycle: 'ACTIVE', gate: gate('g1-10') });
     // #7: its builder still at work on open PR #70 (its G1 session open, its return naming #70's head)
@@ -62,8 +66,10 @@ function fixture({ live = 3, lanes = 5, tier = 'RISKY', files = ['skills/example
         { assignment: 'g2-7', role: 'G2', at: '2026-11-30T08:30:00Z', host: 'claude-code', session: 'local_00000000-0000-4000-8000-000000000017', closed_at: null }] } });
     store.write('child', outcome.issue, doc, { sha: null, previous: null });
     // A live G1 is bound: its session wrote a checkpoint journal (the board reads its gate as at work).
+    storeNow = quiet.includes(outcome.issue) ? START - 48 * 3600000 : START;
     if (doc.gate.state === 'ACTIVE') store.writeJournal(outcome.issue, `${doc.gate.assignment.id}--${'1'.repeat(16)}.json`, checkpoint.newJournal({ repository, issue: outcome.issue, assignment: doc.gate.assignment.id, hash: '1'.repeat(16) }), {});
   }
+  storeNow = START;
   github.addPr(60, { head: sha('6'), contexts: GREEN, branch: 'toolkit/6-work', body: 'Change.\n\nRefs #6', files, createdAt: iso(START - 3600000) });
   github.addComment(60, { body: `Toolkit-G2: PASS ${sha('6')} tier=${tier}\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus`, association: 'OWNER' });
   github.mainContexts = GREEN;
@@ -191,4 +197,20 @@ test('L10 a task after a train member\'s task is named while that RISKY train wa
   const report = fx.pass();
   assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [10]);
   assert.match(fx.detail(report, 10), /^waits on #6, whose PR #60 rides train #80, which is ready and waits only for the owner's merge card .* stacked on branch toolkit-train\/one/);
+});
+
+// I5 and I2 (INT-TK421-1507, -1516): a lane is a session really at work. A finished task's leftover gate
+// takes none (2 Dec: 26 finished Toolkit tasks held a live-looking gate), and nor does a gate whose session
+// has not checkpointed for a day. Red on main before #1671 S1: both counted, so no lane read free.
+test('a finished task\'s leftover gate and a gate quiet for two days take no lane, so a free lane is named', () => {
+  const full = fixture({ live: 5 });
+  full.pass();
+  assert.deepEqual(full.open('MERGE_WAIT_IDLE'), [10], 'control: five gates at work fill five lanes');
+  const finished = fixture({ live: 5, finished: [5] });
+  const report = finished.pass();
+  assert.deepEqual(finished.open('MERGE_WAIT_IDLE'), [9, 10]);
+  assert.match(finished.detail(report, 9), /^1 of 5 lanes free \(4 lanes in use\)/);
+  const quiet = fixture({ live: 5, quiet: [4, 5] });
+  const quietReport = quiet.pass();
+  assert.match(quiet.detail(quietReport, 9), /^2 of 5 lanes free \(3 lanes in use\)/);
 });

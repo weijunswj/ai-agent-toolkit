@@ -86,8 +86,8 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "**Work queue:**",
-      "rule_sha": "d7a412e98228",
-      "covers": "The reconciler keeps QUEUED for tasks never started, in work order with blocked rows after ready ones (priority, size S, all other work, marked last, dependencies held); shows a started task with no live gate session as NOW · BLOCKED; raises TASK_IDLE and TASK_MERGED_OPEN for started tasks nothing is moving, and UNBLOCKED once a blocked task's readable blockers are met; refuses to acknowledge them and lists them first. Each task's priority and size, and its next step, are the controller's judgement.",
+      "rule_sha": "7336a9b19b74",
+      "covers": "The reconciler keeps QUEUED for tasks never started, in work order with blocked rows after ready ones (priority, size S, all other work, marked last, dependencies held); works each started task's band out at render time from session facts (NOW · IN PROGRESS only while a session is at work; AWAITING SIGN-OFF, PAUSED or BLOCKED with its reason otherwise); raises TASK_IDLE and TASK_MERGED_OPEN for started tasks nothing is moving, and UNBLOCKED once a blocked task's readable blockers are met; refuses to acknowledge them and lists them first. Each task's priority and size, and its next step, are the controller's judgement.",
       "enforced_by": [
         {
           "kind": "reconciler",
