@@ -24,10 +24,12 @@
 //
 // The file lives only on this computer (INT-TK421-1515), in Toolkit's user-state folder at
 // controller-settings/<repository id>.json, one per repository, with governance on or off (localFile;
-// `--here` names the one for the repository the command runs in). A missing file is made from
-// Toolkit's default file (repo/contracts/controller-kernel/controller-settings-default.json: one live
-// lane), or once from the copy an older Toolkit kept in the evidence store, which the takeover then
-// removes (localSettings); a damaged file is refused, never replaced. Nothing here pushes. The reader
+// `--here` names the one for the repository the command runs in). Only the controller takeover makes a
+// missing file (localSettings): once from the copy an older Toolkit kept in the evidence store, which it
+// then removes, else from Toolkit's default file (repo/contracts/controller-kernel/
+// controller-settings-default.json: one live lane). `show` and `render --here` with no file say so and
+// write nothing, and `set --here` refuses, so nothing here can make a default file that would keep the
+// takeover from moving the store copy. A damaged file is refused, never replaced. Nothing here pushes. The reader
 // is default-deny: any key, type or character outside the stated forms, or a file not in the exact form
 // `set` writes, makes the whole file unreadable, and nothing is rendered from it.
 
@@ -367,6 +369,8 @@ function parseArgs(argv) {
   return options;
 }
 
+// What a --here run with no file on this computer says: who makes it, and from what.
+const HERE_NONE = 'the next controller takeover makes them, moving the evidence store\'s copy where there is one, else from Toolkit\'s default';
 const USAGE = 'Usage: toolkit-controller-settings.cjs show|render|set --here|--file <settings.json> [set: --owner-said "<words>" and --repository, --stack-profile, --live-lanes, --placement, --device or --folder] [--json]';
 
 function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = process.stderr, environment = process.env, now, cwd = process.cwd(), registryOptions = {} } = {}) {
@@ -376,12 +380,15 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
     if (options.here) {
       const state = require('./toolkit-governance-state.cjs').governanceState(cwd, registryOptions);
       if (!state.repository_id || !state.repository) throw new SettingsError('SETTINGS_ARGUMENTS', 'This folder is not a GitHub repository Toolkit can identify, so it has no controller settings here. Run it in the repository.');
-      options.file = localSettings({ repositoryId: state.repository_id, repository: state.repository, registryOptions }).file;
+      options.file = localFile(state.repository_id, registryOptions);
     }
     const settings = new ControllerSettings({ file: options.file, environment, ...(now ? { now } : {}) });
+    // With --here and no file on this computer, only the takeover makes one (it moves the store copy).
+    const none = options.here && !settings.read();
+    if (none && options.command !== 'show') throw new SettingsError('SETTINGS_MISSING', options.command === 'set' ? `There are no controller settings on this computer yet, so nothing was changed: run the controller takeover first (${HERE_NONE}), then set them.` : `There are no controller settings on this computer yet: ${HERE_NONE}.`);
     if (options.command === 'show') {
       const value = settings.read();
-      stdout.write(options.json ? `${JSON.stringify({ settings: value })}\n` : `${value ? JSON.stringify(value, null, 2) : 'No controller settings yet.'}\n`);
+      stdout.write(options.json ? `${JSON.stringify({ settings: value })}\n` : `${value ? JSON.stringify(value, null, 2) : options.here ? `No controller settings on this computer yet: ${HERE_NONE}.` : 'No controller settings yet.'}\n`);
       return 0;
     }
     if (options.command === 'render') {

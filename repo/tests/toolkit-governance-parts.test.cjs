@@ -200,8 +200,8 @@ test('P-13 the governance summary shows the live lanes from this computer\'s set
     await cli.main(['setup']);
     return out;
   };
-  // None here yet: Toolkit's default, and the summary writes nothing.
-  assert.match(await run(), /^\| Live lanes \| Tasks worked at once \| ON - 1 \|/m);
+  // None here yet: Toolkit's default, labelled as the default (G2 L1 on PR 1734), and the summary writes nothing.
+  assert.match(await run(), /^\| Live lanes \| Tasks worked at once \| ON - 1 \(Toolkit's default until a takeover makes the file here\) \|/m);
   const file = settings.localFile(state.repository_id, registryOptions);
   assert.equal(fs.existsSync(file), false, 'the summary only reads');
   const made = settings.localSettings({ repositoryId: state.repository_id, repository: state.repository, registryOptions });

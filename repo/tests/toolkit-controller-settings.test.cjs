@@ -379,7 +379,9 @@ test('--here names this computer\'s file for the repository the command runs in,
   const shown = run(['show', '--here', '--json'], repo);
   assert.equal(shown.code, 0, shown.err);
   const id = require('../scripts/toolkit-governance-state.cjs').governanceState(repo, registryOptions).repository_id;
-  assert.ok(fs.existsSync(settingsModule.localFile(id, registryOptions)), 'made from the default on first use');
+  assert.equal(fs.existsSync(settingsModule.localFile(id, registryOptions)), false, 'show only reads: the takeover makes the file');
+  // Once the takeover has made it, --here reads and changes it.
+  settingsModule.localSettings({ repositoryId: id, repository: 'toolkit-test-fixture/here', registryOptions });
   assert.equal(run(['set', '--here', '--live-lanes', '4', '--owner-said', 'four lanes'], repo).code, 0);
   assert.equal(settingsModule.liveLanes({ repositoryId: id, repository: 'toolkit-test-fixture/here', registryOptions }), 4);
   assert.equal(run(['show', '--here', '--file', 'x.json'], repo).code, 2, 'one of --here or --file');

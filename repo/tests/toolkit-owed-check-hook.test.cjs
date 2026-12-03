@@ -1926,7 +1926,7 @@ test('O-48 a free lane while a merge waits for the owner names the next task onc
   // No settings file on this computer yet: a note, never a guess at the lane count.
   const none = fx.run();
   assert.doesNotMatch(none.output?.reason || '', /Free lanes/);
-  assert.match(JSON.stringify(none.output), /no readable controller settings for toolkit-test-fixture\/owed, so free lanes while a merge waits for the owner were not checked/);
+  assert.match(JSON.stringify(none.output), /no readable controller settings for toolkit-test-fixture\/owed, so free lanes while a merge waits for the owner were not checked \(a controller takeover makes them, moving the evidence store's copy, else from Toolkit's default\)/);
   const made = settings.localSettings({ repositoryId: 'repo-id-owed', repository: fx.repository, registryOptions });
   assert.equal(settings.main(['set', '--file', made.file, '--live-lanes', '3', '--owner-said', 'three lanes'], { stdout: quiet, stderr: quiet, environment: {} }), 0);
   const first = fx.run();

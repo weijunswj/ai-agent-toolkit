@@ -354,6 +354,8 @@ function settleSettings(fact, { local, binding, transport }) {
     return { state: 'unread', text: `not made on this computer (${error.message.replace(/\.$/, '')}); the next takeover tries again`, store: null };
   }
   const describe = `${made.settings.live_lanes} live lane${made.settings.live_lanes === 1 ? '' : 's'}, stack ${made.settings.stack_profile || 'from the app'}`;
+  // A file that appeared since the dry run (made is null) is used as it is; the store copy stays.
+  if (made.made === null) return { state: 'set', text: `${describe} (this computer, already there${fact.store ? `; the evidence store's copy at ${settings.storePath(binding.repository)} was left in place` : ''})`, store: null };
   if (made.made !== 'store') return { state: 'set', text: `${describe} (this computer, made from Toolkit's default)`, store: null };
   // The store copy goes only now that this computer's file holds its values, so it is never the sole copy.
   const store = binding.store;
@@ -997,4 +999,4 @@ function formatTakeover(result) {
   return `${lines.join('\n')}\n`;
 }
 
-module.exports = Object.freeze({ SCHEMA, QUIET_MS, TakeoverRun, takeoverInput, versionsOf, recordLine, parseRecord, claimStanding, nextName, openTakeover, takeover, formatTakeover });
+module.exports = Object.freeze({ SCHEMA, QUIET_MS, TakeoverRun, takeoverInput, versionsOf, recordLine, parseRecord, claimStanding, nextName, openTakeover, takeover, formatTakeover, settleSettings });

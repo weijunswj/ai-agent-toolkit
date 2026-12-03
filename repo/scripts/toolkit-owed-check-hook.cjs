@@ -519,7 +519,7 @@ function freeLanes({ root, repository, cache, landing, deps }) {
   let live = null;
   try { live = (deps.liveLanes || (() => liveLanesHere(root, repository, deps)))(); } catch { live = null; }
   if (!Number.isInteger(live)) {
-    out.notes.push(`this computer has no readable controller settings for ${repository}, so free lanes while a merge waits for the owner were not checked (a controller takeover makes them, from Toolkit's default)`);
+    out.notes.push(`this computer has no readable controller settings for ${repository}, so free lanes while a merge waits for the owner were not checked (a controller takeover makes them, moving the evidence store's copy, else from Toolkit's default)`);
     return out;
   }
   if (!cache?.lanes) {

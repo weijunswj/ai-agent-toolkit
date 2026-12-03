@@ -1069,6 +1069,7 @@ class ToolkitGovernanceCli {
       update: this.#programmeUpdate(state, merged, read, readProtection),
       controller,
       liveLanes: this.#liveLanes(state),
+      liveLanesDefault: this.#liveLanesDefault(state),
     };
   }
 
@@ -1081,6 +1082,13 @@ class ToolkitGovernanceCli {
       if (!fs.existsSync(settings.localFile(state.repository_id, this.#registryOptions))) return settings.defaultSettings().live_lanes;
     } catch { return null; }
     return settings.liveLanes({ repositoryId: state.repository_id, repository: state.repository, registryOptions: this.#registryOptions }) ?? 'unreadable';
+  }
+
+  // Whether the Live lanes row shows Toolkit's default because this computer has no settings file yet (G2
+  // L1 on PR 1734): the takeover makes it, moving the store copy first, so the row never reads as the owner's.
+  #liveLanesDefault(state) {
+    const settings = require('./toolkit-controller-settings.cjs');
+    try { return !fs.existsSync(settings.localFile(state.repository_id, this.#registryOptions)); } catch { return false; }
   }
 
   // The parent document for the Controller row (programme.cjs ownerParentHolder): { holder }, null when
