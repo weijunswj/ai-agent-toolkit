@@ -619,7 +619,7 @@ function openPrsOf(context, parentDoc, docs, deps) {
     const open = reader.graphPullRequests('open', () => {});
     const now = nowText(deps);
     const facts = state.readOpenPrFacts({ reader, binding: context.binding, parent: parentDoc, docs: docs.map, open, now });
-    return { open_prs: state.openPrRows({ open, storeOpen: facts.store || [], parent: parentDoc, docs: docs.map, checks: facts.checks, now }),
+    return { open_prs: state.openPrRows({ open, storeOpen: facts.store || [], parent: parentDoc, docs: docs.map, checks: facts.checks, now, binding: context.binding }),
       ...(facts.store_unread ? { open_prs_store_unread: facts.store_unread } : {}), ...(facts.checks_unread ? { open_prs_checks_unread: facts.checks_unread } : {}) };
   } catch (error) {
     if (!error.code) throw error;

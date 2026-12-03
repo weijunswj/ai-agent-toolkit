@@ -151,6 +151,31 @@ test('find skips each unready pull request with its reason', t => {
   assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')).members.map(member => member.pr), [1, 2, 24]);
 });
 
+// Dependabot follows auto-merge (row 11, INT-TK421-1504; closure matrix "Train, carry, task auto-merge"):
+// a dependency update never boards, even with a writer's G2 PASS at its head, green checks and valid
+// Bump and UAT lines; the train's auto-merge route and carries read only what boards. Red on the base,
+// where such a pull request boards like any other.
+test('find never boards a dependency update: its own workflow or the owner\'s merge card lands one', t => {
+  const f = fixture(t);
+  const live = facts(f, [
+    ready(1), ready(2),
+    ready(30, { pull: { user: { login: 'dependabot[bot]' } } }),
+    ready(31, { pull: { user: { login: 'renovate[bot]' } } }),
+    ready(32, { pull: { user: { login: 'Dependabot[bot]' } } }),
+    ready(33, { pull: { user: { login: 'example-builder' } } }),
+  ]);
+  const { result, out } = find(f, live);
+  assert.deepEqual(result.ready, ['#1', '#2', '#33']);
+  for (const number of [30, 31, 32]) {
+    assert.ok(result.skipped.includes(`#${number}: a dependency update: its own workflow lands it, else the owner's merge card`), result.skipped.join('\n'));
+  }
+  assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')).members.map(member => member.pr), [1, 2, 33]);
+  // Named by the owner with --pr: still never a member.
+  const named = path.join(f.root, 'named.json');
+  const one = train.run(['find', '--out', named, '--live', live, '--pr', '30'], f.repo, f.opts);
+  assert.deepEqual(one.ready, []);
+});
+
 // An open train pull request: its body holds the member table, as `body` writes it.
 const trainBody = (...members) => `## Merge train\n\n| Member | Reviewed head | Tier | Bump | Review |\n|---|---|---|---|---|\n${members.map(n => `| #${n} | \`${sha(n)}\` | NORMAL | patch | x |\n`).join('')}`;
 const openTrain = (number, branch, base, ...members) => ({ number, draft: false, base: { ref: base }, head: { sha: sha(number), ref: branch, repo: { full_name: 'example/repo' } }, body: trainBody(...members) });
