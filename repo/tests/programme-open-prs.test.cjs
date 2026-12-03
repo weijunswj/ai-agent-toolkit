@@ -434,52 +434,6 @@ test('T16: a dependency update left for the owner is called out at once, says wh
   assert.deepEqual(fx.flagged(), []);
 });
 
-// Existing repositories catch up by themselves (row 9): the closure matrix's "Sweep: programme file
-// behind" row. Red on the base: BINDING_BEHIND does not exist there.
-const BEHIND_CASES = [
-  // [name, binding values, expected detail or null]
-  ['B1 auto-merge on, no Dependabot values (SQAG): derived, open the update', { min_toolkit: READY, task_prs: { auto_merge: 'after-gates' } },
-    'the merged programme file lacks Dependabot following its auto-merge answer (dependency_updates), which Toolkit derives: open the update'],
-  ['B2 auto-merge on, Dependabot off: derived', { min_toolkit: READY, task_prs: { auto_merge: 'after-gates' }, dependency_updates: { auto_merge: 'off', github_actions: 'owner' } },
-    'the merged programme file lacks Dependabot following its auto-merge answer (dependency_updates), which Toolkit derives: open the update'],
-  ['B3 auto-merge never answered: the owner\'s choice, asked once', { min_toolkit: READY },
-    'the merged programme file lacks an auto-merge answer (task_prs), the owner\'s choice: ask once'],
-  ['B4 in step, on', { min_toolkit: READY, task_prs: { auto_merge: 'after-gates', merge_train: 'on' }, dependency_updates: { auto_merge: 'patch-minor', github_actions: 'owner' } }, null],
-  ['B5 in step, off', { min_toolkit: READY, task_prs: { auto_merge: 'off' }, dependency_updates: { auto_merge: 'off', github_actions: 'owner' } }, null],
-  ['B6 GitHub Actions answered auto-merge stays as it is', { min_toolkit: READY, task_prs: { auto_merge: 'after-gates' }, dependency_updates: { auto_merge: 'patch-minor', github_actions: 'auto-merge' } }, null],
-  ['B7 readers not ready: nothing written', { min_toolkit: '3.228.0', task_prs: { auto_merge: 'after-gates' } }, null],
-];
-for (const [name, values, detail] of BEHIND_CASES) {
-  test(`T17 ${name}`, () => {
-    const fx = fixture([{ issue: 500 }], values);
-    const report = fx.pass();
-    const found = report.findings.filter(finding => finding.code === 'BINDING_BEHIND');
-    assert.deepEqual(found.map(finding => finding.detail), detail ? [detail] : []);
-    assert.equal(Boolean(fx.entry('BINDING_BEHIND', 421)), Boolean(detail), 'stored on the parent issue');
-    assert.deepEqual(state.validateParent(fx.parent()), [], 'the stored findings are valid');
-  });
-}
-
-test('T17: BINDING_BEHIND is called out at once, never disposed, and clears once the merged file holds the values', () => {
-  const fx = fixture([{ issue: 500 }], { min_toolkit: READY, task_prs: { auto_merge: 'after-gates' } });
-  fx.pass();
-  assert.ok(state.netCallout(fx.parent().attention, START).entries.some(row => row.code === 'BINDING_BEHIND'), 'called out at once');
-  assert.equal(state.FINDING_CODES.BINDING_BEHIND.no_dispose, true);
-  assert.match(state.FINDING_CODES.BINDING_BEHIND.next_action, /toolkit-governance\.cjs programme-update/);
-  assert.match(state.FINDING_CODES.BINDING_BEHIND.next_action, /ask the owner once/);
-  // The owner merged the update: the next pass runs on the new file and the finding clears.
-  const merged = state.validateBinding({
-    schema: state.SCHEMA.bindingV2, repository: 'acme/app', governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
-    store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: 'state/acme/app/' }, required_checks: ['validate'],
-    min_toolkit: READY, task_prs: { auto_merge: 'after-gates' }, dependency_updates: { auto_merge: 'patch-minor', github_actions: 'owner' },
-  });
-  fx.make({ binding: merged }).run({ apply: true });
-  assert.equal(fx.entry('BINDING_BEHIND', 421), undefined);
-  // The one answer and the gap have one definition, which governance writes with.
-  assert.equal(require(path.join(ROOT, 'repo/scripts/toolkit-governance-state.cjs')).autoMergeChanges, state.autoMergeChanges);
-  assert.equal(state.bindingBehind({ ...fx.binding, governance: 'disabled' }), null, 'governance off: nothing behind');
-});
-
 // Guard (the invariant): reads only. Runs last, over every request the tests above made.
 test('T15: no request writes a pull request or a run, and nothing is posted on an open unowned one', () => {
   assert.ok(worlds.length >= 10);

@@ -735,7 +735,8 @@ class ToolkitGovernanceCli {
         const reread = this.#settingsRows(state, merged, read, this.#protectionReader || protection.ghProtectionReader);
         return [summary.settingsStatusLine({ ...facts, settings: reread.rows, unread: reread.unread })];
       };
-      return { kind: 'summary', show: shown, parts: summary.summaryParts(facts), agents: governanceBank.agentsSummary(), update: facts.update, fix, table, parse: reply => summary.parseChange(reply, { copies: cleanable, rows: summary.rowConversionOffered(facts), update: Boolean(asked.update), fix: Boolean(asked.fix) }) };
+      const agents = [governanceBank.agentsSummary(), this.#unreadRows(state, facts)].filter(Boolean).join(' ');
+      return { kind: 'summary', show: shown, parts: summary.summaryParts(facts), agents, update: facts.update, fix, table, parse: reply => summary.parseChange(reply, { copies: cleanable, rows: summary.rowConversionOffered(facts), update: Boolean(asked.update), fix: Boolean(asked.fix) }) };
     }
     // The search's own reason is for the logs, not the owner: nothing can be set up until it works.
     if (adoption && adoption.blocked) return { kind: 'line', code: 1, lines: ['GitHub could not be read just now, so Toolkit cannot find or suggest the evidence store and parent issue yet, and the setup questions are not shown. Nothing changed; type toolkit governance again in a moment.'] };
@@ -993,8 +994,21 @@ class ToolkitGovernanceCli {
   // Step 7 read back drawn: the one final table, and the setup answers forgotten.
   #drawnTable(state, records, parent, view, head) {
     records.forget(state.repository_id);
-    this.#print(false, {}, [head, journey.drawnLine(parent), '', ...summary.renderFinalTable(view.facts()), '', governanceBank.agentsAfterAnswer()]);
+    const facts = view.facts();
+    this.#print(false, {}, [head, journey.drawnLine(parent), '', ...summary.renderFinalTable(facts), '', [governanceBank.agentsAfterAnswer(), this.#unreadRows(state, facts)].filter(Boolean).join(' ')]);
     return 0;
+  }
+
+  // The rows this table could not read (INT-TK421-1527): saved for this repository where governance is
+  // on, so each session start here and the controller's turn end name them until a read takes them off
+  // (toolkit-governance-parts.cjs recordUnread; a table with none clears them), and the run's own words
+  // to its agent for its Agents line, or null when every row was read.
+  #unreadRows(state, facts) {
+    const { unread } = summary.summaryRows(facts);
+    if (state.state === 'ENABLED' && state.repository_id) {
+      try { require('./toolkit-governance-parts.cjs').recordUnread(this.#registryOptions, state.repository_id, unread, { repository: state.repository }); } catch { /* not saved: this run's line still raises it */ }
+    }
+    return summary.unreadAgentLine(unread);
   }
 
   // The readiness parent part (toolkit-governance-ready.cjs), saved from a read of the parent document:
@@ -1034,6 +1048,8 @@ class ToolkitGovernanceCli {
       return protectionRead.value;
     };
     const settings = this.#settingsRows(state, merged, read, readProtection);
+    let appSaved = null;
+    try { appSaved = require('./toolkit-governance-parts.cjs').saved(this.#registryOptions, state.repository_id); } catch { appSaved = null; }
     return {
       repository: state.repository,
       defaultBranch: state.merged?.default_branch || null,
@@ -1045,6 +1061,11 @@ class ToolkitGovernanceCli {
       files: this.#mergedFiles(state),
       permissions: { ...permissions, app: permissions.app || governanceBank.APP_NAMES[permissions.host] },
       app,
+      // This computer's last read of the App, for its row when GitHub cannot be read now.
+      appSaved,
+      // A run offline by design raises no row as unread: an offline or test run given no GitHub
+      // settings reader, so its settings are not read by design (as #settingsRows decides).
+      offline: !this.#rulesetReader && (this.#registryOptions.testOnly === true || process.env.TOOLKIT_GOVERNANCE_OFFLINE === '1'),
       appCommand: state.repository ? governanceApp.setupCommand(state.repository, store) : null,
       copies: copiesRow(copies),
       stale: read && !read.fresh ? read.refresh_error || 'no fresh read' : null,
