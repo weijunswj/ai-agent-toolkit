@@ -1003,7 +1003,7 @@ function boundAttention(list) {
 // diagnostics? }, `at` being the entry's last change, `note` its reason or next step (moved out of
 // attention_notes) and `diagnostics` only a stopped pass's, which tell one stop from another. Every write
 // folds the list and the records as one list (writeParentAttention), so whether an entry was pruned
-// never changes how a finding reads: a record settles as its entry would, and a finding raised again
+// never changes how its answer reads: a record settles as its entry would, and a finding raised again
 // takes its answer back. A record goes when it settles (a work-queue one resolves), its task page is
 // frozen, its code is retired, its acknowledgement's due time is KEPT_ACK_HOURS past, or past
 // ATTENTION_KEPT_LIMIT records, oldest acknowledgements first, then oldest disposals (counted for the pass report).
@@ -1136,7 +1136,7 @@ const attentionFolds = (folds, now) => list => folds.reduce((next, fold) => fold
 function answerFinding(doc, { id, state, reason = null, next = null, due = null, now }) {
   if (!['acknowledged', 'disposed'].includes(state)) throw new ProgrammeError('USAGE', 'A finding is acknowledged or disposed.');
   const entry = (doc.attention || []).find(item => item.id === id);
-  if (!entry && Object.hasOwn(keptRecords(doc), id)) throw new ProgrammeError('FINDING_UNKNOWN', `Finding ${id} is answered (${keptRecords(doc)[id].answer}) and kept off the list; it lists again only if it is raised again.`);
+  if (!entry && Object.hasOwn(keptRecords(doc), id)) throw new ProgrammeError('FINDING_UNKNOWN', `Finding ${id} is already answered (${keptRecords(doc)[id].answer}) and kept off the list; it shows again only if it reopens.`);
   if (!entry) throw new ProgrammeError('FINDING_UNKNOWN', `No finding ${id} on the parent document. Run ${require('../../../repo/scripts/toolkit-user-state.cjs').programmeCommand('attention')} to list them.`);
   if (state === 'acknowledged' && WORK_QUEUE_CODES.has(entry.code)) {
     throw new ProgrammeError('QUEUE_FINDING_NEEDS_ACTION', `Finding ${id} (${entry.code}) is on the work queue: act on it (${FINDING_CODES[entry.code].next_action}), or dispose --finding ${id} --reason <text>. It clears by itself once the task moves.`);
