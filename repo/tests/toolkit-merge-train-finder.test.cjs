@@ -15,8 +15,8 @@ const at = minutes => new Date(Date.UTC(2026, 10, 15, 0, minutes)).toISOString()
 // Route stamps (toolkit-gate-route.cjs): the G2 one is the verdict's second line, the G1 one a body line.
 const G2_STAMP = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
 const G1_STAMP = 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER';
-const verdict = (head, { result = 'PASS', tier = 'NORMAL', who = 'OWNER', when = 1, route = G2_STAMP } = {}) => ({
-  body: `Toolkit-G2: ${result} ${head} tier=${tier}\n${route === null ? '' : `${route}\n`}---\nReport: evidence/g2.md`, author_association: who, created_at: at(when), html_url: `https://example.test/c/${head.slice(0, 4)}-${when}`,
+const verdict = (head, { result = 'PASS', tier = 'NORMAL', who = 'OWNER', when = 1, route = G2_STAMP, counts = '' } = {}) => ({
+  body: `Toolkit-G2: ${result} ${head} tier=${tier}\n${route === null ? '' : `${route}\n`}${counts}---\nReport: evidence/g2.md`, author_association: who, created_at: at(when), html_url: `https://example.test/c/${head.slice(0, 4)}-${when}`,
 });
 const green = [{ id: 1, name: 'validate', status: 'completed', conclusion: 'success' }];
 const pull = (number, extra = {}) => ({
@@ -126,9 +126,13 @@ test('find skips each unready pull request with its reason', t => {
     ready(19, { pull: { body: 'No UAT.\n\nBump: patch' } }),
     ready(20, { files: ['repo/contracts/toolkit-local-bridge/version.json'] }),
     ready(21, { pull: { body: 'Free text.\n\nBump: patch\nUAT: laptop paste check done' } }),
+    // G2 L2 on PR 1727: a PASS listing Lows or open Mediums owes a fix before landing, so it never boards.
+    ready(22, { comments: [verdict(sha(22), { counts: 'Lows: 2\n' })] }),
+    ready(23, { comments: [verdict(sha(23), { counts: 'Lows: 0\nMediums: 1\n' })] }),
+    ready(24, { comments: [verdict(sha(24), { counts: 'Lows: 0\nMediums: 0\n' })] }),
   ]);
   const { result, out } = find(f, live);
-  assert.deepEqual(result.ready, ['#1', '#2']);
+  assert.deepEqual(result.ready, ['#1', '#2', '#24']);
   const reasons = Object.fromEntries(result.skipped.map(line => line.split(': ').map((part, index, all) => (index ? all.slice(1).join(': ') : part)).slice(0, 2)));
   assert.equal(reasons['#10'], 'a draft');
   assert.match(reasons['#11'], /based on toolkit-train\/one, not main/);
@@ -142,7 +146,9 @@ test('find skips each unready pull request with its reason', t => {
   assert.match(reasons['#19'], /^no UAT: line the auto-merge check accepts \(missing\)$/);
   assert.match(reasons['#21'], /^no UAT: line the auto-merge check accepts \(invalid: the verdict must be NOT_REQUIRED, OWNER_TEST_NEEDED or PASSED, in capitals\)$/);
   assert.match(reasons['#20'], /carries its own version bump/);
-  assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')).members.map(member => member.pr), [1, 2]);
+  assert.match(reasons['#22'], /^its PASS for [0-9a-f]{12} lists 2 Lows: a fix is owed before it lands$/);
+  assert.match(reasons['#23'], /^its PASS for [0-9a-f]{12} lists 1 open Medium: a fix is owed before it lands$/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(out, 'utf8')).members.map(member => member.pr), [1, 2, 24]);
 });
 
 // An open train pull request: its body holds the member table, as `body` writes it.
