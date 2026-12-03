@@ -1063,6 +1063,28 @@ function resultUnread(t, { child = {}, then = fx => fx, env = null } = {}) {
   return fx.run();
 }
 
+// #1467 row 15 through FIX_DUE (G2 L1 on PR 1737): a stacked task whose tracked `pr` is merged and whose
+// FAIL sits on an open stacked PR. The cache's builders come from the task's state as the reconciler writes
+// them (state.prBuilders, hashed as programme.cjs does), and the FIX_DUE item names that PR's builder. Red
+// before row 15 (62073496): only the tracked, merged PR was mapped, so the FAIL was a no-builder note.
+test('red-first (G2 L1 on PR 1737): a FAIL on a stacked task\'s non-primary PR names its builder through FIX_DUE', t => {
+  const fx = fixture(t).controller();
+  fx.writeTranscript();
+  const doc = { issue: 7, pr: { number: 1, state: 'MERGED', head: 'b'.repeat(40) },
+    prs: [{ number: 1, state: 'MERGED', merge_sha: 'b'.repeat(40) }, { number: 2, state: 'OPEN', merge_sha: null }],
+    private: { gate_sessions: [{ assignment: 'g1-7-a', role: 'G1', at: iso(NOW - 9 * HOUR), host: 'claude-code', session: CHILD(9), closed_at: null }] } };
+  fx.builders = state.prBuilders({ outcomes: [{ issue: 7 }] }, new Map([[7, doc]])).map(({ issue, pr, session }) => ({ issue, pr, builder: cache.gateSessionHash(session) }));
+  fx.net([]).desktop();
+  fs.writeFileSync(path.join(fx.sessions, `${CHILD(9)}.json`), JSON.stringify({ sessionId: CHILD(9), title: 'G1 builder 7', isArchived: false, completedTurns: 3,
+    lastTurnEdgeAt: NOW - HOUR, latestUserFrameAt: NOW - 3 * HOUR }));
+  fx.github.addPr(2, { head: 'a'.repeat(40), contexts: [], createdAt: iso(NOW - 5 * HOUR) });
+  fx.github.clock = NOW - 2 * HOUR;
+  fx.github.addComment(2, { body: `Toolkit-G2: FAIL ${'a'.repeat(40)} tier=NORMAL\n${VERDICT_ROUTE}`, association: 'OWNER' });
+  const result = fx.run();
+  assert.equal(result.outcome, 'BLOCK', JSON.stringify(result));
+  assert.match(result.output.reason, /- PR #2 at aaaaaaa: a FAIL, and its builder G1 builder 7 \(session_id local_00000000-0000-4000-9000-000000000009\) is idle/);
+});
+
 // G2 Low on PR 1653 (L2): FIX_DUE skipped a PR silently when its task had no builder session recorded,
 // so a FAIL with an unrecorded builder was named nowhere. It is now one note naming the PR.
 test('O-44b FIX_DUE: a FAIL on a PR with no builder session recorded is one note, never silence', t => {

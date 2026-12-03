@@ -444,21 +444,24 @@ test('red-first (INT-TK421-1533): a row blocked on a task the pass read closed r
   assert.deepEqual(old.open('BOARD_ROW_STALE'), []);
 });
 
-test('red-first (INT-TK421-1533): a sign-off row reading Controller: close it while its merged PR still owes the owner test raises BOARD_ROW_STALE; an owner pass record settles it', () => {
+// Row 14's middle case, through the sweep (G2 H1 on PR 1737): the sign-off cell names the owner test its
+// newest merged PR's UAT line still owes, before `Controller: close it`. Red on e1a1bcf: the page cell read
+// `Controller: close it` and only BOARD_ROW_STALE named the test.
+test('red-first (G2 H1 on PR 1737): a sign-off row whose merged PR still owes the owner test names it in its cell; an owner pass record settles it', () => {
   const f = fixture([]);
   f.github.prs.get(1579).body = 'Refs #2\n\nUAT: OWNER_TEST_NEEDED (the owner runs setup on their own PC)';
-  const report = f.run();
-  assert.equal(f.status(2), 'NOW · AWAITING SIGN-OFF');
-  assert.deepEqual(f.open('BOARD_ROW_STALE'), [2]);
-  assert.equal(report.findings.find(entry => entry.code === 'BOARD_ROW_STALE').detail,
-    'shown NOW · AWAITING SIGN-OFF (Controller: close it), but merged PR #1579 still says UAT: OWNER_TEST_NEEDED, with no UAT recorded at its head and no owner pass recorded for it');
+  f.run();
+  const cell = () => (f.github.issues.get(1).body.split('\n').find(line => line.includes('#2') && line.includes('AWAITING SIGN-OFF')) || '');
+  assert.match(cell(), /Owner: UAT on PR #1579 \(its UAT line\)/);
+  assert.doesNotMatch(cell(), /Controller: close it/);
+  assert.deepEqual(f.open('BOARD_ROW_STALE'), [], 'the cell names it, so the row agrees with the facts');
   // The owner's pass, recorded on the task as the closure guard reads it, settles it.
   f.github.addComment(2, { body: 'OWNER-UAT-RESULT: PR #1579 PASSED\n---\nRan it on the PC.', createdAt: new Date(epoch + 30 * 60000).toISOString() });
   f.time(epoch + HOUR); f.run();
-  assert.deepEqual(f.open('BOARD_ROW_STALE'), []);
-  // A merged PR whose UAT line owes nothing raises nothing.
+  assert.match(cell(), /Controller: close it/);
+  // A merged PR whose UAT line owes nothing: the controller's close.
   const clean = fixture([]);
   clean.github.prs.get(1579).body = 'Refs #2\n\nUAT: NOT_REQUIRED (no behaviour change)';
   clean.run();
-  assert.deepEqual(clean.open('BOARD_ROW_STALE'), []);
+  assert.match(clean.github.issues.get(1).body.split('\n').find(line => line.includes('#2') && line.includes('AWAITING SIGN-OFF')) || '', /Controller: close it/);
 });

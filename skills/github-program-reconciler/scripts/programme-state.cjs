@@ -3242,7 +3242,7 @@ function explainQueue(parent, children, facts) {
 // assignment of every unfinished task whose gate is in LIVE_GATE_STATES (journalNeeded;
 // BoardFactsReader reads them); `unblocked`, the tasks with an open or disposed UNBLOCKED finding (every readable
 // blocker met); `finished`, the tasks finished in their documents. `docs` maps issue -> child document.
-function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null } = {}) {
+function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, owedMerged = null } = {}) {
   const at = typeof now === 'number' ? now : Date.parse(String(now ?? ''));
   if (!Number.isFinite(at)) throw new ProgrammeError('USAGE', 'A board read needs the time it is read at.');
   if (!(journals instanceof Map)) throw new ProgrammeError('USAGE', 'A board read needs its journal times as a map.');
@@ -3261,6 +3261,9 @@ function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null }
     // (`<number>:<head>`): the builder owes a fix first (FIX_DUE), as the landing read says. The recorded
     // verdict holds no Lows, so a read with no verdicts (null) cannot tell, and a PASS reads as a merge due.
     fixOwed: Array.isArray(verdicts) ? new Set(verdicts.filter(entry => entry.verdict === 'PASS' && (entry.lows > 0 || entry.mediums > 0)).map(entry => `${entry.number}:${entry.head}`)) : null,
+    // The tasks whose newest merged PR, as a pass read it, still says `UAT: OWNER_TEST_NEEDED` with nothing
+    // settling it (issue -> PR number; owedMergedUat): the sign-off cell names that owner test.
+    owedMerged: owedMerged instanceof Map ? owedMerged : new Map(),
   });
 }
 
@@ -3356,6 +3359,13 @@ function liveWork(outcome, child, facts) {
 
 // True when every DONE WHEN row of the task is ticked; with no rows counted, when its task PR merged and
 // it was not set back to planned (its next slice waits).
+// A task the sign-off cell may draw for (taskBand): unfinished, every row done, no open PR. Its owed
+// merged-PR test is read for it on every pass (owedMergedOf).
+function signOffCandidate(outcome, child) {
+  return Boolean(outcome && child && !isFinished(outcome, child) && rowsDone(child)
+    && ![child.pr, ...(child.prs || [])].some(pr => ['OPEN', 'DRAFT'].includes(pr?.state)));
+}
+
 function rowsDone(child) {
   const count = child.private?.done_when;
   if (count) return count.ticked >= count.total;
@@ -3436,9 +3446,11 @@ function taskBand(outcome, child, facts) {
     const left = [ower === 'owner' ? `Owner: ${owedUat(child)}` : null,
       ...(met ? [] : waits.map(entry => (entry.wait.kind === 'toolkit' ? `Release ${entry.wait.target}` : `Owner: ${publicText(entry.text)}`)))].filter(Boolean);
     if (left.length) return { status: NOW_SIGN_OFF, reason: left.join('; '), chore: null };
-    // Nothing owed: the cell says what the close waits on, the reason it is kept open on purpose, else the
-    // controller's close.
+    // Nothing owed on the state: the cell says the reason it is kept open on purpose, else an owner test
+    // its newest merged PR's `UAT:` line still owes with no record settling it, else the controller's close.
     if (keptOpen(child)) return { status: NOW_SIGN_OFF, reason: `Kept open: ${publicText(child.private.keep_open.reason)}`, chore: null };
+    const owedPr = facts.owedMerged?.get(outcome.issue);
+    if (owedPr) return { status: NOW_SIGN_OFF, reason: `Owner: UAT on PR #${owedPr} (its UAT line)`, chore: null };
     return { status: NOW_SIGN_OFF, reason: 'Controller: close it', chore: 'close' };
   }
   if (!met && waits.some(entry => entry.wait)) return { status: NOW_BLOCKED, reason: `Blocked: ${child.blockers.map(publicText).join('; ')}` };
@@ -7299,12 +7311,13 @@ function holdScope(kind) {
 // pass already read (Reconciler.readJournals) are taken as they are; the rest come in one batched store
 // read (StateStore.journalTimes).
 class BoardFactsReader {
-  constructor({ store, now, verdicts = null }) {
+  constructor({ store, now, verdicts = null, owedMerged = null }) {
     const at = Date.parse(String(now ?? ''));
     if (!Number.isFinite(at)) throw new ProgrammeError('USAGE', 'A board read needs the time it is read at.');
     this.store = store;
     this.now = at;
     this.verdicts = verdicts;
+    this.owedMerged = owedMerged;
     this.times = new Map();
   }
 
@@ -7334,7 +7347,7 @@ class BoardFactsReader {
     const missing = needed.filter(entry => !this.times.has(`${entry.issue}:${entry.assignment}`));
     if (missing.length) for (const [key, at] of this.store.journalTimes(missing)) this.times.set(key, at);
     const journals = new Map(needed.map(entry => [entry.issue, { assignment: entry.assignment, at: this.times.get(`${entry.issue}:${entry.assignment}`) ?? null }]));
-    return boardFacts(parent, docs, { now: this.now, journals, verdicts: this.verdicts });
+    return boardFacts(parent, docs, { now: this.now, journals, verdicts: this.verdicts, owedMerged: this.owedMerged });
   }
 }
 
@@ -7555,11 +7568,13 @@ class Reconciler {
     const changed = queued.since ? this.reader.changedSince(queued.since) : { issues: new Set(), prs: [], complete: true };
     const prChanged = new Set(changed.prs.map(pr => pr.number));
     const named = referencedIssues(changed.prs, { repository: this.binding.repository });
-    // A blocked task whose blocker names a task or PR that changed is read too, so its UNBLOCKED is
-    // raised within one pass of the blocker finishing, never left to its rotation turn.
+    // A blocked task is read when anything it waits on may have moved, so its UNBLOCKED is raised within
+    // one pass, never left to its rotation turn: a `task #n` or `owner #n` blocker whose issue changed (an
+    // owner record is a comment on #n), a `pr #n` blocker whose PR changed, and a `toolkit x.y.z` blocker on
+    // every pass (the pass reads the version anyway).
     const { blockerWait } = require('./programme-blockers.cjs');
     const blockerMoved = number => blockerRecheckDue(outcomes.find(outcome => outcome.issue === number), stored(number))
-      && stored(number).blockers.map(blockerWait).some(wait => wait && (wait.kind === 'task' ? changed.issues.has(wait.target) : wait.kind === 'pr' && prChanged.has(wait.target)));
+      && stored(number).blockers.map(blockerWait).some(wait => wait && (['task', 'owner'].includes(wait.kind) ? changed.issues.has(wait.target) : wait.kind === 'pr' ? prChanged.has(wait.target) : wait.kind === 'toolkit'));
     const touched = number => {
       const doc = stored(number);
       return changed.issues.has(number) || (named.get(number) || []).length > 0
@@ -7597,6 +7612,8 @@ class Reconciler {
       // Changed tasks newest change first (the list is read oldest first), then those changed through a PR.
       [...new Set([...[...(changed.order || changed.issues)].reverse().filter(number => tasks.has(number)), ...all.filter(touched)])], all.filter(drifted), all.filter(checksMoved),
       (queued.queue || []).filter(number => tasks.has(number)),
+      // A task waiting for sign-off, so its cell's owed merged-PR test is read on every pass (owedMergedOf).
+      all.filter(number => signOffCandidate(outcomes.find(outcome => outcome.issue === number), stored(number))),
     ];
     // Without a saved queue (a first pass) every task is in scope; otherwise this pass's rotation share.
     const order = [...new Set([...reasons.flat(), ...(queued.since ? all.filter(number => share.has(number)) : all)])];
@@ -8042,9 +8059,7 @@ class Reconciler {
   // refresh pass that is not single-task, each NOW row is compared with the facts this pass already read
   // (nothing is read for it), whether or not the pass read the task itself, and one finding per task names
   // every contradiction: it reads NOW · BLOCKED on a `task #n` the pass read closed or a `pr #n` it read
-  // merged (unless this pass raised UNBLOCKED for it); it reads `Controller: close it` while its newest
-  // merged PR (as this pass read it) still says `UAT: OWNER_TEST_NEEDED` with no UAT recorded at that head
-  // and no owner pass recorded for it on the task; or, for a task no later read is queued for, its issue
+  // merged (unless this pass raised UNBLOCKED for it); or, for a task no later read is queued for, its issue
   // reads closed or its tracked PR merged or closed while its state still says otherwise (a status older
   // than its newest event). It is a code older Toolkit copies refuse, so it waits for the binding's
   // min_toolkit (programme-readers.cjs).
@@ -8058,7 +8073,6 @@ class Reconciler {
     const prsRead = new Map();
     for (const pr of observed.prs?.values() || []) if (pr && isInt(pr.number, 1)) prsRead.set(pr.number, { state: pr.state, head: pr.head || null });
     for (const result of observed.prGraph?.discovery?.values() || []) for (const pr of result?.prs || []) if (isInt(pr?.number, 1) && !prsRead.has(pr.number)) prsRead.set(pr.number, { state: pr.state, head: pr.head || null });
-    const uatState = uatLineReader();
     for (const outcome of parent.outcomes) {
       const doc = docs.get(outcome.issue);
       if (!doc || graphClass(outcome, doc) !== 'NOW') continue;
@@ -8071,10 +8085,6 @@ class Reconciler {
           const pr = wait?.kind === 'pr' ? known.known('pr', wait.target) ?? prsRead.get(wait.target) : null;
           if (pr && (pr.merged === true || pr.state === 'MERGED')) said.push(`it is shown blocked on PR #${wait.target}, which merged`);
         }
-      }
-      if (status === NOW_SIGN_OFF && reason === 'Controller: close it' && uatState) {
-        const owed = owedMergedUat(doc, observed.prGraph?.discovery?.get(outcome.issue), observed.comments.get(outcome.issue), uatState);
-        if (owed) said.push(`merged PR #${owed} still says UAT: OWNER_TEST_NEEDED, with no UAT recorded at its head and no owner pass recorded for it`);
       }
       if (!this.sweepLeft?.has(outcome.issue)) {
         const issue = observed.issues.get(outcome.issue);
@@ -8785,11 +8795,32 @@ class Reconciler {
     catch (error) { if (!error.code || error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error; return null; }
   }
 
+  // Row 14: the tasks waiting for sign-off (every row done, no open PR) whose newest merged PR, as this
+  // pass read it (its discovery, the PR body, the task's comments), still owes an owner test
+  // (owedMergedUat). Such a task is read on every pass (queuedReads), so each pass draws its cell the
+  // same way; a task the pass did not read, a body that could not be read or a portable copy without the
+  // UAT reader adds nothing.
+  owedMergedOf(parent, docs, observed) {
+    const owed = new Map();
+    const uatState = uatLineReader();
+    if (!uatState) return owed;
+    for (const outcome of parent.outcomes) {
+      const doc = docs.get(outcome.issue);
+      const result = observed.prGraph?.discovery?.get(outcome.issue);
+      if (!signOffCandidate(outcome, doc) || !result?.complete || !Array.isArray(result.merged)) continue;
+      const merged = result.merged.map(pr => ({ ...pr, body: this.prBody(pr) }));
+      if (merged.some(pr => pr.body === null)) continue;
+      const pr = owedMergedUat(doc, { ...result, merged }, observed.comments.get(outcome.issue), uatState);
+      if (pr) owed.set(outcome.issue, pr);
+    }
+    return owed;
+  }
+
   // The board facts (boardFacts) for `docs` in the pass that observed `observed`: one reader per pass,
   // seeded with the journals the pass read, so the pass has one clock and reads each journal once.
   boardFactsFor(parent, docs, observed) {
     if (!this.boardReaders) this.boardReaders = new WeakMap();
-    if (!this.boardReaders.has(observed)) this.boardReaders.set(observed, new BoardFactsReader({ store: this.store, now: this.now(), verdicts: observed.openPrs?.boarding?.verdicts ?? null }).seed(observed.journals));
+    if (!this.boardReaders.has(observed)) this.boardReaders.set(observed, new BoardFactsReader({ store: this.store, now: this.now(), verdicts: observed.openPrs?.boarding?.verdicts ?? null, owedMerged: this.owedMergedOf(parent, docs, observed) }).seed(observed.journals));
     return this.boardReaders.get(observed).facts(parent, docs);
   }
 
