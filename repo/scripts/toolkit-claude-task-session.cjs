@@ -5,9 +5,17 @@ const path = require('node:path');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const compiler = require('./toolkit-gate-contract-compiler.cjs');
-const { renderNativeHelperDefinition, commandDecision } = require('./toolkit-v3-native-helper-adapter.cjs');
-const SCHEMA = 'toolkit.v3.claude-task-session.v2';
-const OVERRIDE_SCHEMA = 'toolkit.v3.claude-task-session.parent-only.v3';
+const { CapturedStackBinding } = require('./toolkit-stack-selection.cjs');
+// v3: the stack no longer pins helper routes (#1466), so a profile carries its parent route only and
+// a helper launch takes the gate-run cost check against that parent. A v2 profile no longer validates.
+const SCHEMA = 'toolkit.v3.claude-task-session.v3';
+const OVERRIDE_SCHEMA = 'toolkit.v3.claude-task-session.parent-only.v4';
+// Exact native IDs only, for the registry models a Claude parent may run on.
+const CLAUDE_NATIVE_MODELS = Object.freeze({ 'haiku-5.5': 'claude-haiku-5-5', 'opus-5.5': 'claude-opus-5-5' });
+function claudeNativeModel(route) {
+  if (!route || route.provider !== 'anthropic' || !Object.hasOwn(CLAUDE_NATIVE_MODELS, route.model)) fail('CLAUDE_NATIVE_ROUTE_UNSUPPORTED');
+  return CLAUDE_NATIVE_MODELS[route.model];
+}
 const digest = value => compiler.hashCanonical(value);
 const bytesDigest = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
 function fail(code) { throw Object.assign(new Error(code), { code }); }
@@ -94,14 +102,14 @@ function qualificationAuthority({ root, cwd, session_id, task_id, binding, role 
   return { route, pins, override_id: entry.override_id };
 }
 function createTaskSessionProfile({ control_root, cwd, session_id, role = 'G1', source_capture, selection, qualification_override }, options = {}) {
-  const root = taskRoot(control_root), definition = renderNativeHelperDefinition('claude-code', role, { source_capture, selection });
+  if (!['G0', 'G1'].includes(role)) fail('CLAUDE_TASK_ROLE_INVALID');
+  const root = taskRoot(control_root), binding = new CapturedStackBinding({ source_capture, selection });
   if (!path.isAbsolute(cwd || '') || typeof session_id !== 'string' || !session_id.trim()) fail('CLAUDE_TASK_PARENT_REQUIRED');
+  const lead = binding.role(role === 'G0' ? 'DISCOVERY' : 'BUILDER').route;
   const profile = compiler.trustedJsonCopy({ schema: SCHEMA, purpose: 'QUALIFICATION_ONLY', control_root: root,
     cwd: path.resolve(cwd), session_id, caller_role: role, profile_id: selection.profile_id, source_capture, selection,
-    registry_revision: definition.registry_revision, helper_identity: definition.helper_identity,
-    parent: { model: require('./toolkit-v3-native-helper-adapter.cjs').claudeNativeModel(selection.routes[role === 'G0' ? 'DISCOVERY' : 'BUILDER']), effort: selection.routes[role === 'G0' ? 'DISCOVERY' : 'BUILDER'].reasoning }, helper: definition.native_configuration,
-    native_control: { permission_prompts: 'host', ask_rules: ['Agent', 'Task'], hook_timeout_seconds: 10,
-      parent_tool_pool: ['Agent'], leaf_disallowed_tools: ['Agent', 'Task'] },
+    registry_revision: binding.sourceDigest, parent: { model: claudeNativeModel(lead), effort: lead.reasoning },
+    native_control: { permission_prompts: 'host', ask_rules: ['Agent', 'Task'], hook_timeout_seconds: 10, parent_tool_pool: ['Agent'] },
     resource_control: { mode: 'EXTERNAL_SERIAL_FINITE_QUALIFICATION', root_disposition: 'REQUIRED',
       max_inflight_helpers: 1, consumption_bounds: 'UNBOUND', native_concurrency_claim: 'NONE_WITHOUT_EXTERNAL_GATE' },
     inference_authority: 'NONE_FROM_PROFILE', qualification: 'UNQUALIFIED' });
@@ -129,11 +137,8 @@ function validateTaskSessionProfile(raw, options = {}) {
 function renderSessionConfiguration(profile, hookPath, options = {}) {
   const p = validateTaskSessionProfile(profile, options);
   if (!path.isAbsolute(hookPath || '')) fail('CLAUDE_TASK_HOOK_REQUIRED');
-  const agent = p.helper;
   const config = { settings: { permissions: { ask: [...p.native_control.ask_rules], deny: ['Workflow'] },
     hooks: { PreToolUse: [{ matcher: 'Agent|Task', hooks: [{ type: 'command', command: 'node "' + hookPath + '"', timeout: 10 }] }] } },
-    agents: { [p.helper_identity]: { description: agent.description, prompt: agent.prompt, model: agent.model,
-      effort: agent.effort, disallowedTools: [...p.native_control.leaf_disallowed_tools] } },
     argv: ['--model', p.parent.model, '--effort', p.parent.effort, '--tools', 'Agent',
       '--permission-mode', 'default', '--permission-prompts', 'host', '--input-format', 'stream-json',
       '--output-format', 'stream-json', '--verbose'],
@@ -169,7 +174,7 @@ function receiptPath(profile, toolUseId) {
 }
 function launchFingerprint(profile, config, options = {}) {
   const p = validateTaskSessionProfile(profile, options);
-  return digest({ profile: p, settings: config.settings, agents: config.agents, argv: config.argv,
+  return digest({ profile: p, settings: config.settings, argv: config.argv,
     environment_references: config.environment_references, hook_watchdog: p.native_control.hook_timeout_seconds,
     ...(config.launch_binding === undefined ? {} : { launch_binding: compiler.trustedJsonCopy(config.launch_binding) }) });
 }
@@ -193,7 +198,9 @@ function assertQualificationContext(profile, observation, options = {}) {
 function readPinnedContextObservation(root, expectedDigest) {
   return readAuthorityFile(root, 'context-closure.json', expectedDigest);
 }
-async function taskPrecheck(input, { profile, native_guard = {}, authority_pins = {}, context_observation, expected_launch_fingerprint }) {
+// A helper launch from the task's parent takes the gate-run cost check against the parent's own route
+// (toolkit-claude-agent-route.cjs): it passes only when strictly cheaper, and is refused otherwise.
+async function taskPrecheck(input, { profile, agent_route = {}, authority_pins = {}, context_observation, expected_launch_fingerprint }) {
   const p = validateTaskSessionProfile(profile, authority_pins), event = compiler.trustedJsonCopy(input);
   if (!['Agent', 'Task'].includes(event.tool_name)) return {};
   if (p.qualification_override) assertQualificationContext(p, context_observation, { ...authority_pins, expected_launch_fingerprint });
@@ -201,8 +208,9 @@ async function taskPrecheck(input, { profile, native_guard = {}, authority_pins 
   if (event.session_id !== p.session_id || event.cwd !== p.cwd || event.agent_id || event.agent_type) {
     outcome = { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny',
       permissionDecisionReason: 'CLAUDE_TASK_CALLER_MISMATCH' } };
-  } else outcome = await commandDecision(event, 'claude-code', { ...native_guard, source_capture: p.source_capture, selection: p.selection });
-  const permission = outcome.hookSpecificOutput?.permissionDecision;
+  } else outcome = require('./toolkit-claude-helper-policy.cjs').transitionDenial(event)
+    || require('./toolkit-claude-agent-route.cjs').gateCostDecision(event, agent_route);
+  const permission = outcome.hookSpecificOutput ? outcome.hookSpecificOutput.permissionDecision : 'allow';
   const receipt = { schema: 'toolkit.v3.claude-parent-precheck.v1', profile_digest: digest(p),
     session_id: p.session_id, tool_use_id: event.tool_use_id, tool_name: event.tool_name,
     input_digest: digest(event.tool_input), decision: permission === 'allow' ? 'ROUTE_PRECHECK_PASSED' : 'DENY',

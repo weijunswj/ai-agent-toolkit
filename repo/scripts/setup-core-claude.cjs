@@ -43,8 +43,7 @@ function defineClaudeSetup({ CLAUDE_HOOK_TRUST_ACTION, SUBAGENT_DEPTH_FOR_TOPOLO
   function resolveClaudeTopology(args, current) {
     const profile = current.agentProfile || agentControl.readProfile('claude-code');
     const choice = args.setupChoices.claudeTopology || 'keep';
-    // Resolution rewrites keep to a concrete topology, so the depth effect is taken from the
-    // first (unresolved) answer only: keep leaves the depth setting as it is.
+    // Every answer retires Toolkit's own depth value (SUBAGENT_DEPTH_FOR_TOPOLOGY); a value the owner set stays.
     if (!args.claudeSubagentDepthChoice) args.claudeSubagentDepthChoice = SUBAGENT_DEPTH_FOR_TOPOLOGY[choice] || 'keep';
     const kept = profile.supported === true
       && [agentControl.TOPOLOGIES.ROOT_ONLY, agentControl.TOPOLOGIES.BROADER_NATIVE].includes(profile.topology);
@@ -204,10 +203,9 @@ function defineClaudeSetup({ CLAUDE_HOOK_TRUST_ACTION, SUBAGENT_DEPTH_FOR_TOPOLO
     return settings.apply(Object.fromEntries(CLAUDE_SETTINGS.map((spec) => [spec.id, args.setupChoices[claudeSettingKey(spec.id)] || 'keep'])));
   }
 
-  // Applies the depth effect of the owner's topology answer to the Claude Code user settings.
-  // Root-only writes, broader-native removes only Toolkit's value; keep or no answer changes nothing.
+  // Removes Toolkit's own depth value from the Claude Code user settings, where Toolkit recorded writing it.
   function applyClaudeSubagentDepth(args, setting = new ClaudeSubagentDepthSetting()) {
-    return setting.apply(args.claudeSubagentDepthChoice || 'keep');
+    return setting.apply(args.claudeSubagentDepthChoice || 'disable');
   }
 
   // The Claude Code half of applyHostDelegationControl: the Toolkit agent profile for the chosen topology.

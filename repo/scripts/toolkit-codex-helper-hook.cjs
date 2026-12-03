@@ -4,7 +4,7 @@ const fs = require('node:fs');
 
 // The decision modules load inside the guarded path, so a missing or broken module
 // denies with the blocking exit status instead of crashing as a non-blocking failure.
-const adapter = () => require('./toolkit-v3-native-helper-adapter.cjs');
+const spawnNames = () => require('./toolkit-v3-native-helper-adapter-codex.cjs');
 
 // Helper-launch enforcement applies in a Toolkit gate run: a session a Toolkit launcher started
 // (launcher marker), the same rule the Claude hook uses. Elsewhere, governed repositories included,
@@ -81,16 +81,10 @@ async function decide(input, environment = process.env, { notes, transport } = {
   if (!gateRun(environment)) return {};
   const state = governance(input, environment);
   if (!state.governed) return {};
-  const { CodexDialect, commandDecision } = adapter();
-  if (!CodexDialect.isSpawnRequest(input?.tool_name)) return {};
-  // A launcher that bound this session to a helper route checks the launch against that binding.
-  if (environment.TOOLKIT_NATIVE_HELPER_BINDING) return commandDecision(input, 'codex', {
-    binding_path: environment.TOOLKIT_NATIVE_HELPER_BINDING,
-    binding_sha256: environment.TOOLKIT_NATIVE_HELPER_BINDING_SHA256,
-    helper_identity: environment.TOOLKIT_NATIVE_HELPER_IDENTITY
-  });
-  // Otherwise no helper launches: the Toolkit helper presets are retired, and Codex does not have the
-  // subagent cost check yet, so a Codex gate run does the work itself (owner pick 2A on #1466).
+  if (!spawnNames().isCodexSpawnRequest(input?.tool_name)) return {};
+  // No helper launches: the Toolkit helper presets and the stack's helper routes are retired, and
+  // Codex does not have the subagent cost check yet, so a Codex gate run does the work itself
+  // (owner pick 2A on #1466).
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: CODEX_GATE_NO_HELPERS } };
 }
 const CODEX_GATE_NO_HELPERS = 'Toolkit: Codex gate runs start no helpers yet; do the work in this session.';
@@ -143,11 +137,6 @@ function deny(reason) {
 }
 
 async function main() {
-  if (process.argv[2] === '--print-helper-definition') {
-    const { renderNativeHelperDefinition, readNativeSelectionFromEnvironment } = adapter();
-    process.stdout.write(JSON.stringify(renderNativeHelperDefinition('codex', process.argv[3], readNativeSelectionFromEnvironment()), null, 2) + '\n');
-    return;
-  }
   let input;
   try { input = JSON.parse(fs.readFileSync(0, 'utf8')); }
   catch {

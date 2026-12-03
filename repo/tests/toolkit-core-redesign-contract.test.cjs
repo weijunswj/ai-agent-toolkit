@@ -113,7 +113,9 @@ test('V3 delegation plans default to suitable leaves and record substantial dire
  for(const stage of ['G0','G1']) {
   const planned=compiler.planV3Delegation({stage,substantial:true,tasks:[task],exception:null},decision);
   assert.equal(planned.action,'DELEGATE_SUITABLE_LEAVES');
-  assert.deepEqual(planned.helpers[0].route,decision.selection.routes[stage==='G0'?'DISCOVERY_HELPER':'BUILDER_HELPER']);
+  assert.equal(planned.helpers[0].route_rule,'COST_RULE');
+  assert.equal(Object.hasOwn(planned.helpers[0],'route'),false);
+  assert.equal(Object.hasOwn(planned.helpers[0],'role'),false);
   assert.equal(planned.helpers[0].depth,1);
   assert.equal(planned.helpers[0].may_delegate,false);
   assert.equal(Object.hasOwn(planned.helpers[0],'service_tier'),false);

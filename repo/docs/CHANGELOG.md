@@ -1,5 +1,21 @@
 # Toolkit Changelog
 
+## 3.228.0 (helper routes leave the stack; subagent depth follows the cost rule)
+
+### Changed
+
+- **Stack registry:** the stack pins gate leads (planning, build, design challenge) and reviewers only. The helper routes `DISCOVERY_HELPER` and `BUILDER_HELPER` are gone from the registry and its schemas, in place in the current versions; a registry or decision captured with them is now refused. The gate rules and the controller say helpers run under the cost rule, strictly cheaper than their lead.
+- **Delegation plan:** a planned helper carries no stack route; it runs under the cost rule, one layer deep, and never delegates.
+- **Qualification task session:** the profile binds the parent on its lead route and defines no helper agent; a parent launch passes the precheck only when the gate-run cost check shows it strictly cheaper. A launch that resumes or forks a session, or names a session id, is refused before the cost check with the same reason as in a gate run, since that agent keeps its old route.
+- **Depth setting retired:** Toolkit no longer sets Claude Code's `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH`. Every Claude Code setup run removes the `1` Toolkit set before, only while the settings still hold the value Toolkit recorded; a value you set yourself is kept and unreadable settings are held. Claude Code's own nesting limit applies.
+- **Subagents' own launches:** outside a Toolkit gate run, a launch a subagent makes passes the same cost check as the main session, against the subagent's own route read from its transcript: a strictly cheaper launch runs, anything else gets Claude Code's permission prompt, and a route that cannot be read asks, as does a launch that sets no effort from a subagent whose effort is not recorded. Inside gate runs helpers still never launch.
+- **Setup and install check:** the Claude agent question now decides only whether a subagent's own launches outside Toolkit repos take the cost check; the install check reports Toolkit's old depth value until setup removes it.
+- **Rules:** the global rules, controller roles text and docs say a subagent may start a cheaper one outside gate runs.
+
+### Removed
+
+- The launcher-bound helper route binding: the route guard, the native adapter's binding and helper rendering (`--print-helper-definition` on both hooks), the Claude helper specification and both native helper qualification runners. The Codex spawn names, hook matcher and registration check stay.
+
 ## 3.227.0 (Toolkit helper presets retired)
 
 ### Changed

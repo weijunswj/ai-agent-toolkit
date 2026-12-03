@@ -262,7 +262,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Roles and routes](controller/roles-and-routes.md)",
-      "rule_sha": "c53dc740749d",
+      "rule_sha": "a966b4538157",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -514,8 +514,8 @@
     },
     {
       "file": "repo/controller/roles-and-routes.md",
-      "rule": "Resolve DISCOVERY, DISCOVERY_HELPER, BUILDER",
-      "rule_sha": "a6ac00c723e0",
+      "rule": "Resolve DISCOVERY, BUILDER, required reviewers",
+      "rule_sha": "b4e77dedd3fb",
       "covers": "Stack selection resolves each role and the reviewer set only from the pinned registry, with no default or fallback.",
       "enforced_by": [
         {
@@ -569,18 +569,18 @@
     {
       "file": "repo/controller/roles-and-routes.md",
       "rule": "Subagents are helpers, never gates",
-      "rule_sha": "a343ddaca0c8",
-      "covers": "The helper guard checks a helper launch against its pinned route and refuses one that would launch another agent, when a host hook calls it; the depth setting keeps spawn depth at one. Reading run logs is instruction-only.",
+      "rule_sha": "bcaf55a40349",
+      "covers": "The Claude agent hook refuses, in a gate run, a helper launch not strictly cheaper than its lead and any launch by a helper; outside gate runs it holds a subagent's launch to the cost check against the subagent's own route. Reading run logs is instruction-only.",
       "enforced_by": [
         {
           "kind": "hook",
-          "path": "repo/scripts/toolkit-v3-helper-guard.cjs",
-          "test": "repo/tests/toolkit-v3-helper-guard.test.cjs"
+          "path": "repo/scripts/toolkit-claude-helper-policy.cjs",
+          "test": "repo/tests/toolkit-claude-helper-policy.test.cjs"
         },
         {
-          "kind": "script",
-          "path": "repo/scripts/toolkit-claude-subagent-depth.cjs",
-          "test": "repo/tests/toolkit-claude-subagent-depth.test.cjs"
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-claude-agent-route.cjs",
+          "test": "repo/tests/toolkit-claude-agent-route.test.cjs"
         }
       ]
     },
@@ -1139,7 +1139,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "Gate models and effort come only from an explicitly selected stack registry",
-      "rule_sha": "9eb6d38a61e3",
+      "rule_sha": "4a20bcb30899",
       "covers": "The gate route check reads each gate's pin from the selected stack registry and refuses a gate session off it; adopting a newer registry stays the controller's.",
       "enforced_by": [
         {
@@ -1152,7 +1152,7 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "Model and effort follow launch ownership",
-      "rule_sha": "156e7b1e4d28",
+      "rule_sha": "a99d0b708603",
       "instruction_only": {
         "basis": "judgement",
         "why": "Whether a session was opened by a human or launched by automation is read from the launch; the route check applies only to launcher-marked gate sessions."

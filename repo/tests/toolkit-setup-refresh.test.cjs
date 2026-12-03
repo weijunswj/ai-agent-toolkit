@@ -25,7 +25,7 @@ function settledState(host, overrides = {}) {
     ...base,
     ...(host === 'claude-code' ? {
       agentProfile: { supported: true, topology: 'root-only' },
-      claudeSubagentDepth: { state: 'toolkit-one-layer' },
+      claudeSubagentDepth: { state: 'claude-default' },
       antigravity: { ...base.antigravity, copies: true },
       claudeSettings: [],
       claudePluginInstall: { installed: true, enabled: true, recordCurrent: true, version: '1.0.0', runningRoot: base.managed.currentPath },
@@ -217,7 +217,7 @@ test('claude-code: a version move and an off the owner chose stay silent', async
 });
 
 test('claude-code: a setting with no value yet shows the bank and names it', async (t) => {
-  const outcome = await refresh('claude-code', settledState('claude-code', { claudeSubagentDepth: { state: 'default' } }), path.join(tempFolder(t), 'shapes.json'));
+  const outcome = await refresh('claude-code', settledState('claude-code', { claudeSubagentDepth: { state: 'toolkit-one-layer' } }), path.join(tempFolder(t), 'shapes.json'));
   assertBankShown(outcome, /Refresh: setup asks because these settings have no value yet:\n- 2\.1 /);
 });
 

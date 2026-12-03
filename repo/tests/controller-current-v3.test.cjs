@@ -8,10 +8,10 @@ function current(text){assert.equal(text.includes('## Historical compatibility r
 
 test('current procedure resolves all concrete routes solely from captured registry and CURRENT',()=>{
  const body=current(document);assert.match(body,/canonical \[stack registry\]\(\.\.\/contracts\/controller-kernel\/stack-registry-v3\.json\)/);assert.match(body,/exact captured registry revision and pinned CURRENT selection/);assert.match(body,/Model, effort and reviewer choices come only from it/);
- assert.equal(body.includes('GATEKEEPER'),false,'the gatekeeper is a tier rule, not a registry role');for(const role of ['DISCOVERY','DISCOVERY_HELPER','BUILDER','BUILDER_HELPER','DESIGN_CHALLENGE'])assert.ok(body.includes(role),role);
+ assert.equal(body.includes('GATEKEEPER'),false,'the gatekeeper is a tier rule, not a registry role');for(const role of ['DISCOVERY','BUILDER','DESIGN_CHALLENGE'])assert.ok(body.includes(role),role);
  const registry=JSON.parse(fs.readFileSync(path.join(root,'repo/contracts/controller-kernel/stack-registry-v3.json')));
  for(const p of Object.values(registry.profiles))for(const r of [...Object.values(p.routes),...p.reviewers])if(r)assert.equal(body.includes(r.model),false,'current Controller cannot duplicate '+r.model);
- assert.doesNotMatch(body,/Sol\s+\d|Opus\s+\d|Haiku\s+\d|Luna\s+(?:High|Max)|Astra\s+(?:High|Max)/);assert.match(body,/never infer helpers from leads or use defaults\/fallbacks/);
+ assert.doesNotMatch(body,/Sol\s+\d|Opus\s+\d|Haiku\s+\d|Luna\s+(?:High|Max)|Astra\s+(?:High|Max)/);assert.match(body,/never use defaults\/fallbacks/);assert.match(body,/Helpers run under the cost rule/);
 });
 
 test('current complete independent review law applies to the actual selected 1\/1 member sets',()=>{

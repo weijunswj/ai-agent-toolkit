@@ -52,9 +52,6 @@ const RETIRED_HELPERS = {
   ],
   "repo/scripts/source-watch-advisory-targets.cjs": [
     "optionalString"
-  ],
-  "repo/scripts/toolkit-v3-helper-guard.cjs": [
-    "defaultQualification"
   ]
 };
 test('removed unreferenced helpers do not return in current runtime modules', () => {

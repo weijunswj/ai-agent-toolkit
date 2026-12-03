@@ -219,8 +219,8 @@ test('a Claude hook whose decision modules cannot load still denies Agent and Ta
   // The test preload makes the named modules fail to load inside the real hook file.
   const HOOK = path.join(__dirname, '..', 'scripts', 'toolkit-claude-agent-hook.cjs');
   const PRELOAD = path.join(__dirname, 'toolkit-test-module-blocker-preload.cjs');
-  const DECISION_MODULES = 'toolkit-agent-control.cjs,toolkit-v3-native-helper-adapter.cjs,toolkit-claude-helper-policy.cjs';
-  const ONE_LAYER = /^Toolkit: a subagent can't start another agent \(one layer only\)\. Do the work in this subagent, or hand it back to the main session\.$/;
+  const DECISION_MODULES = 'toolkit-agent-control.cjs,toolkit-claude-helper-policy.cjs';
+  const COULD_NOT_CHECK = /^Toolkit could not tell this launch's route or this agent's own, so it cannot show the launch is cheaper\. Allow only if you expect it to be\.$/;
   const CHECKOUT = path.resolve(__dirname, '..', '..');
   const dir = root();
   const clean = { ...process.env, AI_AGENT_TOOLKIT_CONTROL_ROOT: dir };
@@ -247,18 +247,19 @@ test('a Claude hook whose decision modules cannot load still denies Agent and Ta
     const outside = call(DECISION_MODULES, { tool_name: 'Agent', hook_event_name: 'PreToolUse', cwd: dir, tool_input: {} });
     assert.equal(JSON.parse(outside.stdout).hookSpecificOutput.permissionDecision, 'ask', 'ungoverned work is asked, not refused, by a broken install');
     const nested = JSON.parse(call(DECISION_MODULES, { tool_name: 'Agent', hook_event_name: 'PreToolUse', cwd: dir, agent_id: 'a1', agent_type: 'Explore', tool_input: {} }).stdout);
-    assert.equal(nested.hookSpecificOutput.permissionDecision, 'deny', 'a subagent launch stays refused when modules are missing');
-    assert.match(nested.hookSpecificOutput.permissionDecisionReason, ONE_LAYER);
-    // Intact modules outside governed work: a subagent launch gets the plain one-layer reason.
+    assert.equal(nested.hookSpecificOutput.permissionDecision, 'ask', 'a subagent launch is asked about, like the main session\'s, when modules are missing');
+    assert.match(nested.hookSpecificOutput.permissionDecisionReason, COULD_NOT_CHECK);
+    // Intact modules outside governed work: a subagent launch with no transcript of its own cannot be checked, so it asks.
     const nestedIntact = call(null, { tool_name: 'Task', hook_event_name: 'PreToolUse', cwd: dir, agent_id: 'a1', agent_type: 'Explore', tool_input: {} });
     assert.equal(nestedIntact.status, 0, nestedIntact.stderr);
-    assert.match(JSON.parse(nestedIntact.stdout).hookSpecificOutput.permissionDecisionReason, ONE_LAYER);
+    assert.equal(JSON.parse(nestedIntact.stdout).hookSpecificOutput.permissionDecision, 'ask');
+    assert.match(JSON.parse(nestedIntact.stdout).hookSpecificOutput.permissionDecisionReason, COULD_NOT_CHECK);
     const withoutPredicate = `${DECISION_MODULES},toolkit-governed-repo.cjs`;
     assert.equal(JSON.parse(call(withoutPredicate, { tool_name: 'Agent', cwd: CHECKOUT, tool_input: {} }).stdout).hookSpecificOutput.permissionDecision, 'ask', 'no predicate and no launcher marker: no gate, so the person is asked');
-    // The module-failure path gives a subagent caller the same plain one-layer reason.
+    // The module-failure path gives a subagent caller the same could-not-check prompt as the main session.
     const failedNested = JSON.parse(call(withoutPredicate, { tool_name: 'Agent', cwd: dir, agent_id: 'a1', tool_input: {} }).stdout).hookSpecificOutput;
-    assert.equal(failedNested.permissionDecision, 'deny');
-    assert.match(failedNested.permissionDecisionReason, ONE_LAYER);
+    assert.equal(failedNested.permissionDecision, 'ask');
+    assert.match(failedNested.permissionDecisionReason, COULD_NOT_CHECK);
     const marked = JSON.parse(call(withoutPredicate, { tool_name: 'Agent', cwd: CHECKOUT, tool_input: {} }, { ...clean, TOOLKIT_GATE_ROLE: 'G1' }).stdout);
     assert.equal(marked.hookSpecificOutput.permissionDecision, 'deny', 'a launcher marker gates even without the predicate');
     const other = call(withoutPredicate, { tool_name: 'Read' });
