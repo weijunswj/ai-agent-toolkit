@@ -1,5 +1,28 @@
 # Toolkit Changelog
 
+## 3.232.0
+
+### Changed
+
+- Finished-task tidy-up comes with governance: wherever the merged programme file has governance enabled, the sweep unlinks finished tasks from the parent and reopens or completes the parent as its native tree says, with no option. Governance off or a version 1 programme file allows neither.
+- The `parent_lifecycle` and `detach_finished_children` programme file keys are retired: a file that still carries them stays valid, nothing reads them, and the next programme file change drops them.
+
+### Fixed
+
+- A pass that reopens or completes the parent, or could not read the parent's native tree, no longer unlinks finished tasks in the same pass. The unlinks moved the tree the parent write was planned against, so the write stayed unconfirmed for two passes, and once every task was unlinked a finished parent never completed.
+- A finished task is unlinked before its page freezes: while it is still under its parent the freeze waits, so open work under it, a failed unlink or a pass that ran out of time never leaves a frozen task under its parent. A day after the close the wait is named (FREEZE_HELD), except in the pass that unlinks it.
+
+## 3.231.0
+
+### Changed
+
+- **A side turn that did no work is no result:** the turn-end owed check now reads a side session's turns since the controller last acted on it from that session's own transcript (found through its desktop session file's CLI session id, beside the controller's chat or in another project folder) before listing it under "Session results not acted on". A turn with no tool call (an acknowledgement, "Parked", a held session's READY) or a background-task wake that wrote nothing and sent nothing is left out, unless an earlier turn since the controller last acted on the session did work; the item then names that working turn's end. A transcript that cannot be found or read lists the turn as before, with one note.
+
+### Added
+
+- **Session messages not acted on:** a message from a session the controller's chat started, with nothing sent to that session, archived or recorded for it since, stops the turn once per message, under "Session messages not acted on".
+- **Hook pack side transcripts:** the `fixture.side_transcripts` key writes side sessions' own transcripts for Stop rows.
+
 ## 3.230.1
 
 ### Changed
