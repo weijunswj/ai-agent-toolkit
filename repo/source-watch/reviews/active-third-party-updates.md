@@ -37,7 +37,7 @@ If meaningful host-harness drift is found, open a separate PR with evidence, rat
 - Source ref: `main`
 - Adopted commit: `968fb3156775cd86f2b2be8652fa25971b9ecacd`
 - Reviewed-through commit: `968fb3156775cd86f2b2be8652fa25971b9ecacd`
-- Latest observed commit: `9ef93c0d87e466c23a5352ca0bc59f10c5fcca9f`
+- Latest observed commit: `eceaaca451febd5d6928f7edde90809ad20d7831`
 - Why a new review is required: The latest observed upstream commit differs from the human-reviewed-through commit.
 - Prior disposition: `NO_ACTION`
 - Tracker at last review (history; find the current owner at triage): `#473`
