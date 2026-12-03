@@ -131,7 +131,7 @@ test('2 Dec, red-first: six disposed READY_TO_CLOSE findings survive the list tr
 });
 
 // ---------------------------------------------------------------------------------------------
-// I1: whether an entry was pruned never changes how a finding reads. The same seeded run of events goes
+// I1: whether an entry was pruned never changes how its answer reads. The same seeded run of events goes
 // to a document written through the writer (bound 200, kept answers) and to a list folded with no bound;
 // after every step each finding reads the same (open state and due, or answered with the same note).
 
@@ -320,8 +320,12 @@ test('frozen and retired: a frozen task page and a retired code take their kept 
 test('answers on a kept finding are refused with FINDING_UNKNOWN, naming that it is answered and kept', () => {
   const { doc, id } = disposedAndPruned({ code: 'CLOSED_WITHOUT_ACCEPTANCE', issue: 941 });
   for (const answer of [{ state: 'disposed', reason: 'x' }, { state: 'acknowledged', next: 'x' }]) {
-    assert.throws(() => state.answerFinding(doc, { id, ...answer, now: at(T0 + 2 * HOUR) }), error => error.code === 'FINDING_UNKNOWN' && /answered \(disposed\) and kept off the list/.test(error.message));
+    assert.throws(() => state.answerFinding(doc, { id, ...answer, now: at(T0 + 2 * HOUR) }), error => error.code === 'FINDING_UNKNOWN'
+      && /already answered \(disposed\) and kept off the list; it shows again only if it reopens\./.test(error.message));
   }
+  // What the refusal says: the same fact raised again keeps it answered and off the list.
+  const again = write(doc, [fold([{ code: 'CLOSED_WITHOUT_ACCEPTANCE', issue: 941 }], true)], at(T0 + 2 * HOUR)).doc;
+  assert.deepEqual([find(again, id).state, again.attention.some(item => item.id === id)], ['disposed', false]);
 });
 
 // ---------------------------------------------------------------------------------------------
