@@ -38,6 +38,12 @@ test('context assertions validate and read only delivered host context, with pri
   assert.equal(pack.hookContext('claude','PostToolUse',output(0,JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: text } }))), text);
   assert.equal(pack.hookContext('claude','PostToolUse',output(0,text)), '');
   assert.equal(pack.hookContext('codex','SessionStart',output(1,text)), '');
+  // A turn end: the owner's line, or for a stop the reason the host hands the agent to go on with
+  // (the owed-check stop text, INT-TK421-1525); a reason without a stop is never read.
+  assert.equal(pack.hookContext('claude','Stop',output(0,JSON.stringify({ systemMessage: text }))), text);
+  assert.equal(pack.hookContext('claude','Stop',output(0,JSON.stringify({ decision: 'block', reason: text }))), text);
+  assert.equal(pack.hookContext('claude','Stop',output(0,JSON.stringify({ reason: text }))), '');
+  assert.equal(pack.hookContext('claude','Stop',output(0,text)), '');
   const observed = context => ({ context, decision: 'allow', problems: [], failed: [] });
   assert.equal(pack.meets(expected,'claude',observed(claude)), true);
   for (const context of ['', 'wrong', `${text}\n${text}`, `${text} excluded private text`]) {
