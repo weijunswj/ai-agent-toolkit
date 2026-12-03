@@ -367,8 +367,8 @@ const SHAPES = Object.freeze([
 test('O-15 a top-level controller is stopped the same in the desktop app and a plain CLI; the desktop files only add the side-session section', t => {
   for (const shape of SHAPES) {
     const idle = { code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) };
-    // The stop reads the parent live once (S5); it holds the same finding.
-    const fx = shape.setup(fixture(t).launch(1).writeTranscript().net([idle]).parent([idle]));
+    // The stop reads the parent live once (S5); it holds the same finding, under the id the cache has.
+    const fx = shape.setup(fixture(t).launch(1).writeTranscript().net([{ ...idle, id: finding(idle).id }]).parent([idle]));
     fx.deps.env = { ...shape.env };
     const result = fx.run();
     assert.equal(result.outcome, 'BLOCK', shape.name);
@@ -1099,12 +1099,15 @@ test('S2-2 FIX_DUE: a PASS with open Mediums, or Lows and Mediums, stops the tur
 // #1467 S2 (INT-TK421-1525 3A): with no builder recorded for the PR (or no builders in the cache), the
 // builder is the newest unarchived session this chat started that the desktop app shows with that PR.
 // On 2-3 Dec 2026 builders left idle after a verdict went unnamed because no gate record named them.
-function fixDueFromDesktop(t, { builders = [], child = {}, message = null } = {}) {
+// The desktop app's PR entry as it writes one for the session that opened the PR (own: true, with repo).
+const OWN_PR = { prNumber: 2, state: 'OPEN', repo: 'toolkit-test-fixture/owed', own: true };
+function fixDueFromDesktop(t, { builders = [], child = {}, others = [], message = null } = {}) {
   const fx = fixture(t).controller();
   if (message) fx.send({ to: CHILD(100) }, { hoursAgo: message.hoursAgo });
   fx.writeTranscript();
   fx.builders = builders;
-  fx.net([]).desktop({}, [{ isArchived: false, prs: [{ prNumber: 2, state: 'OPEN' }], completedTurns: 3, lastTurnEdgeAt: NOW - HOUR, latestUserFrameAt: NOW - 3 * HOUR, createdAt: NOW - 6 * HOUR, ...child }]);
+  const side = extra => ({ isArchived: false, prs: [OWN_PR], completedTurns: 3, lastTurnEdgeAt: NOW - HOUR, latestUserFrameAt: NOW - 3 * HOUR, createdAt: NOW - 6 * HOUR, ...extra });
+  fx.net([]).desktop({}, [side(child), ...others.map(side)]);
   fx.github.addPr(2, { head: 'a'.repeat(40), contexts: [], createdAt: iso(NOW - 5 * HOUR) });
   fx.github.clock = NOW - 2 * HOUR;
   fx.github.addComment(2, { body: `Toolkit-G2: PASS ${'a'.repeat(40)} tier=NORMAL\n${VERDICT_ROUTE}\nLows: 3`, association: 'OWNER' });
@@ -1120,7 +1123,14 @@ test('S2-3 FIX_DUE: the builder from the desktop app\'s PRs when no gate record 
     ['the cache records no builder for the PR', {}, true, false],
     ['the cache holds no builders at all', { builders: undefined }, true, false],
     ['the session is archived', { child: { isArchived: true } }, false, true],
-    ['the session shows another PR', { child: { prs: [{ prNumber: 3, state: 'OPEN' }] } }, false, true],
+    ['the session shows another PR', { child: { prs: [{ ...OWN_PR, prNumber: 3 }] } }, false, true],
+    // G2 L1 on PR 1727: the same PR number in another repository (the evidence store, a scratch one).
+    ['the session shows the same number in another repository', { child: { prs: [{ ...OWN_PR, repo: 'toolkit-test-fixture/store' }] } }, false, true],
+    ['the repository differs only in case', { child: { prs: [{ ...OWN_PR, repo: 'Toolkit-Test-Fixture/Owed' }] } }, true, false],
+    // G2 H1 on PR 1727: a session that only saw the PR (a reviewer) is never its builder.
+    ['the session only saw the PR', { child: { prs: [{ prNumber: 2, state: 'OPEN', repo: 'toolkit-test-fixture/owed', onlySeen: true }] } }, false, true],
+    // An older desktop entry with neither flag (seen on 7 of 35 builder entries) still counts.
+    ['the entry carries neither own nor onlySeen', { child: { prs: [{ prNumber: 2, state: 'OPEN', repo: 'toolkit-test-fixture/owed' }] } }, true, false],
     ['the session is running', { child: { latestUserFrameAt: NOW - HOUR / 2 } }, false, false],
     ['a message went to it after the verdict', { message: { hoursAgo: 1 } }, false, false],
     ['a message went to it before the verdict', { message: { hoursAgo: 3 } }, true, false],
@@ -1130,6 +1140,23 @@ test('S2-3 FIX_DUE: the builder from the desktop app\'s PRs when no gate record 
     assert.equal(ITEM.test(text(result)), item, `${why}: item\n${text(result)}`);
     assert.equal(NOTE.test(text(result)), note, `${why}: note\n${text(result)}`);
   }
+});
+
+// G2 H1 on PR 1727: the desktop app lists a PR under every session that touched it. On the owner's
+// computer every G2 reviewer, always started after its builder, lists the PR with onlySeen: true, so the
+// newest session naming the PR was the reviewer: FIX_DUE called it the builder, and gave no item at all
+// while the reviewer was busy on the next stacked PR.
+test('S2-3b FIX_DUE: a newer reviewer that only saw the PR is never named its builder (G2-H1a, G2-H1b)', t => {
+  const reviewer = extra => ({ prs: [{ prNumber: 2, state: 'OPEN', repo: 'toolkit-test-fixture/owed', onlySeen: true }], createdAt: NOW - 4 * HOUR, ...extra });
+  const text = result => `${result.output?.reason || ''}\n${result.output?.systemMessage || ''}`;
+  const BUILDER = /- PR #2 at aaaaaaa: a PASS with 3 Lows, and its builder Side 100 \(session_id local_00000000-0000-4000-9000-000000000100\) is idle/;
+  // G2-H1a: both idle; the item names the builder, never the reviewer.
+  const idle = fixDueFromDesktop(t, { others: [reviewer()] });
+  assert.match(text(idle), BUILDER, text(idle));
+  assert.doesNotMatch(text(idle), /its builder Side 101/);
+  // G2-H1b: the reviewer is running; the idle builder is still named.
+  const busy = fixDueFromDesktop(t, { others: [reviewer({ latestUserFrameAt: NOW - HOUR / 2 })] });
+  assert.match(text(busy), BUILDER, text(busy));
 });
 
 test('O-45 RESULT_UNREAD: a started session that ended a turn with nothing done about it here stops the turn once', t => {
@@ -1330,15 +1357,22 @@ function recheck(t, { cached, live = undefined, side = false, before = null }) {
 
 test('S5-1 a stop re-reads cached findings and closes live once: answered ones drop, open ones stay, a failed read keeps them with a note', t => {
   const due = iso(NOW + 5 * HOUR);
+  // An answered finding stays on the parent, resolved or disposed.
+  const answered = (entry, how = 'resolved') => ({ ...entry, state: how });
   const CASES = [
     // [why, options, outcome, findings line or null, close line or null, note]
     ['both still open', { cached: [IDLE, CLOSE], live: [IDLE, CLOSE] }, 'BLOCK', true, true, false],
-    ['both answered since the cache was written', { cached: [IDLE, CLOSE], live: [] }, 'NOTHING_OWED', false, false, false],
+    ['both answered since the cache was written', { cached: [IDLE, CLOSE], live: [answered(IDLE), answered(CLOSE, 'disposed')] }, 'NOTHING_OWED', false, false, false],
     ['the finding acknowledged with a due time ahead', { cached: [IDLE], live: [{ ...IDLE, state: 'acknowledged', due }] }, 'NOTHING_OWED', false, false, false],
-    ['the close done, the finding still open', { cached: [IDLE, CLOSE], live: [IDLE] }, 'BLOCK', true, false, false],
+    ['the close done, the finding still open', { cached: [IDLE, CLOSE], live: [IDLE, answered(CLOSE)] }, 'BLOCK', true, false, false],
+    // G2 L1 on PR 1729: a lagging read that does not hold a cached entry at all never drops it.
+    ['a lagging read holds neither cached entry', { cached: [IDLE, CLOSE], live: [] }, 'BLOCK', true, true, false],
+    ['a lagging read holds the close only, answered', { cached: [IDLE, CLOSE], live: [answered(CLOSE)] }, 'BLOCK', true, false, false],
     ['no parent document to read', { cached: [IDLE, CLOSE] }, 'BLOCK', true, true, true],
     ['the read refused', { cached: [IDLE], live: [], before: fx => fx.github.intercept(call => (PARENT_READ(call) ? { status: 502, json: null } : null)) }, 'BLOCK', true, false, true],
-    ['answered, but a finished side session still stops', { cached: [IDLE], live: [], side: true }, 'BLOCK', false, false, false],
+    // G2 L3 on PR 1729: gh killed at the deadline, as GitHubTransport reports a spawn timeout.
+    ['the read timed out', { cached: [IDLE], live: [IDLE], before: fx => fx.github.intercept(call => { if (PARENT_READ(call)) throw new state.ProgrammeError('GH_FAILED', 'gh could not run: spawnSync gh ETIMEDOUT'); return null; }) }, 'BLOCK', true, false, true],
+    ['answered, but a finished side session still stops', { cached: [IDLE], live: [answered(IDLE)], side: true }, 'BLOCK', false, false, false],
   ];
   for (const [why, options, outcome, findings, close, note] of CASES) {
     const { fx, result } = recheck(t, options);
@@ -1350,6 +1384,29 @@ test('S5-1 a stop re-reads cached findings and closes live once: answered ones d
     assert.equal(fx.github.calls.filter(PARENT_READ).length, 1, `${why}: one parent read`);
     if (findings && !note) assert.doesNotMatch(reason, /from the attention cache as of/, `${why}: read live, so no cache age`);
   }
+});
+
+// G2 L2 on PR 1729: on a branch-store binding the store's read heals itself, recomputing a lagging
+// checkpoint (a PUT to the private store) or restoring a missing branch. A turn-end hook never writes:
+// the re-check refuses any write before it is sent, and the stop keeps the cached entries with a note.
+test('S5-3 on a branch-store binding the re-check never writes: a read that would heal the store gives the note', t => {
+  const BRANCH = 'DO-NOT-DELETE-IF-TOOLKIT-GOVERNANCE-IS-ENABLED';
+  const { fx, result } = recheck(t, { cached: [IDLE], live: [], before: fx => {
+    const file = path.join(fx.work, '.github', 'toolkit-programme.json');
+    fs.writeFileSync(file, `${JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), state: { kind: 'branch', branch: BRANCH, path: 'state/' } }, null, 2)}\n`);
+    // The state branch is there and its checkpoint is not: the store recomputes it and writes it.
+    fx.github.intercept(call => {
+      if (call.method === 'GET' && call.path === `repos/${fx.repository}/branches/${encodeURIComponent(BRANCH)}`) return { status: 200, json: { commit: { sha: 'b'.repeat(40) } } };
+      if (call.method === 'GET' && call.path.startsWith(`repos/${fx.repository}/contents/state?ref=`)) return { status: 200, json: [] };
+      return null;
+    });
+  } });
+  const writes = fx.github.calls.filter(call => call.method !== 'GET' && !(call.method === 'POST' && call.path === 'graphql' && !/^\s*mutation\b/.test(call.body?.query || '')));
+  assert.deepEqual(writes, [], 'nothing is sent that could write');
+  assert.ok(fx.github.calls.some(call => call.path.includes(`/branches/${encodeURIComponent(BRANCH)}`)), 'the branch store was read');
+  assert.equal(result.outcome, 'BLOCK');
+  assert.match(result.output.reason, /Findings due \(1\):\n- TASK_IDLE on #7/);
+  assert.match(result.output.reason, /the live re-check of the parent's findings did not finish \(the store asked to write; nothing sent\)/);
 });
 
 test('S5-2 no parent read without a stop that shows cached entries; a newly raised finding read live is shown', t => {
@@ -1914,9 +1971,16 @@ test('S1-6 a quiet turn never hides an earlier working turn the controller has n
     ['a message sent to it before the working turn ended only', after('wake'), fx => fx.send({ to: CHILD(100) }, { hoursAgo: 2.6 }), true],
     ['two quiet turns after one already acted on', [...turnRows({ ...WORKED, endedAt: SIDE_ENDED - 60 * 60 * 1000 }), ...turnRows({ from: 'wake', endedAt: SIDE_ENDED - 20 * 60 * 1000, tag: 'q1' }), ...turnRows({ from: 'task', calls: [READ_CI], tag: 'q2' })], fx => fx.send({ to: CHILD(100) }, { hoursAgo: 2.9 }), false],
   ];
+  // G2 L3 on PR 1726 round 2: the item names the working turn's end, not the quiet last turn's, so the
+  // controller reads that turn and not only the last reply.
+  const named = `its turn that did work ended at ${iso(WORKED.endedAt - 1000).slice(0, 16)}Z (later turns did none)`;
   for (const [why, rows, then, listed] of CASES) {
     const result = sideResult(t, { rows, then, covered: false });
     assert.equal(listsResult(result), listed, `${why}: ${JSON.stringify(result)}`);
     assert.doesNotMatch(JSON.stringify(result.output || {}), /could not be read from/, why);
+    if (listed) assert.ok(result.output.reason.includes(named), `${why}: names the working turn's end`);
   }
+  // A last turn that did the work keeps the plain line.
+  const plain = sideResult(t, { rows: turnRows({ from: 'message', calls: [PUSH] }), covered: false });
+  assert.match(plain.output.reason, /: session_id local_00000000-0000-4000-9000-000000000100, its turn ended at \d{4}-\d\d-\d\dT\d\d:\d\dZ\n/);
 });
