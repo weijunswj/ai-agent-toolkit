@@ -701,8 +701,8 @@ test('readers first: a kept answer with an unknown code is read, and a write lea
   const record = (code, fields = {}) => ({ code, issue: 80, answer: 'disposed', at: iso(T0 - 5 * HOUR), ...fields });
   const idOf = (code, fields = {}) => state.findingId('reconcile', code, 80, null, fields.kind || null);
   const kept = {
-    [idOf('WAIT_AGED', { kind: '3d' })]: record('WAIT_AGED', { kind: '3d', note: 'the owner signs off on Friday', diagnostics: { days: 3 } }),
-    [idOf('BLOCKER_DEAD')]: record('BLOCKER_DEAD', { answer: 'acknowledged', due: iso(T0 - 100 * HOUR) }),
+    [idOf('LATER_CODE_A', { kind: '3d' })]: record('LATER_CODE_A', { kind: '3d', note: 'the owner signs off on Friday', diagnostics: { days: 3 } }),
+    [idOf('LATER_CODE_B')]: record('LATER_CODE_B', { answer: 'acknowledged', due: iso(T0 - 100 * HOUR) }),
   };
   const parent = (attention_kept, attention = []) => {
     const doc = { ...state.newParent({ repository: REPO, parentIssue: 1, outcomes: [] }), attention };
@@ -710,14 +710,14 @@ test('readers first: a kept answer with an unknown code is read, and a write lea
     return doc;
   };
   assert.deepEqual(state.validateParent(parent(kept)), []);
-  const written = state.parentAttentionWrite(parent(kept, [newer({ code: 'HANDOVER_STALE' })]), state.attentionFolds([{ source: 'reconcile', seen: [], complete: true }], iso(T0)), { now: iso(T0), frozen: [80] });
+  const written = state.parentAttentionWrite(parent(kept, [newer({ code: 'LATER_CODE_C' })]), state.attentionFolds([{ source: 'reconcile', seen: [], complete: true }], iso(T0)), { now: iso(T0), frozen: [80] });
   assert.deepEqual(written.private.attention_kept, kept, 'kept exactly as written: no settle, drop or rewrite');
   for (const [why, id, value] of [
-    ['a code that is not a code', idOf('WAIT_AGED'), record('wait aged')],
-    ['a key that is not its own id', '0'.repeat(12), record('WAIT_AGED')],
-    ['an unknown field', idOf('WAIT_AGED'), record('WAIT_AGED', { source: 'reconcile' })],
-    ['a long kind', state.findingId('reconcile', 'WAIT_AGED', 80, null, 'x'.repeat(61)), record('WAIT_AGED', { kind: 'x'.repeat(61) })],
-    ['an answer that is not one', idOf('WAIT_AGED'), record('WAIT_AGED', { answer: 'resolved' })],
+    ['a code that is not a code', idOf('LATER_CODE_A'), record('later code')],
+    ['a key that is not its own id', '0'.repeat(12), record('LATER_CODE_A')],
+    ['an unknown field', idOf('LATER_CODE_A'), record('LATER_CODE_A', { source: 'reconcile' })],
+    ['a long kind', state.findingId('reconcile', 'LATER_CODE_A', 80, null, 'x'.repeat(61)), record('LATER_CODE_A', { kind: 'x'.repeat(61) })],
+    ['an answer that is not one', idOf('LATER_CODE_A'), record('LATER_CODE_A', { answer: 'resolved' })],
   ]) assert.ok(state.validateParent(parent({ [id]: value })).length > 0, why);
 });
 

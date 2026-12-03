@@ -3388,14 +3388,15 @@ function newReadersReady(binding) {
 const WAIT_FINDING_CODES = Object.freeze(['TASK_IDLE', 'TASK_MERGED_OPEN', 'UNBLOCKED', 'BLOCKER_DEAD', 'BLOCKED_RECHECK']);
 
 // A test on a task's number: true while a wait finding (WAIT_FINDING_CODES) names it and is open (new or
-// acknowledged) after this pass, as the fold itself decides (foldAttention on a copy, with this pass's
-// `raised` findings), so a disposed one that stays disposed never counts and one this pass reopens does.
-// On a complete pass an entry this pass did not raise resolves, so only raised entries count; a
-// single-task pass resolves nothing, so every open one counts.
-function waitFindingOpen(attention, raised, { complete, now }) {
+// acknowledged) after this pass, as the parent's attention write itself decides (parentAttentionWrite on
+// a copy of `parent`, kept answers included, with this pass's `raised` findings), so a disposed one that
+// stays disposed never counts, on the list or kept off it, and one this pass reopens does. On a complete
+// pass an entry this pass did not raise resolves, so only raised entries count; a single-task pass
+// resolves nothing, so every open one counts.
+function waitFindingOpen(parent, raised, { complete, now }) {
   const seen = raised.filter(entry => WAIT_FINDING_CODES.includes(entry.code));
   const ids = new Set(seen.map(entry => findingId(FINDING_CODES[entry.code].source, entry.code, entry.issue, null, null)));
-  const after = foldAttention(attention, { source: 'reconcile', complete: false, seen, now });
+  const after = parentAttentionWrite(parent, list => foldList(list, { source: 'reconcile', complete: false, seen, now }), { now }).attention;
   const open = new Set(openFindings(after).filter(entry => WAIT_FINDING_CODES.includes(entry.code) && (!complete || ids.has(entry.id))).map(entry => entry.issue));
   return issue => open.has(issue);
 }
@@ -7812,7 +7813,7 @@ class Reconciler {
   diffAged(parent, docs, observed, only, findings) {
     if (!newReadersReady(this.binding) || observed.prGraph?.openComplete === false) return;
     const facts = this.boardFactsFor(parent, docs, observed);
-    const waitOpen = waitFindingOpen(parent.attention, findings, { complete: !only, now: this.now() });
+    const waitOpen = waitFindingOpen(parent, findings, { complete: !only, now: this.now() });
     for (const outcome of parent.outcomes) {
       if ((only && outcome.issue !== only) || (this.scope && !this.scope.has(outcome.issue))) continue;
       const doc = docs.get(outcome.issue);
