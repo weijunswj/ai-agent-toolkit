@@ -25,8 +25,15 @@ const WORKFLOW_FILES = Object.freeze([
   { name: 'personal data sweep', file: () => require('./toolkit-cloud-workflows-copied.cjs').SWEEP_WORKFLOW },
   { name: 'dependency auto-merge', file: () => require('./toolkit-governance-security.cjs').WORKFLOW_REL },
 ]);
+// The plain-text check's settings and default baseline: with both on the default branch a refresh adds
+// a missing check (toolkit-cloud-workflows-refresh.cjs missingPlainText). Otherwise the step is the
+// plain-text installer, which is always true: it keeps settings and a baseline that are there (one kept
+// outside .github, which this list cannot see, included) and makes the starting baseline, which needs a
+// scan of the whole repository, where there is none.
+const PLAIN_TEXT_SET_UP = Object.freeze(['.github/plain-text.json', '.github/plain-text-baseline.json']);
+const PLAIN_TEXT_INSTALL = 'install-plain-text-check.cjs --workflow, in the secure-ci-cd skill';
 const GUARD_FILES = Object.freeze([
-  { name: 'plain-text check', file: '.github/workflows/plain-text.yml' },
+  { name: 'plain-text check', file: '.github/workflows/plain-text.yml', installer: true },
   { name: 'personal data guard', file: () => require('./toolkit-cloud-workflows-copied.cjs').COPIED_FILES['personal-data-guard'][0] },
 ]);
 const fileOf = entry => (typeof entry.file === 'function' ? entry.file() : entry.file);
@@ -577,11 +584,19 @@ function summaryRows(facts) {
     if (present.state === 'Not read') rows.push(mandatoryRow(key, recorded(key, 'copied by setup', 'the merged commit could not be read here')));
     else if (present.missing.length) {
       rows.push(mandatoryRow(key, present.state));
-      // Every row that is not ON names its step: Toolkit's refresh pull request adds the missing copies.
-      const what = `The ${listed(present.missing)} ${present.missing.length === 1 ? 'is' : 'are'} missing on the default branch.`;
-      const it = present.missing.length === 1 ? 'it' : 'them';
-      steps.push({ part: NAME[key], row: NAME[key], text: update?.refresh ? `${what} Toolkit's refresh pull request ${update.refresh.url} adds ${it}: merge it, then say toolkit governance.`
-        : `${what} Your agent opens Toolkit's refresh pull request, which adds ${it}; merge it, then say toolkit governance.` });
+      // Every row that is not ON names its step: Toolkit's refresh pull request adds the missing copies,
+      // except a plain-text check with no settings or baseline yet, which the plain-text installer adds.
+      const installer = entries.filter(entry => entry.installer && present.missing.includes(entry.name) && !PLAIN_TEXT_SET_UP.every(file => facts.files.has(file))).map(entry => entry.name);
+      const refreshed = present.missing.filter(name => !installer.includes(name));
+      const texts = [];
+      if (refreshed.length) {
+        const what = `The ${listed(refreshed)} ${refreshed.length === 1 ? 'is' : 'are'} missing on the default branch.`;
+        const it = refreshed.length === 1 ? 'it' : 'them';
+        texts.push(update?.refresh ? `${what} Toolkit's refresh pull request ${update.refresh.url} adds ${it}: merge it, then say toolkit governance.`
+          : `${what} Your agent opens Toolkit's refresh pull request, which adds ${it}; merge it, then say toolkit governance.`);
+      }
+      if (installer.length) texts.push(`The ${listed(installer)} is missing on the default branch. Your agent runs Toolkit's plain-text installer on a branch (${PLAIN_TEXT_INSTALL}), which adds it with any settings and starting baseline it lacks, and opens its pull request; merge it, then say toolkit governance.`);
+      steps.push({ part: NAME[key], row: NAME[key], text: texts.join(' ') });
     }
   }
   // The controller's tasks for the CI weaknesses show only while one is not filed yet; the filed ones

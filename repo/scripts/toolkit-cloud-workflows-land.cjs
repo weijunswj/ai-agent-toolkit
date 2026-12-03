@@ -9,7 +9,8 @@
 // gives, once.
 //
 // The route, in the order checked (the closure matrix its tests hold, toolkit-copies-carry.test.cjs):
-//   none      nothing to land: not governed, the Toolkit itself, or no open refresh pull request;
+//   none      nothing to land: not governed (the Toolkit's own repository is judged like any other), or
+//             no open refresh pull request;
 //   hold      try again at a later turn: the merged binding was not read in the last 24 hours, or a
 //             GitHub read, the repository's owner, the pull request's head or the named Toolkit
 //             commit cannot be read here;

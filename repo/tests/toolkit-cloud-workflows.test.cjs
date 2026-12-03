@@ -158,6 +158,35 @@ test('cloud workflows: a Toolkit commit from before the template move renders fr
   assert.deepEqual(workflows.plan({ repo, root: dir, commit: before }).rows.filter(row => row.kind === 'rendered').map(row => row.state), ['current', 'current']);
 });
 
+// G2 of the Toolkit's own copies (L2): a copy rendered before the templates moved is re-rendered at its
+// own commit from the templates' old place, so a hand edit with its hash recomputed is still drift.
+// Without that fallback the re-render gives nothing and the hash check alone reads it as outdated.
+test('cloud workflows: a copy from before the template move, edited with a recomputed hash, is edited under a later Toolkit', t => {
+  const dir = tempRepo(t);
+  const put = (file, text) => { fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true }); fs.writeFileSync(path.join(dir, file), text); };
+  const commit = message => { git(dir, ['add', '-A']); git(dir, ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '--quiet', '-m', message]); return git(dir, ['rev-parse', 'HEAD']); };
+  put('repo/scripts/toolkit-cloud-workflows-render.cjs', source('repo/scripts/toolkit-cloud-workflows-render.cjs'));
+  for (const row of SWEEPS) put(row.file, source(row.source));
+  for (const name of COPIED_SOURCES) put(name, source(name));
+  const before = commit('before the move');
+  for (const row of SWEEPS) { put(row.source, source(row.source)); fs.rmSync(path.join(dir, ...row.file.split('/'))); }
+  const after = commit('the move');
+  const forge = text => {
+    const lines = text.split('\n');
+    const body = lines.slice(1).join('\n').replace('      - name: Set up Node\n', '      - name: Extra\n        run: echo hi\n\n      - name: Set up Node\n');
+    const hash = require('node:crypto').createHash('sha256').update(body.replace(/^(\s+(?:- )?uses: [^@\s]+)@[^\n]*$/gm, '$1'), 'utf8').digest('hex').slice(0, 12);
+    return `${lines[0].replace(/sha256=[0-9a-f]{12}/, `sha256=${hash}`)}\n${body}`;
+  };
+  const repo = tempRepo(t);
+  const sweepFile = path.join(repo, SWEEP.file);
+  const state = () => workflows.plan({ repo, root: dir, commit: after }).rows.find(row => row.id === 'programme-sweep').state;
+  fs.mkdirSync(path.dirname(sweepFile), { recursive: true });
+  fs.writeFileSync(sweepFile, workflows.render('programme-sweep', source(SWEEP.source), before));
+  assert.notEqual(state(), 'edited', 'a faithful copy from before the move');
+  fs.writeFileSync(sweepFile, forge(workflows.render('programme-sweep', source(SWEEP.source), before)));
+  assert.equal(state(), 'edited', 'the re-render at the copy\'s own commit, from the templates\' old place, shows the added step');
+});
+
 test('cloud workflows: an older copy is re-rendered at its own commit, so an edit with a recomputed hash is drift', t => {
   const toolkit = toolkitHistory(t);
   const repo = tempRepo(t);

@@ -8,3 +8,4 @@
 
 - A Guards or Cloud workflows row with some parts on now reads, for example, "3 OF 4 ON - Missing: personal data sweep"; NOT SET UP is kept for a row with nothing on.
 - Every settings row that is not ON names its step, counted in the steps left, or says why none is offered. Missing cloud workflow copies, a programme file with no evidence store, parent issue or required checks each get their step.
+- The refresh pull request adds a missing plain-text workflow and vendored check where the check's settings and baseline are already there. Where they are not, the Guards step names the plain-text installer instead of a refresh that would never add it.

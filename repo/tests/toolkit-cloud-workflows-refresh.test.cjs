@@ -31,8 +31,9 @@ function git(cwd, args) {
 }
 
 // A governed checkout whose sweep and gate are pinned to one Toolkit commit (as before layouts), with
-// an outdated vendored plain-text check and a baseline in the old format, committed on main.
-function governedCheckout(t, { pinned = true, vendored = true, baseline = true } = {}) {
+// an outdated vendored plain-text check and a baseline in the old format, committed on main. Its
+// plain-text workflow is there unless `plainWorkflow` is false.
+function governedCheckout(t, { pinned = true, vendored = true, baseline = true, plainWorkflow = true } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cloud-refresh-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   git(dir, ['init', '--quiet', '-b', 'main']);
@@ -46,6 +47,7 @@ function governedCheckout(t, { pinned = true, vendored = true, baseline = true }
   put('.github/plain-text.json', `${JSON.stringify({ schema: 'toolkit-plain-text-config/v1', rules: { 'github-link': true, 'number-reference': true, 'pr-number-label': true, 'codex-mode-name': false }, banned_terms: [], explained_terms: [], kept_terms: [] }, null, 2)}\n`);
   if (vendored) put('.github/scripts/plain-text-check.cjs', plainText.vendoredText(`${source('skills/secure-ci-cd/scripts/plain-text-check.cjs')}// an older check\n`));
   if (baseline) put('.github/plain-text-baseline.json', `${JSON.stringify({ schema: 'toolkit-plain-references-baseline/v1', description: 'old', allowed: [{ file: 'README.md', rule: 'number-reference', text: '#12', count: 1 }] }, null, 2)}\n`);
+  if (plainWorkflow) put('.github/workflows/plain-text.yml', source('skills/secure-ci-cd/templates/github-actions/plain-text.yml'));
   git(dir, ['add', '-A']);
   git(dir, ['commit', '--quiet', '-m', 'one']);
   return dir;
@@ -542,6 +544,48 @@ test('refresh PR: a governed repository missing default workflows gets them in o
   const done = runRefresh(dir, github);
   assert.equal(done.line, 'The Toolkit copies in acme/app are current; no refresh pull request is needed.');
   assert.equal(github.pulls.length, 1);
+});
+
+// G2 of the Toolkit's own copies (M1): the governance summary sent a repository missing only its
+// plain-text workflow to a refresh pull request that never added it, so the Guards row and its step
+// never cleared. With the check's settings and baseline there, the refresh adds the workflow and a
+// missing vendored check, and once merged the row is ON; with no baseline it adds nothing, and the
+// summary names the plain-text installer instead. Red before: the refresh had nothing to do.
+test('refresh PR: a governed repository missing only its plain-text workflow gets it, and the Guards row clears once merged', t => {
+  const summary = require(path.join(ROOT, 'repo/scripts/toolkit-governance-summary.cjs'));
+  const dir = governedCheckout(t, { pinned: false, vendored: false, baseline: false, plainWorkflow: false });
+  const put = (file, text) => { fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true }); fs.writeFileSync(path.join(dir, file), text); };
+  put('.github/scripts/plain-text-check.cjs', plainText.vendoredText(source('skills/secure-ci-cd/scripts/plain-text-check.cjs')));
+  put('.github/plain-text-baseline.json', `${JSON.stringify({ schema: 'toolkit-plain-references-baseline/v2', allowed: [] }, null, 2)}\n`);
+  git(dir, ['add', '-A']);
+  git(dir, ['commit', '--quiet', '-m', 'every copy but the plain-text workflow']);
+  const guards = () => {
+    const files = new Set(git(dir, ['ls-tree', '-r', '--name-only', 'HEAD', '--', '.github']).split('\n').filter(Boolean));
+    const facts = { repository: REPOSITORY, defaultBranch: 'main', store: { repository: 'acme/TRANSPORT-app', state: 'usable' }, parents: [1], task: { auto_merge: 'off', merge_train: 'off' },
+      requiredChecks: ['plain-text'], finish: null, drift: null, files, permissions: { checked: true, app: 'Claude Code', missing: 0, stale: 0 }, app: { variable: 'found', secret: 'found' },
+      appCommand: 'x', copies: null, stale: null, controller: { holder: 'ctl' } };
+    const result = summary.summaryRows(facts);
+    return { row: result.rows.find(row => row[0] === 'Guards'), step: result.steps.find(step => step.row === 'Guards') };
+  };
+  assert.match(guards().step.text, /^The plain-text check is missing on the default branch\. Your agent opens Toolkit's refresh pull request, which adds it;/);
+  const github = new FakeGitHub(dir);
+  const first = runRefresh(dir, github);
+  assert.match(first.line, /^Opened refresh pull request https:\/\/github\.com\/acme\/app\/pull\/1 \(1 file: /, first.line);
+  assert.deepEqual(github.diff(github.refs.get('main'), github.refs.get(BRANCH)).map(entry => entry.filename), ['.github/workflows/plain-text.yml']);
+  assert.ok(github.pulls[0].body.includes('- `.github/workflows/plain-text.yml`: added'), github.pulls[0].body);
+  const added = github.filesOf(github.refs.get(BRANCH))['.github/workflows/plain-text.yml'];
+  assert.equal(added.replace(/\n+$/, ''), source('skills/secure-ci-cd/templates/github-actions/plain-text.yml').replace(/\n+$/, ''), 'the template at the Toolkit commit');
+  // Merged: the row is ON and nothing is left to do.
+  github.advanceMain('.github/workflows/plain-text.yml', added);
+  assert.deepEqual(guards(), { row: undefined, step: undefined });
+  github.pulls[0].state = 'closed';
+  assert.equal(runRefresh(dir, github).line, 'The Toolkit copies in acme/app are current; no refresh pull request is needed.');
+  // With no baseline the refresh adds neither file, and the step names the installer, never the refresh.
+  git(dir, ['rm', '--quiet', '.github/workflows/plain-text.yml', '.github/scripts/plain-text-check.cjs', '.github/plain-text-baseline.json']);
+  git(dir, ['commit', '--quiet', '-m', 'no baseline']);
+  assert.deepEqual(refresh.pending({ target: dir, root: ROOT, commit: COMMIT }).rows.map(row => row.file), []);
+  assert.match(guards().step.text, /^The plain-text check is missing on the default branch\. Your agent runs Toolkit's plain-text installer on a branch \(install-plain-text-check\.cjs --workflow, in the secure-ci-cd skill\), which adds it with any settings and starting baseline it lacks, and opens its pull request;/);
+  assert.doesNotMatch(guards().step.text, /refresh/);
 });
 
 // The parallel CI shards offer is retired (INT-TK421-1391): a repository still carrying an older

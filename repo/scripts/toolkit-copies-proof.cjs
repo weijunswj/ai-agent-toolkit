@@ -19,8 +19,8 @@
 // whichever runs first; the cheap checks still run each time.
 //
 // The proof holds only when all of these do:
-//   - the repository is governed (ENABLED, its merged binding read in the last 24 hours) and is not the
-//     Toolkit itself, whose copies are its own source;
+//   - the repository is governed (ENABLED, its merged binding read in the last 24 hours); the Toolkit's
+//     own repository is proved like any other, since its copies follow Toolkit main as theirs do;
 //   - the head commit's message is exactly the refresh's own two lines (commitLine), naming one full
 //     Toolkit commit, and that commit is in this computer's Toolkit checkout and on its origin/main;
 //   - every changed path is one the refresh renders at that commit for this repository's default
