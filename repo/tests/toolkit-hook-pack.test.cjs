@@ -23,6 +23,13 @@ test('old task record fixtures need a governance repository and a retired sweep 
     assert.ok(pack.rowErrors(row({ fixture })).length, JSON.stringify(fixture));
 });
 
+test('side transcripts map CLI session ids to entry lists, and nothing else', () => {
+  const id = '22222222-2222-4222-8222-000000000001';
+  assert.deepEqual(pack.rowErrors(row({ fixture: { side_transcripts: { [id]: [{ type: 'user', timestamp: '{minutes_ago:5}' }] } } })), []);
+  for (const side_transcripts of [[], 'x', { 'not-an-id': [] }, { [id]: {} }, { [id]: ['row'] }, { [id]: [[]] }])
+    assert.ok(pack.rowErrors(row({ fixture: { side_transcripts } })).length, JSON.stringify(side_transcripts));
+});
+
 test('context assertions validate and read only delivered host context, with private diagnostics', () => {
   const text = 'private fixture context';
   const expected = row({ event: 'SessionStart', expect: { decision: 'allow', context_contains: [text], context_excludes: ['excluded private text'] } });

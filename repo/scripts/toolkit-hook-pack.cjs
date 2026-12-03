@@ -165,7 +165,7 @@ function fixtureErrors(fixture) {
   if (fixture === undefined) return [];
   if (!fixture || typeof fixture !== 'object' || Array.isArray(fixture)) return ['fixture must be an object'];
   const errors = [];
-  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'closure_transport', 'windows_tasks', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders'].includes(key)) errors.push(`fixture has unknown key ${key}`);
+  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'closure_transport', 'windows_tasks', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts'].includes(key)) errors.push(`fixture has unknown key ${key}`);
   if (fixture.owed_check_aged_hours !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || typeof fixture.owed_check_aged_hours !== 'number'
     || !(fixture.owed_check_aged_hours > 0) || fixture.owed_check_aged_hours > 24 * 30)) errors.push('fixture.owed_check_aged_hours needs an enabled repository and a number of hours above 0, at most 720');
   if (fixture.slow_ci !== undefined && !['shards', 'lopsided'].includes(fixture.slow_ci)) errors.push('fixture.slow_ci is shards or lopsided: a daily slow-CI result not shown yet');
@@ -239,6 +239,9 @@ function fixtureErrors(fixture) {
     }
   }
   if (fixture.transcript !== undefined && !Array.isArray(fixture.transcript)) errors.push('fixture.transcript lists transcript entries');
+  if (fixture.side_transcripts !== undefined && (!fixture.side_transcripts || typeof fixture.side_transcripts !== 'object' || Array.isArray(fixture.side_transcripts)
+    || Object.entries(fixture.side_transcripts).some(([id, rows]) => !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id)
+      || !Array.isArray(rows) || rows.some(row => !row || typeof row !== 'object' || Array.isArray(row))))) errors.push('fixture.side_transcripts maps CLI session ids to their transcript entries');
   if (fixture.files !== undefined && (typeof fixture.files !== 'object' || Array.isArray(fixture.files))) errors.push('fixture.files maps paths in the working folder to their text');
   return errors;
 }
@@ -608,6 +611,19 @@ class Fixture {
     if (spec.bank_open) this.#bankOpen(spec.bank_open === 'used');
     this.#files(this.work, spec.files || {});
     if (spec.transcript) fs.writeFileSync(this.transcript, spec.transcript.map(entry => JSON.stringify(this.expand(entry))).join('\n') + '\n');
+    // Side sessions' own transcripts, in another project folder beside this session's (a worktree has its
+    // own). A top-level field written "{minutes_ago:N}" is that time as an ISO timestamp.
+    if (spec.side_transcripts) {
+      const folder = path.join(path.dirname(path.dirname(this.transcript)), 'hook-pack-side');
+      fs.mkdirSync(folder, { recursive: true });
+      for (const [id, rows] of Object.entries(spec.side_transcripts)) {
+        const dated = row => Object.fromEntries(Object.entries(row).map(([key, value]) => {
+          const ago = typeof value === 'string' && /^\{minutes_ago:(\d{1,5})\}$/.exec(value);
+          return [key, ago ? this.#now(Number(ago[1]) * 60000).toISOString() : value];
+        }));
+        fs.writeFileSync(path.join(folder, `${id}.jsonl`), rows.map(row => JSON.stringify(this.expand(dated(row)))).join('\n') + '\n');
+      }
+    }
   }
 
   #git(cwd, args) { return git(cwd, args, { env: this.env }); }

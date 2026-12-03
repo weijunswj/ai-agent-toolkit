@@ -1,6 +1,0 @@
-### Changed
-
-- Governance shows one settings table, the same in `toolkit governance`, at the end of setup and in the setup pull request: What, Description, Status, Recommended and Other options. Your choices come first (Governance, Auto-merge, each with A. CURRENT and the other option), then the MANDATORY rows (Transport Store with B. Change Location, Permissions, GitHub App, branch protection and rulesets, security settings, and Live lanes with B. Change where they are read). Other parts show only while they need something.
-- Status is one word, ON, OFF, UPDATED, OUT OF DATE, NOT SET UP or NOT AVAILABLE, with the value or reason after it.
-- A row whose live state could not be read (GitHub did not answer, no right to read it, the app's settings not found) shows what Toolkit's own records hold (the store's last background check with its date, the turn-on record for branch protection and security settings), then "not read just now". It is never shown as read: the run tells its agent why, to find out and fix it, each new chat in that repository names it, and the controller's turn-end check lists it, until a later read takes it off. Only a step that is truly the owner's goes to the owner.
-- Setup ends with one line: the cloud workflows run Toolkit main, and the repository's TOOLKIT_REF variable holds them on one Toolkit commit.
