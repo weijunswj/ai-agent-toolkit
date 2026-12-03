@@ -726,7 +726,7 @@ function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
   const holder = !session ? 'unheld' : state.isSetupSession(session) ? 'setup' : 'controller';
   // A ready pull request held on purpose: its LAND_DUE or TRAIN_BOARD_DUE disposed with a reason, at the
   // head it was disposed at (the turn-end live read lists it no more there).
-  const heldLandings = (parentDoc.attention || []).filter(entry => ['LAND_DUE', 'TRAIN_BOARD_DUE'].includes(entry.code) && entry.state === 'disposed'
+  const heldLandings = state.attentionEntries(parentDoc).filter(entry => ['LAND_DUE', 'TRAIN_BOARD_DUE'].includes(entry.code) && entry.state === 'disposed'
     && Number.isSafeInteger(entry.issue) && entry.issue > 0 && /^[0-9a-f]{40}$/.test(String(entry.head || ''))).map(entry => ({ pr: entry.issue, head: entry.head }))
     .slice(-attentionCache.HELD_LIMIT);
   attentionCache.writeCache(context.repository, { complete, net, ...owner, holder, heldLandings }, deps);
@@ -814,6 +814,16 @@ function rehearsalStore(store) {
   return rehearsal;
 }
 
+// A holder order's ack or dispose of a finding that resolved before the order ran: there is nothing to
+// answer, so the write is skipped and the order goes on. A direct ack or dispose of it is still refused
+// (FINDING_STATE), naming what the next pass shows.
+const ALREADY_RESOLVED = 'already resolved, nothing to do';
+function resolvedTarget(op, context) {
+  if (!['ack', 'dispose'].includes(op.command) || !op.finding) return false;
+  const doc = context.store.read('parent', context.binding.parent_issue).doc;
+  return (doc?.attention || []).find(entry => entry.id === op.finding)?.state === 'resolved';
+}
+
 // The dry run of a holder order: each write not yet done runs against a rehearsal store, so a write
 // the apply would refuse is refused here with its code. Every write is tried; the apply stops at the first.
 function rehearseOrder(order, done, planned, holder, context, deps) {
@@ -825,6 +835,7 @@ function rehearseOrder(order, done, planned, holder, context, deps) {
     for (const [at, op] of order.ops.entries()) {
       if (done.has(at)) { ops.push(planned[at]); continue; }
       context.writer = holder;
+      if (resolvedTarget(op, context)) { ops.push({ ...planned[at], status: 'ALREADY_RESOLVED', detail: ALREADY_RESOLVED }); continue; }
       try {
         commands[op.command](holderOrder.opArgs(op, holder.session, context.binding.writer_prefix), context, quiet);
         ops.push({ ...planned[at], status: 'WOULD_RUN' });
@@ -1090,7 +1101,10 @@ const commands = {
       ...(entry.diagnostics ? { diagnostics: entry.diagnostics } : {}) }));
     // The stale-work net's callout: net findings unanswered for 4 hours (new that long, or past due).
     const callout = state.netCallout(parentDoc.attention, nowText(deps));
-    return { repository: context.repository, parent_issue: parentDoc.parent_issue, read_at: nowText(deps), ...storedAttention(parentDoc, deps), findings: open, callout: { count: callout.count, entries: callout.entries }, ...ownerWaitsOf(parentDoc, docs), ...openPrsOf(context, parentDoc, docs, deps) };
+    // Answers kept off the list once it trimmed them (a finding raised again takes its answer back).
+    const keptAnswers = Object.values(parentDoc.private?.attention_kept || {});
+    const kept = { count: keptAnswers.length, disposed: keptAnswers.filter(record => record?.answer === 'disposed').length, acknowledged: keptAnswers.filter(record => record?.answer === 'acknowledged').length };
+    return { repository: context.repository, parent_issue: parentDoc.parent_issue, read_at: nowText(deps), ...storedAttention(parentDoc, deps), findings: open, kept, callout: { count: callout.count, entries: callout.entries }, ...ownerWaitsOf(parentDoc, docs), ...openPrsOf(context, parentDoc, docs, deps) };
   },
 
   // The documents in the private store, moved to the public state branch. The dry run writes nothing;
@@ -1177,14 +1191,15 @@ const commands = {
       // Each write runs as the holder, exactly as the controller would type it.
       context.writer = holder;
       let result;
-      try { result = commands[op.command](holderOrder.opArgs(op, holder.session, prefix), context, deps); }
+      if (resolvedTarget(op, context)) result = { outcome: 'ALREADY_RESOLVED', detail: ALREADY_RESOLVED };
+      else try { result = commands[op.command](holderOrder.opArgs(op, holder.session, prefix), context, deps); }
       catch (error) {
         const failed = { at: at + 1, command: op.command, outcome: 'REFUSED', code: error.code || 'FAIL', detail: String(error.message).slice(0, 300) };
         results.push(failed);
         log({ ...entry, results: [...entry.results, failed].slice(-holderOrder.MAX_OPS), stopped_at: nowText(deps) });
         return { mode: 'apply', ...summary, outcome: 'STOPPED', results, next_action: `Stopped at write ${at + 1} (${op.command}): ${failed.code}. Report this to the controller; a run of the same order continues from this write.` };
       }
-      const ran = { at: at + 1, command: op.command, outcome: result?.outcome || 'DONE' };
+      const ran = { at: at + 1, command: op.command, outcome: result?.outcome || 'DONE', ...(result?.outcome === 'ALREADY_RESOLVED' ? { detail: ALREADY_RESOLVED } : {}) };
       results.push(ran);
       done.add(at);
       log({ ...entry, done: [...done].sort((a, b) => a - b), results: [...entry.results, ran].slice(-holderOrder.MAX_OPS), by });
@@ -1776,6 +1791,7 @@ function formatAttention(result) {
     if (entry.due) lines.push(`  ${entry.overdue ? 'OVERDUE: the step promised by' : 'Promised by'} ${entry.due}${entry.promised ? `: ${entry.promised}` : ''}`);
     lines.push(...formatBodyDiagnostics(entry.diagnostics));
   }
+  if (result.kept?.count) lines.push('', `Kept answers: ${result.kept.count} (${result.kept.disposed} disposed, ${result.kept.acknowledged} acknowledged), off the list; a finding raised again takes its answer back.`);
   if (result.findings.length) lines.push('', 'The controller answers each new finding in this turn: fix it, or ack --finding <id> --next <step> [--due <time>], or dispose --finding <id> --reason <text>. An overdue promise goes to the owner once, with the exact step.');
   return `${lines.join('\n')}\n`;
 }
