@@ -382,3 +382,44 @@ test('readers first: the parent\'s private.promises are checked strictly', () =>
     ['too many open', Array.from({ length: 31 }, (_, i) => ({ ...promise, id: `INT-TK421-P${i + 1}` }))],
   ]) assert.ok(state.validateParent(kept(list)).some(error => error.startsWith('private.promises')), why);
 });
+
+// --- Loud waits (S2) --------------------------------------------------------------------------------
+
+// #1671 row 8: AWAITING SIGN-OFF and PAUSED cannot sit unseen. Shaped like SQAG #167 and #442 on 2 Dec:
+// a task waiting on the owner (never idle by TASK_IDLE) with nothing changing for a day raises WAIT_AGED
+// naming the wait, and each further day of the same wait is a new finding.
+test('red-first: a sign-off or a paused wait left a day raises WAIT_AGED naming it, and again each day', () => {
+  const f = fixture([{ issue: 442, lifecycle: 'ACTIVE' }, { issue: 167, lifecycle: 'ACTIVE' }]);
+  const HEAD = 'c'.repeat(40);
+  f.github.addPr(450, { head: HEAD, body: 'Refs #442', merged: true, mergedAt: iso(T0 - 7 * HOUR) });
+  f.github.addPr(428, { head: HEAD, body: 'Refs #167', merged: true, mergedAt: iso(T0 - 7 * HOUR) });
+  f.at(T0 - 6 * HOUR);
+  f.mutate(442, doc => ({ lifecycle: 'WAITING_OWNER', pr: { ...doc.pr, number: 450 }, uat: { state: 'PENDING', at_head: HEAD },
+    private: { ...doc.private, agent_uat: { state: 'PASSED', at_head: HEAD, evidence: 'evidence/uat-442/REPORT.md' } } }));
+  f.mutate(167, doc => ({ lifecycle: 'WAITING_OWNER', pr: { ...doc.pr, number: 428 }, uat: { state: 'PENDING', at_head: HEAD },
+    private: { ...doc.private, agent_uat: { state: 'STARTED', at_head: HEAD, evidence: 'Local part passed at this head.' } } }));
+  f.run();
+  const aged = () => state.openFindings(f.parent().attention).filter(entry => entry.code === 'WAIT_AGED').map(entry => `${entry.issue} ${entry.kind}`).sort();
+  assert.deepEqual(f.rows().map(([issue, status]) => `${issue} ${status}`), ['#442 NOW · AWAITING SIGN-OFF', '#167 NOW · PAUSED']);
+  assert.deepEqual(aged(), [], 'under a day: nothing');
+  f.at(T0 + 20 * HOUR);
+  const report = f.run();
+  assert.deepEqual(aged(), ['167 1d', '442 1d']);
+  assert.match(report.findings.find(entry => entry.code === 'WAIT_AGED' && entry.issue === 442).detail, /^shown NOW · AWAITING SIGN-OFF \(Owner: UAT on PR #450\), with nothing on it changed since .*Z \(1 day\)$/);
+  assert.equal(state.FINDING_CODES.WAIT_AGED.queue, true, 'a work-queue finding: act, or dispose with a reason');
+  f.at(T0 + 44 * HOUR);
+  f.run();
+  assert.deepEqual(aged(), ['167 2d', '442 2d'], 'the next day is a new finding, so a dispose holds only a day');
+});
+
+// #1671 row 7: TASK_IDLE names the gate that went quiet.
+test('red-first: TASK_IDLE names a gate quiet for a day by its last checkpoint', () => {
+  const f = fixture([{ issue: 2, lifecycle: 'ACTIVE' }]);
+  f.launch(2, { assignment: 'g1-2-build', role: 'G1', when: T0 - 40 * HOUR });
+  f.journal(2, { assignment: 'g1-2-build', when: T0 - 30 * HOUR });
+  f.at(T0 - 29 * HOUR);
+  f.run();
+  f.at(T0);
+  const report = f.run();
+  assert.match(report.findings.find(entry => entry.code === 'TASK_IDLE' && entry.issue === 2)?.detail || '', /^shown NOW · PAUSED \(G1 quiet since 2026-12-01 19:00 SGT\) with no moving PR/);
+});

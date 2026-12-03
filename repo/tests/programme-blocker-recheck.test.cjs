@@ -234,3 +234,34 @@ test('red-first: the parent comments a sweep reads from its read cache carry who
     readComments: () => { throw new Error('not read: the pass holds the parent comments'); }, comments: new Map([[1, kept.comments]]) });
   assert.equal(blockers().recheck(['owner #1 after 2026-11-29: the owner says go'], facts, () => 0).unblocked, true, 'the cached owner record meets the blocker');
 });
+
+// #1671 row 5: a blocker naming a pull request that was closed unmerged can never be met. Before, it
+// read unmet for ever with nothing said.
+test('red-first: a `pr #n:` blocker whose PR closed unmerged raises BLOCKER_DEAD naming it, never UNBLOCKED', () => {
+  const f = fixture(['pr #1601: the schema change lands first']);
+  f.github.addPr(1601, { head: 'c'.repeat(40), body: 'Refs #9' });
+  f.run();
+  assert.deepEqual([f.open('BLOCKER_DEAD'), f.open('UNBLOCKED')], [[], []], 'open: still unmet');
+  Object.assign(f.github.prs.get(1601), { state: 'CLOSED' });
+  f.time(epoch + HOUR); const report = f.run();
+  assert.deepEqual([f.open('BLOCKER_DEAD'), f.open('UNBLOCKED')], [[2], []]);
+  assert.match(report.findings.find(entry => entry.code === 'BLOCKER_DEAD').detail, /closed unmerged, so this can never be met: "pr #1601: the schema change lands first"/);
+  assert.equal(state.FINDING_CODES.BLOCKER_DEAD.queue, true, 'a work-queue finding: rewrite or remove the blocker');
+  f.mutate(2, () => ({ blockers: [] }));
+  f.time(epoch + 2 * HOUR); f.run();
+  assert.deepEqual(f.open('BLOCKER_DEAD'), [], 'it resolves once the blocker is gone');
+});
+
+// #1671 row 9: a free-text blocker comes back every day until it is rewritten, whatever the task's band;
+// before, a task with a gate at work over its note was never rechecked.
+test('red-first: a free-text blocker under a gate at work raises BLOCKED_RECHECK too', () => {
+  const f = fixture(['Waits on the automation PC usage reset']);
+  const checkpoint = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-checkpoint.cjs'));
+  f.mutate(2, doc => ({ gate: { ...doc.gate, role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-2-fix', role: 'G1' } } }));
+  f.store.writeJournal(2, `g1-2-fix--${'1'.repeat(16)}.json`, checkpoint.newJournal({ repository: f.binding.repository, issue: 2, assignment: 'g1-2-fix', hash: '1'.repeat(16) }), {});
+  f.run();
+  const docs = new Map([2, 3].map(issue => [issue, f.store.read('child', issue).doc]));
+  const facts = state.boardFacts(f.parent(), docs, { now: f.clock(), journals: new Map([[2, { assignment: 'g1-2-fix', at: f.clock() }]]) });
+  assert.equal(state.statusCell(f.parent().outcomes[0], docs.get(2), facts), 'NOW · IN PROGRESS', 'a gate at work');
+  assert.deepEqual(f.open('BLOCKED_RECHECK'), [2]);
+});

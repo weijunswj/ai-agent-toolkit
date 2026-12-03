@@ -87,7 +87,7 @@ test('S2b.1 a RISKY ready PR waits for the owner with 2 of 5 lanes free: the nex
   const fx = fixture();
   const report = fx.pass();
   assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [9, 10]);
-  assert.match(fx.detail(report, 9), /^2 of 5 lanes free \(3 lanes in use\) while #60 waits only for the owner's merge card: start #9, the next unblocked queued task, in a free lane; a pending owner merge holds nothing$/);
+  assert.match(fx.detail(report, 9), /^2 of 5 lanes free \(3 lanes in use\) while #60 waits only for the owner's merge card: start #9, the next task in the pick order \(paused work first, then the queue\), in a free lane; a pending owner merge holds nothing$/);
   assert.ok(state.netCallout(fx.parent().attention, START).entries.some(row => row.code === 'MERGE_WAIT_IDLE'), 'called out at once');
   assert.equal(state.FINDING_CODES.MERGE_WAIT_IDLE.ack_max_hours, 24, 'a deliberate pause may be acknowledged');
 });
@@ -212,5 +212,6 @@ test('a finished task\'s leftover gate and a gate quiet for two days take no lan
   assert.match(finished.detail(report, 9), /^1 of 5 lanes free \(4 lanes in use\)/);
   const quiet = fixture({ live: 5, quiet: [4, 5] });
   const quietReport = quiet.pass();
-  assert.match(quiet.detail(quietReport, 9), /^2 of 5 lanes free \(3 lanes in use\)/);
+  assert.match(quiet.detail(quietReport, 4), /^2 of 5 lanes free \(3 lanes in use\) while #60 waits only for the owner's merge card: start #4, the next task in the pick order/,
+    'the quiet gate\'s task is paused work, picked before the queue');
 });

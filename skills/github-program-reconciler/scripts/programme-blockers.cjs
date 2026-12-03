@@ -58,10 +58,11 @@ function isOwnerRecord(entry) {
   return Boolean(entry?.record) && OWNER_KINDS.test(String(entry.text || '').split('\n').find(line => line.trim()) || '');
 }
 
-// One blocker checked against the facts read: 'met', 'unmet', 'unknown' (a fact could not be read) or
-// 'unreadable' (no clause, or its target does not exist). `facts` answers:
+// One blocker checked against the facts read: 'met', 'unmet', 'dead' (a pull request it waits on was
+// closed unmerged, so it can never be met), 'unknown' (a fact could not be read) or 'unreadable' (no
+// clause, or its target does not exist). `facts` answers:
 //   issue(n)          { state } | null (no such issue) | undefined (not read)
-//   pr(n)             { merged } | null (no such pull request) | undefined (not read)
+//   pr(n)             { merged, closed } | null (no such pull request) | undefined (not read)
 //   version()         'x.y.z' | null (no version to read here) | undefined (not read)
 //   ownerSince(n, d)  true | false | undefined (not read)
 // `compare` orders two versions (-1, 0, 1).
@@ -72,13 +73,14 @@ function checkBlocker(text, facts, compare) {
     : wait.kind === 'toolkit' ? facts.version() : facts.ownerSince(wait.target, wait.after);
   if (fact === undefined) return { text, ...wait, result: 'unknown' };
   if (fact === null) return { text, ...wait, result: 'unreadable' };
+  if (wait.kind === 'pr' && fact.merged !== true && fact.closed === true) return { text, ...wait, result: 'dead' };
   const met = wait.kind === 'task' ? fact.state === 'closed' : wait.kind === 'pr' ? fact.merged === true
     : wait.kind === 'toolkit' ? compare(fact, wait.target) >= 0 : fact === true;
   return { text, ...wait, result: met ? 'met' : 'unmet' };
 }
 
-// A task's blockers checked together: { entries, unblocked, unreadable, unknown }. Unblocked only when
-// every entry is readable and met on a complete read; an unreadable entry never unblocks.
+// A task's blockers checked together: { entries, unblocked, unreadable, unknown, dead }. Unblocked only
+// when every entry is readable and met on a complete read; an unreadable or dead entry never unblocks.
 function recheck(blockers, facts, compare) {
   const entries = (Array.isArray(blockers) ? blockers : []).map(text => checkBlocker(text, facts, compare));
   return {
@@ -86,6 +88,7 @@ function recheck(blockers, facts, compare) {
     unblocked: entries.length > 0 && entries.every(entry => entry.result === 'met'),
     unreadable: entries.some(entry => entry.result === 'unreadable'),
     unknown: entries.some(entry => entry.result === 'unknown'),
+    dead: entries.some(entry => entry.result === 'dead'),
   };
 }
 
@@ -125,7 +128,7 @@ class BlockerFacts {
   }
 
   pr(n) {
-    return this.once(`pr ${n}`, () => { const read = this.get(`pulls/${n}`); return read ? { merged: read.merged === true || Boolean(read.merged_at) } : read; });
+    return this.once(`pr ${n}`, () => { const read = this.get(`pulls/${n}`); return read ? { merged: read.merged === true || Boolean(read.merged_at), closed: read.state === 'closed' } : read; });
   }
 
   version() {

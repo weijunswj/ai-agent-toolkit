@@ -769,7 +769,7 @@ test('a started task with no open PR, no live gate session, no holder and no cha
   assert.equal(found.length, 1);
   assert.equal(found[0].issue, 806);
   assert.equal(found[0].code, 'TASK_IDLE');
-  assert.match(found[0].detail, /shown NOW · PAUSED \(ACTIVE\) with no moving PR, no live gate session and no holder/);
+  assert.match(found[0].detail, /shown NOW · PAUSED \(Nobody on it\) with no moving PR, no live gate session and no holder/);
   assert.equal(idle({ lifecycle: 'HOLD' }).length, 1, 'a held task is flagged too');
   assert.equal(idle({ gate: { role: 'G1', state: 'RETIRED' } }).length, 1, 'an ended assignment is not a live lane');
   assert.equal(idle({ gate: { role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-806', role: 'G1' } } }).length, 1, 'a stored active gate whose session never checkpointed is not a live lane');

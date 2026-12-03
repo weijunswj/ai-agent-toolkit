@@ -54,7 +54,8 @@ The queue is sorted on every sweep, from fields on the parent's task list, in fo
 - **Size is a judgement:** the controller sets it after evaluating a task; no rule derives it, and an unsized task counts as all other work.
 - **Dependencies hold:** a task whose `after` names a queued task moves to just after the last task it waits for, across steps if need be. A task it waits for that is finished or not catalogued is already met; one already started (in any NOW band) is not, so the waiting task counts as blocked. Tasks that wait for each other in a loop keep their place and raise `DEPENDENCY_CYCLE`.
 - **Ties:** inside a step, the hand-set `order`, then child issue number; tasks that share every sort key raise `ORDER_TIE`.
-- **Blocked tasks** (a listed blocker, or waiting for a started or blocked task) sort after every ready task, with the blocker in Waiting on, so the top queued task is one a free lane can start.
+- **Waiting tasks** (a listed blocker, or waiting for a started or waiting task) keep their place, marked in Waiting on, and rise on their own once that clears.
+- **Pick order:** a free lane takes `NOW · PAUSED` work first (prerequisites met first), then the top queued task that does not wait; `programme.cjs show --queue` prints it.
 - **Explain:** `programme.cjs show --queue` prints, read-only, each queued task's place, step and why.
 
 **Lanes.** Each free lane starts the top task of the queue.
