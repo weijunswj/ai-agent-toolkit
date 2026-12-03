@@ -190,6 +190,7 @@ function shownType(type) {
 const isPlain = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const effortLevel = value => typeof value === 'string' && Object.hasOwn(EFFORT_RANK, value.trim().toLowerCase()) ? value.trim().toLowerCase() : null;
 const higherEffort = (a, b) => !a ? b : !b ? a : EFFORT_RANK[a] >= EFFORT_RANK[b] ? a : b;
+const lowerEffort = (a, b) => !a ? b : !b ? a : EFFORT_RANK[a] <= EFFORT_RANK[b] ? a : b;
 const isInherit = value => typeof value === 'string' && value.trim().toLowerCase() === 'inherit';
 
 // A model in the stack registry's spelling (`opus-5.5`) from a host model id or a launch alias, or
@@ -263,11 +264,12 @@ function costVerdict(input, { environment = process.env, managedAgentsDirectory:
   // A subagent caller's route is its own. Its model: the newest entry its transcript served, else, at
   // its first launch, when no assistant entry is on disk yet, the model attachment its transcript opens
   // with. Its effort: the hook input's effort level, which inside a subagent is the subagent's own
-  // (captured from a real nested launch, Claude Code 2.1.331), else what its transcript served.
-  // CLAUDE_EFFORT is read only for the main session.
+  // (captured from a real nested launch, Claude Code 2.1.331), and what its transcript served; the
+  // lower of the two when both are there, since the docs do not define the level for a subagent and a
+  // higher one must never make a launch pass. CLAUDE_EFFORT is read only for the main session.
   const served = servedRoute(transcript.entries, { sidechain: subagent });
   const level = isPlain(input.effort) ? effortLevel(input.effort.level) : null;
-  const caller = subagent ? { model: served.model || startedModel(transcript.entries), effort: level || served.effort }
+  const caller = subagent ? { model: served.model || startedModel(transcript.entries), effort: lowerEffort(level, effortLevel(served.effort)) }
     : { model: served.model, effort: level || effortLevel(env.CLAUDE_EFFORT) || served.effort };
   const target = targetRoute(input, { environment: env, managedAgentsDirectory: managed, caller });
   const shown = target.fork ? 'fork' : shownType(type);

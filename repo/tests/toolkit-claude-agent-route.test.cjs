@@ -303,10 +303,11 @@ test('subagentCostDecision holds a subagent\'s launch to its own route, never th
       ['no model inherits the subagent\'s own route, so it is not cheaper', {}, launch('general-purpose'), 'ask', NOT_CHEAPER('haiku-5.5/xhigh')],
       ['Haiku at the same effort is not cheaper', {}, launch('general-purpose', { model: 'haiku', effort: 'xhigh' }), 'ask', NOT_CHEAPER('haiku-5.5/xhigh')],
       ['a max effort launch asks with the max reason', {}, launch('general-purpose', { model: 'haiku', effort: 'max' }), 'ask', route.MAX_REASON('general-purpose')],
-      // Inside a subagent the hook input's effort is the subagent's own (captured, Claude Code 2.1.331), so it comes before the transcript's.
-      ['the hook-input effort is the subagent\'s own: below its max a named low effort is cheaper', { effort: { level: 'max' } }, launch('general-purpose', { model: 'haiku', effort: 'low' }), 'pass', null],
-      ['an inheriting launch runs at the hook-input effort, the same route, so it asks', { effort: { level: 'low' } }, launch('general-purpose'), 'ask', route.NOT_CHEAPER_REASON('general-purpose', 'haiku-5.5/low', 'haiku-5.5/low')],
-      ['a named effort lower than the hook-input effort is cheaper on the same model', { effort: { level: 'max' } }, launch('general-purpose', { model: 'haiku', effort: 'xhigh' }), 'pass', null],
+      // Inside a subagent the hook input's effort is the subagent's own (captured, Claude Code 2.1.331); with a
+      // served effort too, the lower of the two is the caller's (G2 of PR 1721, L1).
+      ['a named low effort is cheaper than the lower of hook-input max and served xhigh', { effort: { level: 'max' } }, launch('general-purpose', { model: 'haiku', effort: 'low' }), 'pass', null],
+      ['a hook-input effort above the served one does not make the served effort cheaper', { effort: { level: 'max' } }, launch('general-purpose', { model: 'haiku', effort: 'xhigh' }), 'ask', NOT_CHEAPER('haiku-5.5/xhigh')],
+      ['a hook-input effort below the served one is the caller\'s: an inheriting launch runs at it, the same route, so it asks', { effort: { level: 'low' } }, launch('general-purpose'), 'ask', route.NOT_CHEAPER_REASON('general-purpose', 'haiku-5.5/low', 'haiku-5.5/low')],
       ['the subagent transcript named directly is used as is', { transcript_path: subagentFile('sub-1') }, launch('general-purpose', { model: 'haiku', effort: 'low' }), 'pass', null],
       ['a subagent with no transcript of its own cannot be checked', { agent_id: 'sub-9' }, launch('general-purpose', { model: 'haiku', effort: 'low' }), 'ask', COULD_NOT_CHECK],
       ['a hostile agent id cannot be checked', { agent_id: '../session' }, launch('general-purpose', { model: 'haiku', effort: 'low' }), 'ask', COULD_NOT_CHECK],
@@ -385,6 +386,12 @@ test('a subagent\'s first launch is compared by cost from its model attachment a
     // A served assistant entry, once written, names the model ahead of the opening model attachment.
     writeSubagent([...opening(id), sidechainEntry('claude-haiku-5-5', 'medium')]);
     assert.equal(reason(decide(launch('general-purpose', { model: 'sonnet', effort: 'low' }))), NOT_CHEAPER('sonnet-5.5/low', 'haiku-5.5/medium'));
+    // G2 of PR 1721, L1: served Sonnet medium with a higher hook-input effort is still Sonnet medium, so a
+    // Sonnet medium launch is the same route and asks; a lower hook-input effort is taken.
+    writeSubagent([...opening(id), sidechainEntry('claude-sonnet-5-5', 'medium')]);
+    assert.equal(reason(decide(launch('general-purpose', { model: 'sonnet', effort: 'medium' }), { effort: { level: 'high' } })), NOT_CHEAPER('sonnet-5.5/medium'));
+    assert.deepEqual(decide(launch('general-purpose', { model: 'sonnet', effort: 'low' }), { effort: { level: 'high' } }), {}, 'a lower named effort than the served one still runs');
+    assert.equal(reason(decide(launch('general-purpose', { model: 'sonnet', effort: 'low' }), { effort: { level: 'low' } })), NOT_CHEAPER('sonnet-5.5/low', 'sonnet-5.5/low'));
     // No model attachment and no assistant entry: the subagent's route cannot be told.
     writeSubagent(opening(id).slice(0, 2));
     assert.equal(reason(decide(launch('general-purpose', { model: 'haiku', effort: 'low' }))), COULD_NOT_CHECK);
