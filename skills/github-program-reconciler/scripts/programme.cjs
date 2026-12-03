@@ -9,7 +9,7 @@
 //   show [--parent | --issue <n>] [--include-private]; show --session <id> alone shows that session's local binding
 //   status --issue <n>[,<n>...] | --open | --turn-end read-only: each task's status, rows, next step, latest owner
 //                                                      record and newest comment, for any status answer to the owner;
-//                                                      --turn-end rechecks every NOW · BLOCKED task's blockers
+//                                                      --turn-end rechecks the blockers of started tasks nobody is on
 //   init-parent --catalogue <file>                     validate a catalogue
 //   inventory [--deadline-ms <n>]                      classify every open issue (read-only)
 //   attention [--refresh] [--deadline-ms <n>]          the parent's attention findings; --refresh first runs
@@ -1319,7 +1319,7 @@ const commands = {
   status(args, context, deps = {}) {
     const reader = new (require('./programme-status.cjs').TaskStatusReader)({ state, store: context.store,
       reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }), history: require('./decision-history.cjs'),
-      rows: require('./programme-child-rows.cjs'), isBot: require('./decision-trace-audit.cjs').isBot, binding: { ...context.binding, repository: context.repository } });
+      rows: require('./programme-child-rows.cjs'), isBot: require('./decision-trace-audit.cjs').isBot, binding: { ...context.binding, repository: context.repository }, now: () => nowText(deps) });
     if (args['turn-end']) {
       const installed = require('../../../repo/scripts/toolkit-claude-account-copy.cjs').installedToolkitVersion(deps.environment || process.env, context.version || '');
       return reader.turnEnd({ installedVersion: installed });

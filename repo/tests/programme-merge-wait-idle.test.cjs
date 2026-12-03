@@ -11,6 +11,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { controllerLanes } = require('../../skills/github-program-reconciler/scripts/programme.cjs');
+const checkpoint = require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs');
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 
 const START = Date.parse('2026-11-30T09:00:00Z');
@@ -60,6 +61,8 @@ function fixture({ live = 3, lanes = 5, tier = 'RISKY', files = ['skills/example
         { assignment: 'g1-7', role: 'G1', at: '2026-11-30T08:00:00Z', host: 'claude-code', session: 'local_00000000-0000-4000-8000-000000000007', closed_at: null },
         { assignment: 'g2-7', role: 'G2', at: '2026-11-30T08:30:00Z', host: 'claude-code', session: 'local_00000000-0000-4000-8000-000000000017', closed_at: null }] } });
     store.write('child', outcome.issue, doc, { sha: null, previous: null });
+    // A live G1 is bound: its session wrote a checkpoint journal (the board reads its gate as at work).
+    if (doc.gate.state === 'ACTIVE') store.writeJournal(outcome.issue, `${doc.gate.assignment.id}--${'1'.repeat(16)}.json`, checkpoint.newJournal({ repository, issue: outcome.issue, assignment: doc.gate.assignment.id, hash: '1'.repeat(16) }), {});
   }
   github.addPr(60, { head: sha('6'), contexts: GREEN, branch: 'toolkit/6-work', body: 'Change.\n\nRefs #6', files, createdAt: iso(START - 3600000) });
   github.addComment(60, { body: `Toolkit-G2: PASS ${sha('6')} tier=${tier}\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus`, association: 'OWNER' });

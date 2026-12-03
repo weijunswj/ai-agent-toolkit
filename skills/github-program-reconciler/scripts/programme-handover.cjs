@@ -211,7 +211,8 @@ class ParentHandover {
     };
     const prLine = row => `- #${row.number}${row.draft ? ' (draft)' : ''}${row.where === 'store' ? ' in the evidence store' : `: ${this.safe(this.line(row.title || '-', TITLE_LIMIT), 'title withheld')}`}; `
       + `${row.task ? `task #${row.task}` : 'no task'}; CI ${row.where === 'store' ? '-' : ci(row)}; next: ${this.safe(this.line(row.next || '-', NOTE_LIMIT), 'withheld; open the task')}`;
-    const gates = tasks.filter(({ doc }) => state.LIVE_GATE_STATES.includes(doc.gate?.state))
+    // A finished task's leftover gate is not in flight (it never counts as live work or a lane).
+    const gates = tasks.filter(({ outcome, doc }) => state.LIVE_GATE_STATES.includes(doc.gate?.state) && !state.isFinished(outcome, doc))
       .map(({ outcome, doc }) => `- #${outcome.issue} ${doc.gate.role || '-'} ${doc.gate.state}${doc.gate.assignment?.id ? ` (${doc.gate.assignment.id})` : ''}`);
     // A plan with no build: the task's G0 return is accepted and no later gate was assigned.
     const plans = tasks.filter(({ doc }) => doc.gate?.role === 'G0' && state.currentGateAccepted(doc) && !state.TERMINAL_LIFECYCLES.includes(doc.lifecycle))

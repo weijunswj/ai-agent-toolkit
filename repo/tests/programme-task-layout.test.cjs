@@ -735,7 +735,8 @@ test('the status block of a block-holding page never lands inside the PATH block
   assert.equal(state.findStateBlock(body, state.NAV_BLOCK_NAME).block.tampered, false, 'the PATH block is whole');
 });
 
-const idleRun = ({ lifecycle = 'ACTIVE', gate = null, pr = null, prs = null, holder = false, openPr = false, openPrUpdated = null, merged = false, hours = 7, comment = null, keepOpen = null, review = null, outcomes = null, prContexts = [], blockers = null } = {}) => {
+// `checkpoint`: hours after START at which the gate's session wrote a checkpoint journal (its gate needs an assignment).
+const idleRun = ({ lifecycle = 'ACTIVE', gate = null, pr = null, prs = null, holder = false, openPr = false, openPrUpdated = null, merged = false, hours = 7, comment = null, keepOpen = null, review = null, outcomes = null, prContexts = [], blockers = null, checkpoint = null } = {}) => {
   const f = setup({ clock: true, ...(outcomes ? { outcomes } : {}) });
   f.reconciler().run({ apply: true });
   const parentDoc = f.store.read('parent', 421).doc;
@@ -751,6 +752,11 @@ const idleRun = ({ lifecycle = 'ACTIVE', gate = null, pr = null, prs = null, hol
   if (openPr && openPrUpdated !== null) f.github.prs.get(900).updated_at = new Date(START + openPrUpdated * HOUR).toISOString();
   if (merged) f.github.addPr(900, { head: SHA_A, branch: 'feature', body: 'Refs #806', merged: true, mergedAt: new Date(START).toISOString() });
   if (comment !== null) f.github.addComment(806, { body: 'A note', createdAt: new Date(START + comment * HOUR).toISOString() });
+  if (checkpoint !== null) {
+    f.time.now = START + checkpoint * HOUR;
+    const assignment = gate.assignment.id;
+    f.store.writeJournal(806, `${assignment}--${'1'.repeat(16)}.json`, require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs').newJournal({ repository: f.store.read('child', 806).doc.repository, issue: 806, assignment, hash: '1'.repeat(16) }), {});
+  }
   f.time.now = START + hours * HOUR;
   return f;
 };
@@ -763,15 +769,17 @@ test('a started task with no open PR, no live gate session, no holder and no cha
   assert.equal(found.length, 1);
   assert.equal(found[0].issue, 806);
   assert.equal(found[0].code, 'TASK_IDLE');
-  assert.match(found[0].detail, /shown NOW · BLOCKED \(ACTIVE\) with no moving PR, no live gate session and no holder/);
+  assert.match(found[0].detail, /shown NOW · PAUSED \(ACTIVE\) with no moving PR, no live gate session and no holder/);
   assert.equal(idle({ lifecycle: 'HOLD' }).length, 1, 'a held task is flagged too');
   assert.equal(idle({ gate: { role: 'G1', state: 'RETIRED' } }).length, 1, 'an ended assignment is not a live lane');
+  assert.equal(idle({ gate: { role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-806', role: 'G1' } } }).length, 1, 'a stored active gate whose session never checkpointed is not a live lane');
+  assert.equal(idle({ gate: { role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-806', role: 'G1' } }, checkpoint: -20, hours: 30 }).length, 1, 'nor is one whose last checkpoint is over a day old');
 });
 
 for (const [name, options] of [
   ['changed less than six hours ago', { hours: 5 }],
   ['with a comment in the last six hours', { hours: 30, comment: 26 }],
-  ['with a live gate assignment', { gate: { role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-806', role: 'G1' } } }],
+  ['with a gate whose session checkpointed an hour ago', { gate: { role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-806', role: 'G1' } }, checkpoint: 6 }],
   ['held by a lane', { holder: true }],
   ['with an open PR that names it', { openPr: true }],
   ['with an open PR that changed in the last day', { openPr: true, openPrUpdated: -10 }],
@@ -813,7 +821,7 @@ const KEPT_OPEN_MATRIX = [
   ['kept open, quiet 7 hours: raised', { ...KEPT_MERGED, hours: 7 }, ['TASK_MERGED_OPEN']],
   ['kept open, quiet 30 hours: raised (was skipped for ever)', { ...KEPT_MERGED, hours: 30 }, ['TASK_MERGED_OPEN']],
   ['kept open, quiet 30 hours, a comment 4 hours ago: skipped (a change restarts the window)', { ...KEPT_MERGED, hours: 30, comment: 26 }, []],
-  ['kept open, quiet 30 hours, a gate at work: skipped (a lane works it)', { ...KEPT_MERGED, hours: 30, gate: { role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-806', role: 'G1' } } }, []],
+  ['kept open, quiet 30 hours, a gate at work: skipped (a lane works it)', { ...KEPT_MERGED, hours: 30, gate: { role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-806', role: 'G1' } }, checkpoint: 29 }, []],
   ['kept open, quiet 30 hours, a holder on its state: skipped', { ...KEPT_MERGED, hours: 30, holder: true }, []],
   ['kept open, quiet 30 hours, waiting on the owner: skipped (the owner has it)', { ...KEPT_MERGED, hours: 30, lifecycle: 'WAITING_OWNER' }, []],
   ['kept open, quiet 30 hours, a listed blocker: skipped for up to 7 days', { ...KEPT_MERGED, hours: 30, blockers: ['waits for #807'] }, []],
@@ -1062,13 +1070,13 @@ for (const code of ['TASK_IDLE', 'TASK_MERGED_OPEN']) test(`an open ${code} find
   assert.deepEqual(finding(), before, 'an unread open PR list neither raises nor settles a work-queue finding');
 });
 
-test('the parent page counts the work queue and the graph row is the task, its number and NOW · CLOSE CHECK', () => {
+test('the parent page counts the work queue and the graph row is the task, its number and NOW · AWAITING SIGN-OFF', () => {
   const f = idleRun({ merged: true, pr: { number: 900, state: 'MERGED' }, hours: 2 });
   f.reconciler().run({ apply: true });
   const body = f.github.issues.get(421).body;
   assert.match(body, /Attention: \d+ new, 0 acknowledged, 1 in the work queue/);
   assert.doesNotMatch(body, /\*\*Work queue\*\*/, 'CURRENT counts the work queue; the attention command lists it');
-  assert.match(body, /^\|Issue 806\|#806\|NOW · CLOSE CHECK\|-\|/m, 'a merged task kept open reads merged, not in progress');
+  assert.match(body, /^\|Issue 806\|#806\|NOW · AWAITING SIGN-OFF\|Close: every row done\|/m, 'a merged task with nothing owed awaits its close, not in progress');
 });
 
 // Blocks that are only shown: an example of a block inside a code fence, a quote, a list item or

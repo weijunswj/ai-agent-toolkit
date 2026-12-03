@@ -337,6 +337,7 @@ function validateParent(doc) {
       && Object.keys(value).length === 2 && optional(value.host, host => GATE_SESSION_HOSTS.includes(host))
       && optional(value.session, session => isText(value.host) && hostSessionValid(value.host, session)))),
     'private.close_due must map close-due finding IDs to the host and session of each');
+    if (isObject(doc.private) && doc.private.promises !== undefined) validatePromises(errors, doc.private.promises);
     check(errors, isInt(doc.parent_issue, 1), 'parent_issue must be an issue number');
     check(errors, optional(doc.release_plan, value => isObject(value)
       && optional(value.record, isText) && optional(value.comment_id, v => isInt(v, 1))), 'release_plan must hold record and comment_id');
@@ -659,6 +660,8 @@ const TASK_MERGED_OPEN_HOURS = 1;
 // A review assigned at its go-ahead binds within minutes (its session journals at once); a G2 assignment
 // still unbound this long after it was issued was never sent its go-ahead, so its READY is owed a review again.
 const REVIEW_BIND_HOURS = 1;
+// Journal folders read in one GraphQL request for the board's status rule (StateStore.journalTimes).
+const JOURNAL_FOLDERS_PER_READ = 20;
 // A merged task the controller keeps open on purpose comes back to the work queue once nothing has worked
 // it for this long. The mark says why the task is not closed, not why nothing works it: with no lane it
 // is an idle task, so it gets the idle window. A longer planned wait is a dispose with a reason, which
@@ -1189,10 +1192,9 @@ function validateChild(doc) {
     if (isObject(doc.private) && doc.private.frozen !== undefined) check(errors, isObject(doc.private.frozen) && Object.keys(doc.private.frozen).length === 2
       && isText(doc.private.frozen.at) && Number.isFinite(Date.parse(doc.private.frozen.at)) && /^[0-9a-f]{12}$/.test(String(doc.private.frozen.sha)), 'private.frozen must hold at (a date and time) and sha (the 12-hex mark of the frozen page)');
     if (isObject(doc.private) && doc.private.rows !== undefined) errors.push(...rowsReader().rowsProblems(doc.private.rows, { secret: secretShaped }).map(problem => `private.rows ${problem}`));
-    if (isObject(doc.private) && doc.private.started_at !== undefined) {
-      check(errors, typeof doc.private.started_at === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(doc.private.started_at) && Number.isFinite(Date.parse(doc.private.started_at)),
-        'private.started_at must be a UTC date and time');
-    }
+    if (isObject(doc.private) && doc.private.started_at !== undefined) check(errors, utcTime(doc.private.started_at), 'private.started_at must be a UTC date and time');
+    // When real work on the task last changed (Last Updated reads it).
+    if (isObject(doc.private) && doc.private.worked_at !== undefined) check(errors, utcTime(doc.private.worked_at), 'private.worked_at must be a UTC date and time');
     check(errors, doc.journals_seen === undefined || (isObject(doc.journals_seen)
       && Object.entries(doc.journals_seen).every(([name, blob]) => JOURNAL_FILE.test(name) && isSha(blob))), 'journals_seen must map journal file names to blob SHAs');
   }
@@ -1259,22 +1261,52 @@ function noteDoneWhen(child, issue) {
 
 // The agent's UAT on an owed UAT (agent UAT first): STARTED (running; the evidence says where), then
 // its result PASSED, FAILED or OWNER_ONLY (no step a tool can reach; the evidence says why), at the
-// full head SHA of the owed UAT, with its evidence, normally an evidence store path. Only the
-// controller writes it (applyPatch). Like pr_heads it lives in the child's private part, so older
-// Toolkit readers still load the document. STARTED keeps the UAT the agent's (uatOwer).
+// full head SHA of the owed UAT, with its evidence, normally an evidence store path, and optionally
+// `at`, when it was recorded (a UTC time: the status rule reads a STARTED agent UAT as work in progress
+// for LIVE_WINDOW_HOURS after it). Only the controller writes it (applyPatch). Like pr_heads it lives in
+// the child's private part. STARTED keeps the UAT the agent's (uatOwer).
 const AGENT_UAT_STATES = Object.freeze(['STARTED', 'PASSED', 'FAILED', 'OWNER_ONLY']);
 // Agent results that hand an owed UAT to the owner.
 const AGENT_UAT_HANDED = Object.freeze(['PASSED', 'OWNER_ONLY']);
 function validateAgentUat(errors, record) {
-  check(errors, isObject(record) && Object.keys(record).length === 3 && AGENT_UAT_STATES.includes(record.state) && isSha(record.at_head)
-    && isText(record.evidence) && record.evidence.length <= JOURNAL_TEXT_LIMIT && !secretShaped(record.evidence),
-  `private.agent_uat must hold state (${AGENT_UAT_STATES.join(', ')}), at_head (the owed UAT's full head SHA) and evidence (text of at most ${JOURNAL_TEXT_LIMIT} characters, no secret)`);
+  check(errors, isObject(record) && Object.keys(record).every(key => ['state', 'at_head', 'evidence', 'at'].includes(key)) && AGENT_UAT_STATES.includes(record.state) && isSha(record.at_head)
+    && isText(record.evidence) && record.evidence.length <= JOURNAL_TEXT_LIMIT && !secretShaped(record.evidence) && (record.at === undefined || utcTime(record.at)),
+  `private.agent_uat must hold state (${AGENT_UAT_STATES.join(', ')}), at_head (the owed UAT's full head SHA) and evidence (text of at most ${JOURNAL_TEXT_LIMIT} characters, no secret), and optionally at (a UTC date and time)`);
+}
+
+// Promises the controller owes the owner, on the parent's private part (`programme.cjs promise`): each
+// with id (the record prefix and a counter), text and when (the event that makes it due), optionally
+// issue (the task) and due (a UTC time), by (the maker's session hash) and at (when made), and once kept
+// done_at and an optional note. One line each of at most PROMISE_TEXT_LIMIT characters, no secret and
+// no path on a computer; at most PROMISES_OPEN_LIMIT open, ids unique.
+const PROMISE_ID = /^[A-Z0-9][A-Z0-9-]{0,40}$/;
+const PROMISE_TEXT_LIMIT = 200;
+const PROMISES_OPEN_LIMIT = 30;
+const PROMISES_KEPT_LIMIT = 100;
+function validatePromises(errors, list) {
+  const { DEVICE_PATH } = require('./programme-handover.cjs');
+  const line = value => isText(value) && value.length <= PROMISE_TEXT_LIMIT && !/[\r\n\u0085\u2028\u2029]/.test(value) && !secretShaped(value) && !DEVICE_PATH.test(value);
+  const keys = ['id', 'text', 'when', 'issue', 'due', 'by', 'at', 'done_at', 'note'];
+  check(errors, Array.isArray(list) && list.length <= PROMISES_KEPT_LIMIT && new Set(list.map(entry => entry?.id)).size === list.length
+    && list.filter(entry => !entry?.done_at).length <= PROMISES_OPEN_LIMIT
+    && list.every(entry => isObject(entry) && Object.keys(entry).every(key => keys.includes(key)) && PROMISE_ID.test(String(entry.id))
+      && line(entry.text) && line(entry.when) && (entry.issue === undefined || isInt(entry.issue, 1)) && (entry.due === undefined || utcTime(entry.due))
+      && SESSION_HASH.test(String(entry.by)) && utcTime(entry.at) && (entry.done_at === undefined || utcTime(entry.done_at))
+      && (entry.note === undefined || (entry.done_at !== undefined && line(entry.note)))),
+  `private.promises must list at most ${PROMISES_KEPT_LIMIT} promises (${PROMISES_OPEN_LIMIT} open) with unique ids, each with id, text and when (one line of at most ${PROMISE_TEXT_LIMIT} characters, no secret or computer path), optional issue and due, by (a session hash), at, and once kept done_at and an optional note`);
+}
+
+// A UTC date and time as the store writes it (toISOString).
+function utcTime(value) {
+  return typeof value === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{3})?Z$/.test(value) && Number.isFinite(Date.parse(value));
 }
 
 // The host session each gate assignment ran in, so the sweep can say when a finished gate's session
 // is due to close (CLOSE_DUE). `assign` and `reopen` add an entry ({assignment, role, at, host: null,
 // session: null, closed_at: null}); the controller records the launch (`gate-session --host`) and the
-// close (`gate-session --closed`). At most GATE_SESSIONS_LIMIT entries, closed ones dropped first.
+// close (`gate-session --closed`). One assignment may hold several entries, one per host session (a
+// second builder session on the same assignment), never two alike. At most GATE_SESSIONS_LIMIT
+// entries, closed ones dropped first.
 // Like pr_heads it lives in the child's private part, so the ID is never public and older Toolkit
 // readers still load the document.
 const GATE_SESSIONS_LIMIT = 20;
@@ -1288,14 +1320,14 @@ const hostSessionValid = (host, session) => (host === 'claude-code' ? CLAUDE_COD
 const timeText = value => isText(value) && DUE_TIME.test(value);
 function validateGateSessions(errors, list) {
   const keys = ['assignment', 'role', 'at', 'host', 'session', 'closed_at'];
-  check(errors, Array.isArray(list) && list.length <= GATE_SESSIONS_LIMIT && new Set(list.map(entry => entry?.assignment)).size === list.length
+  check(errors, Array.isArray(list) && list.length <= GATE_SESSIONS_LIMIT && new Set(list.map(entry => JSON.stringify([entry?.assignment, entry?.host, entry?.session]))).size === list.length
     && list.every(entry => isObject(entry) && Object.keys(entry).every(key => [...keys, 'reason'].includes(key)) && keys.every(key => Object.hasOwn(entry, key))
       && ASSIGNMENT_ID.test(String(entry.assignment)) && GATE_ROLES.includes(entry.role) && timeText(entry.at)
       && optional(entry.host, host => GATE_SESSION_HOSTS.includes(host))
       && optional(entry.session, session => isText(entry.host) && hostSessionValid(entry.host, session))
       && optional(entry.closed_at, timeText)
       && (entry.reason === undefined || (isText(entry.reason) && entry.reason.length <= JOURNAL_TEXT_LIMIT && !secretShaped(entry.reason)))),
-  `private.gate_sessions must list at most ${GATE_SESSIONS_LIMIT} different assignments, each with assignment, role, at, host (${GATE_SESSION_HOSTS.join(', ')} or null), session (that host's session ID or null), closed_at and an optional reason`);
+  `private.gate_sessions must list at most ${GATE_SESSIONS_LIMIT} different sessions, each with assignment, role, at, host (${GATE_SESSION_HOSTS.join(', ')} or null), session (that host's session ID or null), closed_at and an optional reason`);
 }
 
 // Adds the entry for a newly issued assignment. Past the limit the oldest closed entries go first,
@@ -2433,27 +2465,33 @@ function revisionLine(parent, children) {
   return `<!-- programme-state parent=${parent.parent_issue}@${parent.revision} children=${revs} -->`;
 }
 
-// A row's Status is worked out, never stored. `QUEUED` is only for an open task no work has started
-// on (taskStarted); a started task never reads QUEUED again. A started task reads `NOW · IN
-// PROGRESS` only while a gate session for it is live (gateSessionLive; an assigned or active gate
-// outranks a listed blocker) or, with no blocker, an owed check is due (an owner step or the agent's
-// UAT step), `NOW · AGENT UAT` or `NOW · CLOSE CHECK` while its merged task PR owes only proof
-// (closeCheckDue, agentUatDue), and `NOW · BLOCKED` otherwise, with what it waits on (a
-// recorded wait, or `Unrecorded: ...` until the controller records one). A finished outcome (class
-// COMPLETED or RETIRED, or a DONE or RETIRED lifecycle) is COMPLETED or RETIRED. A planned release
-// names where the work merges; it does not change the status. PRs, review and UAT are on the task's
-// own page, which lists every PR. Rows sort by the NOW bands, the queue in work order (ready rows
-// before blocked ones), then COMPLETED, then RETIRED (graphOrder).
+// A row's Status is worked out at render time, never stored (INT-TK421-1507, -1516; taskBand). `QUEUED`
+// is only for an open task no work has started on (taskStarted); a started task never reads QUEUED
+// again. A started task reads `NOW · IN PROGRESS` only while a session is really at work on it
+// (liveWork: a checkpoint, a launch or a hand-off inside its window), `NOW · AWAITING SIGN-OFF` once
+// every row is done and only the owner's UAT, a release, an owner step or the close is left, `NOW ·
+// BLOCKED` while a readable prerequisite is unmet or the owner owes a decision, and `NOW · PAUSED`
+// otherwise, with its reason. A finished outcome (class COMPLETED or RETIRED, or a DONE or RETIRED
+// lifecycle) is COMPLETED or RETIRED. A planned release names where the work merges; it does not change
+// the status. PRs, review and UAT are on the task's own page, which lists every PR. Rows sort by the
+// NOW bands (most recently updated first inside each), the queue in work order (ready rows before
+// blocked ones), then COMPLETED, then RETIRED (graphOrder).
 const NOW_IN_PROGRESS = 'NOW · IN PROGRESS';
-const NOW_CLOSE_CHECK = 'NOW · CLOSE CHECK';
-const NOW_AGENT_UAT = 'NOW · AGENT UAT';
+const NOW_SIGN_OFF = 'NOW · AWAITING SIGN-OFF';
+const NOW_PAUSED = 'NOW · PAUSED';
 const NOW_BLOCKED = 'NOW · BLOCKED';
 const QUEUED = 'QUEUED';
-// The bands of work in flight: CURRENT's "In progress" list. A NOW · BLOCKED row is started work
-// that waits, so it sorts after them (NOW_BANDS) and counts in CURRENT's holds instead.
-const IN_FLIGHT_BANDS = Object.freeze([NOW_IN_PROGRESS, NOW_AGENT_UAT, NOW_CLOSE_CHECK]);
-const NOW_BANDS = Object.freeze([...IN_FLIGHT_BANDS, NOW_BLOCKED]);
+// The bands of work in flight: CURRENT's "In progress" list. Every other NOW row is started work that
+// waits, so it sorts after them (NOW_BANDS) and counts in CURRENT's holds instead.
+const IN_FLIGHT_BANDS = Object.freeze([NOW_IN_PROGRESS]);
+const NOW_BANDS = Object.freeze([NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_PAUSED, NOW_BLOCKED]);
 const GRAPH_BANDS = Object.freeze([...NOW_BANDS, QUEUED]);
+// The status rule's windows. A gate session is at work while its current assignment wrote a checkpoint
+// journal in the last LIVE_WINDOW_HOURS (a usage-limit stop fits inside it), or for its first
+// REVIEW_BIND_HOURS after launch before it binds; a returned gate is the lane's hand-off for
+// TASK_IDLE_HOURS after its last checkpoint while its session stays open; an agent UAT is at work for
+// LIVE_WINDOW_HOURS after its recorded start.
+const LIVE_WINDOW_HOURS = 24;
 const GRAPH_HEADER = ['| Task | Child # | Status | Waiting on | Last Updated (SGT) |', '|---|---|---|---|---|'];
 // The parent keeps this many COMPLETED rows, the most recent; older ones and every RETIRED row sit
 // in archive comments behind one link line.
@@ -2544,26 +2582,54 @@ function completedAt(child, issue) {
   return child?.completed_at || issue?.closed_at || null;
 }
 
-function lastUpdated(outcome, child, issue, comments) {
+// When a row last changed, as a time in milliseconds, or null: a finished row's completion; a started
+// row's newest state write or comment (the sweep's own intent comments left out); a queued row none.
+function lastUpdatedAt(outcome, child, issue, comments) {
   const times = isFinished(outcome, child) ? [completedAt(child, issue)]
     : graphClass(outcome, child) === 'NOW' ? [child?.volatile?.written_at, ...comments.filter(comment => !String(comment.body || '').includes('programme-trace intent=')).map(comment => comment.created_at)] : [];
   const newest = Math.max(...times.filter(Boolean).map(value => Date.parse(value)).filter(Number.isFinite));
-  return Number.isFinite(newest) ? new Date(newest + 8 * 60 * 60 * 1000).toISOString().slice(0, 16).replace('T', ' ') : '-';
+  return Number.isFinite(newest) ? newest : null;
 }
 
-// Started rows by status band (NOW_BANDS: NOW · IN PROGRESS, NOW · AGENT UAT, NOW · CLOSE CHECK, NOW ·
-// BLOCKED), each band by `order`, then child issue number, so moving work leads. Then the one queue in
-// work order (queueOrder, ready rows before blocked ones), so its top row starts next as a lane frees.
-// Then every finished row, oldest completion first and the most recent last (unknown times last).
-// Nested children sort like any other row. The sort reads only stored fields, so the same state always
-// gives the same order.
-function graphOrder(parent, children, issues) {
+// A time in milliseconds as the graph shows it: `YYYY-MM-DD HH:MM` in Singapore time.
+function sgtMinute(ms) {
+  return new Date(ms + 8 * HOUR_MS).toISOString().slice(0, 16).replace('T', ' ');
+}
+
+// Started rows by status band (NOW_BANDS: NOW · IN PROGRESS, NOW · AWAITING SIGN-OFF, NOW · PAUSED, NOW
+// · BLOCKED), each band most recently updated first when `updated` (outcome -> milliseconds or null)
+// is given, unknown times last, then by `order` and child issue number. Then the one queue in work
+// order (queueOrder, ready rows before blocked ones), so its top row starts next as a lane frees. Then
+// every finished row, oldest completion first and the most recent last (unknown times last). Nested
+// children sort like any other row. The bands come from taskBand with the board facts (`facts`), so
+// the same documents, facts and times always give the same order. Native sub-issue order passes no
+// `updated`, so a task update alone never moves a native sibling.
+function graphOrder(parent, children, issues, facts, { updated = null } = {}) {
   const finished = parent.outcomes.filter(outcome => isFinished(outcome, children.get(outcome.issue)));
   const active = parent.outcomes.filter(outcome => !finished.includes(outcome));
-  const band = outcome => NOW_BANDS.indexOf(statusCell(outcome, children.get(outcome.issue)));
-  const inFlight = active.filter(outcome => band(outcome) >= 0).sort((a, b) => band(a) - band(b) || a.order - b.order || a.issue - b.issue);
+  const bands = new Map(active.map(outcome => [outcome.issue, NOW_BANDS.indexOf(statusCell(outcome, children.get(outcome.issue), facts))]));
+  const band = outcome => bands.get(outcome.issue);
+  const when = new Map(updated ? active.map(outcome => [outcome.issue, updated(outcome)]) : []);
+  const recency = (a, b) => {
+    const left = when.get(a.issue) ?? null;
+    const right = when.get(b.issue) ?? null;
+    if (left !== null && right !== null) return right - left;
+    return left === right ? 0 : left === null ? 1 : -1;
+  };
+  const inFlight = active.filter(outcome => band(outcome) >= 0).sort((a, b) => band(a) - band(b) || recency(a, b) || a.order - b.order || a.issue - b.issue);
   const queued = active.filter(outcome => band(outcome) < 0);
   return [...inFlight, ...queueOrder(queued, queueBlocked(queued, children, inFlight)).rows, ...finishedOrder(finished, children, issues)];
+}
+
+// The catalogue in the board's order without its session-dependent bands: started rows by `order`
+// and child number, then the queue in work order, then finished rows. Owner waits and owner steps list
+// in it: what they show is read from stored state alone, so they need no journal read.
+function storedOrder(parent, children, issues) {
+  const finished = parent.outcomes.filter(outcome => isFinished(outcome, children.get(outcome.issue)));
+  const active = parent.outcomes.filter(outcome => !finished.includes(outcome));
+  const started = active.filter(outcome => graphClass(outcome, children.get(outcome.issue)) === 'NOW').sort((a, b) => a.order - b.order || a.issue - b.issue);
+  const queued = active.filter(outcome => !started.includes(outcome));
+  return [...started, ...queueOrder(queued, queueBlocked(queued, children, started)).rows, ...finishedOrder(finished, children, issues)];
 }
 
 // Finished rows: COMPLETED, then RETIRED, each oldest completion first (unknown times last).
@@ -2678,9 +2744,9 @@ function dependencyCycles(queued) {
   return groups.sort((a, b) => a[0] - b[0]);
 }
 
-// The open tasks shown QUEUED, from the stored parent and child documents.
+// The open tasks shown QUEUED (never started), from the stored parent and child documents.
 function queuedOutcomes(parent, children) {
-  return parent.outcomes.filter(outcome => statusCell(outcome, children.get(outcome.issue)) === QUEUED);
+  return parent.outcomes.filter(outcome => graphClass(outcome, children.get(outcome.issue)) === QUEUED);
 }
 
 // Queued rows with the same work-order key (queueKey), so only the child number decides between
@@ -2722,20 +2788,228 @@ function explainQueue(parent, children) {
   };
 }
 
-// The Status cell (see above): NOW · IN PROGRESS, NOW · AGENT UAT, NOW · CLOSE CHECK, NOW · BLOCKED,
-// QUEUED, COMPLETED or RETIRED. A live assigned or active gate outranks a listed blocker; a live gate
-// waiting on the owner or submitted is in progress only with no blocker. Once no gate session is
-// live, a started task is in a close-check band, or in progress while an owed check is due (an owner
-// step or the agent's UAT step, with no blocker: ownerStep, agentStep), or else waits: NOW · BLOCKED,
-// never QUEUED.
-function statusCell(outcome, child) {
+// What the status rule reads besides the stored documents, for one read of the board (nothing here is
+// stored): `now`, the read's one clock in milliseconds; `journals`, issue -> { assignment, at } with
+// the newest checkpoint journal write (`at`, an ISO time or null when none) of the current gate
+// assignment of every unfinished task whose gate is in LIVE_GATE_STATES (journalNeeded;
+// BoardFactsReader reads them); `unblocked`, the tasks with an open UNBLOCKED finding (every readable
+// blocker met); `finished`, the tasks finished in their documents. `docs` maps issue -> child document.
+function boardFacts(parent, docs, { now, journals = new Map() } = {}) {
+  const at = typeof now === 'number' ? now : Date.parse(String(now ?? ''));
+  if (!Number.isFinite(at)) throw new ProgrammeError('USAGE', 'A board read needs the time it is read at.');
+  if (!(journals instanceof Map)) throw new ProgrammeError('USAGE', 'A board read needs its journal times as a map.');
+  const outcomes = parent?.outcomes || [];
+  return Object.freeze({
+    now: at,
+    journals,
+    unblocked: new Set(openFindings(parent?.attention || []).filter(entry => entry.code === 'UNBLOCKED').map(entry => entry.issue)),
+    finished: new Set(outcomes.filter(outcome => isFinished(outcome, docs.get(outcome.issue))).map(outcome => outcome.issue)),
+  });
+}
+
+// True when the status rule needs the task's journal time: an unfinished task whose gate is in
+// LIVE_GATE_STATES with an assignment.
+function journalNeeded(outcome, child) {
+  return Boolean(child && !isFinished(outcome, child) && LIVE_GATE_STATES.includes(child.gate?.state) && child.gate?.assignment?.id);
+}
+
+// The newest checkpoint journal write of the task's current gate assignment, in milliseconds, or null
+// when it has none. A board read that left out a task it needs (journalNeeded) is a defect in the
+// caller, so it throws rather than read the task as idle.
+function journalAt(child, facts) {
+  const id = child.gate.assignment.id;
+  const entry = facts.journals.get(child.issue);
+  if (!entry || entry.assignment !== id) throw new Error(`The board facts hold no journal read for #${child.issue} assignment ${id}.`);
+  const at = Date.parse(String(entry.at ?? ''));
+  return Number.isFinite(at) ? at : null;
+}
+
+// The current assignment's gate session entries (a task may record several sessions for one
+// assignment).
+function currentGateSessions(child) {
+  const id = child?.gate?.assignment?.id;
+  const list = Array.isArray(child?.private?.gate_sessions) ? child.private.gate_sessions : [];
+  return id ? list.filter(entry => entry.assignment === id) : [];
+}
+
+// True while the current assignment has a session with no close recorded. Narrow fallback: an
+// assignment with no entry at all (issued before gate sessions were recorded, or dropped past
+// GATE_SESSIONS_LIMIT) counts as open, so only its journal decides; remove it once no stored task holds
+// a live gate without an entry.
+function gateSessionOpen(child) {
+  const entries = currentGateSessions(child);
+  return !entries.length || entries.some(entry => !entry.closed_at);
+}
+
+// When the current assignment's newest open session was launched (its entry's `at`), in milliseconds,
+// or null when no open entry records it.
+function launchAt(child) {
+  const times = currentGateSessions(child).filter(entry => !entry.closed_at).map(entry => Date.parse(entry.at)).filter(Number.isFinite);
+  return times.length ? Math.max(...times) : null;
+}
+
+// The work a session is doing on the task now (rows 3 to 5b of the status rule), or null:
+// { kind, role, reason }. A gate in ASSIGNED or ACTIVE with an open session is at work while its
+// assignment wrote a checkpoint in the last LIVE_WINDOW_HOURS (`gate`), or, before its first
+// checkpoint, for REVIEW_BIND_HOURS after its launch (`starting`). A gate that returned (SUBMITTED, or
+// WAITING_OWNER) with its session still open is the lane's hand-off for TASK_IDLE_HOURS after its last
+// checkpoint (`returned`). An agent UAT recorded STARTED at the owed head is at work for
+// LIVE_WINDOW_HOURS after its recorded start (`agent_uat`). A stored gate state alone never makes
+// work live.
+function liveWork(outcome, child, facts) {
+  if (!child || isFinished(outcome, child) || !taskStarted(child)) return null;
+  const gate = child.gate || {};
+  if (gate.role && journalNeeded(outcome, child) && gateSessionOpen(child)) {
+    const role = publicText(gate.role);
+    const journal = journalAt(child, facts);
+    const age = journal === null ? null : facts.now - journal;
+    if (['ASSIGNED', 'ACTIVE'].includes(gate.state)) {
+      if (age !== null && age < LIVE_WINDOW_HOURS * HOUR_MS) return { kind: 'gate', role, reason: role };
+      const launched = launchAt(child);
+      if (gate.state === 'ASSIGNED' && journal === null && launched !== null && facts.now - launched < REVIEW_BIND_HOURS * HOUR_MS) return { kind: 'starting', role, reason: `${role} starting` };
+    } else if (age !== null && age < TASK_IDLE_HOURS * HOUR_MS) {
+      return { kind: 'returned', role, reason: gate.state === 'SUBMITTED' ? `${role} returned, controller's step` : `${role}, then Owner: decision` };
+    }
+  }
+  if (uatOwer(child) === 'agent' && agentUatAt(child, child.uat.at_head) === 'STARTED') {
+    const started = Date.parse(String(child.private.agent_uat.at ?? ''));
+    if (Number.isFinite(started) && facts.now - started < LIVE_WINDOW_HOURS * HOUR_MS) return { kind: 'agent_uat', role: null, reason: `Agent: ${owedUat(child)}` };
+  }
+  return null;
+}
+
+// True when every DONE WHEN row of the task is ticked; with no rows counted, when its task PR merged and
+// it was not set back to planned (its next slice waits).
+function rowsDone(child) {
+  const count = child.private?.done_when;
+  if (count) return count.ticked >= count.total;
+  return child.pr?.state === 'MERGED' && child.lifecycle !== 'PLANNED';
+}
+
+// The task's blockers, each with what a check reads in it (blockerWait; null for free text).
+function blockerWaits(child) {
+  const { blockerWait } = require('./programme-blockers.cjs');
+  return (child.blockers || []).map(text => ({ text, wait: blockerWait(text) }));
+}
+
+// A readable blocker's prerequisite as a short phrase: `task #n`, `pr #n`, `toolkit x.y.z` or `owner
+// #n after YYYY-MM-DD`.
+function waitPhrase(wait) {
+  if (wait.kind === 'owner') return `owner #${wait.target} after ${wait.after}`;
+  return wait.kind === 'toolkit' ? `toolkit ${wait.target}` : `${wait.kind} #${wait.target}`;
+}
+
+// The owner's decision a task waits on, from its stored next action: the action itself (without a
+// leading `Owner:`), or `decision` when it is empty or starts with another actor's name and a colon
+// (`Controller:`, `Executor:`).
+function ownerDecision(child) {
+  const next = String(child.next_action || '').trim();
+  const actor = /^([A-Za-z][A-Za-z0-9-]*)\s*:/.exec(next)?.[1];
+  if (!next || (actor && actor.toLowerCase() !== 'owner')) return 'decision';
+  return cutText(publicText(next.replace(/^Owner\s*:\s*/i, '')), 120);
+}
+
+// What a started task's live gate does next, after its own work: the owner's step, the agent's UAT
+// step or the blockers, or null.
+function afterLiveGate(outcome, child) {
+  const owner = ownerStep(outcome, child);
+  if (owner) return `Owner: ${owner.ask}`;
+  const agent = agentStep(outcome, child);
+  if (agent) return `Agent: ${agent.ask}`;
+  return child.blockers?.length ? `Blocked: ${child.blockers.map(publicText).join('; ')}` : null;
+}
+
+// The status rule (INT-TK421-1507, -1516), in precedence order, as { status, reason }; the Status and
+// Waiting on cells, CURRENT and every status read take it from here:
+//   finished: COMPLETED or RETIRED; never started: QUEUED (its blockers, or the unfinished tasks it
+//   waits on after); live work (liveWork): NOW · IN PROGRESS, and a live session outranks a blocker;
+//   the owner owes a decision: NOW · BLOCKED `Owner: <the task's next action>`; every row done, no open
+//   task PR, no gate left but a retired one, and only the owner's UAT, readable toolkit or owner
+//   blockers or nothing left: NOW · AWAITING SIGN-OFF naming them, or `Close: every row done`; a
+//   readable blocker with no open UNBLOCKED: NOW · BLOCKED; anything else started: NOW · PAUSED with the
+//   first reason that applies (pausedReason).
+function taskBand(outcome, child, facts) {
   const cls = graphClass(outcome, child);
-  if (cls === '-') return statusText(outcome, child);
-  if (cls !== 'NOW') return QUEUED;
-  if (gateLive(child) || (gateSessionLive(child) && !child.blockers?.length)) return NOW_IN_PROGRESS;
-  if (closeCheckDue(outcome, child)) return agentUatDue(outcome, child) ? NOW_AGENT_UAT : NOW_CLOSE_CHECK;
-  if (!child.blockers?.length && (ownerStep(outcome, child) || agentStep(outcome, child))) return NOW_IN_PROGRESS;
-  return NOW_BLOCKED;
+  if (cls === '-') return { status: statusText(outcome, child), reason: '-' };
+  if (cls !== 'NOW') {
+    if (child?.blockers?.length) return { status: QUEUED, reason: `Blocked: ${child.blockers.map(publicText).join('; ')}` };
+    const waits = (outcome.after || []).filter(number => number !== outcome.issue && !facts.finished.has(number));
+    return { status: QUEUED, reason: waits.length ? `waits on ${waits.map(number => `#${number}`).join(', ')}` : '-' };
+  }
+  const live = liveWork(outcome, child, facts);
+  if (live) {
+    const then = live.kind === 'gate' ? afterLiveGate(outcome, child) : null;
+    return { status: NOW_IN_PROGRESS, reason: then ? `${live.reason}, then ${then}` : live.reason };
+  }
+  if (ownerAsk(child) === 'decision') return { status: NOW_BLOCKED, reason: `Owner: ${ownerDecision(child)}` };
+  const waits = blockerWaits(child);
+  const met = facts.unblocked.has(outcome.issue);
+  const ower = uatOwer(child);
+  const prOpen = [child.pr, ...(child.prs || [])].some(pr => ['OPEN', 'DRAFT'].includes(pr?.state));
+  const settled = !child.gate?.role || child.gate.state === 'RETIRED';
+  if (rowsDone(child) && !prOpen && settled && ower !== 'agent' && child.lifecycle !== 'HOLD'
+    && waits.every(entry => entry.wait && ['toolkit', 'owner'].includes(entry.wait.kind))) {
+    const left = [ower === 'owner' ? `Owner: ${owedUat(child)}` : null,
+      ...(met ? [] : waits.map(entry => (entry.wait.kind === 'toolkit' ? `Release ${entry.wait.target}` : `Owner: ${publicText(entry.text)}`)))].filter(Boolean);
+    return { status: NOW_SIGN_OFF, reason: left.length ? left.join('; ') : 'Close: every row done' };
+  }
+  if (!met && waits.some(entry => entry.wait)) return { status: NOW_BLOCKED, reason: `Blocked: ${child.blockers.map(publicText).join('; ')}` };
+  return { status: NOW_PAUSED, reason: pausedReason(outcome, child, facts, { waits, met, ower }) };
+}
+
+// Why a started task nobody is on waits, the first that applies: its prerequisites met (an open
+// UNBLOCKED), the agent's or the owner's owed UAT, a merge due (an open task PR with a G2 PASS at its
+// head), its gate's state (returned, session closed, assigned and never started, active with no
+// checkpoint, quiet since its last checkpoint, interrupted), a free-text blocker, rows left after a
+// merge, on hold, set back to planned, else nobody on it.
+function pausedReason(outcome, child, facts, { waits, met, ower }) {
+  const readable = waits.filter(entry => entry.wait);
+  if (met && readable.length) return `Ready: ${readable.map(entry => waitPhrase(entry.wait)).join(', ')} met`;
+  if (ower === 'agent') {
+    if (agentUatAt(child, child.uat.at_head) === 'FAILED') return `Agent: ${owedUat(child).replace(/^UAT/, 'UAT failed')}`;
+    const progress = agentUatProgress(outcome, child);
+    return `Agent: ${owedUat(child)} owed${progress ? `, ${progress}` : ''}`;
+  }
+  if (ower === 'owner') return `Owner: ${owedUat(child)} owed`;
+  const pr = child.pr || {};
+  if (['OPEN', 'DRAFT'].includes(pr.state) && child.review?.state === 'PASSED' && (child.review.verdicts || []).some(verdict => verdict.head === pr.head)) return `Merge due: PR #${pr.number}`;
+  const gate = child.gate || {};
+  const role = gate.role ? publicText(gate.role) : null;
+  if (role && gate.state === 'SUBMITTED') return `${role} returned, controller's step`;
+  if (role && ['ASSIGNED', 'ACTIVE'].includes(gate.state)) {
+    const state = gate.state.toLowerCase();
+    if (!gateSessionOpen(child)) return `${role} ${state}, session closed`;
+    const journal = journalNeeded(outcome, child) ? journalAt(child, facts) : null;
+    if (journal !== null) return `${role} quiet since ${sgtMinute(journal)} SGT`;
+    return gate.state === 'ASSIGNED' ? `${role} assigned, not started` : `${role} active, no checkpoint`;
+  }
+  if (role && gate.state === 'INTERRUPTED') return `${role} interrupted`;
+  const notes = waits.filter(entry => !entry.wait);
+  if (notes.length) return `Note: ${notes.map(entry => publicText(entry.text)).join('; ')} (replace with a readable blocker)`;
+  const count = child.private?.done_when;
+  if ([child.pr, ...(child.prs || [])].some(entry => entry?.state === 'MERGED') && count && count.ticked < count.total) return `Merged; ${count.total - count.ticked} of ${count.total} rows not ticked`;
+  if (child.lifecycle === 'HOLD') return 'On hold';
+  // A planned task with its task PR open has not been set back: it is started by that PR.
+  if (child.lifecycle === 'PLANNED' && !['OPEN', 'DRAFT'].includes(pr.state)) return 'Set back to planned';
+  return 'Nobody on it';
+}
+
+// The Status cell: NOW · IN PROGRESS, NOW · AWAITING SIGN-OFF, NOW · PAUSED, NOW · BLOCKED, QUEUED,
+// COMPLETED or RETIRED (taskBand).
+function statusCell(outcome, child, facts) {
+  return taskBand(outcome, child, facts).status;
+}
+
+// True while a session is at work on the task (liveWork): CURRENT's In progress list, the lanes in use
+// and the stillness checks read it.
+function workLive(outcome, child, facts) {
+  return Boolean(liveWork(outcome, child, facts));
+}
+
+// True when a started, unfinished task with blockers has no session at work on it, so its blockers are
+// checked again (the sweep's UNBLOCKED and BLOCKED_RECHECK, and the controller's turn-end read).
+function blockerRecheckDue(outcome, child, facts) {
+  return Boolean(child?.blockers?.length && graphClass(outcome, child) === 'NOW' && !workLive(outcome, child, facts));
 }
 
 // True when a merged task's only proof left starts with the agent's UAT (closeCheckDue, and the
@@ -2831,31 +3105,22 @@ function uatOwer(child) {
   return AGENT_UAT_HANDED.includes(agentUatAt(child, child.uat.at_head)) ? 'owner' : 'agent';
 }
 
-// True while a gate session for the task is live: its gate is assigned, active, submitted or waiting
-// on the owner (LIVE_GATE_STATES) and the current assignment's session entry (private.gate_sessions)
-// has no close recorded. An entry not yet launched counts as live: its launch is due now. Narrow
-// fallback: an assignment with no entry (issued before gate sessions were recorded, or dropped past
-// GATE_SESSIONS_LIMIT) is read from its gate state alone; remove it once no stored task holds a live
-// gate without an entry.
+// True while the task's stored gate is assigned, active, submitted or waiting on the owner
+// (LIVE_GATE_STATES) and its current assignment has a session with no close recorded (gateSessionOpen,
+// with its narrow fallback). This is the stored gate the owner's and agent's next steps wait behind
+// (gateAtWork); whether a session is really at work is liveWork's, with the board facts.
 function gateSessionLive(child) {
   if (!child?.gate?.role || !LIVE_GATE_STATES.includes(child.gate.state)) return false;
-  return !currentGateSession(child)?.closed_at;
+  return gateSessionOpen(child);
 }
 
-// The current assignment's gate session entry, or null when it has none.
-function currentGateSession(child) {
-  const id = child?.gate?.assignment?.id;
-  const list = Array.isArray(child?.private?.gate_sessions) ? child.private.gate_sessions : [];
-  return id ? list.find(entry => entry.assignment === id) || null : null;
-}
-
-// False when a live gate's liveness comes only from its gate state (gateSessionLive's fallback: no
+// False when a live gate's session is read from its gate state alone (gateSessionOpen's fallback: no
 // session entry), so the status read can say so.
 function gateSessionRecorded(child) {
-  return !child?.gate?.role || !LIVE_GATE_STATES.includes(child.gate.state) || Boolean(currentGateSession(child));
+  return !child?.gate?.role || !LIVE_GATE_STATES.includes(child.gate.state) || currentGateSessions(child).length > 0;
 }
 
-// True while an assigned or active gate session is live on the task (gateSessionLive), blocked or not.
+// True while an assigned or active stored gate has an open session (gateSessionLive), blocked or not.
 function gateLive(child) {
   return Boolean(gateSessionLive(child) && ['ASSIGNED', 'ACTIVE'].includes(child.gate.state));
 }
@@ -2908,7 +3173,7 @@ function agentStep(outcome, child) {
   return { ask, after: gateAtWork(child) ? publicText(child.gate.role) : null };
 }
 
-// The tasks waiting on the owner, in Programme Graph order, each with its step, PR and head. A step
+// The tasks waiting on the owner, in the stored board order (storedOrder), each with its step, PR and head. A step
 // that is the owner's UAT also says why it is the owner's: `agent_uat` PASSED (the owner's look, or
 // close OK, is all that is left) or OWNER_ONLY (the owner must still test), with `uat_head`, the head
 // the UAT is owed and the agent's result was recorded at (a train merge, say, not the PR head), and
@@ -2916,7 +3181,7 @@ function agentStep(outcome, child) {
 // any gate but a RETIRED one, blocked or not), which `after` does not show for a gate on a task waiting on the
 // owner or a blocked gate; the stale-work net never offers the owner a close while one is.
 function ownerWaits(parent, children) {
-  return graphOrder(parent, children, new Map()).flatMap(outcome => {
+  return storedOrder(parent, children, new Map()).flatMap(outcome => {
     const child = children.get(outcome.issue);
     const step = ownerStep(outcome, child);
     if (!step) return [];
@@ -2926,32 +3191,9 @@ function ownerWaits(parent, children) {
   });
 }
 
-// The Waiting on cell of an active row: the owner's step (`Owner: ...`), else the agent's UAT step
-// (`Agent: ...`), else a blocker (after a live gate), else the gate a task in progress is in, else,
-// for a NOW · BLOCKED row with no recorded wait, `Unrecorded: ...` (unrecordedWait); `-` when none of
-// these applies.
-function waitingCell(outcome, child) {
-  if (!child || isFinished(outcome, child)) return '-';
-  const step = ownerStep(outcome, child);
-  if (step) return `${step.after ? `${step.after}, then ` : ''}Owner: ${step.ask}`;
-  const agent = agentStep(outcome, child);
-  if (agent) return `${agent.after ? `${agent.after}, then ` : ''}Agent: ${agent.ask}`;
-  if (child.blockers?.length) return `${gateLive(child) ? `${publicText(child.gate.role)}, then ` : ''}Blocked: ${child.blockers.map(publicText).join('; ')}`;
-  const status = statusCell(outcome, child);
-  if (status === NOW_BLOCKED) return `Unrecorded: ${unrecordedWait(child)}`;
-  return status === NOW_IN_PROGRESS && child.gate?.role ? publicText(child.gate.role) : '-';
-}
-
-// What a NOW · BLOCKED task with no recorded wait last did, so the controller records what it waits
-// on: `merge due` for an open task PR with a G2 PASS at its head, else its gate and gate state (`G2
-// interrupted`, `G1 assigned, session closed`), else `set back to planned` or `no gate`. Never a bare
-// gate role, which would read as live work.
-function unrecordedWait(child) {
-  const pr = child.pr || {};
-  if (['OPEN', 'DRAFT'].includes(pr.state) && child.review?.state === 'PASSED' && (child.review.verdicts || []).some(verdict => verdict.head === pr.head)) return 'merge due';
-  if (!child.gate?.role) return child.lifecycle === 'PLANNED' && !['OPEN', 'DRAFT'].includes(pr.state) ? 'set back to planned' : 'no gate';
-  const state = String(child.gate.state || 'no gate state').toLowerCase().replace(/_/g, ' ');
-  return `${publicText(child.gate.role)} ${state}${LIVE_GATE_STATES.includes(child.gate.state) ? ', session closed' : ''}`;
+// The Waiting on cell of a row: the status rule's reason (taskBand), `-` for a finished row.
+function waitingCell(outcome, child, facts) {
+  return taskBand(outcome, child, facts).reason;
 }
 
 // The issue number a graph row names: its Child # cell.
@@ -2983,20 +3225,23 @@ function progressText(child) {
 
 // `issues` maps an issue number to what GitHub shows for it (title, close time). The Waiting on
 // cell starts with the task's DONE WHEN progress when its page has DONE WHEN rows.
-function renderParentBlockBody(parent, children, issues = new Map(), comments = new Map()) {
-  const rows = graphOrder(parent, children, issues).map(outcome => {
+// `facts` are the board facts of this read (boardFacts).
+function renderParentBlockBody(parent, children, issues, comments, facts) {
+  const updated = outcome => lastUpdatedAt(outcome, children.get(outcome.issue), issues.get(outcome.issue), comments.get(outcome.issue) || []);
+  const rows = graphOrder(parent, children, issues, facts, { updated }).map(outcome => {
     const child = children.get(outcome.issue);
     const issue = issues.get(outcome.issue);
-    const waiting = waitingCell(outcome, child);
+    const { status, reason } = taskBand(outcome, child, facts);
     const progress = progressText(child);
-    const cell = !progress ? waiting : waiting === '-' ? progress : `${progress}, ${waiting}`;
-    return `|${taskName(outcome, issue)}|#${outcome.issue}|${statusCell(outcome, child)}|${cell}|${lastUpdated(outcome, child, issue, comments.get(outcome.issue) || [])}|`;
+    const cell = !progress ? reason : reason === '-' ? progress : `${progress}, ${reason}`;
+    const at = updated(outcome);
+    return `|${taskName(outcome, issue)}|#${outcome.issue}|${status}|${cell}|${at === null ? '-' : sgtMinute(at)}|`;
   });
   return [
     revisionLine(parent, children),
     '# PROGRAMME GRAPH',
     '',
-    `State revision ${parent.revision}. Order: ${NOW_BANDS.join(', ')}, then ${QUEUED} (tasks not started) in work order (priority, then quick wins, then other work, then tasks marked last; a task follows the tasks it waits for; blocked tasks after ready ones), then the latest ${GRAPH_COMPLETED_SHOWN} COMPLETED (most recent last). PRs, review and UAT are on each task page.`,
+    `State revision ${parent.revision}. Order: ${NOW_BANDS.join(', ')} (each most recently updated first), then ${QUEUED} (tasks not started) in work order (priority, then quick wins, then other work, then tasks marked last; a task follows the tasks it waits for; blocked tasks after ready ones), then the latest ${GRAPH_COMPLETED_SHOWN} COMPLETED (most recent last). PRs, review and UAT are on each task page.`,
     '',
     ...GRAPH_HEADER,
     ...rows,
@@ -3026,28 +3271,18 @@ function renderTraceBlockBody(number, comments = [], repository = '', handover =
     `${handover ? `Handover: [handover file](${handover}) · ` : ''}Decisions: \`programme.cjs trace ${number}\` · ${latest ? `Newest: [${latest.id}](${commentLink(issueUrl(repository, number), latest.id)})` : 'None yet.'}`].join('\n');
 }
 
-// The generated CURRENT summary, kept slim: the board line, the tasks in flight (IN_FLIGHT_BANDS) in
-// Programme Graph order (each with its PR, gate or `merged, close check`, and any wait on the owner), then one line with the attention counts
-// and the holds (tasks NOW · BLOCKED, listing a blocker or on hold, queued ones too), then any open PASS_STOPPED finding in full, since a
-// stopped pass means the page itself may be behind. What starts next is the graph's queue; every
-// other finding is in `programme.cjs attention`.
-function renderCurrentBlockBody(parent, children, issues = new Map(), now = new Date().toISOString(), board = null) {
-  const rows = graphOrder(parent, children, issues).map(outcome => ({ outcome, child: children.get(outcome.issue) }));
-  // The owner's step (ownerStep) says "waiting on you"; the agent's (agentStep) never does; a blocker
-  // is only "blocked".
-  const working = rows.filter(row => IN_FLIGHT_BANDS.includes(statusCell(row.outcome, row.child))).map(row => {
-    const owner = ownerStep(row.outcome, row.child);
-    const agent = agentStep(row.outcome, row.child);
-    const step = owner || agent;
-    const whose = owner ? 'your' : 'agent';
-    const blocked = !step && row.child.blockers.length ? `blocked: ${row.child.blockers.map(publicText).join('; ')}` : null;
-    return `- ${[`#${row.outcome.issue} ${taskName(row.outcome, issues.get(row.outcome.issue))}`, row.child.pr.number ? `PR #${row.child.pr.number}` : null,
-      closeCheckDue(row.outcome, row.child) ? 'merged, close check' : row.child.gate.role ? publicText(row.child.gate.role) : null,
-      step && !step.after ? (owner ? `waiting on you: your ${step.ask}` : `agent ${step.ask}`) : blocked,
-      step?.after ? `then ${whose} ${step.ask}` : null].filter(Boolean).join(' · ')}`;
-  });
-  const holds = rows.filter(row => row.child && !isFinished(row.outcome, row.child)
-    && (row.child.lifecycle === 'HOLD' || row.child.blockers.length || statusCell(row.outcome, row.child) === NOW_BLOCKED)).length;
+// The generated CURRENT summary, kept slim: the board line, the tasks in flight (IN_FLIGHT_BANDS: a
+// session at work on them) in Programme Graph order, each with its PR and what the session does, then
+// one line with the attention counts and the holds (every other started task, and queued ones listing
+// a blocker), then any open PASS_STOPPED finding in full, since a stopped pass means the page itself may
+// be behind. What starts next is the graph's queue; every other finding is in `programme.cjs
+// attention`. `facts` are the board facts of this read (boardFacts).
+function renderCurrentBlockBody(parent, children, issues, now, board, facts) {
+  const rows = graphOrder(parent, children, issues, facts).map(outcome => ({ outcome, child: children.get(outcome.issue), band: taskBand(outcome, children.get(outcome.issue), facts) }));
+  const working = rows.filter(row => IN_FLIGHT_BANDS.includes(row.band.status)).map(row => `- ${[`#${row.outcome.issue} ${taskName(row.outcome, issues.get(row.outcome.issue))}`,
+    row.child.pr.number ? `PR #${row.child.pr.number}` : null, row.band.reason].filter(Boolean).join(' · ')}`);
+  const holds = rows.filter(row => row.child && !isFinished(row.outcome, row.child) && !IN_FLIGHT_BANDS.includes(row.band.status)
+    && (row.band.status !== QUEUED || row.child.blockers.length)).length;
   return [
     '# CURRENT',
     '<!-- programme-current -->',
@@ -4308,6 +4543,62 @@ class StateStore {
     return this.readPath(this.journalPath(issue, name), 'journal');
   }
 
+  // The newest checkpoint journal write of each wanted gate assignment (`wanted`: [{ issue, assignment
+  // }]), for the board's status rule: Map(`<issue>:<assignment>` -> ISO time, or null when it has no
+  // journal). One GraphQL request reads up to JOURNAL_FOLDERS_PER_READ journal folders with their
+  // files' text; a refused request, or a file too large for it, is read over REST (listJournals,
+  // readJournal). A journal that does not validate proves nothing, so it is left out.
+  journalTimes(wanted) {
+    const times = new Map();
+    const assignments = new Map();
+    for (const { issue, assignment } of wanted) {
+      times.set(`${issue}:${assignment}`, null);
+      assignments.set(issue, new Set([...(assignments.get(issue) || []), assignment]));
+    }
+    const issues = [...assignments.keys()];
+    for (let at = 0; at < issues.length; at += JOURNAL_FOLDERS_PER_READ) {
+      const batch = issues.slice(at, at + JOURNAL_FOLDERS_PER_READ);
+      const folders = this.journalFolders(batch);
+      for (const issue of batch) {
+        const files = folders ? folders.get(issue) : this.listJournals(issue).map(file => ({ name: file.name, text: null }));
+        for (const file of files) {
+          const match = JOURNAL_FILE.exec(String(file.name));
+          if (!match || !assignments.get(issue).has(match[1])) continue;
+          let doc = null;
+          if (typeof file.text === 'string') {
+            try { doc = JSON.parse(file.text); } catch { doc = null; }
+            if (doc && validateJournal(doc).length) doc = null;
+          } else {
+            try { doc = this.readJournal(issue, file.name).doc; } catch (error) { if (!error.code || error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error; doc = null; }
+          }
+          const written = Date.parse(String(doc?.volatile?.written_at ?? ''));
+          const key = `${issue}:${match[1]}`;
+          if (Number.isFinite(written) && !(Date.parse(times.get(key) ?? '') >= written)) times.set(key, new Date(written).toISOString());
+        }
+      }
+    }
+    return times;
+  }
+
+  // The journal folders of `issues` in one GraphQL request: Map(issue -> [{ name, text }], text null
+  // when the file is too large for the request), an absent folder as no files; null when GitHub
+  // refused the request, so the caller reads over REST.
+  journalFolders(issues) {
+    const [owner, name] = this.store.repository.split('/');
+    const variables = { owner, name };
+    issues.forEach((issue, index) => { variables[`e${index}`] = `${this.store.branch}:${this.journalDir(issue)}`; });
+    const fields = issues.map((issue, index) => `j${index}:object(expression:$e${index}){... on Tree{entries{name type object{... on Blob{text isTruncated}}}}}`).join(' ');
+    const response = this.transport.request('POST', 'graphql', {
+      query: `query journalTimes($owner:String!,$name:String!,${issues.map((issue, index) => `$e${index}:String!`).join(',')}){repository(owner:$owner,name:$name){${fields}}}`,
+      variables,
+    });
+    if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
+    const repo = response.json?.data?.repository;
+    if (response.status !== 200 || response.json?.errors?.length || !repo) return null;
+    return new Map(issues.map((issue, index) => [issue, (repo[`j${index}`]?.entries || []).filter(entry => entry.type === 'blob')
+      .map(entry => ({ name: entry.name, text: entry.object?.isTruncated || typeof entry.object?.text !== 'string' ? null : entry.object.text }))]));
+  }
+
   // Writes a journal only when something besides its timestamp changed.
   writeJournal(issue, name, next, { sha, previous }) {
     const strip = doc => { const copy = clone(doc); delete copy.volatile; return JSON.stringify(canonical(copy)); };
@@ -4790,6 +5081,7 @@ class BranchStateStore extends StateStore {
   journalPath(issue, name) { return this.private.journalPath(issue, name); }
   listJournals(issue) { return this.private.listJournals(issue); }
   readJournal(issue, name) { return this.private.readJournal(issue, name); }
+  journalTimes(wanted) { return this.private.journalTimes(wanted); }
   writeJournal(issue, name, next, options) { return this.private.writeJournal(issue, name, next, options); }
 
   sidecarDir(name) { return `${this.binding.store.path}private/${name}`; }
@@ -6364,6 +6656,50 @@ function holdScope(kind) {
 }
 
 // One reconcile pass: bind, observe, recover, diff, plan and (with apply) run each effect.
+// Reads, for one pass or one read-only command, what the board's status rule needs beyond the stored
+// documents (boardFacts): one clock, fixed when the reader is made, and each needed task's journal time
+// (journalNeeded), kept by issue and assignment so a later read in the same pass reuses it. Journals a
+// pass already read (Reconciler.readJournals) are taken as they are; the rest come in one batched store
+// read (StateStore.journalTimes).
+class BoardFactsReader {
+  constructor({ store, now }) {
+    const at = Date.parse(String(now ?? ''));
+    if (!Number.isFinite(at)) throw new ProgrammeError('USAGE', 'A board read needs the time it is read at.');
+    this.store = store;
+    this.now = at;
+    this.times = new Map();
+  }
+
+  // Journals a pass read (issue -> { files }): only the live assignment's files are read in full there,
+  // so an assignment is taken when every one of its files was read; one that failed is left to the
+  // store read.
+  seed(journals) {
+    for (const [issue, read] of journals || []) {
+      const groups = new Map();
+      for (const file of read?.files || []) {
+        if (!file.doc && !file.error) continue;
+        groups.set(file.assignment, [...(groups.get(file.assignment) || []), file]);
+      }
+      for (const [assignment, files] of groups) {
+        if (files.some(file => file.error)) continue;
+        const times = files.map(file => Date.parse(String(file.doc?.volatile?.written_at ?? ''))).filter(Number.isFinite);
+        this.times.set(`${issue}:${assignment}`, times.length ? new Date(Math.max(...times)).toISOString() : null);
+      }
+    }
+    return this;
+  }
+
+  // The board facts for `docs` (issue -> child document).
+  facts(parent, docs) {
+    const needed = parent.outcomes.filter(outcome => journalNeeded(outcome, docs.get(outcome.issue)))
+      .map(outcome => ({ issue: outcome.issue, assignment: docs.get(outcome.issue).gate.assignment.id }));
+    const missing = needed.filter(entry => !this.times.has(`${entry.issue}:${entry.assignment}`));
+    if (missing.length) for (const [key, at] of this.store.journalTimes(missing)) this.times.set(key, at);
+    const journals = new Map(needed.map(entry => [entry.issue, { assignment: entry.assignment, at: this.times.get(`${entry.issue}:${entry.assignment}`) ?? null }]));
+    return boardFacts(parent, docs, { now: this.now, journals });
+  }
+}
+
 class Reconciler {
   diffParentLifecycle(parent, observed, effects, findings, holds) {
     const policy = this.binding.parent_lifecycle;
@@ -6969,15 +7305,15 @@ class Reconciler {
   }
 
   // How long a started task (shown NOW) has been still, or null when something moves it or it is not
-  // started. Nothing moves it when it has no live gate session (gateSessionLive: a gate whose session
-  // closed does not count), no holder on its state document, and no open or draft PR (tracked, in its
+  // started. Nothing moves it when no session is at work on it (workLive, with the board facts `facts`:
+  // a stored gate whose session is quiet, closed or past its hand-off does not count), no holder on its state document, and no open or draft PR (tracked, in its
   // history, or naming it) updated in the last PR_STALE_HOURS; a stale open PR does not count. A task
   // or gate waiting on the owner is left out: the owner already has it. A document with no write time
   // is new in this pass or cannot be dated, so never still. `latest` is the newer of the document's
   // write and the last comment on the task.
-  stillness(outcome, doc, observed, now) {
+  stillness(outcome, doc, observed, now, facts) {
     if (!doc || graphClass(outcome, doc) !== 'NOW' || doc.lifecycle === 'WAITING_OWNER' || doc.gate?.state === 'WAITING_OWNER') return null;
-    if (gateSessionLive(doc) || doc.fence?.holder_prefix) return null;
+    if (workLive(outcome, doc, facts) || doc.fence?.holder_prefix) return null;
     const open = [...new Set([
       ...(['OPEN', 'DRAFT'].includes(doc.pr?.state) ? [doc.pr.number] : []),
       ...(doc.prs || []).filter(pr => pr.state === 'OPEN').map(pr => pr.number),
@@ -7009,12 +7345,13 @@ class Reconciler {
   // could be moving the task.
   diffIdle(parent, docs, observed, only, findings) {
     if (observed.prGraph?.openComplete === false) return;
-    const now = Date.parse(this.now());
+    const facts = this.boardFactsFor(parent, docs, observed);
+    const now = facts.now;
     const outcomes = new Map(parent.outcomes.map(outcome => [outcome.issue, outcome]));
     // The stall of one task, or null when something moves it (or it is not started).
     const stall = outcome => {
       const doc = docs.get(outcome.issue);
-      const still = this.stillness(outcome, doc, observed, now);
+      const still = this.stillness(outcome, doc, observed, now, facts);
       if (!still) return null;
       const hours = still.merged ? TASK_MERGED_OPEN_HOURS : TASK_IDLE_HOURS;
       return now - still.latest < hours * HOUR_MS ? null : { doc, ...still, hours };
@@ -7047,8 +7384,8 @@ class Reconciler {
       const blocked = blocker ? `; blocked by #${blocker} (moving), but unchanged for over ${BLOCKED_SKIP_DAYS} days`
         : listed ? `; its state lists a blocker, but it has not changed for over ${BLOCKED_SKIP_DAYS} days` : '';
       findings.push(merged
-        ? { code: 'TASK_MERGED_OPEN', issue: outcome.issue, detail: `shown ${statusCell(outcome, doc)} (${doc.lifecycle}) with every PR merged or closed and nothing working it since ${since}Z (over ${waited} hour${waited === 1 ? '' : 's'})${keptNote}${blocked}${progressNote(doc, observed.issues.get(outcome.issue)?.body)}` }
-        : { code: 'TASK_IDLE', issue: outcome.issue, detail: `shown ${statusCell(outcome, doc)} (${doc.lifecycle}) with no moving PR, no live gate session and no holder, and nothing on it has changed since ${since}Z (over ${hours} hours)${stale}${blocked}` });
+        ? { code: 'TASK_MERGED_OPEN', issue: outcome.issue, detail: `shown ${statusCell(outcome, doc, facts)} (${doc.lifecycle}) with every PR merged or closed and nothing working it since ${since}Z (over ${waited} hour${waited === 1 ? '' : 's'})${keptNote}${blocked}${progressNote(doc, observed.issues.get(outcome.issue)?.body)}` }
+        : { code: 'TASK_IDLE', issue: outcome.issue, detail: `shown ${statusCell(outcome, doc, facts)} (${doc.lifecycle}) with no moving PR, no live gate session and no holder, and nothing on it has changed since ${since}Z (over ${hours} hours)${stale}${blocked}` });
     }
   }
 
@@ -7225,8 +7562,8 @@ class Reconciler {
     return undefined;
   }
 
-  // Blocked tasks are rechecked on every pass (INT-TK421-1425). For each NOW · BLOCKED task that lists
-  // blockers (programme-blockers.cjs clauses): UNBLOCKED (work queue) when every entry is readable and
+  // Blocked tasks are rechecked on every pass (INT-TK421-1425). For each started task that lists blockers
+  // (programme-blockers.cjs clauses) with no session at work on it (blockerRecheckDue): UNBLOCKED (work queue) when every entry is readable and
   // met, so the controller resumes it in the next free lane; BLOCKED_RECHECK (net, acked for at most a
   // day) when an entry no check can read is listed, for a hand recheck each day. A fact this pass could
   // not read decides nothing: the task's open finding is carried as it stands. A task never started
@@ -7236,10 +7573,11 @@ class Reconciler {
     const { compareVersions } = require('../../../repo/scripts/toolkit-version.cjs');
     const open = openFindings(parent.attention || []).filter(entry => ['UNBLOCKED', 'BLOCKED_RECHECK'].includes(entry.code));
     const facts = this.blockerFacts(observed);
+    const board = this.boardFactsFor(parent, docs, observed);
     for (const outcome of parent.outcomes) {
       if (this.scope && !this.scope.has(outcome.issue)) continue;
       const doc = docs.get(outcome.issue);
-      if (!doc?.blockers?.length || statusCell(outcome, doc) !== NOW_BLOCKED) continue;
+      if (!blockerRecheckDue(outcome, doc, board)) continue;
       const checked = recheck(doc.blockers, facts, compareVersions);
       const list = results => checked.entries.filter(entry => results.includes(entry.result)).map(entry => `"${cutText(entry.text, 120)}"`).join('; ');
       if (checked.unknown && !checked.unreadable) {
@@ -7400,7 +7738,8 @@ class Reconciler {
     if (!Number.isInteger(lanes)) { this.mergeWaitHolds = held(); return; }
     // A train's members map to the train's wait, so a task waiting on a member's task is found too.
     const byPr = new Map(waits.flatMap(entry => [[entry.number, entry], ...entry.members.map(member => [member, entry])]));
-    const live = outcome => LIVE_GATE_STATES.includes(docs.get(outcome.issue)?.gate?.state);
+    const board = this.boardFactsFor(parent, docs, observed);
+    const live = outcome => workLive(outcome, docs.get(outcome.issue), board);
     const open = outcome => observed.issues.get(outcome.issue)?.state !== 'closed' && !['COMPLETED', 'RETIRED'].includes(statusText(outcome, docs.get(outcome.issue)));
     const waitOf = number => byPr.get(docs.get(number)?.pr?.number) || null;
     const named = new Set();
@@ -7414,19 +7753,23 @@ class Reconciler {
       named.add(outcome.issue);
       findings.push({ code: 'MERGE_WAIT_IDLE', issue: outcome.issue, detail: `waits on #${task}, whose PR #${own !== wait.number ? `${own} rides train #${wait.number}, which` : wait.number} is ready and waits only for the owner's merge card (${wait.reasons[0]}), and has no live gate: start its gate now, stacked on ${wait.branch ? `branch ${wait.branch}` : `#${wait.number}'s branch`} (its PR targets that branch and is retargeted to main once #${wait.number} lands)` });
     }
-    // Lanes in use (INT-TK421-1405, -1452): each task's recorded gate sessions still at work (no close
+    // Lanes in use (INT-TK421-1405, -1452, -1507): on each unfinished task a gate session is at work on
+    // (workLive, a live gate rather than an agent UAT), its recorded gate sessions still open (no close
     // recorded, not due to close), each its own lane, except that a G1 builder and the G2 reviewer started
-    // with it (parked until READY) on one task are one lane; a live gate with no session recorded counts
-    // one. A codex-exec run counts only while it is the live assignment (it records no close).
-    const lanesOf = doc => {
-      if (!doc) return 0;
+    // with it (parked until READY) on one task are one lane; at least one. A codex-exec run counts only
+    // while it is the live assignment (it records no close). A finished task, or one nobody is on, takes
+    // no lane.
+    const lanesOf = outcome => {
+      const doc = docs.get(outcome.issue);
+      const work = liveWork(outcome, doc, board);
+      if (!work || work.kind === 'agent_uat') return 0;
       const due = new Set(closeDueOf(doc).map(item => item.entry.assignment));
       const working = (Array.isArray(doc.private?.gate_sessions) ? doc.private.gate_sessions : []).filter(entry => !entry.closed_at && !due.has(entry.assignment)
         && (entry.host !== 'codex-exec' || doc.gate?.assignment?.id === entry.assignment));
       const pairs = Math.min(working.filter(entry => entry.role === 'G1').length, working.filter(entry => entry.role === 'G2').length);
-      return Math.max(working.length - pairs, LIVE_GATE_STATES.includes(doc.gate?.state) ? 1 : 0);
+      return Math.max(working.length - pairs, 1);
     };
-    const gates = parent.outcomes.reduce((sum, outcome) => sum + lanesOf(docs.get(outcome.issue)), 0);
+    const gates = parent.outcomes.reduce((sum, outcome) => sum + lanesOf(outcome), 0);
     if (gates >= lanes) return;
     const status = number => { const dep = parent.outcomes.find(outcome => outcome.issue === number); return dep ? statusText(dep, docs.get(number)) : null; };
     const blocked = outcome => (docs.get(outcome.issue)?.blockers || []).length > 0
@@ -7547,6 +7890,14 @@ class Reconciler {
   readReference(number) {
     try { return this.reader.issue(number); }
     catch (error) { if (!error.code || error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error; return null; }
+  }
+
+  // The board facts (boardFacts) for `docs` in the pass that observed `observed`: one reader per pass,
+  // seeded with the journals the pass read, so the pass has one clock and reads each journal once.
+  boardFactsFor(parent, docs, observed) {
+    if (!this.boardReaders) this.boardReaders = new WeakMap();
+    if (!this.boardReaders.has(observed)) this.boardReaders.set(observed, new BoardFactsReader({ store: this.store, now: this.now() }).seed(observed.journals));
+    return this.boardReaders.get(observed).facts(parent, docs);
   }
 
   // Every journal file for a child; only the live assignment's journals are read in full.
@@ -7713,7 +8064,7 @@ class Reconciler {
 
   // Native siblings follow the Programme Graph order.
   diffOrder(parent, observed, effects, findings, plannedParents, docs) {
-    const graph = graphOrder(parent, docs, observed.issues);
+    const graph = graphOrder(parent, docs, observed.issues, this.boardFactsFor(parent, docs, observed));
     const catalogued = new Set(parent.outcomes.map(outcome => outcome.issue));
     for (const [parentNumber, list] of observed.subIssues) {
       for (const sub of list) {
@@ -7760,9 +8111,9 @@ class Reconciler {
   // `titles` maps a PR number to the title this pass read; a PR it did not read keeps the title its
   // task page already shows, so a pass that reads no titles changes no page. A task with rows set also
   // gets its ROWS block, kept in `this.rowsBlocks` with the digest of the list it replaces.
-  renderAll(parent, children, issues, comments, titles = new Map()) {
+  renderAll(parent, children, issues, comments, titles, facts) {
     const outcomes = new Map(parent.outcomes.map(outcome => [outcome.issue, outcome]));
-    const blocks = new Map([[parent.parent_issue, renderParentBlockBody(parent, children, issues, comments)]]);
+    const blocks = new Map([[parent.parent_issue, renderParentBlockBody(parent, children, issues, comments, facts)]]);
     this.rowsBlocks = new Map();
     for (const child of children.values()) {
       const shown = new Map([...pageTitles(issues?.get(child.issue)?.body), ...titles]);
@@ -8061,7 +8412,8 @@ class Reconciler {
   }
 
   diffBlocks(parent, children, observed, only, effects, findings, holds, targetsOverride = null, resolutions = []) {
-    const blocks = this.renderAll(parent, children, observed.issues, observed.comments, this.passTitles(observed));
+    const board = this.boardFactsFor(parent, children, observed);
+    const blocks = this.renderAll(parent, children, observed.issues, observed.comments, this.passTitles(observed), board);
     const version = this.toolkitVersion || '0.0.0';
     const requested = targetsOverride || (only ? [only, parent.parent_issue] : this.scope ? [...blocks.keys()].filter(number => number === parent.parent_issue || this.scope.has(number)) : [...blocks.keys()]);
     const targets = [...requested.filter(number => number !== parent.parent_issue), ...requested.filter(number => number === parent.parent_issue)];
@@ -8079,7 +8431,7 @@ class Reconciler {
       const navBody = this.navFor(parent, number, children);
       // A frozen page is drawn again only when its PATH changed (the task moved under another parent).
       if (number !== parent.parent_issue && frozenPage(issue, block) && nav.block && !nav.block.tampered && normalizeBlockBody(nav.block.body) === normalizeBlockBody(navBody)) continue;
-      const currentBody = number === parent.parent_issue ? renderCurrentBlockBody(parent, children, observed.issues, this.now(), this.boardLine(parent)) : null;
+      const currentBody = number === parent.parent_issue ? renderCurrentBlockBody(parent, children, observed.issues, this.now(), this.boardLine(parent), board) : null;
       const summary = currentBody ? findStateBlock(issue.body, CURRENT_BLOCK_NAME) : { block: null, error: null };
       if (summary.error) { findings.push({ code: 'MANAGED_BLOCK_BROKEN', issue: number, detail: summary.error }); continue; }
       // A page written by a newer Toolkit is left alone, so computers on different versions never
@@ -9285,7 +9637,8 @@ class Reconciler {
         // pages and any final redraw; reading every child again adds no state written by this pass.
         if (!docs) docs = new Map(plan.parent.outcomes.map(outcome => [outcome.issue, this.store.read('child', outcome.issue).doc]).filter(([, doc]) => doc));
         const comments = new Map(plan.observed.comments);
-        const blocks = this.renderAll(parentDoc, docs, plan.observed.issues, comments, this.passTitles(plan.observed));
+        const board = this.boardFactsFor(parentDoc, docs, plan.observed);
+        const blocks = this.renderAll(parentDoc, docs, plan.observed.issues, comments, this.passTitles(plan.observed), board);
         const version = this.toolkitVersion;
         // The final parent check follows actual child writes, even when planning found no body change.
         const ordered = parentOnly ? [blockEffects.find(effect => effect.target.issue === parentNumber) || null] : blockEffects.filter(effect => effect.target.issue !== parentNumber);
@@ -9293,7 +9646,7 @@ class Reconciler {
           if (!planned && !writtenChildren.size && !this.pass.stopped && !finalRedraw) continue;
           if (parentOnly ? this.pass.left() < END_RESERVE_MS : this.pass.stop()) break;
           const number = planned?.target.issue ?? parentNumber;
-          const body = number === parentNumber ? renderParentBlockBody(parentDoc, docs, plan.observed.issues, comments) : blocks.get(number);
+          const body = number === parentNumber ? renderParentBlockBody(parentDoc, docs, plan.observed.issues, comments, board) : blocks.get(number);
           const candidate = planned || { kind: 'replace_block', target: { issue: number }, state: true };
           let effect = { ...candidate, target: { ...candidate.target, digest: blockDigest(body) } };
           if (!effect.text) effect.text = describeEffect(effect);
@@ -9305,7 +9658,7 @@ class Reconciler {
           // Persist those resolutions only after this exact body also reads back.
           const displayParent = finalAttention ? { ...parentDoc, attention: finalAttention } : number === parentNumber && finalRedraw && plan.complete && !holds.length && !this.pass.stopped
             ? { ...parentDoc, attention: (parentDoc.attention || []).map(entry => canResolveSize(entry, true) ? { ...entry, state: 'resolved' } : entry) } : parentDoc;
-          const currentBody = number === parentNumber ? renderCurrentBlockBody(displayParent, docs, plan.observed.issues, this.now(), this.boardLine(displayParent)) : null;
+          const currentBody = number === parentNumber ? renderCurrentBlockBody(displayParent, docs, plan.observed.issues, this.now(), this.boardLine(displayParent), board) : null;
           const topic = this.topicFor(parentDoc, number, plan.observed.issues);
           if (number === parentNumber) {
             try { parentPage(effect, body, version, currentBody); }
@@ -9528,7 +9881,7 @@ class Reconciler {
     phase('order', plan.effects.filter(entry => entry.kind === 'reorder').length);
     // 3. Order, recomputed from a fresh list for each parent just before moving.
     const reorderParents = [...new Set(plan.effects.filter(entry => entry.kind === 'reorder').map(entry => entry.target.parent))];
-    const graph = graphOrder(parentDoc, settledChildren, plan.observed.issues);
+    const graph = graphOrder(parentDoc, settledChildren, plan.observed.issues, this.boardFactsFor(parentDoc, settledChildren, plan.observed));
     for (const parentIssue of reorderParents) {
       if (this.pass.stop()) break;
       const desired = graph.filter(outcome => outcome.parent === parentIssue).map(outcome => outcome.issue);
@@ -9924,8 +10277,8 @@ module.exports = Object.freeze({
   canonical, canonicalText, contentDigest, sameState, validateParent, validateChild, validateBinding, bindingEnabled, assertValid, loadBinding,
   REFRESH_MARK,
   SETUP_HOLDER, isSetupSession, newParent, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, reopenGate, interruptGate,
-  recordReturn, consumeReturn, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, queueOrder, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
-  evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
+  recordReturn, consumeReturn, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, queueOrder, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_PAUSED, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
+  evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, storedOrder, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,
   SECRET_SHAPES, screenSecrets, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, findingId, foldAttention, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, findingText, attentionDigest, bodySizeDiagnostics,
   RefreshBudget, REFRESH_BUDGET_MS, PASS_BUDGETS, PAGE_RESERVE_MS, END_RESERVE_MS, AGAIN_RESERVE_MS, validatePassDiagnostics,

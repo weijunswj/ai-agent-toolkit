@@ -11,6 +11,9 @@ const path = require('node:path');
 const test = require('node:test');
 const ROOT = process.env.A2A_SOURCE_ROOT || path.resolve(__dirname, '../..');
 const state = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-state.cjs'));
+// The status a read of the board shows for one task (the board facts give a live-state gate a checkpoint now).
+const { boardFactsOf } = require('./support/board-facts.cjs');
+const bandOf = (parent, outcome, doc) => state.statusCell(outcome, doc, boardFactsOf(state, parent, new Map([[outcome.issue, doc]]), { now: '2026-12-01T00:00:00.000Z' }));
 const cli = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme.cjs'));
 const order = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-holder-order.cjs'));
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
@@ -133,11 +136,11 @@ test('R2-M4: a planned task started by its ticks stays started after it is shape
   const { doc, sha } = fx.store.read('child', 30);
   fx.store.write('child', 30, { ...doc, lifecycle: 'PLANNED' }, { sha, previous: doc });
   fx.pass();
-  const status = () => state.statusCell(fx.store.read('parent', 421).doc.outcomes[0], fx.store.read('child', 30).doc);
-  assert.equal(status(), 'NOW · BLOCKED', 'started by its ticked row');
+  const status = () => bandOf(fx.store.read('parent', 421).doc, fx.store.read('parent', 421).doc.outcomes[0], fx.store.read('child', 30).doc);
+  assert.equal(status(), 'NOW · PAUSED', 'started by its ticked row');
   assert.equal(fx.write(SHAPED).error, null);
   fx.pass(); fx.pass();
-  assert.equal(status(), 'NOW · BLOCKED', 'a started task never goes back to QUEUED (INT-TK421-1421)');
+  assert.equal(status(), 'NOW · AWAITING SIGN-OFF', 'a started task never goes back to QUEUED (INT-TK421-1421); the shaped page\'s one checkbox row is ticked');
 });
 
 test('round 3 red-first: a shape never ticks a row: ticking one that was not ticked is refused and nothing is written', () => {

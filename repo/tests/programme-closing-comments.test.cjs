@@ -149,7 +149,7 @@ test('72 rows plus thirty closing gaps fit without archive or near-limit warning
   f.parent.attention=state.foldAttention(f.parent.attention,{source:'reconcile',complete:false,now:'2026-11-01T00:00:00Z',seen:
     Array.from({length:30},(_,i)=>({code:'CLOSING_COMMENT_MISSING',issue:3000+i,kind:'pr'}))});
   assert.equal(f.parent.attention.filter(e=>e.code==='CLOSING_COMMENT_MISSING').length,30);
-  const projected=f.reconciler.projectBody(421,f.handWritten,state.renderParentBlockBody(f.parent,f.children,f.issues),[],'3.58.0',null,state.renderCurrentBlockBody(f.parent,f.children,f.issues,f.now));
+  const projected=f.reconciler.projectBody(421,f.handWritten,state.renderParentBlockBody(f.parent,f.children,f.issues,new Map(),state.boardFacts(f.parent,f.children,{now:f.now})),[],'3.58.0',null,state.renderCurrentBlockBody(f.parent,f.children,f.issues,f.now,null,state.boardFacts(f.parent,f.children,{now:f.now})));
   assert.ok(projected.body.length<57000);
   f.store.mutate('parent',421,{writer:state.refreshWriter(f.parent),change:doc=>({...doc,attention:f.parent.attention})});
   const plan=f.reconciler.plan();

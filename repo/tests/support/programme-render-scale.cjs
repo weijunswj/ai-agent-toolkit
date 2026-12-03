@@ -58,7 +58,9 @@ function renderScaleFixture(state, { count = 72, proseSize = 38100, doneWhen = f
   const reconciler = new state.Reconciler({ binding, store, writer: state.refreshWriter(store.read('parent', 421).doc), refreshFacts: true,
     reader: new state.ProgrammeGraphReader({ transport: github, repository }), mutator: new state.GitHubMutator({ transport: github, repository }),
     toolkitVersion: '3.56.0', now: () => now });
-  return { parent, children, issues, github, store, reconciler, handWritten, now };
+  // The board facts for the documents as they stand (every live-state gate checkpointed now).
+  const facts = () => require('./board-facts.cjs').boardFactsOf(state, parent, children, { now });
+  return { parent, children, issues, github, store, reconciler, handWritten, now, facts };
 }
 
 module.exports = { renderScaleFixture };
