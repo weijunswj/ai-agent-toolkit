@@ -900,15 +900,15 @@ function foldList(current, { source, seen = [], complete, now, hold = [] }) {
       // Stop diagnostics identify the event. A different stop needs its own answer, while
       // re-reporting the same stop must not reopen an acknowledged or disposed entry.
       const newEvent = ONE_TIME_CODES.has(code) || (code === 'PASS_STOPPED' && diagnosticsChanged);
-      // A disposal answers the fact it saw: a report whose fact is newer (`fact_at`: a new close, a new
-      // merge) is a changed fact and reopens it.
-      const factChanged = existing.state === 'disposed' && Date.parse(factAt) > Date.parse(existing.changed_at);
+      // An answer answers the fact it saw: a report whose fact is newer (`fact_at`: a new close, a new
+      // merge) is a changed fact, so a disposal reopens and an acknowledgement's promise goes (always new).
+      const factChanged = ['disposed', 'acknowledged', 'resolved'].includes(existing.state) && Date.parse(factAt) > Date.parse(existing.changed_at);
       const reopens = fresh && (existing.state === 'resolved' || factChanged || (newEvent && ['acknowledged', 'disposed'].includes(existing.state)));
       if (reopens) {
         // A resolved finding that comes back keeps its acknowledgement while the due time runs, and lists
         // as a missed promise for KEPT_ACK_HOURS after it (as a kept answer does); a fresh event or a
         // changed fact needs its own answer.
-        const promise = existing.state === 'resolved' && !newEvent && existing.due && Date.parse(existing.due) + KEPT_ACK_HOURS * HOUR_MS > Date.parse(now) ? existing.due : null;
+        const promise = existing.state === 'resolved' && !newEvent && !factChanged && existing.due && Date.parse(existing.due) + KEPT_ACK_HOURS * HOUR_MS > Date.parse(now) ? existing.due : null;
         existing.state = promise && Date.parse(promise) > Date.parse(now) ? 'acknowledged' : 'new';
         existing.changed_at = now;
         if (!promise) delete existing.due;
@@ -1052,7 +1052,9 @@ function keptOverOlderCopy(entry, id, record, notes) {
   if (ONE_TIME_CODES.has(entry.code) || (entry.code === 'PASS_STOPPED' && JSON.stringify(canonical(entry.diagnostics)) !== JSON.stringify(canonical(record.diagnostics)))) return null;
   if (entry.state === 'resolved' && !WORK_QUEUE_CODES.has(entry.code)) return keptEntry(id, record);
   if (entry.state !== 'new') return null;
-  return record.answer === 'disposed' ? keptEntry(id, record) : { ...keptEntry(id, record), state: 'acknowledged', changed_at: entry.changed_at };
+  if (record.answer === 'disposed') return keptEntry(id, record);
+  // As the list does: a promise more than KEPT_ACK_HOURS past due when raised again is gone (plain new).
+  return Date.parse(entry.first_seen) < Date.parse(record.due) + KEPT_ACK_HOURS * HOUR_MS ? { ...keptEntry(id, record), state: 'acknowledged', changed_at: entry.changed_at } : null;
 }
 
 // Every write of a parent document's attention list. `change` maps the whole list (the kept answers as

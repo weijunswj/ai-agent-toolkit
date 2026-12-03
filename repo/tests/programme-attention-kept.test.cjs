@@ -649,8 +649,8 @@ const MATRIX = [
   // [code, state, event, reading]
   ...['entry new', 'entry acked', 'entry resolved, due kept', 'entry disposed', 'record disposed', 'record acked', 'absent'].flatMap(form => Object.keys(EVENTS).map(event => ['READY_TO_CLOSE', form, event, {
     'entry new': { 'seen again': 'new', 'seen after the due time': 'new', 'seen over 72 h after the due time': 'new', 'seen with a newer fact': 'new', 'unseen, complete': 'none', 'unseen, incomplete': 'new', 'unseen, held': 'new', 'due passes': 'new' },
-    'entry acked': { 'seen again': 'acknowledged', 'seen after the due time': 'new overdue', 'seen over 72 h after the due time': 'new overdue', 'seen with a newer fact': 'acknowledged', 'unseen, complete': 'resolved, due kept', 'unseen, incomplete': 'acknowledged', 'unseen, held': 'acknowledged', 'due passes': 'new overdue' },
-    'entry resolved, due kept': { 'seen again': 'acknowledged', 'seen after the due time': 'new overdue', 'seen over 72 h after the due time': 'new', 'seen with a newer fact': 'acknowledged', 'unseen, complete': 'resolved, due kept', 'unseen, incomplete': 'resolved, due kept', 'unseen, held': 'resolved, due kept', 'due passes': 'resolved, due kept' },
+    'entry acked': { 'seen again': 'acknowledged', 'seen after the due time': 'new overdue', 'seen over 72 h after the due time': 'new overdue', 'seen with a newer fact': 'new', 'unseen, complete': 'resolved, due kept', 'unseen, incomplete': 'acknowledged', 'unseen, held': 'acknowledged', 'due passes': 'new overdue' },
+    'entry resolved, due kept': { 'seen again': 'acknowledged', 'seen after the due time': 'new overdue', 'seen over 72 h after the due time': 'new', 'seen with a newer fact': 'new', 'unseen, complete': 'resolved, due kept', 'unseen, incomplete': 'resolved, due kept', 'unseen, held': 'resolved, due kept', 'due passes': 'resolved, due kept' },
     'entry disposed': { 'seen again': 'disposed', 'seen after the due time': 'disposed', 'seen over 72 h after the due time': 'disposed', 'seen with a newer fact': 'new', 'unseen, complete': 'disposed', 'unseen, incomplete': 'disposed', 'unseen, held': 'disposed', 'due passes': 'disposed' },
     absent: { 'seen again': 'new', 'seen after the due time': 'new', 'seen over 72 h after the due time': 'new', 'seen with a newer fact': 'new', 'unseen, complete': 'none', 'unseen, incomplete': 'none', 'unseen, held': 'none', 'due passes': 'none' },
   }[form.replace('record', 'entry').replace('entry acked', form === 'record acked' ? 'entry resolved, due kept' : 'entry acked')][event]])),
@@ -719,4 +719,39 @@ test('S2 heal: a kept acknowledgement an older copy raised again comes back ackn
   const back = healed.attention.find(item => item.id === id);
   assert.deepEqual([back.state, back.due, healed.private.attention_notes[id]], ['acknowledged', at(T0 + 20 * HOUR), 'close after the owner OK']);
   assert.equal(Object.hasOwn(healed.private.attention_kept || {}, id), false, 'one answer per id');
+});
+
+test('S2 G2 L1, I4: a newer close or merge lists an acknowledged finding new and drops its promise, listed or kept', () => {
+  const merged = { code: 'READY_TO_CLOSE', issue: 1047, fact_at: at(T0 - HOUR) };
+  let doc = write(parentDoc(), [fold([merged])], at(T0)).doc;
+  const id = doc.attention[0].id;
+  doc = state.answerFinding(doc, { id, state: 'acknowledged', next: 'close after the owner OK', due: at(T0 + 20 * HOUR), now: at(T0) });
+  const next = { ...merged, fact_at: at(T0 + 2 * HOUR) };
+  const listed = write(doc, [fold([next], true)], at(T0 + 3 * HOUR)).doc.attention.find(item => item.id === id);
+  assert.deepEqual([listed.state, listed.due], ['new', undefined], 'listed: a new merge needs a new answer');
+  assert.equal(write(doc, [fold([merged], true)], at(T0 + 3 * HOUR)).doc.attention.find(item => item.id === id).state, 'acknowledged', 'the merge it answered keeps the promise');
+  // Resolved, then trimmed to a kept acknowledgement, then the next merge.
+  let kept = write(doc, [fold([], true)], at(T0 + HOUR)).doc;
+  kept = prune(kept, T0 + 2 * HOUR);
+  assert.equal(kept.private.attention_kept[id].answer, 'acknowledged');
+  const back = write(kept, [fold([{ ...merged, fact_at: at(T0 + 2.5 * HOUR) }], true)], at(T0 + 3 * HOUR)).doc.attention.find(item => item.id === id);
+  assert.deepEqual([back.state, back.due], ['new', undefined], 'kept: the same');
+});
+
+test('S2 G2 L2: the heal brings back no acknowledgement more than 72 hours past its due, as the list would not', () => {
+  const finding = { code: 'READY_TO_CLOSE', issue: 1539 };
+  let doc = write(parentDoc(), [fold([finding])], at(T0)).doc;
+  const id = doc.attention[0].id;
+  doc = state.answerFinding(doc, { id, state: 'acknowledged', next: 'close after the owner OK', due: at(T0 + 10 * HOUR), now: at(T0) });
+  doc = write(doc, [fold([], true)], at(T0 + HOUR)).doc;
+  doc = prune(doc, T0 + 2 * HOUR);
+  const raisedAt = hours => {
+    const older = structuredClone(doc);
+    older.attention = state.foldAttention(older.attention, { ...fold([finding]), now: at(T0 + hours * HOUR) });
+    return write(older, [fold([])], at(T0 + hours * HOUR)).doc.attention.find(item => item.id === id);
+  };
+  const late = raisedAt(100);
+  assert.deepEqual([late.state, late.due], ['new', undefined], 'raised again 90 h past due: plain new');
+  const inside = raisedAt(60);
+  assert.deepEqual([inside.state, inside.due], ['new', at(T0 + 10 * HOUR)], 'inside the window: a missed promise');
 });
