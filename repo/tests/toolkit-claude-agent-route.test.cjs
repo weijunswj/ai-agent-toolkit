@@ -392,6 +392,13 @@ test('a subagent\'s first launch is compared by cost from its model attachment a
     assert.equal(reason(decide(launch('general-purpose', { model: 'sonnet', effort: 'medium' }), { effort: { level: 'high' } })), NOT_CHEAPER('sonnet-5.5/medium'));
     assert.deepEqual(decide(launch('general-purpose', { model: 'sonnet', effort: 'low' }), { effort: { level: 'high' } }), {}, 'a lower named effort than the served one still runs');
     assert.equal(reason(decide(launch('general-purpose', { model: 'sonnet', effort: 'low' }), { effort: { level: 'low' } })), NOT_CHEAPER('sonnet-5.5/low', 'sonnet-5.5/low'));
+    // G2 of PR 1721, L4: the max rule reads the higher of the two. Served Sonnet max with hook input high:
+    // a Haiku launch that names no effort may serve max, so it asks with the max reason, either way round.
+    writeSubagent([...opening(id), sidechainEntry('claude-sonnet-5-5', 'max')]);
+    assert.equal(reason(decide(launch('general-purpose', { model: 'haiku' }), { effort: { level: 'high' } })), route.MAX_REASON('general-purpose'));
+    assert.deepEqual(decide(launch('general-purpose', { model: 'haiku', effort: 'low' }), { effort: { level: 'high' } }), {}, 'a named lower effort on a cheaper family still runs');
+    writeSubagent([...opening(id), sidechainEntry('claude-sonnet-5-5', 'high')]);
+    assert.equal(reason(decide(launch('general-purpose', { model: 'haiku' }), { effort: { level: 'max' } })), route.MAX_REASON('general-purpose'));
     // No model attachment and no assistant entry: the subagent's route cannot be told.
     writeSubagent(opening(id).slice(0, 2));
     assert.equal(reason(decide(launch('general-purpose', { model: 'haiku', effort: 'low' }))), COULD_NOT_CHECK);

@@ -266,14 +266,17 @@ function costVerdict(input, { environment = process.env, managedAgentsDirectory:
   // with. Its effort: the hook input's effort level, which inside a subagent is the subagent's own
   // (captured from a real nested launch, Claude Code 2.1.331), and what its transcript served; the
   // lower of the two when both are there, since the docs do not define the level for a subagent and a
-  // higher one must never make a launch pass. CLAUDE_EFFORT is read only for the main session.
+  // higher one must never make a launch pass. The max rule below reads the higher of the two, for the
+  // same reason (G2 of PR 1721, L4). CLAUDE_EFFORT is read only for the main session.
   const served = servedRoute(transcript.entries, { sidechain: subagent });
   const level = isPlain(input.effort) ? effortLevel(input.effort.level) : null;
-  const caller = subagent ? { model: served.model || startedModel(transcript.entries), effort: lowerEffort(level, effortLevel(served.effort)) }
+  const servedEffort = effortLevel(served.effort);
+  const caller = subagent ? { model: served.model || startedModel(transcript.entries), effort: lowerEffort(level, servedEffort) }
     : { model: served.model, effort: level || effortLevel(env.CLAUDE_EFFORT) || served.effort };
   const target = targetRoute(input, { environment: env, managedAgentsDirectory: managed, caller });
   const shown = target.fork ? 'fork' : shownType(type);
   const callerEffort = effortLevel(caller.effort);
+  const ceilingEffort = subagent ? higherEffort(level, servedEffort) : callerEffort;
   const out = verdict => ({ verdict, shown, target, caller: { model: modelName(caller.model), effort: callerEffort || 'unknown effort' } });
   const ranks = { caller: familyRank(modelName(caller.model)), target: familyRank(target.model) };
   if (ranks.caller === null || ranks.target === null || target.effort === null) return out('unknown');
@@ -282,7 +285,7 @@ function costVerdict(input, { environment = process.env, managedAgentsDirectory:
   if (subagent && !callerEffort && target.effort === 'default') return out('unknown');
   // A launch that sets no effort may serve the caller's own effort even on another model, so under a
   // max-effort caller it counts as max.
-  if (target.effort === 'max' || (target.effort === 'default' && callerEffort === 'max')) return out('max');
+  if (target.effort === 'max' || (target.effort === 'default' && ceilingEffort === 'max')) return out('max');
   if (ranks.target < ranks.caller) return out('cheaper');
   if (ranks.target === ranks.caller && callerEffort && target.effort !== 'default' && EFFORT_RANK[target.effort] < EFFORT_RANK[callerEffort]) return out('cheaper');
   return out('not-cheaper');
