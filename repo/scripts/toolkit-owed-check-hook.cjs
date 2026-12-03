@@ -40,7 +40,11 @@
 // - ready work nobody is on (row 10), in a Claude desktop controller chat only: FIX_DUE, an open PR whose
 //   newest verdict at its head is a FAIL or a PASS listing Lows while its builder session sits idle with no
 //   message from this chat since the verdict; RESULT_UNREAD, a session this chat started that ended a turn
-//   with nothing done about it here since (no message to it, no archive, no programme.cjs record naming it).
+//   that did work with nothing done about it here since (no message to it, no archive, no programme.cjs
+//   record naming it). The turn is read from that session's own transcript: one with no tool call, or a
+//   background-task wake that wrote and sent nothing, is no result; one that cannot be read is listed,
+//   with a note. Also a message from such a session that reached this chat after its last tool call,
+//   once per message.
 // Apart from that one bounded gh read, made only for a controller's session, it reads only local files
 // (no git or other network call). It stops a turn when the list has an entry it has not shown this
 // session before, and again a day after its last stop while an entry not yet answered stays (anything
@@ -175,7 +179,7 @@ function messageTarget(name, input) {
 //   the old transcript is not beside it.
 // A resume after a restart, and a compaction, keep the session id, so those rows are the chat's own.
 function scanTranscript(file, sessionId, nowMs = Date.now()) {
-  const out = { controller: false, launches: [], archived: [], messages: [], records: [], refused: new Map(), starts: { calls: [], results: new Map(), errors: new Set() } };
+  const out = { file, controller: false, launches: [], archived: [], messages: [], records: [], peers: [], refused: new Map(), starts: { calls: [], results: new Map(), errors: new Set() } };
   const size = fs.statSync(file).size;
   if (size > TRANSCRIPT_MAX_BYTES) throw Object.assign(new Error('too large'), { note: 'this session\'s transcript is too large to scan' });
   const lines = fs.readFileSync(file, 'utf8').split('\n');
@@ -184,12 +188,20 @@ function scanTranscript(file, sessionId, nowMs = Date.now()) {
   const results = new Map();
   // When this chat itself began: its first assistant row that was not carried over.
   let beganMs = null;
-  for (const line of lines) {
+  // The line of this chat's last tool call, and the messages sessions sent here (peer rows), in order.
+  const ownRow = `"sessionId":"${sessionId}"`;
+  let lastTool = -1;
+  const peers = [];
+  for (const [index, line] of lines.entries()) {
+    if (line.includes('"type":"tool_use"') && line.includes(ownRow) && !line.includes('"isSidechain":true')) lastTool = index;
     const began = beganMs === null && line.includes('"type":"assistant"') && line.includes(sessionId) && !line.includes('"requestSessionId"');
-    if (!began && !/start_session|Started session|archive_session|SendMessage|send_message|--controller|"is_error":true|\\"success\\":\s*false/.test(line)) continue;
+    if (!began && !/start_session|Started session|archive_session|SendMessage|send_message|--controller|"is_error":true|\\"success\\":\s*false|"kind":"peer"/.test(line)) continue;
     let row;
     try { row = JSON.parse(line); } catch { continue; }
     if (!row || row.isSidechain || row.forkedFrom !== undefined || (typeof row.sessionId === 'string' && row.sessionId !== sessionId)) continue;
+    if (row.type === 'user' && row.isMeta === true && row.origin?.kind === 'peer' && CLAUDE_SESSION.test(String(row.origin.from))) {
+      peers.push({ index, from: row.origin.from, at: Date.parse(row.timestamp), id: typeof row.uuid === 'string' && row.uuid ? row.uuid : sha(line).slice(0, 32) });
+    }
     const from = typeof row.requestSessionId === 'string' && row.requestSessionId !== sessionId ? row.requestSessionId : null;
     if (began && row.type === 'assistant') beganMs = Date.parse(row.timestamp);
     const content = row.message?.content;
@@ -250,8 +262,85 @@ function scanTranscript(file, sessionId, nowMs = Date.now()) {
     }
   }
   out.launches = out.launches.filter(launch => launch.age <= LAUNCH_WINDOW_MS);
+  // A message that reached this chat after its last tool call is one nothing here has acted on yet.
+  out.peers = peers.filter(peer => peer.index > lastTool).map(({ index, ...peer }) => peer);
   return out;
 }
+
+// ---- side transcripts (what a side session's last turn did) ---------------------------------------
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Project folders searched for a side session's transcript, at most.
+const PROJECT_FOLDERS_MAX = 5000;
+// A turn's rows end by its turn edge; rows this long after it belong to a later turn.
+const EDGE_SLACK_MS = 60 * 1000;
+// A tool call that leaves something behind for others: a push, a store save, a pull request, issue or
+// programme write, or a file edit. A message sent is counted on its own.
+const WRITE_COMMAND = /git push|toolkit-store\.cjs save|gh (?:pr|issue) (?:create|comment|edit|merge|close|reopen)|gh api .*(?:-X (?:POST|PATCH|PUT)|--method (?:POST|PATCH|PUT)|-[fF] body)|programme\.cjs (?:checkpoint|handover|bind)/;
+
+// Finds a side session's own transcript by its CLI session ids: beside this chat's transcript first,
+// then in the other project folders under the same projects folder (a worktree has its own). Null when
+// none is found.
+class SideTranscripts {
+  #own;
+  #folders = null;
+  constructor(ownTranscript) { this.#own = ownTranscript; }
+  find(ids) {
+    for (const id of ids) {
+      const beside = path.join(path.dirname(this.#own), `${id}.jsonl`);
+      if (fs.existsSync(beside)) return { file: beside, id };
+    }
+    if (this.#folders === null) {
+      const root = path.dirname(path.dirname(this.#own));
+      try { this.#folders = fs.readdirSync(root, { withFileTypes: true }).filter(entry => entry.isDirectory()).slice(0, PROJECT_FOLDERS_MAX).map(entry => path.join(root, entry.name)); }
+      catch { this.#folders = []; }
+    }
+    for (const id of ids) {
+      for (const folder of this.#folders) {
+        const file = path.join(folder, `${id}.jsonl`);
+        if (fs.existsSync(file)) return { file, id };
+      }
+    }
+    return null;
+  }
+}
+
+// What the side session's turn that ended at `endedAt` did, read from the end of its own transcript:
+// what started it (a message, a background-task wake, its brief or another prompt), how many tool calls
+// it made, and how many of them wrote something or sent a message. Null when that turn is not there.
+function sideTurn(file, cliId, endedAt) {
+  const tail = require('./toolkit-transcript-tail.cjs').readTail(file, TAIL_BYTES);
+  if (!tail) return null;
+  const rows = tail.entries.filter(row => !row.isSidechain && (typeof row.sessionId !== 'string' || row.sessionId === cliId)
+    && Number.isFinite(Date.parse(row.timestamp)) && Date.parse(row.timestamp) <= endedAt + EDGE_SLACK_MS);
+  if (!rows.some(row => row.type === 'assistant')) return null;
+  let turn = { from: 'unknown', tools: 0, writes: 0, sends: 0 };
+  let starts = 0;
+  for (const row of rows) {
+    const content = row.message?.content;
+    const results = Array.isArray(content) && content.length > 0 && content.every(part => part?.type === 'tool_result');
+    if (row.type === 'user' && !results && (row.isMeta !== true || row.origin?.kind === 'peer')) {
+      const kind = row.origin?.kind;
+      turn = { from: kind === 'peer' ? 'message' : kind === 'task-notification' ? 'task' : starts === 0 && tail.complete ? 'brief' : 'other', tools: 0, writes: 0, sends: 0 };
+      starts += 1;
+      continue;
+    }
+    if (row.type !== 'assistant' || !Array.isArray(content)) continue;
+    for (const part of content) {
+      if (part?.type !== 'tool_use') continue;
+      turn.tools += 1;
+      const name = String(part.name || '');
+      if (/(?:^|__)(?:SendMessage|send_message)$/.test(name)) turn.sends += 1;
+      else if (/^(?:Edit|Write|NotebookEdit)$/.test(name) || WRITE_COMMAND.test(String(part.input?.command || ''))) turn.writes += 1;
+    }
+  }
+  return turn;
+}
+
+// A turn that did no work is no result to act on (INT-TK421-1525, S1): one with no tool call (an
+// acknowledgement, "Parked", "Holding", a held session's READY), or a background-task wake that wrote
+// nothing and sent nothing. On 2-3 Dec 2026, 36 of 116 stops listed such a turn.
+const noWork = turn => turn.tools === 0 || (turn.from === 'task' && turn.writes === 0 && turn.sends === 0);
 
 // ---- desktop session files ---------------------------------------------------------------------
 
@@ -308,7 +397,9 @@ function finishedSideSessions(self, env, deps) {
     if (typeof doc.isArchived !== 'boolean' || (doc.prs !== undefined && !Array.isArray(doc.prs)) || !CLAUDE_SESSION.test(String(doc.sessionId))) return none(FORMAT_NOTE);
     if (doc.isArchived) archived.add(doc.sessionId);
     started.push({ session: doc.sessionId, names: [doc.sessionId, doc.title, doc.spawnedFrom.title].filter(Boolean).map(String), title: oneLine(doc.spawnedFrom.title || doc.title), at: Number(doc.createdAt),
-      archived: doc.isArchived, turns: Number(doc.completedTurns) || 0, endedAt: Number(doc.lastTurnEdgeAt), running: !(Number(doc.lastTurnEdgeAt) >= Number(doc.latestUserFrameAt || 0)) });
+      archived: doc.isArchived, turns: Number(doc.completedTurns) || 0, endedAt: Number(doc.lastTurnEdgeAt), running: !(Number(doc.lastTurnEdgeAt) >= Number(doc.latestUserFrameAt || 0)),
+      // Its own transcript's ids: the one its last reply went to first.
+      cli: [...new Set([doc.lastAssistantCliSessionId, doc.cliSessionId].map(String).filter(id => UUID.test(id)))] });
     // Past its first turn: a second turn ended, or a message came after the first one did.
     if (doc.completedTurns >= 2 || (doc.completedTurns >= 1 && doc.latestUserFrameAt > doc.lastTurnEdgeAt)) movedOn.add(doc.sessionId);
     // autoArchiveExempt: the owner asked the app to keep this session.
@@ -422,8 +513,11 @@ function readyWork({ transcript, side, cache, cacheModule, landing, env, deps, n
         text: `PR #${verdict.number} at ${verdict.head.slice(0, 7)}: ${what}, and its builder ${oneLine(doc.spawnedFrom?.title || doc.title || doc.sessionId)} (session_id ${doc.sessionId}) is idle with no message from here since the verdict` });
     }
   }
-  // RESULT_UNREAD: a session this chat started ended a turn, and nothing here since names it.
+  // RESULT_UNREAD: a session this chat started ended a turn that did work, and nothing here since names
+  // it. The turn is read from the session's own transcript; one that cannot be read is listed (S1).
   const finished = new Set(side.due.map(entry => entry.session));
+  const transcripts = new SideTranscripts(transcript.file);
+  let unread = 0;
   for (const entry of side.started) {
     if (entry.archived || entry.running || entry.turns < 1 || !Number.isFinite(entry.endedAt) || nowMs - entry.endedAt > RESULT_WINDOW_MS || finished.has(entry.session)) continue;
     const launch = transcript.launches.find(item => item.session === entry.session);
@@ -434,7 +528,20 @@ function readyWork({ transcript, side, cache, cacheModule, landing, env, deps, n
     const acted = sentTo(names, entry.endedAt) || transcript.archived.includes(entry.session)
       || transcript.records.some(record => record.at > entry.endedAt && (record.command.includes(entry.session) || (launch?.assignment && record.command.includes(launch.assignment))));
     if (acted) continue;
+    const found = transcripts.find(entry.cli);
+    const turn = found ? sideTurn(found.file, found.id, entry.endedAt) : null;
+    if (turn && noWork(turn)) continue;
+    if (!turn) unread += 1;
     items.push({ key: `result:${entry.session}:${entry.endedAt}`, section: 'result', text: `${entry.title || '(no title)'}: session_id ${entry.session}, its turn ended at ${new Date(entry.endedAt).toISOString().slice(0, 16)}Z` });
+  }
+  if (unread) notes.push(`${unread} session turn${unread === 1 ? '' : 's'} listed under "Session results not acted on" could not be read from ${unread === 1 ? 'its' : 'their'} own transcript, so whether ${unread === 1 ? 'it' : 'each'} did any work was not checked`);
+  // A message a session this chat started sent here after this chat's last tool call: nothing here has
+  // acted on it yet. Listed once per message.
+  const started = new Map(side.started.map(entry => [entry.session, entry]));
+  for (const peer of transcript.peers) {
+    const entry = started.get(peer.from);
+    if (!entry) continue;
+    items.push({ key: `peer:${peer.id}`, section: 'message', text: `${entry.title || '(no title)'}: session_id ${peer.from}, its message at ${Number.isFinite(peer.at) ? `${new Date(peer.at).toISOString().slice(0, 16)}Z` : 'an unknown time'}` });
   }
   return { items, notes };
 }
@@ -593,6 +700,7 @@ const SECTIONS = Object.freeze({
   agentuat: { title: 'Landed tasks whose agent UAT has not started', step: command => `Start each now in its own lane, in parallel with the gate lane, with the line Agent UAT: #<n> at <its head> in its brief, then record its start: ${command('update --issue <n> --patch <file>')} with private.agent_uat { "state": "STARTED", "at_head": "<its head>", "evidence": "<where it runs>" }. A landing is not done until each start is recorded.` },
   fixdue: { title: 'Fixes owed, with the builder idle', step: () => 'Send each builder its findings this turn (the verdict comment and its report), so it fixes them at its next turn; or say in the PR why the fix waits.' },
   result: { title: 'Session results not acted on', step: () => 'Read each session\'s final report now and act on it this turn: record it (gate-session, return, update), send the next step, or archive the session once its work is stored.' },
+  message: { title: 'Session messages that came after your last step', step: () => 'Read each message now and act on it this turn: answer it, record what it reports, or send the next step. One that only acknowledges needs nothing.' },
   owner: { title: 'Steps waiting on the owner that can run now', step: command => `Name each one to the owner in your closing message, in one plain line in your own words with what it needs. From then on this check shows its own line to the owner at every turn end until the step is recorded; in a chat the owner did not start it cannot, so name each in every message to the owner. When the owner decides, record it on the task (${command('update --issue <n> --patch <file>')}, or ${command('return')} for a gate's return), file any follow-up and act on it.` },
   findings: { title: 'Findings due', step: command => `Answer each as the parent's holder: fix it, or run ${command('ack --finding <id> --next "<step>"')} or ${command('dispose --finding <id> --reason "<why>"')} (${command('attention')} lists them).` },
   close: { title: 'Gate sessions due to close', step: command => `Run ${command('attention')} for each session, archive it with the app's archive_session tool (never this session), then run ${command(`gate-session ${CLOSED}`)}. ${RETRY} give the owner that chat's name and its link (the app's get_session tool gives its \`link\`) with a plain ask to archive it themselves, run ${command('ack --finding <id> --next "owner archives it by hand: the app refused archive_session"')}, and once it is archived run the gate-session line above.` },
