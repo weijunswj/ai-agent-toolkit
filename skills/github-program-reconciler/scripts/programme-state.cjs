@@ -8213,8 +8213,9 @@ class Reconciler {
       const reasons = f.freezeReasons({ readersReady, closed: true, completed: String(issue.state_reason || '').toLowerCase() === 'completed', closedAt: issue.closed_at, now: this.now(),
         lifecycle: doc.lifecycle, openPrsRead: observed.prGraph?.openComplete !== false, openPrs: [...new Set([...(observed.references.get(outcome.issue) || []), ...tracked])],
         liveGate: LIVE_GATE_STATES.includes(doc.gate?.state), closeDue: findings.some(entry => entry.code === 'CLOSE_DUE' && entry.issue === outcome.issue),
-        // A detach changes the parent's native list, never this page, so it holds no freeze.
-        owedUat: OWED_UAT_STATES.includes(doc.uat?.state), pending: effects.some(effect => effect.target?.issue === outcome.issue && effect.kind !== 'detach') || (doc.pending_effects || []).some(effect => effect.state !== 'DONE'),
+        // A planned unlink, or one this pass held back, holds the freeze too: a frozen task is never
+        // planned again, so one frozen before its unlink lands would stay under the parent for good.
+        owedUat: OWED_UAT_STATES.includes(doc.uat?.state), pending: effects.some(effect => effect.target?.issue === outcome.issue) || this.heldDetaches?.has(outcome.issue) || (doc.pending_effects || []).some(effect => effect.state !== 'DONE'),
         story, rowsLeft: doc.private?.rows ? rowsReader().rowsLeft(doc.private.rows).map(item => item.id) : [] });
       const held = reasons.filter(reason => !f.OWN_FINDING.includes(reason.kind));
       const day = Number.isFinite(closedAt) && Date.parse(this.now()) - closedAt >= f.FREEZE_AFTER_HOURS * 3600000;
@@ -9580,6 +9581,8 @@ class Reconciler {
     const desiredDocs = new Map();
     // Pages frozen before and open again: laid out from their hand-written text (projectTrace).
     this.thawPages = new Set();
+    // Tasks whose unlink this pass held back (below); none of them freezes this pass.
+    this.heldDetaches = new Set();
     for (const outcome of parent.outcomes) {
       const existing = children.get(outcome.issue)?.doc || null;
       if ((only && outcome.issue !== only) || (this.scope && !this.scope.has(outcome.issue))) { if (existing) desiredDocs.set(outcome.issue, existing); continue; }
@@ -9601,11 +9604,12 @@ class Reconciler {
       this.diffChild(outcome, existing, desired, checks, observed, findings, effects, journals);
       desiredDocs.set(outcome.issue, desired);
     }
-    // A pass that reopens or completes the parent detaches nothing: a detach moves the native tree the
-    // lifecycle write was planned against, so the write refused as moved and stayed UNKNOWN, and once
-    // every task was detached an empty tree never completed. The next pass detaches.
-    if (effects.some(effect => effect.kind === 'set_parent_state')) {
-      for (let index = effects.length - 1; index >= 0; index -= 1) if (effects[index].kind === 'detach') effects.splice(index, 1);
+    // A pass that reopens or completes the parent, or could not read its native tree, detaches nothing:
+    // a detach moves the native tree the lifecycle write was planned against, so the write refused as
+    // moved and stayed UNKNOWN, and once every task was detached an empty tree never completed. The next
+    // pass detaches.
+    if (effects.some(effect => effect.kind === 'set_parent_state') || holds.some(hold => hold.code === 'PARENT_LIFECYCLE_UNKNOWN')) {
+      for (let index = effects.length - 1; index >= 0; index -= 1) if (effects[index].kind === 'detach') { this.heldDetaches.add(effects[index].target.issue); effects.splice(index, 1); }
       for (let index = findings.length - 1; index >= 0; index -= 1) if (findings[index].code === 'NATIVE_DETACH_FINISHED') findings.splice(index, 1);
     }
     const plannedParents = new Map(effects.filter(effect => ['attach', 'reparent', 'detach'].includes(effect.kind)).map(effect => [effect.target.issue, effect.kind === 'detach' ? null : effect.target.parent]));
