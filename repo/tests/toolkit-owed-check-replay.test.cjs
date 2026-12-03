@@ -6,6 +6,10 @@
 // one desktop session file and one side transcript per listed turn, in the turn's recorded shape (what
 // started it, its tool calls, writes and messages sent; no text). The table is
 // fixtures/owed-check-stops-2026-12.json; its labels are the G0 plan's hand labels.
+// What it proves is the latest-turn filter on those shapes only: each listed session has just the listed
+// turn, with no earlier turn and no message from it. A reviewer's replay of the real chat, with each
+// session's whole transcript, found the shipped rules remove no stops there and add about one in five,
+// all of them sessions acted on before a later working turn (G2 M3 on PR 1726 round 2; #1467 row 8).
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -91,7 +95,7 @@ function replay(fx, stop) {
   return hook.check({ hook_event_name: 'Stop', session_id: SESSION, transcript_path: fx.transcript, cwd: fx.work, stop_hook_active: false }, fx.deps);
 }
 
-test('R-1 the 2-3 Dec stops that listed only side results: the 20 whose every turn did no work no longer stop; the rest still do', t => {
+test('R-1 the latest-turn filter on the 2-3 Dec shapes (one listed turn, no earlier turn or message): the 20 whose every turn did no work no longer stop; the rest still do', t => {
   assert.equal(TABLE.stops.length, 116);
   const fx = setup(t);
   const only = TABLE.stops.filter(stop => stop.entries.length && stop.entries.every(kind => kind === 'result'));
@@ -111,8 +115,8 @@ test('R-1 the 2-3 Dec stops that listed only side results: the 20 whose every tu
       removed.push(stop);
     }
   }
-  // The G0 plan's replay: 20 stops removed by S1 (at least 20 of the 31 removable ones), 10 of them
-  // hand-labelled false (A and P); the other 10 caught real work by luck, which S1's message entry keeps.
+  // On these shapes the filter drops 20 (at least 20 of the G0 plan's 31 removable ones): 10 hand-labelled
+  // false (A and P) and 10 that caught real work by luck. It says nothing about the real chat (above).
   assert.ok(removed.length >= 20, `${removed.length} removed`);
   const byLabel = removed.reduce((tally, stop) => ({ ...tally, [stop.label]: (tally[stop.label] || 0) + 1 }), {});
   assert.deepEqual(byLabel, { A: 4, P: 6, needed: 10 });

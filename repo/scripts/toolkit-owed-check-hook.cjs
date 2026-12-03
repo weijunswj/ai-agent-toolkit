@@ -45,18 +45,19 @@
 //   (the cache's record, else a session this chat started that the app shows with that PR) sits idle with
 //   no message from this chat since the verdict; RESULT_UNREAD, a session this chat started that ended a turn
 //   that did work with nothing done about it here since (no message to it, no archive, no programme.cjs
-//   record naming it). The turn is read from that session's own transcript: one with no tool call, or a
-//   background-task wake that wrote and sent nothing, is no result; one that cannot be read is listed,
-//   with a note. Also a message from such a session that reached this chat after its last tool call,
-//   once per message.
+//   record naming it). Its turns since this chat last acted on it are read from its own transcript: it
+//   is listed when any of them did work (a turn with no tool call, or a background-task wake that wrote
+//   and sent nothing, is no result), naming the end of the newest working turn; a transcript that cannot
+//   be read is listed, with a note. Also a message from such a session with nothing sent to it, archived
+//   or recorded for it here since, once per message.
 // - a stop that would show cached findings or closes reads the parent document once first, live and
 //   read-only (parentRecheck, within 8 seconds): what the parent shows answered drops, the rest stays.
 // Apart from those bounded gh reads, made only for a controller's session, it reads only local files
 // (no git or other network call), and it never writes to GitHub. It stops a turn when the list has an
 // entry it has not shown this session before, and again a day after its last stop while an entry not
 // yet answered stays (anything but a finding acknowledged past its due time, which stops once, and a
-// refused archive, which is listed in one stop only). The failure it prevents: a finding never answered stays silent for the
-// rest of a long chat after its one stop.
+// refused archive, which is listed in one stop only). The failure it prevents: a finding never answered
+// stays silent for the rest of a long chat after its one stop.
 //
 // Who counts as the controller is decided the same in every Claude Code entry point (desktop app, CLI in
 // a terminal, IDE extensions, headless): no variable the host sets decides it, only this session's
@@ -572,7 +573,13 @@ function readyWork({ repository, transcript, side, cache, cacheModule, landing, 
     const turns = found ? sideTurns(found.file, found.id, since, entry.endedAt) : null;
     if (turns && turns.every(noWork)) continue;
     if (!turns) unread += 1;
-    items.push({ key: `result:${entry.session}:${entry.endedAt}`, section: 'result', text: `${entry.title || '(no title)'}: session_id ${entry.session}, its turn ended at ${new Date(entry.endedAt).toISOString().slice(0, 16)}Z` });
+    // The newest turn that did work, when a quiet turn came after it: the item names that turn's end, so
+    // the controller reads it and not only the quiet last reply (G2 L3 on PR 1726 round 2).
+    const worked = turns ? turns.filter(turn => !noWork(turn)).at(-1) : null;
+    const when = worked && worked !== turns.at(-1)
+      ? `its turn that did work ended at ${new Date(worked.lastAt).toISOString().slice(0, 16)}Z (later turns did none)`
+      : `its turn ended at ${new Date(entry.endedAt).toISOString().slice(0, 16)}Z`;
+    items.push({ key: `result:${entry.session}:${entry.endedAt}`, section: 'result', text: `${entry.title || '(no title)'}: session_id ${entry.session}, ${when}` });
   }
   if (unread) notes.push(`${unread} session turn${unread === 1 ? '' : 's'} listed under "Session results not acted on" could not be read from ${unread === 1 ? 'its' : 'their'} own transcript, so whether ${unread === 1 ? 'it' : 'each'} did any work was not checked`);
   // A message a session this chat started sent here, with nothing sent to it, archived or recorded for it

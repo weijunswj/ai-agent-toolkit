@@ -1881,9 +1881,16 @@ test('S1-6 a quiet turn never hides an earlier working turn the controller has n
     ['a message sent to it before the working turn ended only', after('wake'), fx => fx.send({ to: CHILD(100) }, { hoursAgo: 2.6 }), true],
     ['two quiet turns after one already acted on', [...turnRows({ ...WORKED, endedAt: SIDE_ENDED - 60 * 60 * 1000 }), ...turnRows({ from: 'wake', endedAt: SIDE_ENDED - 20 * 60 * 1000, tag: 'q1' }), ...turnRows({ from: 'task', calls: [READ_CI], tag: 'q2' })], fx => fx.send({ to: CHILD(100) }, { hoursAgo: 2.9 }), false],
   ];
+  // G2 L3 on PR 1726 round 2: the item names the working turn's end, not the quiet last turn's, so the
+  // controller reads that turn and not only the last reply.
+  const named = `its turn that did work ended at ${iso(WORKED.endedAt - 1000).slice(0, 16)}Z (later turns did none)`;
   for (const [why, rows, then, listed] of CASES) {
     const result = sideResult(t, { rows, then, covered: false });
     assert.equal(listsResult(result), listed, `${why}: ${JSON.stringify(result)}`);
     assert.doesNotMatch(JSON.stringify(result.output || {}), /could not be read from/, why);
+    if (listed) assert.ok(result.output.reason.includes(named), `${why}: names the working turn's end`);
   }
+  // A last turn that did the work keeps the plain line.
+  const plain = sideResult(t, { rows: turnRows({ from: 'message', calls: [PUSH] }), covered: false });
+  assert.match(plain.output.reason, /: session_id local_00000000-0000-4000-9000-000000000100, its turn ended at \d{4}-\d\d-\d\dT\d\d:\d\dZ\n/);
 });
