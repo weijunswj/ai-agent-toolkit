@@ -543,15 +543,8 @@ function findingCodeProblems(codes) {
 // parent's next write drops it (dropRetiredFindings). Remove a code here once no governed store holds it.
 const RETIRED_FINDING_CODES = Object.freeze({ BATCH_NEXT: 'reconcile', QUEUED_BUT_MOVING: 'reconcile', CHILD_NO_NEAREST: 'reconcile' });
 function dropRetiredFindings(doc) {
-  const retired = item => Object.hasOwn(RETIRED_FINDING_CODES, item?.code);
-  if (Array.isArray(doc?.attention) && doc.attention.some(retired)) {
-    doc.attention = doc.attention.filter(entry => !retired(entry));
-  }
-  const kept = doc?.private?.attention_kept;
-  if (isObject(kept) && Object.values(kept).some(retired)) {
-    const left = Object.entries(kept).filter(([, record]) => !retired(record));
-    doc.private = { ...doc.private };
-    if (left.length) doc.private.attention_kept = Object.fromEntries(left); else delete doc.private.attention_kept;
+  if (Array.isArray(doc?.attention) && doc.attention.some(entry => Object.hasOwn(RETIRED_FINDING_CODES, entry?.code))) {
+    doc.attention = doc.attention.filter(entry => !Object.hasOwn(RETIRED_FINDING_CODES, entry?.code));
   }
   return doc;
 }

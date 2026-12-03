@@ -1,0 +1,3 @@
+### Fixed
+
+- Programme attention: a disposal or acknowledgement no longer disappears when the 200-entry attention list trims it. The answer is kept on the parent document (`private.attention_kept`, at most 400, with its reason or next step), and a finding raised again under the same id takes it back instead of reading new, so refresh passes stop re-raising findings the controller already answered. A fact that really changed (a new head) still raises a new finding. Every attention write goes through one writer, which also heals an entry an older Toolkit copy raised again. `programme.cjs attention` prints the kept count, and a pass report names any kept answers dropped at the 400 bound.
