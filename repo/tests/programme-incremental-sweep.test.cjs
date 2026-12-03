@@ -20,10 +20,12 @@ const controller = { session: 'fixture-controller', prefix: 'TEST-' };
 // `count` tasks natively under #421, their pages drawn once by a full pass, `prs` merged PRs
 // linked from the tasks' timelines and a parent discussion of `discussion` comments. `body` is every
 // task page's text; `named` gives each task a catalogue name, so its title needs no page read.
-function fixture(t, { count = 6, prs = 0, discussion = 0, cached = true, closed = 0, body = '', named = false } = {}) {
+// `readers`: the binding's min_toolkit reads the codes added after the readers-first release.
+function fixture(t, { count = 6, prs = 0, discussion = 0, cached = true, closed = 0, body = '', named = false, readers = false } = {}) {
   const github = new FakeGitHub({ repository: 'example.test/app', store: 'example.test/store' });
   const binding = { schema: state.SCHEMA.binding, repository: github.repository, parent_issue: 421, record_prefix: 'TEST-', writer_prefix: 'TEST-',
-    store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, required_checks: [] };
+    store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, required_checks: [],
+    ...(readers ? { min_toolkit: require('../../skills/github-program-reconciler/scripts/programme-readers.cjs').NEW_READERS_SINCE } : {}) };
   github.addIssue(421, { body: '# Programme\n' });
   const name = (label, i) => (named ? { name: `${label} ${i}` } : {});
   const outcomes = Array.from({ length: count }, (_, i) => ({ issue: 500 + i, ...name('Open task', i), class: 'COMMITTED', parent: 421, order: i + 1 }));
@@ -576,8 +578,20 @@ test('T9 handover: after a takeover the next refresh pass rewrites the parent fi
   assert.equal(handoverModule().fileDigest(parentFile()), handoverModule().parentDigest(f.parent()));
 });
 
-test('T11 handover: a rewrite that keeps failing is HANDOVER_STALE once the file is two hours old; a landed rewrite resolves it', t => {
+// S4 review: HANDOVER_STALE is a code older Toolkit copies refuse, so it waits for the readers; the
+// rewrites run either way.
+test('red-first: a failing handover rewrite raises no HANDOVER_STALE until the binding\'s min_toolkit reads it', t => {
   const f = fixture(t, { count: 4 });
+  f.github.intercept(call => (call.method === 'PUT' && call.path.includes('/handover/issue-501.md') ? { status: 409, json: { message: 'conflict' } } : undefined));
+  moveState(f, 501, doc => ({ ...doc, lifecycle: 'ACTIVE', next_action: 'Executor: finish the merged slice' }));
+  assert.deepEqual(f.run().report.handover_tasks.map(entry => [entry.issue, entry.outcome]), [[501, 'FAILED']]);
+  f.run();
+  f.run();
+  assert.deepEqual(f.parent().attention.filter(entry => entry.code === 'HANDOVER_STALE'), []);
+});
+
+test('T11 handover: a rewrite that keeps failing is HANDOVER_STALE once the file is two hours old; a landed rewrite resolves it', t => {
+  const f = fixture(t, { count: 4, readers: true });
   const refuse = { on: true };
   f.github.intercept(call => (refuse.on && call.method === 'PUT' && call.path.includes('/handover/issue-501.md') ? { status: 409, json: { message: 'conflict' } } : undefined));
   moveState(f, 501, doc => ({ ...doc, lifecycle: 'ACTIVE', next_action: 'Executor: finish the merged slice' }));
