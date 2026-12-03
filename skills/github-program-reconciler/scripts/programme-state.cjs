@@ -3036,12 +3036,16 @@ function ownerDecision(child) {
 
 // What a started task's live gate does next, after its own work: the owner's step, the agent's UAT
 // step or the blockers, or null.
-function afterLiveGate(outcome, child) {
+function afterLiveGate(outcome, child, facts) {
   const owner = ownerStep(outcome, child);
   if (owner) return `Owner: ${owner.ask}`;
   const agent = agentStep(outcome, child);
   if (agent) return `Agent: ${agent.ask}`;
-  return child.blockers?.length ? `Blocked: ${child.blockers.map(publicText).join('; ')}` : null;
+  if (!child.blockers?.length) return null;
+  // Blockers an open or disposed UNBLOCKED says are met read as met, as the paused cell reads them.
+  const readable = blockerWaits(child).filter(entry => entry.wait);
+  if (facts.unblocked.has(outcome.issue) && readable.length) return `Ready: ${readable.map(entry => waitPhrase(entry.wait)).join(', ')} met`;
+  return `Blocked: ${child.blockers.map(publicText).join('; ')}`;
 }
 
 // The status rule (INT-TK421-1507, -1516), in precedence order, as { status, reason }; the Status and
@@ -3066,7 +3070,7 @@ function taskBand(outcome, child, facts) {
   }
   const live = liveWork(outcome, child, facts);
   if (live && live.kind !== 'quiet') {
-    const then = live.kind === 'gate' ? afterLiveGate(outcome, child) : null;
+    const then = live.kind === 'gate' ? afterLiveGate(outcome, child, facts) : null;
     return { status: NOW_IN_PROGRESS, reason: then ? `${live.reason}, then ${then}` : live.reason };
   }
   if (ownerAsk(child) === 'decision') return { status: NOW_BLOCKED, reason: `Owner: ${ownerDecision(child)}` };
@@ -3188,7 +3192,8 @@ function workLive(outcome, child, facts) {
 
 // True when a started, unfinished task lists blockers, so they are checked again on every pass (the
 // sweep's UNBLOCKED, BLOCKER_DEAD and BLOCKED_RECHECK, and the controller's turn-end read), whether or
-// not a session is at work on it.
+// not a session is at work on it: a pass that skipped them would resolve an UNBLOCKED it never judged, and
+// a working gate's cell names a met blocker as met (afterLiveGate).
 function blockerRecheckDue(outcome, child) {
   return Boolean(child?.blockers?.length && graphClass(outcome, child) === 'NOW');
 }
@@ -7782,7 +7787,7 @@ class Reconciler {
   }
 
   // Blocked tasks are rechecked on every pass (INT-TK421-1425). For each started task that lists blockers
-  // (programme-blockers.cjs clauses) with no session at work on it (blockerRecheckDue): UNBLOCKED (work queue) when every entry is readable and
+  // (programme-blockers.cjs clauses), a session at work on it or not (blockerRecheckDue): UNBLOCKED (work queue) when every entry is readable and
   // met, so the controller resumes it in the next free lane; BLOCKED_RECHECK (net, acked for at most a
   // day) when an entry no check can read is listed, for a hand recheck each day. A fact this pass could
   // not read decides nothing: the task's open finding is carried as it stands. A task never started
