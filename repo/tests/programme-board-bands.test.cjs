@@ -23,8 +23,9 @@ const T0 = Date.parse('2026-12-02T17:00:00Z');
 const SHA = 'a'.repeat(40);
 const REPO = 'example.test/app';
 const iso = ms => new Date(ms).toISOString();
-const NOTE_334 = 'Automatic area pricing remains held after 24 of 96 independent test exports charged for unverified areas.';
-const NEXT_306 = 'Lane 2 paused by the owner (INT-SQAG-202612020011): resume slice D from checkpoint 544183d (store evidence/306/checkpoint-g1-306-d-544183d-20261202.md) when the owner reopens lane 2';
+// Synthetic stand-ins for the 2 Dec documents' free text (names and text replaced).
+const NOTE_334 = 'The automatic step stays held until the independent test exports all pass.';
+const NEXT_306 = 'Lane 2 paused by the owner: resume slice D from its saved checkpoint (store evidence/306/checkpoint-slice-d.md) once the owner reopens lane 2 and its test copy is ready';
 
 // A task's document in one shape. `gate`: { role, id, state, at (assigned), session: 'open' | 'closed' |
 // 'unlaunched' | 'none', closedAt }. Every shape is a document the validator accepts.
@@ -67,7 +68,7 @@ const MATRIX = [
   { name: 'G2 active, last checkpoint 49 h ago (#1599)', task: () => shape(1599, { gate: { role: 'G2', id: 'g2-1599-bind', state: 'ACTIVE', at: T0 - 60 * HOUR, session: 'open' } }), journal: T0 - 49 * HOUR,
     status: 'NOW · PAUSED', waiting: 'G2 quiet since 2026-12-01 00:00 SGT' },
   { name: 'red-first (revision 2): G1 just returned, session open, checkpoint 38 min ago, a note listed (SQAG #334 at 17:00Z)',
-    task: () => shape(334, { gate: { role: 'G1', id: 'sqag-334-g1-s5-20261202', state: 'SUBMITTED', at: T0 - 92 * MIN, session: 'open' }, pr: { number: 471, state: 'OPEN', head: SHA },
+    task: () => shape(334, { gate: { role: 'G1', id: 'g1-334-s5', state: 'SUBMITTED', at: T0 - 92 * MIN, session: 'open' }, pr: { number: 471, state: 'OPEN', head: SHA },
       uat: { state: 'PENDING', at_head: SHA }, agent: { state: 'STARTED', at_head: SHA, evidence: 'Local parts passed; the installed part runs on the next release copy.' }, blockers: [NOTE_334], rows: { ticked: 2, total: 7 } }),
     journal: T0 - 38 * MIN, status: 'NOW · IN PROGRESS', waiting: 'G1 returned, controller\'s step' },
   { name: 'G2 returned 3 h ago, session open (#1466 at 17:00Z)', task: () => shape(1466, { gate: { role: 'G2', id: 'g2-1466-r4', state: 'SUBMITTED', session: 'open' } }), journal: T0 - 3 * HOUR,
@@ -84,7 +85,7 @@ const MATRIX = [
     status: 'NOW · PAUSED', waiting: 'Merged; 5 of 7 rows not ticked' },
   { name: 'leftover live gate on a finished task (#1424)', task: () => shape(1424, { lifecycle: 'DONE', gate: { role: 'G1', id: 'g1-1424-build', session: 'open' } }),
     status: 'COMPLETED', waiting: '-' },
-  { name: 'rows 3 of 3, task PR merged, nothing owed (#1390, SQAG #442)', task: () => shape(442, { gate: { role: 'G2', id: 'sqag-442-g2-450-20261127', state: 'RETIRED', session: 'closed' }, pr: { number: 450, state: 'MERGED', head: SHA }, rows: { ticked: 3, total: 3 } }),
+  { name: 'rows 3 of 3, task PR merged, nothing owed (#1390, SQAG #442)', task: () => shape(442, { gate: { role: 'G2', id: 'g2-442-450', state: 'RETIRED', session: 'closed' }, pr: { number: 450, state: 'MERGED', head: SHA }, rows: { ticked: 3, total: 3 } }),
     status: 'NOW · AWAITING SIGN-OFF', waiting: 'Close: every row done' },
   { name: 'rows 3 of 3, task PR merged, a leftover G1 whose session closed (#1390 on 3 Dec)', task: () => shape(1390, { gate: { role: 'G1', id: 'g1-1390-build', state: 'ACTIVE', session: 'closed' },
     pr: { number: 1400, state: 'MERGED', head: SHA }, rows: { ticked: 3, total: 3 } }), journal: T0 - 30 * HOUR,
@@ -96,7 +97,7 @@ const MATRIX = [
     status: 'NOW · AWAITING SIGN-OFF', waiting: 'Owner: UAT on PR #100' },
   { name: 'every row ticked, waiting for a release', task: () => shape(11, { pr: { number: 110, state: 'MERGED', head: SHA }, rows: { ticked: 2, total: 2 }, blockers: ['toolkit 3.227.0: the fix ships in the next release'] }),
     status: 'NOW · AWAITING SIGN-OFF', waiting: 'Release 3.227.0' },
-  { name: 'rows left, the agent owes the UAT (SQAG #167)', task: () => shape(167, { gate: { role: 'G2', id: 'sqag-167-g2-s6-followups-20261125', state: 'RETIRED', session: 'closed' }, pr: { number: 428, state: 'MERGED', head: SHA },
+  { name: 'rows left, the agent owes the UAT (SQAG #167)', task: () => shape(167, { gate: { role: 'G2', id: 'g2-167-s6', state: 'RETIRED', session: 'closed' }, pr: { number: 428, state: 'MERGED', head: SHA },
     rows: { ticked: 0, total: 4 }, uat: { state: 'PENDING', at_head: SHA }, agent: { state: 'STARTED', at_head: SHA, evidence: 'Local part passed at this head.' } }),
     status: 'NOW · PAUSED', waiting: 'Agent: UAT on PR #428 owed, started' },
   { name: 'agent UAT started 2 h ago', task: () => shape(12, { pr: { number: 120, state: 'MERGED', head: SHA }, rows: { ticked: 1, total: 2 }, uat: { state: 'PENDING', at_head: SHA },
@@ -109,7 +110,7 @@ const MATRIX = [
   { name: 'free-text blocker only (SQAG #390)', task: () => shape(390, { blockers: ['after Alpha2'] }),
     status: 'NOW · PAUSED', waiting: 'Note: after Alpha2 (replace with a readable blocker)' },
   { name: 'G1 waiting on the owner, session closed, the owner paused the lane (SQAG #306 at 17:00Z)',
-    task: () => shape(306, { gate: { role: 'G1', id: 'sqag-306-g1-d-20261202', state: 'WAITING_OWNER', session: 'closed', closedAt: T0 - 37 * MIN }, pr: { number: 469, state: 'MERGED', head: SHA }, rows: { ticked: 0, total: 8 }, next: NEXT_306 }),
+    task: () => shape(306, { gate: { role: 'G1', id: 'g1-306-d', state: 'WAITING_OWNER', session: 'closed', closedAt: T0 - 37 * MIN }, pr: { number: 469, state: 'MERGED', head: SHA }, rows: { ticked: 0, total: 8 }, next: NEXT_306 }),
     journal: T0 - 56 * MIN, status: 'NOW · BLOCKED', waiting: `Owner: ${NEXT_306.slice(0, 117)}...` },
   { name: 'G0 waiting on the owner for scope, session open, checkpoint 1 h ago', task: () => shape(13, { gate: { role: 'G0', id: 'g0-13-plan', state: 'WAITING_OWNER', session: 'open' } }), journal: T0 - HOUR,
     status: 'NOW · IN PROGRESS', waiting: 'G0, then Owner: decision' },
@@ -209,9 +210,9 @@ function fixture(tasks) {
 
 test('red-first (SQAG #334 on 2 Dec): a G1 that returned 38 min ago with its session open reads NOW · IN PROGRESS through the sweep; 7 hours on it reads NOW · PAUSED', () => {
   const f = fixture([{ issue: 334, lifecycle: 'ACTIVE' }]);
-  f.launch(334, { assignment: 'sqag-334-g1-s5-20261202', role: 'G1', when: T0 - 92 * MIN });
-  f.journal(334, { assignment: 'sqag-334-g1-s5-20261202', when: T0 - 80 * MIN });
-  f.journal(334, { assignment: 'sqag-334-g1-s5-20261202', when: T0 - 38 * MIN, returned: true, seq: 2 });
+  f.launch(334, { assignment: 'g1-334-s5', role: 'G1', when: T0 - 92 * MIN });
+  f.journal(334, { assignment: 'g1-334-s5', when: T0 - 80 * MIN });
+  f.journal(334, { assignment: 'g1-334-s5', when: T0 - 38 * MIN, returned: true, seq: 2 });
   f.mutate(334, () => ({ blockers: [NOTE_334] }));
   f.at(T0);
   f.run();
