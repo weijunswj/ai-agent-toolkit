@@ -9,7 +9,7 @@
 //   show [--parent | --issue <n>] [--include-private]; show --session <id> alone shows that session's local binding
 //   status --issue <n>[,<n>...] | --open | --turn-end read-only: each task's status, rows, next step, latest owner
 //                                                      record and newest comment, for any status answer to the owner;
-//                                                      --turn-end rechecks the blockers of started tasks nobody is on
+//                                                      --turn-end rechecks the blockers of every started task
 //   init-parent --catalogue <file>                     validate a catalogue
 //   inventory [--deadline-ms <n>]                      classify every open issue (read-only)
 //   attention [--refresh] [--deadline-ms <n>]          the parent's attention findings; --refresh first runs
@@ -574,17 +574,18 @@ function parentOf(issue) {
 
 // Why each queued task sits where it does (state.explainQueue), from the parent and children's
 // documents as they stand now. Read-only: nothing is written.
-function queueOf(context) {
+function queueOf(context, deps = {}) {
   const parentDoc = readParent(context);
   const snapshot = context.store.readSnapshot();
   const children = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc]));
-  return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, queue: state.explainQueue(parentDoc, children) };
+  const facts = new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, children);
+  return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, queue: state.explainQueue(parentDoc, children, facts) };
 }
 
 function formatQueue(result) {
   const { rows, cycles } = result.queue;
-  const lines = [`Queue of #${result.parent_issue} (state revision ${result.revision}), in work order: priority, then quick wins (size S), then other work, then tasks marked last; a task follows the tasks it waits for (after).`,
-    ...(rows.length ? rows.map(row => `${row.place}. #${row.issue} · ${row.step} · ${row.why}`) : ['No queued tasks.']),
+  const lines = [`Pick order of #${result.parent_issue} (state revision ${result.revision}): NOW · PAUSED tasks first (prerequisites met first), then QUEUED tasks in work order (priority, then quick wins (size S), then other work, then tasks marked last; a task follows the tasks it waits for (after)); a task that waits keeps its place and is skipped. Next: ${result.queue.next ? `#${result.queue.next}` : 'none'}.`,
+    ...(rows.length ? rows.map(row => `${row.place}. #${row.issue} · ${row.band === 'QUEUED' ? 'queued' : 'paused'} · ${row.step} · ${row.why}`) : ['No paused or queued tasks.']),
     ...cycles.map(loop => `Loop (after set aside, DEPENDENCY_CYCLE): ${loop.map(number => `#${number}`).join(', ')}`)];
   return `${lines.join('\n')}\n`;
 }
@@ -1342,8 +1343,8 @@ const commands = {
     return reader.read({ issues: args.issues || null });
   },
 
-  show(args, context) {
-    if (args.queue) return queueOf(context);
+  show(args, context, deps = {}) {
+    if (args.queue) return queueOf(context, deps);
     const kind = args.issue ? 'child' : 'parent';
     const { doc, sha } = context.store.read(kind, args.issue || context.binding.parent_issue);
     if (!doc) throw new ProgrammeError('STATE_MISSING', `No state document for #${args.issue || context.binding.parent_issue}.`);

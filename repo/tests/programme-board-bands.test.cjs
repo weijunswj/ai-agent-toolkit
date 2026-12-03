@@ -202,10 +202,11 @@ test('boardFacts reads the UNBLOCKED findings still standing (open or disposed, 
 
 const holder = { session: 'fixture-controller', prefix: 'TEST-' };
 
-function fixture(tasks) {
+// `readers`: the binding's min_toolkit reads the codes and keys added after the readers-first release.
+function fixture(tasks, { readers = false } = {}) {
   const github = new FakeGitHub({ repository: REPO, store: 'example.test/store' });
   const binding = { schema: state.SCHEMA.binding, repository: github.repository, parent_issue: 1, record_prefix: 'TEST-', writer_prefix: 'TEST-',
-    store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, required_checks: ['validate'] };
+    store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, required_checks: ['validate'], ...(readers ? { min_toolkit: require('../../skills/github-program-reconciler/scripts/programme-readers.cjs').NEW_READERS_SINCE } : {}) };
   const outcomes = tasks.map(({ lifecycle: _lifecycle, ...task }, i) => ({ label: `Task ${task.issue}`, class: 'COMMITTED', parent: 1, order: i + 1, ...task }));
   github.addIssue(1);
   for (const outcome of outcomes) github.addIssue(outcome.issue, { parent: 1, body: '' });
@@ -416,6 +417,67 @@ test('readers first: the parent\'s private.promises are checked strictly', () =>
   ]) assert.ok(state.validateParent(kept(list)).some(error => error.startsWith('private.promises')), why);
 });
 
+// --- Loud waits (S2) --------------------------------------------------------------------------------
+
+// #1671 row 8: AWAITING SIGN-OFF and PAUSED cannot sit unseen. Shaped like SQAG #167 and #442 on 2 Dec:
+// a task waiting on the owner (never idle by TASK_IDLE) with nothing changing for a day raises WAIT_AGED
+// naming the wait, and each further day of the same wait is a new finding.
+test('red-first: a sign-off or a paused wait left a day raises WAIT_AGED naming it, and again each day', () => {
+  const f = fixture([{ issue: 442, lifecycle: 'ACTIVE' }, { issue: 167, lifecycle: 'ACTIVE' }], { readers: true });
+  const HEAD = 'c'.repeat(40);
+  f.github.addPr(450, { head: HEAD, body: 'Refs #442', merged: true, mergedAt: iso(T0 - 7 * HOUR) });
+  f.github.addPr(428, { head: HEAD, body: 'Refs #167', merged: true, mergedAt: iso(T0 - 7 * HOUR) });
+  f.at(T0 - 6 * HOUR);
+  f.mutate(442, doc => ({ lifecycle: 'WAITING_OWNER', pr: { ...doc.pr, number: 450 }, uat: { state: 'PENDING', at_head: HEAD },
+    private: { ...doc.private, agent_uat: { state: 'PASSED', at_head: HEAD, evidence: 'evidence/uat-442/REPORT.md' } } }));
+  f.mutate(167, doc => ({ lifecycle: 'WAITING_OWNER', pr: { ...doc.pr, number: 428 }, uat: { state: 'PENDING', at_head: HEAD },
+    private: { ...doc.private, agent_uat: { state: 'STARTED', at_head: HEAD, evidence: 'Local part passed at this head.' } } }));
+  f.run();
+  const aged = () => state.openFindings(f.parent().attention).filter(entry => entry.code === 'WAIT_AGED').map(entry => `${entry.issue} ${entry.kind}`).sort();
+  assert.deepEqual(f.rows().map(([issue, status]) => `${issue} ${status}`), ['#442 NOW · AWAITING SIGN-OFF', '#167 NOW · PAUSED']);
+  assert.deepEqual(aged(), [], 'under a day: nothing');
+  f.at(T0 + 20 * HOUR);
+  const report = f.run();
+  assert.deepEqual(aged(), ['167 1d', '442 1d']);
+  assert.match(report.findings.find(entry => entry.code === 'WAIT_AGED' && entry.issue === 442).detail, /^shown NOW · AWAITING SIGN-OFF \(Owner: UAT on PR #450\), with nothing on it changed since .*Z \(1 day\)$/);
+  assert.equal(state.FINDING_CODES.WAIT_AGED.queue, true, 'a work-queue finding: act, or dispose with a reason');
+  f.at(T0 + 44 * HOUR);
+  f.run();
+  assert.deepEqual(aged(), ['167 2d', '442 2d'], 'the next day is a new finding, so a dispose holds only a day');
+});
+
+// S2 review round 2: the one skip that rests on no finding is a lane holding the task; it ends with the hold.
+test('a sign-off wait a lane holds raises no WAIT_AGED; once the lane lets go it ages daily', () => {
+  const f = fixture([{ issue: 442, lifecycle: 'ACTIVE' }], { readers: true });
+  const HEAD = 'c'.repeat(40);
+  f.github.addPr(450, { head: HEAD, body: 'Refs #442', merged: true, mergedAt: iso(T0 - 7 * HOUR) });
+  f.at(T0 - 6 * HOUR);
+  f.mutate(442, doc => ({ lifecycle: 'WAITING_OWNER', pr: { ...doc.pr, number: 450 }, uat: { state: 'PENDING', at_head: HEAD },
+    private: { ...doc.private, agent_uat: { state: 'PASSED', at_head: HEAD, evidence: 'evidence/uat-442/REPORT.md' } } }));
+  f.mutate(442, doc => ({ fence: { epoch: doc.fence.epoch + 1, holder_prefix: 'LANE-', holder_session: 'lane-1' } }));
+  const aged = () => state.openFindings(f.parent().attention).filter(entry => entry.code === 'WAIT_AGED').map(entry => `${entry.issue} ${entry.kind}`);
+  f.at(T0 + 20 * HOUR);
+  f.run();
+  assert.equal(f.row(442)[1], 'NOW · AWAITING SIGN-OFF');
+  assert.deepEqual(aged(), [], 'a lane holds it');
+  f.mutate(442, doc => ({ fence: { epoch: doc.fence.epoch + 1, holder_prefix: null, holder_session: null } }));
+  f.at(T0 + 44 * HOUR);
+  f.run();
+  assert.equal(aged().length, 1);
+});
+
+// #1671 row 7: TASK_IDLE names the gate that went quiet (it stays IN PROGRESS, INT-TK421-1520).
+test('red-first: TASK_IDLE names a gate quiet for a day by its last checkpoint', () => {
+  const f = fixture([{ issue: 2, lifecycle: 'ACTIVE' }]);
+  f.launch(2, { assignment: 'g1-2-build', role: 'G1', when: T0 - 40 * HOUR });
+  f.journal(2, { assignment: 'g1-2-build', when: T0 - 30 * HOUR });
+  f.at(T0 - 29 * HOUR);
+  f.run();
+  f.at(T0);
+  const report = f.run();
+  assert.match(report.findings.find(entry => entry.code === 'TASK_IDLE' && entry.issue === 2)?.detail || '', /^shown NOW · IN PROGRESS, but its G1 has no checkpoint since 2026-12-01T11:00Z \(over 24 hours\)/);
+});
+
 // --- Quiet gates (INT-TK421-1519, -1520) -----------------------------------------------------------
 // A gate with no checkpoint for a day stays IN PROGRESS, shows "quiet since <time>, controller to
 // confirm" and raises TASK_IDLE until the controller records it still working (gate-session --seen),
@@ -602,15 +664,16 @@ test('boardFacts: an UNBLOCKED last changed before the blockers were set is not 
 });
 
 // --- Readers first for finding codes (INT-TK421-1521) -----------------------------------------------
+// The LATER_CODE_* codes stand for codes a newer Toolkit adds.
 
 const newer = (extra = {}) => {
-  const entry = { source: 'reconcile', code: 'WAIT_AGED', issue: 80, head: null, state: 'new', first_seen: iso(T0), changed_at: iso(T0), ...extra };
+  const entry = { source: 'reconcile', code: 'LATER_CODE_A', issue: 80, head: null, state: 'new', first_seen: iso(T0), changed_at: iso(T0), ...extra };
   return { ...entry, id: state.findingId(entry.source, entry.code, entry.issue, entry.head, entry.kind) };
 };
 
 test('readers first: a well-formed finding with an unknown code is read and shown by its code; a malformed one is refused', () => {
   const parent = attention => ({ ...state.newParent({ repository: REPO, parentIssue: 1, outcomes: [] }), attention });
-  assert.deepEqual(state.validateParent(parent([newer(), newer({ code: 'BLOCKER_DEAD', kind: 'g1-80-build', head: SHA, diagnostics: { days: 3 } })])), []);
+  assert.deepEqual(state.validateParent(parent([newer(), newer({ code: 'LATER_CODE_B', kind: 'g1-80-build', head: SHA, diagnostics: { days: 3 } })])), []);
   for (const [why, entry] of [
     ['a code that is not a code', { ...newer(), code: 'wait aged' }],
     ['an unknown source', newer({ source: 'elsewhere' })],
@@ -619,12 +682,12 @@ test('readers first: a well-formed finding with an unknown code is read and show
     ['a long kind', newer({ kind: 'x'.repeat(61) })],
     ['a short head', newer({ head: 'abc' })],
   ]) assert.ok(state.validateParent(parent([entry])).length > 0, why);
-  assert.match(state.findingText(newer()), /^WAIT_AGED #80: Controller: it was written by a newer Toolkit: refresh Toolkit/);
+  assert.match(state.findingText(newer()), /^LATER_CODE_A #80: Controller: it was written by a newer Toolkit: refresh Toolkit/);
 });
 
 test('readers first: a fold never resolves, rewrites or drops a finding with an unknown code, and no answer is taken for it here', () => {
-  const acked = newer({ code: 'BLOCKER_DEAD', state: 'acknowledged', due: iso(T0 - HOUR) });
-  const disposed = newer({ code: 'HANDOVER_STALE', state: 'disposed', changed_at: iso(T0 - 90 * 24 * HOUR) });
+  const acked = newer({ code: 'LATER_CODE_B', state: 'acknowledged', due: iso(T0 - HOUR) });
+  const disposed = newer({ code: 'LATER_CODE_C', state: 'disposed', changed_at: iso(T0 - 90 * 24 * HOUR) });
   const current = [newer(), acked, disposed];
   const next = state.foldAttention(current, { source: 'reconcile', seen: [], complete: true, now: iso(T0 + HOUR) });
   assert.deepEqual(next.filter(entry => current.some(old => old.id === entry.id)), current, 'kept exactly as written');
@@ -638,8 +701,8 @@ test('readers first: a kept answer with an unknown code is read, and a write lea
   const record = (code, fields = {}) => ({ code, issue: 80, answer: 'disposed', at: iso(T0 - 5 * HOUR), ...fields });
   const idOf = (code, fields = {}) => state.findingId('reconcile', code, 80, null, fields.kind || null);
   const kept = {
-    [idOf('WAIT_AGED', { kind: '3d' })]: record('WAIT_AGED', { kind: '3d', note: 'the owner signs off on Friday', diagnostics: { days: 3 } }),
-    [idOf('BLOCKER_DEAD')]: record('BLOCKER_DEAD', { answer: 'acknowledged', due: iso(T0 - 100 * HOUR) }),
+    [idOf('LATER_CODE_A', { kind: '3d' })]: record('LATER_CODE_A', { kind: '3d', note: 'the owner signs off on Friday', diagnostics: { days: 3 } }),
+    [idOf('LATER_CODE_B')]: record('LATER_CODE_B', { answer: 'acknowledged', due: iso(T0 - 100 * HOUR) }),
   };
   const parent = (attention_kept, attention = []) => {
     const doc = { ...state.newParent({ repository: REPO, parentIssue: 1, outcomes: [] }), attention };
@@ -647,14 +710,14 @@ test('readers first: a kept answer with an unknown code is read, and a write lea
     return doc;
   };
   assert.deepEqual(state.validateParent(parent(kept)), []);
-  const written = state.parentAttentionWrite(parent(kept, [newer({ code: 'HANDOVER_STALE' })]), state.attentionFolds([{ source: 'reconcile', seen: [], complete: true }], iso(T0)), { now: iso(T0), frozen: [80] });
+  const written = state.parentAttentionWrite(parent(kept, [newer({ code: 'LATER_CODE_C' })]), state.attentionFolds([{ source: 'reconcile', seen: [], complete: true }], iso(T0)), { now: iso(T0), frozen: [80] });
   assert.deepEqual(written.private.attention_kept, kept, 'kept exactly as written: no settle, drop or rewrite');
   for (const [why, id, value] of [
-    ['a code that is not a code', idOf('WAIT_AGED'), record('wait aged')],
-    ['a key that is not its own id', '0'.repeat(12), record('WAIT_AGED')],
-    ['an unknown field', idOf('WAIT_AGED'), record('WAIT_AGED', { source: 'reconcile' })],
-    ['a long kind', state.findingId('reconcile', 'WAIT_AGED', 80, null, 'x'.repeat(61)), record('WAIT_AGED', { kind: 'x'.repeat(61) })],
-    ['an answer that is not one', idOf('WAIT_AGED'), record('WAIT_AGED', { answer: 'resolved' })],
+    ['a code that is not a code', idOf('LATER_CODE_A'), record('later code')],
+    ['a key that is not its own id', '0'.repeat(12), record('LATER_CODE_A')],
+    ['an unknown field', idOf('LATER_CODE_A'), record('LATER_CODE_A', { source: 'reconcile' })],
+    ['a long kind', state.findingId('reconcile', 'LATER_CODE_A', 80, null, 'x'.repeat(61)), record('LATER_CODE_A', { kind: 'x'.repeat(61) })],
+    ['an answer that is not one', idOf('LATER_CODE_A'), record('LATER_CODE_A', { answer: 'resolved' })],
   ]) assert.ok(state.validateParent(parent({ [id]: value })).length > 0, why);
 });
 
@@ -682,5 +745,33 @@ test('readers first: NEW_READERS_SINCE names the release that ships these reader
     const dir = path.join(ROOT, 'repo/docs/changelog.d');
     assert.ok(fs.readdirSync(dir).some(name => name !== 'README.md' && fs.readFileSync(path.join(dir, name), 'utf8').includes(marker)), 'a pending fragment carries the readers');
     assert.ok(compareVersions(readers.NEW_READERS_SINCE, version) > 0, `NEW_READERS_SINCE ${readers.NEW_READERS_SINCE} must be a release after ${version}`);
+  }
+});
+
+// S2 review M2, then round 2 H1: a quiet gate keeps its task IN PROGRESS (INT-TK421-1520) and raises
+// TASK_IDLE on every pass, which says why it waits while it is open; once it is disposed the wait ages
+// daily from the last checkpoint, so a disposal cannot leave it unseen.
+test('red-first: a quiet IN PROGRESS gate whose TASK_IDLE is disposed raises WAIT_AGED from its last checkpoint, again each day', () => {
+  for (const readers of [true, false]) {
+    const f = fixture([{ issue: 2, lifecycle: 'ACTIVE' }], { readers });
+    f.launch(2, { assignment: 'g1-2-build', role: 'G1', when: T0 - 40 * HOUR });
+    f.journal(2, { assignment: 'g1-2-build', when: T0 - 30 * HOUR });
+    f.at(T0);
+    f.run();
+    const aged = () => state.openFindings(f.parent().attention).filter(entry => entry.code === 'WAIT_AGED').map(entry => `${entry.issue} ${entry.kind}`);
+    const idle = () => state.openFindings(f.parent().attention).find(entry => entry.code === 'TASK_IDLE' && entry.issue === 2);
+    assert.equal(f.row(2)[1], 'NOW · IN PROGRESS');
+    assert.ok(idle(), 'the quiet gate raises TASK_IDLE');
+    assert.deepEqual(aged(), [], readers ? 'the open TASK_IDLE says why it waits' : 'not before the binding reads it');
+    const answered = state.answerFinding(f.parent(), { id: idle().id, state: 'disposed', reason: 'the owner restarts it tomorrow', now: iso(T0) });
+    f.store.mutate('parent', 1, { writer: holder, change: doc => ({ ...doc, attention: answered.attention }) });
+    f.at(T0 + HOUR);
+    const report = f.run();
+    if (!readers) { assert.deepEqual(aged(), [], 'not before the binding reads it'); continue; }
+    assert.deepEqual(aged(), ['2 1d']);
+    assert.match(report.findings.find(entry => entry.code === 'WAIT_AGED').detail, /^shown NOW · IN PROGRESS \(G1 quiet since 2026-12-01 19:00 SGT, controller to confirm\), with no checkpoint from its gate since 2026-12-01T11:00Z \(1 day\)$/);
+    f.at(T0 + 25 * HOUR);
+    f.run();
+    assert.deepEqual(aged(), ['2 2d']);
   }
 });

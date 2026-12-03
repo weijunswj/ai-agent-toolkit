@@ -94,7 +94,7 @@ class TaskStatusReader {
   }
 
   // The controller's turn-end read (INT-TK421-1425): every started task that lists blockers
-  // (state.blockerRecheckDue), each entry checked live (met, unmet, unreadable or unknown), with `toolkit x.y.z` checked against
+  // (state.blockerRecheckDue), each entry checked live (met, unmet, dead, unreadable or unknown), with `toolkit x.y.z` checked against
   // `installedVersion`, the copy the app loads for a new chat ('' when it cannot be read: unknown); then
   // the open findings it must answer. Read-only, like read().
   turnEnd({ installedVersion = '' } = {}) {
@@ -184,7 +184,8 @@ function formatTurnEnd(result) {
   const lines = [`Turn-end check of #${result.parent} (state revision ${result.revision}); installed Toolkit: ${result.installed || 'unknown'}.`];
   if (!result.blocked.length) lines.push('No started task lists a blocker.');
   for (const task of result.blocked) {
-    const verdict = task.unblocked ? 'UNBLOCKED: remove its blockers and resume it in the next free lane' : task.unreadable ? 'recheck its free-text blocker by hand' : 'still blocked';
+    const verdict = task.unblocked ? 'UNBLOCKED: remove its blockers and resume it in the next free lane' : task.dead ? 'a pull request it waits on was closed unmerged: rewrite that blocker'
+      : task.unreadable ? 'recheck its free-text blocker by hand' : 'still blocked';
     lines.push('', `#${task.issue} ${task.status}: ${verdict}`);
     for (const entry of task.entries) lines.push(`- ${entry.result}: ${entry.text}`);
   }

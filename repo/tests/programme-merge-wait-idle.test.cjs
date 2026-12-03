@@ -87,7 +87,7 @@ test('S2b.1 a RISKY ready PR waits for the owner with 2 of 5 lanes free: the nex
   const fx = fixture();
   const report = fx.pass();
   assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [9, 10]);
-  assert.match(fx.detail(report, 9), /^2 of 5 lanes free \(3 lanes in use\) while #60 waits only for the owner's merge card: start #9, the next unblocked queued task, in a free lane; a pending owner merge holds nothing$/);
+  assert.match(fx.detail(report, 9), /^2 of 5 lanes free \(3 lanes in use\) while #60 waits only for the owner's merge card: start #9, the next task in the pick order \(paused work first, then the queue\), in a free lane; a pending owner merge holds nothing$/);
   assert.ok(state.netCallout(fx.parent().attention, START).entries.some(row => row.code === 'MERGE_WAIT_IDLE'), 'called out at once');
   assert.equal(state.FINDING_CODES.MERGE_WAIT_IDLE.ack_max_hours, 24, 'a deliberate pause may be acknowledged');
 });
