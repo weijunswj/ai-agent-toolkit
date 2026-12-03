@@ -552,18 +552,35 @@ test('red-first: work resumed with the met blocker still listed, then stopped, r
   f.at(T0);
   f.run();
   assert.deepEqual(unblocked(), ['new']);
-  // The controller resumes it in a lane and leaves the met blocker listed; while the gate works the
-  // blockers are not checked, so the complete pass resolves the finding.
+  // The controller resumes it in a lane and leaves the met blocker listed. Blockers are checked on every
+  // pass, a session at work or not (L4), so the finding stays open and the cell names the blocker met.
   f.launch(70, { assignment: 'g1-70-resume', role: 'G1', when: T0 + 10 * MIN });
   f.journal(70, { assignment: 'g1-70-resume', when: T0 + 20 * MIN });
   f.at(T0 + HOUR);
   f.run();
-  assert.deepEqual([unblocked(), f.row(70)[1]], [['resolved'], 'NOW · IN PROGRESS']);
+  assert.deepEqual([unblocked(), f.row(70)], [['new'], ['#70', 'NOW · IN PROGRESS', 'G1, then Ready: task #71 met']]);
   f.at(T0 + 2 * HOUR);
   f.mutate(70, doc => state.interruptGate(doc, { reason: 'the session stopped' }));
   f.at(T0 + 3 * HOUR);
   f.run();
   assert.deepEqual([unblocked(), f.row(70)], [['new'], ['#70', 'NOW · PAUSED', 'Ready: task #71 met']]);
+});
+
+// S1 review round 2, L4: while a gate works, a blocker that is not met still reads as a blocker.
+test('red-first: a working gate\'s unmet blocker reads "then Blocked", and once it is met "then Ready: ... met"', () => {
+  const f = fixture([{ issue: 70, lifecycle: 'ACTIVE' }, { issue: 71, lifecycle: 'ACTIVE' }]);
+  f.at(T0 - 10 * MIN);
+  f.mutate(70, () => ({ blockers: ['task #71: the first part lands first'] }));
+  f.launch(70, { assignment: 'g1-70-build', role: 'G1', when: T0 - 5 * MIN });
+  f.journal(70, { assignment: 'g1-70-build', when: T0 - MIN });
+  f.at(T0);
+  f.run();
+  assert.deepEqual(f.row(70), ['#70', 'NOW · IN PROGRESS', 'G1, then Blocked: task #71: the first part lands first']);
+  f.mutate(71, () => ({ lifecycle: 'DONE' }));
+  f.github.issues.get(71).state = 'closed';
+  f.at(T0 + HOUR);
+  f.run();
+  assert.deepEqual(f.row(70), ['#70', 'NOW · IN PROGRESS', 'G1, then Ready: task #71 met']);
 });
 
 // S1 review round 2, L3: the write stamps the blockers' change time, so a patch cannot set it (a future

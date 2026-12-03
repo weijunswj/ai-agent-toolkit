@@ -93,8 +93,8 @@ class TaskStatusReader {
     return new this.state.BoardFactsReader({ store: this.store, now: this.now() }).facts(parentDoc, docs);
   }
 
-  // The controller's turn-end read (INT-TK421-1425): every started task that lists blockers with no
-  // session at work on it (state.blockerRecheckDue), each entry checked live (met, unmet, unreadable or unknown), with `toolkit x.y.z` checked against
+  // The controller's turn-end read (INT-TK421-1425): every started task that lists blockers
+  // (state.blockerRecheckDue), each entry checked live (met, unmet, unreadable or unknown), with `toolkit x.y.z` checked against
   // `installedVersion`, the copy the app loads for a new chat ('' when it cannot be read: unknown); then
   // the open findings it must answer. Read-only, like read().
   turnEnd({ installedVersion = '' } = {}) {
@@ -108,7 +108,7 @@ class TaskStatusReader {
       history: this.history, readComments: n => this.reader.comments(n), version: () => (installedVersion || undefined) });
     const board = this.boardFacts(parentDoc, docs);
     const blocked = state.graphOrder(parentDoc, docs, new Map(), board)
-      .filter(outcome => state.blockerRecheckDue(outcome, docs.get(outcome.issue), board))
+      .filter(outcome => state.blockerRecheckDue(outcome, docs.get(outcome.issue)))
       .map(outcome => ({ issue: outcome.issue, status: state.statusCell(outcome, docs.get(outcome.issue), board), ...recheck(docs.get(outcome.issue).blockers, facts, compareVersions) }));
     const findings = state.openFindings(parentDoc.attention || []).filter(entry => TURN_END_CODES.includes(entry.code))
       .map(entry => ({ code: entry.code, issue: entry.issue, state: entry.state }));
@@ -182,7 +182,7 @@ class TaskStatusReader {
 // The turn-end read as text: each blocked task with every entry's result, then the open findings.
 function formatTurnEnd(result) {
   const lines = [`Turn-end check of #${result.parent} (state revision ${result.revision}); installed Toolkit: ${result.installed || 'unknown'}.`];
-  if (!result.blocked.length) lines.push('No started task that nobody is on lists a blocker.');
+  if (!result.blocked.length) lines.push('No started task lists a blocker.');
   for (const task of result.blocked) {
     const verdict = task.unblocked ? 'UNBLOCKED: remove its blockers and resume it in the next free lane' : task.unreadable ? 'recheck its free-text blocker by hand' : 'still blocked';
     lines.push('', `#${task.issue} ${task.status}: ${verdict}`);
