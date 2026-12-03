@@ -100,7 +100,7 @@ function fixture(t, { governed = true } = {}) {
     // The cache as today's programme.cjs writes it: open net findings, the owner steps (none unless given),
     // the owed agent UATs and the builders.
     net(entries, ownerSteps = [], { asOf = NOW, heldLandings = [] } = {}) {
-      cache.writeCache(fx.repository, { complete: true, ownerSteps, agentUats: fx.agentUats, builders: fx.builders, waits: fx.waits, heldLandings,
+      cache.writeCache(fx.repository, { complete: true, ownerSteps, agentUats: fx.agentUats, builders: fx.builders, waits: fx.waits, lanes: fx.lanes, heldLandings,
         net: entries.map((entry, index) => ({ id: entry.id || `00000000000${index}`.slice(-12), issue: 7, kind: null, due: null, ...entry })) }, { home, now: () => iso(asOf) });
       return fx;
     },
@@ -156,8 +156,9 @@ test('O-2a an open pull request no task owns stops the turn once, named as a pul
   ]);
   const first = fx.run();
   assert.equal(first.outcome, 'BLOCK');
-  assert.match(first.output.reason, /Findings due \(3\):\n- PR_UNOWNED on PR #1261 \(aaaaaaaaaaaa\), new for 5 h\n- PR_UNOWNED on store PR 12 \(cccccccccccc\), new for 4 h\n- PR_RED_UNOWNED on PR #1443 \(bbbbbbbbbbbb\), acknowledged and 2 h past its due time/);
-  assert.doesNotMatch(first.output.reason, /dddddddddddd|eeeeeeeeeeee|#12\b/);
+  // Two of a code are one line (G2 M1 on PR 1731); the store pull request still reads with no #.
+  assert.match(first.output.reason, /Findings due \(3\):\n- PR_UNOWNED \(2\): PR #1261, store PR 12, the oldest new for 5 h\n- PR_RED_UNOWNED on PR #1443 \(bbbbbbbbbbbb\), acknowledged and 2 h past its due time/);
+  assert.doesNotMatch(first.output.reason, /dddddddddddd|eeeeeeeeeeee|#12\b|#147[12]/);
   assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null }, 'the same list again is silent');
 });
 
@@ -1075,7 +1076,7 @@ test('O-44b FIX_DUE: a FAIL on a PR with no builder session recorded is one note
   assert.notEqual(result.outcome, 'BLOCK', JSON.stringify(result));
   // G2 r3 L3: PR #2 here belongs to no programme task (another lane's or a bot's), so the note does not
   // assume a task: it names both cases and asks for a builder record only if a task owns the PR.
-  assert.match(result.output.systemMessage, /PR #2 has a FAIL at aaaaaaa, but no builder session is recorded for it \(no programme task owns it, or its task recorded none\) and no session this chat started shows it, so whether a builder sits idle was not checked; if a task owns it, record its builder with gate-session --issue <n> --assignment <id>/);
+  assert.match(result.output.systemMessage, /PR #2 has a FAIL at aaaaaaa, but no builder session is recorded for it \(no programme task owns it, or its task recorded none\) and no session this chat started shows it as its own, so whether a builder sits idle was not checked; if a task owns it, record its builder with gate-session --issue <n> --assignment <id>/);
   assert.doesNotMatch(result.output.systemMessage, /recorded for its task/);
   // Control: with its builder recorded, the same FAIL is checked (and stops the turn while the builder is idle).
   assert.equal(fixDue(t).outcome, 'BLOCK');
@@ -1118,7 +1119,7 @@ function fixDueFromDesktop(t, { builders = [], child = {}, others = [], message 
 
 test('S2-3 FIX_DUE: the builder from the desktop app\'s PRs when no gate record names one', t => {
   const ITEM = /- PR #2 at aaaaaaa: a PASS with 3 Lows, and its builder Side 100 \(session_id local_00000000-0000-4000-9000-000000000100\) is idle with no message from here since the verdict/;
-  const NOTE = /PR #2 has a PASS with 3 Lows at aaaaaaa, but no builder session is recorded for it \(no programme task owns it, or its task recorded none\) and no session this chat started shows it/;
+  const NOTE = /PR #2 has a PASS with 3 Lows at aaaaaaa, but no builder session is recorded for it \(no programme task owns it, or its task recorded none\) and no session this chat started shows it as its own/;
   const text = result => `${result.output?.reason || ''}\n${result.output?.systemMessage || ''}`;
   const CASES = [
     // [why, options, item listed, note listed]
@@ -2037,9 +2038,24 @@ test('S4-3 findings group by code: the count, the three oldest refs, and how man
   // A code with one finding keeps its own line, with the id to answer it by.
   assert.match(result.output.reason, /\n- TASK_IDLE on #7 \([0-9a-f]{12}\), new for 5 h\n/);
   assert.doesNotMatch(result.output.reason, /CLOSING_COMMENT_MISSING on #1/);
-  // Up to three of a code keep a line each, side by side, oldest first.
+  // Two or three of a code are one line too, with no "more" (G2 M1 on PR 1731), in the order their oldest come.
   const three = netStop(t, [many[0], one, many[1], many[2]]).run();
-  assert.match(three.output.reason, /Findings due \(4\):\n- CLOSING_COMMENT_MISSING on #100 \([0-9a-f]{12}\), new for 100 h\n- CLOSING_COMMENT_MISSING on #101 \([0-9a-f]{12}\), new for 99 h\n- CLOSING_COMMENT_MISSING on #102 \([0-9a-f]{12}\), new for 98 h\n- TASK_IDLE on #7 /);
+  assert.match(three.output.reason, /Findings due \(4\):\n- CLOSING_COMMENT_MISSING \(3\): #100, #101, #102, the oldest new for 100 h\n- TASK_IDLE on #7 /);
+});
+
+// G2 M1 on PR 1731: with 153 open findings the stop named 12 lines and then "and 7 more", so six codes,
+// CLOSING_COMMENT_MISSING among them, went unnamed. Every code gets one line, with no cap in this section.
+// Red on acb6cef: 16 codes with two findings each gave 12 lines and "and 20 more".
+test('S4-6 every code in the findings due is named on its own line, however many codes there are', t => {
+  const codes = [...state.NET_CODES].filter(code => !state.KIND_CODES.has(code) && !['LAND_DUE', 'TRAIN_BOARD_DUE', 'AGENT_UAT_UNSTARTED'].includes(code)).slice(0, 16);
+  const entries = codes.flatMap((code, n) => [0, 1].map(k => ({ code, issue: 200 + 2 * n + k, changed_at: iso(NOW - (60 - n) * HOUR - (1 - k) * 60000) })));
+  const result = netStop(t, [...entries, { code: 'CLOSING_COMMENT_MISSING', issue: 12, kind: 'issue', changed_at: iso(NOW - 30 * HOUR) }]).run();
+  assert.equal(result.outcome, 'BLOCK', JSON.stringify(result));
+  const section = result.output.reason.split('Findings due (33):\n')[1].split('\nAnswer each')[0].split('\n');
+  assert.equal(section.length, 17, section.join('\n'));
+  codes.forEach((code, n) => assert.equal(section[n], `- ${code} (2): #${200 + 2 * n}, #${201 + 2 * n}, the oldest new for ${60 - n} h`));
+  assert.match(section[16], /^- CLOSING_COMMENT_MISSING on #12 \([0-9a-f]{12}\), new for 30 h$/);
+  assert.doesNotMatch(result.output.reason, /- and \d+ more/);
 });
 
 // The cache keeps only the oldest NET_LIMIT open net findings, so with that many a newer one can be
@@ -2113,6 +2129,40 @@ test('S6-2 the prerequisite read: a failed read is a note, an older cache is a n
   const capped = many.run();
   assert.match(capped.output?.systemMessage || '', /only 100 of the 101 prerequisites tasks wait on were read live/, JSON.stringify(capped));
   assert.equal((asked.match(/: pullRequest\(/g) || []).length, 100);
+});
+
+// G2 H1 on PR 1731: a day-old LAND_DUE (or TRAIN_BOARD_DUE) that the live landing read restates, and a
+// day-old AGENT_UAT_UNSTARTED that the cache's agent-UAT list restates, stopped once per head and then
+// never again: the restating item carried no every-turn flag. Red on acb6cef: BLOCK, SHOWN, SHOWN.
+test('S4-5 a landing or agent-UAT item restating a finding unanswered for 24 hours or more stops every turn end; a newer or answered one stops once', t => {
+  const head = 'a'.repeat(40);
+  const land = hours => ({ code: 'LAND_DUE', issue: 2, changed_at: iso(NOW - hours * HOUR) });
+  const uat = hours => ({ code: 'AGENT_UAT_UNSTARTED', issue: 34, changed_at: iso(NOW - hours * HOUR) });
+  const CASES = [
+    // [why, cached, live parent, the ready pull request or the owed agent UAT, three turn ends]
+    ['a LAND_DUE new for 30 h, read live as ready', [land(30)], [land(30)], 'landing', ['BLOCK', 'BLOCK', 'BLOCK']],
+    ['a LAND_DUE new for 5 h', [land(5)], [land(5)], 'landing', ['BLOCK', 'SHOWN', 'SHOWN']],
+    ['a LAND_DUE new for 30 h, acknowledged since with a due time ahead', [land(30)], [{ ...land(30), state: 'acknowledged', due: iso(NOW + 5 * HOUR) }], 'landing', ['BLOCK', 'SHOWN', 'SHOWN']],
+    ['an AGENT_UAT_UNSTARTED new for 30 h, restated by the cached list', [uat(30)], [uat(30)], 'agentuat', ['BLOCK', 'BLOCK', 'BLOCK']],
+    ['an AGENT_UAT_UNSTARTED new for 5 h', [uat(5)], [uat(5)], 'agentuat', ['BLOCK', 'SHOWN', 'SHOWN']],
+  ];
+  for (const [why, cached, live, kind, outcomes] of CASES) {
+    const fx = fixture(t).controller().writeTranscript().desktop();
+    if (kind === 'agentuat') fx.agentUats = [{ issue: 34, at_head: 'c'.repeat(40), pr: 22 }];
+    // This computer's settings and the lanes in use are readable (every lane busy), so the free-lane check
+    // for a merge waiting on the owner adds nothing unread here.
+    fx.deps.liveLanes = () => 5;
+    fx.lanes = { in_use: 5, picks: [], chores: { items: [], count: 0 } };
+    fx.net(cached.map(entry => { const { source, head: at, first_seen, ...kept } = finding(entry); return kept; })).parent(live);
+    if (kind === 'landing') { fx.github.mainContexts = GREEN_RUN; ready(fx, 2, head); }
+    const runs = [fx.run(), fx.run(), fx.run()];
+    assert.deepEqual(runs.map(run => run.outcome), outcomes, why);
+    // Listed once, by the restating item, never twice.
+    assert.doesNotMatch(runs[0].output.reason, /Findings due/, why);
+    assert.match(runs[0].output.reason, kind === 'landing' ? /- LAND_DUE on PR #2: / : /- #34 at ccccccc \(PR #22\)/, why);
+    for (const run of runs) assert.doesNotMatch(run.output?.reason || run.output?.systemMessage || '', /could not read/, why);
+    assert.equal(fx.run({ stop_hook_active: true }).outcome, 'ALREADY_BLOCKED', why);
+  }
 });
 
 // G2 M1 on PR 1726: a quiet turn (a "Linked sessions now" wake answered with ".", a background-task wake
