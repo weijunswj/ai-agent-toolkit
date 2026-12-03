@@ -416,3 +416,49 @@ test('red-first: waitFindingOpen reads kept answers, so a disposal the bound mov
     assert.equal(state.waitFindingOpen(parent('acknowledged'), [{ code, issue: 2 }], { complete: true, now })(2), true, `${code}: kept acknowledgement, raised again`);
   }
 });
+
+// The board checks itself (owner, 3 Dec 2026, INT-TK421-1533: the owner kept catching stale rows by eye):
+// each sweep compares every NOW row with the facts it already read and raises BOARD_ROW_STALE, a
+// work-queue finding, for a contradiction. Red on 0025a8b: no such check, so these rows stood unseen.
+test('red-first (INT-TK421-1533): a row blocked on a task the pass read closed raises BOARD_ROW_STALE while another blocker still holds it', () => {
+  const f = fixture(['task #1592: setup lands', 'pr #77: the schema lands']);
+  f.github.addPr(77, { head: SHA, body: 'Change' });
+  f.run();
+  assert.deepEqual(f.open('BOARD_ROW_STALE'), [], 'nothing it waits on has moved');
+  f.close(1592);
+  f.time(epoch + HOUR); const report = f.run();
+  assert.equal(f.status(2), 'NOW · BLOCKED', 'still blocked on PR #77');
+  assert.deepEqual(f.open('BOARD_ROW_STALE'), [2]);
+  assert.equal(report.findings.find(entry => entry.code === 'BOARD_ROW_STALE').detail,
+    'shown NOW · BLOCKED (Blocked: task #1592: setup lands; pr #77: the schema lands), but it is shown blocked on task #1592, which closed');
+  assert.equal(state.FINDING_CODES.BOARD_ROW_STALE.queue, true, 'a work-queue finding: the controller acts on it');
+  // Once the controller removes the met blocker, the row agrees with the facts and the finding resolves.
+  f.mutate(2, () => ({ blockers: ['pr #77: the schema lands'] }));
+  f.time(epoch + 2 * HOUR); f.run();
+  assert.deepEqual(f.open('BOARD_ROW_STALE'), []);
+  // A code older copies refuse: raised only once the binding's min_toolkit reads it.
+  const old = fixture(['task #1592: setup lands', 'pr #77: the schema lands'], { readers: false });
+  old.github.addPr(77, { head: SHA, body: 'Change' });
+  old.close(1592);
+  old.run();
+  assert.deepEqual(old.open('BOARD_ROW_STALE'), []);
+});
+
+test('red-first (INT-TK421-1533): a sign-off row reading Controller: close it while its merged PR still owes the owner test raises BOARD_ROW_STALE; an owner pass record settles it', () => {
+  const f = fixture([]);
+  f.github.prs.get(1579).body = 'Refs #2\n\nUAT: OWNER_TEST_NEEDED (the owner runs setup on their own PC)';
+  const report = f.run();
+  assert.equal(f.status(2), 'NOW · AWAITING SIGN-OFF');
+  assert.deepEqual(f.open('BOARD_ROW_STALE'), [2]);
+  assert.equal(report.findings.find(entry => entry.code === 'BOARD_ROW_STALE').detail,
+    'shown NOW · AWAITING SIGN-OFF (Controller: close it), but merged PR #1579 still says UAT: OWNER_TEST_NEEDED, with no UAT recorded at its head and no owner pass recorded for it');
+  // The owner's pass, recorded on the task as the closure guard reads it, settles it.
+  f.github.addComment(2, { body: 'OWNER-UAT-RESULT: PR #1579 PASSED\n---\nRan it on the PC.', createdAt: new Date(epoch + 30 * 60000).toISOString() });
+  f.time(epoch + HOUR); f.run();
+  assert.deepEqual(f.open('BOARD_ROW_STALE'), []);
+  // A merged PR whose UAT line owes nothing raises nothing.
+  const clean = fixture([]);
+  clean.github.prs.get(1579).body = 'Refs #2\n\nUAT: NOT_REQUIRED (no behaviour change)';
+  clean.run();
+  assert.deepEqual(clean.open('BOARD_ROW_STALE'), []);
+});

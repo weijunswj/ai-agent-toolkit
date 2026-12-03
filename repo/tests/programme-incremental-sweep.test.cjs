@@ -792,3 +792,21 @@ test('red-first: a blocked task the sweep has no other reason to read is unblock
   assert.ok(result.report.sweep.tasks.includes(503), 'the task waiting on what changed is read this pass');
   assert.deepEqual(open(), [503]);
 });
+
+// The board checks itself (INT-TK421-1533), a status older than its newest event: a task closed on GitHub
+// whose change the sweep never saw (its update time fell before the pass's bookmark), so no pass reads it
+// until its rotation turn, while the parent's sub-issue list already shows it closed. Red on 0025a8b: the
+// row kept reading NOW with nothing raised.
+test('red-first (INT-TK421-1533): a NOW row whose issue the sweep\'s lists show closed, with no read queued, raises BOARD_ROW_STALE', t => {
+  const f = fixture(t, { count: 12, readers: true });
+  f.store.mutate('child', 503, { writer: controller, parentDoc: f.parent(), change: doc => ({ ...doc, lifecycle: 'ACTIVE' }) });
+  for (let pass = 0; pass < 3; pass += 1) f.run();
+  const open = () => state.openFindings(f.parent().attention || []).filter(entry => entry.code === 'BOARD_ROW_STALE').map(entry => entry.issue);
+  assert.deepEqual(open(), []);
+  const issue = f.github.issues.get(503);
+  Object.assign(issue, { state: 'closed', state_reason: 'completed', closed_at: issue.updated_at });
+  const result = f.run();
+  assert.ok(!result.report.sweep.tasks.includes(503), 'the change was missed, so the task was not read');
+  assert.deepEqual(open(), [503]);
+  assert.match(result.report.findings.find(entry => entry.code === 'BOARD_ROW_STALE')?.detail, /^shown NOW · .+, but its issue closed at .+Z while its state still shows it started and unfinished$/);
+});
