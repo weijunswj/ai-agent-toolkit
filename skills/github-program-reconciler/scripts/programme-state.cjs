@@ -7538,14 +7538,20 @@ class Reconciler {
   // Task handover files out of step with their state (programme-handover.cjs stateDigest, #1265): on a
   // refresh pass that writes the private store, each open task this pass read whose file is missing or
   // carries another digest is listed (`this.handoverStale`, newest state change first); the pass rewrites
-  // up to HANDOVER_REWRITES_PER_PASS of them after its state writes (rewriteHandovers). One still out of
-  // step HANDOVER_STALE_HOURS after its state last changed is HANDOVER_STALE when the sweep should have kept
-  // it: its file carries a digest, or the task has real work recorded (private.worked_at) and no file. A
-  // file from before the digest line, or a missing one on a task untouched since, is only rewritten, so
-  // the first passes after the release heal them quietly. One GraphQL read finds them; where GitHub
-  // refuses it, the files are read one by one, at most twice the cap.
-  diffHandover(parent, docs, observed, only, findings) {
+  // up to HANDOVER_REWRITES_PER_PASS of them after its state writes (rewriteHandovers). It is
+  // HANDOVER_STALE when the file was already out of step with the state stored before this pass (so the
+  // write command or an earlier pass could not rewrite it), was last written HANDOVER_STALE_HOURS ago or
+  // more (its Last updated line; a missing file counts from the task's last real work), and is one the
+  // sweep keeps: it carries a digest, or the task has real work recorded (private.worked_at) and no file.
+  // The file's own time is the clock because the sweep rewrites a task's document for other reasons, which
+  // would keep a written_at clock young forever. A file from before the digest line, or a missing one on a
+  // task untouched since, is only rewritten, so the first passes after the release heal them quietly. One
+  // GraphQL read finds them; where GitHub refuses it, the files are read one by one, at most twice the cap.
+  // The tasks whose file it compared are `this.handoverSeen`: a HANDOVER_STALE on any other task is held
+  // as it is (a pass that could not read the folder, or a pass that is not a refresh, cannot judge it).
+  diffHandover(parent, docs, observed, only, findings, stored = new Map()) {
     this.handoverStale = [];
+    this.handoverSeen = new Set();
     if (!this.refreshFacts || this.binding.state || only) return;
     const handover = require('./programme-handover.cjs');
     let folder;
@@ -7555,10 +7561,12 @@ class Reconciler {
     const now = Date.parse(this.now());
     let reads = 0;
     for (const outcome of parent.outcomes) {
-      if (this.scope && !this.scope.has(outcome.issue)) continue;
-      const doc = docs.get(outcome.issue);
+      // A task this pass read is open by GitHub; one it did not read (its rotation turn has not come) by
+      // its class, so a deferred rewrite lands within a pass or two, not at the task's next read.
+      const read = !this.scope || this.scope.has(outcome.issue);
+      const doc = docs.get(outcome.issue) || stored.get(outcome.issue)?.doc;
       const issue = observed.issues.get(outcome.issue);
-      if (!doc || !issue || issue.state === 'closed' || issue.is_pull_request) continue;
+      if (!doc || (read ? !issue || issue.state === 'closed' || issue.is_pull_request : ['COMPLETED', 'RETIRED'].includes(outcome.class))) continue;
       const name = `issue-${outcome.issue}.md`;
       let earlier = folder.has(name) ? folder.get(name) : { text: null, sha: null };
       if (folder.has(name) && earlier.text === null) {
@@ -7569,11 +7577,15 @@ class Reconciler {
       }
       const text = earlier.text === null ? undefined : earlier.text;
       const carried = text === undefined ? null : handover.fileDigest(text);
+      this.handoverSeen.add(outcome.issue);
       if (carried === handover.stateDigest(doc)) continue;
       const changed = Date.parse(doc.volatile?.written_at || '');
       this.handoverStale.push({ issue: outcome.issue, reason: text === undefined ? 'missing' : carried ? 'out of date' : 'from before the state digest', changed: Number.isFinite(changed) ? changed : 0, earlier });
-      if ((carried || (text === undefined && doc.private?.worked_at)) && Number.isFinite(changed) && now - changed >= HANDOVER_STALE_HOURS * HOUR_MS) {
-        findings.push({ code: 'HANDOVER_STALE', issue: outcome.issue, detail: `its handover file is ${text === undefined ? 'missing' : 'out of date'}, and no rewrite has landed since its state changed at ${new Date(changed).toISOString().slice(0, 16)}Z` });
+      const before = stored.get(outcome.issue)?.doc;
+      const written = Date.parse(text === undefined ? doc.private?.worked_at || '' : /^- Last updated: (\S+)/m.exec(text)?.[1] || '');
+      if ((carried || (text === undefined && doc.private?.worked_at)) && before && carried !== handover.stateDigest(before)
+        && Number.isFinite(written) && now - written >= HANDOVER_STALE_HOURS * HOUR_MS) {
+        findings.push({ code: 'HANDOVER_STALE', issue: outcome.issue, detail: `its handover file is ${text === undefined ? 'missing' : 'out of date'}: no rewrite has landed since ${new Date(written).toISOString().slice(0, 16)}Z` });
       }
     }
     this.handoverStale.sort((a, b) => b.changed - a.changed || a.issue - b.issue);
@@ -8909,11 +8921,13 @@ class Reconciler {
     const tasks = new Set(parent.outcomes.map(outcome => outcome.issue));
     // Open-pull-request findings are left out: their issue slot is a pull request, decided from the open
     // list and the stored documents, never from a task's own read (diffOpenPrs holds what it could not read).
-    const unread = !this.scope ? [] : (parent.attention || []).filter(entry => !OPEN_PR_CODES.has(entry.code) && (tasks.has(entry.issue) ? !this.scope.has(entry.issue)
+    const unread = !this.scope ? [] : (parent.attention || []).filter(entry => !OPEN_PR_CODES.has(entry.code) && entry.code !== 'HANDOVER_STALE' && (tasks.has(entry.issue) ? !this.scope.has(entry.issue)
       : sweep && (!sweep.changedComplete || sweep.left.length || sweep.failed.length))).map(entry => entry.id);
+    // A handover file is judged by the one folder read, not the task's own read (diffHandover).
+    const handoverUnjudged = (parent.attention || []).filter(entry => entry.code === 'HANDOVER_STALE' && !this.handoverSeen?.has(entry.issue)).map(entry => entry.id);
     if (!override) folds.push({ source: 'reconcile', complete: !only, seen: seen(),
       hold: [...this.oneTimeHolds(parent.attention, projected), ...incompletePrHolds,
-        ...refreshHolds, ...unreadOpenPrHolds, ...adoptionHolds, ...stoppedHolds, ...sweepStuckHolds, ...layoutHolds, ...unread, ...(this.closeDueHolds || []), ...(this.openPrHolds || []), ...(this.mergeWaitHolds || []), ...(this.reviewDueHolds || []), ...(observed.prGraph?.holdWithoutTask || []),
+        ...refreshHolds, ...unreadOpenPrHolds, ...adoptionHolds, ...stoppedHolds, ...sweepStuckHolds, ...layoutHolds, ...unread, ...handoverUnjudged, ...(this.closeDueHolds || []), ...(this.openPrHolds || []), ...(this.mergeWaitHolds || []), ...(this.reviewDueHolds || []), ...(observed.prGraph?.holdWithoutTask || []),
         ...(parent.attention || []).filter(entry=>entry.code==='CLOSING_COMMENT_MISSING' && !observed.closing?.checked.has(`${entry.kind}:${entry.issue}`)).map(entry=>entry.id)] });
     if (inventory) folds.push({ source: 'inventory', complete: inventory.complete, seen: inventory.findings });
     if (!folds.length) return;
@@ -9091,7 +9105,7 @@ class Reconciler {
     this.diffUntracked(parent, desiredDocs, observed, only, findings);
     this.diffIdle(parent, desiredDocs, observed, only, findings);
     this.diffAged(parent, desiredDocs, observed, only, findings);
-    this.diffHandover(parent, desiredDocs, observed, only, findings);
+    this.diffHandover(parent, desiredDocs, observed, only, findings, children);
     this.diffAgentUat(parent, desiredDocs, observed, only, findings);
     if (!only) this.diffBlockers(parent, desiredDocs, observed, findings);
     this.diffStaleNet(parent, desiredDocs, observed, only, findings);

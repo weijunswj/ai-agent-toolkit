@@ -1017,3 +1017,66 @@ test('N3: a JOURNAL_ERROR stays new while the task has a live gate, and resolves
   fx.reconcile();
   assert.deepEqual(oneTime(fx, 'JOURNAL_ERROR'), ['resolved'], 'no live gate: resolved');
 });
+
+// --- The task's handover file follows its state ---
+
+const HANDOVER_FILE = 'state/acme/app/handover/issue-423.md';
+const handoverOf = fx => fx.github.files.get(HANDOVER_FILE)?.text;
+const handoverDigest = fx => require('../../skills/github-program-reconciler/scripts/programme-handover.cjs').stateDigest(fx.child());
+
+test('T7 return --consume rewrites the task\'s handover file with the gate state it leaves', () => {
+  const fx = fixture();
+  fx.ctrl(['assign', '--issue', '423', '--role', 'G0', '--assignment', 'g0-a1']);
+  fx.ctrl(['return', '--issue', '423', '--record', 'g0-r1', '--assignment', 'g0-a1', '--at-head', SHA_A]);
+  const consumed = fx.ctrl(['return', '--issue', '423', '--consume', 'g0-r1', '--verdict', 'ACCEPT']);
+  assert.deepEqual(consumed.handover, { outcome: 'WRITTEN' }, JSON.stringify(consumed.handover));
+  const text = handoverOf(fx);
+  assert.ok(text, 'the consume wrote the file');
+  assert.ok(text.includes(`<!-- handover-state digest=${handoverDigest(fx)} -->`), text);
+  assert.ok(text.includes(`- Status: ${fx.child().lifecycle}; gate ${fx.child().gate.role} ${fx.child().gate.state}; release -`), text);
+  assert.match(text, /^- Last updated: \S+ after return$/m);
+});
+
+test('T8 assign, update with keep-open, interrupt and reopen each rewrite the file; the same update again is NOOP', () => {
+  const fx = fixture();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'handover-keep-'));
+  try {
+    const keep = path.join(dir, 'keep.json');
+    fs.writeFileSync(keep, JSON.stringify({ private: { keep_open: { reason: 'Waits for the owner trial of the merged build' } } }));
+    const seen = [];
+    const step = (argv, expected = 'WRITTEN') => {
+      const result = fx.ctrl(argv);
+      assert.equal(result.handover?.outcome, expected, `${argv[0]}: ${JSON.stringify(result.handover)}`);
+      const text = handoverOf(fx);
+      assert.ok(text.includes(`<!-- handover-state digest=${handoverDigest(fx)} -->`), `${argv[0]} leaves the file in step with the state`);
+      seen.push(text);
+    };
+    step(['assign', '--issue', '423', '--role', 'G0', '--assignment', 'g0-a1']);
+    assert.ok(seen[0].includes('gate G0 ASSIGNED'), seen[0]);
+    step(['update', '--issue', '423', '--patch', keep]);
+    step(['interrupt', '--issue', '423', '--reason', 'session lost']);
+    assert.ok(seen[2].includes('gate G0 INTERRUPTED'), seen[2]);
+    step(['assign', '--issue', '423', '--role', 'G0', '--assignment', 'g0-a2']);
+    step(['return', '--issue', '423', '--record', 'g0-r2', '--assignment', 'g0-a2', '--at-head', SHA_A]);
+    step(['return', '--issue', '423', '--consume', 'g0-r2', '--verdict', 'ACCEPT']);
+    step(['reopen', '--issue', '423', '--reason', 'the owner asked for one more fix', '--assignment', 'g0-fix']);
+    assert.equal(new Set(seen).size, seen.length, 'each write changed the file');
+    const puts = fx.github.calls.filter(call => call.method === 'PUT' && call.path.includes('/handover/')).length;
+    step(['update', '--issue', '423', '--patch', keep], 'NOOP');
+    assert.equal(fx.github.calls.filter(call => call.method === 'PUT' && call.path.includes('/handover/')).length, puts, 'a repeat writes no file');
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('T13 a failed rewrite leaves the state write in place, says why on standard error and exits 0', () => {
+  const fx = fixture();
+  fx.github.intercept(call => (call.method === 'PUT' && call.path.includes('/handover/') ? { status: 409, json: { message: 'conflict' } } : undefined));
+  let stderr = '';
+  fx.output = '';
+  const code = cli.main(['assign', '--issue', '423', '--role', 'G1', '--assignment', 'g1-a1', '--session', controller.session, '--controller', '--json'],
+    fx.deps({ stderr: { write: text => { stderr += text; } } }));
+  assert.equal(code, 0);
+  assert.deepEqual([fx.child().gate.role, fx.child().gate.state], ['G1', 'ASSIGNED'], 'the state write stands');
+  assert.equal(JSON.parse(fx.output).handover.outcome, 'FAILED');
+  assert.match(stderr, /^Handover not rewritten: \S+: /m);
+  assert.equal(handoverOf(fx), undefined);
+});
