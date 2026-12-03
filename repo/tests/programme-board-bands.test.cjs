@@ -834,6 +834,22 @@ test('red-first: update --patch cannot set private.worked_at or private.blockers
   }
 });
 
+// S3 review round 2, L1: the agent UAT's time is the write's own stamp (stampAgentUat), so a patch that
+// sets it is refused, not dropped in silence; a record patched without it is stamped as before.
+test('red-first: update --patch cannot set private.agent_uat.at; a record without it is still taken', () => {
+  const { doc } = shape(46);
+  const parentDoc = state.claimDocument(state.newParent({ repository: REPO, parentIssue: 1, outcomes: [] }), holder, {});
+  const started = { state: 'STARTED', at_head: SHA, evidence: 'evidence/agent-uat/46.md' };
+  assert.throws(() => state.applyPatch('child', doc, { private: { agent_uat: { ...started, at: '2026-12-01T00:00:00.000Z' } } }, { writer: holder, parentDoc }),
+    error => error.code === 'PATCH_REFUSED' && error.message.includes('private.agent_uat.at'));
+  const taken = state.applyPatch('child', doc, { private: { agent_uat: started } }, { writer: holder, parentDoc });
+  assert.deepEqual(taken.private.agent_uat, started);
+  const stamped = { ...taken, private: { ...taken.private, agent_uat: { ...started, at: '2026-12-02T00:00:00.000Z' } } };
+  assert.throws(() => state.applyPatch('child', stamped, { private: { agent_uat: { at: '2026-12-03T00:00:00.000Z' } } }, { writer: holder, parentDoc }),
+    error => error.code === 'PATCH_REFUSED', 'nor move a stamped one');
+  assert.deepEqual(state.applyPatch('child', stamped, { private: { agent_uat: { state: 'PASSED' } } }, { writer: holder, parentDoc }).private.agent_uat.at, '2026-12-02T00:00:00.000Z', 'a new state keeps the old stamp until the write restamps it');
+});
+
 // S3 review L3: a new agent UAT run at the same head (new evidence) is new work, so it takes a new time.
 test('red-first: an agent UAT restarted at the same head with new evidence takes a new start time', () => {
   const { doc: base } = shape(46);
