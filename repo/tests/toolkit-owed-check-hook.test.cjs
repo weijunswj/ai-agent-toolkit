@@ -1557,7 +1557,7 @@ function behindFixture(t, extra) {
   const fx = fixture(t).controller().writeTranscript().desktop().net([]);
   const text = `${JSON.stringify({ schema: 'toolkit.programme-binding.v2', repository: fx.repository, governance: 'enabled',
     parents: [{ issue: 1, record_prefix: 'INT-FX', writer_prefix: 'FX' }], store: { kind: 'github', repository: 'toolkit-test-fixture/store', branch: 'main', path: 'state/' },
-    required_checks: ['validate'], ...extra }, null, 2)}\n`;
+    required_checks: ['validate'], task_prs: { auto_merge: 'off', merge_train: 'off' }, dependency_updates: { auto_merge: 'off', github_actions: 'owner' }, ...extra }, null, 2)}\n`;
   support.recordMerged(fx.work, { home: fx.home, text });
   return fx;
 }
@@ -1586,7 +1586,7 @@ test('O-49b an old min_toolkit (3.208.0) is behind the running release; Dependab
   const old = behindFixture(t, { min_toolkit: '3.208.0' }).run();
   assert.equal(old.outcome, 'BLOCK');
   assert.ok(behindLine(old.output.reason).includes(`sets min_toolkit to ${TOOLKIT_VERSION} (now 3.208.0)`), old.output.reason);
-  const fx = behindFixture(t, { min_toolkit: '3.208.0', task_prs: { auto_merge: 'after-gates', merge_train: 'on' } });
+  const fx = behindFixture(t, { min_toolkit: '3.208.0', task_prs: { auto_merge: 'after-gates', merge_train: 'on' }, dependency_updates: undefined });
   fx.deps.runningVersion = '3.208.0';
   const dependabot = fx.run();
   assert.equal(dependabot.outcome, 'BLOCK');
@@ -1610,4 +1610,19 @@ test('O-49c a programme file at this release, newer than it, with no min_toolkit
   worker.writeTranscript();
   worker.deps.runningVersion = '3.207.0';
   assert.equal(worker.run().outcome, 'NOT_CONTROLLER');
+});
+
+test('O-49d an auto-merge answer never given is the owner\'s: asked once, never put in the update', t => {
+  const fx = behindFixture(t, { min_toolkit: '3.207.0', task_prs: undefined, dependency_updates: undefined });
+  fx.deps.runningVersion = '3.207.0';
+  const first = fx.run();
+  assert.equal(first.outcome, 'BLOCK');
+  assert.match(first.output.reason, /Programme file behind this Toolkit \(1\):\n- the merged programme file holds no auto-merge answer: ask the owner once, on or off\n/);
+  assert.match(first.output.reason, /For an answer never given, ask the owner once, in plain words, and pass their answer to node "[^"]+toolkit-governance\.cjs" setup\./);
+  assert.equal(behindLine(first.output.reason), undefined, 'nothing derived, so no update');
+  assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null });
+  // Behind too: both entries, the update first.
+  const both = behindFixture(t, { min_toolkit: '3.206.0', task_prs: undefined, dependency_updates: undefined });
+  both.deps.runningVersion = '3.207.0';
+  assert.match(both.run().output.reason, /Programme file behind this Toolkit \(2\):\n- the merged programme file is behind Toolkit 3\.207\.0: the update sets min_toolkit to 3\.207\.0 \(now 3\.206\.0\)[^\n]*\n- the merged programme file holds no auto-merge answer/);
 });
