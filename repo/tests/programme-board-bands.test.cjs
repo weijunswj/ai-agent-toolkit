@@ -686,6 +686,32 @@ test('readers first: a fold never resolves, rewrites or drops a finding with an 
   assert.throws(() => state.answerFinding(parentDoc, { id: newer().id, state: 'disposed', reason: 'done', now: iso(T0) }), error => error.code === 'FINDING_NEWER' && /refresh Toolkit/.test(error.message));
 });
 
+// A newer copy keeps the answers its bound drops (private.attention_kept), its new codes' too: this copy
+// reads such a record and every write leaves it exactly as written.
+test('readers first: a kept answer with an unknown code is read, and a write leaves it as written', () => {
+  const record = (code, fields = {}) => ({ code, issue: 80, answer: 'disposed', at: iso(T0 - 5 * HOUR), ...fields });
+  const idOf = (code, fields = {}) => state.findingId('reconcile', code, 80, null, fields.kind || null);
+  const kept = {
+    [idOf('LATER_CODE_A', { kind: '3d' })]: record('LATER_CODE_A', { kind: '3d', note: 'the owner signs off on Friday', diagnostics: { days: 3 } }),
+    [idOf('LATER_CODE_B')]: record('LATER_CODE_B', { answer: 'acknowledged', due: iso(T0 - 100 * HOUR) }),
+  };
+  const parent = (attention_kept, attention = []) => {
+    const doc = { ...state.newParent({ repository: REPO, parentIssue: 1, outcomes: [] }), attention };
+    doc.private = { ...doc.private, attention_kept };
+    return doc;
+  };
+  assert.deepEqual(state.validateParent(parent(kept)), []);
+  const written = state.parentAttentionWrite(parent(kept, [newer({ code: 'LATER_CODE_C' })]), state.attentionFolds([{ source: 'reconcile', seen: [], complete: true }], iso(T0)), { now: iso(T0), frozen: [80] });
+  assert.deepEqual(written.private.attention_kept, kept, 'kept exactly as written: no settle, drop or rewrite');
+  for (const [why, id, value] of [
+    ['a code that is not a code', idOf('LATER_CODE_A'), record('later code')],
+    ['a key that is not its own id', '0'.repeat(12), record('LATER_CODE_A')],
+    ['an unknown field', idOf('LATER_CODE_A'), record('LATER_CODE_A', { source: 'reconcile' })],
+    ['a long kind', state.findingId('reconcile', 'LATER_CODE_A', 80, null, 'x'.repeat(61)), record('LATER_CODE_A', { kind: 'x'.repeat(61) })],
+    ['an answer that is not one', idOf('LATER_CODE_A'), record('LATER_CODE_A', { answer: 'resolved' })],
+  ]) assert.ok(state.validateParent(parent({ [id]: value })).length > 0, why);
+});
+
 test('readers first: a document this copy cannot read says a newer Toolkit may have written it', () => {
   const doc = { ...state.newParent({ repository: REPO, parentIssue: 1, outcomes: [] }), attention: [{ ...newer(), id: '0'.repeat(12) }] };
   assert.throws(() => state.assertValid('parent', doc), /If a newer Toolkit wrote it, refresh Toolkit/);
@@ -695,7 +721,7 @@ test('readers first: NEW_READERS_SINCE names the release that ships these reader
   const fs = require('node:fs');
   const readers = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-readers.cjs'));
   const { compareVersions } = require(path.join(ROOT, 'repo/scripts/toolkit-version.cjs'));
-  const marker = 'a finding with a code this Toolkit does not know';
+  const marker = 'a finding or kept answer with a code this Toolkit does not know';
   const version = JSON.parse(fs.readFileSync(path.join(ROOT, 'repo/contracts/toolkit-local-bridge/version.json'), 'utf8')).version;
   // A Windows checkout (`* text=auto`) has CRLF line ends, so a bare `## <version>` heading ends in \r.
   const changelog = fs.readFileSync(path.join(ROOT, 'repo/docs/CHANGELOG.md'), 'utf8').replace(/\r\n/g, '\n');
