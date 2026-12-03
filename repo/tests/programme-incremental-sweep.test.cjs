@@ -777,3 +777,18 @@ test('T12 handover: more than five out-of-step files: five are written, the rest
   assert.deepEqual(rest.report.handover_tasks.map(entry => [entry.issue, entry.outcome]), [[503, 'WRITTEN']]);
   assert.ok(inStep(f, 503));
 });
+
+test('red-first: a blocked task the sweep has no other reason to read is unblocked within one sweep of its blocker closing', t => {
+  const f = fixture(t, { count: 12, readers: true });
+  f.github.addIssue(1592, { title: 'Outside task' });
+  // #503 is shaped like #1256 on 2 Dec 2026: started, no live gate, blocked on `task #1592: ...`.
+  f.store.mutate('child', 503, { writer: controller, parentDoc: f.parent(), change: doc => ({ ...state.interruptGate(state.assignGate({ ...doc, lifecycle: 'ACTIVE' }, { assignment: 'g1-503-a', role: 'G1' }), { reason: 'stopped' }), blockers: ['task #1592: setup lands first'] }) });
+  // Settle: the full read, then the pass reading the task the write moved, then a rotation-only pass.
+  for (let pass = 0; pass < 3; pass += 1) f.run();
+  const open = () => state.openFindings(f.parent().attention || []).filter(entry => entry.code === 'UNBLOCKED').map(entry => entry.issue);
+  assert.deepEqual(open(), [], '#1592 is still open');
+  Object.assign(f.github.issues.get(1592), { state: 'closed', state_reason: 'completed', closed_at: new Date(f.github.clock).toISOString(), updated_at: f.tick() });
+  const result = f.run();
+  assert.ok(result.report.sweep.tasks.includes(503), 'the task waiting on what changed is read this pass');
+  assert.deepEqual(open(), [503]);
+});

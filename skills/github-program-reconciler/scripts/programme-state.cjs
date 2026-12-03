@@ -7502,10 +7502,15 @@ class Reconciler {
     const changed = queued.since ? this.reader.changedSince(queued.since) : { issues: new Set(), prs: [], complete: true };
     const prChanged = new Set(changed.prs.map(pr => pr.number));
     const named = referencedIssues(changed.prs, { repository: this.binding.repository });
+    // A blocked task whose blocker names a task or PR that changed is read too, so its UNBLOCKED is
+    // raised within one pass of the blocker finishing, never left to its rotation turn.
+    const { blockerWait } = require('./programme-blockers.cjs');
+    const blockerMoved = number => blockerRecheckDue(outcomes.find(outcome => outcome.issue === number), stored(number))
+      && stored(number).blockers.map(blockerWait).some(wait => wait && (wait.kind === 'task' ? changed.issues.has(wait.target) : wait.kind === 'pr' && prChanged.has(wait.target)));
     const touched = number => {
       const doc = stored(number);
       return changed.issues.has(number) || (named.get(number) || []).length > 0
-        || [doc?.pr?.number, ...(doc?.prs || []).map(pr => pr.number)].some(pr => pr && prChanged.has(pr));
+        || [doc?.pr?.number, ...(doc?.prs || []).map(pr => pr.number)].some(pr => pr && prChanged.has(pr)) || blockerMoved(number);
     };
     // A page drawn from another revision than the stored one: a controller write leaves no trace
     // on GitHub, so the revision drawn on the page is the evidence. A frozen page is never drawn
