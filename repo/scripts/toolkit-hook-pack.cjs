@@ -377,9 +377,14 @@ function combineDecisions(decisions) {
 // Read only the surface delivered as context by each host, never stderr diagnostics.
 function hookContext(host, event, result) {
   if (result.status !== 0 || !['SessionStart', 'UserPromptSubmit', 'PostToolUse', 'Stop'].includes(event)) return '';
-  // A turn end shows the owner its message directly; that is the text a Stop row checks.
+  // A turn end shows the owner its message directly; a stop instead hands its reason to the agent as
+  // what to do next. That is the text a Stop row checks.
   if (event === 'Stop') {
-    try { const output = JSON.parse(result.stdout); return typeof output.systemMessage === 'string' ? output.systemMessage : ''; } catch { return ''; }
+    try {
+      const output = JSON.parse(result.stdout);
+      if (output.decision === 'block') return typeof output.reason === 'string' ? output.reason : '';
+      return typeof output.systemMessage === 'string' ? output.systemMessage : '';
+    } catch { return ''; }
   }
   // Codex takes a session start's plain stdout as context; both hosts send prompt and after-tool
   // context as JSON.
