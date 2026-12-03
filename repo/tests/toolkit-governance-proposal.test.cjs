@@ -697,7 +697,11 @@ test('the default renderer makes every default workflow, in a Toolkit source che
   // what every governed repository gets.
   const own = cloudWorkflowFiles(path.join(__dirname, '..', '..'), { commit });
   assert.equal(own.warning, null);
-  assert.deepEqual(Object.keys(own.files).sort(), [...SWEEPS.map(row => row.file), ...COPIED_FILES].sort());
+  // The guard's settings file is the repository's own once it is there and current, so it is written only
+  // where it is missing or outdated; the Toolkit's own repository already has a current one.
+  const { GUARD_CONFIG } = require('../scripts/toolkit-cloud-workflows-copied.cjs');
+  assert.ok(fs.existsSync(path.join(__dirname, '..', '..', GUARD_CONFIG)), 'the Toolkit repository keeps its own guard settings');
+  assert.deepEqual(Object.keys(own.files).sort(), [...SWEEPS.map(row => row.file), ...COPIED_FILES.filter(file => file !== GUARD_CONFIG)].sort());
   const f = fixture(t);
   const rendered = cloudWorkflowFiles(f.cwd, { commit });
   assert.equal(rendered.warning, null);
