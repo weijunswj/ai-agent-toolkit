@@ -1058,7 +1058,7 @@ test('O-44b FIX_DUE: a FAIL on a PR with no builder session recorded is one note
   assert.notEqual(result.outcome, 'BLOCK', JSON.stringify(result));
   // G2 r3 L3: PR #2 here belongs to no programme task (another lane's or a bot's), so the note does not
   // assume a task: it names both cases and asks for a builder record only if a task owns the PR.
-  assert.match(result.output.systemMessage, /PR #2 has a FAIL at aaaaaaa, but no builder session is recorded for it \(no programme task owns it, or its task recorded none\) and no session this chat started shows it, so whether a builder sits idle was not checked; if a task owns it, record its builder with gate-session --issue <n> --assignment <id>/);
+  assert.match(result.output.systemMessage, /PR #2 has a FAIL at aaaaaaa, but no builder session is recorded for it \(no programme task owns it, or its task recorded none\) and no session this chat started shows it as its own, so whether a builder sits idle was not checked; if a task owns it, record its builder with gate-session --issue <n> --assignment <id>/);
   assert.doesNotMatch(result.output.systemMessage, /recorded for its task/);
   // Control: with its builder recorded, the same FAIL is checked (and stops the turn while the builder is idle).
   assert.equal(fixDue(t).outcome, 'BLOCK');
@@ -1101,7 +1101,7 @@ function fixDueFromDesktop(t, { builders = [], child = {}, others = [], message 
 
 test('S2-3 FIX_DUE: the builder from the desktop app\'s PRs when no gate record names one', t => {
   const ITEM = /- PR #2 at aaaaaaa: a PASS with 3 Lows, and its builder Side 100 \(session_id local_00000000-0000-4000-9000-000000000100\) is idle with no message from here since the verdict/;
-  const NOTE = /PR #2 has a PASS with 3 Lows at aaaaaaa, but no builder session is recorded for it \(no programme task owns it, or its task recorded none\) and no session this chat started shows it/;
+  const NOTE = /PR #2 has a PASS with 3 Lows at aaaaaaa, but no builder session is recorded for it \(no programme task owns it, or its task recorded none\) and no session this chat started shows it as its own/;
   const text = result => `${result.output?.reason || ''}\n${result.output?.systemMessage || ''}`;
   const CASES = [
     // [why, options, item listed, note listed]
