@@ -49,11 +49,13 @@
 //   background-task wake that wrote and sent nothing, is no result; one that cannot be read is listed,
 //   with a note. Also a message from such a session that reached this chat after its last tool call,
 //   once per message.
-// Apart from that one bounded gh read, made only for a controller's session, it reads only local files
-// (no git or other network call). It stops a turn when the list has an entry it has not shown this
-// session before, and again a day after its last stop while an entry not yet answered stays (anything
-// but a finding acknowledged past its due time, which stops once, and a refused archive, which is
-// listed in one stop only). The failure it prevents: a finding never answered stays silent for the
+// - a stop that would show cached findings or closes reads the parent document once first, live and
+//   read-only (parentRecheck, within 8 seconds): what the parent shows answered drops, the rest stays.
+// Apart from those bounded gh reads, made only for a controller's session, it reads only local files
+// (no git or other network call), and it never writes to GitHub. It stops a turn when the list has an
+// entry it has not shown this session before, and again a day after its last stop while an entry not
+// yet answered stays (anything but a finding acknowledged past its due time, which stops once, and a
+// refused archive, which is listed in one stop only). The failure it prevents: a finding never answered stays silent for the
 // rest of a long chat after its one stop.
 //
 // Who counts as the controller is decided the same in every Claude Code entry point (desktop app, CLI in
@@ -625,14 +627,44 @@ function parentRecheck({ root, env, deps }) {
   try { binding = validBinding(root, state); }
   catch { return failed('programme file unreadable'); }
   try {
-    const transport = deps.landingTransport || deadlineTransport(state, PARENT_DEADLINE_MS);
+    const transport = readOnlyTransport(deps.landingTransport || deadlineTransport(state, PARENT_DEADLINE_MS));
     const { doc } = state.openStore({ transport, binding }).read('parent', binding.parent_issue);
     if (!doc) return failed('no parent document');
     return { net: state.openFindings(doc.attention).filter(entry => state.NET_CODES.has(entry.code))
-      .map(entry => ({ id: entry.id, code: entry.code, issue: entry.issue ?? null, kind: state.KIND_CODES.has(entry.code) ? entry.kind ?? null : null, state: entry.state, changed_at: entry.changed_at, due: entry.due ?? null })) };
+      .map(entry => ({ id: entry.id, code: entry.code, issue: entry.issue ?? null, kind: state.KIND_CODES.has(entry.code) ? entry.kind ?? null : null, state: entry.state, changed_at: entry.changed_at, due: entry.due ?? null })),
+      // Every finding the parent holds, answered or open: a cached one it does not hold at all was raised
+      // after the read's copy (a lagging read), so it stays (G2 L1 on PR 1729).
+      held: new Set((Array.isArray(doc.attention) ? doc.attention : []).map(entry => entry?.id).filter(Boolean)) };
   } catch (error) {
-    return failed(error.code || 'unreadable');
+    return failed(error.readOnly ? 'the store asked to write; nothing sent' : error.code || 'unreadable');
   }
+}
+
+// The re-check's transport refuses every call that could write before it is sent: a store whose read
+// heals itself (a branch-store binding recomputing its checkpoint or restoring its branch) gives the note
+// instead of writing from a turn-end hook (G2 L2 on PR 1729). GraphQL queries pass; mutations do not.
+function readOnlyTransport(transport) {
+  const refuse = what => Object.assign(new Error(`the turn-end re-check never writes (${what})`), { readOnly: true });
+  const mutation = query => /^\s*mutation\b/.test(String(query || ''));
+  return new Proxy(transport, {
+    get(target, key) {
+      if (key === 'request') {
+        return (method, apiPath, body, options) => {
+          const read = method === 'GET' || (method === 'POST' && apiPath === 'graphql' && !mutation(body?.query));
+          if (!read) throw refuse(`${method} ${apiPath}`);
+          return target.request(method, apiPath, body, options);
+        };
+      }
+      if (key === 'graphql') {
+        return (query, variables) => {
+          if (mutation(query)) throw refuse('a GraphQL mutation');
+          return target.graphql(query, variables);
+        };
+      }
+      const value = target[key];
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
 }
 
 function owedList({ root, repository, transcript, cache, cacheModule, refreshing = false, self, env, deps }) {
@@ -1032,8 +1064,10 @@ function owedCheck(input, deps = {}) {
     const fresh = parentRecheck({ root, env, deps });
     if (fresh?.note) owed.notes.push(fresh.note);
     else if (fresh) {
-      owed.items = [...owed.items.filter(item => item.section !== 'findings' && item.section !== 'close'), ...netItems(fresh.net, { cache, cacheModule, live: owed.live, nowMs })];
-      rechecked = true;
+      const kept = cache.net.filter(entry => !fresh.held.has(entry.id));
+      owed.items = [...owed.items.filter(item => item.section !== 'findings' && item.section !== 'close'), ...netItems([...fresh.net, ...kept], { cache, cacheModule, live: owed.live, nowMs })];
+      // Only a list read wholly live carries no cache age.
+      rechecked = kept.length === 0;
       ({ keys, stops } = decide());
     }
   }

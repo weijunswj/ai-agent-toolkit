@@ -183,7 +183,7 @@ function fixtureErrors(fixture) {
     || (fixture.governance_parts.store !== undefined && !['usable', 'missing'].includes(fixture.governance_parts.store)))) errors.push('fixture.governance_parts needs an enabled repository and { app?: missing|found, store?: usable|missing }');
   if (fixture.parent_live !== undefined && (!Array.isArray(fixture.attention_net) || !Array.isArray(fixture.parent_live)
     || fixture.parent_live.some(entry => !entry || typeof entry !== 'object' || !Object.hasOwn(require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-state.cjs')).FINDING_CODES, entry.code)
-      || !['new', 'acknowledged'].includes(entry.state) || typeof entry.age_hours !== 'number' || entry.age_hours < 0 || Object.keys(entry).some(key => !['code', 'state', 'age_hours', 'issue', 'kind'].includes(key))))) errors.push('fixture.parent_live needs attention_net, and entries { code (a known finding code), state, age_hours, issue?, kind? }: the parent\'s open findings a live read finds');
+      || !['new', 'acknowledged', 'resolved', 'disposed'].includes(entry.state) || typeof entry.age_hours !== 'number' || entry.age_hours < 0 || Object.keys(entry).some(key => !['code', 'state', 'age_hours', 'issue', 'kind'].includes(key))))) errors.push('fixture.parent_live needs attention_net, and entries { code (a known finding code), state, age_hours, issue?, kind? }: the findings, open or answered, a live read finds on the parent');
   if (fixture.attention_net !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || !Array.isArray(fixture.attention_net)
     || fixture.attention_net.some(entry => !entry || typeof entry !== 'object' || !/^[A-Z][A-Z_]{0,39}$/.test(String(entry.code)) || !['new', 'acknowledged'].includes(entry.state)
       || typeof entry.age_hours !== 'number' || entry.age_hours < 0 || Object.keys(entry).some(key => !['code', 'state', 'age_hours', 'issue', 'kind'].includes(key))))) errors.push('fixture.attention_net needs an enabled repository and entries { code, state, age_hours, issue?, kind? }');
@@ -537,7 +537,12 @@ class Fixture {
     if (spec.attention_net || spec.attention_owner_steps || spec.attention_holder) {
       const repository = `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`;
       const cache = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-attention-cache.cjs'));
-      const net = (spec.attention_net || []).map((entry, index) => ({ id: crypto.createHash('sha256').update(`${index}|${entry.code}`).digest('hex').slice(0, 12), code: entry.code,
+      // With a parent a live read finds, each entry carries its own finding id, as programme.cjs writes the
+      // cache from that parent, so the re-check matches them (a cached entry the parent does not hold stays).
+      const state = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-state.cjs'));
+      const idOf = (entry, index) => (spec.parent_live ? state.findingId(state.FINDING_CODES[entry.code].source, entry.code, entry.issue ?? null, null, entry.kind ?? null)
+        : crypto.createHash('sha256').update(`${index}|${entry.code}`).digest('hex').slice(0, 12));
+      const net = (spec.attention_net || []).map((entry, index) => ({ id: idOf(entry, index), code: entry.code,
         issue: entry.issue ?? null, kind: entry.kind ?? null, state: entry.state, changed_at: this.#now(entry.age_hours * 3600000).toISOString(), due: null }));
       // The owed agent UATs not started, as programme.cjs attention writes them (at one fixed head), or
       // none; not-recorded is a cache an older Toolkit wrote, with no such list.
@@ -805,7 +810,7 @@ class Fixture {
   }
 
   // The parent document a live read finds (the owed check's re-check before a stop): `parent_live`'s
-  // findings, open, each under its own finding id, in a parent document the state store serves.
+  // findings, open or answered, each under its own finding id, in a parent document the state store serves.
   #parentFixture(spec) {
     if (!spec.parent_live) return {};
     const state = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-state.cjs'));

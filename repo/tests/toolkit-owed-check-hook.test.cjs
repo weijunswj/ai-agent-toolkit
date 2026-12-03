@@ -367,8 +367,8 @@ const SHAPES = Object.freeze([
 test('O-15 a top-level controller is stopped the same in the desktop app and a plain CLI; the desktop files only add the side-session section', t => {
   for (const shape of SHAPES) {
     const idle = { code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) };
-    // The stop reads the parent live once (S5); it holds the same finding.
-    const fx = shape.setup(fixture(t).launch(1).writeTranscript().net([idle]).parent([idle]));
+    // The stop reads the parent live once (S5); it holds the same finding, under the id the cache has.
+    const fx = shape.setup(fixture(t).launch(1).writeTranscript().net([{ ...idle, id: finding(idle).id }]).parent([idle]));
     fx.deps.env = { ...shape.env };
     const result = fx.run();
     assert.equal(result.outcome, 'BLOCK', shape.name);
@@ -1357,15 +1357,22 @@ function recheck(t, { cached, live = undefined, side = false, before = null }) {
 
 test('S5-1 a stop re-reads cached findings and closes live once: answered ones drop, open ones stay, a failed read keeps them with a note', t => {
   const due = iso(NOW + 5 * HOUR);
+  // An answered finding stays on the parent, resolved or disposed.
+  const answered = (entry, how = 'resolved') => ({ ...entry, state: how });
   const CASES = [
     // [why, options, outcome, findings line or null, close line or null, note]
     ['both still open', { cached: [IDLE, CLOSE], live: [IDLE, CLOSE] }, 'BLOCK', true, true, false],
-    ['both answered since the cache was written', { cached: [IDLE, CLOSE], live: [] }, 'NOTHING_OWED', false, false, false],
+    ['both answered since the cache was written', { cached: [IDLE, CLOSE], live: [answered(IDLE), answered(CLOSE, 'disposed')] }, 'NOTHING_OWED', false, false, false],
     ['the finding acknowledged with a due time ahead', { cached: [IDLE], live: [{ ...IDLE, state: 'acknowledged', due }] }, 'NOTHING_OWED', false, false, false],
-    ['the close done, the finding still open', { cached: [IDLE, CLOSE], live: [IDLE] }, 'BLOCK', true, false, false],
+    ['the close done, the finding still open', { cached: [IDLE, CLOSE], live: [IDLE, answered(CLOSE)] }, 'BLOCK', true, false, false],
+    // G2 L1 on PR 1729: a lagging read that does not hold a cached entry at all never drops it.
+    ['a lagging read holds neither cached entry', { cached: [IDLE, CLOSE], live: [] }, 'BLOCK', true, true, false],
+    ['a lagging read holds the close only, answered', { cached: [IDLE, CLOSE], live: [answered(CLOSE)] }, 'BLOCK', true, false, false],
     ['no parent document to read', { cached: [IDLE, CLOSE] }, 'BLOCK', true, true, true],
     ['the read refused', { cached: [IDLE], live: [], before: fx => fx.github.intercept(call => (PARENT_READ(call) ? { status: 502, json: null } : null)) }, 'BLOCK', true, false, true],
-    ['answered, but a finished side session still stops', { cached: [IDLE], live: [], side: true }, 'BLOCK', false, false, false],
+    // G2 L3 on PR 1729: gh killed at the deadline, as GitHubTransport reports a spawn timeout.
+    ['the read timed out', { cached: [IDLE], live: [IDLE], before: fx => fx.github.intercept(call => { if (PARENT_READ(call)) throw new state.ProgrammeError('GH_FAILED', 'gh could not run: spawnSync gh ETIMEDOUT'); return null; }) }, 'BLOCK', true, false, true],
+    ['answered, but a finished side session still stops', { cached: [IDLE], live: [answered(IDLE)], side: true }, 'BLOCK', false, false, false],
   ];
   for (const [why, options, outcome, findings, close, note] of CASES) {
     const { fx, result } = recheck(t, options);
@@ -1377,6 +1384,29 @@ test('S5-1 a stop re-reads cached findings and closes live once: answered ones d
     assert.equal(fx.github.calls.filter(PARENT_READ).length, 1, `${why}: one parent read`);
     if (findings && !note) assert.doesNotMatch(reason, /from the attention cache as of/, `${why}: read live, so no cache age`);
   }
+});
+
+// G2 L2 on PR 1729: on a branch-store binding the store's read heals itself, recomputing a lagging
+// checkpoint (a PUT to the private store) or restoring a missing branch. A turn-end hook never writes:
+// the re-check refuses any write before it is sent, and the stop keeps the cached entries with a note.
+test('S5-3 on a branch-store binding the re-check never writes: a read that would heal the store gives the note', t => {
+  const BRANCH = 'DO-NOT-DELETE-IF-TOOLKIT-GOVERNANCE-IS-ENABLED';
+  const { fx, result } = recheck(t, { cached: [IDLE], live: [], before: fx => {
+    const file = path.join(fx.work, '.github', 'toolkit-programme.json');
+    fs.writeFileSync(file, `${JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), state: { kind: 'branch', branch: BRANCH, path: 'state/' } }, null, 2)}\n`);
+    // The state branch is there and its checkpoint is not: the store recomputes it and writes it.
+    fx.github.intercept(call => {
+      if (call.method === 'GET' && call.path === `repos/${fx.repository}/branches/${encodeURIComponent(BRANCH)}`) return { status: 200, json: { commit: { sha: 'b'.repeat(40) } } };
+      if (call.method === 'GET' && call.path.startsWith(`repos/${fx.repository}/contents/state?ref=`)) return { status: 200, json: [] };
+      return null;
+    });
+  } });
+  const writes = fx.github.calls.filter(call => call.method !== 'GET' && !(call.method === 'POST' && call.path === 'graphql' && !/^\s*mutation\b/.test(call.body?.query || '')));
+  assert.deepEqual(writes, [], 'nothing is sent that could write');
+  assert.ok(fx.github.calls.some(call => call.path.includes(`/branches/${encodeURIComponent(BRANCH)}`)), 'the branch store was read');
+  assert.equal(result.outcome, 'BLOCK');
+  assert.match(result.output.reason, /Findings due \(1\):\n- TASK_IDLE on #7/);
+  assert.match(result.output.reason, /the live re-check of the parent's findings did not finish \(the store asked to write; nothing sent\)/);
 });
 
 test('S5-2 no parent read without a stop that shows cached entries; a newly raised finding read live is shown', t => {
