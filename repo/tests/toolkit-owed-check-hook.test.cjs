@@ -1084,12 +1084,15 @@ test('S2-2 FIX_DUE: a PASS with open Mediums, or Lows and Mediums, stops the tur
 // #1467 S2 (INT-TK421-1525 3A): with no builder recorded for the PR (or no builders in the cache), the
 // builder is the newest unarchived session this chat started that the desktop app shows with that PR.
 // On 2-3 Dec 2026 builders left idle after a verdict went unnamed because no gate record named them.
-function fixDueFromDesktop(t, { builders = [], child = {}, message = null } = {}) {
+// The desktop app's PR entry as it writes one for the session that opened the PR (own: true, with repo).
+const OWN_PR = { prNumber: 2, state: 'OPEN', repo: 'toolkit-test-fixture/owed', own: true };
+function fixDueFromDesktop(t, { builders = [], child = {}, others = [], message = null } = {}) {
   const fx = fixture(t).controller();
   if (message) fx.send({ to: CHILD(100) }, { hoursAgo: message.hoursAgo });
   fx.writeTranscript();
   fx.builders = builders;
-  fx.net([]).desktop({}, [{ isArchived: false, prs: [{ prNumber: 2, state: 'OPEN' }], completedTurns: 3, lastTurnEdgeAt: NOW - HOUR, latestUserFrameAt: NOW - 3 * HOUR, createdAt: NOW - 6 * HOUR, ...child }]);
+  const side = extra => ({ isArchived: false, prs: [OWN_PR], completedTurns: 3, lastTurnEdgeAt: NOW - HOUR, latestUserFrameAt: NOW - 3 * HOUR, createdAt: NOW - 6 * HOUR, ...extra });
+  fx.net([]).desktop({}, [side(child), ...others.map(side)]);
   fx.github.addPr(2, { head: 'a'.repeat(40), contexts: [], createdAt: iso(NOW - 5 * HOUR) });
   fx.github.clock = NOW - 2 * HOUR;
   fx.github.addComment(2, { body: `Toolkit-G2: PASS ${'a'.repeat(40)} tier=NORMAL\n${VERDICT_ROUTE}\nLows: 3`, association: 'OWNER' });
@@ -1105,7 +1108,14 @@ test('S2-3 FIX_DUE: the builder from the desktop app\'s PRs when no gate record 
     ['the cache records no builder for the PR', {}, true, false],
     ['the cache holds no builders at all', { builders: undefined }, true, false],
     ['the session is archived', { child: { isArchived: true } }, false, true],
-    ['the session shows another PR', { child: { prs: [{ prNumber: 3, state: 'OPEN' }] } }, false, true],
+    ['the session shows another PR', { child: { prs: [{ ...OWN_PR, prNumber: 3 }] } }, false, true],
+    // G2 L1 on PR 1727: the same PR number in another repository (the evidence store, a scratch one).
+    ['the session shows the same number in another repository', { child: { prs: [{ ...OWN_PR, repo: 'toolkit-test-fixture/store' }] } }, false, true],
+    ['the repository differs only in case', { child: { prs: [{ ...OWN_PR, repo: 'Toolkit-Test-Fixture/Owed' }] } }, true, false],
+    // G2 H1 on PR 1727: a session that only saw the PR (a reviewer) is never its builder.
+    ['the session only saw the PR', { child: { prs: [{ prNumber: 2, state: 'OPEN', repo: 'toolkit-test-fixture/owed', onlySeen: true }] } }, false, true],
+    // An older desktop entry with neither flag (seen on 7 of 35 builder entries) still counts.
+    ['the entry carries neither own nor onlySeen', { child: { prs: [{ prNumber: 2, state: 'OPEN', repo: 'toolkit-test-fixture/owed' }] } }, true, false],
     ['the session is running', { child: { latestUserFrameAt: NOW - HOUR / 2 } }, false, false],
     ['a message went to it after the verdict', { message: { hoursAgo: 1 } }, false, false],
     ['a message went to it before the verdict', { message: { hoursAgo: 3 } }, true, false],
@@ -1115,6 +1125,23 @@ test('S2-3 FIX_DUE: the builder from the desktop app\'s PRs when no gate record 
     assert.equal(ITEM.test(text(result)), item, `${why}: item\n${text(result)}`);
     assert.equal(NOTE.test(text(result)), note, `${why}: note\n${text(result)}`);
   }
+});
+
+// G2 H1 on PR 1727: the desktop app lists a PR under every session that touched it. On the owner's
+// computer every G2 reviewer, always started after its builder, lists the PR with onlySeen: true, so the
+// newest session naming the PR was the reviewer: FIX_DUE called it the builder, and gave no item at all
+// while the reviewer was busy on the next stacked PR.
+test('S2-3b FIX_DUE: a newer reviewer that only saw the PR is never named its builder (G2-H1a, G2-H1b)', t => {
+  const reviewer = extra => ({ prs: [{ prNumber: 2, state: 'OPEN', repo: 'toolkit-test-fixture/owed', onlySeen: true }], createdAt: NOW - 4 * HOUR, ...extra });
+  const text = result => `${result.output?.reason || ''}\n${result.output?.systemMessage || ''}`;
+  const BUILDER = /- PR #2 at aaaaaaa: a PASS with 3 Lows, and its builder Side 100 \(session_id local_00000000-0000-4000-9000-000000000100\) is idle/;
+  // G2-H1a: both idle; the item names the builder, never the reviewer.
+  const idle = fixDueFromDesktop(t, { others: [reviewer()] });
+  assert.match(text(idle), BUILDER, text(idle));
+  assert.doesNotMatch(text(idle), /its builder Side 101/);
+  // G2-H1b: the reviewer is running; the idle builder is still named.
+  const busy = fixDueFromDesktop(t, { others: [reviewer({ latestUserFrameAt: NOW - HOUR / 2 })] });
+  assert.match(text(busy), BUILDER, text(busy));
 });
 
 test('O-45 RESULT_UNREAD: a started session that ended a turn with nothing done about it here stops the turn once', t => {

@@ -275,7 +275,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Gates](controller/gates.md)",
-      "rule_sha": "fd915741e16e",
+      "rule_sha": "dcd59ae766ff",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -682,10 +682,10 @@
     {
       "file": "repo/controller/gates.md",
       "rule": "G2 tests scope, execution, security and evidence",
-      "rule_sha": "b74bc804c84b",
+      "rule_sha": "5bec59eb1380",
       "instruction_only": {
         "basis": "planned",
-        "why": "Rating findings stays the reviewer's judgement; counting review rounds per pull request is code-decidable. The verdict comment's Lows and Mediums lines are already read by code: a PASS with either above 0 is a fix owed (FIX_DUE), never LAND_DUE or TRAIN_BOARD_DUE (programme-board-due.test.cjs S2-1, toolkit-owed-check-hook.test.cjs S2-2).",
+        "why": "Rating findings stays the reviewer's judgement; counting review rounds per pull request is code-decidable. The verdict comment's Lows and Mediums lines are already read by code: a PASS with either above 0 is a fix owed (FIX_DUE), never LAND_DUE or TRAIN_BOARD_DUE, and the train finder never boards it (programme-board-due.test.cjs S2-1, toolkit-owed-check-hook.test.cjs S2-2, toolkit-merge-train-finder.test.cjs).",
         "planned": "#1030 L3: the train finder counts Toolkit-G2 verdicts per pull request and prints the round, and the cap rule on a third."
       }
     },
