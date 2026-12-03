@@ -1,5 +1,26 @@
 # Toolkit Changelog
 
+## 3.233.0
+
+### Changed
+
+- Governance shows one settings table, the same in `toolkit governance`, at the end of setup and in the setup pull request: What, Description, Status, Recommended and Other options. Your choices come first (Governance, Auto-merge, each with A. CURRENT and the other option), then the MANDATORY rows (Transport Store with B. Change Location, Permissions, GitHub App, branch protection and rulesets, security settings, and Live lanes with B. Change where they are read). Other parts show only while they need something.
+- Status is one word, ON, OFF, UPDATED, OUT OF DATE, NOT SET UP or NOT AVAILABLE, with the value or reason after it.
+- A row whose live state could not be read (GitHub did not answer, no right to read it, the app's settings not found) shows what Toolkit's own records hold (the store's last background check with its date, the turn-on record for branch protection and security settings), then "not read just now". It is never shown as read: the run tells its agent why, to find out and fix it, each new chat in that repository names it, and the controller's turn-end check lists it, until a later read takes it off. Only a step that is truly the owner's goes to the owner.
+- Setup ends with one line: the cloud workflows run Toolkit main, and the repository's TOOLKIT_REF variable holds them on one Toolkit commit.
+
+## 3.232.0
+
+### Changed
+
+- Finished-task tidy-up comes with governance: wherever the merged programme file has governance enabled, the sweep unlinks finished tasks from the parent and reopens or completes the parent as its native tree says, with no option. Governance off or a version 1 programme file allows neither.
+- The `parent_lifecycle` and `detach_finished_children` programme file keys are retired: a file that still carries them stays valid, nothing reads them, and the next programme file change drops them.
+
+### Fixed
+
+- A pass that reopens or completes the parent, or could not read the parent's native tree, no longer unlinks finished tasks in the same pass. The unlinks moved the tree the parent write was planned against, so the write stayed unconfirmed for two passes, and once every task was unlinked a finished parent never completed.
+- A finished task is unlinked before its page freezes: while it is still under its parent the freeze waits, so open work under it, a failed unlink or a pass that ran out of time never leaves a frozen task under its parent. A day after the close the wait is named (FREEZE_HELD), except in the pass that unlinks it.
+
 ## 3.231.0
 
 ### Changed
