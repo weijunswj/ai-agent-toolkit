@@ -39,14 +39,14 @@ const REPLACED = [...RED, run('tests-linux (linux-1)', 'SUCCESS', 9), run('gate'
 
 // A programme under #421. Each task: { issue, doc? } where doc changes the task's state document; a task
 // with `doc: null` has none.
-function fixture(tasks = []) {
+function fixture(tasks = [], bindingExtra = {}) {
   const repository = 'acme/app';
   const github = new FakeGitHub({ repository, store: 'acme/state-store' });
   github.clock = START;
   const catalogue = tasks.map((task, i) => ({ issue: task.issue, class: task.class || 'COMMITTED', parent: 421, order: i + 1 }));
   const binding = state.validateBinding({
     schema: state.SCHEMA.bindingV2, repository, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
-    store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'],
+    store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'], ...bindingExtra,
   });
   github.addIssue(421, { body: '## CURRENT\n' });
   for (const task of tasks) github.addIssue(task.issue, { parent: 421, state: task.state || 'open', body: '## DONE WHEN\n\n- [ ] The task is done.\n' });
@@ -80,7 +80,7 @@ function fixture(tasks = []) {
   fx.entry = (code, number, kind = undefined) => (fx.parent().attention || []).find(entry => entry.code === code && entry.issue === number && entry.kind === kind && ['new', 'acknowledged'].includes(entry.state));
   fx.ack = (id, hours = 24) => fx.ctrl(['ack', '--finding', id, '--next', 'land it on the next train', '--due', iso(fx.now + hours * HOUR)]);
   // The open findings of the two codes, as `<code> <number>`, with a store or acknowledged mark.
-  fx.flagged = () => (fx.parent().attention || []).filter(entry => ['PR_UNOWNED', 'PR_RED_UNOWNED', 'BOT_PR_OPEN'].includes(entry.code) && ['new', 'acknowledged'].includes(entry.state))
+  fx.flagged = () => (fx.parent().attention || []).filter(entry => ['PR_UNOWNED', 'PR_RED_UNOWNED', 'BOT_PR_OPEN', 'DEPENDENCY_PR_OWNER'].includes(entry.code) && ['new', 'acknowledged'].includes(entry.state))
     .map(entry => `${entry.code} ${entry.kind === 'store' ? 'store ' : ''}${entry.issue}${entry.state === 'acknowledged' ? ' acknowledged' : ''}`).sort();
   fx.row = (number, where = 'repo') => (fx.run(['attention']).result.open_prs || []).find(row => row.where === where && row.number === number) || {};
   return fx;
@@ -383,6 +383,55 @@ test('T10: a second pass on the same pull requests writes no document', () => {
   assert.deepEqual(report.effects.filter(effect => effect.kind === 'update_attention'), []);
   assert.equal(fx.github.commits, commits);
   assert.deepEqual(fx.flagged(), ['PR_RED_UNOWNED 96', 'PR_UNOWNED 95', 'PR_UNOWNED store 5']);
+});
+
+// Dependabot follows auto-merge (row 11, INT-TK421-1504): the closure matrix's "Sweep: dependency PR"
+// row, one case per state of the merged programme file. Red on the base: DEPENDENCY_PR_OWNER does not
+// exist there, and a dependency update waits 24 hours for PR_UNOWNED.
+const READY = '3.229.0';
+const DEPENDENCY_CASES = [
+  // [name, binding values, pull request, expected after one pass]
+  ['D1 Dependabot absent (off): un-armed at once', { min_toolkit: READY }, { hours: 0, autoMerge: false }, ['DEPENDENCY_PR_OWNER 78']],
+  ['D2 Dependabot off: un-armed after an hour', { min_toolkit: READY, dependency_updates: { auto_merge: 'off', github_actions: 'owner' } }, { hours: 1, autoMerge: false }, ['DEPENDENCY_PR_OWNER 78']],
+  ['D3 patch-minor, armed: the workflow lands it', { min_toolkit: READY, dependency_updates: { auto_merge: 'patch-minor', github_actions: 'owner' } }, { hours: 6, autoMerge: true }, []],
+  ['D4 patch-minor, un-armed within the hour: the workflow may not have run yet', { min_toolkit: READY, dependency_updates: { auto_merge: 'patch-minor', github_actions: 'owner' } }, { hours: 0.5, autoMerge: false }, []],
+  ['D5 patch-minor, un-armed after an hour: left for the owner', { min_toolkit: READY, dependency_updates: { auto_merge: 'patch-minor', github_actions: 'owner' } }, { hours: 1, autoMerge: false }, ['DEPENDENCY_PR_OWNER 78']],
+  ['D6 auto-merge state unread: never raised on it, age as before', { min_toolkit: READY }, { hours: 6 }, []],
+  ['D7 readers not ready (min_toolkit below the readers-first release): age as before', { min_toolkit: '3.228.0' }, { hours: 6, autoMerge: false }, []],
+  ['D8 readers not ready, a day old: PR_UNOWNED as before', { min_toolkit: '3.228.0' }, { hours: 25, autoMerge: false }, ['PR_UNOWNED 78']],
+  ['D9 red: red wins', { min_toolkit: READY }, { hours: 0, autoMerge: false, checks: RED }, ['PR_RED_UNOWNED 78']],
+  ['D10 a task in progress claims it: the task owns it', { min_toolkit: READY }, { hours: 6, autoMerge: false, body: 'Refs #500' }, []],
+  ['D11 Renovate is a dependency bot too', { min_toolkit: READY }, { hours: 0, autoMerge: false, author: 'renovate[bot]' }, ['DEPENDENCY_PR_OWNER 78']],
+];
+for (const [name, values, pr, expected] of DEPENDENCY_CASES) {
+  test(`T16 ${name}`, () => {
+    const fx = fixture([{ issue: 500, doc: active() }], values);
+    fx.pr(78, { author: 'dependabot[bot]', branch: 'dependabot/npm_and_yarn/example-1.2.3', ...pr });
+    fx.pass();
+    assert.deepEqual(fx.flagged(), expected);
+    assert.deepEqual(state.validateParent(fx.parent()), [], 'the stored findings are valid');
+  });
+}
+
+test('T16: a dependency update left for the owner is called out at once, says why, and clears once armed', () => {
+  const values = { min_toolkit: READY, dependency_updates: { auto_merge: 'patch-minor', github_actions: 'owner' } };
+  const fx = fixture([{ issue: 500 }], values);
+  fx.pr(78, { hours: 2, autoMerge: false, author: 'dependabot[bot]' });
+  const report = fx.pass();
+  assert.ok(fx.entry('DEPENDENCY_PR_OWNER', 78));
+  assert.match(report.findings.find(finding => finding.code === 'DEPENDENCY_PR_OWNER').detail, /^a dependency update, open since .* and not armed for auto-merge \(its workflow left it for the owner\), and no task in progress owns it$/);
+  assert.ok(state.netCallout(fx.parent().attention, START).entries.some(row => row.code === 'DEPENDENCY_PR_OWNER' && row.ref === 'PR #78'), 'called out at once');
+  assert.ok(state.NET_CODES.has('DEPENDENCY_PR_OWNER') && state.OPEN_PR_CODES.has('DEPENDENCY_PR_OWNER'));
+  assert.match(state.FINDING_CODES.DEPENDENCY_PR_OWNER.next_action, /merge card/);
+  assert.match(state.FINDING_CODES.DEPENDENCY_PR_OWNER.next_action, /a train, a carry or task auto-merge never lands one/);
+  assert.deepEqual([fx.row(78).code, fx.row(78).owner], ['DEPENDENCY_PR_OWNER', 'none']);
+  const off = fixture([{ issue: 500 }], { min_toolkit: READY });
+  off.pr(78, { hours: 0, autoMerge: false, author: 'dependabot[bot]' });
+  assert.match(off.pass().findings.find(finding => finding.code === 'DEPENDENCY_PR_OWNER').detail, /\(the programme file leaves Dependabot off\)/);
+  // Armed later (the owner turned it on by hand): the finding clears on the next pass.
+  fx.github.prs.get(78).autoMerge = true;
+  fx.pass();
+  assert.deepEqual(fx.flagged(), []);
 });
 
 // Guard (the invariant): reads only. Runs last, over every request the tests above made.
