@@ -622,6 +622,30 @@ test('T11 handover: a rewrite that keeps failing is HANDOVER_STALE once the file
   assert.deepEqual(stale(), [], 'the file matches, so the finding resolves');
 });
 
+// S4 review round 2, M1 (the reviewer's trace): real work on a task moves its file's clock, so the file
+// stops being a candidate, but it is still out of step and every rewrite still fails: the open finding
+// stays open, whatever the clock, and resolves only once the file is in step.
+test('red-first: real work on a task whose file stays out of step and unwritten keeps its HANDOVER_STALE open', t => {
+  const f = fixture(t, { count: 4, readers: true });
+  const refuse = { on: true };
+  f.github.intercept(call => (refuse.on && call.method === 'PUT' && call.path.includes('/handover/issue-501.md') ? { status: 409, json: { message: 'conflict' } } : undefined));
+  moveState(f, 501, doc => ({ ...doc, lifecycle: 'ACTIVE', next_action: 'Executor: finish the merged slice' }));
+  f.run();
+  f.run();
+  assert.deepEqual(staleOn(f).map(entry => entry.issue), [501], 'raised');
+  moveState(f, 501, doc => ({ ...doc, blockers: ['task #502: the first part lands first'] }));
+  const worked = f.store.read('child', 501).doc.private.worked_at;
+  for (let pass = 1; pass <= 3; pass += 1) {
+    const report = f.run().report;
+    assert.deepEqual(report.handover_tasks.map(entry => [entry.issue, entry.outcome]), [[501, 'FAILED']], `pass ${pass} still fails`);
+    assert.deepEqual(staleOn(f).map(entry => entry.issue), [501], `pass ${pass} after the work at ${worked}: still open`);
+  }
+  refuse.on = false;
+  assert.deepEqual(f.run().report.handover_tasks.map(entry => [entry.issue, entry.outcome]), [[501, 'WRITTEN']]);
+  f.run();
+  assert.deepEqual(staleOn(f), [], 'in step, so it resolves');
+});
+
 // Every write of the parent's attention goes through its one writer, kept answers included: a disposal
 // the attention bound moved off the list stays disposed when the handover check raises it again.
 test('red-first: a HANDOVER_STALE disposal kept off the list stays disposed when a still-failing rewrite raises it again', t => {

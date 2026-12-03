@@ -7956,11 +7956,13 @@ class Reconciler {
   // read one by one, at most twice the cap. The files it compared are `this.handoverSeen`: a
   // HANDOVER_STALE on any other issue is held as it is (a pass that could not read the folder, or a pass
   // that is not a refresh, cannot judge it), and so is one on a candidate until foldHandoverStale decides
-  // it.
+  // it, and an open one on any file still out of step (`this.handoverOutOfStep`), whatever the clock: real
+  // work moves the clock and ends the candidacy, not the finding, which resolves once the file is in step.
   diffHandover(parent, docs, observed, only, findings, stored = new Map()) {
     this.handoverStale = [];
     this.handoverSeen = new Set();
     this.handoverCandidates = new Map();
+    this.handoverOutOfStep = new Set();
     if (!this.refreshFacts || this.binding.state || only) return;
     const handover = require('./programme-handover.cjs');
     let folder;
@@ -7985,6 +7987,7 @@ class Reconciler {
       const text = folder.has(parentName) ? parentFile.text : undefined;
       const opened = Date.parse(observed.issues.get(number)?.created_at || '');
       const written = Date.parse(/^- Last updated: (\S+)/m.exec(text || '')?.[1] || '');
+      if (text === undefined || handover.fileDigest(text) !== handover.parentDigest(parent)) this.handoverOutOfStep.add(number);
       if (text === undefined ? aged(opened) : handover.fileDigest(text) !== handover.parentDigest(parent) && aged(written)) {
         this.handoverCandidates.set(number, { missing: text === undefined, since: text === undefined ? opened : written });
       }
@@ -8008,6 +8011,7 @@ class Reconciler {
       const carried = text === undefined ? null : handover.fileDigest(text);
       this.handoverSeen.add(outcome.issue);
       if (carried === handover.stateDigest(doc)) continue;
+      this.handoverOutOfStep.add(outcome.issue);
       const changed = Date.parse(doc.volatile?.written_at || '');
       this.handoverStale.push({ issue: outcome.issue, reason: text === undefined ? 'missing' : carried ? 'out of date' : 'from before the state digest', changed: Number.isFinite(changed) ? changed : 0, earlier });
       const before = stored.get(outcome.issue)?.doc;
@@ -9396,7 +9400,7 @@ class Reconciler {
     const unread = !this.scope ? [] : attentionEntries(parent).filter(entry => !OPEN_PR_CODES.has(entry.code) && entry.code !== 'HANDOVER_STALE' && (tasks.has(entry.issue) ? !this.scope.has(entry.issue)
       : sweep && (!sweep.changedComplete || sweep.left.length || sweep.failed.length))).map(entry => entry.id);
     // A handover file is judged by the one folder read, not the task's own read (diffHandover).
-    const handoverUnjudged = (parent.attention || []).filter(entry => entry.code === 'HANDOVER_STALE' && (!this.handoverSeen?.has(entry.issue) || this.handoverCandidates?.has(entry.issue))).map(entry => entry.id);
+    const handoverUnjudged = (parent.attention || []).filter(entry => entry.code === 'HANDOVER_STALE' && (!this.handoverSeen?.has(entry.issue) || this.handoverCandidates?.has(entry.issue) || this.handoverOutOfStep?.has(entry.issue))).map(entry => entry.id);
     if (!override) folds.push({ source: 'reconcile', complete: !only, seen: seen(),
       hold: [...this.oneTimeHolds(parent.attention, projected), ...incompletePrHolds,
         ...refreshHolds, ...unreadOpenPrHolds, ...adoptionHolds, ...stoppedHolds, ...sweepStuckHolds, ...layoutHolds, ...unread, ...handoverUnjudged, ...(this.closeDueHolds || []), ...(this.openPrHolds || []), ...(this.mergeWaitHolds || []), ...(this.reviewDueHolds || []), ...(observed.prGraph?.holdWithoutTask || []),
