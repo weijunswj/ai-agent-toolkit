@@ -5,5 +5,5 @@
 
 ### Fixed
 
-- A pass that reopens or completes the parent no longer unlinks finished tasks in the same pass. The unlinks moved the tree the parent write was planned against, so the write stayed unconfirmed for two passes, and once every task was unlinked a finished parent never completed.
-- Unlinking a finished task no longer holds its page freeze for a pass: the unlink changes the parent's list, never the task's page.
+- A pass that reopens or completes the parent, or could not read the parent's native tree, no longer unlinks finished tasks in the same pass. The unlinks moved the tree the parent write was planned against, so the write stayed unconfirmed for two passes, and once every task was unlinked a finished parent never completed.
+- A finished task is unlinked before its page freezes: an unlink still to land, or one a pass held back, holds the freeze, so a failed unlink or a pass that ran out of time never leaves a frozen task under its parent.
