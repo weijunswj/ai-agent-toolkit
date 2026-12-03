@@ -1,4 +1,4 @@
-### Changed
+### Added
 
-- The sweep now flags a programme file that lacks what this Toolkit sets, as BINDING_BEHIND, once the file's min_toolkit reaches the release whose readers know the code: a value Toolkit derives from an answer already given (today, Dependabot following the auto-merge answer), or an auto-merge answer never given. It clears once the merged file holds them.
-- A new controller command, `toolkit-governance.cjs programme-update`, prepares the same programme file update `toolkit governance` offers, with no question, since it holds only values Toolkit derives; the owner merges it with the merge card. An open update is named instead of a second one, and an owner choice is never written by it.
+- The controller's turn-end check in Claude Code now says when a governed repository's merged programme file is behind the running Toolkit: its min_toolkit is below this release (a patch release included), or a value a newer release derives from an answer already given is missing (today, Dependabot following the auto-merge answer). It stops the controller once per release with what the update changes, reads only this computer's copy of the merged file and stores nothing; a repository with no programme file, governance off or no min_toolkit gets nothing.
+- A new controller command, `toolkit-governance.cjs programme-update`, prepares that update pull request with no question, moving min_toolkit up to this release; the owner merges it with the merge card. An open update is named instead of a second one, and an owner choice is never written by it.

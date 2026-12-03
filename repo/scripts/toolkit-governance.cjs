@@ -97,7 +97,7 @@ const USAGE = `Usage: ${governance.governanceCommand('<status|discover|enable|di
   + `       ${governance.governanceCommand('off')} (turn governance off one card at a time; its answers come back through setup --answers)\n`
   + `       ${governance.governanceCommand('migrate [--root <folder>]...')} (protection/security maintenance only; no local decisions)\n`
   + `       ${governance.governanceCommand('finish')} (right after the setup pull request merges; a later session start runs it otherwise)\n`
-  + `       ${governance.governanceCommand('programme-update')} (the controller, on the sweep's BINDING_BEHIND: prepares the programme file update with no question)\n`;
+  + `       ${governance.governanceCommand('programme-update')} (the controller, when its turn-end check says the programme file is behind: prepares the update pull request with no question)\n`;
 
 const RULES_TEXT = Object.freeze({
   ENABLED: 'Global rules and coding gates, plus GitHub governance: programme records, decision traces and evidence custody.',
@@ -1109,7 +1109,7 @@ class ToolkitGovernanceCli {
   // programmeUpdate), from a fresh read only: { offer, open } (an update pull request already open),
   // { offer: null, open: null, refresh } (it waits for Toolkit's refresh pull request), or null. Reads
   // the default branch's protection (never in tests without a reader).
-  #programmeUpdate(state, merged, read, readProtection = this.#protectionReader || protection.ghProtectionReader) {
+  #programmeUpdate(state, merged, read, readProtection = this.#protectionReader || protection.ghProtectionReader, holdFrom = require('./toolkit-governance-ready.cjs').HOLD_FROM) {
     if (!merged || !read?.fresh || !state.root || !state.repository) return null;
     let running = null;
     try { running = require('./toolkit-version.cjs').readToolkitVersion(); } catch { running = null; }
@@ -1122,7 +1122,7 @@ class ToolkitGovernanceCli {
       try { const copies = cleanupRoute.sweepCopiesWithoutMinToolkit(state.root); keyReadable = !copies.tooOld.length && !copies.unchecked.length; } catch { keyReadable = false; }
     }
     const offer = summary.programmeUpdate({
-      binding: merged, running, holdFrom: require('./toolkit-governance-ready.cjs').HOLD_FROM, branchChecks,
+      binding: merged, running, holdFrom: holdFrom === 'running' ? running : holdFrom, branchChecks,
       ownChecks: summary.mergedOwnChecks(state.root, state.merged?.commit), keyReadable,
     });
     if (!offer) return null;
@@ -1177,10 +1177,11 @@ class ToolkitGovernanceCli {
     });
   }
 
-  // The controller's step on the sweep's BINDING_BEHIND (row 9, INT-TK421-1511): the programme file
-  // update the summary offers, prepared with no question, since it holds only what Toolkit derives
-  // (min_toolkit, required checks, Dependabot following the auto-merge answer); the owner merges it with
-  // the merge card. An owner choice never answered is not written here: the controller asks it once.
+  // The controller's step when its turn-end check says the programme file is behind this Toolkit
+  // (toolkit-owed-check-hook.cjs programmeBehind, INT-TK421-1531): the programme file update, prepared
+  // with no question, since it holds only what Toolkit derives (min_toolkit moved to this release, the
+  // required checks, Dependabot following the auto-merge answer); the owner merges it with the merge
+  // card. An owner choice never answered is not written here: the controller asks it once.
   // The failure this prevents: a repository whose programme file fell behind a release waited for the
   // owner to type toolkit governance and answer a question about a value nobody chooses.
   #programmeUpdateCommand(json) {
@@ -1189,7 +1190,7 @@ class ToolkitGovernanceCli {
     if (state.state !== 'ENABLED' || !state.root || !state.repository) throw new GovernanceCliError('Governance is not on in this repository, so there is no programme file to update. Nothing was written.');
     const read = governance.mergedBindingRead(state.root, this.#registryOptions);
     if (!read?.fresh || !read.binding) throw new GovernanceCliError('The merged programme file could not be read fresh, so nothing was prepared. Run this again.');
-    const update = this.#programmeUpdate(state, read.binding, read);
+    const update = this.#programmeUpdate(state, read.binding, read, undefined, 'running');
     const done = (result, lines) => { this.#print(json, { result, ...(update?.open ? { url: update.open.url } : {}) }, lines); return 0; };
     if (!update) return done('current', ['The programme file already holds what this Toolkit sets. Nothing was written.']);
     if (update.open) return done('open', [`A programme file update is already open: ${update.open.url}. Nothing else was prepared; the owner merges it with the merge card.`]);
