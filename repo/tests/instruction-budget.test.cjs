@@ -62,8 +62,9 @@ test('each block stays inside its own budget', () => {
   // The principles page alone may hold 5,090 (owner record 1295, 24 November): the hook creation rule
   // goes there as a one-line pointer to the hook design playbook, which holds the detail. Then 5,220
   // (owner record 1397, 28 November): a pull request changing Toolkit's own files gets its own bold
-  // line ending the owner post, a rule read before every owner post.
-  const PAGE_CAPS = { 'repo/controller/principles.md': 5220 };
+  // line ending the owner post, a rule read before every owner post. Then 5,360 (owner record 1525,
+  // 3 December): after a turn-end owed-check stop the reply is only a Needs-you list or a single ".".
+  const PAGE_CAPS = { 'repo/controller/principles.md': 5360 };
   for (const rel of pages) assert.ok(crlfBytes(read(rel)) <= (PAGE_CAPS[rel] ?? 5000), `${rel} ${crlfBytes(read(rel))} bytes`);
   // The gate rules load on demand for gate sessions only, but stay compact. The cap rose from
   // 10,500 to hold the review-round rules (self-check, finding severities, narrow rechecks), then to

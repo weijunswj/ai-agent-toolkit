@@ -611,7 +611,10 @@ test('O-26 the desktop app\'s own file shows a held session that went on: it owe
 // changed nothing for the owner, the controller still wrote a paragraph of "already recorded" text.
 test('O-27 the stop text asks for the owed work only, and a message to the owner only for what is theirs', t => {
   const { reason } = fixture(t).launch(1).archive(2).record(2, 'g1-9-a2').writeTranscript().net([{ code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) }]).desktop({}, [finished()]).run().output;
-  assert.match(reason, /^Toolkit owed check: this turn leaves work owed\. Do each owed item now, or record the reason it waits\. If nothing needs the owner, end the turn with no message to them; write to the owner only for a step or decision that is theirs\. Never repeat your last message or ask its question again\.\n/);
+  // INT-TK421-1525: 106 of 116 stop replies on 2-3 Dec reached the owner as status paragraphs. A reply
+  // is only a Needs-you list or a single "."; an empty reply is refused by the app, so it is never asked for.
+  assert.match(reason, /^Toolkit owed check: this turn leaves work owed\. Do each owed item now, or record the reason it waits\. Then reply with only a \*\*Needs you:\*\* numbered list of the owner's own steps, each item "\*\*Title:\*\* what they do", when a step is theirs \(steps below that go to the owner included\), or a single "\." when none is\. No status, summary or list of what you did, and never repeat your last message or ask its question again\.\n/);
+  assert.doesNotMatch(reason, /no message to them|end the turn with no message/);
   // No step sends the agent to write the owner a reason.
   assert.doesNotMatch(reason, /in your reply|say so|say in/i);
   for (const section of ['Findings due', 'Finished side sessions, not archived', 'Gate launches with no gate-session record', 'Archived gate sessions with no close record']) assert.match(reason, new RegExp(`${section} \\(1\\)`), section);
