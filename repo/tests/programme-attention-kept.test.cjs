@@ -755,3 +755,19 @@ test('S2 G2 L2: the heal brings back no acknowledgement more than 72 hours past 
   const inside = raisedAt(60);
   assert.deepEqual([inside.state, inside.due], ['new', at(T0 + 10 * HOUR)], 'inside the window: a missed promise');
 });
+
+test('S2 G2 L4: a merge newer than a kept acknowledgement drops its promise even when an older copy re-created the entry after that merge', () => {
+  const merged = { code: 'READY_TO_CLOSE', issue: 1467, fact_at: at(T0 - HOUR) };
+  let doc = write(parentDoc(), [fold([merged])], at(T0)).doc;
+  const id = doc.attention[0].id;
+  doc = state.answerFinding(doc, { id, state: 'acknowledged', next: 'close after the owner OK', due: at(T0 + 20 * HOUR), now: at(T0) });
+  doc = write(doc, [fold([], true)], at(T0 + HOUR)).doc;
+  doc = prune(doc, T0 + 2 * HOUR);
+  assert.equal(doc.private.attention_kept[id].answer, 'acknowledged');
+  // The next slice merges at T0 + 3 h; an older copy re-creates the entry at T0 + 4 h; the new copy then reads the merge.
+  const next = { ...merged, fact_at: at(T0 + 3 * HOUR) };
+  const older = structuredClone(doc);
+  older.attention = state.foldAttention(older.attention, { ...fold([next]), now: at(T0 + 4 * HOUR) });
+  const healed = write(older, [fold([next], true)], at(T0 + 5 * HOUR)).doc.attention.find(item => item.id === id);
+  assert.deepEqual([healed.state, healed.due], ['new', undefined], 'the merge came after the answer: a new answer is owed');
+});

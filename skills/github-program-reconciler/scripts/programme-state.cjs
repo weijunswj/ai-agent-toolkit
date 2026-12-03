@@ -1053,8 +1053,9 @@ function keptOverOlderCopy(entry, id, record, notes) {
   if (entry.state === 'resolved' && !WORK_QUEUE_CODES.has(entry.code)) return keptEntry(id, record);
   if (entry.state !== 'new') return null;
   if (record.answer === 'disposed') return keptEntry(id, record);
-  // As the list does: a promise more than KEPT_ACK_HOURS past due when raised again is gone (plain new).
-  return Date.parse(entry.first_seen) < Date.parse(record.due) + KEPT_ACK_HOURS * HOUR_MS ? { ...keptEntry(id, record), state: 'acknowledged', changed_at: entry.changed_at } : null;
+  // As the list does: a promise more than KEPT_ACK_HOURS past due when raised again is gone (plain new). The
+  // acknowledgement keeps its own time (the record's `at`), so a close or merge after it still drops it.
+  return Date.parse(entry.first_seen) < Date.parse(record.due) + KEPT_ACK_HOURS * HOUR_MS ? { ...keptEntry(id, record), state: 'acknowledged' } : null;
 }
 
 // Every write of a parent document's attention list. `change` maps the whole list (the kept answers as
