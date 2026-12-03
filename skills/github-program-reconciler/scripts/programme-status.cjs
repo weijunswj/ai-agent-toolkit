@@ -71,7 +71,7 @@ class TaskStatusReader {
   }
 
   // { parent, revision, tasks } for `issues` (a list of numbers), or every unfinished task under the
-  // parent in graph order when `issues` is null. A task with no stored document or no page says so and
+  // parent in band order (the board's bands, stored order inside a band) when `issues` is null. A task with no stored document or no page says so and
   // invents nothing.
   read({ issues = null } = {}) {
     const { state, store, binding } = this;

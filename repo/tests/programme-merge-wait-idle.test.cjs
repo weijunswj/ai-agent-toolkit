@@ -199,10 +199,11 @@ test('L10 a task after a train member\'s task is named while that RISKY train wa
   assert.match(fx.detail(report, 10), /^waits on #6, whose PR #60 rides train #80, which is ready and waits only for the owner's merge card .* stacked on branch toolkit-train\/one/);
 });
 
-// I5 and I2 (INT-TK421-1507, -1516): a lane is a session really at work. A finished task's leftover gate
-// takes none (2 Dec: 26 finished Toolkit tasks held a live-looking gate), and nor does a gate whose session
-// has not checkpointed for a day. Red on main before #1671 S1: both counted, so no lane read free.
-test('a finished task\'s leftover gate and a gate quiet for two days take no lane, so a free lane is named', () => {
+// I5 and I2 (INT-TK421-1507, -1516, -1520): a lane is a session at work. A finished task's leftover gate
+// takes none (2 Dec: 26 finished Toolkit tasks held a live-looking gate). A gate whose session has not
+// checkpointed for a day still reads IN PROGRESS until the controller confirms it (-1520), so it keeps its
+// lane. Red on main before #1671 S1: the finished task's gate counted, so no lane read free.
+test('a finished task\'s leftover gate takes no lane, so a free lane is named; a gate quiet for two days keeps its lane until the controller confirms it', () => {
   const full = fixture({ live: 5 });
   full.pass();
   assert.deepEqual(full.open('MERGE_WAIT_IDLE'), [10], 'control: five gates at work fill five lanes');
@@ -211,6 +212,6 @@ test('a finished task\'s leftover gate and a gate quiet for two days take no lan
   assert.deepEqual(finished.open('MERGE_WAIT_IDLE'), [9, 10]);
   assert.match(finished.detail(report, 9), /^1 of 5 lanes free \(4 lanes in use\)/);
   const quiet = fixture({ live: 5, quiet: [4, 5] });
-  const quietReport = quiet.pass();
-  assert.match(quiet.detail(quietReport, 9), /^2 of 5 lanes free \(3 lanes in use\)/);
+  quiet.pass();
+  assert.deepEqual(quiet.open('MERGE_WAIT_IDLE'), [10], 'the quiet gates still fill their lanes');
 });
