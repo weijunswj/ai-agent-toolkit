@@ -301,7 +301,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Design principles](controller/principles.md)",
-      "rule_sha": "96f3fdf9f5a1",
+      "rule_sha": "d8ca810ae8ce",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -448,8 +448,8 @@
     {
       "file": "repo/controller/principles.md",
       "rule": "**Plain owner posts:**",
-      "rule_sha": "ed6086961413",
-      "covers": "In Claude Code the turn-end owed check stops the controller's turn once for each new step waiting on the owner that can run (a decision, a merge OK owed, an OK to close, a test whose needed Toolkit version is installed), and again a day after its last stop while one stays unanswered, read from the owner steps programme.cjs keeps in the attention cache, and then shows the owner one line per step at every turn end of a chat they started until the controller's record clears it. What else the owner reads, the wording of each post, naming steps where that line cannot show and filing and acting on a decision stay judgement; for a Toolkit refresh pull request, `toolkit-cloud-workflows.cjs --land-refresh` prints the bold line that ends the post (toolkit-copies-carry.test.cjs).",
+      "rule_sha": "7eb342e377a2",
+      "covers": "In Claude Code the turn-end owed check stops the controller's turn once for each new step waiting on the owner that can run (a decision, a merge OK owed, an OK to close, a test whose needed Toolkit version is installed), and again a day after its last stop while one stays unanswered, read from the owner steps programme.cjs keeps in the attention cache, and then shows the owner one line per step at every turn end of a chat they started until the controller's record clears it. Its stop asks the controller to reply with only a **Needs you:** list of the owner's steps or a single \".\" (toolkit-owed-check-hook.test.cjs O-27 and the hook pack). What else the owner reads, the wording of each post, naming steps where that line cannot show and filing and acting on a decision stay judgement; for a Toolkit refresh pull request, `toolkit-cloud-workflows.cjs --land-refresh` prints the bold line that ends the post (toolkit-copies-carry.test.cjs).",
       "enforced_by": [
         {
           "kind": "hook",
