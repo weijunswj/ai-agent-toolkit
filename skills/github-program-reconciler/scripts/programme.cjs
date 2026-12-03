@@ -814,6 +814,16 @@ function rehearsalStore(store) {
   return rehearsal;
 }
 
+// A holder order's ack or dispose of a finding that resolved before the order ran: there is nothing to
+// answer, so the write is skipped and the order goes on. A direct ack or dispose of it is still refused
+// (FINDING_STATE), naming what the next pass shows.
+const ALREADY_RESOLVED = 'already resolved, nothing to do';
+function resolvedTarget(op, context) {
+  if (!['ack', 'dispose'].includes(op.command) || !op.finding) return false;
+  const doc = context.store.read('parent', context.binding.parent_issue).doc;
+  return (doc?.attention || []).find(entry => entry.id === op.finding)?.state === 'resolved';
+}
+
 // The dry run of a holder order: each write not yet done runs against a rehearsal store, so a write
 // the apply would refuse is refused here with its code. Every write is tried; the apply stops at the first.
 function rehearseOrder(order, done, planned, holder, context, deps) {
@@ -825,6 +835,7 @@ function rehearseOrder(order, done, planned, holder, context, deps) {
     for (const [at, op] of order.ops.entries()) {
       if (done.has(at)) { ops.push(planned[at]); continue; }
       context.writer = holder;
+      if (resolvedTarget(op, context)) { ops.push({ ...planned[at], status: 'ALREADY_RESOLVED', detail: ALREADY_RESOLVED }); continue; }
       try {
         commands[op.command](holderOrder.opArgs(op, holder.session, context.binding.writer_prefix), context, quiet);
         ops.push({ ...planned[at], status: 'WOULD_RUN' });
@@ -1180,14 +1191,15 @@ const commands = {
       // Each write runs as the holder, exactly as the controller would type it.
       context.writer = holder;
       let result;
-      try { result = commands[op.command](holderOrder.opArgs(op, holder.session, prefix), context, deps); }
+      if (resolvedTarget(op, context)) result = { outcome: 'ALREADY_RESOLVED', detail: ALREADY_RESOLVED };
+      else try { result = commands[op.command](holderOrder.opArgs(op, holder.session, prefix), context, deps); }
       catch (error) {
         const failed = { at: at + 1, command: op.command, outcome: 'REFUSED', code: error.code || 'FAIL', detail: String(error.message).slice(0, 300) };
         results.push(failed);
         log({ ...entry, results: [...entry.results, failed].slice(-holderOrder.MAX_OPS), stopped_at: nowText(deps) });
         return { mode: 'apply', ...summary, outcome: 'STOPPED', results, next_action: `Stopped at write ${at + 1} (${op.command}): ${failed.code}. Report this to the controller; a run of the same order continues from this write.` };
       }
-      const ran = { at: at + 1, command: op.command, outcome: result?.outcome || 'DONE' };
+      const ran = { at: at + 1, command: op.command, outcome: result?.outcome || 'DONE', ...(result?.outcome === 'ALREADY_RESOLVED' ? { detail: ALREADY_RESOLVED } : {}) };
       results.push(ran);
       done.add(at);
       log({ ...entry, done: [...done].sort((a, b) => a - b), results: [...entry.results, ran].slice(-holderOrder.MAX_OPS), by });

@@ -1,0 +1,3 @@
+### Fixed
+
+- Programme attention: an acknowledgement survives its finding resolving and coming back. The resolve keeps the due time, and the finding returns as acknowledged with the same due time and next step while it runs, or as a missed promise once it has passed, so a page-size finding that flaps between sweeps no longer drops the controller's promise. An answer answers the close or merge it saw: a task closed again or a new merge lists `CLOSED_WITHOUT_ACCEPTANCE`, `CHILD_STATE_CONFLICT` or `READY_TO_CLOSE` as new, whether it was disposed or acknowledged. Only open findings are answered: `ack` or `dispose` of a resolved one is refused and says what the next pass will show; a holder order skips such a write as already resolved and carries on with the rest.

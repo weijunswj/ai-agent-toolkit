@@ -168,8 +168,9 @@ test('T4 M5 M6 M7 M8: red is raised on the first pass, one finding per pull requ
   for (const number of [1443, 1261]) fx.github.prs.get(number).contexts = [...RED, run('validate', 'SUCCESS', 30), run('gate', 'SUCCESS', 30)];
   fx.now = START + 2 * HOUR;
   fx.pass();
-  assert.deepEqual(fx.flagged(), ['BOT_PR_OPEN 1443', 'PR_UNOWNED 1261'], 'green again, a bot pull request is named as one');
-  assert.equal(fx.entry('PR_UNOWNED', 1261).state, 'new');
+  // The age finding acknowledged in M6 comes back with that promise while its due time runs (#1296 S2).
+  assert.deepEqual(fx.flagged(), ['BOT_PR_OPEN 1443', 'PR_UNOWNED 1261 acknowledged'], 'green again, a bot pull request is named as one');
+  assert.equal(fx.entry('PR_UNOWNED', 1261).due, iso(START + 24 * HOUR));
   // M8: red again, acknowledged, then a new red head.
   fx.github.prs.get(1443).contexts = RED;
   fx.pass();

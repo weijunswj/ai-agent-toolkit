@@ -847,6 +847,10 @@ function validateKept(errors, kept) {
   }
 }
 
+// Codes whose report carries the time of the fact it reports (`fact_at`): the close a finding about a
+// closed task sees, the merge READY_TO_CLOSE sees. A disposal made before that time is reopened.
+const FACT_TIME_CODES = new Set(['CLOSED_WITHOUT_ACCEPTANCE', 'CHILD_STATE_CONFLICT', 'READY_TO_CLOSE']);
+
 // Codes the reconciler reports once, on the pass that first reads a journal; the next pass no longer
 // sees them although nobody acted. The reconcile pass keeps such a finding open (`hold`) until it is
 // answered or its condition is really gone (see Reconciler.oneTimeHolds).
@@ -881,12 +885,12 @@ function foldList(current, { source, seen = [], complete, now, hold = [] }) {
   const seenIds = new Set();
   let changed = false;
   const open = () => list.filter(entry => OPEN_FINDING_STATES.includes(entry.state)).length;
-  const add = (code, issue, head, since = null, diagnostics = null, kind = null) => {
+  const add = (code, issue, head, since = null, diagnostics = null, kind = null, factAt = null) => {
     const id = findingId(FINDING_CODES[code].source, code, issue, head, kind);
     seenIds.add(id);
     const existing = byId.get(id);
     if (existing) {
-      // A resolved finding that comes back is new again. A one-time code is a fresh event each time it
+      // A resolved finding that comes back is open again. A one-time code is a fresh event each time it
       // is reported, so it also reopens an answered entry. A report that carries the time of what it
       // reports (a journal's error) reopens nothing when that is no later than the entry's last change:
       // a journal that still shows an old error is not a new one, whether the entry was answered or
@@ -896,9 +900,18 @@ function foldList(current, { source, seen = [], complete, now, hold = [] }) {
       // Stop diagnostics identify the event. A different stop needs its own answer, while
       // re-reporting the same stop must not reopen an acknowledged or disposed entry.
       const newEvent = ONE_TIME_CODES.has(code) || (code === 'PASS_STOPPED' && diagnosticsChanged);
-      const reopens = fresh && (existing.state === 'resolved' || (newEvent && ['acknowledged', 'disposed'].includes(existing.state)));
+      // An answer answers the fact it saw: a report whose fact is newer (`fact_at`: a new close, a new
+      // merge) is a changed fact, so a disposal reopens and an acknowledgement's promise goes (always new).
+      const factChanged = ['disposed', 'acknowledged', 'resolved'].includes(existing.state) && Date.parse(factAt) > Date.parse(existing.changed_at);
+      const reopens = fresh && (existing.state === 'resolved' || factChanged || (newEvent && ['acknowledged', 'disposed'].includes(existing.state)));
       if (reopens) {
-        existing.state = 'new'; existing.changed_at = now; delete existing.due;
+        // A resolved finding that comes back keeps its acknowledgement while the due time runs, and lists
+        // as a missed promise for KEPT_ACK_HOURS after it (as a kept answer does); a fresh event or a
+        // changed fact needs its own answer.
+        const promise = existing.state === 'resolved' && !newEvent && !factChanged && existing.due && Date.parse(existing.due) + KEPT_ACK_HOURS * HOUR_MS > Date.parse(now) ? existing.due : null;
+        existing.state = promise && Date.parse(promise) > Date.parse(now) ? 'acknowledged' : 'new';
+        existing.changed_at = now;
+        if (!promise) delete existing.due;
         if (code === 'CLOSING_COMMENT_MISSING') existing.first_seen = now;
         changed = true;
       }
@@ -920,7 +933,7 @@ function foldList(current, { source, seen = [], complete, now, hold = [] }) {
     if (!ISSUELESS_CODES.has(finding.code) && !isInt(issue, 1)) continue;
     add(finding.code, issue, HEAD_BOUND_CODES.has(finding.code) && isSha(finding.head) ? finding.head : null, typeof finding.since === 'string' ? finding.since : null,
       [...PAGE_CODES, 'ARCHIVE_COMMENT_UNTRUSTED', 'ARCHIVE_SECTION_UNSAFE', 'PASS_STOPPED', 'SETUP_TASK_FILED'].includes(finding.code) ? finding.diagnostics : null,
-      KIND_CODES.has(finding.code) ? finding.kind : null);
+      KIND_CODES.has(finding.code) ? finding.kind : null, FACT_TIME_CODES.has(finding.code) && typeof finding.fact_at === 'string' ? finding.fact_at : null);
   }
   // After this run's reports, so a fresh event reopens as itself, not as a missed promise.
   if (expireAcknowledged(list, now)) changed = true;
@@ -933,9 +946,9 @@ function foldList(current, { source, seen = [], complete, now, hold = [] }) {
     const settles = OPEN_FINDING_STATES.includes(entry.state) || (entry.state === 'disposed' && WORK_QUEUE_CODES.has(entry.code));
     if (!own || seenIds.has(entry.id) || hold.includes(entry.id) || !settles) continue;
     if (entry.code === 'ATTENTION_FULL' && open() - 1 >= ATTENTION_LIMIT) continue;
+    // An acknowledgement's due time stays, so the promise holds if the finding comes back.
     entry.state = 'resolved';
     entry.changed_at = now;
-    delete entry.due;
     changed = true;
   }
   return changed ? list : current;
@@ -1029,14 +1042,20 @@ function attentionEntries(doc) {
   return [...list, ...Object.entries(keptRecords(doc)).filter(([id, record]) => !ids.has(id) && FINDING_ID.test(id) && isObject(record)).map(([id, record]) => keptEntry(id, record))];
 }
 
-// An entry an older Toolkit copy, which folds no kept answers, raised again while its disposal was kept:
-// new (or resolved, off the work queue) with no note of its own and first seen after the disposal. The
-// disposal stands for it, as it would in a list with no bound. A one-time code, or a different stop, is a
-// fresh event there too, so its entry stands.
-function raisedByOlderCopy(entry, record, notes) {
-  if (record.answer !== 'disposed' || Object.hasOwn(notes, entry.id) || !(Date.parse(entry.first_seen) > Date.parse(record.at))) return false;
-  if (ONE_TIME_CODES.has(entry.code) || (entry.code === 'PASS_STOPPED' && JSON.stringify(canonical(entry.diagnostics)) !== JSON.stringify(canonical(record.diagnostics)))) return false;
-  return entry.state === 'new' || (entry.state === 'resolved' && !WORK_QUEUE_CODES.has(entry.code));
+// An entry an older Toolkit copy, which folds no kept answers, raised again while its answer was kept: new
+// (or resolved, off the work queue) with no note of its own and first seen after the answer. Returns the
+// entry that stands for it, as a list with no bound would hold it: the disposal, or the acknowledgement
+// open again with its due time (a past one lists as missed at the fold); null when the entry stands. A
+// one-time code, or a different stop, is a fresh event there too.
+function keptOverOlderCopy(entry, id, record, notes) {
+  if (Object.hasOwn(notes, entry.id) || !(Date.parse(entry.first_seen) > Date.parse(record.at))) return null;
+  if (ONE_TIME_CODES.has(entry.code) || (entry.code === 'PASS_STOPPED' && JSON.stringify(canonical(entry.diagnostics)) !== JSON.stringify(canonical(record.diagnostics)))) return null;
+  if (entry.state === 'resolved' && !WORK_QUEUE_CODES.has(entry.code)) return keptEntry(id, record);
+  if (entry.state !== 'new') return null;
+  if (record.answer === 'disposed') return keptEntry(id, record);
+  // As the list does: a promise more than KEPT_ACK_HOURS past due when raised again is gone (plain new). The
+  // acknowledgement keeps its own time (the record's `at`), so a close or merge after it still drops it.
+  return Date.parse(entry.first_seen) < Date.parse(record.due) + KEPT_ACK_HOURS * HOUR_MS ? { ...keptEntry(id, record), state: 'acknowledged' } : null;
 }
 
 // Every write of a parent document's attention list. `change` maps the whole list (the kept answers as
@@ -1058,11 +1077,12 @@ function parentAttentionWrite(doc, change, { now, frozen = [] } = {}) {
     if (!FINDING_ID.test(id) || !isObject(record)) continue;
     // One answer per id: an entry under a kept id stands, unless an older copy raised it again.
     const entry = byId.get(id);
-    if (entry && !raisedByOlderCopy(entry, record, notes)) continue;
+    const healed = entry ? keptOverOlderCopy(entry, id, record, notes) : null;
+    if (entry && !healed) continue;
     if (entry) replaced.add(id);
     fromKept.add(id);
     if (isText(record.note)) allNotes[id] = record.note;
-    records.push(keptEntry(id, record));
+    records.push(healed || keptEntry(id, record));
   }
   const whole = [...list.filter(entry => !replaced.has(entry.id)), ...records];
   const folded = change(whole) || whole;
@@ -1144,6 +1164,11 @@ function answerFinding(doc, { id, state, reason = null, next = null, due = null,
   }
   // An acknowledgement past its due time is answered again as if new: the missed step needs a new one.
   const current = entry.state === 'acknowledged' && ackOverdue(entry, Date.parse(now)) ? 'new' : entry.state;
+  // Only an open finding is answered: a resolved one's condition is gone, and if a pass raises it again it
+  // lists acknowledged while its earlier due time runs, else new.
+  if (current === 'resolved') {
+    throw new ProgrammeError('FINDING_STATE', `Finding ${id} is resolved: its condition is gone, so there is nothing to answer. If a pass raises it again, it lists ${entry.due ? `acknowledged until ${entry.due}, then new` : 'as new'}; answer it then.`);
+  }
   if (current === state || (state === 'acknowledged' && current !== 'new')) {
     if (current === state) return null;
     throw new ProgrammeError('FINDING_STATE', `Finding ${id} is ${entry.state}; only a new finding is acknowledged.`);
@@ -7798,7 +7823,7 @@ class Reconciler {
     // story is the closer's account. The comments are the ones this pass already read for the task.
     const story = issue?.closed_at && (observed.comments.get(issueNumber) || []).length
       && require('./closing-comments.cjs').marked(observed.comments.get(issueNumber), { closed_at: issue.closed_at }, require('./closing-comments.cjs').STORY);
-    if (this.refreshFacts && desired.closed_by_sweep && desired.lifecycle === 'DONE' && !completionAccepted(desired) && !acceptanceLogged(desired) && !story) findings.push({code:'CLOSED_WITHOUT_ACCEPTANCE',issue:issueNumber});
+    if (this.refreshFacts && desired.closed_by_sweep && desired.lifecycle === 'DONE' && !completionAccepted(desired) && !acceptanceLogged(desired) && !story) findings.push({code:'CLOSED_WITHOUT_ACCEPTANCE',issue:issueNumber,fact_at:issue.closed_at || null});
     // Native parent. A closed COMPLETED or RETIRED task needs none: GitHub caps a parent at 100
     // sub-issues, so closed tasks may leave it. They are never attached or moved back; a reopen
     // makes the parent required again.
@@ -7852,7 +7877,7 @@ class Reconciler {
         const openSubs = issue.open_sub_issues > 0 || (observed.subIssues.get(issueNumber) || []).some(sub => observed.issues.get(sub.number)?.state !== 'closed');
         const closable = accepted && CLOSABLE_UAT.includes(uat) && reviewSettled && Boolean(pr.base) && pr.base === pr.default_branch && !openSubs;
         // A task with rows set is ready to close only once every row is done, dropped or moved.
-        if (!desired.private?.rows || !rowsReader().rowsLeft(desired.private.rows).length) findings.push({ code: 'READY_TO_CLOSE', issue: issueNumber, pr: pr.number, head: pr.head, gate, gate_accepted: gateAccepted, accepted, closable, uat, review,
+        if (!desired.private?.rows || !rowsReader().rowsLeft(desired.private.rows).length) findings.push({ code: 'READY_TO_CLOSE', issue: issueNumber, pr: pr.number, head: pr.head, fact_at: pr.merged_at || null, gate, gate_accepted: gateAccepted, accepted, closable, uat, review,
           detail: `PR #${pr.number} merged, checks GREEN at ${shortSha(pr.head)}; ${gate || 'unassigned gate'} ${gateAccepted ? 'acceptance recorded' : 'not accepted'}${progressNote(desired, issue.body)}` });
       }
       if (desired.candidate.head && pr.state !== 'MERGED' && pr.state !== 'CLOSED' && desired.candidate.head !== pr.head) {
@@ -7867,10 +7892,10 @@ class Reconciler {
     // Document versus issue.
     if (this.refreshFacts && !desired.closed_by_sweep && TERMINAL_LIFECYCLES.includes(desired.lifecycle) && issue.state === 'closed'
       && desired.lifecycle !== (String(issue.state_reason || '').toUpperCase() === 'COMPLETED' ? 'DONE' : 'RETIRED')) {
-      findings.push({code:'CHILD_STATE_CONFLICT',issue:issueNumber,detail:`controller state ${desired.lifecycle} disagrees with the issue close reason; the controller lifecycle is kept`});
+      findings.push({code:'CHILD_STATE_CONFLICT',issue:issueNumber,fact_at:issue.closed_at || null,detail:`controller state ${desired.lifecycle} disagrees with the issue close reason; the controller lifecycle is kept`});
     }
     if ((desired.lifecycle === 'DONE' || this.refreshFacts && desired.lifecycle === 'RETIRED') && issue.state === 'open') findings.push({ code: 'CHILD_STATE_CONFLICT', issue: issueNumber, detail: `the state document says ${desired.lifecycle} but the issue is open` });
-    if (!['DONE', 'RETIRED'].includes(desired.lifecycle) && issue.state === 'closed') findings.push({ code: 'CHILD_STATE_CONFLICT', issue: issueNumber, detail: `the issue is closed but the state document says ${desired.lifecycle}` });
+    if (!['DONE', 'RETIRED'].includes(desired.lifecycle) && issue.state === 'closed') findings.push({ code: 'CHILD_STATE_CONFLICT', issue: issueNumber, fact_at: issue.closed_at || null, detail: `the issue is closed but the state document says ${desired.lifecycle}` });
     if (pr?.state === 'MERGED' && !TERMINAL_LIFECYCLES.includes(desired.lifecycle) && !completionAccepted(desired)) {
       findings.push({ code: 'CHILD_STATE_CONFLICT', issue: issueNumber, detail: `PR #${pr.number} is merged but no accepted completion is recorded` });
     }

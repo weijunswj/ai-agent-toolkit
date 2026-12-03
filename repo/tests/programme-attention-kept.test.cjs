@@ -93,7 +93,7 @@ function world(numbers) {
   }
   const w = { github, store };
   w.parent = () => store.read('parent', 421).doc;
-  w.merge = (issue, pr = issue + 10000) => github.addPr(pr, { head: sha(pr), merged: true, mergedAt: new Date(github.clock).toISOString(), branch: `task-${issue}`, body: `Refs #${issue}\n\nRows: none`, contexts: [green('validate')] });
+  w.merge = (issue, pr = issue + 10000, branch = `task-${issue}`) => github.addPr(pr, { head: sha(pr), merged: true, mergedAt: new Date(github.clock).toISOString(), branch, body: `Refs #${issue}\n\nRows: none`, contexts: [green('validate')] });
   w.pass = () => new state.Reconciler({ store, reader: new state.ProgrammeGraphReader({ transport: github, repository }), mutator: new state.GitHubMutator({ transport: github, repository }),
     binding, writer: state.refreshWriter(store.read('parent', 421).doc), toolkitVersion: '3.9.0', refreshFacts: true, now: () => new Date(github.clock).toISOString() }).run({ apply: true });
   w.deps = () => ({ transport: github, binding, originUrl: 'https://github.com/acme/app.git', repoRoot: tmp(), toolkitVersion: '3.9.0', lockFile: path.join(tmp(), 'pass.lock'),
@@ -512,4 +512,262 @@ test('holds read kept answers: a disposed REVIEW_DUE off the list stays disposed
   w.github.clock += HOUR;
   w.pass();
   assert.equal(find(w.parent(), w.id)?.state, 'disposed', 'read again: still disposed, not new');
+});
+
+// ---------------------------------------------------------------------------------------------
+// S2: an acknowledgement survives a resolve-then-return flip until its due time, and a changed fact still
+// raises. The first five run on the list fold an older release also has (foldAttention), so they are red
+// on it for the reason the 19 Nov evidence names.
+
+const listFold = (list, seen, complete, now, hold = []) => state.foldAttention(list, { ...fold(seen, complete, hold), now: at(now) });
+
+test('S2, red-first, 19 Nov: an acknowledged BODY_OVER_BUDGET resolved by a verified redraw and raised again lists acknowledged with its due time and next step', () => {
+  const finding = { code: 'BODY_OVER_BUDGET', issue: 481, diagnostics: SIZE };
+  let doc = parentDoc(listFold([], [finding], false, T0));
+  const id = doc.attention[0].id;
+  assert.equal(id, '923c35c69cca', 'the 19 Nov id');
+  doc = state.answerFinding(doc, { id, state: 'acknowledged', next: 'mark the archive line today', due: at(T0 + 48 * HOUR), now: at(T0) });
+  // The pass's verified redraw resolves it and keeps the due time (canResolveSize).
+  doc.attention = doc.attention.map(item => item.id === id ? { ...item, state: 'resolved', changed_at: at(T0 + HOUR) } : item);
+  doc.attention = listFold(doc.attention, [finding], false, T0 + 2 * HOUR);
+  const back = doc.attention.find(item => item.id === id);
+  assert.equal(back.state, 'acknowledged', 'the promise holds');
+  assert.equal(back.due, at(T0 + 48 * HOUR));
+  assert.equal(doc.private.attention_notes[id], 'mark the archive line today');
+});
+
+test('S2, red-first: the same for a finding an unseen complete pass resolved', () => {
+  let doc = parentDoc(listFold([], [{ code: 'READY_TO_CLOSE', issue: 1047 }], false, T0));
+  const id = doc.attention[0].id;
+  doc = state.answerFinding(doc, { id, state: 'acknowledged', next: 'close it after the owner OK', due: at(T0 + 10 * HOUR), now: at(T0) });
+  doc.attention = listFold(doc.attention, [], true, T0 + HOUR);
+  assert.deepEqual([doc.attention[0].state, doc.attention[0].due], ['resolved', at(T0 + 10 * HOUR)], 'a resolve keeps the due time');
+  doc.attention = listFold(doc.attention, [{ code: 'READY_TO_CLOSE', issue: 1047 }], true, T0 + 2 * HOUR);
+  assert.deepEqual([doc.attention[0].state, doc.attention[0].due], ['acknowledged', at(T0 + 10 * HOUR)]);
+});
+
+test('S2, red-first: past its due time it comes back new with the due time kept, so it lists as a missed promise', () => {
+  let doc = parentDoc(listFold([], [{ code: 'READY_TO_CLOSE', issue: 1047 }], false, T0));
+  const id = doc.attention[0].id;
+  doc = state.answerFinding(doc, { id, state: 'acknowledged', next: 'close it', due: at(T0 + 2 * HOUR), now: at(T0) });
+  doc.attention = listFold(doc.attention, [], true, T0 + HOUR);
+  doc.attention = listFold(doc.attention, [{ code: 'READY_TO_CLOSE', issue: 1047 }], true, T0 + 3 * HOUR);
+  const back = doc.attention[0];
+  assert.deepEqual([back.state, back.due], ['new', at(T0 + 2 * HOUR)]);
+  assert.equal(state.ackOverdue(back, T0 + 3 * HOUR), true);
+  assert.equal(state.netCallout(doc.attention, at(T0 + 3 * HOUR)).entries[0]?.state, 'overdue');
+});
+
+test('S2, red-first, row 2: a disposed CLOSED_WITHOUT_ACCEPTANCE reported with a newer close is new, in the list and from a kept answer', () => {
+  const closed = { code: 'CLOSED_WITHOUT_ACCEPTANCE', issue: 1004, fact_at: at(T0 - HOUR) };
+  let doc = parentDoc(listFold([], [closed], false, T0));
+  const id = doc.attention[0].id;
+  doc = state.answerFinding(doc, { id, state: 'disposed', reason: 'close confirmed', now: at(T0 + 1000) });
+  assert.equal(listFold(doc.attention, [closed], true, T0 + HOUR)[0].state, 'disposed', 'the close it answered: still disposed');
+  const reclosed = { ...closed, fact_at: at(T0 + 2 * HOUR) };
+  assert.equal(listFold(doc.attention, [reclosed], true, T0 + 3 * HOUR)[0].state, 'new', 'reopened and closed again: a new fact');
+  const kept = prune(doc, T0 + HOUR);
+  assert.equal(kept.private.attention_kept[id].answer, 'disposed');
+  assert.equal(find(write(kept, [fold([closed], true)], at(T0 + 3 * HOUR)).doc, id).state, 'disposed');
+  assert.equal(find(write(kept, [fold([reclosed], true)], at(T0 + 3 * HOUR)).doc, id).state, 'new');
+});
+
+test('S2, red-first: a new merge on a task with a disposed READY_TO_CLOSE lists new; the merge it answered does not', () => {
+  const merged = { code: 'READY_TO_CLOSE', issue: 1474, fact_at: at(T0 - HOUR) };
+  let doc = parentDoc(listFold([], [merged], false, T0));
+  doc = state.answerFinding(doc, { id: doc.attention[0].id, state: 'disposed', reason: 'rows judged by hand', now: at(T0 + 1000) });
+  assert.equal(listFold(doc.attention, [merged], true, T0 + HOUR)[0].state, 'disposed');
+  assert.equal(listFold(doc.attention, [{ ...merged, fact_at: at(T0 + 2 * HOUR) }], true, T0 + 3 * HOUR)[0].state, 'new');
+  assert.equal(listFold(doc.attention, [{ code: 'TASK_IDLE', issue: 1474, fact_at: at(T0 + 2 * HOUR) }, merged], true, T0 + 3 * HOUR)
+    .find(item => item.code === 'READY_TO_CLOSE').state, 'disposed', 'a fact time on another finding changes nothing');
+});
+
+test('S2 end to end: the reconciler reports the close and the merge times, so a re-close and a new merge raise again', () => {
+  const w = world([1004, 1474]);
+  w.merge(1474, 1600);
+  Object.assign(w.github.issues.get(1004), { state: 'closed', state_reason: 'completed', closed_at: at(T0 - HOUR) });
+  const first = w.pass();
+  const ready = first.findings.find(item => item.code === 'READY_TO_CLOSE' && item.issue === 1474);
+  const closed = first.findings.find(item => item.code === 'CLOSED_WITHOUT_ACCEPTANCE' && item.issue === 1004);
+  assert.ok(ready && closed, 'both raised');
+  assert.ok(Number.isFinite(Date.parse(ready.fact_at)), `the merge time is reported: ${ready.fact_at}`);
+  assert.equal(closed.fact_at, at(T0 - HOUR));
+  for (const item of [ready, closed]) w.dispose(state.findingId('reconcile', item.code, item.issue), 'answered');
+  w.github.clock = T0 + HOUR;
+  w.pass();
+  assert.deepEqual([w.state(state.findingId('reconcile', 'READY_TO_CLOSE', 1474)), w.state(state.findingId('reconcile', 'CLOSED_WITHOUT_ACCEPTANCE', 1004))], ['disposed', 'disposed'], 'the same facts: still disposed');
+  // The task's next slice: its new pull request, merged two hours on.
+  w.github.clock = T0 + 2 * HOUR;
+  const { doc: child, sha: blob } = w.store.read('child', 1474);
+  w.store.write('child', 1474, { ...child, candidate: { ...child.candidate, branch: 'task-1474-s2' }, pr: { ...child.pr, number: 1601 } }, { sha: blob, previous: child });
+  w.merge(1474, 1601, 'task-1474-s2');
+  Object.assign(w.github.issues.get(1004), { state: 'open', state_reason: null, closed_at: null });
+  w.pass();
+  w.github.clock = T0 + 3 * HOUR;
+  Object.assign(w.github.issues.get(1004), { state: 'closed', state_reason: 'completed', closed_at: at(w.github.clock) });
+  w.github.clock = T0 + 4 * HOUR;
+  w.pass();
+  assert.equal(w.state(state.findingId('reconcile', 'READY_TO_CLOSE', 1474)), 'new', 'a new merge');
+  assert.equal(w.state(state.findingId('reconcile', 'CLOSED_WITHOUT_ACCEPTANCE', 1004)), 'new', 'reopened and closed again');
+});
+
+// The closure matrix (plan), table-driven: each starting state as a list entry or a kept answer, under each
+// pass event and each controller answer. `T0 + HOUR` is the pass time; an acknowledgement is due at T0 + 10 h.
+const DUE = at(T0 + 10 * HOUR);
+function start(code, form) {
+  const id = state.findingId('reconcile', code, 1474);
+  const listed = fields => parentDoc([entry(code, 1474, { first_seen: at(T0), changed_at: at(T0), ...fields })], { attention_notes: { [id]: 'answered' } });
+  const keptAs = record => parentDoc([], { attention_kept: { [id]: { code, issue: 1474, at: at(T0), note: 'answered', ...record } } });
+  return { id, doc: {
+    'entry new': () => parentDoc([entry(code, 1474)]),
+    'entry acked': () => listed({ state: 'acknowledged', due: DUE }),
+    'entry resolved, due kept': () => listed({ state: 'resolved', due: DUE }),
+    'entry disposed': () => listed({ state: 'disposed' }),
+    'record disposed': () => keptAs({ answer: 'disposed' }),
+    'record acked': () => keptAs({ answer: 'acknowledged', due: DUE }),
+    absent: () => parentDoc(),
+  }[form]() };
+}
+function readingAt(doc, id, now) {
+  const item = find(doc, id);
+  if (!item) return 'none';
+  if (item.state === 'new') return state.ackOverdue(item, now) ? 'new overdue' : 'new';
+  if (item.state === 'resolved') return item.due ? 'resolved, due kept' : 'none';
+  return item.state;
+}
+const EVENTS = {
+  'seen again': (code, now = T0 + HOUR) => [[fold([{ code, issue: 1474 }], true)], now],
+  'seen after the due time': code => EVENTS['seen again'](code, T0 + 11 * HOUR),
+  'seen over 72 h after the due time': code => EVENTS['seen again'](code, T0 + 83 * HOUR),
+  'seen with a newer fact': code => [[fold([{ code, issue: 1474, fact_at: at(T0 + 30 * 60000) }], true)], T0 + HOUR],
+  'unseen, complete': () => [[fold([], true)], T0 + HOUR],
+  'unseen, incomplete': () => [[fold([], false)], T0 + HOUR],
+  'unseen, held': code => [[fold([], true, [state.findingId('reconcile', code, 1474)])], T0 + HOUR],
+  'due passes': () => [[fold([], false)], T0 + 11 * HOUR],
+};
+const MATRIX = [
+  // [code, state, event, reading]
+  ...['entry new', 'entry acked', 'entry resolved, due kept', 'entry disposed', 'record disposed', 'record acked', 'absent'].flatMap(form => Object.keys(EVENTS).map(event => ['READY_TO_CLOSE', form, event, {
+    'entry new': { 'seen again': 'new', 'seen after the due time': 'new', 'seen over 72 h after the due time': 'new', 'seen with a newer fact': 'new', 'unseen, complete': 'none', 'unseen, incomplete': 'new', 'unseen, held': 'new', 'due passes': 'new' },
+    'entry acked': { 'seen again': 'acknowledged', 'seen after the due time': 'new overdue', 'seen over 72 h after the due time': 'new overdue', 'seen with a newer fact': 'new', 'unseen, complete': 'resolved, due kept', 'unseen, incomplete': 'acknowledged', 'unseen, held': 'acknowledged', 'due passes': 'new overdue' },
+    'entry resolved, due kept': { 'seen again': 'acknowledged', 'seen after the due time': 'new overdue', 'seen over 72 h after the due time': 'new', 'seen with a newer fact': 'new', 'unseen, complete': 'resolved, due kept', 'unseen, incomplete': 'resolved, due kept', 'unseen, held': 'resolved, due kept', 'due passes': 'resolved, due kept' },
+    'entry disposed': { 'seen again': 'disposed', 'seen after the due time': 'disposed', 'seen over 72 h after the due time': 'disposed', 'seen with a newer fact': 'new', 'unseen, complete': 'disposed', 'unseen, incomplete': 'disposed', 'unseen, held': 'disposed', 'due passes': 'disposed' },
+    absent: { 'seen again': 'new', 'seen after the due time': 'new', 'seen over 72 h after the due time': 'new', 'seen with a newer fact': 'new', 'unseen, complete': 'none', 'unseen, incomplete': 'none', 'unseen, held': 'none', 'due passes': 'none' },
+  }[form.replace('record', 'entry').replace('entry acked', form === 'record acked' ? 'entry resolved, due kept' : 'entry acked')][event]])),
+  // The work queue takes no acknowledgement; a disposal clears once its condition clears.
+  ...['entry new', 'entry disposed', 'record disposed', 'absent'].flatMap(form => Object.keys(EVENTS).filter(event => !/due/.test(event)).map(event => ['TASK_IDLE', form, event, {
+    'entry new': { 'seen again': 'new', 'seen with a newer fact': 'new', 'unseen, complete': 'none', 'unseen, incomplete': 'new', 'unseen, held': 'new' },
+    'entry disposed': { 'seen again': 'disposed', 'seen with a newer fact': 'disposed', 'unseen, complete': 'none', 'unseen, incomplete': 'disposed', 'unseen, held': 'disposed' },
+    absent: { 'seen again': 'new', 'seen with a newer fact': 'new', 'unseen, complete': 'none', 'unseen, incomplete': 'none', 'unseen, held': 'none' },
+  }[form.replace('record', 'entry')][event]])),
+];
+
+test('closure matrix, pass events: a finding reads the same as a list entry and as a kept answer', () => {
+  assert.equal(MATRIX.length, 7 * 8 + 4 * 5);
+  const wrong = [];
+  for (const [code, form, event, expected] of MATRIX) {
+    const { id, doc } = start(code, form);
+    const [folds, now] = EVENTS[event](code);
+    const got = readingAt(write(doc, folds, at(now)).doc, id, now);
+    if (got !== expected) wrong.push(`${code} ${form} / ${event}: ${got}, expected ${expected}`);
+  }
+  assert.deepEqual(wrong, []);
+});
+
+const ANSWERS = {
+  ack: { state: 'acknowledged', next: 'next step', due: at(T0 + 5 * HOUR) },
+  dispose: { state: 'disposed', reason: 'reason' },
+};
+const ANSWER_MATRIX = [
+  // [code, state, answer, outcome: the reading after, 'no change', or the refusal code]
+  ['READY_TO_CLOSE', 'entry new', 'ack', 'acknowledged'], ['READY_TO_CLOSE', 'entry new', 'dispose', 'disposed'],
+  ['READY_TO_CLOSE', 'entry acked', 'ack', 'no change'], ['READY_TO_CLOSE', 'entry acked', 'dispose', 'disposed'],
+  ['READY_TO_CLOSE', 'entry resolved, due kept', 'ack', 'FINDING_STATE'], ['READY_TO_CLOSE', 'entry resolved, due kept', 'dispose', 'FINDING_STATE'],
+  ['READY_TO_CLOSE', 'entry disposed', 'ack', 'FINDING_STATE'], ['READY_TO_CLOSE', 'entry disposed', 'dispose', 'no change'],
+  ['TASK_IDLE', 'entry new', 'ack', 'QUEUE_FINDING_NEEDS_ACTION'], ['TASK_IDLE', 'entry disposed', 'ack', 'QUEUE_FINDING_NEEDS_ACTION'], ['TASK_IDLE', 'entry disposed', 'dispose', 'no change'],
+  ['OWNER_OK_CLOSE', 'entry new', 'dispose', 'FINDING_NO_DISPOSE'],
+  ...['record disposed', 'record acked', 'absent'].flatMap(form => ['ack', 'dispose'].map(answer => ['READY_TO_CLOSE', form, answer, 'FINDING_UNKNOWN'])),
+];
+
+test('closure matrix, controller answers: ack and dispose on every state', () => {
+  const wrong = [];
+  for (const [code, form, answer, expected] of ANSWER_MATRIX) {
+    const { id, doc } = start(code, form);
+    let got;
+    try {
+      const next = state.answerFinding(doc, { id, ...ANSWERS[answer], now: at(T0 + HOUR) });
+      got = next === null ? 'no change' : readingAt(next, id, T0 + HOUR);
+    } catch (error) { got = error.code; }
+    if (got !== expected) wrong.push(`${code} ${form} / ${answer}: ${got}, expected ${expected}`);
+  }
+  assert.deepEqual(wrong, []);
+  const { id, doc } = start('READY_TO_CLOSE', 'entry resolved, due kept');
+  assert.throws(() => state.answerFinding(doc, { id, ...ANSWERS.ack, now: at(T0 + HOUR) }), error => /raises it again, it lists acknowledged until/.test(error.message), 'the refusal names what the next pass does');
+});
+
+test('S2 heal: a kept acknowledgement an older copy raised again comes back acknowledged with its due time and step', () => {
+  const finding = { code: 'READY_TO_CLOSE', issue: 1539 };
+  let doc = write(parentDoc(), [fold([finding])], at(T0)).doc;
+  const id = doc.attention[0].id;
+  doc = state.answerFinding(doc, { id, state: 'acknowledged', next: 'close after the owner OK', due: at(T0 + 20 * HOUR), now: at(T0) });
+  doc = write(doc, [fold([], true)], at(T0 + HOUR)).doc;
+  doc = prune(doc, T0 + 2 * HOUR);
+  assert.equal(doc.private.attention_kept[id].answer, 'acknowledged');
+  const older = structuredClone(doc);
+  older.attention = state.foldAttention(older.attention, { ...fold([finding]), now: at(T0 + 3 * HOUR) });
+  const healed = write(older, [fold([])], at(T0 + 4 * HOUR)).doc;
+  const back = healed.attention.find(item => item.id === id);
+  assert.deepEqual([back.state, back.due, healed.private.attention_notes[id]], ['acknowledged', at(T0 + 20 * HOUR), 'close after the owner OK']);
+  assert.equal(Object.hasOwn(healed.private.attention_kept || {}, id), false, 'one answer per id');
+});
+
+test('S2 G2 L1, I4: a newer close or merge lists an acknowledged finding new and drops its promise, listed or kept', () => {
+  const merged = { code: 'READY_TO_CLOSE', issue: 1047, fact_at: at(T0 - HOUR) };
+  let doc = write(parentDoc(), [fold([merged])], at(T0)).doc;
+  const id = doc.attention[0].id;
+  doc = state.answerFinding(doc, { id, state: 'acknowledged', next: 'close after the owner OK', due: at(T0 + 20 * HOUR), now: at(T0) });
+  const next = { ...merged, fact_at: at(T0 + 2 * HOUR) };
+  const listed = write(doc, [fold([next], true)], at(T0 + 3 * HOUR)).doc.attention.find(item => item.id === id);
+  assert.deepEqual([listed.state, listed.due], ['new', undefined], 'listed: a new merge needs a new answer');
+  assert.equal(write(doc, [fold([merged], true)], at(T0 + 3 * HOUR)).doc.attention.find(item => item.id === id).state, 'acknowledged', 'the merge it answered keeps the promise');
+  // Resolved, then trimmed to a kept acknowledgement, then the next merge.
+  let kept = write(doc, [fold([], true)], at(T0 + HOUR)).doc;
+  kept = prune(kept, T0 + 2 * HOUR);
+  assert.equal(kept.private.attention_kept[id].answer, 'acknowledged');
+  const back = write(kept, [fold([{ ...merged, fact_at: at(T0 + 2.5 * HOUR) }], true)], at(T0 + 3 * HOUR)).doc.attention.find(item => item.id === id);
+  assert.deepEqual([back.state, back.due], ['new', undefined], 'kept: the same');
+});
+
+test('S2 G2 L2: the heal brings back no acknowledgement more than 72 hours past its due, as the list would not', () => {
+  const finding = { code: 'READY_TO_CLOSE', issue: 1539 };
+  let doc = write(parentDoc(), [fold([finding])], at(T0)).doc;
+  const id = doc.attention[0].id;
+  doc = state.answerFinding(doc, { id, state: 'acknowledged', next: 'close after the owner OK', due: at(T0 + 10 * HOUR), now: at(T0) });
+  doc = write(doc, [fold([], true)], at(T0 + HOUR)).doc;
+  doc = prune(doc, T0 + 2 * HOUR);
+  const raisedAt = hours => {
+    const older = structuredClone(doc);
+    older.attention = state.foldAttention(older.attention, { ...fold([finding]), now: at(T0 + hours * HOUR) });
+    return write(older, [fold([])], at(T0 + hours * HOUR)).doc.attention.find(item => item.id === id);
+  };
+  const late = raisedAt(100);
+  assert.deepEqual([late.state, late.due], ['new', undefined], 'raised again 90 h past due: plain new');
+  const inside = raisedAt(60);
+  assert.deepEqual([inside.state, inside.due], ['new', at(T0 + 10 * HOUR)], 'inside the window: a missed promise');
+});
+
+test('S2 G2 L4: a merge newer than a kept acknowledgement drops its promise even when an older copy re-created the entry after that merge', () => {
+  const merged = { code: 'READY_TO_CLOSE', issue: 1467, fact_at: at(T0 - HOUR) };
+  let doc = write(parentDoc(), [fold([merged])], at(T0)).doc;
+  const id = doc.attention[0].id;
+  doc = state.answerFinding(doc, { id, state: 'acknowledged', next: 'close after the owner OK', due: at(T0 + 20 * HOUR), now: at(T0) });
+  doc = write(doc, [fold([], true)], at(T0 + HOUR)).doc;
+  doc = prune(doc, T0 + 2 * HOUR);
+  assert.equal(doc.private.attention_kept[id].answer, 'acknowledged');
+  // The next slice merges at T0 + 3 h; an older copy re-creates the entry at T0 + 4 h; the new copy then reads the merge.
+  const next = { ...merged, fact_at: at(T0 + 3 * HOUR) };
+  const older = structuredClone(doc);
+  older.attention = state.foldAttention(older.attention, { ...fold([next]), now: at(T0 + 4 * HOUR) });
+  const healed = write(older, [fold([next], true)], at(T0 + 5 * HOUR)).doc.attention.find(item => item.id === id);
+  assert.deepEqual([healed.state, healed.due], ['new', undefined], 'the merge came after the answer: a new answer is owed');
 });
