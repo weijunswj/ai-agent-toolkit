@@ -44,7 +44,7 @@
       "side": "repository",
       "part": "Programme binding (.github/toolkit-programme.json) and the governance state it decides",
       "follows": "owner",
-      "how": "Changed only by governance pull requests the owner merges. A key a newer Toolkit adds reads as its default until then, so a release never needs a binding change; a new owner choice shows in the governance question bank.",
+      "how": "Changed only by governance pull requests the owner merges. A key a newer Toolkit adds reads as its default until then, so a release never needs a binding change. Every key is sorted in the switch registry (repo/contracts/toolkit-switches.json) as an owner choice, MANDATORY with governance, a listed exception or not a switch; a new owner choice shows in the governance question bank.",
       "workflows": [],
       "files": [".github/toolkit-programme.json"],
       "findings": ["BINDING_FOREIGN", "BINDING_INVALID", "BINDING_V1", "MERGED_BINDING_INVALID", "MERGED_BINDING_STALE", "DECISION_PENDING", "REPOSITORY_DISABLED", "READ_ONLY_ACCOUNT", "GOVERNANCE_UNAVAILABLE", "STATE_ERROR", "NOT_A_REPOSITORY", "NOT_GITHUB", "EVIDENCE_STORE", "SCRATCH_CLONE", "TASK_AUTO_MERGE_ON", "TASK_AUTO_MERGE_OFF", "TASK_AUTO_MERGE_UNSET"]
