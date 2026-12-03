@@ -446,6 +446,26 @@ test('red-first: a sign-off or a paused wait left a day raises WAIT_AGED naming 
   assert.deepEqual(aged(), ['167 2d', '442 2d'], 'the next day is a new finding, so a dispose holds only a day');
 });
 
+// S2 review round 2: the one skip that rests on no finding is a lane holding the task; it ends with the hold.
+test('a sign-off wait a lane holds raises no WAIT_AGED; once the lane lets go it ages daily', () => {
+  const f = fixture([{ issue: 442, lifecycle: 'ACTIVE' }], { readers: true });
+  const HEAD = 'c'.repeat(40);
+  f.github.addPr(450, { head: HEAD, body: 'Refs #442', merged: true, mergedAt: iso(T0 - 7 * HOUR) });
+  f.at(T0 - 6 * HOUR);
+  f.mutate(442, doc => ({ lifecycle: 'WAITING_OWNER', pr: { ...doc.pr, number: 450 }, uat: { state: 'PENDING', at_head: HEAD },
+    private: { ...doc.private, agent_uat: { state: 'PASSED', at_head: HEAD, evidence: 'evidence/uat-442/REPORT.md' } } }));
+  f.mutate(442, doc => ({ fence: { epoch: doc.fence.epoch + 1, holder_prefix: 'LANE-', holder_session: 'lane-1' } }));
+  const aged = () => state.openFindings(f.parent().attention).filter(entry => entry.code === 'WAIT_AGED').map(entry => `${entry.issue} ${entry.kind}`);
+  f.at(T0 + 20 * HOUR);
+  f.run();
+  assert.equal(f.row(442)[1], 'NOW · AWAITING SIGN-OFF');
+  assert.deepEqual(aged(), [], 'a lane holds it');
+  f.mutate(442, doc => ({ fence: { epoch: doc.fence.epoch + 1, holder_prefix: null, holder_session: null } }));
+  f.at(T0 + 44 * HOUR);
+  f.run();
+  assert.equal(aged().length, 1);
+});
+
 // #1671 row 7: TASK_IDLE names the gate that went quiet (it stays IN PROGRESS, INT-TK421-1520).
 test('red-first: TASK_IDLE names a gate quiet for a day by its last checkpoint', () => {
   const f = fixture([{ issue: 2, lifecycle: 'ACTIVE' }]);
@@ -595,17 +615,34 @@ test('red-first: work resumed with the met blocker still listed, then stopped, r
   f.run();
   assert.deepEqual(unblocked(), ['new']);
   // The controller resumes it in a lane and leaves the met blocker listed. Blockers are checked on every
-  // pass, a session at work or not (blockerRecheckDue), so the finding stays open while the gate works.
+  // pass, a session at work or not (L4), so the finding stays open and the cell names the blocker met.
   f.launch(70, { assignment: 'g1-70-resume', role: 'G1', when: T0 + 10 * MIN });
   f.journal(70, { assignment: 'g1-70-resume', when: T0 + 20 * MIN });
   f.at(T0 + HOUR);
   f.run();
-  assert.deepEqual([unblocked(), f.row(70)[1]], [['new'], 'NOW · IN PROGRESS']);
+  assert.deepEqual([unblocked(), f.row(70)], [['new'], ['#70', 'NOW · IN PROGRESS', 'G1, then Ready: task #71 met']]);
   f.at(T0 + 2 * HOUR);
   f.mutate(70, doc => state.interruptGate(doc, { reason: 'the session stopped' }));
   f.at(T0 + 3 * HOUR);
   f.run();
   assert.deepEqual([unblocked(), f.row(70)], [['new'], ['#70', 'NOW · PAUSED', 'Ready: task #71 met']]);
+});
+
+// S1 review round 2, L4: while a gate works, a blocker that is not met still reads as a blocker.
+test('red-first: a working gate\'s unmet blocker reads "then Blocked", and once it is met "then Ready: ... met"', () => {
+  const f = fixture([{ issue: 70, lifecycle: 'ACTIVE' }, { issue: 71, lifecycle: 'ACTIVE' }]);
+  f.at(T0 - 10 * MIN);
+  f.mutate(70, () => ({ blockers: ['task #71: the first part lands first'] }));
+  f.launch(70, { assignment: 'g1-70-build', role: 'G1', when: T0 - 5 * MIN });
+  f.journal(70, { assignment: 'g1-70-build', when: T0 - MIN });
+  f.at(T0);
+  f.run();
+  assert.deepEqual(f.row(70), ['#70', 'NOW · IN PROGRESS', 'G1, then Blocked: task #71: the first part lands first']);
+  f.mutate(71, () => ({ lifecycle: 'DONE' }));
+  f.github.issues.get(71).state = 'closed';
+  f.at(T0 + HOUR);
+  f.run();
+  assert.deepEqual(f.row(70), ['#70', 'NOW · IN PROGRESS', 'G1, then Ready: task #71 met']);
 });
 
 test('boardFacts: an UNBLOCKED last changed before the blockers were set is not met', () => {
@@ -676,21 +713,29 @@ test('readers first: NEW_READERS_SINCE names the release that ships these reader
   }
 });
 
-// S2 review M2: a quiet gate keeps its task IN PROGRESS (INT-TK421-1520) and raises TASK_IDLE on every
-// pass; its wait ages daily too, so a disposed or acknowledged TASK_IDLE cannot leave it unseen.
-test('red-first: a quiet IN PROGRESS gate raises WAIT_AGED from its last checkpoint, again each day', () => {
+// S2 review M2, then round 2 H1: a quiet gate keeps its task IN PROGRESS (INT-TK421-1520) and raises
+// TASK_IDLE on every pass, which says why it waits while it is open; once it is disposed the wait ages
+// daily from the last checkpoint, so a disposal cannot leave it unseen.
+test('red-first: a quiet IN PROGRESS gate whose TASK_IDLE is disposed raises WAIT_AGED from its last checkpoint, again each day', () => {
   for (const readers of [true, false]) {
     const f = fixture([{ issue: 2, lifecycle: 'ACTIVE' }], { readers });
     f.launch(2, { assignment: 'g1-2-build', role: 'G1', when: T0 - 40 * HOUR });
     f.journal(2, { assignment: 'g1-2-build', when: T0 - 30 * HOUR });
     f.at(T0);
-    const report = f.run();
+    f.run();
     const aged = () => state.openFindings(f.parent().attention).filter(entry => entry.code === 'WAIT_AGED').map(entry => `${entry.issue} ${entry.kind}`);
+    const idle = () => state.openFindings(f.parent().attention).find(entry => entry.code === 'TASK_IDLE' && entry.issue === 2);
     assert.equal(f.row(2)[1], 'NOW · IN PROGRESS');
+    assert.ok(idle(), 'the quiet gate raises TASK_IDLE');
+    assert.deepEqual(aged(), [], readers ? 'the open TASK_IDLE says why it waits' : 'not before the binding reads it');
+    const answered = state.answerFinding(f.parent(), { id: idle().id, state: 'disposed', reason: 'the owner restarts it tomorrow', now: iso(T0) });
+    f.store.mutate('parent', 1, { writer: holder, change: doc => ({ ...doc, attention: answered.attention }) });
+    f.at(T0 + HOUR);
+    const report = f.run();
     if (!readers) { assert.deepEqual(aged(), [], 'not before the binding reads it'); continue; }
     assert.deepEqual(aged(), ['2 1d']);
     assert.match(report.findings.find(entry => entry.code === 'WAIT_AGED').detail, /^shown NOW · IN PROGRESS \(G1 quiet since 2026-12-01 19:00 SGT, controller to confirm\), with no checkpoint from its gate since 2026-12-01T11:00Z \(1 day\)$/);
-    f.at(T0 + 24 * HOUR);
+    f.at(T0 + 25 * HOUR);
     f.run();
     assert.deepEqual(aged(), ['2 2d']);
   }

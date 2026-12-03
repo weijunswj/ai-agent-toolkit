@@ -8,5 +8,5 @@
 ### Added
 
 - `BLOCKER_DEAD` (work queue): a `pr #n:` blocker whose pull request was closed unmerged.
-- `WAIT_AGED` (work queue): a task awaiting sign-off or paused with nothing changing for a day, or in progress with a gate quiet for a day, named again each further day. A disposed blocker finding no longer hides a paused task from it.
+- `WAIT_AGED` (work queue): a task awaiting sign-off or paused with nothing changing for a day, or in progress with a gate quiet for a day, named again each further day. It leaves a task alone only while an open idle or blocker finding already says why it waits; a disposed one never hides it.
 - `BLOCKER_DEAD` and `WAIT_AGED` are raised only once the binding's `min_toolkit` reaches the release whose Toolkit reads them, since older copies refuse a parent that holds them.

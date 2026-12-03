@@ -3105,12 +3105,16 @@ function ownerDecision(child) {
 
 // What a started task's live gate does next, after its own work: the owner's step, the agent's UAT
 // step or the blockers, or null.
-function afterLiveGate(outcome, child) {
+function afterLiveGate(outcome, child, facts) {
   const owner = ownerStep(outcome, child);
   if (owner) return `Owner: ${owner.ask}`;
   const agent = agentStep(outcome, child);
   if (agent) return `Agent: ${agent.ask}`;
-  return child.blockers?.length ? `Blocked: ${child.blockers.map(publicText).join('; ')}` : null;
+  if (!child.blockers?.length) return null;
+  // Blockers an open or disposed UNBLOCKED says are met read as met, as the paused cell reads them.
+  const readable = blockerWaits(child).filter(entry => entry.wait);
+  if (facts.unblocked.has(outcome.issue) && readable.length) return `Ready: ${readable.map(entry => waitPhrase(entry.wait)).join(', ')} met`;
+  return `Blocked: ${child.blockers.map(publicText).join('; ')}`;
 }
 
 // The status rule (INT-TK421-1507, -1516), in precedence order, as { status, reason }; the Status and
@@ -3135,7 +3139,7 @@ function taskBand(outcome, child, facts) {
   }
   const live = liveWork(outcome, child, facts);
   if (live && live.kind !== 'quiet') {
-    const then = live.kind === 'gate' ? afterLiveGate(outcome, child) : null;
+    const then = live.kind === 'gate' ? afterLiveGate(outcome, child, facts) : null;
     return { status: NOW_IN_PROGRESS, reason: then ? `${live.reason}, then ${then}` : live.reason };
   }
   if (ownerAsk(child) === 'decision') return { status: NOW_BLOCKED, reason: `Owner: ${ownerDecision(child)}` };
@@ -3232,24 +3236,19 @@ function newReadersReady(binding) {
   return require('./programme-readers.cjs').readersReady(binding);
 }
 
-// The blocker findings (UNBLOCKED, BLOCKER_DEAD, BLOCKED_RECHECK) that say why a paused task waits, as a
-// test on the task's number: true while one is open after this pass. `raised` is this pass's findings, or
-// null when the pass does not recheck blockers (a single-task pass), which reads the stored open ones. A
-// raised one is open unless the controller disposed it and nothing new reopened it (an UNBLOCKED whose
-// blockers changed after the dispose, foldAttention).
-function blockerFindingOpen(attention, raised) {
-  const codes = ['UNBLOCKED', 'BLOCKER_DEAD', 'BLOCKED_RECHECK'];
-  const stored = (Array.isArray(attention) ? attention : []).filter(entry => codes.includes(entry.code));
-  if (!raised) {
-    const open = new Set(openFindings(stored).map(entry => entry.issue));
-    return issue => open.has(issue);
-  }
-  const prior = (code, issue) => stored.filter(entry => entry.code === code && entry.issue === issue && entry.state !== 'resolved')
-    .sort((a, b) => Date.parse(b.changed_at) - Date.parse(a.changed_at))[0];
-  const open = new Set(raised.filter(entry => codes.includes(entry.code)).filter(entry => {
-    const before = prior(entry.code, entry.issue);
-    return !before || before.state !== 'disposed' || Boolean(entry.since && Date.parse(entry.since) > Date.parse(before.changed_at));
-  }).map(entry => entry.issue));
+// The findings that already say why a started task waits (WAIT_AGED leaves the task to them).
+const WAIT_FINDING_CODES = Object.freeze(['TASK_IDLE', 'TASK_MERGED_OPEN', 'UNBLOCKED', 'BLOCKER_DEAD', 'BLOCKED_RECHECK']);
+
+// A test on a task's number: true while a wait finding (WAIT_FINDING_CODES) names it and is open (new or
+// acknowledged) after this pass, as the fold itself decides (foldAttention on a copy, with this pass's
+// `raised` findings), so a disposed one that stays disposed never counts and one this pass reopens does.
+// On a complete pass an entry this pass did not raise resolves, so only raised entries count; a
+// single-task pass resolves nothing, so every open one counts.
+function waitFindingOpen(attention, raised, { complete, now }) {
+  const seen = raised.filter(entry => WAIT_FINDING_CODES.includes(entry.code));
+  const ids = new Set(seen.map(entry => findingId(FINDING_CODES[entry.code].source, entry.code, entry.issue, null, null)));
+  const after = foldAttention(attention, { source: 'reconcile', complete: false, seen, now });
+  const open = new Set(openFindings(after).filter(entry => WAIT_FINDING_CODES.includes(entry.code) && (!complete || ids.has(entry.id))).map(entry => entry.issue));
   return issue => open.has(issue);
 }
 
@@ -3262,7 +3261,8 @@ function workLive(outcome, child, facts) {
 
 // True when a started, unfinished task lists blockers, so they are checked again on every pass (the
 // sweep's UNBLOCKED, BLOCKER_DEAD and BLOCKED_RECHECK, and the controller's turn-end read), whether or
-// not a session is at work on it.
+// not a session is at work on it: a pass that skipped them would resolve an UNBLOCKED it never judged, and
+// a working gate's cell names a met blocker as met (afterLiveGate).
 function blockerRecheckDue(outcome, child) {
   return Boolean(child?.blockers?.length && graphClass(outcome, child) === 'NOW');
 }
@@ -7658,27 +7658,25 @@ class Reconciler {
   // not changed (Last Updated) for WAIT_AGED_HOURS, naming what it waits on, or one shown NOW · IN PROGRESS
   // for a quiet gate (quietGate), counted from its last checkpoint; each further day of the same wait is a
   // new finding (its kind is the whole days waited), so it can never sit unseen, whatever was done with the
-  // finding before. A task this pass already raised as TASK_IDLE or TASK_MERGED_OPEN is not raised twice
-  // (a quiet gate's TASK_IDLE excepted, since it is raised on every pass), nor one a lane holds, nor a
-  // paused one with blockers while an open (new or acknowledged) UNBLOCKED, BLOCKER_DEAD or BLOCKED_RECHECK
-  // names it. It runs after diffBlockers, so it reads this pass's blocker findings; a single-task pass reads
-  // the stored ones. It is a code older Toolkit copies refuse, so it is raised only once the binding's
+  // finding before. It skips a task only while a lane holds it, or while a wait finding (TASK_IDLE,
+  // TASK_MERGED_OPEN, UNBLOCKED, BLOCKER_DEAD, BLOCKED_RECHECK) names it and is open after this pass
+  // (waitFindingOpen): never because one was raised this pass or is disposed, so a disposal never ends the
+  // daily repeat. It runs after diffIdle and diffBlockers, so it reads this pass's findings; a single-task
+  // pass reads the stored open ones too. It is a code older Toolkit copies refuse, so it is raised only once the binding's
   // min_toolkit reads it (programme-readers.cjs). A pass that could not read every open PR raises none.
   diffAged(parent, docs, observed, only, findings) {
     if (!newReadersReady(this.binding) || observed.prGraph?.openComplete === false) return;
     const facts = this.boardFactsFor(parent, docs, observed);
-    const raised = new Set(findings.filter(entry => ['TASK_IDLE', 'TASK_MERGED_OPEN'].includes(entry.code)).map(entry => entry.issue));
-    const blockerOpen = blockerFindingOpen(parent.attention, only ? null : findings);
+    const waitOpen = waitFindingOpen(parent.attention, findings, { complete: !only, now: this.now() });
     for (const outcome of parent.outcomes) {
       if ((only && outcome.issue !== only) || (this.scope && !this.scope.has(outcome.issue))) continue;
       const doc = docs.get(outcome.issue);
       if (!doc || observed.issues.get(outcome.issue)?.state === 'closed') continue;
       const { status, reason } = taskBand(outcome, doc, facts);
       const quiet = status === NOW_IN_PROGRESS ? quietGate(outcome, doc, facts) : null;
-      if (!quiet && (![NOW_SIGN_OFF, NOW_PAUSED].includes(status) || raised.has(outcome.issue))) continue;
-      // A lane holding the task is working it; a paused task's blockers raise their own finding while it
-      // is open.
-      if (doc.fence?.holder_prefix || (status === NOW_PAUSED && doc.blockers?.length && blockerOpen(outcome.issue))) continue;
+      if (!quiet && ![NOW_SIGN_OFF, NOW_PAUSED].includes(status)) continue;
+      // A lane holding the task is working it; an open wait finding already says why it waits.
+      if (doc.fence?.holder_prefix || waitOpen(outcome.issue)) continue;
       const latest = quiet ? quiet.since : lastUpdatedAt(outcome, doc, observed.issues.get(outcome.issue), observed.comments.get(outcome.issue) || []);
       if (latest === null || facts.now - latest < WAIT_AGED_HOURS * HOUR_MS) continue;
       const days = Math.floor((facts.now - latest) / (24 * HOUR_MS));
@@ -7861,7 +7859,7 @@ class Reconciler {
   }
 
   // Blocked tasks are rechecked on every pass (INT-TK421-1425). For each started task that lists blockers
-  // (programme-blockers.cjs clauses) with no session at work on it (blockerRecheckDue): UNBLOCKED (work queue) when every entry is readable and
+  // (programme-blockers.cjs clauses), a session at work on it or not (blockerRecheckDue): UNBLOCKED (work queue) when every entry is readable and
   // met, so the controller resumes it in the next free lane; BLOCKED_RECHECK (net, acked for at most a
   // day) when an entry no check can read is listed, for a hand recheck each day. A fact this pass could
   // not read decides nothing: the task's open finding is carried as it stands. A task never started
@@ -10580,7 +10578,7 @@ module.exports = Object.freeze({
   REFRESH_MARK,
   SETUP_HOLDER, isSetupSession, newParent, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, reopenGate, interruptGate,
   quietGate,
-  recordReturn, consumeReturn, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, queueOrder, pickOrder, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_PAUSED, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
+  recordReturn, consumeReturn, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, queueOrder, pickOrder, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_PAUSED, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
   evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, storedOrder, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,
   SECRET_SHAPES, screenSecrets, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, findingId, foldAttention, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, findingText, attentionDigest, bodySizeDiagnostics,
