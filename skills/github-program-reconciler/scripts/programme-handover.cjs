@@ -404,4 +404,9 @@ function command(argv, deps, out, openContext) {
   return 0;
 }
 
-module.exports = Object.freeze({ DEVICE_PATH, handoverPath, handoverUrl, renderHandover, ParentHandover, HandoverKeeper, stateDigest, parentDigest, fileDigest, readFile, readChildren, parse, command });
+// The plan link a handover file names (its PLAN section), or null.
+function planLink(text) {
+  return sectionLines(String(text || ''), 'PLAN').map(line => line.slice(2)).find(value => URL.test(value)) || null;
+}
+
+module.exports = Object.freeze({ DEVICE_PATH, handoverPath, handoverUrl, renderHandover, ParentHandover, HandoverKeeper, stateDigest, parentDigest, fileDigest, planLink, readFile, readChildren, parse, command });

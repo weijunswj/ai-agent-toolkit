@@ -338,6 +338,7 @@ function validateParent(doc) {
       && optional(value.session, session => isText(value.host) && hostSessionValid(value.host, session)))),
     'private.close_due must map close-due finding IDs to the host and session of each');
     if (isObject(doc.private) && doc.private.promises !== undefined) validatePromises(errors, doc.private.promises);
+    if (isObject(doc.private) && doc.private.gate_check_since !== undefined) check(errors, utcTime(doc.private.gate_check_since), 'private.gate_check_since must be a UTC date and time');
     check(errors, isInt(doc.parent_issue, 1), 'parent_issue must be an issue number');
     check(errors, optional(doc.release_plan, value => isObject(value)
       && optional(value.record, isText) && optional(value.comment_id, v => isInt(v, 1))), 'release_plan must hold record and comment_id');
@@ -419,7 +420,7 @@ const FINDING_ID = /^[0-9a-f]{12}$/;
 const ATTENTION_KEEP = 200;
 const ATTENTION_LIMIT = 500;
 // Codes whose finding speaks for one PR head; a new head is a new finding.
-const HEAD_BOUND_CODES = new Set(['PR_HEAD_MOVED', 'CHECKS_RED', 'AGENT_UAT_UNSTARTED', 'OWNER_OK_CLOSE', 'PR_RED_UNOWNED', 'TRAIN_BOARD_DUE', 'LAND_DUE', 'REVIEW_DUE']);
+const HEAD_BOUND_CODES = new Set(['GATE_UNRECORDED', 'PR_HEAD_MOVED', 'CHECKS_RED', 'AGENT_UAT_UNSTARTED', 'OWNER_OK_CLOSE', 'PR_RED_UNOWNED', 'TRAIN_BOARD_DUE', 'LAND_DUE', 'REVIEW_DUE']);
 // A row may also carry, for the stale-work net (one lifecycle for every check of work left undone):
 //   net: true          a stale-work net member: one unanswered for NET_CALLOUT_HOURS is called out to the
 //                      controller (netCallout); every work-queue code is a member too;
@@ -464,6 +465,8 @@ const FINDING_CODES = Object.freeze({
   TASK_IDLE: { source: 'reconcile', queue: true, next_action: 'Controller: hand the task to a lane, record what it waits on as a blocker (update --patch), put its decision on record or retire it' },
   TASK_MERGED_OPEN: { source: 'reconcile', queue: true, next_action: 'Controller: judge its done-when, then close it as completed, plan and hand out its next slice, record what it waits on as a blocker (update --patch), or mark it kept open on purpose with a new keep_open reason' },
   UNBLOCKED: { source: 'reconcile', queue: true, next_action: 'Controller: every blocker this task lists is met now (it reads NOW · PAUSED, Ready): remove them with update --patch and resume the task in the next free lane' },
+  GATE_UNRECORDED: { source: 'reconcile', queue: true, next_action: 'Controller: record the gate this evidence shows through the one path: assign it, return --record at the judged head, then return --consume; dispose it only when the evidence was not a gate of this task' },
+  PLAN_WITHOUT_BUILD: { source: 'reconcile', queue: true, next_action: 'Controller: the accepted G0 plan has waited a day with no build: assign its G1 in a free lane, or park the task (lifecycle PLANNED or HOLD) with the reason' },
   HANDOVER_STALE: { source: 'reconcile', net: true, ack_max_hours: 24, next_action: 'Controller: rewrite the file with the handover command (handover --issue <n> --apply; any session may), or acknowledge with the next step and a due time while the store cannot be written' },
   BLOCKER_DEAD: { source: 'reconcile', queue: true, next_action: 'Controller: a pull request this task waits on was closed unmerged, so that blocker can never be met: rewrite it for what the task waits on now (update --patch), or remove it' },
   WAIT_AGED: { source: 'reconcile', queue: true, next_action: 'Controller: this task has waited a day or more with nothing changing: act on what its Waiting on names (close it, chase the owner\'s step, start it in a free lane, or record a readable blocker); it comes back each day the wait stands' },
@@ -577,7 +580,7 @@ function pageShapeProblems(body, created, now) {
 // Codes whose finding ID also carries a kind: a closing finding's pr or issue, a close-due
 // finding's assignment ID, an unowned pull request's `store`, an aged wait's whole days (`2d`), so
 // each further day of the same wait is a new finding.
-const KIND_CODES = new Set(['CLOSING_COMMENT_MISSING', 'CLOSE_DUE', 'PR_UNOWNED', 'WAIT_AGED']);
+const KIND_CODES = new Set(['CLOSING_COMMENT_MISSING', 'CLOSE_DUE', 'PR_UNOWNED', 'WAIT_AGED', 'GATE_UNRECORDED']);
 const WAIT_DAYS = /^[1-9][0-9]{0,3}d$/;
 // The open-pull-request findings, and the age from which an unowned one is raised.
 const OPEN_PR_CODES = new Set(['PR_UNOWNED', 'PR_RED_UNOWNED', 'BOT_PR_OPEN', 'TRAIN_BOARD_DUE', 'LAND_DUE']);
@@ -825,8 +828,9 @@ function validateAttention(errors, attention) {
     check(errors, entry.code === 'CLOSING_COMMENT_MISSING' ? ['pr','issue'].includes(entry.kind)
       : entry.code === 'CLOSE_DUE' ? ASSIGNMENT_ID.test(String(entry.kind ?? ''))
         : entry.code === 'WAIT_AGED' ? WAIT_DAYS.test(String(entry.kind ?? ''))
-          : entry.kind === undefined || (entry.code === 'PR_UNOWNED' && entry.kind === 'store'),
-    `${at}.kind belongs to a closing finding (pr or issue), a close-due finding (its assignment ID), an unowned pull request in the evidence store (store) or an aged wait (its whole days, such as 2d)`);
+          : entry.code === 'GATE_UNRECORDED' ? GATE_ROLES.includes(entry.kind)
+            : entry.kind === undefined || (entry.code === 'PR_UNOWNED' && entry.kind === 'store'),
+    `${at}.kind belongs to a closing finding (pr or issue), a close-due finding (its assignment ID), an unowned pull request in the evidence store (store), an aged wait (its whole days, such as 2d) or an unrecorded gate (G0, G1 or G2)`);
     check(errors, entry.due === undefined || (isText(entry.due) && !Number.isNaN(Date.parse(entry.due))), `${at}.due must be a date and time`);
     check(errors, FINDING_ID.test(String(entry.id)) && entry.id === findingId(entry.source, entry.code, entry.issue, entry.head, entry.kind), `${at}.id must be the finding's own id`);
     check(errors, !ids.has(entry.id), `${at}.id is repeated`);
@@ -1207,6 +1211,7 @@ function validateChild(doc) {
     if (isObject(doc.private) && doc.private.started_at !== undefined) check(errors, utcTime(doc.private.started_at), 'private.started_at must be a UTC date and time');
     // When real work on the task last changed (Last Updated reads it).
     if (isObject(doc.private) && doc.private.worked_at !== undefined) check(errors, utcTime(doc.private.worked_at), 'private.worked_at must be a UTC date and time');
+    if (isObject(doc.private) && doc.private.plan_seen_at !== undefined) check(errors, utcTime(doc.private.plan_seen_at), 'private.plan_seen_at must be a UTC date and time');
     check(errors, doc.journals_seen === undefined || (isObject(doc.journals_seen)
       && Object.entries(doc.journals_seen).every(([name, blob]) => JOURNAL_FILE.test(name) && isSha(blob))), 'journals_seen must map journal file names to blob SHAs');
   }
@@ -1382,7 +1387,7 @@ function closeDueOf(doc) {
     if (current && !['RETIRED', 'INTERRUPTED'].includes(gate.state)) return;
     let why = !current ? 'no longer the live assignment' : gate.state === 'RETIRED' ? 'accepted' : 'interrupted';
     if (entry.role === 'G1') {
-      const later = list.slice(index + 1).some(other => other.role === 'G1');
+      const later = list.slice(index + 1).some(other => other.role === 'G1' && other.assignment !== entry.assignment);
       if (!later) {
         const heads = (gate.returns || []).filter(item => item.assignment === entry.assignment && isSha(item.at_head)).map(item => item.at_head);
         const numbers = heads.map(head => headPr.get(head));
@@ -1401,18 +1406,22 @@ function closeDueOf(doc) {
 
 // The controller records a gate's host session after launching it (host, and session when the host
 // gives one), or its close (`closed`). Re-recording the same values or a second close is a no-op
-// (null); other values need `replace` with a reason. The controller's own sessions (the parent's
-// holder, its earlier holders and the calling session's own host ID, `controllerSessions`) are
-// never recorded as a gate's.
-function recordGateSession(doc, { assignment, host = null, session = null, closed = false, replace = false, reason = null, now = null, controllerSessions = [] } = {}) {
+// (null); other values need `replace` with a reason. A second session on the live assignment (another
+// builder session, say) is added with `add` and its own session ID, and each is closed on its own
+// (`closed` with that session ID when more than one is open). The controller's own sessions (the
+// parent's holder, its earlier holders and the calling session's own host ID, `controllerSessions`)
+// are never recorded as a gate's.
+function recordGateSession(doc, { assignment, host = null, session = null, closed = false, add = false, replace = false, reason = null, now = null, controllerSessions = [] } = {}) {
   if (!ASSIGNMENT_ID.test(String(assignment || ''))) throw new ProgrammeError('USAGE', 'gate-session needs --assignment <id>.');
   if (Boolean(closed) === Boolean(host)) throw new ProgrammeError('USAGE', 'gate-session needs exactly one of --host <host> (after the launch) or --closed (after the close).');
-  if (closed && (session || replace || reason)) throw new ProgrammeError('USAGE', 'gate-session --closed takes no --host-session, --replace or --reason.');
-  if (session && !host) throw new ProgrammeError('USAGE', '--host-session goes with --host.');
+  if (closed && (add || replace || reason)) throw new ProgrammeError('USAGE', 'gate-session --closed takes no --add, --replace or --reason.');
+  if (add && (replace || reason)) throw new ProgrammeError('USAGE', 'gate-session --add takes no --replace or --reason.');
+  if (add && !session) throw new ProgrammeError('USAGE', 'gate-session --add needs --host-session <id>, so each session can be closed on its own.');
+  if (session && !host && !closed) throw new ProgrammeError('USAGE', '--host-session goes with --host.');
   if (replace && !isText(String(reason ?? '').trim())) throw new ProgrammeError('USAGE', 'gate-session --replace needs --reason <why>.');
   if (reason && !replace) throw new ProgrammeError('USAGE', '--reason goes with --replace on gate-session.');
   if (host && !GATE_SESSION_HOSTS.includes(host)) throw new ProgrammeError('USAGE', `--host must be one of ${GATE_SESSION_HOSTS.join(', ')}.`);
-  if (session && !hostSessionValid(host, session)) {
+  if (session && host && !hostSessionValid(host, session)) {
     throw new ProgrammeError('USAGE', host === 'claude-code'
       ? '--host-session for claude-code must be the app\'s own session ID: local_ and a lowercase UUID.'
       : '--host-session must be 8 to 80 letters, digits, _ or -.');
@@ -1422,15 +1431,39 @@ function recordGateSession(doc, { assignment, host = null, session = null, close
   }
   const next = clone(doc);
   const list = Array.isArray(next.private?.gate_sessions) ? next.private.gate_sessions : [];
-  const entry = list.find(item => item.assignment === assignment);
-  if (!entry) {
+  const entries = list.filter(item => item.assignment === assignment);
+  if (!entries.length) {
     throw new ProgrammeError('STALE_ASSIGNMENT', `#${next.issue} has no gate session entry for assignment ${assignment}: assign and reopen add one, and assignments issued before this Toolkit, or dropped past the newest ${GATE_SESSIONS_LIMIT}, have none.`);
   }
+  const at = timeText(now) ? now : new Date().toISOString();
   if (closed) {
-    if (entry.closed_at) return null;
-    entry.closed_at = timeText(now) ? now : new Date().toISOString();
+    const open = entries.filter(item => !item.closed_at);
+    const target = session ? entries.find(item => item.session === session) : open.length > 1 ? null : open[0] || entries[0];
+    if (!target) {
+      throw new ProgrammeError('USAGE', session ? `Assignment ${assignment} on #${next.issue} has no session ${session} recorded.`
+        : `Assignment ${assignment} on #${next.issue} has ${open.length} open sessions: close each with gate-session --closed --host-session <id>.`);
+    }
+    if (target.closed_at) return null;
+    target.closed_at = at;
     return next;
   }
+  if (add) {
+    if (next.gate?.assignment?.id !== assignment || !['ASSIGNED', 'ACTIVE', 'SUBMITTED', 'WAITING_OWNER'].includes(next.gate.state)) {
+      throw new ProgrammeError('GATE_STATE', `Only the live assignment takes another session; ${assignment} on #${next.issue} is not live.`);
+    }
+    if (entries.some(item => item.host === host && item.session === session)) return null;
+    list.push({ assignment, role: entries[0].role, at, host, session, closed_at: null });
+    while (list.length > GATE_SESSIONS_LIMIT) {
+      const closedAt = list.findIndex(item => item.closed_at);
+      list.splice(closedAt >= 0 ? closedAt : 0, 1);
+    }
+    next.private = { ...next.private, gate_sessions: list };
+    return next;
+  }
+  if (entries.length > 1) {
+    throw new ProgrammeError('GATE_SESSION_RECORDED', `Assignment ${assignment} on #${next.issue} has ${entries.length} sessions recorded: add another with --add --host-session <id>, or close one with --closed --host-session <id>.`);
+  }
+  const entry = entries[0];
   if (entry.closed_at) throw new ProgrammeError('GATE_STATE', `The session of assignment ${assignment} on #${next.issue} is already recorded as closed.`);
   const wanted = session || null;
   if (entry.host === host && entry.session === wanted) return null;
@@ -2586,6 +2619,21 @@ function taskStarted(child) {
 
 // Marks a started task as started for good (INT-TK421-1421): the first time taskStarted reads true, the
 // time goes into private.started_at, which no later pass, rows set or shape clears.
+// An accepted G0 plan whose gate trail has no acceptance time (consumed before the trail kept times) is
+// stamped once with the first pass that saw it (private.plan_seen_at), for PLAN_WITHOUT_BUILD; the stamp
+// goes once the plan no longer waits or its trail time is known.
+function notePlanSeen(child, at) {
+  const plan = require('./programme-gate-records.cjs').acceptedPlan(child);
+  const seen = child?.private?.plan_seen_at;
+  if (plan && !plan.at && seen === undefined) return { ...child, private: { ...child.private, plan_seen_at: new Date(Date.parse(at)).toISOString() } };
+  if ((!plan || plan.at) && seen !== undefined) {
+    const kept = { ...child.private };
+    delete kept.plan_seen_at;
+    return { ...child, private: kept };
+  }
+  return child;
+}
+
 function noteStarted(child, at) {
   if (!child || child.private?.started_at || !taskStarted(child)) return child;
   return { ...child, private: { ...child.private, started_at: new Date(Date.parse(at)).toISOString() } };
@@ -6433,6 +6481,8 @@ const VERSION_FILE = 'repo/contracts/toolkit-local-bridge/version.json';
 function boardingOf(read, open, required, now, options = {}) {
   const { repository = null, trainsOff = false } = options;
   const { verdictFor, verdictHeads } = require('./g2-verdict.cjs');
+  // The verdict and its time travel with each reviewed head (GATE_UNRECORDED reads them).
+  const pick = found => (found ? { verdict: found.verdict, at: found.at } : {});
   const { mainCheckMayStart } = require('./issue-closure.cjs');
   const { TRAIN_CAP, failedBoarding, landingRoute } = require('./landing-route.cjs');
   const branch = read.main.branch;
@@ -6466,7 +6516,7 @@ function boardingOf(read, open, required, now, options = {}) {
   }).filter(Boolean).sort((a, b) => a.number - b.number);
   // Every head a writer's verdict names on each open pull request, its current head or an older one
   // (REVIEW_DUE: a review was written for that head).
-  const reviewed = [...read.pulls].flatMap(([number, pr]) => verdictHeads(pr.comments).map(head => ({ number, head }))).sort((a, b) => a.number - b.number);
+  const reviewed = [...read.pulls].flatMap(([number, pr]) => verdictHeads(pr.comments).map(head => ({ number, head, ...pick(verdictFor(pr.comments, head)) }))).sort((a, b) => a.number - b.number);
   const ready = [];
   const lone = [];
   for (const [number, pr] of read.pulls) {
@@ -7552,6 +7602,9 @@ class Reconciler {
   diffHandover(parent, docs, observed, only, findings, stored = new Map()) {
     this.handoverStale = [];
     this.handoverSeen = new Set();
+    // The plan link each open task's file names (GATE_UNRECORDED's G0 evidence), or null unless every file
+    // in the folder came with its text.
+    this.handoverPlans = null;
     if (!this.refreshFacts || this.binding.state || only) return;
     const handover = require('./programme-handover.cjs');
     let folder;
@@ -7560,6 +7613,7 @@ class Reconciler {
     if (!folder) return;
     const now = Date.parse(this.now());
     let reads = 0;
+    const plans = new Map();
     for (const outcome of parent.outcomes) {
       // A task this pass read is open by GitHub; one it did not read (its rotation turn has not come) by
       // its class, so a deferred rewrite lands within a pass or two, not at the task's next read.
@@ -7578,6 +7632,8 @@ class Reconciler {
       const text = earlier.text === null ? undefined : earlier.text;
       const carried = text === undefined ? null : handover.fileDigest(text);
       this.handoverSeen.add(outcome.issue);
+      const plan = handover.planLink(text);
+      if (plan) plans.set(outcome.issue, plan);
       if (carried === handover.stateDigest(doc)) continue;
       const changed = Date.parse(doc.volatile?.written_at || '');
       this.handoverStale.push({ issue: outcome.issue, reason: text === undefined ? 'missing' : carried ? 'out of date' : 'from before the state digest', changed: Number.isFinite(changed) ? changed : 0, earlier });
@@ -7589,6 +7645,34 @@ class Reconciler {
       }
     }
     this.handoverStale.sort((a, b) => b.changed - a.changed || a.issue - b.issue);
+    if ([...folder.values()].every(entry => entry.text !== null)) this.handoverPlans = plans;
+  }
+
+  // GATE_UNRECORDED and PLAN_WITHOUT_BUILD (programme-gate-records.cjs), on a refresh pass. The first pass
+  // that runs it starts the check (`this.gateCheckSince`, saved as the parent's private.gate_check_since)
+  // and raises no GATE_UNRECORDED, so older gaps never flood the queue. Each gate kind is judged only from
+  // evidence this pass read whole (G2: the boarding read of the open pull requests' verdicts; G1: the open
+  // list; G0: the handover folder with every text); an existing finding of a kind not judged is held.
+  diffGates(parent, docs, observed, only, findings) {
+    this.gateCheckSince = null;
+    this.gateHolds = [];
+    const kinds = { G0: false, G1: false, G2: false };
+    if (this.refreshFacts && !only) {
+      const since = parent.private?.gate_check_since || null;
+      if (!since) this.gateCheckSince = this.now();
+      const facts = observed.openPrs;
+      const openRead = observed.prGraph?.openComplete === true;
+      const evidence = {
+        verdicts: openRead && Array.isArray(facts?.boarding?.reviewed) ? facts.boarding.reviewed : null,
+        prs: openRead ? observed.prGraph.openListed.map(pr => ({ number: pr.number, created_at: pr.created_at })) : null,
+        plans: this.handoverPlans,
+      };
+      Object.assign(kinds, { G0: Boolean(evidence.plans), G1: Boolean(evidence.prs), G2: Boolean(evidence.verdicts) });
+      const outcomes = parent.outcomes.filter(outcome => !this.scope || this.scope.has(outcome.issue));
+      findings.push(...require('./programme-gate-records.cjs').gateGaps({ outcomes, docs, issues: observed.issues, since, now: this.now(), evidence }));
+    }
+    this.gateHolds = (parent.attention || []).filter(entry => (entry.code === 'GATE_UNRECORDED' && !kinds[entry.kind])
+      || (entry.code === 'PLAN_WITHOUT_BUILD' && (!this.refreshFacts || only))).map(entry => entry.id);
   }
 
   // Rewrites the listed handover files (diffHandover) after the pass's state writes, through the same
@@ -8170,9 +8254,9 @@ class Reconciler {
       delete child.private.frozen;
     }
     const journals = observed.journals?.get(outcome.issue) || null;
-    if (!journals) return { doc: noteStarted(child, this.now()), checks, journals, findings: [], holds: [] };
+    if (!journals) return { doc: notePlanSeen(noteStarted(child, this.now()), this.now()), checks, journals, findings: [], holds: [] };
     const folded = foldJournals(child, journals);
-    return { doc: noteStarted(folded.doc, this.now()), checks, journals, findings: folded.findings, holds: folded.holds };
+    return { doc: notePlanSeen(noteStarted(folded.doc, this.now()), this.now()), checks, journals, findings: folded.findings, holds: folded.holds };
   }
 
   diffChild(outcome, existing, desired, checks, observed, findings, effects, journals = null) {
@@ -8927,7 +9011,7 @@ class Reconciler {
     const handoverUnjudged = (parent.attention || []).filter(entry => entry.code === 'HANDOVER_STALE' && !this.handoverSeen?.has(entry.issue)).map(entry => entry.id);
     if (!override) folds.push({ source: 'reconcile', complete: !only, seen: seen(),
       hold: [...this.oneTimeHolds(parent.attention, projected), ...incompletePrHolds,
-        ...refreshHolds, ...unreadOpenPrHolds, ...adoptionHolds, ...stoppedHolds, ...sweepStuckHolds, ...layoutHolds, ...unread, ...handoverUnjudged, ...(this.closeDueHolds || []), ...(this.openPrHolds || []), ...(this.mergeWaitHolds || []), ...(this.reviewDueHolds || []), ...(observed.prGraph?.holdWithoutTask || []),
+        ...refreshHolds, ...unreadOpenPrHolds, ...adoptionHolds, ...stoppedHolds, ...sweepStuckHolds, ...layoutHolds, ...unread, ...handoverUnjudged, ...(this.gateHolds || []), ...(this.closeDueHolds || []), ...(this.openPrHolds || []), ...(this.mergeWaitHolds || []), ...(this.reviewDueHolds || []), ...(observed.prGraph?.holdWithoutTask || []),
         ...(parent.attention || []).filter(entry=>entry.code==='CLOSING_COMMENT_MISSING' && !observed.closing?.checked.has(`${entry.kind}:${entry.issue}`)).map(entry=>entry.id)] });
     if (inventory) folds.push({ source: 'inventory', complete: inventory.complete, seen: inventory.findings });
     if (!folds.length) return;
@@ -8940,10 +9024,19 @@ class Reconciler {
     const settlingSize = !only && openFindings(stored).some(entry => PAGE_CODES.includes(entry.code) && entry.code !== 'BODY_OVER_BUDGET');
     const closeDue = closeDueSessions(parent.private?.close_due, next, this.closeDue);
     const closeDueChanged = JSON.stringify(canonical(closeDue)) !== JSON.stringify(canonical(parent.private?.close_due || {}));
-    if (JSON.stringify(canonical(next)) === JSON.stringify(canonical(stored)) && !closeDueChanged && !settlingSize && !(stoppedHolds.length && !only)) return;
-    const effect = { kind: 'update_attention', target: { issue: parent.parent_issue }, folds, now, line: attentionLine(next, now) };
-    // The sessions ride the effect out of sight: a plan's JSON never prints them.
-    Object.defineProperty(effect, 'closeDue', { value: this.closeDue || new Map(), enumerable: false });
+    const sinceDue = Boolean(this.gateCheckSince) && !parent.private?.gate_check_since;
+    const makeEffect = () => {
+      const made = { kind: 'update_attention', target: { issue: parent.parent_issue }, folds, now, line: attentionLine(next, now), ...(sinceDue ? { gate_check_since: this.gateCheckSince } : {}) };
+      // The sessions ride the effect out of sight: a plan's JSON never prints them.
+      Object.defineProperty(made, 'closeDue', { value: this.closeDue || new Map(), enumerable: false });
+      return made;
+    };
+    if (JSON.stringify(canonical(next)) === JSON.stringify(canonical(stored)) && !closeDueChanged && !settlingSize && !(stoppedHolds.length && !only)) {
+      // Only the gate check's start to save: the write carries it, and nothing on the page changes.
+      if (sinceDue) effects.push(makeEffect());
+      return;
+    }
+    const effect = makeEffect();
     effects.push(effect);
     const number = parent.parent_issue;
     const blockFindings = new Set(['PROJECTION_STALE', 'TRACE_STALE', 'TRACE_INDEX_INVALID', 'MANAGED_BLOCK_BROKEN', ...PAGE_CODES]);
@@ -9112,6 +9205,7 @@ class Reconciler {
     this.diffOpenPrs(parent, desiredDocs, observed, findings);
     this.diffMergeWait(parent, desiredDocs, observed, findings);
     this.diffReviewDue(parent, desiredDocs, observed, findings);
+    this.diffGates(parent, desiredDocs, observed, only, findings);
     this.diffCloseDue(parent, desiredDocs, observed, only, findings);
     this.diffFreeze(parent, desiredDocs, observed, only, effects, findings);
     if (!only) this.diffDrift(parent, projected, observed, effects, findings, holds);
@@ -9434,9 +9528,11 @@ class Reconciler {
           const next = effect.folds.reduce((list, fold) => foldAttention(list, { ...fold, hold: [...(fold.hold || []), ...concurrent, ...stoppedIds], now: effect.now }), stored);
           const closeDue = closeDueSessions(doc.private?.close_due, next, effect.closeDue);
           const sameDue = JSON.stringify(canonical(closeDue)) === JSON.stringify(canonical(doc.private?.close_due || {}));
-          if (JSON.stringify(canonical(next)) === JSON.stringify(canonical(stored)) && sameDue) return null;
+          const since = effect.gate_check_since && !doc.private?.gate_check_since ? effect.gate_check_since : null;
+          if (JSON.stringify(canonical(next)) === JSON.stringify(canonical(stored)) && sameDue && !since) return null;
           doc.attention = next;
           if (!sameDue) doc.private = { ...doc.private, close_due: closeDue };
+          if (since) doc.private = { ...doc.private, gate_check_since: since };
           // A dispose reason goes when its finding drops off the list.
           const notes = doc.private?.attention_notes;
           if (isObject(notes)) {

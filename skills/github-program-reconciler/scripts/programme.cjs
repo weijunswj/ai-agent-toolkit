@@ -106,7 +106,7 @@ const { ProgrammeError } = state;
 const VERSION_FILE = path.resolve(__dirname, '..', '..', '..', 'repo', 'contracts', 'toolkit-local-bridge', 'version.json');
 const COMMANDS = ['reconcile', 'refresh', 'show', 'init-parent', 'update-parent', 'takeover', 'claim', 'assign', 'reopen', 'interrupt', 'update', 'return', 'bind', 'checkpoint',
   'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows', 'status', 'file', 'rows', 'shape'];
-const FLAGS = new Set(['--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--replace', '--queue', '--open', '--turn-end', '--setup', '--rebuild']);
+const FLAGS = new Set(['--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--add', '--replace', '--queue', '--open', '--turn-end', '--setup', '--rebuild']);
 const VALUES = new Set(['--budget-ms', '--issue', '--parent-file', '--catalogue', '--patch', '--role', '--model', '--effort', '--record', '--consume', '--verdict', '--session',
   '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session']);
 const EXECUTOR_COMMANDS = ['bind', 'checkpoint'];
@@ -195,8 +195,8 @@ function parseArgs(argv) {
     needs(!args.reason || args.supersede, '--reason goes with --supersede on assign.');
   }
   if (command === 'gate-session') {
-    needs(args.issue !== undefined && args.assignment && (Boolean(args.host) !== Boolean(args.closed)), 'gate-session needs --issue <n>, --assignment <id> and either --host <host> [--host-session <id>] (after the launch) or --closed (after the close).');
-  } else needs(!args.closed && !args.replace && args.host === undefined && args['host-session'] === undefined, '--host, --host-session, --closed and --replace go with gate-session.');
+    needs(args.issue !== undefined && args.assignment && (Boolean(args.host) !== Boolean(args.closed)), 'gate-session needs --issue <n>, --assignment <id> and either --host <host> [--host-session <id>] [--add] (after the launch) or --closed [--host-session <id>] (after the close).');
+  } else needs(!args.closed && !args.add && !args.replace && args.host === undefined && args['host-session'] === undefined, '--host, --host-session, --closed, --add and --replace go with gate-session.');
   if (command === 'reopen' || command === 'interrupt') needs(args.issue !== undefined && args.reason, `${command} needs --issue <n> and --reason <text>.`);
   if (command === 'return') {
     needs(args.issue !== undefined && Boolean(args.record) !== Boolean(args.consume), 'return needs --issue <n> and either --record <id> --assignment <id> or --consume <id> --verdict ACCEPT|REOPEN|WAITING_OWNER.');
@@ -764,7 +764,8 @@ function cacheOwnerStep(context, parentDoc, issue, result, deps = {}) {
 // The gate session entry an accepted gate-session left, kept for the turn-end owed check as above.
 function cacheGateSession(context, args, doc, deps = {}) {
   if (deps.rehearsal || (deps.originUrl && !deps.attentionDir)) return;
-  const entry = (doc?.private?.gate_sessions || []).find(item => item.assignment === args.assignment);
+  // The session named, when the assignment holds several.
+  const entry = (doc?.private?.gate_sessions || []).find(item => item.assignment === args.assignment && (!args['host-session'] || item.session === args['host-session']));
   if (entry) attentionCache.writeGateSession(context.repository, { issue: args.issue, assignment: entry.assignment, session: entry.session, closed: Boolean(entry.closed_at) }, deps);
 }
 
@@ -1431,7 +1432,7 @@ const commands = {
     const ownHostSession = (deps.environment || process.env).CLAUDE_CODE_HOST_SESSION_ID;
     const controllerSessions = [parentDoc.fence?.holder_session, writer.session, ownHostSession, ...(Array.isArray(parentDoc.private?.retired_holders) ? parentDoc.private.retired_holders : [])];
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => state.recordGateSession(doc, {
-      assignment: args.assignment, host: args.host || null, session: args['host-session'] || null, closed: Boolean(args.closed),
+      assignment: args.assignment, host: args.host || null, session: args['host-session'] || null, closed: Boolean(args.closed), add: Boolean(args.add),
       replace: Boolean(args.replace), reason: args.reason || null, now: nowText(deps), controllerSessions }) });
     cacheGateSession(context, args, result.doc, deps);
     return { ...writeResult('child', args.issue, result, writer),
