@@ -216,6 +216,33 @@ test('red-first (INT-TK421-1529): controllerChore names the chore a task\'s next
   }
 });
 
+// Unblocks seen at the next turn (INT-TK421-1529, #1467 S6): the tasks a cleared prerequisite would free,
+// for the attention cache, so the controller's turn end reads just those prerequisites live. Red-first: no
+// such list existed, so a task freed between sweeps waited for the next sweep's UNBLOCKED.
+test('red-first: prerequisiteWaits lists each task waiting only on a close or a merge, and nothing a live read cannot settle', () => {
+  const tasks = [
+    shape(2, { lifecycle: 'PLANNED', after: [9] }),
+    shape(3, { blockers: ['task #9: its schema lands first', 'pr #77: the reader ships first'] }),
+    shape(4, { blockers: ['toolkit 3.300.0: the fix ships first'] }),
+    shape(5, { blockers: ['task #9: first', 'after the design review'] }),
+    shape(6, { gate: { role: 'G1', id: 'g1-6-build', state: 'ACTIVE', session: 'open' }, blockers: ['task #9: first'] }),
+    shape(7, { blockers: ['task #9: first'] }),
+    shape(8, { lifecycle: 'PLANNED', after: [10] }),
+    shape(9),
+    shape(10, { lifecycle: 'DONE' }),
+    shape(11, { gate: { role: 'G1', id: 'g1-11-build', state: 'INTERRUPTED', session: 'closed' }, blockers: ['pr #78: first'] }),
+  ];
+  const parent = { outcomes: tasks.map(task => task.outcome), attention: [{ id: 'a'.repeat(12), code: 'UNBLOCKED', issue: 7, state: 'new', changed_at: iso(T0) }] };
+  const docs = new Map(tasks.map(task => [task.outcome.issue, task.doc]));
+  assert.deepEqual(state.prerequisiteWaits(parent, docs, { now: T0 }), [
+    { issue: 2, on: [{ kind: 'task', number: 9 }] },
+    { issue: 3, on: [{ kind: 'task', number: 9 }, { kind: 'pr', number: 77 }] },
+    { issue: 11, on: [{ kind: 'pr', number: 78 }] },
+  ], 'a toolkit or free-text blocker, a gate at work, a standing UNBLOCKED and a finished prerequisite leave a task out');
+  assert.deepEqual(state.prerequisiteWaits(parent, docs, { now: T0, limit: 1 }).map(entry => entry.issue), [2, 11], 'more prerequisites than the limit: left to the sweep');
+  assert.deepEqual(state.prerequisiteWaits(parent, new Map([[3, docs.get(3)]]), { now: T0 }), [{ issue: 3, on: [{ kind: 'task', number: 9 }, { kind: 'pr', number: 77 }] }], 'one task\'s entry, as a patch writes it');
+});
+
 test('a board read that left out a live gate\'s journal throws instead of reading the task idle', () => {
   const task = shape(20, { gate: { role: 'G1', id: 'g1-20-build', state: 'ACTIVE', session: 'open' } });
   assert.throws(() => state.statusCell(task.outcome, task.doc, factsFor(task)), /no journal read for #20 assignment g1-20-build/);

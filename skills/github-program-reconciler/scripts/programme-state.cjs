@@ -3541,6 +3541,32 @@ function blockerRecheckDue(outcome, child) {
   return Boolean(child?.blockers?.length && graphClass(outcome, child) === 'NOW');
 }
 
+// The open tasks a cleared prerequisite would free (INT-TK421-1529), for the controller's turn-end read
+// (the attention cache's `waits`): each unfinished task nobody is at work on (no gate assigned or active
+// with its session open) whose every blocker reads `task #<n>` or `pr #<n>` with no UNBLOCKED standing
+// for them, and, while never started, every unfinished catalogued task its `after` names. A task listing
+// any other blocker, or more than `limit` prerequisites, waits on more than one read can settle, so the
+// sweep keeps it. A task whose document is not in `docs` is left out. Returns [{ issue, on: [{ kind:
+// 'task' | 'pr', number }] }], lowest issue first.
+function prerequisiteWaits(parent, docs, { now, limit = 20 } = {}) {
+  const { blockerWait } = require('./programme-blockers.cjs');
+  const facts = boardFacts(parent, docs, { now });
+  const catalogued = new Set(parent.outcomes.map(outcome => outcome.issue));
+  const out = [];
+  for (const outcome of parent.outcomes) {
+    const child = docs.get(outcome.issue);
+    if (!child || isFinished(outcome, child) || facts.unblocked.has(outcome.issue)) continue;
+    if (['ASSIGNED', 'ACTIVE'].includes(child.gate?.state) && gateSessionOpen(child)) continue;
+    const waits = (child.blockers || []).map(blockerWait);
+    if (waits.some(wait => !wait || !['task', 'pr'].includes(wait.kind))) continue;
+    const after = taskStarted(child) ? [] : (outcome.after || []).filter(number => number !== outcome.issue && catalogued.has(number) && !facts.finished.has(number));
+    const on = [...waits.map(wait => ({ kind: wait.kind, number: wait.target })), ...after.map(number => ({ kind: 'task', number }))]
+      .filter((wait, index, list) => list.findIndex(other => other.kind === wait.kind && other.number === wait.number) === index);
+    if (on.length && on.length <= limit) out.push({ issue: outcome.issue, on });
+  }
+  return out.sort((a, b) => a.issue - b.issue);
+}
+
 // True when a merged task's only proof left starts with the agent's UAT (closeCheckDue, and the
 // agent owes the owed UAT: uatOwer). Once the agent's UAT passes, or is found owner-only, the row
 // reads NOW · AWAITING SIGN-OFF with the owner's UAT.
@@ -11044,7 +11070,7 @@ module.exports = Object.freeze({
   REFRESH_MARK,
   SETUP_HOLDER, isSetupSession, newParent, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, reopenGate, interruptGate,
   quietGate,
-  recordReturn, consumeReturn, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, queueOrder, pickOrder, controllerChore, CONTROLLER_CHORES, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_PAUSED, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
+  recordReturn, consumeReturn, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, queueOrder, pickOrder, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_PAUSED, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
   evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, storedOrder, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,
   SECRET_SHAPES, screenSecrets, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, ATTENTION_KEPT_LIMIT, KEPT_ACK_HOURS, findingId, foldAttention, foldList, attentionEntries, parentAttentionWrite, writeParentAttention, attentionFolds, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, findingText, attentionDigest, bodySizeDiagnostics,

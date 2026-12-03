@@ -49,10 +49,15 @@
 //   background-task wake that wrote and sent nothing, is no result; one that cannot be read is listed,
 //   with a note. Also a message from such a session that reached this chat after its last tool call,
 //   once per message.
-// Apart from that one bounded gh read, made only for a controller's session, it reads only local files
-// (no git or other network call). It stops a turn when the list has an entry it has not shown this
-// session before, and again a day after its last stop while an entry not yet answered stays (anything
-// but a finding acknowledged past its due time, which stops once, and a refused archive, which is
+// - tasks whose prerequisites cleared (INT-TK421-1529), in a controller's session: the attention cache's
+//   tasks that wait only on tasks closing or pull requests merging (its `waits`), each prerequisite read
+//   live in one GraphQL request (unblockRead, within the same 8 seconds as the parent re-check); a task
+//   whose every prerequisite cleared is named first for the next free lane, before the next sweep raises
+//   UNBLOCKED. The failure it prevents: a task freed between sweeps sat for up to a sweep while lanes idled.
+// Apart from those bounded gh reads (the landing read, the parent re-check and the prerequisite read), made
+// only for a controller's session, it reads only local files (no git or other network call). It stops a
+// turn when the list has an entry it has not shown this session before, and again a day after its last
+// stop while an entry not yet answered stays (anything but a finding acknowledged past its due time, which stops once, and a refused archive, which is
 // listed in one stop only). The failure it prevents: a finding never answered stays silent for the
 // rest of a long chat after its one stop.
 //
@@ -487,6 +492,50 @@ function deadlineTransport(state, budgetMs) {
   return new state.GitHubTransport({ ghPath: state.resolveExecutable('gh'), timeoutMs: budgetMs, run });
 }
 
+// Unblocks seen at the next turn (INT-TK421-1529, #1467 S6): the cache's tasks that wait only on a close or
+// a merge (programme-state.cjs prerequisiteWaits), every prerequisite read live in one GraphQL request with
+// the parent re-check's deadline. A task whose every prerequisite cleared (its issue closed, its pull request
+// merged) is listed, named first for the next free lane. Returns { items, notes }; where governance reads
+// are off (a test run) it reads nothing unless a transport is given.
+function unblockRead({ root, cache, env, deps }) {
+  if (!cache || !Array.isArray(cache.net)) return { items: [], notes: [] };
+  if (!Array.isArray(cache.waits)) {
+    const why = cache.waits_unknown === 'NOT_RECORDED' ? 'an older Toolkit wrote the attention cache' : `they could not be read (${oneLine(cache.waits_unknown || 'MALFORMED', 40)})`;
+    return { items: [], notes: [`tasks waiting on a close or a merge were not checked, because ${why}; the next refresh lists them`] };
+  }
+  if (!cache.waits.length || (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1')) return { items: [], notes: [] };
+  const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
+  const failed = why => ({ items: [], notes: [`the live read of the prerequisites tasks wait on did not finish (${oneLine(why, 40)}), so tasks freed since the last sweep were not checked`] });
+  let binding;
+  try { binding = validBinding(root, state); }
+  catch { return failed('programme file unreadable'); }
+  // At most PREREQUISITE_LIMIT prerequisites in the one request, in the cache's task order; a prerequisite
+  // left unread reads as not met, with a note.
+  const wanted = [...new Map(cache.waits.flatMap(entry => entry.on).map(wait => [`${wait.kind}${wait.number}`, wait])).values()];
+  const read = wanted.slice(0, PREREQUISITE_LIMIT);
+  const notes = wanted.length > read.length ? [`only ${PREREQUISITE_LIMIT} of the ${wanted.length} prerequisites tasks wait on were read live, so a task waiting on the rest waits for the next sweep`] : [];
+  const tasks = read.filter(wait => wait.kind === 'task').map(wait => wait.number).sort((a, b) => a - b);
+  const prs = read.filter(wait => wait.kind === 'pr').map(wait => wait.number).sort((a, b) => a - b);
+  const [owner, name] = binding.repository.split('/');
+  const fields = [...tasks.map(number => `t${number}: issue(number:${number}) { state }`), ...prs.map(number => `p${number}: pullRequest(number:${number}) { merged }`)].join('\n');
+  let found;
+  try {
+    const transport = deps.landingTransport || deadlineTransport(state, PARENT_DEADLINE_MS);
+    const response = transport.request('POST', 'graphql', { query: `query prerequisiteStates($owner:String!,$name:String!){repository(owner:$owner,name:$name){${fields}}}`, variables: { owner, name } });
+    found = response?.status === 200 ? response.json?.data?.repository : null;
+  } catch (error) {
+    return failed(error.code || 'unreadable');
+  }
+  if (!found) return failed('refused');
+  // Met: the issue is closed (completed or not planned), the pull request merged. Anything unread is unmet.
+  const met = wait => (wait.kind === 'task' ? found[`t${wait.number}`]?.state === 'CLOSED' : found[`p${wait.number}`]?.merged === true);
+  const items = cache.waits.filter(entry => entry.on.every(met)).map(entry => {
+    const what = entry.on.map(wait => (wait.kind === 'task' ? `#${wait.number} closed` : `PR #${wait.number} merged`)).join(', ');
+    return { key: `unblocked:${entry.issue}:${entry.on.map(wait => `${wait.kind}${wait.number}`).join(',')}`, section: 'unblocked', text: `#${entry.issue}: ${what}` };
+  });
+  return { items, notes };
+}
+
 // FIX_DUE and RESULT_UNREAD (row 10): ready work nobody is on, read only in a Claude desktop controller chat
 // (INT-TK421-1451), from the live verdicts, the cache's builders, the desktop app's session files and this
 // chat's own transcript. Each item stops the turn once (its key names the verdict or the turn end).
@@ -617,6 +666,8 @@ function netItems(net, { cache, cacheModule, live, nowMs }) {
 // Returns { net } or { note }; where governance reads are off (a test run) it reads nothing unless a
 // transport is given, and returns null.
 const PARENT_DEADLINE_MS = 8000;
+// The most prerequisites the turn-end prerequisite read asks GitHub for in its one request.
+const PREREQUISITE_LIMIT = 100;
 function parentRecheck({ root, env, deps }) {
   if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return null;
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
@@ -664,6 +715,12 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
       notes.push(`the attention cache for ${repository} does not hold the owed agent UATs (${cache.agent_uats_unknown || 'NOT_RECORDED'}), so landed tasks whose agent UAT has not started were not checked (run ${attention} to refresh it)`);
     }
     items.push(...netItems(cache.net, { cache, cacheModule, live, nowMs }));
+    // Tasks freed since the last sweep, read live: only in a controller's session (INT-TK421-1529).
+    if (transcript && transcript.controller) {
+      const freed = unblockRead({ root, cache, env, deps });
+      items.push(...freed.items);
+      notes.push(...freed.notes);
+    }
   }
   let archived = new Set();
   let movedOn = new Set();
@@ -773,6 +830,7 @@ const CLOSED = '--issue <n> --assignment <id> --closed';
 const RETRY = 'If the app refuses and quotes an input, call it once more with exactly that input (its `session` label included; never build the label yourself). If it refuses again, leave it:';
 const SECTIONS = Object.freeze({
   waiting: { title: 'Session starts the app refused, waiting for the owner', step: (command, rows) => `This needs the owner. End your reply with this exact line: ${require('./toolkit-claude-waiting-launches.cjs').line(rows)}. When the owner says go, start each again with its same title and brief (node repo/scripts/toolkit-claude-waiting-launches.cjs list prints them); never retry a refused start in the same turn.` },
+  unblocked: { title: 'Tasks whose prerequisites cleared since the last sweep (read live from GitHub)', step: command => `Name each first for the next free lane, ahead of the pick order: remove its met blockers (${command('update --issue <n> --patch <file>')}), then start or resume its gate in that lane. A task that only waited on its \`after\` list starts as it stands.` },
   landing: { title: 'Ready pull requests left waiting (read live from GitHub)', step: () => 'Land each this turn by the landing rule: run node repo/scripts/toolkit-merge-train.cjs find --pr <n>. With main free one ready pull request merges alone and two or more go as one train; while a landing is in flight it joins or starts a train. Where its merge waits for the owner\'s merge card, put the card up this turn.' },
   agentuat: { title: 'Landed tasks whose agent UAT has not started', step: command => `Start each now in its own lane, in parallel with the gate lane, with the line Agent UAT: #<n> at <its head> in its brief, then record its start: ${command('update --issue <n> --patch <file>')} with private.agent_uat { "state": "STARTED", "at_head": "<its head>", "evidence": "<where it runs>" }. A landing is not done until each start is recorded.` },
   fixdue: { title: 'Fixes owed, with the builder idle', step: () => 'Send each builder its findings this turn (the verdict comment and its report), so it fixes them at its next turn; or say in the PR why the fix waits.' },

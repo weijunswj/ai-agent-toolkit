@@ -711,7 +711,8 @@ function showAttention(parentDoc, args, deps) {
 }
 
 // This computer's attention cache, for the turn-end owed check: the open net findings, oldest first,
-// IDs, codes and times only, and, when `docs` (childDocsOf) is given, every owner step. Without `docs`
+// IDs, codes and times only, and, when `docs` (childDocsOf) is given, every owner step, owed agent UAT,
+// open pull request's builder and task waiting only on a close or a merge (prerequisiteWaits). Without `docs`
 // (ack, dispose) the owner steps already cached stay. The cloud sweep writes no owner steps: no check
 // there reads its cache, so its request budget is not spent on them. Tests that bring their own GitHub
 // (an origin URL) write it only to a folder they name.
@@ -720,8 +721,10 @@ function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
   const net = state.openFindings(parentDoc.attention).filter(entry => state.NET_CODES.has(entry.code)).reverse().slice(0, attentionCache.NET_LIMIT)
     .map(entry => ({ id: entry.id, code: entry.code, issue: entry.issue ?? null, kind: state.KIND_CODES.has(entry.code) ? entry.kind ?? null : null, state: entry.state, changed_at: entry.changed_at, due: entry.due ?? null }));
   const owner = !docs || context.lease?.host === 'cloud' ? {}
-    : docs.map ? { ownerSteps: ownerStepsReader.ownerSteps({ parent: parentDoc, docs: docs.map, ...stepReaders(context, deps) }), agentUats: state.agentUatsOwed(parentDoc, docs.map), builders: hashedBuilders(parentDoc, docs.map) }
-      : { ownerSteps: null, ownerStepsUnknown: docs.unknown || 'CHILDREN_UNREADABLE', agentUats: null, agentUatsUnknown: docs.unknown || 'CHILDREN_UNREADABLE', builders: null, buildersUnknown: docs.unknown || 'CHILDREN_UNREADABLE' };
+    : docs.map ? { ownerSteps: ownerStepsReader.ownerSteps({ parent: parentDoc, docs: docs.map, ...stepReaders(context, deps) }), agentUats: state.agentUatsOwed(parentDoc, docs.map), builders: hashedBuilders(parentDoc, docs.map),
+      waits: state.prerequisiteWaits(parentDoc, docs.map, { now: nowText(deps), limit: attentionCache.WAIT_ON_LIMIT }) }
+      : { ownerSteps: null, ownerStepsUnknown: docs.unknown || 'CHILDREN_UNREADABLE', agentUats: null, agentUatsUnknown: docs.unknown || 'CHILDREN_UNREADABLE', builders: null, buildersUnknown: docs.unknown || 'CHILDREN_UNREADABLE',
+        waits: null, waitsUnknown: docs.unknown || 'CHILDREN_UNREADABLE' };
   // Who holds the parent, as a kind only: setup's reserved holder means no controller has taken over.
   const session = parentDoc.fence?.holder_session;
   const holder = !session ? 'unheld' : state.isSetupSession(session) ? 'setup' : 'controller';
@@ -756,6 +759,8 @@ function cacheOwnerStep(context, parentDoc, issue, result, deps = {}) {
   const docs = new Map([[issue, result.doc]]);
   if (cached?.agent_uats) attentionCache.patchAgentUats(context.repository, issue, state.agentUatsOwed(parentDoc, docs), deps);
   if (cached?.builders) attentionCache.patchBuilders(context.repository, issue, hashedBuilders(parentDoc, docs), deps);
+  // Its prerequisite waits too, so a blocker the controller removed or rewrote is not read as cleared.
+  if (cached?.waits) attentionCache.patchWaits(context.repository, issue, state.prerequisiteWaits(parentDoc, docs, { now: nowText(deps), limit: attentionCache.WAIT_ON_LIMIT }), deps);
   if (!cached?.owner_steps) return;
   const steps = ownerStepsReader.ownerSteps({ parent: parentDoc, docs, ...stepReaders(context, deps) });
   attentionCache.patchOwnerSteps(context.repository, issue, steps, deps);

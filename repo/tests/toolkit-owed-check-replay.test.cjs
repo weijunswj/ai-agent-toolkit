@@ -58,7 +58,7 @@ function setup(t) {
     { type: 'assistant', sessionId: SESSION, timestamp: iso(NOW - 180 * MINUTE), message: { role: 'assistant', content: [{ type: 'tool_use', id, name: 'Bash', input: { command: 'node programme.cjs ack --finding abcdefabcdef --next "x" --session ctl --controller' } }] } },
     { type: 'user', sessionId: SESSION, timestamp: iso(NOW - 180 * MINUTE), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: 'ok' }] } },
   ].map(row => JSON.stringify(row)).join('\n') + '\n');
-  cache.writeCache(REPOSITORY, { complete: true, ownerSteps: [], agentUats: [], builders: [], heldLandings: [], net: [] }, { home, now: () => iso(NOW) });
+  cache.writeCache(REPOSITORY, { complete: true, ownerSteps: [], agentUats: [], builders: [], waits: [], heldLandings: [], net: [] }, { home, now: () => iso(NOW) });
   const deps = { home, nowMs: NOW, localAppData: path.join(dir, 'local'), startRefresh: () => {},
     governanceState: () => ({ state: 'ENABLED', programme_records_bind: true }), env: { CLAUDE_CODE_HOST_SESSION_ID: SELF },
     permissions: () => ({ checked: true, app: 'Claude Code', missing: 0, stale: 0 }),
