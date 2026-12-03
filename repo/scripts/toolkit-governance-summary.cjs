@@ -112,8 +112,9 @@ function programmeUpdate({ binding, running, holdFrom, branchChecks = null, ownC
 function dependencyBehind(binding) {
   const task = binding?.task_prs?.auto_merge;
   if (task !== 'after-gates' && task !== 'off') return null;
-  const { dependency_updates: wanted } = require('./toolkit-governance-state.cjs').autoMergeChanges(task === 'after-gates', binding);
-  return Object.entries(wanted).every(([name, value]) => binding.dependency_updates?.[name] === value) ? null : wanted;
+  const governance = require('./toolkit-governance-state.cjs');
+  const { dependency_updates: wanted } = governance.autoMergeChanges(task === 'after-gates', binding);
+  return governance.holdsSwitchChanges(binding, { dependency_updates: wanted }) ? null : wanted;
 }
 
 // What the update changes, in words: the pull request's own wording (the proposal module, which the

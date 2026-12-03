@@ -618,7 +618,7 @@ class ToolkitGovernanceCli {
             this.#print(false, {}, [`${error.message} Nothing was written. ${current.kind === 'summary' ? CHANGE_ANOTHER : REPLY_AGAIN}`]);
             continue;
           }
-          const code = await this.#applyView(current, state, task, chosen, found);
+          const code = await this.#applyView(current, state, chosen, found);
           const next = this.#nextView;
           this.#nextView = null;
           if (code !== 0 || !next) return code;
@@ -669,7 +669,7 @@ class ToolkitGovernanceCli {
     // A setup step that led to the next one notes that one fresh, so the next reply answers it.
     let code = null;
     try {
-      code = await this.#applyView(view, state, task, chosen, found);
+      code = await this.#applyView(view, state, chosen, found);
       return code;
     } finally {
       const next = this.#nextView;
@@ -1200,8 +1200,8 @@ class ToolkitGovernanceCli {
   }
 
   // The answer applied: a setup step, or a change after setup.
-  #applyView(view, state, task, chosen, found) {
-    if (view.kind === 'summary') return this.#applyChange(state, task, chosen, view.update, view.fix, view.table);
+  #applyView(view, state, chosen, found) {
+    if (view.kind === 'summary') return this.#applyChange(state, chosen, view.update, view.fix, view.table);
     if (view.kind === 'off') return this.#applyOff(view, state, chosen);
     return this.#applyJourney(view, state, chosen, found);
   }
@@ -1293,7 +1293,7 @@ class ToolkitGovernanceCli {
 
   // A change the owner asked for after setup, in words (toolkit-governance-summary.cjs parseChange): at
   // most one pull request, which applies only after the owner merges it.
-  #applyChange(state, task, chosen, update = null, fix = null, table = null) {
+  #applyChange(state, chosen, update = null, fix = null, table = null) {
     if (chosen.governance === 'off') return this.#askOff(state);
     if (chosen.fix === 'no') {
       this.#print(false, {}, ['GitHub settings: not changed. Nothing was written; Toolkit asks again next time.']);

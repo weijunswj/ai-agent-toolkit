@@ -444,9 +444,19 @@ function sectionAdd(text, section, members) {
     : `${body},${newline}${indent}"${section}": { ${listed(': ')} }${text.slice(body.length)}`;
 }
 
-// Whether the binding already holds every value in `changes`.
+// A switch member's value in a version 2 binding as its readers take it: no merge_train means on
+// (mergedSwitches), and the Dependabot members take policyOf's defaults (off, owner).
+// The failure this prevents: a file already in step through a missing key got an update pull request
+// that changed nothing, and its repository read "not ready" (G2 M1 on PR 1730).
+function switchValue(binding, section, name) {
+  if (section === 'task_prs' && name === 'merge_train') return trainSwitchOf(binding) || 'on';
+  if (section === 'dependency_updates' && (name === 'auto_merge' || name === 'github_actions')) return policyOf(binding)[name];
+  return binding?.[section]?.[name];
+}
+
+// Whether the binding already has every value in `changes` in effect.
 function holdsSwitchChanges(binding, changes) {
-  return Object.entries(changes || {}).every(([section, members]) => Object.entries(members).every(([name, value]) => binding?.[section]?.[name] === value));
+  return Object.entries(changes || {}).every(([section, members]) => Object.entries(members).every(([name, value]) => switchValue(binding, section, name) === value));
 }
 
 // Whether merge trains run here. Only a fresh, enabled, version 2 binding turns them on, and there
