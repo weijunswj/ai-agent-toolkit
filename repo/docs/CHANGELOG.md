@@ -1,5 +1,20 @@
 # Toolkit Changelog
 
+## 3.230.1
+
+### Changed
+
+- **Quieter owed-check stops:** when the turn-end owed check stops a controller's turn, it now asks for a reply of only a **Needs you:** numbered list of the owner's own steps, or a single "." when none is theirs, instead of "end the turn with no message" (which the app refuses, so a status paragraph went to the owner). Every other turn end, and the owner's own turn-end lines, are unchanged. The controller's design principles carry the same rule.
+- **Owner steps keep their own text:** in that reply, an owner step's needed text stays in its item as given (the merge summary before Toolkit's merge card, or an exact line a step gives), and a pull request landed under task auto-merge in that turn adds its one-line notice.
+- **Hook pack reads a stop's text:** a Stop row's `context_contains` and `context_excludes` now check the reason a stop hands the agent; a turn end that does not stop is still checked by the line it shows the owner.
+
+## 3.230.0
+
+### Added
+
+- A switch registry, `repo/contracts/toolkit-switches.json`, sorts every Toolkit setting into an owner choice (asked once), MANDATORY with governance (shown or implied, some with values the owner may change), a listed exception with its reason, or not a switch, and lists the settings still silent today.
+- A Toolkit-only test in the required validate check keeps it complete: a new programme file key, setup question, setup step, governance row, Claude Code setting or controller setting with no entry, an entry naming a question or row that no longer exists or a place the test does not check, an exception with no reason, a changed value list or a silent list that grows or comes back fails it.
+
 ## 3.229.0
 
 ### Changed
