@@ -400,7 +400,7 @@ test('red-first: a sign-off or a paused wait left a day raises WAIT_AGED naming 
     private: { ...doc.private, agent_uat: { state: 'STARTED', at_head: HEAD, evidence: 'Local part passed at this head.' } } }));
   f.run();
   const aged = () => state.openFindings(f.parent().attention).filter(entry => entry.code === 'WAIT_AGED').map(entry => `${entry.issue} ${entry.kind}`).sort();
-  assert.deepEqual(f.rows().map(([issue, status]) => `${issue} ${status}`), ['#442 NOW · AWAITING SIGN-OFF', '#167 NOW · PAUSED']);
+  assert.deepEqual(f.rows().map(([issue, status]) => `${issue} ${status}`), ['#167 NOW · IN PROGRESS', '#442 NOW · AWAITING SIGN-OFF'], 'the agent UAT started 6 hours ago is at work');
   assert.deepEqual(aged(), [], 'under a day: nothing');
   f.at(T0 + 20 * HOUR);
   const report = f.run();
@@ -422,4 +422,45 @@ test('red-first: TASK_IDLE names a gate quiet for a day by its last checkpoint',
   f.at(T0);
   const report = f.run();
   assert.match(report.findings.find(entry => entry.code === 'TASK_IDLE' && entry.issue === 2)?.detail || '', /^shown NOW · PAUSED \(G1 quiet since 2026-12-01 19:00 SGT\) with no moving PR/);
+});
+
+// --- Last Updated on real work (S3, #1671 row 11) ----------------------------------------------------
+// On 2 Dec many tasks showed 08:52 with nothing new: every state write stamped the time Last Updated read.
+const EARLIER = '2026-12-01T00:00:00.000Z';
+const workedAfter = (doc, change) => { const next = change(structuredClone(doc)); state.stampChild(doc, next, iso(T0)); return next.private.worked_at; };
+
+test('red-first: a bookkeeping write leaves the work time alone; real work moves it', () => {
+  const { doc: base } = shape(40, { pr: { number: 400, state: 'OPEN', head: SHA }, rows: { ticked: 1, total: 3 } });
+  const doc = { ...base, private: { ...base.private, worked_at: EARLIER } };
+  for (const [name, change] of [
+    ['journals seen', next => ({ ...next, journals_seen: { [`g1-40-a--${'1'.repeat(16)}.json`]: SHA } })],
+    ['a started mark', next => ({ ...next, private: { ...next.private, started_at: iso(T0) } })],
+    ['a next action', next => ({ ...next, next_action: 'Controller: read the review' })],
+    ['the Toolkit version stamp', next => ({ ...next, volatile: { written_at: iso(T0), toolkit: '3.229.0' } })],
+  ]) assert.equal(workedAfter(doc, change), EARLIER, name);
+  for (const [name, change] of [
+    ['a gate assigned', next => state.assignGate(next, { assignment: 'g1-40-b', role: 'G1', now: iso(T0) })],
+    ['a row ticked', next => ({ ...next, private: { ...next.private, done_when: { ticked: 2, total: 3 } } })],
+    ['the task PR merged', next => ({ ...next, pr: { ...next.pr, state: 'MERGED' } })],
+    ['a blocker recorded', next => ({ ...next, blockers: ['task #41: first'] })],
+    ['the lifecycle', next => ({ ...next, lifecycle: 'WAITING_OWNER' })],
+  ]) assert.equal(workedAfter(doc, change), iso(T0), name);
+  assert.equal(workedAfter(shape(42).doc, next => next), undefined, 'a document with no real work yet has no work time');
+});
+
+test('red-first: Last Updated shows the last real work and a person\'s comments, never a bookkeeping write, a bot or Toolkit\'s own comments', () => {
+  const task = shape(43, { pr: { number: 430, state: 'OPEN', head: SHA } });
+  task.doc.private = { ...task.doc.private, worked_at: '2026-12-02T01:00:00.000Z' };
+  task.doc.volatile = { written_at: '2026-12-02T09:00:00.000Z' };
+  const parent = { ...state.newParent({ repository: REPO, parentIssue: 1, outcomes: [task.outcome] }), revision: 1 };
+  const docs = new Map([[43, task.doc]]);
+  const cell = comments => state.renderParentBlockBody(parent, docs, new Map(), new Map([[43, comments]]), state.boardFacts(parent, docs, { now: T0 }))
+    .split('\n').find(line => line.includes('|#43|')).split('|')[5];
+  const at = (hour, body, user = { login: 'owner', type: 'User' }) => ({ body, user, created_at: `2026-12-02T${hour}:00:00Z` });
+  assert.equal(cell([]), '2026-12-02 09:00', 'the last real work (01:00Z), not the 09:00Z bookkeeping write');
+  assert.equal(cell([at('03', '<!-- toolkit-closing pr=430 -->\nClosing story'), at('04', 'Sweep note', { login: 'toolkit-sweep[bot]', type: 'Bot' }),
+    at('05', '<!-- programme-page-archive key=graph-queued-1 -->\nArchived rows')]), '2026-12-02 09:00', 'Toolkit and bot comments are not work');
+  assert.equal(cell([at('06', 'The owner asks a question')]), '2026-12-02 14:00', 'a person\'s comment is');
+  delete task.doc.private.worked_at;
+  assert.equal(cell([]), '2026-12-02 17:00', 'before its first real work, a document shows its last write');
 });

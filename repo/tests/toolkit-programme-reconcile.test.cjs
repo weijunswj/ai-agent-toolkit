@@ -1002,9 +1002,9 @@ test('apply shows state writes from the same pass on the parent without a second
   assert.ok(report.results.some(entry => entry.kind === 'update_state' && entry.target.issue === 423 && entry.outcome === 'DONE'));
   assert.ok(report.results.some(entry => entry.kind === 'replace_pr_nav' && entry.outcome === 'DONE'));
   const doc = store.read('child', 423).doc;
-  const expected = new Date(Date.parse(doc.volatile.written_at) + 8 * 60 * 60 * 1000).toISOString().slice(0, 16).replace('T', ' ');
+  const expected = new Date(Date.parse(doc.private.worked_at) + 8 * 60 * 60 * 1000).toISOString().slice(0, 16).replace('T', ' ');
   const parent = github.issues.get(421).body;
-  assert.ok(parent.includes(`|Issue 423|#423|NOW · PAUSED|Nobody on it|${expected}|`), 'the parent uses the final child state time, including body and PR link intents');
+  assert.ok(parent.includes(`|Issue 423|#423|NOW · PAUSED|Nobody on it|${expected}|`), 'the parent shows the task\'s last real work (its lifecycle and PR), whatever bookkeeping the pass wrote');
   assert.equal(patchCount(github, 421) - before, 1, 'the parent is edited once in this pass');
   const writes = { commits: github.commits, mutations: github.mutations() };
   assert.equal(reconciler().run({ apply: true }).summary, 'No changes');
@@ -1132,7 +1132,7 @@ test('recovering a parent-owned PR link intent preserves the NOW task time', () 
   assert.deepEqual(recovered.recovered.map(entry => entry.outcome), ['DONE']);
   const doc = store.read('child', 423).doc;
   assert.deepEqual(doc.pending_effects, []);
-  const expected = new Date(Date.parse(doc.volatile.written_at) + 8 * 60 * 60 * 1000).toISOString().slice(0, 16).replace('T', ' ');
+  const expected = new Date(Date.parse(doc.private.worked_at) + 8 * 60 * 60 * 1000).toISOString().slice(0, 16).replace('T', ' ');
   const parent = github.issues.get(421).body;
   assert.ok(parent.includes(`|Issue 423|#423|NOW · PAUSED|Nobody on it|${expected}|`));
   assert.equal(patchCount(github, 421) - before, 0, 'recovery needs no unchanged parent edit');

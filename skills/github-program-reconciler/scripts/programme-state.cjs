@@ -1493,7 +1493,60 @@ function stampKeepOpen(previous, next, now) {
 // The write-time stamps of a child document's private part.
 function stampChild(previous, next, now) {
   drift().stampNextAction(previous, next, now);
+  stampAgentUat(previous, next, now);
+  stampWork(previous, next, now);
   return stampKeepOpen(previous, next, now);
+}
+
+// The facts that are real work on a task (INT-TK421-1507): its lifecycle, gate (role, state,
+// assignment, returns), PRs (number, state, head), review verdicts, UAT and the agent's UAT result,
+// blockers, release and ticked rows. Bookkeeping (journals seen, private stamps, pending effects,
+// attention, the Toolkit version stamp) is left out.
+function workDigest(doc) {
+  const gate = doc.gate || {};
+  const agent = doc.private?.agent_uat;
+  return JSON.stringify(canonical({
+    lifecycle: doc.lifecycle ?? null,
+    gate: { role: gate.role ?? null, state: gate.state ?? null, assignment: gate.assignment?.id ?? null, returns: (gate.returns || []).map(entry => [entry.return_id ?? null, entry.consumed ?? null, entry.verdict ?? null]) },
+    prs: [doc.pr, ...(doc.prs || [])].filter(isObject).map(pr => [pr.number ?? null, pr.state ?? null, pr.head ?? null]),
+    review: doc.review?.verdicts || [],
+    uat: doc.uat || null,
+    agent: isObject(agent) ? [agent.state ?? null, agent.at_head ?? null] : null,
+    blockers: doc.blockers || [],
+    release: doc.release ?? null,
+    ticked: doc.private?.done_when?.ticked ?? null,
+  }));
+}
+
+// Stamps `private.worked_at` when a write changes real work (workDigest), so Last Updated moves only
+// then; a write of bookkeeping alone keeps the earlier stamp. A new document gets none until its first
+// real work, and shows its last write until then.
+// A write's time as a UTC time, from the clock's string, Date or milliseconds; null when it has none.
+function stampTime(now) {
+  const ms = typeof now === 'number' ? now : now instanceof Date ? now.getTime() : Date.parse(String(now ?? ''));
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
+function stampWork(previous, next, now) {
+  if (!previous || !isObject(next.private)) return;
+  if (workDigest(previous) === workDigest(next)) {
+    if (previous.private?.worked_at && next.private.worked_at !== previous.private.worked_at) next.private = { ...next.private, worked_at: previous.private.worked_at };
+    return;
+  }
+  const at = stampTime(now);
+  if (at) next.private = { ...next.private, worked_at: at };
+}
+
+// Stamps when the agent's UAT result was recorded (`private.agent_uat.at`): a write that sets a new
+// state or head takes the write's time, so a STARTED agent UAT reads as work in progress for a day.
+function stampAgentUat(previous, next, now) {
+  const record = next.private?.agent_uat;
+  if (!isObject(record)) return;
+  const before = previous?.private?.agent_uat;
+  const same = isObject(before) && before.state === record.state && before.at_head === record.at_head;
+  const at = same ? before.at : stampTime(now) ?? undefined;
+  if (at === undefined || record.at === at) return;
+  next.private = { ...next.private, agent_uat: { ...record, at } };
 }
 
 // A mark holds while every finished PR on the task is one it was set over.
@@ -2589,11 +2642,17 @@ function completedAt(child, issue) {
   return child?.completed_at || issue?.closed_at || null;
 }
 
+// Comments Toolkit itself writes on a page (closing stories, repair notices, archives, indexes,
+// managed blocks and intent comments): they are no work on the task.
+const TOOLKIT_COMMENT = /<!-- (?:toolkit-closing|toolkit-parent-repair|programme-page-archive|programme-note-begin|decision-trace-index|decision-trace-directory|decision-index|AI-AGENT-TOOLKIT:)|programme-trace intent=/;
+
 // When a row last changed, as a time in milliseconds, or null: a finished row's completion; a started
-// row's newest state write or comment (the sweep's own intent comments left out); a queued row none.
+// row's last real work (private.worked_at, else its last write until its first real work) or newest
+// comment a person wrote (bot accounts and Toolkit's own comments left out); a queued row none.
 function lastUpdatedAt(outcome, child, issue, comments) {
+  const human = comment => !TOOLKIT_COMMENT.test(String(comment.body || '')) && !require('./decision-trace-audit.cjs').isBot(comment);
   const times = isFinished(outcome, child) ? [completedAt(child, issue)]
-    : graphClass(outcome, child) === 'NOW' ? [child?.volatile?.written_at, ...comments.filter(comment => !String(comment.body || '').includes('programme-trace intent=')).map(comment => comment.created_at)] : [];
+    : graphClass(outcome, child) === 'NOW' ? [child?.private?.worked_at || child?.volatile?.written_at, ...comments.filter(human).map(comment => comment.created_at)] : [];
   const newest = Math.max(...times.filter(Boolean).map(value => Date.parse(value)).filter(Number.isFinite));
   return Number.isFinite(newest) ? newest : null;
 }
