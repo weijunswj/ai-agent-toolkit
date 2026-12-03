@@ -1169,23 +1169,32 @@ test('O-46 RESULT_UNREAD clears on a message, an archive or a record naming it, 
 const SIDE_CLI = '00000000-0000-4000-8000-0000000000c1';
 const SIDE_ENDED = NOW - 2 * HOUR;
 // One side transcript turn: what started it, then its tool calls ({ name, input }) and a closing text.
-function sideRows({ from = 'message', calls = [], cli = SIDE_CLI, endedAt = SIDE_ENDED } = {}) {
+// A "wake" is the app's own "Linked sessions now" note: a plain user row holding only a system reminder.
+function turnRows({ from = 'message', calls = [], cli = SIDE_CLI, endedAt = SIDE_ENDED, tag = 'side' } = {}) {
   const at = ms => ({ sessionId: cli, timestamp: iso(ms) });
   const start = endedAt - 10 * 60 * 1000;
   const opener = {
     message: { type: 'user', isMeta: true, origin: { kind: 'peer', from: SELF, name: 'Controller' }, message: { role: 'user', content: 'x' } },
     task: { type: 'user', origin: { kind: 'task-notification', producer: 'p', runId: 'r' }, message: { role: 'user', content: 'x' } },
     brief: { type: 'user', message: { role: 'user', content: 'x' } },
+    wake: { type: 'user', message: { role: 'user', content: '<system-reminder>\nLinked sessions now\n</system-reminder>' } },
   }[from];
-  const rows = [{ type: 'user', ...at(start - 60 * 60 * 1000), message: { role: 'user', content: 'earlier' } },
-    { type: 'assistant', ...at(start - 59 * 60 * 1000), message: { role: 'assistant', content: [{ type: 'tool_use', id: 'old', name: 'Bash', input: { command: 'git push' } }] } },
-    { ...opener, ...at(start) }];
+  const rows = [{ ...opener, ...at(start) }];
   calls.forEach((call, index) => {
-    rows.push({ type: 'assistant', ...at(start + (index + 1) * 1000), message: { role: 'assistant', content: [{ type: 'tool_use', id: `side_${index}`, ...call }] } });
-    rows.push({ type: 'user', ...at(start + (index + 1) * 1000 + 500), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `side_${index}`, content: 'ok' }] } });
+    rows.push({ type: 'assistant', ...at(start + (index + 1) * 1000), message: { role: 'assistant', content: [{ type: 'tool_use', id: `${tag}_${index}`, ...call }] } });
+    rows.push({ type: 'user', ...at(start + (index + 1) * 1000 + 500), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `${tag}_${index}`, content: 'ok' }] } });
   });
   rows.push({ type: 'assistant', ...at(endedAt - 1000), message: { role: 'assistant', content: [{ type: 'text', text: 'x' }] } });
   return rows;
+}
+// A turn after an earlier working turn (a push an hour before), which the controller acted on unless
+// `sideResult` is told it did not (`covered: false`).
+function sideRows({ cli = SIDE_CLI, endedAt = SIDE_ENDED, ...turn } = {}) {
+  const at = ms => ({ sessionId: cli, timestamp: iso(ms) });
+  const start = endedAt - 10 * 60 * 1000;
+  return [{ type: 'user', ...at(start - 60 * 60 * 1000), message: { role: 'user', content: 'earlier' } },
+    { type: 'assistant', ...at(start - 59 * 60 * 1000), message: { role: 'assistant', content: [{ type: 'tool_use', id: 'old', name: 'Bash', input: { command: 'git push' } }] } },
+    ...turnRows({ cli, endedAt, ...turn })];
 }
 const writeSide = (fx, rows, { cli = SIDE_CLI, folder = 'other-worktree' } = {}) => {
   const dir = folder === null ? fx.chat : path.join(fx.dir, 'projects', folder);
@@ -1193,8 +1202,9 @@ const writeSide = (fx, rows, { cli = SIDE_CLI, folder = 'other-worktree' } = {})
   fs.writeFileSync(path.join(dir, `${cli}.jsonl`), typeof rows === 'string' ? rows : rows.map(row => JSON.stringify(row)).join('\n') + '\n');
   return fx;
 };
-const sideResult = (t, { rows = null, child = {}, then = fx => fx, folder } = {}) => resultUnread(t, { child: { cliSessionId: SIDE_CLI, ...child },
-  then: fx => { if (rows !== null) writeSide(fx, rows, { folder }); return then(fx); } });
+// The controller's message to the session 2.5 hours ago acted on everything the session did before it.
+const sideResult = (t, { rows = null, child = {}, then = fx => fx, folder, covered = true } = {}) => resultUnread(t, { child: { cliSessionId: SIDE_CLI, ...child },
+  then: fx => { if (rows !== null) writeSide(fx, rows, { folder }); if (covered) fx.send({ to: CHILD(100) }, { hoursAgo: 2.5 }); return then(fx); } });
 const listsResult = result => Boolean(result.output && /Session results not acted on \(1\)/.test(result.output.reason || ''));
 const PUSH = { name: 'Bash', input: { command: 'git push origin toolkit/x' } };
 const SAVE = { name: 'Bash', input: { command: 'node repo/scripts/toolkit-store.cjs save --store s --path p --message m' } };
@@ -1258,16 +1268,18 @@ test('S1-4 a side transcript that is missing or unreadable lists the turn as bef
   }
 });
 
-test('S1-5 a message from a session started here that came after this chat\'s last tool call stops the turn once per message', t => {
+test('S1-5 a message from a session started here, with nothing sent, archived or recorded for it since, stops the turn once per message', t => {
   const peer = (fx, { from = CHILD(100), uuid = 'peer-1', hoursAgo = 0.2 } = {}) => {
     fx.rows.push({ type: 'user', isMeta: true, uuid, sessionId: SESSION, timestamp: iso(NOW - hoursAgo * HOUR), origin: { kind: 'peer', from, name: 'Side' }, message: { role: 'user', content: 'x' } });
+    // A request body as the app writes it: this chat's id, an assistant message, no timestamp.
+    fx.blob = () => { fx.rows.push({ type: 'api-request-blob', sessionId: SESSION, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'blob', name: 'SendMessage', input: { to: CHILD(100), message: 'x' } }] } }); return fx; };
     return fx;
   };
   // Its result turn did no work, so only the message is owed.
   const quiet = sideRows({ from: 'message' });
   const first = sideResult(t, { rows: quiet, then: fx => peer(fx) });
   assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
-  assert.match(first.output.reason, /Session messages that came after your last step \(1\):\n- Side 100: session_id local_00000000-0000-4000-9000-000000000100, its message at 2026-11-23T11:48Z\nRead each message now and act on it this turn/);
+  assert.match(first.output.reason, /Session messages not acted on \(1\):\n- Side 100: session_id local_00000000-0000-4000-9000-000000000100, its message at 2026-11-23T11:48Z\nRead each message now and act on it this turn/);
   assert.doesNotMatch(first.output.reason, /Session results not acted on/);
   // The same message at the next turn end does not stop it again; a new one does.
   const fx = fixture(t).controller();
@@ -1278,10 +1290,24 @@ test('S1-5 a message from a session started here that came after this chat\'s la
   assert.equal(fx.run().outcome, 'SHOWN');
   peer(fx, { uuid: 'peer-2', hoursAgo: 0.1 }).writeTranscript();
   assert.equal(fx.run().outcome, 'BLOCK');
-  // Not listed: a message before this chat's last tool call, or one from a session not started here.
-  const none = result => assert.ok(!result.output || !/Session messages that came after/.test(result.output.reason || ''), JSON.stringify(result));
-  none(sideResult(t, { rows: quiet, then: fx2 => peer(fx2, { hoursAgo: 0.6 }).call({ name: 'Read', input: { file_path: 'a' }, hoursAgo: 0.5 }) }));
-  none(sideResult(t, { rows: quiet, then: fx2 => peer(fx2, { from: CHILD(7) }) }));
+  // Not listed: a message answered, archived or recorded since, one from a session not started here, or
+  // one over a day old. A tool call about something else is no answer (G2 M2: 9 of 10 owed stops on 2-3 Dec).
+  const lists = result => Boolean(result.output && /Session messages not acted on/.test(result.output.reason || ''));
+  const MESSAGES = [
+    // [why, then, listed]
+    ['a tool call about something else after it', fx2 => peer(fx2, { hoursAgo: 0.6 }).call({ name: 'Read', input: { file_path: 'a' }, hoursAgo: 0.5 }), true],
+    ['a message sent to it after', fx2 => peer(fx2, { hoursAgo: 0.6 }).send({ to: CHILD(100) }, { hoursAgo: 0.5 }), false],
+    ['a message sent to it before only', fx2 => peer(fx2, { hoursAgo: 0.6 }).send({ to: CHILD(100) }, { hoursAgo: 0.7 }), true],
+    ['archived after', fx2 => peer(fx2, { hoursAgo: 0.6 }).archive(100, { hoursAgo: 0.5 }), false],
+    ['a record naming it after', fx2 => peer(fx2, { hoursAgo: 0.6 }).shell(`node programme.cjs gate-session --issue 9 --assignment g1-9 --host claude-code --host-session ${CHILD(100)} --session ctl --controller`, { hoursAgo: 0.5 }), false],
+    // G2 L1: a model request body (api-request-blob, no time) repeats old tool calls; it is no act, and it
+    // never hides a real answer.
+    ['a request body naming a message to it after', fx2 => peer(fx2, { hoursAgo: 0.6 }).blob(), true],
+    ['a request body, then a message sent to it', fx2 => peer(fx2, { hoursAgo: 0.6 }).blob().send({ to: CHILD(100) }, { hoursAgo: 0.5 }), false],
+    ['from a session not started here', fx2 => peer(fx2, { from: CHILD(7) }), false],
+    ['over a day old', fx2 => peer(fx2, { hoursAgo: 25 }), false],
+  ];
+  for (const [why, then, listed] of MESSAGES) assert.equal(lists(sideResult(t, { rows: quiet, then })), listed, why);
 });
 
 // #1467 S5 (INT-TK421-1525): on 2-3 Dec 2026, 1-2 stops re-raised a finding or close already answered,
@@ -1781,4 +1807,26 @@ test('M-1 a held merge is named as a merge OK owed; the test owed on the same ta
   owners(fx, [{ ...merge, merge: undefined }]);
   assert.equal(fx.run().outcome, 'BLOCK');
   assert.equal(fx.run().output.systemMessage, 'Waiting on you: a decision on #1602 (PR #1613).');
+});
+
+// G2 M1 on PR 1726: a quiet turn (a "Linked sessions now" wake answered with ".", a background-task wake
+// that only read CI) right after a working turn that sent no message hid that working turn: 33 of 88 such
+// pairs in 40 real side transcripts. Every turn since the controller last acted on the session counts.
+test('S1-6 a quiet turn never hides an earlier working turn the controller has not acted on', t => {
+  const WORKED = { from: 'message', calls: [PUSH, SAVE], endedAt: SIDE_ENDED - 30 * 60 * 1000, tag: 'w' };
+  const after = from => [...turnRows(WORKED), ...turnRows({ from, calls: from === 'task' ? [READ_CI] : [], tag: 'q' })];
+  const CASES = [
+    // [why, rows, then (the controller's acts), listed]
+    ['a working turn, then a "Linked sessions now" wake answered with "."', after('wake'), fx => fx, true],
+    ['a working turn, then a task wake that only read CI', after('task'), fx => fx, true],
+    ['the same, with a message sent to it after the working turn', after('task'), fx => fx.send({ to: CHILD(100) }, { hoursAgo: 2.2 }), false],
+    ['the same, with a record naming it after the working turn', after('wake'), fx => fx.shell(`node programme.cjs gate-session --issue 9 --assignment g1-9 --host claude-code --host-session ${CHILD(100)} --session ctl --controller`, { hoursAgo: 2.2 }), false],
+    ['a message sent to it before the working turn ended only', after('wake'), fx => fx.send({ to: CHILD(100) }, { hoursAgo: 2.6 }), true],
+    ['two quiet turns after one already acted on', [...turnRows({ ...WORKED, endedAt: SIDE_ENDED - 60 * 60 * 1000 }), ...turnRows({ from: 'wake', endedAt: SIDE_ENDED - 20 * 60 * 1000, tag: 'q1' }), ...turnRows({ from: 'task', calls: [READ_CI], tag: 'q2' })], fx => fx.send({ to: CHILD(100) }, { hoursAgo: 2.9 }), false],
+  ];
+  for (const [why, rows, then, listed] of CASES) {
+    const result = sideResult(t, { rows, then, covered: false });
+    assert.equal(listsResult(result), listed, `${why}: ${JSON.stringify(result)}`);
+    assert.doesNotMatch(JSON.stringify(result.output || {}), /could not be read from/, why);
+  }
 });
