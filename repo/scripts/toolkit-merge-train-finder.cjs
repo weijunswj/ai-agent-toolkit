@@ -12,7 +12,8 @@
 // pull request is judged and the oldest ready ones board.
 //
 // Ready means, at the pull request's current head:
-//   - it is open, not a draft, and based on the default branch;
+//   - it is open, not a draft, not a dependency update (its own workflow or the owner's merge card
+//     lands one), and based on the default branch;
 //   - the newest review verdict comment for that head says PASS. A verdict is a pull request comment
 //     whose first line is exactly `Toolkit-G2: PASS <40-hex head> tier=LIGHT|NORMAL|RISKY` (or FAIL),
 //     written by an account that can write to the repository (author association OWNER, MEMBER or
@@ -84,6 +85,7 @@ const riskTier = require('./toolkit-risk-tier.cjs');
 const gateRoute = require('./toolkit-gate-route.cjs');
 const carry = require('./toolkit-review-carry.cjs');
 const { mergeTrainMembers, mainCheckMayStart } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
+const { dependencyUpdate } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { failedBoarding, landingRoute, stackTip } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 const g2 = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
 const { carryReader } = require('../../skills/github-program-reconciler/scripts/programme-owner-steps.cjs');
@@ -256,6 +258,9 @@ function routeProblem(verdict, body, tier, registry, { scripted = false, wording
 function judge(pull, facts, { required, branch, held, tiers, registry }) {
   const head = pull.head && pull.head.sha;
   if (pull.draft) return { skip: 'a draft' };
+  // A dependency update lands only by its own workflow (Dependabot patch and minor, where the programme
+  // file allows it) or by the owner's merge card: never by a train, a carry or task auto-merge.
+  if (dependencyUpdate({ author: pull.user && pull.user.login })) return { skip: 'a dependency update: its own workflow lands it, else the owner\'s merge card' };
   if (!pull.base || pull.base.ref !== branch) return { skip: `based on ${pull.base && pull.base.ref}, not ${branch}` };
   if (held.has(pull.number)) return { skip: 'already on an open train' };
   const verdict = verdictFor(facts.comments(pull.number), head);
