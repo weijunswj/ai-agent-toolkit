@@ -24,10 +24,10 @@ test.after(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, fo
 const blockers = () => require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-blockers.cjs'));
 
 // Task #2 is shaped like #1546 (started, no live gate) with `list` as its blockers; #3 never started.
-function fixture(list, { queuedBlockers = [] } = {}) {
+function fixture(list, { queuedBlockers = [], readers = true } = {}) {
   const github = new FakeGitHub({ repository: 'example.test/app', store: 'example.test/store' });
   const binding = { schema: state.SCHEMA.binding, repository: github.repository, parent_issue: 1, record_prefix: 'TEST-', writer_prefix: 'TEST-',
-    store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, required_checks: ['validate'] };
+    store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, required_checks: ['validate'], ...(readers ? { min_toolkit: require('../../skills/github-program-reconciler/scripts/programme-readers.cjs').NEW_READERS_SINCE } : {}) };
   const outcomes = [2, 3].map((issue, i) => ({ issue, label: `Task ${issue}`, class: 'COMMITTED', parent: 1, order: i + 1 }));
   github.addIssue(1);
   for (const outcome of outcomes) github.addIssue(outcome.issue, { parent: 1 });
@@ -264,4 +264,83 @@ test('red-first: a free-text blocker under a gate at work raises BLOCKED_RECHECK
   const facts = state.boardFacts(f.parent(), docs, { now: f.clock(), journals: new Map([[2, { assignment: 'g1-2-fix', at: f.clock() }]]) });
   assert.equal(state.statusCell(f.parent().outcomes[0], docs.get(2), facts), 'NOW · IN PROGRESS', 'a gate at work');
   assert.deepEqual(f.open('BLOCKED_RECHECK'), [2]);
+});
+
+// --- Loud waits and the readers gate (S2 review, M1 and M2) ---------------------------------------
+
+const aged = f => state.openFindings(f.parent().attention || []).filter(entry => entry.code === 'WAIT_AGED').map(entry => `${entry.issue} ${entry.kind}`);
+const disposeOpen = (f, code, reason) => {
+  const entry = state.openFindings(f.parent().attention).find(item => item.code === code && item.issue === 2);
+  assert.ok(entry, `${code} is open to dispose`);
+  const answered = state.answerFinding(f.parent(), { id: entry.id, state: 'disposed', reason, now: f.clock() });
+  f.store.mutate('parent', 1, { writer: state.refreshWriter(f.parent()), change: doc => ({ ...doc, attention: answered.attention }) });
+};
+
+// M1: WAIT_AGED and BLOCKER_DEAD are codes older Toolkit copies refuse, so they wait for the binding's
+// min_toolkit to reach the readers release.
+test('red-first: BLOCKER_DEAD and WAIT_AGED are raised only once the binding\'s min_toolkit reads them', () => {
+  for (const readers of [false, true]) {
+    const f = fixture(['pr #1601: the schema change lands first', 'toolkit 3.300.0: the release ships'], { readers });
+    f.github.addPr(1601, { head: 'c'.repeat(40), body: 'Refs #9' });
+    f.run();
+    Object.assign(f.github.prs.get(1601), { state: 'CLOSED' });
+    f.time(epoch + 26 * HOUR); f.run();
+    const codes = state.openFindings(f.parent().attention).map(entry => entry.code).filter(code => ['BLOCKER_DEAD', 'WAIT_AGED'].includes(code)).sort();
+    assert.deepEqual(codes, readers ? ['BLOCKER_DEAD'] : [], `readers ${readers}`);
+    assert.doesNotThrow(() => state.assertValid('parent', f.parent()));
+  }
+});
+
+// M2: a disposed UNBLOCKED no longer says why the task waits, so the Ready wait ages like any other.
+test('red-first: a Ready task whose UNBLOCKED was disposed raises WAIT_AGED daily; while it is open it does not', () => {
+  const f = fixture(['task #1592: automation reruns setup on its own PC once 1592 lands']);
+  f.close(1592);
+  f.time(epoch + HOUR); f.run();
+  assert.deepEqual([f.status(2), f.waiting(2), f.open('UNBLOCKED')], ['NOW · PAUSED', 'Ready: task #1592 met', [2]]);
+  f.time(epoch + 26 * HOUR); f.run();
+  assert.deepEqual(aged(f), [], 'the open UNBLOCKED says why it waits');
+  disposeOpen(f, 'UNBLOCKED', 'resumes after the release train');
+  f.time(epoch + 27 * HOUR); f.run();
+  assert.deepEqual([f.waiting(2), f.open('UNBLOCKED'), aged(f)], ['Ready: task #1592 met', [], ['2 1d']]);
+  f.time(epoch + 51 * HOUR); f.run();
+  assert.deepEqual(aged(f), ['2 2d'], 'and again the next day');
+});
+
+test('red-first: a paused task whose BLOCKED_RECHECK was disposed raises WAIT_AGED daily', () => {
+  const f = fixture(['Waits on the automation PC usage reset']);
+  f.run();
+  assert.deepEqual([f.status(2), f.open('BLOCKED_RECHECK')], ['NOW · PAUSED', [2]]);
+  disposeOpen(f, 'BLOCKED_RECHECK', 'the owner resets it on Friday');
+  f.time(epoch + 26 * HOUR); f.run();
+  assert.deepEqual([f.open('BLOCKED_RECHECK'), aged(f)], [[], ['2 1d']]);
+  f.time(epoch + 50 * HOUR); f.run();
+  assert.deepEqual(aged(f), ['2 2d']);
+});
+
+// M2: a sign-off waiting on a release or on the owner was skipped by the idle check for a week.
+for (const [clause, reason] of [['toolkit 3.300.0: the account copy ships the fix', 'Release 3.300.0'], ['owner #1592 after 2027-01-30: picks the layout', 'Owner: owner #1592 after 2027-01-30: picks the layout']]) {
+  test(`red-first: a sign-off waiting on \`${clause.split(':')[0]}\` raises WAIT_AGED daily`, () => {
+    const f = fixture([clause]);
+    f.run();
+    assert.deepEqual([f.status(2), f.waiting(2)], ['NOW · AWAITING SIGN-OFF', reason]);
+    f.time(epoch + 26 * HOUR); f.run();
+    assert.deepEqual(aged(f), ['2 1d']);
+    f.time(epoch + 50 * HOUR); f.run();
+    assert.deepEqual(aged(f), ['2 2d']);
+  });
+}
+
+// L1: an open PR list it could not read could be moving the task, so the pass raises no WAIT_AGED and
+// keeps the one it holds.
+test('red-first: a pass that could not read every open PR raises no WAIT_AGED and keeps the open one', () => {
+  const f = fixture(['toolkit 3.300.0: the account copy ships the fix']);
+  f.run();
+  f.time(epoch + 26 * HOUR); f.run();
+  const before = state.openFindings(f.parent().attention).find(entry => entry.code === 'WAIT_AGED');
+  assert.equal(before?.kind, '1d');
+  const request = f.github.request.bind(f.github);
+  f.github.request = (method, path, ...rest) => method === 'GET' && /\/pulls\?state=open&per_page=100&sort=updated/.test(path) ? { status: 502, json: null, headers: {} } : request(method, path, ...rest);
+  f.time(epoch + 50 * HOUR); const report = f.run();
+  assert.deepEqual(report.findings.filter(entry => entry.code === 'WAIT_AGED'), []);
+  assert.deepEqual(state.openFindings(f.parent().attention).filter(entry => entry.code === 'WAIT_AGED'), [before]);
 });

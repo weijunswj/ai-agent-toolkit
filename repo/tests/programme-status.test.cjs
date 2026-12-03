@@ -92,7 +92,7 @@ test('a row that says it moved to another task is counted apart', () => {
   assert.deepEqual(f.json(['status', '--issue', '3']).tasks[0].progress, { ticked: 3, total: 4, moved: 1 });
 });
 
-test('a list and --open give one block per task, --open in graph order with finished tasks left out; the parent is read once', () => {
+test('a list and --open give one block per task, --open in band order with finished tasks left out; the parent is read once', () => {
   const f = fixture([{ issue: 2 }, { issue: 3 }, { issue: 4, lifecycle: 'DONE' }, { issue: 5, lifecycle: 'PLANNED' }]);
   f.store.mutate('child', 3, { writer: holder, parentDoc: f.store.read('parent', 1).doc, change: doc => state.assignGate(doc, { assignment: 'g1-3', role: 'G1' }) });
   f.github.addComment(1, { body: 'TEST-20 OWNER-DECISION: #2 and #5 go first\n---\n- owner', createdAt: '2026-11-27T00:00:00Z' });
@@ -107,7 +107,7 @@ test('a list and --open give one block per task, --open in graph order with fini
   assert.match(f.run(['status', '--open']).out, /^Status of 3 tasks under #1 \(state revision \d+\)\. Answer the owner from these lines, not from row counts alone\.$/m);
 });
 
-test('red-first: the status read agrees with the board: a gate whose session checkpointed reads NOW · IN PROGRESS, a stored active gate with no checkpoint NOW · PAUSED', () => {
+test('red-first: the status read agrees with the board: a gate whose session checkpointed reads NOW · IN PROGRESS, a stored active gate with no checkpoint stays in progress for the controller to confirm', () => {
   const checkpoint = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-checkpoint.cjs'));
   const f = fixture([{ issue: 2 }, { issue: 3 }]);
   for (const n of [2, 3]) {
@@ -119,7 +119,7 @@ test('red-first: the status read agrees with the board: a gate whose session che
   }
   f.store.writeJournal(2, `g1-2--${'1'.repeat(16)}.json`, checkpoint.newJournal({ repository: 'example.test/app', issue: 2, assignment: 'g1-2', hash: '1'.repeat(16) }), {});
   const open = f.json(['status', '--open']);
-  assert.deepEqual(open.tasks.map(task => [task.issue, task.status, task.waiting]), [[2, 'NOW · IN PROGRESS', 'G1'], [3, 'NOW · PAUSED', 'G1 active, no checkpoint']]);
+  assert.deepEqual(open.tasks.map(task => [task.issue, task.status, task.waiting]), [[2, 'NOW · IN PROGRESS', 'G1'], [3, 'NOW · IN PROGRESS', 'G1 quiet since 2026-11-29 05:00 SGT, controller to confirm']]);
 });
 
 test('status writes nothing, needs no --controller and leaves no journal or checkpoint', () => {

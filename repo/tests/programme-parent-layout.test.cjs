@@ -347,11 +347,11 @@ test('a task PR opened after the merge ends the sign-off: in progress under a ga
   }
 });
 
-test('a gate still at the task keeps it in progress while its session checkpoints, whatever the merged PR; quiet, interrupted or past its hand-off it does not', () => {
+test('a gate still at the task keeps it in progress while its session checkpoints, whatever the merged PR; quiet it stays in progress for the controller to confirm; interrupted or past its hand-off it does not', () => {
   // One DONE WHEN row is still unticked, so a task nobody is on is PAUSED with its gate's reason.
   for (const [gateState, live, quiet] of [
-    ['ASSIGNED', 'NOW · IN PROGRESS | Progress: 1/2, G1', 'NOW · PAUSED | Progress: 1/2, G1 quiet since 2026-11-06 08:00 SGT'],
-    ['ACTIVE', 'NOW · IN PROGRESS | Progress: 1/2, G1', 'NOW · PAUSED | Progress: 1/2, G1 quiet since 2026-11-06 08:00 SGT'],
+    ['ASSIGNED', 'NOW · IN PROGRESS | Progress: 1/2, G1', 'NOW · IN PROGRESS | Progress: 1/2, G1 quiet since 2026-11-06 08:00 SGT, controller to confirm'],
+    ['ACTIVE', 'NOW · IN PROGRESS | Progress: 1/2, G1', 'NOW · IN PROGRESS | Progress: 1/2, G1 quiet since 2026-11-06 08:00 SGT, controller to confirm'],
     ['SUBMITTED', 'NOW · IN PROGRESS | Progress: 1/2, G1 returned, controller\'s step', 'NOW · PAUSED | Progress: 1/2, G1 returned, controller\'s step'],
     ['INTERRUPTED', 'NOW · PAUSED | Progress: 1/2, G1 interrupted', 'NOW · PAUSED | Progress: 1/2, G1 interrupted'],
     ['WAITING_OWNER', 'NOW · IN PROGRESS | Progress: 1/2, G1, then Owner: decision', 'NOW · BLOCKED | Progress: 1/2, Owner: decision']]) {
