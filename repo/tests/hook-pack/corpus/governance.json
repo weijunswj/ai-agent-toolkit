@@ -2430,6 +2430,62 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-owner-ack-listed-once",
+      "source": "turn-end owed check (#1467, an acknowledgement cannot hide a finding for days): an acknowledged finding whose next step is the owner's (ack --owner) stops the turn once for its Needs-you list, with a check of the evidence before naming an owner test",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "state",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [
+          {
+            "code": "READY_TO_CLOSE",
+            "state": "acknowledged",
+            "age_hours": 1,
+            "issue": 7,
+            "owner_next": "the owner runs the UAT on the installed build"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "Acknowledged findings whose next step is the owner's (1):",
+          "- READY_TO_CLOSE on #7: the owner runs the UAT on the installed build",
+          "Before naming an owner test (UAT), check whether evidence you can read settles it"
+        ]
+      },
+      "note": "Listed once per acknowledgement: the hook test S4-7 pins the quiet second turn end (this runner dates the cache again at each step).",
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-findings-grouped-by-code",
       "source": "turn-end owed check (#1467 S4, INT-TK421-1492; G2 M1 on PR 1731): two or more findings of one code are one line with the count, the three oldest refs and the oldest age",
       "hosts": [
