@@ -903,14 +903,17 @@ function foldAttention(current, { source, seen = [], complete, now, hold = [] })
       // Stop diagnostics identify the event. A different stop needs its own answer, while
       // re-reporting the same stop must not reopen an acknowledged or disposed entry.
       // An UNBLOCKED for blockers set after its last change (`since`, private.blockers_at) is a new event:
-      // it opens again, and an open one counts from now, so it reads as met for the blockers it was raised for.
+      // a disposed one opens again, and an open one counts from now, so it reads as met for the blockers it
+      // was raised for. A resolved UNBLOCKED reopens whenever it is seen, as any resolved finding without a
+      // time does: its `since` only dates the blockers, and a blocker met again (or still met once the
+      // work stops) is met now.
       const newBlockers = code === 'UNBLOCKED' && Boolean(since) && fresh;
       const newEvent = ONE_TIME_CODES.has(code) || (code === 'PASS_STOPPED' && diagnosticsChanged) || newBlockers;
       if (newBlockers && OPEN_FINDING_STATES.includes(existing.state)) {
         existing.state = 'new'; existing.changed_at = now; delete existing.due;
         changed = true;
       }
-      const reopens = fresh && (existing.state === 'resolved' || (newEvent && ['acknowledged', 'disposed'].includes(existing.state)));
+      const reopens = (existing.state === 'resolved' && (fresh || code === 'UNBLOCKED')) || (fresh && newEvent && ['acknowledged', 'disposed'].includes(existing.state));
       if (reopens) {
         existing.state = 'new'; existing.changed_at = now; delete existing.due;
         if (code === 'CLOSING_COMMENT_MISSING') existing.first_seen = now;
@@ -2630,7 +2633,7 @@ const NOW_BANDS = Object.freeze([NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_PAUSED, NOW_
 const GRAPH_BANDS = Object.freeze([...NOW_BANDS, QUEUED]);
 // The status rule's windows. A gate session is at work while its current assignment wrote a checkpoint
 // journal in the last LIVE_WINDOW_HOURS (a usage-limit stop fits inside it), or for its first
-// REVIEW_BIND_HOURS after launch before it binds; a returned gate is the lane's hand-off for
+// LIVE_WINDOW_HOURS after launch before its first checkpoint; a returned gate is the lane's hand-off for
 // TASK_IDLE_HOURS after its last checkpoint while its session stays open; an agent UAT is at work for
 // LIVE_WINDOW_HOURS after its recorded start.
 const LIVE_WINDOW_HOURS = 24;
@@ -3035,8 +3038,9 @@ function sessionSignAt(child) {
 // The work a session is doing on the task now (rows 3 to 5b of the status rule), or null:
 // { kind, role, reason }. A gate in ASSIGNED or ACTIVE with an open session is at work while its
 // newest checkpoint is under LIVE_WINDOW_HOURS old (`gate`): its assignment's journal, or a sign its
-// sessions record (sessionSignAt). Before its first checkpoint it is at work for REVIEW_BIND_HOURS
-// after its launch (`starting`). Past that it is `quiet` (INT-TK421-1520): the board never moves it out
+// sessions record (sessionSignAt). Before its first checkpoint it is at work for LIVE_WINDOW_HOURS
+// after its launch (`starting`), on every host (INT-TK421-1520: quiet after 24 hours with no checkpoint;
+// a G2 left unbound an hour after launch is caught sooner by REVIEW_DUE, reviewDueOf). Past that it is `quiet` (INT-TK421-1520): the board never moves it out
 // of IN PROGRESS by itself; it shows "quiet since <time>, controller to confirm" and raises TASK_IDLE
 // until the controller records it still working (gate-session --seen), paused or blocked. A gate that
 // returned (SUBMITTED, or WAITING_OWNER) with its session still open is the lane's hand-off for
@@ -3054,7 +3058,7 @@ function liveWork(outcome, child, facts) {
       const last = signs.length ? Math.max(...signs) : null;
       if (last !== null && facts.now - last < LIVE_WINDOW_HOURS * HOUR_MS) return { kind: 'gate', role, reason: role };
       const launched = launchAt(child);
-      if (gate.state === 'ASSIGNED' && journal === null && launched !== null && facts.now - launched < REVIEW_BIND_HOURS * HOUR_MS) return { kind: 'starting', role, reason: `${role} starting` };
+      if (last === null && launched !== null && facts.now - launched < LIVE_WINDOW_HOURS * HOUR_MS) return { kind: 'starting', role, reason: `${role} starting` };
       const since = last ?? launched;
       return { kind: 'quiet', role, since, reason: `${role} quiet${since === null ? '' : ` since ${sgtMinute(since)} SGT`}, controller to confirm` };
     } else if (age !== null && age < TASK_IDLE_HOURS * HOUR_MS) {
