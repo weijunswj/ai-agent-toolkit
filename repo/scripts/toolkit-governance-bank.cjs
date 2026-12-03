@@ -125,7 +125,7 @@ function governanceBankSpecs({ state, task = 'unset', train = 'off', merged = nu
   const turnsOn = !decided;
   specs.push(bank.resolvedQuestion({
     id: 'task-auto-merge', key: 'taskAutoMerge', section, title: 'Task auto-merge with merge train',
-    whatThisControls: 'Whether finished task pull requests merge once their review, checks and testing pass, several at a time in one merge train. It applies only while governance is on.',
+    whatThisControls: 'Whether finished task pull requests merge once their review, checks and testing pass, several at a time in one merge train, and patch or minor Dependabot updates merge once their checks pass. It applies only while governance is on.',
     current: governed ? `${on ? 'On' : 'Off'}${merged && train !== 'on' ? ', merge trains off' : ''}` : 'Off (needs governance)',
     currentChoice: governed ? (on ? 'on' : 'off') : '',
     recommendation: { value: 'keep', outcome: 'Task auto-merge stays as it is.', reason: 'Nothing needs to change.' },

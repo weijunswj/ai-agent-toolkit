@@ -43,6 +43,10 @@ function bindingText(extra = {}) {
     required_checks: ['validate'], ...extra,
   }, null, 2)}\n`;
 }
+// The one auto-merge answer, on, as the programme file holds it: task pull requests and Dependabot.
+const AUTO_MERGE_ON = Object.freeze({ task_prs: { auto_merge: 'after-gates' }, dependency_updates: { auto_merge: 'patch-minor', github_actions: 'owner' } });
+// What the switch pull request is given for that answer on a file with neither section.
+const ON_CHANGES = governance.autoMergeChanges(true);
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-governance-switch-'));
@@ -145,7 +149,7 @@ test('once the merged switch is read back, refresh and status remove the old per
   assert.equal(stale.code, 1);
   assert.match(stale.out, /^Toolkit governance could not be shown because GitHub could not be read just now.*Nothing changed; type toolkit governance again in a moment\.$/m);
   assert.equal(present().length, 2, 'a stale read is not a read-back');
-  ctx.merge(bindingText({ task_prs: { auto_merge: 'after-gates' } }));
+  ctx.merge(bindingText(AUTO_MERGE_ON));
   const result = await run(ctx, ['refresh']);
   assert.equal(result.code, 0, result.err);
   assert.equal(row(result.out, 'Auto-merge'), '| Auto-merge | PRs, merge trains, dependabot | ON | A. CURRENT | B. OFF |');
@@ -168,15 +172,17 @@ test('a change in words with the owner\'s ticket prepares one binding pull reque
   const [repository, mergedText, text, value] = calls[0];
   assert.equal(repository, SLUG);
   assert.equal(mergedText, ctx.mergedText);
-  assert.deepEqual(value, { auto_merge: 'after-gates', merge_train: 'on' }, 'task auto-merge with merge train');
+  assert.deepEqual(value, { task_prs: { auto_merge: 'after-gates', merge_train: 'on' }, dependency_updates: { auto_merge: 'patch-minor', github_actions: 'owner' } }, 'one answer: task pull requests, merge trains and Dependabot');
   const proposal = JSON.parse(text);
   assert.deepEqual(proposal.task_prs, { auto_merge: 'after-gates', merge_train: 'on' });
+  assert.deepEqual(proposal.dependency_updates, { auto_merge: 'patch-minor', github_actions: 'owner' }, 'a file with no GitHub Actions answer gets the safe default');
   delete proposal.task_prs;
+  delete proposal.dependency_updates;
   assert.deepEqual(proposal, JSON.parse(ctx.mergedText), 'nothing else changes, and no reader-only field leaks in');
   assert.ok(result.out.includes(VERSION_LINE), 'the older-copies warning is shown with this release');
   assert.ok(result.out.includes(COPIES_LINE), 'the copies read on this computer, and what could not be read, are stated');
   assert.doesNotMatch(result.out, OWNER_CHECK, 'the owner is not handed a check of every copy');
-  assert.match(result.out, /Prepared https:\/\/github\.com\/toolkit-test-fixture\/switch\/pull\/12: it sets task auto-merge on with merge trains and changes nothing else\. It applies only after you merge it/);
+  assert.match(result.out, /Prepared https:\/\/github\.com\/toolkit-test-fixture\/switch\/pull\/12: it sets auto-merge on for task pull requests, merge trains and Dependabot patch and minor updates, and changes nothing else\. It applies only after you merge it/);
   assert.equal(governance.taskAutoMerge(ctx.repo, ctx.registryOptions).auto_merge, 'off', 'preparing grants nothing');
 
   const spent = await run(ctx, ['setup', '--answers', `${result.reference}: task auto-merge on`, '--ticket', result.ticket], { switchTransport });
@@ -209,7 +215,7 @@ test('a ticket answers only what it was given for: a changed state shows the sum
   const tickets = new BankTickets({ registryOptions: ctx.registryOptions });
   const reference = tickets.pendingFor(SESSION, epoch).bank_reference;
   const ticket = tickets.issue(SESSION, epoch);
-  ctx.merge(bindingText({ task_prs: { auto_merge: 'after-gates' } }));
+  ctx.merge(bindingText(AUTO_MERGE_ON));
   const result = await run(ctx, ['setup', '--answers', `${reference}: task auto-merge off`, '--ticket', ticket], { switchTransport });
   assert.equal(result.code, 0);
   // The ticket keeps what was shown part by part, so the line names the part that changed.
@@ -262,44 +268,81 @@ test('where governance is off, task auto-merge is asked only after turning it ba
   // Turning it back on leads on to task auto-merge, the next step, shown in the same output.
   const turned = await answerBank(ctx, '1A');
   assert.match(turned.out, /^Done: yes\. It turns on when the setup pull request merges in step 4\.$/m);
-  assert.match(turned.out, /^\*\*Step 3 of 7: Task auto-merge with merge train\*\*$/m);
+  assert.match(turned.out, /^\*\*Step 3 of 7: Auto-merge\*\*$/m);
 });
 
-test('merge trains come with task auto-merge on; turning it off keeps the stored train value', async t => {
+// One answer sets all three (INT-TK421-1511): off turns merge trains and Dependabot off with task
+// pull requests, and a GitHub Actions answer the file holds stays. Red on the parent branch: off
+// changed task auto-merge only and left Dependabot merging on its own.
+test('the one auto-merge answer sets task pull requests, merge trains and Dependabot together, either way', async t => {
   const ctx = fixture(t);
   const calls = [];
   const switchTransport = { publishSwitch: (...args) => { calls.push(args); return { number: 13, url: `https://github.com/${SLUG}/pull/13`, head: 'a'.repeat(40) }; } };
   startOwnerSession(ctx);
-  ctx.merge(bindingText({ task_prs: { auto_merge: 'after-gates', merge_train: 'off' } }));
+  ctx.merge(bindingText({ task_prs: { auto_merge: 'after-gates', merge_train: 'off' }, dependency_updates: { auto_merge: 'patch-minor', github_actions: 'auto-merge' } }));
   startOwnerSession(ctx);
   assert.equal(row((await run(ctx, ['setup'])).out, 'Auto-merge'), '| Auto-merge | PRs, merge trains, dependabot | ON - merge trains off | A. CURRENT | B. OFF |');
-  const answered = await answerBank(ctx, 'task auto-merge off', { switchTransport });
-  assert.equal(answered.code, 0, answered.err);
-  assert.deepEqual(calls.at(-1)[3], { auto_merge: 'off' }, 'only task auto-merge changes');
-  assert.deepEqual(JSON.parse(calls.at(-1)[2]).task_prs, { auto_merge: 'off', merge_train: 'off' }, 'the stored merge-train value stays');
+  const off = await answerBank(ctx, 'task auto-merge off', { switchTransport });
+  assert.equal(off.code, 0, off.err);
+  assert.deepEqual(calls.at(-1)[3], { task_prs: { auto_merge: 'off', merge_train: 'off' }, dependency_updates: { auto_merge: 'off' } });
+  const written = JSON.parse(calls.at(-1)[2]);
+  assert.deepEqual([written.task_prs, written.dependency_updates], [{ auto_merge: 'off', merge_train: 'off' }, { auto_merge: 'off', github_actions: 'auto-merge' }], 'the GitHub Actions answer stays');
+  ctx.merge(bindingText({ task_prs: { auto_merge: 'off', merge_train: 'off' }, dependency_updates: { auto_merge: 'off', github_actions: 'owner' } }));
+  startOwnerSession(ctx);
+  assert.equal(row((await run(ctx, ['setup'])).out, 'Auto-merge'), '| Auto-merge | PRs, merge trains, dependabot | OFF | A. CURRENT | B. ON |');
+  const already = await answerBank(ctx, 'task auto-merge off', { switchTransport });
+  assert.match(already.out, /^Auto-merge is already off for task pull requests, merge trains and Dependabot\. Nothing changed\.$/m);
+  assert.equal(calls.length, 1, 'nothing prepared when every value is already set');
+  const on = await answerBank(ctx, 'task auto-merge on', { switchTransport });
+  assert.equal(on.code, 0, on.err);
+  assert.deepEqual(calls.at(-1)[3], { task_prs: { auto_merge: 'after-gates', merge_train: 'on' }, dependency_updates: { auto_merge: 'patch-minor' } });
+});
+
+// G2 M1 on PR 1730: "already set" compares the values the file's readers use, where no merge_train means
+// on, no Dependabot auto_merge means off and no github_actions means owner. Red before: this repository's
+// own shape answering on prepared a pull request that only added "merge_train": "on".
+test('an answer already in effect through a missing key prepares nothing', async t => {
+  const SHAPES = [
+    ['on', { task_prs: { auto_merge: 'after-gates' }, dependency_updates: { auto_merge: 'patch-minor', github_actions: 'owner' } }],
+    ['on', { task_prs: { auto_merge: 'after-gates', merge_train: 'on' }, dependency_updates: { auto_merge: 'patch-minor' } }],
+    ['off', { task_prs: { auto_merge: 'off', merge_train: 'off' } }],
+  ];
+  for (const [answer, shape] of SHAPES) {
+    const ctx = fixture(t);
+    const calls = [];
+    const switchTransport = { publishSwitch: (...args) => { calls.push(args); return { number: 13, url: `https://github.com/${SLUG}/pull/13`, head: 'a'.repeat(40) }; } };
+    startOwnerSession(ctx);
+    ctx.merge(bindingText(shape));
+    startOwnerSession(ctx);
+    const said = await answerBank(ctx, `task auto-merge ${answer}`, { switchTransport });
+    assert.match(said.out, new RegExp(`^Auto-merge is already ${answer} for task pull requests, merge trains and Dependabot\\. Nothing changed\\.$`, 'm'), JSON.stringify(shape));
+    assert.equal(calls.length, 0, `nothing prepared: ${JSON.stringify(shape)}`);
+  }
 });
 
 test('the switch pull request keeps the merged formatting: a compact binding gains one member, a set value is replaced in place', async t => {
   const ctx = fixture(t);
   const texts = [];
   const switchTransport = { publishSwitch: (repository, mergedText, text) => { texts.push(text); return { number: 3, url: `https://github.com/${SLUG}/pull/3`, head: 'a'.repeat(40) }; } };
+  const DEPS_ON = '"dependency_updates": { "auto_merge": "patch-minor", "github_actions": "owner" }';
   const compact = JSON.stringify(JSON.parse(bindingText()));
   ctx.merge(compact);
   assert.equal((await answerBank(ctx, 'task auto-merge on', { switchTransport })).code, 0);
-  assert.equal(texts.at(-1), `${compact.slice(0, -1)},"task_prs":{"auto_merge":"after-gates","merge_train":"on"}}`);
-  const set = bindingText({ task_prs: { auto_merge: 'after-gates' } });
+  assert.equal(texts.at(-1), `${compact.slice(0, -1)},"task_prs":{"auto_merge":"after-gates","merge_train":"on"},"dependency_updates":{"auto_merge":"patch-minor","github_actions":"owner"}}`);
+  // Each value set in place inside its own section; a member a section lacks joins it there.
+  const set = bindingText(AUTO_MERGE_ON);
   ctx.merge(set);
   assert.equal((await answerBank(ctx, 'task auto-merge off', { switchTransport })).code, 0);
-  assert.equal(texts.at(-1), set.replace('"auto_merge": "after-gates"', '"auto_merge": "off"'));
+  assert.equal(texts.at(-1), set.replace('"auto_merge": "after-gates"\n  }', '"auto_merge": "off",\n    "merge_train": "off"\n  }').replace('"auto_merge": "patch-minor"', '"auto_merge": "off"'));
   const crlf = bindingText().replace(/\n/g, '\r\n');
   ctx.merge(crlf);
   assert.equal((await answerBank(ctx, 'task auto-merge on', { switchTransport })).code, 0);
-  assert.equal(texts.at(-1), crlf.replace(/\r\n\}\r\n$/, ',\r\n  "task_prs": { "auto_merge": "after-gates", "merge_train": "on" }\r\n}\r\n'));
+  assert.equal(texts.at(-1), crlf.replace(/\r\n\}\r\n$/, `,\r\n  "task_prs": { "auto_merge": "after-gates", "merge_train": "on" },\r\n  ${DEPS_ON}\r\n}\r\n`));
   // A switch task_prs does not hold yet joins it in place, in its layout.
   const inline = bindingText({ task_prs: { merge_train: 'on' } }).replace(/"task_prs": \{[^}]*\}/, '"task_prs": { "merge_train": "on" }');
   ctx.merge(inline);
   assert.equal((await answerBank(ctx, 'task auto-merge on', { switchTransport })).code, 0);
-  assert.equal(texts.at(-1), inline.replace('"merge_train": "on" }', '"merge_train": "on", "auto_merge": "after-gates" }'));
+  assert.equal(texts.at(-1), inline.replace('"merge_train": "on" }', '"merge_train": "on", "auto_merge": "after-gates" }').replace(/\n\}\n$/, `,\n  ${DEPS_ON}\n}\n`));
 });
 
 test('turning governance on carries the switch in the same enable proposal, for a version 1 or 2 working binding', async t => {
@@ -320,6 +363,7 @@ test('turning governance on carries the switch in the same enable proposal, for 
     assert.equal(published.length, 1, `version ${version}`);
     const text = published[0].files['.github/toolkit-programme.json'];
     assert.deepEqual(JSON.parse(text).task_prs, { auto_merge: 'after-gates', merge_train: 'on' }, `version ${version}`);
+    assert.deepEqual(JSON.parse(text).dependency_updates, { auto_merge: 'patch-minor', github_actions: 'owner' }, `version ${version}: the same answer covers Dependabot`);
     assert.equal(JSON.parse(text).schema, 'toolkit.programme-binding.v2');
     // Step 4 gives one line for a copy here that is too old to read the programme file, and no copies list.
     assert.match(result.out, /^A Toolkit copy older than \d+\.\d+\.\d+ on this computer reads this repository as ERROR until it updates\.$/m);
@@ -430,19 +474,20 @@ test('the switch transport refuses a moved default branch and opens a pull reque
     [/^POST repos\/toolkit-test-fixture\/switch\/pulls$/, input => ({ number: 7, html_url: `https://github.com/${SLUG}/pull/7`, body: input.body })],
   ];
   const moved = fakeGh(routes(bindingText({ required_checks: ['validate', 'other'] })));
-  assert.throws(() => new GitHubProposalTransport({ run: moved.runner }).publishSwitch(SLUG, merged, proposal, { auto_merge: 'after-gates' }), { code: 'SWITCH_BASE_CHANGED' });
+  assert.throws(() => new GitHubProposalTransport({ run: moved.runner }).publishSwitch(SLUG, merged, proposal, ON_CHANGES), { code: 'SWITCH_BASE_CHANGED' });
   assert.ok(!moved.calls.some(call => /git\/refs$|pulls$/.test(call.args[1] || '') && call.input !== undefined), 'nothing written');
 
   const gh = fakeGh(routes(merged));
-  const result = new GitHubProposalTransport({ run: gh.runner }).publishSwitch(SLUG, merged, proposal, { auto_merge: 'after-gates' });
+  const result = new GitHubProposalTransport({ run: gh.runner }).publishSwitch(SLUG, merged, proposal, ON_CHANGES);
   assert.equal(result.number, 7);
   const put = gh.calls.find(call => call.args.includes('PUT'));
   assert.equal(Buffer.from(put.input.content, 'base64').toString('utf8'), proposal);
-  assert.match(put.input.branch, /^toolkit\/switches-task-auto-merge-on-[0-9a-f]{32}$/);
+  assert.match(put.input.branch, /^toolkit\/switches-auto-merge-on-[0-9a-f]{32}$/);
   const pr = gh.calls.find(call => /pulls$/.test(call.args[1]) && call.input);
   assert.equal(pr.input.base, 'main');
   assert.ok(!pr.input.body.includes(MARKER), 'never read as a governance decision');
-  assert.match(pr.input.body, /changes only `task_prs\.auto_merge`.*It applies only after the owner merges it/s);
+  assert.match(pr.input.body, /changes only `task_prs\.auto_merge`, `task_prs\.merge_train`, `dependency_updates\.auto_merge` and `dependency_updates\.github_actions`.*Dependabot auto-merge on: a patch or minor Dependabot update merges once the required checks pass\..*It applies only after the owner merges it/s);
+  assert.equal(pr.input.title, 'Set auto-merge on for this repository');
   assert.ok(pr.input.body.includes(VERSION_LINE), 'the switch pull request warns about older copies');
   assert.doesNotMatch(pr.input.body, OWNER_CHECK, 'the switch pull request hands the owner no check of every copy');
 });
@@ -510,11 +555,11 @@ test('a switch pull request drops the retired schedule_folder line in the same d
   const compact = JSON.stringify({ ...JSON.parse(bindingText()), schedule_folder: 'TOOLKIT' });
   ctx.merge(compact);
   assert.equal((await answerBank(ctx, 'task auto-merge on', { switchTransport })).code, 0);
-  assert.equal(calls.at(-1)[2], `${JSON.stringify(JSON.parse(bindingText())).slice(0, -1)},"task_prs":{"auto_merge":"after-gates","merge_train":"on"}}`);
+  assert.equal(calls.at(-1)[2], `${JSON.stringify(JSON.parse(bindingText())).slice(0, -1)},"task_prs":{"auto_merge":"after-gates","merge_train":"on"},"dependency_updates":{"auto_merge":"patch-minor","github_actions":"owner"}}`);
   const crlf = withRetired(bindingText()).replace(/\n/g, '\r\n');
   ctx.merge(crlf);
   assert.equal((await answerBank(ctx, 'task auto-merge on', { switchTransport })).code, 0);
-  assert.equal(calls.at(-1)[2], bindingText().replace(/\n/g, '\r\n').replace(/\r\n\}\r\n$/, ',\r\n  "task_prs": { "auto_merge": "after-gates", "merge_train": "on" }\r\n}\r\n'));
+  assert.equal(calls.at(-1)[2], bindingText().replace(/\n/g, '\r\n').replace(/\r\n\}\r\n$/, ',\r\n  "task_prs": { "auto_merge": "after-gates", "merge_train": "on" },\r\n  "dependency_updates": { "auto_merge": "patch-minor", "github_actions": "owner" }\r\n}\r\n'));
 });
 
 test('the switch pull request text names the retired line it deletes, and only when it deletes one', () => {
@@ -531,11 +576,12 @@ test('the switch pull request text names the retired line it deletes, and only w
   const proposal = bindingText({ task_prs: { auto_merge: 'after-gates' } });
   const body = merged => {
     const gh = fakeGh(routes(merged));
-    new GitHubProposalTransport({ run: gh.runner }).publishSwitch(SLUG, merged, proposal, { auto_merge: 'after-gates' });
+    new GitHubProposalTransport({ run: gh.runner }).publishSwitch(SLUG, merged, proposal, ON_CHANGES);
     return gh.calls.find(call => /pulls$/.test(call.args[1]) && call.input).input.body;
   };
-  assert.match(body(withRetired(bindingText())), /^This changes only `task_prs\.auto_merge` in `\.github\/toolkit-programme\.json`, and deletes the retired `schedule_folder`, which nothing reads any more\. These are/);
-  assert.match(body(bindingText()), /^This changes only `task_prs\.auto_merge` in `\.github\/toolkit-programme\.json`\. These are/);
+  const changed = 'This changes only `task_prs\\.auto_merge`, `task_prs\\.merge_train`, `dependency_updates\\.auto_merge` and `dependency_updates\\.github_actions` in `\\.github\\/toolkit-programme\\.json`';
+  assert.match(body(withRetired(bindingText())), new RegExp(`^${changed}, and deletes the retired \`schedule_folder\`, which nothing reads any more\\. These are`));
+  assert.match(body(bindingText()), new RegExp(`^${changed}\\. These are`));
 });
 
 // A chat the session-start hook did not reach (hooks off or untrusted, a host without hooks) gets
