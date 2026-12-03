@@ -9,8 +9,8 @@ const { renderScaleFixture } = require('./support/programme-render-scale.cjs');
 
 test('72-row programme with four PRs per task and 106 waiting findings fits with margin', t => {
   const f = renderScaleFixture(state);
-  const graph = state.renderParentBlockBody(f.parent, f.children, f.issues);
-  const current = state.renderCurrentBlockBody(f.parent, f.children, f.issues, f.now);
+  const graph = state.renderParentBlockBody(f.parent, f.children, f.issues, new Map(), f.facts());
+  const current = state.renderCurrentBlockBody(f.parent, f.children, f.issues, f.now, null, f.facts());
   const projected = f.reconciler.projectBody(421, f.handWritten, graph, [], '3.56.0', null, current);
   t.diagnostic(JSON.stringify({ state: state.renderBlock(graph, '3.56.0').length, current: current.length, total: projected.body.length }));
   const plan = f.reconciler.plan();
@@ -27,6 +27,9 @@ test('72-row programme with four PRs per task and 106 waiting findings fits with
   assert.match(body, /106 waiting on you/);
   assert.match(f.github.issues.get(500).body, /\|#2001\|MERGED\|/);
   assert.match(f.github.issues.get(500).body, /\|#2003\|MERGED\|/);
+  // As after the release, every open task's handover file is written once; a settled pass then rewrites none.
+  const keeper = new (require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-handover.cjs')).HandoverKeeper)({ context: { binding: f.reconciler.binding, transport: f.github, repository: f.reconciler.binding.repository, store: f.store } });
+  for (const number of f.children.keys()) if (f.github.issues.get(number)?.state !== 'closed') keeper.write(number);
   const before = { commits: f.github.commits, writes: f.github.mutations() };
   assert.deepEqual(f.reconciler.run({ apply: true }).holds, []);
   assert.deepEqual({ commits: f.github.commits, writes: f.github.mutations() }, before, 'unchanged scale fixture makes no writes');
@@ -34,19 +37,19 @@ test('72-row programme with four PRs per task and 106 waiting findings fits with
 
 test('DONE WHEN progress on every row keeps the 72-row graph, its rows and the parent page within budget', () => {
   const f = renderScaleFixture(state, { doneWhen: true });
-  const graph = state.renderParentBlockBody(f.parent, f.children, f.issues);
+  const graph = state.renderParentBlockBody(f.parent, f.children, f.issues, new Map(), f.facts());
   const rows = graph.split('\n').filter(line => /^\|[^|\n]*\|#\d+\|/.test(line));
   assert.equal(rows.filter(line => /^\|[^|]*\|#\d+\|[^|]*\|Progress: 11\/12/.test(line)).length, 72, 'every row carries its count');
   for (const row of rows) assert.ok(row.length < 120, `a row stays short (${row.length}): ${row}`);
   assert.ok(state.renderBlock(graph, '3.56.0').length < 19000);
-  const current = state.renderCurrentBlockBody(f.parent, f.children, f.issues, f.now);
+  const current = state.renderCurrentBlockBody(f.parent, f.children, f.issues, f.now, null, f.facts());
   assert.ok(f.reconciler.projectBody(421, f.handWritten, graph, [], '3.56.0', null, current).body.length < 57000);
   assert.ok(!f.reconciler.plan().holds.some(h => h.code === 'BODY_TOO_LARGE'));
 });
 
 test('parent rows stay short and name no PR however many a task has; its task page lists every one', () => {
   const f = renderScaleFixture(state);
-  const render = () => state.renderParentBlockBody(f.parent, f.children, f.issues);
+  const render = () => state.renderParentBlockBody(f.parent, f.children, f.issues, new Map(), f.facts());
   const rows = () => render().split('\n').filter(line => /^\|[^|\n]*\|#\d+\|/.test(line));
   assert.equal(rows().length, 72);
   const child = f.children.get(500);
@@ -62,11 +65,11 @@ test('parent rows stay short and name no PR however many a task has; its task pa
 
 test('CURRENT keeps only the waiting count; the full list is in the attention command', () => {
   const f = renderScaleFixture(state);
-  const body = state.renderCurrentBlockBody(f.parent, f.children, f.issues, f.now);
-  assert.match(body, /106 waiting on you\*\* · Holds: 8 · Full list: `programme\.cjs attention`/, 'the eight active tasks have no live gate: NOW · BLOCKED');
+  const body = state.renderCurrentBlockBody(f.parent, f.children, f.issues, f.now, null, f.facts());
+  assert.match(body, /106 waiting on you\*\* · Holds: 8 · Full list: `programme\.cjs attention`/, 'the eight active tasks have nobody at work on them: NOW · PAUSED holds');
   assert.doesNotMatch(body, /CHILD_REOPENED|\*\*Waiting on you\*\*/);
   for (const entry of f.parent.attention) Object.assign(entry, { state: 'acknowledged', due: new Date(Date.parse(f.now) + 3600000).toISOString() });
-  assert.doesNotMatch(state.renderCurrentBlockBody(f.parent, f.children, f.issues, f.now), /waiting on you/);
+  assert.doesNotMatch(state.renderCurrentBlockBody(f.parent, f.children, f.issues, f.now, null, f.facts()), /waiting on you/);
 });
 
 test('deliberately oversized unmarked prose still holds with BODY_TOO_LARGE and preserves the parent page', () => {

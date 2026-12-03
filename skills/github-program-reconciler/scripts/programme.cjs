@@ -9,7 +9,7 @@
 //   show [--parent | --issue <n>] [--include-private]; show --session <id> alone shows that session's local binding
 //   status --issue <n>[,<n>...] | --open | --turn-end read-only: each task's status, rows, next step, latest owner
 //                                                      record and newest comment, for any status answer to the owner;
-//                                                      --turn-end rechecks every NOW · BLOCKED task's blockers
+//                                                      --turn-end rechecks the blockers of every started task
 //   init-parent --catalogue <file>                     validate a catalogue
 //   inventory [--deadline-ms <n>]                      classify every open issue (read-only)
 //   attention [--refresh] [--deadline-ms <n>]          the parent's attention findings; --refresh first runs
@@ -106,7 +106,7 @@ const { ProgrammeError } = state;
 const VERSION_FILE = path.resolve(__dirname, '..', '..', '..', 'repo', 'contracts', 'toolkit-local-bridge', 'version.json');
 const COMMANDS = ['reconcile', 'refresh', 'show', 'init-parent', 'update-parent', 'takeover', 'claim', 'assign', 'reopen', 'interrupt', 'update', 'return', 'bind', 'checkpoint',
   'inventory', 'attention', 'ack', 'dispose', 'migrate-state', 'closing-comment', 'run-order', 'mark-archive', 'gate-session', 'done-when-rows', 'status', 'file', 'rows', 'shape'];
-const FLAGS = new Set(['--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--replace', '--queue', '--open', '--turn-end', '--setup', '--rebuild']);
+const FLAGS = new Set(['--apply', '--parent', '--include-private', '--takeover', '--route-read-back', '--json', '--controller', '--supersede', '--lane', '--refresh', '--dry-run', '--force-another', '--scheduled', '--closed', '--seen', '--replace', '--queue', '--open', '--turn-end', '--setup', '--rebuild']);
 const VALUES = new Set(['--budget-ms', '--issue', '--parent-file', '--catalogue', '--patch', '--role', '--model', '--effort', '--record', '--consume', '--verdict', '--session',
   '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session']);
 const EXECUTOR_COMMANDS = ['bind', 'checkpoint'];
@@ -195,8 +195,8 @@ function parseArgs(argv) {
     needs(!args.reason || args.supersede, '--reason goes with --supersede on assign.');
   }
   if (command === 'gate-session') {
-    needs(args.issue !== undefined && args.assignment && (Boolean(args.host) !== Boolean(args.closed)), 'gate-session needs --issue <n>, --assignment <id> and either --host <host> [--host-session <id>] (after the launch) or --closed (after the close).');
-  } else needs(!args.closed && !args.replace && args.host === undefined && args['host-session'] === undefined, '--host, --host-session, --closed and --replace go with gate-session.');
+    needs(args.issue !== undefined && args.assignment && [Boolean(args.host), Boolean(args.closed), Boolean(args.seen)].filter(Boolean).length === 1, 'gate-session needs --issue <n>, --assignment <id> and one of --host <host> [--host-session <id>] (after the launch), --seen (after seeing it still working) or --closed (after the close).');
+  } else needs(!args.closed && !args.seen && !args.replace && args.host === undefined && args['host-session'] === undefined, '--host, --host-session, --seen, --closed and --replace go with gate-session.');
   if (command === 'reopen' || command === 'interrupt') needs(args.issue !== undefined && args.reason, `${command} needs --issue <n> and --reason <text>.`);
   if (command === 'return') {
     needs(args.issue !== undefined && Boolean(args.record) !== Boolean(args.consume), 'return needs --issue <n> and either --record <id> --assignment <id> or --consume <id> --verdict ACCEPT|REOPEN|WAITING_OWNER.');
@@ -574,17 +574,18 @@ function parentOf(issue) {
 
 // Why each queued task sits where it does (state.explainQueue), from the parent and children's
 // documents as they stand now. Read-only: nothing is written.
-function queueOf(context) {
+function queueOf(context, deps = {}) {
   const parentDoc = readParent(context);
   const snapshot = context.store.readSnapshot();
   const children = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc]));
-  return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, queue: state.explainQueue(parentDoc, children) };
+  const facts = new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, children);
+  return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, queue: state.explainQueue(parentDoc, children, facts) };
 }
 
 function formatQueue(result) {
   const { rows, cycles } = result.queue;
-  const lines = [`Queue of #${result.parent_issue} (state revision ${result.revision}), in work order: priority, then quick wins (size S), then other work, then tasks marked last; a task follows the tasks it waits for (after).`,
-    ...(rows.length ? rows.map(row => `${row.place}. #${row.issue} · ${row.step} · ${row.why}`) : ['No queued tasks.']),
+  const lines = [`Pick order of #${result.parent_issue} (state revision ${result.revision}): NOW · PAUSED tasks first (prerequisites met first), then QUEUED tasks in work order (priority, then quick wins (size S), then other work, then tasks marked last; a task follows the tasks it waits for (after)); a task that waits keeps its place and is skipped. Next: ${result.queue.next ? `#${result.queue.next}` : 'none'}.`,
+    ...(rows.length ? rows.map(row => `${row.place}. #${row.issue} · ${row.band === 'QUEUED' ? 'queued' : 'paused'} · ${row.step} · ${row.why}`) : ['No paused or queued tasks.']),
     ...cycles.map(loop => `Loop (after set aside, DEPENDENCY_CYCLE): ${loop.map(number => `#${number}`).join(', ')}`)];
   return `${lines.join('\n')}\n`;
 }
@@ -1095,7 +1096,7 @@ const commands = {
       ...(entry.kind ? { kind: entry.kind } : {}),
       // A close-due finding names its gate's host session, from the parent's private part only.
       ...(entry.code === 'CLOSE_DUE' ? { host: closeDue[entry.id]?.host ?? null, session: closeDue[entry.id]?.session ?? null } : {}),
-      first_seen: entry.first_seen, changed_at: entry.changed_at, next_action: state.FINDING_CODES[entry.code].next_action,
+      first_seen: entry.first_seen, changed_at: entry.changed_at, next_action: state.FINDING_CODES[entry.code]?.next_action ?? state.findingText(entry),
       ...(entry.due ? { due: entry.due, overdue: state.ackOverdue(entry, Date.parse(nowText(deps))) } : {}),
       ...(entry.due && parentDoc.private?.attention_notes?.[entry.id] ? { promised: parentDoc.private.attention_notes[entry.id] } : {}),
       ...(entry.diagnostics ? { diagnostics: entry.diagnostics } : {}) }));
@@ -1199,7 +1200,8 @@ const commands = {
         log({ ...entry, results: [...entry.results, failed].slice(-holderOrder.MAX_OPS), stopped_at: nowText(deps) });
         return { mode: 'apply', ...summary, outcome: 'STOPPED', results, next_action: `Stopped at write ${at + 1} (${op.command}): ${failed.code}. Report this to the controller; a run of the same order continues from this write.` };
       }
-      const ran = { at: at + 1, command: op.command, outcome: result?.outcome || 'DONE', ...(result?.outcome === 'ALREADY_RESOLVED' ? { detail: ALREADY_RESOLVED } : {}) };
+      const handover = refreshHandover(op.command, holderOrder.opArgs(op, holder.session, prefix), context, deps);
+      const ran = { at: at + 1, command: op.command, outcome: result?.outcome || 'DONE', ...(result?.outcome === 'ALREADY_RESOLVED' ? { detail: ALREADY_RESOLVED } : {}), ...(handover ? { handover: handover.outcome } : {}) };
       results.push(ran);
       done.add(at);
       log({ ...entry, done: [...done].sort((a, b) => a - b), results: [...entry.results, ran].slice(-holderOrder.MAX_OPS), by });
@@ -1334,7 +1336,7 @@ const commands = {
   status(args, context, deps = {}) {
     const reader = new (require('./programme-status.cjs').TaskStatusReader)({ state, store: context.store,
       reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }), history: require('./decision-history.cjs'),
-      rows: require('./programme-child-rows.cjs'), isBot: require('./decision-trace-audit.cjs').isBot, binding: { ...context.binding, repository: context.repository } });
+      rows: require('./programme-child-rows.cjs'), isBot: require('./decision-trace-audit.cjs').isBot, binding: { ...context.binding, repository: context.repository }, now: () => nowText(deps) });
     if (args['turn-end']) {
       const installed = require('../../../repo/scripts/toolkit-claude-account-copy.cjs').installedToolkitVersion(deps.environment || process.env, context.version || '');
       return reader.turnEnd({ installedVersion: installed });
@@ -1342,8 +1344,8 @@ const commands = {
     return reader.read({ issues: args.issues || null });
   },
 
-  show(args, context) {
-    if (args.queue) return queueOf(context);
+  show(args, context, deps = {}) {
+    if (args.queue) return queueOf(context, deps);
     const kind = args.issue ? 'child' : 'parent';
     const { doc, sha } = context.store.read(kind, args.issue || context.binding.parent_issue);
     if (!doc) throw new ProgrammeError('STATE_MISSING', `No state document for #${args.issue || context.binding.parent_issue}.`);
@@ -1444,11 +1446,13 @@ const commands = {
     const ownHostSession = (deps.environment || process.env).CLAUDE_CODE_HOST_SESSION_ID;
     const controllerSessions = [parentDoc.fence?.holder_session, writer.session, ownHostSession, ...(Array.isArray(parentDoc.private?.retired_holders) ? parentDoc.private.retired_holders : [])];
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => state.recordGateSession(doc, {
-      assignment: args.assignment, host: args.host || null, session: args['host-session'] || null, closed: Boolean(args.closed),
-      replace: Boolean(args.replace), reason: args.reason || null, now: nowText(deps), controllerSessions }) });
+      assignment: args.assignment, host: args.host || null, session: args['host-session'] || null, closed: Boolean(args.closed), seen: Boolean(args.seen),
+      readersReady: require('./programme-readers.cjs').readersReady(context.binding), replace: Boolean(args.replace), reason: args.reason || null, now: nowText(deps), controllerSessions }) });
     cacheGateSession(context, args, result.doc, deps);
     return { ...writeResult('child', args.issue, result, writer),
-      next_action: args.closed ? 'Controller: the next pass resolves its CLOSE_DUE finding' : 'Controller: once the gate is finished and its report stored, archive its session and run gate-session --closed' };
+      next_action: args.closed ? 'Controller: the next pass resolves its CLOSE_DUE finding'
+        : args.seen ? `Controller: the task reads IN PROGRESS for another ${state.LIVE_WINDOW_HOURS} hours; the next pass resolves its TASK_IDLE`
+          : 'Controller: once the gate is finished and its report stored, archive its session and run gate-session --closed' };
   },
 
   // The controller sets a task's rows once its scope is confirmed (the #1540 plan 5.3): the file holds
@@ -2072,6 +2076,21 @@ function releaseLease(context, pass, { error = null, noteHolds = false, stderr =
   if (lease.unreleased) stderr.write(`Sweep lease: ${lease.unreleased.failed ? 'a GitHub request of the release failed' :`the release did not land after ${RELEASE_TRIES} tries`}, so the lease ends on its own at ${lease.unreleased.expires_at || 'its expiry'}; the next sweep waits for it and reports this pass as stopped.\n`);
 }
 
+// Commands whose write changes a task's state, so its handover file is rewritten after it (#1265): the
+// file follows every gate start and end, keep-open, lifecycle, blocker and next-action change. The parent's
+// file carries its fence epoch, so the next complete refresh pass rewrites it after a takeover; doing it in
+// the takeover would make the takeover read every task. A failed rewrite never undoes the state write or stops the command: it is
+// said on standard error (and as `handover` in the JSON), and the sweep heals or flags it.
+const HANDOVER_AFTER = new Set(['assign', 'reopen', 'interrupt', 'return', 'update', 'claim']);
+function refreshHandover(command, args, context, deps) {
+  const issue = HANDOVER_AFTER.has(command) && Number.isInteger(args.issue) ? args.issue : null;
+  if (!issue) return null;
+  const keeper = new (require('./programme-handover.cjs').HandoverKeeper)({ context, now: () => nowText(deps) });
+  const outcome = keeper.refresh(issue, { gate: `after ${command}` });
+  if (outcome.outcome === 'FAILED') (deps.stderr || process.stderr).write(`Handover not rewritten: ${outcome.reason}\n`);
+  return outcome;
+}
+
 function finish(args, deps, out, opened = null) {
   let result;
   const local = args.command === 'checkpoint' || (args.command === 'show' && args.session && !args.parent && args.issue === undefined);
@@ -2079,6 +2098,8 @@ function finish(args, deps, out, opened = null) {
   else {
     const context = opened || (args.command === 'takeover' ? takeoverRun.openTakeover(args, deps, openContext) : openContext(args, deps));
     result = commands[args.command](args, context, deps);
+    const handover = refreshHandover(args.command, args, context, deps);
+    if (handover) result = { ...result, handover };
     // A restore, rebuild or recompute of the public state branch is reported with any command.
     const events = typeof context.store?.stateBranch === 'function' && !result.state_branch ? context.store.stateBranch().events : [];
     if (events.length) {

@@ -316,11 +316,11 @@ test('red-first: a holder order that starts, reopens or sends back a gate keeps 
   const run = list => f.run(f.order({ order_id: `wait-${++n}`, ops: list })).report.results;
   assert.deepEqual(run([{ command: 'update', issue: 423, patch: { lifecycle: 'ACTIVE', blockers: [oldWait, 'waits for PR 1098'] } }]).map(entry => entry.outcome), ['WRITTEN']);
   const started = run([{ command: 'assign', issue: 423, role: 'G1', assignment: 'g1-wait' }]);
-  assert.deepEqual(started, [{ at: 1, command: 'assign', outcome: 'WRITTEN' }], 'nothing is dropped, so nothing is listed');
+  assert.deepEqual(started, [{ at: 1, command: 'assign', outcome: 'WRITTEN', handover: 'WRITTEN' }], 'nothing is dropped, so nothing is listed; the task\'s handover file follows the write');
   assert.deepEqual(f.store.read('child', 423).doc.blockers, [oldWait, 'waits for PR 1098'], 'the old text is an ordinary blocker');
   const sentBack = run([{ command: 'return', issue: 423, record: 'g1-wait.r1', assignment: 'g1-wait' }, { command: 'return', issue: 423, consume: 'g1-wait.r1', verdict: 'REOPEN' },
     { command: 'return', issue: 423, record: 'g1-wait.r2', assignment: 'g1-wait' }, { command: 'reopen', issue: 423, reason: 'the owner asked for one more fix' }]);
-  assert.deepEqual(sentBack.map(entry => Object.keys(entry).join()), Array(4).fill('at,command,outcome'));
+  assert.deepEqual(sentBack.map(entry => Object.keys(entry).join()), Array(4).fill('at,command,outcome,handover'), 'each write reports its handover file');
   assert.deepEqual(f.store.read('child', 423).doc.blockers, [oldWait, 'waits for PR 1098']);
   // The documented routes no longer name lane waits or their alarm.
   const root = path.join(__dirname, '..', '..');
@@ -328,7 +328,7 @@ test('red-first: a holder order that starts, reopens or sends back a gate keeps 
   const skill = fs.readFileSync(path.join(root, 'skills', 'github-program-reconciler', 'SKILL.md'), 'utf8');
   for (const text of [route, skill]) assert.doesNotMatch(text, /Queued in NOW|lane wait|dropped_lane_waits/);
   assert.doesNotMatch(skill, /^- `QUEUED_BUT_MOVING`/m);
-  assert.match(skill, /`TASK_IDLE`, `TASK_MERGED_OPEN`, `UNBLOCKED` and `AGENT_UAT_UNSTARTED` are its alarms/);
+  assert.match(skill, /`TASK_IDLE`, `TASK_MERGED_OPEN`, `UNBLOCKED`, `BLOCKER_DEAD`, `WAIT_AGED` and `AGENT_UAT_UNSTARTED` are its alarms/);
 });
 
 test('a holder order records the owner\'s answer to a G0 question on the same return, with its reason, through the one return path', t => {

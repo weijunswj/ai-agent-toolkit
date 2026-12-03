@@ -25,18 +25,19 @@ test.after(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, fo
 const record = (agentState, head = HEAD) => ({ state: agentState, at_head: head, evidence: 'evidence/uat-423-agent/REPORT.md' });
 
 // Task #423 landed (PR #22 merged at HEAD, a UAT owed there); task #424 waits for its next gate.
-function fixture({ agent = null, uat = { state: 'PENDING', at_head: HEAD } } = {}) {
+// `readers`: the binding's min_toolkit reads the keys added after the readers-first release.
+function fixture({ agent = null, uat = { state: 'PENDING', at_head: HEAD }, readers = true } = {}) {
   const repository = 'acme/app';
   const github = new FakeGitHub({ repository, store: 'acme/state-store' });
   const catalogue = [LANDED, TASK].map((issue, i) => ({ issue, class: 'COMMITTED', parent: 421, order: i + 1 }));
   const binding = state.validateBinding({
     schema: state.SCHEMA.bindingV2, repository, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
-    store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'],
+    store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'], ...(readers ? { min_toolkit: require('../../skills/github-program-reconciler/scripts/programme-readers.cjs').NEW_READERS_SINCE } : {}),
   });
   github.addIssue(421, { body: '## CURRENT\n' });
   for (const outcome of catalogue) github.addIssue(outcome.issue, { parent: 421 });
   github.addPr(22, { head: HEAD, merged: true, state: 'MERGED', body: `Refs #${LANDED}` });
-  const store = new state.StateStore({ transport: github, store: binding.store, now: () => new Date(github.clock).toISOString(), toolkitVersion: '3.9.0' });
+  const store = new state.StateStore({ transport: github, store: binding.store, now: () => new Date(github.clock).toISOString(), toolkitVersion: '3.9.0', readers });
   store.write('parent', 421, state.claimDocument(state.newParent({ repository, parentIssue: 421, outcomes: catalogue }), controller, {}), { sha: null, previous: null });
   const landed = state.newChild({ repository, outcome: catalogue[0] });
   Object.assign(landed, { lifecycle: 'ACTIVE', pr: { ...landed.pr, number: 22 }, uat, private: { ...landed.private, ...(agent ? { agent_uat: agent } : {}) } });
@@ -199,13 +200,21 @@ test('row 8: the board and the task page tell a started agent UAT from one not s
   };
   const fresh = fixture();
   fresh.sweep();
-  assert.deepEqual(cells(fresh), ['NOW · AGENT UAT', 'Agent: UAT on PR #22, not started', 'MERGED · Agent UAT owed, not started']);
+  assert.deepEqual(cells(fresh), ['NOW · PAUSED', 'Agent: UAT on PR #22 owed, not started', 'MERGED · Agent UAT owed, not started']);
   fresh.recordAgent('STARTED');
   fresh.sweep();
-  assert.deepEqual(cells(fresh), ['NOW · AGENT UAT', 'Agent: UAT on PR #22, started', 'MERGED · Agent UAT owed, started']);
+  assert.deepEqual(cells(fresh), ['NOW · IN PROGRESS', 'Agent: UAT on PR #22', 'MERGED · Agent UAT owed, started'], 'the write stamps the start\'s time, so the agent UAT reads as work in progress for a day');
   fresh.recordAgent('FAILED');
   fresh.sweep();
-  assert.deepEqual(cells(fresh), ['NOW · AGENT UAT', 'Agent: UAT failed on PR #22', 'MERGED · Agent UAT owed']);
+  assert.deepEqual(cells(fresh), ['NOW · PAUSED', 'Agent: UAT failed on PR #22', 'MERGED · Agent UAT owed']);
+  // Until the binding's min_toolkit reads `agent_uat.at`, no write adds it (older copies refuse it), so a
+  // started agent UAT reads as owed and started, not at work.
+  const older = fixture({ readers: false });
+  older.sweep();
+  older.recordAgent('STARTED');
+  older.sweep();
+  assert.equal(older.child(LANDED).private.agent_uat.at, undefined);
+  assert.deepEqual(cells(older), ['NOW · PAUSED', 'Agent: UAT on PR #22 owed, started', 'MERGED · Agent UAT owed, started']);
 });
 
 // The agent's record names the owed UAT's head (uatOwer reads only that head). A write that records a

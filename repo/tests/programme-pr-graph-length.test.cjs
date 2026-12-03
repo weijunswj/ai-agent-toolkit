@@ -11,6 +11,9 @@ const path = require('node:path');
 const test = require('node:test');
 const ROOT = process.env.A2A_SOURCE_ROOT || path.resolve(__dirname, '../..');
 const state = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-state.cjs'));
+// The status a read of the board shows for one task (the board facts give a live-state gate a checkpoint now).
+const { boardFactsOf } = require('./support/board-facts.cjs');
+const bandOf = (parent, outcome, doc) => state.statusCell(outcome, doc, boardFactsOf(state, parent, new Map([[outcome.issue, doc]]), { now: '2026-12-01T00:00:00.000Z' }));
 const layout = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-page-layout.cjs'));
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 const holder = { session: 'fixture-controller', prefix: 'TEST-' };
@@ -101,5 +104,5 @@ test('red-first: a PR that only mentions a task is not in its PR GRAPH; a PR who
   f.pass();
   assert.deepEqual(f.prs(2), [40, 41]);
   assert.deepEqual(f.prs(3), [41], 'the mention-only PR #40 is not #3\'s');
-  assert.notEqual(state.statusCell(f.store.read('parent', 1).doc.outcomes[1], f.store.read('child', 3).doc), 'NOW · IN PROGRESS', 'a related PR never makes #3 read in progress');
+  assert.notEqual(bandOf(f.store.read('parent', 1).doc, f.store.read('parent', 1).doc.outcomes[1], f.store.read('child', 3).doc), 'NOW · IN PROGRESS', 'a related PR never makes #3 read in progress');
 });

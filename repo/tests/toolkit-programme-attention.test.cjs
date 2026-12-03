@@ -345,18 +345,18 @@ test('E2: the parent schema accepts the attention list the code writes', () => {
 
 test('E2: the parent schema enum lists every finding code the runtime table can emit', () => {
   const schema = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'contracts', 'programme-state', 'parent-state-v1.schema.json'), 'utf8'));
-  const enumerated = schema.properties.attention.items.properties.code.enum;
+  const enumerated = schema.$defs.knownFindingCode.enum;
   const emitted = Object.keys(state.FINDING_CODES);
   assert.deepEqual(emitted.filter(code => !enumerated.includes(code)), [], 'runtime codes missing from the schema enum');
   assert.deepEqual(enumerated.filter(code => !emitted.includes(code)), [], 'schema codes the runtime table does not emit');
 });
 
-test('E2: validation refuses a finding with an unknown code, field, state or a forged id', () => {
+test('E2: validation refuses a finding with a forged id (an unknown code included), an unknown field or state', () => {
   const good = { id: state.findingId('reconcile', 'CHECKS_RED', 423, SHA_A), source: 'reconcile', code: 'CHECKS_RED', issue: 423, head: SHA_A, state: 'new', first_seen: '2026-10-28T00:00:00Z', changed_at: '2026-10-28T00:00:00Z' };
   const parent = attention => ({ ...state.newParent({ repository: 'acme/app', parentIssue: 421 }), attention });
   assert.deepEqual(state.validateParent(parent([good])), []);
   for (const [change, pattern] of [
-    [{ code: 'MADE_UP' }, /not a known finding code/], [{ note: 'free text' }, /unknown field/], [{ state: 'closed' }, /state must be/],
+    [{ code: 'MADE_UP' }, /own id/], [{ note: 'free text' }, /unknown field/], [{ state: 'closed' }, /state must be/],
     [{ id: '0'.repeat(12) }, /own id/], [{ source: 'inventory' }, /code's source/], [{ head: 'abc' }, /head must be/],
   ]) assert.match(state.validateParent(parent([{ ...good, ...change }])).join('\n'), pattern, JSON.stringify(change));
 });
@@ -899,13 +899,13 @@ test('attention lists every task waiting on the owner, read from the children at
   write(427, doc => { doc.lifecycle = 'WAITING_OWNER'; Object.assign(doc.pr, { number: 902, state: 'MERGED', head: SHA_B }); Object.assign(doc.uat, { state: 'PENDING', at_head: SHA_B }); });
   const json = fx.run(['attention']);
   assert.equal(json.error, null);
-  // Graph order: 425 is in progress; 423's task PR merged, so it sorts in the NOW · CLOSE CHECK band after it.
+  // The stored board order (started tasks by order): owner waits are read from stored state alone, so no journal is read.
   assert.deepEqual(json.result.owner_waits, [
-    { issue: 425, ask: 'UAT on PR #901', after: 'G2', agent_uat: 'PASSED', uat_head: SHA_B, pr_state: 'OPEN', gate_live: true, pr: 901, head: SHA_B },
     { issue: 423, ask: 'UAT on PR #900', after: null, agent_uat: 'PASSED', uat_head: SHA_A, pr_state: 'MERGED', gate_live: false, pr: 900, head: SHA_A },
+    { issue: 425, ask: 'UAT on PR #901', after: 'G2', agent_uat: 'PASSED', uat_head: SHA_B, pr_state: 'OPEN', gate_live: true, pr: 901, head: SHA_B },
   ], 'a blocked task, a task with no document and a UAT the agent still owes are not owner waits');
   const text = fx.run(['attention'], {}, { json: false }).result;
-  assert.match(text, /^Owner waits \(2\)\n- #425 UAT on PR #901 after G2 · PR #901 · bbbbbbb\n- #423 UAT on PR #900 · PR #900 · aaaaaaa$/m);
+  assert.match(text, /^Owner waits \(2\)\n- #423 UAT on PR #900 · PR #900 · aaaaaaa\n- #425 UAT on PR #901 after G2 · PR #901 · bbbbbbb$/m);
   assert.match(text, /^Attention: /, 'the Attention line still leads');
   const { blobSha } = require('./toolkit-programme-fake-github.cjs');
   fx.github.files.set(fx.store.docPath('child', 424), { text: '{not json', sha: blobSha('{not json') });

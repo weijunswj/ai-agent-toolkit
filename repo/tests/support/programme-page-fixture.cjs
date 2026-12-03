@@ -1,5 +1,8 @@
 'use strict';
+const path = require('node:path');
 const { FakeGitHub } = require('../toolkit-programme-fake-github.cjs');
+const ROOT = process.env.A2A_SOURCE_ROOT || path.resolve(__dirname, '../../..');
+const checkpoint = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-checkpoint.cjs'));
 const NOW = '2026-11-09T00:00:00.000Z';
 const writer = { session: 'fixture-controller', prefix: 'TEST-' };
 
@@ -19,7 +22,12 @@ function pageFixture(state, { count = 0, hand = '# Programme\n\nUnmarked notes.\
     const issue = github.addIssue(outcome.issue, { parent: 12, body: taskPage, state: ['COMPLETED', 'RETIRED'].includes(group) ? 'closed' : 'open' });
     if (issue.state === 'closed') issue.state_reason = group === 'COMPLETED' ? 'completed' : 'not_planned';
     const child = state.newChild({ repository: github.repository, outcome });
-    if (group === 'NOW') { child.lifecycle = 'ACTIVE'; child.gate = { role: 'G1', state: 'ACTIVE', session_id: null, route: null, returns: [] }; }
+    // A NOW task's G1 is bound and at work: its session wrote a checkpoint now (the board reads it as live).
+    if (group === 'NOW') {
+      child.lifecycle = 'ACTIVE';
+      child.gate = { role: 'G1', state: 'ACTIVE', session_id: null, route: null, returns: [], assignment: { id: `g1-${outcome.issue}-build`, role: 'G1' } };
+      store.writeJournal(outcome.issue, `g1-${outcome.issue}-build--${'1'.repeat(16)}.json`, checkpoint.newJournal({ repository: github.repository, issue: outcome.issue, assignment: `g1-${outcome.issue}-build`, hash: '1'.repeat(16) }), {});
+    }
     if (issue.closed_at) child.completed_at = issue.closed_at;
     store.write('child', outcome.issue, child, { previous: null, sha: null });
     children.set(outcome.issue, store.read('child', outcome.issue).doc); issues.set(outcome.issue, issue);
@@ -28,11 +36,12 @@ function pageFixture(state, { count = 0, hand = '# Programme\n\nUnmarked notes.\
     reader: new state.ProgrammeGraphReader({ transport: github, repository: github.repository }),
     mutator: new state.GitHubMutator({ transport: github, repository: github.repository }) });
   const parent = () => store.read('parent', 12).doc;
-  const project = (source = github.issues.get(12).body, budget = 5) => make().projectBody(12, source, state.renderParentBlockBody(parent(), children, issues), github.commentsOf(12), '3.57.0', null,
-    state.renderCurrentBlockBody(parent(), children, issues, NOW), null, budget, { parent: parent(), only: false });
+  const facts = () => new state.BoardFactsReader({ store, now: NOW }).facts(parent(), children);
+  const project = (source = github.issues.get(12).body, budget = 5) => make().projectBody(12, source, state.renderParentBlockBody(parent(), children, issues, new Map(), facts()), github.commentsOf(12), '3.57.0', null,
+    state.renderCurrentBlockBody(parent(), children, issues, NOW, null, facts()), null, budget, { parent: parent(), only: false });
   const posts = () => github.calls.filter(call => call.method === 'POST' && /issues\/12\/comments$/.test(call.path));
   const edits = () => github.calls.filter(call => call.method === 'PATCH' && /issues\/comments\//.test(call.path));
   const page = () => github.issues.get(12).body;
-  return { github, binding, store, make, parent, project, children, issues, posts, edits, page, writer, NOW };
+  return { github, binding, store, make, parent, project, children, issues, posts, edits, page, writer, NOW, facts };
 }
 module.exports = { pageFixture };
