@@ -83,9 +83,9 @@ class FakeGitHub {
     this.issues.get(parent).updated_at = this.tick();
   }
 
-  addPr(number, { head, files = [], state = 'OPEN', isDraft = false, merged = false, mergedAt = merged ? this.tick() : null, contexts = [], rollupOid = head, hasNextPage = false, branch = null, body = '', base = 'main', title = undefined, author = undefined, headRepository = undefined, createdAt = new Date(this.clock).toISOString() } = {}) {
+  addPr(number, { head, files = [], state = 'OPEN', isDraft = false, merged = false, mergedAt = merged ? this.tick() : null, contexts = [], rollupOid = head, hasNextPage = false, branch = null, body = '', base = 'main', title = undefined, author = undefined, headRepository = undefined, createdAt = new Date(this.clock).toISOString(), autoMerge = undefined } = {}) {
     this.prs.set(number, { number, head, files, state, isDraft, merged, mergedAt, createdAt, contexts, rollupOid, hasNextPage, branch, body, base, ...(title === undefined ? {} : { title }),
-      ...(author === undefined ? {} : { author }), ...(headRepository === undefined ? {} : { headRepository }) });
+      ...(author === undefined ? {} : { author }), ...(headRepository === undefined ? {} : { headRepository }), ...(autoMerge === undefined ? {} : { autoMerge }) });
   }
 
   // A comment on an issue, as `login` posted it; `created_at` defaults to the fake clock.
@@ -347,6 +347,8 @@ class FakeGitHub {
         state: pr.merged || pr.state === 'CLOSED' ? 'closed' : 'open', closed_at: pr.mergedAt || pr.closedAt || '2026-11-08T00:00:00Z',
         created_at: pr.createdAt, updated_at: updated(pr), head: {ref: pr.branch || '', sha: pr.head, repo: pr.headRepository === null ? null : { full_name: pr.headRepository || this.repository }},
         user: { login: pr.author || 'fixture-owner' }, merge_commit_sha: pr.merged ? pr.head : null,
+        // GitHub's auto_merge (null when not armed); left out where a fixture does not set it, as an unread value.
+        ...(pr.autoMerge === undefined ? {} : { auto_merge: pr.autoMerge ? { merge_method: 'merge' } : null }),
         merged_at: pr.mergedAt, base: { ref: pr.base || 'main', repo: { full_name: this.repository } } })));
     }
     if (rest === 'pulls') {
