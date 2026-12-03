@@ -582,26 +582,10 @@ function queueOf(context, deps = {}) {
   const parentDoc = readParent(context);
   const snapshot = context.store.readSnapshot();
   const children = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc]));
-  const read = queueVerdicts(context, parentDoc, children, deps);
+  const read = state.readBoardVerdicts({ reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }), binding: context.binding, now: nowText(deps) });
   const facts = new state.BoardFactsReader({ store: context.store, now: nowText(deps), verdicts: read.verdicts }).facts(parentDoc, children);
   return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, queue: state.explainQueue(parentDoc, children, facts),
     ...(read.unread ? { verdicts_unread: read.unread } : {}) };
-}
-
-// The open pull requests' G2 verdicts for `show --queue`: the open list, then the boarding read the
-// sweep and `attention` make (state.readOpenPrFacts). { verdicts: [] } with no open pull request ready to
-// read; { verdicts: null, unread: <code> } when a read failed.
-function queueVerdicts(context, parentDoc, children, deps) {
-  try {
-    const reader = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository });
-    const open = reader.graphPullRequests('open', () => {});
-    if (!open.some(pr => !pr.draft)) return { verdicts: [] };
-    const facts = state.readOpenPrFacts({ reader, binding: context.binding, parent: parentDoc, docs: children, open, now: nowText(deps) });
-    return facts.boarding ? { verdicts: facts.boarding.verdicts || [] } : { verdicts: null, unread: facts.boarding_unread || 'BOARDING_UNREAD' };
-  } catch (error) {
-    if (!error.code) throw error;
-    return { verdicts: null, unread: error.code };
-  }
 }
 
 function formatQueue(result) {
@@ -812,7 +796,7 @@ function answer(args, context, deps, answerState) {
   if (!deps.rehearsal) cacheAttention(context, result.doc, true, deps);
   const entry = (result.doc?.attention || []).find(item => item.id === args.finding);
   const kept = result.outcome === 'NOOP' && answerState === 'acknowledged' && entry?.due
-    ? { note: `Already acknowledged until ${entry.due}; nothing changed. It can be answered again once that time passes.` } : {};
+    ? { note: `Already acknowledged until ${entry.due} with this next step; nothing changed.` } : {};
   return { ...writeResult('parent', context.binding.parent_issue, result, writer), finding: args.finding, state: answerState, ...(entry?.due && answerState === 'acknowledged' ? { due: entry.due } : {}), ...kept,
     attention: state.attentionLine(result.doc.attention, nowText(deps)) };
 }

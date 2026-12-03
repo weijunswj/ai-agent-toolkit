@@ -795,8 +795,11 @@ test('an ack needs a next step and a due time within 24 hours; past due it is ne
   const folded = state.foldAttention(acked.attention, { source: 'inventory', complete: true, now: at(25), seen: [] });
   assert.equal(folded[0].state, 'new');
   assert.match(state.attentionLine(folded, at(25)), /1 waiting on you/);
-  // Overdue, it is answered again with a new step; a still-current ack is not.
-  assert.equal(state.answerFinding(acked, { id, state: 'acknowledged', next: 'again', now: at(1) }), null, 'a current ack is left as it is');
+  // Overdue, it is answered again with a new step and due time; a still-current ack given the same step is left
+  // as it is, and a new step replaces it with the due time kept (G2 L1 on PR 1731, round 4).
+  const note = acked.private.attention_notes[id];
+  assert.equal(state.answerFinding(acked, { id, state: 'acknowledged', next: note, now: at(1) }), null, 'a current ack given the same step is left as it is');
+  assert.equal(state.answerFinding(acked, { id, state: 'acknowledged', next: 'again', now: at(1) }).attention[0].due, acked.attention[0].due, 'a new step keeps the due time');
   const again = state.answerFinding(acked, { id, state: 'acknowledged', next: 'Owner told; fix lands tonight', now: at(25) });
   assert.equal(again.attention[0].due, at(49));
   assert.doesNotMatch(state.attentionLine(again.attention, at(26)), /waiting on you/);

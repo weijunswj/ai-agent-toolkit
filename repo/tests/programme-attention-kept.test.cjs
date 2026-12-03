@@ -682,7 +682,8 @@ const ANSWERS = {
 const ANSWER_MATRIX = [
   // [code, state, answer, outcome: the reading after, 'no change', or the refusal code]
   ['READY_TO_CLOSE', 'entry new', 'ack', 'acknowledged'], ['READY_TO_CLOSE', 'entry new', 'dispose', 'disposed'],
-  ['READY_TO_CLOSE', 'entry acked', 'ack', 'no change'], ['READY_TO_CLOSE', 'entry acked', 'dispose', 'disposed'],
+  // An ack on a current ack restates its step, keeping its due time or an earlier one (G2 L1 on PR 1731, round 4).
+  ['READY_TO_CLOSE', 'entry acked', 'ack', 'acknowledged'], ['READY_TO_CLOSE', 'entry acked', 'dispose', 'disposed'],
   ['READY_TO_CLOSE', 'entry resolved, due kept', 'ack', 'FINDING_STATE'], ['READY_TO_CLOSE', 'entry resolved, due kept', 'dispose', 'FINDING_STATE'],
   ['READY_TO_CLOSE', 'entry disposed', 'ack', 'FINDING_STATE'], ['READY_TO_CLOSE', 'entry disposed', 'dispose', 'no change'],
   ['TASK_IDLE', 'entry new', 'ack', 'QUEUE_FINDING_NEEDS_ACTION'], ['TASK_IDLE', 'entry disposed', 'ack', 'QUEUE_FINDING_NEEDS_ACTION'], ['TASK_IDLE', 'entry disposed', 'dispose', 'no change'],
