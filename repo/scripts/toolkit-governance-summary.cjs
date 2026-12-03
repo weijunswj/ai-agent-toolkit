@@ -170,15 +170,25 @@ function finishRows(finish, drift, unread = 'GitHub was not read') {
   const rulesDrift = (drift || []).filter(id => /^(?:RULESET|PROTECTION)_/.test(id));
   const securityDrift = (drift || []).filter(id => /^SECURITY_/.test(id));
   let protection, security, free = false;
+  // Where each part's words come from, for the summary's "not read just now" (none: nothing recorded).
+  const recordOf = {};
   if (finish && (rulesOn.length || rulesOff.length || rulesHeld.length)) {
     free = allOff;
+    recordOf.protection = 'per the turn-on record';
     protection = free ? 'Not available on GitHub Free (private)'
       : [rulesOn.length ? `On: ${listed(rulesOn)}` : '', rulesOff.length ? `Not available on GitHub Free: ${listed(rulesOff)}` : '', rulesHeld.length ? `Waiting for you: ${listed(rulesHeld)}` : ''].filter(Boolean).join('. ');
-  } else protection = rulesDrift.length ? `Drift found (${rulesDrift.length}); refresh governance offers the fix once it can read GitHub` : `Not checked here yet: ${unread}`;
+  } else {
+    if (rulesDrift.length) recordOf.protection = 'per the last background check';
+    protection = rulesDrift.length ? `Drift found (${rulesDrift.length}); refresh governance offers the fix once it can read GitHub` : `Not checked here yet: ${unread}`;
+  }
   if (finish && (securityOn.length || securityHeld.length)) {
+    recordOf.security = 'per the turn-on record';
     security = [securityOn.length ? `On: ${listed(securityOn)}` : '', securityHeld.length ? `Waiting for you: ${listed(securityHeld)}` : ''].filter(Boolean).join('. ');
-  } else security = securityDrift.length ? `Drift found (${securityDrift.length}); the agent runs toolkit governance security` : `Not checked here yet: ${unread}`;
-  return { protection, free, security, fix: null };
+  } else {
+    if (securityDrift.length) recordOf.security = 'per the last background check';
+    security = securityDrift.length ? `Drift found (${securityDrift.length}); the agent runs toolkit governance security` : `Not checked here yet: ${unread}`;
+  }
+  return { protection, free, security, fix: null, recordOf };
 }
 
 // ---- the GitHub settings, read for the summary ------------------------------------------------
@@ -472,8 +482,13 @@ function summaryRows(facts) {
   rows.push(choiceRow('governance', true), autoMergeRow(task));
   const store = facts.store || {};
   const storeWhy = require('./toolkit-governance-parts.cjs').STORE_WHY[store.state];
-  if (storeWhy) steps.push({ part: NAME.store, text: `${store.repository} ${storeWhy}: ${require('./toolkit-governance-parts.cjs').STORE_STEP[store.state]}.` });
-  rows.push(mandatoryRow('store', !store.repository ? status('NOT SET UP', 'the programme file names none') : store.state === 'usable' ? status('ON', store.repository)
+  // A saved state (store.saved: the last background check, when GitHub did not answer now) is shown as
+  // that record, raised, and gives no step: no read showed it now.
+  const storeAt = store.saved && store.checked_at ? ` ${String(store.checked_at).slice(0, 10)}` : '';
+  if (storeWhy && !store.saved) steps.push({ part: NAME.store, text: `${store.repository} ${storeWhy}: ${require('./toolkit-governance-parts.cjs').STORE_STEP[store.state]}.` });
+  rows.push(mandatoryRow('store', !store.repository ? status('NOT SET UP', 'the programme file names none')
+    : store.saved && (store.state === 'usable' || storeWhy) ? recorded('store', `${store.repository}${storeWhy ? ` ${storeWhy}` : ''}, last read${storeAt}`, 'GitHub did not answer for it', store.state === 'usable' ? 'ON' : 'NOT SET UP')
+    : store.state === 'usable' ? status('ON', store.repository)
     : storeWhy ? status('NOT SET UP', `${store.repository} ${storeWhy}`) : recorded('store', store.repository, 'GitHub did not answer for it'), 'B. Change Location'));
   // The permissions and App steps come after the settings step, though their rows come first.
   const later = [];
@@ -517,9 +532,15 @@ function summaryRows(facts) {
   else if (update?.offer) steps.push({ part: 'Programme file', text: `It is behind this Toolkit: one pull request ${updateWords(update.offer)}${update.offer.branchUnread && (update.offer.added.length || update.offer.min_toolkit) ? " (the default branch's required checks could not be read, so only Toolkit's own are added)" : ''}. Answer question 1 below.` });
   const finish = facts.settings || finishRows(facts.finish, facts.drift, facts.unread || undefined);
   // A part not read here at all shows what the programme file records: governance on sets it up.
+  // A part drawn from a saved record (the turn-on record or the last background check, finish.recordOf)
+  // is shown as that record and raised, never as read now (INT-TK421-1527).
   const settingsCell = (key, cell) => {
     const why = unreadOnly(cell);
-    return why ? recorded(key, 'per the programme file', why) : cell;
+    if (why) return recorded(key, 'per the programme file', why);
+    const record = finish.recordOf?.[key];
+    if (!record) return cell;
+    const [, word = cell, detail = ''] = /^(.*?) - (.*)$/.exec(String(cell)) || [];
+    return recorded(key, detail ? `${detail}, ${record}` : record, facts.unread || 'GitHub was not read', word);
   };
   if (finish.protection !== 'Nothing to check') rows.push(mandatoryRow('protection', settingsCell('protection', protectionCell(finish))));
   if (finish.security !== 'Nothing to check') rows.push(mandatoryRow('security', settingsCell('security', isAllOn(finish.security) ? 'ON' : settingsWord(finish.security))));

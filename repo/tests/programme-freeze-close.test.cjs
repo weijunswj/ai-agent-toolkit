@@ -181,6 +181,35 @@ test('E: a pass that runs out of time after its first write leaves the unlink to
   assert.ok(fx.frozen(30));
 });
 
+// G2 round 2 L2 (probe G): a finished task with open work under it (a native sub-issue still open) is not
+// unlinked yet, and the freeze did not wait for that, so it froze under its parent and, never planned
+// again once frozen, kept its sub-issue place for good. With tidy-up on, a task still under its parent
+// now freezes only after its unlink, whatever holds the unlink. Red on dc391f7: frozen under #421 at pass 2.
+test('G: a finished task with an open sub-issue is not frozen under its parent; once that work closes it is unlinked, then frozen', () => {
+  const fx = fixture({ sibling: true });
+  fx.github.addIssue(33, { parent: 30, body: 'A follow-up filed under the task.' });
+  fx.later(25);
+  let report;
+  for (let pass = 1; pass <= 4; pass += 1) {
+    report = fx.pass();
+    assert.ok(!fx.frozen(30), `pass ${pass}: #30 frozen while still under #421`);
+    assert.equal(fx.parentOf(30), 421, `pass ${pass}: open work under #30 keeps it under #421`);
+  }
+  // A day past the close with no unlink planned: the hold is named, not silent.
+  const held = report.findings.find(row => row.code === 'FREEZE_HELD' && row.issue === 30);
+  assert.match(held?.detail || '', /still a sub-issue of its parent, which it leaves before it freezes/);
+  Object.assign(fx.github.issues.get(33), { state: 'closed', state_reason: 'completed', closed_at: new Date(fx.github.clock).toISOString() });
+  for (let pass = 5; pass <= 9; pass += 1) {
+    report = fx.pass();
+    assert.ok(!(fx.frozen(30) && fx.parentOf(30) === 421), `pass ${pass}: #30 frozen while still under #421`);
+    if (report.effects.some(effect => effect.kind === 'detach' && effect.target.issue === 30)) {
+      assert.equal(report.findings.some(row => row.code === 'FREEZE_HELD' && row.issue === 30 && /sub-issue of its parent/.test(row.detail)), false, 'no FREEZE_HELD for the pass that unlinks it');
+    }
+  }
+  assert.equal(fx.parentOf(30), null, 'unlinked once the work under it closed');
+  assert.ok(fx.frozen(30), 'then frozen');
+});
+
 test('F: a pass that cannot read the parent tree unlinks nothing, so the last task stays until the parent completes', () => {
   const fx = fixture({ sibling: true });
   fx.later(25);
