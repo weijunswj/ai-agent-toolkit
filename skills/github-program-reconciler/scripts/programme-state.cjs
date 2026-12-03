@@ -8192,7 +8192,8 @@ class Reconciler {
       const reasons = f.freezeReasons({ readersReady, closed: true, completed: String(issue.state_reason || '').toLowerCase() === 'completed', closedAt: issue.closed_at, now: this.now(),
         lifecycle: doc.lifecycle, openPrsRead: observed.prGraph?.openComplete !== false, openPrs: [...new Set([...(observed.references.get(outcome.issue) || []), ...tracked])],
         liveGate: LIVE_GATE_STATES.includes(doc.gate?.state), closeDue: findings.some(entry => entry.code === 'CLOSE_DUE' && entry.issue === outcome.issue),
-        owedUat: OWED_UAT_STATES.includes(doc.uat?.state), pending: effects.some(effect => effect.target?.issue === outcome.issue) || (doc.pending_effects || []).some(effect => effect.state !== 'DONE'),
+        // A detach changes the parent's native list, never this page, so it holds no freeze.
+        owedUat: OWED_UAT_STATES.includes(doc.uat?.state), pending: effects.some(effect => effect.target?.issue === outcome.issue && effect.kind !== 'detach') || (doc.pending_effects || []).some(effect => effect.state !== 'DONE'),
         story, rowsLeft: doc.private?.rows ? rowsReader().rowsLeft(doc.private.rows).map(item => item.id) : [] });
       const held = reasons.filter(reason => !f.OWN_FINDING.includes(reason.kind));
       const day = Number.isFinite(closedAt) && Date.parse(this.now()) - closedAt >= f.FREEZE_AFTER_HOURS * 3600000;
