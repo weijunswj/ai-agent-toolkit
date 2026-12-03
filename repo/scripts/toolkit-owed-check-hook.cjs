@@ -540,7 +540,7 @@ function readyWork({ repository, transcript, side, cache, cacheModule, landing, 
       // tell a programme task's PR with none recorded from a PR no task owns (another lane's or a bot's).
       if (!found && !cache?.builders) { uncached += 1; continue; }
       if (!found) {
-        notes.push(`PR #${verdict.number} has ${what} at ${verdict.head.slice(0, 7)}, but no builder session is recorded for it (no programme task owns it, or its task recorded none) and no session this chat started shows it, so whether a builder sits idle was not checked; if a task owns it, record its builder with gate-session --issue <n> --assignment <id> --host claude-code --host-session <session_id>`);
+        notes.push(`PR #${verdict.number} has ${what} at ${verdict.head.slice(0, 7)}, but no builder session is recorded for it (no programme task owns it, or its task recorded none) and no session this chat started shows it as its own, so whether a builder sits idle was not checked; if a task owns it, record its builder with gate-session --issue <n> --assignment <id> --host claude-code --host-session <session_id>`);
         continue;
       }
       builder = { session: found.session, title: found.title || found.session, names: found.names, archived: false, idle: !found.running };
@@ -552,7 +552,7 @@ function readyWork({ repository, transcript, side, cache, cacheModule, landing, 
     items.push({ key: `fixdue:${verdict.number}:${verdict.head}:${verdict.at}`, section: 'fixdue',
       text: `PR #${verdict.number} at ${verdict.head.slice(0, 7)}: ${what}, and its builder ${builder.title} (session_id ${builder.session}) is idle with no message from here since the verdict` });
   }
-  if (uncached) notes.push(`the attention cache does not hold the open pull requests' builders (${cache?.builders_unknown || 'NOT_RECORDED'}) and no session this chat started shows ${uncached === 1 ? 'one pull request' : `${uncached} pull requests`} owing a fix, so whether ${uncached === 1 ? 'its builder sits' : 'their builders sit'} idle after a FAIL, Lows or open Mediums was not checked`);
+  if (uncached) notes.push(`the attention cache does not hold the open pull requests' builders (${cache?.builders_unknown || 'NOT_RECORDED'}) and no session this chat started shows ${uncached === 1 ? 'one pull request' : `${uncached} pull requests`} owing a fix as its own, so whether ${uncached === 1 ? 'its builder sits' : 'their builders sit'} idle after a FAIL, Lows or open Mediums was not checked`);
   // RESULT_UNREAD: a session this chat started ended a turn that did work, and nothing here since names
   // it. Its turns since this chat last acted on it are read from its own transcript, so a quiet turn (a
   // read-only task wake, a "Linked sessions now" wake) never hides an earlier working one; a transcript
