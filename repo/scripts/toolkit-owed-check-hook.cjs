@@ -17,6 +17,8 @@
 //   those due the same turn: a pull request ready to board a train while a landing is in flight, a bot's
 //   pull request), or acknowledged past their due time, from this computer's attention cache, listed one
 //   line per code so every code is named (two or more of a code as one line: the count and the oldest);
+// - acknowledged findings whose next step is the owner's (ack --owner), within their due time: each ack
+//   listed once, for that turn's Needs-you list, with a check of the evidence before naming an owner test;
 // - gate sessions due: open CLOSE_DUE findings (a finished gate whose session close is not recorded).
 //   Before a stop that would show either from the cache, the parent document is read once live
 //   (parentRecheck, within 8 seconds): an entry the parent shows answered since the cache was written
@@ -56,9 +58,10 @@
 //   read-only (parentRecheck, within 8 seconds): what the parent shows answered drops, the rest stays.
 // - tasks whose prerequisites cleared (INT-TK421-1529), in a controller's session: the attention cache's
 //   tasks that wait only on tasks closing or pull requests merging (its `waits`), each prerequisite read
-//   live and read-only in one GraphQL request (unblockRead, within the same 8 seconds as the parent
-//   re-check); a task whose every prerequisite cleared is named first for the next free lane, before the
-//   next sweep raises UNBLOCKED. The failure it prevents: a task freed between sweeps sat for up to a
+//   live and read-only in one GraphQL request (unblockRead, sharing one 8-second deadline with the parent
+//   re-check, so with the landing read's own 8 seconds the live reads take at most 16 of the hook's 30);
+//   a task whose every prerequisite cleared is named first for the next free lane, before the next sweep
+//   raises UNBLOCKED. The failure it prevents: a task freed between sweeps sat for up to a
 //   sweep while lanes idled.
 // Apart from those bounded gh reads (the landing read, the parent re-check and the prerequisite read), made
 // only for a controller's session, it reads only local files (no git or other network call), and it never
@@ -511,8 +514,8 @@ function deadlineTransport(state, budgetMs) {
 }
 
 // Unblocks seen at the next turn (INT-TK421-1529, #1467 S6): the cache's tasks that wait only on a close or
-// a merge (programme-state.cjs prerequisiteWaits), every prerequisite read live in one GraphQL request with
-// the parent re-check's deadline. A task whose every prerequisite cleared (its issue closed, its pull request
+// a merge (programme-state.cjs prerequisiteWaits), every prerequisite read live in one GraphQL request
+// within the deadline it shares with the parent re-check (recheckTransport). A task whose every prerequisite cleared (its issue closed, its pull request
 // merged) is listed, named first for the next free lane. Returns { items, notes }; where governance reads
 // are off (a test run) it reads nothing unless a transport is given.
 function unblockRead({ root, cache, env, deps }) {
@@ -538,7 +541,7 @@ function unblockRead({ root, cache, env, deps }) {
   const fields = [...tasks.map(number => `t${number}: issue(number:${number}) { state }`), ...prs.map(number => `p${number}: pullRequest(number:${number}) { merged }`)].join('\n');
   let found;
   try {
-    const transport = readOnlyTransport(deps.landingTransport || deadlineTransport(state, PARENT_DEADLINE_MS));
+    const transport = readOnlyTransport(recheckTransport(state, deps));
     const response = transport.request('POST', 'graphql', { query: `query prerequisiteStates($owner:String!,$name:String!){repository(owner:$owner,name:$name){${fields}}}`, variables: { owner, name } });
     found = response?.status === 200 ? response.json?.data?.repository : null;
   } catch (error) {
@@ -710,13 +713,25 @@ function markRestated(items, net, nowMs) {
 
 // The one live re-check before a stop (#1467 S5): the attention cache can hold a finding or close already
 // answered since it was written (1-2 stops on 2-3 Dec 2026 re-raised one). Before a stop that shows
-// cached findings or closes, the parent document is read once from the state store with the same gh
-// deadline as the landing read: a cached entry the parent shows answered drops, and one the parent does
+// cached findings or closes, the parent document is read once from the state store within the gh
+// deadline it shares with the unblock read (recheckTransport): a cached entry the parent shows answered drops, and one the parent does
 // not hold at all (a read behind the cache) stays. Returns { net, held } or { note }; where governance reads are off (a test run) it reads nothing unless a
 // transport is given, and returns null.
 const PARENT_DEADLINE_MS = 8000;
 // The most prerequisites the turn-end prerequisite read asks GitHub for in its one request.
 const PREREQUISITE_LIMIT = 100;
+// The gh deadlines one turn end spends on live reads, each started once: the landing read's, and the one
+// the unblock read and the parent re-check share (G2 L3 on PR 1733: each had its own, so a turn end could
+// spend 24 seconds of the hook's 30 on live reads). A test pins their total under the hook's timeout.
+const LIVE_READ_DEADLINES_MS = Object.freeze({ landing: LANDING_DEADLINE_MS, recheck: PARENT_DEADLINE_MS });
+const recheckTransports = new WeakMap();
+// The gh transport the unblock read and the parent re-check share for this turn end (`deps` is one per
+// run): one deadline for both. A given transport (a test) is used as it is.
+function recheckTransport(state, deps) {
+  if (deps.landingTransport) return deps.landingTransport;
+  if (!recheckTransports.has(deps)) recheckTransports.set(deps, deadlineTransport(state, PARENT_DEADLINE_MS));
+  return recheckTransports.get(deps);
+}
 function parentRecheck({ root, env, deps }) {
   if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return null;
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
@@ -725,7 +740,7 @@ function parentRecheck({ root, env, deps }) {
   try { binding = validBinding(root, state); }
   catch { return failed('programme file unreadable'); }
   try {
-    const transport = readOnlyTransport(deps.landingTransport || deadlineTransport(state, PARENT_DEADLINE_MS));
+    const transport = readOnlyTransport(recheckTransport(state, deps));
     const { doc } = state.openStore({ transport, binding }).read('parent', binding.parent_issue);
     if (!doc) return failed('no parent document');
     return { net: state.openFindings(doc.attention).filter(entry => state.NET_CODES.has(entry.code))
@@ -795,6 +810,13 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     }
     items.push(...netItems(cache.net, { cache, cacheModule, live, nowMs }));
     markRestated(items, cache.net, nowMs);
+    // An ack whose next step is the owner's (ack --owner), still within its due time: listed once per ack
+    // for this turn's Needs-you list (#1390 waited three days behind acks on an owner UAT nobody asked for).
+    for (const entry of cache.net) {
+      if (entry.state !== 'acknowledged' || !entry.owner_next || state.ackOverdue(entry, nowMs)) continue;
+      items.push({ key: `ownerack:${entry.id}:${entry.changed_at}`, section: 'ownerack', daily: false,
+        text: `${entry.code} on ${entry.issue ? `#${entry.issue}` : '-'}: ${oneLine(entry.owner_next, 200)} (finding ${entry.id})` });
+    }
     // Tasks freed since the last sweep, read live: only in a controller's session (INT-TK421-1529).
     if (transcript && transcript.controller) {
       const freed = unblockRead({ root, cache, env, deps });
@@ -908,6 +930,8 @@ const CLOSED = '--issue <n> --assignment <id> --closed';
 // When the app refuses an archive_session call and quotes the input it wanted, one retry with exactly
 // that input archives it; a second refusal makes it the owner's to archive by hand.
 const RETRY = 'If the app refuses and quotes an input, call it once more with exactly that input (its `session` label included; never build the label yourself). If it refuses again, leave it:';
+// An owner test nobody needed to ask for (#1390): evidence the controller can read may already settle it.
+const UAT_EVIDENCE = 'Before naming an owner test (UAT), check whether evidence you can read settles it (an agent UAT that passed, the merged pull request\'s UAT: line, the checks at its head); if it does, record that instead of asking.';
 const SECTIONS = Object.freeze({
   waiting: { title: 'Session starts the app refused, waiting for the owner', step: (command, rows) => `This needs the owner. End your reply with this exact line: ${require('./toolkit-claude-waiting-launches.cjs').line(rows)}. When the owner says go, start each again with its same title and brief (node repo/scripts/toolkit-claude-waiting-launches.cjs list prints them); never retry a refused start in the same turn.` },
   unblocked: { title: 'Tasks whose prerequisites cleared since the last sweep (read live from GitHub)', step: command => `Name each first for the next free lane, ahead of the pick order: remove its met blockers (${command('update --issue <n> --patch <file>')}), then start or resume its gate in that lane. A task that only waited on its \`after\` list starts as it stands.` },
@@ -916,7 +940,8 @@ const SECTIONS = Object.freeze({
   fixdue: { title: 'Fixes owed, with the builder idle', step: () => 'Send each builder its findings this turn (the verdict comment and its report), so it fixes them at its next turn; or say in the PR why the fix waits.' },
   result: { title: 'Session results not acted on', step: () => 'Read each session\'s final report now and act on it this turn: record it (gate-session, return, update), send the next step, or archive the session once its work is stored.' },
   message: { title: 'Session messages not acted on', step: () => 'Read each message now and act on it this turn: answer it, record what it reports, or send the next step. One that only acknowledges needs nothing.' },
-  owner: { title: 'Steps waiting on the owner that can run now', step: command => `Name each one to the owner in your closing message, in one plain line in your own words with what it needs. From then on this check shows its own line to the owner at every turn end until the step is recorded; in a chat the owner did not start it cannot, so name each in every message to the owner. When the owner decides, record it on the task (${command('update --issue <n> --patch <file>')}, or ${command('return')} for a gate's return), file any follow-up and act on it.` },
+  owner: { title: 'Steps waiting on the owner that can run now', step: command => `Name each one to the owner in your closing message, in one plain line in your own words with what it needs. ${UAT_EVIDENCE} From then on this check shows its own line to the owner at every turn end until the step is recorded; in a chat the owner did not start it cannot, so name each in every message to the owner. When the owner decides, record it on the task (${command('update --issue <n> --patch <file>')}, or ${command('return')} for a gate's return), file any follow-up and act on it.` },
+  ownerack: { title: 'Acknowledged findings whose next step is the owner\'s', step: () => `Put each in this turn's Needs you list once, as the owner's step in plain words. ${UAT_EVIDENCE}` },
   findings: { title: 'Findings due', step: command => `Answer each as the parent's holder: fix it, or run ${command('ack --finding <id> --next "<step>"')} or ${command('dispose --finding <id> --reason "<why>"')} (${command('attention')} lists them).` },
   close: { title: 'Gate sessions due to close', step: command => `Run ${command('attention')} for each session, archive it with the app's archive_session tool (never this session), then run ${command(`gate-session ${CLOSED}`)}. ${RETRY} give the owner that chat's name and its link (the app's get_session tool gives its \`link\`) with a plain ask to archive it themselves, run ${command('ack --finding <id> --next "owner archives it by hand: the app refused archive_session"')}, and once it is archived run the gate-session line above.` },
   side: { title: 'Finished side sessions, not archived', step: () => `Archive each with the app's archive_session tool once its report is stored; one whose work goes on stays open, with no message about it. ${RETRY} this check lists it once for the owner.` },
@@ -1232,6 +1257,6 @@ function main(deps = {}) {
   return 0;
 }
 
-module.exports = Object.freeze({ check, main, ownerStartedChat, scanTranscript, sessionFiles, finishedSideSessions, owedList, reasonText, STATE_SCHEMA });
+module.exports = Object.freeze({ check, main, ownerStartedChat, scanTranscript, sessionFiles, finishedSideSessions, owedList, reasonText, recheckTransport, LIVE_READ_DEADLINES_MS, STATE_SCHEMA });
 
 if (require.main === module) process.exitCode = main();

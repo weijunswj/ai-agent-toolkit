@@ -239,3 +239,16 @@ test('red-first: a returned gate takes no lane and a merge due is never the free
   assert.match(quietAll.detail(freed, 9), /^1 of 5 lanes free \(4 lanes in use\) while #60 waits .*: start #9, .*; the controller's to-do now, never a lane's: #3 returned gate to act on$/);
   assert.equal(report.findings.some(row => row.code === 'MERGE_WAIT_IDLE' && row.issue === 9), false);
 });
+
+// G2 L1 on PR 1733, through the sweep: the board reads the verdicts the pass read for the landing rule.
+test('red-first (G2 L1 on PR 1733): the sweep shows a PASS listing Lows as Fix due on the board, not Merge due', () => {
+  const fx = fixture({ live: 5 });
+  fx.store.mutate('child', 9, { writer: controller, parentDoc: fx.parent(), change: current => ({ ...current, lifecycle: 'ACTIVE', pr: { ...current.pr, number: 90, state: 'OPEN', head: sha('9') },
+    review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: sha('9'), verdict: 'PASSED' }] } }) });
+  fx.github.addPr(90, { head: sha('9'), contexts: GREEN, branch: 'toolkit/9-work', body: 'Change.\n\nRefs #9', files: ['src/b.js'], createdAt: iso(START - 3600000) });
+  fx.github.addComment(90, { body: `Toolkit-G2: PASS ${sha('9')} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 2\nMediums: 0`, association: 'OWNER' });
+  fx.pass();
+  const page = fx.github.issues.get(421).body;
+  assert.match(page, /Fix due: PR #90 \(its G2 PASS lists fixes\)/);
+  assert.doesNotMatch(page, /Merge due: PR #90/);
+});

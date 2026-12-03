@@ -56,9 +56,9 @@ function shape(issue, { lifecycle = 'ACTIVE', gate = null, pr = null, prs = unde
 
 // The board facts for one task, built as the reader gives them: the clock, the journal time of the
 // current assignment, the UNBLOCKED tasks and the finished ones.
-function factsFor({ outcome, doc }, { now = T0, journal, unblocked = false, finished = [] } = {}) {
+function factsFor({ outcome, doc }, { now = T0, journal, unblocked = false, finished = [], fixOwed = null } = {}) {
   const journals = new Map(journal !== undefined ? [[outcome.issue, { assignment: doc.gate.assignment.id, at: journal === null ? null : iso(journal) }]] : []);
-  return { now, journals, unblocked: new Set(unblocked ? [outcome.issue] : []), finished: new Set(finished) };
+  return { now, journals, unblocked: new Set(unblocked ? [outcome.issue] : []), finished: new Set(finished), fixOwed };
 }
 
 const MATRIX = [
@@ -91,7 +91,7 @@ const MATRIX = [
   { name: 'a quiet gate with a readable blocker reads BLOCKED (the controller recorded it blocked)', task: () => shape(47, { gate: { role: 'G1', id: 'g1-47-build', state: 'ACTIVE', at: T0 - 30 * HOUR, session: 'open', host: 'codex-app' },
     blockers: ['task #48: its schema lands first'] }), journal: null, status: 'NOW · BLOCKED', waiting: 'Blocked: task #48: its schema lands first' },
   { name: 'a quiet gate on hold reads PAUSED (the controller recorded it paused)', task: () => shape(49, { lifecycle: 'HOLD', gate: { role: 'G1', id: 'g1-49-build', state: 'ACTIVE', at: T0 - 30 * HOUR, session: 'open', host: 'codex-app' } }),
-    journal: null, status: 'NOW · PAUSED', waiting: 'G1 quiet since 2026-12-01 19:00 SGT' },
+    journal: null, status: 'NOW · PAUSED', waiting: 'On hold' },
   { name: 'a quiet gate whose task waits on the owner\'s UAT reads PAUSED with that fact', task: () => shape(50, { gate: { role: 'G2', id: 'g2-50-review', state: 'ACTIVE', at: T0 - 30 * HOUR, session: 'open' },
     pr: { number: 500, state: 'OPEN', head: SHA }, uat: { state: 'PENDING', at_head: SHA }, agent: { state: 'PASSED', at_head: SHA, evidence: 'evidence/uat-50/RUN.md' } }),
     journal: T0 - 26 * HOUR, status: 'NOW · PAUSED', waiting: 'Owner: UAT on PR #500 owed' },
@@ -192,7 +192,6 @@ const CHORES = new Map([
   ['G2 active, last checkpoint 49 h ago (#1599)', 'quiet'],
   ['Projects thread G1 launched 25 h ago, never seen since: quiet, still IN PROGRESS', 'quiet'],
   ['Codex G1 returned by return --record, no journal', 'returned'],
-  ['a quiet gate on hold reads PAUSED (the controller recorded it paused)', 'quiet'],
   ['red-first (revision 2): G1 just returned, session open, checkpoint 38 min ago, a note listed (SQAG #334 at 17:00Z)', 'returned'],
   ['G2 returned 3 h ago, session open (#1466 at 17:00Z)', 'returned'],
   ['G2 returned 10 h ago, session open (#1466 at 23:55Z): past the hand-off', 'returned'],
@@ -923,4 +922,22 @@ test('red-first: an agent UAT restarted at the same head with new evidence takes
   assert.equal(stamp({ ...first }), EARLIER, 'the same run keeps its start time');
   assert.equal(stamp({ state: 'STARTED', at_head: SHA, evidence: 'Run 2 started after the fix.' }), iso(T0), 'a new run is a new start');
   assert.equal(stamp({ state: 'STARTED', at_head: SHA, evidence: 'Run 2 started after the fix.' }, false), undefined, 'not before the binding reads the key');
+});
+
+// G2 L1 on PR 1733: a PASS that lists Lows or open Mediums owes its builder a fix first (FIX_DUE, as the
+// landing read says), so its task is lane work reading Fix due, never the merge chore. The recorded verdict
+// holds no Lows, so the board takes them from the verdicts a pass read (boardFacts' verdicts). Red on
+// 54af00c: Merge due, the merge chore.
+test('red-first (G2 L1 on PR 1733): a PASS listing Lows reads Fix due, lane work; a clean PASS stays the merge chore', () => {
+  const task = shape(52, { pr: { number: 520, state: 'OPEN', head: SHA }, review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: SHA, verdict: 'PASSED' }] } });
+  const read = verdicts => state.boardFacts({ outcomes: [task.outcome], attention: [] }, new Map([[52, task.doc]]), { now: T0, verdicts });
+  const owed = read([{ number: 520, head: SHA, verdict: 'PASS', lows: 2, mediums: 0 }]);
+  assert.equal(state.statusCell(task.outcome, task.doc, owed), 'NOW · PAUSED');
+  assert.equal(state.waitingCell(task.outcome, task.doc, owed), 'Fix due: PR #520 (its G2 PASS lists fixes)');
+  assert.equal(state.controllerChore(task.outcome, task.doc, owed), null, 'a builder fix is lane work');
+  assert.equal(state.waitingCell(task.outcome, task.doc, read([{ number: 520, head: SHA, verdict: 'PASS', lows: 0, mediums: 1 }])), 'Fix due: PR #520 (its G2 PASS lists fixes)', 'an open Medium too');
+  // A clean PASS, one at an older head, or no verdict read at all: the merge chore as before.
+  for (const verdicts of [[{ number: 520, head: SHA, verdict: 'PASS', lows: 0, mediums: 0 }], [{ number: 520, head: 'b'.repeat(40), verdict: 'PASS', lows: 2, mediums: 0 }], undefined]) {
+    assert.equal(state.controllerChore(task.outcome, task.doc, read(verdicts))?.kind, 'merge', JSON.stringify(verdicts));
+  }
 });

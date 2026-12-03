@@ -526,13 +526,13 @@ test('S2, red-first, 19 Nov: an acknowledged BODY_OVER_BUDGET resolved by a veri
   let doc = parentDoc(listFold([], [finding], false, T0));
   const id = doc.attention[0].id;
   assert.equal(id, '923c35c69cca', 'the 19 Nov id');
-  doc = state.answerFinding(doc, { id, state: 'acknowledged', next: 'mark the archive line today', due: at(T0 + 48 * HOUR), now: at(T0) });
+  doc = state.answerFinding(doc, { id, state: 'acknowledged', next: 'mark the archive line today', due: at(T0 + 24 * HOUR), now: at(T0) });
   // The pass's verified redraw resolves it and keeps the due time (canResolveSize).
   doc.attention = doc.attention.map(item => item.id === id ? { ...item, state: 'resolved', changed_at: at(T0 + HOUR) } : item);
   doc.attention = listFold(doc.attention, [finding], false, T0 + 2 * HOUR);
   const back = doc.attention.find(item => item.id === id);
   assert.equal(back.state, 'acknowledged', 'the promise holds');
-  assert.equal(back.due, at(T0 + 48 * HOUR));
+  assert.equal(back.due, at(T0 + 24 * HOUR));
   assert.equal(doc.private.attention_notes[id], 'mark the archive line today');
 });
 
