@@ -173,7 +173,7 @@ test('the shared post budget goes to graph archives; no trace pages are posted',
 
 test('a repair notice waits with its intent when archives spend all five comment slots', () => {
   const f = pageFixture(state, { count: 180, hand: FIVE_PARTS });
-  Object.assign(f.binding, { schema: state.SCHEMA.bindingV2, governance: 'enabled', parent_lifecycle: { reopen_incomplete: true, complete_when_children_closed: false } });
+  Object.assign(f.binding, { schema: state.SCHEMA.bindingV2, governance: 'enabled' });
   const parent = f.github.issues.get(12);
   parent.state = 'closed'; parent.closed_at = f.NOW;
   parent.events = [{ id: 9, event: 'closed', actor: { login: 'owner' }, created_at: f.NOW }];
@@ -513,7 +513,7 @@ test('H2: graph replacements share five posts with the owed repair notice', () =
   const graphs = f.parent().page_archive.filter(entry => entry.kind === 'graph');
   assert.equal(graphs.length, 4);
   for (const entry of graphs) f.github.comments.get(entry.comment_id).body += '\nOwner edit.';
-  Object.assign(f.binding, { schema: state.SCHEMA.bindingV2, governance: 'enabled', parent_lifecycle: { reopen_incomplete: true, complete_when_children_closed: false } });
+  Object.assign(f.binding, { schema: state.SCHEMA.bindingV2, governance: 'enabled' });
   const issue = f.github.issues.get(12);
   issue.state = 'closed'; issue.closed_at = f.NOW;
   issue.events = [{ id: 9, event: 'closed', actor: { login: 'owner' }, created_at: f.NOW }];
