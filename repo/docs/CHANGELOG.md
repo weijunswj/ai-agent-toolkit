@@ -1,5 +1,12 @@
 # Toolkit Changelog
 
+## 3.228.1
+
+### Fixed
+
+- Programme attention: a disposal or acknowledgement no longer disappears when the 200-entry attention list trims it. The answer is kept on the parent document (`private.attention_kept`, at most 400, with its reason or next step), and a finding raised again under the same id takes it back instead of reading new, so refresh passes stop re-raising findings the controller already answered. A fact that really changed (a new head) still raises a new finding. Every attention write goes through one writer, which also heals an entry an older Toolkit copy raised again. `programme.cjs attention` prints the kept count, and a pass report names any kept answers dropped at the 400 bound.
+- Programme attention: an acknowledgement survives its finding resolving and coming back. The resolve keeps the due time, and the finding returns as acknowledged with the same due time and next step while it runs, or as a missed promise once it has passed, so a page-size finding that flaps between sweeps no longer drops the controller's promise. An answer answers the close or merge it saw: a task closed again or a new merge lists `CLOSED_WITHOUT_ACCEPTANCE`, `CHILD_STATE_CONFLICT` or `READY_TO_CLOSE` as new, whether it was disposed or acknowledged. Only open findings are answered: `ack` or `dispose` of a resolved one is refused and says what the next pass will show; a holder order skips such a write as already resolved and carries on with the rest.
+
 ## 3.228.0 (helper routes leave the stack; subagent depth follows the cost rule)
 
 ### Changed
