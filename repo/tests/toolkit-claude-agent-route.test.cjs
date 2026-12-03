@@ -303,8 +303,10 @@ test('subagentCostDecision holds a subagent\'s launch to its own route, never th
       ['no model inherits the subagent\'s own route, so it is not cheaper', {}, launch('general-purpose'), 'ask', NOT_CHEAPER('haiku-5.5/xhigh')],
       ['Haiku at the same effort is not cheaper', {}, launch('general-purpose', { model: 'haiku', effort: 'xhigh' }), 'ask', NOT_CHEAPER('haiku-5.5/xhigh')],
       ['a max effort launch asks with the max reason', {}, launch('general-purpose', { model: 'haiku', effort: 'max' }), 'ask', route.MAX_REASON('general-purpose')],
-      ['a hook-input effort of max does not change a subagent\'s result', { effort: { level: 'max' } }, launch('general-purpose', { model: 'haiku', effort: 'low' }), 'pass', null],
-      ['a hook-input effort of low does not make an inheriting launch cheaper', { effort: { level: 'low' } }, launch('general-purpose'), 'ask', NOT_CHEAPER('haiku-5.5/xhigh')],
+      // Inside a subagent the hook input's effort is the subagent's own (captured, Claude Code 2.1.331), so it comes before the transcript's.
+      ['the hook-input effort is the subagent\'s own: below its max a named low effort is cheaper', { effort: { level: 'max' } }, launch('general-purpose', { model: 'haiku', effort: 'low' }), 'pass', null],
+      ['an inheriting launch runs at the hook-input effort, the same route, so it asks', { effort: { level: 'low' } }, launch('general-purpose'), 'ask', route.NOT_CHEAPER_REASON('general-purpose', 'haiku-5.5/low', 'haiku-5.5/low')],
+      ['a named effort lower than the hook-input effort is cheaper on the same model', { effort: { level: 'max' } }, launch('general-purpose', { model: 'haiku', effort: 'xhigh' }), 'pass', null],
       ['the subagent transcript named directly is used as is', { transcript_path: subagentFile('sub-1') }, launch('general-purpose', { model: 'haiku', effort: 'low' }), 'pass', null],
       ['a subagent with no transcript of its own cannot be checked', { agent_id: 'sub-9' }, launch('general-purpose', { model: 'haiku', effort: 'low' }), 'ask', COULD_NOT_CHECK],
       ['a hostile agent id cannot be checked', { agent_id: '../session' }, launch('general-purpose', { model: 'haiku', effort: 'low' }), 'ask', COULD_NOT_CHECK],
@@ -339,6 +341,61 @@ test('subagentCostDecision holds a subagent\'s launch to its own route, never th
     assert.equal(reason(decide({ agent_id: 'sub-4' }, launch('general-purpose', { model: 'haiku' }))), COULD_NOT_CHECK, 'unknown subagent effort, launch sets no effort');
     assert.deepEqual(decide({ agent_id: 'sub-4' }, launch('general-purpose', { model: 'haiku', effort: 'low' })), {}, 'unknown subagent effort, launch names its effort');
     assert.equal(reason(decide({ agent_id: 'sub-4' }, launch('general-purpose', { model: 'haiku', effort: 'max' }))), route.MAX_REASON('general-purpose'));
+  } finally { scratch.remove(); }
+});
+
+// A subagent's first launch, as captured from Claude Code 2.1.331 on 3 Dec 2026 (owner UAT on #1466):
+// the hook input names the main transcript, the subagent's agent_id and agent_type, and the subagent's
+// own effort (`effort.level`, medium while the main session ran high). The subagent's own transcript
+// then holds only its opening entries: no assistant entry yet, but a `model` attachment naming its model.
+const opening = id => [
+  { type: 'user', isSidechain: true, agentId: id, message: { role: 'user', content: 'Start the nested agent.' } },
+  { type: 'attachment', isSidechain: true, agentId: id, attachment: { type: 'environment', snapshot: { workingDirectory: '/work' } } },
+  { type: 'attachment', isSidechain: true, agentId: id, attachment: { type: 'model', identity: { modelId: 'claude-sonnet-5-5', marketingName: 'Sonnet 5.5', knowledgeCutoff: 'June 2026' }, text: 'You are powered by the model named Sonnet 5.5.' } },
+];
+
+test('a subagent\'s first launch is compared by cost from its model attachment and the hook input\'s effort', () => {
+  const scratch = new Scratch();
+  try {
+    const environment = scratch.environment();
+    const id = 'a1f2e3d4c5b6a7980';
+    const writeSubagent = entries => scratch.write(path.join('session', 'subagents', `agent-${id}.jsonl`), `${entries.map(entry => JSON.stringify(entry)).join('\n')}\n`);
+    scratch.entries([said('claude-opus-5-5', 'high')]);
+    writeSubagent(opening(id));
+    const decide = (tool_input, extra = {}) => route.subagentCostDecision({ ...scratch.input(tool_input), agent_id: id, agent_type: 'general-purpose', effort: { level: 'medium' }, ...extra }, { environment, managedAgentsDirectory: scratch.managed });
+    const NOT_CHEAPER = (target, callerRoute = 'sonnet-5.5/medium') => route.NOT_CHEAPER_REASON('general-purpose', target, callerRoute);
+    // [case, tool_input, extra hook-input fields, expected decision, expected reason (null for no decision)]
+    const rows = [
+      ['a cheaper family runs', launch('general-purpose', { model: 'haiku', effort: 'low' }), {}, 'pass', null],
+      ['the same family at a lower effort runs', launch('general-purpose', { model: 'sonnet', effort: 'low' }), {}, 'pass', null],
+      ['the owner\'s UAT launch, Opus at medium, asks naming both routes', launch('general-purpose', { model: 'opus', effort: 'medium' }), {}, 'ask', NOT_CHEAPER('opus-5.5/medium')],
+      ['the same route asks', launch('general-purpose', { model: 'sonnet', effort: 'medium' }), {}, 'ask', NOT_CHEAPER('sonnet-5.5/medium')],
+      ['no model inherits the subagent\'s route and effort, so it asks', launch('general-purpose'), {}, 'ask', NOT_CHEAPER('sonnet-5.5/medium')],
+      ['a max effort launch asks with the max reason', launch('general-purpose', { model: 'haiku', effort: 'max' }), {}, 'ask', route.MAX_REASON('general-purpose')],
+      ['with no effort in the hook input, a named-effort cheaper family still runs', launch('general-purpose', { model: 'haiku', effort: 'low' }), { effort: undefined }, 'pass', null],
+      ['with no effort in the hook input, a lower effort cannot be shown cheaper', launch('general-purpose', { model: 'sonnet', effort: 'low' }), { effort: undefined }, 'ask', NOT_CHEAPER('sonnet-5.5/low', 'sonnet-5.5/unknown effort')],
+      ['with no effort anywhere, a launch that sets none cannot be checked', launch('general-purpose', { model: 'haiku' }), { effort: undefined }, 'ask', COULD_NOT_CHECK],
+      ['an unreadable hook-input effort counts as none', launch('general-purpose', { model: 'sonnet', effort: 'low' }), { effort: { level: 'turbo' } }, 'ask', NOT_CHEAPER('sonnet-5.5/low', 'sonnet-5.5/unknown effort')],
+    ];
+    for (const [name, tool_input, extra, expected, expectedReason] of rows) {
+      const output = decide(tool_input, extra);
+      assert.equal(decisionOf(output), expected, name);
+      assert.equal(reason(output), expectedReason, name);
+    }
+    // A served assistant entry, once written, names the model ahead of the opening model attachment.
+    writeSubagent([...opening(id), sidechainEntry('claude-haiku-5-5', 'medium')]);
+    assert.equal(reason(decide(launch('general-purpose', { model: 'sonnet', effort: 'low' }))), NOT_CHEAPER('sonnet-5.5/low', 'haiku-5.5/medium'));
+    // No model attachment and no assistant entry: the subagent's route cannot be told.
+    writeSubagent(opening(id).slice(0, 2));
+    assert.equal(reason(decide(launch('general-purpose', { model: 'haiku', effort: 'low' }))), COULD_NOT_CHECK);
+    // A model attachment that names no model id, or a placeholder, names nothing.
+    for (const identity of [{}, { modelId: '' }, { modelId: 7 }, { modelId: '<synthetic>' }, null]) {
+      writeSubagent([...opening(id).slice(0, 2), { type: 'attachment', isSidechain: true, agentId: id, attachment: { type: 'model', identity } }]);
+      assert.equal(reason(decide(launch('general-purpose', { model: 'haiku', effort: 'low' }))), COULD_NOT_CHECK, JSON.stringify(identity));
+    }
+    // The main session never takes its model from a model attachment: its first launch follows a served entry (the skill read).
+    scratch.entries([opening(id)[2]]);
+    assert.equal(reason(costDecision(scratch.input(launch('general-purpose', { model: 'haiku', effort: 'low' })), { environment, managedAgentsDirectory: scratch.managed })), SKILL_REASON);
   } finally { scratch.remove(); }
 });
 
