@@ -42,6 +42,20 @@ function servedRoute(entries, { sidechain = false } = {}) {
   return { model: null, effort: null };
 }
 
+// The model id the newest `model` attachment names (Claude Code writes one as a session or subagent
+// starts, before its first reply), or null. A subagent's first launch runs before its first assistant
+// entry reaches its transcript (seen on Claude Code 2.1.331, 3 Dec 2026), so this is all that names
+// its model then.
+function startedModel(entries) {
+  for (let index = (entries || []).length - 1; index >= 0; index -= 1) {
+    const entry = entries[index];
+    if (entry.type !== 'attachment' || !entry.attachment || entry.attachment.type !== 'model') continue;
+    const id = entry.attachment.identity && entry.attachment.identity.modelId;
+    return typeof id === 'string' && id && !id.startsWith('<') ? id : null;
+  }
+  return null;
+}
+
 // The skill names a main-thread entry loads: a Skill tool call's `skill`, or a typed
 // `/<skill>` command.
 function loadedSkills(entry) {
@@ -72,4 +86,4 @@ function skillLoadedSinceCompaction(tail, skill) {
   return false;
 }
 
-module.exports = Object.freeze({ EFFORTS, readTail, servedRoute, skillLoadedSinceCompaction });
+module.exports = Object.freeze({ EFFORTS, readTail, servedRoute, startedModel, skillLoadedSinceCompaction });

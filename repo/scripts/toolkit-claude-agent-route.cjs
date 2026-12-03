@@ -11,7 +11,7 @@
 // effort short of max, or the same family at a lower effort. Everything else gets Claude Code's
 // permission prompt (`ask`): equal or costlier, any max effort, a fork, or a route this module
 // cannot work out. Families come from repo/contracts/claude-model-ladder.json; the caller's route
-// is the one its transcript last served on.
+// is the one its transcript last served on (a subagent's first launch: see costVerdict).
 //
 // Model order, first wins (sub-agents docs, "Choose a model", read 2026-11-23): a forced
 // CLAUDE_CODE_SUBAGENT_MODEL (CLAUDE_CODE_SUBAGENT_MODEL_FORCE), the call's `model`, the
@@ -36,7 +36,7 @@ const path = require('node:path');
 const { OFF_VALUES, managedAgentsDirectory } = require('./toolkit-claude-helper-policy.cjs');
 const { GovernedRepoPredicate } = require('./toolkit-governed-repo.cjs');
 const { registryModel } = require('./toolkit-gate-route.cjs');
-const { readTail, servedRoute, skillLoadedSinceCompaction } = require('./toolkit-transcript-tail.cjs');
+const { readTail, servedRoute, startedModel, skillLoadedSinceCompaction } = require('./toolkit-transcript-tail.cjs');
 const LADDER = require('../contracts/claude-model-ladder.json');
 // The Claude user agents folder Claude Code reads: CLAUDE_CONFIG_DIR, else ~/.claude.
 function claudeUserAgentsDirectory(environment = process.env) {
@@ -190,6 +190,7 @@ function shownType(type) {
 const isPlain = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const effortLevel = value => typeof value === 'string' && Object.hasOwn(EFFORT_RANK, value.trim().toLowerCase()) ? value.trim().toLowerCase() : null;
 const higherEffort = (a, b) => !a ? b : !b ? a : EFFORT_RANK[a] >= EFFORT_RANK[b] ? a : b;
+const lowerEffort = (a, b) => !a ? b : !b ? a : EFFORT_RANK[a] <= EFFORT_RANK[b] ? a : b;
 const isInherit = value => typeof value === 'string' && value.trim().toLowerCase() === 'inherit';
 
 // A model in the stack registry's spelling (`opus-5.5`) from a host model id or a launch alias, or
@@ -260,14 +261,22 @@ function costVerdict(input, { environment = process.env, managedAgentsDirectory:
   const transcript = tail !== undefined ? tail : readTail(input.transcript_path, TAIL_BYTES);
   if (!transcript) return { verdict: 'unknown', shown: shownType(type) };
   if (requireSkill && !skillLoadedSinceCompaction(transcript, SKILL)) return { verdict: 'skill', shown: shownType(type) };
-  // A subagent caller's route is only what its own transcript served: the hook input's effort and
-  // CLAUDE_EFFORT are not documented as the subagent's own, so they are not read for it.
+  // A subagent caller's route is its own. Its model: the newest entry its transcript served, else, at
+  // its first launch, when no assistant entry is on disk yet, the model attachment its transcript opens
+  // with. Its effort: the hook input's effort level, which inside a subagent is the subagent's own
+  // (captured from a real nested launch, Claude Code 2.1.331), and what its transcript served; the
+  // lower of the two when both are there, since the docs do not define the level for a subagent and a
+  // higher one must never make a launch pass. The max rule below reads the higher of the two, for the
+  // same reason (G2 of PR 1721, L4). CLAUDE_EFFORT is read only for the main session.
   const served = servedRoute(transcript.entries, { sidechain: subagent });
-  const level = !subagent && isPlain(input.effort) ? effortLevel(input.effort.level) : null;
-  const caller = { model: served.model, effort: subagent ? served.effort : level || effortLevel(env.CLAUDE_EFFORT) || served.effort };
+  const level = isPlain(input.effort) ? effortLevel(input.effort.level) : null;
+  const servedEffort = effortLevel(served.effort);
+  const caller = subagent ? { model: served.model || startedModel(transcript.entries), effort: lowerEffort(level, servedEffort) }
+    : { model: served.model, effort: level || effortLevel(env.CLAUDE_EFFORT) || served.effort };
   const target = targetRoute(input, { environment: env, managedAgentsDirectory: managed, caller });
   const shown = target.fork ? 'fork' : shownType(type);
   const callerEffort = effortLevel(caller.effort);
+  const ceilingEffort = subagent ? higherEffort(level, servedEffort) : callerEffort;
   const out = verdict => ({ verdict, shown, target, caller: { model: modelName(caller.model), effort: callerEffort || 'unknown effort' } });
   const ranks = { caller: familyRank(modelName(caller.model)), target: familyRank(target.model) };
   if (ranks.caller === null || ranks.target === null || target.effort === null) return out('unknown');
@@ -276,7 +285,7 @@ function costVerdict(input, { environment = process.env, managedAgentsDirectory:
   if (subagent && !callerEffort && target.effort === 'default') return out('unknown');
   // A launch that sets no effort may serve the caller's own effort even on another model, so under a
   // max-effort caller it counts as max.
-  if (target.effort === 'max' || (target.effort === 'default' && callerEffort === 'max')) return out('max');
+  if (target.effort === 'max' || (target.effort === 'default' && ceilingEffort === 'max')) return out('max');
   if (ranks.target < ranks.caller) return out('cheaper');
   if (ranks.target === ranks.caller && callerEffort && target.effort !== 'default' && EFFORT_RANK[target.effort] < EFFORT_RANK[callerEffort]) return out('cheaper');
   return out('not-cheaper');

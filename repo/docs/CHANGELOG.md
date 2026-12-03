@@ -1,5 +1,11 @@
 # Toolkit Changelog
 
+## 3.228.3
+
+### Fixed
+
+- **A subagent's cheaper launches run without a prompt:** outside a Toolkit gate run, a launch a subagent makes is now compared by cost against the subagent's own route even when it is the subagent's first action. Claude Code runs the hook before the subagent's first reply reaches its transcript, so the check now takes the subagent's model from the model line its transcript opens with and its effort from the hook input (the lower of that and the transcript's effort once the subagent has replied). A cheaper launch (a Sonnet subagent starting Haiku, or Sonnet at a lower effort) runs with no prompt; a costlier one asks with both routes named; a route that still cannot be read asks as before. Inside gate runs helpers still never launch.
+
 ## 3.228.2
 
 ### Fixed
