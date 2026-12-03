@@ -64,14 +64,14 @@ const PAGE_COMMENTS = 100;
 class TaskStatusReader {
   // `state` is programme-state.cjs, `store` the state store, `reader` a ProgrammeGraphReader (its
   // transport and REST reads), `history` decision-history.cjs, `rows` programme-child-rows.cjs, `isBot`
-  // the trace audit's bot test and `binding` the merged binding.
-  constructor({ state, store, reader, history, rows, isBot, binding }) {
-    Object.assign(this, { state, store, reader, history, rows, isBot, binding });
+  // the trace audit's bot test, `binding` the merged binding and `now` the clock (an ISO time).
+  constructor({ state, store, reader, history, rows, isBot, binding, now }) {
+    Object.assign(this, { state, store, reader, history, rows, isBot, binding, now });
     this.parentEntries = null;
   }
 
   // { parent, revision, tasks } for `issues` (a list of numbers), or every unfinished task under the
-  // parent in graph order when `issues` is null. A task with no stored document or no page says so and
+  // parent in band order (the board's bands, stored order inside a band) when `issues` is null. A task with no stored document or no page says so and
   // invents nothing.
   read({ issues = null } = {}) {
     const { state, store, binding } = this;
@@ -80,14 +80,21 @@ class TaskStatusReader {
     const snapshot = store.readSnapshot();
     const docOf = issue => store.snapshotDoc(snapshot, 'child', issue).doc || null;
     const docs = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, docOf(outcome.issue)]));
-    const wanted = issues || state.graphOrder(parentDoc, docs, new Map()).filter(outcome => !state.isFinished(outcome, docs.get(outcome.issue))).map(outcome => outcome.issue);
+    const facts = this.boardFacts(parentDoc, docs);
+    const wanted = issues || state.graphOrder(parentDoc, docs, new Map(), facts).filter(outcome => !state.isFinished(outcome, docs.get(outcome.issue))).map(outcome => outcome.issue);
     const pages = this.pages(wanted);
-    const tasks = wanted.map(issue => this.task(issue, parentDoc, docs.has(issue) ? docs.get(issue) : docOf(issue), pages.get(issue) || null));
+    const tasks = wanted.map(issue => this.task(issue, parentDoc, docs.has(issue) ? docs.get(issue) : docOf(issue), pages.get(issue) || null, facts));
     return { parent: binding.parent_issue, revision: parentDoc.revision, tasks };
   }
 
-  // The controller's turn-end read (INT-TK421-1425): every NOW · BLOCKED task that lists blockers, each
-  // entry checked live (met, unmet, unreadable or unknown), with `toolkit x.y.z` checked against
+  // The board facts (state.boardFacts) for the documents read: the clock and the journal times the
+  // status rule needs, read once through the store.
+  boardFacts(parentDoc, docs) {
+    return new this.state.BoardFactsReader({ store: this.store, now: this.now() }).facts(parentDoc, docs);
+  }
+
+  // The controller's turn-end read (INT-TK421-1425): every started task that lists blockers
+  // (state.blockerRecheckDue), each entry checked live (met, unmet, unreadable or unknown), with `toolkit x.y.z` checked against
   // `installedVersion`, the copy the app loads for a new chat ('' when it cannot be read: unknown); then
   // the open findings it must answer. Read-only, like read().
   turnEnd({ installedVersion = '' } = {}) {
@@ -99,9 +106,10 @@ class TaskStatusReader {
     const docs = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, store.snapshotDoc(snapshot, 'child', outcome.issue).doc || null]));
     const facts = new BlockerFacts({ request: (...args) => this.reader.transport.request(...args), repository: binding.repository, prefix: binding.record_prefix,
       history: this.history, readComments: n => this.reader.comments(n), version: () => (installedVersion || undefined) });
-    const blocked = state.graphOrder(parentDoc, docs, new Map())
-      .filter(outcome => docs.get(outcome.issue)?.blockers?.length && state.statusCell(outcome, docs.get(outcome.issue)) === 'NOW · BLOCKED')
-      .map(outcome => ({ issue: outcome.issue, ...recheck(docs.get(outcome.issue).blockers, facts, compareVersions) }));
+    const board = this.boardFacts(parentDoc, docs);
+    const blocked = state.graphOrder(parentDoc, docs, new Map(), board)
+      .filter(outcome => state.blockerRecheckDue(outcome, docs.get(outcome.issue)))
+      .map(outcome => ({ issue: outcome.issue, status: state.statusCell(outcome, docs.get(outcome.issue), board), ...recheck(docs.get(outcome.issue).blockers, facts, compareVersions) }));
     const findings = state.openFindings(parentDoc.attention || []).filter(entry => TURN_END_CODES.includes(entry.code))
       .map(entry => ({ code: entry.code, issue: entry.issue, state: entry.state }));
     return { parent: binding.parent_issue, revision: parentDoc.revision, installed: installedVersion || null, blocked, findings };
@@ -147,7 +155,7 @@ class TaskStatusReader {
     return this.parentEntries;
   }
 
-  task(issue, parentDoc, doc, page) {
+  task(issue, parentDoc, doc, page, facts) {
     const { state, binding } = this;
     const outcome = parentDoc.outcomes.find(entry => entry.issue === issue) || null;
     const comments = page?.comments || [];
@@ -160,8 +168,8 @@ class TaskStatusReader {
       page: Boolean(page),
       catalogued: Boolean(outcome),
       stored: Boolean(doc),
-      status: outcome && doc ? state.statusCell(outcome, doc) : null,
-      waiting: outcome && doc ? state.waitingCell(outcome, doc) : null,
+      status: outcome && doc ? state.statusCell(outcome, doc, facts) : null,
+      waiting: outcome && doc ? state.waitingCell(outcome, doc, facts) : null,
       gate_from_state_only: Boolean(doc && !state.gateSessionRecorded(doc)),
       progress: doc?.private?.rows ? taskProgress(this.rows, '', doc.private.rows) : page ? taskProgress(this.rows, page.body) : null,
       next: doc?.next_action || null,
@@ -174,10 +182,10 @@ class TaskStatusReader {
 // The turn-end read as text: each blocked task with every entry's result, then the open findings.
 function formatTurnEnd(result) {
   const lines = [`Turn-end check of #${result.parent} (state revision ${result.revision}); installed Toolkit: ${result.installed || 'unknown'}.`];
-  if (!result.blocked.length) lines.push('No NOW · BLOCKED task lists a blocker.');
+  if (!result.blocked.length) lines.push('No started task lists a blocker.');
   for (const task of result.blocked) {
     const verdict = task.unblocked ? 'UNBLOCKED: remove its blockers and resume it in the next free lane' : task.unreadable ? 'recheck its free-text blocker by hand' : 'still blocked';
-    lines.push('', `#${task.issue} NOW · BLOCKED: ${verdict}`);
+    lines.push('', `#${task.issue} ${task.status}: ${verdict}`);
     for (const entry of task.entries) lines.push(`- ${entry.result}: ${entry.text}`);
   }
   lines.push('', result.findings.length ? `Open findings to answer: ${result.findings.map(entry => `${entry.code} #${entry.issue}${entry.state === 'acknowledged' ? ' (acknowledged)' : ''}`).join(', ')}` : 'Open findings to answer: none.');

@@ -50,17 +50,21 @@ function fixture(list, { queuedBlockers = [] } = {}) {
   github.intercept(call => (call.method === 'GET' && call.path.endsWith('/contents/repo/contracts/toolkit-local-bridge/version.json') && call.path.includes(github.repository)
     ? (version ? { status: 200, json: { content: Buffer.from(JSON.stringify({ version })).toString('base64') } } : { status: 404, json: {} }) : undefined));
   const close = n => Object.assign(github.issues.get(n), { state: 'closed', state_reason: 'completed', closed_at: clock() });
-  return { github, binding, store, mutate, run: () => pass().run({ apply: true }), parent, open, close, time: ms => { now = ms; }, setVersion: value => { version = value; }, clock };
+  // The status a read of the board shows now (no gate here is live, so no journal is read).
+  const status = n => { const docs = new Map([2, 3].map(issue => [issue, store.read('child', issue).doc])); return state.statusCell(parent().outcomes.find(outcome => outcome.issue === n), docs.get(n), state.boardFacts(parent(), docs, { now: clock() })); };
+  const waiting = n => { const docs = new Map([2, 3].map(issue => [issue, store.read('child', issue).doc])); return state.waitingCell(parent().outcomes.find(outcome => outcome.issue === n), docs.get(n), state.boardFacts(parent(), docs, { now: clock() })); };
+  return { github, binding, store, mutate, run: () => pass().run({ apply: true }), parent, open, close, time: ms => { now = ms; }, setVersion: value => { version = value; }, clock, status, waiting };
 }
 
 test('red-first: a #1546-shaped task blocked on `task #1592: ...` raises UNBLOCKED once #1592 closes, and not before', () => {
   const f = fixture(['task #1592: automation reruns setup on its own PC once 1592 lands']);
   f.run();
   assert.deepEqual(f.open('UNBLOCKED'), [], '#1592 is still open');
-  assert.equal(state.statusCell(f.parent().outcomes[0], f.store.read('child', 2).doc), 'NOW · BLOCKED');
+  assert.equal(f.status(2), 'NOW · BLOCKED');
   f.close(1592);
   f.time(epoch + HOUR); const report = f.run();
   assert.deepEqual(f.open('UNBLOCKED'), [2]);
+  assert.deepEqual([f.status(2), f.waiting(2)], ['NOW · PAUSED', 'Ready: task #1592 met'], 'met: ready for the next free lane');
   assert.equal(state.FINDING_CODES.UNBLOCKED.queue, true, 'a work-queue finding: the controller resumes the task');
   assert.match(report.findings.find(entry => entry.code === 'UNBLOCKED').detail, /every blocker it lists is met now: "task #1592: automation reruns/);
   // Once the controller removes the met blockers, the finding resolves.
@@ -144,7 +148,7 @@ test('a task never started (QUEUED) raises neither, whatever its blockers say', 
   const f = fixture([], { queuedBlockers: ['task #1592: setup lands', 'free text'] });
   f.close(1592);
   f.run();
-  assert.equal(state.statusCell(f.parent().outcomes[1], f.store.read('child', 3).doc), 'QUEUED');
+  assert.equal(f.status(3), 'QUEUED');
   assert.deepEqual([f.open('UNBLOCKED'), f.open('BLOCKED_RECHECK')], [[], []]);
 });
 

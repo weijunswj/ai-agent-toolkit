@@ -31,7 +31,7 @@ const OPS = Object.freeze({
   assign: { required: ['issue', 'role', 'assignment'], optional: ['supersede', 'reason'] },
   return: { required: ['issue'], optional: ['record', 'assignment', 'at-head', 'consume', 'verdict', 'reason'] },
   'mark-archive': { required: ['issue'], optional: ['before', 'remove'] },
-  'gate-session': { required: ['issue', 'assignment'], optional: ['host', 'host-session', 'closed', 'replace', 'reason'] },
+  'gate-session': { required: ['issue', 'assignment'], optional: ['host', 'host-session', 'closed', 'seen', 'replace', 'reason'] },
   // The rows file inline, as `rows`: { items, plan? }.
   rows: { required: ['issue', 'rows', 'record'], optional: [] },
   // The shaped hand-written text inline, as `page`.
@@ -71,7 +71,7 @@ function checkOp(op, at) {
   if (op.patch !== undefined && (!op.patch || typeof op.patch !== 'object' || Array.isArray(op.patch))) throw refuse(`write ${at + 1} needs its patch as a JSON object`);
   if (op.command === 'shape' && (typeof op.page !== 'string' || !op.page.trim() || op.page.length > 60000)) throw refuse(`write ${at + 1} (shape) needs page as text of at most 60000 characters`);
   if (op.command === 'rows' && (!op.rows || typeof op.rows !== 'object' || Array.isArray(op.rows))) throw refuse(`write ${at + 1} (rows) needs rows as a JSON object`);
-  for (const key of ['supersede', 'closed', 'replace']) {
+  for (const key of ['supersede', 'closed', 'seen', 'replace']) {
     if (op[key] !== undefined && typeof op[key] !== 'boolean') throw refuse(`write ${at + 1} needs ${key} as true or false`);
   }
   for (const key of ['reason', 'assignment', 'role', 'record', 'consume', 'verdict', 'at-head', 'next', 'due', 'host', 'host-session']) {
@@ -89,7 +89,7 @@ function checkOp(op, at) {
     if (op.remove !== undefined && !(Array.isArray(op.remove) && op.remove.length > 0 && op.remove.length <= REMOVE_LIMIT && op.remove.every(line)))
       throw refuse(`write ${at + 1} (mark-archive) needs remove as a list of 1 to ${REMOVE_LIMIT} lines`);
   }
-  if (op.command === 'gate-session' && Boolean(op.host) === Boolean(op.closed)) throw refuse(`write ${at + 1} (gate-session) needs exactly one of host or closed`);
+  if (op.command === 'gate-session' && [Boolean(op.host), Boolean(op.closed), Boolean(op.seen)].filter(Boolean).length !== 1) throw refuse(`write ${at + 1} (gate-session) needs exactly one of host, seen or closed`);
   if (op.command === 'return' && Boolean(op.record) === Boolean(op.consume)) throw refuse(`write ${at + 1} (return) needs exactly one of record or consume`);
   if (op.command === 'return' && op.consume && !op.verdict) throw refuse(`write ${at + 1} (return consume) needs a verdict`);
   if (op.command === 'return' && op.reason !== undefined && !op.consume) throw refuse(`write ${at + 1} (return) takes a reason only with consume`);

@@ -708,8 +708,8 @@ test('a pass that stopped for time finishes its redraw but posts and cuts no not
   }
   // The projection itself: asked to keep notes, it names the area's parts and leaves the page whole.
   const f = pageFixture(state, { count: 3, groups: ACTIVE, hand: HAND });
-  const kept = f.make().projectBody(12, f.page(), state.renderParentBlockBody(f.parent(), f.children, f.issues), [], '3.57.0', null,
-    state.renderCurrentBlockBody(f.parent(), f.children, f.issues, f.NOW), null, 5, { parent: f.parent(), only: false, keepNotes: true });
+  const kept = f.make().projectBody(12, f.page(), state.renderParentBlockBody(f.parent(), f.children, f.issues, new Map(), f.facts()), [], '3.57.0', null,
+    state.renderCurrentBlockBody(f.parent(), f.children, f.issues, f.NOW, null, f.facts()), null, 5, { parent: f.parent(), only: false, keepNotes: true });
   assert.equal(kept.noteCut, undefined); assert.equal(kept.noteKeys.length, 1);
   assert.ok(kept.body.includes(AREA));
   assert.equal(kept.archive.some(part => part.kind === 'note'), false);

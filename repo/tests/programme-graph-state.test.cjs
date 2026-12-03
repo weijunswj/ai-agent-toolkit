@@ -646,8 +646,8 @@ test('owed UAT T1 (SQAG #334): a UAT owed at merged PR #374\'s head stays on #37
   assert.deepEqual([...tracked(f),f.child(2).pr.head],[357,'OPEN',NEW]);
   assert.deepEqual(f.child(2).private.pr_heads,[{pr:357,head:NEW},{pr:374,head:UAT_HEAD}],'the refresh keeps the head of every task PR it read');
   const seen=owedOn(f);
-  assert.equal(seen.waiting,'Owner: UAT on PR #374');
-  assert.equal(seen.current,'- #2 Issue 2 · PR #357 · waiting on you: your UAT on PR #374');
+  assert.equal(seen.waiting,'Owner: UAT on PR #374 owed');
+  assert.equal(seen.current,undefined,'nobody is at work on it, so CURRENT counts it as a hold');
   assert.deepEqual(seen.prRows,['#357 OPEN','#374 MERGED · Owner UAT owed'],'the task page puts the owed UAT on #374, not on the tracked #357');
   assert.deepEqual(seen.under,[]);
   const writesBefore=writes(f); f.run();
@@ -659,8 +659,8 @@ test('owed UAT T2: a head no known PR has shows as the short head SHA, with no P
   ownerOwing(f, doc=>({pr:{...doc.pr,number:357}}));
   f.run();
   const seen=owedOn(f);
-  assert.equal(seen.waiting,'Owner: UAT at ccccccc');
-  assert.equal(seen.current,'- #2 Issue 2 · PR #357 · waiting on you: your UAT at ccccccc');
+  assert.equal(seen.waiting,'Owner: UAT at ccccccc owed');
+  assert.equal(seen.current,undefined);
   assert.deepEqual(seen.prRows,['#357 OPEN']);
   assert.deepEqual(seen.under,['Task: Owner UAT owed at ccccccc']);
 });
@@ -670,8 +670,8 @@ test('owed UAT T3: with no replacement (the tracked PR is the UAT\'s PR) the pag
   ownerOwing(f, doc=>({pr:{...doc.pr,number:22},gate:{...doc.gate,role:'G2',state:'ACTIVE'}}));
   f.run();
   const seen=owedOn(f);
-  assert.equal(seen.waiting,'G2, then Owner: UAT on PR #22');
-  assert.equal(seen.current,'- #2 Issue 2 · PR #22 · G2 · then your UAT on PR #22');
+  assert.equal(seen.waiting,'Owner: UAT on PR #22 owed','a stored G2 with no checkpoint is nobody at work');
+  assert.equal(seen.current,undefined);
   assert.deepEqual(seen.prRows,['#22 OPEN · G2 ACTIVE · Owner UAT owed']);
   assert.deepEqual(seen.under,[]);
 });
@@ -705,7 +705,7 @@ test('owed UAT T5: past the limit the oldest heads go first, but never the head 
   const heads=f.child(2).private.pr_heads.map(entry=>entry.head);
   assert.equal(heads.length,20);
   assert.deepEqual([heads[0],heads[1],heads.at(-1)],[old[0].head,old[2].head,NEW],'the second-oldest went; the UAT\'s head stayed');
-  assert.equal(owedOn(f).waiting,'Owner: UAT on PR #357');
+  assert.equal(owedOn(f).waiting,'Owner: UAT on PR #357 owed');
 });
 
 // Agent UAT first (#1405 row 4): an owed UAT is the agent's step until private.agent_uat records
@@ -715,18 +715,19 @@ const OTHER_HEAD = 'd'.repeat(40);
 const agentRecord = (agentState, head = UAT_HEAD) => ({state:agentState,at_head:head,evidence:'evidence/uat-2-agent/REPORT.md'});
 const AGENT_MATRIX = [
   // [row, uat, agent_uat, gate, lifecycle, waiting, CURRENT tail, owner waits, PR row]
-  // An open PR with nothing owed and no live gate waits on nothing recorded: NOW · BLOCKED, off CURRENT.
-  ['1 settled', {state:'NOT_REQUIRED',at_head:null}, agentRecord('FAILED'), null, 'ACTIVE', 'Unrecorded: no gate', null, [], '#22 OPEN'],
-  ['2 owed, no agent result', null, null, null, 'ACTIVE', 'Agent: UAT on PR #22', ' · agent UAT on PR #22', [], '#22 OPEN · Agent UAT owed'],
-  ['3 owed, agent PASSED', null, agentRecord('PASSED'), null, 'ACTIVE', 'Owner: UAT on PR #22', ' · waiting on you: your UAT on PR #22', [2], '#22 OPEN · Owner UAT owed'],
-  ['4 owed, OWNER_ONLY', null, agentRecord('OWNER_ONLY'), null, 'ACTIVE', 'Owner: UAT on PR #22', ' · waiting on you: your UAT on PR #22', [2], '#22 OPEN · Owner UAT owed'],
-  ['5 owed, agent FAILED', null, agentRecord('FAILED'), null, 'ACTIVE', 'Agent: UAT failed on PR #22', ' · agent UAT failed on PR #22', [], '#22 OPEN · Agent UAT owed'],
-  ['6 owed again at a new head', null, agentRecord('PASSED', OTHER_HEAD), null, 'ACTIVE', 'Agent: UAT on PR #22', ' · agent UAT on PR #22', [], '#22 OPEN · Agent UAT owed'],
-  ['7 gate waiting on the owner', null, null, {role:'G2',state:'WAITING_OWNER'}, 'ACTIVE', 'Owner: decision', ' · G2 · waiting on you: your decision', [2], '#22 OPEN · G2 WAITING_OWNER · Agent UAT owed'],
-  ['8 gate at work, no agent result', null, null, {role:'G2',state:'ACTIVE'}, 'ACTIVE', 'G2, then Agent: UAT on PR #22', ' · G2 · then agent UAT on PR #22', [], '#22 OPEN · G2 ACTIVE · Agent UAT owed'],
-  ['8b gate at work, agent PASSED', null, agentRecord('PASSED'), {role:'G2',state:'ACTIVE'}, 'ACTIVE', 'G2, then Owner: UAT on PR #22', ' · G2 · then your UAT on PR #22', [2], '#22 OPEN · G2 ACTIVE · Owner UAT owed'],
-  ['I1 task waiting on the owner, no agent result', null, null, null, 'WAITING_OWNER', 'Agent: UAT on PR #22', ' · agent UAT on PR #22', [], '#22 OPEN · Agent UAT owed'],
-  ['I1 task waiting on the owner, agent PASSED', null, agentRecord('PASSED'), null, 'WAITING_OWNER', 'Owner: UAT on PR #22', ' · waiting on you: your UAT on PR #22', [2], '#22 OPEN · Owner UAT owed'],
+  // No session is at work on any of these (no checkpoint journal), so each is a hold, off CURRENT; the
+  // Waiting on cell says whose step it is. An open PR with nothing owed and nobody on it: NOW · PAUSED.
+  ['1 settled', {state:'NOT_REQUIRED',at_head:null}, agentRecord('FAILED'), null, 'ACTIVE', 'Nobody on it', null, [], '#22 OPEN'],
+  ['2 owed, no agent result', null, null, null, 'ACTIVE', 'Agent: UAT on PR #22 owed', null, [], '#22 OPEN · Agent UAT owed'],
+  ['3 owed, agent PASSED', null, agentRecord('PASSED'), null, 'ACTIVE', 'Owner: UAT on PR #22 owed', null, [2], '#22 OPEN · Owner UAT owed'],
+  ['4 owed, OWNER_ONLY', null, agentRecord('OWNER_ONLY'), null, 'ACTIVE', 'Owner: UAT on PR #22 owed', null, [2], '#22 OPEN · Owner UAT owed'],
+  ['5 owed, agent FAILED', null, agentRecord('FAILED'), null, 'ACTIVE', 'Agent: UAT failed on PR #22', null, [], '#22 OPEN · Agent UAT owed'],
+  ['6 owed again at a new head', null, agentRecord('PASSED', OTHER_HEAD), null, 'ACTIVE', 'Agent: UAT on PR #22 owed', null, [], '#22 OPEN · Agent UAT owed'],
+  ['7 gate waiting on the owner', null, null, {role:'G2',state:'WAITING_OWNER'}, 'ACTIVE', 'Owner: decision', null, [2], '#22 OPEN · G2 WAITING_OWNER · Agent UAT owed'],
+  ['8 gate active with no checkpoint, no agent result', null, null, {role:'G2',state:'ACTIVE'}, 'ACTIVE', 'Agent: UAT on PR #22 owed', null, [], '#22 OPEN · G2 ACTIVE · Agent UAT owed'],
+  ['8b gate active with no checkpoint, agent PASSED', null, agentRecord('PASSED'), {role:'G2',state:'ACTIVE'}, 'ACTIVE', 'Owner: UAT on PR #22 owed', null, [2], '#22 OPEN · G2 ACTIVE · Owner UAT owed'],
+  ['I1 task waiting on the owner, no agent result', null, null, null, 'WAITING_OWNER', 'Agent: UAT on PR #22 owed', null, [], '#22 OPEN · Agent UAT owed'],
+  ['I1 task waiting on the owner, agent PASSED', null, agentRecord('PASSED'), null, 'WAITING_OWNER', 'Owner: UAT on PR #22 owed', null, [2], '#22 OPEN · Owner UAT owed'],
 ];
 for (const [row, uat, agent, gate, lifecycle, waiting, tail, waits, prRow] of AGENT_MATRIX) test(`agent UAT first row ${row}: ${waiting}`,()=>{
   const f=fixture(); pr(f,22,{head:UAT_HEAD,body:'Refs #2'});
@@ -741,19 +742,19 @@ for (const [row, uat, agent, gate, lifecycle, waiting, tail, waits, prRow] of AG
 });
 
 const statusOf = (f, n = 2) => f.github.issues.get(1).body.split('\n').find(line => line.startsWith('|') && line.includes(`|#${n}|`)).slice(1, -1).split('|')[2];
-test('agent UAT first (#1405): a merged task with a UAT owed and no agent result reads NOW · AGENT UAT and never waits on the owner',()=>{
+test('agent UAT first (#1405): a merged task with a UAT owed and no agent result reads NOW · PAUSED on the agent\'s UAT and never waits on the owner',()=>{
   const f=fixture(); pr(f,22,merged('2026-11-07T00:00:00Z','Refs #2',{head:UAT_HEAD}));
   owing(f, doc=>({pr:{...doc.pr,number:22},uat:{state:'PENDING',at_head:UAT_HEAD}}));
   f.run();
-  assert.deepEqual([statusOf(f),owedOn(f).waiting],['NOW · AGENT UAT','Agent: UAT on PR #22, not started']);
-  assert.equal(owedOn(f).current,'- #2 Issue 2 · PR #22 · merged, close check · agent UAT on PR #22, not started');
+  assert.deepEqual([statusOf(f),owedOn(f).waiting],['NOW · PAUSED','Agent: UAT on PR #22 owed, not started']);
+  assert.equal(owedOn(f).current,undefined,'agent work owed is a hold until its session starts');
   assert.doesNotMatch(f.github.issues.get(1).body,/waiting on you/);
   assert.deepEqual(state.ownerWaits(f.parent(),new Map([[2,f.child(2)]])),[]);
   // The agent's FAILED result keeps it the agent's; its PASS hands the UAT to the owner.
   f.store.mutate('child',2,{writer:holder,parentDoc:f.parent(),change:doc=>({...doc,private:{...doc.private,agent_uat:agentRecord('FAILED')}})}); f.run();
-  assert.deepEqual([statusOf(f),owedOn(f).waiting],['NOW · AGENT UAT','Agent: UAT failed on PR #22']);
+  assert.deepEqual([statusOf(f),owedOn(f).waiting],['NOW · PAUSED','Agent: UAT failed on PR #22']);
   f.store.mutate('child',2,{writer:holder,parentDoc:f.parent(),change:doc=>({...doc,private:{...doc.private,agent_uat:agentRecord('PASSED')}})}); f.run();
-  assert.deepEqual([statusOf(f),owedOn(f).waiting],['NOW · CLOSE CHECK','Owner: UAT on PR #22']);
+  assert.deepEqual([statusOf(f),owedOn(f).waiting],['NOW · AWAITING SIGN-OFF','Owner: UAT on PR #22']);
   const waitOf = () => state.ownerWaits(f.parent(),new Map([[2,f.child(2)]])).map(entry=>[entry.issue,entry.agent_uat,entry.uat_head,entry.pr_state,entry.head]);
   assert.deepEqual(waitOf(),[[2,'PASSED',UAT_HEAD,'MERGED',UAT_HEAD]]);
   // A UAT owed at a train merge names that head, not the PR head: the owner's OK is recorded there.
@@ -787,24 +788,24 @@ test('owner waits carry gate_live for a non-final gate on the task, blocked or n
   }
 });
 
-test('agent UAT first: a listed blocker makes a merged task NOW · BLOCKED and shows in place of the agent step',()=>{
+test('agent UAT first: a readable blocker makes a merged task NOW · BLOCKED and shows in place of the agent step',()=>{
   const f=fixture(); pr(f,22,merged('2026-11-07T00:00:00Z','Refs #2',{head:UAT_HEAD}));
-  owing(f, doc=>({pr:{...doc.pr,number:22},uat:{state:'PENDING',at_head:UAT_HEAD},blockers:['Laptop offline']}));
+  owing(f, doc=>({pr:{...doc.pr,number:22},uat:{state:'PENDING',at_head:UAT_HEAD},blockers:['task #9: the laptop is back online']}));
   f.run();
-  assert.deepEqual([statusOf(f),owedOn(f).waiting],['NOW · BLOCKED','Blocked: Laptop offline']);
+  assert.deepEqual([statusOf(f),owedOn(f).waiting],['NOW · BLOCKED','Blocked: task #9: the laptop is back online']);
   assert.equal(owedOn(f).current,undefined,'a NOW · BLOCKED task leaves CURRENT');
 });
 
-test('agent UAT first: NOW · AGENT UAT rows sort after work in progress and before NOW · CLOSE CHECK rows',()=>{
+test('agent UAT first: a task owing the agent\'s UAT sorts after work in progress and after a task awaiting sign-off',()=>{
   const f=fixture([2,3,4]);
   pr(f,22,merged('2026-11-07T00:00:00Z','Refs #2',{head:UAT_HEAD})); pr(f,33,{head:NEW,body:'Refs #3'}); pr(f,44,merged('2026-11-07T00:00:00Z','Refs #4',{head:OTHER_HEAD}));
   owing(f, doc=>({pr:{...doc.pr,number:22},uat:{state:'PENDING',at_head:UAT_HEAD}}));
-  f.store.mutate('child',3,{writer:holder,parentDoc:f.parent(),change:doc=>({...state.assignGate(doc,{assignment:'g1-3-a',role:'G1'}),pr:{...doc.pr,number:33}})});
+  f.store.mutate('child',3,{writer:holder,parentDoc:f.parent(),change:doc=>({...state.assignGate(doc,{assignment:'g1-3-a',role:'G1',now:new Date(epoch).toISOString()}),pr:{...doc.pr,number:33}})});
   f.store.mutate('child',4,{writer:holder,parentDoc:f.parent(),change:doc=>({...doc,pr:{...doc.pr,number:44}})});
   f.run();
   const rows=f.github.issues.get(1).body.split('\n').filter(line=>/^\|[^|]*\|#\d+\|/.test(line)).map(line=>line.split('|').slice(2,4).join(' '));
-  assert.deepEqual(rows,['#3 NOW · IN PROGRESS','#2 NOW · AGENT UAT','#4 NOW · CLOSE CHECK']);
-  assert.match(f.github.issues.get(1).body,/Order: NOW · IN PROGRESS, NOW · AGENT UAT, NOW · CLOSE CHECK, NOW · BLOCKED, then QUEUED \(tasks not started\) in work order/);
+  assert.deepEqual(rows,['#3 NOW · IN PROGRESS','#4 NOW · AWAITING SIGN-OFF','#2 NOW · PAUSED'],'#3 was just assigned, so its G1 is starting');
+  assert.match(f.github.issues.get(1).body,/Order: NOW · IN PROGRESS, NOW · AWAITING SIGN-OFF, NOW · PAUSED, NOW · BLOCKED \(each most recently updated first\), then QUEUED \(tasks not started\) in work order/);
 });
 
 const OWNER_PASS = {uat:{state:'PASSED',at_head:UAT_HEAD}};
@@ -1245,7 +1246,7 @@ test('DONE WHEN progress: 3 of 5 ticked reads Progress: 3/5, none ticked 0/5, no
   // ROWS rows, rows in a fence and rows under another heading are not DONE WHEN rows.
   f.github.issues.get(4).body='Goal.\n\n## ROWS\n\n- [x] Polish row\n\n## DONE WHEN\n\n```\n- [x] Example only\n```\n\n## Notes\n\n- [ ] Not a criterion\n';
   f.run();
-  assert.deepEqual([2,3,4].map(n=>waitingOf(f,n)),['Progress: 3/5, Unrecorded: no gate','Progress: 0/5, Unrecorded: no gate','Unrecorded: no gate']);
+  assert.deepEqual([2,3,4].map(n=>waitingOf(f,n)),['Progress: 3/5, Nobody on it','Progress: 0/5, Nobody on it','Nobody on it']);
   // The count is kept in state, and only a well-formed one is accepted.
   assert.deepEqual([2,3,4].map(n=>f.child(n).private.done_when),[{ticked:3,total:5},{ticked:0,total:5},undefined]);
   for (const bad of [{ticked:6,total:5},{ticked:0,total:0},{ticked:1},{ticked:1,total:2,extra:1},{ticked:-1,total:2}]) {
@@ -1253,7 +1254,7 @@ test('DONE WHEN progress: 3 of 5 ticked reads Progress: 3/5, none ticked 0/5, no
   }
   // Ticking a row shows on the next pass.
   f.github.issues.get(3).body=doneWhen(1,5); f.run();
-  assert.equal(waitingOf(f,3),'Progress: 1/5, Unrecorded: no gate');
+  assert.equal(waitingOf(f,3),'Progress: 1/5, Nobody on it');
 });
 
 test('DONE WHEN progress leads the rest of the Waiting on cell, which is unchanged',()=>{
@@ -1261,7 +1262,7 @@ test('DONE WHEN progress leads the rest of the Waiting on cell, which is unchang
   f.github.issues.get(2).body=doneWhen(1,2);
   owing(f, doc=>({pr:{...doc.pr,number:22},gate:{...doc.gate,role:'G2',state:'ACTIVE'}}));
   f.run();
-  assert.equal(waitingOf(f,2),'Progress: 1/2, G2, then Agent: UAT on PR #22');
+  assert.equal(waitingOf(f,2),'Progress: 1/2, Agent: UAT on PR #22 owed');
 });
 
 test('DONE WHEN progress: a finished task shows its count too',()=>{
@@ -1280,7 +1281,7 @@ test('DONE WHEN progress: a single-issue pass keeps the count the graph shows fo
   f.github.issues.get(2).body=doneWhen(2,4);
   f.github.issues.get(3).body=doneWhen(3,3);
   f.pass().run({apply:true,issue:2});
-  assert.deepEqual([waitingOf(f,2),waitingOf(f,3)],['Progress: 2/4, Unrecorded: no gate','Progress: 2/3, Unrecorded: no gate']);
+  assert.deepEqual([waitingOf(f,2),waitingOf(f,3)],['Progress: 2/4, Nobody on it','Progress: 2/3, Nobody on it']);
   f.run();
-  assert.equal(waitingOf(f,3),'Progress: 3/3, Unrecorded: no gate');
+  assert.equal(waitingOf(f,3),'Progress: 3/3, Close: every row done','every row ticked and nothing owed: the controller\'s close is the sign-off');
 });

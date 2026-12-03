@@ -461,6 +461,22 @@ class FakeGitHub {
       }
       return ok(200, { data: { repository } });
     }
+    // The board's journal read: each folder by its own expression (`<branch>:<folder>`), as GitHub answers
+    // it: the folder's files with their text, or null when the folder is absent.
+    if (body.query.includes('journalTimes')) {
+      const repository = {};
+      for (const [, alias, variable] of body.query.matchAll(/(j\d+):object\(expression:\$(e\d+)\)/g)) {
+        const expression = String(body.variables[variable]);
+        const split = expression.indexOf(':');
+        const ref = expression.slice(0, split);
+        const files = ref === this.branch ? this.files : this.snapshots.get(ref);
+        const prefix = expression.slice(split + 1).replace(/\/$/, '') + '/';
+        const entries = [...(files || [])].filter(([file]) => file.startsWith(prefix) && !file.slice(prefix.length).includes('/'))
+          .map(([file, entry]) => ({ name: file.slice(prefix.length), type: 'blob', object: { text: entry.text, isTruncated: false } }));
+        repository[alias] = entries.length ? { entries } : null;
+      }
+      return ok(200, { data: { repository } });
+    }
     if (body.query.includes('stateSnapshot')) {
       const split = body.variables.directory.indexOf(':');
       const files = this.snapshots.get(body.variables.directory.slice(0, split));

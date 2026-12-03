@@ -12,6 +12,9 @@ const path = require('node:path');
 const test = require('node:test');
 const ROOT = process.env.A2A_SOURCE_ROOT || path.resolve(__dirname, '../..');
 const state = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-state.cjs'));
+// The status a read of the board shows for one task (the board facts give a live-state gate a checkpoint now).
+const { boardFactsOf } = require('./support/board-facts.cjs');
+const bandOf = (parent, outcome, doc) => state.statusCell(outcome, doc, boardFactsOf(state, parent, new Map([[outcome.issue, doc]]), { now: '2026-12-01T00:00:00.000Z' }));
 const cli = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme.cjs'));
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 
@@ -189,7 +192,7 @@ test('a planned task with a done row reads started, never QUEUED', () => {
   fx.pass();
   const outcome = fx.store.read('parent', 421).doc.outcomes[0];
   assert.equal(state.taskStarted(outcome, fx.child()), true);
-  assert.notEqual(state.statusCell(outcome, fx.child()), 'QUEUED');
+  assert.notEqual(bandOf(fx.store.read('parent', 421).doc, outcome, fx.child()), 'QUEUED');
 });
 
 test('R2-M2 red-first: a PR naming its task as this repository\'s owner/repo#n ticks its rows like #n', () => {
@@ -210,7 +213,7 @@ test('R2-M3 red-first: a planned task started by ticks keeps NOW once rows are s
   const fx = fixture({ lifecycle: 'PLANNED', page: TICKED, withRows: false });
   fx.pass();
   const outcome = () => fx.store.read('parent', 421).doc.outcomes[0];
-  assert.equal(state.statusCell(outcome(), fx.child()), 'NOW · BLOCKED', 'started by its ticks');
+  assert.equal(bandOf(fx.store.read('parent', 421).doc, outcome(), fx.child()), 'NOW · PAUSED', 'started by its ticks');
   const startedAt = fx.child().private.started_at;
   assert.match(startedAt, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/, 'the pass marks it started');
   const dry = fx.setRows(ITEMS.slice(0, 3), ['--dry-run']);
@@ -220,7 +223,7 @@ test('R2-M3 red-first: a planned task started by ticks keeps NOW once rows are s
   fx.pass(); fx.pass();
   assert.deepEqual(fx.child().private.done_when, { ticked: 0, total: 3 }, 'rows tick only from facts');
   assert.equal(fx.child().private.started_at, startedAt, 'the mark is kept');
-  assert.equal(state.statusCell(outcome(), fx.child()), 'NOW · BLOCKED', 'a started task never goes back to QUEUED (INT-TK421-1421)');
+  assert.equal(bandOf(fx.store.read('parent', 421).doc, outcome(), fx.child()), 'NOW · PAUSED', 'a started task never goes back to QUEUED (INT-TK421-1421)');
 });
 
 test('R2-M3: rows set before any pass on this build mark the task started from its stored count', () => {
@@ -229,14 +232,14 @@ test('R2-M3: rows set before any pass on this build mark the task started from i
   fx.setRows(ITEMS.slice(0, 3));
   assert.ok(fx.child().private.started_at, 'the rows command keeps the start');
   fx.pass();
-  assert.equal(state.statusCell(fx.store.read('parent', 421).doc.outcomes[0], fx.child()), 'NOW · BLOCKED');
+  assert.equal(bandOf(fx.store.read('parent', 421).doc, fx.store.read('parent', 421).doc.outcomes[0], fx.child()), 'NOW · PAUSED');
 });
 
 test('the started mark is never patched away, and a never-started task gets none', () => {
   const fx = fixture({ lifecycle: 'PLANNED', withRows: false });
   fx.pass();
   assert.equal(fx.child().private?.started_at, undefined, 'nothing started: no mark');
-  assert.equal(state.statusCell(fx.store.read('parent', 421).doc.outcomes[0], fx.child()), 'QUEUED');
+  assert.equal(bandOf(fx.store.read('parent', 421).doc, fx.store.read('parent', 421).doc.outcomes[0], fx.child()), 'QUEUED');
   const started = { ...fx.child(), private: { ...fx.child().private, started_at: '2026-12-01T00:00:00.000Z' } };
   assert.throws(() => state.applyPatch('child', started, { private: { started_at: null } }), error => error.code === 'PATCH_REFUSED');
   assert.throws(() => state.applyPatch('child', fx.child(), { private: { started_at: '2026-12-01T00:00:00.000Z' } }), error => error.code === 'PATCH_REFUSED');
