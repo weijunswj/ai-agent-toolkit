@@ -272,8 +272,9 @@ test('the summary after a GitHub Free finish says what is on and what GitHub Fre
     '| Transport Store | To store evidence and data | ON - example-owner/TRANSPORT-toolkit-uat-v4 | A. MANDATORY | B. Change Location |',
     '| Permissions | Update Claude Code permissions | UPDATED | A. MANDATORY | - |',
     '| GitHub App | For repo automation | ON | A. MANDATORY | - |',
-    '| Branch protection and rulesets | Set up with governance, as the visibility allows | NOT AVAILABLE - GitHub Free (private): local guards stand in | A. MANDATORY | - |',
-    '| Security settings | Set up with governance, as the plan allows | ON | A. MANDATORY | - |',
+    // GitHub's settings were not read in this summary: the rows are the turn-on record, said as such.
+    '| Branch protection and rulesets | Set up with governance, as the visibility allows | NOT AVAILABLE - GitHub Free (private): local guards stand in, per the turn-on record; not read just now | A. MANDATORY | - |',
+    '| Security settings | Set up with governance, as the plan allows | ON - per the turn-on record; not read just now | A. MANDATORY | - |',
   ]);
   assert.equal(text.split('\n').find(line => line.startsWith('| What |')), summary.TABLE_HEADER);
   assert.equal(summary.TABLE_HEADER, '| What | Description | Status | Recommended | Other options |');
@@ -1280,4 +1281,33 @@ test('rows GitHub could not answer for show the records, are listed for the agen
   const offline = summary.summaryRows({ ...facts, offline: true });
   assert.deepEqual(offline.unread, []);
   assert.equal(offline.rows.find(row => row[0] === 'Transport Store')[2], 'ON - acme/TRANSPORT-app; not read just now');
+  // The store's last background check, used because GitHub did not answer now: shown as that record and
+  // raised, with no owner step for a state no read showed now.
+  for (const [state, shown] of [['usable', 'ON - acme/TRANSPORT-app, last read 2026-11-20; not read just now'], ['missing', /^NOT SET UP - acme\/TRANSPORT-app .*, last read 2026-11-20; not read just now$/]]) {
+    const savedStore = summary.summaryRows({ ...facts, store: { repository: 'acme/TRANSPORT-app', state, saved: true, checked_at: '2026-11-20T08:00:00Z' } });
+    const storeCell = savedStore.rows.find(row => row[0] === 'Transport Store')[2];
+    if (typeof shown === 'string') assert.equal(storeCell, shown); else assert.match(storeCell, shown);
+    assert.ok(savedStore.unread.some(item => item.key === 'store'), state);
+    assert.deepEqual(savedStore.steps.filter(step => step.part === 'Transport Store'), [], state);
+  }
+  // Settings not read, the turn-on record all on: each row says it is that record, and both are raised.
+  const finish = { on: ['the no-force-push ruleset', 'default-branch protection', 'the free dependency and security settings'], unavailable: [], held: [] };
+  const fromRecord = summary.summaryRows({ ...facts, settings: null, unread: 'GitHub could not be read just now', finish });
+  const recordCell = part => fromRecord.rows.find(row => row[0] === part)?.[2];
+  assert.match(recordCell('Branch protection and rulesets'), /^ON - .*per the turn-on record; not read just now$/);
+  assert.match(recordCell('Security settings'), /^ON - .*per the turn-on record; not read just now$/);
+  assert.ok(['protection', 'security'].every(key => fromRecord.unread.some(item => item.key === key && item.why === 'GitHub could not be read just now')), JSON.stringify(fromRecord.unread));
+});
+
+// A run offline by design (a test registry or TOOLKIT_GOVERNANCE_OFFLINE=1, no GitHub settings reader)
+// read nothing, so the rows an earlier run could not read stay saved until a real read takes them off.
+test('an offline setup run leaves the saved unread rows in place', async t => {
+  const parts = require(path.join(scripts, 'toolkit-governance-parts.cjs'));
+  const ctx = fixture(t, { quiet: true });
+  ctx.cli = QUIET;
+  const id = governance.governanceState(ctx.repo, ctx.registryOptions).repository_id;
+  parts.recordUnread(ctx.registryOptions, id, [{ key: 'protection', why: 'the GitHub CLI could not run' }], { repository: SLUG });
+  const shown = await run(ctx, ['setup']);
+  assert.equal(shown.code, 0, shown.err);
+  assert.deepEqual(parts.unreadOf(ctx.registryOptions, SLUG)?.unread, [{ key: 'protection', why: 'the GitHub CLI could not run' }]);
 });

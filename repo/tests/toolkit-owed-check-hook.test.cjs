@@ -1539,7 +1539,9 @@ test('O-47 governance rows not read stop a controller turn once, again when the 
   const first = fx.run();
   assert.equal(first.outcome, 'BLOCK');
   assert.match(first.output.reason, /Governance rows Toolkit could not read \(1\):\n- Branch protection and rulesets, Cloud workflows on toolkit-test-fixture\/owed: the GitHub CLI could not run; the merged commit could not be read here \(since 2026-11-23T10:00Z\)/);
-  assert.match(first.output.reason, /Find out why and fix it yourself [^]*toolkit-governance\.cjs setup to read them again; ask the owner only for a step that is truly theirs/);
+  // The installed copy's command, never a path inside one repository.
+  assert.match(first.output.reason, /Find out why and fix it yourself [^]*then run node "[^"]+toolkit-governance\.cjs" setup to read them again; ask the owner only for a step that is truly theirs/);
+  assert.doesNotMatch(first.output.reason, /node repo\/scripts\/toolkit-governance\.cjs setup/);
   assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null }, 'the same rows again are silent');
   save([{ key: 'workflows', why: 'the merged commit could not be read here' }]);
   assert.equal(fx.run().outcome, 'BLOCK', 'a changed set stops the turn again');
