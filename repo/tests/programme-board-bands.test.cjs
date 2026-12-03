@@ -154,13 +154,14 @@ test('a board read that left out a live gate\'s journal throws instead of readin
   assert.throws(() => state.statusCell(task.outcome, task.doc, { ...factsFor(task, { journal: T0 }), journals: new Map([[20, { assignment: 'g1-20-other', at: iso(T0) }]]) }), /no journal read/);
 });
 
-test('boardFacts reads the open UNBLOCKED findings and the finished tasks, and needs a clock', () => {
+test('boardFacts reads the UNBLOCKED findings still standing (open or disposed, #1256 on 3 Dec) and the finished tasks, and needs a clock', () => {
   const open = shape(21, { blockers: ['task #22: first'] });
   const done = shape(22, { lifecycle: 'DONE' });
   const parent = { outcomes: [open.outcome, done.outcome], attention: [
-    { id: 'a'.repeat(12), code: 'UNBLOCKED', issue: 21, state: 'new', changed_at: iso(T0) }, { id: 'b'.repeat(12), code: 'UNBLOCKED', issue: 23, state: 'resolved', changed_at: iso(T0) }] };
+    { id: 'a'.repeat(12), code: 'UNBLOCKED', issue: 21, state: 'new', changed_at: iso(T0) }, { id: 'b'.repeat(12), code: 'UNBLOCKED', issue: 23, state: 'resolved', changed_at: iso(T0) },
+    { id: 'c'.repeat(12), code: 'UNBLOCKED', issue: 24, state: 'disposed', changed_at: iso(T0) }] };
   const facts = state.boardFacts(parent, new Map([[21, open.doc], [22, done.doc]]), { now: iso(T0) });
-  assert.deepEqual([...facts.unblocked], [21]);
+  assert.deepEqual([...facts.unblocked], [21, 24], 'a disposed one still says the blockers are met; a resolved one does not');
   assert.deepEqual([...facts.finished], [22]);
   assert.equal(facts.now, T0);
   assert.throws(() => state.boardFacts(parent, new Map(), {}), /needs the time/);

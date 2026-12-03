@@ -2792,7 +2792,7 @@ function explainQueue(parent, children) {
 // stored): `now`, the read's one clock in milliseconds; `journals`, issue -> { assignment, at } with
 // the newest checkpoint journal write (`at`, an ISO time or null when none) of the current gate
 // assignment of every unfinished task whose gate is in LIVE_GATE_STATES (journalNeeded;
-// BoardFactsReader reads them); `unblocked`, the tasks with an open UNBLOCKED finding (every readable
+// BoardFactsReader reads them); `unblocked`, the tasks with an open or disposed UNBLOCKED finding (every readable
 // blocker met); `finished`, the tasks finished in their documents. `docs` maps issue -> child document.
 function boardFacts(parent, docs, { now, journals = new Map() } = {}) {
   const at = typeof now === 'number' ? now : Date.parse(String(now ?? ''));
@@ -2802,7 +2802,9 @@ function boardFacts(parent, docs, { now, journals = new Map() } = {}) {
   return Object.freeze({
     now: at,
     journals,
-    unblocked: new Set(openFindings(parent?.attention || []).filter(entry => entry.code === 'UNBLOCKED').map(entry => entry.issue)),
+    // A disposed UNBLOCKED still means met: the controller chose when to resume, and the finding resolves
+    // only once the blockers are removed or no longer met.
+    unblocked: new Set((parent?.attention || []).filter(entry => entry.code === 'UNBLOCKED' && [...OPEN_FINDING_STATES, 'disposed'].includes(entry.state)).map(entry => entry.issue)),
     finished: new Set(outcomes.filter(outcome => isFinished(outcome, docs.get(outcome.issue))).map(outcome => outcome.issue)),
   });
 }
