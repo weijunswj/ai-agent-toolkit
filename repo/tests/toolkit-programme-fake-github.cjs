@@ -461,8 +461,6 @@ class FakeGitHub {
       }
       return ok(200, { data: { repository } });
     }
-    // The board's journal read: each folder by its own expression (`<branch>:<folder>`), as GitHub answers
-    // it: the folder's files with their text, or null when the folder is absent.
     // The store's handover folder by one expression (`<branch>:<folder>`): its files with their text, or
     // null when the folder is absent.
     if (body.query.includes('handoverFolder')) {
@@ -474,6 +472,8 @@ class FakeGitHub {
         .map(([file, entry]) => ({ name: file.slice(prefix.length), oid: entry.sha, type: 'blob', object: { text: entry.text, isTruncated: false } }));
       return ok(200, { data: { repository: { folder: entries.length ? { entries } : null } } });
     }
+    // The board's journal read: each folder by its own expression (`<branch>:<folder>`), as GitHub answers
+    // it: the folder's files with their text, or null when the folder is absent.
     if (body.query.includes('journalTimes')) {
       const repository = {};
       for (const [, alias, variable] of body.query.matchAll(/(j\d+):object\(expression:\$(e\d+)\)/g)) {

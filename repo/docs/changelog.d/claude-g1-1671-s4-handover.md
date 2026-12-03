@@ -5,4 +5,4 @@
 
 ### Added
 
-- `HANDOVER_STALE`: an open task's handover file the sweep has not been able to bring in step for two hours or more.
+- `HANDOVER_STALE`: a handover file, an open task's or the parent's, that has been out of step for two hours or more and that this pass could not rewrite; it names why. A missing or old-epoch parent file now shows even while passes are incomplete.

@@ -7713,19 +7713,30 @@ class Reconciler {
   // refresh pass that writes the private store, each open task this pass read whose file is missing or
   // carries another digest is listed (`this.handoverStale`, newest state change first); the pass rewrites
   // up to HANDOVER_REWRITES_PER_PASS of them after its state writes (rewriteHandovers). It is
-  // HANDOVER_STALE when the file was already out of step with the state stored before this pass (so the
-  // write command or an earlier pass could not rewrite it), was last written HANDOVER_STALE_HOURS ago or
-  // more (its Last updated line; a missing file counts from the task's last real work), and is one the
-  // sweep keeps: it carries a digest, or the task has real work recorded (private.worked_at) and no file.
-  // The file's own time is the clock because the sweep rewrites a task's document for other reasons, which
-  // would keep a written_at clock young forever. A file from before the digest line, or a missing one on a
-  // task untouched since, is only rewritten, so the first passes after the release heal them quietly. One
-  // GraphQL read finds them; where GitHub refuses it, the files are read one by one, at most twice the cap.
-  // The tasks whose file it compared are `this.handoverSeen`: a HANDOVER_STALE on any other task is held
-  // as it is (a pass that could not read the folder, or a pass that is not a refresh, cannot judge it).
+  // A file is a HANDOVER_STALE candidate (`this.handoverCandidates`) when it is one the sweep keeps (it
+  // carries a digest, or the task has real work recorded, private.worked_at, and no file), it was already
+  // out of step with the state stored before this pass (so the write command or an earlier pass could not
+  // rewrite it), and it has been out of step HANDOVER_STALE_HOURS or more. No document records when it fell
+  // out of step, so the clock is the latest time the file is known in step: the later of its Last updated
+  // line and the task's last real work. A state moved by a next action alone counts from the file's time,
+  // so it can be raised early, never late. The document's own write time is no clock: the sweep rewrites
+  // documents for other reasons, which would keep it young for ever.
+  // The parent's file is compared on every pass that reads the folder (programme-handover.cjs
+  // parentDigest: the fence epoch and holder), since only a complete pass rewrites it: it is a candidate
+  // when missing HANDOVER_STALE_HOURS after the parent issue opened, or out of step and last written that
+  // long ago (no fence time exists, so a takeover after a long-quiet file can raise on the first pass that
+  // cannot write it). A candidate is raised only after this pass's own rewrite of it failed, was deferred
+  // or did not run (foldHandoverStale), so a pass never flags a file it heals. A file from before the
+  // digest line, or a missing one on a task untouched since, is only rewritten, so the first passes after
+  // the release heal them quietly. One GraphQL read finds them; where GitHub refuses it, the files are
+  // read one by one, at most twice the cap. The files it compared are `this.handoverSeen`: a
+  // HANDOVER_STALE on any other issue is held as it is (a pass that could not read the folder, or a pass
+  // that is not a refresh, cannot judge it), and so is one on a candidate until foldHandoverStale decides
+  // it.
   diffHandover(parent, docs, observed, only, findings, stored = new Map()) {
     this.handoverStale = [];
     this.handoverSeen = new Set();
+    this.handoverCandidates = new Map();
     if (!this.refreshFacts || this.binding.state || only) return;
     const handover = require('./programme-handover.cjs');
     let folder;
@@ -7733,10 +7744,27 @@ class Reconciler {
     catch (error) { if (!error.code || error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error; return; }
     if (!folder) return;
     const now = Date.parse(this.now());
-    // HANDOVER_STALE is a code older Toolkit copies refuse, so it is raised only once the binding's
-    // min_toolkit reads it (programme-readers.cjs); the rewrites run either way.
-    const raise = newReadersReady(this.binding);
+    const aged = at => Number.isFinite(at) && now - at >= HANDOVER_STALE_HOURS * HOUR_MS;
     let reads = 0;
+    // The parent's file, written only by a complete pass (saveHandover).
+    const number = this.binding.parent_issue;
+    const parentName = `issue-${number}.md`;
+    let parentFile = folder.has(parentName) ? folder.get(parentName) : { text: null, sha: null };
+    let parentRead = true;
+    if (folder.has(parentName) && parentFile.text === null) {
+      reads += 1;
+      try { parentFile = handover.readFile(this.reader.transport, this.binding.store, handover.handoverPath(this.binding.store, number)); }
+      catch (error) { if (!error.code || error.code === 'GH_AUTH') throw error; parentRead = false; }
+    }
+    if (parentRead) {
+      this.handoverSeen.add(number);
+      const text = folder.has(parentName) ? parentFile.text : undefined;
+      const opened = Date.parse(observed.issues.get(number)?.created_at || '');
+      const written = Date.parse(/^- Last updated: (\S+)/m.exec(text || '')?.[1] || '');
+      if (text === undefined ? aged(opened) : handover.fileDigest(text) !== handover.parentDigest(parent) && aged(written)) {
+        this.handoverCandidates.set(number, { missing: text === undefined, since: text === undefined ? opened : written });
+      }
+    }
     for (const outcome of parent.outcomes) {
       // A task this pass read is open by GitHub; one it did not read (its rotation turn has not come) by
       // its class, so a deferred rewrite lands within a pass or two, not at the task's next read.
@@ -7759,10 +7787,10 @@ class Reconciler {
       const changed = Date.parse(doc.volatile?.written_at || '');
       this.handoverStale.push({ issue: outcome.issue, reason: text === undefined ? 'missing' : carried ? 'out of date' : 'from before the state digest', changed: Number.isFinite(changed) ? changed : 0, earlier });
       const before = stored.get(outcome.issue)?.doc;
-      const written = Date.parse(text === undefined ? doc.private?.worked_at || '' : /^- Last updated: (\S+)/m.exec(text)?.[1] || '');
-      if (raise && (carried || (text === undefined && doc.private?.worked_at)) && before && carried !== handover.stateDigest(before)
-        && Number.isFinite(written) && now - written >= HANDOVER_STALE_HOURS * HOUR_MS) {
-        findings.push({ code: 'HANDOVER_STALE', issue: outcome.issue, detail: `its handover file is ${text === undefined ? 'missing' : 'out of date'}: no rewrite has landed since ${new Date(written).toISOString().slice(0, 16)}Z` });
+      // Out of step since the state moved: the later of the file's own time and the task's last real work.
+      const since = Math.max(...[text === undefined ? null : /^- Last updated: (\S+)/m.exec(text)?.[1], doc.private?.worked_at].map(value => Date.parse(value || '')).filter(Number.isFinite));
+      if ((carried || (text === undefined && doc.private?.worked_at)) && before && carried !== handover.stateDigest(before) && aged(since)) {
+        this.handoverCandidates.set(outcome.issue, { missing: text === undefined, since });
       }
     }
     this.handoverStale.sort((a, b) => b.changed - a.changed || a.issue - b.issue);
@@ -7780,6 +7808,48 @@ class Reconciler {
       const known = { issue: observed.issues.get(entry.issue), comments: observed.comments.get(entry.issue), chain: this.chainFor(parent, entry.issue), earlier: entry.earlier };
       return { issue: entry.issue, ...keeper.refresh(entry.issue, { gate: 'by a refresh pass: the state changed', known }) };
     });
+  }
+
+  // HANDOVER_STALE for each candidate file (diffHandover) this pass could not write: a task's rewrite
+  // FAILED or DEFERRED, or the parent's file not WRITTEN or NOOP; the detail names the outcome and its
+  // reason. One more parent commit, made only when it adds or reopens a finding. A candidate this pass
+  // wrote stays as it was and resolves on the next pass, which finds the file in step. It is a code older
+  // Toolkit copies refuse, so it is raised only once the binding's min_toolkit reads it
+  // (programme-readers.cjs); the rewrites run either way.
+  foldHandoverStale(plan, report) {
+    if (!newReadersReady(this.binding)) return;
+    const number = this.binding.parent_issue;
+    const outcomes = new Map((report.handover_tasks || []).map(entry => [entry.issue, entry]));
+    if (this.handoverCandidates.has(number)) outcomes.set(number, report.handover || { outcome: 'SKIPPED', reason: 'nothing was saved' });
+    const findings = [];
+    for (const [issue, { missing, since }] of this.handoverCandidates) {
+      const result = outcomes.get(issue);
+      if (!result || ['WRITTEN', 'NOOP'].includes(result.outcome)) continue;
+      const what = issue === number ? 'the parent\'s handover file' : 'its handover file';
+      const at = `${new Date(since).toISOString().slice(0, 16)}Z`;
+      const state = missing ? `is missing (${issue === number ? 'the parent issue opened' : 'its last real work'} ${at})`
+        : issue === number ? `is out of step with the parent's fence and was last written ${at}` : `is out of step with its stored state, with no rewrite since ${at}`;
+      findings.push({ code: 'HANDOVER_STALE', issue, detail: `${what} ${state}, and this pass could not rewrite it: ${result.outcome}${result.reason ? `, ${cutText(String(result.reason), 160)}` : ''}` });
+    }
+    if (!findings.length) return;
+    const now = this.now();
+    if (foldAttention(plan.parent.attention, { source: 'reconcile', complete: false, seen: findings, now }) === plan.parent.attention
+      && findings.every(finding => (plan.parent.attention || []).some(entry => entry.code === finding.code && entry.issue === finding.issue && OPEN_FINDING_STATES.includes(entry.state)))) {
+      report.findings.push(...findings.map(withNextAction));
+      return;
+    }
+    const batch = this.openBatch(plan.snapshot, number);
+    batch.mutate('parent', number, { writer: this.writer, change: doc => {
+      const attention = foldAttention(doc.attention, { source: 'reconcile', complete: false, seen: findings, now });
+      return attention === doc.attention ? doc : { ...doc, attention };
+    } });
+    try {
+      this.store.commitBatch(batch);
+      report.findings.push(...findings.map(withNextAction));
+    } catch (error) {
+      if (!['STATE_BRANCH_BUSY', 'STATE_READBACK_MISMATCH'].includes(error.code)) throw error;
+      report.handover_stale_unsaved = error.code;
+    }
   }
 
   // A PR's body: the one discovery read, else (a saved PR confirmed by number comes back without it)
@@ -9101,7 +9171,7 @@ class Reconciler {
     const unread = !this.scope ? [] : (parent.attention || []).filter(entry => !OPEN_PR_CODES.has(entry.code) && entry.code !== 'HANDOVER_STALE' && (tasks.has(entry.issue) ? !this.scope.has(entry.issue)
       : sweep && (!sweep.changedComplete || sweep.left.length || sweep.failed.length))).map(entry => entry.id);
     // A handover file is judged by the one folder read, not the task's own read (diffHandover).
-    const handoverUnjudged = (parent.attention || []).filter(entry => entry.code === 'HANDOVER_STALE' && !this.handoverSeen?.has(entry.issue)).map(entry => entry.id);
+    const handoverUnjudged = (parent.attention || []).filter(entry => entry.code === 'HANDOVER_STALE' && (!this.handoverSeen?.has(entry.issue) || this.handoverCandidates?.has(entry.issue))).map(entry => entry.id);
     if (!override) folds.push({ source: 'reconcile', complete: !only, seen: seen(),
       hold: [...this.oneTimeHolds(parent.attention, projected), ...incompletePrHolds,
         ...refreshHolds, ...unreadOpenPrHolds, ...adoptionHolds, ...stoppedHolds, ...sweepStuckHolds, ...layoutHolds, ...unread, ...handoverUnjudged, ...(this.closeDueHolds || []), ...(this.openPrHolds || []), ...(this.mergeWaitHolds || []), ...(this.reviewDueHolds || []), ...(observed.prGraph?.holdWithoutTask || []),
@@ -10613,6 +10683,7 @@ class Reconciler {
       report.handover_tasks = apply && !plan.noWrite && !plan.stopped ? this.rewriteHandovers(this.handoverStale, plan.parent, plan.observed)
         : this.handoverStale.map(entry => ({ issue: entry.issue, outcome: 'WOULD_WRITE', reason: entry.reason }));
     }
+    if (apply && !plan.noWrite && !plan.stopped && plan.parent && this.handoverCandidates?.size) this.foldHandoverStale(plan, report);
     if (report.closing) report.closing.requests=this.closing.requests;
     report.summary = !plan.parent ? 'No parent state document'
       : !report.effects.length && !report.holds.length && !plan.resolutions.length ? 'No changes'

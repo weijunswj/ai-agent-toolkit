@@ -601,8 +601,10 @@ test('T11 handover: a rewrite that keeps failing is HANDOVER_STALE once the file
   assert.deepEqual(first.report.handover_tasks.map(entry => [entry.issue, entry.outcome]), [[501, 'FAILED']]);
   assert.match(first.report.handover_tasks[0].reason, /\S+: /);
   assert.deepEqual(stale(), [], 'an hour out of step is not yet a finding');
-  f.run();
+  const second = f.run();
   assert.deepEqual(stale(), [501], 'two hours since the file was last written, and still failing');
+  assert.match(second.report.findings.find(entry => entry.code === 'HANDOVER_STALE').detail,
+    /^its handover file is out of step with its stored state, with no rewrite since .*Z, and this pass could not rewrite it: FAILED, \S+: /);
   // A pass that cannot read the handover folder cannot judge the file, so the finding is held as it is.
   const blind = { on: true };
   f.github.intercept(call => (blind.on && ((call.path === 'graphql' && call.body.query.includes('handoverFolder'))
@@ -618,6 +620,71 @@ test('T11 handover: a rewrite that keeps failing is HANDOVER_STALE once the file
   assert.ok(inStep(f, 501));
   f.run();
   assert.deepEqual(stale(), [], 'the file matches, so the finding resolves');
+});
+
+// --- S4 review round 2 (M2, L1, L2) -----------------------------------------------------------------
+
+// A pass that cannot read the open pull request list in full is incomplete, so it does not write the
+// parent's file.
+const refuseOpenList = f => {
+  const refused = { on: true };
+  f.github.intercept(call => (refused.on && call.method === 'GET' && call.path.includes('/pulls?state=open') ? { status: 502, json: {} } : undefined));
+  return refused;
+};
+const staleOn = f => f.parent().attention.filter(entry => entry.code === 'HANDOVER_STALE' && ['new', 'acknowledged'].includes(entry.state));
+
+// M2, the 22 Nov shape: the parent's handover file did not exist, and nothing said so.
+test('red-first: a missing parent handover file is HANDOVER_STALE on the parent when a pass cannot write it, naming why', t => {
+  const f = fixture(t, { count: 4, readers: true });
+  f.run();
+  f.github.files.delete(HANDOVER);
+  const refused = refuseOpenList(f);
+  const report = f.run().report;
+  assert.equal(report.handover.outcome, 'SKIPPED');
+  assert.deepEqual(staleOn(f).map(entry => entry.issue), [421]);
+  assert.match(report.findings.find(entry => entry.code === 'HANDOVER_STALE').detail,
+    /^the parent's handover file is missing \(the parent issue opened .*Z\), and this pass could not rewrite it: SKIPPED, pass incomplete$/);
+  refused.on = false;
+  assert.equal(f.run().report.handover.outcome, 'WRITTEN');
+  f.run();
+  assert.deepEqual(staleOn(f), [], 'the next pass finds the file in step and resolves it');
+});
+
+// M2: the parent rewrite moved from the takeover to the next complete pass; incomplete passes after a
+// takeover left the file on the old epoch with nothing flagged.
+test('red-first: after a takeover, a parent file left on the old epoch by incomplete passes is HANDOVER_STALE once it was last written two hours ago', t => {
+  const f = fixture(t, { count: 4, readers: true });
+  f.run();
+  const held = f.store.read('parent', 421);
+  f.store.write('parent', 421, state.claimDocument(held.doc, { session: 'successor', prefix: 'TEST-' }, { takeover: true }), held);
+  // The file was last written just before the takeover (the reconciler's clock, as the takeover's write).
+  const file = f.github.files.get(HANDOVER);
+  file.text = file.text.replace(/^- Last updated: \S+/m, `- Last updated: ${f.store.read('parent', 421).doc.volatile.written_at}`);
+  const refused = refuseOpenList(f);
+  f.run();
+  assert.deepEqual(staleOn(f), [], 'an hour out of step is not yet a finding');
+  const report = f.run().report;
+  assert.deepEqual(staleOn(f).map(entry => entry.issue), [421]);
+  assert.match(report.findings.find(entry => entry.code === 'HANDOVER_STALE').detail, /^the parent's handover file is out of step with the parent's fence and was last written .*Z, and this pass could not rewrite it: SKIPPED, pass incomplete$/);
+  refused.on = false;
+  f.run();
+  assert.equal(handoverModule().fileDigest(f.github.files.get(HANDOVER).text), handoverModule().parentDigest(f.parent()));
+  f.run();
+  assert.deepEqual(staleOn(f), []);
+});
+
+// L1: a file in step for hours that a non-rewriting write knocks out of step is healed by the next pass,
+// which raised HANDOVER_STALE for it first.
+test('red-first: a pass that rewrites an out-of-step file raises no HANDOVER_STALE for it', t => {
+  const f = fixture(t, { count: 4, readers: true });
+  f.run(); f.run(); f.run();
+  assert.ok(inStep(f, 501));
+  moveState(f, 501, doc => ({ ...doc, lifecycle: 'ACTIVE', next_action: 'Executor: finish the merged slice' }));
+  const report = f.run().report;
+  assert.deepEqual(report.handover_tasks.map(entry => [entry.issue, entry.outcome]), [[501, 'WRITTEN']]);
+  assert.ok(inStep(f, 501));
+  assert.deepEqual(report.findings.filter(entry => entry.code === 'HANDOVER_STALE'), []);
+  assert.deepEqual(staleOn(f), []);
 });
 
 test('T12 handover: more than five out-of-step files: five are written, the rest deferred; with GraphQL refused the folder is listed and read over REST', t => {
