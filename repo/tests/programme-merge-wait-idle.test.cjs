@@ -78,6 +78,9 @@ function fixture({ live = 3, lanes = 5, tier = 'RISKY', files = ['skills/example
   fx.parent = () => store.read('parent', 421).doc;
   fx.pass = () => new state.Reconciler({ store, reader: new state.ProgrammeGraphReader({ transport: github, repository }), mutator: new state.GitHubMutator({ transport: github, repository }),
     binding, writer: state.refreshWriter(fx.parent()), toolkitVersion: '3.9.0', refreshFacts: true, now: () => iso(START), lanes: controllerLanes(store, repository) }).run({ apply: true });
+  // The holder's own reconcile (no refresh facts): the whole parent, or one task (`--issue`).
+  fx.holderPass = (issue = null) => new state.Reconciler({ store, reader: new state.ProgrammeGraphReader({ transport: github, repository }), mutator: new state.GitHubMutator({ transport: github, repository }),
+    binding, writer: controller, toolkitVersion: '3.9.0', refreshFacts: false, now: () => iso(START), lanes: controllerLanes(store, repository) }).run({ apply: true, issue });
   fx.open = code => (fx.parent().attention || []).filter(entry => entry.code === code && ['new', 'acknowledged'].includes(entry.state)).map(entry => entry.issue).sort((a, b) => a - b);
   fx.detail = (report, issue) => report.findings.find(row => row.code === 'MERGE_WAIT_IDLE' && row.issue === issue)?.detail;
   return fx;
@@ -251,6 +254,34 @@ test('red-first (G2 L1 on PR 1733): the sweep shows a PASS listing Lows as Fix d
   const page = fx.github.issues.get(421).body;
   assert.match(page, /Fix due: PR #90 \(its G2 PASS lists fixes\)/);
   assert.doesNotMatch(page, /Merge due: PR #90/);
+});
+
+// G2 L1 on PR 1733, round 3 (and M1 on PR 1737, round 2, the same cause): a pass that reads no open-PR
+// facts (the holder's reconcile, one task with --issue or all of them) still redraws every task's cell on
+// the parent board. Red on a60e97c: it read no G2 verdicts, so another task's Fix due was redrawn as Merge
+// due until the next refresh.
+test('red-first (G2 L1 on PR 1733, round 3): a single-task or holder pass keeps another task\'s Fix due, not Merge due', () => {
+  const fx = fixture({ live: 5 });
+  fx.store.mutate('child', 9, { writer: controller, parentDoc: fx.parent(), change: current => ({ ...current, lifecycle: 'ACTIVE', pr: { ...current.pr, number: 90, state: 'OPEN', head: sha('9') },
+    review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: sha('9'), verdict: 'PASSED' }] } }) });
+  fx.github.addPr(90, { head: sha('9'), contexts: GREEN, branch: 'toolkit/9-work', body: 'Change.\n\nRefs #9', files: ['src/b.js'], createdAt: iso(START - 3600000) });
+  fx.github.addComment(90, { body: `Toolkit-G2: PASS ${sha('9')} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 2\nMediums: 0`, association: 'OWNER' });
+  const page = () => fx.github.issues.get(421).body;
+  fx.pass();
+  assert.match(page(), /Fix due: PR #90 \(its G2 PASS lists fixes\)/, 'the refresh draws Fix due');
+  // Another task's cell moves, so the single-task pass writes the parent page.
+  fx.store.mutate('child', 1, { writer: controller, parentDoc: fx.parent(), change: current => ({ ...current, lifecycle: 'HOLD' }) });
+  const before = fx.github.issues.get(421).body;
+  fx.holderPass(1);
+  assert.notEqual(page(), before, 'the single-task pass redrew the parent page');
+  assert.match(page(), /Fix due: PR #90 \(its G2 PASS lists fixes\)/, 'a single-task pass on #1 keeps #9 as Fix due');
+  assert.doesNotMatch(page(), /Merge due: PR #90/);
+  fx.store.mutate('child', 2, { writer: controller, parentDoc: fx.parent(), change: current => ({ ...current, lifecycle: 'HOLD' }) });
+  const again = page();
+  fx.holderPass();
+  assert.notEqual(page(), again, 'the holder\'s reconcile redrew the parent page');
+  assert.match(page(), /Fix due: PR #90 \(its G2 PASS lists fixes\)/, 'the holder\'s whole-parent reconcile keeps it too');
+  assert.doesNotMatch(page(), /Merge due: PR #90/);
 });
 
 // G2 L1 (rest) on PR 1733, round 2: `show --queue`, the controller's pick view, reads the same verdicts as
