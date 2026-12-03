@@ -5,8 +5,9 @@
 // release added a programme file key or a setup row nobody was asked about or shown (setup wrote
 // dependency_updates as off silently, and never wrote the tidy-up keys, so SQAG kept 19 finished tasks).
 // It reads the real sources and fails when one has no entry, when an entry names a question, step or
-// row the code no longer has, when an exception has no reason, when a programme file value list changes
-// without its entry, or when the silent list grows. It lives in repo/tests, so governed repositories
+// row the code no longer has, when an exception has no reason, when a MANDATORY item nobody is asked
+// about or shown is neither silent nor gives its reason, when a programme file value list changes without
+// its entry, or when the silent list grows. It lives in repo/tests, so governed repositories
 // never carry it.
 
 const assert = require('node:assert/strict');
@@ -129,6 +130,10 @@ function gaps(registry, have) {
       else if (!route.covers.includes(SIDES[entry.side])) out.push(`${id}: catch-up path "${entry.catch_up}" does not cover ${SIDES[entry.side]}`);
     }
     if (entry.kind === 'mandatory' && typeof entry.changeable !== 'boolean') out.push(`${id}: mandatory without changeable true or false`);
+    // A MANDATORY item no setup question asks and no governance row shows is on the silent list (to be
+    // emptied) or says in its reason why it needs neither, so a new quiet item cannot slip in unsaid.
+    if (entry.kind === 'mandatory' && entry.asked === undefined && entry.shown === undefined && !(registry.silent || []).includes(id)
+      && (typeof entry.reason !== 'string' || !entry.reason.trim())) out.push(`${id}: mandatory, neither asked nor shown, is not on the silent list and gives no reason`);
     const asked = places(entry, 'asked', ASKED, have, seen, out);
     if (entry.kind === 'owner-choice' && !asked) out.push(`${id}: owner choice not asked anywhere`);
     else if (entry.asked !== undefined && !asked) out.push(`${id}: asked names no question`);
@@ -213,6 +218,21 @@ test('a shown MANDATORY item with no governance row fails', () => {
   assert.deepEqual(gaps(fresh(), have), ['evidence-store: shown in governance row "store", which does not exist']);
 });
 
+test('a MANDATORY item neither asked nor shown fails unless it is on the silent list or gives a reason', () => {
+  const registry = fresh();
+  delete entry(registry, 'governed-rules').reason;
+  entry(registry, 'min-toolkit').reason = ' ';
+  // A silent one needs no reason, and an asked or shown one needs none either.
+  delete entry(registry, 'projection').reason;
+  delete entry(registry, 'parent-issue').reason;
+  assert.deepEqual(gaps(registry, sources()), [
+    'min-toolkit: mandatory, neither asked nor shown, is not on the silent list and gives no reason',
+    'governed-rules: mandatory, neither asked nor shown, is not on the silent list and gives no reason',
+  ]);
+  delete entry(registry, 'live-lanes').shown;
+  assert.ok(gaps(registry, sources()).includes('live-lanes: mandatory, neither asked nor shown, is not on the silent list and gives no reason'), 'a row taken away needs a reason');
+});
+
 test('an exception or not-a-switch with no reason fails', () => {
   const registry = fresh();
   entry(registry, 'toolkit-ref').reason = ' ';
@@ -225,7 +245,9 @@ test('the silent list can only shrink, and only with the test list, so an id nev
   registry.silent = [...registry.silent, 'live-lanes'];
   assert.deepEqual(gaps(registry, sources()), ['silent list grew: live-lanes']);
   registry.silent = registry.silent.filter(id => !['live-lanes', 'projection'].includes(id));
-  assert.deepEqual(gaps(registry, sources()), ["silent projection left the registry's list only: take it out of FROZEN_SILENT too"]);
+  // Leaving the list, it also needs a question, a row or a reason.
+  assert.deepEqual(gaps(registry, sources()), ['projection: mandatory, neither asked nor shown, is not on the silent list and gives no reason',
+    "silent projection left the registry's list only: take it out of FROZEN_SILENT too"]);
   registry.silent = [...fresh().silent, 'state-branch'];
   assert.deepEqual(gaps(registry, sources()), ['silent state-branch listed twice']);
   assert.deepEqual(registry.silent.filter((id, index) => registry.silent.indexOf(id) === index), FROZEN_SILENT);
