@@ -3004,6 +3004,181 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-result-quiet-wake-after-work-stops",
+      "source": "turn-end owed check (#1467 S1, G2 M1 on PR 1726): a side session's background-task wake that only read CI never hides the working turn before it (a store save, no message) that the controller has not acted on",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "desktop_sessions": [
+          {
+            "isArchived": false,
+            "prs": [],
+            "completedTurns": 2,
+            "cliSessionId": "22222222-2222-4222-8222-000000000001",
+            "lastTurnEdgeAt": "{minutes_ago:30}",
+            "latestUserFrameAt": "{minutes_ago:60}"
+          }
+        ],
+        "side_transcripts": {
+          "22222222-2222-4222-8222-000000000001": [
+            {
+              "type": "user",
+              "isMeta": true,
+              "origin": {
+                "kind": "peer",
+                "from": "local_00000000-0000-4000-8000-000000000001",
+                "name": "Controller"
+              },
+              "message": {
+                "role": "user",
+                "content": "Fix the Lows."
+              },
+              "timestamp": "{minutes_ago:55}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_side_1",
+                    "name": "Bash",
+                    "input": {
+                      "command": "node repo/scripts/toolkit-store.cjs save --store s --path p --message m"
+                    }
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:54}"
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_side_1",
+                    "content": "ok"
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:54}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Waiting on CI."
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:53}"
+            },
+            {
+              "type": "user",
+              "origin": {
+                "kind": "task-notification",
+                "producer": "p",
+                "runId": "r"
+              },
+              "message": {
+                "role": "user",
+                "content": "CI finished."
+              },
+              "timestamp": "{minutes_ago:35}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_side_2",
+                    "name": "Bash",
+                    "input": {
+                      "command": "gh pr checks 9"
+                    }
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:34}"
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_side_2",
+                    "content": "pass"
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:34}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Green."
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:31}"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": [
+          "Session results not acted on (1):"
+        ]
+      },
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-result-verdict-stops",
       "source": "turn-end owed check (#1467 S1): a side session's turn that did work (a store save and a message, read from its own transcript) is still a result not acted on",
       "hosts": [
@@ -3152,7 +3327,7 @@
     },
     {
       "id": "GOV.owed-check-peer-message-after-last-step-stops",
-      "source": "turn-end owed check (#1467 S1): a message from a session this chat started that reached it after its last tool call stops the turn once, even when that session's turn did no work",
+      "source": "turn-end owed check (#1467 S1, G2 M2 on PR 1726): a message from a session this chat started, with nothing sent to it, archived or recorded for it since, stops the turn once, even when that session's turn did no work",
       "hosts": [
         "claude"
       ],
@@ -3247,7 +3422,7 @@
         "decision": "deny",
         "reason": "toolkit-owed-check-hook",
         "context_contains": [
-          "Session messages that came after your last step (1):"
+          "Session messages not acted on (1):"
         ],
         "context_excludes": [
           "Session results not acted on"
