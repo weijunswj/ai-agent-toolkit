@@ -646,6 +646,24 @@ test('red-first: real work on a task whose file stays out of step and unwritten 
   assert.deepEqual(staleOn(f), [], 'in step, so it resolves');
 });
 
+// S4 review round 3, L1: a closed task's file is never judged again (the sweep keeps open tasks' files),
+// so its open HANDOVER_STALE resolves when the task closes, on GitHub or in the catalogue.
+test('red-first: a task that closes while its HANDOVER_STALE is open resolves it', t => {
+  for (const how of ['closed on GitHub', 'completed in the catalogue']) {
+    const f = fixture(t, { count: 4, readers: true });
+    f.github.intercept(call => (call.method === 'PUT' && call.path.includes('/handover/issue-501.md') ? { status: 409, json: { message: 'conflict' } } : undefined));
+    moveState(f, 501, doc => ({ ...doc, lifecycle: 'ACTIVE', next_action: 'Executor: finish the merged slice' }));
+    f.run();
+    f.run();
+    assert.deepEqual(staleOn(f).map(entry => entry.issue), [501], `${how}: raised`);
+    if (how === 'closed on GitHub') Object.assign(f.github.issues.get(501), { state: 'closed', state_reason: 'completed', closed_at: f.tick(), updated_at: f.tick() });
+    else f.store.mutate('parent', 421, { writer: controller, change: doc => { doc.outcomes.find(outcome => outcome.issue === 501).class = 'COMPLETED'; return doc; } });
+    f.run();
+    f.run();
+    assert.deepEqual(staleOn(f), [], `${how}: resolved`);
+  }
+});
+
 // Every write of the parent's attention goes through its one writer, kept answers included: a disposal
 // the attention bound moved off the list stays disposed when the handover check raises it again.
 test('red-first: a HANDOVER_STALE disposal kept off the list stays disposed when a still-failing rewrite raises it again', t => {

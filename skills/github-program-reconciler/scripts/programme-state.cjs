@@ -9401,8 +9401,13 @@ class Reconciler {
     // list and the stored documents, never from a task's own read (diffOpenPrs holds what it could not read).
     const unread = !this.scope ? [] : attentionEntries(parent).filter(entry => !OPEN_PR_CODES.has(entry.code) && entry.code !== 'HANDOVER_STALE' && (tasks.has(entry.issue) ? !this.scope.has(entry.issue)
       : sweep && (!sweep.changedComplete || sweep.left.length || sweep.failed.length))).map(entry => entry.id);
-    // A handover file is judged by the one folder read, not the task's own read (diffHandover).
-    const handoverUnjudged = (parent.attention || []).filter(entry => entry.code === 'HANDOVER_STALE' && (!this.handoverSeen?.has(entry.issue) || this.handoverCandidates?.has(entry.issue) || this.handoverOutOfStep?.has(entry.issue))).map(entry => entry.id);
+    // A handover file is judged by the one folder read, not the task's own read (diffHandover). A closed
+    // task's file is never judged again (the sweep keeps open tasks' files), so its finding is not held: it
+    // resolves once this pass reads the task closed, or the catalogue has it completed or retired.
+    const classOf = new Map(parent.outcomes.map(outcome => [outcome.issue, outcome.class]));
+    const taskClosed = issue => observed.issues?.get(issue)?.state === 'closed' || ['COMPLETED', 'RETIRED'].includes(classOf.get(issue));
+    const handoverUnjudged = (parent.attention || []).filter(entry => entry.code === 'HANDOVER_STALE' && !taskClosed(entry.issue)
+      && (!this.handoverSeen?.has(entry.issue) || this.handoverCandidates?.has(entry.issue) || this.handoverOutOfStep?.has(entry.issue))).map(entry => entry.id);
     if (!override) folds.push({ source: 'reconcile', complete: !only, seen: seen(),
       hold: [...this.oneTimeHolds(parent.attention, projected), ...incompletePrHolds,
         ...refreshHolds, ...unreadOpenPrHolds, ...adoptionHolds, ...stoppedHolds, ...sweepStuckHolds, ...layoutHolds, ...unread, ...handoverUnjudged, ...(this.closeDueHolds || []), ...(this.openPrHolds || []), ...(this.mergeWaitHolds || []), ...(this.reviewDueHolds || []), ...(observed.prGraph?.holdWithoutTask || []),

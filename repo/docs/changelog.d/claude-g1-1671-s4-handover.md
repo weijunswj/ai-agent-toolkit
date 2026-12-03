@@ -5,4 +5,4 @@
 
 ### Added
 
-- `HANDOVER_STALE`: a handover file, an open task's or the parent's, that has been out of step for two hours or more and that this pass could not rewrite; it names why. Once raised it stays until the file is in step, even when new work lands on the task. A missing or old-epoch parent file now shows even while passes are incomplete.
+- `HANDOVER_STALE`: a handover file, an open task's or the parent's, that has been out of step for two hours or more and that this pass could not rewrite; it names why. Once raised it stays until the file is in step or the task closes, even when new work lands on the task. A missing or old-epoch parent file now shows even while passes are incomplete.
