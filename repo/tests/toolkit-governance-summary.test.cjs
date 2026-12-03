@@ -28,7 +28,7 @@ const SLUG = 'toolkit-test-fixture/card';
 const RUNNING = require(path.join(scripts, 'toolkit-version.cjs')).readToolkitVersion();
 // `minToolkit` defaults to none for the full summary (an older programme file) and to the running
 // release where every part is in place; `commitFiles` makes the merged commit a real one holding them.
-function fixture(t, { quiet = false, taskPrs = null, minToolkit = quiet ? RUNNING : null, requiredChecks = ['validate'], commitFiles = null } = {}) {
+function fixture(t, { quiet = false, taskPrs = null, dependencyUpdates = null, minToolkit = quiet ? RUNNING : null, requiredChecks = ['validate'], commitFiles = null } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-governance-summary-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const home = path.join(root, 'home');
@@ -40,6 +40,7 @@ function fixture(t, { quiet = false, taskPrs = null, minToolkit = quiet ? RUNNIN
     store: { kind: 'github', repository: 'toolkit-test-fixture/store', branch: 'main', path: 'state/' },
     required_checks: requiredChecks,
     ...(taskPrs ? { task_prs: taskPrs } : {}),
+    ...(dependencyUpdates ? { dependency_updates: dependencyUpdates } : {}),
     ...(minToolkit ? { min_toolkit: minToolkit } : {}),
   }, null, 2)}\n`;
   fs.writeFileSync(path.join(repo, '.github', 'toolkit-programme.json'), text);
@@ -155,7 +156,7 @@ test('a governed repository shows its steps left, Toolkit permissions first with
 });
 
 test('with every part in place the summary says on and ready, with no command and no step', async t => {
-  const ctx = fixture(t, { quiet: true, taskPrs: { auto_merge: 'after-gates' } });
+  const ctx = fixture(t, { quiet: true, taskPrs: { auto_merge: 'after-gates' }, dependencyUpdates: { auto_merge: 'patch-minor', github_actions: 'owner' } });
   const { out } = await run(ctx, ['setup']);
   assert.equal(out.split('\n')[0], '**Governance: on and ready.**');
   assert.doesNotMatch(out, /```|Say done/);
@@ -167,6 +168,42 @@ test('with every part in place the summary says on and ready, with no command an
   // are not read in this run, so those rows show what Toolkit's records hold, never as read).
   assert.ok(!table.some(line => /^\| (Toolkit instruction copies|Parent issue|Required checks) \|/.test(line)), table.join('\n'));
   assert.ok(table.includes('| Cloud workflows | Keep records in step from GitHub | ON - copied by setup; not read just now | A. MANDATORY | - |'), table.join('\n'));
+});
+
+// One auto-merge answer covers Dependabot (INT-TK421-1511). A programme file from before that (the SQAG
+// shape: task auto-merge on, no dependency_updates) shows the gap and gets one update that adds it; an
+// unanswered auto-merge is the owner's question, never derived. Red on the parent branch: the row said ON
+// and nothing was offered, so Dependabot pull requests waited unseen.
+test('a programme file whose auto-merge answer does not reach Dependabot shows it and offers one update that adds it', async t => {
+  const cases = [
+    { name: 'on, no dependency_updates', taskPrs: { auto_merge: 'after-gates' }, deps: null, status: 'ON - Dependabot off', adds: { auto_merge: 'patch-minor', github_actions: 'owner' } },
+    { name: 'on, Dependabot off', taskPrs: { auto_merge: 'after-gates' }, deps: { auto_merge: 'off', github_actions: 'auto-merge' }, status: 'ON - Dependabot off', adds: { auto_merge: 'patch-minor' } },
+    { name: 'off, Dependabot on', taskPrs: { auto_merge: 'off' }, deps: { auto_merge: 'patch-minor', github_actions: 'owner' }, status: 'OFF - Dependabot on', adds: { auto_merge: 'off' } },
+    { name: 'on, in step', taskPrs: { auto_merge: 'after-gates' }, deps: { auto_merge: 'patch-minor', github_actions: 'owner' }, status: 'ON', adds: null },
+    { name: 'unanswered', taskPrs: null, deps: null, status: 'OFF', adds: null },
+    // G2 M1 on PR 1730: a missing key reads as its readers' default (Dependabot off, GitHub Actions for
+    // the owner, merge trains on), so these are in step. Red before: each was offered an update that
+    // changed nothing, and the repository read "not ready".
+    { name: 'off, trains off, no dependency_updates', taskPrs: { auto_merge: 'off', merge_train: 'off' }, deps: null, status: 'OFF', adds: null },
+    { name: 'on, Dependabot on, no github_actions', taskPrs: { auto_merge: 'after-gates' }, deps: { auto_merge: 'patch-minor' }, status: 'ON', adds: null },
+    { name: 'on, no merge_train (this repository)', taskPrs: { auto_merge: 'after-gates' }, deps: { auto_merge: 'patch-minor', github_actions: 'owner' }, status: 'ON', adds: null },
+  ];
+  for (const item of cases) {
+    const ctx = fixture(t, { quiet: true, taskPrs: item.taskPrs, dependencyUpdates: item.deps });
+    const { out } = await run(ctx, ['setup']);
+    assert.ok(tableOf(out).some(line => line.startsWith(`| Auto-merge | PRs, merge trains, dependabot | ${item.status} |`)), `${item.name}: ${tableOf(out).join('\n')}`);
+    const binding = JSON.parse(fs.readFileSync(path.join(ctx.repo, '.github', 'toolkit-programme.json'), 'utf8'));
+    const update = summary.programmeUpdate({ binding, running: RUNNING, holdFrom: RUNNING, branchChecks: ['validate'], ownChecks: [] });
+    assert.deepEqual(update?.dependency_updates || null, item.adds, item.name);
+    if (!item.adds) {
+      assert.doesNotMatch(out, /sets Dependabot auto-merge/, `${item.name}: no Dependabot update is offered`);
+      continue;
+    }
+    assert.match(out, /^- \*\*Programme file:\*\* It is behind this Toolkit: one pull request sets Dependabot auto-merge (on|off), as your auto-merge answer covers Dependabot too\. Answer question 1 below\.$/m, item.name);
+    const text = summary.programmeUpdateText(JSON.stringify(binding, null, 2), binding, update);
+    assert.deepEqual(JSON.parse(text).dependency_updates, { ...(item.deps || {}), ...item.adds }, `${item.name}: only Dependabot's members change`);
+    assert.deepEqual({ ...JSON.parse(text), dependency_updates: null }, { ...binding, dependency_updates: null }, `${item.name}: nothing else changes`);
+  }
 });
 
 // ---- the programme file update ----------------------------------------------------------------
@@ -420,7 +457,7 @@ async function reply(ctx, answer) {
 }
 
 test('a change in words is one pull request; a reply that is not one gets one line and the same summary stays open', async t => {
-  const ctx = fixture(t, { quiet: true });
+  const ctx = fixture(t, { quiet: true, taskPrs: { auto_merge: 'off', merge_train: 'off' }, dependencyUpdates: { auto_merge: 'off', github_actions: 'owner' } });
   const calls = [];
   ctx.cli = { ...QUIET, switchTransport: { publishSwitch: (...args) => { calls.push(args); return { number: 12, url: `https://github.com/${SLUG}/pull/12`, head: 'a'.repeat(40) }; } } };
   await run(ctx, ['setup']);
@@ -431,12 +468,12 @@ test('a change in words is one pull request; a reply that is not one gets one li
   assert.doesNotMatch(unclear.out, /^\| /m, 'the table is not shown again');
   agentsLast(unclear.out);
   const already = await reply(ctx, 'task auto-merge off');
-  assert.match(already.out, /^Task auto-merge is already off\. Nothing changed\.$/m);
+  assert.match(already.out, /^Auto-merge is already off for task pull requests, merge trains and Dependabot\. Nothing changed\.$/m);
   const on = await reply(ctx, 'task auto-merge on');
   assert.equal(on.code, 0, on.err);
   assert.equal(calls.length, 1, 'one switch pull request');
-  assert.deepEqual(calls[0][3], { auto_merge: 'after-gates', merge_train: 'on' }, 'on comes with merge trains, as the guided setup asks it');
-  assert.match(on.out, /^Prepared https:\/\/github\.com\/toolkit-test-fixture\/card\/pull\/12: it sets task auto-merge on with merge trains and changes nothing else\. It applies only after you merge it\.$/m);
+  assert.deepEqual(calls[0][3], { task_prs: { auto_merge: 'after-gates', merge_train: 'on' }, dependency_updates: { auto_merge: 'patch-minor' } }, 'one answer sets all three; the GitHub Actions answer stays');
+  assert.match(on.out, /^Prepared https:\/\/github\.com\/toolkit-test-fixture\/card\/pull\/12: it sets auto-merge on for task pull requests, merge trains and Dependabot patch and minor updates, and changes nothing else\. It applies only after you merge it\.$/m);
   const store = await reply(ctx, 'change store');
   assert.match(store.out, /^A new evidence store is set up with the controller: say change store in your controller chat, and it sets up the new store with you\. Nothing changed here\.$/m);
   // After a used change, a bare ok is told the answer was used.
@@ -1112,9 +1149,9 @@ test('status, check, a --json read and an answer file nothing; only the summary 
   assert.equal((await run(ctx, ['setup'])).code, 0);
   assert.equal(tracker.issues.length, 1, 'the summary shown files it');
   const before = tracker.requests.length;
-  const answer = await reply(ctx, 'task auto-merge off');
+  const answer = await reply(ctx, 'change store');
   assert.equal(answer.code, 0, answer.err);
-  assert.match(answer.out, /^Task auto-merge is already off\. Nothing changed\.$/m);
+  assert.match(answer.out, /Nothing changed here\.$/m);
   assert.equal(tracker.requests.length, before, 'an answer to the summary reads and files nothing more');
   // An answer that finds the summary changed shows it again as it stands: that showing names the task.
   ctx.cli = { ...ctx.cli, permissionsChecker: () => ({ checked: true, host: 'claude', missing: 3, stale: 0, update: 'node fixture-apply.cjs --apply' }) };
@@ -1266,7 +1303,7 @@ test('setup ends with the TOOLKIT_REF line, and the setup pull request shows the
   assert.equal(final.at(-1), 'The cloud workflows run Toolkit main; to hold this repository on one Toolkit commit, set its TOOLKIT_REF repository variable to that commit.');
   assert.doesNotMatch(summary.renderSummary(COMPLETE), /TOOLKIT_REF/, 'said once, at the end of setup');
   // The setup pull request: the rows its programme file sets, rendered by the same table, equal to the summary's rows.
-  const binding = { governance: 'enabled', task_prs: { auto_merge: 'after-gates', merge_train: 'on' }, store: { repository: COMPLETE.store.repository } };
+  const binding = { governance: 'enabled', ...governance.autoMergeChanges(true), store: { repository: COMPLETE.store.repository } };
   const pr = summary.proposalTable(binding);
   assert.deepEqual(pr, [TABLE_HEADER, '|---|---|---|---|---|',
     '| Governance | Turns governance on | ON | A. CURRENT | B. OFF |',
@@ -1277,6 +1314,9 @@ test('setup ends with the TOOLKIT_REF line, and the setup pull request shows the
   assert.deepEqual(summary.proposalTable({ governance: 'enabled', task_prs: { auto_merge: 'off' } }).slice(2), ['| Governance | Turns governance on | ON | A. CURRENT | B. OFF |', '| Auto-merge | PRs, merge trains, dependabot | OFF | A. CURRENT | B. ON |']);
   assert.deepEqual(summary.proposalTable({ governance: 'disabled' }).slice(2), ['| Governance | Turns governance on | OFF | A. CURRENT | B. ON |']);
   assert.equal(tableOf(summary.renderSummary({ ...COMPLETE, task: { auto_merge: 'after-gates', merge_train: 'off' } }))[1], '| Auto-merge | PRs, merge trains, dependabot | ON - merge trains off | A. CURRENT | B. OFF |');
+  // The row never says more than the file: a part the one answer does not reach yet is named.
+  assert.equal(summary.proposalTable({ governance: 'enabled', task_prs: { auto_merge: 'after-gates' } })[3], '| Auto-merge | PRs, merge trains, dependabot | ON - Dependabot off | A. CURRENT | B. OFF |');
+  assert.equal(tableOf(summary.renderSummary({ ...COMPLETE, task: { auto_merge: 'after-gates', merge_train: 'off', dependency: 'off' } }))[1], '| Auto-merge | PRs, merge trains, dependabot | ON - merge trains off, Dependabot off | A. CURRENT | B. OFF |');
 });
 
 // The DONE WHEN backfill under a controller (#1592 DELTA-2 row C6). The failure this prevents: a setup

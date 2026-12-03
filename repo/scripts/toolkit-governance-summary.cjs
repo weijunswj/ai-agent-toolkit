@@ -90,6 +90,7 @@ function mergedOwnChecks(root, commit, { runGit = require('./toolkit-governance-
 // (toolkit-governance-cleanup.cjs): adding it there would stop the programme board, so it waits.
 function programmeUpdate({ binding, running, holdFrom, branchChecks = null, ownChecks = [], keyReadable = true }) {
   if (!binding || binding.governance !== 'enabled') return null;
+  const dependencyUpdates = dependencyBehind(binding);
   const { compareVersions } = require('./toolkit-version.cjs');
   const at = value => /^\d+\.\d+\.\d+$/.test(String(value || ''));
   const current = at(binding.min_toolkit) ? binding.min_toolkit : null;
@@ -99,8 +100,21 @@ function programmeUpdate({ binding, running, holdFrom, branchChecks = null, ownC
   } catch { minToolkit = null; }
   const kept = Array.isArray(binding.required_checks) ? binding.required_checks : [];
   const added = [...new Set([...(branchChecks || []), ...(ownChecks || [])])].filter(check => typeof check === 'string' && check && !kept.includes(check)).sort();
-  if (!minToolkit && !added.length) return null;
-  return { min_toolkit: minToolkit, required_checks: [...kept, ...added], added, branchUnread: branchChecks === null };
+  if (!minToolkit && !added.length && !dependencyUpdates) return null;
+  return { min_toolkit: minToolkit, required_checks: [...kept, ...added], added, branchUnread: branchChecks === null, ...(dependencyUpdates ? { dependency_updates: dependencyUpdates } : {}) };
+}
+
+// The Dependabot members the programme file needs so its auto-merge answer covers Dependabot too
+// (owner decision INT-TK421-1511), or null when it already does or the answer is not given yet (an
+// unanswered auto-merge is the owner's to answer, never derived). A key every version 2 reader knows.
+// The failure this prevents: a repository with task auto-merge on whose Dependabot pull requests
+// waited for ever, because its programme file predates the one answer and never named Dependabot.
+function dependencyBehind(binding) {
+  const task = binding?.task_prs?.auto_merge;
+  if (task !== 'after-gates' && task !== 'off') return null;
+  const governance = require('./toolkit-governance-state.cjs');
+  const { dependency_updates: wanted } = governance.autoMergeChanges(task === 'after-gates', binding);
+  return governance.holdsSwitchChanges(binding, { dependency_updates: wanted }) ? null : wanted;
 }
 
 // What the update changes, in words: the pull request's own wording (the proposal module, which the
@@ -113,8 +127,10 @@ const updateWords = update => require('./toolkit-governance-proposal.cjs').updat
 function programmeUpdateText(mergedText, binding, update) {
   const util = require('node:util');
   const programme = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+  const governance = require('./toolkit-governance-state.cjs');
   const text = programme.withoutRetiredKeysText(String(mergedText));
-  const expected = { ...programme.withoutRetiredKeys(binding), required_checks: update.required_checks, ...(update.min_toolkit ? { min_toolkit: update.min_toolkit.to } : {}) };
+  const changes = update.dependency_updates ? { dependency_updates: update.dependency_updates } : null;
+  const expected = { ...governance.withSwitchChanges(programme.withoutRetiredKeys(binding), changes), required_checks: update.required_checks, ...(update.min_toolkit ? { min_toolkit: update.min_toolkit.to } : {}) };
   const bom = text.startsWith('﻿') ? '﻿' : '';
   let edited = text.slice(bom.length);
   const checks = /("required_checks"\s*:\s*)\[[^[\]]*\]/g;
@@ -130,6 +146,7 @@ function programmeUpdateText(mergedText, binding, update) {
       edited = indent === undefined ? `${head}, "min_toolkit": "${update.min_toolkit.to}"${edited.slice(head.length)}` : `${head},${newline}${indent}"min_toolkit": "${update.min_toolkit.to}"${edited.slice(head.length)}`;
     }
   }
+  if (edited !== null && changes) edited = governance.switchChangesText(edited, binding, changes);
   let same = false;
   try { same = edited !== null && util.isDeepStrictEqual(JSON.parse(edited), expected); } catch { same = false; }
   return same ? `${bom}${edited}` : `${JSON.stringify(expected, null, 2)}\n`;
@@ -431,7 +448,6 @@ function renderFinalTable(facts) {
     CHANGE_LATER, '', TOOLKIT_REF_LINE];
 }
 
-
 const CHANGE_LATER = 'To change something later, say: turn off governance, task auto-merge on or off, or change store.';
 
 // The one line a yes to the GitHub settings shows for its two rows, in place of a second table: the
@@ -517,7 +533,7 @@ function summaryRows(facts) {
     const checks = update.refresh.checks;
     steps.push({ part: 'Programme file', text: `It is behind this Toolkit, and Toolkit's refresh pull request ${update.refresh.url} adds the ${listed(checks)} ${checks.length === 1 ? 'check' : 'checks'}. Once it has merged, say toolkit governance: one pull request then brings the programme file up to date, with ${checks.length === 1 ? 'that check' : 'those checks'} included.` });
   }
-  else if (update?.offer) steps.push({ part: 'Programme file', text: `It is behind this Toolkit: one pull request ${updateWords(update.offer)}${update.offer.branchUnread ? " (the default branch's required checks could not be read, so only Toolkit's own are added)" : ''}. Answer question 1 below.` });
+  else if (update?.offer) steps.push({ part: 'Programme file', text: `It is behind this Toolkit: one pull request ${updateWords(update.offer)}${update.offer.branchUnread && (update.offer.added.length || update.offer.min_toolkit) ? " (the default branch's required checks could not be read, so only Toolkit's own are added)" : ''}. Answer question 1 below.` });
   const finish = facts.settings || finishRows(facts.finish, facts.drift, facts.unread || undefined);
   // A part not read here at all shows what the programme file records: governance on sets it up.
   // A part drawn from a saved record (the turn-on record or the last background check, finish.recordOf)

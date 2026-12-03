@@ -123,6 +123,23 @@ test('the Lows line: a verdict carries its Low count after the route stamp; none
   assert.equal(read(`${base}\nLows: 4`).at, iso(START));
 });
 
+// #1467 S2 (INT-TK421-1525 3A): a verdict may also carry `Mediums: <n>`, the open Mediums a round-cap
+// PASS leaves. Read like the Lows line: the first one after the route stamp, else unknown (null). A
+// reader that does not know the line still reads the verdict and its Lows unchanged.
+test('the Mediums line: read like Lows, and it never changes the verdict or its Lows', () => {
+  const base = `Toolkit-G2: PASS ${HEAD} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus`;
+  const read = body => g2.verdictFor([{ body, author_association: 'OWNER', created_at: iso(START) }], HEAD);
+  assert.equal(read(`${base}\nRows: 10\nLows: 2\nMediums: 1\n---\nReport: x`).mediums, 1);
+  assert.equal(read(`${base}\nLows: 2\nMediums: 1`).lows, 2);
+  assert.equal(read(`${base}\nMediums: 0`).mediums, 0);
+  assert.equal(read(`${base}\nLows: 3`).mediums, null, 'no line: unknown');
+  assert.equal(read(`${base}\nMediums: few`).mediums, null, 'not a count');
+  assert.equal(read(`${base}\nMediums: 2\nMediums: 5`).mediums, 2, 'the first line counts');
+  assert.equal(read(`Mediums: 1\n${base}`), null, 'a verdict still starts on its first line');
+  assert.equal(read(`${base.replace('\nRoute', '\nMediums: 4\nRoute')}`).mediums, null, 'never in place of the route stamp');
+  assert.equal(read(`${base}\nMediums: 1`).verdict, 'PASS');
+});
+
 // FIX_DUE's verdict side: which open pull request heads owe their builder a fix, from what verdict and
 // since when. Where the builder's idleness and messages are read waits for the owner's answer on hosts.
 test('FIX_DUE verdict side: a FAIL, or a PASS that lists Lows, at the PR head owes the newest recorded builder a fix', () => {
@@ -132,11 +149,16 @@ test('FIX_DUE verdict side: a FAIL, or a PASS that lists Lows, at the PR head ow
   };
   const at = iso(START);
   const owed = state.fixDueOf(doc, [{ number: 50, head: HEAD, verdict: 'FAIL', lows: null, at }]);
-  assert.deepEqual(owed, { issue: 5, pr: 50, head: HEAD, verdict: 'FAIL', lows: null, at,
+  assert.deepEqual(owed, { issue: 5, pr: 50, head: HEAD, verdict: 'FAIL', lows: null, mediums: null, at,
     builder: { assignment: 'g1-5', host: 'claude-code', session: 'local_00000000-0000-4000-8000-000000000003' } });
   assert.equal(state.fixDueOf(doc, [{ number: 50, head: HEAD, verdict: 'PASS', lows: 2, at }]).lows, 2);
   assert.equal(state.fixDueOf(doc, [{ number: 50, head: HEAD, verdict: 'PASS', lows: 0, at }]), null, 'a clean PASS owes nothing');
   assert.equal(state.fixDueOf(doc, [{ number: 50, head: HEAD, verdict: 'PASS', lows: null, at }]), null, 'no Lows line: none known');
+  // #1467 S2: open Mediums owe a fix like Lows; zero or no line owes nothing.
+  const medium = state.fixDueOf(doc, [{ number: 50, head: HEAD, verdict: 'PASS', lows: 0, mediums: 1, at }]);
+  assert.deepEqual([medium?.verdict, medium?.lows, medium?.mediums], ['PASS', 0, 1], 'an open Medium owes a fix');
+  assert.equal(state.fixDueOf(doc, [{ number: 50, head: HEAD, verdict: 'PASS', lows: null, mediums: 2, at }])?.mediums, 2);
+  assert.equal(state.fixDueOf(doc, [{ number: 50, head: HEAD, verdict: 'PASS', lows: 0, mediums: 0, at }]), null, 'Mediums: 0 owes nothing');
   assert.equal(state.fixDueOf(doc, [{ number: 50, head: sha('6'), verdict: 'FAIL', lows: null, at }]), null, 'a verdict for an older head');
   assert.equal(state.fixDueOf({ ...doc, review: { state: 'FAILED', verdicts: [{ reviewer: 'g2-5', head: HEAD, verdict: 'FAILED' }] } }).verdict, 'FAIL', 'a FAIL recorded in state');
   assert.equal(state.fixDueOf({ ...doc, pr: { ...doc.pr, state: 'MERGED' } }, [{ number: 50, head: HEAD, verdict: 'FAIL', lows: null, at }]), null, 'a merged PR owes nothing');

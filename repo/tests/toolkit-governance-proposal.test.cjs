@@ -370,9 +370,11 @@ test('first yes opens the guided setup, a hand-built yes is refused, and the set
   assert.equal(published.files['.github/plain-text.json'], `${JSON.stringify(installer.STARTING_CONFIG, null, 2)}\n`);
   assert.equal(published.files['.github/workflows/plain-text.yml'], fs.readFileSync(path.join(__dirname, '..', '..', 'skills', 'secure-ci-cd', 'templates', 'github-actions', 'plain-text.yml'), 'utf8').replace(/\r\n/g, '\n'));
   for (const name of [...REQUIRED_FILES.filter(entry => entry !== governance.BINDING_FILE), '.github/plain-text-baseline.json', '.github/dependabot.yml']) assert.equal(fs.existsSync(path.join(f.cwd, name)), false, `not in the checkout: ${name}`);
-  // Task auto-merge yes (3A) writes task auto-merge with merge train on with the turn-on, and requires the
-  // plain-text check its own workflow adds next to the check the prepared binding names.
-  assert.deepEqual(JSON.parse(published.files[governance.BINDING_FILE]), { ...binding, required_checks: ['plain-text', 'validate'], task_prs: { auto_merge: 'after-gates', merge_train: 'on' } });
+  // Auto-merge yes (3A) writes task auto-merge, merge trains and Dependabot patch and minor updates on
+  // with the turn-on, and requires the plain-text check its own workflow adds next to the check the
+  // prepared binding names.
+  assert.deepEqual(JSON.parse(published.files[governance.BINDING_FILE]), { ...binding, required_checks: ['plain-text', 'validate'], task_prs: { auto_merge: 'after-gates', merge_train: 'on' },
+    dependency_updates: { auto_merge: 'patch-minor', github_actions: 'owner' } });
   // The fixed summary: what merging does, what the pull request holds and what finishes after the merge,
   // then one closing line after the owner's commands.
   const said = stdout.join('');

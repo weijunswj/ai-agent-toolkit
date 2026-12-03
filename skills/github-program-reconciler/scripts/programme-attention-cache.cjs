@@ -14,7 +14,8 @@
 //   agentUatUnstarted decides), written like the owner steps, so a landing whose agent UAT is not recorded
 //   STARTED stops the controller's turn at once. The key is optional like `owner_steps`.
 // - its open pull requests' builders (`builders`: issue, pull request and the builder's host session as a
-//   hash only), so the turn-end check can tell a FAIL or a PASS with Lows whose builder sits idle (FIX_DUE).
+//   hash only), so the turn-end check can tell a FAIL or a PASS with Lows or open Mediums whose builder
+//   sits idle (FIX_DUE).
 //   Written and read like `agent_uats`.
 // - who holds the parent document as that read found it (`parent_holder`): 'setup' (setup's reserved
 //   holder, so no controller has taken over yet), 'controller' or 'unheld', never a session name. The
