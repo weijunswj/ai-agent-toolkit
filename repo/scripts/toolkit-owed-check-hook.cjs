@@ -18,8 +18,8 @@
 //   acknowledged past their due time, from this computer's attention cache;
 // - gate sessions due: open CLOSE_DUE findings (a finished gate whose session close is not recorded).
 //   Before a stop that would show either from the cache, the parent document is read once live
-//   (parentRecheck, within 8 seconds) and its open findings replace the cached ones, so an entry answered
-//   since the cache was written does not stop the turn; a failed read keeps the cached ones, with a note;
+//   (parentRecheck, within 8 seconds): an entry the parent shows answered since the cache was written
+//   drops, and one the parent does not hold at all stays; a failed read keeps the cached ones, with a note;
 // - finished side sessions: sessions this one started in the Claude desktop app that are not archived,
 //   not running, have every pull request merged or closed and no step waiting on the owner;
 // - archives the app refused: a finished side session whose archive_session call this chat's own rows
@@ -540,7 +540,7 @@ function readyWork({ repository, transcript, side, cache, cacheModule, landing, 
       // tell a programme task's PR with none recorded from a PR no task owns (another lane's or a bot's).
       if (!found && !cache?.builders) { uncached += 1; continue; }
       if (!found) {
-        notes.push(`PR #${verdict.number} has ${what} at ${verdict.head.slice(0, 7)}, but no builder session is recorded for it (no programme task owns it, or its task recorded none) and no session this chat started shows it, so whether a builder sits idle was not checked; if a task owns it, record its builder with gate-session --issue <n> --assignment <id> --host claude-code --host-session <session_id>`);
+        notes.push(`PR #${verdict.number} has ${what} at ${verdict.head.slice(0, 7)}, but no builder session is recorded for it (no programme task owns it, or its task recorded none) and no session this chat started shows it as its own, so whether a builder sits idle was not checked; if a task owns it, record its builder with gate-session --issue <n> --assignment <id> --host claude-code --host-session <session_id>`);
         continue;
       }
       builder = { session: found.session, title: found.title || found.session, names: found.names, archived: false, idle: !found.running };
@@ -552,7 +552,7 @@ function readyWork({ repository, transcript, side, cache, cacheModule, landing, 
     items.push({ key: `fixdue:${verdict.number}:${verdict.head}:${verdict.at}`, section: 'fixdue',
       text: `PR #${verdict.number} at ${verdict.head.slice(0, 7)}: ${what}, and its builder ${builder.title} (session_id ${builder.session}) is idle with no message from here since the verdict` });
   }
-  if (uncached) notes.push(`the attention cache does not hold the open pull requests' builders (${cache?.builders_unknown || 'NOT_RECORDED'}) and no session this chat started shows ${uncached === 1 ? 'one pull request' : `${uncached} pull requests`} owing a fix, so whether ${uncached === 1 ? 'its builder sits' : 'their builders sit'} idle after a FAIL, Lows or open Mediums was not checked`);
+  if (uncached) notes.push(`the attention cache does not hold the open pull requests' builders (${cache?.builders_unknown || 'NOT_RECORDED'}) and no session this chat started shows ${uncached === 1 ? 'one pull request' : `${uncached} pull requests`} owing a fix as its own, so whether ${uncached === 1 ? 'its builder sits' : 'their builders sit'} idle after a FAIL, Lows or open Mediums was not checked`);
   // RESULT_UNREAD: a session this chat started ended a turn that did work, and nothing here since names
   // it. Its turns since this chat last acted on it are read from its own transcript, so a quiet turn (a
   // read-only task wake, a "Linked sessions now" wake) never hides an earlier working one; a transcript
@@ -627,8 +627,8 @@ function netItems(net, { cache, cacheModule, live, nowMs }) {
 // The one live re-check before a stop (#1467 S5): the attention cache can hold a finding or close already
 // answered since it was written (1-2 stops on 2-3 Dec 2026 re-raised one). Before a stop that shows
 // cached findings or closes, the parent document is read once from the state store with the same gh
-// deadline as the landing read, and its open net findings, in the cache's shape, replace the cached ones.
-// Returns { net } or { note }; where governance reads are off (a test run) it reads nothing unless a
+// deadline as the landing read: a cached entry the parent shows answered drops, and one the parent does
+// not hold at all (a read behind the cache) stays. Returns { net, held } or { note }; where governance reads are off (a test run) it reads nothing unless a
 // transport is given, and returns null.
 const PARENT_DEADLINE_MS = 8000;
 function parentRecheck({ root, env, deps }) {
