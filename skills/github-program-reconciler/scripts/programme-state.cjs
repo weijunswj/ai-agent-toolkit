@@ -7033,15 +7033,18 @@ function reviewDueOf(doc, now = new Date().toISOString(), { openHeads = null } =
   return { head: ret.at_head, assignment: ret.assignment, unbound: { assignment: live.assignment, at: live.at } };
 }
 
-// The builder of each task's open pull request (its newest G1 assignment with a recorded session), from
-// the documents given: [{ issue, pr, session }], for this computer's attention cache (FIX_DUE).
+// The builder of every open pull request a task knows (its tracked `pr` and its PR history `prs`, so
+// stacked PRs count while the tracked one is merged): the task's newest G1 assignment with a recorded
+// session. From the documents given: [{ issue, pr, session }], lowest PR first per task, for this
+// computer's attention cache (FIX_DUE).
 function prBuilders(parent, docs) {
   return (parent?.outcomes || []).flatMap(outcome => {
     const doc = docs.get(outcome.issue);
-    if (!doc || !isInt(doc.pr?.number, 1) || doc.pr.state !== 'OPEN') return [];
+    if (!doc) return [];
+    const open = [...new Set([doc.pr, ...(Array.isArray(doc.prs) ? doc.prs : [])].filter(pr => isInt(pr?.number, 1) && pr.state === 'OPEN').map(pr => pr.number))].sort((x, y) => x - y);
     const sessions = Array.isArray(doc.private?.gate_sessions) ? doc.private.gate_sessions : [];
     const builder = [...sessions].reverse().find(entry => entry.role === 'G1' && entry.session);
-    return builder ? [{ issue: outcome.issue, pr: doc.pr.number, session: builder.session }] : [];
+    return builder ? open.map(pr => ({ issue: outcome.issue, pr, session: builder.session })) : [];
   });
 }
 
