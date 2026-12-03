@@ -101,7 +101,7 @@ function programmeUpdate({ binding, running, holdFrom, branchChecks = null, ownC
   const kept = Array.isArray(binding.required_checks) ? binding.required_checks : [];
   const added = [...new Set([...(branchChecks || []), ...(ownChecks || [])])].filter(check => typeof check === 'string' && check && !kept.includes(check)).sort();
   if (!minToolkit && !added.length && !dependencyUpdates) return null;
-  return { min_toolkit: minToolkit, required_checks: [...kept, ...added], added, branchUnread: branchChecks === null, dependency_updates: dependencyUpdates };
+  return { min_toolkit: minToolkit, required_checks: [...kept, ...added], added, branchUnread: branchChecks === null, ...(dependencyUpdates ? { dependency_updates: dependencyUpdates } : {}) };
 }
 
 // The Dependabot members the programme file needs so its auto-merge answer covers Dependabot too
@@ -503,7 +503,7 @@ function summaryRows(facts) {
     const checks = update.refresh.checks;
     steps.push({ part: 'Programme file', text: `It is behind this Toolkit, and Toolkit's refresh pull request ${update.refresh.url} adds the ${listed(checks)} ${checks.length === 1 ? 'check' : 'checks'}. Once it has merged, say toolkit governance: one pull request then brings the programme file up to date, with ${checks.length === 1 ? 'that check' : 'those checks'} included.` });
   }
-  else if (update?.offer) steps.push({ part: 'Programme file', text: `It is behind this Toolkit: one pull request ${updateWords(update.offer)}${update.offer.branchUnread ? " (the default branch's required checks could not be read, so only Toolkit's own are added)" : ''}. Answer question 1 below.` });
+  else if (update?.offer) steps.push({ part: 'Programme file', text: `It is behind this Toolkit: one pull request ${updateWords(update.offer)}${update.offer.branchUnread && (update.offer.added.length || update.offer.min_toolkit) ? " (the default branch's required checks could not be read, so only Toolkit's own are added)" : ''}. Answer question 1 below.` });
   const finish = facts.settings || finishRows(facts.finish, facts.drift, facts.unread || undefined);
   if (finish.protection !== 'Nothing to check') rows.push(mandatoryRow('protection', protectionCell(finish)));
   if (finish.security !== 'Nothing to check') rows.push(mandatoryRow('security', isAllOn(finish.security) ? 'ON' : settingsWord(finish.security)));

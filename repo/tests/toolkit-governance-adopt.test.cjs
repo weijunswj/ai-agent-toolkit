@@ -39,7 +39,7 @@ test('a fresh repository asks one step at a time: the store is named at step 2, 
 
   const before = fs.readFileSync(path.join(ctx.repo, 'AGENTS.md'), 'utf8');
   const result = await run(ctx, ['setup'], github, { interactive: true, answers: ['1A', '2A', '3A'] });
-  assert.match(result.out, /^\*\*Step 3 of 7: Task auto-merge with merge train\*\*$/m, 'each step is shown in turn, task auto-merge last');
+  assert.match(result.out, /^\*\*Step 3 of 7: Auto-merge\*\*$/m, 'each step is shown in turn, task auto-merge last');
   assert.equal(result.code, 0, result.err + result.out);
   assert.deepEqual(github.calls, [['create', STORE], ['put', STORE, 'archives/README.md'], ['issue', SLUG, 'Programme: fresh']]);
   // The store is made at step 2 and said there; step 4 makes the parent issue.
@@ -51,6 +51,7 @@ test('a fresh repository asks one step at a time: the store is named at step 2, 
   assert.deepEqual(binding.parents, [{ issue: 7, record_prefix: 'INT-FRE7-' }]);
   assert.deepEqual(binding.store, { kind: 'github', repository: STORE, branch: 'main', path: `state/${SLUG}/` });
   assert.deepEqual(binding.task_prs, { auto_merge: 'after-gates', merge_train: 'on' }, 'task auto-merge with merge train is recommended');
+  assert.deepEqual(binding.dependency_updates, { auto_merge: 'patch-minor', github_actions: 'owner' }, 'the same answer covers Dependabot');
   assert.equal(binding.min_toolkit, require(path.join(scripts, 'toolkit-version.cjs')).readToolkitVersion());
   assert.deepEqual(JSON.parse(files['.github/toolkit-programme.json']), binding);
   // The installed Toolkit delivers the governed rules, so the pull request carries the programme file
@@ -68,6 +69,7 @@ test('a fresh repository asks one step at a time: the store is named at step 2, 
   const auto = await run(fixture(t), ['setup'], fakeGitHub(), { interactive: true, answers: ['1A', '2A', '3B'] });
   assert.equal(auto.code, 0, auto.err + auto.out);
   assert.deepEqual(auto.published[0].binding.task_prs, { auto_merge: 'off', merge_train: 'off' });
+  assert.deepEqual(auto.published[0].binding.dependency_updates, { auto_merge: 'off', github_actions: 'owner' });
 });
 
 // Red on the parent: the pull request carried no guard, and nothing said a sweep follows.
