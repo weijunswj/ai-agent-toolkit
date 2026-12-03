@@ -37,7 +37,8 @@ function without(text, name) {
 test('only writeParentAttention (and the retired-code migration) sets a parent\'s attention list', () => {
   const offenders = [];
   for (const name of fs.readdirSync(DIR).filter(file => file.endsWith('.cjs'))) {
-    let text = fs.readFileSync(path.join(DIR, name), 'utf8');
+    // A Windows checkout reads CRLF; the cut finds a function's end by its line breaks.
+    let text = fs.readFileSync(path.join(DIR, name), 'utf8').replace(/\r\n/g, '\n');
     if (name === 'programme-state.cjs') for (const allowed of ALLOWED_FUNCTIONS) text = without(text, allowed);
     offenders.push(...writesIn(text).map(write => `${name}:${write.line}: ${write.text}`));
   }
