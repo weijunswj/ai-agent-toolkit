@@ -254,10 +254,7 @@ function validateInstalledEnforcement(installed, repoRoot, expectedVersion) {
     ['repo/scripts/claude-process-launch.cjs', false],
     ['repo/scripts/toolkit-claude-agent-hook.cjs', false],
     ['repo/scripts/toolkit-claude-task-session.cjs', false],
-    ['repo/scripts/toolkit-v3-native-helper-adapter.cjs', false],
-    ['repo/scripts/toolkit-v3-native-helper-adapter-claude.cjs', false],
     ['repo/scripts/toolkit-v3-native-helper-adapter-codex.cjs', false],
-    ['repo/scripts/toolkit-v3-helper-guard.cjs', false],
     ['repo/scripts/toolkit-gate-contract-compiler.cjs', false],
     ['repo/contracts/controller-kernel/stack-registry-v3.json', true],
     ['repo/contracts/controller-kernel/stack-registry-v3.schema.json', true],
@@ -453,10 +450,13 @@ function agentHookSelfTest(runFolder, { env = process.env } = {}) {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-hook-check-'));
   try {
     const childEnv = { ...env, AI_AGENT_TOOLKIT_CONTROL_ROOT: path.join(scratch, 'control') };
-    // Launcher markers would select a launch-bound path instead of the default one.
+    // No inherited launcher marker or task profile picks another path; the one gate marker below is set on purpose.
     for (const name of Object.keys(childEnv)) if (/^TOOLKIT_(GATE|NATIVE|CLAUDE|HOOK)_/.test(name)) delete childEnv[name];
-    const input = { hook_event_name: 'PreToolUse', tool_name: 'Agent', agent_id: 'toolkit-activation-check', cwd: scratch,
-      tool_input: { subagent_type: 'general-purpose', description: 'activation check', prompt: 'activation check' } };
+    // A Toolkit gate run (the marker) sending a launch the hook cannot read: a working hook refuses it in any
+    // folder, governed or not. (Toolkit no longer refuses a subagent's own launch outside gate runs, so that
+    // is no longer a probe that must be refused.)
+    childEnv.TOOLKIT_GATE_ROLE = 'G1';
+    const input = { hook_event_name: 'PreToolUse', cwd: scratch, tool_input: { description: 'activation check', prompt: 'activation check' } };
     const result = spawnSync(process.execPath, [hook], { cwd: scratch, input: JSON.stringify(input), encoding: 'utf8',
       env: childEnv, timeout: probeTimeoutMs(), windowsHide: true });
     let decision = '';

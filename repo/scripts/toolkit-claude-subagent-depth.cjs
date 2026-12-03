@@ -1,11 +1,11 @@
 'use strict';
 
-// Owns the one Claude Code user setting Toolkit may write for subagent nesting:
-// `env.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH = "1"` in the Claude Code user settings file.
-// At 1 the main session may start subagents and a subagent may not start another.
-// Toolkit records, per Claude Code user settings file, that it wrote the value. Turning the choice off removes
-// the key only while it still holds the value Toolkit recorded for that same settings file; a value the owner
-// set by hand is never changed or removed.
+// Owns the retirement of the one Claude Code user setting Toolkit used to write for subagent nesting:
+// `env.CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH = "1"` in the Claude Code user settings file. Toolkit no longer
+// sets it (owner decision on #1466): subagents nest within Claude Code's own limit, and the agent hook holds
+// each launch to the cost rule. Toolkit recorded, per settings file, that it wrote the value; turning it off
+// removes the key only while it still holds that recorded value for that same settings file. A value the
+// owner set by hand is never changed or removed, and unreadable settings are held.
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -117,11 +117,11 @@ class ClaudeSubagentDepthSetting {
     return this.#stateOf(this.#readSettings(), entryOf(this.#readRecord().entries, canonicalPath(this.#settingsPath)));
   }
 
-  // choice: enable | disable | keep. Returns { status, changed, state, value?, detail? }.
+  // choice: disable | keep. Returns { status, changed, state, value?, detail? }.
   // Every choice settles this settings file's entry: it is dropped when the key is absent or the owner changed
   // it, and kept while Toolkit still owns the value.
   apply(choice) {
-    if (!['enable', 'disable', 'keep'].includes(choice)) throw new Error(`Unsupported Claude subagent depth choice: ${choice}`);
+    if (!['disable', 'keep'].includes(choice)) throw new Error(`Unsupported Claude subagent depth choice: ${choice}`);
     return this.#withRecordLock(() => this.#applyLocked(choice));
   }
 
@@ -161,11 +161,6 @@ class ClaudeSubagentDepthSetting {
       this.#forgetEntry(key, record);
       return { status: 'owner-value-kept', changed: false, ...before };
     }
-    if (choice === 'enable') {
-      if (before.state === STATES.TOOLKIT) return { status: 'one-layer', changed: false, ...before };
-      this.#turnOn(read, key, record);
-      return { status: 'one-layer', changed: true, state: STATES.TOOLKIT, value: ONE_LAYER };
-    }
     if (before.state === STATES.DEFAULT) {
       this.#forgetEntry(key, record);
       return { status: 'claude-default', changed: false, ...before };
@@ -178,20 +173,6 @@ class ClaudeSubagentDepthSetting {
   // key cannot be judged.
   #settleKeep(key, record, state) {
     if (state !== STATES.TOOLKIT && state !== STATES.UNREADABLE) this.#forgetEntry(key, record);
-  }
-
-  // Intent first: the entry is recorded before the setting is written, so a failed record write leaves the
-  // settings untouched, and a failed settings write takes the entry back out before the error is rethrown.
-  #turnOn(read, key, record) {
-    const entry = { settings_path: this.#settingsPath, value: ONE_LAYER, created_env: read.settings.env === undefined, created_file: read.text === null };
-    const settings = { ...read.settings, env: { ...(read.settings.env || {}), [SETTING]: ONE_LAYER } };
-    this.#saveRecord({ ...record.entries, [key]: entry });
-    try { this.#writeSettings(read, settings); }
-    catch (error) {
-      // The settings error is what the caller needs; if this clean-up also fails, the next apply drops the entry.
-      try { this.#saveRecord(withoutEntry(record.entries, key)); } catch { /* reported through the settings error */ }
-      throw error;
-    }
   }
 
   // Toolkit-owned: remove exactly the key, plus the env object and file only if Toolkit created them, then the entry.

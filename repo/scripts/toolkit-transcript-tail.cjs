@@ -30,10 +30,11 @@ function readTail(file, maxBytes) {
 }
 
 // { model, effort } the CLI wrote on the newest main-thread assistant entry; missing parts are null.
-function servedRoute(entries) {
+// `sidechain` reads a subagent's own transcript, whose entries are all sidechain entries.
+function servedRoute(entries, { sidechain = false } = {}) {
   for (let index = (entries || []).length - 1; index >= 0; index -= 1) {
     const entry = entries[index];
-    if (entry.type !== 'assistant' || entry.isSidechain) continue;
+    if (entry.type !== 'assistant' || (entry.isSidechain && !sidechain)) continue;
     const model = entry.message && entry.message.model;
     if (typeof model !== 'string' || !model || model.startsWith('<')) continue;
     return { model, effort: EFFORTS.includes(entry.effort) ? entry.effort : null };

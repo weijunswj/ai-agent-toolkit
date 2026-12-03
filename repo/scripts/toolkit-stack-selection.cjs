@@ -1,7 +1,8 @@
 'use strict';
 
 const crypto = require('node:crypto');
-const roles = Object.freeze(['DISCOVERY', 'DISCOVERY_HELPER', 'BUILDER', 'BUILDER_HELPER', 'DESIGN_CHALLENGE']);
+// Gate lead routes only: helpers are not bound to the stack; they run under the cost rule (owner decision on #1466).
+const roles = Object.freeze(['DISCOVERY', 'BUILDER', 'DESIGN_CHALLENGE']);
 function reject(code) { throw Object.assign(new Error(code), { code }); }
 function compiler() { return require('./toolkit-gate-contract-compiler.cjs'); }
 function digest(bytes) { return crypto.createHash('sha256').update(bytes).digest('hex'); }

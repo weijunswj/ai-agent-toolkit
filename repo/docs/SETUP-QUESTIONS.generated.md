@@ -256,11 +256,11 @@ Anything you do not list takes its recommendation.
 
 Setup run with `--host claude-code` asks one question instead, for the same representative state with a supported root-only Claude profile, no subagent depth setting and no Claude Code settings yet. Every row below is a strong default: a yes applies the Toolkit default to each row not set yet and keeps every other row as it is; no changes nothing; a change such as `3.5=off` sets one row, and a row you do not list keeps its current value unless you also say yes. An off you chose is remembered, so setup never turns it back on by default. `refresh toolkit` asks only when a row has no value yet.
 
-## Toolkit setup - 1 question: Apply Toolkit's defaults to the 6 Claude Code settings that have no value yet? Your own values and offs stay.
+## Toolkit setup - 1 question: Apply Toolkit's defaults to the 5 Claude Code settings that have no value yet? Your own values and offs stay.
 
-Bank reference: 0X0G-58B0-9AER-BEM6
+Bank reference: M9S8-QSDA-HEBP-EGMM
 
-Setup applies the Toolkit default to 6 settings not set yet and keeps every other setting as it is.
+Setup applies the Toolkit default to 5 settings not set yet and keeps every other setting as it is.
 
 ### 1. Updates and reports
 
@@ -274,7 +274,7 @@ Setup applies the Toolkit default to 6 settings not set yet and keeps every othe
 
 | # | Setting | Current | Setup applies | Other choices |
 |---|---|---|---|---|
-| 2.1 | How should Claude Code use agents? | Gates: cheaper helpers only; elsewhere one subagent layer (Claude Code limit not set yet) | B. One layer of subagents; gate runs start only helpers cheaper than the lead. (Toolkit default) | A. Keep current<br>C. Broader native behaviour |
+| 2.1 | How should Claude Code use agents? | Gates: cheaper helpers only; elsewhere every launch cost-checked | A. Keep current | B. Broader native behaviour |
 
 ### 3. Toolkit in your coding apps
 
@@ -287,7 +287,7 @@ Setup applies the Toolkit default to 6 settings not set yet and keeps every othe
 | 3.5 | Claude Code setting: Read AGENTS.md (in all local repos) too? | Off (Claude Code default) | B. Turn on: Sets "instructionFiles": "claude-md-and-agents-md" in settings.json. (Toolkit default) | A. Keep current<br>C. Turn off |
 | 3.6 | Copy Toolkit's skills into Antigravity? | Not copied | B. Copy and keep updated: Copy Toolkit's skills into Antigravity and keep them current. (Toolkit default) | A. Keep current<br>C. Do not copy |
 
-1. **Question: Apply Toolkit's defaults to the 6 Claude Code settings that have no value yet?**
+1. **Question: Apply Toolkit's defaults to the 5 Claude Code settings that have no value yet?**
    - **A. Yes (recommended):** setup applies the Setup applies column; your own values and offs stay.
    - **B. No:** nothing is written.
 
@@ -377,27 +377,26 @@ To change a setting, add its number and choice to your reply, for example yes 3.
 
 ### 2.1 How should Claude Code use agents?
 
-**What this controls:** How Claude Code may use agents. In Toolkit-governed repositories the installed Toolkit hook allows one layer: the main session may start subagents, and in a gate run only ones cheaper than it. Elsewhere the limit is one layer: the main session may start subagents; subagents never start another. For this Toolkit sets `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` in your Claude Code user settings (read by Claude Code 2.1.217 or later; project, local or managed settings can override it in a folder) and records that it owns that value. Broader native behaviour permits native agent behavior outside Toolkit control. Governed workers use only the Toolkit worker launcher pinned in the stack registry.
+**What this controls:** How Claude Code may use agents. The installed Toolkit hook checks every subagent launch against the agent starting it: a strictly cheaper launch runs with no prompt, anything else gets Claude Code's permission prompt, and in a Toolkit gate run it is refused; a helper in a gate run never starts another. Subagents nest within Claude Code's own limit: Toolkit no longer sets `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH`, and setup removes the value it set before (a value you set yourself is kept). Broader native behaviour leaves a subagent's own launches outside Toolkit repos to Claude Code. Governed workers use only the Toolkit worker launcher pinned in the stack registry.
 
-**Current:** Current topology: root-only. CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH is not set in your Claude Code user settings, so Claude Code's own default applies. The Toolkit hook refuses nested launches in normal folders once this Toolkit version's plugin is installed and active.
+**Current:** Current topology: root-only. CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH is not set in your Claude Code user settings, so Claude Code's own subagent limit applies. The Toolkit hook checks every launch, a subagent's included, against the agent starting it once this Toolkit version's plugin is installed and active: a cheaper launch runs, anything else asks.
 
 **Verification:** state-derived
 
-**Recommended:** B - One layer of subagents; gate runs start only helpers cheaper than the lead.
+**Recommended:** A - Keep current
 
-**Recommended outcome:** One layer of subagents; gate runs start only helpers cheaper than the lead.
+**Recommended outcome:** Keep root-only: every launch passes the cost check; gate runs start only helpers cheaper than the lead. It is already in place, so nothing changes.
 
-**Why:** Root-only is the verified default: outside Toolkit repos the Claude Code user setting CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1 holds Claude Code 2.1.217 or later to one layer, the Toolkit hook refuses the same nested launches as a backstop, and governed workers use the Toolkit worker launcher pinned in the stack registry.
+**Why:** The Toolkit default is already in place.
 
 **Choices:**
 
-- **A. Keep current** - Preserve this effective behavior: Current topology: root-only. CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH is not set in your Claude Code user settings, so Claude Code's own default applies. The Toolkit hook refuses nested launches in normal folders once this Toolkit version's plugin is installed and active. Stale, unverifiable or retired topology state falls back safely to root-only, and the subagent depth setting is left as it is.
-- **B. One layer of subagents; gate runs start only helpers cheaper than the lead.** - In Toolkit-governed repositories a subagent never starts another, and a gate run starts only helpers cheaper than its lead. Also set the Toolkit-owned `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` in the Claude Code user settings, which holds Claude Code 2.1.217 or later to one layer of subagents unless project, local or managed Claude settings override it in a folder; a value you set yourself is kept as it is.
-- **C. Broader native behaviour** - Permit native Claude agent behavior outside Toolkit control and its resource guarantees. Outside Toolkit repos Claude Code's own defaults apply: a Toolkit-set `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` is removed (a value you set yourself is kept), and the Toolkit hook no longer refuses a subagent that starts another.
+- **A. Keep current** - Keep root-only: every launch passes the cost check; gate runs start only helpers cheaper than the lead. It is already in place, so nothing changes.
+- **B. Broader native behaviour** - Outside Toolkit repos a subagent's own launches are left to Claude Code; every main-session launch, and every launch in a Toolkit repo, still passes the cost check.
 
-**After applying:** A changed choice updates the Claude Toolkit profile and the one Toolkit-owned `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` key in the Claude Code user settings (`settings.json` in your Claude Code config folder). Start a new Claude Code session before relying on it. Claude Code 2.1.217 or later reads the depth setting; earlier versions ignore it.
+**After applying:** A changed choice updates the Claude Toolkit profile. Every run also removes Toolkit's old `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` from the Claude Code user settings (`settings.json` in your Claude Code config folder) where Toolkit set it. Start a new Claude Code session before relying on it.
 
-**Selected:** B - One layer of subagents; gate runs start only helpers cheaper than the lead.
+**Selected:** A - Keep current
 
 ---
 

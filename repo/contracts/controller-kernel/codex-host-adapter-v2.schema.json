@@ -138,8 +138,6 @@
       "enum": [
         "DISCOVERY",
         "BUILDER",
-        "DISCOVERY_HELPER",
-        "BUILDER_HELPER",
         "REVIEW",
         "DESIGN_CHALLENGE"
       ]

@@ -106,13 +106,13 @@ Claude Code (rows refer to the launch matrix in `repo/tests/support/claude-helpe
 | Failure and timeout | The hook has `onFailure: "block"`; a decision module that fails becomes a deny in a Toolkit gate run and a permission prompt for a main-session launch outside one (matrix and pack rows) |
 | Trust step | None: Claude Code has no separate trust step for plugin hooks. Setup checks that no setting turns hooks off and that the agent hook in the folder Claude Code runs refuses a test launch |
 | Helper definitions | None from Toolkit. The cost check reads the definition Claude Code would load for a launch (managed folder, project folders up to the repository root, then the user folder; a matrix row covers the order). Setup and the session-start check remove the retired `toolkit-g0-helper.md` and `toolkit-g1-helper.md` copies that carry Toolkit's marker, after a backup, and leave any other file |
-| Depth | Claude Code's own `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` plus the hook's refusal of any launch from a helper (a matrix row) |
+| Depth | Claude Code's own nesting limit; Toolkit no longer sets `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH` and setup removes the value it set. Outside gate runs a subagent's launch passes the cost check against the subagent's own route, read from its transcript (`<session>/subagents/agent-<agent_id>.jsonl`), and asks when that route cannot be read; in a gate run the hook refuses any launch from a helper (matrix rows) |
 | Cost outside gate runs | A main-session launch is refused until the agent read `agent-cost-control`, runs with no prompt only when strictly cheaper than the agent, and asks otherwise (`toolkit-claude-agent-route.cjs`; the outside-gate-run rows of the launch matrix) |
 | Gate-run cost | A gate lead may start any agent strictly cheaper than itself; anything else is refused with one line, never asked (the gate-run rows of the launch matrix). A gate run is a session a launcher marked or, in a governed repository, on Claude Code only, one whose first prompt declares a gate as the gate route check reads it (a `Gate:` line naming a gate plus any `Route:` line, or inside a Projects spawn relay the Gate line alone); a declared G2 or design challenge starts no helpers |
 | Route proof | Served model and effort from Claude Code's run records (subagent transcript and `.meta.json`), never the helper's report |
 | Known limit | A session `--agents` definition is not on disk, so the cost check cannot read its route and treats it as unknown: asked outside a gate run, refused in one |
 
-Codex (hook-process cases in `repo/tests/qualification/codex-native-helper.live.cjs`; the [Bridge's hook policy](TOOLKIT-LOCAL-BRIDGE.md#hook-policy) has the detail):
+Codex (hook-process cases in `repo/tests/toolkit-codex-helper-hook.test.cjs`; the [Bridge's hook policy](TOOLKIT-LOCAL-BRIDGE.md#hook-policy) has the detail):
 
 | Need | How Codex meets it |
 |---|---|
@@ -225,7 +225,7 @@ The controller core (`repo/CONTROLLER.md`) and its pages (`repo/controller/`) bi
 - **Controller check (core, Findings):** a Projects controller also passes `toolkit-controller-check.cjs` the Projects inputs it names.
 - **Gate launch (roles page):** the controller's harness means a Projects thread or Remote Control session, or a same-tool Claude Code or Codex session. Before every Codex gate launch the Codex hold (section 4) runs.
 - **Parked reviewer (roles page):** in the Claude desktop app a session starts at no more than its starter's effort, so a builder's reviewer starts at the controller's effort with its first turn held to `READY` (a `First turn:` line); right after that first reply the controller raises it to its pinned effort (`set_session_effort`, read back with `get_session`), and sends the go-ahead only once the builder's READY is recorded and the review assigned. The controller follows these steps itself.
-- **Spawn depth (roles page):** Claude Code sets `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1`; Codex sets `agents.max_depth = 1`, accepted by Codex 0.164. Codex `multi_agent_v2` has no depth setting, so policy plus the hook hold it (section 6).
+- **Spawn depth (roles page):** Claude Code keeps its own nesting limit (Toolkit no longer sets `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH`) and gate helpers never launch; Codex sets `agents.max_depth = 1`, accepted by Codex 0.164. Codex `multi_agent_v2` has no depth setting, so policy plus the hook hold it (section 6).
 - **Merge-train ask (roles page):** in Claude Projects the train's merge ask goes up in the train thread (the Projects skill's `reference/cloud-hook-parity.md`).
 - **Promises (evidence page):** a Projects controller keeps its promises as a plain list in project memory instead (Projects skill), read by its hourly nudge.
 - **Native coverage (evidence page):** Codex and Claude Code on real selected paths; Antigravity gets portable skills only.

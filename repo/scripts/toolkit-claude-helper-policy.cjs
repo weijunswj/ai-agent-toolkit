@@ -20,6 +20,15 @@ function deny(reason) {
   return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: `Toolkit: ${reason}` } };
 }
 
+// A resumed or forked agent keeps the route it already has, so a gate helper launch is always a fresh
+// session: any transition field is refused before the cost check, whatever model the launch names.
+// The qualification task session's precheck uses the same check.
+function transitionDenial(input) {
+  const args = input && input.tool_input && typeof input.tool_input === 'object' && !Array.isArray(input.tool_input) ? input.tool_input : {};
+  const transition = TRANSITION_FIELDS.filter(field => Object.hasOwn(args, field));
+  return transition.length ? deny(`helper launches cannot resume or fork a session (${transition.join(', ')}); launch a fresh helper.`) : null;
+}
+
 // The managed settings directory per platform (Claude Code managed settings docs).
 function managedSettingsDirectory(platform = process.platform) {
   return platform === 'win32' ? 'C:\\Program Files\\ClaudeCode'
@@ -44,11 +53,8 @@ class ClaudeGateHelperPolicy {
     if (input.agent_id) return deny('a helper cannot launch another agent. Only the main session launches helpers.');
     if (governance.gate_role === 'G2') return deny('G2 review sessions launch no helpers; do the review in this session.');
     if (governance.gate_role === 'DESIGN_CHALLENGE') return deny('design challenge sessions launch no helpers; do the challenge in this session.');
-    const args = input.tool_input && typeof input.tool_input === 'object' && !Array.isArray(input.tool_input) ? input.tool_input : {};
-    const transition = TRANSITION_FIELDS.filter(field => Object.hasOwn(args, field));
-    if (transition.length) return deny(`helper launches cannot resume or fork a session (${transition.join(', ')}); launch a fresh helper.`);
-    return agentRoute().gateCostDecision(input, { environment: this.#environment, managedAgentsDirectory: this.#managedDirectory });
+    return transitionDenial(input) || agentRoute().gateCostDecision(input, { environment: this.#environment, managedAgentsDirectory: this.#managedDirectory });
   }
 }
 
-module.exports = Object.freeze({ ClaudeGateHelperPolicy, OFF_VALUES, managedAgentsDirectory, managedSettingsDirectory });
+module.exports = Object.freeze({ ClaudeGateHelperPolicy, OFF_VALUES, managedAgentsDirectory, managedSettingsDirectory, transitionDenial });
