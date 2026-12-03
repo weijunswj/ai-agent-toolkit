@@ -10,7 +10,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
-const { controllerLanes } = require('../../skills/github-program-reconciler/scripts/programme.cjs');
+const { controllerLanes, queueOf } = require('../../skills/github-program-reconciler/scripts/programme.cjs');
 const checkpoint = require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs');
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 
@@ -74,7 +74,7 @@ function fixture({ live = 3, lanes = 5, tier = 'RISKY', files = ['skills/example
   github.addComment(60, { body: `Toolkit-G2: PASS ${sha('6')} tier=${tier}\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus`, association: 'OWNER' });
   github.mainContexts = GREEN;
   if (settings) github.files.set(SETTINGS_PATH, { text: settingsText(lanes), sha: sha('5') });
-  const fx = { github, store };
+  const fx = { github, store, binding };
   fx.parent = () => store.read('parent', 421).doc;
   fx.pass = () => new state.Reconciler({ store, reader: new state.ProgrammeGraphReader({ transport: github, repository }), mutator: new state.GitHubMutator({ transport: github, repository }),
     binding, writer: state.refreshWriter(fx.parent()), toolkitVersion: '3.9.0', refreshFacts: true, now: () => iso(START), lanes: controllerLanes(store, repository) }).run({ apply: true });
@@ -251,4 +251,33 @@ test('red-first (G2 L1 on PR 1733): the sweep shows a PASS listing Lows as Fix d
   const page = fx.github.issues.get(421).body;
   assert.match(page, /Fix due: PR #90 \(its G2 PASS lists fixes\)/);
   assert.doesNotMatch(page, /Merge due: PR #90/);
+});
+
+// G2 L1 (rest) on PR 1733, round 2: `show --queue`, the controller's pick view, reads the same verdicts as
+// the board beside it. Red on 38dee04: it built its facts with no verdicts, so the task read as the merge
+// chore while the board read Fix due.
+test('red-first (G2 L1 on PR 1733, round 2): show --queue reads a PASS listing Lows as lane work, not the merge chore; an unread verdict says so', () => {
+  const fx = fixture({ live: 5 });
+  fx.store.mutate('child', 9, { writer: controller, parentDoc: fx.parent(), change: current => ({ ...current, lifecycle: 'ACTIVE', pr: { ...current.pr, number: 90, state: 'OPEN', head: sha('9') },
+    review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: sha('9'), verdict: 'PASSED' }] } }) });
+  fx.github.addPr(90, { head: sha('9'), contexts: GREEN, branch: 'toolkit/9-work', body: 'Change.\n\nRefs #9', files: ['src/b.js'], createdAt: iso(START - 3600000) });
+  fx.github.addComment(90, { body: `Toolkit-G2: PASS ${sha('9')} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 2\nMediums: 0`, association: 'OWNER' });
+  const context = { repository: 'acme/app', store: fx.store, transport: fx.github, binding: fx.binding };
+  const queue = queueOf(context, { now: () => iso(START) });
+  assert.equal(queue.verdicts_unread, undefined);
+  assert.deepEqual(queue.queue.chores.filter(chore => chore.issue === 9), [], 'a PASS listing fixes is the builder\'s fix, not the controller\'s merge');
+  assert.equal(queue.queue.rows.find(row => row.issue === 9)?.chore, null);
+  // With no Lows, the same task is the merge chore.
+  const clean = fixture({ live: 5 });
+  clean.store.mutate('child', 9, { writer: controller, parentDoc: clean.parent(), change: current => ({ ...current, lifecycle: 'ACTIVE', pr: { ...current.pr, number: 90, state: 'OPEN', head: sha('9') },
+    review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: sha('9'), verdict: 'PASSED' }] } }) });
+  clean.github.addPr(90, { head: sha('9'), contexts: GREEN, branch: 'toolkit/9-work', body: 'Change.\n\nRefs #9', files: ['src/b.js'], createdAt: iso(START - 3600000) });
+  clean.github.addComment(90, { body: `Toolkit-G2: PASS ${sha('9')} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association: 'OWNER' });
+  const merge = queueOf({ ...context, store: clean.store, transport: clean.github, binding: clean.binding }, { now: () => iso(START) });
+  assert.deepEqual(merge.queue.chores.filter(chore => chore.issue === 9).map(chore => chore.kind), ['merge']);
+  // A verdict read that fails keeps the merge chore and says the verdicts were not read.
+  const refused = { request: () => ({ status: 502, json: null }), graphql: () => ({ status: 502, json: null }) };
+  const unread = queueOf({ ...context, transport: refused }, { now: () => iso(START) });
+  assert.equal(typeof unread.verdicts_unread, 'string');
+  assert.deepEqual(unread.queue.chores.filter(chore => chore.issue === 9).map(chore => chore.kind), ['merge']);
 });
