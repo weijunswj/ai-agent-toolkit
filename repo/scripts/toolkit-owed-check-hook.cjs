@@ -579,15 +579,20 @@ function netItems(net, { cache, cacheModule, live, nowMs }) {
   const items = [];
   const callout = state.netCallout(net.filter(entry => entry.code !== 'CLOSE_DUE' && !(live.has(entry.code) && entry.state === 'new')
     && !(cache.agent_uats && entry.code === 'AGENT_UAT_UNSTARTED' && (cacheModule.agentUatDecidedAt(cache, entry.issue) ?? -Infinity) >= Date.parse(entry.changed_at))), nowMs);
+  // Unanswered for CATCH_ALL_HOURS or more (since raised, or since its acknowledgement fell due): it stops
+  // every turn end until answered (#1467 S4, INT-TK421-1492).
+  const every = entry => entry.hours >= state.CATCH_ALL_HOURS;
   for (const entry of callout.entries) {
-    items.push({ key: `finding:${entry.id}:${entry.state}`, section: 'findings', daily: entry.state === 'new',
-      text: `${entry.code} on ${entry.ref} (${entry.id}), ${entry.state === 'overdue' ? `acknowledged and ${entry.hours} h past its due time` : `new for ${entry.hours} h`}` });
+    const age = entry.state === 'overdue' ? `acknowledged and ${entry.hours} h past its due time` : `new for ${entry.hours} h`;
+    items.push({ key: `finding:${entry.id}:${entry.state}`, section: 'findings', daily: entry.state === 'new', every: every(entry),
+      code: entry.code, ref: entry.ref, age, text: `${entry.code} on ${entry.ref} (${entry.id}), ${age}` });
   }
   for (const entry of net) {
     if (entry.code !== 'CLOSE_DUE') continue;
-    const overdue = entry.state === 'acknowledged' && state.netCallout([entry], nowMs).count > 0;
+    const called = state.netCallout([entry], nowMs).entries[0] || null;
+    const overdue = entry.state === 'acknowledged' && Boolean(called);
     if (entry.state !== 'new' && !overdue) continue;
-    items.push({ key: `close:${entry.id}`, section: 'close', daily: entry.state === 'new',
+    items.push({ key: `close:${entry.id}`, section: 'close', daily: entry.state === 'new', every: Boolean(called) && every(called),
       text: `assignment ${entry.kind || '(unknown)'} on #${entry.issue} (finding ${entry.id})` });
   }
   return items;
@@ -781,14 +786,27 @@ function reasonText(items, notes, command, cacheAge = null) {
     if (!rows.length) continue;
     // Findings come from the attention cache; an old cache may list findings already answered.
     const asOf = cacheAge && (section === 'findings' || section === 'close') ? `, from the attention cache as of ${cacheAge} ago` : '';
-    lines.push('', `${spec.title} (${rows.length}${asOf}):`, ...rows.slice(0, LIST_LIMIT).map(item => `- ${item.text}`));
-    if (rows.length > LIST_LIMIT) lines.push(`- and ${rows.length - LIST_LIMIT} more`);
+    // Findings group by code (#1467 S4): a code with many gets one line, its three oldest refs first.
+    const shown = section === 'findings' ? groupByCode(rows) : rows.map(item => item.text);
+    lines.push('', `${spec.title} (${rows.length}${asOf}):`, ...shown.slice(0, LIST_LIMIT).map(text => `- ${text}`));
+    if (shown.length > LIST_LIMIT) lines.push(`- and ${shown.length - LIST_LIMIT} more`);
     lines.push(spec.step(command, rows));
   }
   if (notes.length) lines.push('', ...notes.map(note => `Toolkit could not read everything: ${note}.`));
   const refused = items.some(item => item.section === 'refused') ? ' An archive the app refused is listed in this stop only and never again.' : '';
-  lines.push('', `This check stops a turn again when an entry is added to this list, and once a day while an entry not yet answered (acknowledged, disposed or done) stays on it.${refused}`);
+  lines.push('', `This check stops a turn again when an entry is added to this list, at every turn end while an entry unanswered for 24 hours or more stays on it, and once a day while another entry not yet answered (acknowledged, disposed or done) stays on it.${refused}`);
   return lines.join('\n');
+}
+
+// Findings side by side by code, in the order the oldest of each comes. A code with up to GROUP_FROM - 1
+// findings keeps a line each (with the id to answer it by); one with more is one line: the count, the
+// three oldest refs and the oldest age (72 missing closing stories on 2 Dec 2026 would have been 72 lines).
+const GROUP_FROM = 4;
+function groupByCode(rows) {
+  const codes = new Map();
+  for (const item of rows) codes.set(item.code, [...(codes.get(item.code) || []), item]);
+  return [...codes.values()].flatMap(group => group.length < GROUP_FROM ? group.map(item => item.text)
+    : [`${group[0].code} (${group.length}): ${group.slice(0, 3).map(item => item.ref).join(', ')} and ${group.length - 3} more, the oldest ${group[0].age}`]);
 }
 
 // ---- per-session memory --------------------------------------------------------------------------
@@ -1002,7 +1020,7 @@ function owedCheck(input, deps = {}) {
     const keys = owed.items.map(item => hashOf(item.key)).sort();
     const added = keys.some(key => !shown.has(key));
     const daily = !added && owed.items.some(item => item.daily) && nowMs - stoppedAt >= DAY_MS;
-    return { keys, stops: added || daily };
+    return { keys, stops: added || daily || owed.items.some(item => item.every) };
   };
   let { keys, stops } = decide();
   // A stop that would show findings or closes from the cache reads them live once first (S5): entries
@@ -1017,6 +1035,10 @@ function owedCheck(input, deps = {}) {
       rechecked = true;
       ({ keys, stops } = decide());
     }
+  }
+  // The cache keeps only the oldest NET_LIMIT open net findings; a live read lists them all.
+  if (!rechecked && Array.isArray(cache?.net) && cache.net.length >= cacheModule.NET_LIMIT) {
+    owed.notes.push(`the attention cache holds only the oldest ${cacheModule.NET_LIMIT} open findings, so a newer one may be missing here (run ${owed.command('attention')} to list them all)`);
   }
   const noteDigest = sha(owed.notes.join('\n'));
   const notesChanged = owed.notes.length > 0 && previous?.notes !== noteDigest;

@@ -1573,26 +1573,32 @@ test('S4.10 a refusal over a day old, a gate session, a launcher-marked session 
 });
 
 // Added row 2 (INT-TK421-1439): an owed item still unanswered (never acknowledged, disposed or done) stops
-// the controller again once a day in the same chat; an acknowledged one past its due time stops once.
+// the controller again once a day in the same chat. A finding or close unanswered for 24 hours or more
+// (since raised, or since its acknowledgement fell due) stops every turn end instead (#1467 S4).
 const DAY = 24 * HOUR;
 const at = (fx, ms) => { fx.deps.nowMs = ms; return fx.run(); };
 const memoryFile = fx => { const folder = path.join(fx.home, '.ai-agent-toolkit', 'user-state', 'owed-check'); return path.join(folder, fs.readdirSync(folder).find(name => name.endsWith('.json'))); };
 
-test('D-1 an unanswered finding stops again a day after the last stop, and each stop starts the day again', t => {
+test('D-1 an unanswered entry stops again a day after the last stop, each stop starting the day again; a finding a day old stops every turn end', t => {
+  const side = fixture(t).controller().writeTranscript().net([]).desktop({}, [finished()]);
+  assert.equal(at(side, NOW).outcome, 'BLOCK');
+  assert.equal(at(side, NOW + 23 * HOUR).outcome, 'SHOWN', 'within the day: silent');
+  assert.equal(at(side, NOW + DAY).outcome, 'BLOCK', 'a day on, still unanswered: stopped again');
+  assert.equal(at(side, NOW + DAY + HOUR).outcome, 'SHOWN', 'the day starts again at that stop');
+  assert.equal(at(side, NOW + 2 * DAY).outcome, 'BLOCK');
   const fx = fixture(t).controller().writeTranscript().desktop().net([{ id: 'aaaaaaaaaaaa', code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) }]);
   assert.equal(at(fx, NOW).outcome, 'BLOCK');
-  assert.equal(at(fx, NOW + 23 * HOUR).outcome, 'SHOWN', 'within the day: silent');
-  const again = at(fx, NOW + DAY);
-  assert.equal(again.outcome, 'BLOCK', 'a day on, still unanswered: stopped again');
-  assert.match(again.output.reason, /TASK_IDLE on #7 \(aaaaaaaaaaaa\), new for 29 h/);
-  assert.equal(at(fx, NOW + DAY + HOUR).outcome, 'SHOWN', 'the day starts again at that stop');
-  assert.equal(at(fx, NOW + 2 * DAY).outcome, 'BLOCK');
+  assert.equal(at(fx, NOW + 18 * HOUR).outcome, 'SHOWN', 'under 24 hours old: once');
+  const again = at(fx, NOW + 19 * HOUR);
+  assert.equal(again.outcome, 'BLOCK', '24 hours unanswered: stopped');
+  assert.match(again.output.reason, /TASK_IDLE on #7 \(aaaaaaaaaaaa\), new for 24 h/);
+  assert.equal(at(fx, NOW + 19 * HOUR + 60000).outcome, 'BLOCK', 'and at every turn end after');
   // Answered (acknowledged, not yet due): gone from the list, so nothing stops.
-  fx.net([{ id: 'aaaaaaaaaaaa', code: 'TASK_IDLE', state: 'acknowledged', changed_at: iso(NOW + 2 * DAY), due: iso(NOW + 5 * DAY) }]);
-  assert.equal(at(fx, NOW + 3 * DAY).outcome, 'NOTHING_OWED');
+  fx.net([{ id: 'aaaaaaaaaaaa', code: 'TASK_IDLE', state: 'acknowledged', changed_at: iso(NOW + DAY), due: iso(NOW + 5 * DAY) }]);
+  assert.equal(at(fx, NOW + 2 * DAY).outcome, 'NOTHING_OWED');
 });
 
-test('D-2 an acknowledged finding past its due time, and an acknowledged CLOSE_DUE, stop once and never daily', t => {
+test('D-2 an acknowledged finding past its due time, and an acknowledged CLOSE_DUE, stop once, never daily, then every turn end from a day past it', t => {
   const fx = fixture(t).controller().writeTranscript().desktop().net([
     { id: 'bbbbbbbbbbbb', code: 'TASK_IDLE', state: 'acknowledged', changed_at: iso(NOW - 10 * HOUR), due: iso(NOW - HOUR) },
     { id: 'dddddddddddd', code: 'CLOSE_DUE', state: 'acknowledged', kind: 'g1-1225-a1', changed_at: iso(NOW - 10 * HOUR), due: iso(NOW - HOUR) },
@@ -1600,7 +1606,12 @@ test('D-2 an acknowledged finding past its due time, and an acknowledged CLOSE_D
   const first = at(fx, NOW);
   assert.equal(first.outcome, 'BLOCK');
   assert.match(first.output.reason, /Gate sessions due to close \(1\)/);
-  for (const days of [1, 2, 5]) assert.equal(at(fx, NOW + days * DAY).outcome, 'SHOWN', `day ${days}`);
+  for (const hours of [1, 22]) assert.equal(at(fx, NOW + hours * HOUR).outcome, 'SHOWN', `${hours + 1} h past due`);
+  for (const ms of [23 * HOUR, 23 * HOUR + 60000, 2 * DAY]) {
+    const result = at(fx, NOW + ms);
+    assert.equal(result.outcome, 'BLOCK', `${ms / HOUR} h on`);
+    assert.match(result.output.reason, /Gate sessions due to close \(1, from the attention cache/);
+  }
 });
 
 test('D-3 owner steps and finished side sessions are unanswered until done: each stops again daily, the owner line in between', t => {
@@ -1615,7 +1626,7 @@ test('D-3 owner steps and finished side sessions are unanswered until done: each
 });
 
 test('D-4 a memory file from before this rule starts the day at its first read, never a stop of its own', t => {
-  const fx = fixture(t).controller().writeTranscript().desktop().net([{ id: 'aaaaaaaaaaaa', code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) }]);
+  const fx = fixture(t).controller().writeTranscript().net([]).desktop({}, [finished()]);
   assert.equal(at(fx, NOW).outcome, 'BLOCK');
   const file = memoryFile(fx);
   const { stopped_at: _stopped, ...older } = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -1631,7 +1642,7 @@ test('D-4 a memory file from before this rule starts the day at its first read, 
 
 test('D-5 the stop text says when it stops again', t => {
   const fx = fixture(t).controller().writeTranscript().desktop().net([{ code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) }]);
-  assert.match(fx.run().output.reason, /This check stops a turn again when an entry is added to this list, and once a day while an entry not yet answered \(acknowledged, disposed or done\) stays on it\.$/);
+  assert.match(fx.run().output.reason, /This check stops a turn again when an entry is added to this list, at every turn end while an entry unanswered for 24 hours or more stays on it, and once a day while another entry not yet answered \(acknowledged, disposed or done\) stays on it\.$/);
 });
 
 // Archives the app refused: a finished side session S (CHILD(100)) whose archive_session call this chat's
@@ -1781,4 +1792,83 @@ test('M-1 a held merge is named as a merge OK owed; the test owed on the same ta
   owners(fx, [{ ...merge, merge: undefined }]);
   assert.equal(fx.run().outcome, 'BLOCK');
   assert.equal(fx.run().output.systemMessage, 'Waiting on you: a decision on #1602 (PR #1613).');
+});
+
+// #1467 S4 (INT-TK421-1492, -1525 1A): the 24-hour net. A finding (or gate close) unanswered for 24 hours
+// or more stops every turn end until it is answered: acted on, acknowledged with a due time, or disposed.
+// One newer than that stops once, then daily, as before. Red on S5's head: the second turn end was silent.
+function netStop(t, entries, { liveEntries = entries } = {}) {
+  const fx = fixture(t).controller().writeTranscript().desktop();
+  fx.net(entries.map(entry => { const { source, head, first_seen, ...kept } = finding(entry); return kept; })).parent(liveEntries);
+  return fx;
+}
+
+test('S4-1 a finding unanswered for 24 hours or more stops every turn end until answered; a newer one stops once', t => {
+  const old = { code: 'CLOSING_COMMENT_MISSING', issue: 12, kind: 'issue', changed_at: iso(NOW - 30 * HOUR) };
+  const young = { code: 'TASK_IDLE', changed_at: iso(NOW - 5 * HOUR) };
+  const CASES = [
+    // [why, cached, live, outcomes of three turn ends in a row]
+    ['a catch-all member at 30 h', [old], [old], ['BLOCK', 'BLOCK', 'BLOCK']],
+    ['a net member at 30 h', [{ ...young, changed_at: iso(NOW - 30 * HOUR) }], [{ ...young, changed_at: iso(NOW - 30 * HOUR) }], ['BLOCK', 'BLOCK', 'BLOCK']],
+    ['a gate close due at 30 h', [{ ...CLOSE, changed_at: iso(NOW - 30 * HOUR) }], [{ ...CLOSE, changed_at: iso(NOW - 30 * HOUR) }], ['BLOCK', 'BLOCK', 'BLOCK']],
+    ['a net member at 5 h', [young], [young], ['BLOCK', 'SHOWN', 'SHOWN']],
+    ['a catch-all member at 23 h', [{ ...old, changed_at: iso(NOW - 23 * HOUR) }], [{ ...old, changed_at: iso(NOW - 23 * HOUR) }], ['NOTHING_OWED', 'NOTHING_OWED', 'NOTHING_OWED']],
+    ['acknowledged with a due time ahead', [old], [{ ...old, state: 'acknowledged', due: iso(NOW + 5 * HOUR) }], ['NOTHING_OWED', 'NOTHING_OWED', 'NOTHING_OWED']],
+    ['acknowledged, its due time passed a day ago', [{ ...old, state: 'acknowledged', due: iso(NOW - 25 * HOUR) }], [{ ...old, state: 'acknowledged', due: iso(NOW - 25 * HOUR) }], ['BLOCK', 'BLOCK', 'BLOCK']],
+    ['disposed since', [old], [], ['NOTHING_OWED', 'NOTHING_OWED', 'NOTHING_OWED']],
+  ];
+  for (const [why, cached, live, outcomes] of CASES) {
+    const fx = netStop(t, cached, { liveEntries: live });
+    const runs = [fx.run(), fx.run(), fx.run()];
+    assert.deepEqual(runs.map(run => run.outcome), outcomes, why);
+    // Decided on the live parent, never on a failed re-check's cached copy.
+    for (const run of runs) assert.doesNotMatch(run.output?.reason || run.output?.systemMessage || '', /could not read/, why);
+    // The host's own repeat flag never stops again in the same turn end: no loop.
+    assert.equal(fx.run({ stop_hook_active: true }).outcome, 'ALREADY_BLOCKED', why);
+  }
+  // The stop says how it repeats.
+  assert.match(netStop(t, [old]).run().output.reason, /at every turn end while an entry unanswered for 24 hours or more stays on it/);
+});
+
+// A takeover chat starts with no memory of what an earlier chat was shown, so its first turn end stops
+// for every unanswered entry (INT-TK421-1492: the takeover turn included).
+test('S4-2 a new controller chat stops at its first turn end for a finding an earlier chat was shown', t => {
+  const young = { code: 'TASK_IDLE', changed_at: iso(NOW - 5 * HOUR) };
+  const fx = netStop(t, [young]);
+  assert.deepEqual([fx.run().outcome, fx.run().outcome], ['BLOCK', 'SHOWN']);
+  const next = '00000000-0000-4000-8000-0000000000c1';
+  const file = path.join(fx.chat, `${next}.jsonl`);
+  fs.writeFileSync(file, fx.rows.map(row => JSON.stringify({ ...row, sessionId: next })).join('\n') + '\n');
+  const takeover = fx.run({ session_id: next, transcript_path: file });
+  assert.equal(takeover.outcome, 'BLOCK', JSON.stringify(takeover));
+  assert.match(takeover.output.reason, /Findings due \(1\):\n- TASK_IDLE on #7/);
+});
+
+// Grouped by code: 72 missing closing stories on 2 Dec 2026 would have been 72 lines.
+test('S4-3 findings group by code: the count, the three oldest refs, and how many more', t => {
+  const many = Array.from({ length: 72 }, (_, n) => ({ code: 'CLOSING_COMMENT_MISSING', issue: 100 + n, kind: 'issue', changed_at: iso(NOW - (100 - n) * HOUR) }));
+  const one = { code: 'TASK_IDLE', changed_at: iso(NOW - 5 * HOUR) };
+  const result = netStop(t, [...many, one]).run();
+  assert.equal(result.outcome, 'BLOCK', JSON.stringify(result));
+  assert.match(result.output.reason, /Findings due \(73\):\n/);
+  assert.match(result.output.reason, /\n- CLOSING_COMMENT_MISSING \(72\): #100, #101, #102 and 69 more, the oldest new for 100 h\n/);
+  // A code with one finding keeps its own line, with the id to answer it by.
+  assert.match(result.output.reason, /\n- TASK_IDLE on #7 \([0-9a-f]{12}\), new for 5 h\n/);
+  assert.doesNotMatch(result.output.reason, /CLOSING_COMMENT_MISSING on #1/);
+  // Up to three of a code keep a line each, side by side, oldest first.
+  const three = netStop(t, [many[0], one, many[1], many[2]]).run();
+  assert.match(three.output.reason, /Findings due \(4\):\n- CLOSING_COMMENT_MISSING on #100 \([0-9a-f]{12}\), new for 100 h\n- CLOSING_COMMENT_MISSING on #101 \([0-9a-f]{12}\), new for 99 h\n- CLOSING_COMMENT_MISSING on #102 \([0-9a-f]{12}\), new for 98 h\n- TASK_IDLE on #7 /);
+});
+
+// The cache keeps only the oldest NET_LIMIT open net findings, so with that many a newer one can be
+// missing from it: said in a note, never silently.
+test('S4-4 a full net list in the cache is one note', t => {
+  const full = Array.from({ length: cache.NET_LIMIT }, (_, n) => ({ code: 'CHILD_ADDED', issue: 1000 + n, changed_at: iso(NOW - 2 * HOUR) }));
+  const fx = fixture(t).controller().writeTranscript();
+  fx.net(full.map(entry => { const { source, head, first_seen, ...kept } = finding(entry); return kept; }));
+  const result = fx.run();
+  assert.match(result.output?.systemMessage || '', new RegExp(`the attention cache holds only the oldest ${cache.NET_LIMIT} open findings`), JSON.stringify(result));
+  const under = fixture(t).controller().writeTranscript();
+  under.net(full.slice(1).map(entry => { const { source, head, first_seen, ...kept } = finding(entry); return kept; }));
+  assert.doesNotMatch(under.run().output?.systemMessage || '', /holds only the oldest/);
 });
