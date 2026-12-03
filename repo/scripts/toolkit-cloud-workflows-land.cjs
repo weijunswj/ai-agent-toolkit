@@ -86,7 +86,6 @@ class RefreshLanding {
   decide() {
     const done = (route, line, extra = {}) => ({ route, line, ...extra });
     const workflows = require('./toolkit-cloud-workflows.cjs');
-    if (workflows.isToolkitCheckout(this.#root)) return done('none', 'This is the Toolkit repository, which runs its own files; there is no refresh to land.');
     let state;
     const reads = require('./toolkit-governance-state.cjs');
     try { state = reads.governanceState(this.#root, this.#registryOptions); } catch { state = null; }

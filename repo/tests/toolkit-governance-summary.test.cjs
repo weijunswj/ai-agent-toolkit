@@ -266,6 +266,59 @@ test('a part-set-up Cloud workflows or Guards row says how many of how many are 
   assert.equal(rowOf([...WORKFLOWS, copied.SWEEP_WORKFLOW, copied.COPIED_FILES['personal-data-guard'][0], '.github/workflows/plain-text.yml'], 'Guards'), undefined, 'every part on: no row');
 });
 
+// Owner UAT on this repository: Cloud workflows and Guards read NOT SET UP, yet the top line said one step
+// left and offered only the programme file. Every row that is not ON comes with its step, counted in the
+// steps left, or says why none is offered: GitHub Free, a part not read just now (the agent finds out), or
+// your controller's to do. Red before: Cloud workflows and Guards had no step and said no why.
+test('every row that is not ON names its step, counted in the steps left, or says why none is offered', () => {
+  const copied = require(path.join(scripts, 'toolkit-cloud-workflows-copied.cjs'));
+  const ALL = ['.github/workflows/toolkit-programme-sweep.yml', '.github/workflows/toolkit-programme-sweep-gate.yml', copied.SWEEP_WORKFLOW,
+    require(path.join(scripts, 'toolkit-governance-security.cjs')).WORKFLOW_REL, '.github/workflows/plain-text.yml', copied.COPIED_FILES['personal-data-guard'][0]];
+  const OLD_TOOLKIT = new Set([ALL[0], ALL[1], ALL[3]]);
+  const base = { repository: 'example-owner/app', defaultBranch: 'main', store: { repository: 'example-owner/TRANSPORT-app', state: 'usable' }, parents: [1],
+    task: { auto_merge: 'after-gates', merge_train: 'on' }, requiredChecks: ['validate'], finish: { on: ['the no-force-push ruleset', 'the free dependency and security settings'], unavailable: [], held: [] }, drift: null,
+    files: new Set(ALL), permissions: { checked: true, app: 'Claude Code', missing: 0, stale: 0 }, app: { variable: 'found', secret: 'found' }, appCommand: 'x', copies: null, stale: null, controller: { holder: 'ctl' } };
+  const SHAPES = [
+    ['every part on', {}],
+    ['this repository before its copies', { files: OLD_TOOLKIT }],
+    ['a refresh pull request already open', { files: OLD_TOOLKIT, update: { refresh: { url: 'https://github.com/example-owner/app/pull/7', checks: [] } } }],
+    ['the merged commit not read', { files: null }],
+    ['no store named', { store: {} }],
+    ['the store not private', { store: { repository: 'example-owner/TRANSPORT-app', state: 'not-private' } }],
+    ['no parent', { parents: [] }],
+    ['a parent with no programme state', { controller: null }],
+    ['no required checks', { requiredChecks: [] }],
+    ['the App not set up', { app: { variable: 'missing', secret: 'missing' } }],
+    ['the App partly set up', { app: { variable: 'found', secret: 'missing' } }],
+    ['permissions out of date', { permissions: { checked: true, app: 'Claude Code', missing: 2, stale: 0, update: 'x' } }],
+    ['GitHub Free', { finish: { on: ['the free dependency and security settings'], unavailable: ['the no-force-push ruleset', 'default-branch protection'], held: [] } }],
+    ['copies left', { copies: { files: 2 } }],
+    ['DONE WHEN rows to convert', { doneWhen: { pages: [4], missing: [] }, controller: { holder: null } }],
+    ['DONE WHEN rows under a controller', { doneWhen: { pages: [4], missing: [5] } }],
+  ];
+  const WHY = /not read just now|^NOT AVAILABLE\b|your controller/;
+  for (const [why, change] of SHAPES) {
+    const facts = { ...base, ...change };
+    const result = summary.summaryRows(facts);
+    for (const [name, , cell, recommended] of result.rows) {
+      const word = String(cell).split(' - ')[0];
+      if (recommended === 'A. CURRENT' || word === 'ON' || word === 'UPDATED') continue;
+      assert.ok(result.waiting.includes(name) || WHY.test(cell), `${why}: the ${name} row (${cell}) names no step and says no why`);
+    }
+    // The top line counts the same steps the rows name.
+    const top = summary.renderSummary(facts).split('\n')[0];
+    if (result.waiting.length) assert.match(top, new RegExp(`${new Set(result.waiting).size === 1 ? '1 step' : `${new Set(result.waiting).size} steps`} left`), why);
+  }
+  // The copies step names what is missing, and the refresh pull request where one is open.
+  const steps = facts => summary.summaryRows({ ...base, ...facts }).steps.filter(step => step.row === 'Cloud workflows' || step.row === 'Guards').map(step => step.text);
+  assert.deepEqual(steps({ files: OLD_TOOLKIT }), [
+    "The personal data sweep is missing on the default branch. Your agent opens Toolkit's refresh pull request, which adds it; merge it, then say toolkit governance.",
+    "The plain-text check and personal data guard are missing on the default branch. Your agent opens Toolkit's refresh pull request, which adds them; merge it, then say toolkit governance.",
+  ]);
+  assert.deepEqual(steps({ files: OLD_TOOLKIT, update: { refresh: { url: 'https://github.com/example-owner/app/pull/7', checks: [] } } })[0],
+    "The personal data sweep is missing on the default branch. Toolkit's refresh pull request https://github.com/example-owner/app/pull/7 adds it: merge it, then say toolkit governance.");
+});
+
 // The toolkit-uat-v4 values of 27 Nov: private on GitHub Free, the finish wrote what GitHub offers there,
 // the guards and cloud workflows merged.
 test('the summary after a GitHub Free finish says what is on and what GitHub Free does not offer', () => {

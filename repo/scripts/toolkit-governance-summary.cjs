@@ -472,7 +472,8 @@ function summaryRows(facts) {
   // A saved state (store.saved: the last background check, when GitHub did not answer now) is shown as
   // that record, raised, and gives no step: no read showed it now.
   const storeAt = store.saved && store.checked_at ? ` ${String(store.checked_at).slice(0, 10)}` : '';
-  if (storeWhy && !store.saved) steps.push({ part: NAME.store, text: `${store.repository} ${storeWhy}: ${require('./toolkit-governance-parts.cjs').STORE_STEP[store.state]}.` });
+  if (!store.repository) steps.push({ part: NAME.store, text: 'The programme file names no evidence store. Say change store in your controller chat, and it sets one up with you.' });
+  else if (storeWhy && !store.saved) steps.push({ part: NAME.store, text: `${store.repository} ${storeWhy}: ${require('./toolkit-governance-parts.cjs').STORE_STEP[store.state]}.` });
   rows.push(mandatoryRow('store', !store.repository ? status('NOT SET UP', 'the programme file names none')
     : store.saved && (store.state === 'usable' || storeWhy) ? recorded('store', `${store.repository}${storeWhy ? ` ${storeWhy}` : ''}, last read${storeAt}`, 'GitHub did not answer for it', store.state === 'usable' ? 'ON' : 'NOT SET UP')
     : store.state === 'usable' ? status('ON', store.repository)
@@ -543,14 +544,29 @@ function summaryRows(facts) {
   // The controller's live lanes, where this run read them (the controller settings).
   if (Number.isSafeInteger(facts.liveLanes) && facts.liveLanes > 0) rows.push(mandatoryRow('lanes', status('ON', String(facts.liveLanes)), 'B. Change'));
   // The parts below show only while they need something.
-  if (!parents.length) rows.push(mandatoryRow('parent', 'NOT SET UP'));
+  // A programme file with no parent, or no required checks and no update that adds some: no Toolkit
+  // command changes it, so the step is the controller's programme file pull request.
+  if (!parents.length) {
+    rows.push(mandatoryRow('parent', 'NOT SET UP'));
+    steps.push({ part: NAME.parent, row: NAME.parent, text: 'The programme file names no parent issue. Tell your controller, which prepares the programme file pull request that adds one for you to merge.' });
+  }
   else if (facts.controller === null) rows.push(mandatoryRow('parent', status('NOT SET UP', `${listedParents}: no programme state yet`)));
   const checks = facts.requiredChecks || [];
-  if (!checks.length) rows.push(mandatoryRow('checks', status('NOT SET UP', 'none listed')));
+  if (!checks.length) {
+    rows.push(mandatoryRow('checks', status('NOT SET UP', 'none listed')));
+    if (!update?.offer?.added?.length && !update?.open && !update?.refresh) steps.push({ part: NAME.checks, row: NAME.checks, text: 'The programme file lists no required checks. Tell your controller, which prepares the programme file pull request that lists them for you to merge.' });
+  }
   for (const [key, entries, options] of [['workflows', WORKFLOW_FILES, { defaultBranch: facts.defaultBranch }], ['guards', GUARD_FILES, {}]]) {
     const present = presenceRow(entries, facts.files, options);
     if (present.state === 'Not read') rows.push(mandatoryRow(key, recorded(key, 'copied by setup', 'the merged commit could not be read here')));
-    else if (present.missing.length) rows.push(mandatoryRow(key, present.state));
+    else if (present.missing.length) {
+      rows.push(mandatoryRow(key, present.state));
+      // Every row that is not ON names its step: Toolkit's refresh pull request adds the missing copies.
+      const what = `The ${listed(present.missing)} ${present.missing.length === 1 ? 'is' : 'are'} missing on the default branch.`;
+      const it = present.missing.length === 1 ? 'it' : 'them';
+      steps.push({ part: NAME[key], row: NAME[key], text: update?.refresh ? `${what} Toolkit's refresh pull request ${update.refresh.url} adds ${it}: merge it, then say toolkit governance.`
+        : `${what} Your agent opens Toolkit's refresh pull request, which adds ${it}; merge it, then say toolkit governance.` });
+    }
   }
   // The controller's tasks for the CI weaknesses show only while one is not filed yet; the filed ones
   // are named in the lines under the table.

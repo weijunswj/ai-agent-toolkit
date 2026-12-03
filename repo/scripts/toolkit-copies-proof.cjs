@@ -99,7 +99,6 @@ class RefreshProof {
     const late = () => globalThis.performance.now() > deadline;
     const LATE = `the copy proof did not finish within this call's time; run ${landCommand(this.#root)} (it has no time limit and stores its proof on this computer), then run the same merge again`;
     if (!SHA.test(String(base)) || !SHA.test(String(head))) return no('the base and head must be full commits');
-    if (this.#workflows.isToolkitCheckout(this.#root)) return no('this is the Toolkit repository, whose copies are its own source');
     let state;
     try { state = this.#governance(this.#root); } catch { state = null; }
     if (state?.state !== 'ENABLED') return no('the repository is not governed here');

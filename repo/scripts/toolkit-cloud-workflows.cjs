@@ -49,16 +49,18 @@ const { COPIED_FILES, COPIED_SOURCES, clashNote, copiedRows } = require('./toolk
 
 const TOOLKIT_ROOT = path.resolve(__dirname, '..', '..');
 const RENDER_FILE = 'repo/scripts/toolkit-cloud-workflows-render.cjs';
-// The one list. `kind` says how the copy is made: 'rendered' (at a Toolkit commit, from `source`, with a
-// managed marker) or 'copied' (as it is). `needs` names what a repository must have for it: 'main' (a
+const TEMPLATES = 'skills/github-program-reconciler/templates';
+// The one list. `kind` says how the copy is made: 'rendered' (at a Toolkit commit, from `source`, a
+// template, with a managed marker) or 'copied' (as it is). The Toolkit repository carries rendered copies
+// like any governed repository, so a template never sits where its own copy goes. `needs` names what a repository must have for it: 'main' (a
 // default branch called main). `consequence` is what a copy that drifted costs the repository, for the
 // check.
 const DEFAULT_CLOUD_WORKFLOWS = Object.freeze([
-  { id: 'programme-sweep', kind: 'rendered', needs: 'main', file: '.github/workflows/toolkit-programme-sweep.yml', consequence: 'this repository\'s programme board gets no cloud sweep' },
-  { id: 'programme-sweep-gate', kind: 'rendered', needs: 'main', file: '.github/workflows/toolkit-programme-sweep-gate.yml', consequence: 'this repository\'s programme board gets no cloud sweep' },
+  { id: 'programme-sweep', kind: 'rendered', needs: 'main', file: '.github/workflows/toolkit-programme-sweep.yml', source: `${TEMPLATES}/toolkit-programme-sweep.yml`, consequence: 'this repository\'s programme board gets no cloud sweep' },
+  { id: 'programme-sweep-gate', kind: 'rendered', needs: 'main', file: '.github/workflows/toolkit-programme-sweep-gate.yml', source: `${TEMPLATES}/toolkit-programme-sweep-gate.yml`, consequence: 'this repository\'s programme board gets no cloud sweep' },
   { id: 'personal-data-guard', kind: 'copied', file: COPIED_FILES['personal-data-guard'][0], consequence: 'pull requests and pushes here are not checked for personal data and AI footers as the Toolkit wrote it' },
   { id: 'dependency-auto-merge', kind: 'copied', file: COPIED_FILES['dependency-auto-merge'][0], consequence: 'Dependabot pull requests here are not handled as the Toolkit wrote it' },
-].map(row => Object.freeze(row.kind === 'rendered' ? { source: row.file, ...row } : row)));
+].map(row => Object.freeze(row)));
 const RENDERED = DEFAULT_CLOUD_WORKFLOWS.filter(row => row.kind === 'rendered');
 const SWEEPS = RENDERED.filter(row => row.needs === 'main');
 const GATE = RENDERED.find(row => row.id === 'programme-sweep-gate');
@@ -243,9 +245,6 @@ function parseArgs(argv) {
 function plan({ repo, ci = null, root = sourceRoot(), commit = toolkitCommit(root), defaultBranch = null }) {
   const target = path.resolve(repo);
   if (!defaultBranch && !fs.existsSync(path.join(target, '.git'))) throw new InstallError(`${target} is not a git checkout.`);
-  if (isToolkitCheckout(target)) {
-    throw new InstallError('this is a Toolkit source checkout, which runs its own workflow files.');
-  }
   // The sweep and its gate run only on main, so on another default branch they are left out. The copied
   // workflows run on any default branch.
   const head = defaultBranch ? '' : git(target, ['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']).stdout.trim();

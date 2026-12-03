@@ -248,7 +248,6 @@ function bodyText(files, commit, notes) {
 // commit }. Governance comes before the Toolkit commit, so a repository that is not governed gets its
 // one note whatever the Toolkit checkout's state.
 function prepare({ target, root, commit, ci, workflows, governance, github }) {
-  if (workflows.isToolkitCheckout(target)) return { note: 'This is a Toolkit source checkout, which runs its own workflow files; there is nothing to refresh.' };
   const state = governance(target);
   if (state.state !== 'ENABLED') {
     const why = state.rule === 'S1' ? 'it is an evidence store' : state.state === 'UNDECIDED' ? 'its governance is not decided' : state.state === 'ERROR' ? 'its programme binding cannot be used' : 'its governance is off';

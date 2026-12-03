@@ -55,7 +55,6 @@ function cloudWorkflowFiles(cwd, { root = null, commit = null, source: chosen = 
   const own = require('./toolkit-cloud-workflows.cjs');
   const source = root ? null : chosen === undefined ? own.sourceRoot() : chosen;
   const workflows = own.installerAt(source);
-  if (workflows.isToolkitCheckout(cwd)) return { files: {}, warning: null };
   try {
     const result = workflows.plan({ repo: cwd, ...(root ? { root } : {}), ...(commit ? { commit } : {}) });
     const missing = new Set(result.rows.filter(row => row.state === 'missing' && !row.held).map(row => row.file));
