@@ -181,6 +181,12 @@ test('a programme file whose auto-merge answer does not reach Dependabot shows i
     { name: 'off, Dependabot on', taskPrs: { auto_merge: 'off' }, deps: { auto_merge: 'patch-minor', github_actions: 'owner' }, status: 'OFF - Dependabot on', adds: { auto_merge: 'off' } },
     { name: 'on, in step', taskPrs: { auto_merge: 'after-gates' }, deps: { auto_merge: 'patch-minor', github_actions: 'owner' }, status: 'ON', adds: null },
     { name: 'unanswered', taskPrs: null, deps: null, status: 'OFF', adds: null },
+    // G2 M1 on PR 1730: a missing key reads as its readers' default (Dependabot off, GitHub Actions for
+    // the owner, merge trains on), so these are in step. Red before: each was offered an update that
+    // changed nothing, and the repository read "not ready".
+    { name: 'off, trains off, no dependency_updates', taskPrs: { auto_merge: 'off', merge_train: 'off' }, deps: null, status: 'OFF', adds: null },
+    { name: 'on, Dependabot on, no github_actions', taskPrs: { auto_merge: 'after-gates' }, deps: { auto_merge: 'patch-minor' }, status: 'ON', adds: null },
+    { name: 'on, no merge_train (this repository)', taskPrs: { auto_merge: 'after-gates' }, deps: { auto_merge: 'patch-minor', github_actions: 'owner' }, status: 'ON', adds: null },
   ];
   for (const item of cases) {
     const ctx = fixture(t, { quiet: true, taskPrs: item.taskPrs, dependencyUpdates: item.deps });
@@ -189,7 +195,10 @@ test('a programme file whose auto-merge answer does not reach Dependabot shows i
     const binding = JSON.parse(fs.readFileSync(path.join(ctx.repo, '.github', 'toolkit-programme.json'), 'utf8'));
     const update = summary.programmeUpdate({ binding, running: RUNNING, holdFrom: RUNNING, branchChecks: ['validate'], ownChecks: [] });
     assert.deepEqual(update?.dependency_updates || null, item.adds, item.name);
-    if (!item.adds) continue;
+    if (!item.adds) {
+      assert.doesNotMatch(out, /sets Dependabot auto-merge/, `${item.name}: no Dependabot update is offered`);
+      continue;
+    }
     assert.match(out, /^- \*\*Programme file:\*\* It is behind this Toolkit: one pull request sets Dependabot auto-merge (on|off), as your auto-merge answer covers Dependabot too\. Answer question 1 below\.$/m, item.name);
     const text = summary.programmeUpdateText(JSON.stringify(binding, null, 2), binding, update);
     assert.deepEqual(JSON.parse(text).dependency_updates, { ...(item.deps || {}), ...item.adds }, `${item.name}: only Dependabot's members change`);

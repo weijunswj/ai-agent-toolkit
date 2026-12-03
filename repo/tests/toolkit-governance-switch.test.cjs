@@ -298,6 +298,28 @@ test('the one auto-merge answer sets task pull requests, merge trains and Depend
   assert.deepEqual(calls.at(-1)[3], { task_prs: { auto_merge: 'after-gates', merge_train: 'on' }, dependency_updates: { auto_merge: 'patch-minor' } });
 });
 
+// G2 M1 on PR 1730: "already set" compares the values the file's readers use, where no merge_train means
+// on, no Dependabot auto_merge means off and no github_actions means owner. Red before: this repository's
+// own shape answering on prepared a pull request that only added "merge_train": "on".
+test('an answer already in effect through a missing key prepares nothing', async t => {
+  const SHAPES = [
+    ['on', { task_prs: { auto_merge: 'after-gates' }, dependency_updates: { auto_merge: 'patch-minor', github_actions: 'owner' } }],
+    ['on', { task_prs: { auto_merge: 'after-gates', merge_train: 'on' }, dependency_updates: { auto_merge: 'patch-minor' } }],
+    ['off', { task_prs: { auto_merge: 'off', merge_train: 'off' } }],
+  ];
+  for (const [answer, shape] of SHAPES) {
+    const ctx = fixture(t);
+    const calls = [];
+    const switchTransport = { publishSwitch: (...args) => { calls.push(args); return { number: 13, url: `https://github.com/${SLUG}/pull/13`, head: 'a'.repeat(40) }; } };
+    startOwnerSession(ctx);
+    ctx.merge(bindingText(shape));
+    startOwnerSession(ctx);
+    const said = await answerBank(ctx, `task auto-merge ${answer}`, { switchTransport });
+    assert.match(said.out, new RegExp(`^Auto-merge is already ${answer} for task pull requests, merge trains and Dependabot\\. Nothing changed\\.$`, 'm'), JSON.stringify(shape));
+    assert.equal(calls.length, 0, `nothing prepared: ${JSON.stringify(shape)}`);
+  }
+});
+
 test('the switch pull request keeps the merged formatting: a compact binding gains one member, a set value is replaced in place', async t => {
   const ctx = fixture(t);
   const texts = [];
