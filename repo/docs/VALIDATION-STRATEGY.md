@@ -101,6 +101,8 @@ Run surface and audit checks after changing:
 
 For managed root contracts or instruction shims, run the retained synchronizer first, then check freshness and audit movement.
 
+`repo/tests/toolkit-switch-registry.test.cjs` runs in the required validate check and keeps `repo/contracts/toolkit-switches.json` complete: it fails when a programme file key, a setup question bank row, a Claude Code setting Toolkit writes or a controller setting has no entry, when an entry names a setup step, bank row or governance row that no longer exists, when an exception has no reason, when a programme file value list changes without its entry, or when the silent list grows. It is a Toolkit test, so governed repositories never carry it.
+
 ## Auto-Sync Is Convenience Only
 
 There is no generic generated-surface auto-sync or writeback lane. The retained synchronizers are narrow: `sync-repo-doc-contract.cjs` maintains the managed source-of-truth block, and `sync-agent-instruction-shims.cjs` maintains root instruction shims plus exactly four portable n8n safety derivatives. Neither publishes Toolkit skills or project outputs, and neither is a substitute for `npm run validate:all`.
