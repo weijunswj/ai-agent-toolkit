@@ -726,7 +726,7 @@ function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
   const holder = !session ? 'unheld' : state.isSetupSession(session) ? 'setup' : 'controller';
   // A ready pull request held on purpose: its LAND_DUE or TRAIN_BOARD_DUE disposed with a reason, at the
   // head it was disposed at (the turn-end live read lists it no more there).
-  const heldLandings = (parentDoc.attention || []).filter(entry => ['LAND_DUE', 'TRAIN_BOARD_DUE'].includes(entry.code) && entry.state === 'disposed'
+  const heldLandings = state.attentionEntries(parentDoc).filter(entry => ['LAND_DUE', 'TRAIN_BOARD_DUE'].includes(entry.code) && entry.state === 'disposed'
     && Number.isSafeInteger(entry.issue) && entry.issue > 0 && /^[0-9a-f]{40}$/.test(String(entry.head || ''))).map(entry => ({ pr: entry.issue, head: entry.head }))
     .slice(-attentionCache.HELD_LIMIT);
   attentionCache.writeCache(context.repository, { complete, net, ...owner, holder, heldLandings }, deps);
@@ -1090,7 +1090,10 @@ const commands = {
       ...(entry.diagnostics ? { diagnostics: entry.diagnostics } : {}) }));
     // The stale-work net's callout: net findings unanswered for 4 hours (new that long, or past due).
     const callout = state.netCallout(parentDoc.attention, nowText(deps));
-    return { repository: context.repository, parent_issue: parentDoc.parent_issue, read_at: nowText(deps), ...storedAttention(parentDoc, deps), findings: open, callout: { count: callout.count, entries: callout.entries }, ...ownerWaitsOf(parentDoc, docs), ...openPrsOf(context, parentDoc, docs, deps) };
+    // Answers kept off the list once it trimmed them (a finding raised again takes its answer back).
+    const keptAnswers = Object.values(parentDoc.private?.attention_kept || {});
+    const kept = { count: keptAnswers.length, disposed: keptAnswers.filter(record => record?.answer === 'disposed').length, acknowledged: keptAnswers.filter(record => record?.answer === 'acknowledged').length };
+    return { repository: context.repository, parent_issue: parentDoc.parent_issue, read_at: nowText(deps), ...storedAttention(parentDoc, deps), findings: open, kept, callout: { count: callout.count, entries: callout.entries }, ...ownerWaitsOf(parentDoc, docs), ...openPrsOf(context, parentDoc, docs, deps) };
   },
 
   // The documents in the private store, moved to the public state branch. The dry run writes nothing;
@@ -1776,6 +1779,7 @@ function formatAttention(result) {
     if (entry.due) lines.push(`  ${entry.overdue ? 'OVERDUE: the step promised by' : 'Promised by'} ${entry.due}${entry.promised ? `: ${entry.promised}` : ''}`);
     lines.push(...formatBodyDiagnostics(entry.diagnostics));
   }
+  if (result.kept?.count) lines.push('', `Kept answers: ${result.kept.count} (${result.kept.disposed} disposed, ${result.kept.acknowledged} acknowledged), off the list; a finding raised again takes its answer back.`);
   if (result.findings.length) lines.push('', 'The controller answers each new finding in this turn: fix it, or ack --finding <id> --next <step> [--due <time>], or dispose --finding <id> --reason <text>. An overdue promise goes to the owner once, with the exact step.');
   return `${lines.join('\n')}\n`;
 }
