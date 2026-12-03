@@ -1150,7 +1150,9 @@ function parentAttentionWrite(doc, change, { now, frozen = [] } = {}) {
   const fromKept = new Set();
   const replaced = new Set();
   const records = [];
-  // Readers first: a newer copy's answer to a code this one does not know stays exactly as written.
+  // Readers first: a newer copy's answer to a code this one does not know stays as written (never settled,
+  // rewritten or dropped for its task or code); only the ATTENTION_KEPT_LIMIT trim below can drop it, oldest
+  // first, as it drops any other kept answer.
   const nextKept = {};
   for (const [id, record] of Object.entries(kept)) {
     if (!FINDING_ID.test(id) || !isObject(record)) continue;
