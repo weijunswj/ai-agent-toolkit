@@ -1100,7 +1100,8 @@ const commands = {
       ...(entry.due ? { due: entry.due, overdue: state.ackOverdue(entry, Date.parse(nowText(deps))) } : {}),
       ...(entry.due && parentDoc.private?.attention_notes?.[entry.id] ? { promised: parentDoc.private.attention_notes[entry.id] } : {}),
       ...(entry.diagnostics ? { diagnostics: entry.diagnostics } : {}) }));
-    // The stale-work net's callout: net findings unanswered for 4 hours (new that long, or past due).
+    // The stale-work net's callout: net findings unanswered past their callout time (new for 4 hours, 24 for a
+    // catch-all code, at once for some; or acknowledged past their due time).
     const callout = state.netCallout(parentDoc.attention, nowText(deps));
     // Answers kept off the list once it trimmed them (a finding raised again takes its answer back).
     const keptAnswers = Object.values(parentDoc.private?.attention_kept || {});
@@ -1778,8 +1779,9 @@ function formatAttention(result) {
   if (result.refreshed?.outcome === 'QUEUED') lines.push(`Refresh queued: ${result.refreshed.reason}.`);
   if (result.refreshed?.inventory_complete === false) lines.push('The inventory could not read every open issue this time (INVENTORY_INCOMPLETE).');
   if (result.refreshed?.holds?.length) lines.push('', 'The refresh pass held', ...result.refreshed.holds.map(hold => `- ${hold.code} ${hold.target}: ${hold.detail}`), '');
-  // Stale-work net findings nobody answered for 4 hours lead: answer each this turn.
-  if (result.callout?.count) lines.push('', `Unanswered over ${state.NET_CALLOUT_HOURS} h (${result.callout.count}): answer each this turn`,
+  // Stale-work net findings nobody answered past their callout time lead (4 hours, 24 for a catch-all code,
+  // at once for some, or past an acknowledgement's due time): answer each this turn.
+  if (result.callout?.count) lines.push('', `Unanswered past their callout time (${result.callout.count}): answer each this turn`,
     ...result.callout.entries.map(entry => `- ${entry.id} ${entry.code} ${entry.ref}: ${entry.state === 'overdue' ? `promise overdue ${entry.hours} h` : `new for ${entry.hours} h`}`), '');
   // Work-queue findings first: each is a task on the graph that needs the controller's next step now.
   const queue = result.findings.filter(entry => state.WORK_QUEUE_CODES.has(entry.code));

@@ -276,7 +276,7 @@ test('a relative --checkout or file path is resolved against the caller\'s folde
 // unanswered finding (listed under the 4-hour callout and again in the full list) counted twice.
 test('owner waits are counted apart from findings, and each finding counts once', () => {
   const finding = '- aaaaaaaaaaaa new READY_TO_CLOSE #12: Controller: close it';
-  const stdout = ['Attention: 1 new, 0 acknowledged', '', 'Unanswered over 4 h (1): answer each this turn', '- aaaaaaaaaaaa READY_TO_CLOSE #12: new for 5 h', '',
+  const stdout = ['Attention: 1 new, 0 acknowledged', '', 'Unanswered past their callout time (1): answer each this turn', '- aaaaaaaaaaaa READY_TO_CLOSE #12: new for 5 h', '',
     'Owner waits (2)', '- #1399 UAT at b82dead · PR #1400 · b82dead', '- #1401 decision', '', 'Open PRs (0)', '', finding].join('\n');
   const { text } = run([...ALL, '--expand'], { results: { [SCRIPTS.programme]: { status: 0, stdout } } });
   assert.match(text, /^ATTENTION programme: Attention: 1 new, 0 acknowledged \(READY_TO_CLOSE 1, owner waits 2\)$/m, text);

@@ -2277,8 +2277,86 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-day-old-landing-stops-every-turn",
+      "source": "turn-end owed check (#1467 S4, INT-TK421-1492; G2 H1 on PR 1731): a ready pull request whose LAND_DUE is unanswered for 24 hours or more, read live as ready, stops every turn end, not once per head",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "state",
+      "steps": [
+        {
+          "event": "Stop",
+          "payload": {
+            "stop_hook_active": false
+          },
+          "expect": {
+            "decision": "deny",
+            "reason": "toolkit-owed-check-hook"
+          }
+        }
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "landing": "ready",
+        "attention_net": [
+          {
+            "code": "LAND_DUE",
+            "state": "new",
+            "age_hours": 30,
+            "issue": 2
+          }
+        ],
+        "parent_live": [
+          {
+            "code": "LAND_DUE",
+            "state": "new",
+            "age_hours": 30,
+            "issue": 2
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "- LAND_DUE on PR #2: ",
+          "at every turn end while an entry unanswered for 24 hours or more stays on it"
+        ],
+        "context_excludes": [
+          "Findings due"
+        ]
+      },
+      "note": "The second turn end sees the same pull request at the same head and stops again, because its LAND_DUE is 30 hours old.",
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-findings-grouped-by-code",
-      "source": "turn-end owed check (#1467 S4, INT-TK421-1492): four or more findings of one code are one line with the count, the three oldest refs and the oldest age",
+      "source": "turn-end owed check (#1467 S4, INT-TK421-1492; G2 M1 on PR 1731): two or more findings of one code are one line with the count, the three oldest refs and the oldest age",
       "hosts": [
         "claude"
       ],
