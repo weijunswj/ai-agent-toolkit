@@ -1283,5 +1283,5 @@ test('DONE WHEN progress: a single-issue pass keeps the count the graph shows fo
   f.pass().run({apply:true,issue:2});
   assert.deepEqual([waitingOf(f,2),waitingOf(f,3)],['Progress: 2/4, Nobody on it','Progress: 2/3, Nobody on it']);
   f.run();
-  assert.equal(waitingOf(f,3),'Progress: 3/3, Close: every row done','every row ticked and nothing owed: the controller\'s close is the sign-off');
+  assert.equal(waitingOf(f,3),'Progress: 3/3, Controller: close it','every row ticked and nothing owed: the controller\'s close is the sign-off');
 });

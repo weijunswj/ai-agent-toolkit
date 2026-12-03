@@ -114,12 +114,19 @@ const MATRIX = [
   { name: 'leftover live gate on a finished task (#1424)', task: () => shape(1424, { lifecycle: 'DONE', gate: { role: 'G1', id: 'g1-1424-build', session: 'open' } }),
     status: 'COMPLETED', waiting: '-' },
   { name: 'rows 3 of 3, task PR merged, nothing owed (#1390, SQAG #442)', task: () => shape(442, { gate: { role: 'G2', id: 'g2-442-450', state: 'RETIRED', session: 'closed' }, pr: { number: 450, state: 'MERGED', head: SHA }, rows: { ticked: 3, total: 3 } }),
-    status: 'NOW · AWAITING SIGN-OFF', waiting: 'Close: every row done' },
+    status: 'NOW · AWAITING SIGN-OFF', waiting: 'Controller: close it' },
   { name: 'rows 3 of 3, task PR merged, a leftover G1 whose session closed (#1390 on 3 Dec)', task: () => shape(1390, { gate: { role: 'G1', id: 'g1-1390-build', state: 'ACTIVE', session: 'closed' },
     pr: { number: 1400, state: 'MERGED', head: SHA }, rows: { ticked: 3, total: 3 } }), journal: T0 - 30 * HOUR,
-    status: 'NOW · AWAITING SIGN-OFF', waiting: 'Close: every row done' },
+    status: 'NOW · AWAITING SIGN-OFF', waiting: 'Controller: close it' },
+  { name: 'rows 2 of 2, task PR merged, kept open on purpose (#1467 sign-off row)', task: () => {
+      const task = shape(1467, { pr: { number: 1561, state: 'MERGED', head: SHA }, rows: { ticked: 2, total: 2 } });
+      task.doc.private = { ...task.doc.private, keep_open: { reason: 'later rows land in the next slice', at: iso(T0 - HOUR), covers: [1561] } };
+      assert.deepEqual(state.validateChild(task.doc), []);
+      return task;
+    },
+    status: 'NOW · AWAITING SIGN-OFF', waiting: 'Kept open: later rows land in the next slice' },
   { name: 'no rows counted, task PR merged, nothing owed', task: () => shape(9, { pr: { number: 90, state: 'MERGED', head: SHA } }),
-    status: 'NOW · AWAITING SIGN-OFF', waiting: 'Close: every row done' },
+    status: 'NOW · AWAITING SIGN-OFF', waiting: 'Controller: close it' },
   { name: 'every row ticked, the owner owes the UAT', task: () => shape(10, { pr: { number: 100, state: 'MERGED', head: SHA }, rows: { ticked: 4, total: 4 }, uat: { state: 'PENDING', at_head: SHA },
     agent: { state: 'PASSED', at_head: SHA, evidence: 'evidence/g1-10/UAT.md' } }),
     status: 'NOW · AWAITING SIGN-OFF', waiting: 'Owner: UAT on PR #100' },
@@ -351,7 +358,7 @@ test('the sweep reads the journals: a bound G0 is IN PROGRESS, one parked a day 
   assert.deepEqual(f.rows().map(([issue, status, waiting]) => `${issue} ${status} ${waiting}`), [
     '#3 NOW · IN PROGRESS G0',
     '#2 NOW · IN PROGRESS G0 quiet since 2026-12-01 21:00 SGT, controller to confirm',
-    '#6 NOW · AWAITING SIGN-OFF Close: every row done',
+    '#6 NOW · AWAITING SIGN-OFF Controller: close it',
     '#4 NOW · BLOCKED Blocked: task #5: the schema lands first',
     '#5 QUEUED -',
     '#7 COMPLETED -',

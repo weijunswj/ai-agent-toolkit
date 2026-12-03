@@ -3404,7 +3404,8 @@ function afterLiveGate(outcome, child, facts) {
 //   outranks a blocker;
 //   the owner owes a decision: NOW · BLOCKED `Owner: <the task's next action>`; every row done, no open
 //   task PR, no session at work, and only the owner's UAT, readable toolkit or owner
-//   blockers or nothing left: NOW · AWAITING SIGN-OFF naming them, or `Close: every row done`; a
+//   blockers or nothing left: NOW · AWAITING SIGN-OFF naming them, else `Kept open: <reason>` (keptOpen),
+//   else `Controller: close it`; a
 //   readable blocker with no open or disposed UNBLOCKED for its current blockers: NOW · BLOCKED; a quiet
 //   gate with no blocker, not on hold, and no fact it waits on first (pausedFact): NOW · IN PROGRESS
 //   `<gate> quiet since <time>, controller to confirm`; anything else started: NOW · PAUSED with the
@@ -3432,7 +3433,11 @@ function taskBand(outcome, child, facts) {
     && waits.every(entry => entry.wait && ['toolkit', 'owner'].includes(entry.wait.kind))) {
     const left = [ower === 'owner' ? `Owner: ${owedUat(child)}` : null,
       ...(met ? [] : waits.map(entry => (entry.wait.kind === 'toolkit' ? `Release ${entry.wait.target}` : `Owner: ${publicText(entry.text)}`)))].filter(Boolean);
-    return { status: NOW_SIGN_OFF, reason: left.length ? left.join('; ') : 'Close: every row done', chore: left.length ? null : 'close' };
+    if (left.length) return { status: NOW_SIGN_OFF, reason: left.join('; '), chore: null };
+    // Nothing owed: the cell says what the close waits on, the reason it is kept open on purpose, else the
+    // controller's close.
+    if (keptOpen(child)) return { status: NOW_SIGN_OFF, reason: `Kept open: ${publicText(child.private.keep_open.reason)}`, chore: null };
+    return { status: NOW_SIGN_OFF, reason: 'Controller: close it', chore: 'close' };
   }
   if (!met && waits.some(entry => entry.wait)) return { status: NOW_BLOCKED, reason: `Blocked: ${child.blockers.map(publicText).join('; ')}` };
   // A quiet gate stays IN PROGRESS until the controller records the task still working, paused (on
