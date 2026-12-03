@@ -864,6 +864,10 @@ function validateKept(errors, kept) {
     const at = `private.attention_kept.${id}`;
     check(errors, isObject(record) && Object.keys(record).every(key => KEPT_FIELDS.includes(key)), `${at} must be an object of ${KEPT_FIELDS.join(', ')}`);
     if (!isObject(record)) continue;
+    if (unknownFinding(record)) {
+      validateUnknownKept(errors, id, record, at);
+      continue;
+    }
     const source = findingSource(record.code);
     check(errors, Boolean(source), `${at}.code is not a known finding code`);
     check(errors, ISSUELESS_CODES.has(record.code) ? record.issue === null : isInt(record.issue, 1), `${at}.issue must be an issue number${ISSUELESS_CODES.has(record.code) ? ' or null' : ''}`);
@@ -880,6 +884,21 @@ function validateKept(errors, kept) {
     }
     check(errors, FINDING_ID.test(id) && Boolean(source) && id === findingId(source, record.code, record.issue, record.head, record.kind), `${at} must be keyed by the finding's own id`);
   }
+}
+
+// A kept answer with a code this Toolkit does not know (readers first): the shape every kept answer has,
+// with any kind a short token, any diagnostics an object, and its key its own id under a known source.
+function validateUnknownKept(errors, id, record, at) {
+  check(errors, UNKNOWN_CODE.test(String(record.code)), `${at}.code is not a finding code`);
+  check(errors, record.issue === null || isInt(record.issue, 1), `${at}.issue must be an issue number or null`);
+  check(errors, record.head === undefined || isSha(record.head), `${at}.head must be a full 40-character SHA, or left out`);
+  check(errors, record.kind === undefined || ASSIGNMENT_ID.test(String(record.kind)), `${at}.kind must be a short token, or left out`);
+  check(errors, ['disposed', 'acknowledged'].includes(record.answer), `${at}.answer must be disposed or acknowledged`);
+  check(errors, isText(record.at) && Number.isFinite(Date.parse(record.at)), `${at}.at must be a date and time`);
+  check(errors, record.due === undefined || (isText(record.due) && Number.isFinite(Date.parse(record.due))), `${at}.due must be a date and time, or left out`);
+  check(errors, record.note === undefined || (isText(record.note) && record.note.length <= ATTENTION_NOTE_LIMIT), `${at}.note must be text of at most ${ATTENTION_NOTE_LIMIT} characters, or left out`);
+  check(errors, record.diagnostics === undefined || isObject(record.diagnostics), `${at}.diagnostics must be an object`);
+  check(errors, Boolean(keptSource(id, record)), `${at} must be keyed by the finding's own id`);
 }
 
 // Codes whose report carries the time of the fact it reports (`fact_at`): the close a finding about a
@@ -1063,9 +1082,14 @@ function keptRecords(doc) {
   return isObject(kept) ? kept : {};
 }
 
+// A record's source: its code's, or for a code this Toolkit does not know, the one its id was made with.
+function keptSource(id, record) {
+  return findingSource(record.code) || FINDING_SOURCES.find(source => FINDING_ID.test(id) && id === findingId(source, record.code, record.issue ?? null, record.head ?? null, record.kind ?? null)) || null;
+}
+
 // A record as the list entry it stands for.
 function keptEntry(id, record) {
-  return { id, source: findingSource(record.code), code: record.code, issue: record.issue ?? null, head: record.head ?? null,
+  return { id, source: keptSource(id, record), code: record.code, issue: record.issue ?? null, head: record.head ?? null,
     state: record.answer === 'disposed' ? 'disposed' : 'resolved', first_seen: record.at, changed_at: record.at,
     ...(record.due ? { due: record.due } : {}), ...(record.diagnostics ? { diagnostics: clone(record.diagnostics) } : {}), ...(record.kind ? { kind: record.kind } : {}) };
 }
@@ -1119,8 +1143,11 @@ function parentAttentionWrite(doc, change, { now, frozen = [] } = {}) {
   const fromKept = new Set();
   const replaced = new Set();
   const records = [];
+  // Readers first: a newer copy's answer to a code this one does not know stays exactly as written.
+  const nextKept = {};
   for (const [id, record] of Object.entries(kept)) {
     if (!FINDING_ID.test(id) || !isObject(record)) continue;
+    if (unknownFinding(record)) { nextKept[id] = record; continue; }
     // One answer per id: an entry under a kept id stands, unless an older copy raised it again.
     const entry = byId.get(id);
     const healed = entry ? keptOverOlderCopy(entry, id, record, notes) : null;
@@ -1135,7 +1162,6 @@ function parentAttentionWrite(doc, change, { now, frozen = [] } = {}) {
   const time = Date.parse(now);
   const frozenIssues = new Set(frozen);
   const leave = entry => frozenIssues.has(entry.issue) && entry.kind !== 'store' || Object.hasOwn(RETIRED_FINDING_CODES, entry.code) ? null : keptRecord(entry, allNotes[entry.id], time);
-  const nextKept = {};
   const listed = [];
   for (const entry of folded) {
     if (fromKept.has(entry.id) && !OPEN_FINDING_STATES.includes(entry.state)) {
