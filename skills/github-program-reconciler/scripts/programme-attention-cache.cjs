@@ -2,8 +2,9 @@
 
 // This computer's copy of what the Claude Code turn-end owed check (repo/scripts/toolkit-owed-check-hook.cjs)
 // lists, so it needs no git, gh or network call. It lives in Toolkit's own user-state, never the
-// repository, and holds no free text:
-// - a repository's open net findings: each one's ID, code, task, kind, state and times. `programme.cjs
+// repository, and holds no free text except an acknowledged finding's owner step:
+// - a repository's open net findings: each one's ID, code, task, kind, state and times, and for one
+//   acknowledged with `ack --owner`, the owner's step (`owner_next`, at most 200 characters). `programme.cjs
 //   refresh` and `programme.cjs attention` write it after reading the parent document.
 // - its owner steps (programme-owner-steps.cjs): issue, kind, PR, head and the Toolkit version a test
 //   needs, with when the whole list was read (`owner_steps_as_of`). `attention` and refresh write the
