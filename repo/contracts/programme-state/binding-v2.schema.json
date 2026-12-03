@@ -15,11 +15,11 @@
         "reopen_incomplete": { "type": "boolean" },
         "complete_when_children_closed": { "type": "boolean" }
       },
-      "description": "Explicit authority for the fenced refresh to repair and complete only the bound parent using every native descendant. Absence grants no lifecycle writes."
+      "description": "Retired: parent repair and completion come with governance being on. Still accepted so a binding an older Toolkit wrote stays valid; read by nothing, and the next binding write drops it."
     },
     "detach_finished_children": {
       "type": "boolean",
-      "description": "Standing owner permission for the controller's reconcile and sweep to unlink a closed COMPLETED or RETIRED task from its native parent once no open sub-issue, unfinished catalogued task or open PR needs it there. Nothing is closed or deleted, the catalogue keeps the task and the parent's private sidecar records each detach. Absent or false grants no detach."
+      "description": "Retired: unlinking finished tasks from their native parent comes with governance being on. Still accepted so a binding an older Toolkit wrote stays valid; read by nothing, and the next binding write drops it."
     },
     "schema": { "const": "toolkit.programme-binding.v2" },
     "repository": { "type": "string", "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$" },

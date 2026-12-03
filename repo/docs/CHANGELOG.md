@@ -1,5 +1,47 @@
 # Toolkit Changelog
 
+## 3.235.0
+
+### Changed
+
+- One auto-merge answer now covers task pull requests, merge trains and Dependabot. Yes sets task auto-merge after the gates, merge trains on and Dependabot patch and minor updates on; no sets all three off. Setup step 3 asks it that way, and the settings table shows the Dependabot part next to auto-merge.
+- Turning auto-merge on or off later prepares one pull request that sets all three and changes nothing else in the programme file. Major updates, early 0.x updates and GitHub Actions updates still wait for you, with one comment saying why.
+- A programme file whose auto-merge answer does not reach Dependabot yet shows that in `toolkit governance`, and the programme file update offer adds the matching Dependabot setting. A setting the file leaves out counts as its default (merge trains on, Dependabot auto-merge off, GitHub Actions updates kept for you), so a file already in step is never offered a change.
+- **One live re-check before a stop:** when the turn-end owed check would stop the controller's turn and show findings or gate closes from this computer's attention cache, it first reads the parent document once from the state store (within 8 seconds) and shows what it holds now. A finding or close the parent shows answered no longer stops the turn; one the read does not hold at all (a read behind the cache) stays. A read that fails or times out keeps the cached entries, with one note.
+- **The re-check never writes:** any call that could write is refused before it is sent, so a store whose read would repair itself (a state-branch binding recomputing its checkpoint) gives the note instead.
+- **Hook pack:** the `fixture.parent_live` key serves the parent's findings, open or answered, to that live read.
+
+## 3.234.0
+
+### Changed
+
+- **A PASS with Lows or open Mediums is a fix owed, not a landing:** a G2 verdict comment may now carry an optional `Mediums: <n>` line after its route stamp, read like `Lows: <n>`. A PASS whose Lows or Mediums count is above 0 no longer shows as ready to land (LAND_DUE) or to board a train (TRAIN_BOARD_DUE); it is a fix owed (FIX_DUE), and the turn-end owed check names both counts.
+- **FIX_DUE finds the builder from the desktop app:** where no gate record names the builder of a pull request owing a fix, the turn-end owed check takes the newest unarchived session the controller's chat started that the Claude desktop app shows with that pull request of this repository as its own. A session that only saw the pull request, such as its reviewer, is never named its builder. Only a pull request with neither is a note.
+- **The merge-train finder skips a PASS listing Lows or open Mediums:** such a pull request owes a fix before it lands, so it never boards a train, and the finder says why.
+- **Gates page:** the verdict's `Mediums: <n>` counts the Mediums the pull request must still fix, not those that became rows.
+- **Hook pack:** `fixture.landing` takes `pass_mediums`, a PASS listing `Lows: 0` and `Mediums: 1`.
+
+## 3.233.0
+
+### Changed
+
+- Governance shows one settings table, the same in `toolkit governance`, at the end of setup and in the setup pull request: What, Description, Status, Recommended and Other options. Your choices come first (Governance, Auto-merge, each with A. CURRENT and the other option), then the MANDATORY rows (Transport Store with B. Change Location, Permissions, GitHub App, branch protection and rulesets, security settings, and Live lanes with B. Change where they are read). Other parts show only while they need something.
+- Status is one word, ON, OFF, UPDATED, OUT OF DATE, NOT SET UP or NOT AVAILABLE, with the value or reason after it.
+- A row whose live state could not be read (GitHub did not answer, no right to read it, the app's settings not found) shows what Toolkit's own records hold (the store's last background check with its date, the turn-on record for branch protection and security settings), then "not read just now". It is never shown as read: the run tells its agent why, to find out and fix it, each new chat in that repository names it, and the controller's turn-end check lists it, until a later read takes it off. Only a step that is truly the owner's goes to the owner.
+- Setup ends with one line: the cloud workflows run Toolkit main, and the repository's TOOLKIT_REF variable holds them on one Toolkit commit.
+
+## 3.232.0
+
+### Changed
+
+- Finished-task tidy-up comes with governance: wherever the merged programme file has governance enabled, the sweep unlinks finished tasks from the parent and reopens or completes the parent as its native tree says, with no option. Governance off or a version 1 programme file allows neither.
+- The `parent_lifecycle` and `detach_finished_children` programme file keys are retired: a file that still carries them stays valid, nothing reads them, and the next programme file change drops them.
+
+### Fixed
+
+- A pass that reopens or completes the parent, or could not read the parent's native tree, no longer unlinks finished tasks in the same pass. The unlinks moved the tree the parent write was planned against, so the write stayed unconfirmed for two passes, and once every task was unlinked a finished parent never completed.
+- A finished task is unlinked before its page freezes: while it is still under its parent the freeze waits, so open work under it, a failed unlink or a pass that ran out of time never leaves a frozen task under its parent. A day after the close the wait is named (FREEZE_HELD), except in the pass that unlinks it.
+
 ## 3.231.0
 
 ### Changed

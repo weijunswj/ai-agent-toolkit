@@ -9,4 +9,4 @@
 - **Attention callout heading:** `programme.cjs attention` heads its called-out findings "Unanswered past their callout time", since catch-all codes are called out after 24 hours, not 4.
 - **Full cache note:** when the attention cache holds its maximum of open findings, the owed check says a newer one may be missing and names the command that lists them all.
 - **Acknowledgements last a day:** `programme.cjs ack` takes a due time at most 24 hours ahead for every finding, so a step still waiting takes a fresh ack each day; an acknowledgement stored with a later due counts as answered for 24 hours from when it was made.
-- **Owner steps from acknowledgements:** `ack --owner` marks the next step as the owner's; the turn-end owed check lists it once for that turn's Needs-you list, and asks the controller first to check whether evidence it can read settles an owner test.
+- **Owner steps from acknowledgements:** `ack --owner` marks the next step as the owner's, used only when the owner can do it now; the turn-end owed check lists it once for that turn's Needs-you list, and asks the controller first to check whether evidence it can read settles an owner test.
