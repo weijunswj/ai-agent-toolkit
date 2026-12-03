@@ -122,7 +122,7 @@ test('N-9: netCallout: new under 4 h no, new at 4 h yes, acknowledged ahead no, 
   assert.deepEqual(state.netCallout(undefined, now), { count: 0, entries: [], oldest: [] }, 'no list, no callout');
 });
 
-test('N-10: attention prints the "Unanswered over 4 h" block and --json adds callout', () => {
+test('N-10: attention prints the "Unanswered past their callout time" block and --json adds callout', () => {
   const fx = fixture([1, 2, 3, 4, 5].map(issue => ({ issue, createdAt: null })));
   const parent = fx.parent();
   const old = new Date(fx.github.clock - 6 * HOUR).toISOString();
@@ -135,7 +135,7 @@ test('N-10: attention prints the "Unanswered over 4 h" block and --json adds cal
   assert.deepEqual(json.result.callout.entries.map(entry => entry.ref).sort(), ['#1', '#2', '#3', '#4', '#5'], 'same age: all five, tie broken by id');
   const text = fx.run(['attention'], { json: false, writer: false });
   assert.equal(text.error, null, text.error?.message);
-  assert.match(text.result, /\nUnanswered over 4 h \(5\): answer each this turn\n- [0-9a-f]{12} PAGE_SHAPE #[1-5]: new for 6 h\n/);
+  assert.match(text.result, /\nUnanswered past their callout time \(5\): answer each this turn\n- [0-9a-f]{12} PAGE_SHAPE #[1-5]: new for 6 h\n/);
 });
 
 test('N-2, N-3: OWNER_OK_CLOSE only for a merged task whose agent UAT passed with no gate open and every row ticked', () => {
