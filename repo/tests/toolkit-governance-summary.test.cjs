@@ -250,6 +250,22 @@ test('the update keeps the repository\'s own checks, moves min_toolkit only belo
   assert.equal(summary.branchRequiredChecks(null), null);
 });
 
+// Owner UAT of the settings table on this repository: a row with some parts on said NOT SET UP. Some
+// parts on reads "<n> OF <m> ON - Missing: <parts>" (owner wording A); NOT SET UP stays for a row with
+// nothing on. Red before: both read "NOT SET UP - On: ... Missing: ...".
+test('a part-set-up Cloud workflows or Guards row says how many of how many are on', () => {
+  const copied = require(path.join(scripts, 'toolkit-cloud-workflows-copied.cjs'));
+  const WORKFLOWS = ['.github/workflows/toolkit-programme-sweep.yml', '.github/workflows/toolkit-programme-sweep-gate.yml', require(path.join(scripts, 'toolkit-governance-security.cjs')).WORKFLOW_REL];
+  const facts = { repository: 'example-owner/app', defaultBranch: 'main', store: { repository: 'example-owner/TRANSPORT-app', state: 'usable' }, parents: [1],
+    task: { auto_merge: 'off', merge_train: 'off' }, requiredChecks: ['validate'], finish: null, drift: null,
+    permissions: { checked: true, app: 'Claude Code', missing: 0, stale: 0 }, app: { variable: 'found', secret: 'found' }, appCommand: 'x', copies: null, stale: null, controller: { holder: null } };
+  const rowOf = (files, name) => tableOf(summary.renderSummary({ ...facts, files: new Set(files) })).find(line => line.startsWith(`| ${name} |`));
+  assert.equal(rowOf(WORKFLOWS, 'Cloud workflows'), '| Cloud workflows | Keep records in step from GitHub | 3 OF 4 ON - Missing: personal data sweep | A. MANDATORY | - |');
+  assert.equal(rowOf(WORKFLOWS, 'Guards'), '| Guards | Check every pull request and push | NOT SET UP - Missing: plain-text check and personal data guard | A. MANDATORY | - |');
+  assert.equal(rowOf([...WORKFLOWS, copied.COPIED_FILES['personal-data-guard'][0]], 'Guards'), '| Guards | Check every pull request and push | 1 OF 2 ON - Missing: plain-text check | A. MANDATORY | - |');
+  assert.equal(rowOf([...WORKFLOWS, copied.SWEEP_WORKFLOW, copied.COPIED_FILES['personal-data-guard'][0], '.github/workflows/plain-text.yml'], 'Guards'), undefined, 'every part on: no row');
+});
+
 // The toolkit-uat-v4 values of 27 Nov: private on GitHub Free, the finish wrote what GitHub offers there,
 // the guards and cloud workflows merged.
 test('the summary after a GitHub Free finish says what is on and what GitHub Free does not offer', () => {
@@ -289,7 +305,7 @@ test('the summary after a GitHub Free finish says what is on and what GitHub Fre
   assert.ok(held.split('\n').includes('Waiting for you: Transport Store.'), 'the one line names the store as the thing that waits');
   // Missing workflow files are named.
   const missing = new Set([...files].filter(file => !file.endsWith('plain-text.yml')));
-  assert.ok(tableOf(summary.renderSummary({ ...facts, files: missing })).includes('| Guards | Check every pull request and push | NOT SET UP - On: personal data guard. Missing: plain-text check | A. MANDATORY | - |'));
+  assert.ok(tableOf(summary.renderSummary({ ...facts, files: missing })).includes('| Guards | Check every pull request and push | 1 OF 2 ON - Missing: plain-text check | A. MANDATORY | - |'));
   // One command to run is "it", never "them" (owner UAT, 28 November 2026).
   const one = summary.renderSummary({ ...facts, app: { variable: 'missing', secret: 'missing' } });
   assert.equal([...one.matchAll(/^```powershell$/gm)].length, 1);

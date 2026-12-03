@@ -135,13 +135,15 @@ function programmeUpdateText(mergedText, binding, update) {
   return same ? `${bom}${edited}` : `${JSON.stringify(expected, null, 2)}\n`;
 }
 
-// The cloud workflow and guard files in place: { state (the words), on and missing (names) }.
+// The cloud workflow and guard files in place: { state (the words), on and missing (names) }. Some
+// parts on reads "<n> OF <m> ON - Missing: <parts>" (owner wording); none on, "NOT SET UP - Missing: <parts>".
 function presenceRow(entries, files, { defaultBranch = null } = {}) {
   if (!files) return { state: 'Not read', missing: [], on: [] };
   const wanted = entries.filter(entry => !entry.main || defaultBranch === 'main');
   const on = wanted.filter(entry => files.has(fileOf(entry))).map(entry => entry.name);
   const missing = wanted.filter(entry => !files.has(fileOf(entry))).map(entry => entry.name);
-  return { state: [on.length ? `On: ${listed(on)}` : '', missing.length ? `Missing: ${listed(missing)}` : ''].filter(Boolean).join('. '), missing, on };
+  const state = missing.length ? status(on.length ? `${on.length} OF ${wanted.length} ON` : 'NOT SET UP', `Missing: ${listed(missing)}`) : 'ON';
+  return { state, missing, on };
 }
 
 // Branch protection and rulesets, and the security settings, where GitHub was not read for this
@@ -548,7 +550,7 @@ function summaryRows(facts) {
   for (const [key, entries, options] of [['workflows', WORKFLOW_FILES, { defaultBranch: facts.defaultBranch }], ['guards', GUARD_FILES, {}]]) {
     const present = presenceRow(entries, facts.files, options);
     if (present.state === 'Not read') rows.push(mandatoryRow(key, recorded(key, 'copied by setup', 'the merged commit could not be read here')));
-    else if (present.missing.length || !present.on.length) rows.push(mandatoryRow(key, status('NOT SET UP', present.state || 'none')));
+    else if (present.missing.length) rows.push(mandatoryRow(key, present.state));
   }
   // The controller's tasks for the CI weaknesses show only while one is not filed yet; the filed ones
   // are named in the lines under the table.
