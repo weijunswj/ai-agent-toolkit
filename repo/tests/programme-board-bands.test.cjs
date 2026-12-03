@@ -212,7 +212,7 @@ function fixture(tasks, { readers = false } = {}) {
   for (const outcome of outcomes) github.addIssue(outcome.issue, { parent: 1, body: '' });
   let now = T0 - 6 * HOUR;
   const clock = () => new Date(now).toISOString();
-  const store = new state.StateStore({ transport: github, store: binding.store, now: clock });
+  const store = new state.StateStore({ transport: github, store: binding.store, now: clock, readers });
   store.write('parent', 1, state.claimDocument(state.newParent({ repository: binding.repository, parentIssue: 1, outcomes }), holder, {}), { sha: null, previous: null });
   for (const [i, outcome] of outcomes.entries()) {
     const doc = state.newChild({ repository: binding.repository, outcome });
@@ -286,8 +286,8 @@ test('the sweep reads the journals: a bound G0 is IN PROGRESS, one parked a day 
   f.at(T0);
   f.run();
   assert.deepEqual(f.rows().map(([issue, status, waiting]) => `${issue} ${status} ${waiting}`), [
-    '#2 NOW · IN PROGRESS G0 quiet since 2026-12-01 21:00 SGT, controller to confirm',
     '#3 NOW · IN PROGRESS G0',
+    '#2 NOW · IN PROGRESS G0 quiet since 2026-12-01 21:00 SGT, controller to confirm',
     '#6 NOW · AWAITING SIGN-OFF Close: every row done',
     '#4 NOW · BLOCKED Blocked: task #5: the schema lands first',
     '#5 QUEUED -',
@@ -434,7 +434,7 @@ test('red-first: a sign-off or a paused wait left a day raises WAIT_AGED naming 
     private: { ...doc.private, agent_uat: { state: 'STARTED', at_head: HEAD, evidence: 'Local part passed at this head.' } } }));
   f.run();
   const aged = () => state.openFindings(f.parent().attention).filter(entry => entry.code === 'WAIT_AGED').map(entry => `${entry.issue} ${entry.kind}`).sort();
-  assert.deepEqual(f.rows().map(([issue, status]) => `${issue} ${status}`), ['#442 NOW · AWAITING SIGN-OFF', '#167 NOW · PAUSED']);
+  assert.deepEqual(f.rows().map(([issue, status]) => `${issue} ${status}`), ['#167 NOW · IN PROGRESS', '#442 NOW · AWAITING SIGN-OFF'], 'the agent UAT started 6 hours ago is at work');
   assert.deepEqual(aged(), [], 'under a day: nothing');
   f.at(T0 + 20 * HOUR);
   const report = f.run();
@@ -645,15 +645,6 @@ test('red-first: a working gate\'s unmet blocker reads "then Blocked", and once 
   assert.deepEqual(f.row(70), ['#70', 'NOW · IN PROGRESS', 'G1, then Ready: task #71 met']);
 });
 
-// S1 review round 2, L3: the write stamps the blockers' change time, so a patch cannot set it (a future
-// time would hide Ready and restart the open UNBLOCKED on every pass).
-test('red-first: update --patch cannot set private.blockers_at', () => {
-  const { doc } = shape(76);
-  const parentDoc = state.claimDocument(state.newParent({ repository: REPO, parentIssue: 1, outcomes: [] }), holder, {});
-  assert.throws(() => state.applyPatch('child', doc, { private: { blockers_at: '2030-01-01T00:00:00.000Z' } }, { writer: holder, parentDoc }),
-    error => error.code === 'PATCH_REFUSED' && error.message.includes('private.blockers_at'));
-});
-
 test('boardFacts: an UNBLOCKED last changed before the blockers were set is not met', () => {
   const task = shape(74, { blockers: ['task #75: first'] });
   const doc = { ...task.doc, private: { ...task.doc.private, blockers_at: iso(T0) } };
@@ -774,4 +765,98 @@ test('red-first: a quiet IN PROGRESS gate whose TASK_IDLE is disposed raises WAI
     f.run();
     assert.deepEqual(aged(), ['2 2d']);
   }
+});
+
+// --- Last Updated on real work (S3, #1671 row 11) ----------------------------------------------------
+// On 2 Dec many tasks showed 08:52 with nothing new: every state write stamped the time Last Updated read.
+const EARLIER = '2026-12-01T00:00:00.000Z';
+const workedAfter = (doc, change) => { const next = change(structuredClone(doc)); state.stampChild(doc, next, iso(T0)); return next.private.worked_at; };
+
+test('red-first: a bookkeeping write leaves the work time alone; real work moves it', () => {
+  const { doc: base } = shape(40, { pr: { number: 400, state: 'OPEN', head: SHA }, rows: { ticked: 1, total: 3 } });
+  const doc = { ...base, private: { ...base.private, worked_at: EARLIER } };
+  for (const [name, change] of [
+    ['journals seen', next => ({ ...next, journals_seen: { [`g1-40-a--${'1'.repeat(16)}.json`]: SHA } })],
+    ['a started mark', next => ({ ...next, private: { ...next.private, started_at: iso(T0) } })],
+    ['a next action', next => ({ ...next, next_action: 'Controller: read the review' })],
+    ['the Toolkit version stamp', next => ({ ...next, volatile: { written_at: iso(T0), toolkit: '3.229.0' } })],
+  ]) assert.equal(workedAfter(doc, change), EARLIER, name);
+  for (const [name, change] of [
+    ['a gate assigned', next => state.assignGate(next, { assignment: 'g1-40-b', role: 'G1', now: iso(T0) })],
+    ['a row ticked', next => ({ ...next, private: { ...next.private, done_when: { ticked: 2, total: 3 } } })],
+    ['the task PR merged', next => ({ ...next, pr: { ...next.pr, state: 'MERGED' } })],
+    ['a blocker recorded', next => ({ ...next, blockers: ['task #41: first'] })],
+    ['the lifecycle', next => ({ ...next, lifecycle: 'WAITING_OWNER' })],
+  ]) assert.equal(workedAfter(doc, change), iso(T0), name);
+  assert.equal(workedAfter(shape(42).doc, next => next), undefined, 'a document with no real work yet has no work time');
+});
+
+test('red-first: Last Updated shows the last real work and a person\'s comments, never a bookkeeping write, a bot or Toolkit\'s own comments', () => {
+  const task = shape(43, { pr: { number: 430, state: 'OPEN', head: SHA } });
+  task.doc.private = { ...task.doc.private, worked_at: '2026-12-02T01:00:00.000Z' };
+  task.doc.volatile = { written_at: '2026-12-02T09:00:00.000Z' };
+  const parent = { ...state.newParent({ repository: REPO, parentIssue: 1, outcomes: [task.outcome] }), revision: 1 };
+  const docs = new Map([[43, task.doc]]);
+  const cell = comments => state.renderParentBlockBody(parent, docs, new Map(), new Map([[43, comments]]), state.boardFacts(parent, docs, { now: T0 }))
+    .split('\n').find(line => line.includes('|#43|')).split('|')[5];
+  const at = (hour, body, user = { login: 'owner', type: 'User' }) => ({ body, user, created_at: `2026-12-02T${hour}:00:00Z` });
+  assert.equal(cell([]), '2026-12-02 09:00', 'the last real work (01:00Z), not the 09:00Z bookkeeping write');
+  assert.equal(cell([at('03', '<!-- toolkit-closing pr=430 -->\nClosing story'), at('04', 'Sweep note', { login: 'toolkit-sweep[bot]', type: 'Bot' }),
+    at('05', '<!-- programme-page-archive key=graph-queued-1 -->\nArchived rows')]), '2026-12-02 09:00', 'Toolkit and bot comments are not work');
+  assert.equal(cell([at('06', 'The owner asks a question')]), '2026-12-02 14:00', 'a person\'s comment is');
+  delete task.doc.private.worked_at;
+  assert.equal(cell([]), '2026-12-02 17:00', 'before its first real work, a document shows its last write');
+});
+
+// S3 review L2: a document from before the stamp has no worked_at, so Last Updated fell back to its
+// last write, which every bookkeeping write moved. Its first bookkeeping write now keeps that time.
+test('red-first: a document with no work time takes its last write as its work time on its first bookkeeping write', () => {
+  const { doc: base } = shape(44, { pr: { number: 440, state: 'OPEN', head: SHA } });
+  const doc = { ...base, volatile: { written_at: EARLIER } };
+  assert.equal(doc.private.worked_at, undefined);
+  const next = structuredClone(doc);
+  next.next_action = 'Controller: read the review';
+  state.stampChild(doc, next, iso(T0));
+  assert.equal(next.private.worked_at, EARLIER, 'frozen at the last write, not the bookkeeping write\'s time');
+  const later = { ...structuredClone(next), journals_seen: { [`g1-44-a--${'1'.repeat(16)}.json`]: SHA } };
+  state.stampChild({ ...next, volatile: { written_at: iso(T0) } }, later, iso(T0 + HOUR));
+  assert.equal(later.private.worked_at, EARLIER, 'and stays there through later bookkeeping');
+});
+
+// S3 review L1: the write stamps the work time and the blockers' change time, so a patch cannot set
+// either (a future time would pin a task to the top of its band).
+test('red-first: update --patch cannot set private.worked_at or private.blockers_at', () => {
+  const { doc } = shape(45);
+  const parentDoc = state.claimDocument(state.newParent({ repository: REPO, parentIssue: 1, outcomes: [] }), holder, {});
+  for (const key of ['worked_at', 'blockers_at']) {
+    assert.throws(() => state.applyPatch('child', doc, { private: { [key]: '2030-01-01T00:00:00.000Z' } }, { writer: holder, parentDoc }),
+      error => error.code === 'PATCH_REFUSED' && error.message.includes(`private.${key}`), key);
+  }
+});
+
+// S3 review round 2, L1: the agent UAT's time is the write's own stamp (stampAgentUat), so a patch that
+// sets it is refused, not dropped in silence; a record patched without it is stamped as before.
+test('red-first: update --patch cannot set private.agent_uat.at; a record without it is still taken', () => {
+  const { doc } = shape(46);
+  const parentDoc = state.claimDocument(state.newParent({ repository: REPO, parentIssue: 1, outcomes: [] }), holder, {});
+  const started = { state: 'STARTED', at_head: SHA, evidence: 'evidence/agent-uat/46.md' };
+  assert.throws(() => state.applyPatch('child', doc, { private: { agent_uat: { ...started, at: '2026-12-01T00:00:00.000Z' } } }, { writer: holder, parentDoc }),
+    error => error.code === 'PATCH_REFUSED' && error.message.includes('private.agent_uat.at'));
+  const taken = state.applyPatch('child', doc, { private: { agent_uat: started } }, { writer: holder, parentDoc });
+  assert.deepEqual(taken.private.agent_uat, started);
+  const stamped = { ...taken, private: { ...taken.private, agent_uat: { ...started, at: '2026-12-02T00:00:00.000Z' } } };
+  assert.throws(() => state.applyPatch('child', stamped, { private: { agent_uat: { at: '2026-12-03T00:00:00.000Z' } } }, { writer: holder, parentDoc }),
+    error => error.code === 'PATCH_REFUSED', 'nor move a stamped one');
+  assert.deepEqual(state.applyPatch('child', stamped, { private: { agent_uat: { state: 'PASSED' } } }, { writer: holder, parentDoc }).private.agent_uat.at, '2026-12-02T00:00:00.000Z', 'a new state keeps the old stamp until the write restamps it');
+});
+
+// S3 review L3: a new agent UAT run at the same head (new evidence) is new work, so it takes a new time.
+test('red-first: an agent UAT restarted at the same head with new evidence takes a new start time', () => {
+  const { doc: base } = shape(46);
+  const first = { state: 'STARTED', at_head: SHA, evidence: 'Run 1 started.', at: EARLIER };
+  const doc = { ...base, private: { ...base.private, agent_uat: first } };
+  const stamp = (record, readers = true) => { const next = structuredClone(doc); next.private.agent_uat = record; state.stampChild(doc, next, iso(T0), { readers }); return next.private.agent_uat.at; };
+  assert.equal(stamp({ ...first }), EARLIER, 'the same run keeps its start time');
+  assert.equal(stamp({ state: 'STARTED', at_head: SHA, evidence: 'Run 2 started after the fix.' }), iso(T0), 'a new run is a new start');
+  assert.equal(stamp({ state: 'STARTED', at_head: SHA, evidence: 'Run 2 started after the fix.' }, false), undefined, 'not before the binding reads the key');
 });

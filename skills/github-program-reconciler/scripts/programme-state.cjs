@@ -1768,10 +1768,73 @@ function stampKeepOpen(previous, next, now) {
 }
 
 // The write-time stamps of a child document's private part.
-function stampChild(previous, next, now) {
+// `readers`: the binding's min_toolkit reads the keys added after the readers-first release
+// (newReadersReady); only then is `private.agent_uat.at` written, since older copies refuse it.
+function stampChild(previous, next, now, { readers = false } = {}) {
   drift().stampNextAction(previous, next, now);
+  stampAgentUat(previous, next, now, readers);
+  stampWork(previous, next, now);
   stampBlockers(previous, next, now);
   return stampKeepOpen(previous, next, now);
+}
+
+// The facts that are real work on a task (INT-TK421-1507): its lifecycle, gate (role, state,
+// assignment, returns), PRs (number, state, head), review verdicts, UAT and the agent's UAT result,
+// blockers, release and ticked rows. Bookkeeping (journals seen, private stamps, pending effects,
+// attention, the Toolkit version stamp) is left out.
+function workDigest(doc) {
+  const gate = doc.gate || {};
+  const agent = doc.private?.agent_uat;
+  return JSON.stringify(canonical({
+    lifecycle: doc.lifecycle ?? null,
+    gate: { role: gate.role ?? null, state: gate.state ?? null, assignment: gate.assignment?.id ?? null, returns: (gate.returns || []).map(entry => [entry.return_id ?? null, entry.consumed ?? null, entry.verdict ?? null]) },
+    prs: [doc.pr, ...(doc.prs || [])].filter(isObject).map(pr => [pr.number ?? null, pr.state ?? null, pr.head ?? null]),
+    review: doc.review?.verdicts || [],
+    uat: doc.uat || null,
+    agent: isObject(agent) ? [agent.state ?? null, agent.at_head ?? null] : null,
+    blockers: doc.blockers || [],
+    release: doc.release ?? null,
+    ticked: doc.private?.done_when?.ticked ?? null,
+  }));
+}
+
+// Stamps `private.worked_at` when a write changes real work (workDigest), so Last Updated moves only
+// then; a write of bookkeeping alone keeps the earlier stamp. A new document gets none until its first
+// real work, and shows its last write until then.
+// A write's time as a UTC time, from the clock's string, Date or milliseconds; null when it has none.
+function stampTime(now) {
+  const ms = typeof now === 'number' ? now : now instanceof Date ? now.getTime() : Date.parse(String(now ?? ''));
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+}
+
+function stampWork(previous, next, now) {
+  if (!previous || !isObject(next.private)) return;
+  if (workDigest(previous) === workDigest(next)) {
+    // A document from before the stamp takes its last write as its last work on its first bookkeeping
+    // write, so from then on bookkeeping no longer moves Last Updated.
+    const kept = previous.private?.worked_at || stampTime(previous.volatile?.written_at);
+    if (kept && next.private.worked_at !== kept) next.private = { ...next.private, worked_at: kept };
+    return;
+  }
+  const at = stampTime(now);
+  if (at) next.private = { ...next.private, worked_at: at };
+}
+
+// Stamps when the agent's UAT result was recorded (`private.agent_uat.at`): a write that sets a new
+// state, head or evidence (a new run) takes the write's time, so a STARTED agent UAT reads as work in
+// progress for a day. Until the binding's min_toolkit reads the key (`readers`), no write adds it.
+function stampAgentUat(previous, next, now, readers = false) {
+  const record = next.private?.agent_uat;
+  if (!isObject(record)) return;
+  const before = previous?.private?.agent_uat;
+  if (!readers) {
+    if (record.at !== undefined && record.at !== before?.at) { const { at: _at, ...rest } = record; next.private = { ...next.private, agent_uat: rest }; }
+    return;
+  }
+  const same = isObject(before) && before.state === record.state && before.at_head === record.at_head && before.evidence === record.evidence;
+  const at = same ? before.at : stampTime(now) ?? undefined;
+  if (at === undefined || record.at === at) return;
+  next.private = { ...next.private, agent_uat: { ...record, at } };
 }
 
 // Stamps when a write changed the task's blockers (private.blockers_at), so an UNBLOCKED raised for the
@@ -2533,9 +2596,13 @@ function applyPatch(kind, doc, patch, { writer = null, parentDoc = null } = {}) 
   if (kind === 'child' && next.private?.started_at !== doc.private?.started_at) {
     throw new ProgrammeError('PATCH_REFUSED', 'private.started_at cannot be patched: the sweep sets it the first time the task reads started, and it is never cleared.');
   }
-  // The blockers' change time is the write's own stamp (stampChild).
-  for (const key of ['blockers_at']) {
+  // Last Updated and the blockers' change time are the write's own stamps (stampChild).
+  for (const key of ['worked_at', 'blockers_at']) {
     if (kind === 'child' && next.private?.[key] !== doc.private?.[key]) throw new ProgrammeError('PATCH_REFUSED', `private.${key} cannot be patched: each write stamps it.`);
+  }
+  // So is the agent UAT's time (stampAgentUat): a record patched without it, or removed, is taken.
+  if (kind === 'child' && isObject(next.private?.agent_uat) && next.private.agent_uat.at !== doc.private?.agent_uat?.at) {
+    throw new ProgrammeError('PATCH_REFUSED', 'private.agent_uat.at cannot be patched: the write stamps it when the record shows a new run.');
   }
   return next;
 }
@@ -2883,11 +2950,17 @@ function completedAt(child, issue) {
   return child?.completed_at || issue?.closed_at || null;
 }
 
+// Comments Toolkit itself writes on a page (closing stories, repair notices, archives, indexes,
+// managed blocks and intent comments): they are no work on the task.
+const TOOLKIT_COMMENT = /<!-- (?:toolkit-closing|toolkit-parent-repair|programme-page-archive|programme-note-begin|decision-trace-index|decision-trace-directory|decision-index|AI-AGENT-TOOLKIT:)|programme-trace intent=/;
+
 // When a row last changed, as a time in milliseconds, or null: a finished row's completion; a started
-// row's newest state write or comment (the sweep's own intent comments left out); a queued row none.
+// row's last real work (private.worked_at, else its last write until its first real work) or newest
+// comment a person wrote (bot accounts and Toolkit's own comments left out); a queued row none.
 function lastUpdatedAt(outcome, child, issue, comments) {
+  const human = comment => !TOOLKIT_COMMENT.test(String(comment.body || '')) && !require('./decision-trace-audit.cjs').isBot(comment);
   const times = isFinished(outcome, child) ? [completedAt(child, issue)]
-    : graphClass(outcome, child) === 'NOW' ? [child?.volatile?.written_at, ...comments.filter(comment => !String(comment.body || '').includes('programme-trace intent=')).map(comment => comment.created_at)] : [];
+    : graphClass(outcome, child) === 'NOW' ? [child?.private?.worked_at || child?.volatile?.written_at, ...comments.filter(human).map(comment => comment.created_at)] : [];
   const newest = Math.max(...times.filter(Boolean).map(value => Date.parse(value)).filter(Number.isFinite));
   return Number.isFinite(newest) ? newest : null;
 }
@@ -4526,8 +4599,11 @@ class StateStore {
   // `installationWrite` is true only for the cloud sweep, whose store token is a GitHub App
   // installation token the workflow minted with Contents write for this one store. `cloudSession` is
   // true in a Claude Code cloud session, whose GitHub link may not reach the store at all.
-  constructor({ transport, store, now = () => new Date().toISOString(), toolkitVersion = null, installationWrite = false, cloudSession = false }) {
+  // `readers` is true once the binding's min_toolkit reads the keys added after the readers-first
+  // release (newReadersReady); child writes stamp `private.agent_uat.at` only then (stampChild).
+  constructor({ transport, store, now = () => new Date().toISOString(), toolkitVersion = null, installationWrite = false, cloudSession = false, readers = false }) {
     this.transport = transport;
+    this.readers = readers === true;
     this.store = store;
     this.installationWrite = installationWrite === true;
     this.cloudSession = cloudSession === true;
@@ -5028,7 +5104,7 @@ class StateStore {
     if (previous) requireVersionToken(sha, this.docPath(kind, number));
     const doc = clone(next);
     if (kind === 'child' && doc.schema === SCHEMA.child) { doc.schema = SCHEMA.childV2; if (doc.prs === undefined) doc.prs = []; }
-    if (kind === 'child') stampChild(previous, doc, this.now());
+    if (kind === 'child') stampChild(previous, doc, this.now(), { readers: this.readers });
     else if (kind === 'parent') dropRetiredFindings(doc);
     doc.revision = previous ? previous.revision + (contentDigest(previous) === contentDigest(doc) ? 0 : 1) : Math.max(1, doc.revision || 0);
     doc.volatile = { written_at: this.now(), ...(this.toolkitVersion ? { toolkit: this.toolkitVersion } : {}) };
@@ -5154,7 +5230,7 @@ class StateBatch {
       if (!entry.doc || (entry.base && sameState(entry.base, entry.doc))) continue;
       const doc = clone(entry.doc);
       if (entry.kind === 'child' && doc.schema === SCHEMA.child) { doc.schema = SCHEMA.childV2; if (doc.prs === undefined) doc.prs = []; }
-      if (entry.kind === 'child') stampChild(entry.base, doc, store.now());
+      if (entry.kind === 'child') stampChild(entry.base, doc, store.now(), { readers: store.readers });
       else if (entry.kind === 'parent') dropRetiredFindings(doc);
       doc.revision = entry.base ? entry.base.revision + (contentDigest(entry.base) === contentDigest(doc) ? 0 : 1) : Math.max(1, doc.revision || 0);
       doc.volatile = { written_at: store.now(), ...(store.toolkitVersion ? { toolkit: store.toolkitVersion } : {}) };
@@ -5457,7 +5533,7 @@ class BranchStateStore extends StateStore {
     if (!isObject(binding.store) || !Object.hasOwn(STORE_BACKENDS, binding.store.kind)) {
       throw new ProgrammeError('BINDING_INVALID', 'The public state branch needs the private store beside it.');
     }
-    super({ transport, store: { kind: 'branch', repository: binding.repository, branch: STATE_BRANCH, path: STATE_PATH }, now, toolkitVersion });
+    super({ transport, store: { kind: 'branch', repository: binding.repository, branch: STATE_BRANCH, path: STATE_PATH }, now, toolkitVersion, readers: newReadersReady(binding) });
     this.binding = binding;
     this.private = new STORE_BACKENDS[binding.store.kind]({ transport, store: binding.store, now, toolkitVersion });
     this.localCheckpoint = localCheckpoint;
@@ -5758,7 +5834,7 @@ class BranchStateStore extends StateStore {
     }
     const doc = clone(next);
     if (kind === 'child' && doc.schema === SCHEMA.child) { doc.schema = SCHEMA.childV2; if (doc.prs === undefined) doc.prs = []; }
-    if (kind === 'child') stampChild(previous, doc, this.now());
+    if (kind === 'child') stampChild(previous, doc, this.now(), { readers: this.readers });
     else if (kind === 'parent') dropRetiredFindings(doc);
     doc.revision = previous ? previous.revision + (contentDigest(previous) === contentDigest(doc) ? 0 : 1) : Math.max(1, doc.revision || 0);
     doc.volatile = { written_at: this.now(), ...(this.toolkitVersion ? { toolkit: this.toolkitVersion } : {}) };
@@ -5829,7 +5905,7 @@ const STATE_BACKENDS = Object.freeze({ branch: BranchStateStore });
 // the binding has `state`, else the private store alone. A disabled binding never reaches here.
 function openStore({ transport, binding, now, toolkitVersion = null, localCheckpoint = null, installationWrite = false, cloudSession = false }) {
   if (binding.state) return new STATE_BACKENDS[binding.state.kind]({ transport, binding, now, toolkitVersion, localCheckpoint });
-  return new STORE_BACKENDS[binding.store.kind]({ transport, store: binding.store, now, toolkitVersion, installationWrite, cloudSession });
+  return new STORE_BACKENDS[binding.store.kind]({ transport, store: binding.store, now, toolkitVersion, installationWrite, cloudSession, readers: newReadersReady(binding) });
 }
 
 // One rollup node as a check context: a check run carries the app that set it and when it completed.
@@ -9325,7 +9401,7 @@ class Reconciler {
       const copy = clone(doc);
       copy.revision = existing ? existing.revision + (contentDigest(existing) === contentDigest(doc) ? 0 : 1) : 1;
       // A next action or keep-open mark this pass sets counts as set now, as the write will stamp it.
-      stampChild(existing || null, copy, this.now());
+      stampChild(existing || null, copy, this.now(), { readers: newReadersReady(this.binding) });
       return [number, copy];
     }));
     const blockHoldStart = holds.length;
