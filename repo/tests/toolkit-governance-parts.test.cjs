@@ -213,7 +213,7 @@ test('P-6 the saved file holds only ids, names, states and times, never anything
   assert.equal(parts.record(fx.registryOptions, 'repo-id-2', { app: { variable: 'yes', secret: 'found' }, store: { state: 'great' }, storeRepository: STORE }), null);
 });
 
-test('P-8 the background check reads only the App names and the store, from the merged programme file, and saves the result', t => {
+test('P-8 the background check reads only the App names, the store and the workflow list, from the merged programme file, and saves the result', t => {
   const support = require('./toolkit-governed-fixture-support.cjs');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'governance-parts-check-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -229,7 +229,7 @@ test('P-8 the background check reads only the App names and the store, from the 
   };
   const settingsRead = [];
   parts.check(repo, { registryOptions, reader, now: new Date(NOW), settings: state => { settingsRead.push(state.repository); return []; } });
-  assert.deepEqual(asked, ['repos/toolkit-test-fixture/parts/actions/variables?per_page=100', 'repos/toolkit-test-fixture/parts/actions/secrets?per_page=100', 'repos/toolkit-test-fixture/store']);
+  assert.deepEqual(asked, ['repos/toolkit-test-fixture/parts/actions/variables?per_page=100', 'repos/toolkit-test-fixture/parts/actions/secrets?per_page=100', 'repos/toolkit-test-fixture/store', 'repos/toolkit-test-fixture/parts/actions/workflows?per_page=100']);
   assert.deepEqual(settingsRead, ['toolkit-test-fixture/parts'], 'the settings are read once, for this repository');
   const state = require('../scripts/toolkit-governance-state.cjs').governanceState(repo, registryOptions);
   assert.equal(state.programme_records_bind, true);
@@ -279,6 +279,50 @@ test('P-11 settings drift from the daily read gives one line with what drifted a
   fx.save({ settings: [finding('SECURITY_PRIVATE_REPORTING')] });
   parts.recordRead(fx.registryOptions, fx.state.repository_id, { app: APP_SET, store: USABLE, storeRepository: STORE });
   assert.match(fx.lines()[0], /private vulnerability reporting is off/);
+});
+
+// Red on the base: GitHub blocked the sweep gate's pull_request_target runs at start on every pull request
+// for days (its default policy for public repositories), and nothing on any computer said so.
+test('P-13 a Toolkit cloud workflow GitHub refuses at start gives one line with the workflow, the event and the run; a run that starts again ends it', t => {
+  const fx = fixture(t);
+  const run = (id, event, conclusion, at) => ({ id, event, status: 'completed', conclusion, created_at: at, html_url: `https://github.com/acme/app/actions/runs/${id}` });
+  const workflows = { total_count: 3, workflows: [
+    { id: 11, path: '.github/workflows/toolkit-programme-sweep-gate.yml' },
+    { id: 12, path: '.github/workflows/toolkit-programme-sweep.yml' },
+    { id: 13, path: '.github/workflows/build.yml' },
+  ] };
+  const runsOf = { 11: [run(905, 'pull_request_target', 'startup_failure', '2026-11-26T09:00:00Z'), run(904, 'schedule', 'success', '2026-11-26T08:41:00Z'),
+    run(903, 'pull_request_target', 'startup_failure', '2026-11-25T23:28:00Z'), run(902, 'pull_request_target', 'success', '2026-11-25T17:07:00Z')],
+  12: [run(801, 'workflow_dispatch', 'success', '2026-11-26T08:42:00Z')], 13: [run(701, 'push', 'startup_failure', '2026-11-26T08:00:00Z')] };
+  const asked = [];
+  const reader = ([url]) => {
+    asked.push(url);
+    if (url === 'repos/acme/app/actions/workflows?per_page=100') return { ok: true, value: workflows };
+    const id = /^repos\/acme\/app\/actions\/workflows\/(\d+)\/runs\?per_page=30$/.exec(url)?.[1];
+    return id ? { ok: true, value: { workflow_runs: runsOf[id] } } : { ok: false, reason: 'gh-request-failed' };
+  };
+  const found = parts.startFailures('acme/app', { reader });
+  assert.deepEqual(asked, ['repos/acme/app/actions/workflows?per_page=100', 'repos/acme/app/actions/workflows/11/runs?per_page=30', 'repos/acme/app/actions/workflows/12/runs?per_page=30'], 'only the Toolkit\'s own workflows are read');
+  assert.deepEqual(found, [{ file: '.github/workflows/toolkit-programme-sweep-gate.yml', event: 'pull_request_target', since: '2026-11-25T23:28:00Z', url: 'https://github.com/acme/app/actions/runs/905' }]);
+  fx.save({ app: APP_SET, store: USABLE, start: found });
+  const lines = fx.lines();
+  assert.equal(lines.length, 1);
+  assert.equal(lines[0], 'Toolkit governance: GitHub refused to start toolkit-programme-sweep-gate.yml on acme/app for pull_request_target runs since 2026-11-25T23:28Z (https://github.com/acme/app/actions/runs/905): GitHub stopped each run before any job started, so that workflow does nothing for those events. This is for you, the agent: open the run, read the reason GitHub gives there (an Actions policy, a repository setting or a workflow error), and fix it at the root; tell the user only a step that is truly theirs, in one plain line.');
+  // Read again after an hour, so a fix ends the line.
+  fx.lines(1);
+  assert.equal(fx.started.length, 1);
+  // The newest run of that event started: no line. An unread list keeps the last one.
+  runsOf[11].unshift(run(906, 'pull_request_target', 'success', '2026-11-26T09:30:00Z'));
+  fx.save({ start: parts.startFailures('acme/app', { reader }) });
+  assert.deepEqual(fx.lines(), []);
+  fx.save({ start: found });
+  assert.equal(parts.startFailures('acme/app', { reader: () => ({ ok: false, reason: 'gh-unavailable' }) }), null, 'unread is unknown, never fine');
+  fx.save({ app: APP_SET, start: null });
+  assert.equal(fx.lines().length, 1, 'an unread check keeps the saved failure');
+  // Only the known shape is saved: a run link for another repository or a strange event is dropped.
+  fx.save({ start: [{ ...found[0], url: 'https://example.com/x' }, { ...found[0], event: 'x y' }, { ...found[0], extra: 'kept?' }] });
+  const entry = JSON.parse(fs.readFileSync(path.join(fx.registryOptions.stateDirectory, parts.BASENAME), 'utf8')).repositories['repo-id-1'];
+  assert.deepEqual(entry.start_failures, [found[0]]);
 });
 
 test('P-7 a governed session start carries the lines from the last check; off, undecided and cloud texts do not', t => {
