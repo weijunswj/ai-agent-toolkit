@@ -58,13 +58,27 @@ const codes = report => report.findings.map(finding => `${finding.code} #${findi
 const kinds = report => report.effects.map(effect => `${effect.kind} #${effect.target.issue}`);
 const patchCount = (github, number) => github.calls.filter(call => call.method === 'PATCH' && call.path.endsWith(`/issues/${number}`)).length;
 
-function lifecycleFixture({ state: parentState = 'open', childState = 'open', empty = false, nested = false, policy = true } = {}) {
+// The binding states finished-task tidy-up is decided by (owner, INT-TK421-1511: it comes with
+// governance, and the old keys retire). Each row is a merged binding as the reconciler receives it.
+const TIDY_UP_BINDINGS = Object.freeze({
+  // Governance on, no tidy-up keys (SQAG's programme file): tidy-up runs.
+  'enabled, no keys': { permits: true, apply: binding => Object.assign(binding, { schema: state.SCHEMA.bindingV2, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }] }) },
+  // Governance on, with the retired keys saying no: they are read by nothing, so tidy-up still runs.
+  'enabled, old keys false': { permits: true, apply: binding => Object.assign(binding, { schema: state.SCHEMA.bindingV2, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
+    parent_lifecycle: { reopen_incomplete: false, complete_when_children_closed: false }, detach_finished_children: false }) },
+  // Governance off, even with the retired keys saying yes: nothing.
+  'disabled, old keys true': { permits: false, apply: binding => Object.assign(binding, { schema: state.SCHEMA.bindingV2, governance: 'disabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
+    parent_lifecycle: { reopen_incomplete: true, complete_when_children_closed: true }, detach_finished_children: true }) },
+  // A version 1 binding has no governance switch: nothing.
+  'version 1': { permits: false, apply: () => {} },
+});
+
+function lifecycleFixture({ state: parentState = 'open', childState = 'open', empty = false, nested = false, binding = 'enabled, no keys' } = {}) {
   const f = setup({ outcomes: [], issues: github => {
     if (!empty) github.addIssue(424, { state: childState, parent: 421 });
     if (nested) github.addIssue(425, { parent: 424 });
   } });
-  Object.assign(f.binding, { schema: state.SCHEMA.bindingV2, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }] });
-  if (policy) f.binding.parent_lifecycle = { reopen_incomplete: true, complete_when_children_closed: true };
+  TIDY_UP_BINDINGS[binding].apply(f.binding);
   Object.assign(f.github.issues.get(421), { state: parentState,
     events: [{ id: 10, event: 'closed', created_at: '2026-11-05T10:13:19Z', actor: { login: 'fixture-owner' }, commit_id: null }] });
   return f;
@@ -75,7 +89,10 @@ for (const row of [
   { name: 'open parent with open child', state: 'open', childState: 'open', want: null },
   { name: 'closed parent with closed children', state: 'closed', childState: 'closed', want: null },
   { name: 'empty parent', empty: true, want: null },
-  { name: 'missing permission', state: 'closed', policy: false, want: null },
+  { name: 'governance off, old keys saying yes', state: 'closed', binding: 'disabled, old keys true', want: null },
+  { name: 'version 1 binding', state: 'closed', binding: 'version 1', want: null },
+  { name: 'old keys saying no are ignored: reopen', state: 'closed', binding: 'enabled, old keys false', want: 'open' },
+  { name: 'old keys saying no are ignored: complete', state: 'open', childState: 'closed', binding: 'enabled, old keys false', want: 'closed' },
   { name: 'closed intermediary with open descendant', state: 'closed', childState: 'closed', nested: true, want: 'open' },
 ]) test(`parent lifecycle matrix: ${row.name}`, () => {
   const f = lifecycleFixture(row);
@@ -792,8 +809,7 @@ test('closed COMPLETED and RETIRED tasks need no native parent: never attached, 
 // every catalogued task is finished, native or not.
 function completionFixture({ outcomes, issues }) {
   const f = setup({ outcomes, issues });
-  Object.assign(f.binding, { schema: state.SCHEMA.bindingV2, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
-    parent_lifecycle: { reopen_incomplete: true, complete_when_children_closed: true } });
+  TIDY_UP_BINDINGS['enabled, no keys'].apply(f.binding);
   return f;
 }
 test('a detached closed task with open work under it is attached again and the parent never closes', () => {
@@ -846,7 +862,7 @@ test('an open catalogued task that cannot attach blocks parent completion', () =
 
 // With the binding's standing permission, a finished task leaves its native parent: never one with
 // open work or an open PR, never closed or deleted, and every detach stays on record.
-function detachFixture({ permit = true } = {}) {
+function detachFixture({ binding = 'enabled, no keys' } = {}) {
   const f = setup({
     outcomes: [
       { issue: 620, label: 'Finished', class: 'COMPLETED', parent: 421, order: 1 },
@@ -865,14 +881,27 @@ function detachFixture({ permit = true } = {}) {
       github.addIssue(624, { state: 'closed', parent: 421 });
     },
   });
-  Object.assign(f.binding, { schema: state.SCHEMA.bindingV2, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }] });
-  if (permit) f.binding.detach_finished_children = true;
+  TIDY_UP_BINDINGS[binding].apply(f.binding);
   return f;
 }
-test('without the binding permission nothing is detached', () => {
-  const f = detachFixture({ permit: false });
-  assert.equal(kinds(f.reconciler().run()).filter(kind => kind.startsWith('detach')).length, 0);
-  assert.throws(() => f.reconciler().mutator.detach(421, f.github.issues.get(620).id, { binding: f.binding }), /DETACH_REFUSED|No bound permission/);
+// Closure matrix: detach and the parent lifecycle write, by binding state. Governance on decides,
+// whatever the retired keys say; off or version 1 plans nothing and the mutator refuses.
+for (const [name, row] of Object.entries(TIDY_UP_BINDINGS)) test(`finished-task tidy-up by binding state: ${name}`, () => {
+  const f = detachFixture({ binding: name });
+  const detaches = kinds(f.reconciler().run()).filter(kind => kind.startsWith('detach')).sort();
+  assert.deepEqual(detaches, row.permits ? ['detach #620', 'detach #624'] : []);
+  const mutator = f.reconciler().mutator;
+  if (row.permits) return;
+  assert.throws(() => mutator.detach(421, f.github.issues.get(620).id, { binding: f.binding }), /DETACH_REFUSED|No bound permission/);
+  for (const target of ['open', 'closed']) assert.throws(() => mutator.setIssueState(421, target, { binding: f.binding, expected: '', fence: () => {} }), /LIFECYCLE_REFUSED|No bound permission/);
+  assert.equal(f.github.calls.filter(call => ['DELETE', 'PATCH'].includes(call.method) && /\/issues\/421(\/sub_issue)?$/.test(call.path)).length, 0, 'nothing written');
+});
+test('the parent lifecycle write refuses any state but open or closed, and another issue than the bound parent', () => {
+  const f = detachFixture();
+  const mutator = f.reconciler().mutator;
+  const binding = f.binding;
+  assert.throws(() => mutator.setIssueState(421, 'locked', { binding, expected: '', fence: () => {} }), { code: 'LIFECYCLE_REFUSED' });
+  assert.throws(() => mutator.setIssueState(620, 'closed', { binding, expected: '', fence: () => {} }), { code: 'LIFECYCLE_REFUSED' });
 });
 test('a finished task with no open work or PR is detached, read back and recorded', () => {
   const f = detachFixture();
@@ -913,11 +942,13 @@ test('a detach whose task reopened after planning is not written', () => {
   assert.equal(f.github.calls.filter(call => call.method === 'DELETE' && call.path.endsWith('/issues/421/sub_issue')).length, 1, 'only #624 was detached');
 });
 
-function finishedTasks(count, extra = () => {}) {
+// An open task outside the catalogue keeps the parent open (open: true), so passes detach rather
+// than complete the parent first.
+function finishedTasks(count, extra = () => {}, { open = true } = {}) {
   const outcomes = [];
   for (let i = 0; i < count; i += 1) outcomes.push({ issue: 600 + i, label: `F${i}`, class: 'COMPLETED', parent: 421, order: i + 1 });
-  const f = setup({ outcomes, issues: github => { for (const outcome of outcomes) github.addIssue(outcome.issue, { state: 'closed', parent: 421 }); extra(github); } });
-  Object.assign(f.binding, { schema: state.SCHEMA.bindingV2, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }], detach_finished_children: true });
+  const f = setup({ outcomes, issues: github => { for (const outcome of outcomes) github.addIssue(outcome.issue, { state: 'closed', parent: 421 }); if (open) github.addIssue(700, { state: 'open', parent: 421 }); extra(github); } });
+  TIDY_UP_BINDINGS['enabled, no keys'].apply(f.binding);
   return f;
 }
 const detachCalls = f => f.github.calls.filter(call => call.method === 'DELETE' && /\/issues\/\d+\/sub_issue$/.test(call.path)).length;
@@ -929,6 +960,20 @@ const afterIntent = (f, act) => {
     return null;
   });
 };
+test('a pass that completes the parent detaches nothing; the next passes detach from the closed parent', () => {
+  // Before: the close and the detaches went in one pass, the detaches moved the tree, the close stayed
+  // UNKNOWN for two passes, and once every task was detached the empty tree never completed.
+  const f = finishedTasks(30, () => {}, { open: false });
+  const first = f.reconciler().run({ apply: true });
+  assert.deepEqual(first.holds, [], JSON.stringify(first.holds));
+  assert.equal(detachCalls(f), 0);
+  assert.equal(f.github.issues.get(421).state, 'closed');
+  assert.deepEqual(f.store.read('parent', 421).doc.pending_effects, []);
+  f.reconciler().run({ apply: true });
+  f.reconciler().run({ apply: true });
+  assert.equal(detachCalls(f), 30);
+  assert.equal(f.github.issues.get(421).state, 'closed', 'an empty finished tree stays closed');
+});
 test('at most 25 detaches per pass; the rest follow on the next pass and each is recorded once', () => {
   const f = finishedTasks(30);
   f.reconciler().run({ apply: true });

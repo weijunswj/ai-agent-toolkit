@@ -445,7 +445,7 @@ function ownerTextProblems(text) {
     if (/It holds: |(?:\.github\/[^\s,]+,\s*){2,}/.test(line)) problems.push(`file list: ${line}`);
   }
   for (const line of ownerFormat.longLines(lines.join('\n'))) problems.push(`long text: ${line}`);
-  const tables = lines.filter(line => /^\|\s*Part\s*\|/.test(line)).length;
+  const tables = lines.filter(line => /^\|\s*What\s*\|\s*Description\s*\|/.test(line)).length;
   if (tables > 1) problems.push(`${tables} tables`);
   return problems;
 }
