@@ -1,5 +1,16 @@
 # Toolkit Changelog
 
+## 3.235.0
+
+### Changed
+
+- One auto-merge answer now covers task pull requests, merge trains and Dependabot. Yes sets task auto-merge after the gates, merge trains on and Dependabot patch and minor updates on; no sets all three off. Setup step 3 asks it that way, and the settings table shows the Dependabot part next to auto-merge.
+- Turning auto-merge on or off later prepares one pull request that sets all three and changes nothing else in the programme file. Major updates, early 0.x updates and GitHub Actions updates still wait for you, with one comment saying why.
+- A programme file whose auto-merge answer does not reach Dependabot yet shows that in `toolkit governance`, and the programme file update offer adds the matching Dependabot setting. A setting the file leaves out counts as its default (merge trains on, Dependabot auto-merge off, GitHub Actions updates kept for you), so a file already in step is never offered a change.
+- **One live re-check before a stop:** when the turn-end owed check would stop the controller's turn and show findings or gate closes from this computer's attention cache, it first reads the parent document once from the state store (within 8 seconds) and shows what it holds now. A finding or close the parent shows answered no longer stops the turn; one the read does not hold at all (a read behind the cache) stays. A read that fails or times out keeps the cached entries, with one note.
+- **The re-check never writes:** any call that could write is refused before it is sent, so a store whose read would repair itself (a state-branch binding recomputing its checkpoint) gives the note instead.
+- **Hook pack:** the `fixture.parent_live` key serves the parent's findings, open or answered, to that live read.
+
 ## 3.234.0
 
 ### Changed
