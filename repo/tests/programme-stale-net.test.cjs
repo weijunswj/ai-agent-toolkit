@@ -139,9 +139,12 @@ test('red-first (G2 L1 on PR 1731, round 4): a second ack before the due time re
   assert.equal(own.attention[0].state, 'acknowledged');
   assert.equal(own.attention[0].due, at(20), 'the due time is kept');
   assert.equal(own.attention[0].changed_at, later);
-  // The same step again changes nothing; a new due time is refused, so the promise is never lengthened.
+  // The same step again changes nothing; a later due time is refused, so the promise is never lengthened,
+  // and an earlier one is kept.
   assert.equal(state.answerFinding(own, { id, state: 'acknowledged', next: 'wait for the release, then ask the owner', now: at(3) }), null);
-  assert.throws(() => state.answerFinding(own, { id, state: 'acknowledged', next: 'another step', due: at(24), now: at(3) }), /keeps that due time, so leave out --due/);
+  assert.equal(state.answerFinding(own, { id, state: 'acknowledged', next: 'wait for the release, then ask the owner', due: at(22), now: at(3) }), null);
+  assert.throws(() => state.answerFinding(own, { id, state: 'acknowledged', next: 'another step', due: at(24), now: at(3) }), /keeps that due time or an earlier one, never a later one/);
+  assert.equal(state.answerFinding(own, { id, state: 'acknowledged', next: 'wait for the release, then ask the owner', due: at(10), now: at(3) }).attention[0].due, at(10));
   // Past its due time it is answered like a new one again, with a new due time.
   assert.equal(state.answerFinding(own, { id, state: 'acknowledged', next: 'another step', now: at(21) }).attention[0].due, at(45));
 });
