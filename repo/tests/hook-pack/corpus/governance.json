@@ -2025,6 +2025,122 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-live-recheck-answered-finding-silent",
+      "source": "turn-end owed check (#1467 S5, INT-TK421-1525): a stop that would show findings from the attention cache reads the parent once, live, first; a finding answered since the cache was written no longer stops the turn",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [
+          {
+            "code": "TASK_IDLE",
+            "state": "new",
+            "age_hours": 5,
+            "issue": 7
+          }
+        ],
+        "parent_live": []
+      },
+      "expect": {
+        "decision": "allow",
+        "context_excludes": [
+          "Findings due"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-live-recheck-open-finding-stops",
+      "source": "turn-end owed check (#1467 S5, INT-TK421-1525): a stop that would show findings from the attention cache reads the parent once, live, first; a finding answered since the cache was written no longer stops the turn",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [
+          {
+            "code": "TASK_IDLE",
+            "state": "new",
+            "age_hours": 5,
+            "issue": 7
+          }
+        ],
+        "parent_live": [
+          {
+            "code": "TASK_IDLE",
+            "state": "new",
+            "age_hours": 5,
+            "issue": 7
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "Findings due (1):\n- TASK_IDLE on #7"
+        ],
+        "context_excludes": [
+          "from the attention cache as of"
+        ]
+      },
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-stop-asks-needs-you-or-dot",
       "source": "turn-end owed check: the stop asks the controller to reply with only a Needs-you list of the owner's steps or a single \".\", never a status paragraph or an empty reply (INT-TK421-1525)",
       "hosts": [
