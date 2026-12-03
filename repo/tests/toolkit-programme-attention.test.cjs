@@ -490,7 +490,7 @@ test('E3: refresh and attention write this computer\'s cache, and a cloud surfac
   const written = cache.readCache('acme/app', { attentionDir: fx.attentionDir });
   assert.equal(written.repository, 'acme/app');
   assert.ok(Array.isArray(written.net));
-  assert.deepEqual(Object.keys(written).sort(), ['agent_uats', 'agent_uats_as_of', 'agent_uats_decided', 'agent_uats_unknown', 'as_of', 'builders', 'builders_unknown', 'complete', 'held_landings', 'lanes', 'lanes_as_of', 'lanes_unknown', 'net', 'owner_steps', 'owner_steps_as_of', 'owner_steps_unknown', 'parent_holder', 'repository', 'schema'], 'no line, counts or finding text in the cache');
+  assert.deepEqual(Object.keys(written).sort(), ['agent_uats', 'agent_uats_as_of', 'agent_uats_decided', 'agent_uats_unknown', 'as_of', 'builders', 'builders_unknown', 'complete', 'held_landings', 'lanes', 'lanes_as_of', 'lanes_unknown', 'net', 'owner_steps', 'owner_steps_as_of', 'owner_steps_unknown', 'parent_holder', 'repository', 'schema', 'waits', 'waits_unknown'], 'no line, counts or finding text in the cache');
   assert.deepEqual([written.agent_uats, written.agent_uats_unknown], [[], null], 'no landed task owes an unstarted agent UAT: an empty list that was read');
   assert.ok(cache.HOLDERS.includes(written.parent_holder), 'who holds the parent, as a kind only');
   assert.deepEqual([written.owner_steps, written.owner_steps_unknown], [[], null], 'no task waits on the owner: an empty list that was read, not an unread one');
@@ -870,13 +870,18 @@ test('E4: attention writes the open net findings into the cache for the turn-end
   const newer = '2026-11-13T00:03:00.000Z';
   const merged = { id: state.findingId('reconcile', 'TASK_MERGED_OPEN', 423, ''), source: 'reconcile', code: 'TASK_MERGED_OPEN', issue: 423, head: null, state: 'new', first_seen: newer, changed_at: newer };
   const close = { id: state.findingId('reconcile', 'CLOSE_DUE', 423, '', 'g1-423-a1'), source: 'reconcile', code: 'CLOSE_DUE', issue: 423, head: null, kind: 'g1-423-a1', state: 'acknowledged', first_seen: older, changed_at: older, due: newer };
-  const notNet = { id: state.findingId('inventory', 'INVENTORY_INCOMPLETE', null, ''), source: 'inventory', code: 'INVENTORY_INCOMPLETE', issue: null, head: null, state: 'new', first_seen: older, changed_at: older };
-  assert.equal(state.NET_CODES.has(notNet.code), false);
-  fx.store.mutate('parent', 421, { writer: controller, change: doc => ({ ...doc, attention: [...(doc.attention || []), merged, close, notNet] }) });
+  // Every code is in the net (#1467 S4): a catch-all member is written like the rest, and a finding no
+  // longer open is not.
+  const oldest = '2026-11-11T00:00:00.000Z';
+  const inventory = { id: state.findingId('inventory', 'INVENTORY_INCOMPLETE', null, ''), source: 'inventory', code: 'INVENTORY_INCOMPLETE', issue: null, head: null, state: 'new', first_seen: oldest, changed_at: oldest };
+  const answered = { id: state.findingId('reconcile', 'CHECKS_RED', 424, ''), source: 'reconcile', code: 'CHECKS_RED', issue: 424, head: null, state: 'disposed', first_seen: older, changed_at: older };
+  assert.equal(state.NET_CODES.has(inventory.code), true);
+  fx.store.mutate('parent', 421, { writer: controller, change: doc => ({ ...doc, attention: [...(doc.attention || []), merged, close, inventory, answered] }) });
   fx.run(['attention']);
   const written = cache.readCache('acme/app', { attentionDir: fx.attentionDir });
-  const mine = written.net.filter(entry => [merged.id, close.id, notNet.id].includes(entry.id));
+  const mine = written.net.filter(entry => [merged.id, close.id, inventory.id, answered.id].includes(entry.id));
   assert.deepEqual(mine, [
+    { id: inventory.id, code: 'INVENTORY_INCOMPLETE', issue: null, kind: null, state: 'new', changed_at: oldest, due: null },
     { id: close.id, code: 'CLOSE_DUE', issue: 423, kind: 'g1-423-a1', state: 'acknowledged', changed_at: older, due: newer },
     { id: merged.id, code: 'TASK_MERGED_OPEN', issue: 423, kind: null, state: 'new', changed_at: newer, due: null },
   ]);

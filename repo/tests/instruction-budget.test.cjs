@@ -66,7 +66,11 @@ test('each block stays inside its own budget', () => {
   // 3 December): after a turn-end owed-check stop the reply is only a Needs-you list or a single ".".
   // Then 5,530 (owner record 1528, 3 December): an owner step's needed text, such as the merge summary
   // before the merge card, stays in its item, and a task auto-merge landing keeps its one-line notice.
-  const PAGE_CAPS = { 'repo/controller/principles.md': 5530 };
+  // Then 5,720 (owner record 1525, answer 1A): a finding unanswered for 24 hours stops every turn, and
+  // every controller catch joins the net, with a row to fix any check the net had to cover for.
+  // The gates page may hold 5,100 (owner record 1525): the G2 verdict comment's shape names the
+  // optional Mediums line, which scripts read so a PASS with open Mediums is a fix owed, not a landing.
+  const PAGE_CAPS = { 'repo/controller/principles.md': 5720, 'repo/controller/gates.md': 5100 };
   for (const rel of pages) assert.ok(crlfBytes(read(rel)) <= (PAGE_CAPS[rel] ?? 5000), `${rel} ${crlfBytes(read(rel))} bytes`);
   // The gate rules load on demand for gate sessions only, but stay compact. The cap rose from
   // 10,500 to hold the review-round rules (self-check, finding severities, narrow rechecks), then to

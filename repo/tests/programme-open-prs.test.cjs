@@ -145,7 +145,10 @@ test('T3 M3 M4: an acknowledgement owns it for at most 24 hours, then it is new 
   assert.equal(fx.row(1261).owner, 'none', 'M4: past due it has no owner, before any pass');
   fx.pass();
   assert.deepEqual(fx.flagged(), ['PR_UNOWNED 1261']);
-  assert.deepEqual(state.netCallout(fx.parent().attention, iso(fx.now)).entries.map(entry => [entry.ref, entry.state, entry.hours]), [['PR #1261', 'overdue', 1]]);
+  // The same PR's PR_WITHOUT_TASK, raised at the first pass, is a catch-all net code (#1467 S4): called
+  // out at 24 hours, beside the PR_UNOWNED overdue by an hour.
+  assert.deepEqual(state.netCallout(fx.parent().attention, iso(fx.now)).entries.map(entry => [entry.code, entry.ref, entry.state, entry.hours]),
+    [['PR_WITHOUT_TASK', '#1261', 'new', 25], ['PR_UNOWNED', 'PR #1261', 'overdue', 1]]);
   assert.equal(fx.ack(id).error, null, 'the missed step is answered again');
 });
 

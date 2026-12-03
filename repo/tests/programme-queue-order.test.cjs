@@ -136,6 +136,25 @@ test('red-first: a queued task waiting on another keeps its place, marked; the p
   assert.deepEqual(f.rows().filter(([, status]) => status === 'QUEUED').map(([issue, , waiting]) => `${issue} ${waiting}`), ['#2 -', '#3 -', '#4 -', '#5 waits on #2', '#6 -']);
 });
 
+// Controller chores never take a lane (INT-TK421-1529, #1467 S6): paused tasks whose next step is the
+// controller's (a merge due, a free-text note to rewrite, rows to tick after a merge) keep their place in the
+// pick order, marked as the controller's to-do now, and the pick skips them for the first lane work. Red on
+// the S4 head: the pick took the P0 merge due.
+test('red-first: a paused task whose next step is a controller chore keeps its place, is marked the controller\'s to-do, and the pick skips it', () => {
+  const f = fixture([{ issue: 2, priority: 'P0' }, { issue: 3, priority: 'P0' }, { issue: 4, priority: 'P0' }, { issue: 5, lifecycle: 'ACTIVE' }, { issue: 6 }]);
+  f.mutate(2, doc => ({ lifecycle: 'ACTIVE', pr: { ...doc.pr, number: 20, state: 'OPEN', head: SHA }, review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: SHA, verdict: 'PASSED' }] } }));
+  f.mutate(3, () => ({ lifecycle: 'ACTIVE', blockers: ['after the design review'] }));
+  f.mutate(4, doc => ({ lifecycle: 'ACTIVE', pr: { ...doc.pr, number: 40, state: 'MERGED', head: SHA }, private: { ...doc.private, done_when: { ticked: 1, total: 3 } } }));
+  const { parent, children, facts } = boardOf(f);
+  const queue = state.explainQueue(parent, children, facts);
+  assert.deepEqual(queue.rows.map(row => [row.issue, row.band, row.chore]),
+    [[2, 'NOW · PAUSED', 'merge'], [3, 'NOW · PAUSED', 'note'], [4, 'NOW · PAUSED', 'rows'], [5, 'NOW · PAUSED', null], [6, 'QUEUED', null]]);
+  assert.equal(queue.next, 5, 'the first lane work, past the three chores');
+  assert.match(queue.rows[0].why, /, controller's to-do now \(merge due\), skipped by the pick$/);
+  assert.deepEqual(queue.chores, [{ issue: 2, kind: 'merge', step: state.CONTROLLER_CHORES.merge }, { issue: 3, kind: 'note', step: state.CONTROLLER_CHORES.note }, { issue: 4, kind: 'rows', step: state.CONTROLLER_CHORES.rows }]);
+  assert.deepEqual(state.pickOrder(parent, children, facts).rows.map(row => row.chore?.kind ?? null), ['merge', 'note', 'rows', null, null], 'pickOrder carries the same test');
+});
+
 test('a never-started task listing a blocker (shaped like #1223) keeps its place, shows its blocker, and the pick skips it', () => {
   const f = fixture([{ issue: 2, priority: 'P0', size: 'S' }, { issue: 3, priority: 'P0', size: 'M' }, { issue: 4, size: 'S' }]);
   f.mutate(2, () => ({ blockers: ['owner #2 after 2026-12-09: Projects scheduled tasks stay paused'] }));

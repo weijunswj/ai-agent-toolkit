@@ -30,7 +30,7 @@ const NEXT_306 = 'Lane 2 paused by the owner: resume slice D from its saved chec
 // A task's document in one shape. `gate`: { role, id, state, at (assigned and launched), session: 'open' |
 // 'closed' | 'unlaunched' | 'none', closedAt, host (the recorded host, claude-code unless given), seen (when
 // the controller last saw it working) }. Every shape is a document the validator accepts.
-function shape(issue, { lifecycle = 'ACTIVE', gate = null, pr = null, prs = undefined, uat = null, agent = null, blockers = [], rows = null, next = null, after } = {}) {
+function shape(issue, { lifecycle = 'ACTIVE', gate = null, pr = null, prs = undefined, uat = null, agent = null, blockers = [], rows = null, next = null, after, review = null } = {}) {
   const outcome = { issue, label: `Task ${issue}`, class: 'COMMITTED', parent: 1, order: issue, ...(after ? { after } : {}) };
   let doc = state.newChild({ repository: REPO, outcome });
   if (gate) {
@@ -48,6 +48,7 @@ function shape(issue, { lifecycle = 'ACTIVE', gate = null, pr = null, prs = unde
   if (agent) doc.private = { ...doc.private, agent_uat: agent };
   if (rows) doc.private = { ...doc.private, done_when: rows };
   if (next) doc.next_action = next;
+  if (review) doc.review = review;
   doc.blockers = blockers;
   assert.deepEqual(state.validateChild(doc), [], `the #${issue} shape is a valid document`);
   return { outcome, doc };
@@ -136,6 +137,8 @@ const MATRIX = [
     journal: null, unblocked: true, status: 'NOW · PAUSED', waiting: 'Ready: task #1592 met' },
   { name: 'free-text blocker only (SQAG #390)', task: () => shape(390, { blockers: ['after Alpha2'] }),
     status: 'NOW · PAUSED', waiting: 'Note: after Alpha2 (replace with a readable blocker)' },
+  { name: 'its open task PR passed review at its head, nobody on it', task: () => shape(51, { pr: { number: 510, state: 'OPEN', head: SHA }, review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: SHA, verdict: 'PASSED' }] } }),
+    status: 'NOW · PAUSED', waiting: 'Merge due: PR #510' },
   { name: 'G1 waiting on the owner, session closed, the owner paused the lane (SQAG #306 at 17:00Z)',
     task: () => shape(306, { gate: { role: 'G1', id: 'g1-306-d', state: 'WAITING_OWNER', session: 'closed', closedAt: T0 - 37 * MIN }, pr: { number: 469, state: 'MERGED', head: SHA }, rows: { ticked: 0, total: 8 }, next: NEXT_306 }),
     journal: T0 - 56 * MIN, status: 'NOW · BLOCKED', waiting: `Owner: ${NEXT_306.slice(0, 117)}...` },
@@ -177,6 +180,67 @@ test('every started open task lands in exactly one NOW band with a reason; a mon
       assert.ok(state.quietGate(task.outcome, task.doc, later), row.name);
     }
   }
+});
+
+// Controller chores never take a lane (INT-TK421-1529, #1467 S6): a task whose next step is the
+// controller's own (merge due, a returned gate, a quiet gate to confirm, a free-text note to rewrite, rows to
+// tick after a merge, a close) is never the free-lane pick and holds no lane. controllerChore is the one test
+// of that, read off the status rule; every other row is lane work or someone else's step (null). Red-first:
+// there was no such test, so the pick took a merge due or a returned gate as a lane's work.
+const CHORES = new Map([
+  ['G0 assigned 25 h ago, launched, never bound', 'quiet'],
+  ['G2 active, last checkpoint 49 h ago (#1599)', 'quiet'],
+  ['Projects thread G1 launched 25 h ago, never seen since: quiet, still IN PROGRESS', 'quiet'],
+  ['Codex G1 returned by return --record, no journal', 'returned'],
+  ['a quiet gate on hold reads PAUSED (the controller recorded it paused)', 'quiet'],
+  ['red-first (revision 2): G1 just returned, session open, checkpoint 38 min ago, a note listed (SQAG #334 at 17:00Z)', 'returned'],
+  ['G2 returned 3 h ago, session open (#1466 at 17:00Z)', 'returned'],
+  ['G2 returned 10 h ago, session open (#1466 at 23:55Z): past the hand-off', 'returned'],
+  ['G1 returned 38 min ago with its session closed', 'returned'],
+  ['set back to planned after a merge, rows 2 of 7 (#1030)', 'rows'],
+  ['rows 3 of 3, task PR merged, nothing owed (#1390, SQAG #442)', 'close'],
+  ['rows 3 of 3, task PR merged, a leftover G1 whose session closed (#1390 on 3 Dec)', 'close'],
+  ['no rows counted, task PR merged, nothing owed', 'close'],
+  ['free-text blocker only (SQAG #390)', 'note'],
+  ['its open task PR passed review at its head, nobody on it', 'merge'],
+]);
+test('red-first (INT-TK421-1529): controllerChore names the chore a task\'s next step is, and null for lane work or anyone else\'s step', () => {
+  for (const name of CHORES.keys()) assert.ok(MATRIX.some(row => row.name === name), `a matrix row named ${name}`);
+  assert.deepEqual([...new Set(CHORES.values())].sort(), Object.keys(state.CONTROLLER_CHORES).sort(), 'every chore kind is shown by a real shape');
+  for (const row of MATRIX) {
+    const task = row.task();
+    const facts = factsFor(task, { journal: row.journal, unblocked: row.unblocked, finished: row.finished });
+    const chore = state.controllerChore(task.outcome, task.doc, facts);
+    assert.equal(chore?.kind ?? null, CHORES.get(row.name) ?? null, row.name);
+    if (chore) assert.equal(chore.step, state.CONTROLLER_CHORES[chore.kind], row.name);
+  }
+});
+
+// Unblocks seen at the next turn (INT-TK421-1529, #1467 S6): the tasks a cleared prerequisite would free,
+// for the attention cache, so the controller's turn end reads just those prerequisites live. Red-first: no
+// such list existed, so a task freed between sweeps waited for the next sweep's UNBLOCKED.
+test('red-first: prerequisiteWaits lists each task waiting only on a close or a merge, and nothing a live read cannot settle', () => {
+  const tasks = [
+    shape(2, { lifecycle: 'PLANNED', after: [9] }),
+    shape(3, { blockers: ['task #9: its schema lands first', 'pr #77: the reader ships first'] }),
+    shape(4, { blockers: ['toolkit 3.300.0: the fix ships first'] }),
+    shape(5, { blockers: ['task #9: first', 'after the design review'] }),
+    shape(6, { gate: { role: 'G1', id: 'g1-6-build', state: 'ACTIVE', session: 'open' }, blockers: ['task #9: first'] }),
+    shape(7, { blockers: ['task #9: first'] }),
+    shape(8, { lifecycle: 'PLANNED', after: [10] }),
+    shape(9),
+    shape(10, { lifecycle: 'DONE' }),
+    shape(11, { gate: { role: 'G1', id: 'g1-11-build', state: 'INTERRUPTED', session: 'closed' }, blockers: ['pr #78: first'] }),
+  ];
+  const parent = { outcomes: tasks.map(task => task.outcome), attention: [{ id: 'a'.repeat(12), code: 'UNBLOCKED', issue: 7, state: 'new', changed_at: iso(T0) }] };
+  const docs = new Map(tasks.map(task => [task.outcome.issue, task.doc]));
+  assert.deepEqual(state.prerequisiteWaits(parent, docs, { now: T0 }), [
+    { issue: 2, on: [{ kind: 'task', number: 9 }] },
+    { issue: 3, on: [{ kind: 'task', number: 9 }, { kind: 'pr', number: 77 }] },
+    { issue: 11, on: [{ kind: 'pr', number: 78 }] },
+  ], 'a toolkit or free-text blocker, a gate at work, a standing UNBLOCKED and a finished prerequisite leave a task out');
+  assert.deepEqual(state.prerequisiteWaits(parent, docs, { now: T0, limit: 1 }).map(entry => entry.issue), [2, 11], 'more prerequisites than the limit: left to the sweep');
+  assert.deepEqual(state.prerequisiteWaits(parent, new Map([[3, docs.get(3)]]), { now: T0 }), [{ issue: 3, on: [{ kind: 'task', number: 9 }, { kind: 'pr', number: 77 }] }], 'one task\'s entry, as a patch writes it');
 });
 
 test('a board read that left out a live gate\'s journal throws instead of reading the task idle', () => {

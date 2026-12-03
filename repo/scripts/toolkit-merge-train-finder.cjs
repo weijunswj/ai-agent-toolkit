@@ -260,6 +260,9 @@ function judge(pull, facts, { required, branch, held, tiers, registry }) {
   if (held.has(pull.number)) return { skip: 'already on an open train' };
   const verdict = verdictFor(facts.comments(pull.number), head);
   if (verdict && verdict.verdict !== 'PASS' && !verdict.carry) return { skip: `its newest verdict for ${head.slice(0, 12)} is FAIL` };
+  // A PASS listing Lows or open Mediums owes its builder a fix before it lands (the controller's gates page).
+  const owed = verdict && verdict.verdict === 'PASS' ? [[verdict.lows, 'Low'], [verdict.mediums, 'open Medium']].filter(([count]) => count > 0) : [];
+  if (owed.length) return { skip: `its PASS for ${head.slice(0, 12)} lists ${owed.map(([count, word]) => `${count} ${word}${count === 1 ? '' : 's'}`).join(' and ')}: a fix is owed before it lands` };
   const missing = missingChecks(facts.checks(head), required);
   if (missing.length) return { skip: `required checks not green: ${missing.join(', ')}` };
   const body = String(pull.body || '');

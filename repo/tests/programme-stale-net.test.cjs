@@ -73,7 +73,9 @@ test('N-1: row properties: the net, the default 72-hour ack cap, and no dispose 
     assert.ok(state.NET_CODES.has(code), `${code} is in the net`);
   }
   for (const code of state.WORK_QUEUE_CODES) assert.ok(state.NET_CODES.has(code), `work-queue code ${code} is in the net`);
-  assert.equal(state.NET_CODES.has('BODY_OVER_BUDGET'), false, 'a page-size finding is not stale work');
+  // #1467 S4: every code is in the net; a page-size finding joins as a catch-all member (24 hours).
+  assert.equal(state.NET_CODES.has('BODY_OVER_BUDGET'), true);
+  assert.equal(state.FINDING_CODES.BODY_OVER_BUDGET.catch_all, true);
   const now = '2026-11-23T10:00:00.000Z';
   const entry = (code, issue) => ({ id: state.findingId('reconcile', code, issue, code === 'OWNER_OK_CLOSE' ? HEAD : null), source: 'reconcile', code, issue,
     head: code === 'OWNER_OK_CLOSE' ? HEAD : null, state: 'new', first_seen: now, changed_at: now });
@@ -95,7 +97,7 @@ test('N-1: row properties: the net, the default 72-hour ack cap, and no dispose 
   for (const id of [doc.attention[2].id, doc.attention[3].id]) assert.equal(state.answerFinding(doc, { id, state: 'disposed', reason: 'a new area', now }).attention.find(item => item.id === id).state, 'disposed');
 });
 
-test('N-9: netCallout: new under 4 h no, new at 4 h yes, acknowledged ahead no, past due yes (at once), non-net no', () => {
+test('N-9: netCallout: new under 4 h no, new at 4 h yes, acknowledged ahead no, past due yes (at once), catch-all under 24 h no', () => {
   const now = Date.parse('2026-11-23T12:00:00.000Z');
   const at = ms => new Date(ms).toISOString();
   const mk = (code, issue, fields) => ({ id: state.findingId('reconcile', code, issue, null), source: 'reconcile', code, issue, head: null, first_seen: at(now - 50 * HOUR), ...fields });
@@ -105,7 +107,7 @@ test('N-9: netCallout: new under 4 h no, new at 4 h yes, acknowledged ahead no, 
     mk('ROWS_UNTICKED', 3, { state: 'acknowledged', changed_at: at(now - 10 * HOUR), due: at(now + HOUR) }),  // H4
     mk('READY_TO_CLOSE', 4, { state: 'acknowledged', changed_at: at(now - 30 * HOUR), due: at(now - 2 * HOUR) }), // H5
     mk('READY_TO_CLOSE', 5, { state: 'new', changed_at: at(now - 60000), due: at(now - HOUR) }),  // past due, stored new again by a pass
-    mk('BODY_TOO_LARGE', 6, { state: 'new', changed_at: at(now - 30 * HOUR) }),                // H7: not in the net
+    mk('BODY_TOO_LARGE', 6, { state: 'new', changed_at: at(now - 23 * HOUR) }),                // H7: a catch-all member under 24 h (#1467 S4)
     mk('TASK_IDLE', 7, { state: 'resolved', changed_at: at(now - 30 * HOUR) }),                // closed: never
   ];
   const callout = state.netCallout(findings, at(now));

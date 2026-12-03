@@ -15,6 +15,7 @@ const ROOT = path.resolve(__dirname, '..', '..');
 const HOOK = path.join(ROOT, 'repo', 'scripts', 'toolkit-owed-check-hook.cjs');
 const hook = require(HOOK);
 const cache = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-attention-cache.cjs'));
+const state = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-state.cjs'));
 const support = require('./toolkit-governed-fixture-support.cjs');
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 const { LAUNCHER_MARKERS } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governed-repo.cjs'));
@@ -27,6 +28,12 @@ const CHILD = n => `local_00000000-0000-4000-9000-${String(n).padStart(12, '0')}
 const NOW = Date.parse('2026-11-23T12:00:00Z');
 const HOUR = 3600000;
 const iso = ms => new Date(ms).toISOString();
+// An open attention finding as the parent document holds it, under its own id (#7 unless given).
+const finding = ({ code, issue = 7, kind = null, state: at = 'new', changed_at, due = null }) => {
+  const source = state.FINDING_CODES[code].source;
+  return { id: state.findingId(source, code, issue, null, kind), source, code, issue, head: null, state: at, first_seen: changed_at, changed_at,
+    ...(kind ? { kind } : {}), ...(due ? { due } : {}) };
+};
 
 function fixture(t, { governed = true } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'owed-check-'));
@@ -37,11 +44,15 @@ function fixture(t, { governed = true } = {}) {
   support.makeGoverned(work, 'owed', { home });
   const sessions = path.join(dir, 'local', 'Claude-Data', 'claude_fx', 'claude-code-sessions', 'a', 'b');
   fs.mkdirSync(sessions, { recursive: true });
-  const transcript = path.join(dir, `${SESSION}.jsonl`);
+  // This chat's project folder under its own projects folder, as Claude Code keeps them; a side
+  // session's transcript may sit in another project folder beside it.
+  const chat = path.join(dir, 'projects', 'chat');
+  fs.mkdirSync(chat, { recursive: true });
+  const transcript = path.join(chat, `${SESSION}.jsonl`);
   // GitHub as the live landing read sees it: no open pull request unless a test adds one.
   const github = new FakeGitHub({ repository: 'toolkit-test-fixture/owed', store: 'toolkit-test-fixture/store' });
   const fx = {
-    dir, home, work, sessions, transcript, repository: 'toolkit-test-fixture/owed', github,
+    dir, chat, home, work, sessions, transcript, repository: 'toolkit-test-fixture/owed', github,
     deps: { home, nowMs: NOW, localAppData: path.join(dir, 'local'), startRefresh: () => {}, governanceState: () => (governed ? { state: 'ENABLED', programme_records_bind: true } : { state: 'DISABLED' }),
       env: { CLAUDE_CODE_HOST_SESSION_ID: SELF },
       // This computer's Toolkit permission lines, up to date unless a test says otherwise.
@@ -78,10 +89,18 @@ function fixture(t, { governed = true } = {}) {
     agentUats: [],
     // The open pull requests' builders the cache holds (none unless a test sets them).
     builders: [],
+    // The tasks waiting only on a close or a merge the cache holds (none unless a test sets them).
+    waits: [],
+    // The parent document in the fake state store, as the live re-check before a stop reads it (S5):
+    // each entry an open finding by code, issue, state and time, under its own finding id.
+    parent(entries) {
+      github.putFile('state/parent-1.json', { ...state.newParent({ repository: fx.repository, parentIssue: 1 }), attention: entries.map(finding) });
+      return fx;
+    },
     // The cache as today's programme.cjs writes it: open net findings, the owner steps (none unless given),
     // the owed agent UATs and the builders.
     net(entries, ownerSteps = [], { asOf = NOW, heldLandings = [] } = {}) {
-      cache.writeCache(fx.repository, { complete: true, ownerSteps, agentUats: fx.agentUats, builders: fx.builders, heldLandings,
+      cache.writeCache(fx.repository, { complete: true, ownerSteps, agentUats: fx.agentUats, builders: fx.builders, waits: fx.waits, heldLandings,
         net: entries.map((entry, index) => ({ id: entry.id || `00000000000${index}`.slice(-12), issue: 7, kind: null, due: null, ...entry })) }, { home, now: () => iso(asOf) });
       return fx;
     },
@@ -349,7 +368,9 @@ const SHAPES = Object.freeze([
 
 test('O-15 a top-level controller is stopped the same in the desktop app and a plain CLI; the desktop files only add the side-session section', t => {
   for (const shape of SHAPES) {
-    const fx = shape.setup(fixture(t).launch(1).writeTranscript().net([{ code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) }]));
+    const idle = { code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) };
+    // The stop reads the parent live once (S5); it holds the same finding, under the id the cache has.
+    const fx = shape.setup(fixture(t).launch(1).writeTranscript().net([{ ...idle, id: finding(idle).id }]).parent([idle]));
     fx.deps.env = { ...shape.env };
     const result = fx.run();
     assert.equal(result.outcome, 'BLOCK', shape.name);
@@ -408,7 +429,7 @@ const fileCopy = row => ({ ...row, sessionId: PARENT });
 const branched = row => ({ ...row, forkedFrom: { sessionId: PARENT, messageUuid: 'u1' }, ...(row.type === 'assistant' ? { requestSessionId: PARENT } : {}) });
 const continued = row => ({ ...row, ...(row.type === 'assistant' ? { requestSessionId: PARENT } : {}) });
 // The other chat's own transcript beside this one, with its last turn that many hours ago.
-const parentFile = (fx, hoursAgo) => fs.writeFileSync(path.join(fx.dir, `${PARENT}.jsonl`),
+const parentFile = (fx, hoursAgo) => fs.writeFileSync(path.join(fx.chat, `${PARENT}.jsonl`),
   [30, hoursAgo].map(age => JSON.stringify({ type: 'assistant', sessionId: PARENT, timestamp: iso(NOW - age * HOUR), message: { role: 'assistant', content: [{ type: 'text', text: 'x' }] } })).join('\n') + '\n');
 // A chat that only answers a question, after the rows so far: what a side chat's own rows hold.
 const asks = fx => fx.call({ name: 'Read', input: { file_path: 'README.md' }, hoursAgo: 0.5 });
@@ -628,7 +649,7 @@ test('O-28 no row carried over counts once any chat it names went on, however th
   const chain = fixture(t).launch(1, { hoursAgo: 5 }).copied(carried(GRAND));
   chain.rows.push(...fixture(t).launch(2, { hoursAgo: 4 }).rows.map(carried(PARENT)).map(row => JSON.parse(JSON.stringify(row).replaceAll('toolu_', 'toolu_b'))));
   asks(chain).writeTranscript().net(DUE);
-  fs.writeFileSync(path.join(chain.dir, `${GRAND}.jsonl`), `${JSON.stringify({ type: 'assistant', sessionId: GRAND, timestamp: iso(NOW - 20 * HOUR), message: { role: 'assistant', content: [] } })}\n`);
+  fs.writeFileSync(path.join(chain.chat, `${GRAND}.jsonl`), `${JSON.stringify({ type: 'assistant', sessionId: GRAND, timestamp: iso(NOW - 20 * HOUR), message: { role: 'assistant', content: [] } })}\n`);
   parentFile(chain, 0.1);
   assert.deepEqual(chain.run(), { outcome: 'NOT_CONTROLLER', output: null });
   // The control: neither chat went on (a controller rewound twice), so its rows still count.
@@ -639,7 +660,7 @@ test('O-28 no row carried over counts once any chat it names went on, however th
 test('O-29 what shows that the old chat went on: its own talk after this one began, read only from a session file beside it', t => {
   const carriedOn = rows => {
     const fx = asks(fixture(t).launch(1, { hoursAgo: 3 }).copied(continued)).writeTranscript().net(DUE);
-    fs.writeFileSync(path.join(fx.dir, `${PARENT}.jsonl`), rows.map(row => JSON.stringify({ sessionId: PARENT, timestamp: iso(NOW - 0.1 * HOUR), ...row })).join('\n') + '\n');
+    fs.writeFileSync(path.join(fx.chat, `${PARENT}.jsonl`), rows.map(row => JSON.stringify({ sessionId: PARENT, timestamp: iso(NOW - 0.1 * HOUR), ...row })).join('\n') + '\n');
     return fx.run().outcome;
   };
   const talk = type => ({ type, message: { role: type, content: [{ type: 'text', text: 'x' }] } });
@@ -999,7 +1020,7 @@ test('O-42 an acknowledged landing finding that runs past its due time stops the
 // idle with no message from here since. RESULT_UNREAD: a session this chat started ended a turn and
 // nothing here names it since. Red on S3's head: neither section existed.
 const VERDICT_ROUTE = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
-function fixDue(t, { verdict = 'FAIL', lows = null, builder = {}, message = null, env = null } = {}) {
+function fixDue(t, { verdict = 'FAIL', lows = null, mediums = null, builder = {}, message = null, env = null } = {}) {
   const fx = fixture(t).controller();
   if (message) fx.send({ to: message.to }, { hoursAgo: message.hoursAgo });
   fx.writeTranscript();
@@ -1010,7 +1031,7 @@ function fixDue(t, { verdict = 'FAIL', lows = null, builder = {}, message = null
     lastTurnEdgeAt: NOW - HOUR, latestUserFrameAt: NOW - 3 * HOUR, ...builder }));
   fx.github.addPr(2, { head: 'a'.repeat(40), contexts: [], createdAt: iso(NOW - 5 * HOUR) });
   fx.github.clock = NOW - 2 * HOUR;
-  fx.github.addComment(2, { body: `Toolkit-G2: ${verdict} ${'a'.repeat(40)} tier=NORMAL\n${VERDICT_ROUTE}${lows === null ? '' : `\nLows: ${lows}`}`, association: 'OWNER' });
+  fx.github.addComment(2, { body: `Toolkit-G2: ${verdict} ${'a'.repeat(40)} tier=NORMAL\n${VERDICT_ROUTE}${lows === null ? '' : `\nLows: ${lows}`}${mediums === null ? '' : `\nMediums: ${mediums}`}`, association: 'OWNER' });
   if (env) fx.deps.env = env;
   return fx.run();
 }
@@ -1054,10 +1075,90 @@ test('O-44b FIX_DUE: a FAIL on a PR with no builder session recorded is one note
   assert.notEqual(result.outcome, 'BLOCK', JSON.stringify(result));
   // G2 r3 L3: PR #2 here belongs to no programme task (another lane's or a bot's), so the note does not
   // assume a task: it names both cases and asks for a builder record only if a task owns the PR.
-  assert.match(result.output.systemMessage, /PR #2 has a FAIL at aaaaaaa, but no builder session is recorded for it \(no programme task owns it, or its task recorded none\), so whether a builder sits idle was not checked; if a task owns it, record its builder with gate-session --issue <n> --assignment <id>/);
+  assert.match(result.output.systemMessage, /PR #2 has a FAIL at aaaaaaa, but no builder session is recorded for it \(no programme task owns it, or its task recorded none\) and no session this chat started shows it, so whether a builder sits idle was not checked; if a task owns it, record its builder with gate-session --issue <n> --assignment <id>/);
   assert.doesNotMatch(result.output.systemMessage, /recorded for its task/);
   // Control: with its builder recorded, the same FAIL is checked (and stops the turn while the builder is idle).
   assert.equal(fixDue(t).outcome, 'BLOCK');
+});
+
+// #1467 S2 (INT-TK421-1525 3A): open Mediums owe a fix like Lows, and the stop names both counts.
+test('S2-2 FIX_DUE: a PASS with open Mediums, or Lows and Mediums, stops the turn while its builder is idle', t => {
+  const CASES = [
+    // [lows, mediums, what the item says, or null for no item]
+    [0, 1, 'a PASS with 1 open Medium'],
+    [null, 2, 'a PASS with 2 open Mediums'],
+    [2, 1, 'a PASS with 2 Lows and 1 open Medium'],
+    [1, 0, 'a PASS with 1 Low'],
+    [0, 0, null],
+  ];
+  for (const [lows, mediums, what] of CASES) {
+    const result = fixDue(t, { verdict: 'PASS', lows, mediums });
+    if (what) assert.match(result.output?.reason || '', new RegExp(`- PR #2 at aaaaaaa: ${what}, and its builder G1 builder 7 `), `Lows ${lows}, Mediums ${mediums}`);
+    else assert.ok(!/Fixes owed/.test(result.output?.reason || ''), `Lows ${lows}, Mediums ${mediums}`);
+  }
+});
+
+// #1467 S2 (INT-TK421-1525 3A): with no builder recorded for the PR (or no builders in the cache), the
+// builder is the newest unarchived session this chat started that the desktop app shows with that PR.
+// On 2-3 Dec 2026 builders left idle after a verdict went unnamed because no gate record named them.
+// The desktop app's PR entry as it writes one for the session that opened the PR (own: true, with repo).
+const OWN_PR = { prNumber: 2, state: 'OPEN', repo: 'toolkit-test-fixture/owed', own: true };
+function fixDueFromDesktop(t, { builders = [], child = {}, others = [], message = null } = {}) {
+  const fx = fixture(t).controller();
+  if (message) fx.send({ to: CHILD(100) }, { hoursAgo: message.hoursAgo });
+  fx.writeTranscript();
+  fx.builders = builders;
+  const side = extra => ({ isArchived: false, prs: [OWN_PR], completedTurns: 3, lastTurnEdgeAt: NOW - HOUR, latestUserFrameAt: NOW - 3 * HOUR, createdAt: NOW - 6 * HOUR, ...extra });
+  fx.net([]).desktop({}, [side(child), ...others.map(side)]);
+  fx.github.addPr(2, { head: 'a'.repeat(40), contexts: [], createdAt: iso(NOW - 5 * HOUR) });
+  fx.github.clock = NOW - 2 * HOUR;
+  fx.github.addComment(2, { body: `Toolkit-G2: PASS ${'a'.repeat(40)} tier=NORMAL\n${VERDICT_ROUTE}\nLows: 3`, association: 'OWNER' });
+  return fx.run();
+}
+
+test('S2-3 FIX_DUE: the builder from the desktop app\'s PRs when no gate record names one', t => {
+  const ITEM = /- PR #2 at aaaaaaa: a PASS with 3 Lows, and its builder Side 100 \(session_id local_00000000-0000-4000-9000-000000000100\) is idle with no message from here since the verdict/;
+  const NOTE = /PR #2 has a PASS with 3 Lows at aaaaaaa, but no builder session is recorded for it \(no programme task owns it, or its task recorded none\) and no session this chat started shows it/;
+  const text = result => `${result.output?.reason || ''}\n${result.output?.systemMessage || ''}`;
+  const CASES = [
+    // [why, options, item listed, note listed]
+    ['the cache records no builder for the PR', {}, true, false],
+    ['the cache holds no builders at all', { builders: undefined }, true, false],
+    ['the session is archived', { child: { isArchived: true } }, false, true],
+    ['the session shows another PR', { child: { prs: [{ ...OWN_PR, prNumber: 3 }] } }, false, true],
+    // G2 L1 on PR 1727: the same PR number in another repository (the evidence store, a scratch one).
+    ['the session shows the same number in another repository', { child: { prs: [{ ...OWN_PR, repo: 'toolkit-test-fixture/store' }] } }, false, true],
+    ['the repository differs only in case', { child: { prs: [{ ...OWN_PR, repo: 'Toolkit-Test-Fixture/Owed' }] } }, true, false],
+    // G2 H1 on PR 1727: a session that only saw the PR (a reviewer) is never its builder.
+    ['the session only saw the PR', { child: { prs: [{ prNumber: 2, state: 'OPEN', repo: 'toolkit-test-fixture/owed', onlySeen: true }] } }, false, true],
+    // An older desktop entry with neither flag (seen on 7 of 35 builder entries) still counts.
+    ['the entry carries neither own nor onlySeen', { child: { prs: [{ prNumber: 2, state: 'OPEN', repo: 'toolkit-test-fixture/owed' }] } }, true, false],
+    ['the session is running', { child: { latestUserFrameAt: NOW - HOUR / 2 } }, false, false],
+    ['a message went to it after the verdict', { message: { hoursAgo: 1 } }, false, false],
+    ['a message went to it before the verdict', { message: { hoursAgo: 3 } }, true, false],
+  ];
+  for (const [why, options, item, note] of CASES) {
+    const result = fixDueFromDesktop(t, options);
+    assert.equal(ITEM.test(text(result)), item, `${why}: item\n${text(result)}`);
+    assert.equal(NOTE.test(text(result)), note, `${why}: note\n${text(result)}`);
+  }
+});
+
+// G2 H1 on PR 1727: the desktop app lists a PR under every session that touched it. On the owner's
+// computer every G2 reviewer, always started after its builder, lists the PR with onlySeen: true, so the
+// newest session naming the PR was the reviewer: FIX_DUE called it the builder, and gave no item at all
+// while the reviewer was busy on the next stacked PR.
+test('S2-3b FIX_DUE: a newer reviewer that only saw the PR is never named its builder (G2-H1a, G2-H1b)', t => {
+  const reviewer = extra => ({ prs: [{ prNumber: 2, state: 'OPEN', repo: 'toolkit-test-fixture/owed', onlySeen: true }], createdAt: NOW - 4 * HOUR, ...extra });
+  const text = result => `${result.output?.reason || ''}\n${result.output?.systemMessage || ''}`;
+  const BUILDER = /- PR #2 at aaaaaaa: a PASS with 3 Lows, and its builder Side 100 \(session_id local_00000000-0000-4000-9000-000000000100\) is idle/;
+  // G2-H1a: both idle; the item names the builder, never the reviewer.
+  const idle = fixDueFromDesktop(t, { others: [reviewer()] });
+  assert.match(text(idle), BUILDER, text(idle));
+  assert.doesNotMatch(text(idle), /its builder Side 101/);
+  // G2-H1b: the reviewer is running; the idle builder is still named.
+  const busy = fixDueFromDesktop(t, { others: [reviewer({ latestUserFrameAt: NOW - HOUR / 2 })] });
+  assert.match(text(busy), BUILDER, text(busy));
 });
 
 test('O-45 RESULT_UNREAD: a started session that ended a turn with nothing done about it here stops the turn once', t => {
@@ -1088,6 +1189,242 @@ test('O-46 RESULT_UNREAD clears on a message, an archive or a record naming it, 
   quiet(resultUnread(t, { env: {} }), 'outside the desktop app');
   // A message before its turn ended does not count.
   assert.match(resultUnread(t, { then: fx => fx.send({ to: CHILD(100) }, { hoursAgo: 3 }) }).output.reason, /Session results not acted on \(1\)/);
+});
+
+// #1467 S1 (INT-TK421-1525): on 2-3 Dec 2026, 36 of 116 owed-check stops listed a side session's turn
+// that did no work (an acknowledgement, "Parked", a held session's READY, a background-task wake that
+// wrote and sent nothing) as a result not acted on. The turn is now read from the side session's own
+// transcript, found through its desktop file's CLI session id. Shapes are the 2-3 Dec ones, without text.
+const SIDE_CLI = '00000000-0000-4000-8000-0000000000c1';
+const SIDE_ENDED = NOW - 2 * HOUR;
+// One side transcript turn: what started it, then its tool calls ({ name, input }) and a closing text.
+// A "wake" is the app's own "Linked sessions now" note: a plain user row holding only a system reminder.
+function turnRows({ from = 'message', calls = [], cli = SIDE_CLI, endedAt = SIDE_ENDED, tag = 'side' } = {}) {
+  const at = ms => ({ sessionId: cli, timestamp: iso(ms) });
+  const start = endedAt - 10 * 60 * 1000;
+  const opener = {
+    message: { type: 'user', isMeta: true, origin: { kind: 'peer', from: SELF, name: 'Controller' }, message: { role: 'user', content: 'x' } },
+    task: { type: 'user', origin: { kind: 'task-notification', producer: 'p', runId: 'r' }, message: { role: 'user', content: 'x' } },
+    brief: { type: 'user', message: { role: 'user', content: 'x' } },
+    wake: { type: 'user', message: { role: 'user', content: '<system-reminder>\nLinked sessions now\n</system-reminder>' } },
+  }[from];
+  const rows = [{ ...opener, ...at(start) }];
+  calls.forEach((call, index) => {
+    rows.push({ type: 'assistant', ...at(start + (index + 1) * 1000), message: { role: 'assistant', content: [{ type: 'tool_use', id: `${tag}_${index}`, ...call }] } });
+    rows.push({ type: 'user', ...at(start + (index + 1) * 1000 + 500), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `${tag}_${index}`, content: 'ok' }] } });
+  });
+  rows.push({ type: 'assistant', ...at(endedAt - 1000), message: { role: 'assistant', content: [{ type: 'text', text: 'x' }] } });
+  return rows;
+}
+// A turn after an earlier working turn (a push an hour before), which the controller acted on unless
+// `sideResult` is told it did not (`covered: false`).
+function sideRows({ cli = SIDE_CLI, endedAt = SIDE_ENDED, ...turn } = {}) {
+  const at = ms => ({ sessionId: cli, timestamp: iso(ms) });
+  const start = endedAt - 10 * 60 * 1000;
+  return [{ type: 'user', ...at(start - 60 * 60 * 1000), message: { role: 'user', content: 'earlier' } },
+    { type: 'assistant', ...at(start - 59 * 60 * 1000), message: { role: 'assistant', content: [{ type: 'tool_use', id: 'old', name: 'Bash', input: { command: 'git push' } }] } },
+    ...turnRows({ cli, endedAt, ...turn })];
+}
+const writeSide = (fx, rows, { cli = SIDE_CLI, folder = 'other-worktree' } = {}) => {
+  const dir = folder === null ? fx.chat : path.join(fx.dir, 'projects', folder);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, `${cli}.jsonl`), typeof rows === 'string' ? rows : rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+  return fx;
+};
+// The controller's message to the session 2.5 hours ago acted on everything the session did before it.
+const sideResult = (t, { rows = null, child = {}, then = fx => fx, folder, covered = true } = {}) => resultUnread(t, { child: { cliSessionId: SIDE_CLI, ...child },
+  then: fx => { if (rows !== null) writeSide(fx, rows, { folder }); if (covered) fx.send({ to: CHILD(100) }, { hoursAgo: 2.5 }); return then(fx); } });
+const listsResult = result => Boolean(result.output && /Session results not acted on \(1\)/.test(result.output.reason || ''));
+const PUSH = { name: 'Bash', input: { command: 'git push origin toolkit/x' } };
+const SAVE = { name: 'Bash', input: { command: 'node repo/scripts/toolkit-store.cjs save --store s --path p --message m' } };
+const READ_CI = { name: 'Bash', input: { command: 'gh pr checks 9' } };
+const SEND = { name: 'SendMessage', input: { to: 'controller', message: 'verdict' } };
+
+const SIDE_TURNS = [
+  // [why, side turn, listed]
+  ['an acknowledgement of the controller\'s message, no tool call ("Noted", "Parked")', { from: 'message' }, false],
+  ['a held session\'s READY at its first turn, no tool call', { from: 'brief' }, false],
+  ['a background-task wake that only read (CI still running)', { from: 'task', calls: [READ_CI, READ_CI] }, false],
+  ['a background-task wake that pushed', { from: 'task', calls: [READ_CI, PUSH] }, true],
+  ['a background-task wake that sent a message', { from: 'task', calls: [READ_CI, SEND] }, true],
+  ['a background-task wake that edited a file', { from: 'task', calls: [{ name: 'Edit', input: { file_path: 'a', old_string: 'b', new_string: 'c' } }] }, true],
+  ['a verdict turn: tool calls, a store save and a message', { from: 'message', calls: [READ_CI, SAVE, SEND] }, true],
+  ['a progress turn started by a message that made a tool call', { from: 'message', calls: [READ_CI] }, true],
+  ['a brief turn that did work', { from: 'brief', calls: [PUSH] }, true],
+];
+
+test('S1-1 RESULT_UNREAD lists a side turn only when it did work, read from the side session\'s own transcript', t => {
+  for (const [why, turn, listed] of SIDE_TURNS) {
+    const result = sideResult(t, { rows: sideRows(turn) });
+    assert.equal(listsResult(result), listed, `${why}: ${JSON.stringify(result)}`);
+    // A turn read from its transcript adds no note.
+    assert.doesNotMatch(JSON.stringify(result.output || {}), /could not be read from/, why);
+  }
+});
+
+test('S1-2 a held session\'s READY is no result even after its go-ahead was sent; its later working turn is', t => {
+  const held = fx => fx.held(100, { hoursAgo: 3 }).send({ to: CHILD(100) }, { hoursAgo: 2.5 });
+  assert.equal(listsResult(sideResult(t, { rows: sideRows({ from: 'brief' }), then: held })), false);
+  assert.equal(listsResult(sideResult(t, { rows: sideRows({ from: 'message', calls: [PUSH] }), then: held })), true);
+});
+
+test('S1-3 the side transcript is found beside this chat or in another project folder, by the id its last reply went to first', t => {
+  const quiet = sideRows({ from: 'message' });
+  assert.equal(listsResult(sideResult(t, { rows: quiet, folder: null })), false, 'beside this chat');
+  assert.equal(listsResult(sideResult(t, { rows: quiet, folder: 'another' })), false, 'another project folder');
+  // A resumed session: its last reply went to a newer CLI session than the one it began with.
+  const NEWER = '00000000-0000-4000-8000-0000000000c2';
+  const resumed = sideResult(t, { rows: sideRows({ from: 'message', calls: [PUSH] }), child: { lastAssistantCliSessionId: NEWER },
+    then: fx => writeSide(fx, sideRows({ from: 'message', cli: NEWER }), { cli: NEWER }) });
+  assert.equal(listsResult(resumed), false, 'the newer transcript decides');
+  // Rows of a later turn (past the turn edge) are not this turn's.
+  const later = [...sideRows({ from: 'message' }), ...sideRows({ from: 'message', calls: [PUSH], endedAt: NOW }).slice(2)];
+  assert.equal(listsResult(sideResult(t, { rows: later })), false);
+});
+
+test('S1-4 a side transcript that is missing or unreadable lists the turn as before, with one note', t => {
+  const note = /1 session turn listed under "Session results not acted on" could not be read from its own transcript, so whether it did any work was not checked/;
+  for (const [why, opts] of [
+    ['no CLI session id in its desktop file', { child: { cliSessionId: undefined } }],
+    ['a CLI session id with no transcript', {}],
+    ['a transcript that is not JSON lines', { rows: 'not json\n{\n' }],
+    ['a transcript whose rows all come after the turn edge', { rows: sideRows({ from: 'message', endedAt: NOW + HOUR }) }],
+  ]) {
+    const result = sideResult(t, opts);
+    assert.equal(result.outcome, 'BLOCK', why);
+    assert.match(result.output.reason, /Session results not acted on \(1\)/, why);
+    assert.match(result.output.reason, note, why);
+  }
+});
+
+test('S1-5 a message from a session started here, with nothing sent, archived or recorded for it since, stops the turn once per message', t => {
+  const peer = (fx, { from = CHILD(100), uuid = 'peer-1', hoursAgo = 0.2 } = {}) => {
+    fx.rows.push({ type: 'user', isMeta: true, uuid, sessionId: SESSION, timestamp: iso(NOW - hoursAgo * HOUR), origin: { kind: 'peer', from, name: 'Side' }, message: { role: 'user', content: 'x' } });
+    // A request body as the app writes it: this chat's id, an assistant message, no timestamp.
+    fx.blob = () => { fx.rows.push({ type: 'api-request-blob', sessionId: SESSION, message: { role: 'assistant', content: [{ type: 'tool_use', id: 'blob', name: 'SendMessage', input: { to: CHILD(100), message: 'x' } }] } }); return fx; };
+    return fx;
+  };
+  // Its result turn did no work, so only the message is owed.
+  const quiet = sideRows({ from: 'message' });
+  const first = sideResult(t, { rows: quiet, then: fx => peer(fx) });
+  assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
+  assert.match(first.output.reason, /Session messages not acted on \(1\):\n- Side 100: session_id local_00000000-0000-4000-9000-000000000100, its message at 2026-11-23T11:48Z\nRead each message now and act on it this turn/);
+  assert.doesNotMatch(first.output.reason, /Session results not acted on/);
+  // The same message at the next turn end does not stop it again; a new one does.
+  const fx = fixture(t).controller();
+  peer(fx).writeTranscript().net([]);
+  fx.desktop({}, [{ sessionId: CHILD(100), isArchived: false, prs: [], completedTurns: 1, cliSessionId: SIDE_CLI, lastTurnEdgeAt: SIDE_ENDED, latestUserFrameAt: SIDE_ENDED - HOUR }]);
+  writeSide(fx, quiet);
+  assert.equal(fx.run().outcome, 'BLOCK');
+  assert.equal(fx.run().outcome, 'SHOWN');
+  peer(fx, { uuid: 'peer-2', hoursAgo: 0.1 }).writeTranscript();
+  assert.equal(fx.run().outcome, 'BLOCK');
+  // Not listed: a message answered, archived or recorded since, one from a session not started here, or
+  // one over a day old. A tool call about something else is no answer (G2 M2: 9 of 10 owed stops on 2-3 Dec).
+  const lists = result => Boolean(result.output && /Session messages not acted on/.test(result.output.reason || ''));
+  const MESSAGES = [
+    // [why, then, listed]
+    ['a tool call about something else after it', fx2 => peer(fx2, { hoursAgo: 0.6 }).call({ name: 'Read', input: { file_path: 'a' }, hoursAgo: 0.5 }), true],
+    ['a message sent to it after', fx2 => peer(fx2, { hoursAgo: 0.6 }).send({ to: CHILD(100) }, { hoursAgo: 0.5 }), false],
+    ['a message sent to it before only', fx2 => peer(fx2, { hoursAgo: 0.6 }).send({ to: CHILD(100) }, { hoursAgo: 0.7 }), true],
+    ['archived after', fx2 => peer(fx2, { hoursAgo: 0.6 }).archive(100, { hoursAgo: 0.5 }), false],
+    ['a record naming it after', fx2 => peer(fx2, { hoursAgo: 0.6 }).shell(`node programme.cjs gate-session --issue 9 --assignment g1-9 --host claude-code --host-session ${CHILD(100)} --session ctl --controller`, { hoursAgo: 0.5 }), false],
+    // G2 L1: a model request body (api-request-blob, no time) repeats old tool calls; it is no act, and it
+    // never hides a real answer.
+    ['a request body naming a message to it after', fx2 => peer(fx2, { hoursAgo: 0.6 }).blob(), true],
+    ['a request body, then a message sent to it', fx2 => peer(fx2, { hoursAgo: 0.6 }).blob().send({ to: CHILD(100) }, { hoursAgo: 0.5 }), false],
+    ['from a session not started here', fx2 => peer(fx2, { from: CHILD(7) }), false],
+    ['over a day old', fx2 => peer(fx2, { hoursAgo: 25 }), false],
+  ];
+  for (const [why, then, listed] of MESSAGES) assert.equal(lists(sideResult(t, { rows: quiet, then })), listed, why);
+});
+
+// #1467 S5 (INT-TK421-1525): on 2-3 Dec 2026, 1-2 stops re-raised a finding or close already answered,
+// because the attention cache still held it. A stop that would show cached findings or closes reads the
+// parent once, live, first: answered entries drop and the stop is decided again; a failed read keeps the
+// cached entries, with a note. Red on S2's head: the stale entries stopped the turn.
+const IDLE = { code: 'TASK_IDLE', changed_at: iso(NOW - 5 * HOUR) };
+const CLOSE = { code: 'CLOSE_DUE', kind: 'g1-7-one', changed_at: iso(NOW - 5 * HOUR) };
+const PARENT_READ = call => call.method === 'GET' && call.path.includes('/contents/') && call.path.includes('parent-1.json');
+function recheck(t, { cached, live = undefined, side = false, before = null }) {
+  const fx = fixture(t).controller().writeTranscript();
+  // The cache holds each entry under its own finding id, as programme.cjs writes it.
+  fx.net(cached.map(entry => { const { source, head, first_seen, ...kept } = finding(entry); return kept; }));
+  if (live !== undefined) fx.parent(live);
+  fx.desktop({}, side ? [finished()] : []);
+  if (before) before(fx);
+  fx.github.calls.length = 0;
+  return { fx, result: fx.run() };
+}
+
+test('S5-1 a stop re-reads cached findings and closes live once: answered ones drop, open ones stay, a failed read keeps them with a note', t => {
+  const due = iso(NOW + 5 * HOUR);
+  // An answered finding stays on the parent, resolved or disposed.
+  const answered = (entry, how = 'resolved') => ({ ...entry, state: how });
+  const CASES = [
+    // [why, options, outcome, findings line or null, close line or null, note]
+    ['both still open', { cached: [IDLE, CLOSE], live: [IDLE, CLOSE] }, 'BLOCK', true, true, false],
+    ['both answered since the cache was written', { cached: [IDLE, CLOSE], live: [answered(IDLE), answered(CLOSE, 'disposed')] }, 'NOTHING_OWED', false, false, false],
+    ['the finding acknowledged with a due time ahead', { cached: [IDLE], live: [{ ...IDLE, state: 'acknowledged', due }] }, 'NOTHING_OWED', false, false, false],
+    ['the close done, the finding still open', { cached: [IDLE, CLOSE], live: [IDLE, answered(CLOSE)] }, 'BLOCK', true, false, false],
+    // G2 L1 on PR 1729: a lagging read that does not hold a cached entry at all never drops it.
+    ['a lagging read holds neither cached entry', { cached: [IDLE, CLOSE], live: [] }, 'BLOCK', true, true, false],
+    ['a lagging read holds the close only, answered', { cached: [IDLE, CLOSE], live: [answered(CLOSE)] }, 'BLOCK', true, false, false],
+    ['no parent document to read', { cached: [IDLE, CLOSE] }, 'BLOCK', true, true, true],
+    ['the read refused', { cached: [IDLE], live: [], before: fx => fx.github.intercept(call => (PARENT_READ(call) ? { status: 502, json: null } : null)) }, 'BLOCK', true, false, true],
+    // G2 L3 on PR 1729: gh killed at the deadline, as GitHubTransport reports a spawn timeout.
+    ['the read timed out', { cached: [IDLE], live: [IDLE], before: fx => fx.github.intercept(call => { if (PARENT_READ(call)) throw new state.ProgrammeError('GH_FAILED', 'gh could not run: spawnSync gh ETIMEDOUT'); return null; }) }, 'BLOCK', true, false, true],
+    ['answered, but a finished side session still stops', { cached: [IDLE], live: [answered(IDLE)], side: true }, 'BLOCK', false, false, false],
+  ];
+  for (const [why, options, outcome, findings, close, note] of CASES) {
+    const { fx, result } = recheck(t, options);
+    const reason = result.output?.reason || '';
+    assert.equal(result.outcome, outcome, `${why}: ${JSON.stringify(result)}`);
+    assert.equal(/Findings due \(1\):\n- TASK_IDLE on #7/.test(reason), findings, `${why}: findings`);
+    assert.equal(/Gate sessions due to close \(1\):\n- assignment g1-7-one on #7/.test(reason), close, `${why}: close`);
+    assert.equal(/the live re-check of the parent's findings did not finish/.test(reason), note, `${why}: note`);
+    assert.equal(fx.github.calls.filter(PARENT_READ).length, 1, `${why}: one parent read`);
+    if (findings && !note) assert.doesNotMatch(reason, /from the attention cache as of/, `${why}: read live, so no cache age`);
+  }
+});
+
+// G2 L2 on PR 1729: on a branch-store binding the store's read heals itself, recomputing a lagging
+// checkpoint (a PUT to the private store) or restoring a missing branch. A turn-end hook never writes:
+// the re-check refuses any write before it is sent, and the stop keeps the cached entries with a note.
+test('S5-3 on a branch-store binding the re-check never writes: a read that would heal the store gives the note', t => {
+  const BRANCH = 'DO-NOT-DELETE-IF-TOOLKIT-GOVERNANCE-IS-ENABLED';
+  const { fx, result } = recheck(t, { cached: [IDLE], live: [], before: fx => {
+    const file = path.join(fx.work, '.github', 'toolkit-programme.json');
+    fs.writeFileSync(file, `${JSON.stringify({ ...JSON.parse(fs.readFileSync(file, 'utf8')), state: { kind: 'branch', branch: BRANCH, path: 'state/' } }, null, 2)}\n`);
+    // The state branch is there and its checkpoint is not: the store recomputes it and writes it.
+    fx.github.intercept(call => {
+      if (call.method === 'GET' && call.path === `repos/${fx.repository}/branches/${encodeURIComponent(BRANCH)}`) return { status: 200, json: { commit: { sha: 'b'.repeat(40) } } };
+      if (call.method === 'GET' && call.path.startsWith(`repos/${fx.repository}/contents/state?ref=`)) return { status: 200, json: [] };
+      return null;
+    });
+  } });
+  const writes = fx.github.calls.filter(call => call.method !== 'GET' && !(call.method === 'POST' && call.path === 'graphql' && !/^\s*mutation\b/.test(call.body?.query || '')));
+  assert.deepEqual(writes, [], 'nothing is sent that could write');
+  assert.ok(fx.github.calls.some(call => call.path.includes(`/branches/${encodeURIComponent(BRANCH)}`)), 'the branch store was read');
+  assert.equal(result.outcome, 'BLOCK');
+  assert.match(result.output.reason, /Findings due \(1\):\n- TASK_IDLE on #7/);
+  assert.match(result.output.reason, /the live re-check of the parent's findings did not finish \(the store asked to write; nothing sent\)/);
+});
+
+test('S5-2 no parent read without a stop that shows cached entries; a newly raised finding read live is shown', t => {
+  // The same list again: no stop, so no read.
+  const { fx } = recheck(t, { cached: [IDLE], live: [IDLE] });
+  fx.github.calls.length = 0;
+  assert.equal(fx.run().outcome, 'SHOWN');
+  assert.equal(fx.github.calls.filter(PARENT_READ).length, 0, 'no stop, no read');
+  // A stop with no cached finding or close (a finished side session only): no read.
+  const side = recheck(t, { cached: [], live: [IDLE], side: true });
+  assert.equal(side.result.outcome, 'BLOCK');
+  assert.equal(side.fx.github.calls.filter(PARENT_READ).length, 0, 'nothing cached to re-check');
+  assert.doesNotMatch(side.result.output.reason, /Findings due/);
+  // What the parent holds now is what the stop shows, a finding raised after the cache was written included.
+  const raised = recheck(t, { cached: [IDLE], live: [IDLE, { code: 'TASK_IDLE', issue: 8, changed_at: iso(NOW - 6 * HOUR) }] });
+  assert.match(raised.result.output.reason, /Findings due \(2\):/);
 });
 
 // Governance setup's fix task reaches the controller at its next turn end (#1592 DELTA-2 row C5): the
@@ -1321,26 +1658,32 @@ test('S4.10 a refusal over a day old, a gate session, a launcher-marked session 
 });
 
 // Added row 2 (INT-TK421-1439): an owed item still unanswered (never acknowledged, disposed or done) stops
-// the controller again once a day in the same chat; an acknowledged one past its due time stops once.
+// the controller again once a day in the same chat. A finding or close unanswered for 24 hours or more
+// (since raised, or since its acknowledgement fell due) stops every turn end instead (#1467 S4).
 const DAY = 24 * HOUR;
 const at = (fx, ms) => { fx.deps.nowMs = ms; return fx.run(); };
 const memoryFile = fx => { const folder = path.join(fx.home, '.ai-agent-toolkit', 'user-state', 'owed-check'); return path.join(folder, fs.readdirSync(folder).find(name => name.endsWith('.json'))); };
 
-test('D-1 an unanswered finding stops again a day after the last stop, and each stop starts the day again', t => {
+test('D-1 an unanswered entry stops again a day after the last stop, each stop starting the day again; a finding a day old stops every turn end', t => {
+  const side = fixture(t).controller().writeTranscript().net([]).desktop({}, [finished()]);
+  assert.equal(at(side, NOW).outcome, 'BLOCK');
+  assert.equal(at(side, NOW + 23 * HOUR).outcome, 'SHOWN', 'within the day: silent');
+  assert.equal(at(side, NOW + DAY).outcome, 'BLOCK', 'a day on, still unanswered: stopped again');
+  assert.equal(at(side, NOW + DAY + HOUR).outcome, 'SHOWN', 'the day starts again at that stop');
+  assert.equal(at(side, NOW + 2 * DAY).outcome, 'BLOCK');
   const fx = fixture(t).controller().writeTranscript().desktop().net([{ id: 'aaaaaaaaaaaa', code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) }]);
   assert.equal(at(fx, NOW).outcome, 'BLOCK');
-  assert.equal(at(fx, NOW + 23 * HOUR).outcome, 'SHOWN', 'within the day: silent');
-  const again = at(fx, NOW + DAY);
-  assert.equal(again.outcome, 'BLOCK', 'a day on, still unanswered: stopped again');
-  assert.match(again.output.reason, /TASK_IDLE on #7 \(aaaaaaaaaaaa\), new for 29 h/);
-  assert.equal(at(fx, NOW + DAY + HOUR).outcome, 'SHOWN', 'the day starts again at that stop');
-  assert.equal(at(fx, NOW + 2 * DAY).outcome, 'BLOCK');
+  assert.equal(at(fx, NOW + 18 * HOUR).outcome, 'SHOWN', 'under 24 hours old: once');
+  const again = at(fx, NOW + 19 * HOUR);
+  assert.equal(again.outcome, 'BLOCK', '24 hours unanswered: stopped');
+  assert.match(again.output.reason, /TASK_IDLE on #7 \(aaaaaaaaaaaa\), new for 24 h/);
+  assert.equal(at(fx, NOW + 19 * HOUR + 60000).outcome, 'BLOCK', 'and at every turn end after');
   // Answered (acknowledged, not yet due): gone from the list, so nothing stops.
-  fx.net([{ id: 'aaaaaaaaaaaa', code: 'TASK_IDLE', state: 'acknowledged', changed_at: iso(NOW + 2 * DAY), due: iso(NOW + 5 * DAY) }]);
-  assert.equal(at(fx, NOW + 3 * DAY).outcome, 'NOTHING_OWED');
+  fx.net([{ id: 'aaaaaaaaaaaa', code: 'TASK_IDLE', state: 'acknowledged', changed_at: iso(NOW + DAY), due: iso(NOW + 5 * DAY) }]);
+  assert.equal(at(fx, NOW + 2 * DAY).outcome, 'NOTHING_OWED');
 });
 
-test('D-2 an acknowledged finding past its due time, and an acknowledged CLOSE_DUE, stop once and never daily', t => {
+test('D-2 an acknowledged finding past its due time, and an acknowledged CLOSE_DUE, stop once, never daily, then every turn end from a day past it', t => {
   const fx = fixture(t).controller().writeTranscript().desktop().net([
     { id: 'bbbbbbbbbbbb', code: 'TASK_IDLE', state: 'acknowledged', changed_at: iso(NOW - 10 * HOUR), due: iso(NOW - HOUR) },
     { id: 'dddddddddddd', code: 'CLOSE_DUE', state: 'acknowledged', kind: 'g1-1225-a1', changed_at: iso(NOW - 10 * HOUR), due: iso(NOW - HOUR) },
@@ -1348,7 +1691,12 @@ test('D-2 an acknowledged finding past its due time, and an acknowledged CLOSE_D
   const first = at(fx, NOW);
   assert.equal(first.outcome, 'BLOCK');
   assert.match(first.output.reason, /Gate sessions due to close \(1\)/);
-  for (const days of [1, 2, 5]) assert.equal(at(fx, NOW + days * DAY).outcome, 'SHOWN', `day ${days}`);
+  for (const hours of [1, 22]) assert.equal(at(fx, NOW + hours * HOUR).outcome, 'SHOWN', `${hours + 1} h past due`);
+  for (const ms of [23 * HOUR, 23 * HOUR + 60000, 2 * DAY]) {
+    const result = at(fx, NOW + ms);
+    assert.equal(result.outcome, 'BLOCK', `${ms / HOUR} h on`);
+    assert.match(result.output.reason, /Gate sessions due to close \(1, from the attention cache/);
+  }
 });
 
 test('D-3 owner steps and finished side sessions are unanswered until done: each stops again daily, the owner line in between', t => {
@@ -1363,7 +1711,7 @@ test('D-3 owner steps and finished side sessions are unanswered until done: each
 });
 
 test('D-4 a memory file from before this rule starts the day at its first read, never a stop of its own', t => {
-  const fx = fixture(t).controller().writeTranscript().desktop().net([{ id: 'aaaaaaaaaaaa', code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) }]);
+  const fx = fixture(t).controller().writeTranscript().net([]).desktop({}, [finished()]);
   assert.equal(at(fx, NOW).outcome, 'BLOCK');
   const file = memoryFile(fx);
   const { stopped_at: _stopped, ...older } = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -1379,7 +1727,7 @@ test('D-4 a memory file from before this rule starts the day at its first read, 
 
 test('D-5 the stop text says when it stops again', t => {
   const fx = fixture(t).controller().writeTranscript().desktop().net([{ code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) }]);
-  assert.match(fx.run().output.reason, /This check stops a turn again when an entry is added to this list, and once a day while an entry not yet answered \(acknowledged, disposed or done\) stays on it\.$/);
+  assert.match(fx.run().output.reason, /This check stops a turn again when an entry is added to this list, at every turn end while an entry unanswered for 24 hours or more stays on it, and once a day while another entry not yet answered \(acknowledged, disposed or done\) stays on it\.$/);
 });
 
 // Archives the app refused: a finished side session S (CHILD(100)) whose archive_session call this chat's
@@ -1568,7 +1916,7 @@ test('O-48 a free lane while a merge waits for the owner names the next task onc
   fx.deps.repositoryId = 'repo-id-owed';
   const registryOptions = { userHome: fx.home, testOnly: true };
   const lanesCache = (inUse, net = []) => cache.writeCache(fx.repository, { complete: true, ownerSteps: [], agentUats: [], builders: [],
-    lanes: { in_use: inUse, picks: [{ issue: 6, pr: 60 }, { issue: 9, pr: null }, { issue: 11, pr: null }] },
+    lanes: { in_use: inUse, picks: [{ issue: 6, pr: 60 }, { issue: 9, pr: null }, { issue: 11, pr: null }], chores: { items: [{ issue: 3, kind: 'returned' }, { issue: 4, kind: 'quiet' }], count: 11 } },
     net: net.map((entry, index) => ({ id: `00000000000${index}`.slice(-12), kind: null, due: null, ...entry })) }, { home: fx.home, now: () => iso(NOW) });
   // A RISKY ready pull request: it waits only for the owner's merge card.
   fx.github.mainContexts = GREEN_RUN;
@@ -1583,7 +1931,7 @@ test('O-48 a free lane while a merge waits for the owner names the next task onc
   assert.equal(settings.main(['set', '--file', made.file, '--live-lanes', '3', '--owner-said', 'three lanes'], { stdout: quiet, stderr: quiet, environment: {} }), 0);
   const first = fx.run();
   assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
-  assert.match(first.output.reason, /Free lanes while a merge waits for the owner \(1\):\n- 1 of 3 lanes free \(2 in use\) while PR #60 waits only for the owner's merge card: start #9, the next task in the pick order \(paused work first, then the queue\), in a free lane\n/);
+  assert.match(first.output.reason, /Free lanes while a merge waits for the owner \(1\):\n- 1 of 3 lanes free \(2 in use\) while PR #60 waits only for the owner's merge card: start #9, the next task in the pick order \(paused work first, then the queue; a controller chore takes no lane\), in a free lane; the controller's to-do now, never a lane's: #3 returned gate to act on, #4 quiet gate to confirm, and 9 more\n/);
   assert.match(first.output.reason, /A pending owner merge holds no lane: start the named task's gate this turn \(.*show --queue.*\)/);
   assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null }, 'the same lane and pick stop once');
   // A task the sweep names to start stacked is left to its finding: the next pick is named instead.
@@ -1611,12 +1959,187 @@ test('O-48 a free lane while a merge waits for the owner names the next task onc
 });
 
 test('O-48b the cache lanes part holds numbers only and is refused whole when malformed', t => {
+  assert.deepEqual([...cache.CHORE_KINDS], Object.keys(state.CONTROLLER_CHORES), 'the cache knows every chore kind the reconciler names');
   const fx = fixture(t);
   const deps = { home: fx.home, now: () => iso(NOW) };
   const write = lanes => { cache.writeCache(fx.repository, { complete: true, net: [], lanes }, deps); const read = cache.readCache(fx.repository, deps); return [read.lanes, read.lanes_unknown]; };
-  assert.deepEqual(write({ in_use: 2, picks: [{ issue: 9, pr: null }, { issue: 6, pr: 60 }] }), [{ in_use: 2, picks: [{ issue: 9, pr: null }, { issue: 6, pr: 60 }] }, null]);
-  for (const bad of [{ in_use: -1, picks: [] }, { in_use: 1, picks: [9] }, { in_use: 1, picks: [{ issue: 9, pr: null }, { issue: 9, pr: null }] }, { in_use: 1, picks: [{ issue: 9, pr: null, title: 'free text' }].map(({ title, ...entry }) => ({ ...entry, issue: 'x' })) },
-    { in_use: 1, picks: Array.from({ length: cache.LANE_PICKS + 1 }, (_, i) => ({ issue: i + 1, pr: null })) }]) {
+  const none = { items: [], count: 0 };
+  const good = { in_use: 2, picks: [{ issue: 9, pr: null }, { issue: 6, pr: 60 }], chores: { items: [{ issue: 3, kind: 'merge' }], count: 4 } };
+  assert.deepEqual(write(good), [good, null]);
+  for (const bad of [{ in_use: -1, picks: [], chores: none }, { in_use: 1, picks: [9], chores: none }, { in_use: 1, picks: [{ issue: 9, pr: null }, { issue: 9, pr: null }], chores: none }, { in_use: 1, picks: [{ issue: 9, pr: null, title: 'free text' }].map(({ title, ...entry }) => ({ ...entry, issue: 'x' })), chores: none },
+    { in_use: 1, picks: Array.from({ length: cache.LANE_PICKS + 1 }, (_, i) => ({ issue: i + 1, pr: null })), chores: none },
+    // The chores hold a known kind per task, never step text, and a count no smaller than the list.
+    { in_use: 1, picks: [] }, { in_use: 1, picks: [], chores: { items: [{ issue: 3, kind: 'merge due' }], count: 1 } }, { in_use: 1, picks: [], chores: { items: [{ issue: 3, kind: 'merge' }], count: 0 } },
+    { in_use: 1, picks: [], chores: { items: Array.from({ length: cache.CHORES_LIMIT + 1 }, (_, i) => ({ issue: i + 1, kind: 'close' })), count: 20 } }]) {
     assert.deepEqual(write(bad), [null, 'MALFORMED'], JSON.stringify(bad));
   }
+});
+
+// #1467 S4 (INT-TK421-1492, -1525 1A): the 24-hour net. A finding (or gate close) unanswered for 24 hours
+// or more stops every turn end until it is answered: acted on, acknowledged with a due time, or disposed.
+// One newer than that stops once, then daily, as before. Red on S5's head: the second turn end was silent.
+function netStop(t, entries, { liveEntries = entries } = {}) {
+  const fx = fixture(t).controller().writeTranscript().desktop();
+  fx.net(entries.map(entry => { const { source, head, first_seen, ...kept } = finding(entry); return kept; })).parent(liveEntries);
+  return fx;
+}
+
+test('S4-1 a finding unanswered for 24 hours or more stops every turn end until answered; a newer one stops once', t => {
+  const old = { code: 'CLOSING_COMMENT_MISSING', issue: 12, kind: 'issue', changed_at: iso(NOW - 30 * HOUR) };
+  const young = { code: 'TASK_IDLE', changed_at: iso(NOW - 5 * HOUR) };
+  const CASES = [
+    // [why, cached, live, outcomes of three turn ends in a row]
+    ['a catch-all member at 30 h', [old], [old], ['BLOCK', 'BLOCK', 'BLOCK']],
+    ['a net member at 30 h', [{ ...young, changed_at: iso(NOW - 30 * HOUR) }], [{ ...young, changed_at: iso(NOW - 30 * HOUR) }], ['BLOCK', 'BLOCK', 'BLOCK']],
+    ['a gate close due at 30 h', [{ ...CLOSE, changed_at: iso(NOW - 30 * HOUR) }], [{ ...CLOSE, changed_at: iso(NOW - 30 * HOUR) }], ['BLOCK', 'BLOCK', 'BLOCK']],
+    ['a net member at 5 h', [young], [young], ['BLOCK', 'SHOWN', 'SHOWN']],
+    ['a catch-all member at 23 h', [{ ...old, changed_at: iso(NOW - 23 * HOUR) }], [{ ...old, changed_at: iso(NOW - 23 * HOUR) }], ['NOTHING_OWED', 'NOTHING_OWED', 'NOTHING_OWED']],
+    ['acknowledged with a due time ahead', [old], [{ ...old, state: 'acknowledged', due: iso(NOW + 5 * HOUR) }], ['NOTHING_OWED', 'NOTHING_OWED', 'NOTHING_OWED']],
+    ['acknowledged, its due time passed a day ago', [{ ...old, state: 'acknowledged', due: iso(NOW - 25 * HOUR) }], [{ ...old, state: 'acknowledged', due: iso(NOW - 25 * HOUR) }], ['BLOCK', 'BLOCK', 'BLOCK']],
+    // An answered finding stays on the parent, disposed (one the read does not hold at all stays listed, S5 L1).
+    ['disposed since', [old], [{ ...old, state: 'disposed' }], ['NOTHING_OWED', 'NOTHING_OWED', 'NOTHING_OWED']],
+  ];
+  for (const [why, cached, live, outcomes] of CASES) {
+    const fx = netStop(t, cached, { liveEntries: live });
+    const runs = [fx.run(), fx.run(), fx.run()];
+    assert.deepEqual(runs.map(run => run.outcome), outcomes, why);
+    // Decided on the live parent, never on a failed re-check's cached copy.
+    for (const run of runs) assert.doesNotMatch(run.output?.reason || run.output?.systemMessage || '', /could not read/, why);
+    // The host's own repeat flag never stops again in the same turn end: no loop.
+    assert.equal(fx.run({ stop_hook_active: true }).outcome, 'ALREADY_BLOCKED', why);
+  }
+  // The stop says how it repeats.
+  assert.match(netStop(t, [old]).run().output.reason, /at every turn end while an entry unanswered for 24 hours or more stays on it/);
+});
+
+// A takeover chat starts with no memory of what an earlier chat was shown, so its first turn end stops
+// for every unanswered entry (INT-TK421-1492: the takeover turn included).
+test('S4-2 a new controller chat stops at its first turn end for a finding an earlier chat was shown', t => {
+  const young = { code: 'TASK_IDLE', changed_at: iso(NOW - 5 * HOUR) };
+  const fx = netStop(t, [young]);
+  assert.deepEqual([fx.run().outcome, fx.run().outcome], ['BLOCK', 'SHOWN']);
+  const next = '00000000-0000-4000-8000-0000000000c1';
+  const file = path.join(fx.chat, `${next}.jsonl`);
+  fs.writeFileSync(file, fx.rows.map(row => JSON.stringify({ ...row, sessionId: next })).join('\n') + '\n');
+  const takeover = fx.run({ session_id: next, transcript_path: file });
+  assert.equal(takeover.outcome, 'BLOCK', JSON.stringify(takeover));
+  assert.match(takeover.output.reason, /Findings due \(1\):\n- TASK_IDLE on #7/);
+});
+
+// Grouped by code: 72 missing closing stories on 2 Dec 2026 would have been 72 lines.
+test('S4-3 findings group by code: the count, the three oldest refs, and how many more', t => {
+  const many = Array.from({ length: 72 }, (_, n) => ({ code: 'CLOSING_COMMENT_MISSING', issue: 100 + n, kind: 'issue', changed_at: iso(NOW - (100 - n) * HOUR) }));
+  const one = { code: 'TASK_IDLE', changed_at: iso(NOW - 5 * HOUR) };
+  const result = netStop(t, [...many, one]).run();
+  assert.equal(result.outcome, 'BLOCK', JSON.stringify(result));
+  assert.match(result.output.reason, /Findings due \(73\):\n/);
+  assert.match(result.output.reason, /\n- CLOSING_COMMENT_MISSING \(72\): #100, #101, #102 and 69 more, the oldest new for 100 h\n/);
+  // A code with one finding keeps its own line, with the id to answer it by.
+  assert.match(result.output.reason, /\n- TASK_IDLE on #7 \([0-9a-f]{12}\), new for 5 h\n/);
+  assert.doesNotMatch(result.output.reason, /CLOSING_COMMENT_MISSING on #1/);
+  // Up to three of a code keep a line each, side by side, oldest first.
+  const three = netStop(t, [many[0], one, many[1], many[2]]).run();
+  assert.match(three.output.reason, /Findings due \(4\):\n- CLOSING_COMMENT_MISSING on #100 \([0-9a-f]{12}\), new for 100 h\n- CLOSING_COMMENT_MISSING on #101 \([0-9a-f]{12}\), new for 99 h\n- CLOSING_COMMENT_MISSING on #102 \([0-9a-f]{12}\), new for 98 h\n- TASK_IDLE on #7 /);
+});
+
+// The cache keeps only the oldest NET_LIMIT open net findings, so with that many a newer one can be
+// missing from it: said in a note, never silently.
+test('S4-4 a full net list in the cache is one note', t => {
+  const full = Array.from({ length: cache.NET_LIMIT }, (_, n) => ({ code: 'CHILD_ADDED', issue: 1000 + n, changed_at: iso(NOW - 2 * HOUR) }));
+  const fx = fixture(t).controller().writeTranscript();
+  fx.net(full.map(entry => { const { source, head, first_seen, ...kept } = finding(entry); return kept; }));
+  const result = fx.run();
+  assert.match(result.output?.systemMessage || '', new RegExp(`the attention cache holds only the oldest ${cache.NET_LIMIT} open findings`), JSON.stringify(result));
+  const under = fixture(t).controller().writeTranscript();
+  under.net(full.slice(1).map(entry => { const { source, head, first_seen, ...kept } = finding(entry); return kept; }));
+  assert.doesNotMatch(under.run().output?.systemMessage || '', /holds only the oldest/);
+});
+
+// Unblocks seen at the next turn (INT-TK421-1529, #1467 S6): a task freed between sweeps (its prerequisite
+// task closed, its pull request merged) is found at the controller's turn end from one live read of just the
+// cache's prerequisites, and named first for the next free lane. Red-first: the turn end never read them, so
+// the task waited for the next sweep's UNBLOCKED while lanes sat free.
+test('S6-1 red-first: a task whose prerequisites cleared since the last sweep stops the controller\'s turn once, from one live read', t => {
+  const fx = fixture(t).controller().writeTranscript().desktop();
+  fx.waits = [{ issue: 12, on: [{ kind: 'task', number: 30 }, { kind: 'pr', number: 31 }] }, { issue: 13, on: [{ kind: 'task', number: 32 }] }, { issue: 14, on: [{ kind: 'pr', number: 33 }] },
+    { issue: 15, on: [{ kind: 'task', number: 34 }] }];
+  fx.github.addIssue(30, { state: 'closed' });
+  fx.github.addPr(31, { head: 'b'.repeat(40), state: 'MERGED', merged: true });
+  fx.github.addIssue(32);
+  fx.github.addPr(33, { head: 'c'.repeat(40) });
+  fx.net([]);
+  let reads = 0;
+  const real = fx.github;
+  fx.deps.landingTransport = { request: (method, route, body, ...rest) => { if (route === 'graphql' && body?.query?.includes('prerequisiteStates')) reads += 1; return real.request(method, route, body, ...rest); } };
+  const first = fx.run();
+  assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
+  assert.match(first.output.reason, /Tasks whose prerequisites cleared since the last sweep \(read live from GitHub\) \(1\):\n- #12: #30 closed, PR #31 merged\n/);
+  assert.match(first.output.reason, /Name each first for the next free lane, ahead of the pick order/);
+  assert.doesNotMatch(first.output.reason, /#13|#14|#15:/, 'an open task, an open pull request and a task no read found stay waiting');
+  assert.equal(reads, 1, 'one request for every prerequisite');
+  assert.equal(fx.run().outcome, 'SHOWN', 'listed again, but it stops the turn once');
+});
+
+test('S6-2 the prerequisite read: a failed read is a note, an older cache is a note, and a chat that is not the controller\'s reads nothing', t => {
+  const refused = fixture(t).controller().writeTranscript().desktop();
+  refused.waits = [{ issue: 12, on: [{ kind: 'task', number: 30 }] }];
+  refused.github.addIssue(30, { state: 'closed' });
+  refused.github.prerequisitesRefused = true;
+  refused.net([]);
+  const note = refused.run();
+  assert.equal(note.outcome, 'NOTE', JSON.stringify(note));
+  assert.match(note.output.systemMessage, /the live read of the prerequisites tasks wait on did not finish \(refused\), so tasks freed since the last sweep were not checked/);
+  // A cache an older Toolkit wrote holds no waits: said once, never a stop.
+  const older = fixture(t).controller().writeTranscript().desktop();
+  cache.writeCache(older.repository, { complete: true, net: [], ownerSteps: [], agentUats: [], builders: [] }, { home: older.home, now: () => iso(NOW) });
+  const old = older.run();
+  assert.equal(old.outcome, 'NOTE', JSON.stringify(old));
+  assert.match(old.output.systemMessage, /tasks waiting on a close or a merge were not checked, because an older Toolkit wrote the attention cache/);
+  // Not the controller's chat: no read at all.
+  const gate = fixture(t).brief('Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nTask 12').writeTranscript().desktop();
+  gate.waits = [{ issue: 12, on: [{ kind: 'task', number: 30 }] }];
+  gate.github.addIssue(30, { state: 'closed' });
+  gate.net([]);
+  let reads = 0;
+  gate.deps.landingTransport = { request: (...args) => { reads += 1; return gate.github.request(...args); } };
+  assert.doesNotMatch(JSON.stringify(gate.run()), /prerequisites cleared/);
+  assert.equal(reads, 0);
+  // One request holds at most 100 prerequisites; the rest wait for the sweep, with a note.
+  const many = fixture(t).controller().writeTranscript().desktop();
+  many.waits = Array.from({ length: 101 }, (_, i) => ({ issue: 1000 + i, on: [{ kind: 'pr', number: 2000 + i }] }));
+  many.net([]);
+  let asked = '';
+  many.deps.landingTransport = { request: (method, route, body, ...rest) => { if (body?.query?.includes('prerequisiteStates')) asked = body.query; return many.github.request(method, route, body, ...rest); } };
+  const capped = many.run();
+  assert.match(capped.output?.systemMessage || '', /only 100 of the 101 prerequisites tasks wait on were read live/, JSON.stringify(capped));
+  assert.equal((asked.match(/: pullRequest\(/g) || []).length, 100);
+});
+
+// G2 M1 on PR 1726: a quiet turn (a "Linked sessions now" wake answered with ".", a background-task wake
+// that only read CI) right after a working turn that sent no message hid that working turn: 33 of 88 such
+// pairs in 40 real side transcripts. Every turn since the controller last acted on the session counts.
+test('S1-6 a quiet turn never hides an earlier working turn the controller has not acted on', t => {
+  const WORKED = { from: 'message', calls: [PUSH, SAVE], endedAt: SIDE_ENDED - 30 * 60 * 1000, tag: 'w' };
+  const after = from => [...turnRows(WORKED), ...turnRows({ from, calls: from === 'task' ? [READ_CI] : [], tag: 'q' })];
+  const CASES = [
+    // [why, rows, then (the controller's acts), listed]
+    ['a working turn, then a "Linked sessions now" wake answered with "."', after('wake'), fx => fx, true],
+    ['a working turn, then a task wake that only read CI', after('task'), fx => fx, true],
+    ['the same, with a message sent to it after the working turn', after('task'), fx => fx.send({ to: CHILD(100) }, { hoursAgo: 2.2 }), false],
+    ['the same, with a record naming it after the working turn', after('wake'), fx => fx.shell(`node programme.cjs gate-session --issue 9 --assignment g1-9 --host claude-code --host-session ${CHILD(100)} --session ctl --controller`, { hoursAgo: 2.2 }), false],
+    ['a message sent to it before the working turn ended only', after('wake'), fx => fx.send({ to: CHILD(100) }, { hoursAgo: 2.6 }), true],
+    ['two quiet turns after one already acted on', [...turnRows({ ...WORKED, endedAt: SIDE_ENDED - 60 * 60 * 1000 }), ...turnRows({ from: 'wake', endedAt: SIDE_ENDED - 20 * 60 * 1000, tag: 'q1' }), ...turnRows({ from: 'task', calls: [READ_CI], tag: 'q2' })], fx => fx.send({ to: CHILD(100) }, { hoursAgo: 2.9 }), false],
+  ];
+  // G2 L3 on PR 1726 round 2: the item names the working turn's end, not the quiet last turn's, so the
+  // controller reads that turn and not only the last reply.
+  const named = `its turn that did work ended at ${iso(WORKED.endedAt - 1000).slice(0, 16)}Z (later turns did none)`;
+  for (const [why, rows, then, listed] of CASES) {
+    const result = sideResult(t, { rows, then, covered: false });
+    assert.equal(listsResult(result), listed, `${why}: ${JSON.stringify(result)}`);
+    assert.doesNotMatch(JSON.stringify(result.output || {}), /could not be read from/, why);
+    if (listed) assert.ok(result.output.reason.includes(named), `${why}: names the working turn's end`);
+  }
+  // A last turn that did the work keeps the plain line.
+  const plain = sideResult(t, { rows: turnRows({ from: 'message', calls: [PUSH] }), covered: false });
+  assert.match(plain.output.reason, /: session_id local_00000000-0000-4000-9000-000000000100, its turn ended at \d{4}-\d\d-\d\dT\d\d:\d\dZ\n/);
 });
