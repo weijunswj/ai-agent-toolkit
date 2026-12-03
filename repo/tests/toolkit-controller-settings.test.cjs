@@ -390,30 +390,49 @@ test('--here names this computer\'s file for the repository the command runs in,
   assert.match(outside.err, /not a GitHub repository Toolkit can identify/);
 });
 
-// G2 L2 on PR 1734: with governance not on, the takeover refuses (GITHUB_GOVERNANCE_OFF), so `--here` must
-// not send the controller to it: it says the first takeover after governance is turned on makes the file.
-test('--here with no file where governance is not on says the takeover after turning it on makes the file, and writes nothing', t => {
+// G2 L2 and L3 on PR 1734: where governance is not ENABLED the takeover refuses, so `--here` with no file must
+// not send the controller to it. Only DISABLED and UNDECIDED mean governance is not on; ERROR and UNAVAILABLE
+// mean Toolkit could not read it here, with the reason and its step. Each state is a real merged-binding fixture.
+test('--here with no file names, for each governance state that is not ENABLED, why the takeover cannot make the file yet, and writes nothing', t => {
   const support = require('./toolkit-governed-fixture-support.cjs');
+  const governance = require('../scripts/toolkit-governance-state.cjs');
+  const [major, minor] = require('../contracts/toolkit-local-bridge/version.json').version.split('.').map(Number);
   const dir = scratch(t);
   const home = path.join(dir, 'home');
-  const repo = support.makeGoverned(path.join(dir, 'work'), 'off', { home, enable: false });
   const registryOptions = { testOnly: true, userHome: home };
-  const state = require('../scripts/toolkit-governance-state.cjs').governanceState(repo, registryOptions);
-  assert.notEqual(state.state, 'ENABLED');
-  assert.ok(state.repository_id, 'the repository has an identity, so --here names a file');
-  const run = argv => {
-    let out = '', err = '';
-    const code = settingsModule.main(argv, { stdout: { write: text => { out += text; return true; } }, stderr: { write: text => { err += text; return true; } }, environment: {}, now: NOW, cwd: repo, registryOptions });
-    return { code, out, err };
-  };
-  const changed = run(['set', '--here', '--live-lanes', '3', '--owner-said', 'three lanes']);
-  assert.equal(changed.code, 1);
-  assert.match(changed.err, /^There are no controller settings on this computer yet, so nothing was changed: GitHub governance is not on for this repository, and the first controller takeover after it is turned on makes them\.$/m);
-  assert.doesNotMatch(changed.err, /run the controller takeover first/);
-  const shown = run(['show', '--here']);
-  assert.equal(shown.code, 0);
-  assert.match(shown.out, /^No controller settings on this computer yet: GitHub governance is not on for this repository, and the first controller takeover after it is turned on makes them\.$/m);
-  assert.equal(fs.existsSync(settingsModule.localFile(state.repository_id, registryOptions)), false, 'nothing is written');
+  const binding = (name, extra) => JSON.stringify({ schema: 'toolkit.programme-binding.v2', repository: `toolkit-test-fixture/${name}`, governance: 'enabled',
+    parents: [{ issue: 1, record_prefix: 'INT-FX-' }], store: { kind: 'github', repository: 'toolkit-test-fixture/store', branch: 'main', path: 'state/' }, required_checks: [], ...extra });
+  const OFF = 'GitHub governance is not on for this repository, and the first controller takeover after it is turned on makes them';
+  const cases = [
+    { name: 'disabled', state: 'DISABLED', record: repo => support.recordMerged(repo, { home, text: binding('disabled', { governance: 'disabled' }) }), set: `so nothing was changed: ${OFF}`, show: OFF },
+    { name: 'undecided', state: 'UNDECIDED', record: repo => support.recordAbsent(repo, { home }), set: `so nothing was changed: ${OFF}`, show: OFF },
+    { name: 'too-old', state: 'ERROR', record: repo => support.recordMerged(repo, { home, text: binding('too-old', { min_toolkit: `${major}.${minor + 1}.0` }) }),
+      words: 'Toolkit could not read this repository\'s governance here because it needs a newer Toolkit than this computer has: update this computer\'s Toolkit (setup toolkit), then the next controller takeover makes them' },
+    { name: 'unavailable', state: 'UNAVAILABLE', record: () => {},
+      words: 'Toolkit could not read this repository\'s governance here because GitHub could not be checked: the next controller takeover once it can be checked makes them' },
+  ];
+  for (const item of cases) {
+    const repo = support.makeGoverned(path.join(dir, item.name), item.name, { home, enable: false });
+    item.record(repo);
+    const state = governance.governanceState(repo, registryOptions);
+    assert.equal(state.state, item.state, item.name);
+    assert.ok(state.repository_id, 'the repository has an identity, so --here names a file');
+    const run = argv => {
+      let out = '', err = '';
+      const code = settingsModule.main(argv, { stdout: { write: text => { out += text; return true; } }, stderr: { write: text => { err += text; return true; } }, environment: {}, now: NOW, cwd: repo, registryOptions });
+      return { code, out, err };
+    };
+    const quote = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const changed = run(['set', '--here', '--live-lanes', '3', '--owner-said', 'three lanes']);
+    assert.equal(changed.code, 1, item.name);
+    assert.match(changed.err, new RegExp(`^There are no controller settings on this computer yet, ${quote(item.set || `so nothing was changed: ${item.words}`)}\\.$`, 'm'), item.name);
+    assert.doesNotMatch(changed.err, /run the controller takeover first/, item.name);
+    const shown = run(['show', '--here']);
+    assert.equal(shown.code, 0, item.name);
+    assert.match(shown.out, new RegExp(`^No controller settings on this computer yet: ${quote(item.show || item.words)}\\.$`, 'm'), item.name);
+    if (item.words) assert.doesNotMatch(`${changed.err}${shown.out}`, /governance is not on/, `${item.name}: Toolkit could not tell, so it does not say governance is off`);
+    assert.equal(fs.existsSync(settingsModule.localFile(state.repository_id, registryOptions)), false, `${item.name}: nothing is written`);
+  }
 });
 
 const realWrite = fs.writeFileSync;

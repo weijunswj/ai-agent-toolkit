@@ -371,27 +371,33 @@ function parseArgs(argv) {
 
 // What a --here run with no file on this computer says: who makes it, and from what.
 const HERE_NONE = 'the next controller takeover makes them, moving the evidence store\'s copy where there is one, else from Toolkit\'s default';
-// The same where GitHub governance is not on: the takeover refuses there until it is turned on.
+// The same where GitHub governance is not on (DISABLED, UNDECIDED): the takeover refuses there until it is turned on.
 const HERE_OFF = 'GitHub governance is not on for this repository, and the first controller takeover after it is turned on makes them';
+// Where Toolkit could not read governance here (ERROR, UNAVAILABLE) it does not know it is off: say why and the step.
+function hereUnread(state) {
+  if (state.reason === 'toolkit-too-old') return 'Toolkit could not read this repository\'s governance here because it needs a newer Toolkit than this computer has: update this computer\'s Toolkit (setup toolkit), then the next controller takeover makes them';
+  if (state.state === 'UNAVAILABLE') return 'Toolkit could not read this repository\'s governance here because GitHub could not be checked: the next controller takeover once it can be checked makes them';
+  return 'Toolkit could not read this repository\'s governance here because its programme file on the default branch is not valid: the next controller takeover after it is fixed makes them';
+}
 const USAGE = 'Usage: toolkit-controller-settings.cjs show|render|set --here|--file <settings.json> [set: --owner-said "<words>" and --repository, --stack-profile, --live-lanes, --placement, --device or --folder] [--json]';
 
 function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = process.stderr, environment = process.env, now, cwd = process.cwd(), registryOptions = {} } = {}) {
   let options;
   try { options = parseArgs(argv); } catch (error) { stderr.write(`${error.message}\n`); return 2; }
   try {
-    let governed = true;
+    let off = null;
     if (options.here) {
       const state = require('./toolkit-governance-state.cjs').governanceState(cwd, registryOptions);
       if (!state.repository_id || !state.repository) throw new SettingsError('SETTINGS_ARGUMENTS', 'This folder is not a GitHub repository Toolkit can identify, so it has no controller settings here. Run it in the repository.');
       options.file = localFile(state.repository_id, registryOptions);
-      governed = state.state === 'ENABLED';
+      if (state.state !== 'ENABLED') off = ['DISABLED', 'UNDECIDED'].includes(state.state) ? HERE_OFF : hereUnread(state);
     }
     const settings = new ControllerSettings({ file: options.file, environment, ...(now ? { now } : {}) });
     // With --here and no file on this computer, only the takeover makes one (it moves the store copy). Where
-    // governance is not on the takeover refuses, so the words point at turning it on (G2 L2 on PR 1734).
+    // governance is not ENABLED the takeover refuses, so the words say why and name the step instead.
     const none = options.here && !settings.read();
-    const who = governed ? HERE_NONE : HERE_OFF;
-    if (none && options.command !== 'show') throw new SettingsError('SETTINGS_MISSING', options.command === 'set' ? (governed ? `There are no controller settings on this computer yet, so nothing was changed: run the controller takeover first (${HERE_NONE}), then set them.` : `There are no controller settings on this computer yet, so nothing was changed: ${HERE_OFF}.`) : `There are no controller settings on this computer yet: ${who}.`);
+    const who = off || HERE_NONE;
+    if (none && options.command !== 'show') throw new SettingsError('SETTINGS_MISSING', options.command === 'set' ? (off ? `There are no controller settings on this computer yet, so nothing was changed: ${off}.` : `There are no controller settings on this computer yet, so nothing was changed: run the controller takeover first (${HERE_NONE}), then set them.`) : `There are no controller settings on this computer yet: ${who}.`);
     if (options.command === 'show') {
       const value = settings.read();
       stdout.write(options.json ? `${JSON.stringify({ settings: value })}\n` : `${value ? JSON.stringify(value, null, 2) : options.here ? `No controller settings on this computer yet: ${who}.` : 'No controller settings yet.'}\n`);
