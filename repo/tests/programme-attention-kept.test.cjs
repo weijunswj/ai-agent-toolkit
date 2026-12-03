@@ -68,11 +68,12 @@ test('row 1 (the writer): a disposal pruned off the list stays disposed, with it
 
 // ---------------------------------------------------------------------------------------------
 // End to end: the reconciler on the in-memory GitHub, with merged green pull requests that raise
-// READY_TO_CLOSE (task pages with DONE WHEN rows and no saved rows, as on 2 Dec).
+// READY_TO_CLOSE (task pages with DONE WHEN rows and no saved rows, as on 2 Dec; every row ticked, since an
+// open row on the page holds READY_TO_CLOSE back).
 
 const sha = n => n.toString(16).padStart(40, 'a');
 const green = name => ({ kind: 'CheckRun', name, status: 'COMPLETED', conclusion: 'SUCCESS', required: false });
-const PAGE = '# TASK\n\n## WHY\n\n### PROBLEM\n\nP.\n\n### FIX\n\nF.\n\n### IF WE SKIP\n\nS.\n\n## DONE WHEN\n\n- [ ] One\n\nNearest child: none, a new area.\n';
+const PAGE = '# TASK\n\n## WHY\n\n### PROBLEM\n\nP.\n\n### FIX\n\nF.\n\n### IF WE SKIP\n\nS.\n\n## DONE WHEN\n\n- [x] One\n\nNearest child: none, a new area.\n';
 const controller = { session: 'controller-1', prefix: 'INT-TK421-' };
 
 function world(numbers) {
