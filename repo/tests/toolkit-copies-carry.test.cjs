@@ -208,8 +208,9 @@ test('closure matrix: a proved refresh lands pinned with a notice; everything el
   assert.equal(workflows.main(['--repo', ctx.repo, '--land-refresh'], { out, err: out, refresh: () => {}, landing: { ...landing, github: github(ctx, head, { checks: [['validate', 'queued', null]] }) } }), 1);
   const waiting = printed.join('').trim().split('\n');
   assert.match(waiting.at(-1), new RegExp(`^End your message to the owner with this line, on its own: ${ownerLine('wait').source.slice(1)}`), waiting.join('\n'));
-  // Row 20: the Toolkit's own repository.
-  assert.equal(new RefreshLanding({ root: ROOT, registryOptions: ctx.registryOptions, github: () => assert.fail('no read'), fetch: () => true }).decide().route, 'none');
+  // Row 20: the Toolkit's own repository is judged like any other, so with no governance record on
+  // this computer it holds. Red before: it was skipped with route none.
+  assert.equal(new RefreshLanding({ root: ROOT, registryOptions: ctx.registryOptions, github: () => assert.fail('no read'), fetch: () => true }).decide().route, 'hold');
 });
 
 test('the merge scope the hold reads: a proved refresh is in scope; an unproved one, or anything beside it, waits for the typed merge', t => {

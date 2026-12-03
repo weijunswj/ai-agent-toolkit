@@ -38,7 +38,7 @@ function governedCheckout(t, { pinned = true, vendored = true, baseline = true }
   git(dir, ['init', '--quiet', '-b', 'main']);
   const put = (file, text) => { fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true }); fs.writeFileSync(path.join(dir, file), text); };
   for (const row of SWEEPS) {
-    const text = workflows.render(row.id, source(row.file), COMMIT);
+    const text = workflows.render(row.id, source(row.source), COMMIT);
     put(row.file, pinned ? pinnedCopy(text, COMMIT) : text);
   }
   putCopied(dir, { root: ROOT, commit: COMMIT });
@@ -193,8 +193,11 @@ test('refresh PR: governed repositories only; any other repository gets one note
     assert.deepEqual(github.calls, [], 'nothing read from GitHub');
   }
   const github = new FakeGitHub(dir);
-  const toolkit = runRefresh(ROOT, github);
-  assert.match(toolkit.line, /Toolkit source checkout/);
+  // The Toolkit's own checkout is judged like any repository: red before, it got a Toolkit source
+  // checkout note whatever its governance said.
+  const toolkit = runRefresh(ROOT, github, { governance: () => ({ state: 'DISABLED' }) });
+  assert.match(toolkit.line, /governance is off/);
+  assert.doesNotMatch(toolkit.line, /Toolkit source checkout/);
   assert.deepEqual(github.calls, []);
   // A binding last read over 24 hours ago holds, with the step.
   const held = runRefresh(dir, github, { governance: () => ({ ...ENABLED(), governed_effects_hold: true }) });
@@ -255,7 +258,7 @@ test('refresh PR: one pull request with only Toolkit-made files, read back and n
   const files = github.diff(github.refs.get('main'), github.refs.get(BRANCH)).map(entry => entry.filename);
   assert.deepEqual(files, ['.github/plain-text-baseline.json', '.github/scripts/plain-text-check.cjs', ...SWEEPS.map(row => row.file)].sort());
   const head = github.filesOf(github.refs.get(BRANCH));
-  for (const row of SWEEPS) assert.equal(head[row.file], workflows.render(row.id, source(row.file), COMMIT), `${row.file} is today's render`);
+  for (const row of SWEEPS) assert.equal(head[row.file], workflows.render(row.id, source(row.source), COMMIT), `${row.file} is today's render`);
   assert.equal(JSON.parse(head['.github/plain-text-baseline.json']).schema, 'toolkit-plain-references-baseline/v2');
   assert.equal(JSON.parse(head['.github/plain-text-baseline.json']).allowed[0].count, 1, 'the same allowance');
   assert.equal(head['README.md'], 'App\n', 'nothing else changes');
@@ -288,7 +291,7 @@ test('refresh PR: a rerun from a newer Toolkit commit with the same layout and c
   assert.equal(github.pulls[0].body, body, 'the pull request body is left as it is');
   assert.deepEqual(github.writes().slice(writes).filter(call => !/^POST .*\/git\/trees$/.test(call)), [], 'no commit, branch move or body edit');
   // A copy whose body changes still gets a new commit.
-  const changed = { ...workflows, plan: options => { const result = workflows.plan(options); return { ...result, rows: result.rows.map(row => row.id === 'programme-sweep' ? { ...row, expected: workflows.render(row.id, `${source(row.file)}# one more line\n`, newer) } : row) }; } };
+  const changed = { ...workflows, plan: options => { const result = workflows.plan(options); return { ...result, rows: result.rows.map(row => row.id === 'programme-sweep' ? { ...row, expected: workflows.render(row.id, `${source(SWEEPS[0].source)}# one more line\n`, newer) } : row) }; } };
   assert.match(runRefresh(dir, github, { workflows: changed }).line, /^Updated refresh pull request /);
   assert.notEqual(github.refs.get(BRANCH), before);
 });
@@ -321,7 +324,7 @@ test('refresh PR: when the branch moves, every copy on it is the render of the T
   const later = laterToolkit(t);
   assert.match(runRefresh(dir, github, later).line, /^Updated refresh pull request /);
   const files = github.filesOf(github.refs.get(BRANCH));
-  for (const row of SWEEPS) assert.equal(files[row.file], workflows.render(row.id, source(row.file), later.commit), `${row.file} is the render of ${later.commit.slice(0, 7)}`);
+  for (const row of SWEEPS) assert.equal(files[row.file], workflows.render(row.id, source(row.source), later.commit), `${row.file} is the render of ${later.commit.slice(0, 7)}`);
   assert.equal(github.pulls[0].body.split('\n').at(-1), `Toolkit commit: ${later.commit}`);
   assert.equal(github.commits.get(github.refs.get(BRANCH)).message, `Refresh the Toolkit copies\n\nToolkit commit: ${later.commit}`);
 });
@@ -342,7 +345,7 @@ test('refresh PR: works from any checkout of the repository, reading the default
   assert.equal(result.code, 0, result.line);
   assert.match(result.line, /^Opened refresh pull request https:\/\/github\.com\/acme\/app\/pull\/1 \(4 files: /);
   assert.deepEqual(github.diff(github.refs.get('main'), github.refs.get(BRANCH)).map(entry => entry.filename), ['.github/plain-text-baseline.json', '.github/scripts/plain-text-check.cjs', ...SWEEPS.map(row => row.file)].sort());
-  assert.equal(github.filesOf(github.refs.get(BRANCH))[SWEEPS[0].file], workflows.render(SWEEPS[0].id, source(SWEEPS[0].file), COMMIT));
+  assert.equal(github.filesOf(github.refs.get(BRANCH))[SWEEPS[0].file], workflows.render(SWEEPS[0].id, source(SWEEPS[0].source), COMMIT));
   assert.equal(git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']), 'feature', 'the checkout stays on its branch');
   assert.equal(git(dir, ['status', '--porcelain']), status, 'its local changes stay as they were');
   // GitHub's default branch head is not in this checkout: one fetch from origin brings it, and the
@@ -419,7 +422,7 @@ test('refresh PR: a failure at any step is one line and leaves no partial pull r
 
 test('refresh PR: it stops, with the step, on a copy it would roll back, someone else\'s copy or work on its branch', t => {
   const cases = [
-    ['copy from a newer Toolkit', dir => { const row = SWEEPS[0]; fs.writeFileSync(path.join(dir, row.file), pinnedCopy(workflows.render(row.id, source(row.file), 'f'.repeat(40)), 'f'.repeat(40))); git(dir, ['commit', '--quiet', '-am', 'newer']); }, /made by Toolkit commit fffffff, which this Toolkit checkout [^]*update the Toolkit checkout/],
+    ['copy from a newer Toolkit', dir => { const row = SWEEPS[0]; fs.writeFileSync(path.join(dir, row.file), pinnedCopy(workflows.render(row.id, source(row.source), 'f'.repeat(40)), 'f'.repeat(40))); git(dir, ['commit', '--quiet', '-am', 'newer']); }, /made by Toolkit commit fffffff, which this Toolkit checkout [^]*update the Toolkit checkout/],
     ['not a Toolkit copy', dir => { fs.writeFileSync(path.join(dir, SWEEPS[0].file), 'name: Mine\non: push\n'); git(dir, ['commit', '--quiet', '-am', 'mine']); }, /is not a Toolkit copy; move it aside/],
   ];
   for (const [name, change, why] of cases) {

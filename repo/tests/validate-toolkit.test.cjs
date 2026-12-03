@@ -385,7 +385,7 @@ function parseValidationWorkflowSteps(source, jobName = 'validate') {
   return { steps, errors: [] };
 }
 
-// Every job of the validation workflow (the route job, test shards, the personal-data check, the
+// Every job of the validation workflow (the route job, test shards, the personal-data-source check, the
 // gate and the validate job) checks out the event's full history before its validation floor.
 function validationWorkflowCheckoutErrors(source) {
   const names = workflowJobNames(source);
@@ -712,7 +712,7 @@ test('every validation job fetches full history before its own validation floor'
   const relPath = '.github/workflows/validate.yml';
   const source = readText(relPath);
   assert.deepEqual(validationWorkflowCheckoutErrors(source), [], relPath);
-  assert.deepEqual(workflowJobNames(source), ['route', 'tests-linux', 'tests-windows', 'tests-clock-ahead', 'hook-pack', 'hook-pack-windows', 'personal-data', 'issue-closure', 'gate', 'validate']);
+  assert.deepEqual(workflowJobNames(source), ['route', 'tests-linux', 'tests-windows', 'tests-clock-ahead', 'hook-pack', 'hook-pack-windows', 'personal-data-source', 'issue-closure', 'gate', 'validate']);
   assert.match(source, /^permissions:\n  contents: read$/m, relPath + ' read-only permissions');
   assert.match(source, /^on:\n  pull_request:\n/m, relPath + ' pull_request trigger');
   assert.match(source, /^  push:\n    branches:\n      - main$/m, relPath + ' main push trigger');

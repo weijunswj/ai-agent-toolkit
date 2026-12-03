@@ -173,12 +173,20 @@ test('with every part in place the summary says on and ready, with no command an
 // An older governed programme file (the SQAG shape: min_toolkit 3.137.0, below the setup hold, and no
 // required checks while a ruleset requires one). Red on main: the summary offered nothing, and the
 // finish told the owner to edit required_checks by hand.
+// A governed repository with every Toolkit copy merged (their text is not read here, only that they are
+// there), so its Cloud workflows and Guards rows are on.
+const COPIES_MERGED = (() => {
+  const copied = require(path.join(scripts, 'toolkit-cloud-workflows-copied.cjs'));
+  const files = ['.github/workflows/toolkit-programme-sweep.yml', '.github/workflows/toolkit-programme-sweep-gate.yml', copied.SWEEP_WORKFLOW,
+    require(path.join(scripts, 'toolkit-governance-security.cjs')).WORKFLOW_REL, copied.COPIED_FILES['personal-data-guard'][0]];
+  return Object.fromEntries(files.map(file => [file, 'name: Toolkit copy\n']));
+})();
 const PLAIN_TEXT = 'name: plain-text\non: [pull_request]\njobs:\n  plain-text:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n';
 const RULESET_CHECK = 'Quote Basis click budget';
 const protectedBy = (...contexts) => () => ({ ok: true, default_branch: 'main', repository: {}, rules: [{ type: 'required_status_checks', parameters: { required_status_checks: contexts.map(context => ({ context, integration_id: 15368 })) } }], classic: null, toolkit_ruleset: null });
 
 test('an older programme file gets one update pull request on the owner\'s yes: min_toolkit to this release, the ruleset\'s check and Toolkit\'s own; a no writes nothing', async t => {
-  const ctx = fixture(t, { quiet: true, minToolkit: '3.137.0', requiredChecks: [], commitFiles: { '.github/workflows/plain-text.yml': PLAIN_TEXT } });
+  const ctx = fixture(t, { quiet: true, minToolkit: '3.137.0', requiredChecks: [], commitFiles: { ...COPIES_MERGED, '.github/workflows/plain-text.yml': PLAIN_TEXT } });
   const published = [];
   const writes = [];
   ctx.cli = { ...QUIET, protectionReader: protectedBy(RULESET_CHECK), switchTransport: {
@@ -564,7 +572,7 @@ function fakeGitHub(ctx, { squash = true, alerts = 'enabled', unreadable = null,
   };
   return github;
 }
-const governedSince = t => fixture(t, { quiet: true, requiredChecks: ['plain-text'], commitFiles: { '.github/workflows/plain-text.yml': PLAIN_TEXT, '.github/dependabot.yml': DEPENDABOT } });
+const governedSince = t => fixture(t, { quiet: true, requiredChecks: ['plain-text'], commitFiles: { ...COPIES_MERGED, '.github/workflows/plain-text.yml': PLAIN_TEXT, '.github/dependabot.yml': DEPENDABOT } });
 const rowOf = (out, part) => tableOf(out).find(line => line.startsWith(`| ${part} |`));
 
 test('an already-governed repository with squash and rebase allowed beside an active ruleset shows the drift and offers one yes; a no writes nothing, a yes fixes it the way a turn-on does', async t => {
@@ -803,7 +811,7 @@ const OWN_SQAG_RULES = () => [
 // `ci` is the repository's own workflow file; `noForcePush` false starts with no no-force-push
 // ruleset, which the yes then adds.
 function ownRulesetGitHub(t, { requiredChecks, ci = CI, noForcePush = true }) {
-  const ctx = fixture(t, { quiet: true, requiredChecks, commitFiles: { '.github/workflows/plain-text.yml': PLAIN_TEXT, '.github/workflows/ci.yml': ci, '.github/dependabot.yml': DEPENDABOT } });
+  const ctx = fixture(t, { quiet: true, requiredChecks, commitFiles: { ...COPIES_MERGED, '.github/workflows/plain-text.yml': PLAIN_TEXT, '.github/workflows/ci.yml': ci, '.github/dependabot.yml': DEPENDABOT } });
   const binding = { status: 'ok', text: fs.readFileSync(path.join(ctx.repo, '.github', 'toolkit-programme.json'), 'utf8') };
   const own = { id: 7, name: 'protect-main', target: 'branch', source_type: 'Repository', enforcement: 'active', bypass_actors: [], conditions: { ref_name: { include: ['~DEFAULT_BRANCH'], exclude: [] } }, rules: OWN_SQAG_RULES() };
   const github = { toolkit: null, writes: [], noForcePush };

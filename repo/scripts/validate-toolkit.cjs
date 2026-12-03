@@ -90,6 +90,8 @@ const secretPatterns = [
 ];
 const executablePrefixes = [
   'repo/scripts/', 'repo/tests/', '.github/workflows/',
+  // The copies every governed repository carries, the Toolkit's own included.
+  '.github/scripts/',
   'skills/frontend-art-direction/tools/design-system-generator/scripts/',
   'skills/frontend-art-direction/tools/design-system-generator/tests/',
   'skills/external-operation-preflight/scripts/',

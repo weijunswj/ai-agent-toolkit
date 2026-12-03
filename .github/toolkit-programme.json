@@ -14,7 +14,7 @@
     "branch": "main",
     "path": "state/weijunswj/ai-agent-toolkit/"
   },
-  "required_checks": ["validate"],
+  "required_checks": ["personal-data", "plain-text", "validate"],
   "dependency_updates": {
     "auto_merge": "patch-minor",
     "github_actions": "owner"

@@ -4,7 +4,7 @@
 // Copies the Toolkit's cloud workflows into a governed repository, so its programme board refreshes
 // on GitHub instead of on a computer.
 //
-// The copies are rendered from the Toolkit's own workflow files at the commit this checkout is on,
+// The copies are rendered from the Toolkit's templates (skills/github-program-reconciler/templates) at the commit this checkout is on,
 // read from git, never from the working tree (from an app plugin copy, which has no git, the managed
 // Toolkit checkout the bridge keeps current). Each copy checks out Toolkit main into `.toolkit/`
 // (public, no token), or the commit the repository's TOOLKIT_REF variable pins (the owner's kill
@@ -152,6 +152,19 @@ function sourceTexts(files, commit, root) {
   };
 }
 
+// A rendered row's template text at one commit (`texts`, from sourceTexts with both paths asked for).
+// A Toolkit commit from before the templates moved under TEMPLATES kept each one where its copy goes,
+// so a refresh pull request or a copy that names such a commit still renders from it there (the copies
+// proof re-renders at the named commit). At a later commit that path holds the Toolkit's own copy, but
+// the template is found first. Remove once no governed copy or open refresh pull request can name a
+// Toolkit commit from before the move.
+function templateText(texts, row) {
+  try { return texts(row.source); } catch (error) {
+    if (!(error instanceof InstallError)) throw error;
+    try { return texts(row.file); } catch { throw error; }
+  }
+}
+
 // The name: line of the repository's CI workflow, for the gate's workflow_run trigger.
 function ciWorkflowName(text) {
   const match = /^name:\s*(['"]?)([A-Za-z0-9 _.-]{1,80})\1\s*$/m.exec(normalise(text));
@@ -161,11 +174,11 @@ function ciWorkflowName(text) {
 // What the installer wrote at Toolkit commit `at`, or null when that cannot be known here: the commit
 // is not in this checkout, the render file differs there from the one running now, or that commit's
 // workflow files do not render. Nothing from that commit is run; only its workflow files are read.
-function renderAt(id, file, at, root, ci) {
+function renderAt(row, at, root, ci) {
   if (!SHA.test(at) || !git(root, ['cat-file', '-e', `${at}^{commit}`]).ok) return null;
   const then = git(root, ['show', `${at}:${RENDER_FILE}`]);
   if (!then.ok || normalise(then.stdout) !== normalise(fs.readFileSync(require.resolve('./toolkit-cloud-workflows-render.cjs'), 'utf8'))) return null;
-  try { return render(id, sourceTexts([file], at, root)(file), at, ci); } catch (error) { if (error instanceof InstallError) return null; throw error; }
+  try { return render(row.id, templateText(sourceTexts([row.source, row.file], at, root), row), at, ci); } catch (error) { if (error instanceof InstallError) return null; throw error; }
 }
 
 // The CI workflow a gate copy follows, read from the copy itself: { file, name }, null when it follows
@@ -267,14 +280,16 @@ function plan({ repo, ci = null, root = sourceRoot(), commit = toolkitCommit(roo
     ciWorkflow = { file: ci, name };
   }
   const wanted = offMain ? [] : SWEEPS.map(row => ({ ...row, input: ciWorkflow }));
-  const sourceAt = sourceTexts([...new Set([...wanted.map(row => row.source), ...COPIED_SOURCES])], commit, root);
-  const rendered = wanted.map(({ id, file, source, input, consequence }) => {
-    const expected = render(id, sourceAt(source), commit, input);
+  const sourceAt = sourceTexts([...new Set([...wanted.flatMap(row => [row.source, row.file]), ...COPIED_SOURCES])], commit, root);
+  const rendered = wanted.map(row => {
+    const { id, file, input, consequence } = row;
+    const template = templateText(sourceAt, row);
+    const expected = render(id, template, commit, input);
     const absolute = path.join(target, ...file.split('/'));
     // The copy's own commit, re-rendered with what the copy itself follows.
     const reference = (at, own) => {
-      if (at !== commit) return renderAt(id, source, at, root, own);
-      try { return render(id, sourceAt(source), commit, own); } catch (error) { if (error instanceof InstallError) return null; throw error; }
+      if (at !== commit) return renderAt(row, at, root, own);
+      try { return render(id, template, commit, own); } catch (error) { if (error instanceof InstallError) return null; throw error; }
     };
     return { id, file, absolute, expected, kind: 'rendered', consequence, ...copyState(readOrNull(absolute), expected, reference) };
   });
