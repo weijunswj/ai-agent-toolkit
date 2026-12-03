@@ -3965,8 +3965,211 @@
       "status": "pass"
     },
     {
-      "id": "GOV.owed-check-result-queued-message-silent",
-      "source": "turn-end owed check (#1467 S7): a message the controller sent while a side session's turn ran waited behind that turn, so that working turn is acted on, and the session's next turn, which only answered that message (a read, no write), is no new result",
+      "id": "GOV.owed-check-result-answer-only-silent",
+      "source": "turn-end owed check (#1467 row 9): the controller messaged a side session after its working turn ended, so that turn is acted on, and the session's next turn, which only answered that message (a read, no write), is no new result",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:40}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_send",
+                  "name": "SendMessage",
+                  "input": {
+                    "to": "local_00000000-0000-4000-8000-000000000002",
+                    "message": "When CI is green, hold for the review."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:40}",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_owed_send",
+                  "content": "{\"success\":true,\"message\":\"Message delivered to session (delivery: delivered; message_id: m1)\"}"
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "desktop_sessions": [
+          {
+            "isArchived": false,
+            "prs": [],
+            "completedTurns": 2,
+            "cliSessionId": "22222222-2222-4222-8222-000000000001",
+            "lastTurnEdgeAt": "{minutes_ago:30}",
+            "latestUserFrameAt": "{minutes_ago:40}"
+          }
+        ],
+        "side_transcripts": {
+          "22222222-2222-4222-8222-000000000001": [
+            {
+              "type": "user",
+              "origin": {
+                "kind": "task-notification",
+                "producer": "p",
+                "runId": "r"
+              },
+              "message": {
+                "role": "user",
+                "content": "CI finished."
+              },
+              "timestamp": "{minutes_ago:50}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_side_1",
+                    "name": "Bash",
+                    "input": {
+                      "command": "git push origin toolkit/x"
+                    }
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:49}"
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_side_1",
+                    "content": "ok"
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:49}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Pushed; CI is green."
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:41}"
+            },
+            {
+              "type": "user",
+              "isMeta": true,
+              "origin": {
+                "kind": "peer",
+                "from": "local_00000000-0000-4000-8000-000000000001",
+                "name": "Controller"
+              },
+              "message": {
+                "role": "user",
+                "content": "When CI is green, hold for the review."
+              },
+              "timestamp": "{minutes_ago:40}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_side_2",
+                    "name": "Bash",
+                    "input": {
+                      "command": "gh pr checks 9"
+                    }
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:39}"
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_side_2",
+                    "content": "pass"
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:39}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Holding for the review."
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:31}"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-result-queued-message-stops",
+      "source": "turn-end owed check (G2 M1 on PR 1736): a message the controller sent while a side session's turn ran waited behind that turn and came before its result, so that working turn is still listed though the session's next turn only answered the message",
       "hosts": [
         "claude"
       ],
@@ -4163,7 +4366,11 @@
         }
       },
       "expect": {
-        "decision": "allow"
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": [
+          "Session results not acted on (1):"
+        ]
       },
       "status": "pass"
     },

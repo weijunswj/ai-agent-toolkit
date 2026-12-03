@@ -8,9 +8,9 @@
 // fixtures/owed-check-stops-2026-12.json; its labels are the G0 plan's hand labels.
 // What it proves is the turn filters on those shapes only: each listed session has just the listed turn,
 // with no earlier turn and no message from it. A reviewer's replay of the real chat, with each session's
-// whole transcript, found S1's rules remove no stops there (G2 M3 on PR 1726 round 2). S7 (#1467 row 8)
-// adds that a turn this chat's message started and that wrote nothing only answers it, and that a message
-// sent mid-turn acts on that turn; the real-chat replay of S7 is in its pull request.
+// whole transcript, found S1's rules remove no stops there (G2 M3 on PR 1726 round 2). S7 (#1467 row 9)
+// adds that a turn this chat's message started and that wrote nothing only answers it; the real-chat replay
+// of S7 is in its pull request.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');

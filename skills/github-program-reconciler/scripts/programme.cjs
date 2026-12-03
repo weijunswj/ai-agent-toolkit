@@ -574,20 +574,42 @@ function parentOf(issue) {
 }
 
 // Why each queued task sits where it does (state.explainQueue), from the parent and children's
-// documents as they stand now. Read-only: nothing is written.
+// documents as they stand now, and the open pull requests' G2 verdicts read live, as the sweep's board
+// reads them (a PASS at a task's head that lists fixes is the builder's fix, not the controller's merge).
+// Read-only: nothing is written. Verdicts that could not be read leave a waiting task's merge as the
+// chore, and the result says so (`verdicts_unread`).
 function queueOf(context, deps = {}) {
   const parentDoc = readParent(context);
   const snapshot = context.store.readSnapshot();
   const children = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc]));
-  const facts = new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, children);
-  return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, queue: state.explainQueue(parentDoc, children, facts) };
+  const read = queueVerdicts(context, parentDoc, children, deps);
+  const facts = new state.BoardFactsReader({ store: context.store, now: nowText(deps), verdicts: read.verdicts }).facts(parentDoc, children);
+  return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, queue: state.explainQueue(parentDoc, children, facts),
+    ...(read.unread ? { verdicts_unread: read.unread } : {}) };
+}
+
+// The open pull requests' G2 verdicts for `show --queue`: the open list, then the boarding read the
+// sweep and `attention` make (state.readOpenPrFacts). { verdicts: [] } with no open pull request ready to
+// read; { verdicts: null, unread: <code> } when a read failed.
+function queueVerdicts(context, parentDoc, children, deps) {
+  try {
+    const reader = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository });
+    const open = reader.graphPullRequests('open', () => {});
+    if (!open.some(pr => !pr.draft)) return { verdicts: [] };
+    const facts = state.readOpenPrFacts({ reader, binding: context.binding, parent: parentDoc, docs: children, open, now: nowText(deps) });
+    return facts.boarding ? { verdicts: facts.boarding.verdicts || [] } : { verdicts: null, unread: facts.boarding_unread || 'BOARDING_UNREAD' };
+  } catch (error) {
+    if (!error.code) throw error;
+    return { verdicts: null, unread: error.code };
+  }
 }
 
 function formatQueue(result) {
   const { rows, cycles } = result.queue;
   const lines = [`Pick order of #${result.parent_issue} (state revision ${result.revision}): NOW · PAUSED tasks first (prerequisites met first), then QUEUED tasks in work order (priority, then quick wins (size S), then other work, then tasks marked last; a task follows the tasks it waits for (after)); a task that waits keeps its place and is skipped. Next: ${result.queue.next ? `#${result.queue.next}` : 'none'}.`,
     ...(rows.length ? rows.map(row => `${row.place}. #${row.issue} · ${row.band === 'QUEUED' ? 'queued' : 'paused'} · ${row.step} · ${row.why}`) : ['No paused or queued tasks.']),
-    ...cycles.map(loop => `Loop (after set aside, DEPENDENCY_CYCLE): ${loop.map(number => `#${number}`).join(', ')}`)];
+    ...cycles.map(loop => `Loop (after set aside, DEPENDENCY_CYCLE): ${loop.map(number => `#${number}`).join(', ')}`),
+    ...(result.verdicts_unread ? [`G2 verdicts not read (${result.verdicts_unread}): a merge due here may be a builder's fix due.`] : [])];
   return `${lines.join('\n')}\n`;
 }
 
@@ -2137,4 +2159,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = Object.freeze({ controllerLanes, ownerDoneWhenBackfill, ownerParentHolder, cloudLayoutFindings, parseArgs, traceArgs, passBudgetMs, sweepRequestCap, toolkitVersion, takeLock, lockState, defaultLockFile, againFile, LOCK_STALE_MS, LOCK_ABANDONED_MS, MAX_PASSES, openContext, commands, localCommands, formatReport, main, MergedSweepBindingReader });
+module.exports = Object.freeze({ controllerLanes, queueOf, ownerDoneWhenBackfill, ownerParentHolder, cloudLayoutFindings, parseArgs, traceArgs, passBudgetMs, sweepRequestCap, toolkitVersion, takeLock, lockState, defaultLockFile, againFile, LOCK_STALE_MS, LOCK_ABANDONED_MS, MAX_PASSES, openContext, commands, localCommands, formatReport, main, MergedSweepBindingReader });
