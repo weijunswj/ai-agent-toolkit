@@ -517,8 +517,9 @@ function summaryRows(facts) {
   // Settings drift Toolkit fixes: asked after the programme file update, when that is asked too.
   if (finish.fix) steps.push({ part: 'GitHub settings', text: `They have drifted from what governance needs, as the table shows, and one yes fixes them the way a turn-on sets them up. Answer question ${questionNumbers(facts).fix} below.` });
   steps.push(...later);
-  // The controller's live lanes, where this run read them (the controller settings).
+  // The controller's live lanes, from this computer's controller settings file, where it has one.
   if (Number.isSafeInteger(facts.liveLanes) && facts.liveLanes > 0) rows.push(mandatoryRow('lanes', status('ON', String(facts.liveLanes)), 'B. Change'));
+  else if (facts.liveLanes === 'unreadable') rows.push(mandatoryRow('lanes', status('NOT AVAILABLE', 'the file here is not readable'), 'B. Change'));
   // The parts below show only while they need something.
   if (!parents.length) rows.push(mandatoryRow('parent', 'NOT SET UP'));
   else if (facts.controller === null) rows.push(mandatoryRow('parent', status('NOT SET UP', `${listedParents}: no programme state yet`)));

@@ -22,6 +22,11 @@
 // - the ready pull requests held on purpose (`held_landings`): each LAND_DUE or TRAIN_BOARD_DUE the
 //   controller disposed with its reason, as the PR number and the head it was disposed at, so the
 //   turn-end live landing read lists it no more at that head. Optional: an older cache holds none.
+// - the lanes the programme's tasks use (`lanes`: { in_use, picks }), for the free-lane half of the
+//   turn-end check (INT-TK421-1526): how many lanes the gate sessions at work take (programme-state.cjs
+//   lanesInUse) and the next tasks a free lane takes, in pick order (freeLanePick), each as its task
+//   number and its open pull request's number or null, with when they were read (`lanes_as_of`). Written with the owner steps; a list that could not be read
+//   is `lanes: null` with a reason code. Optional like `owner_steps`.
 // - the gate sessions `programme.cjs gate-session` recorded from this computer, one file per
 //   assignment: the host sessions by hash and whether the close is recorded. Only an accepted result
 //   is written, so a refused command leaves nothing.
@@ -45,6 +50,8 @@ const OWNER_STEP_LIMIT = 200;
 const AGENT_UAT_LIMIT = 200;
 // At most this many builder entries are kept (one per task with an open pull request).
 const BUILDER_LIMIT = 200;
+// At most this many next tasks a free lane takes are kept.
+const LANE_PICKS = 5;
 
 function cacheDir(deps = {}) {
   return deps.attentionDir || path.join(deps.home || os.homedir(), '.ai-agent-toolkit', 'user-state', 'programme-attention');
@@ -154,6 +161,39 @@ function decidedOf(value) {
   return out;
 }
 
+// The lanes in use and the next tasks for a free lane: { in_use, picks: [{ issue, pr }] }, when well
+// formed, else null.
+function lanesOf(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || !Number.isSafeInteger(value.in_use) || value.in_use < 0) return null;
+  if (!Array.isArray(value.picks) || value.picks.length > LANE_PICKS) return null;
+  const picks = [];
+  for (const entry of value.picks) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !(entry.pr === null || positive(entry.pr)) || picks.some(other => other.issue === entry.issue)) return null;
+    picks.push({ issue: entry.issue, pr: entry.pr });
+  }
+  return { in_use: value.in_use, picks };
+}
+
+// The lanes part of a cache file as read: { lanes, lanes_unknown, lanes_as_of }, as ownerStepsPart.
+function lanesPart(value) {
+  if (!Object.hasOwn(value, 'lanes')) return { lanes: null, lanes_unknown: 'NOT_RECORDED', lanes_as_of: null };
+  const asOf = ISO(value.lanes_as_of) ? value.lanes_as_of : null;
+  if (value.lanes === null) return { lanes: null, lanes_unknown: REASON.test(String(value.lanes_unknown)) ? value.lanes_unknown : 'MALFORMED', lanes_as_of: asOf };
+  const lanes = lanesOf(value.lanes);
+  return lanes && asOf ? { lanes, lanes_unknown: null, lanes_as_of: asOf } : { lanes: null, lanes_unknown: 'MALFORMED', lanes_as_of: null };
+}
+
+// The lanes keys to write, as ownerStepsKeys does for owner steps.
+function lanesKeys(lanes, lanesUnknown, before, asOf) {
+  if (lanes === undefined) {
+    if (!before || before.lanes_unknown === 'NOT_RECORDED') return {};
+    return { lanes: before.lanes, lanes_unknown: before.lanes_unknown, lanes_as_of: before.lanes_as_of };
+  }
+  const kept = lanes === null ? null : lanesOf(lanes);
+  if (kept) return { lanes: kept, lanes_unknown: null, lanes_as_of: asOf };
+  return { lanes: null, lanes_unknown: lanes === null && REASON.test(String(lanesUnknown)) ? lanesUnknown : 'MALFORMED', lanes_as_of: asOf };
+}
+
 // The builders part of a cache file as read: { builders, builders_unknown }, as agentUatsPart.
 function buildersPart(value) {
   if (!Object.hasOwn(value, 'builders')) return { builders: null, builders_unknown: 'NOT_RECORDED' };
@@ -193,7 +233,7 @@ function readCache(repository, deps = {}) {
     const net = netOf(value.net);
     // A missing or malformed held list holds nothing: the live read then lists every ready pull request.
     const held = Object.hasOwn(value, 'held_landings') ? heldLandingsOf(value.held_landings) || [] : [];
-    return net ? { ...value, net, held_landings: held, ...ownerStepsPart(value), ...agentUatsPart(value), ...buildersPart(value), parent_holder: HOLDERS.includes(value.parent_holder) ? value.parent_holder : null } : null;
+    return net ? { ...value, net, held_landings: held, ...ownerStepsPart(value), ...agentUatsPart(value), ...buildersPart(value), ...lanesPart(value), parent_holder: HOLDERS.includes(value.parent_holder) ? value.parent_holder : null } : null;
   } catch { return null; }
 }
 
@@ -240,20 +280,21 @@ function buildersKeys(builders, buildersUnknown, before) {
 }
 
 // Records what a run on this computer read: { complete, net, ownerSteps, ownerStepsUnknown, agentUats,
-// agentUatsUnknown, builders, buildersUnknown, holder, heldLandings }. Never throws: a cache that cannot
+// agentUatsUnknown, builders, buildersUnknown, lanes, lanesUnknown, holder, heldLandings }. Never throws: a cache that cannot
 // be written (or a malformed net list) only means the turn-end check says it could not check the findings.
-function writeCache(repository, { complete, net, ownerSteps, ownerStepsUnknown = null, agentUats, agentUatsUnknown = null, builders, buildersUnknown = null, holder = null, heldLandings = [] }, deps = {}) {
+function writeCache(repository, { complete, net, ownerSteps, ownerStepsUnknown = null, agentUats, agentUatsUnknown = null, builders, buildersUnknown = null, lanes, lanesUnknown = null, holder = null, heldLandings = [] }, deps = {}) {
   const file = cacheFile(repository, deps);
   const kept = netOf(net);
   const held = heldLandingsOf(heldLandings);
   if (!file || !kept || !held) return false;
   try {
     const asOf = (deps.now || (() => new Date().toISOString()))();
-    const before = ownerSteps === undefined || agentUats === undefined || builders === undefined ? readCache(repository, deps) : null;
+    const before = ownerSteps === undefined || agentUats === undefined || builders === undefined || lanes === undefined ? readCache(repository, deps) : null;
     const owner = ownerStepsKeys(ownerSteps, ownerStepsUnknown, ownerSteps === undefined ? before : null, asOf);
     const agent = agentUatsKeys(agentUats, agentUatsUnknown, agentUats === undefined ? before : null, asOf);
     const built = buildersKeys(builders, buildersUnknown, builders === undefined ? before : null);
-    writeAtomically(file, { schema: CACHE_SCHEMA, repository: String(repository).toLowerCase(), as_of: asOf, complete: complete !== false, net: kept, held_landings: held, ...owner, ...agent, ...built, ...(HOLDERS.includes(holder) ? { parent_holder: holder } : {}) });
+    const laneKeys = lanesKeys(lanes, lanesUnknown, lanes === undefined ? before : null, asOf);
+    writeAtomically(file, { schema: CACHE_SCHEMA, repository: String(repository).toLowerCase(), as_of: asOf, complete: complete !== false, net: kept, held_landings: held, ...owner, ...agent, ...built, ...laneKeys, ...(HOLDERS.includes(holder) ? { parent_holder: holder } : {}) });
     return true;
   } catch { return false; }
 }
@@ -405,4 +446,4 @@ function readGateSessions(repository, deps = {}) {
   return records;
 }
 
-module.exports = Object.freeze({ CACHE_SCHEMA, HOLDERS, HELD_LIMIT, NET_LIMIT, OWNER_STEP_LIMIT, AGENT_UAT_LIMIT, BUILDER_LIMIT, OWNER_KINDS, agentUatsOf, agentUatDecidedAt, patchAgentUats, STALE_MS, START_GAP_MS, GATE_KEEP_MS, netOf, heldLandingsOf, ownerStepsOf, cacheDir, cacheFile, readCache, writeCache, patchOwnerSteps, claimBackgroundStart, ageText, gateSessionHash, readGateSessions, writeGateSession, buildersOf, patchBuilders });
+module.exports = Object.freeze({ CACHE_SCHEMA, HOLDERS, HELD_LIMIT, LANE_PICKS, lanesOf, NET_LIMIT, OWNER_STEP_LIMIT, AGENT_UAT_LIMIT, BUILDER_LIMIT, OWNER_KINDS, agentUatsOf, agentUatDecidedAt, patchAgentUats, STALE_MS, START_GAP_MS, GATE_KEEP_MS, netOf, heldLandingsOf, ownerStepsOf, cacheDir, cacheFile, readCache, writeCache, patchOwnerSteps, claimBackgroundStart, ageText, gateSessionHash, readGateSessions, writeGateSession, buildersOf, patchBuilders });

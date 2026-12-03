@@ -181,6 +181,40 @@ test('P-10 once the governance summary reads the App as set up and the store as 
   assert.equal(lines().length, 2);
 });
 
+// INT-TK421-1515: the Live lanes row reads this computer's controller settings file, never a store copy.
+test('P-13 the governance summary shows the live lanes from this computer\'s settings file, Toolkit\'s default while it has none', async t => {
+  const support = require('./toolkit-governed-fixture-support.cjs');
+  const settings = require('../scripts/toolkit-controller-settings.cjs');
+  const { ToolkitGovernanceCli } = require('../scripts/toolkit-governance.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'governance-parts-lanes-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const home = path.join(dir, 'home');
+  const repo = support.makeGoverned(path.join(dir, 'work'), 'parts', { home });
+  const registryOptions = { testOnly: true, userHome: home };
+  const state = require('../scripts/toolkit-governance-state.cjs').governanceState(repo, registryOptions);
+  const run = async () => {
+    let out = '';
+    const cli = new ToolkitGovernanceCli({ stdout: { write: s => { out += s; return true; } }, stderr: { write: () => true }, cwd: repo, interactive: false,
+      registryOptions, ask: async () => '', refresh: () => ({ refreshed: true }), hookReader: () => null, queueReader: () => null, appReader: () => ({ ok: false, reason: 'gh-unavailable' }),
+      permissionsChecker: () => ({ checked: true, host: 'claude', missing: 0, stale: 0, update: 'x', remove: 'y' }), environment: { TOOLKIT_HOST_SESSION: 'parts-session' } });
+    await cli.main(['setup']);
+    return out;
+  };
+  // None here yet: Toolkit's default, and the summary writes nothing.
+  assert.match(await run(), /^\| Live lanes \| Tasks worked at once \| ON - 1 \|/m);
+  const file = settings.localFile(state.repository_id, registryOptions);
+  assert.equal(fs.existsSync(file), false, 'the summary only reads');
+  const made = settings.localSettings({ repositoryId: state.repository_id, repository: state.repository, registryOptions });
+  assert.equal(made.made, 'default');
+  const quiet = { write: () => true };
+  assert.equal(settings.main(['set', '--file', made.file, '--live-lanes', '3', '--owner-said', 'three lanes'], { stdout: quiet, stderr: quiet, environment: {} }), 0);
+  assert.match(await run(), /^\| Live lanes \| Tasks worked at once \| ON - 3 \|/m);
+  // A damaged file is never read past: not available, never the default.
+  fs.writeFileSync(file, '{ damaged');
+  assert.match(await run(), /^\| Live lanes \| Tasks worked at once \| NOT AVAILABLE - the file here is not readable \|/m);
+  assert.equal(fs.readFileSync(file, 'utf8'), '{ damaged');
+});
+
 test('P-5 offline and test runs start nothing; a broken state folder drops the lines and never throws', t => {
   const fx = fixture(t);
   fx.save({ app: APP_MISSING, store: USABLE }, 48);

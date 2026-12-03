@@ -490,10 +490,12 @@ test('E3: refresh and attention write this computer\'s cache, and a cloud surfac
   const written = cache.readCache('acme/app', { attentionDir: fx.attentionDir });
   assert.equal(written.repository, 'acme/app');
   assert.ok(Array.isArray(written.net));
-  assert.deepEqual(Object.keys(written).sort(), ['agent_uats', 'agent_uats_as_of', 'agent_uats_decided', 'agent_uats_unknown', 'as_of', 'builders', 'builders_unknown', 'complete', 'held_landings', 'net', 'owner_steps', 'owner_steps_as_of', 'owner_steps_unknown', 'parent_holder', 'repository', 'schema'], 'no line, counts or finding text in the cache');
+  assert.deepEqual(Object.keys(written).sort(), ['agent_uats', 'agent_uats_as_of', 'agent_uats_decided', 'agent_uats_unknown', 'as_of', 'builders', 'builders_unknown', 'complete', 'held_landings', 'lanes', 'lanes_as_of', 'lanes_unknown', 'net', 'owner_steps', 'owner_steps_as_of', 'owner_steps_unknown', 'parent_holder', 'repository', 'schema'], 'no line, counts or finding text in the cache');
   assert.deepEqual([written.agent_uats, written.agent_uats_unknown], [[], null], 'no landed task owes an unstarted agent UAT: an empty list that was read');
   assert.ok(cache.HOLDERS.includes(written.parent_holder), 'who holds the parent, as a kind only');
   assert.deepEqual([written.owner_steps, written.owner_steps_unknown], [[], null], 'no task waits on the owner: an empty list that was read, not an unread one');
+  // The lanes in use and the free-lane picks (INT-TK421-1526): numbers only, read with the owner steps.
+  assert.deepEqual([written.lanes?.in_use, Array.isArray(written.lanes?.picks), written.lanes_unknown], [0, true, null]);
   const block = fx.github.issues.get(421).body;
   assert.match(block, /AI-AGENT-TOOLKIT:programme-state:BEGIN CURRENT[^]*\*\*Attention: 1 new, 0 acknowledged\*\*[^]*END CURRENT/);
 });

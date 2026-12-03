@@ -295,29 +295,75 @@ function versionsOf({ get, main, chat = null, repository = null, branch = 'main'
 
 // ---- the controller settings ----------------------------------------------------------------
 
-// The controller settings this repository keeps in its evidence store (toolkit-controller-settings.cjs),
-// read with one request: { state, text }, a fact the controller acts on at step 5, never a hold. The
+// The controller settings for this repository on this computer (INT-TK421-1515,
+// toolkit-controller-settings.cjs localFile), read without writing: { state, text, store } where
+// `store` is the copy an older Toolkit kept in the evidence store ({ text, sha }), read only while this
+// computer has no file. `local` is { repositoryId, registryOptions }, or null where this run names no
+// folder for them (a test that brings its own GitHub). A fact the controller acts on, never a hold. The
 // text names no device or folder, so the done line stays safe to post.
-function settingsOf(get, binding) {
-  const store = binding.store || {};
-  if (store.kind !== 'github' || !store.repository) return { state: 'unread', text: 'not read here (the evidence store is not on GitHub)' };
-  const file = `state/${binding.repository}/controller-settings.json`;
-  const answer = readOnce(get, `repos/${store.repository}/contents/${file}?ref=${encodeURIComponent(store.branch || 'main')}`);
-  if (answer.status === 404) return { state: 'none', text: 'none saved yet; step 5 sets them on the owner\'s word' };
-  const text = fileText(answer);
-  if (text === null) return { state: 'unread', text: `not read (${unread(answer.status)})` };
+function settingsOf(get, binding, local) {
+  if (!local) return { state: 'unread', text: 'not read (this run names no folder for them)', store: null };
   const settings = require('../../../repo/scripts/toolkit-controller-settings.cjs');
-  let value;
+  const profiles = Object.keys(JSON.parse(fs.readFileSync(path.join(TOOLKIT_ROOT, 'repo', 'contracts', 'controller-kernel', 'stack-registry-v3.json'), 'utf8')).profiles || {});
+  const describe = value => `${value.live_lanes} live lane${value.live_lanes === 1 ? '' : 's'}, stack ${value.stack_profile || 'from the app'}`;
+  let file;
+  let bytes = null;
   try {
-    const profiles = Object.keys(JSON.parse(fs.readFileSync(path.join(TOOLKIT_ROOT, 'repo', 'contracts', 'controller-kernel', 'stack-registry-v3.json'), 'utf8')).profiles || {});
-    value = settings.readSettings(Buffer.from(text, 'utf8'), profiles);
+    file = settings.localFile(local.repositoryId, local.registryOptions);
+    bytes = fs.readFileSync(file);
   } catch (error) {
-    if (error.code !== 'SETTINGS_INVALID') throw error;
-    return { state: 'unreadable', text: `not readable: ${error.message.replace(/\.$/, '')}; step 5 sets them again on the owner's word` };
+    if (error.code === 'SETTINGS_ARGUMENTS') return { state: 'unread', text: `not read (${error.message.replace(/\.$/, '')})`, store: null };
+    if (error.code !== 'ENOENT') return { state: 'unreadable', text: 'not readable on this computer; it is never replaced: fix or remove it on the owner\'s word', store: null };
   }
-  if (!same(value.repository, binding.repository)) return { state: 'unreadable', text: `saved for ${value.repository}, not this repository, so not used` };
-  const gates = Object.entries(value.placement.gates || {}).sort(([a], [b]) => a.localeCompare(b)).map(([gate, place]) => `, ${gate} ${place}`).join('');
-  return { state: 'set', text: `stack ${value.stack_profile}, ${value.live_lanes} live lane${value.live_lanes === 1 ? '' : 's'}, gates ${value.placement.default}${gates}` };
+  if (bytes) {
+    let value;
+    try { value = settings.readSettings(bytes, profiles); } catch (error) {
+      if (error.code !== 'SETTINGS_INVALID') throw error;
+      return { state: 'unreadable', text: `not readable: ${error.message.replace(/\.$/, '')}; it is never replaced: fix or remove it on the owner's word`, store: null };
+    }
+    if (!same(value.repository, binding.repository)) return { state: 'unreadable', text: `saved for ${value.repository}, not this repository, so not used`, store: null };
+    return { state: 'set', text: `${describe(value)} (this computer)`, store: null };
+  }
+  // None on this computer yet: the takeover makes it, from the store's copy where an older Toolkit kept one.
+  const store = binding.store || {};
+  let copy = null;
+  if (store.kind === 'github' && store.repository) {
+    const answer = readOnce(get, `repos/${store.repository}/contents/${settings.storePath(binding.repository)}?ref=${encodeURIComponent(store.branch || 'main')}`);
+    const text = answer.status === 200 ? fileText(answer) : null;
+    if (text !== null) {
+      try {
+        const value = settings.readSettings(Buffer.from(text, 'utf8'), profiles);
+        if (same(value.repository, binding.repository)) copy = { text, sha: String(answer.json?.sha || ''), value };
+      } catch (error) { if (error.code !== 'SETTINGS_INVALID') throw error; }
+    }
+  }
+  return { state: 'none', text: copy ? `none on this computer yet; the takeover moves the evidence store's copy here (${describe(copy.value)})`
+    : 'none on this computer yet; the takeover makes them from Toolkit\'s default (1 live lane)', store: copy };
+}
+
+// Makes this computer's settings file where settingsOf found none: from the store's copy (its values and
+// history kept), which is then removed from the store once the file here reads back equal, else from
+// Toolkit's default. Returns the settings fact for the done line. Never a hold: a failure is said.
+function settleSettings(fact, { local, binding, transport }) {
+  if (!fact || fact.state !== 'none' || !local) return fact;
+  const settings = require('../../../repo/scripts/toolkit-controller-settings.cjs');
+  let made;
+  try { made = settings.localSettings({ repositoryId: local.repositoryId, repository: binding.repository, registryOptions: local.registryOptions, storeText: fact.store ? fact.store.text : null }); }
+  catch (error) {
+    if (!error.code) throw error;
+    return { state: 'unread', text: `not made on this computer (${error.message.replace(/\.$/, '')}); the next takeover tries again`, store: null };
+  }
+  const describe = `${made.settings.live_lanes} live lane${made.settings.live_lanes === 1 ? '' : 's'}, stack ${made.settings.stack_profile || 'from the app'}`;
+  if (made.made !== 'store') return { state: 'set', text: `${describe} (this computer, made from Toolkit's default)`, store: null };
+  // The store copy goes only now that this computer's file holds its values, so it is never the sole copy.
+  const store = binding.store;
+  const where = `repos/${store.repository}/contents/${settings.storePath(binding.repository).split('/').map(encodeURIComponent).join('/')}`;
+  let removed = false;
+  try {
+    const answer = transport.request('DELETE', where, { message: 'controller settings: moved to the controller\'s computer', sha: fact.store.sha, branch: store.branch || 'main' });
+    removed = answer.status === 200 && transport.request('GET', `${where}?ref=${encodeURIComponent(store.branch || 'main')}`).status === 404;
+  } catch (error) { if (!error.code) throw error; }
+  return { state: 'set', text: `${describe} (this computer, moved from the evidence store${removed ? ', whose copy was removed' : `; remove its copy at ${settings.storePath(binding.repository)} with toolkit-store.cjs`})`, store: null };
 }
 
 // ---- one takeover ---------------------------------------------------------------------------
@@ -325,8 +371,8 @@ function settingsOf(get, binding) {
 class TakeoverRun {
   // `git` reads the copy this runs from (the host's own git when not given). `attention` is called with
   // the parent document and returns the attention line to report.
-  constructor({ store, transport, binding, repository, writer, input, now = () => new Date().toISOString(), git = undefined, attention = () => null }) {
-    Object.assign(this, { store, transport, binding, repository, writer, input, now, git, attention });
+  constructor({ store, transport, binding, repository, writer, input, now = () => new Date().toISOString(), git = undefined, attention = () => null, settingsHome = null }) {
+    Object.assign(this, { store, transport, binding, repository, writer, input, now, git, attention, settingsHome });
     this.parent = binding.parent_issue;
     this.prefix = binding.writer_prefix;
     this.githubMs = null;
@@ -518,7 +564,7 @@ class TakeoverRun {
     const branch = repo.json?.default_branch || 'main';
     const get = path => this.get(path);
     const toolkit = readToolkit(get);
-    const facts = { login, permission, branch, holds, stop: null, oldName: null, fence: null, attention: null, appointment: false, toolkit, sweep: this.sweep(branch), settings: settingsOf(get, this.binding),
+    const facts = { login, permission, branch, holds, stop: null, oldName: null, fence: null, attention: null, appointment: false, toolkit, sweep: this.sweep(branch), settings: settingsOf(get, this.binding, this.settingsHome),
       versions: versionsOf({ get, main: toolkit.main, chat: this.input.chat, repository: this.repository, branch, git: this.git }) };
     if (this.writer.prefix !== this.prefix) hold('ROLE_REFUSED', `A lane controller (${this.writer.prefix}) never holds the parent document.`);
     if (!login || permission === 'read') {
@@ -811,7 +857,7 @@ class TakeoverRun {
     return {
       schema: SCHEMA, mode, ready: !facts.holds.length, repository: { name: this.repository, default_branch: facts.branch },
       governance: { state: 'ENABLED' }, account: { login: facts.login || null, permission: facts.permission },
-      toolkit: { main: facts.toolkit.main, controller_blob: facts.toolkit.controller_blob }, versions: facts.versions, sweep: facts.sweep, settings: facts.settings, attention: facts.attention,
+      toolkit: { main: facts.toolkit.main, controller_blob: facts.toolkit.controller_blob }, versions: facts.versions, sweep: facts.sweep, settings: facts.settings ? { state: facts.settings.state, text: facts.settings.text } : null, attention: facts.attention,
       parent: { issue: this.parent, epoch: fence?.epoch ?? null, held: Boolean(fence?.holder_session), holder_prefix: fence?.holder_prefix ?? null, holder: facts.oldName,
         next_epoch: fence ? fence.epoch + 1 : null },
       stop: !fence || facts.appointment ? null : { proven: Boolean(stop) && !this.stopHold(stop, this.clock()), by: this.input.ownerStop ? 'owner' : 'quiet',
@@ -867,6 +913,8 @@ class TakeoverRun {
     result.record = { record_id: record.record_id, line: record.line, comment_id: record.id, url: record.url, created_at: record.created_at, author: record.login, resumed: record.resumed, ...(record.renumbered_from ? { renumbered_from: record.renumbered_from } : {}) };
     result.claim = { commit: sent.landed.commit, acting: { prefix: this.writer.prefix, session: this.writer.session } };
     result.next_action = 'Controller: run reconcile (a dry run); it settles earlier intents by readback. Then continue.';
+    facts.settings = settleSettings(facts.settings, { local: this.settingsHome, binding: this.binding, transport: this.transport });
+    result.settings = facts.settings;
     result.done_line = this.doneLine(facts, result);
     return result;
   }
@@ -926,7 +974,8 @@ function closedReport({ closed, input, transport }, git) {
 
 function takeover(args, context, { attention, git } = {}) {
   if (context.closed) return closedReport(context, git);
-  const run = new TakeoverRun({ store: context.store, transport: context.transport, binding: context.binding, repository: context.repository, writer: context.writer, input: context.input, now: context.now, git, attention });
+  const run = new TakeoverRun({ store: context.store, transport: context.transport, binding: context.binding, repository: context.repository, writer: context.writer, input: context.input, now: context.now, git, attention,
+    settingsHome: context.settingsHome || null });
   return args.apply ? run.apply() : run.dryRun();
 }
 

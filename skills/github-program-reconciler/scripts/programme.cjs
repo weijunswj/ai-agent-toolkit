@@ -438,7 +438,19 @@ function openContext(args, deps = {}) {
   store.verify();
   // The session comes from --session only; an inherited environment never makes a session a writer.
   const writer = args.session ? { session: args.session, prefix: args.prefix || binding.writer_prefix } : null;
-  return { binding, transport, repository, store, writer, version, repoRoot, now: deps.now, login: cloud ? environment.SWEEP_LOGIN : null };
+  return { binding, transport, repository, store, writer, version, repoRoot, now: deps.now, login: cloud ? environment.SWEEP_LOGIN : null, settingsHome: settingsHomeOf(repoRoot, cloud, deps) };
+}
+
+// Where this computer keeps the controller settings for the repository (toolkit-controller-settings.cjs
+// localFile): { repositoryId, registryOptions }, or null where there is none to use: the cloud sweep, a
+// test that brings its own GitHub without naming a folder, or a repository Toolkit cannot identify.
+function settingsHomeOf(repoRoot, cloud, deps) {
+  if (deps.settingsHome !== undefined) return deps.settingsHome;
+  if (cloud || deps.originUrl) return null;
+  try {
+    const id = require('../../../repo/scripts/toolkit-governance-state.cjs').governanceState(repoRoot).repository_id;
+    return id ? { repositoryId: id, registryOptions: {} } : null;
+  } catch { return null; }
 }
 
 // The two installation tokens the workflow minted, each for its own repository.
@@ -720,8 +732,9 @@ function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
   const net = state.openFindings(parentDoc.attention).filter(entry => state.NET_CODES.has(entry.code)).reverse().slice(0, attentionCache.NET_LIMIT)
     .map(entry => ({ id: entry.id, code: entry.code, issue: entry.issue ?? null, kind: state.KIND_CODES.has(entry.code) ? entry.kind ?? null : null, state: entry.state, changed_at: entry.changed_at, due: entry.due ?? null }));
   const owner = !docs || context.lease?.host === 'cloud' ? {}
-    : docs.map ? { ownerSteps: ownerStepsReader.ownerSteps({ parent: parentDoc, docs: docs.map, ...stepReaders(context, deps) }), agentUats: state.agentUatsOwed(parentDoc, docs.map), builders: hashedBuilders(parentDoc, docs.map) }
-      : { ownerSteps: null, ownerStepsUnknown: docs.unknown || 'CHILDREN_UNREADABLE', agentUats: null, agentUatsUnknown: docs.unknown || 'CHILDREN_UNREADABLE', builders: null, buildersUnknown: docs.unknown || 'CHILDREN_UNREADABLE' };
+    : docs.map ? { ownerSteps: ownerStepsReader.ownerSteps({ parent: parentDoc, docs: docs.map, ...stepReaders(context, deps) }), agentUats: state.agentUatsOwed(parentDoc, docs.map), builders: hashedBuilders(parentDoc, docs.map), ...laneFacts(context, parentDoc, docs.map, deps) }
+      : { ownerSteps: null, ownerStepsUnknown: docs.unknown || 'CHILDREN_UNREADABLE', agentUats: null, agentUatsUnknown: docs.unknown || 'CHILDREN_UNREADABLE', builders: null, buildersUnknown: docs.unknown || 'CHILDREN_UNREADABLE',
+        lanes: null, lanesUnknown: docs.unknown || 'CHILDREN_UNREADABLE' };
   // Who holds the parent, as a kind only: setup's reserved holder means no controller has taken over.
   const session = parentDoc.fence?.holder_session;
   const holder = !session ? 'unheld' : state.isSetupSession(session) ? 'setup' : 'controller';
@@ -731,6 +744,28 @@ function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
     && Number.isSafeInteger(entry.issue) && entry.issue > 0 && /^[0-9a-f]{40}$/.test(String(entry.head || ''))).map(entry => ({ pr: entry.issue, head: entry.head }))
     .slice(-attentionCache.HELD_LIMIT);
   attentionCache.writeCache(context.repository, { complete, net, ...owner, holder, heldLandings }, deps);
+}
+
+// The lanes in use and the next tasks a free lane takes, for the turn-end check's free-lane half
+// (INT-TK421-1526): { lanes } or { lanes: null, lanesUnknown }. The board facts read the live gates'
+// checkpoint journals from the store. Accepted gap: a native blocked-by is not read here (it needs a
+// GitHub read per task), so a pick blocked only that way is named; the controller's start reads the
+// task first.
+function laneFacts(context, parentDoc, docs, deps) {
+  try {
+    const board = new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, docs);
+    const picks = [];
+    const skip = new Set();
+    for (let next = state.freeLanePick(parentDoc, docs, board); next !== null && picks.length < attentionCache.LANE_PICKS; next = state.freeLanePick(parentDoc, docs, board, { skip })) {
+      skip.add(next);
+      const pr = docs.get(next)?.pr;
+      picks.push({ issue: next, pr: pr?.state === 'OPEN' && Number.isSafeInteger(pr.number) ? pr.number : null });
+    }
+    return { lanes: { in_use: state.lanesInUse(parentDoc, docs, board), picks } };
+  } catch (error) {
+    if (!error.code) throw error;
+    return { lanes: null, lanesUnknown: /^[A-Z][A-Z0-9_]{0,39}$/.test(String(error.code)) ? error.code : 'LANES_UNREAD' };
+  }
 }
 
 // The open pull requests' builders with each host session as a hash only (the cache holds no session ID).
@@ -974,26 +1009,8 @@ function g2Review(context, child, returnId) {
   return found ? { verdict: found.verdict, head, link: found.link } : null;
 }
 
-// The live lanes the controller settings allow, for MERGE_WAIT_IDLE: read from the evidence store's
-// controller-settings.json with toolkit-controller-settings.cjs's default-deny reader. Returns a function
-// that gives the count or throws: no file, a file for another repository, a store that cannot hold one
-// (not a GitHub store) or a copy of the skill without Toolkit's scripts.
-function controllerLanes(store, repository) {
-  return () => {
-    if (typeof store?.controllerSettings !== 'function') throw new ProgrammeError('SETTINGS_UNREAD', 'This evidence store holds no controller settings.');
-    const bytes = store.controllerSettings();
-    if (!bytes) throw new ProgrammeError('SETTINGS_MISSING', 'The evidence store has no controller settings file.');
-    let settings;
-    try { settings = require('../../../repo/scripts/toolkit-controller-settings.cjs').readSettings(bytes, null); }
-    catch (error) { throw new ProgrammeError(error.code === 'SETTINGS_INVALID' ? 'SETTINGS_INVALID' : 'SETTINGS_UNREAD', 'The controller settings could not be read.'); }
-    if (String(settings.repository).toLowerCase() !== String(repository).toLowerCase()) throw new ProgrammeError('SETTINGS_OTHER_REPOSITORY', 'The controller settings name another repository.');
-    return settings.live_lanes;
-  };
-}
-
 function makeReconciler(context) {
   return new state.Reconciler({
-    lanes: controllerLanes(context.store, context.repository),
     store: context.store,
     reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository, login: context.login || null }),
     mutator: new state.GitHubMutator({ transport: context.transport, repository: context.repository }),
@@ -2128,4 +2145,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = Object.freeze({ controllerLanes, ownerDoneWhenBackfill, ownerParentHolder, cloudLayoutFindings, parseArgs, traceArgs, passBudgetMs, sweepRequestCap, toolkitVersion, takeLock, lockState, defaultLockFile, againFile, LOCK_STALE_MS, LOCK_ABANDONED_MS, MAX_PASSES, openContext, commands, localCommands, formatReport, main, MergedSweepBindingReader });
+module.exports = Object.freeze({ ownerDoneWhenBackfill, ownerParentHolder, cloudLayoutFindings, parseArgs, traceArgs, passBudgetMs, sweepRequestCap, toolkitVersion, takeLock, lockState, defaultLockFile, againFile, LOCK_STALE_MS, LOCK_ABANDONED_MS, MAX_PASSES, openContext, commands, localCommands, formatReport, main, MergedSweepBindingReader });

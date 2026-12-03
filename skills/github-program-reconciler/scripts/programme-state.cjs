@@ -519,7 +519,7 @@ const FINDING_CODES = Object.freeze({
   REVIEW_DUE: { source: 'reconcile', queue: true, callout_now: true, next_action: 'Controller: this turn, assign the G2 review for the head the builder returned READY (`assign --role G2`), then start it or send the reviewer parked with the builder its go-ahead; only when it cannot be reviewed yet (the owner said hold, or a fix is on its way), dispose it with that reason' },
   // A merge waiting for the owner's card while work could go on: a free lane and an unblocked queued
   // task, or a task waiting on that pull request's task with no live gate (diffMergeWait).
-  MERGE_WAIT_IDLE: { source: 'reconcile', net: true, no_dispose: true, callout_now: true, ack_max_hours: 24, next_action: 'Controller: a merge waiting for the owner\'s card holds nothing. This turn, start the named task\'s gate in a free lane; a task that waits on the pending pull request is built stacked on that pull request\'s branch (its PR targets that branch and is retargeted to main once it lands). Ack it only for a deliberate pause, such as the usage pace, with the reason' },
+  MERGE_WAIT_IDLE: { source: 'reconcile', net: true, no_dispose: true, callout_now: true, ack_max_hours: 24, next_action: 'Controller: a merge waiting for the owner\'s card holds nothing. This turn, start the named task\'s gate stacked on that pull request\'s branch (its PR targets that branch and is retargeted to main once it lands); while every lane is in use (the turn-end check says so), start it when a lane frees. Ack it only for a deliberate pause, such as the usage pace, with the reason' },
   // A pull request ready to land while main is free and nothing is landing (landing-route.cjs): one
   // ready merges alone, two or more go as one train. Act-only, like TRAIN_BOARD_DUE.
   LAND_DUE: { source: 'reconcile', queue: true, callout_now: true, next_action: 'Controller: land it this turn (`node repo/scripts/toolkit-merge-train.cjs find --pr <n>`): one ready PR merges alone, two or more go as one train; put up the owner\'s merge card if it waits for one. If it cannot land (its review failed, or the owner said hold), dispose it with that reason' },
@@ -3119,6 +3119,42 @@ function pickOrder(parent, children, facts) {
   };
 }
 
+// Lanes in use (INT-TK421-1405, -1452, -1507): on each unfinished task a gate session is at work on
+// (workLive, a live gate rather than an agent UAT), its recorded gate sessions still open (no close
+// recorded, not due to close), each its own lane, except that a G1 builder and the G2 reviewer started
+// with it (parked until READY) on one task are one lane; at least one. A codex-exec run counts only while
+// it is the live assignment (it records no close). A finished task, or one nobody is on, takes no lane.
+// A controller chore (a merge due, a returned gate, a close) is not a task at work, so it takes none.
+// Accepted gap: an agent UAT running outside a gate takes no lane in this count.
+function lanesInUse(parent, docs, board) {
+  const lanesOf = outcome => {
+    const doc = docs.get(outcome.issue);
+    const work = liveWork(outcome, doc, board);
+    if (!work || work.kind === 'agent_uat' || !workLive(outcome, doc, board)) return 0;
+    const due = new Set(closeDueOf(doc).map(item => item.entry.assignment));
+    const working = (Array.isArray(doc.private?.gate_sessions) ? doc.private.gate_sessions : []).filter(entry => !entry.closed_at && !due.has(entry.assignment)
+      && (entry.host !== 'codex-exec' || doc.gate?.assignment?.id === entry.assignment));
+    const pairs = Math.min(working.filter(entry => entry.role === 'G1').length, working.filter(entry => entry.role === 'G2').length);
+    return Math.max(working.length - pairs, 1);
+  };
+  return parent.outcomes.reduce((sum, outcome) => sum + lanesOf(outcome), 0);
+}
+
+// The task a free lane takes next, or null (INT-TK421-1526): one call, so the redesign's pick can take its
+// place (INT-TK421-1529). The pick order (pickOrder): paused work first, then the queue; a queued task
+// that waits is skipped, and so is one that is finished, has a live gate, is in `skip` (named elsewhere)
+// or is blocked: its page's blockers, a native blocked-by still open (`blockedBy`, when read), or an
+// `after` task still queued. Only tasks are picked, never a controller chore.
+function freeLanePick(parent, docs, board, { skip = new Set(), blockedBy = null } = {}) {
+  const status = number => { const dep = parent.outcomes.find(outcome => outcome.issue === number); return dep ? statusText(dep, docs.get(number)) : null; };
+  const open = outcome => !['COMPLETED', 'RETIRED'].includes(statusText(outcome, docs.get(outcome.issue)));
+  const natively = outcome => (blockedBy?.(outcome.issue) || []).length > 0;
+  const blocked = outcome => (docs.get(outcome.issue)?.blockers || []).length > 0 || natively(outcome) || (outcome.after || []).some(number => status(number) === 'QUEUED');
+  const row = pickOrder(parent, docs, board).rows.find(({ outcome, band, waits }) => !waits && !skip.has(outcome.issue) && open(outcome)
+    && !workLive(outcome, docs.get(outcome.issue), board) && (band === NOW_PAUSED ? !natively(outcome) : !blocked(outcome)));
+  return row ? row.outcome.issue : null;
+}
+
 // The loops among queued rows' `after` lists: each loop (a strongly connected group of two or more
 // rows) as its issue numbers, lowest first, the loops by their lowest issue.
 function dependencyCycles(queued) {
@@ -4631,15 +4667,6 @@ class StateStore {
 
   encodedContents(docPath) {
     return `repos/${this.store.repository}/contents/${docPath.split('/').map(encodeURIComponent).join('/')}`;
-  }
-
-  // The controller settings file's bytes (state/<owner>/<repo>/controller-settings.json, written by
-  // toolkit-controller-settings.cjs `set`), or null when the store has none. Any other answer throws.
-  controllerSettings() {
-    const response = this.transport.request('GET', `${this.encodedContents(`${this.store.path}controller-settings.json`)}?ref=${encodeURIComponent(this.store.branch)}`);
-    if (response.status === 404) return null;
-    if (response.status !== 200 || typeof response.json?.content !== 'string') throw new ProgrammeError('SETTINGS_UNREAD', `The controller settings could not be read (${response.status}).`);
-    return Buffer.from(response.json.content, 'base64');
   }
 
   // Checkpoint journals: one file per executor session and assignment, written only by that session.
@@ -7254,11 +7281,9 @@ class Reconciler {
 
   // `frozenReadersSince` is the first release that reads frozen pages (programme-freeze.cjs
   // FROZEN_READERS_SINCE): pages are frozen only once the binding's min_toolkit is at or above it.
-  constructor({ store, reader, mutator, binding, writer = null, toolkitVersion = null, threshold = DEFAULT_THRESHOLD, now = null, refreshFacts = false, pass = null, readCache = null, lanes = null, frozenReadersSince = undefined }) {
+  constructor({ store, reader, mutator, binding, writer = null, toolkitVersion = null, threshold = DEFAULT_THRESHOLD, now = null, refreshFacts = false, pass = null, readCache = null, frozenReadersSince = undefined }) {
     this.frozenReadersSince = frozenReadersSince === undefined ? freezer().FROZEN_READERS_SINCE : frozenReadersSince;
     this.store = store;
-    // The live lanes the controller settings allow (a function; programme.cjs controllerLanes), for MERGE_WAIT_IDLE.
-    this.lanes = lanes;
     // The clock attention findings are dated by (the store's clock dates only its own commits).
     this.now = now || (() => new Date().toISOString());
     this.pass = pass || new RefreshBudget();
@@ -8415,14 +8440,14 @@ class Reconciler {
     }
   }
 
-  // MERGE_WAIT_IDLE (INT-TK421-1445): a merge waiting for the owner's card holds nothing. On a refresh
-  // pass that read the open list, the boarding read and the controller settings, for the landings that
-  // wait only for the owner (boardingOf owner_wait): each open task with no live gate that waits on such a
-  // landing's task (`after`, or a native blocked-by) is named, to start stacked on its branch; and while
-  // fewer gates are live than the settings' live_lanes, the next unblocked queued task is named, to start
-  // in a free lane. A lane busy with anything else is not this cause, so it is not named. Anything unread
-  // holds the open findings and raises none. Accepted gap: an agent UAT running outside a gate takes no
-  // lane in this count.
+  // MERGE_WAIT_IDLE (INT-TK421-1445, -1526): a merge waiting for the owner's card holds nothing. On a
+  // refresh pass that read the open list and the boarding read, for the landings that wait only for the
+  // owner (boardingOf owner_wait): each open task with no live gate that waits on such a landing's task
+  // (`after`, or a native blocked-by) is named, to start stacked on its branch. It needs no lane count:
+  // the live lanes are kept only on the controller's computer, so the free-lane half is the controller's
+  // turn-end check (toolkit-owed-check-hook.cjs freeLaneRows, from lanesInUse and freeLanePick), which
+  // also says to start a stacked task when a lane frees while every lane is busy. Anything unread holds
+  // the open findings and raises none.
   diffMergeWait(parent, docs, observed, findings) {
     const facts = observed.openPrs;
     const held = () => (parent.attention || []).filter(entry => entry.code === 'MERGE_WAIT_IDLE').map(entry => entry.id);
@@ -8430,18 +8455,12 @@ class Reconciler {
     if (!facts?.boarding || observed.prGraph?.openComplete !== true || !Array.isArray(facts.boarding.owner_wait)) { this.mergeWaitHolds = held(); return; }
     const waits = facts.boarding.owner_wait;
     if (!waits.length) return;
-    // The lane count is read only now, when a landing waits for the owner (one store read).
-    let lanes = null;
-    try { lanes = this.lanes ? this.lanes() : null; }
-    catch (error) { if (error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error; }
-    if (!Number.isInteger(lanes)) { this.mergeWaitHolds = held(); return; }
     // A train's members map to the train's wait, so a task waiting on a member's task is found too.
     const byPr = new Map(waits.flatMap(entry => [[entry.number, entry], ...entry.members.map(member => [member, entry])]));
     const board = this.boardFactsFor(parent, docs, observed);
     const live = outcome => workLive(outcome, docs.get(outcome.issue), board);
     const open = outcome => observed.issues.get(outcome.issue)?.state !== 'closed' && !['COMPLETED', 'RETIRED'].includes(statusText(outcome, docs.get(outcome.issue)));
     const waitOf = number => byPr.get(docs.get(number)?.pr?.number) || null;
-    const named = new Set();
     for (const outcome of parent.outcomes) {
       if (!open(outcome) || live(outcome) || waitOf(outcome.issue)) continue;
       const deps = [...new Set([...(outcome.after || []), ...(observed.blockedBy?.get(outcome.issue) || [])])];
@@ -8449,38 +8468,8 @@ class Reconciler {
       if (!task) continue;
       const wait = waitOf(task);
       const own = docs.get(task)?.pr?.number;
-      named.add(outcome.issue);
       findings.push({ code: 'MERGE_WAIT_IDLE', issue: outcome.issue, detail: `waits on #${task}, whose PR #${own !== wait.number ? `${own} rides train #${wait.number}, which` : wait.number} is ready and waits only for the owner's merge card (${wait.reasons[0]}), and has no live gate: start its gate now, stacked on ${wait.branch ? `branch ${wait.branch}` : `#${wait.number}'s branch`} (its PR targets that branch and is retargeted to main once #${wait.number} lands)` });
     }
-    // Lanes in use (INT-TK421-1405, -1452, -1507): on each unfinished task a gate session is at work on
-    // (workLive, a live gate rather than an agent UAT), its recorded gate sessions still open (no close
-    // recorded, not due to close), each its own lane, except that a G1 builder and the G2 reviewer started
-    // with it (parked until READY) on one task are one lane; at least one. A codex-exec run counts only
-    // while it is the live assignment (it records no close). A finished task, or one nobody is on, takes
-    // no lane.
-    const lanesOf = outcome => {
-      const doc = docs.get(outcome.issue);
-      const work = liveWork(outcome, doc, board);
-      if (!work || work.kind === 'agent_uat' || !workLive(outcome, doc, board)) return 0;
-      const due = new Set(closeDueOf(doc).map(item => item.entry.assignment));
-      const working = (Array.isArray(doc.private?.gate_sessions) ? doc.private.gate_sessions : []).filter(entry => !entry.closed_at && !due.has(entry.assignment)
-        && (entry.host !== 'codex-exec' || doc.gate?.assignment?.id === entry.assignment));
-      const pairs = Math.min(working.filter(entry => entry.role === 'G1').length, working.filter(entry => entry.role === 'G2').length);
-      return Math.max(working.length - pairs, 1);
-    };
-    const gates = parent.outcomes.reduce((sum, outcome) => sum + lanesOf(outcome), 0);
-    if (gates >= lanes) return;
-    const status = number => { const dep = parent.outcomes.find(outcome => outcome.issue === number); return dep ? statusText(dep, docs.get(number)) : null; };
-    const blocked = outcome => (docs.get(outcome.issue)?.blockers || []).length > 0
-      || (observed.blockedBy?.get(outcome.issue) || []).some(number => observed.issues.get(number)?.state !== 'closed')
-      || (outcome.after || []).some(number => status(number) === 'QUEUED');
-    // The pick order (pickOrder): paused work first, then the queue; a queued task that waits is skipped.
-    const nativelyBlocked = outcome => (observed.blockedBy?.get(outcome.issue) || []).some(number => observed.issues.get(number)?.state !== 'closed');
-    const next = pickOrder(parent, docs, board).rows.find(({ outcome, band, waits }) => !waits && !named.has(outcome.issue) && open(outcome) && !live(outcome) && !waitOf(outcome.issue)
-      && (band === NOW_PAUSED ? !nativelyBlocked(outcome) : !blocked(outcome)))?.outcome;
-    if (!next) return;
-    const prs = waits.map(entry => `#${entry.number}`).join(', ');
-    findings.push({ code: 'MERGE_WAIT_IDLE', issue: next.issue, detail: `${lanes - gates} of ${lanes} lanes free (${gates} lane${gates === 1 ? '' : 's'} in use) while ${prs} wait${waits.length === 1 ? 's' : ''} only for the owner's merge card: start #${next.issue}, the next task in the pick order (paused work first, then the queue), in a free lane; a pending owner merge holds nothing` });
   }
 
   // REVIEW_DUE (row 10, INT-TK421-1449), on a refresh pass that read the open list and the boarding read
@@ -11002,7 +10991,7 @@ module.exports = Object.freeze({
   REFRESH_MARK,
   SETUP_HOLDER, isSetupSession, newParent, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, reopenGate, interruptGate,
   quietGate,
-  recordReturn, consumeReturn, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, queueOrder, pickOrder, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_PAUSED, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
+  recordReturn, consumeReturn, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, queueOrder, pickOrder, lanesInUse, freeLanePick, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_PAUSED, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
   evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, storedOrder, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,
   SECRET_SHAPES, screenSecrets, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, ATTENTION_KEPT_LIMIT, KEPT_ACK_HOURS, findingId, foldAttention, foldList, attentionEntries, parentAttentionWrite, writeParentAttention, attentionFolds, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, findingText, attentionDigest, bodySizeDiagnostics,

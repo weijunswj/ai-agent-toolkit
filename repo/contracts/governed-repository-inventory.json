@@ -92,7 +92,7 @@
     {
       "id": "R9",
       "side": "repository",
-      "part": "Evidence store contents: programme state documents, handover files and controller settings",
+      "part": "Evidence store contents: programme state documents and handover files (controller settings live on the controller's computer)",
       "follows": "auto",
       "how": "Written by Toolkit scripts with schema versions; readers come before writers.",
       "workflows": [],

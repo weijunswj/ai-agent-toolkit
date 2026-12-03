@@ -57,8 +57,9 @@ test('row 1: changing live lanes from 1 to 2 changes the rendered project lines 
   const changed = set(file, ['--live-lanes', '2', '--owner-said', 'lanes 2'], { now: () => new Date('2026-11-26T09:00:00.000Z') });
   assert.equal(changed.code, 0, changed.err);
   assert.match(changed.out, /^Changed and read back: live_lanes\.$/m);
-  assert.match(changed.out, /Save it to the evidence store at state\/example-owner\/example-repo\/controller-settings\.json with toolkit-store\.cjs save \(governance off: commit and push it there as any custody file, and read it back\)/);
-  assert.match(changed.out, /If save reports conflicts, the store's copy won: render again\./);
+  // INT-TK421-1515: saved on this computer only; no store copy to save or reconcile.
+  assert.match(changed.out, /^Saved on this computer only, which is where every controller check reads it; no other copy is kept.$/m);
+  assert.doesNotMatch(changed.out, /evidence store|toolkit-store/);
   const two = render(file);
   assert.equal(two.gate_route, 'GATE ROUTE: profile owner-claude lanes 2 placement remote_control G2=cloud folder C:\\work\\example-repo');
   assert.equal(two.project_lines[0], '- Lanes: 2 working lanes (owner, 2026-11-26)');
@@ -227,7 +228,7 @@ test('the settings reader is default-deny: unknown keys, types, characters and f
     ['said for another key', { ...good, said: { ...good.said, repository: good.said.live_lanes } }],
     ['said without words', { ...good, said: { live_lanes: { at: change.at } } }],
     ['said with an extra key', { ...good, said: { live_lanes: { ...good.said.live_lanes, by: 'me' } } }],
-    ['no changes', { ...good, changes: [] }],
+    ['no changes after the owner said something', { ...good, changes: [] }],
     ['too many changes', { ...good, changes: Array(21).fill(change) }],
     ['change without words', { ...good, changes: [{ at: change.at, keys: change.keys }] }],
     ['change of no key', { ...good, changes: [{ ...change, keys: [] }] }],
@@ -314,6 +315,77 @@ test('a profile the registry dropped is repaired by setting another, and holds e
   assert.equal(set(file, ['--live-lanes', '2', '--owner-said', 'x']).code, 1);
   assert.equal(set(file, ['--stack-profile', 'owner-claude', '--owner-said', 'back to owner-claude']).code, 0);
   assert.equal(render(file).project_lines[1], '- Stack profile: owner-claude');
+});
+
+// INT-TK421-1515: the settings live only on this computer, one file per repository in Toolkit's own
+// state folder. A missing file is made from Toolkit's default, or once from the copy an older Toolkit
+// kept in the evidence store (values and history kept); a file that exists is never replaced, and a
+// damaged one is refused. Red on the parent: there was no file here, only the store copy.
+test('this computer\'s settings file: made from the default or the store copy, never replaced, refused when damaged', t => {
+  const home = scratch(t);
+  const registryOptions = { testOnly: true, userHome: home };
+  const where = settingsModule.localFile('repo-id-one', registryOptions);
+  assert.equal(where, path.join(require('../scripts/toolkit-user-state.cjs').userStateDirectory(registryOptions), 'controller-settings', 'repo-id-one.json'));
+  assert.ok(where.startsWith(home), 'inside the fake home');
+  assert.throws(() => settingsModule.localFile('../escape', registryOptions), error => error.code === 'SETTINGS_ARGUMENTS');
+  const lanes = (id, repository = 'example-owner/example-repo') => settingsModule.liveLanes({ repositoryId: id, repository, registryOptions });
+  assert.equal(lanes('repo-id-one'), null, 'none yet: null, never a guess');
+  // Made from the default: one lane, the guidance text, no profile (it follows the app), nothing said.
+  const made = settingsModule.localSettings({ repositoryId: 'repo-id-one', repository: 'example-owner/example-repo', registryOptions });
+  assert.equal(made.made, 'default');
+  const value = stored(made.file);
+  assert.deepEqual([value.live_lanes, value.stack_profile, value.said, value.changes], [1, undefined, {}, []]);
+  assert.equal(value.guidance, settingsModule.defaultSettings().guidance);
+  assert.equal(render(made.file).gate_route, 'GATE ROUTE: profile from the app lanes 1 placement remote_control');
+  assert.equal(lanes('repo-id-one'), 1);
+  assert.equal(lanes('repo-id-one', 'example-owner/other'), null, 'another repository\'s file is not used');
+  // A file that exists is never replaced, even by a store copy.
+  const before = fs.readFileSync(made.file);
+  const storeText = fs.readFileSync(settingsFile(t, ['--live-lanes', '3']), 'utf8');
+  assert.equal(settingsModule.localSettings({ repositoryId: 'repo-id-one', repository: 'example-owner/example-repo', registryOptions, storeText }).made, null);
+  assert.deepEqual(fs.readFileSync(made.file), before);
+  // Moved once from the store copy: its values and history kept, Toolkit's guidance added.
+  const moved = settingsModule.localSettings({ repositoryId: 'repo-id-two', repository: 'example-owner/example-repo', registryOptions, storeText });
+  assert.equal(moved.made, 'store');
+  const kept = stored(moved.file);
+  assert.deepEqual([kept.live_lanes, kept.stack_profile, kept.changes.length, kept.said.live_lanes.owner_said], [3, 'owner-claude', 1, 'one lane, G2 in the cloud']);
+  assert.equal(kept.guidance, settingsModule.defaultSettings().guidance);
+  // A store copy for another repository is refused, and nothing is written.
+  assert.throws(() => settingsModule.localSettings({ repositoryId: 'repo-id-three', repository: 'example-owner/other', registryOptions, storeText }), error => error.code === 'SETTINGS_INVALID');
+  assert.equal(fs.existsSync(settingsModule.localFile('repo-id-three', registryOptions)), false);
+  // A damaged file is refused, never replaced.
+  fs.writeFileSync(made.file, '{ damaged');
+  assert.throws(() => settingsModule.localSettings({ repositoryId: 'repo-id-one', repository: 'example-owner/example-repo', registryOptions }), error => error.code === 'SETTINGS_INVALID');
+  assert.equal(fs.readFileSync(made.file, 'utf8'), '{ damaged');
+  assert.equal(lanes('repo-id-one'), null);
+  // The first `set` on a default file needs no profile or placement: it keeps following the app.
+  const fresh = settingsModule.localSettings({ repositoryId: 'repo-id-four', repository: 'example-owner/example-repo', registryOptions });
+  const changed = set(fresh.file, ['--live-lanes', '2', '--owner-said', 'two lanes']);
+  assert.equal(changed.code, 0, changed.err);
+  assert.deepEqual([stored(fresh.file).live_lanes, stored(fresh.file).stack_profile, stored(fresh.file).changes.length], [2, undefined, 1]);
+});
+
+test('--here names this computer\'s file for the repository the command runs in, and refuses outside one', t => {
+  const support = require('./toolkit-governed-fixture-support.cjs');
+  const dir = scratch(t);
+  const home = path.join(dir, 'home');
+  const repo = support.makeGoverned(path.join(dir, 'work'), 'here', { home });
+  const registryOptions = { testOnly: true, userHome: home };
+  const run = (argv, cwd) => {
+    let out = '', err = '';
+    const code = settingsModule.main(argv, { stdout: { write: text => { out += text; return true; } }, stderr: { write: text => { err += text; return true; } }, environment: {}, now: NOW, cwd, registryOptions });
+    return { code, out, err };
+  };
+  const shown = run(['show', '--here', '--json'], repo);
+  assert.equal(shown.code, 0, shown.err);
+  const id = require('../scripts/toolkit-governance-state.cjs').governanceState(repo, registryOptions).repository_id;
+  assert.ok(fs.existsSync(settingsModule.localFile(id, registryOptions)), 'made from the default on first use');
+  assert.equal(run(['set', '--here', '--live-lanes', '4', '--owner-said', 'four lanes'], repo).code, 0);
+  assert.equal(settingsModule.liveLanes({ repositoryId: id, repository: 'toolkit-test-fixture/here', registryOptions }), 4);
+  assert.equal(run(['show', '--here', '--file', 'x.json'], repo).code, 2, 'one of --here or --file');
+  const outside = run(['show', '--here'], scratch(t));
+  assert.notEqual(outside.code, 0);
+  assert.match(outside.err, /not a GitHub repository Toolkit can identify/);
 });
 
 const realWrite = fs.writeFileSync;
