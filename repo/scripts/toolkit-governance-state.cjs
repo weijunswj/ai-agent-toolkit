@@ -379,6 +379,86 @@ function mergedSwitches(binding) {
   return { task: v2 ? taskSwitchOf(binding) || 'unset' : 'off', train: v2 && trainSwitchOf(binding) !== 'off' ? 'on' : 'off' };
 }
 
+// The owner's one auto-merge answer as the programme file holds it (owner decision INT-TK421-1511):
+// task pull requests, merge trains and Dependabot patch and minor updates, all three set together.
+// { task_prs, dependency_updates }, each the members to set. A binding with no GitHub Actions answer
+// also gets the safe default, `owner`; one it holds stays.
+// The failure this prevents: a repository answered task auto-merge on and its Dependabot pull
+// requests still waited, unasked and unseen, because the answer never reached dependency_updates.
+function autoMergeChanges(on, binding = null) {
+  const actions = binding?.dependency_updates?.github_actions ? {} : { github_actions: 'owner' };
+  return {
+    task_prs: { auto_merge: on ? 'after-gates' : 'off', merge_train: on ? 'on' : 'off' },
+    dependency_updates: { auto_merge: on ? 'patch-minor' : 'off', ...actions },
+  };
+}
+
+// The binding with each switch section's members set (`changes` as autoMergeChanges gives them).
+function withSwitchChanges(binding, changes) {
+  const out = { ...binding };
+  for (const [section, members] of Object.entries(changes || {})) out[section] = { ...(binding?.[section] || {}), ...members };
+  return out;
+}
+
+// The binding `text` with each switch section's members set in its own layout, so a pull request
+// shows only the changed lines: a value is replaced in place inside its section, a member the section
+// does not hold yet goes at the end of that (flat) section, and a section the binding lacks goes
+// before the top-level closing brace. Null where the layout cannot be followed; the caller then checks
+// the result parses to withSwitchChanges and otherwise writes the binding out whole.
+function switchChangesText(text, parsed, changes) {
+  let edited = String(text);
+  for (const [section, members] of Object.entries(changes || {})) {
+    if (edited === null) break;
+    edited = Object.hasOwn(parsed || {}, section) ? sectionSet(edited, parsed[section], section, members) : sectionAdd(edited, section, members);
+  }
+  return edited;
+}
+
+function sectionSet(text, held, section, members) {
+  const objects = [...text.matchAll(new RegExp(`"${section}"\\s*:\\s*\\{([^{}]*)\\}`, 'g'))];
+  if (objects.length !== 1) return null;
+  let inner = objects[0][1];
+  for (const [name, value] of Object.entries(members)) {
+    const pattern = new RegExp(`("${name}"\\s*:\\s*)"[^"]*"`, 'g');
+    const found = (inner.match(pattern) || []).length;
+    if (found === 1) { inner = inner.replace(pattern, `$1"${value}"`); continue; }
+    if (found !== 0 || Object.hasOwn(held || {}, name)) return null;
+    const trimmed = inner.replace(/\s+$/, '');
+    const line = /(\r?\n)([ \t]+)"/.exec(inner);
+    const member = line ? `,${line[1]}${line[2]}"${name}": "${value}"` : `${trimmed.trim() ? ',' : ''} "${name}": "${value}"`;
+    inner = `${trimmed}${member}${inner.slice(trimmed.length)}`;
+  }
+  const start = objects[0].index + objects[0][0].length - 1 - objects[0][1].length;
+  return `${text.slice(0, start)}${inner}${text.slice(start + objects[0][1].length)}`;
+}
+
+function sectionAdd(text, section, members) {
+  const close = text.lastIndexOf('}');
+  const body = text.slice(0, close).replace(/\s+$/, '');
+  const newline = text.includes('\r\n') ? '\r\n' : '\n';
+  const indent = /\n([ \t]+)"/.exec(body)?.[1];
+  const listed = (colon) => Object.entries(members).map(([name, value]) => `"${name}"${colon}"${value}"`).join(colon === ':' ? ',' : ', ');
+  if (!(close > 0 && body.length && !body.endsWith('{'))) return null;
+  return indent === undefined
+    ? `${body},"${section}":{${listed(':')}}${text.slice(body.length)}`
+    : `${body},${newline}${indent}"${section}": { ${listed(': ')} }${text.slice(body.length)}`;
+}
+
+// A switch member's value in a version 2 binding as its readers take it: no merge_train means on
+// (mergedSwitches), and the Dependabot members take policyOf's defaults (off, owner).
+// The failure this prevents: a file already in step through a missing key got an update pull request
+// that changed nothing, and its repository read "not ready" (G2 M1 on PR 1730).
+function switchValue(binding, section, name) {
+  if (section === 'task_prs' && name === 'merge_train') return trainSwitchOf(binding) || 'on';
+  if (section === 'dependency_updates' && (name === 'auto_merge' || name === 'github_actions')) return policyOf(binding)[name];
+  return binding?.[section]?.[name];
+}
+
+// Whether the binding already has every value in `changes` in effect.
+function holdsSwitchChanges(binding, changes) {
+  return Object.entries(changes || {}).every(([section, members]) => Object.entries(members).every(([name, value]) => switchValue(binding, section, name) === value));
+}
+
 // Whether merge trains run here. Only a fresh, enabled, version 2 binding turns them on, and there
 // no key means on; every other state (disabled, undecided, stale, unreadable) means off.
 function mergeTrain(root, options = {}) {
@@ -808,6 +888,10 @@ module.exports = Object.freeze({
   taskAutoMerge,
   mergeTrain,
   mergedSwitches,
+  autoMergeChanges,
+  withSwitchChanges,
+  switchChangesText,
+  holdsSwitchChanges,
   trainSwitchOf,
   taskSwitchOf,
   retireLegacyTaskAnswers,

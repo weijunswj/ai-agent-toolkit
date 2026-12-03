@@ -343,21 +343,26 @@ class GovernanceProposals {
   }
 }
 
-// A proposal that also sets the repository's task auto-merge switch says so, and warns that older
-// Toolkit copies read a binding with that key as invalid until they update.
+// A proposal that also sets the repository's auto-merge answer says so (task pull requests, merge
+// trains and Dependabot), and warns that older Toolkit copies read a binding with that key as invalid
+// until they update.
 function switchNote(binding) {
   if (!binding?.task_prs) return '';
-  const set = Object.entries(binding.task_prs).map(([name, value]) => `\`task_prs.${name}\` to \`${value}\``).join(' and ');
+  const items = [
+    ...Object.entries(binding.task_prs).map(([name, value]) => `\`task_prs.${name}\` to \`${value}\``),
+    ...(binding.dependency_updates?.auto_merge ? [`\`dependency_updates.auto_merge\` to \`${binding.dependency_updates.auto_merge}\``] : []),
+  ];
+  const set = items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}` : items[0];
   return ` It sets this repository's switches: ${set}.\n\n${require('./toolkit-governance-state.cjs').taskSwitchVersionLine()}`;
 }
 
-// The owner-facing words for a switch change ({ auto_merge, merge_train }).
+// The owner-facing words for a switch change: the one auto-merge answer
+// (toolkit-governance-state.cjs autoMergeChanges, { task_prs, dependency_updates }).
 function switchWords(changes) {
-  return [
-    ...(changes.auto_merge ? [`task auto-merge ${changes.auto_merge === 'after-gates' ? 'on' : 'off'}`] : []),
-    ...(changes.merge_train ? [`merge trains ${changes.merge_train}`] : []),
-  ].join(' and ');
+  return `auto-merge ${changes?.task_prs?.auto_merge === 'after-gates' ? 'on' : 'off'}`;
 }
+// The programme file members a switch change sets, each as `section.member`.
+const switchMembers = changes => Object.entries(changes || {}).flatMap(([section, members]) => Object.entries(members).map(([name, value]) => [`${section}.${name}`, value]));
 // The owner-facing words for a programme file update (toolkit-governance-summary.cjs programmeUpdate),
 // for the summary's question and the pull request alike.
 function updateWords(update) {
@@ -366,8 +371,10 @@ function updateWords(update) {
     update.min_toolkit ? `sets min_toolkit to ${update.min_toolkit.to}${update.min_toolkit.from ? ` (now ${update.min_toolkit.from})` : ''}, so governance waits while a setup part is missing` : '',
     // Check names are read from GitHub, so each is quoted: one named "Build. Test" reads as a name, never a sentence.
     update.added.length ? `adds ${listed(update.added.map(name => `"${name}"`))} to the required checks${update.required_checks.length > update.added.length ? ', keeping the ones already listed' : ''}` : '',
+    update.dependency_updates ? `sets Dependabot auto-merge ${dependencyOn(update) ? 'on' : 'off'}, as your auto-merge answer covers Dependabot too` : '',
   ].filter(Boolean).join(', and ');
 }
+const dependencyOn = update => update.dependency_updates?.auto_merge === 'patch-minor';
 // The retired binding keys (programme-state.cjs) the merged text holds and the new text leaves out,
 // named as one phrase for the pull request text, or null when none goes.
 function retiredDropped(mergedText, text) {
@@ -379,8 +386,9 @@ function retiredDropped(mergedText, text) {
 }
 
 const SWITCH_MEANING = Object.freeze({
-  auto_merge: { 'after-gates': 'Task auto-merge on: a finished task pull request may merge once its review, required checks and testing pass. Governance, hooks, setup and merge-rule changes still wait for a typed merge.', off: 'Task auto-merge off: every pull request waits for a typed merge.' },
-  merge_train: { on: 'Merge trains on: reviewed pull requests that are ready together land as one merge train with one version bump.', off: 'Merge trains off: each pull request lands on its own.' },
+  'task_prs.auto_merge': { 'after-gates': 'Task auto-merge on: a finished task pull request may merge once its review, required checks and testing pass. Governance, hooks, setup and merge-rule changes still wait for a typed merge.', off: 'Task auto-merge off: every pull request waits for a typed merge.' },
+  'task_prs.merge_train': { on: 'Merge trains on: reviewed pull requests that are ready together land as one merge train with one version bump.', off: 'Merge trains off: each pull request lands on its own.' },
+  'dependency_updates.auto_merge': { 'patch-minor': 'Dependabot auto-merge on: a patch or minor Dependabot update merges once the required checks pass. Major updates, early 0.x updates and GitHub Actions updates still wait for you, with one comment saying why.', off: 'Dependabot auto-merge off: every Dependabot pull request waits for you, with one comment saying why.' },
 });
 
 function validProposal(value, repository) {
@@ -579,8 +587,9 @@ class GitHubProposalTransport {
     this.#api(`repos/${repository}/git/refs`, { ref: `refs/heads/${head}`, sha: base.object.sha });
     const result = this.#api(`repos/${repository}/contents/${cache.BINDING_PATH}`, { message: `Set ${words} for this repository`, content: Buffer.from(text).toString('base64'), branch: head, sha: current.sha }, 'PUT');
     if (!SHA.test(result.commit?.sha || '')) fail('PROPOSAL_COMMIT_INVALID');
-    const changed = Object.keys(changes).map(name => `\`task_prs.${name}\``).join(' and ');
-    const meaning = Object.entries(changes).map(([name, value]) => SWITCH_MEANING[name]?.[value]).filter(Boolean).join('\n\n');
+    const names = switchMembers(changes).map(([name]) => `\`${name}\``);
+    const changed = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : names[0] || '';
+    const meaning = switchMembers(changes).map(([name, value]) => SWITCH_MEANING[name]?.[value]).filter(Boolean).join('\n\n');
     const retired = retiredDropped(mergedText, text);
     const pr = this.#api(`repos/${repository}/pulls`, { title: `Set ${words} for this repository`, head, base: branch, body: `This changes only ${changed} in \`${cache.BINDING_PATH}\`${retired ? `, and deletes ${retired}` : ''}. These are this repository's own switches, read the same way by every app and the Projects controller.\n\n${meaning}\n\nIt applies only after the owner merges it. After the merge, \`refresh governance\` reads it back on each computer.\n\n${require('./toolkit-governance-state.cjs').taskSwitchVersionLine()}` });
     return { number: pr.number, url: pr.html_url, head: result.commit.sha };
@@ -631,6 +640,7 @@ class GitHubProposalTransport {
     const why = [
       update.min_toolkit ? `min_toolkit ${update.min_toolkit.to}: governance holds programme records, gate records and task auto-merge while a part of the setup is missing (no Governance App, an evidence store that cannot be used, or Toolkit permissions never set up on a computer), and every Toolkit copy older than ${update.min_toolkit.to} is asked to update first.` : '',
       update.added.length ? `Required checks: ${update.added.map(check => `\`${check}\``).join(', ')} ${update.added.length === 1 ? 'is' : 'are'} already required on the default branch or run by Toolkit's own checks; the checks already listed stay. After the merge, Toolkit's default-branch protection requires the whole list.` : '',
+      update.dependency_updates ? `Dependabot: one auto-merge answer covers task pull requests, merge trains and Dependabot, and this repository's is ${dependencyOn(update) ? 'on' : 'off'}. ${SWITCH_MEANING['dependency_updates.auto_merge'][dependencyOn(update) ? 'patch-minor' : 'off']}` : '',
     ].filter(Boolean).join('\n\n');
     const retired = retiredDropped(mergedText, text);
     const pr = this.#api(`repos/${repository}/pulls`, { title, head, base: branch, body: `This ${words} in \`${cache.BINDING_PATH}\`${retired ? `, and deletes ${retired}` : ''}. Nothing else changes.\n\n${why}\n\nIt applies only after the owner merges it. After the merge, \`refresh governance\` reads it back on each computer.` });
@@ -728,6 +738,6 @@ function offBody(removals, kept) {
 }
 
 function proposalBody(binding, files, removals, dropped = [], notes = []) {
-  return `${MARKER}\n\nThe programme file on the default branch decides governance on every computer. This proposal sets it to ${binding.governance === 'disabled' ? 'disabled' : 'enabled, with its CI checks; the installed Toolkit gives sessions the governed rules'}. Global coding rules still apply. It does not change credentials or deployment.${switchNote(binding)}\n\nPrepared files:\n${Object.keys(files).map(name => `- ${name}`).join('\n')}\n\n${removals.length ? `Removed files (the Toolkit's cloud workflow copies):\n${removals.map(name => `- ${name}`).join('\n')}\n\n` : ''}${dropped.length ? `No longer in this pull request (the latest answers do not make them):\n${dropped.map(name => `- ${name}`).join('\n')}\n\n` : ''}${notes.length ? `Already on GitHub:\n${notes.map(note => `- ${note}`).join('\n')}\n\n` : ''}Please merge this decision now after checking its effects and required checks. Owner merge permission is still required.`;
+  return `${MARKER}\n\nThe programme file on the default branch decides governance on every computer. This proposal sets it to ${binding.governance === 'disabled' ? 'disabled' : 'enabled, with its CI checks; the installed Toolkit gives sessions the governed rules'}. Global coding rules still apply. It does not change credentials or deployment.${switchNote(binding)}\n\nWhat merging this sets, in the table \`toolkit governance\` shows:\n\n${require('./toolkit-governance-table.cjs').proposalTable(binding).join('\n')}\n\nPrepared files:\n${Object.keys(files).map(name => `- ${name}`).join('\n')}\n\n${removals.length ? `Removed files (the Toolkit's cloud workflow copies):\n${removals.map(name => `- ${name}`).join('\n')}\n\n` : ''}${dropped.length ? `No longer in this pull request (the latest answers do not make them):\n${dropped.map(name => `- ${name}`).join('\n')}\n\n` : ''}${notes.length ? `Already on GitHub:\n${notes.map(note => `- ${note}`).join('\n')}\n\n` : ''}Please merge this decision now after checking its effects and required checks. Owner merge permission is still required.`;
 }
 module.exports = Object.freeze({ GovernanceProposals, GitHubProposalTransport, validProposal, switchNote, proposalText, bindingV2, cloudWorkflowFiles, missingFiles, withOwnChecks, OWN_CHECKS, updateWords, REQUIRED_FILES, BANK_ONLY, SCHEMA, MARKER, PROMPT_BUDGET_MS });

@@ -43,6 +43,9 @@
 //   says should be landing now (LAND_DUE with main free, TRAIN_BOARD_DUE while a landing is in flight).
 // - landed tasks whose agent UAT has not started: the attention cache's agent_uats list, patched on
 //   each accepted controller write, so recording a merge with its UAT owed stops that same turn end.
+// - governance rows not read: the parts a governance table on this computer could not read, which it
+//   showed from Toolkit's own records (toolkit-governance-parts.cjs unreadOf), until a read takes them
+//   off; in a controller's session only (unreadRows).
 // - ready work nobody is on (row 10), in a Claude desktop controller chat only: FIX_DUE, an open PR whose
 //   newest verdict at its head is a FAIL or a PASS listing Lows or open Mediums while its builder session
 //   (the cache's record, else a session this chat started that the app shows with that PR) sits idle with
@@ -805,6 +808,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
       notes.push(...freed.notes);
     }
   }
+  if (transcript && transcript.controller) items.push(...unreadRows(repository, deps));
   let archived = new Set();
   let movedOn = new Set();
   const side = self ? finishedSideSessions(self, env, deps) : null;
@@ -857,6 +861,17 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     }
   }
   return { items, notes, command, live: landing.read ? new Set(['LAND_DUE', 'TRAIN_BOARD_DUE']) : new Set() };
+}
+
+// The governance rows not read (INT-TK421-1527): one entry naming them, a new stop whenever the set
+// changes and again daily while it stays. Local read only; none saved or unreadable lists nothing.
+function unreadRows(repository, deps) {
+  const found = require('./toolkit-governance-parts.cjs').unreadOf(deps.home ? { userHome: deps.home, testOnly: true } : {}, repository);
+  if (!found) return [];
+  const names = found.unread.map(item => require('./toolkit-governance-table.cjs').NAME[item.key] || item.key);
+  const whys = [...new Set(found.unread.map(item => item.why))].join('; ');
+  return [{ key: `unread:${found.unread.map(item => item.key).join(',')}`, section: 'unread', daily: true,
+    text: `${names.join(', ')} on ${repository}: ${whys}${found.since ? ` (since ${found.since.slice(0, 16)}Z)` : ''}` }];
 }
 
 // ---- owner steps -----------------------------------------------------------------------------------
@@ -922,8 +937,9 @@ const SECTIONS = Object.freeze({
   result: { title: 'Session results not acted on', step: () => 'Read each session\'s final report now and act on it this turn: record it (gate-session, return, update), send the next step, or archive the session once its work is stored.' },
   message: { title: 'Session messages not acted on', step: () => 'Read each message now and act on it this turn: answer it, record what it reports, or send the next step. One that only acknowledges needs nothing.' },
   owner: { title: 'Steps waiting on the owner that can run now', step: command => `Name each one to the owner in your closing message, in one plain line in your own words with what it needs. ${UAT_EVIDENCE} From then on this check shows its own line to the owner at every turn end until the step is recorded; in a chat the owner did not start it cannot, so name each in every message to the owner. When the owner decides, record it on the task (${command('update --issue <n> --patch <file>')}, or ${command('return')} for a gate's return), file any follow-up and act on it.` },
-  ownerack: { title: 'Acknowledged findings whose next step is the owner\'s', step: () => `Put each in this turn's Needs you list once, as the owner's step in plain words. ${UAT_EVIDENCE}` },
+  ownerack: { title: 'Acknowledged findings whose next step is the owner\'s', step: () => `Put each in this turn's Needs you list once, as the owner's step in plain words, only if the owner can do it now; if it still waits on something else, ack it again with your own next step instead. ${UAT_EVIDENCE}` },
   findings: { title: 'Findings due', step: command => `Answer each as the parent's holder: fix it, or run ${command('ack --finding <id> --next "<step>"')} or ${command('dispose --finding <id> --reason "<why>"')} (${command('attention')} lists them).` },
+  unread: { title: 'Governance rows Toolkit could not read', step: () => `Their table rows show what Toolkit's own records hold, not a live read. Find out why and fix it yourself (the GitHub sign-in with gh auth status, the network, the app's settings file), then run ${require('./toolkit-governance-state.cjs').governanceCommand('setup')} to read them again; ask the owner only for a step that is truly theirs, as a plain ask.` },
   close: { title: 'Gate sessions due to close', step: command => `Run ${command('attention')} for each session, archive it with the app's archive_session tool (never this session), then run ${command(`gate-session ${CLOSED}`)}. ${RETRY} give the owner that chat's name and its link (the app's get_session tool gives its \`link\`) with a plain ask to archive it themselves, run ${command('ack --finding <id> --next "owner archives it by hand: the app refused archive_session"')}, and once it is archived run the gate-session line above.` },
   side: { title: 'Finished side sessions, not archived', step: () => `Archive each with the app's archive_session tool once its report is stored; one whose work goes on stays open, with no message about it. ${RETRY} this check lists it once for the owner.` },
   refused: { title: 'Archive refused by the app', step: () => 'Give the owner, in one plain message, each chat\'s name and its link (the app\'s get_session tool gives its `link`) and ask them to archive it themselves in the app. Never call archive_session for these again: this check lists each one once and never asks for it again.' },

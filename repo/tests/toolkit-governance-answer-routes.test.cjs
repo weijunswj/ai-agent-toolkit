@@ -131,7 +131,7 @@ test('terminal bank: an agent\'s shell never answers it, whatever terminal it ha
     const result = await run(ctx, [command], { interactive: true, environment: { [marker]: '1', TOOLKIT_HOST_SESSION: SESSION }, replies: ['1.1=B', '1.1=B'] });
     assert.deepEqual([result.asked, result.calls, recorded(ctx)], [[], [], []], `${command} ${marker}: nothing asked, published or recorded`);
     assert.equal(result.code, BANK_SHOWN, `${command} ${marker}`);
-    assert.match(result.out, /^\| GitHub governance \| [^|]+ \| Enabled \|/m);
+    assert.match(result.out, /^\| Governance \| [^|]+ \| ON \|/m);
     assert.match(result.err, new RegExp(`^Toolkit: no answer is read in this terminal, because this shell was started by a coding agent \\(${marker}\\)`, 'm'));
     const epoch = new gate.SessionEpochs({ registryOptions: ctx.registryOptions }).get(SESSION);
     assert.ok(new BankTickets({ registryOptions: ctx.registryOptions }).pendingFor(SESSION, epoch), 'the owner\'s own next message answers it');
