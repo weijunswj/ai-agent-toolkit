@@ -1003,7 +1003,7 @@ test('O-42 an acknowledged landing finding that runs past its due time stops the
 // idle with no message from here since. RESULT_UNREAD: a session this chat started ended a turn and
 // nothing here names it since. Red on S3's head: neither section existed.
 const VERDICT_ROUTE = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
-function fixDue(t, { verdict = 'FAIL', lows = null, builder = {}, message = null, env = null } = {}) {
+function fixDue(t, { verdict = 'FAIL', lows = null, mediums = null, builder = {}, message = null, env = null } = {}) {
   const fx = fixture(t).controller();
   if (message) fx.send({ to: message.to }, { hoursAgo: message.hoursAgo });
   fx.writeTranscript();
@@ -1014,7 +1014,7 @@ function fixDue(t, { verdict = 'FAIL', lows = null, builder = {}, message = null
     lastTurnEdgeAt: NOW - HOUR, latestUserFrameAt: NOW - 3 * HOUR, ...builder }));
   fx.github.addPr(2, { head: 'a'.repeat(40), contexts: [], createdAt: iso(NOW - 5 * HOUR) });
   fx.github.clock = NOW - 2 * HOUR;
-  fx.github.addComment(2, { body: `Toolkit-G2: ${verdict} ${'a'.repeat(40)} tier=NORMAL\n${VERDICT_ROUTE}${lows === null ? '' : `\nLows: ${lows}`}`, association: 'OWNER' });
+  fx.github.addComment(2, { body: `Toolkit-G2: ${verdict} ${'a'.repeat(40)} tier=NORMAL\n${VERDICT_ROUTE}${lows === null ? '' : `\nLows: ${lows}`}${mediums === null ? '' : `\nMediums: ${mediums}`}`, association: 'OWNER' });
   if (env) fx.deps.env = env;
   return fx.run();
 }
@@ -1058,10 +1058,63 @@ test('O-44b FIX_DUE: a FAIL on a PR with no builder session recorded is one note
   assert.notEqual(result.outcome, 'BLOCK', JSON.stringify(result));
   // G2 r3 L3: PR #2 here belongs to no programme task (another lane's or a bot's), so the note does not
   // assume a task: it names both cases and asks for a builder record only if a task owns the PR.
-  assert.match(result.output.systemMessage, /PR #2 has a FAIL at aaaaaaa, but no builder session is recorded for it \(no programme task owns it, or its task recorded none\), so whether a builder sits idle was not checked; if a task owns it, record its builder with gate-session --issue <n> --assignment <id>/);
+  assert.match(result.output.systemMessage, /PR #2 has a FAIL at aaaaaaa, but no builder session is recorded for it \(no programme task owns it, or its task recorded none\) and no session this chat started shows it, so whether a builder sits idle was not checked; if a task owns it, record its builder with gate-session --issue <n> --assignment <id>/);
   assert.doesNotMatch(result.output.systemMessage, /recorded for its task/);
   // Control: with its builder recorded, the same FAIL is checked (and stops the turn while the builder is idle).
   assert.equal(fixDue(t).outcome, 'BLOCK');
+});
+
+// #1467 S2 (INT-TK421-1525 3A): open Mediums owe a fix like Lows, and the stop names both counts.
+test('S2-2 FIX_DUE: a PASS with open Mediums, or Lows and Mediums, stops the turn while its builder is idle', t => {
+  const CASES = [
+    // [lows, mediums, what the item says, or null for no item]
+    [0, 1, 'a PASS with 1 open Medium'],
+    [null, 2, 'a PASS with 2 open Mediums'],
+    [2, 1, 'a PASS with 2 Lows and 1 open Medium'],
+    [1, 0, 'a PASS with 1 Low'],
+    [0, 0, null],
+  ];
+  for (const [lows, mediums, what] of CASES) {
+    const result = fixDue(t, { verdict: 'PASS', lows, mediums });
+    if (what) assert.match(result.output?.reason || '', new RegExp(`- PR #2 at aaaaaaa: ${what}, and its builder G1 builder 7 `), `Lows ${lows}, Mediums ${mediums}`);
+    else assert.ok(!/Fixes owed/.test(result.output?.reason || ''), `Lows ${lows}, Mediums ${mediums}`);
+  }
+});
+
+// #1467 S2 (INT-TK421-1525 3A): with no builder recorded for the PR (or no builders in the cache), the
+// builder is the newest unarchived session this chat started that the desktop app shows with that PR.
+// On 2-3 Dec 2026 builders left idle after a verdict went unnamed because no gate record named them.
+function fixDueFromDesktop(t, { builders = [], child = {}, message = null } = {}) {
+  const fx = fixture(t).controller();
+  if (message) fx.send({ to: CHILD(100) }, { hoursAgo: message.hoursAgo });
+  fx.writeTranscript();
+  fx.builders = builders;
+  fx.net([]).desktop({}, [{ isArchived: false, prs: [{ prNumber: 2, state: 'OPEN' }], completedTurns: 3, lastTurnEdgeAt: NOW - HOUR, latestUserFrameAt: NOW - 3 * HOUR, createdAt: NOW - 6 * HOUR, ...child }]);
+  fx.github.addPr(2, { head: 'a'.repeat(40), contexts: [], createdAt: iso(NOW - 5 * HOUR) });
+  fx.github.clock = NOW - 2 * HOUR;
+  fx.github.addComment(2, { body: `Toolkit-G2: PASS ${'a'.repeat(40)} tier=NORMAL\n${VERDICT_ROUTE}\nLows: 3`, association: 'OWNER' });
+  return fx.run();
+}
+
+test('S2-3 FIX_DUE: the builder from the desktop app\'s PRs when no gate record names one', t => {
+  const ITEM = /- PR #2 at aaaaaaa: a PASS with 3 Lows, and its builder Side 100 \(session_id local_00000000-0000-4000-9000-000000000100\) is idle with no message from here since the verdict/;
+  const NOTE = /PR #2 has a PASS with 3 Lows at aaaaaaa, but no builder session is recorded for it \(no programme task owns it, or its task recorded none\) and no session this chat started shows it/;
+  const text = result => `${result.output?.reason || ''}\n${result.output?.systemMessage || ''}`;
+  const CASES = [
+    // [why, options, item listed, note listed]
+    ['the cache records no builder for the PR', {}, true, false],
+    ['the cache holds no builders at all', { builders: undefined }, true, false],
+    ['the session is archived', { child: { isArchived: true } }, false, true],
+    ['the session shows another PR', { child: { prs: [{ prNumber: 3, state: 'OPEN' }] } }, false, true],
+    ['the session is running', { child: { latestUserFrameAt: NOW - HOUR / 2 } }, false, false],
+    ['a message went to it after the verdict', { message: { hoursAgo: 1 } }, false, false],
+    ['a message went to it before the verdict', { message: { hoursAgo: 3 } }, true, false],
+  ];
+  for (const [why, options, item, note] of CASES) {
+    const result = fixDueFromDesktop(t, options);
+    assert.equal(ITEM.test(text(result)), item, `${why}: item\n${text(result)}`);
+    assert.equal(NOTE.test(text(result)), note, `${why}: note\n${text(result)}`);
+  }
 });
 
 test('O-45 RESULT_UNREAD: a started session that ended a turn with nothing done about it here stops the turn once', t => {

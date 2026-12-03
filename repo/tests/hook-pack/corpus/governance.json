@@ -2760,6 +2760,139 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-fix-due-mediums-not-landing",
+      "source": "turn-end owed check (#1467 S2, INT-TK421-1525): a PASS listing Lows or open Mediums owes its builder a fix (FIX_DUE), never a landing, and with no gate record naming the builder it is the session this chat started that the desktop app shows with that pull request",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "landing": "pass_mediums",
+        "desktop_sessions": [
+          {
+            "isArchived": false,
+            "prs": [],
+            "completedTurns": 1,
+            "lastTurnEdgeAt": "{minutes_ago:30}",
+            "latestUserFrameAt": "{minutes_ago:60}",
+            "spawnedFrom": {
+              "sessionId": "local_00000000-0000-4000-8000-0000000000ff",
+              "title": "Builder for #7"
+            }
+          }
+        ],
+        "builders": [
+          {
+            "issue": 7,
+            "pr": 2,
+            "desktop_session": 0
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "a PASS with 1 open Medium, and its builder Builder for #7"
+        ],
+        "context_excludes": [
+          "Ready pull requests left waiting"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-fix-due-builder-from-desktop-prs",
+      "source": "turn-end owed check (#1467 S2, INT-TK421-1525): a PASS listing Lows or open Mediums owes its builder a fix (FIX_DUE), never a landing, and with no gate record naming the builder it is the session this chat started that the desktop app shows with that pull request",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "landing": "fail",
+        "desktop_sessions": [
+          {
+            "isArchived": false,
+            "prs": [
+              {
+                "prNumber": 2,
+                "state": "OPEN"
+              }
+            ],
+            "completedTurns": 2,
+            "lastTurnEdgeAt": "{minutes_ago:30}",
+            "latestUserFrameAt": "{minutes_ago:60}"
+          }
+        ],
+        "builders": []
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "a FAIL, and its builder Fixture side session 1"
+        ],
+        "context_excludes": [
+          "no builder session is recorded"
+        ]
+      },
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-fix-due-builder-running-silent",
       "source": "owner decisions INT-TK421-1449 and -1451 (#1430 row 10): ready work nobody is on stops the controller's turn end, in a Claude desktop controller chat",
       "hosts": [

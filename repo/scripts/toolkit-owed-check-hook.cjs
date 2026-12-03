@@ -38,8 +38,9 @@
 // - landed tasks whose agent UAT has not started: the attention cache's agent_uats list, patched on
 //   each accepted controller write, so recording a merge with its UAT owed stops that same turn end.
 // - ready work nobody is on (row 10), in a Claude desktop controller chat only: FIX_DUE, an open PR whose
-//   newest verdict at its head is a FAIL or a PASS listing Lows while its builder session sits idle with no
-//   message from this chat since the verdict; RESULT_UNREAD, a session this chat started that ended a turn
+//   newest verdict at its head is a FAIL or a PASS listing Lows or open Mediums while its builder session
+//   (the cache's record, else a session this chat started that the app shows with that PR) sits idle with
+//   no message from this chat since the verdict; RESULT_UNREAD, a session this chat started that ended a turn
 //   that did work with nothing done about it here since (no message to it, no archive, no programme.cjs
 //   record naming it). The turn is read from that session's own transcript: one with no tool call, or a
 //   background-task wake that wrote and sent nothing, is no result; one that cannot be read is listed,
@@ -399,7 +400,9 @@ function finishedSideSessions(self, env, deps) {
     started.push({ session: doc.sessionId, names: [doc.sessionId, doc.title, doc.spawnedFrom.title].filter(Boolean).map(String), title: oneLine(doc.spawnedFrom.title || doc.title), at: Number(doc.createdAt),
       archived: doc.isArchived, turns: Number(doc.completedTurns) || 0, endedAt: Number(doc.lastTurnEdgeAt), running: !(Number(doc.lastTurnEdgeAt) >= Number(doc.latestUserFrameAt || 0)),
       // Its own transcript's ids: the one its last reply went to first.
-      cli: [...new Set([doc.lastAssistantCliSessionId, doc.cliSessionId].map(String).filter(id => UUID.test(id)))] });
+      cli: [...new Set([doc.lastAssistantCliSessionId, doc.cliSessionId].map(String).filter(id => UUID.test(id)))],
+      // The pull requests the app shows for it (FIX_DUE's builder where no gate record names one).
+      prs: (doc.prs || []).map(pr => Number(pr?.prNumber)).filter(number => Number.isInteger(number) && number > 0) });
     // Past its first turn: a second turn ended, or a message came after the first one did.
     if (doc.completedTurns >= 2 || (doc.completedTurns >= 1 && doc.latestUserFrameAt > doc.lastTurnEdgeAt)) movedOn.add(doc.sessionId);
     // autoArchiveExempt: the owner asked the app to keep this session.
@@ -483,36 +486,51 @@ function readyWork({ transcript, side, cache, cacheModule, landing, env, deps, n
   const items = [];
   const notes = [];
   const sentTo = (names, sinceMs) => transcript.messages.some(message => names.includes(message.target) && message.at > sinceMs);
-  // FIX_DUE: the builder of each open PR whose newest verdict at its head owes a fix.
-  const owed = (landing.verdicts || []).filter(entry => entry.verdict === 'FAIL' || entry.lows > 0);
-  if (owed.length && !cache?.builders) notes.push(`the attention cache does not hold the open pull requests' builders (${cache?.builders_unknown || 'NOT_RECORDED'}), so builders idle after a FAIL or Lows were not checked`);
+  // FIX_DUE: the builder of each open PR whose newest verdict at its head owes a fix (a FAIL, or a PASS
+  // listing Lows or open Mediums). Its builder is the one the cache records, else the newest unarchived
+  // session this chat started that the desktop app shows with that PR (#1467 S2).
+  const owed = (landing.verdicts || []).filter(entry => entry.verdict === 'FAIL' || entry.lows > 0 || entry.mediums > 0);
+  const byHash = new Map();
   if (owed.length && cache?.builders) {
-    const byHash = new Map();
     for (const path_ of sessionFiles(env, deps)) {
       const id = /^(local_[0-9a-f-]{36})\.json$/.exec(path.basename(path_));
       if (id && CLAUDE_SESSION.test(id[1])) byHash.set(cacheModule.gateSessionHash(id[1]), path_);
     }
-    for (const verdict of owed) {
-      const builder = cache.builders.find(entry => entry.pr === verdict.number);
-      // A PR with no builder recorded is never checked silently. The cache lists builders only, so it cannot
-      // tell a programme task's PR with none recorded from a PR no task owns (another lane's or a bot's).
-      if (!builder) {
-        notes.push(`PR #${verdict.number} has ${verdict.verdict === 'FAIL' ? 'a FAIL' : 'Lows'} at ${verdict.head.slice(0, 7)}, but no builder session is recorded for it (no programme task owns it, or its task recorded none), so whether a builder sits idle was not checked; if a task owns it, record its builder with gate-session --issue <n> --assignment <id> --host claude-code --host-session <session_id>`);
-        continue;
-      }
-      const at = Date.parse(verdict.at);
-      const where = builder && byHash.get(builder.builder);
-      if (!where || !Number.isFinite(at)) continue;
+  }
+  const fromDesktop = number => side.started.filter(entry => !entry.archived && entry.prs.includes(number)).sort((a, b) => b.at - a.at)[0] || null;
+  let uncached = 0;
+  for (const verdict of owed) {
+    const counts = [[verdict.lows, 'Low'], [verdict.mediums, 'open Medium']].filter(([count]) => count > 0).map(([count, word]) => `${count} ${word}${count === 1 ? '' : 's'}`);
+    const what = verdict.verdict === 'FAIL' ? 'a FAIL' : `a PASS with ${counts.join(' and ')}`;
+    const recorded = cache?.builders ? cache.builders.find(entry => entry.pr === verdict.number) : null;
+    let builder;
+    if (recorded) {
+      const where = byHash.get(recorded.builder);
+      if (!where) continue;
       let doc;
       try { doc = JSON.parse(fs.readFileSync(where, 'utf8')); } catch { continue; }
-      if (!doc || doc.isArchived === true || !(Number(doc.lastTurnEdgeAt) >= Number(doc.latestUserFrameAt || 0))) continue;
-      const names = [doc.sessionId, doc.title, doc.spawnedFrom?.title, ...transcript.launches.filter(launch => launch.session === doc.sessionId).flatMap(launch => launch.names)].filter(Boolean).map(String);
-      if (sentTo(names, at)) continue;
-      const what = verdict.verdict === 'FAIL' ? 'a FAIL' : `a PASS with ${verdict.lows} Low${verdict.lows === 1 ? '' : 's'}`;
-      items.push({ key: `fixdue:${verdict.number}:${verdict.head}:${verdict.at}`, section: 'fixdue',
-        text: `PR #${verdict.number} at ${verdict.head.slice(0, 7)}: ${what}, and its builder ${oneLine(doc.spawnedFrom?.title || doc.title || doc.sessionId)} (session_id ${doc.sessionId}) is idle with no message from here since the verdict` });
+      if (!doc) continue;
+      builder = { session: doc.sessionId, title: oneLine(doc.spawnedFrom?.title || doc.title || doc.sessionId), names: [doc.sessionId, doc.title, doc.spawnedFrom?.title],
+        archived: doc.isArchived === true, idle: Number(doc.lastTurnEdgeAt) >= Number(doc.latestUserFrameAt || 0) };
+    } else {
+      const found = fromDesktop(verdict.number);
+      // A PR with no builder found is never checked silently. The cache lists builders only, so it cannot
+      // tell a programme task's PR with none recorded from a PR no task owns (another lane's or a bot's).
+      if (!found && !cache?.builders) { uncached += 1; continue; }
+      if (!found) {
+        notes.push(`PR #${verdict.number} has ${what} at ${verdict.head.slice(0, 7)}, but no builder session is recorded for it (no programme task owns it, or its task recorded none) and no session this chat started shows it, so whether a builder sits idle was not checked; if a task owns it, record its builder with gate-session --issue <n> --assignment <id> --host claude-code --host-session <session_id>`);
+        continue;
+      }
+      builder = { session: found.session, title: found.title || found.session, names: found.names, archived: false, idle: !found.running };
     }
+    const at = Date.parse(verdict.at);
+    if (!Number.isFinite(at) || builder.archived || !builder.idle) continue;
+    const names = [...builder.names, ...transcript.launches.filter(launch => launch.session === builder.session).flatMap(launch => launch.names)].filter(Boolean).map(String);
+    if (sentTo(names, at)) continue;
+    items.push({ key: `fixdue:${verdict.number}:${verdict.head}:${verdict.at}`, section: 'fixdue',
+      text: `PR #${verdict.number} at ${verdict.head.slice(0, 7)}: ${what}, and its builder ${builder.title} (session_id ${builder.session}) is idle with no message from here since the verdict` });
   }
+  if (uncached) notes.push(`the attention cache does not hold the open pull requests' builders (${cache?.builders_unknown || 'NOT_RECORDED'}) and no session this chat started shows ${uncached === 1 ? 'one pull request' : `${uncached} pull requests`} owing a fix, so whether ${uncached === 1 ? 'its builder sits' : 'their builders sit'} idle after a FAIL, Lows or open Mediums was not checked`);
   // RESULT_UNREAD: a session this chat started ended a turn that did work, and nothing here since names
   // it. The turn is read from the session's own transcript; one that cannot be read is listed (S1).
   const finished = new Set(side.due.map(entry => entry.session));

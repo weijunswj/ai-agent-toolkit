@@ -6815,7 +6815,8 @@ const VERSION_FILE = 'repo/contracts/toolkit-local-bridge/version.json';
 // TRAIN_BOARD_DUE while a train is open or main's checks run (it starts, joins or stacks a train), and
 // none while a lone landing is in flight (it waits for that merge). Ready: open, not a draft, on the
 // default branch, not a train, on no open train, its newest `Toolkit-G2:` verdict for its head (from an
-// account that can write here) a PASS, and every required check green at that head. A lone landing: such
+// account that can write here) a PASS listing no Lows and no open Mediums above 0 (one that does owes a
+// fix first: FIX_DUE), and every required check green at that head. A lone landing: such
 // a pull request (any review) whose first hundred changed files hold version.json, with a required check
 // still running at its head. Pure.
 function boardingOf(read, open, required, now, options = {}) {
@@ -6850,7 +6851,7 @@ function boardingOf(read, open, required, now, options = {}) {
   // Each open pull request's newest verdict at its current head (REVIEW_DUE, and FIX_DUE's verdict side).
   const verdicts = [...read.pulls].map(([number, pr]) => {
     const found = verdictFor(pr.comments, pr.head);
-    return found ? { number, head: pr.head, verdict: found.verdict, lows: found.lows, at: found.at } : null;
+    return found ? { number, head: pr.head, verdict: found.verdict, lows: found.lows, mediums: found.mediums, at: found.at } : null;
   }).filter(Boolean).sort((a, b) => a.number - b.number);
   // Every head a writer's verdict names on each open pull request, its current head or an older one
   // (REVIEW_DUE: a review was written for that head).
@@ -6865,6 +6866,8 @@ function boardingOf(read, open, required, now, options = {}) {
     }
     const verdict = verdictFor(pr.comments, pr.head);
     if (verdict?.verdict !== 'PASS') continue;
+    // A PASS that lists Lows or open Mediums owes its builder a fix first (FIX_DUE), not a landing.
+    if (verdict.lows > 0 || verdict.mediums > 0) continue;
     if (evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, configured: required }).state !== 'GREEN') continue;
     ready.push({ number, head: pr.head, tier: verdict.tier });
   }
@@ -6952,8 +6955,9 @@ function prBuilders(parent, docs) {
 
 // FIX_DUE's verdict side (row 10): the fix a task's builder owes, or null. The newest verdict at the
 // task's pull request head (its verdict comment, else its state record) is a FAIL, or a PASS whose comment
-// lists Lows (`Lows: <n>`, n above 0); the builder is the task's newest G1 assignment with a recorded
-// session. Returns { issue, pr, head, verdict, lows, at, builder: { assignment, host, session } }, where
+// lists Lows or open Mediums (`Lows: <n>` or `Mediums: <n>`, n above 0); the builder is the task's newest G1
+// assignment with a recorded session. Returns { issue, pr, head, verdict, lows, mediums, at, builder:
+// { assignment, host, session } }, where
 // `at` is when the verdict was written (a fix message must come after it). Whether that builder is idle
 // with no fix message since is read where the session facts are (the turn-end check).
 function fixDueOf(doc, verdicts = []) {
@@ -6963,10 +6967,11 @@ function fixDueOf(doc, verdicts = []) {
   const recorded = [...(doc.review?.verdicts || [])].reverse().find(entry => entry.head === head) || null;
   const verdict = comment ? comment.verdict : recorded ? (recorded.verdict === 'FAILED' ? 'FAIL' : 'PASS') : null;
   const lows = comment ? comment.lows : null;
-  if (!verdict || (verdict === 'PASS' && !(lows > 0))) return null;
+  const mediums = comment?.mediums ?? null;
+  if (!verdict || (verdict === 'PASS' && !(lows > 0) && !(mediums > 0))) return null;
   const sessions = Array.isArray(doc.private?.gate_sessions) ? doc.private.gate_sessions : [];
   const builder = [...sessions].reverse().find(entry => entry.role === 'G1' && entry.session) || null;
-  return { issue: doc.issue, pr: doc.pr.number, head, verdict, lows, at: comment?.at || null,
+  return { issue: doc.issue, pr: doc.pr.number, head, verdict, lows, mediums, at: comment?.at || null,
     builder: builder ? { assignment: builder.assignment, host: builder.host, session: builder.session } : null };
 }
 
