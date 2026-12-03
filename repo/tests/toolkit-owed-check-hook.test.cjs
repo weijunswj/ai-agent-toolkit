@@ -1898,7 +1898,8 @@ test('S4-1 a finding unanswered for 24 hours or more stops every turn end until 
     ['a catch-all member at 23 h', [{ ...old, changed_at: iso(NOW - 23 * HOUR) }], [{ ...old, changed_at: iso(NOW - 23 * HOUR) }], ['NOTHING_OWED', 'NOTHING_OWED', 'NOTHING_OWED']],
     ['acknowledged with a due time ahead', [old], [{ ...old, state: 'acknowledged', due: iso(NOW + 5 * HOUR) }], ['NOTHING_OWED', 'NOTHING_OWED', 'NOTHING_OWED']],
     ['acknowledged, its due time passed a day ago', [{ ...old, state: 'acknowledged', due: iso(NOW - 25 * HOUR) }], [{ ...old, state: 'acknowledged', due: iso(NOW - 25 * HOUR) }], ['BLOCK', 'BLOCK', 'BLOCK']],
-    ['disposed since', [old], [], ['NOTHING_OWED', 'NOTHING_OWED', 'NOTHING_OWED']],
+    // An answered finding stays on the parent, disposed (one the read does not hold at all stays listed, S5 L1).
+    ['disposed since', [old], [{ ...old, state: 'disposed' }], ['NOTHING_OWED', 'NOTHING_OWED', 'NOTHING_OWED']],
   ];
   for (const [why, cached, live, outcomes] of CASES) {
     const fx = netStop(t, cached, { liveEntries: live });
