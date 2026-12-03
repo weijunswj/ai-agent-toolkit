@@ -622,6 +622,28 @@ test('T11 handover: a rewrite that keeps failing is HANDOVER_STALE once the file
   assert.deepEqual(stale(), [], 'the file matches, so the finding resolves');
 });
 
+// Every write of the parent's attention goes through its one writer, kept answers included: a disposal
+// the attention bound moved off the list stays disposed when the handover check raises it again.
+test('red-first: a HANDOVER_STALE disposal kept off the list stays disposed when a still-failing rewrite raises it again', t => {
+  const f = fixture(t, { count: 4, readers: true });
+  f.github.intercept(call => (call.method === 'PUT' && call.path.includes('/handover/issue-501.md') ? { status: 409, json: { message: 'conflict' } } : undefined));
+  moveState(f, 501, doc => ({ ...doc, lifecycle: 'ACTIVE', next_action: 'Executor: finish the merged slice' }));
+  f.run();
+  f.run();
+  const entry = f.parent().attention.find(item => item.code === 'HANDOVER_STALE' && item.issue === 501);
+  assert.equal(entry?.state, 'new');
+  const now = new Date(f.github.clock).toISOString();
+  f.store.mutate('parent', 421, { writer: controller, change: doc => {
+    const answered = state.answerFinding(doc, { id: entry.id, state: 'disposed', reason: 'the store is read-only this week', now });
+    // As the bound leaves it: off the list, its answer kept under its id.
+    return { ...answered, attention: answered.attention.filter(item => item.id !== entry.id),
+      private: { ...answered.private, attention_kept: { [entry.id]: { code: 'HANDOVER_STALE', issue: 501, answer: 'disposed', at: now, note: 'the store is read-only this week' } } } };
+  } });
+  const report = f.run().report;
+  assert.deepEqual(report.handover_tasks.map(item => [item.issue, item.outcome]), [[501, 'FAILED']]);
+  assert.equal(state.attentionEntries(f.parent()).find(item => item.id === entry.id)?.state, 'disposed');
+});
+
 // --- S4 review round 2 (M2, L1, L2) -----------------------------------------------------------------
 
 // A pass that cannot read the open pull request list in full is incomplete, so it does not write the

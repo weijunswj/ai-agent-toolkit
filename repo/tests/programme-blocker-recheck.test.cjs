@@ -321,6 +321,7 @@ test('red-first: a paused task whose BLOCKED_RECHECK was disposed raises WAIT_AG
 for (const [clause, reason] of [['toolkit 3.300.0: the account copy ships the fix', 'Release 3.300.0'], ['owner #1592 after 2027-01-30: picks the layout', 'Owner: owner #1592 after 2027-01-30: picks the layout']]) {
   test(`red-first: a sign-off waiting on \`${clause.split(':')[0]}\` raises WAIT_AGED daily`, () => {
     const f = fixture([clause]);
+    f.setVersion('3.229.0');
     f.run();
     assert.deepEqual([f.status(2), f.waiting(2)], ['NOW · AWAITING SIGN-OFF', reason]);
     f.time(epoch + 26 * HOUR); f.run();
@@ -334,6 +335,7 @@ for (const [clause, reason] of [['toolkit 3.300.0: the account copy ships the fi
 // keeps the one it holds.
 test('red-first: a pass that could not read every open PR raises no WAIT_AGED and keeps the open one', () => {
   const f = fixture(['toolkit 3.300.0: the account copy ships the fix']);
+  f.setVersion('3.229.0');
   f.run();
   f.time(epoch + 26 * HOUR); f.run();
   const before = state.openFindings(f.parent().attention).find(entry => entry.code === 'WAIT_AGED');
@@ -343,4 +345,74 @@ test('red-first: a pass that could not read every open PR raises no WAIT_AGED an
   f.time(epoch + 50 * HOUR); const report = f.run();
   assert.deepEqual(report.findings.filter(entry => entry.code === 'WAIT_AGED'), []);
   assert.deepEqual(state.openFindings(f.parent().attention).filter(entry => entry.code === 'WAIT_AGED'), [before]);
+});
+
+// --- S2 review round 2, H1: a disposal never ends the daily repeat ----------------------------------
+
+// The reviewer's trace: a free-text blocker, its BLOCKED_RECHECK disposed, ages daily; the idle finding a
+// week on says why it waits while it is open; once that is disposed too, the daily repeat comes back.
+test('red-first: a disposed TASK_IDLE or TASK_MERGED_OPEN never silences WAIT_AGED: it comes back the next day and every day after', () => {
+  const f = fixture(['Waits on the automation PC usage reset']);
+  f.time(epoch + HOUR); f.run();
+  disposeOpen(f, 'BLOCKED_RECHECK', 'the owner resets it on Friday');
+  const idle = () => state.openFindings(f.parent().attention).find(entry => ['TASK_IDLE', 'TASK_MERGED_OPEN'].includes(entry.code) && entry.issue === 2);
+  const days = {};
+  for (let day = 1; day <= 11; day += 1) {
+    if (day === 8) disposeOpen(f, idle().code, 'the owner picks it up next week');
+    f.time(epoch + day * 24 * HOUR + HOUR);
+    const report = f.run();
+    days[day] = [report.findings.filter(entry => entry.code === 'WAIT_AGED' && entry.issue === 2).map(entry => entry.kind).join(), idle() ? idle().code : '-'];
+  }
+  assert.deepEqual(days, {
+    1: ['1d', '-'], 2: ['2d', '-'], 3: ['3d', '-'], 4: ['4d', '-'], 5: ['5d', '-'], 6: ['6d', '-'],
+    7: ['', 'TASK_MERGED_OPEN'],
+    8: ['8d', '-'], 9: ['9d', '-'], 10: ['10d', '-'], 11: ['11d', '-'],
+  });
+});
+
+// Every skip WAIT_AGED takes on a finding needs one open after this pass, as the fold decides: one per
+// wait code and stored state.
+test('red-first: waitFindingOpen counts a wait finding only while the fold leaves it open after this pass', () => {
+  const now = new Date(epoch).toISOString();
+  const earlier = new Date(epoch - HOUR).toISOString();
+  const later = new Date(epoch + 23 * HOUR).toISOString();
+  const entry = (code, stateName) => ({ id: state.findingId('reconcile', code, 2, null, null), source: 'reconcile', code, issue: 2, head: null, state: stateName, first_seen: earlier, changed_at: earlier, ...(stateName === 'acknowledged' ? { due: later } : {}) });
+  assert.deepEqual([...state.WAIT_FINDING_CODES], ['TASK_IDLE', 'TASK_MERGED_OPEN', 'UNBLOCKED', 'BLOCKER_DEAD', 'BLOCKED_RECHECK']);
+  for (const code of state.WAIT_FINDING_CODES) {
+    const raised = [{ code, issue: 2 }];
+    for (const [why, stored, seen, complete, expected] of [
+      ['raised, none stored', null, raised, true, true],
+      ['raised, stored new', 'new', raised, true, true],
+      ['raised, stored acknowledged', 'acknowledged', raised, true, true],
+      ['raised, stored resolved (reopens)', 'resolved', raised, true, true],
+      ['raised, stored disposed (stays disposed)', 'disposed', raised, true, false],
+      ['not raised on a complete pass (resolves)', 'new', [], true, false],
+      ['not raised on a single-task pass (nothing resolves)', 'new', [], false, true],
+      ['disposed, not raised, single-task pass', 'disposed', [], false, false],
+    ]) {
+      const open = state.waitFindingOpen({ attention: stored ? [entry(code, stored)] : [] }, seen, { complete, now });
+      assert.equal(open(2), expected, `${code}: ${why}`);
+      assert.equal(open(3), false, `${code}: another task`);
+    }
+  }
+  // An UNBLOCKED raised for blockers changed after its disposal is a new event: it opens again.
+  const disposed = entry('UNBLOCKED', 'disposed');
+  assert.equal(state.waitFindingOpen({ attention: [disposed] }, [{ code: 'UNBLOCKED', issue: 2, since: now }], { complete: true, now: later })(2), true);
+  assert.equal(state.waitFindingOpen({ attention: [disposed] }, [{ code: 'UNBLOCKED', issue: 2, since: new Date(epoch - 2 * HOUR).toISOString() }], { complete: true, now: later })(2), false);
+});
+
+// An answer the attention bound drops lives on in private.attention_kept, and a finding raised again under
+// its id takes it back (parentAttentionWrite): a disposal kept off the list still never counts as open,
+// and a kept acknowledgement raised again is open again.
+test('red-first: waitFindingOpen reads kept answers, so a disposal the bound moved off the list never hides WAIT_AGED', () => {
+  const now = new Date(epoch).toISOString();
+  const earlier = new Date(epoch - HOUR).toISOString();
+  const due = new Date(epoch + 5 * HOUR).toISOString();
+  for (const code of state.WAIT_FINDING_CODES) {
+    const id = state.findingId('reconcile', code, 2, null, null);
+    const parent = answer => ({ attention: [], private: { attention_kept: { [id]: { code, issue: 2, answer, at: earlier, ...(answer === 'acknowledged' ? { due } : {}) } } } });
+    assert.equal(state.waitFindingOpen(parent('disposed'), [{ code, issue: 2 }], { complete: true, now })(2), false, `${code}: kept disposal, raised again`);
+    assert.equal(state.waitFindingOpen(parent('disposed'), [], { complete: false, now })(2), false, `${code}: kept disposal, single-task pass`);
+    assert.equal(state.waitFindingOpen(parent('acknowledged'), [{ code, issue: 2 }], { complete: true, now })(2), true, `${code}: kept acknowledgement, raised again`);
+  }
 });

@@ -188,17 +188,31 @@ function checkProgramme(run, checkout) {
   const lines = linesOf(result.stdout);
   const first = lines[0] || '';
   if (!/^Attention: /.test(first) || /^Attention: unknown/.test(first)) return { state: 'failed', lines: [first || why(result)] };
-  if (first === 'Attention: clear' && result.status === 0) return { state: 'ok', lines: [first] };
-  // Findings counted by code, so the compact list still says what kind of work is waiting. The Open PRs
-  // rows are not findings: an unowned one is already listed as its own finding.
-  const items = lines.slice(1).filter(line => line.startsWith('- ') && !/^- (?:PR #|store PR )\d+ "/.test(line));
-  const codes = {};
-  for (const line of items) {
-    const match = /^- \S+ (?:(?:new|acknowledged) )?([A-Z][A-Z0-9_]+) /.exec(line);
-    if (match) codes[match[1]] = (codes[match[1]] || 0) + 1;
+  // The stored line may carry where and when it was stored: `Attention: clear (stored on #7, written 5 min ago)`.
+  if (/^Attention: clear(?: \(stored on #\d+[^)]*\))?$/.test(first) && result.status === 0) return { state: 'ok', lines: [first] };
+  // Findings counted by code, once each (an unanswered one is listed twice), so the compact list still
+  // says what kind of work is waiting. The Open PRs rows are not findings: an unowned one is already
+  // listed as its own finding. The Owner waits rows are steps the owner owes, counted apart.
+  const items = [];
+  let ownerWaits = 0;
+  let section = null;
+  for (const line of lines.slice(1)) {
+    // A section runs from its heading to the next line that is not a list row.
+    if (!line.startsWith('- ')) { section = /^Owner waits \(\d+\)$/.test(line) ? 'owner' : null; continue; }
+    if (/^- (?:PR #|store PR )\d+ "/.test(line)) continue;
+    if (section === 'owner') ownerWaits += 1;
+    items.push({ line, owner: section === 'owner' });
   }
-  const byCode = Object.entries(codes).sort((a, b) => b[1] - a[1]).map(([code, n]) => `${code} ${n}`).join(', ');
-  return { state: 'attention', lines: [byCode ? `${first} (${byCode})` : first, ...items], command: require('./toolkit-user-state.cjs').programmeCommand('attention') };
+  const codes = {};
+  const seen = new Set();
+  for (const { line, owner } of items) {
+    const match = !owner && /^- (\S+) (?:(?:new|acknowledged) )?([A-Z][A-Z0-9_]+) /.exec(line);
+    if (!match || seen.has(match[1])) continue;
+    seen.add(match[1]);
+    codes[match[2]] = (codes[match[2]] || 0) + 1;
+  }
+  const byCode = [...Object.entries(codes).sort((a, b) => b[1] - a[1]).map(([code, n]) => `${code} ${n}`), ...(ownerWaits ? [`owner waits ${ownerWaits}`] : [])].join(', ');
+  return { state: 'attention', lines: [byCode ? `${first} (${byCode})` : first, ...items.map(item => item.line)], command: require('./toolkit-user-state.cjs').programmeCommand('attention') };
 }
 
 const SHARD_CODES = new Set(['speed.shards', 'speed.shards-lopsided']);

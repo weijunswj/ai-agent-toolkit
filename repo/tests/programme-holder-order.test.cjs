@@ -418,3 +418,24 @@ test('a one-task patch or move naming an unknown task, an unknown field or the t
   assert.match(JSON.stringify(result.report || { error: result.error?.message }), /cannot move a task after itself/);
   assert.equal(JSON.stringify(f.parentDoc().outcomes), catalogueBefore, 'the catalogue is not written');
 });
+
+// #1296 S2 G2 L3: a finding can resolve between queuing and running an order. Its ack or dispose has
+// nothing to answer: the order skips it, says so, and runs the rest (a direct ack or dispose refuses).
+test('an ack or dispose of a finding already resolved is skipped and the rest of the order runs', t => {
+  const f = setup(t);
+  f.store.mutate('parent', 421, { writer: controller, change: doc => ({ ...doc, attention: doc.attention.map(entry => entry.id === NO_TASK ? { ...entry, state: 'resolved', changed_at: '2026-11-12T11:00:00.000Z' } : entry) }) });
+  const dry = f.run(f.order(), ['--dry-run']);
+  assert.equal(dry.error, null, dry.error?.message);
+  assert.deepEqual(dry.report.ops.map(op => op.status), ['WOULD_RUN', 'ALREADY_RESOLVED', 'WOULD_RUN']);
+  assert.equal(dry.report.outcome, 'READY');
+  const result = f.run(f.order());
+  assert.equal(result.error, null, result.error?.message);
+  assert.equal(result.report.outcome, 'DONE');
+  assert.deepEqual(result.report.results.map(entry => [entry.command, entry.outcome]), [['ack', 'WRITTEN'], ['dispose', 'ALREADY_RESOLVED'], ['update', 'WRITTEN']]);
+  assert.equal(result.report.results[1].detail, 'already resolved, nothing to do');
+  assert.equal(finding(f.parentDoc(), NO_TASK).state, 'resolved', 'nothing answered it');
+  assert.equal(f.store.read('child', 423).doc.next_action, 'Controller: owner test after merge', 'the write after it ran');
+  assert.deepEqual(f.parentDoc().private.holder_orders[0].done, [0, 1, 2]);
+  // The same order again skips its finished writes.
+  assert.deepEqual(f.run(f.order()).report.results.map(entry => entry.outcome), ['DONE_EARLIER', 'DONE_EARLIER', 'DONE_EARLIER']);
+});
