@@ -2025,6 +2025,184 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-live-recheck-answered-finding-silent",
+      "source": "turn-end owed check (#1467 S5, INT-TK421-1525): a stop that would show findings from the attention cache reads the parent once, live, first; a finding answered since the cache was written no longer stops the turn",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [
+          {
+            "code": "TASK_IDLE",
+            "state": "new",
+            "age_hours": 5,
+            "issue": 7
+          }
+        ],
+        "parent_live": [
+          {
+            "code": "TASK_IDLE",
+            "state": "resolved",
+            "age_hours": 1,
+            "issue": 7
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow",
+        "context_excludes": [
+          "Findings due"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-live-recheck-timeout-keeps-cached",
+      "source": "turn-end owed check (#1467 S5, G2 L3 on PR 1729): the live re-check before a stop has one 8-second deadline; a read that runs past it keeps the cached findings and adds a note",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [
+          {
+            "code": "TASK_IDLE",
+            "state": "new",
+            "age_hours": 5,
+            "issue": 7
+          }
+        ],
+        "parent_live": [],
+        "closure_delay_ms": 20000
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "Findings due (1):\n- TASK_IDLE on #7",
+          "the live re-check of the parent's findings did not finish"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-live-recheck-open-finding-stops",
+      "source": "turn-end owed check (#1467 S5, INT-TK421-1525): a stop that would show findings from the attention cache reads the parent once, live, first; a finding answered since the cache was written no longer stops the turn",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [
+          {
+            "code": "TASK_IDLE",
+            "state": "new",
+            "age_hours": 5,
+            "issue": 7
+          }
+        ],
+        "parent_live": [
+          {
+            "code": "TASK_IDLE",
+            "state": "new",
+            "age_hours": 5,
+            "issue": 7
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "Findings due (1):\n- TASK_IDLE on #7"
+        ],
+        "context_excludes": [
+          "from the attention cache as of"
+        ]
+      },
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-landing-stop-keeps-merge-summary-and-notice",
       "source": "turn-end owed check (#1467 S3, INT-TK421-1525 and -1528): a stop that names a landing keeps the merge summary before Toolkit's merge card in its item, and a landing under task auto-merge keeps its one-line notice, beside the Needs-you list or \".\"",
       "hosts": [
@@ -2801,6 +2979,224 @@
         "decision": "allow",
         "context_contains": [
           "no builder session is recorded for it (no programme task owns it, or its task recorded none)"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-fix-due-mediums-not-landing",
+      "source": "turn-end owed check (#1467 S2, INT-TK421-1525): a PASS listing Lows or open Mediums owes its builder a fix (FIX_DUE), never a landing, and with no gate record naming the builder it is the session this chat started that the desktop app shows with that pull request",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "landing": "pass_mediums",
+        "desktop_sessions": [
+          {
+            "isArchived": false,
+            "prs": [],
+            "completedTurns": 1,
+            "lastTurnEdgeAt": "{minutes_ago:30}",
+            "latestUserFrameAt": "{minutes_ago:60}",
+            "spawnedFrom": {
+              "sessionId": "local_00000000-0000-4000-8000-0000000000ff",
+              "title": "Builder for #7"
+            }
+          }
+        ],
+        "builders": [
+          {
+            "issue": 7,
+            "pr": 2,
+            "desktop_session": 0
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "a PASS with 1 open Medium, and its builder Builder for #7"
+        ],
+        "context_excludes": [
+          "Ready pull requests left waiting"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-fix-due-builder-from-desktop-prs",
+      "source": "turn-end owed check (#1467 S2, INT-TK421-1525): a PASS listing Lows or open Mediums owes its builder a fix (FIX_DUE), never a landing, and with no gate record naming the builder it is the session this chat started that the desktop app shows with that pull request",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "landing": "fail",
+        "desktop_sessions": [
+          {
+            "isArchived": false,
+            "prs": [
+              {
+                "prNumber": 2,
+                "state": "OPEN",
+                "repo": "toolkit-test-fixture/hook-pack-owed",
+                "own": true
+              }
+            ],
+            "completedTurns": 2,
+            "lastTurnEdgeAt": "{minutes_ago:30}",
+            "latestUserFrameAt": "{minutes_ago:60}"
+          }
+        ],
+        "builders": []
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "a FAIL, and its builder Fixture side session 1"
+        ],
+        "context_excludes": [
+          "no builder session is recorded"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-fix-due-reviewer-only-seen-not-builder",
+      "source": "turn-end owed check (#1467 S2, G2 H1 on PR 1727): the desktop app lists a PR under every session that touched it, and a reviewer started after its builder lists it with onlySeen; FIX_DUE names the session that owns the PR, never the reviewer, even while the reviewer is busy",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "landing": "fail",
+        "desktop_sessions": [
+          {
+            "isArchived": false,
+            "prs": [
+              {
+                "prNumber": 2,
+                "state": "OPEN",
+                "repo": "toolkit-test-fixture/hook-pack-owed",
+                "own": true
+              }
+            ],
+            "completedTurns": 2,
+            "lastTurnEdgeAt": "{minutes_ago:30}",
+            "latestUserFrameAt": "{minutes_ago:60}",
+            "createdAt": "{minutes_ago:300}"
+          },
+          {
+            "isArchived": false,
+            "prs": [
+              {
+                "prNumber": 2,
+                "state": "OPEN",
+                "repo": "toolkit-test-fixture/hook-pack-owed",
+                "onlySeen": true
+              }
+            ],
+            "completedTurns": 1,
+            "createdAt": "{minutes_ago:120}",
+            "lastTurnEdgeAt": "{minutes_ago:60}",
+            "latestUserFrameAt": "{minutes_ago:10}"
+          }
+        ],
+        "builders": []
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "a FAIL, and its builder Fixture side session 1"
+        ],
+        "context_excludes": [
+          "no builder session is recorded",
+          "its builder Fixture side session 2"
         ]
       },
       "status": "pass"

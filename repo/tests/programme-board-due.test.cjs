@@ -105,6 +105,37 @@ test('S2.2 main free and two ready pull requests: LAND_DUE for both, saying they
   assert.match(detail(4), /it and #2 go as one train$/);
 });
 
+// #1467 S2 (INT-TK421-1525 3A): on 2-3 Dec 2026, 8 owed-check stops told the controller to land pull
+// requests held on purpose for their Lows or an open Medium. A PASS that lists Lows above 0, or the
+// optional `Mediums: <n>` line above 0, owes a fix first (FIX_DUE), so it is neither LAND_DUE nor
+// TRAIN_BOARD_DUE; Lows 0, or no Lows and no Mediums line, is ready as before.
+test('S2-1 a PASS with Lows or open Mediums above 0 is not ready to land, with main free or a train open', () => {
+  const STAMP = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
+  const CASES = [
+    // [why, extra verdict lines, ready]
+    ['no Lows line and no Mediums line', '', true],
+    ['Lows: 0', '\nLows: 0', true],
+    ['Lows: 0 and Mediums: 0', '\nRows: 3\nLows: 0\nMediums: 0', true],
+    ['Lows: 6', '\nLows: 6', false],
+    ['Mediums: 1 with Lows: 0', '\nLows: 0\nMediums: 1', false],
+    ['Mediums: 1 with no Lows line', '\nMediums: 1', false],
+    ['Lows: 2 and Mediums: 1 after a Rows line', '\nRows: 3\nLows: 2\nMediums: 1\n---\nReport: x', false],
+    ['a Mediums line that is not a count', '\nMediums: some', true],
+  ];
+  for (const [why, lines, ready] of CASES) {
+    for (const running of [false, true]) {
+      const fx = fixture();
+      fx.pr(2, { head: sha('2') });
+      fx.github.addComment(2, { body: `Toolkit-G2: PASS ${sha('2')} tier=NORMAL\n${STAMP}${lines}`, association: 'OWNER' });
+      fx.github.mainContexts = running ? RUNNING : GREEN;
+      fx.pass();
+      const code = running ? 'TRAIN_BOARD_DUE' : 'LAND_DUE';
+      assert.deepEqual(fx.open(code), ready ? [2] : [], `${why}, ${code}`);
+      assert.deepEqual(fx.open(running ? 'LAND_DUE' : 'TRAIN_BOARD_DUE'), [], `${why}, the other code`);
+    }
+  }
+});
+
 test('S2.3 a lone landing still in CI: the ready pull request is queued behind it, with no finding', () => {
   const fx = fixture();
   fx.pr(2, { head: sha('2') }); fx.pass_(2, sha('2'));
