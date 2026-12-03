@@ -193,7 +193,7 @@ test('a programme file whose auto-merge answer does not reach Dependabot shows i
     const { out } = await run(ctx, ['setup']);
     assert.ok(tableOf(out).some(line => line.startsWith(`| Auto-merge | PRs, merge trains, dependabot | ${item.status} |`)), `${item.name}: ${tableOf(out).join('\n')}`);
     const binding = JSON.parse(fs.readFileSync(path.join(ctx.repo, '.github', 'toolkit-programme.json'), 'utf8'));
-    const update = summary.programmeUpdate({ binding, running: RUNNING, holdFrom: RUNNING, branchChecks: ['validate'], ownChecks: [] });
+    const update = summary.programmeUpdate({ binding, running: RUNNING, branchChecks: ['validate'], ownChecks: [] });
     assert.deepEqual(update?.dependency_updates || null, item.adds, item.name);
     if (!item.adds) {
       assert.doesNotMatch(out, /sets Dependabot auto-merge/, `${item.name}: no Dependabot update is offered`);
@@ -266,10 +266,26 @@ test('an update already open is the step to merge, never a second question; a fi
   assert.doesNotMatch(ready.out, /\*\*Programme file:\*\*|Question:/, 'the table names the programme file as where the switch lives, but no step asks anything');
 });
 
+// Owner finding, 3 December (SQAG, min_toolkit 3.208.0): refresh governance offered no update, since
+// the summary moved min_toolkit only below the setup hold release. One target everywhere: the summary,
+// the turn-end check and programme-update all move it up to the running release whenever it is behind,
+// as a counted step. Above the hold already, the words do not claim the update starts the hold.
+test('a programme file at or above the hold but behind this release gets the update as a counted step', async t => {
+  const { compareVersions } = require(path.join(scripts, 'toolkit-version.cjs'));
+  assert.ok(compareVersions('3.208.0', RUNNING) < 0 && compareVersions('3.208.0', require(path.join(scripts, 'toolkit-governance-ready.cjs')).HOLD_FROM) > 0);
+  const ctx = fixture(t, { quiet: true, minToolkit: '3.208.0' });
+  ctx.cli = { ...QUIET, protectionReader: protectedBy('validate'), switchTransport: { openProgrammeUpdate: () => null } };
+  const shown = await run(ctx, ['setup']);
+  assert.equal(shown.code, 0, shown.err);
+  assert.equal(shown.out.split('\n')[0], '**Governance: on, not ready: 1 step left.**', shown.out);
+  assert.ok(shown.out.split('\n').includes(`- **Programme file:** It is behind this Toolkit: one pull request sets min_toolkit to ${RUNNING} (now 3.208.0). Answer question 1 below.`), shown.out);
+  assert.match(shown.out, /^1\. \*\*Question: Bring the programme file up to date\?\*\*$/m);
+});
+
 // The controller's step when its turn-end check says the programme file is behind (toolkit-owed-check-hook.cjs
 // programmeBehind): programme-update prepares the update with no question, since it holds only what
-// Toolkit derives, moving min_toolkit up to this release wherever it is below it (the turn-end check's rule,
-// unlike the setup summary's hold rule); an open one is named, a file in step and an unanswered auto-merge
+// Toolkit derives, moving min_toolkit up to this release wherever it is below it (the one rule the setup
+// summary and the turn-end check share too); an open one is named, a file in step and an unanswered auto-merge
 // write nothing. Red on the base: the command does not exist (usage, exit 2).
 test('programme-update prepares the derived programme file update with no question, once, and never writes an owner choice', async t => {
   const transport = published => ({
@@ -325,15 +341,16 @@ test('programme-update prepares the derived programme file update with no questi
   assert.deepEqual(none, []);
 });
 
-test('the update keeps the repository\'s own checks, moves min_toolkit only below the hold, and keeps the file\'s own layout', () => {
+test('the update keeps the repository\'s own checks, moves min_toolkit up to the running release whenever it is behind, and keeps the file\'s own layout', () => {
   const binding = { schema: 'toolkit.programme-binding.v2', repository: SLUG, governance: 'enabled', required_checks: ['own-z', 'own-a'], min_toolkit: '3.137.0' };
-  const update = summary.programmeUpdate({ binding, running: '3.202.0', holdFrom: '3.199.0', branchChecks: ['own-a', 'branch'], ownChecks: ['plain-text'] });
+  const update = summary.programmeUpdate({ binding, running: '3.202.0', branchChecks: ['own-a', 'branch'], ownChecks: ['plain-text'] });
   assert.deepEqual(update, { min_toolkit: { from: '3.137.0', to: '3.202.0' }, required_checks: ['own-z', 'own-a', 'branch', 'plain-text'], added: ['branch', 'plain-text'], branchUnread: false });
-  assert.equal(summary.programmeUpdate({ binding: { ...binding, min_toolkit: '3.199.0', required_checks: ['branch', 'plain-text'] }, running: '3.202.0', holdFrom: '3.199.0', branchChecks: ['branch'], ownChecks: ['plain-text'] }), null, 'in step: nothing offered');
-  assert.equal(summary.programmeUpdate({ binding: { ...binding, min_toolkit: '3.199.0' }, running: '3.202.0', holdFrom: '3.199.0', branchChecks: null, ownChecks: [] }), null, 'at the hold already, min_toolkit is left as it is');
-  const unread = summary.programmeUpdate({ binding: { ...binding, min_toolkit: undefined }, running: '3.202.0', holdFrom: '3.199.0', branchChecks: null, ownChecks: ['plain-text'], keyReadable: false });
+  assert.equal(summary.programmeUpdate({ binding: { ...binding, min_toolkit: '3.202.0', required_checks: ['branch', 'plain-text'] }, running: '3.202.0', branchChecks: ['branch'], ownChecks: ['plain-text'] }), null, 'in step: nothing offered');
+  assert.deepEqual(summary.programmeUpdate({ binding: { ...binding, min_toolkit: '3.199.0' }, running: '3.202.0', branchChecks: null, ownChecks: [] })?.min_toolkit, { from: '3.199.0', to: '3.202.0' }, 'at the hold already but behind: moved up to this release');
+  assert.equal(summary.programmeUpdate({ binding: { ...binding, min_toolkit: '3.203.0' }, running: '3.202.0', branchChecks: null, ownChecks: [] }), null, 'newer than this release: never moved down');
+  const unread = summary.programmeUpdate({ binding: { ...binding, min_toolkit: undefined }, running: '3.202.0', branchChecks: null, ownChecks: ['plain-text'], keyReadable: false });
   assert.deepEqual(unread, { min_toolkit: null, required_checks: ['own-z', 'own-a', 'plain-text'], added: ['plain-text'], branchUnread: true }, 'no min_toolkit added while pinned sweep copies might not read it');
-  assert.equal(summary.programmeUpdate({ binding: { ...binding, governance: 'disabled' }, running: '3.202.0', holdFrom: '3.199.0' }), null);
+  assert.equal(summary.programmeUpdate({ binding: { ...binding, governance: 'disabled' }, running: '3.202.0' }), null);
   // Layout: CRLF line ends and four-space indent stay; only the two values change.
   const text = JSON.stringify(binding, null, 4).replace(/\n/g, '\r\n') + '\r\n';
   const written = summary.programmeUpdateText(text, binding, update);

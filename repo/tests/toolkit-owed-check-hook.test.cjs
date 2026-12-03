@@ -1911,7 +1911,8 @@ test('O-49 the programme file behind this Toolkit by a patch or a minor stops a 
     const first = fx.run();
     assert.equal(first.outcome, 'BLOCK', `${min} under ${running}`);
     assert.match(first.output.reason, /Programme file behind this Toolkit \(1\):/);
-    assert.equal(behindLine(first.output.reason), `- the merged programme file is behind Toolkit ${running}: the update sets min_toolkit to ${running} (now ${min}), so governance waits while a setup part is missing`);
+    // Above the setup hold release already, so the words do not claim the update starts the hold.
+    assert.equal(behindLine(first.output.reason), `- the merged programme file is behind Toolkit ${running}: the update sets min_toolkit to ${running} (now ${min})`);
     assert.match(first.output.reason, /toolkit-governance\.cjs" programme-update prepares it/);
     // Shown once: the same release stays quiet, nothing stored about it beyond this chat's shown list.
     assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null });

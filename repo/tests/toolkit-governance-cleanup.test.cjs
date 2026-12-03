@@ -441,7 +441,7 @@ test('a programme file update of Toolkit\'s own binding still passes the floor c
   const running = ownVersion();
   // Built as it would be when the file asks for an older floor than the running release.
   const older = { ...binding, min_toolkit: cleanup.MIN_TOOLKIT };
-  const update = summary.programmeUpdate({ binding: older, running, holdFrom: running });
+  const update = summary.programmeUpdate({ binding: older, running });
   assert.ok(update?.min_toolkit, 'an update from the cleanup floor raises min_toolkit');
   assert.equal(update.min_toolkit.to, running);
   const updated = JSON.parse(summary.programmeUpdateText(JSON.stringify(older, null, 2), older, update));

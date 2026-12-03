@@ -800,7 +800,7 @@ function programmeBehind(root, deps) {
     }
     if (!Object.hasOwn(binding, 'min_toolkit')) return items;
     const running = deps.runningVersion || require('./toolkit-version.cjs').TOOLKIT_VERSION;
-    const update = require('./toolkit-governance-summary.cjs').programmeUpdate({ binding, running, holdFrom: running });
+    const update = require('./toolkit-governance-summary.cjs').programmeUpdate({ binding, running });
     if (!update) return items;
     const words = require('./toolkit-governance-proposal.cjs').updateWords(update);
     return [{ key: `behind:${update.min_toolkit?.to || ''}:${update.dependency_updates ? JSON.stringify(update.dependency_updates) : ''}`, section: 'behind', daily: false,
