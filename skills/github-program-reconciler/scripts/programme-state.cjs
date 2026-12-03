@@ -1273,17 +1273,23 @@ function answerFinding(doc, { id, state, reason = null, next = null, due = null,
   if (current === 'resolved') {
     throw new ProgrammeError('FINDING_STATE', `Finding ${id} is resolved: its condition is gone, so there is nothing to answer. If a pass raises it again, it lists ${entry.due ? `acknowledged until ${entry.due}, then new` : 'as new'}; answer it then.`);
   }
-  if (current === state || (state === 'acknowledged' && current !== 'new')) {
+  const note = state === 'disposed' ? reason : owner ? `${OWNER_NOTE}${next}` : next;
+  // A second ack before the due time replaces the next step (and the owner mark) and keeps that due time,
+  // so a step that turns out to wait on something else is restated without a longer promise.
+  const restate = state === 'acknowledged' && current === 'acknowledged';
+  if (restate && (doc.private?.attention_notes || {})[id] === note) return null;
+  if (restate && due !== null) throw new ProgrammeError('USAGE', `Finding ${id} is acknowledged until ${entry.due}; a new ack replaces its next step and keeps that due time, so leave out --due.`);
+  if (!restate && (current === state || (state === 'acknowledged' && current !== 'new'))) {
     if (current === state) return null;
-    throw new ProgrammeError('FINDING_STATE', `Finding ${id} is ${entry.state}; only a new finding is acknowledged.`);
+    throw new ProgrammeError('FINDING_STATE', `Finding ${id} is ${entry.state}; only a new or acknowledged finding is acknowledged.`);
   }
   const changed = clone(doc);
   const target = changed.attention.find(item => item.id === id);
   target.state = state;
   target.changed_at = now;
-  if (state === 'acknowledged') target.due = new Date(dueAt).toISOString();
-  else delete target.due;
-  changed.private = { ...changed.private, attention_notes: { ...(changed.private.attention_notes || {}), [id]: state === 'disposed' ? reason : owner ? `${OWNER_NOTE}${next}` : next } };
+  if (state === 'acknowledged' && !restate) target.due = new Date(dueAt).toISOString();
+  else if (state === 'disposed') delete target.due;
+  changed.private = { ...changed.private, attention_notes: { ...(changed.private.attention_notes || {}), [id]: note } };
   return changed;
 }
 

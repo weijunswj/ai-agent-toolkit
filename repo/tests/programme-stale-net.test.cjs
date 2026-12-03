@@ -122,6 +122,30 @@ test('N-ack: an ack is due at most 24 hours out, a stored longer one counts for 
   assert.equal(state.ownerNext('rerun CI'), null);
 });
 
+// G2 L1 on PR 1731, round 4: the owner-step text tells the controller to ack again with its own step when the
+// owner's step still waits on something else. Before this, a second ack before the due time was a no-op, so the
+// owner's step stayed stored. Now it replaces the step and the owner mark and keeps the due time.
+test('red-first (G2 L1 on PR 1731, round 4): a second ack before the due time replaces the next step and keeps the due time', () => {
+  const now = '2026-11-23T10:00:00.000Z';
+  const at = hours => new Date(Date.parse(now) + hours * HOUR).toISOString();
+  const id = state.findingId('reconcile', 'READY_TO_CLOSE', 8, null, undefined);
+  const doc = { attention: [{ id, source: 'reconcile', code: 'READY_TO_CLOSE', issue: 8, head: null, state: 'new', first_seen: now, changed_at: now }], private: {} };
+  const owned = state.answerFinding(doc, { id, state: 'acknowledged', next: 'the owner runs the UAT on the installed build', owner: true, due: at(20), now });
+  const later = at(2);
+  const own = state.answerFinding(owned, { id, state: 'acknowledged', next: 'wait for the release, then ask the owner', now: later });
+  assert.ok(own, 'the second ack changes the finding');
+  assert.equal(own.private.attention_notes[id], 'wait for the release, then ask the owner');
+  assert.equal(state.ownerNext(own.private.attention_notes[id]), null, 'the owner mark is gone');
+  assert.equal(own.attention[0].state, 'acknowledged');
+  assert.equal(own.attention[0].due, at(20), 'the due time is kept');
+  assert.equal(own.attention[0].changed_at, later);
+  // The same step again changes nothing; a new due time is refused, so the promise is never lengthened.
+  assert.equal(state.answerFinding(own, { id, state: 'acknowledged', next: 'wait for the release, then ask the owner', now: at(3) }), null);
+  assert.throws(() => state.answerFinding(own, { id, state: 'acknowledged', next: 'another step', due: at(24), now: at(3) }), /keeps that due time, so leave out --due/);
+  // Past its due time it is answered like a new one again, with a new due time.
+  assert.equal(state.answerFinding(own, { id, state: 'acknowledged', next: 'another step', now: at(21) }).attention[0].due, at(45));
+});
+
 test('N-9: netCallout: new under 4 h no, new at 4 h yes, acknowledged ahead no, past due yes (at once), catch-all under 24 h no', () => {
   const now = Date.parse('2026-11-23T12:00:00.000Z');
   const at = ms => new Date(ms).toISOString();

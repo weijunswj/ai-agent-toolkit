@@ -785,7 +785,7 @@ function answer(args, context, deps, answerState) {
   if (!deps.rehearsal) cacheAttention(context, result.doc, true, deps);
   const entry = (result.doc?.attention || []).find(item => item.id === args.finding);
   const kept = result.outcome === 'NOOP' && answerState === 'acknowledged' && entry?.due
-    ? { note: `Already acknowledged until ${entry.due}; nothing changed. It can be answered again once that time passes.` } : {};
+    ? { note: `Already acknowledged until ${entry.due} with this next step; nothing changed.` } : {};
   return { ...writeResult('parent', context.binding.parent_issue, result, writer), finding: args.finding, state: answerState, ...(entry?.due && answerState === 'acknowledged' ? { due: entry.due } : {}), ...kept,
     attention: state.attentionLine(result.doc.attention, nowText(deps)) };
 }
