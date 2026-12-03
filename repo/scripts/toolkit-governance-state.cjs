@@ -379,19 +379,8 @@ function mergedSwitches(binding) {
   return { task: v2 ? taskSwitchOf(binding) || 'unset' : 'off', train: v2 && trainSwitchOf(binding) !== 'off' ? 'on' : 'off' };
 }
 
-// The owner's one auto-merge answer as the programme file holds it (owner decision INT-TK421-1511):
-// task pull requests, merge trains and Dependabot patch and minor updates, all three set together.
-// { task_prs, dependency_updates }, each the members to set. A binding with no GitHub Actions answer
-// also gets the safe default, `owner`; one it holds stays.
-// The failure this prevents: a repository answered task auto-merge on and its Dependabot pull
-// requests still waited, unasked and unseen, because the answer never reached dependency_updates.
-function autoMergeChanges(on, binding = null) {
-  const actions = binding?.dependency_updates?.github_actions ? {} : { github_actions: 'owner' };
-  return {
-    task_prs: { auto_merge: on ? 'after-gates' : 'off', merge_train: on ? 'on' : 'off' },
-    dependency_updates: { auto_merge: on ? 'patch-minor' : 'off', ...actions },
-  };
-}
+// The owner's one auto-merge answer (programme-state.cjs autoMergeChanges, the binding reader's).
+const { autoMergeChanges } = programmeState;
 
 // The binding with each switch section's members set (`changes` as autoMergeChanges gives them).
 function withSwitchChanges(binding, changes) {

@@ -507,6 +507,9 @@ const FINDING_CODES = Object.freeze({
   // A bot's pull request (the shard timings refresh, a source-watch notice; not a dependency update,
   // which its own workflow lands) that no task owns, raised on the first sweep that sees it.
   BOT_PR_OPEN: { source: 'reconcile', net: true, no_dispose: true, callout_now: true, ack_max_hours: 24, next_action: 'Controller: today, run `node repo/scripts/toolkit-merge-train.cjs find --pr <n>`: when it can land (a scripted carry the auto-merge check accepts), bring it up to date with main (`gh pr update-branch <n>`) and land it once green, with one notice after; else hand it to the task that acts on it (its `Refs` line) today' },
+  // The merged programme file lacks what this Toolkit sets (bindingBehind, row 9, INT-TK421-1511); the
+  // issue slot holds the parent issue. Raised every pass once readers know the code (readersReady).
+  BINDING_BEHIND: { source: 'reconcile', net: true, no_dispose: true, callout_now: true, ack_max_hours: 24, next_action: 'Controller: the merged programme file lacks what this Toolkit sets (the detail names it). A value Toolkit derives: this turn, run `node repo/scripts/toolkit-governance.cjs programme-update` in the repository, unasked; the owner merges it with the merge card. An auto-merge answer never given: ask the owner once, on or off, and pass their words to toolkit governance' },
   // A dependency update (DEPENDENCY_BOTS) that no task owns and that auto-merge is not landing (row 11,
   // INT-TK421-1504): the merged programme file leaves Dependabot off, or it is patch-minor and the pull
   // request is still not armed an hour after it opened (its workflow left it for the owner with one
@@ -7049,6 +7052,43 @@ const DEPENDENCY_BOTS = new Set(['dependabot[bot]', 'app/dependabot', 'renovate[
 // after is waiting for the owner.
 const DEPENDENCY_ARM_HOURS = 1;
 function dependencyUpdate(pr) { return DEPENDENCY_BOTS.has(String(pr?.author || '').toLowerCase()); }
+// The owner's one auto-merge answer as the programme file holds it (owner decision INT-TK421-1511):
+// task pull requests, merge trains and Dependabot patch and minor updates, all three set together.
+// { task_prs, dependency_updates }, each the members to set. A binding with no GitHub Actions answer
+// also gets the safe default, `owner`; one it holds stays.
+// The failure this prevents: a repository answered task auto-merge on and its Dependabot pull
+// requests still waited, unasked and unseen, because the answer never reached dependency_updates.
+function autoMergeChanges(on, binding = null) {
+  const actions = binding?.dependency_updates?.github_actions ? {} : { github_actions: 'owner' };
+  return {
+    task_prs: { auto_merge: on ? 'after-gates' : 'off', merge_train: on ? 'on' : 'off' },
+    dependency_updates: { auto_merge: on ? 'patch-minor' : 'off', ...actions },
+  };
+}
+
+// The Dependabot members the programme file needs so its auto-merge answer covers Dependabot too
+// (owner decision INT-TK421-1511), or null when it already does or the answer is not given yet (an
+// unanswered auto-merge is the owner's to answer, never derived). A key every version 2 reader knows.
+// The failure this prevents: a repository with task auto-merge on whose Dependabot pull requests
+// waited for ever, because its programme file predates the one answer and never named Dependabot.
+function dependencyBehind(binding) {
+  const task = binding?.task_prs?.auto_merge;
+  if (task !== 'after-gates' && task !== 'off') return null;
+  const { dependency_updates: wanted } = autoMergeChanges(task === 'after-gates', binding);
+  return Object.entries(wanted).every(([name, value]) => binding.dependency_updates?.[name] === value) ? null : wanted;
+}
+
+// What an enabled merged programme file lacks that this Toolkit sets (BINDING_BEHIND, row 9): `derived`,
+// the sections Toolkit derives from an answer already given (the controller opens the update unasked),
+// and `choices`, owner choices never answered (asked once). Null when it lacks nothing.
+function bindingBehind(binding) {
+  if (binding?.governance !== 'enabled') return null;
+  const task = binding.task_prs?.auto_merge;
+  const derived = dependencyBehind(binding) ? ['dependency_updates'] : [];
+  const choices = task === 'after-gates' || task === 'off' ? [] : ['auto-merge'];
+  return derived.length || choices.length ? { derived, choices } : null;
+}
+
 // What the merged programme file says about dependency updates, for openPrRows: anything but
 // patch-minor is off, as the dependency workflow reads it.
 function dependencyPolicy(binding) {
@@ -8410,6 +8450,18 @@ class Reconciler {
     }
   }
 
+  // BINDING_BEHIND: what the merged programme file this pass runs on lacks (bindingBehind), on every
+  // pass, once readers know the code. Report only: the controller opens the update (programme-update).
+  diffBindingBehind(parent, findings) {
+    const behind = newReadersReady(this.binding) ? bindingBehind(this.binding) : null;
+    if (!behind) return;
+    const parts = [
+      ...(behind.derived.includes('dependency_updates') ? ['Dependabot following its auto-merge answer (dependency_updates), which Toolkit derives: open the update'] : []),
+      ...(behind.choices.includes('auto-merge') ? ['an auto-merge answer (task_prs), the owner\'s choice: ask once'] : []),
+    ];
+    findings.push({ code: 'BINDING_BEHIND', issue: parent.parent_issue, detail: `the merged programme file lacks ${parts.join('; and ')}` });
+  }
+
   // PR_UNOWNED and PR_RED_UNOWNED, decided on this pass's own documents (openPrRows). Only a refresh
   // pass of the whole programme reads the open pull requests, so any other holds both codes as they
   // stand; so does an open list not read in full (the repository's) or a store that could not be read
@@ -9629,6 +9681,7 @@ class Reconciler {
     if (!only) this.diffBlockers(parent, desiredDocs, observed, findings);
     this.diffAged(parent, desiredDocs, observed, only, findings);
     this.diffStaleNet(parent, desiredDocs, observed, only, findings);
+    this.diffBindingBehind(parent, findings);
     this.diffOpenPrs(parent, desiredDocs, observed, findings);
     this.diffMergeWait(parent, desiredDocs, observed, findings);
     this.diffReviewDue(parent, desiredDocs, observed, findings);
@@ -11029,7 +11082,7 @@ module.exports = Object.freeze({
   ProgrammeInventory, INVENTORY_CLASSES, INVENTORY_DEADLINE_MS, registeredParents,
   STATE_BRANCH, STATE_PATH, STATE_SCHEMA, SIDECAR_KEEP, BranchStateStore, STATE_BACKENDS, openStore, publicView, validatePublic, documentName,
   refreshWriter, isDecisionHolder, sha256, sessionsOf,
-  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, boardingOf, landingDue, reviewDueOf, fixDueOf, prBuilders,
+  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, autoMergeChanges, dependencyBehind, bindingBehind, readOpenPrFacts, boardingOf, landingDue, reviewDueOf, fixDueOf, prBuilders,
   contextCommentIds, excludedGraphPr, StateBatch, validateSweepRecord, validateSweepHistory, SWEEP_HISTORY_SCHEMA, ROTATION_PASSES, PASS_PHASES, STOPS_PASS,
   DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText,
 });

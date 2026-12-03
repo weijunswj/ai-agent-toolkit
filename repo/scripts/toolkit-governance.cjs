@@ -53,7 +53,7 @@ function publishError(error) {
     : `Proposal publication is unverified (${error.code || 'PROPOSAL_UNAVAILABLE'}), so check GitHub access and matching open proposals before retrying. No local governance decision was written.`);
 }
 
-const COMMANDS = Object.freeze(['status', 'discover', 'enable', 'disable', 'check', 'publish', 'security', 'migrate', 'setup', 'refresh', 'finish', 'off']);
+const COMMANDS = Object.freeze(['status', 'discover', 'enable', 'disable', 'check', 'publish', 'security', 'migrate', 'setup', 'refresh', 'finish', 'off', 'programme-update']);
 // The exit code that means "the questions or summary are shown; stop and wait for the owner's reply",
 // as in setup toolkit. A shown step is finished, not a failure: the app would label any other exit Failed.
 const BANK_SHOWN = 0;
@@ -96,7 +96,8 @@ const USAGE = `Usage: ${governance.governanceCommand('<status|discover|enable|di
   + `       ${governance.governanceCommand('setup --answers "<reference>: <answer>" --ticket <owner reply ticket>')}\n`
   + `       ${governance.governanceCommand('off')} (turn governance off one card at a time; its answers come back through setup --answers)\n`
   + `       ${governance.governanceCommand('migrate [--root <folder>]...')} (protection/security maintenance only; no local decisions)\n`
-  + `       ${governance.governanceCommand('finish')} (right after the setup pull request merges; a later session start runs it otherwise)\n`;
+  + `       ${governance.governanceCommand('finish')} (right after the setup pull request merges; a later session start runs it otherwise)\n`
+  + `       ${governance.governanceCommand('programme-update')} (the controller, on the sweep's BINDING_BEHIND: prepares the programme file update with no question)\n`;
 
 const RULES_TEXT = Object.freeze({
   ENABLED: 'Global rules and coding gates, plus GitHub governance: programme records, decision traces and evidence custody.',
@@ -241,6 +242,7 @@ class ToolkitGovernanceCli {
       if (command === 'finish') return await this.#finish(json);
       if (command === 'publish') return this.#publishPending(json, requestedRun);
       if (command === 'off') return await this.#offCommand(json);
+      if (command === 'programme-update') return this.#programmeUpdateCommand(json);
       if (command === 'setup' || command === 'refresh') {
         this.#turnOnNumber = null;
         this.#turnOffNumber = null;
@@ -1152,6 +1154,28 @@ class ToolkitGovernanceCli {
       securityReader: this.#securityReader, securityWriter: this.#securityWriter, securityFileWriter: this.#securityFileWriter,
       firstSweep, weaknessTasks: this.#weaknessTasks,
     });
+  }
+
+  // The controller's step on the sweep's BINDING_BEHIND (row 9, INT-TK421-1511): the programme file
+  // update the summary offers, prepared with no question, since it holds only what Toolkit derives
+  // (min_toolkit, required checks, Dependabot following the auto-merge answer); the owner merges it with
+  // the merge card. An owner choice never answered is not written here: the controller asks it once.
+  // The failure this prevents: a repository whose programme file fell behind a release waited for the
+  // owner to type toolkit governance and answer a question about a value nobody chooses.
+  #programmeUpdateCommand(json) {
+    this.#refresh(this.#cwd);
+    const state = this.#state();
+    if (state.state !== 'ENABLED' || !state.root || !state.repository) throw new GovernanceCliError('Governance is not on in this repository, so there is no programme file to update. Nothing was written.');
+    const read = governance.mergedBindingRead(state.root, this.#registryOptions);
+    if (!read?.fresh || !read.binding) throw new GovernanceCliError('The merged programme file could not be read fresh, so nothing was prepared. Run this again.');
+    const update = this.#programmeUpdate(state, read.binding, read);
+    const done = (result, lines) => { this.#print(json, { result, ...(update?.open ? { url: update.open.url } : {}) }, lines); return 0; };
+    if (!update) return done('current', ['The programme file already holds what this Toolkit sets. Nothing was written.']);
+    if (update.open) return done('open', [`A programme file update is already open: ${update.open.url}. Nothing else was prepared; the owner merges it with the merge card.`]);
+    if (!update.offer) return done('waiting', [`The programme file update waits for Toolkit's refresh pull request ${update.refresh.url}, which adds ${update.refresh.checks.join(', ')}. Nothing was written.`]);
+    const prepared = this.#prepareProgrammeUpdate(state.root, update.offer);
+    this.#print(json, { result: 'prepared', url: prepared.url }, [`Prepared ${prepared.url}: it ${summary.updateWords(update.offer)}, and changes nothing else. The owner merges it with the merge card.`]);
+    return 0;
   }
 
   // The owner's yes to the programme file update: one pull request from the exact merged text.

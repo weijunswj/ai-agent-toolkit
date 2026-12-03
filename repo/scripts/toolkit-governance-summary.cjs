@@ -104,17 +104,9 @@ function programmeUpdate({ binding, running, holdFrom, branchChecks = null, ownC
   return { min_toolkit: minToolkit, required_checks: [...kept, ...added], added, branchUnread: branchChecks === null, ...(dependencyUpdates ? { dependency_updates: dependencyUpdates } : {}) };
 }
 
-// The Dependabot members the programme file needs so its auto-merge answer covers Dependabot too
-// (owner decision INT-TK421-1511), or null when it already does or the answer is not given yet (an
-// unanswered auto-merge is the owner's to answer, never derived). A key every version 2 reader knows.
-// The failure this prevents: a repository with task auto-merge on whose Dependabot pull requests
-// waited for ever, because its programme file predates the one answer and never named Dependabot.
-function dependencyBehind(binding) {
-  const task = binding?.task_prs?.auto_merge;
-  if (task !== 'after-gates' && task !== 'off') return null;
-  const { dependency_updates: wanted } = require('./toolkit-governance-state.cjs').autoMergeChanges(task === 'after-gates', binding);
-  return Object.entries(wanted).every(([name, value]) => binding.dependency_updates?.[name] === value) ? null : wanted;
-}
+// The Dependabot members the programme file needs (programme-state.cjs dependencyBehind, the binding
+// reader's, which the sweep's BINDING_BEHIND reads too).
+const dependencyBehind = binding => require('../../skills/github-program-reconciler/scripts/programme-state.cjs').dependencyBehind(binding);
 
 // What the update changes, in words: the pull request's own wording (the proposal module, which the
 // hooks load, so it never loads this one).

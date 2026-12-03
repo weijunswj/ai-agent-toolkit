@@ -257,6 +257,55 @@ test('an update already open is the step to merge, never a second question; a fi
   assert.doesNotMatch(ready.out, /\*\*Programme file:\*\*|Question:/, 'the table names the programme file as where the switch lives, but no step asks anything');
 });
 
+// The controller's step on the sweep's BINDING_BEHIND (closure matrix "Controller on BINDING_BEHIND"):
+// programme-update prepares the update the summary offers with no question, since it holds only what
+// Toolkit derives; an open one is named, a file in step and an unanswered auto-merge write nothing. Red on
+// the base: the command does not exist (usage, exit 2).
+test('programme-update prepares the derived programme file update with no question, once, and never writes an owner choice', async t => {
+  const transport = published => ({
+    openProgrammeUpdate: () => null, openRefresh: () => null,
+    publishProgrammeUpdate: (...args) => { published.push(args); return { number: 41, url: `https://github.com/${SLUG}/pull/41`, head: 'c'.repeat(40) }; },
+    publishSwitch: () => { throw new Error('never a switch'); },
+  });
+  // SQAG's shape: auto-merge answered on, no Dependabot values.
+  const behind = fixture(t, { quiet: true, taskPrs: { auto_merge: 'after-gates' } });
+  const published = [];
+  behind.cli = { ...QUIET, protectionReader: protectedBy('validate'), switchTransport: transport(published) };
+  const made = await run(behind, ['programme-update']);
+  assert.equal(made.code, 0, made.err);
+  assert.equal(published.length, 1, 'one pull request');
+  const [repository, mergedText, text] = published[0];
+  assert.equal(repository, SLUG);
+  assert.deepEqual(JSON.parse(text), { ...JSON.parse(mergedText), dependency_updates: { auto_merge: 'patch-minor', github_actions: 'owner' } }, 'only Dependabot\'s values are added');
+  assert.equal(made.out.trim(), `Prepared https://github.com/${SLUG}/pull/41: it sets Dependabot auto-merge on, as your auto-merge answer covers Dependabot too, and changes nothing else. The owner merges it with the merge card.`);
+  assert.doesNotMatch(made.out, /Question:|Answer question/, 'no question');
+  // Already open: named, nothing more.
+  const open = fixture(t, { quiet: true, taskPrs: { auto_merge: 'after-gates' } });
+  const none = [];
+  open.cli = { ...QUIET, protectionReader: protectedBy('validate'), switchTransport: { ...transport(none), openProgrammeUpdate: () => ({ number: 40, url: `https://github.com/${SLUG}/pull/40` }) } };
+  const waiting = await run(open, ['programme-update']);
+  assert.equal(waiting.code, 0, waiting.err);
+  assert.match(waiting.out, /^A programme file update is already open: https:\/\/github\.com\/toolkit-test-fixture\/card\/pull\/40\. Nothing else was prepared/m);
+  // In step, and an auto-merge never answered (the owner's choice): nothing written.
+  for (const options of [{ taskPrs: { auto_merge: 'after-gates' }, dependencyUpdates: { auto_merge: 'patch-minor', github_actions: 'owner' } }, { taskPrs: null }]) {
+    const ctx = fixture(t, { quiet: true, ...options });
+    ctx.cli = { ...QUIET, protectionReader: protectedBy('validate'), switchTransport: transport(none) };
+    const result = await run(ctx, ['programme-update']);
+    assert.equal(result.code, 0, result.err);
+    assert.equal(result.out.trim(), 'The programme file already holds what this Toolkit sets. Nothing was written.');
+  }
+  assert.deepEqual(none, [], 'nothing published where nothing is derived');
+  // Governance off here: refused, nothing written.
+  const off = fixture(t, { quiet: true, taskPrs: { auto_merge: 'after-gates' } });
+  fs.writeFileSync(path.join(off.repo, '.github', 'toolkit-programme.json'), `${JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(off.repo, '.github', 'toolkit-programme.json'), 'utf8')), governance: 'disabled' }, null, 2)}\n`);
+  recordMerged(off.repo, { registryPath: off.registryOptions.registryPath, text: fs.readFileSync(path.join(off.repo, '.github', 'toolkit-programme.json'), 'utf8') });
+  off.cli = { ...QUIET, protectionReader: protectedBy('validate'), switchTransport: transport(none) };
+  const refused = await run(off, ['programme-update']);
+  assert.equal(refused.code, 2, refused.out);
+  assert.match(refused.err, /Governance is not on in this repository/);
+  assert.deepEqual(none, []);
+});
+
 test('the update keeps the repository\'s own checks, moves min_toolkit only below the hold, and keeps the file\'s own layout', () => {
   const binding = { schema: 'toolkit.programme-binding.v2', repository: SLUG, governance: 'enabled', required_checks: ['own-z', 'own-a'], min_toolkit: '3.137.0' };
   const update = summary.programmeUpdate({ binding, running: '3.202.0', holdFrom: '3.199.0', branchChecks: ['own-a', 'branch'], ownChecks: ['plain-text'] });
