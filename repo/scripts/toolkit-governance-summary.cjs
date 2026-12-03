@@ -3,36 +3,53 @@
 // The governance summary (INT-TK421-1386): what `toolkit governance` shows in a governed repository,
 // the guided setup's last step included. One top line (on and ready, or how many steps are left and
 // what is held), the owner's steps left with their commands in PowerShell blocks (Toolkit permissions
-// first, then the Governance App), and one table of every part: Part | What it does | Status | Where, with Status only Enabled or Disabled and Where the link, value or reason. Changes
-// after setup are said in words: turn off governance, task auto-merge on or off, change store.
+// first, then the GitHub App), and one settings table. Changes after setup are said in words: turn off
+// governance, task auto-merge on or off, change store.
 //
 // The failure this prevents: the old bank showed a governed repository as a table of codes to answer
 // (1.2=B), listed the owner's own permission lines as raw commands, and never said in one place what
 // was set up and what was still missing.
+//
+// The table is the owner's design (INT-TK421-1511): What | Description | Status | Recommended | Other
+// options, the owner's choices first, then the MANDATORY rows. Status is one word (ON, OFF, UPDATED,
+// OUT OF DATE, NOT SET UP, NOT AVAILABLE, or NOT CHECKED where it could not be read here), with the
+// value or the reason after " - ". It does not list everything that comes with governance: a part
+// beyond the owner's rows shows only while it needs something.
 
 const fenced = command => ['```powershell', command, '```'];
 const cell = text => String(text || '').replace(/\r?\n/g, ' ').replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
 const { ownerFormat } = require('./toolkit-owner-format.cjs');
 const listed = items => (items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}` : items[0] || '');
 
-// What each part does, the same in every repository.
-const DOES = Object.freeze({
-  governance: 'Records, decisions and evidence for this repository, the same on every computer',
-  store: 'Keeps programme records, plans and reviews apart from the code',
-  parent: 'Tracks every task as a sub-issue, drawn by the sweep',
-  'controller-tasks': "Fixes Toolkit found in this repository's CI, for your controller",
-  'task-auto-merge': 'Reviewed, green task pull requests land on their own, in merge trains',
-  checks: 'Every pull request passes these before it lands',
-  protection: 'Pull requests only, required checks and no force pushes on the default branch',
-  'protection-free': "Toolkit's guards on each computer stand in",
-  security: 'Flags and updates vulnerable dependencies',
-  workflows: 'Keep records in step from GitHub, with no computer on',
-  guards: 'Check every pull request and push',
-  permissions: "Agents run Toolkit's own commands without asking each time",
-  app: 'Lets the cloud workflows act on GitHub',
-  copies: 'Old Toolkit instruction copies an earlier setup left',
-  'done-when': "Checkbox rows under each open task's DONE WHEN, so the programme graph shows its Progress count",
+// Each row's name and description, the same in every repository (the owner's words for governance,
+// auto-merge, store, permissions and the App). The permissions row names the app it checked.
+const ROWS = Object.freeze({
+  governance: ['Governance', 'Turns governance on'],
+  'task-auto-merge': ['Auto-merge', 'PRs, merge trains, dependabot'],
+  store: ['Transport Store', 'To store evidence and data'],
+  permissions: ['Permissions', app => `Update ${app} permissions`],
+  app: ['GitHub App', 'For repo automation'],
+  protection: ['Branch protection and rulesets', 'Set up with governance, as the visibility allows'],
+  security: ['Security settings', 'Set up with governance, as the plan allows'],
+  lanes: ['Live lanes', 'Tasks worked at once'],
+  parent: ['Parent issue', 'Tracks every task as a sub-issue'],
+  checks: ['Required checks', 'Every pull request passes these first'],
+  workflows: ['Cloud workflows', 'Keep records in step from GitHub'],
+  guards: ['Guards', 'Check every pull request and push'],
+  'controller-tasks': ['Controller tasks', "Fixes for this repository's CI, for your controller"],
+  copies: ['Toolkit instruction copies', 'Left by an older setup'],
+  'done-when': ['Task DONE WHEN rows', 'Progress rows on each open task'],
 });
+// The row keys, which the switch registry names (repo/contracts/toolkit-switches.json).
+const DOES = Object.freeze(Object.fromEntries(Object.entries(ROWS).map(([key, [, description]]) => [key, description])));
+const NAME = Object.freeze(Object.fromEntries(Object.entries(ROWS).map(([key, [name]]) => [key, name])));
+const TABLE_HEADER = '| What | Description | Status | Recommended | Other options |';
+const MANDATORY = 'A. MANDATORY';
+const status = (word, detail) => (detail ? `${word} - ${detail}` : word);
+// A row: [what, description, status, recommended, other options]. The owner's choices keep what is
+// set now as A; the rest are MANDATORY.
+const choiceRow = (key, on, detail) => [NAME[key], DOES[key], status(on ? 'ON' : 'OFF', detail), 'A. CURRENT', on ? 'B. OFF' : 'B. ON'];
+const mandatoryRow = (key, statusText, other = '-', description = DOES[key]) => [NAME[key], description, statusText, MANDATORY, other];
 
 // The cloud workflows and guards a governed repository carries, by the file that shows each one.
 const WORKFLOW_FILES = Object.freeze([
@@ -422,21 +439,48 @@ function fixResultLines(outcome) {
   return lines;
 }
 
-const tableLines = rows => ['| Part | What it does | Status | Where |', '|---|---|---|---|', ...rows.map(([part, does, status, where]) => `| ${cell(part)} | ${cell(does)} | ${cell(status)} | ${cell(where)} |`)];
-
-// The table setup shows once at its end, after step 7 drew the parent: every part, then how to change one.
-function renderFinalTable(facts) {
-  const { rows } = summaryRows(facts);
-  return [`**Governance is set up for ${facts.repository}.**`, '', ...tableLines(rows.map(([part, does, status, where]) => [part, does, status, String(where).endsWith(LISTED_BELOW) ? String(where).slice(0, -LISTED_BELOW.length) : where])),
-    ...controllerLines(facts.controller), '',
-    'To change something later, say: turn off governance, task auto-merge on or off, or change store.'];
+// The one settings table, the same renderer for `toolkit governance`, setup's last step and the setup
+// pull request (toolkit-governance-proposal.cjs proposalBody), so the three never differ. Owner
+// choices first, then the MANDATORY rows, each group in the order given.
+function tableLines(rows) {
+  const ordered = [...rows.filter(row => row[3] !== MANDATORY), ...rows.filter(row => row[3] === MANDATORY)];
+  return [TABLE_HEADER, '|---|---|---|---|---|', ...ordered.map(row => `| ${row.map(cell).join(' | ')} |`)];
 }
 
+// The line setup's last output ends with: the cloud workflow copies run Toolkit main unless the
+// repository's TOOLKIT_REF variable pins them (toolkit-cloud-workflows-render.cjs), which no question asks.
+const TOOLKIT_REF_LINE = 'The cloud workflows run Toolkit main; to hold this repository on one Toolkit commit, set its TOOLKIT_REF repository variable to that commit.';
+
+// The table setup shows once at its end, after step 7 drew the parent: every row, then how to change one.
+function renderFinalTable(facts) {
+  const { rows } = summaryRows(facts);
+  return [`**Governance is set up for ${facts.repository}.**`, '', ...tableLines(rows.map(row => [row[0], row[1], String(row[2]).endsWith(LISTED_BELOW) ? String(row[2]).slice(0, -LISTED_BELOW.length) : row[2], row[3], row[4]])),
+    ...controllerLines(facts.controller), '',
+    CHANGE_LATER, '', TOOLKIT_REF_LINE];
+}
+
+// The rows the setup pull request sets, from its programme file: the owner's choices and the store.
+// `binding` is the proposed version 2 programme file.
+function proposalTable(binding) {
+  const on = binding?.governance !== 'disabled';
+  const rows = [choiceRow('governance', on)];
+  if (on) {
+    const task = binding?.task_prs || {};
+    rows.push(autoMergeRow(task));
+    if (binding?.store?.repository) rows.push(mandatoryRow('store', status('ON', binding.store.repository), 'B. Change Location'));
+  }
+  return tableLines(rows);
+}
+
+const autoMergeRow = task => choiceRow('task-auto-merge', task.auto_merge === 'after-gates', task.auto_merge === 'after-gates' && task.merge_train === 'off' ? 'merge trains off' : null);
+
+const CHANGE_LATER = 'To change something later, say: turn off governance, task auto-merge on or off, or change store.';
+
 // The one line a yes to the GitHub settings shows for its two rows, in place of a second table: the
-// rows' status now (Enabled or Disabled), as toolkit-governance.cjs #fixSettings prints it.
-const SETTINGS_PARTS = ['Branch protection and rulesets', 'Security settings'];
+// rows' status now, as toolkit-governance.cjs #fixSettings prints it.
+const SETTINGS_PARTS = [NAME.protection, NAME.security];
 function settingsStatusLine(facts) {
-  const statuses = summaryRows(facts).rows.filter(([part]) => SETTINGS_PARTS.includes(part)).map(([part, , status]) => `${part} ${status}`);
+  const statuses = summaryRows(facts).rows.filter(([part]) => SETTINGS_PARTS.includes(part)).map(([part, , state]) => `${part} ${state.split(' - ')[0]}`);
   return `Status now: ${statuses.join('; ')}.`;
 }
 
@@ -454,26 +498,41 @@ function settingsStatusLine(facts) {
 function summaryRows(facts) {
   const rows = [];
   const steps = [];
-  rows.push(['GitHub governance', DOES.governance, 'Enabled', '.github/toolkit-programme.json']);
+  const task = facts.task || {};
+  rows.push(choiceRow('governance', true), autoMergeRow(task));
   const store = facts.store || {};
   const storeWhy = require('./toolkit-governance-parts.cjs').STORE_WHY[store.state];
-  if (storeWhy) steps.push({ part: 'Evidence store', text: `${store.repository} ${storeWhy}: ${require('./toolkit-governance-parts.cjs').STORE_STEP[store.state]}.` });
-  const folder = /^([^/]+)\/([^/]+)$/.exec(String(facts.repository || ''));
-  if (!store.repository) rows.push(['Evidence store', DOES.store, 'Disabled', 'Not read']);
-  else if (store.state === 'usable') rows.push(['Evidence store', DOES.store, 'Enabled', `${store.repository} (private)${folder ? `, state/${folder[1]}/${folder[2]}/` : ''}`]);
-  else rows.push(['Evidence store', DOES.store, 'Disabled', storeWhy ? `${store.repository} ${storeWhy}` : `${store.repository} (not checked)`]);
+  if (storeWhy) steps.push({ part: NAME.store, text: `${store.repository} ${storeWhy}: ${require('./toolkit-governance-parts.cjs').STORE_STEP[store.state]}.` });
+  rows.push(mandatoryRow('store', !store.repository ? 'NOT CHECKED' : store.state === 'usable' ? status('ON', store.repository)
+    : storeWhy ? status('NOT SET UP', `${store.repository} ${storeWhy}`) : status('NOT CHECKED', store.repository), 'B. Change Location'));
+  // The permissions and App steps come after the settings step, though their rows come first.
+  const later = [];
+  const permissions = facts.permissions || {};
+  const appName = permissions.app || 'this app';
+  const permissionsWords = DOES.permissions(permissions.app || 'Toolkit');
+  if (permissions.checked) {
+    const missing = permissions.missing || 0, stale = permissions.stale || 0;
+    const outdated = missing > 0 || stale > 0;
+    const waiting = [missing ? `${missing} to add` : '', stale ? `${stale} old to update` : ''].filter(Boolean).join(', ');
+    // The counts cover this repository's own block too whenever governance is on (permissions.repo).
+    const places = permissions.repo ? 'this computer and this repository' : 'this computer';
+    rows.push(mandatoryRow('permissions', outdated ? status('OUT OF DATE', `${waiting} (${places})`) : 'UPDATED', '-', permissionsWords));
+    if (outdated && permissions.update) {
+      const own = Number.isInteger(permissions.other) && permissions.other > 0 ? `; your ${permissions.other} own ${permissions.other === 1 ? 'line stays' : 'lines stay'} as ${permissions.other === 1 ? 'it is' : 'they are'}` : '';
+      later.push({ part: `${NAME.permissions} (${appName}, ${places})`, row: NAME.permissions, text: `Lets agents run Toolkit's own commands without asking each time: it adds ${missing} Toolkit ${missing === 1 ? 'line' : 'lines'}${stale ? ` and updates ${stale} old ${stale === 1 ? 'one' : 'ones'}` : ''}${own}. Run it in PowerShell; it shows the changes and waits for Enter.`, command: permissions.update });
+    }
+  } else rows.push(mandatoryRow('permissions', status('NOT CHECKED', 'this computer'), '-', permissionsWords));
+  const app = facts.app;
+  const appSet = app && app.variable === 'found' && app.secret === 'found';
+  const appUnread = !app || app.variable === 'unverified' || app.secret === 'unverified';
+  rows.push(mandatoryRow('app', appSet ? 'ON' : appUnread ? 'NOT CHECKED' : app.variable === 'missing' && app.secret === 'missing' ? 'NOT SET UP' : status('NOT SET UP', 'partly set up')));
+  if (!appSet && !appUnread && facts.appCommand) {
+    later.push({ part: NAME.app, text: `Lets the cloud workflows act on GitHub. Run it in PowerShell, press Enter when it asks, then click Create and Install on GitHub.`, command: facts.appCommand });
+  }
   const parents = facts.parents || [];
   // A parent with no programme state yet (facts.controller null) is not drawn by the sweep.
   const listedParents = parents.map(issue => `#${issue}`).join(', ');
-  if (parents.length && facts.controller === null) {
-    rows.push(['Parent issue', DOES.parent, 'Disabled', `${listedParents}: no programme state yet`]);
-    steps.push({ part: 'Parent issue', text: `${listedParents} has no programme state yet, so the sweep cannot draw it. Say toolkit governance to finish setup, which writes it.` });
-  } else rows.push(['Parent issue', DOES.parent, parents.length ? 'Enabled' : 'Disabled', parents.length ? listedParents : 'None yet']);
-  const task = facts.task || {};
-  const auto = task.auto_merge === 'after-gates';
-  rows.push(['Task auto-merge with merge train', DOES['task-auto-merge'], auto ? 'Enabled' : 'Disabled', `Programme file, task_prs${auto && task.merge_train !== 'on' ? '; merge trains off' : ''}`]);
-  const checks = facts.requiredChecks || [];
-  rows.push(['Required checks', DOES.checks, checks.length ? 'Enabled' : 'Disabled', checks.length ? checks.join(', ') : 'None listed']);
+  if (parents.length && facts.controller === null) steps.push({ part: NAME.parent, text: `${listedParents} has no programme state yet, so the sweep cannot draw it. Say toolkit governance to finish setup, which writes it.` });
   // The programme file update: a pull request already waiting is the step; else the question below.
   const update = facts.update;
   if (update?.open && update.refresh) {
@@ -486,75 +545,57 @@ function summaryRows(facts) {
   }
   else if (update?.offer) steps.push({ part: 'Programme file', text: `It is behind this Toolkit: one pull request ${updateWords(update.offer)}${update.offer.branchUnread ? " (the default branch's required checks could not be read, so only Toolkit's own are added)" : ''}. Answer question 1 below.` });
   const finish = facts.settings || finishRows(facts.finish, facts.drift, facts.unread || undefined);
-  if (finish.protection !== 'Nothing to check') {
-    const [status, where] = protectionCell(finish, facts);
-    rows.push(['Branch protection and rulesets', finish.free ? DOES['protection-free'] : DOES.protection, status, where]);
-  }
-  if (finish.security !== 'Nothing to check') {
-    const on = isAllOn(finish.security);
-    rows.push(['Security settings', DOES.security, on ? 'Enabled' : 'Disabled', on ? settingsLink(facts.repository, 'security_analysis') || 'Settings, then Code security (or Advanced Security)' : finish.security]);
-  }
+  if (finish.protection !== 'Nothing to check') rows.push(mandatoryRow('protection', protectionCell(finish)));
+  if (finish.security !== 'Nothing to check') rows.push(mandatoryRow('security', isAllOn(finish.security) ? 'ON' : settingsWord(finish.security)));
   // What the short cells count, listed under the table.
-  const details = [['Branch protection and rulesets', finish.details?.protection || []], ['Security settings', finish.details?.security || []]].filter(([, items]) => items.length);
+  const details = [[NAME.protection, finish.details?.protection || []], [NAME.security, finish.details?.security || []]].filter(([, items]) => items.length);
   // Settings drift Toolkit fixes: asked after the programme file update, when that is asked too.
   if (finish.fix) steps.push({ part: 'GitHub settings', text: `They have drifted from what governance needs, as the table shows, and one yes fixes them the way a turn-on sets them up. Answer question ${questionNumbers(facts).fix} below.` });
-  const workflows = presenceRow(WORKFLOW_FILES, facts.files, { defaultBranch: facts.defaultBranch });
-  rows.push(['Cloud workflows', DOES.workflows, ...presenceCell(workflows)]);
-  const guards = presenceRow(GUARD_FILES, facts.files);
-  rows.push(['Guards', DOES.guards, ...presenceCell(guards)]);
-  const permissions = facts.permissions || {};
-  const appName = permissions.app || 'this app';
-  if (permissions.checked) {
-    const missing = permissions.missing || 0, stale = permissions.stale || 0;
-    const outdated = missing > 0 || stale > 0;
-    const waiting = `Waiting: ${[missing ? `${missing} to add` : '', stale ? `${stale} old to update` : ''].filter(Boolean).join(', ')}`;
-    // The counts cover this repository's own block too whenever governance is on (permissions.repo).
-    const places = permissions.repo ? 'this computer and this repository' : 'this computer';
-    rows.push(['Toolkit permissions', DOES.permissions, outdated ? 'Disabled' : 'Enabled', outdated ? `${waiting} (${appName}, ${places})` : `${appName} on this computer${permissions.repo ? ' and in this repository' : ''}`]);
-    if (outdated && permissions.update) {
-      const own = Number.isInteger(permissions.other) && permissions.other > 0 ? `; your ${permissions.other} own ${permissions.other === 1 ? 'line stays' : 'lines stay'} as ${permissions.other === 1 ? 'it is' : 'they are'}` : '';
-      steps.push({ part: `Toolkit permissions (${appName}, ${places})`, row: 'Toolkit permissions', text: `Lets agents run Toolkit's own commands without asking each time: it adds ${missing} Toolkit ${missing === 1 ? 'line' : 'lines'}${stale ? ` and updates ${stale} old ${stale === 1 ? 'one' : 'ones'}` : ''}${own}. Run it in PowerShell; it shows the changes and waits for Enter.`, command: permissions.update });
-    }
-  } else rows.push(['Toolkit permissions', DOES.permissions, 'Disabled', `Not checked here (${appName}, this computer)`]);
-  const app = facts.app;
-  const appSet = app && app.variable === 'found' && app.secret === 'found';
-  const appUnread = !app || app.variable === 'unverified' || app.secret === 'unverified';
-  rows.push(['Governance App', DOES.app, appSet ? 'Enabled' : 'Disabled', appSet ? 'Variable and secret found' : appUnread ? 'Not read' : app.variable === 'missing' && app.secret === 'missing' ? 'Not set up' : 'Partly set up']);
-  if (!appSet && !appUnread && facts.appCommand) {
-    steps.push({ part: 'Governance App', text: `Lets the cloud workflows act on GitHub. Run it in PowerShell, press Enter when it asks, then click Create and Install on GitHub.`, command: facts.appCommand });
+  steps.push(...later);
+  // The controller's live lanes, where this run read them (the controller settings).
+  if (Number.isSafeInteger(facts.liveLanes) && facts.liveLanes > 0) rows.push(mandatoryRow('lanes', status('ON', String(facts.liveLanes)), 'B. Change'));
+  // The parts below show only while they need something.
+  if (!parents.length) rows.push(mandatoryRow('parent', 'NOT SET UP'));
+  else if (facts.controller === null) rows.push(mandatoryRow('parent', status('NOT SET UP', `${listedParents}: no programme state yet`)));
+  const checks = facts.requiredChecks || [];
+  if (!checks.length) rows.push(mandatoryRow('checks', status('NOT SET UP', 'none listed')));
+  for (const [key, entries, options] of [['workflows', WORKFLOW_FILES, { defaultBranch: facts.defaultBranch }], ['guards', GUARD_FILES, {}]]) {
+    const present = presenceRow(entries, facts.files, options);
+    if (present.missing.length || !present.on.length) rows.push(mandatoryRow(key, present.state === 'Not read' ? 'NOT CHECKED' : status('NOT SET UP', present.state || 'none')));
   }
-  // The controller's tasks for the CI weaknesses, collapsed to one row whatever their count.
+  // The controller's tasks for the CI weaknesses show only while one is not filed yet; the filed ones
+  // are named in the lines under the table.
   const controllers = (facts.settings?.controller || []).length;
-  if (controllers) {
-    const tasks = facts.settings.tasks || {};
+  const tasks = facts.settings?.tasks || {};
+  if (controllers && tasks.unfiled) {
     const count = `${controllers} ${controllers === 1 ? 'task' : 'tasks'}`;
-    const base = `${count}${parents.length ? ` under #${parents[0]}` : ' for your controller'}${tasks.first ? `, #${tasks.first} first` : ''}`;
-    rows.push(['Controller tasks', DOES['controller-tasks'], tasks.unfiled ? 'Disabled' : 'Enabled', tasks.unfiled ? `${base}; ${tasks.unfiled} not filed yet` : base]);
+    rows.push(mandatoryRow('controller-tasks', status('OUT OF DATE', `${count}${parents.length ? ` under #${parents[0]}` : ' for your controller'}; ${tasks.unfiled} not filed yet`)));
   }
   // The copies older setups left: cleaned on the owner's word, or held or stopped with the reason.
   const copies = facts.copies;
   if (copies && copies.files > 0) {
     const left = `${copies.files} ${copies.files === 1 ? 'file' : 'files'} left`;
-    rows.push(['Toolkit instruction copies', DOES.copies, 'Disabled', copies.held ? `${left}, cleanup held. Not removed yet: ${copies.held}. ${copies.step}`
-      : copies.refused ? `${left}, cleanup cannot run. Not removed yet: ${copies.refused}` : `${left}; say clean up copies`]);
+    rows.push(mandatoryRow('copies', status('OUT OF DATE', copies.held ? `${left}, cleanup held. Not removed yet: ${copies.held}. ${copies.step}`
+      : copies.refused ? `${left}, cleanup cannot run. Not removed yet: ${copies.refused}` : `${left}; say clean up copies`)));
   }
   // The DONE WHEN backfill's dry run (toolkit-governance-done-when.cjs): converted on the owner's word.
   const doneWhen = facts.doneWhen;
   if (doneWhen) {
     const issues = numbers => numbers.map(number => `#${number}`).join(', ');
     const pages = doneWhen.pages || [], missing = doneWhen.missing || [];
-    const text = doneWhen.unread ? 'Not read: the task pages could not be read just now'
-      : [pages.length ? `${pages.length} ${pages.length === 1 ? 'page has' : 'pages have'} plain rows (${issues(pages)})${rowConversionOffered(facts) ? '; say convert done-when rows' : ', for your controller to convert'}` : 'No plain rows to convert',
-        ...(missing.length ? [`${missing.length} without rows for the controller to write (${issues(missing)})`] : [])].join('; ');
-    rows.push(['Task DONE WHEN rows', DOES['done-when'], doneWhen.unread || pages.length || missing.length ? 'Disabled' : 'Enabled', text]);
+    if (doneWhen.unread) rows.push(mandatoryRow('done-when', status('NOT CHECKED', 'the task pages could not be read just now')));
+    else if (pages.length || missing.length) {
+      rows.push(mandatoryRow('done-when', status('OUT OF DATE', [pages.length ? `${pages.length} ${pages.length === 1 ? 'page has' : 'pages have'} plain rows (${issues(pages)})${rowConversionOffered(facts) ? '; say convert done-when rows' : ', for your controller to convert'}` : '',
+        ...(missing.length ? [`${missing.length} without rows for the controller to write (${issues(missing)})`] : [])].filter(Boolean).join('; '))));
+    }
   }
   // What waits for the owner: each step, each "Waiting for you" setting, the copies cleanup and the DONE WHEN
   // pages. The top line counts these, so it never says ready beside one (the controller's tasks do not count).
   const waiting = [
     ...steps.map(step => step.row || step.part),
     ...details.flatMap(([part, items]) => items.filter(item => item.startsWith('Waiting for you')).map(() => part)),
-    ...(copies && copies.files > 0 ? ['Toolkit instruction copies'] : []),
-    ...(rowConversionOffered(facts) ? ['Task DONE WHEN rows'] : []),
+    ...(copies && copies.files > 0 ? [NAME.copies] : []),
+    ...(rowConversionOffered(facts) ? [NAME['done-when']] : []),
   ];
   return { rows, steps, details, waiting };
 }
@@ -582,23 +623,26 @@ function rowConversionOffered(facts) {
   return Boolean(doneWhen && !doneWhen.unread && (doneWhen.pages || []).length) && !realHolder(facts.controller?.holder);
 }
 
-// A row's cell for the cloud workflows and guards: Enabled when every file is in place, else what is missing.
-const presenceCell = row => (row.missing.length === 0 && row.on.length > 0 ? ['Enabled', listed(row.on)] : ['Disabled', row.state || 'None']);
-
 // A settings state reads fully On (one count, or a single On line) with nothing to change, read or waiting.
 const isAllOn = state => /^On(?::|$)/.test(String(state)) && !/Drift|Waiting for you|For your controller|Not available on GitHub Free|Not checked here yet/.test(String(state));
 
-// A link to the repository's own settings page for what only the owner can change there, or null.
-const settingsLink = (repository, page) => (/^[\w.-]+\/[\w.-]+$/.test(String(repository || '')) ? `https://github.com/${repository}/settings/${page}` : null);
+// A settings row's Status from its part state (partState): NOT CHECKED where all of it is unread, NOT
+// AVAILABLE where GitHub Free is all that stops it, else OUT OF DATE, each with the state after it.
+function settingsWord(state) {
+  const text = String(state);
+  const one = /^(Not checked here yet|Not available on GitHub Free)(?:: | )([^;]*)$/.exec(text);
+  if (one) return status(one[1] === 'Not checked here yet' ? 'NOT CHECKED' : 'NOT AVAILABLE', one[2].replace(/^\((.*)\)$/, '$1'));
+  return status('OUT OF DATE', text);
+}
 
-// Branch protection's Status and Where. Where names the free-plan guards, the ruleset page when it is On,
-// the task it waits on (when only a controller's task holds it), else the reason it is not On.
-function protectionCell(finish, facts) {
-  if (finish.free) return ['Disabled', 'GitHub Free: local guards stand in'];
-  if (isAllOn(finish.protection)) return ['Enabled', settingsLink(facts.repository, 'rules') || 'Settings, then Rules, then Rulesets'];
+// Branch protection's Status: NOT AVAILABLE on GitHub Free, where the local guards stand in; ON; the
+// task it waits on (when only a controller's task holds it); else the reason it is not on.
+function protectionCell(finish) {
+  if (finish.free) return status('NOT AVAILABLE', 'GitHub Free (private): local guards stand in');
+  if (isAllOn(finish.protection)) return 'ON';
   const first = finish.tasks?.first;
-  if (first && !/(^|; )(Drift|Waiting for you|Not checked here yet|Not available on GitHub Free)/.test(finish.protection)) return ['Disabled', `Waits for task #${first} (first in the queue)`];
-  return ['Disabled', finish.protection];
+  if (first && !/(^|; )(Drift|Waiting for you|Not checked here yet|Not available on GitHub Free)/.test(finish.protection)) return status('OUT OF DATE', `waits for task #${first} (first in the queue)`);
+  return settingsWord(finish.protection);
 }
 
 // What the summary shows, part by part, for naming what changed when a reply comes after it did
@@ -606,7 +650,7 @@ function protectionCell(finish, facts) {
 // listed details and its step, then the programme file and GitHub settings with their step and question.
 function summaryParts(facts) {
   const { rows, steps, details } = summaryRows(facts);
-  const parts = new Map(rows.map(([part, , status, where]) => [part, { state: `${status}: ${where}`, listed: (details.find(([name]) => name === part) || [null, []])[1] }]));
+  const parts = new Map(rows.map(([part, , state]) => [part, { state, listed: (details.find(([name]) => name === part) || [null, []])[1] }]));
   const add = (part, key, value) => parts.set(part, { ...(parts.get(part) || {}), [key]: value });
   for (const step of steps) add(step.row || step.part, 'step', step.text);
   add('Programme file', 'question', facts.update?.offer && !facts.update.open ? facts.update.offer : null);
@@ -639,7 +683,7 @@ function renderSummary(facts, { held = false } = {}) {
     '',
     ...details.flatMap(([part, items]) => [`**${part}:**`, ...items.map(item => `- ${item}`), '']),
     ...(facts.stale ? [`GitHub could not be read just now (${facts.stale}), so the programme file values are the ones this computer last read.`, ''] : []),
-    'To change something later, say: turn off governance, task auto-merge on or off, or change store.',
+    CHANGE_LATER,
     // In the owner's question shape (toolkit-owner-format.cjs); parseChange reads the replies.
     ...(questionNumbers(facts).update ? ['', ...ownerFormat.questionLines({ number: questionNumbers(facts).update, text: 'Bring the programme file up to date?', choices: [
       { label: 'Yes', recommended: true, reason: `one pull request ${updateWords(facts.update.offer)}. Nothing else changes, and it applies only after you merge it.` },
@@ -684,4 +728,4 @@ function parseChange(text, { copies = false, rows = false, update = false, fix =
   throw refused();
 }
 
-module.exports = Object.freeze({ DOES, FILES_TASKS, WHERE, branchRequiredChecks, summaryParts, finishRows, fixResultLines, mergedFiles, mergedOwnChecks, parseChange, programmeUpdate, programmeUpdateText, questionNumbers, renderFinalTable, renderSummary, rowConversionOffered, settingsRows, settingsStatusLine, summaryRows, updateWords, withTasks });
+module.exports = Object.freeze({ DOES, FILES_TASKS, TABLE_HEADER, TOOLKIT_REF_LINE, proposalTable, tableLines, WHERE, branchRequiredChecks, summaryParts, finishRows, fixResultLines, mergedFiles, mergedOwnChecks, parseChange, programmeUpdate, programmeUpdateText, questionNumbers, renderFinalTable, renderSummary, rowConversionOffered, settingsRows, settingsStatusLine, summaryRows, updateWords, withTasks });

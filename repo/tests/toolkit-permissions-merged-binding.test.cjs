@@ -64,8 +64,8 @@ const permissions = require(path.join(scripts, 'toolkit-permissions.cjs'));
   const found = require(path.join(scripts, 'toolkit-permissions-cli.cjs')).permissionsWithReview(repo, { host: 'claude' });
   const six = require(path.join(scripts, 'toolkit-governance-journey.cjs')).permissionsLines(found, {});
   const summary = require(path.join(scripts, 'toolkit-governance-summary.cjs')).summaryRows({ repository: 'example-owner/governed', permissions: found });
-  const row = summary.rows.find(cells => cells[0] === 'Toolkit permissions');
-  process.stdout.write(JSON.stringify({ found: { checked: found.checked, wanted: found.wanted, missing: found.missing, stale: found.stale, repo: found.repo, update: found.update }, six, row: [row[0], row[2], row[3]] }));
+  const row = summary.rows.find(cells => cells[0] === 'Permissions');
+  process.stdout.write(JSON.stringify({ found: { checked: found.checked, wanted: found.wanted, missing: found.missing, stale: found.stale, repo: found.repo, update: found.update }, six, row: [row[0], row[1], row[2]] }));
 })().catch(error => { process.stderr.write(String(error && error.stack || error)); process.exitCode = 1; });
 `;
 
@@ -129,7 +129,7 @@ test('step 6 right after the turn-on merged: the command names this repository a
   assert.ok(before.six.lines.includes(before.found.update), 'step 6 shows the one command, with --repo-root');
   assert.equal(fs.existsSync(pc.local), false);
   // The summary's row reads the same answer.
-  assert.deepEqual(before.row, ['Toolkit permissions', 'Disabled', `Waiting: ${before.found.missing} to add (Claude Code, this computer and this repository)`]);
+  assert.deepEqual(before.row, ['Permissions', 'Update Claude Code permissions', `OUT OF DATE - ${before.found.missing} to add (this computer and this repository)`]);
 
   // The owner runs that command: it writes this repository's block, and step 6 now reads Done.
   const applied = pc.run('apply', argsOf(before.found.update));
@@ -140,7 +140,7 @@ test('step 6 right after the turn-on merged: the command names this repository a
   assert.deepEqual([after.found.missing, after.found.stale], [0, 0]);
   assert.equal(after.six.done, true);
   assert.equal(after.six.lines[1], 'Done: already up to date for Claude Code on this computer and in this repository.');
-  assert.deepEqual(after.row, ['Toolkit permissions', 'Enabled', 'Claude Code on this computer and in this repository']);
+  assert.deepEqual(after.row, ['Permissions', 'Update Claude Code permissions', 'UPDATED']);
 });
 
 test('after a turn-off merged, a working-tree programme file left behind adds no repository block', t => {

@@ -239,10 +239,10 @@ const stepModule = () => require(path.join(governanceScripts, 'toolkit-governanc
 test('the governance summary shows the backfill dry run, and only offers the change while pages are left', () => {
   const rowOf = doneWhen => summary.summaryRows({ doneWhen }).rows.find(row => row[0] === 'Task DONE WHEN rows') || null;
   assert.deepEqual(rowOf({ pages: [72, 73], missing: [71] }).slice(1), [
-    "Checkbox rows under each open task's DONE WHEN, so the programme graph shows its Progress count", 'Disabled',
-    '2 pages have plain rows (#72, #73); say convert done-when rows; 1 without rows for the controller to write (#71)']);
-  assert.equal(rowOf({ pages: [], missing: [] })[3], 'No plain rows to convert');
-  assert.equal(rowOf({ unread: true })[3], 'Not read: the task pages could not be read just now');
+    'Progress rows on each open task',
+    'OUT OF DATE - 2 pages have plain rows (#72, #73); say convert done-when rows; 1 without rows for the controller to write (#71)', 'A. MANDATORY', '-']);
+  assert.equal(rowOf({ pages: [], missing: [] }), null, 'nothing to convert needs no row');
+  assert.equal(rowOf({ unread: true })[2], 'NOT CHECKED - the task pages could not be read just now');
   assert.equal(rowOf(null), null, 'no row once the repository is done');
   assert.deepEqual(summary.parseChange('Convert done-when rows.', { rows: true }), { convertRows: true });
   assert.throws(() => summary.parseChange('convert done-when rows', { rows: false }), /not read as a change/);
@@ -309,7 +309,7 @@ test('refresh governance shows the row, and the owner\'s convert done-when rows 
   new gate.SessionEpochs({ registryOptions }).start(SESSION, 'startup', governance.governanceState(repoDir, registryOptions).repository_id);
   const shown = await run(['setup']);
   assert.equal(shown.code, 0, shown.err);
-  assert.match(shown.out, /^\| Task DONE WHEN rows \| Checkbox rows under each open task's DONE WHEN, so the programme graph shows its Progress count \| Disabled \| 2 pages have plain rows \(#72, #73\); say convert done-when rows; 1 without rows for the controller to write \(#71\) \|/m);
+  assert.match(shown.out, /^\| Task DONE WHEN rows \| Progress rows on each open task \| OUT OF DATE - 2 pages have plain rows \(#72, #73\); say convert done-when rows; 1 without rows for the controller to write \(#71\) \|/m);
   const epoch = new gate.SessionEpochs({ registryOptions }).get(SESSION);
   const reference = new BankTickets({ registryOptions }).pendingFor(SESSION, epoch).bank_reference;
   const ticket = new BankTickets({ registryOptions }).issue(SESSION, epoch);
