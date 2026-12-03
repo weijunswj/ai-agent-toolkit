@@ -406,8 +406,11 @@ function finishedSideSessions(self, env, deps) {
       archived: doc.isArchived, turns: Number(doc.completedTurns) || 0, endedAt: Number(doc.lastTurnEdgeAt), running: !(Number(doc.lastTurnEdgeAt) >= Number(doc.latestUserFrameAt || 0)),
       // Its own transcript's ids: the one its last reply went to first.
       cli: [...new Set([doc.lastAssistantCliSessionId, doc.cliSessionId].map(String).filter(id => UUID.test(id)))],
-      // The pull requests the app shows for it (FIX_DUE's builder where no gate record names one).
-      prs: (doc.prs || []).map(pr => Number(pr?.prNumber)).filter(number => Number.isInteger(number) && number > 0) });
+      // The pull requests the app shows as its own work (FIX_DUE's builder where no gate record names one).
+      // The app lists a PR under every session that touched it; a reviewer's entry carries onlySeen, so it
+      // is skipped (G2 H1 on PR 1727). Each keeps its repository, matched ignoring case (G2 L1).
+      prs: (doc.prs || []).filter(pr => pr?.onlySeen !== true).map(pr => ({ number: Number(pr?.prNumber), repo: String(pr?.repo || '').toLowerCase() }))
+        .filter(pr => Number.isInteger(pr.number) && pr.number > 0 && pr.repo) });
     // Past its first turn: a second turn ended, or a message came after the first one did.
     if (doc.completedTurns >= 2 || (doc.completedTurns >= 1 && doc.latestUserFrameAt > doc.lastTurnEdgeAt)) movedOn.add(doc.sessionId);
     // autoArchiveExempt: the owner asked the app to keep this session.
@@ -491,7 +494,7 @@ function deadlineTransport(state, budgetMs) {
 // (INT-TK421-1451), from the live verdicts, the cache's builders, the desktop app's session files and this
 // chat's own transcript. Each item stops the turn once (its key names the verdict or the turn end).
 const RESULT_WINDOW_MS = 24 * 60 * 60 * 1000;
-function readyWork({ transcript, side, cache, cacheModule, landing, env, deps, nowMs }) {
+function readyWork({ repository, transcript, side, cache, cacheModule, landing, env, deps, nowMs }) {
   const items = [];
   const notes = [];
   const sentTo = (names, sinceMs) => transcript.messages.some(message => names.includes(message.target) && message.at > sinceMs);
@@ -502,7 +505,8 @@ function readyWork({ transcript, side, cache, cacheModule, landing, env, deps, n
   ].filter(Number.isFinite));
   // FIX_DUE: the builder of each open PR whose newest verdict at its head owes a fix (a FAIL, or a PASS
   // listing Lows or open Mediums). Its builder is the one the cache records, else the newest unarchived
-  // session this chat started that the desktop app shows with that PR (#1467 S2).
+  // session this chat started that the desktop app shows with that PR of this repository as its own, not
+  // one it only saw (#1467 S2).
   const owed = (landing.verdicts || []).filter(entry => entry.verdict === 'FAIL' || entry.lows > 0 || entry.mediums > 0);
   const byHash = new Map();
   if (owed.length && cache?.builders) {
@@ -511,7 +515,8 @@ function readyWork({ transcript, side, cache, cacheModule, landing, env, deps, n
       if (id && CLAUDE_SESSION.test(id[1])) byHash.set(cacheModule.gateSessionHash(id[1]), path_);
     }
   }
-  const fromDesktop = number => side.started.filter(entry => !entry.archived && entry.prs.includes(number)).sort((a, b) => b.at - a.at)[0] || null;
+  const own = String(repository).toLowerCase();
+  const fromDesktop = number => side.started.filter(entry => !entry.archived && entry.prs.some(pr => pr.number === number && pr.repo === own)).sort((a, b) => b.at - a.at)[0] || null;
   let uncached = 0;
   for (const verdict of owed) {
     const counts = [[verdict.lows, 'Low'], [verdict.mediums, 'open Medium']].filter(([count]) => count > 0).map(([count, word]) => `${count} ${word}${count === 1 ? '' : 's'}`);
@@ -689,7 +694,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     }
     // Ready work nobody is on: only here, in a Claude desktop controller chat (row 10).
     if (transcript && transcript.controller && !side.note) {
-      const work = readyWork({ transcript, side, cache, cacheModule, landing, env, deps, nowMs });
+      const work = readyWork({ repository, transcript, side, cache, cacheModule, landing, env, deps, nowMs });
       items.push(...work.items);
       notes.push(...work.notes);
     }

@@ -3033,7 +3033,9 @@
             "prs": [
               {
                 "prNumber": 2,
-                "state": "OPEN"
+                "state": "OPEN",
+                "repo": "toolkit-test-fixture/hook-pack-owed",
+                "own": true
               }
             ],
             "completedTurns": 2,
@@ -3050,6 +3052,89 @@
         ],
         "context_excludes": [
           "no builder session is recorded"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-fix-due-reviewer-only-seen-not-builder",
+      "source": "turn-end owed check (#1467 S2, G2 H1 on PR 1727): the desktop app lists a PR under every session that touched it, and a reviewer started after its builder lists it with onlySeen; FIX_DUE names the session that owns the PR, never the reviewer, even while the reviewer is busy",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "landing": "fail",
+        "desktop_sessions": [
+          {
+            "isArchived": false,
+            "prs": [
+              {
+                "prNumber": 2,
+                "state": "OPEN",
+                "repo": "toolkit-test-fixture/hook-pack-owed",
+                "own": true
+              }
+            ],
+            "completedTurns": 2,
+            "lastTurnEdgeAt": "{minutes_ago:30}",
+            "latestUserFrameAt": "{minutes_ago:60}",
+            "createdAt": "{minutes_ago:300}"
+          },
+          {
+            "isArchived": false,
+            "prs": [
+              {
+                "prNumber": 2,
+                "state": "OPEN",
+                "repo": "toolkit-test-fixture/hook-pack-owed",
+                "onlySeen": true
+              }
+            ],
+            "completedTurns": 1,
+            "createdAt": "{minutes_ago:120}",
+            "lastTurnEdgeAt": "{minutes_ago:60}",
+            "latestUserFrameAt": "{minutes_ago:10}"
+          }
+        ],
+        "builders": []
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "a FAIL, and its builder Fixture side session 1"
+        ],
+        "context_excludes": [
+          "no builder session is recorded",
+          "its builder Fixture side session 2"
         ]
       },
       "status": "pass"
