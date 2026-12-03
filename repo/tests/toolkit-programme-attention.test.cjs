@@ -70,6 +70,10 @@ test('completed PR attention is stable, can be acknowledged, survives incomplete
   fx.github.issues.get(423).state = 'closed';
   const reconcile = () => fx.ctrl(['reconcile', '--apply']);
   assert.equal(reconcile().error, null);
+  // Governance tidy-up completes the parent on the first pass and unlinks the finished task on the
+  // next; the pass after that redraws the parent page from the tree without it.
+  assert.deepEqual(reconcile().result.effects.map(effect => effect.kind), ['detach']);
+  assert.deepEqual(reconcile().result.effects.map(effect => effect.kind), ['replace_block']);
   const entry = code => fx.parentDoc().attention.find(item => item.code === code);
   const first = entry('COMPLETED_PR_MISSING');
   assert.equal(first.state, 'new');
