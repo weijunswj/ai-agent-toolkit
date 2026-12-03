@@ -252,11 +252,11 @@ test('C-2: the controller\'s own session is never recorded as a gate session', (
 });
 
 test('C-2: G8, a lane that does not hold the child is refused; G11 a holder order runs gate-session', () => {
-  assert.deepEqual(holderOrder.OPS['gate-session'], { required: ['issue', 'assignment'], optional: ['host', 'host-session', 'closed', 'replace', 'reason'] });
+  assert.deepEqual(holderOrder.OPS['gate-session'], { required: ['issue', 'assignment'], optional: ['host', 'host-session', 'closed', 'seen', 'replace', 'reason'] });
   const order = ops => ({ schema: holderOrder.SCHEMA, order_id: 'order-1', parent_issue: 421, holder_session: controller.session, epoch: 1, expires_at: new Date(Date.now() + HOUR).toISOString(), record: 'INT-TK421-1', ops });
   assert.doesNotThrow(() => holderOrder.validateOrder(order([{ command: 'gate-session', issue: 30, assignment: 'g1', host: 'claude-code', 'host-session': localId(1) }])));
   assert.doesNotThrow(() => holderOrder.validateOrder(order([{ command: 'gate-session', issue: 30, assignment: 'g1', closed: true }])));
-  assert.throws(() => holderOrder.validateOrder(order([{ command: 'gate-session', issue: 30, assignment: 'g1' }])), /exactly one of host or closed/);
+  assert.throws(() => holderOrder.validateOrder(order([{ command: 'gate-session', issue: 30, assignment: 'g1' }])), /exactly one of host, seen or closed/);
   assert.throws(() => holderOrder.validateOrder(order([{ command: 'gate-session', issue: 30, assignment: 'g1', closed: 'yes' }])), /closed as true or false/);
   // The run: a holder order's write goes through the same command.
   const fx = fixture([{ issue: 30 }]);
