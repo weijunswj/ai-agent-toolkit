@@ -461,6 +461,17 @@ class FakeGitHub {
       }
       return ok(200, { data: { repository } });
     }
+    // The store's handover folder by one expression (`<branch>:<folder>`): its files with their text, or
+    // null when the folder is absent.
+    if (body.query.includes('handoverFolder')) {
+      const expression = String(body.variables.e);
+      const split = expression.indexOf(':');
+      const files = expression.slice(0, split) === this.branch ? this.files : this.snapshots.get(expression.slice(0, split));
+      const prefix = expression.slice(split + 1).replace(/\/$/, '') + '/';
+      const entries = [...(files || [])].filter(([file]) => file.startsWith(prefix) && !file.slice(prefix.length).includes('/'))
+        .map(([file, entry]) => ({ name: file.slice(prefix.length), oid: entry.sha, type: 'blob', object: { text: entry.text, isTruncated: false } }));
+      return ok(200, { data: { repository: { folder: entries.length ? { entries } : null } } });
+    }
     // The board's journal read: each folder by its own expression (`<branch>:<folder>`), as GitHub answers
     // it: the folder's files with their text, or null when the folder is absent.
     if (body.query.includes('journalTimes')) {

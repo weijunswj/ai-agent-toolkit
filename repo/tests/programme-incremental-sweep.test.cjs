@@ -20,10 +20,12 @@ const controller = { session: 'fixture-controller', prefix: 'TEST-' };
 // `count` tasks natively under #421, their pages drawn once by a full pass, `prs` merged PRs
 // linked from the tasks' timelines and a parent discussion of `discussion` comments. `body` is every
 // task page's text; `named` gives each task a catalogue name, so its title needs no page read.
-function fixture(t, { count = 6, prs = 0, discussion = 0, cached = true, closed = 0, body = '', named = false } = {}) {
+// `readers`: the binding's min_toolkit reads the codes added after the readers-first release.
+function fixture(t, { count = 6, prs = 0, discussion = 0, cached = true, closed = 0, body = '', named = false, readers = false } = {}) {
   const github = new FakeGitHub({ repository: 'example.test/app', store: 'example.test/store' });
   const binding = { schema: state.SCHEMA.binding, repository: github.repository, parent_issue: 421, record_prefix: 'TEST-', writer_prefix: 'TEST-',
-    store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, required_checks: [] };
+    store: { kind: 'github', repository: github.storeRepository, branch: 'main', path: 'state/' }, required_checks: [],
+    ...(readers ? { min_toolkit: require('../../skills/github-program-reconciler/scripts/programme-readers.cjs').NEW_READERS_SINCE } : {}) };
   github.addIssue(421, { body: '# Programme\n' });
   const name = (label, i) => (named ? { name: `${label} ${i}` } : {});
   const outcomes = Array.from({ length: count }, (_, i) => ({ issue: 500 + i, ...name('Open task', i), class: 'COMMITTED', parent: 421, order: i + 1 }));
@@ -275,6 +277,10 @@ test('103 tasks and 645 PRs: request counts per pass, cold and warm, computer an
     const before = f.page(421).length;
     const cold = []; let pass = 0;
     do { cold.push(f.run().requests); pass += 1; } while (f.parent().sweep.queue.length && pass < 5);
+    // As after the release, every open task's handover file is written once, so the warm passes measure
+    // the steady state (each pass then reads the handover folder once and rewrites nothing).
+    const keeper = new (require('../../skills/github-program-reconciler/scripts/programme-handover.cjs').HandoverKeeper)({ context: { binding: f.binding, transport: f.github, repository: f.binding.repository, store: f.store } });
+    for (const outcome of f.outcomes) if (f.github.issues.get(outcome.issue)?.state !== 'closed') keeper.write(outcome.issue);
     const warm = [f.run().requests, f.run().requests];
     counts[mode] = { cold, warm };
     assert.ok(cold.every(count => count <= 300), `${mode} cold within the cap: ${cold}`);
@@ -521,4 +527,253 @@ test('handover: an earlier file the whole-file screen refuses is left alone, rep
   assert.match(result.report.handover.reason, /path on a computer/);
   assert.equal(f.github.files.get(HANDOVER).text, planted);
   assert.ok(parentSaves() > saved, 'the pass saved its state');
+});
+
+// --- Task handover files follow the state (the sweep heals what a write command could not) ---
+
+const handoverModule = () => require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-handover.cjs'));
+const taskFile = issue => `state/handover/issue-${issue}.md`;
+const keeperOf = f => new (handoverModule().HandoverKeeper)({ context: { binding: f.binding, transport: f.github, repository: f.binding.repository, store: f.store }, now: () => new Date(f.github.clock).toISOString() });
+// A state change the sweep reads this pass: the document moves and GitHub shows the task changed.
+const moveState = (f, issue, change) => {
+  f.store.mutate('child', issue, { writer: controller, parentDoc: f.parent(), change });
+  Object.assign(f.github.issues.get(issue), { updated_at: f.tick() });
+};
+const inStep = (f, issue) => handoverModule().fileDigest(f.github.files.get(taskFile(issue))?.text) === handoverModule().stateDigest(f.store.read('child', issue).doc);
+
+test('T10 handover: the sweep rewrites a missing task file and one whose state moved, keeps their plan and evidence links, and leaves a matching file alone', t => {
+  const f = fixture(t, { count: 4 });
+  for (const issue of [500, 501, 502, 503]) assert.ok(inStep(f, issue), `#${issue}: the first passes wrote its file`);
+  const plan = 'https://github.com/example.test/store/blob/abc1234/plans/501.md';
+  const evidence = 'https://github.com/example.test/store/blob/def5678/501/G2-report.md';
+  keeperOf(f).write(501, { gate: 'G2', plan, evidence: [evidence] });
+  assert.match(f.github.files.get(taskFile(501)).text, /at the end of G2/);
+  // The #1435 shape: the file says the end of G2, while the state shows the PR merged and G1 live again.
+  moveState(f, 501, doc => ({ ...doc, lifecycle: 'ACTIVE', pr: { number: 2600, state: 'MERGED', head: 'b'.repeat(40), checks: { state: 'GREEN', required_total: 1, required_passed: 1, at_head: 'b'.repeat(40) } }, gate: { ...doc.gate, role: 'G1', state: 'ACTIVE', assignment: { id: 'g1-501-next', role: 'G1' } } }));
+  f.github.files.delete(taskFile(500));
+  const untouched = f.github.files.get(taskFile(502)).sha;
+  const result = f.run();
+  assert.equal(result.code, 0, JSON.stringify(result.report.holds));
+  assert.deepEqual(result.report.handover_tasks.map(entry => [entry.issue, entry.outcome]).sort((a, b) => a[0] - b[0]), [[500, 'WRITTEN'], [501, 'WRITTEN']], JSON.stringify(result.report.handover_tasks));
+  for (const issue of [500, 501, 502]) assert.ok(inStep(f, issue), `#${issue} matches its state`);
+  const text = f.github.files.get(taskFile(501)).text;
+  assert.ok(text.includes(`- ${plan}`) && text.includes(`- ${evidence}`), text);
+  assert.ok(text.includes('- Status: ACTIVE; gate G1 ACTIVE; release -'), text);
+  assert.match(text, /^- Last updated: \S+ by a refresh pass: the state changed$/m);
+  assert.equal(f.github.files.get(taskFile(502)).sha, untouched, 'a matching file is not touched');
+  assert.equal(f.run().report.handover_tasks, undefined, 'the next pass finds nothing to rewrite');
+});
+
+test('T9 handover: after a takeover the next refresh pass rewrites the parent file with the new epoch', t => {
+  const f = fixture(t, { count: 4 });
+  f.run();
+  const parentFile = () => f.github.files.get(HANDOVER).text;
+  assert.equal(handoverModule().fileDigest(parentFile()), handoverModule().parentDigest(f.parent()));
+  const held = f.store.read('parent', 421);
+  f.store.write('parent', 421, state.claimDocument(held.doc, { session: 'successor', prefix: 'TEST-' }, { takeover: true }), held);
+  assert.notEqual(handoverModule().fileDigest(parentFile()), handoverModule().parentDigest(f.parent()), 'the file still shows the old epoch');
+  const result = f.run();
+  assert.equal(result.code, 0, JSON.stringify(result.report.holds));
+  assert.equal(result.report.handover.outcome, 'WRITTEN', JSON.stringify(result.report.handover));
+  assert.equal(handoverModule().fileDigest(parentFile()), handoverModule().parentDigest(f.parent()));
+});
+
+// S4 review: HANDOVER_STALE is a code older Toolkit copies refuse, so it waits for the readers; the
+// rewrites run either way.
+test('red-first: a failing handover rewrite raises no HANDOVER_STALE until the binding\'s min_toolkit reads it', t => {
+  const f = fixture(t, { count: 4 });
+  f.github.intercept(call => (call.method === 'PUT' && call.path.includes('/handover/issue-501.md') ? { status: 409, json: { message: 'conflict' } } : undefined));
+  moveState(f, 501, doc => ({ ...doc, lifecycle: 'ACTIVE', next_action: 'Executor: finish the merged slice' }));
+  assert.deepEqual(f.run().report.handover_tasks.map(entry => [entry.issue, entry.outcome]), [[501, 'FAILED']]);
+  f.run();
+  f.run();
+  assert.deepEqual(f.parent().attention.filter(entry => entry.code === 'HANDOVER_STALE'), []);
+});
+
+test('T11 handover: a rewrite that keeps failing is HANDOVER_STALE once the file is two hours old; a landed rewrite resolves it', t => {
+  const f = fixture(t, { count: 4, readers: true });
+  const refuse = { on: true };
+  f.github.intercept(call => (refuse.on && call.method === 'PUT' && call.path.includes('/handover/issue-501.md') ? { status: 409, json: { message: 'conflict' } } : undefined));
+  moveState(f, 501, doc => ({ ...doc, lifecycle: 'ACTIVE', next_action: 'Executor: finish the merged slice' }));
+  const stale = () => f.parent().attention.filter(entry => entry.code === 'HANDOVER_STALE' && !['resolved', 'disposed'].includes(entry.state)).map(entry => entry.issue);
+  const first = f.run();
+  assert.equal(first.code, 0, JSON.stringify(first.report.holds));
+  assert.deepEqual(first.report.handover_tasks.map(entry => [entry.issue, entry.outcome]), [[501, 'FAILED']]);
+  assert.match(first.report.handover_tasks[0].reason, /\S+: /);
+  assert.deepEqual(stale(), [], 'an hour out of step is not yet a finding');
+  const second = f.run();
+  assert.deepEqual(stale(), [501], 'two hours since the file was last written, and still failing');
+  assert.match(second.report.findings.find(entry => entry.code === 'HANDOVER_STALE').detail,
+    /^its handover file is out of step with its stored state, with no rewrite since .*Z, and this pass could not rewrite it: FAILED, \S+: /);
+  // A pass that cannot read the handover folder cannot judge the file, so the finding is held as it is.
+  const blind = { on: true };
+  f.github.intercept(call => (blind.on && ((call.path === 'graphql' && call.body.query.includes('handoverFolder'))
+    || (call.method === 'GET' && call.path.startsWith(`repos/${f.github.storeRepository}/contents/state/handover?`))) ? { status: 500, json: {} } : undefined));
+  const unjudged = f.run();
+  assert.equal(unjudged.code, 0, JSON.stringify(unjudged.report.holds));
+  assert.equal(unjudged.report.handover_tasks, undefined);
+  assert.deepEqual(stale(), [501], 'held, not resolved');
+  blind.on = false;
+  refuse.on = false;
+  const healed = f.run();
+  assert.deepEqual(healed.report.handover_tasks.map(entry => [entry.issue, entry.outcome]), [[501, 'WRITTEN']]);
+  assert.ok(inStep(f, 501));
+  f.run();
+  assert.deepEqual(stale(), [], 'the file matches, so the finding resolves');
+});
+
+// S4 review round 2, M1 (the reviewer's trace): real work on a task moves its file's clock, so the file
+// stops being a candidate, but it is still out of step and every rewrite still fails: the open finding
+// stays open, whatever the clock, and resolves only once the file is in step.
+test('red-first: real work on a task whose file stays out of step and unwritten keeps its HANDOVER_STALE open', t => {
+  const f = fixture(t, { count: 4, readers: true });
+  const refuse = { on: true };
+  f.github.intercept(call => (refuse.on && call.method === 'PUT' && call.path.includes('/handover/issue-501.md') ? { status: 409, json: { message: 'conflict' } } : undefined));
+  moveState(f, 501, doc => ({ ...doc, lifecycle: 'ACTIVE', next_action: 'Executor: finish the merged slice' }));
+  f.run();
+  f.run();
+  assert.deepEqual(staleOn(f).map(entry => entry.issue), [501], 'raised');
+  moveState(f, 501, doc => ({ ...doc, blockers: ['task #502: the first part lands first'] }));
+  const worked = f.store.read('child', 501).doc.private.worked_at;
+  for (let pass = 1; pass <= 3; pass += 1) {
+    const report = f.run().report;
+    assert.deepEqual(report.handover_tasks.map(entry => [entry.issue, entry.outcome]), [[501, 'FAILED']], `pass ${pass} still fails`);
+    assert.deepEqual(staleOn(f).map(entry => entry.issue), [501], `pass ${pass} after the work at ${worked}: still open`);
+  }
+  refuse.on = false;
+  assert.deepEqual(f.run().report.handover_tasks.map(entry => [entry.issue, entry.outcome]), [[501, 'WRITTEN']]);
+  f.run();
+  assert.deepEqual(staleOn(f), [], 'in step, so it resolves');
+});
+
+// S4 review round 3, L1: a closed task's file is never judged again (the sweep keeps open tasks' files),
+// so its open HANDOVER_STALE resolves when the task closes, on GitHub or in the catalogue.
+test('red-first: a task that closes while its HANDOVER_STALE is open resolves it', t => {
+  for (const how of ['closed on GitHub', 'completed in the catalogue']) {
+    const f = fixture(t, { count: 4, readers: true });
+    f.github.intercept(call => (call.method === 'PUT' && call.path.includes('/handover/issue-501.md') ? { status: 409, json: { message: 'conflict' } } : undefined));
+    moveState(f, 501, doc => ({ ...doc, lifecycle: 'ACTIVE', next_action: 'Executor: finish the merged slice' }));
+    f.run();
+    f.run();
+    assert.deepEqual(staleOn(f).map(entry => entry.issue), [501], `${how}: raised`);
+    if (how === 'closed on GitHub') Object.assign(f.github.issues.get(501), { state: 'closed', state_reason: 'completed', closed_at: f.tick(), updated_at: f.tick() });
+    else f.store.mutate('parent', 421, { writer: controller, change: doc => { doc.outcomes.find(outcome => outcome.issue === 501).class = 'COMPLETED'; return doc; } });
+    f.run();
+    f.run();
+    assert.deepEqual(staleOn(f), [], `${how}: resolved`);
+  }
+});
+
+// Every write of the parent's attention goes through its one writer, kept answers included: a disposal
+// the attention bound moved off the list stays disposed when the handover check raises it again.
+test('red-first: a HANDOVER_STALE disposal kept off the list stays disposed when a still-failing rewrite raises it again', t => {
+  const f = fixture(t, { count: 4, readers: true });
+  f.github.intercept(call => (call.method === 'PUT' && call.path.includes('/handover/issue-501.md') ? { status: 409, json: { message: 'conflict' } } : undefined));
+  moveState(f, 501, doc => ({ ...doc, lifecycle: 'ACTIVE', next_action: 'Executor: finish the merged slice' }));
+  f.run();
+  f.run();
+  const entry = f.parent().attention.find(item => item.code === 'HANDOVER_STALE' && item.issue === 501);
+  assert.equal(entry?.state, 'new');
+  const now = new Date(f.github.clock).toISOString();
+  f.store.mutate('parent', 421, { writer: controller, change: doc => {
+    const answered = state.answerFinding(doc, { id: entry.id, state: 'disposed', reason: 'the store is read-only this week', now });
+    // As the bound leaves it: off the list, its answer kept under its id.
+    return { ...answered, attention: answered.attention.filter(item => item.id !== entry.id),
+      private: { ...answered.private, attention_kept: { [entry.id]: { code: 'HANDOVER_STALE', issue: 501, answer: 'disposed', at: now, note: 'the store is read-only this week' } } } };
+  } });
+  const report = f.run().report;
+  assert.deepEqual(report.handover_tasks.map(item => [item.issue, item.outcome]), [[501, 'FAILED']]);
+  assert.equal(state.attentionEntries(f.parent()).find(item => item.id === entry.id)?.state, 'disposed');
+});
+
+// --- S4 review round 2 (M2, L1, L2) -----------------------------------------------------------------
+
+// A pass that cannot read the open pull request list in full is incomplete, so it does not write the
+// parent's file.
+const refuseOpenList = f => {
+  const refused = { on: true };
+  f.github.intercept(call => (refused.on && call.method === 'GET' && call.path.includes('/pulls?state=open') ? { status: 502, json: {} } : undefined));
+  return refused;
+};
+const staleOn = f => f.parent().attention.filter(entry => entry.code === 'HANDOVER_STALE' && ['new', 'acknowledged'].includes(entry.state));
+
+// M2, the 22 Nov shape: the parent's handover file did not exist, and nothing said so.
+test('red-first: a missing parent handover file is HANDOVER_STALE on the parent when a pass cannot write it, naming why', t => {
+  const f = fixture(t, { count: 4, readers: true });
+  f.run();
+  f.github.files.delete(HANDOVER);
+  const refused = refuseOpenList(f);
+  const report = f.run().report;
+  assert.equal(report.handover.outcome, 'SKIPPED');
+  assert.deepEqual(staleOn(f).map(entry => entry.issue), [421]);
+  assert.match(report.findings.find(entry => entry.code === 'HANDOVER_STALE').detail,
+    /^the parent's handover file is missing \(the parent issue opened .*Z\), and this pass could not rewrite it: SKIPPED, pass incomplete$/);
+  refused.on = false;
+  assert.equal(f.run().report.handover.outcome, 'WRITTEN');
+  f.run();
+  assert.deepEqual(staleOn(f), [], 'the next pass finds the file in step and resolves it');
+});
+
+// M2: the parent rewrite moved from the takeover to the next complete pass; incomplete passes after a
+// takeover left the file on the old epoch with nothing flagged.
+test('red-first: after a takeover, a parent file left on the old epoch by incomplete passes is HANDOVER_STALE once it was last written two hours ago', t => {
+  const f = fixture(t, { count: 4, readers: true });
+  f.run();
+  const held = f.store.read('parent', 421);
+  f.store.write('parent', 421, state.claimDocument(held.doc, { session: 'successor', prefix: 'TEST-' }, { takeover: true }), held);
+  // The file was last written just before the takeover (the reconciler's clock, as the takeover's write).
+  const file = f.github.files.get(HANDOVER);
+  file.text = file.text.replace(/^- Last updated: \S+/m, `- Last updated: ${f.store.read('parent', 421).doc.volatile.written_at}`);
+  const refused = refuseOpenList(f);
+  f.run();
+  assert.deepEqual(staleOn(f), [], 'an hour out of step is not yet a finding');
+  const report = f.run().report;
+  assert.deepEqual(staleOn(f).map(entry => entry.issue), [421]);
+  assert.match(report.findings.find(entry => entry.code === 'HANDOVER_STALE').detail, /^the parent's handover file is out of step with the parent's fence and was last written .*Z, and this pass could not rewrite it: SKIPPED, pass incomplete$/);
+  refused.on = false;
+  f.run();
+  assert.equal(handoverModule().fileDigest(f.github.files.get(HANDOVER).text), handoverModule().parentDigest(f.parent()));
+  f.run();
+  assert.deepEqual(staleOn(f), []);
+});
+
+// L1: a file in step for hours that a non-rewriting write knocks out of step is healed by the next pass,
+// which raised HANDOVER_STALE for it first.
+test('red-first: a pass that rewrites an out-of-step file raises no HANDOVER_STALE for it', t => {
+  const f = fixture(t, { count: 4, readers: true });
+  f.run(); f.run(); f.run();
+  assert.ok(inStep(f, 501));
+  moveState(f, 501, doc => ({ ...doc, lifecycle: 'ACTIVE', next_action: 'Executor: finish the merged slice' }));
+  const report = f.run().report;
+  assert.deepEqual(report.handover_tasks.map(entry => [entry.issue, entry.outcome]), [[501, 'WRITTEN']]);
+  assert.ok(inStep(f, 501));
+  assert.deepEqual(report.findings.filter(entry => entry.code === 'HANDOVER_STALE'), []);
+  assert.deepEqual(staleOn(f), []);
+});
+
+test('T12 handover: more than five out-of-step files: five are written, the rest deferred; with GraphQL refused the folder is listed and read over REST', t => {
+  const f = fixture(t, { count: 8 });
+  // The fixture's first pass already wrote five files and left three for the next.
+  assert.deepEqual(f.outcomes.map(outcome => inStep(f, outcome.issue)).filter(Boolean).length, 5);
+  f.run();
+  for (const outcome of f.outcomes) assert.ok(inStep(f, outcome.issue), `#${outcome.issue}: the next pass wrote its file`);
+  // Seven files lost on tasks GitHub shows changed, so this pass reads all seven.
+  for (const issue of [500, 501, 502, 503, 504, 505, 506]) { f.github.files.delete(taskFile(issue)); Object.assign(f.github.issues.get(issue), { updated_at: f.tick() }); }
+  const first = f.run();
+  assert.equal(first.code, 0, JSON.stringify(first.report.holds));
+  const outcomes = first.report.handover_tasks.map(entry => entry.outcome);
+  assert.deepEqual([outcomes.filter(value => value === 'WRITTEN').length, outcomes.filter(value => value === 'DEFERRED').length], [5, 2], JSON.stringify(first.report.handover_tasks));
+  assert.ok(first.report.handover_tasks.filter(entry => entry.outcome === 'DEFERRED').every(entry => entry.reason === 'over 5 a pass'));
+  assert.deepEqual(f.parent().attention.filter(entry => entry.code === 'HANDOVER_STALE'), [], 'files missing on tasks with no recorded work heal quietly');
+  // The two deferred are rewritten when a pass reads their tasks again (their rotation turn).
+  for (let pass = 0; pass < 6 && !f.outcomes.every(outcome => inStep(f, outcome.issue)); pass += 1) f.run();
+  for (const outcome of f.outcomes) assert.ok(inStep(f, outcome.issue), `#${outcome.issue} healed by a later pass`);
+  // GraphQL refused: one folder listing, then the out-of-step file is read and rewritten over REST.
+  f.github.intercept(call => (call.path === 'graphql' && call.body.query.includes('handoverFolder') ? { status: 502, json: {} } : undefined));
+  moveState(f, 503, doc => ({ ...doc, lifecycle: 'ACTIVE', next_action: 'Executor: start the next slice' }));
+  const rest = f.run();
+  assert.equal(rest.code, 0, JSON.stringify(rest.report.holds));
+  assert.ok(rest.calls.some(call => call.method === 'GET' && call.path.startsWith(`repos/${f.github.storeRepository}/contents/state/handover?ref=`)), 'the folder is listed');
+  assert.deepEqual(rest.report.handover_tasks.map(entry => [entry.issue, entry.outcome]), [[503, 'WRITTEN']]);
+  assert.ok(inStep(f, 503));
 });

@@ -436,6 +436,9 @@ test('the page keeps the latest ten COMPLETED rows; older completed and retired 
   assert.equal(archived.reduce((sum, comment) => sum + rowsOf(comment.body).length, 0), 44);
   assert.ok(body.length < state.PAGE_BUDGETS.parent, `parent is ${body.length} characters`);
   assert.ok(!f.store.read('parent', 421).doc.attention.some(entry => entry.code === 'BODY_OVER_BUDGET'));
+  // As after the release, every open task's handover file is written once; a settled pass then rewrites none.
+  const keeper = new (require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-handover.cjs')).HandoverKeeper)({ context: { binding: f.reconciler.binding, transport: f.github, repository: f.reconciler.binding.repository, store: f.store } });
+  for (const number of f.children.keys()) if (f.github.issues.get(number)?.state !== 'closed') keeper.write(number);
   const before = { commits: f.github.commits, writes: f.github.mutations() };
   assert.deepEqual(f.reconciler.run({ apply: true }).holds, []);
   assert.deepEqual({ commits: f.github.commits, writes: f.github.mutations() }, before, 'a settled page makes no writes');
