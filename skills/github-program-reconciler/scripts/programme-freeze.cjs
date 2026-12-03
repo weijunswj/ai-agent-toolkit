@@ -157,6 +157,9 @@ function freezeReasons(facts) {
   if (facts.closeDue) add('close_due', 'a gate session is still to be closed (CLOSE_DUE)');
   if (facts.owedUat) add('owed_uat', 'a UAT is still owed');
   if (facts.pending) add('pending', 'an effect on it is still pending');
+  // Where finished tasks are unlinked, a task still under its parent freezes only once unlinked: a frozen
+  // task is never planned again, so one frozen first would keep its sub-issue place for good.
+  if (facts.underParent) add('under_parent', 'it is still a sub-issue of its parent, which it leaves before it freezes (open work under it waits first)');
   if (!facts.story) add('no_story', 'it has no closing story after the close');
   else if (facts.completed && !PLAN_IN_SHORT.test(facts.story)) add('no_plan', 'its closing story has no `Plan in short:` paragraph');
   if (facts.completed && facts.rowsLeft.length) add('rows_left', `row${facts.rowsLeft.length === 1 ? '' : 's'} ${facts.rowsLeft.join(', ')} not done or dropped`);

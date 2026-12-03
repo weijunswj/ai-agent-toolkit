@@ -8192,11 +8192,15 @@ class Reconciler {
       const reasons = f.freezeReasons({ readersReady, closed: true, completed: String(issue.state_reason || '').toLowerCase() === 'completed', closedAt: issue.closed_at, now: this.now(),
         lifecycle: doc.lifecycle, openPrsRead: observed.prGraph?.openComplete !== false, openPrs: [...new Set([...(observed.references.get(outcome.issue) || []), ...tracked])],
         liveGate: LIVE_GATE_STATES.includes(doc.gate?.state), closeDue: findings.some(entry => entry.code === 'CLOSE_DUE' && entry.issue === outcome.issue),
-        // A planned unlink, or one this pass held back, holds the freeze too: a frozen task is never
-        // planned again, so one frozen before its unlink lands would stay under the parent for good.
-        owedUat: OWED_UAT_STATES.includes(doc.uat?.state), pending: effects.some(effect => effect.target?.issue === outcome.issue) || this.heldDetaches?.has(outcome.issue) || (doc.pending_effects || []).some(effect => effect.state !== 'DONE'),
+        owedUat: OWED_UAT_STATES.includes(doc.uat?.state),
+        pending: effects.some(effect => effect.target?.issue === outcome.issue && effect.kind !== 'detach') || (doc.pending_effects || []).some(effect => effect.state !== 'DONE'),
+        // With tidy-up on, a task still natively under its catalogued parent waits for its unlink, whatever
+        // holds that unlink (open work under it, a failed write, a pass that held it back).
+        underParent: tidyUpPermitted(this.binding) && Boolean(outcome.parent) && issue.parent === outcome.parent,
         story, rowsLeft: doc.private?.rows ? rowsReader().rowsLeft(doc.private.rows).map(item => item.id) : [] });
-      const held = reasons.filter(reason => !f.OWN_FINDING.includes(reason.kind));
+      // The one-pass window while an unlink is planned or held back raises nothing for it.
+      const unlinking = effects.some(effect => effect.kind === 'detach' && effect.target?.issue === outcome.issue) || this.heldDetaches?.has(outcome.issue);
+      const held = reasons.filter(reason => !f.OWN_FINDING.includes(reason.kind) && !(unlinking && reason.kind === 'under_parent'));
       const day = Number.isFinite(closedAt) && Date.parse(this.now()) - closedAt >= f.FREEZE_AFTER_HOURS * 3600000;
       if (reasons.length) {
         if (day && held.length) findings.push({ code: 'FREEZE_HELD', issue: outcome.issue, detail: held.map(reason => reason.text).join('; ') });
