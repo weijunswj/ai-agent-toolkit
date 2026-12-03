@@ -226,6 +226,9 @@ test('every gate command in every gate state: the controller gets the table resu
         const before = fx.child();
         const commits = fx.github.commits;
         const mutations = fx.github.mutations();
+        // A state write is followed by the task's handover file (evidence, its own commit in the store).
+        const handoverWrites = () => fx.github.calls.filter(call => call.method === 'PUT' && call.path.includes('/handover/')).length;
+        const handoversBefore = handoverWrites();
         const calls = fx.github.calls.length;
         const label = `${role?.name || 'CTRL'} / ${gateState} / ${command}`;
         const { error } = fx.run([...command.split(' '), ...(role ? role.args : ['--session', controller.session, '--controller'])]);
@@ -243,10 +246,10 @@ test('every gate command in every gate state: the controller gets the table resu
         }
         assert.equal(error, null, `${label}: ${error?.code} ${error?.message}`);
         if (expected.noop) {
-          assert.equal(fx.github.commits, commits, `${label}: a repeat writes nothing`);
+          assert.equal(fx.github.commits - (handoverWrites() - handoversBefore), commits, `${label}: a repeat writes no state (its handover file may be written the first time)`);
           assert.deepEqual(fx.child(), before, label);
         } else {
-          assert.equal(fx.github.commits, commits + 1, `${label}: one state write`);
+          assert.equal(fx.github.commits - (handoverWrites() - handoversBefore), commits + 1, `${label}: one state write`);
           assert.equal(fx.child().gate.state, expected.state, label);
         }
         assert.equal(fx.github.mutations(), mutations, `${label}: gate commands never change GitHub issues`);

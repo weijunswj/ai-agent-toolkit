@@ -464,6 +464,7 @@ const FINDING_CODES = Object.freeze({
   TASK_IDLE: { source: 'reconcile', queue: true, next_action: 'Controller: hand the task to a lane, record what it waits on as a blocker (update --patch), put its decision on record or retire it' },
   TASK_MERGED_OPEN: { source: 'reconcile', queue: true, next_action: 'Controller: judge its done-when, then close it as completed, plan and hand out its next slice, record what it waits on as a blocker (update --patch), or mark it kept open on purpose with a new keep_open reason' },
   UNBLOCKED: { source: 'reconcile', queue: true, next_action: 'Controller: every blocker this task lists is met now (it reads NOW · PAUSED, Ready): remove them with update --patch and resume the task in the next free lane' },
+  HANDOVER_STALE: { source: 'reconcile', net: true, ack_max_hours: 24, next_action: 'Controller: rewrite the file with the handover command (handover --issue <n> --apply; any session may), or acknowledge with the next step and a due time while the store cannot be written' },
   BLOCKER_DEAD: { source: 'reconcile', queue: true, next_action: 'Controller: a pull request this task waits on was closed unmerged, so that blocker can never be met: rewrite it for what the task waits on now (update --patch), or remove it' },
   WAIT_AGED: { source: 'reconcile', queue: true, next_action: 'Controller: this task has waited a day or more with nothing changing: act on what its Waiting on names (close it, chase the owner\'s step, start it in a free lane, or record a readable blocker); it comes back each day the wait stands' },
   BLOCKED_RECHECK: { source: 'reconcile', net: true, ack_max_hours: 24, next_action: 'Controller: this started task lists a blocker no check can read. Check by hand that it still holds, then rewrite it as task #n:, pr #n:, toolkit x.y.z: or owner #n after YYYY-MM-DD: with its text, or remove it; an ack lasts a day' },
@@ -663,6 +664,10 @@ const TASK_IDLE_HOURS = 6;
 const TASK_MERGED_OPEN_HOURS = 1;
 // A task awaiting sign-off or paused that has not changed for this long is WAIT_AGED, again each day.
 const WAIT_AGED_HOURS = 24;
+// Task handover files a refresh pass rewrites at most, after its state writes; and how long a file may
+// stay out of step with its state before HANDOVER_STALE says so.
+const HANDOVER_REWRITES_PER_PASS = 5;
+const HANDOVER_STALE_HOURS = 2;
 // A review assigned at its go-ahead binds within minutes (its session journals at once); a G2 assignment
 // still unbound this long after it was issued was never sent its go-ahead, so its READY is owed a review again.
 const REVIEW_BIND_HOURS = 1;
@@ -4674,6 +4679,27 @@ class StateStore {
     return times;
   }
 
+  // The store's handover files (programme-handover.cjs) in one GraphQL request: Map(file name -> { text,
+  // sha }, text null when too large for the request), or null when GitHub refused it and the folder
+  // could not be listed. A REST fallback lists the folder (text null), so a caller reads the few it needs.
+  handoverFolder() {
+    const [owner, name] = this.store.repository.split('/');
+    const response = this.transport.request('POST', 'graphql', {
+      query: 'query handoverFolder($owner:String!,$name:String!,$e:String!){repository(owner:$owner,name:$name){folder:object(expression:$e){... on Tree{entries{name oid type object{... on Blob{text isTruncated}}}}}}}',
+      variables: { owner, name, e: `${this.store.branch}:${this.store.path}handover` },
+    });
+    if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
+    const repo = response.json?.data?.repository;
+    if (response.status === 200 && !response.json?.errors?.length && repo) {
+      return new Map((repo.folder?.entries || []).filter(entry => entry.type === 'blob')
+        .map(entry => [entry.name, { text: entry.object?.isTruncated || typeof entry.object?.text !== 'string' ? null : entry.object.text, sha: entry.oid || null }]));
+    }
+    const listing = this.transport.request('GET', `${this.encodedContents(`${this.store.path}handover`)}?ref=${encodeURIComponent(this.store.branch)}`);
+    if (listing.status === 404) return new Map();
+    if (listing.status !== 200 || !Array.isArray(listing.json)) return null;
+    return new Map(listing.json.filter(entry => entry?.type === 'file').map(entry => [entry.name, { text: null, sha: entry.sha || null }]));
+  }
+
   // The journal folders of `issues` in one GraphQL request: Map(issue -> [{ name, text }], text null
   // when the file is too large for the request), an absent folder as no files; null when GitHub
   // refused the request, so the caller reads over REST.
@@ -7509,6 +7535,64 @@ class Reconciler {
     }
   }
 
+  // Task handover files out of step with their state (programme-handover.cjs stateDigest, #1265): on a
+  // refresh pass that writes the private store, each open task this pass read whose file is missing or
+  // carries another digest is listed (`this.handoverStale`, newest state change first); the pass rewrites
+  // up to HANDOVER_REWRITES_PER_PASS of them after its state writes (rewriteHandovers). One still out of
+  // step HANDOVER_STALE_HOURS after its state last changed is HANDOVER_STALE when the sweep should have kept
+  // it: its file carries a digest, or the task has real work recorded (private.worked_at) and no file. A
+  // file from before the digest line, or a missing one on a task untouched since, is only rewritten, so
+  // the first passes after the release heal them quietly. One GraphQL read finds them; where GitHub
+  // refuses it, the files are read one by one, at most twice the cap.
+  diffHandover(parent, docs, observed, only, findings) {
+    this.handoverStale = [];
+    if (!this.refreshFacts || this.binding.state || only) return;
+    const handover = require('./programme-handover.cjs');
+    let folder;
+    try { folder = this.store.handoverFolder(); }
+    catch (error) { if (!error.code || error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error; return; }
+    if (!folder) return;
+    const now = Date.parse(this.now());
+    let reads = 0;
+    for (const outcome of parent.outcomes) {
+      if (this.scope && !this.scope.has(outcome.issue)) continue;
+      const doc = docs.get(outcome.issue);
+      const issue = observed.issues.get(outcome.issue);
+      if (!doc || !issue || issue.state === 'closed' || issue.is_pull_request) continue;
+      const name = `issue-${outcome.issue}.md`;
+      let earlier = folder.has(name) ? folder.get(name) : { text: null, sha: null };
+      if (folder.has(name) && earlier.text === null) {
+        if (reads >= 2 * HANDOVER_REWRITES_PER_PASS) continue;
+        reads += 1;
+        try { earlier = handover.readFile(this.reader.transport, this.binding.store, handover.handoverPath(this.binding.store, outcome.issue)); }
+        catch (error) { if (!error.code || error.code === 'GH_AUTH') throw error; continue; }
+      }
+      const text = earlier.text === null ? undefined : earlier.text;
+      const carried = text === undefined ? null : handover.fileDigest(text);
+      if (carried === handover.stateDigest(doc)) continue;
+      const changed = Date.parse(doc.volatile?.written_at || '');
+      this.handoverStale.push({ issue: outcome.issue, reason: text === undefined ? 'missing' : carried ? 'out of date' : 'from before the state digest', changed: Number.isFinite(changed) ? changed : 0, earlier });
+      if ((carried || (text === undefined && doc.private?.worked_at)) && Number.isFinite(changed) && now - changed >= HANDOVER_STALE_HOURS * HOUR_MS) {
+        findings.push({ code: 'HANDOVER_STALE', issue: outcome.issue, detail: `its handover file is ${text === undefined ? 'missing' : 'out of date'}, and no rewrite has landed since its state changed at ${new Date(changed).toISOString().slice(0, 16)}Z` });
+      }
+    }
+    this.handoverStale.sort((a, b) => b.changed - a.changed || a.issue - b.issue);
+  }
+
+  // Rewrites the listed handover files (diffHandover) after the pass's state writes, through the same
+  // keeper the write commands use (compare-and-swap on each file, read back): at most
+  // HANDOVER_REWRITES_PER_PASS, and only while the pass has time left. [{ issue, outcome, reason? }].
+  rewriteHandovers(stale, parent, observed) {
+    const { HandoverKeeper } = require('./programme-handover.cjs');
+    const keeper = new HandoverKeeper({ context: { binding: this.binding, transport: this.reader.transport, repository: this.binding.repository, store: this.store }, state: module.exports, now: () => this.now() });
+    return stale.map((entry, index) => {
+      if (index >= HANDOVER_REWRITES_PER_PASS) return { issue: entry.issue, outcome: 'DEFERRED', reason: `over ${HANDOVER_REWRITES_PER_PASS} a pass` };
+      if (typeof this.pass.left === 'function' && this.pass.left() < END_RESERVE_MS) return { issue: entry.issue, outcome: 'DEFERRED', reason: 'the pass is out of time' };
+      const known = { issue: observed.issues.get(entry.issue), comments: observed.comments.get(entry.issue), chain: this.chainFor(parent, entry.issue), earlier: entry.earlier };
+      return { issue: entry.issue, ...keeper.refresh(entry.issue, { gate: 'by a refresh pass: the state changed', known }) };
+    });
+  }
+
   // A PR's body: the one discovery read, else (a saved PR confirmed by number comes back without it)
   // one REST read, kept for the plan. Null when it could not be read.
   prBody(pr) {
@@ -9007,6 +9091,7 @@ class Reconciler {
     this.diffUntracked(parent, desiredDocs, observed, only, findings);
     this.diffIdle(parent, desiredDocs, observed, only, findings);
     this.diffAged(parent, desiredDocs, observed, only, findings);
+    this.diffHandover(parent, desiredDocs, observed, only, findings);
     this.diffAgentUat(parent, desiredDocs, observed, only, findings);
     if (!only) this.diffBlockers(parent, desiredDocs, observed, findings);
     this.diffStaleNet(parent, desiredDocs, observed, only, findings);
@@ -10332,6 +10417,10 @@ class Reconciler {
         if (this.handover?.outcome === 'WRITTEN') this.handover = { outcome: 'WOULD_WRITE' };
       }
       report.handover = { ...(this.handover || { outcome: 'SKIPPED', reason: skip || 'nothing was saved' }), path: require('./programme-handover.cjs').handoverPath(this.binding.store, this.binding.parent_issue) };
+    }
+    if (this.handoverStale?.length) {
+      report.handover_tasks = apply && !plan.noWrite && !plan.stopped ? this.rewriteHandovers(this.handoverStale, plan.parent, plan.observed)
+        : this.handoverStale.map(entry => ({ issue: entry.issue, outcome: 'WOULD_WRITE', reason: entry.reason }));
     }
     if (report.closing) report.closing.requests=this.closing.requests;
     report.summary = !plan.parent ? 'No parent state document'

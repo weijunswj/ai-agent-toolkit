@@ -275,6 +275,10 @@ test('103 tasks and 645 PRs: request counts per pass, cold and warm, computer an
     const before = f.page(421).length;
     const cold = []; let pass = 0;
     do { cold.push(f.run().requests); pass += 1; } while (f.parent().sweep.queue.length && pass < 5);
+    // As after the release, every open task's handover file is written once, so the warm passes measure
+    // the steady state (each pass then reads the handover folder once and rewrites nothing).
+    const keeper = new (require('../../skills/github-program-reconciler/scripts/programme-handover.cjs').HandoverKeeper)({ context: { binding: f.binding, transport: f.github, repository: f.binding.repository, store: f.store } });
+    for (const outcome of f.outcomes) if (f.github.issues.get(outcome.issue)?.state !== 'closed') keeper.write(outcome.issue);
     const warm = [f.run().requests, f.run().requests];
     counts[mode] = { cold, warm };
     assert.ok(cold.every(count => count <= 300), `${mode} cold within the cap: ${cold}`);

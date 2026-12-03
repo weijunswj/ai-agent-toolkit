@@ -1185,7 +1185,8 @@ const commands = {
         log({ ...entry, results: [...entry.results, failed].slice(-holderOrder.MAX_OPS), stopped_at: nowText(deps) });
         return { mode: 'apply', ...summary, outcome: 'STOPPED', results, next_action: `Stopped at write ${at + 1} (${op.command}): ${failed.code}. Report this to the controller; a run of the same order continues from this write.` };
       }
-      const ran = { at: at + 1, command: op.command, outcome: result?.outcome || 'DONE' };
+      const handover = refreshHandover(op.command, holderOrder.opArgs(op, holder.session, prefix), context, deps);
+      const ran = { at: at + 1, command: op.command, outcome: result?.outcome || 'DONE', ...(handover ? { handover: handover.outcome } : {}) };
       results.push(ran);
       done.add(at);
       log({ ...entry, done: [...done].sort((a, b) => a - b), results: [...entry.results, ran].slice(-holderOrder.MAX_OPS), by });
@@ -2057,6 +2058,21 @@ function releaseLease(context, pass, { error = null, noteHolds = false, stderr =
   if (lease.unreleased) stderr.write(`Sweep lease: ${lease.unreleased.failed ? 'a GitHub request of the release failed' :`the release did not land after ${RELEASE_TRIES} tries`}, so the lease ends on its own at ${lease.unreleased.expires_at || 'its expiry'}; the next sweep waits for it and reports this pass as stopped.\n`);
 }
 
+// Commands whose write changes a task's state, so its handover file is rewritten after it (#1265): the
+// file follows every gate start and end, keep-open, lifecycle, blocker and next-action change. The parent's
+// file carries its fence epoch, so the next complete refresh pass rewrites it after a takeover; doing it in
+// the takeover would make the takeover read every task. A failed rewrite never undoes the state write or stops the command: it is
+// said on standard error (and as `handover` in the JSON), and the sweep heals or flags it.
+const HANDOVER_AFTER = new Set(['assign', 'reopen', 'interrupt', 'return', 'update', 'claim']);
+function refreshHandover(command, args, context, deps) {
+  const issue = HANDOVER_AFTER.has(command) && Number.isInteger(args.issue) ? args.issue : null;
+  if (!issue) return null;
+  const keeper = new (require('./programme-handover.cjs').HandoverKeeper)({ context, now: () => nowText(deps) });
+  const outcome = keeper.refresh(issue, { gate: `after ${command}` });
+  if (outcome.outcome === 'FAILED') (deps.stderr || process.stderr).write(`Handover not rewritten: ${outcome.reason}\n`);
+  return outcome;
+}
+
 function finish(args, deps, out, opened = null) {
   let result;
   const local = args.command === 'checkpoint' || (args.command === 'show' && args.session && !args.parent && args.issue === undefined);
@@ -2064,6 +2080,8 @@ function finish(args, deps, out, opened = null) {
   else {
     const context = opened || (args.command === 'takeover' ? takeoverRun.openTakeover(args, deps, openContext) : openContext(args, deps));
     result = commands[args.command](args, context, deps);
+    const handover = refreshHandover(args.command, args, context, deps);
+    if (handover) result = { ...result, handover };
     // A restore, rebuild or recompute of the public state branch is reported with any command.
     const events = typeof context.store?.stateBranch === 'function' && !result.state_branch ? context.store.stateBranch().events : [];
     if (events.length) {

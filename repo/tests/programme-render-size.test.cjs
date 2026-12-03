@@ -27,6 +27,9 @@ test('72-row programme with four PRs per task and 106 waiting findings fits with
   assert.match(body, /106 waiting on you/);
   assert.match(f.github.issues.get(500).body, /\|#2001\|MERGED\|/);
   assert.match(f.github.issues.get(500).body, /\|#2003\|MERGED\|/);
+  // As after the release, every open task's handover file is written once; a settled pass then rewrites none.
+  const keeper = new (require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-handover.cjs')).HandoverKeeper)({ context: { binding: f.reconciler.binding, transport: f.github, repository: f.reconciler.binding.repository, store: f.store } });
+  for (const number of f.children.keys()) if (f.github.issues.get(number)?.state !== 'closed') keeper.write(number);
   const before = { commits: f.github.commits, writes: f.github.mutations() };
   assert.deepEqual(f.reconciler.run({ apply: true }).holds, []);
   assert.deepEqual({ commits: f.github.commits, writes: f.github.mutations() }, before, 'unchanged scale fixture makes no writes');
