@@ -2322,6 +2322,52 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-landing-stop-keeps-merge-summary-and-notice",
+      "source": "turn-end owed check (#1467 S3, INT-TK421-1525 and -1528): a stop that names a landing keeps the merge summary before Toolkit's merge card in its item, and a landing under task auto-merge keeps its one-line notice, beside the Needs-you list or \".\"",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "landing": "ready"
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "An owner step's needed text stays in its item as given: the merge summary before Toolkit's merge card",
+          "A pull request landed this turn under task auto-merge adds its one-line notice (what landed, its effect, how to undo it) after the list or the \".\"."
+        ]
+      },
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-stop-asks-needs-you-or-dot",
       "source": "turn-end owed check: the stop asks the controller to reply with only a Needs-you list of the owner's steps or a single \".\", never a status paragraph or an empty reply (INT-TK421-1525)",
       "hosts": [
