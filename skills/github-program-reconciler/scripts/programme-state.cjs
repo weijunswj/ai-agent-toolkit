@@ -424,7 +424,7 @@ const HEAD_BOUND_CODES = new Set(['PR_HEAD_MOVED', 'CHECKS_RED', 'AGENT_UAT_UNST
 // A row may also carry, for the stale-work net (one lifecycle for every check of work left undone):
 //   net: true          a stale-work net member: one unanswered for NET_CALLOUT_HOURS is called out to the
 //                      controller (netCallout); every work-queue code is a member too;
-//   ack_max_hours: n   the longest acknowledgement it takes (default ACK_DUE_MAX_HOURS);
+//   ack_max_hours: n   the longest acknowledgement it takes, at most ACK_DUE_MAX_HOURS (the default);
 //   no_dispose: true   it clears only when its work is done or acknowledged, never by a reasoned dispose,
 //                      since a dispose would let that work hang;
 //   callout_now: true  it is called out at once, not after NET_CALLOUT_HOURS: the work is due the same turn.
@@ -502,7 +502,7 @@ const FINDING_CODES = Object.freeze({
   ROWS_EDITED: { source: 'reconcile', catch_all: true, next_action: 'Controller: the rows table on this page was edited by hand and was drawn again from the state. Change rows only with the rows command, then dispose of this finding' },
   DONE_WHEN_ROWS_MISSING: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: this open task page has no DONE WHEN checkbox rows, so the programme graph shows no Progress count for it. Plain or numbered rows: convert them with the done-when-rows command, --issue <n> --apply (dry run first, without --apply). No DONE WHEN, or no list rows: write the rows the task must meet as `- [ ]` checkboxes under a `## DONE WHEN` heading. It resolves once the page has one' },
   // One per finished gate assignment (kind = its assignment ID) whose host session is still open.
-  CLOSE_DUE: { source: 'reconcile', net: true, no_dispose: true, ack_max_hours: 72, next_action: 'Controller: check the gate\'s report is in the evidence store, archive its session with its host\'s archive action (HOST-CONTRACT 10; never your own session), then run gate-session --issue <n> --assignment <id> --closed; or acknowledge it with why it stays open' },
+  CLOSE_DUE: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: check the gate\'s report is in the evidence store, archive its session with its host\'s archive action (HOST-CONTRACT 10; never your own session), then run gate-session --issue <n> --assignment <id> --closed; or acknowledge it with why it stays open' },
   // An open pull request no task in progress owns (openPrRows); the issue slot holds its number, and
   // kind `store` marks one in the evidence store. One of the two per pull request: red wins over age.
   PR_UNOWNED: { source: 'reconcile', net: true, no_dispose: true, ack_max_hours: 24, next_action: 'Controller: today, land this open pull request (a train, or the owner\'s merge), hand it to the task that acts on it (its `Refs` line, or update --patch), or close it with a closing comment on the owner\'s OK (an evidence-store one needs no OK); else ack with the next step, at most 24 hours ahead' },
@@ -608,11 +608,16 @@ function refText(entry) {
 const ISSUELESS_CODES = new Set(['INVENTORY_INCOMPLETE', 'ATTENTION_FULL']);
 const ATTENTION_NOTE_LIMIT = 200;
 // An acknowledgement is a promise with a deadline: it names the next step (kept with the dispose
-// reasons in `private.attention_notes`) and a due time, 24 hours ahead unless given, at most 72.
-// Past due the finding is new again and counts as waiting on the owner at once. An acknowledged
-// entry from before due times existed falls due 24 hours after its last change.
+// reasons in `private.attention_notes`) and a due time, at most 24 hours ahead, so a step still waiting
+// takes a fresh ack each day (#1390's READY_TO_CLOSE sat three days behind acks due days ahead). Past
+// due the finding is new again and counts as waiting on the owner at once. An acknowledged entry from
+// before due times existed, or stored with a later due, falls due 24 hours after its last change.
 const ACK_DUE_HOURS = 24;
-const ACK_DUE_MAX_HOURS = 72;
+const ACK_DUE_MAX_HOURS = 24;
+// An ack whose next step is the owner's (ack --owner) keeps its note as "Owner: <step>"; the turn-end
+// owed check lists it once for the owner's Needs-you list.
+const OWNER_NOTE = 'Owner: ';
+const ownerNext = note => typeof note === 'string' && note.startsWith(OWNER_NOTE) && note.length > OWNER_NOTE.length ? note.slice(OWNER_NOTE.length) : null;
 const HOUR_MS = 60 * 60 * 1000;
 // A due time is full ISO 8601 with Z or an offset, so text without a zone is never read as local time.
 const DUE_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(?:Z|[+-]\d\d:\d\d)$/;
@@ -1044,7 +1049,8 @@ function foldList(current, { source, seen = [], complete, now, hold = [] }) {
 // When an acknowledged finding falls due: its own due time, else 24 hours after its last change.
 function ackDue(entry) {
   if (entry.state !== 'acknowledged' && !entry.due) return null;
-  const due = entry.due ? Date.parse(entry.due) : Date.parse(entry.changed_at) + ACK_DUE_HOURS * HOUR_MS;
+  const since = Date.parse(entry.changed_at);
+  const due = entry.due ? Math.min(Date.parse(entry.due), Number.isNaN(since) ? Infinity : since + ACK_DUE_MAX_HOURS * HOUR_MS) : since + ACK_DUE_HOURS * HOUR_MS;
   return Number.isNaN(due) ? null : due;
 }
 
@@ -1232,7 +1238,7 @@ const attentionFolds = (folds, now) => list => folds.reduce((next, fold) => fold
 
 // The holder's answer to one finding: acknowledged (still listed, with its next step and due time)
 // or disposed, the next step or reason kept only in `private.attention_notes`.
-function answerFinding(doc, { id, state, reason = null, next = null, due = null, now }) {
+function answerFinding(doc, { id, state, reason = null, next = null, due = null, owner = false, now }) {
   if (!['acknowledged', 'disposed'].includes(state)) throw new ProgrammeError('USAGE', 'A finding is acknowledged or disposed.');
   const entry = (doc.attention || []).find(item => item.id === id);
   if (!entry && Object.hasOwn(keptRecords(doc), id)) throw new ProgrammeError('FINDING_UNKNOWN', `Finding ${id} is already answered (${keptRecords(doc)[id].answer}) and kept off the list; it shows again only if it reopens.`);
@@ -1242,7 +1248,7 @@ function answerFinding(doc, { id, state, reason = null, next = null, due = null,
     throw new ProgrammeError('QUEUE_FINDING_NEEDS_ACTION', `Finding ${id} (${entry.code}) is on the work queue: act on it (${FINDING_CODES[entry.code].next_action}), or dispose --finding ${id} --reason <text>. It clears by itself once the task moves.`);
   }
   const row = FINDING_CODES[entry.code] || {};
-  const maxHours = row.ack_max_hours ?? ACK_DUE_MAX_HOURS;
+  const maxHours = Math.min(row.ack_max_hours ?? ACK_DUE_MAX_HOURS, ACK_DUE_MAX_HOURS);
   if (state === 'disposed' && row.no_dispose === true) {
     throw new ProgrammeError('FINDING_NO_DISPOSE', `Finding ${id} (${entry.code}) is never disposed: a reasoned dispose would leave its work hanging. It clears once the work is done (${row.next_action}); or ack --finding ${id} --next <step> with a due time at most ${maxHours} hours ahead.`);
   }
@@ -1251,7 +1257,8 @@ function answerFinding(doc, { id, state, reason = null, next = null, due = null,
   }
   let dueAt = null;
   if (state === 'acknowledged') {
-    if (!isText(next) || next.length > ATTENTION_NOTE_LIMIT) throw new ProgrammeError('USAGE', `ack needs --next <the step you will take> of at most ${ATTENTION_NOTE_LIMIT} characters.`);
+    const limit = ATTENTION_NOTE_LIMIT - (owner ? OWNER_NOTE.length : 0);
+    if (!isText(next) || next.length > limit) throw new ProgrammeError('USAGE', `ack needs --next <the step you will take> of at most ${limit} characters.`);
     const time = Date.parse(now);
     if (due !== null && !DUE_TIME.test(String(due))) throw new ProgrammeError('USAGE', 'ack --due must be an ISO 8601 date and time with Z or an offset, for example 2026-11-14T09:00:00Z.');
     dueAt = due === null ? time + Math.min(ACK_DUE_HOURS, maxHours) * HOUR_MS : Date.parse(due);
@@ -1276,7 +1283,7 @@ function answerFinding(doc, { id, state, reason = null, next = null, due = null,
   target.changed_at = now;
   if (state === 'acknowledged') target.due = new Date(dueAt).toISOString();
   else delete target.due;
-  changed.private = { ...changed.private, attention_notes: { ...(changed.private.attention_notes || {}), [id]: state === 'disposed' ? reason : next } };
+  changed.private = { ...changed.private, attention_notes: { ...(changed.private.attention_notes || {}), [id]: state === 'disposed' ? reason : owner ? `${OWNER_NOTE}${next}` : next } };
   return changed;
 }
 
@@ -3233,7 +3240,7 @@ function explainQueue(parent, children, facts) {
 // assignment of every unfinished task whose gate is in LIVE_GATE_STATES (journalNeeded;
 // BoardFactsReader reads them); `unblocked`, the tasks with an open or disposed UNBLOCKED finding (every readable
 // blocker met); `finished`, the tasks finished in their documents. `docs` maps issue -> child document.
-function boardFacts(parent, docs, { now, journals = new Map() } = {}) {
+function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null } = {}) {
   const at = typeof now === 'number' ? now : Date.parse(String(now ?? ''));
   if (!Number.isFinite(at)) throw new ProgrammeError('USAGE', 'A board read needs the time it is read at.');
   if (!(journals instanceof Map)) throw new ProgrammeError('USAGE', 'A board read needs its journal times as a map.');
@@ -3248,6 +3255,10 @@ function boardFacts(parent, docs, { now, journals = new Map() } = {}) {
     unblocked: new Set((parent?.attention || []).filter(entry => entry.code === 'UNBLOCKED' && [...OPEN_FINDING_STATES, 'disposed'].includes(entry.state)
       && !(Date.parse(docs?.get(entry.issue)?.private?.blockers_at || '') > Date.parse(entry.changed_at))).map(entry => entry.issue)),
     finished: new Set(outcomes.filter(outcome => isFinished(outcome, docs.get(outcome.issue))).map(outcome => outcome.issue)),
+    // The pull request heads whose newest G2 verdict a pass read is a PASS listing Lows or open Mediums
+    // (`<number>:<head>`): the builder owes a fix first (FIX_DUE), as the landing read says. The recorded
+    // verdict holds no Lows, so a read with no verdicts (null) cannot tell, and a PASS reads as a merge due.
+    fixOwed: Array.isArray(verdicts) ? new Set(verdicts.filter(entry => entry.verdict === 'PASS' && (entry.lows > 0 || entry.mediums > 0)).map(entry => `${entry.number}:${entry.head}`)) : null,
   });
 }
 
@@ -3427,7 +3438,7 @@ function taskBand(outcome, child, facts) {
   // A quiet gate stays IN PROGRESS until the controller records the task still working, paused (on
   // hold, its session closed, its gate interrupted) or blocked (any blocker), unless a fact the task
   // waits on comes first (pausedFact).
-  if (live?.kind === 'quiet' && !child.blockers?.length && child.lifecycle !== 'HOLD' && !pausedFact(outcome, child, { waits, met, ower })) {
+  if (live?.kind === 'quiet' && !child.blockers?.length && child.lifecycle !== 'HOLD' && !pausedFact(outcome, child, facts, { waits, met, ower })) {
     return { status: NOW_IN_PROGRESS, reason: live.reason, chore: 'quiet' };
   }
   const paused = pausedReason(outcome, child, facts, { waits, met, ower });
@@ -3435,9 +3446,10 @@ function taskBand(outcome, child, facts) {
 }
 
 // What a started task waits on before anything about its gate, or null: its prerequisites met (an
-// open or disposed UNBLOCKED), the agent's or the owner's owed UAT, a merge due (an open task PR with a
-// G2 PASS at its head).
-function pausedFact(outcome, child, { waits, met, ower }) {
+// open or disposed UNBLOCKED), the agent's or the owner's owed UAT, a fix due (an open task PR whose G2
+// PASS at its head lists Lows or open Mediums, facts.fixOwed: the builder's lane work) or a merge due (an
+// open task PR with a G2 PASS at its head).
+function pausedFact(outcome, child, facts, { waits, met, ower }) {
   const readable = waits.filter(entry => entry.wait);
   const lane = text => ({ text, chore: null });
   if (met && readable.length) return lane(`Ready: ${readable.map(entry => waitPhrase(entry.wait)).join(', ')} met`);
@@ -3448,23 +3460,28 @@ function pausedFact(outcome, child, { waits, met, ower }) {
   }
   if (ower === 'owner') return lane(`Owner: ${owedUat(child)} owed`);
   const pr = child.pr || {};
-  if (['OPEN', 'DRAFT'].includes(pr.state) && child.review?.state === 'PASSED' && (child.review.verdicts || []).some(verdict => verdict.head === pr.head)) return { text: `Merge due: PR #${pr.number}`, chore: 'merge' };
+  if (['OPEN', 'DRAFT'].includes(pr.state) && child.review?.state === 'PASSED' && (child.review.verdicts || []).some(verdict => verdict.head === pr.head)) {
+    if (facts.fixOwed?.has(`${pr.number}:${pr.head}`)) return lane(`Fix due: PR #${pr.number} (its G2 PASS lists fixes)`);
+    return { text: `Merge due: PR #${pr.number}`, chore: 'merge' };
+  }
   return null;
 }
 
-// Why a started task nobody is on waits, the first that applies: what it waits on (pausedFact), its
-// gate's state (returned, session closed, assigned and never started, active with no checkpoint, quiet
-// since its last checkpoint, interrupted), a free-text blocker, rows left after a merge, on hold, set
-// back to planned, else nobody on it.
+// Why a started task nobody is on waits, the first that applies: what it waits on (pausedFact), a
+// returned gate, on hold (holding the task is the controller's confirmation of a quiet gate, so it is no
+// chore: G2 L2 on PR 1733), its gate's state (session closed, assigned and never started, active with no
+// checkpoint, quiet since its last checkpoint, interrupted), a free-text blocker, rows left after a merge,
+// set back to planned, else nobody on it.
 function pausedReason(outcome, child, facts, { waits, met, ower }) {
   const lane = text => ({ text, chore: null });
   const chore = (text, kind) => ({ text, chore: kind });
-  const fact = pausedFact(outcome, child, { waits, met, ower });
+  const fact = pausedFact(outcome, child, facts, { waits, met, ower });
   if (fact) return fact;
   const pr = child.pr || {};
   const gate = child.gate || {};
   const role = gate.role ? publicText(gate.role) : null;
   if (role && gate.state === 'SUBMITTED') return chore(`${role} returned, controller's step`, 'returned');
+  if (child.lifecycle === 'HOLD') return lane('On hold');
   if (role && ['ASSIGNED', 'ACTIVE'].includes(gate.state)) {
     const state = gate.state.toLowerCase();
     if (!gateSessionOpen(child)) return lane(`${role} ${state}, session closed`);
@@ -3477,7 +3494,6 @@ function pausedReason(outcome, child, facts, { waits, met, ower }) {
   if (notes.length) return chore(`Note: ${notes.map(entry => publicText(entry.text)).join('; ')} (replace with a readable blocker)`, 'note');
   const count = child.private?.done_when;
   if ([child.pr, ...(child.prs || [])].some(entry => entry?.state === 'MERGED') && count && count.ticked < count.total) return chore(`Merged; ${count.total - count.ticked} of ${count.total} rows not ticked`, 'rows');
-  if (child.lifecycle === 'HOLD') return lane('On hold');
   // A planned task with its task PR open has not been set back: it is started by that PR.
   if (child.lifecycle === 'PLANNED' && !['OPEN', 'DRAFT'].includes(pr.state)) return lane('Set back to planned');
   return lane('Nobody on it');
@@ -7246,11 +7262,12 @@ function holdScope(kind) {
 // pass already read (Reconciler.readJournals) are taken as they are; the rest come in one batched store
 // read (StateStore.journalTimes).
 class BoardFactsReader {
-  constructor({ store, now }) {
+  constructor({ store, now, verdicts = null }) {
     const at = Date.parse(String(now ?? ''));
     if (!Number.isFinite(at)) throw new ProgrammeError('USAGE', 'A board read needs the time it is read at.');
     this.store = store;
     this.now = at;
+    this.verdicts = verdicts;
     this.times = new Map();
   }
 
@@ -7280,7 +7297,7 @@ class BoardFactsReader {
     const missing = needed.filter(entry => !this.times.has(`${entry.issue}:${entry.assignment}`));
     if (missing.length) for (const [key, at] of this.store.journalTimes(missing)) this.times.set(key, at);
     const journals = new Map(needed.map(entry => [entry.issue, { assignment: entry.assignment, at: this.times.get(`${entry.issue}:${entry.assignment}`) ?? null }]));
-    return boardFacts(parent, docs, { now: this.now, journals });
+    return boardFacts(parent, docs, { now: this.now, journals, verdicts: this.verdicts });
   }
 }
 
@@ -8681,7 +8698,7 @@ class Reconciler {
   // seeded with the journals the pass read, so the pass has one clock and reads each journal once.
   boardFactsFor(parent, docs, observed) {
     if (!this.boardReaders) this.boardReaders = new WeakMap();
-    if (!this.boardReaders.has(observed)) this.boardReaders.set(observed, new BoardFactsReader({ store: this.store, now: this.now() }).seed(observed.journals));
+    if (!this.boardReaders.has(observed)) this.boardReaders.set(observed, new BoardFactsReader({ store: this.store, now: this.now(), verdicts: observed.openPrs?.boarding?.verdicts ?? null }).seed(observed.journals));
     return this.boardReaders.get(observed).facts(parent, docs);
   }
 
@@ -11079,7 +11096,7 @@ module.exports = Object.freeze({
   recordReturn, consumeReturn, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, queueOrder, pickOrder, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_PAUSED, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
   evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, storedOrder, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,
-  SECRET_SHAPES, screenSecrets, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, ATTENTION_KEPT_LIMIT, KEPT_ACK_HOURS, findingId, foldAttention, foldList, attentionEntries, parentAttentionWrite, writeParentAttention, attentionFolds, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, findingText, attentionDigest, bodySizeDiagnostics,
+  SECRET_SHAPES, screenSecrets, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, ATTENTION_KEPT_LIMIT, KEPT_ACK_HOURS, findingId, foldAttention, foldList, attentionEntries, parentAttentionWrite, writeParentAttention, attentionFolds, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ownerNext, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, findingText, attentionDigest, bodySizeDiagnostics,
   RefreshBudget, REFRESH_BUDGET_MS, PASS_BUDGETS, PAGE_RESERVE_MS, END_RESERVE_MS, AGAIN_RESERVE_MS, validatePassDiagnostics,
   ProgrammeInventory, INVENTORY_CLASSES, INVENTORY_DEADLINE_MS, registeredParents,
   STATE_BRANCH, STATE_PATH, STATE_SCHEMA, SIDECAR_KEEP, BranchStateStore, STATE_BACKENDS, openStore, publicView, validatePublic, documentName,

@@ -74,7 +74,9 @@ function netOf(value) {
     if (!(entry.issue === null || (Number.isInteger(entry.issue) && entry.issue > 0))) return null;
     if (!(entry.kind === null || /^[A-Za-z0-9][A-Za-z0-9._-]{0,59}$/.test(String(entry.kind)))) return null;
     if (!['new', 'acknowledged'].includes(entry.state) || !ISO(entry.changed_at) || !(entry.due === null || ISO(entry.due))) return null;
-    out.push({ id: entry.id, code: entry.code, issue: entry.issue, kind: entry.kind, state: entry.state, changed_at: entry.changed_at, due: entry.due });
+    // An ack whose next step is the owner's carries that step (optional; a reader before it drops it).
+    const ownerNext = entry.state === 'acknowledged' && typeof entry.owner_next === 'string' && entry.owner_next.length > 0 && entry.owner_next.length <= 200 ? { owner_next: entry.owner_next } : {};
+    out.push({ id: entry.id, code: entry.code, issue: entry.issue, kind: entry.kind, state: entry.state, changed_at: entry.changed_at, due: entry.due, ...ownerNext });
   }
   return out;
 }

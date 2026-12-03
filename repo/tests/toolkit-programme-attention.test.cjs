@@ -292,7 +292,7 @@ test('E2: only the parent holder answers a finding; refresh takes no answer at a
 
 test('E2: the list keeps 200 entries by dropping the oldest closed ones, and stops adding at 500 open', () => {
   const at = n => new Date(Date.UTC(2026, 9, 1) + n * 60000).toISOString();
-  const entry = (n, entryState) => ({ id: state.findingId('inventory', 'NEEDS_PLACEMENT', n, ''), source: 'inventory', code: 'NEEDS_PLACEMENT', issue: n, head: null, state: entryState, first_seen: at(n), changed_at: at(n),
+  const entry = (n, entryState) => ({ id: state.findingId('inventory', 'NEEDS_PLACEMENT', n, ''), source: 'inventory', code: 'NEEDS_PLACEMENT', issue: n, head: null, state: entryState, first_seen: at(n), changed_at: entryState === 'acknowledged' ? at(9990) : at(n),
     ...(entryState === 'acknowledged' ? { due: at(10000) } : {}) });
   // 201 entries after a change: the oldest resolved or disposed goes first.
   const list = [...Array.from({ length: 150 }, (unused, n) => entry(n + 1, n % 2 ? 'resolved' : 'disposed')), ...Array.from({ length: 50 }, (unused, n) => entry(n + 1000, 'acknowledged'))];
@@ -691,7 +691,7 @@ test('L4: inventory and attention only read GitHub, and the inventory command li
 test('N3: a dispose reason goes when its finding drops off the list, and stays while it is listed', () => {
   const fx = fixture();
   const at = n => new Date(Date.UTC(2026, 9, 1) + n * 60000).toISOString();
-  const entry = (n, entryState) => ({ id: state.findingId('inventory', 'NEEDS_PLACEMENT', n, ''), source: 'inventory', code: 'NEEDS_PLACEMENT', issue: n, head: null, state: entryState, first_seen: at(n), changed_at: at(n),
+  const entry = (n, entryState) => ({ id: state.findingId('inventory', 'NEEDS_PLACEMENT', n, ''), source: 'inventory', code: 'NEEDS_PLACEMENT', issue: n, head: null, state: entryState, first_seen: at(n), changed_at: entryState === 'acknowledged' ? at(9990) : at(n),
     ...(entryState === 'acknowledged' ? { due: at(10000) } : {}) });
   // 200 closed entries: the oldest is disposed (it drops first), and one recent disposed entry stays.
   const list = Array.from({ length: 200 }, (unused, n) => entry(5000 + n, n === 0 || n === 199 ? 'disposed' : 'resolved'));
@@ -769,7 +769,7 @@ test('work queue: a stalled-task finding is never acknowledged, leads the list, 
 
 // Findings are the controller's work: an acknowledgement is a promise with a next step and a due time,
 // and a missed one goes back to new and waits on the owner at once.
-test('an ack needs a next step and a due time within 72 hours; past due it is new and waiting at once', () => {
+test('an ack needs a next step and a due time within 24 hours; past due it is new and waiting at once', () => {
   const base = Date.parse('2026-11-13T00:00:00.000Z');
   const at = hours => new Date(base + hours * 3600000).toISOString();
   const doc = state.newParent({ repository: 'acme/app', parentIssue: 421 });
@@ -777,7 +777,7 @@ test('an ack needs a next step and a due time within 72 hours; past due it is ne
   const id = doc.attention[0].id;
   assert.throws(() => state.answerFinding(doc, { id, state: 'acknowledged', now: at(0) }), /ack needs --next/);
   assert.throws(() => state.answerFinding(doc, { id, state: 'acknowledged', next: 'x'.repeat(201), now: at(0) }), /ack needs --next/);
-  assert.throws(() => state.answerFinding(doc, { id, state: 'acknowledged', next: 'Fix CI', due: at(73), now: at(0) }), /at most 72 hours/);
+  assert.throws(() => state.answerFinding(doc, { id, state: 'acknowledged', next: 'Fix CI', due: at(25), now: at(0) }), /at most 24 hours/);
   assert.throws(() => state.answerFinding(doc, { id, state: 'acknowledged', next: 'Fix CI', due: at(-1), now: at(0) }), /after now/);
   assert.throws(() => state.answerFinding(doc, { id, state: 'acknowledged', next: 'Fix CI', due: '2026-11-13T09:00:00', now: at(0) }), /with Z or an offset/, 'no zone is never read as local time');
   assert.equal(state.answerFinding(doc, { id, state: 'acknowledged', next: 'Fix CI', due: '2026-11-13T17:00:00+08:00', now: at(0) }).attention[0].due, at(9));
