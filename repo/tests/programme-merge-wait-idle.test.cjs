@@ -201,9 +201,10 @@ test('L10 a task after a train member\'s task is named while that RISKY train wa
 
 // I5 and I2 (INT-TK421-1507, -1516, -1520): a lane is a session at work. A finished task's leftover gate
 // takes none (2 Dec: 26 finished Toolkit tasks held a live-looking gate). A gate whose session has not
-// checkpointed for a day still reads IN PROGRESS until the controller confirms it (-1520), so it keeps its
-// lane. Red on main before #1671 S1: the finished task's gate counted, so no lane read free.
-test('a finished task\'s leftover gate takes no lane, so a free lane is named; a gate quiet for two days keeps its lane until the controller confirms it', () => {
+// checkpointed for a day still reads IN PROGRESS until the controller confirms it (-1520), but confirming it
+// is a controller chore, so it takes no lane (INT-TK421-1529). Red on main before #1671 S1: the finished
+// task's gate counted, so no lane read free.
+test('a finished task\'s leftover gate takes no lane, so a free lane is named; a gate quiet for two days is the controller\'s to confirm and takes no lane', () => {
   const full = fixture({ live: 5 });
   full.pass();
   assert.deepEqual(full.open('MERGE_WAIT_IDLE'), [10], 'control: five gates at work fill five lanes');
@@ -212,6 +213,29 @@ test('a finished task\'s leftover gate takes no lane, so a free lane is named; a
   assert.deepEqual(finished.open('MERGE_WAIT_IDLE'), [9, 10]);
   assert.match(finished.detail(report, 9), /^1 of 5 lanes free \(4 lanes in use\)/);
   const quiet = fixture({ live: 5, quiet: [4, 5] });
-  quiet.pass();
-  assert.deepEqual(quiet.open('MERGE_WAIT_IDLE'), [10], 'the quiet gates still fill their lanes');
+  const told = quiet.pass();
+  assert.deepEqual(quiet.open('MERGE_WAIT_IDLE'), [9, 10], 'the quiet gates fill no lane');
+  assert.match(quiet.detail(told, 9), /^2 of 5 lanes free \(3 lanes in use\) while #60 waits only for the owner's merge card: start #9, .*; the controller's to-do now, never a lane's: #4 quiet gate to confirm, #5 quiet gate to confirm$/);
+});
+
+// Controller chores never take a lane (INT-TK421-1529, #1467 S6): a G1 that returned with its session open
+// is the controller's step, not a lane's work, and a paused task whose PR passed review at its head is a
+// merge due, never the free-lane pick. Red on the S4 head: the returned gate filled a lane and the pick
+// named the merge due before the queued task.
+test('red-first: a returned gate takes no lane and a merge due is never the free-lane pick; the returned gate is listed as the controller\'s to-do', () => {
+  const fx = fixture({ live: 5 });
+  const doc = fx.store.read('child', 3).doc;
+  fx.store.mutate('child', 3, { writer: controller, parentDoc: fx.parent(), change: () => ({ ...doc, gate: { ...doc.gate, state: 'SUBMITTED' } }) });
+  fx.store.mutate('child', 9, { writer: controller, parentDoc: fx.parent(), change: current => ({ ...current, lifecycle: 'ACTIVE', pr: { ...current.pr, number: 90, state: 'OPEN', head: sha('9') },
+    review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: sha('9'), verdict: 'PASSED' }] } }) });
+  fx.github.addPr(90, { head: sha('9'), contexts: GREEN, branch: 'toolkit/9-work', body: 'Change.\n\nRefs #9', files: ['src/b.js'], createdAt: iso(START - 3600000) });
+  const report = fx.pass();
+  assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [10], 'no lane task left to name: #9 is a merge due');
+  const quietAll = fixture({ live: 5 });
+  const back = quietAll.store.read('child', 3).doc;
+  quietAll.store.mutate('child', 3, { writer: controller, parentDoc: quietAll.parent(), change: () => ({ ...back, gate: { ...back.gate, state: 'SUBMITTED' } }) });
+  const freed = quietAll.pass();
+  assert.deepEqual(quietAll.open('MERGE_WAIT_IDLE'), [9, 10], 'the returned gate frees its lane');
+  assert.match(quietAll.detail(freed, 9), /^1 of 5 lanes free \(4 lanes in use\) while #60 waits .*: start #9, .*; the controller's to-do now, never a lane's: #3 returned gate to act on$/);
+  assert.equal(report.findings.some(row => row.code === 'MERGE_WAIT_IDLE' && row.issue === 9), false);
 });
