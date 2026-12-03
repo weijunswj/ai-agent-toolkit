@@ -10,5 +10,5 @@
 
 ### Added
 
-- Readers first: a finding or kept answer with a code this Toolkit does not know is read when well formed, shown by its code, and never resolved, rewritten or dropped here; a refused state document says a newer Toolkit may have written it and to refresh Toolkit. New finding codes and keys switch on only once the binding's `min_toolkit` reaches the release with these readers.
+- Readers first: a finding or kept answer with a code this Toolkit does not know is read when well formed, shown by its code, and never resolved or rewritten here, nor dropped except by the kept answers' 400 cap; a refused state document says a newer Toolkit may have written it and to refresh Toolkit. New finding codes and keys switch on only once the binding's `min_toolkit` reaches the release with these readers.
 - Readers for keys later releases write: `private.agent_uat.at`, several gate sessions on one assignment, a gate session's `seen_at`, `private.worked_at`, and the parent's `private.promises`.
