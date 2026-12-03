@@ -6654,15 +6654,16 @@ function claimsIssue(body, issue, number, repository = null) {
 }
 
 // The PR a task follows in place of its tracked PR (null: keep it). Only PRs that claim the task and
-// were opened after the tracked one count. CLOSED tracked: the one open claimant, else the newest
-// merged one. MERGED tracked on an unfinished task: the one open claimant. Finished tasks only move
+// were opened after the tracked one count. CLOSED tracked: the newest open claimant (with stacked PRs
+// open, the top of the stack), else the newest merged one. MERGED tracked on an unfinished task: the
+// newest open claimant. Finished tasks only move
 // from a CLOSED PR to a merged one; retired tasks never move.
 function replacementPr(history, tracked, claims, { finished, retired }) {
   if (retired || !tracked || !['CLOSED', 'MERGED'].includes(tracked.state)) return null;
   const claimed = new Set(claims);
   const newer = history.filter(pr => pr.number > tracked.number && claimed.has(pr.number));
   const open = [...new Set(newer.filter(pr => pr.state === 'OPEN').map(pr => pr.number))];
-  if (!finished && open.length) return open.length === 1 ? { number: open[0], state: 'OPEN' } : null;
+  if (!finished && open.length) return { number: Math.max(...open), state: 'OPEN' };
   if (tracked.state !== 'CLOSED') return null;
   const merged = mergedSelection(newer.filter(pr => pr.state === 'MERGED'))[0];
   return merged ? { number: merged.number, state: 'MERGED' } : null;
