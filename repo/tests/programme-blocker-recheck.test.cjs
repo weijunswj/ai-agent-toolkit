@@ -44,6 +44,10 @@ function fixture(list, { queuedBlockers = [], readers = true } = {}) {
   const pass = () => new state.Reconciler({ store, binding, writer: state.refreshWriter(store.read('parent', 1).doc), refreshFacts: true,
     reader: new state.ProgrammeGraphReader({ transport: github, repository: binding.repository }),
     mutator: new state.GitHubMutator({ transport: github, repository: binding.repository }), toolkitVersion: '3.55.1', now: clock });
+  // The holder's own reconcile (no refresh facts): one task with `issue`, else the whole parent.
+  const holderRun = (issue = null) => new state.Reconciler({ store, binding, writer: holder, refreshFacts: false,
+    reader: new state.ProgrammeGraphReader({ transport: github, repository: binding.repository }),
+    mutator: new state.GitHubMutator({ transport: github, repository: binding.repository }), toolkitVersion: '3.55.1', now: clock }).run({ apply: true, issue });
   const parent = () => store.read('parent', 1).doc;
   const open = code => state.openFindings(parent().attention || []).filter(entry => entry.code === code).map(entry => entry.issue);
   let version = null;
@@ -53,7 +57,7 @@ function fixture(list, { queuedBlockers = [], readers = true } = {}) {
   // The status a read of the board shows now (no gate here is live, so no journal is read).
   const status = n => { const docs = new Map([2, 3].map(issue => [issue, store.read('child', issue).doc])); return state.statusCell(parent().outcomes.find(outcome => outcome.issue === n), docs.get(n), state.boardFacts(parent(), docs, { now: clock() })); };
   const waiting = n => { const docs = new Map([2, 3].map(issue => [issue, store.read('child', issue).doc])); return state.waitingCell(parent().outcomes.find(outcome => outcome.issue === n), docs.get(n), state.boardFacts(parent(), docs, { now: clock() })); };
-  return { github, binding, store, mutate, run: () => pass().run({ apply: true }), parent, open, close, time: ms => { now = ms; }, setVersion: value => { version = value; }, clock, status, waiting };
+  return { github, binding, store, mutate, run: () => pass().run({ apply: true }), holderRun, parent, open, close, time: ms => { now = ms; }, setVersion: value => { version = value; }, clock, status, waiting };
 }
 
 test('red-first: a #1546-shaped task blocked on `task #1592: ...` raises UNBLOCKED once #1592 closes, and not before', () => {
@@ -464,4 +468,34 @@ test('red-first (G2 H1 on PR 1737): a sign-off row whose merged PR still owes th
   clean.github.prs.get(1579).body = 'Refs #2\n\nUAT: NOT_REQUIRED (no behaviour change)';
   clean.run();
   assert.match(clean.github.issues.get(1).body.split('\n').find(line => line.includes('#2') && line.includes('AWAITING SIGN-OFF')) || '', /Controller: close it/);
+});
+
+// The same cell through a pass that reads no other task (G2 M1 on PR 1737, round 2, and L1 on PR 1733,
+// round 3, the same cause): a single-task or holder's reconcile redraws the whole parent board but reads
+// only its own task's PRs. Red on d76842c: #2's cell was redrawn as `Controller: close it` until the next
+// pass that read #2.
+test('red-first (G2 M1 on PR 1737, round 2): a single-task or holder pass keeps another task\'s owed owner test; an owner pass record it reads settles it', () => {
+  const f = fixture([]);
+  f.github.prs.get(1579).body = 'Refs #2\n\nUAT: OWNER_TEST_NEEDED (the owner runs setup on their own PC)';
+  f.run();
+  const cell = () => (f.github.issues.get(1).body.split('\n').find(line => line.includes('#2') && line.includes('AWAITING SIGN-OFF')) || '');
+  const page = () => f.github.issues.get(1).body;
+  assert.match(cell(), /Owner: UAT on PR #1579 \(its UAT line\)/, 'the refresh draws the owed test');
+  // #3's row moves, so a single-task pass on #3 writes the parent page.
+  f.mutate(3, () => ({ blockers: ['task #1592: setup lands'] }));
+  let before = page();
+  f.time(epoch + HOUR); f.holderRun(3);
+  assert.notEqual(page(), before, 'the single-task pass redrew the parent page');
+  assert.match(cell(), /Owner: UAT on PR #1579 \(its UAT line\)/, 'a single-task pass on #3 keeps #2\'s owed test');
+  assert.doesNotMatch(cell(), /Controller: close it/);
+  f.mutate(3, () => ({ blockers: [] }));
+  before = page();
+  f.time(epoch + 2 * HOUR); f.holderRun();
+  assert.notEqual(page(), before, 'the holder\'s reconcile redrew the parent page');
+  assert.match(cell(), /Owner: UAT on PR #1579 \(its UAT line\)/, 'the holder\'s whole-parent reconcile keeps it too');
+  // The owner's pass, recorded on #2, settles it in a pass that reads #2's comments but not its PRs.
+  f.github.addComment(2, { body: 'OWNER-UAT-RESULT: PR #1579 PASSED\n---\nRan it on the PC.', createdAt: new Date(epoch + 150 * 60000).toISOString() });
+  f.mutate(3, () => ({ blockers: ['task #1592: setup lands'] }));
+  f.time(epoch + 3 * HOUR); f.holderRun(3);
+  assert.match(cell(), /Controller: close it/);
 });

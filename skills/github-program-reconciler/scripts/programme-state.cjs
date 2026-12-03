@@ -7108,10 +7108,31 @@ function owedMergedUat(doc, result, comments, uatState) {
   const merged = [...(result?.merged || [])].filter(pr => typeof pr.body === 'string').sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at) || b.number - a.number)[0];
   if (!merged || uatState(merged.body) !== 'OWNER_TEST_NEEDED') return null;
   const head = (result.prs || []).find(pr => pr.number === merged.number)?.head || null;
-  if (doc.uat?.state && head && doc.uat.at_head === head) return null;
+  return owedTestSettled(doc, merged.number, head, comments) ? null : merged.number;
+}
+
+// Whether the owner test PR #number owes is settled: a UAT recorded on the task at its head, or an owner
+// pass record for it among the task's comments (issue-closure.cjs ownerTestRecord, the closure guard's own
+// rule).
+function owedTestSettled(doc, number, head, comments) {
+  if (doc.uat?.state && head && doc.uat.at_head === head) return true;
   const { ownerTestRecord } = require('./issue-closure.cjs');
-  const records = (comments || []).map(ownerTestRecord).filter(record => record?.pr === merged.number).sort((a, b) => b.at - a.at);
-  return records[0]?.verdict === 'PASSED' ? null : merged.number;
+  const records = (comments || []).map(ownerTestRecord).filter(record => record?.pr === number).sort((a, b) => b.at - a.at);
+  return records[0]?.verdict === 'PASSED';
+}
+
+// The owner tests the parent page's own PROGRAMME GRAPH names (`Owner: UAT on PR #<n> (its UAT line)`), by
+// task, read back from its STATE block. A block edited by hand (its hash no longer matches) gives none.
+function pageOwedTests(body) {
+  const owed = new Map();
+  const { block } = findStateBlock(String(body || ''));
+  if (!block || block.tampered) return owed;
+  for (const line of block.body.split('\n')) {
+    const issue = graphRowIssue(line);
+    const match = issue ? /(?:^|, )Owner: UAT on PR #([1-9][0-9]*) \(its UAT line\)$/.exec(graphRowCells(line)[3] || '') : null;
+    if (match) owed.set(issue, Number(match[1]));
+  }
+  return owed;
 }
 
 // FIX_DUE's verdict side (row 10): the fix a task's builder owes, or null. The newest verdict at the
@@ -8825,21 +8846,32 @@ class Reconciler {
 
   // Row 14: the tasks waiting for sign-off (every row done, no open PR) whose newest merged PR, as this
   // pass read it (its discovery, the PR body, the task's comments), still owes an owner test
-  // (owedMergedUat). Such a task is read on every pass (queuedReads), so each pass draws its cell the
-  // same way; a task the pass did not read, a body that could not be read or a portable copy without the
-  // UAT reader adds nothing.
+  // (owedMergedUat). Such a task is read on every sweep (queuedReads). A pass that did not read it (a
+  // single-task or holder's reconcile reads no other task's discovery, or its discovery or a PR body could
+  // not be read) keeps the owner test the parent page last drew for it (pageOwedTests), while the task's
+  // state still lists that PR as merged and nothing this pass read settles it (owedTestSettled), so the
+  // cell never flips to `Controller: close it` for want of a read (G2 M1 on PR 1737, round 2). A portable
+  // copy without the UAT reader adds nothing.
   owedMergedOf(parent, docs, observed) {
     const owed = new Map();
     const uatState = uatLineReader();
     if (!uatState) return owed;
+    let drawn = null;
     for (const outcome of parent.outcomes) {
       const doc = docs.get(outcome.issue);
+      if (!signOffCandidate(outcome, doc)) continue;
+      const comments = observed.comments.get(outcome.issue);
       const result = observed.prGraph?.discovery?.get(outcome.issue);
-      if (!signOffCandidate(outcome, doc) || !result?.complete || !Array.isArray(result.merged)) continue;
-      const merged = result.merged.map(pr => ({ ...pr, body: this.prBody(pr) }));
-      if (merged.some(pr => pr.body === null)) continue;
-      const pr = owedMergedUat(doc, { ...result, merged }, observed.comments.get(outcome.issue), uatState);
-      if (pr) owed.set(outcome.issue, pr);
+      const merged = result?.complete && Array.isArray(result.merged) ? result.merged.map(pr => ({ ...pr, body: this.prBody(pr) })) : null;
+      if (merged && merged.every(pr => pr.body !== null)) {
+        const pr = owedMergedUat(doc, { ...result, merged }, comments, uatState);
+        if (pr) owed.set(outcome.issue, pr);
+        continue;
+      }
+      drawn = drawn || pageOwedTests(observed.issues.get(parent.parent_issue)?.body);
+      const kept = drawn.get(outcome.issue);
+      if (!kept || ![doc.pr, ...(doc.prs || [])].some(pr => pr?.number === kept && pr.state === 'MERGED')) continue;
+      if (!owedTestSettled(doc, kept, doc.pr?.number === kept ? doc.pr.head : null, comments)) owed.set(outcome.issue, kept);
     }
     return owed;
   }
