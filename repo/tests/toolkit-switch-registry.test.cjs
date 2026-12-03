@@ -20,14 +20,23 @@ const SCHEMA = path.join(ROOT, 'repo/contracts/programme-state/binding-v2.schema
 
 // Silent today: settings nobody chose and nobody is shown. Entries may leave this list as slices land,
 // never join it.
-const FROZEN_SILENT = Object.freeze(['finished-task-tidy-up', 'dependabot-auto-merge', 'dependabot-actions', 'state-branch', 'projection', 'toolkit-ref', 'visibility-change']);
+const FROZEN_SILENT = Object.freeze(['finished-task-tidy-up', 'dependabot-auto-merge', 'dependabot-actions', 'state-branch', 'projection', 'toolkit-ref', 'visibility-change', 'release-data-updates']);
 const KINDS = Object.freeze(['owner-choice', 'mandatory', 'exception', 'not-a-switch']);
 const SIDES = Object.freeze({ repository: 'repositories', computer: 'computers' });
+// The only places an entry may say it is asked or shown, each with the source that must hold the name.
+// A new asking or showing place adds its field here, with its existence check, in the same change.
+const ASKED = Object.freeze({
+  journey_step: { source: 'journey', missing: name => `asked at setup step "${name}", which does not exist` },
+  setup_bank: { source: 'bank', missing: name => `asked in setup bank row "${name}", which does not exist` },
+});
+const SHOWN = Object.freeze({
+  summary_row: { source: 'rows', missing: name => `shown in governance row "${name}", which does not exist` },
+});
 
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 
 // Every leaf of the programme file schema, `name[]` marking each item of a list of objects, with its
-// value list (enum, or a const as a list of one) where it has one.
+// value list (enum, a const as a list of one, or a list's item enum) where it has one.
 function bindingLeaves(schema) {
   const leaves = new Map();
   const walk = (node, prefix) => {
@@ -35,7 +44,7 @@ function bindingLeaves(schema) {
       const key = prefix ? `${prefix}.${name}` : name;
       if (child.properties) walk(child, key);
       else if (child.type === 'array' && child.items?.properties) walk(child.items, `${key}[]`);
-      else leaves.set(key, child.enum ? [...child.enum] : child.const !== undefined ? [child.const] : null);
+      else leaves.set(key, child.enum ? [...child.enum] : child.const !== undefined ? [child.const] : child.items?.enum ? [...child.items.enum] : null);
     }
   };
   walk(schema, '');
@@ -51,8 +60,10 @@ function bankRows() {
     audit: { ...fixture.audit, repo_auto_update: { enabled: false }, codex_plugin_auto_refresh_enabled: false },
     codexInstall: { ...fixture.codexInstall, plugin: 'missing', versions: [], version: null, hooks: { status: 'read', entries: [] } } };
   const ids = new Set();
+  // A fixed agent profile, so no file outside the checkout is read.
+  const profile = { agentProfile: { supported: true, topology: 'root-only' } };
   for (const host of ['codex', 'claude-code']) {
-    for (const state of [fixture, removed]) for (const spec of core.setupQuestionSpecs(core.parseArgs(['--execute', '--host', host]), state)) ids.add(spec.id);
+    for (const state of [fixture, removed]) for (const spec of core.setupQuestionSpecs(core.parseArgs(['--execute', '--host', host]), { ...state, ...profile })) ids.add(spec.id);
   }
   return ids;
 }
@@ -78,9 +89,29 @@ function sources() {
   };
 }
 
+// Checks one entry's asked or shown places against the code, notes each name in seen, and returns how
+// many it names.
+function places(entry, field, known, have, seen, out) {
+  const value = entry[field];
+  if (value === undefined) return 0;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) { out.push(`${entry.id}: ${field} is not an object`); return 0; }
+  let named = 0;
+  for (const [name, list] of Object.entries(value)) {
+    const place = known[name];
+    if (!place) { out.push(`${entry.id}: ${field} by unknown field "${name}"`); continue; }
+    for (const item of [].concat(list)) {
+      named += 1;
+      seen[place.source].add(item);
+      if (!have[place.source].has(item)) out.push(`${entry.id}: ${place.missing(item)}`);
+    }
+  }
+  return named;
+}
+
 // Every gap between the registry and the code, one line each.
 function gaps(registry, have) {
   const out = [];
+  const seen = { journey: new Set(), bank: new Set(), rows: new Set() };
   const entries = registry.switches || [];
   const ids = new Set();
   const covered = new Map();
@@ -98,10 +129,10 @@ function gaps(registry, have) {
       else if (!route.covers.includes(SIDES[entry.side])) out.push(`${id}: catch-up path "${entry.catch_up}" does not cover ${SIDES[entry.side]}`);
     }
     if (entry.kind === 'mandatory' && typeof entry.changeable !== 'boolean') out.push(`${id}: mandatory without changeable true or false`);
-    if (entry.kind === 'owner-choice' && !entry.asked) out.push(`${id}: owner choice not asked anywhere`);
-    if (entry.asked?.journey_step !== undefined && !have.journey.has(entry.asked.journey_step)) out.push(`${id}: asked at setup step "${entry.asked.journey_step}", which does not exist`);
-    if (entry.asked?.setup_bank !== undefined && !have.bank.has(entry.asked.setup_bank)) out.push(`${id}: asked in setup bank row "${entry.asked.setup_bank}", which does not exist`);
-    if (entry.shown?.summary_row !== undefined && !have.rows.has(entry.shown.summary_row)) out.push(`${id}: shown in governance row "${entry.shown.summary_row}", which does not exist`);
+    const asked = places(entry, 'asked', ASKED, have, seen, out);
+    if (entry.kind === 'owner-choice' && !asked) out.push(`${id}: owner choice not asked anywhere`);
+    else if (entry.asked !== undefined && !asked) out.push(`${id}: asked names no question`);
+    if (entry.shown !== undefined && !places(entry, 'shown', SHOWN, have, seen, out)) out.push(`${id}: shown names no row`);
     if (!Array.isArray(entry.keys)) { out.push(`${id}: keys is not a list`); continue; }
     for (const key of entry.keys) {
       if (covered.has(key)) out.push(`${key}: in both ${covered.get(key)} and ${id}`);
@@ -122,10 +153,23 @@ function gaps(registry, have) {
   for (const id of have.bank) if (!covered.has(`bank:${id}`)) out.push(`setup bank row ${id} has no entry`);
   for (const id of have.claude) if (!have.bank.has(`claude-setting-${id}`)) out.push(`Claude Code setting ${id} has no setup bank row`);
   for (const name of have.controller) if (!covered.has(`controller:${name}`)) out.push(`controller setting ${name} has no entry`);
-  for (const id of registry.silent || []) {
+  // Setup steps that ask nothing and governance rows that show no setting carry their reason instead.
+  for (const [list, source, words] of [['action_steps', 'journey', 'setup step'], ['report_rows', 'rows', 'governance row']]) {
+    for (const [name, reason] of Object.entries(registry[list] || {})) {
+      if (!have[source].has(name)) out.push(`${list} names ${words} ${name}, which does not exist`);
+      if (typeof reason !== 'string' || !reason.trim()) out.push(`${list} ${name} has no reason`);
+      seen[source].add(name);
+    }
+    for (const name of have[source]) if (!seen[source].has(name)) out.push(`${words} ${name} has no entry`);
+  }
+  // The silent list only shrinks: it equals FROZEN_SILENT, so a slice that empties an entry shrinks both.
+  const silent = registry.silent || [];
+  for (const [index, id] of silent.entries()) {
+    if (silent.indexOf(id) !== index) out.push(`silent ${id} listed twice`);
     if (!ids.has(id)) out.push(`silent ${id} is not an entry`);
     if (!FROZEN_SILENT.includes(id)) out.push(`silent list grew: ${id}`);
   }
+  for (const id of FROZEN_SILENT) if (!silent.includes(id)) out.push(`silent ${id} left the registry's list only: take it out of FROZEN_SILENT too`);
   return out;
 }
 
@@ -157,6 +201,7 @@ test('an owner choice asked at a setup step or bank row that does not exist fail
   delete entry(registry, 'update-reports').asked;
   assert.deepEqual(gaps(registry, sources()).sort(), [
     'auto-merge: asked at setup step "auto-merge-gone", which does not exist',
+    'setup step auto-merge has no entry',
     'update-reports: owner choice not asked anywhere',
     'update-source: asked in setup bank row "update-source-gone", which does not exist',
   ]);
@@ -175,12 +220,66 @@ test('an exception or not-a-switch with no reason fails', () => {
   assert.deepEqual(gaps(registry, sources()), ['toolkit-ref: exception has no reason', 'placement: not-a-switch has no reason']);
 });
 
-test('the silent list can only shrink', () => {
+test('the silent list can only shrink, and only with the test list, so an id never comes back', () => {
   const registry = fresh();
   registry.silent = [...registry.silent, 'live-lanes'];
   assert.deepEqual(gaps(registry, sources()), ['silent list grew: live-lanes']);
   registry.silent = registry.silent.filter(id => !['live-lanes', 'projection'].includes(id));
-  assert.deepEqual(gaps(registry, sources()), []);
+  assert.deepEqual(gaps(registry, sources()), ["silent projection left the registry's list only: take it out of FROZEN_SILENT too"]);
+  registry.silent = [...fresh().silent, 'state-branch'];
+  assert.deepEqual(gaps(registry, sources()), ['silent state-branch listed twice']);
+  assert.deepEqual(registry.silent.filter((id, index) => registry.silent.indexOf(id) === index), FROZEN_SILENT);
+});
+
+test('an entry asked or shown by a field the test does not check, or naming nothing, fails', () => {
+  const registry = fresh();
+  entry(registry, 'update-reports').asked = {};
+  entry(registry, 'governance').asked = { governance_card: 'nowhere' };
+  entry(registry, 'github-app').shown = { table_row: 'nowhere' };
+  entry(registry, 'evidence-store').shown = { summary_row: [] };
+  entry(registry, 'permissions').asked = 'permissions';
+  assert.deepEqual(gaps(registry, sources()).sort(), [
+    'evidence-store: shown names no row',
+    'github-app: shown by unknown field "table_row"',
+    'github-app: shown names no row',
+    'governance row app has no entry',
+    'governance row store has no entry',
+    'governance: asked by unknown field "governance_card"',
+    'governance: owner choice not asked anywhere',
+    'permissions: asked is not an object',
+    'permissions: asked names no question',
+    'setup step governance has no entry',
+    'setup step permissions has no entry',
+    'update-reports: owner choice not asked anywhere',
+  ]);
+});
+
+test('a setup step or governance row no entry names fails, unless listed with its reason', () => {
+  const have = sources();
+  have.journey.add('dependabot');
+  have.rows.add('visibility');
+  assert.deepEqual(gaps(fresh(), have), ['setup step dependabot has no entry', 'governance row visibility has no entry']);
+  const registry = fresh();
+  registry.action_steps.dependabot = 'Asks nothing.';
+  registry.report_rows.visibility = ' ';
+  registry.report_rows.gone = 'A row the summary no longer has.';
+  assert.deepEqual(gaps(registry, have), ['report_rows visibility has no reason', 'report_rows names governance row gone, which does not exist']);
+  const rows = sources();
+  rows.rows.delete('security');
+  assert.deepEqual(gaps(fresh(), rows), ['protection-and-security: shown in governance row "security", which does not exist']);
+});
+
+test('the schema walker finds a nested key, a changed value list and a list item enum in a changed copy of the real schema', () => {
+  const schema = read(SCHEMA);
+  schema.properties.task_prs.properties.mode = { enum: ['a', 'b'] };
+  schema.properties.dependency_updates.properties.auto_merge.enum.push('all');
+  schema.properties.required_checks.items.enum = ['validate'];
+  const have = { ...sources(), binding: bindingLeaves(schema) };
+  assert.deepEqual(gaps(fresh(), have).sort(), [
+    'programme file key dependency_updates.auto_merge has values ["off","patch-minor","all"], its entry dependabot-auto-merge lists ["off","patch-minor"]',
+    'programme file key required_checks has values ["validate"], its entry required-checks lists null',
+    'programme file key task_prs.mode has no entry',
+  ]);
 });
 
 test('a setup bank row, a Claude Code setting or a controller setting added without an entry fails', () => {
