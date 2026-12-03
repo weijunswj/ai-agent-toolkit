@@ -2,8 +2,9 @@
 
 // The one governance settings table (owner decision INT-TK421-1511): What | Description | Status |
 // Recommended | Other options, the owner's choices first, then the MANDATORY rows. Status is one word
-// (ON, OFF, UPDATED, OUT OF DATE, NOT SET UP, NOT AVAILABLE, or NOT CHECKED where it could not be read
-// here), with the value or the reason after " - ". `toolkit governance`, setup's last step
+// (ON, OFF, UPDATED, OUT OF DATE, NOT SET UP or NOT AVAILABLE), with the value or the reason after
+// " - ". A part that could not be read here has no status of its own: its row shows what Toolkit's own
+// records hold, then "not read just now" and why (INT-TK421-1527). `toolkit governance`, setup's last step
 // (toolkit-governance-summary.cjs) and the setup pull request (toolkit-governance-proposal.cjs) all
 // draw it from here, so the three never differ.
 //

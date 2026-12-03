@@ -182,6 +182,7 @@ const UNREAD_WHY = Object.freeze({
   'gh-output-invalid': 'GitHub gave an answer Toolkit could not read',
   'reader-failed': 'the read failed',
   'identity-unreadable': 'this repository\'s identity could not be read',
+  offline: 'Toolkit ran offline',
   'visibility-unreadable': 'GitHub did not say whether the repository is public',
 });
 const unreadWhy = reason => UNREAD_WHY[reason] || String(reason || 'no answer');
@@ -443,13 +444,22 @@ function settingsStatusLine(facts) {
 function summaryRows(facts) {
   const rows = [];
   const steps = [];
+  // The parts whose live state could not be read here: { key, why }. Each row shows what Toolkit's own
+  // records hold, then the words NOT_READ, and the run raises the list, each with why, to its agent
+  // (a run offline by design, facts.offline, raises nothing: nothing failed)
+  // (unreadAgentLine; toolkit-governance-parts.cjs keeps it for each session start until it is read).
+  const unread = [];
+  const recorded = (key, record, why, word = 'ON') => {
+    if (!facts.offline) unread.push({ key, why });
+    return status(word, `${record}; ${NOT_READ}`);
+  };
   const task = facts.task || {};
   rows.push(choiceRow('governance', true), autoMergeRow(task));
   const store = facts.store || {};
   const storeWhy = require('./toolkit-governance-parts.cjs').STORE_WHY[store.state];
   if (storeWhy) steps.push({ part: NAME.store, text: `${store.repository} ${storeWhy}: ${require('./toolkit-governance-parts.cjs').STORE_STEP[store.state]}.` });
-  rows.push(mandatoryRow('store', !store.repository ? 'NOT CHECKED' : store.state === 'usable' ? status('ON', store.repository)
-    : storeWhy ? status('NOT SET UP', `${store.repository} ${storeWhy}`) : status('NOT CHECKED', store.repository), 'B. Change Location'));
+  rows.push(mandatoryRow('store', !store.repository ? status('NOT SET UP', 'the programme file names none') : store.state === 'usable' ? status('ON', store.repository)
+    : storeWhy ? status('NOT SET UP', `${store.repository} ${storeWhy}`) : recorded('store', store.repository, 'GitHub did not answer for it'), 'B. Change Location'));
   // The permissions and App steps come after the settings step, though their rows come first.
   const later = [];
   const permissions = facts.permissions || {};
@@ -466,11 +476,12 @@ function summaryRows(facts) {
       const own = Number.isInteger(permissions.other) && permissions.other > 0 ? `; your ${permissions.other} own ${permissions.other === 1 ? 'line stays' : 'lines stay'} as ${permissions.other === 1 ? 'it is' : 'they are'}` : '';
       later.push({ part: `${NAME.permissions} (${appName}, ${places})`, row: NAME.permissions, text: `Lets agents run Toolkit's own commands without asking each time: it adds ${missing} Toolkit ${missing === 1 ? 'line' : 'lines'}${stale ? ` and updates ${stale} old ${stale === 1 ? 'one' : 'ones'}` : ''}${own}. Run it in PowerShell; it shows the changes and waits for Enter.`, command: permissions.update });
     }
-  } else rows.push(mandatoryRow('permissions', status('NOT CHECKED', 'this computer'), '-', permissionsWords));
+  } else rows.push(mandatoryRow('permissions', recorded('permissions', 'added with governance', `${appName}'s settings were not found on this computer`), '-', permissionsWords));
   const app = facts.app;
   const appSet = app && app.variable === 'found' && app.secret === 'found';
   const appUnread = !app || app.variable === 'unverified' || app.secret === 'unverified';
-  rows.push(mandatoryRow('app', appSet ? 'ON' : appUnread ? 'NOT CHECKED' : app.variable === 'missing' && app.secret === 'missing' ? 'NOT SET UP' : status('NOT SET UP', 'partly set up')));
+  rows.push(mandatoryRow('app', appSet ? 'ON' : appUnread ? appRecorded(facts.appSaved, (record, word) => recorded('app', record, unreadWhy(app?.reason || 'gh-request-failed'), word))
+    : app.variable === 'missing' && app.secret === 'missing' ? 'NOT SET UP' : status('NOT SET UP', 'partly set up')));
   if (!appSet && !appUnread && facts.appCommand) {
     later.push({ part: NAME.app, text: `Lets the cloud workflows act on GitHub. Run it in PowerShell, press Enter when it asks, then click Create and Install on GitHub.`, command: facts.appCommand });
   }
@@ -490,8 +501,17 @@ function summaryRows(facts) {
   }
   else if (update?.offer) steps.push({ part: 'Programme file', text: `It is behind this Toolkit: one pull request ${updateWords(update.offer)}${update.offer.branchUnread ? " (the default branch's required checks could not be read, so only Toolkit's own are added)" : ''}. Answer question 1 below.` });
   const finish = facts.settings || finishRows(facts.finish, facts.drift, facts.unread || undefined);
-  if (finish.protection !== 'Nothing to check') rows.push(mandatoryRow('protection', protectionCell(finish)));
-  if (finish.security !== 'Nothing to check') rows.push(mandatoryRow('security', isAllOn(finish.security) ? 'ON' : settingsWord(finish.security)));
+  // A part not read here at all shows what the programme file records: governance on sets it up.
+  const settingsCell = (key, cell) => {
+    const why = unreadOnly(cell);
+    return why ? recorded(key, 'per the programme file', why) : cell;
+  };
+  if (finish.protection !== 'Nothing to check') rows.push(mandatoryRow('protection', settingsCell('protection', protectionCell(finish))));
+  if (finish.security !== 'Nothing to check') rows.push(mandatoryRow('security', settingsCell('security', isAllOn(finish.security) ? 'ON' : settingsWord(finish.security))));
+  // Some items read and some not: the row lists them, and the part is raised too.
+  for (const [key, state] of [['protection', finish.protection], ['security', finish.security]]) {
+    if (!facts.offline && !unread.some(entry => entry.key === key) && /(^|; )Not checked here yet/.test(String(state))) unread.push({ key, why: 'some of it could not be read from GitHub' });
+  }
   // What the short cells count, listed under the table.
   const details = [[NAME.protection, finish.details?.protection || []], [NAME.security, finish.details?.security || []]].filter(([, items]) => items.length);
   // Settings drift Toolkit fixes: asked after the programme file update, when that is asked too.
@@ -506,7 +526,8 @@ function summaryRows(facts) {
   if (!checks.length) rows.push(mandatoryRow('checks', status('NOT SET UP', 'none listed')));
   for (const [key, entries, options] of [['workflows', WORKFLOW_FILES, { defaultBranch: facts.defaultBranch }], ['guards', GUARD_FILES, {}]]) {
     const present = presenceRow(entries, facts.files, options);
-    if (present.missing.length || !present.on.length) rows.push(mandatoryRow(key, present.state === 'Not read' ? 'NOT CHECKED' : status('NOT SET UP', present.state || 'none')));
+    if (present.state === 'Not read') rows.push(mandatoryRow(key, recorded(key, 'copied by setup', 'the merged commit could not be read here')));
+    else if (present.missing.length || !present.on.length) rows.push(mandatoryRow(key, status('NOT SET UP', present.state || 'none')));
   }
   // The controller's tasks for the CI weaknesses show only while one is not filed yet; the filed ones
   // are named in the lines under the table.
@@ -528,7 +549,7 @@ function summaryRows(facts) {
   if (doneWhen) {
     const issues = numbers => numbers.map(number => `#${number}`).join(', ');
     const pages = doneWhen.pages || [], missing = doneWhen.missing || [];
-    if (doneWhen.unread) rows.push(mandatoryRow('done-when', status('NOT CHECKED', 'the task pages could not be read just now')));
+    if (doneWhen.unread) rows.push(mandatoryRow('done-when', recorded('done-when', 'kept by the sweep', 'the task pages could not be read')));
     else if (pages.length || missing.length) {
       rows.push(mandatoryRow('done-when', status('OUT OF DATE', [pages.length ? `${pages.length} ${pages.length === 1 ? 'page has' : 'pages have'} plain rows (${issues(pages)})${rowConversionOffered(facts) ? '; say convert done-when rows' : ', for your controller to convert'}` : '',
         ...(missing.length ? [`${missing.length} without rows for the controller to write (${issues(missing)})`] : [])].filter(Boolean).join('; '))));
@@ -542,7 +563,44 @@ function summaryRows(facts) {
     ...(copies && copies.files > 0 ? [NAME.copies] : []),
     ...(rowConversionOffered(facts) ? [NAME['done-when']] : []),
   ];
-  return { rows, steps, details, waiting };
+  return { rows, steps, details, waiting, unread };
+}
+
+// A row read nowhere live says so after the value Toolkit's records hold (INT-TK421-1527): never a
+// status word of its own, never shown as read.
+const NOT_READ = 'not read just now';
+
+// The App row when GitHub could not be read: this computer's last read of it, where one is saved
+// (toolkit-governance-parts.cjs saved: { app, checked_at }), else the programme file's record: governance
+// on asks for it (never NOT SET UP, which no read showed). raise(record, word).
+function appRecorded(saved, raise) {
+  const app = saved?.app;
+  const at = saved?.checked_at ? ` ${String(saved.checked_at).slice(0, 10)}` : '';
+  if (app && app.variable === 'found' && app.secret === 'found') return raise(`last read${at}`, 'ON');
+  if (app && app.variable === 'missing' && app.secret === 'missing') return raise(`last read${at}`, 'NOT SET UP');
+  if (app && (app.variable === 'missing' || app.secret === 'missing')) return raise(`partly, last read${at}`, 'NOT SET UP');
+  return raise('per the programme file', 'ON');
+}
+
+// Why a settings cell was read nowhere (all of it "Not checked here yet", which settingsWord marks), or
+// null when any of it was read.
+function unreadOnly(cell) {
+  const text = String(cell);
+  const head = `${UNREAD_MARK} - `;
+  if (!text.startsWith(head)) return null;
+  const why = text.slice(head.length);
+  const inner = /^GitHub could not be read \((.*)\)$/.exec(why);
+  return inner ? inner[1] : why;
+}
+
+// The run's words to its own agent, added to its Agents line, while any row was not read
+// (INT-TK421-1527): the agent finds out why and fixes it, and asks the owner only for a step that is
+// truly theirs.
+function unreadAgentLine(unread) {
+  if (!unread?.length) return null;
+  const parts = [...new Set(unread.map(entry => NAME[entry.key] || entry.key))];
+  const whys = [...new Set(unread.map(entry => entry.why))];
+  return `Also: Toolkit could not read ${listed(parts)} just now (${whys.join('; ')}), so ${parts.length === 1 ? 'its row shows' : 'their rows show'} what Toolkit's own records hold, not a live read. Find out why and fix it yourself (the GitHub sign-in with gh auth status, the network, the app's settings file); ask the owner only for a step that is truly theirs, as a plain ask. Then run this command again to read them; until they are read, each session start here names them.`;
 }
 
 // The controller is not a part of the setup, so it has no table row: under the table, one Next line
@@ -571,12 +629,16 @@ function rowConversionOffered(facts) {
 // A settings state reads fully On (one count, or a single On line) with nothing to change, read or waiting.
 const isAllOn = state => /^On(?::|$)/.test(String(state)) && !/Drift|Waiting for you|For your controller|Not available on GitHub Free|Not checked here yet/.test(String(state));
 
-// A settings row's Status from its part state (partState): NOT CHECKED where all of it is unread, NOT
+// A part read nowhere: summaryRows shows what the records hold in its place (settingsCell), so this
+// mark never reaches the table.
+const UNREAD_MARK = 'UNREAD';
+
+// A settings row's Status from its part state (partState): UNREAD_MARK where all of it is unread, NOT
 // AVAILABLE where GitHub Free is all that stops it, else OUT OF DATE, each with the state after it.
 function settingsWord(state) {
   const text = String(state);
   const one = /^(Not checked here yet|Not available on GitHub Free)(?:: | )([^;]*)$/.exec(text);
-  if (one) return status(one[1] === 'Not checked here yet' ? 'NOT CHECKED' : 'NOT AVAILABLE', one[2].replace(/^\((.*)\)$/, '$1'));
+  if (one) return status(one[1] === 'Not checked here yet' ? UNREAD_MARK : 'NOT AVAILABLE', one[2].replace(/^\((.*)\)$/, '$1'));
   return status('OUT OF DATE', text);
 }
 
@@ -673,4 +735,4 @@ function parseChange(text, { copies = false, rows = false, update = false, fix =
   throw refused();
 }
 
-module.exports = Object.freeze({ DOES, FILES_TASKS, TABLE_HEADER, TOOLKIT_REF_LINE, proposalTable, tableLines, WHERE, branchRequiredChecks, summaryParts, finishRows, fixResultLines, mergedFiles, mergedOwnChecks, parseChange, programmeUpdate, programmeUpdateText, questionNumbers, renderFinalTable, renderSummary, rowConversionOffered, settingsRows, settingsStatusLine, summaryRows, updateWords, withTasks });
+module.exports = Object.freeze({ NOT_READ, unreadAgentLine, DOES, FILES_TASKS, TABLE_HEADER, TOOLKIT_REF_LINE, proposalTable, tableLines, WHERE, branchRequiredChecks, summaryParts, finishRows, fixResultLines, mergedFiles, mergedOwnChecks, parseChange, programmeUpdate, programmeUpdateText, questionNumbers, renderFinalTable, renderSummary, rowConversionOffered, settingsRows, settingsStatusLine, summaryRows, updateWords, withTasks });

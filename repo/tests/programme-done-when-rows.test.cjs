@@ -242,7 +242,9 @@ test('the governance summary shows the backfill dry run, and only offers the cha
     'Progress rows on each open task',
     'OUT OF DATE - 2 pages have plain rows (#72, #73); say convert done-when rows; 1 without rows for the controller to write (#71)', 'A. MANDATORY', '-']);
   assert.equal(rowOf({ pages: [], missing: [] }), null, 'nothing to convert needs no row');
-  assert.equal(rowOf({ unread: true })[2], 'NOT CHECKED - the task pages could not be read just now');
+  // Unread pages show what Toolkit's records hold and are raised to the agent, never shown as read.
+  assert.equal(rowOf({ unread: true })[2], 'ON - kept by the sweep; not read just now');
+  assert.deepEqual(summary.summaryRows({ doneWhen: { unread: true } }).unread.find(item => item.key === 'done-when'), { key: 'done-when', why: 'the task pages could not be read' });
   assert.equal(rowOf(null), null, 'no row once the repository is done');
   assert.deepEqual(summary.parseChange('Convert done-when rows.', { rows: true }), { convertRows: true });
   assert.throws(() => summary.parseChange('convert done-when rows', { rows: false }), /not read as a change/);
