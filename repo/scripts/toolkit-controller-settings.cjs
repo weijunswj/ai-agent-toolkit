@@ -371,24 +371,30 @@ function parseArgs(argv) {
 
 // What a --here run with no file on this computer says: who makes it, and from what.
 const HERE_NONE = 'the next controller takeover makes them, moving the evidence store\'s copy where there is one, else from Toolkit\'s default';
+// The same where GitHub governance is not on: the takeover refuses there until it is turned on.
+const HERE_OFF = 'GitHub governance is not on for this repository, and the first controller takeover after it is turned on makes them';
 const USAGE = 'Usage: toolkit-controller-settings.cjs show|render|set --here|--file <settings.json> [set: --owner-said "<words>" and --repository, --stack-profile, --live-lanes, --placement, --device or --folder] [--json]';
 
 function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = process.stderr, environment = process.env, now, cwd = process.cwd(), registryOptions = {} } = {}) {
   let options;
   try { options = parseArgs(argv); } catch (error) { stderr.write(`${error.message}\n`); return 2; }
   try {
+    let governed = true;
     if (options.here) {
       const state = require('./toolkit-governance-state.cjs').governanceState(cwd, registryOptions);
       if (!state.repository_id || !state.repository) throw new SettingsError('SETTINGS_ARGUMENTS', 'This folder is not a GitHub repository Toolkit can identify, so it has no controller settings here. Run it in the repository.');
       options.file = localFile(state.repository_id, registryOptions);
+      governed = state.state === 'ENABLED';
     }
     const settings = new ControllerSettings({ file: options.file, environment, ...(now ? { now } : {}) });
-    // With --here and no file on this computer, only the takeover makes one (it moves the store copy).
+    // With --here and no file on this computer, only the takeover makes one (it moves the store copy). Where
+    // governance is not on the takeover refuses, so the words point at turning it on (G2 L2 on PR 1734).
     const none = options.here && !settings.read();
-    if (none && options.command !== 'show') throw new SettingsError('SETTINGS_MISSING', options.command === 'set' ? `There are no controller settings on this computer yet, so nothing was changed: run the controller takeover first (${HERE_NONE}), then set them.` : `There are no controller settings on this computer yet: ${HERE_NONE}.`);
+    const who = governed ? HERE_NONE : HERE_OFF;
+    if (none && options.command !== 'show') throw new SettingsError('SETTINGS_MISSING', options.command === 'set' ? (governed ? `There are no controller settings on this computer yet, so nothing was changed: run the controller takeover first (${HERE_NONE}), then set them.` : `There are no controller settings on this computer yet, so nothing was changed: ${HERE_OFF}.`) : `There are no controller settings on this computer yet: ${who}.`);
     if (options.command === 'show') {
       const value = settings.read();
-      stdout.write(options.json ? `${JSON.stringify({ settings: value })}\n` : `${value ? JSON.stringify(value, null, 2) : options.here ? `No controller settings on this computer yet: ${HERE_NONE}.` : 'No controller settings yet.'}\n`);
+      stdout.write(options.json ? `${JSON.stringify({ settings: value })}\n` : `${value ? JSON.stringify(value, null, 2) : options.here ? `No controller settings on this computer yet: ${who}.` : 'No controller settings yet.'}\n`);
       return 0;
     }
     if (options.command === 'render') {

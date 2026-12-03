@@ -390,5 +390,31 @@ test('--here names this computer\'s file for the repository the command runs in,
   assert.match(outside.err, /not a GitHub repository Toolkit can identify/);
 });
 
+// G2 L2 on PR 1734: with governance not on, the takeover refuses (GITHUB_GOVERNANCE_OFF), so `--here` must
+// not send the controller to it: it says the first takeover after governance is turned on makes the file.
+test('--here with no file where governance is not on says the takeover after turning it on makes the file, and writes nothing', t => {
+  const support = require('./toolkit-governed-fixture-support.cjs');
+  const dir = scratch(t);
+  const home = path.join(dir, 'home');
+  const repo = support.makeGoverned(path.join(dir, 'work'), 'off', { home, enable: false });
+  const registryOptions = { testOnly: true, userHome: home };
+  const state = require('../scripts/toolkit-governance-state.cjs').governanceState(repo, registryOptions);
+  assert.notEqual(state.state, 'ENABLED');
+  assert.ok(state.repository_id, 'the repository has an identity, so --here names a file');
+  const run = argv => {
+    let out = '', err = '';
+    const code = settingsModule.main(argv, { stdout: { write: text => { out += text; return true; } }, stderr: { write: text => { err += text; return true; } }, environment: {}, now: NOW, cwd: repo, registryOptions });
+    return { code, out, err };
+  };
+  const changed = run(['set', '--here', '--live-lanes', '3', '--owner-said', 'three lanes']);
+  assert.equal(changed.code, 1);
+  assert.match(changed.err, /^There are no controller settings on this computer yet, so nothing was changed: GitHub governance is not on for this repository, and the first controller takeover after it is turned on makes them\.$/m);
+  assert.doesNotMatch(changed.err, /run the controller takeover first/);
+  const shown = run(['show', '--here']);
+  assert.equal(shown.code, 0);
+  assert.match(shown.out, /^No controller settings on this computer yet: GitHub governance is not on for this repository, and the first controller takeover after it is turned on makes them\.$/m);
+  assert.equal(fs.existsSync(settingsModule.localFile(state.repository_id, registryOptions)), false, 'nothing is written');
+});
+
 const realWrite = fs.writeFileSync;
 const realRename = fs.renameSync;
