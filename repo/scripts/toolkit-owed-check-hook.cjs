@@ -18,8 +18,8 @@
 //   acknowledged past their due time, from this computer's attention cache;
 // - gate sessions due: open CLOSE_DUE findings (a finished gate whose session close is not recorded).
 //   Before a stop that would show either from the cache, the parent document is read once live
-//   (parentRecheck, within 8 seconds) and its open findings replace the cached ones, so an entry answered
-//   since the cache was written does not stop the turn; a failed read keeps the cached ones, with a note;
+//   (parentRecheck, within 8 seconds): an entry the parent shows answered since the cache was written
+//   drops, and one the parent does not hold at all stays; a failed read keeps the cached ones, with a note;
 // - finished side sessions: sessions this one started in the Claude desktop app that are not archived,
 //   not running, have every pull request merged or closed and no step waiting on the owner;
 // - archives the app refused: a finished side session whose archive_session call this chat's own rows
@@ -622,8 +622,8 @@ function netItems(net, { cache, cacheModule, live, nowMs }) {
 // The one live re-check before a stop (#1467 S5): the attention cache can hold a finding or close already
 // answered since it was written (1-2 stops on 2-3 Dec 2026 re-raised one). Before a stop that shows
 // cached findings or closes, the parent document is read once from the state store with the same gh
-// deadline as the landing read, and its open net findings, in the cache's shape, replace the cached ones.
-// Returns { net } or { note }; where governance reads are off (a test run) it reads nothing unless a
+// deadline as the landing read: a cached entry the parent shows answered drops, and one the parent does
+// not hold at all (a read behind the cache) stays. Returns { net, held } or { note }; where governance reads are off (a test run) it reads nothing unless a
 // transport is given, and returns null.
 const PARENT_DEADLINE_MS = 8000;
 function parentRecheck({ root, env, deps }) {
