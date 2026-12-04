@@ -1,0 +1,4 @@
+### Added
+
+- **The sweep notices a visibility change:** each full sweep pass reads the repository's visibility once and records it on the parent. When it changes, for example from private to public, the controller's attention list shows `VISIBILITY_CHANGED`, called out at once, and it stays open until the controller answers it. The sweep itself never changes a repository setting. A task-scoped pass reads nothing.
+- **`toolkit governance visibility`:** the controller's step for that finding. It reads the visibility again and applies what GitHub offers at that visibility, with no question: on a public repository the free security settings and the no-force-push ruleset, each read back; on a private repository on GitHub Free it writes nothing and names what GitHub cannot enforce there. With `--expect`, a visibility that has changed again since the finding writes nothing.
