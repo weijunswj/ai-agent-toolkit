@@ -265,7 +265,14 @@ test('an update already open is the step to merge, never a second question; a fi
   const open = fixture(t, { quiet: true, minToolkit: '3.137.0' });
   open.cli = { ...QUIET, protectionReader: protectedBy('validate'), switchTransport: { openProgrammeUpdate: () => ({ number: 30, url: `https://github.com/${SLUG}/pull/30` }) } };
   const waiting = await run(open, ['setup']);
-  assert.match(waiting.out, /^- \*\*Programme file:\*\* An update waits in https:\/\/github\.com\/toolkit-test-fixture\/card\/pull\/30: merge it, then say toolkit governance\.$/m);
+  // Owner UAT, 4 December: a Toolkit update pull request the summary names goes to its merge summary
+  // and Toolkit's merge card in the same chat once its checks pass. Red before: "merge it, then say
+  // toolkit governance", and the Agents line said stop.
+  assert.match(waiting.out, /^- \*\*Programme file:\*\* An update waits in https:\/\/github\.com\/toolkit-test-fixture\/card\/pull\/30: its checks run first, then Toolkit's merge card asks you here\.$/m);
+  agentsLast(waiting.out);
+  const agents = waiting.out.trim().split(/\n\s*\n/).at(-1);
+  assert.match(agents, /wait for the checks of pull request #30 in one wait, [^\n]*gh pr checks 30 --watch --interval 30\)[^\n]* When they pass, post its merge summary, merge it with gh pr merge 30 --merge and do what Toolkit's merge hold says: the owner approves the merge there, never you\. After it has merged, run node "[^"]+toolkit-governance\.cjs" setup and show its output as printed\./);
+  assert.doesNotMatch(agents, /then stop\./, 'the summary does not stop at a pull request it named');
   assert.doesNotMatch(waiting.out, /Question: Bring the programme file/);
   const current = fixture(t, { quiet: true });
   current.cli = { ...QUIET, protectionReader: protectedBy('validate'), switchTransport: { openProgrammeUpdate: () => { throw new Error('not read for a file in step'); } } };
@@ -541,7 +548,7 @@ test('every row that is not ON names its step, counted in the steps left, or say
     "The plain-text check is missing on the default branch. Your agent runs Toolkit's plain-text installer on a branch (install-plain-text-check.cjs --workflow, in the secure-ci-cd skill), which adds it with any settings and starting baseline it lacks, and opens its pull request; merge it, then say toolkit governance.",
   ]);
   assert.deepEqual(steps({ files: OLD_TOOLKIT, update: { refresh: { url: 'https://github.com/example-owner/app/pull/7', checks: [] } } })[0],
-    "The personal data sweep is missing on the default branch. Toolkit's refresh pull request https://github.com/example-owner/app/pull/7 adds it: merge it, then say toolkit governance.");
+    "The personal data sweep is missing on the default branch. Toolkit's refresh pull request https://github.com/example-owner/app/pull/7 adds it: its checks run first, then Toolkit's merge card asks you here.");
 });
 
 // The toolkit-uat-v4 values of 27 Nov: private on GitHub Free, the finish wrote what GitHub offers there,
@@ -954,6 +961,43 @@ test('the Security settings row never lists by hand what the same yes fixes by a
   }
 });
 
+// Owner UAT, 4 December: after the owner answered question 1, the reply said only "Prepared <url>"
+// and the agent stopped, so the settings question and the merge went unsaid. The reply restates every
+// step still left (a question still open is asked by the summary, with its own ticket), and the
+// prepared update goes to its merge summary and Toolkit's merge card in the same chat once its checks
+// pass. Red before: no "Still left" and an Agents line that stops.
+test('the reply after an answer restates every step still left, and the update it prepared goes to its merge card', async t => {
+  const ctx = fixture(t, { quiet: true, minToolkit: '3.137.0', requiredChecks: [], commitFiles: { '.github/workflows/plain-text.yml': PLAIN_TEXT, '.github/dependabot.yml': DEPENDABOT } });
+  const github = fakeGitHub(ctx, { noForcePush: false });
+  const url = `https://github.com/${SLUG}/pull/31`;
+  ctx.cli = { ...ctx.cli, switchTransport: { openProgrammeUpdate: () => null, publishProgrammeUpdate: () => ({ number: 31, url, head: 'b'.repeat(40) }) } };
+  const shown = await run(ctx, ['setup']);
+  assert.equal(shown.code, 0, shown.err);
+  assert.match(shown.out, /^2\. \*\*Question: Fix the drifted GitHub settings\?\*\*$/m, 'two questions open');
+  const yes = await reply(ctx, '1A');
+  assert.equal(yes.code, 0, yes.err);
+  const lines = yes.out.split('\n');
+  const left = lines.indexOf('**Still left:**');
+  assert.ok(left > 0 && lines[0].startsWith(`Prepared ${url}: `), yes.out);
+  assert.ok(lines.slice(left).includes(`- **Programme file:** An update waits in ${url}: its checks run first, then Toolkit's merge card asks you here.`), yes.out);
+  assert.ok(lines.slice(left).includes('- **GitHub settings:** They have drifted from what governance needs, as the table shows, and one yes fixes them the way a turn-on sets them up. Say toolkit governance, and the summary asks it.'), yes.out);
+  assert.doesNotMatch(yes.out, /Answer question \d below|Question:/, 'no question here: the summary asks it, with its own ticket');
+  agentsLast(yes.out);
+  assert.match(yes.out.trim().split(/\n\s*\n/).at(-1), /gh pr checks 31 --watch --interval 30\)[^\n]* post its merge summary, merge it with gh pr merge 31 --merge [^\n]*If their next own message comes back with a Toolkit ticket, send it as that ticket says\.$/);
+  assert.deepEqual(github.writes, [], 'question 1 writes nothing on GitHub settings');
+  // A no restates what is left too, without the question it declined.
+  const again = fixture(t, { quiet: true, minToolkit: '3.137.0', requiredChecks: [], commitFiles: { '.github/workflows/plain-text.yml': PLAIN_TEXT, '.github/dependabot.yml': DEPENDABOT } });
+  fakeGitHub(again, { noForcePush: false });
+  again.cli = { ...again.cli, switchTransport: { openProgrammeUpdate: () => null } };
+  assert.equal((await run(again, ['setup'])).code, 0);
+  const no = await reply(again, '1B');
+  assert.equal(no.code, 0, no.err);
+  assert.ok(no.out.split('\n').includes('**Still left:**'), no.out);
+  assert.doesNotMatch(no.out, /\*\*Programme file:\*\*/, 'the declined question is not restated');
+  assert.ok(no.out.includes('- **GitHub settings:** '), no.out);
+  assert.match(no.out.trim().split(/\n\s*\n/).at(-1), /^Agents: [^\n]*then stop\./, 'nothing to merge: the agent stops');
+});
+
 test('drift Toolkit\'s ruleset cannot fix waits for the owner by hand, and is never offered', () => {
   const branch = { status: 'drift', reason: null, toolkit_ruleset: null, checks: {
     P1: { status: 'drift', details: ['"lint" is required but not in the binding'], missing: [], extra: ['lint'] },
@@ -1033,7 +1077,8 @@ test('while Toolkit\'s refresh pull request adds a check of its own, the program
   } };
   const waiting = await run(pending, ['setup']);
   assert.equal(waiting.code, 0, waiting.err);
-  assert.ok(waiting.out.split('\n').includes(`- **Programme file:** It is behind this Toolkit, and Toolkit's refresh pull request ${refreshUrl} adds the personal-data check. Once it has merged, say toolkit governance: one pull request then brings the programme file up to date, with that check included.`), waiting.out);
+  assert.ok(waiting.out.split('\n').includes(`- **Programme file:** It is behind this Toolkit, and Toolkit's refresh pull request ${refreshUrl} adds the personal-data check: its checks run first, then Toolkit's merge card asks you here. Once it has merged, one pull request brings the programme file up to date, with that check included.`), waiting.out);
+  assert.match(waiting.out.trim().split(/\n\s*\n/).at(-1), /merge it with gh pr merge 40 --merge /, 'the refresh pull request it named goes to its merge card');
   assert.doesNotMatch(waiting.out, /Question: Bring the programme file/, 'no binding pull request is offered while the refresh is pending');
   assert.deepEqual(published, []);
   // After the refresh lands: its guard is on the default branch, so the one update lists its check.
@@ -1207,7 +1252,8 @@ test('an update already open while Toolkit\'s refresh pull request adds a check 
     openRefresh: () => ({ number: 40, url: `https://github.com/${SLUG}/pull/40`, checks: ['personal-data', 'plain-text'] }),
   } };
   const shown = await run(ctx, ['setup']);
-  assert.ok(shown.out.split('\n').includes(`- **Programme file:** An update waits in https://github.com/${SLUG}/pull/30, but Toolkit's refresh pull request https://github.com/${SLUG}/pull/40 adds the personal-data check, which that update does not list. Merge the refresh pull request first, then tell your agent to close the update and say toolkit governance, so one update covers it too.`), shown.out);
+  assert.ok(shown.out.split('\n').includes(`- **Programme file:** An update waits in https://github.com/${SLUG}/pull/30, but Toolkit's refresh pull request https://github.com/${SLUG}/pull/40 adds the personal-data check, which that update does not list. The refresh pull request comes first (its checks run first, then Toolkit's merge card asks you here); then tell your agent to close the update and say toolkit governance, so one update covers it too.`), shown.out);
+  assert.match(shown.out.trim().split(/\n\s*\n/).at(-1), /merge it with gh pr merge 40 --merge /, 'the refresh pull request comes first, never the update it supersedes');
   assert.doesNotMatch(shown.out, /Question: Bring the programme file/);
 });
 

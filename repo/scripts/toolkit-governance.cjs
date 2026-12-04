@@ -265,10 +265,11 @@ class ToolkitGovernanceCli {
       if (command === 'setup' || command === 'refresh') {
         this.#turnOnNumber = null;
         this.#turnOffNumber = null;
+        this.#mergeNumber = null;
         const code = wait ? await this.#waitForStep() : await this.#bank(json, answers, ticket);
         // Every output that follows an answer ends with the one Agents line: after the answer that
         // prepared the setup pull request, the steps that carry the setup through.
-        if (answers !== null) this.#stdout.write(`\n${this.#turnOnNumber ? governanceBank.agentsAfterTurnOn(this.#turnOnNumber) : this.#turnOffNumber ? governanceBank.agentsAfterTurnOff(this.#turnOffNumber) : governanceBank.agentsAfterAnswer()}\n`);
+        if (answers !== null) this.#stdout.write(`\n${this.#turnOnNumber ? governanceBank.agentsAfterTurnOn(this.#turnOnNumber) : this.#turnOffNumber ? governanceBank.agentsAfterTurnOff(this.#turnOffNumber) : this.#mergeNumber ? governanceBank.agentsMerge(this.#mergeNumber, governanceBank.MERGE_TICKET.answer) : governanceBank.agentsAfterAnswer()}\n`);
         return code;
       }
       return await this.#decide(command, json);
@@ -754,8 +755,11 @@ class ToolkitGovernanceCli {
         const reread = this.#settingsRows(state, merged, read, this.#protectionReader || protection.ghProtectionReader);
         return [summary.settingsStatusLine({ ...facts, settings: reread.rows, unread: reread.unread })];
       };
-      const agents = [governanceBank.agentsSummary(), this.#unreadRows(state, facts)].filter(Boolean).join(' ');
-      return { kind: 'summary', show: shown, parts: summary.summaryParts(facts), agents, update: facts.update, fix, table, parse: reply => summary.parseChange(reply, { copies: cleanable, rows: summary.rowConversionOffered(facts), update: Boolean(asked.update), fix: Boolean(asked.fix) }) };
+      const named = summary.namedMerge(facts);
+      const agents = [named ? governanceBank.agentsMerge(named.number, governanceBank.MERGE_TICKET.summary) : governanceBank.agentsSummary(), this.#unreadRows(state, facts)].filter(Boolean).join(' ');
+      // The steps still left once an answer is applied, from the facts as that answer leaves them.
+      const left = (adjust = value => value) => summary.stepsLeftLines(adjust(facts));
+      return { kind: 'summary', show: shown, parts: summary.summaryParts(facts), agents, update: facts.update, fix, table, left, parse: reply => summary.parseChange(reply, { copies: cleanable, rows: summary.rowConversionOffered(facts), update: Boolean(asked.update), fix: Boolean(asked.fix) }) };
     }
     // The search's own reason is for the logs, not the owner: nothing can be set up until it works.
     if (adoption && adoption.blocked) return { kind: 'line', code: 1, lines: ['GitHub could not be read just now, so Toolkit cannot find or suggest the evidence store and parent issue yet, and the setup questions are not shown. Nothing changed; type toolkit governance again in a moment.'] };
@@ -1255,7 +1259,7 @@ class ToolkitGovernanceCli {
 
   // The answer applied: a setup step, or a change after setup.
   #applyView(view, state, chosen, found) {
-    if (view.kind === 'summary') return this.#applyChange(state, chosen, view.update, view.fix, view.table);
+    if (view.kind === 'summary') return this.#applyChange(state, chosen, view.update, view.fix, view.table, view.left);
     if (view.kind === 'off') return this.#applyOff(view, state, chosen);
     return this.#applyJourney(view, state, chosen, found);
   }
@@ -1278,6 +1282,9 @@ class ToolkitGovernanceCli {
   // The number of the turn-off pull request published in this run, for its Agents line (main), and the
   // pull request itself (#offPullRequest keeps where it stands).
   #turnOffNumber = null;
+  // The Toolkit pull request an answer after setup prepared or named, for its Agents line: its merge
+  // card follows in the same chat (main).
+  #mergeNumber = null;
   #offPublished = null;
   // The scratch folder outside the checkout a turn-on renders its missing CI files into, for its
   // one pull request; removed when the answer is done. Never the owner's checkout.
@@ -1347,24 +1354,38 @@ class ToolkitGovernanceCli {
 
   // A change the owner asked for after setup, in words (toolkit-governance-summary.cjs parseChange): at
   // most one pull request, which applies only after the owner merges it.
-  #applyChange(state, chosen, update = null, fix = null, table = null) {
+  // After an answer to one of the summary's questions or the auto-merge switch, the reply restates every
+  // step still left (`left`, from the view), and a Toolkit pull request it prepared or named goes to its
+  // merge card (#mergeNumber).
+  #applyChange(state, chosen, update = null, fix = null, table = null, left = null) {
     if (chosen.governance === 'off') return this.#askOff(state);
+    const stillLeft = adjust => (left ? ['', ...left(adjust)] : []);
+    const without = key => facts => ({ ...facts, ...(key === 'fix' ? { settings: facts.settings ? { ...facts.settings, fix: null } : facts.settings } : { update: null }) });
+    const numbered = pull => (Number.isSafeInteger(pull?.number) && pull.number > 0 ? pull.number : null);
     if (chosen.fix === 'no') {
-      this.#print(false, {}, ['GitHub settings: not changed. Nothing was written; Toolkit asks again next time.']);
+      this.#print(false, {}, ['GitHub settings: not changed. Nothing was written; Toolkit asks again next time.', ...stillLeft(without('fix'))]);
       return 0;
     }
-    if (chosen.fix === 'yes') return this.#fixSettings(state, fix, table);
+    if (chosen.fix === 'yes') {
+      return Promise.resolve(this.#fixSettings(state, fix, table)).then(code => {
+        if (left) this.#print(false, {}, stillLeft(without('fix')));
+        return code;
+      });
+    }
     if (chosen.update === 'no') {
-      this.#print(false, {}, ['Programme file: not updated. Nothing was written; Toolkit asks again next time.']);
+      this.#print(false, {}, ['Programme file: not updated. Nothing was written; Toolkit asks again next time.', ...stillLeft(without('update'))]);
       return 0;
     }
     if (chosen.update === 'yes') {
       if (!update?.offer || update.open) {
-        this.#print(false, {}, [update?.open ? `A programme file update is already open: ${update.open.url}. Merge it, or close it and answer again; nothing was written.` : 'The programme file is already up to date. Nothing was written.']);
+        this.#mergeNumber = numbered(update?.open);
+        this.#print(false, {}, [update?.open ? `A programme file update is already open: ${update.open.url}. Nothing else was prepared.` : 'The programme file is already up to date. Nothing was written.', ...stillLeft()]);
         return 0;
       }
       const prepared = this.#prepareProgrammeUpdate(state.root, update.offer, update.raise);
-      this.#print(false, {}, [`${preparedWords(prepared, update)}: it ${summary.updateWords(update.offer)}, and changes nothing else. It applies only after you merge it.`]);
+      this.#mergeNumber = numbered(prepared);
+      const opened = { number: prepared.number, url: prepared.url };
+      this.#print(false, {}, [`${preparedWords(prepared, update)}: it ${summary.updateWords(update.offer)}, and changes nothing else. It applies only after you merge it.`, ...stillLeft(facts => ({ ...facts, update: { offer: null, open: opened } }))]);
       return 0;
     }
     if (chosen.changeStore) {
@@ -1388,7 +1409,8 @@ class ToolkitGovernanceCli {
         this.#print(false, {}, [`Auto-merge is already ${chosen.taskAutoMerge} for task pull requests, merge trains and Dependabot. Nothing changed.`]);
         return 0;
       }
-      this.#print(false, {}, [`Prepared ${prepared.url}: it sets auto-merge ${chosen.taskAutoMerge} for task pull requests, merge trains and Dependabot patch and minor updates, and changes nothing else. It applies only after you merge it.`, governance.taskSwitchVersionLine(), this.#copiesLine()]);
+      this.#mergeNumber = numbered(prepared);
+      this.#print(false, {}, [`Prepared ${prepared.url}: it sets auto-merge ${chosen.taskAutoMerge} for task pull requests, merge trains and Dependabot patch and minor updates, and changes nothing else. It applies only after you merge it.`, governance.taskSwitchVersionLine(), this.#copiesLine(), ...stillLeft()]);
       return 0;
     }
     this.#print(false, {}, ['Nothing changed.']);

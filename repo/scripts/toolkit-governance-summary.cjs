@@ -32,6 +32,16 @@ const GUARD_FILES = Object.freeze([
 ]);
 const fileOf = entry => (typeof entry.file === 'function' ? entry.file() : entry.file);
 
+// A Toolkit pull request the summary names for the owner to merge (a programme file update, or
+// Toolkit's refresh pull request) goes to its merge summary and Toolkit's merge card in the same chat
+// once its checks pass. The failure this prevents (owner UAT, 4 December): refresh governance named an
+// update pull request and stopped, so it waited unmerged until the owner found it on GitHub.
+const CARD_HERE = 'its checks run first, then Toolkit\'s merge card asks you here';
+function namedMerge(facts) {
+  const pull = facts.update?.refresh || facts.update?.open || null;
+  return pull && Number.isSafeInteger(pull.number) && pull.number > 0 && typeof pull.url === 'string' ? { number: pull.number, url: pull.url } : null;
+}
+
 // The files under .github at the merged commit the binding was read from, or null when they cannot be
 // read. The refresh fetched that commit into the default branch's tracking ref, so this is local only.
 // git runs as the binding reader runs it: from its PATH location, never a git.exe in the repository.
@@ -556,11 +566,11 @@ function summaryRows(facts) {
   const update = facts.update;
   if (update?.open && update.refresh) {
     const checks = update.refresh.checks;
-    steps.push({ part: 'Programme file', text: `An update waits in ${update.open.url}, but Toolkit's refresh pull request ${update.refresh.url} adds the ${listed(checks)} ${checks.length === 1 ? 'check' : 'checks'}, which that update does not list. Merge the refresh pull request first, then tell your agent to close the update and say toolkit governance, so one update covers ${checks.length === 1 ? 'it' : 'them'} too.` });
-  } else if (update?.open) steps.push({ part: 'Programme file', text: `An update waits in ${update.open.url}: merge it, then say toolkit governance.` });
+    steps.push({ part: 'Programme file', text: `An update waits in ${update.open.url}, but Toolkit's refresh pull request ${update.refresh.url} adds the ${listed(checks)} ${checks.length === 1 ? 'check' : 'checks'}, which that update does not list. The refresh pull request comes first (${CARD_HERE}); then tell your agent to close the update and say toolkit governance, so one update covers ${checks.length === 1 ? 'it' : 'them'} too.` });
+  } else if (update?.open) steps.push({ part: 'Programme file', text: `An update waits in ${update.open.url}: ${CARD_HERE}.` });
   else if (update?.refresh) {
     const checks = update.refresh.checks;
-    steps.push({ part: 'Programme file', text: `It is behind this Toolkit, and Toolkit's refresh pull request ${update.refresh.url} adds the ${listed(checks)} ${checks.length === 1 ? 'check' : 'checks'}. Once it has merged, say toolkit governance: one pull request then brings the programme file up to date, with ${checks.length === 1 ? 'that check' : 'those checks'} included.` });
+    steps.push({ part: 'Programme file', text: `It is behind this Toolkit, and Toolkit's refresh pull request ${update.refresh.url} adds the ${listed(checks)} ${checks.length === 1 ? 'check' : 'checks'}: ${CARD_HERE}. Once it has merged, one pull request brings the programme file up to date, with ${checks.length === 1 ? 'that check' : 'those checks'} included.` });
   }
   else if (update?.offer) steps.push({ part: 'Programme file', text: `It is behind this Toolkit: one pull request ${updateWords(update.offer)}${update.offer.branchUnread && (update.offer.added.length || update.offer.min_toolkit) ? " (the default branch's required checks could not be read, so only Toolkit's own are added)" : ''}. Answer question 1 below.` });
   const finish = facts.settings || finishRows(facts.finish, facts.drift, facts.unread || undefined);
@@ -615,7 +625,7 @@ function summaryRows(facts) {
       if (refreshed.length) {
         const what = `The ${listed(refreshed)} ${refreshed.length === 1 ? 'is' : 'are'} missing on the default branch.`;
         const it = refreshed.length === 1 ? 'it' : 'them';
-        texts.push(update?.refresh ? `${what} Toolkit's refresh pull request ${update.refresh.url} adds ${it}: merge it, then say toolkit governance.`
+        texts.push(update?.refresh ? `${what} Toolkit's refresh pull request ${update.refresh.url} adds ${it}: ${CARD_HERE}.`
           : `${what} Your agent opens Toolkit's refresh pull request, which adds ${it}; merge it, then say toolkit governance.`);
       }
       if (installer.length) texts.push(`The ${listed(installer)} is missing on the default branch. Your agent runs Toolkit's plain-text installer on a branch (${PLAIN_TEXT_INSTALL}), which adds it with any settings and starting baseline it lacks, and opens its pull request; merge it, then say toolkit governance.`);
@@ -765,6 +775,26 @@ function questionNumbers(facts) {
   return { update: update ? 1 : null, fix: fix ? (update ? 2 : 1) : null };
 }
 
+// The owner's steps as the summary shows them: each a bold-labelled point, then its command.
+function stepLines(steps, { after = false } = {}) {
+  const it = steps.filter(step => step.command).length === 1 ? 'it' : 'them';
+  return [
+    ...steps.flatMap(step => [...ownerFormat.pointLines({ points: [{ label: step.part, text: step.text }] }), '', ...(step.command ? [...fenced(step.command), ''] : [])]),
+    ...(steps.some(step => step.command) ? [after ? `When you have run ${it}, say toolkit governance.` : `Say done when you have run ${it}.`, ''] : []),
+  ];
+}
+
+// The reply after an answer restates every step still left, from the facts as that answer leaves them.
+// A question still open is asked by the summary, with its own reply ticket, so its step says to ask
+// for it. The failure this prevents (owner UAT, 4 December): the reply named only what the answer did,
+// and the steps still left went unsaid until the owner asked again.
+function stepsLeftLines(facts) {
+  const { steps } = summaryRows(facts);
+  if (!steps.length) return ['Nothing else is left.'];
+  const asked = steps.map(step => ({ ...step, text: step.text.replace(/ Answer question \d below\.$/, ' Say toolkit governance, and the summary asks it.') }));
+  return ['**Still left:**', ...stepLines(asked, { after: true })].filter((line, index, all) => !(line === '' && index === all.length - 1));
+}
+
 // The owner-facing summary. `held` is whether governance actions are held until setup is complete
 // (toolkit-governance-ready.cjs: the merged programme file asks for the hold and a part is gone).
 function renderSummary(facts, { held = false } = {}) {
@@ -776,8 +806,7 @@ function renderSummary(facts, { held = false } = {}) {
     top,
     ...(waiting.length ? [`Waiting for you: ${listed([...new Set(waiting)])}.`] : []),
     '',
-    ...steps.flatMap(step => [...ownerFormat.pointLines({ points: [{ label: step.part, text: step.text }] }), '', ...(step.command ? [...fenced(step.command), ''] : [])]),
-    ...(steps.some(step => step.command) ? [`Say done when you have run ${steps.filter(step => step.command).length === 1 ? 'it' : 'them'}.`, ''] : []),
+    ...stepLines(steps),
     ...tableLines(rows),
     ...controllerLines(facts.controller),
     '',
@@ -828,4 +857,4 @@ function parseChange(text, { copies = false, rows = false, update = false, fix =
   throw refused();
 }
 
-module.exports = Object.freeze({ NOT_READ, unreadAgentLine, DOES, FILES_TASKS, TABLE_HEADER, TOOLKIT_REF_LINE, proposalTable, tableLines, WHERE, branchRequiredChecks, summaryParts, finishRows, fixResultLines, mergedFiles, mergedOwnChecks, plainTextReady, parseChange, programmeUpdate, programmeUpdateText, questionNumbers, renderFinalTable, renderSummary, rowConversionOffered, settingsRows, settingsStatusLine, summaryRows, updateWords, withTasks });
+module.exports = Object.freeze({ namedMerge, stepsLeftLines, NOT_READ, unreadAgentLine, DOES, FILES_TASKS, TABLE_HEADER, TOOLKIT_REF_LINE, proposalTable, tableLines, WHERE, branchRequiredChecks, summaryParts, finishRows, fixResultLines, mergedFiles, mergedOwnChecks, plainTextReady, parseChange, programmeUpdate, programmeUpdateText, questionNumbers, renderFinalTable, renderSummary, rowConversionOffered, settingsRows, settingsStatusLine, summaryRows, updateWords, withTasks });
