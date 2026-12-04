@@ -25,8 +25,9 @@ const WORKFLOW_FILES = Object.freeze([
   { name: 'personal data sweep', file: () => require('./toolkit-cloud-workflows-copied.cjs').SWEEP_WORKFLOW },
   { name: 'dependency auto-merge', file: () => require('./toolkit-governance-security.cjs').WORKFLOW_REL },
 ]);
+const PLAIN_TEXT_INSTALL = 'install-plain-text-check.cjs --workflow, in the secure-ci-cd skill';
 const GUARD_FILES = Object.freeze([
-  { name: 'plain-text check', file: '.github/workflows/plain-text.yml' },
+  { name: 'plain-text check', file: '.github/workflows/plain-text.yml', installer: true },
   { name: 'personal data guard', file: () => require('./toolkit-cloud-workflows-copied.cjs').COPIED_FILES['personal-data-guard'][0] },
 ]);
 const fileOf = entry => (typeof entry.file === 'function' ? entry.file() : entry.file);
@@ -40,6 +41,24 @@ function mergedFiles(root, commit, { runGit = require('./toolkit-governance-bind
     const result = runGit(['-c', 'core.quotePath=false', 'ls-tree', '-r', '--name-only', commit, '--', '.github'], { cwd: root, timeout: 10000 });
     if (result.status !== 0) return null;
     return new Set(String(result.stdout).split(/\r?\n/).filter(Boolean));
+  } catch { return null; }
+}
+
+// Whether the plain-text check's settings at the merged commit name a baseline that is there, by the
+// refresh's own rule (toolkit-cloud-workflows-refresh.cjs namedBaseline): true, false (no settings, or
+// settings naming a missing baseline or one outside the repository), or null when the commit cannot be
+// read. Only true lets the Guards step name the refresh for a missing plain-text check, since only then
+// does the refresh add it (missingPlainText). Otherwise the step is the plain-text installer, which is
+// always true: it keeps settings and a baseline that are there and makes the starting baseline, which
+// needs a scan of the whole repository, where there is none.
+function plainTextReady(root, commit, { runGit = require('./toolkit-governance-binding.cjs').defaultRunGit } = {}) {
+  if (typeof root !== 'string' || !/^[0-9a-f]{40}$/i.test(String(commit || ''))) return null;
+  try {
+    const settings = runGit(['show', `${commit}:.github/plain-text.json`], { cwd: root, timeout: 10000 });
+    if (settings.status !== 0) return false;
+    const baseline = require('./toolkit-cloud-workflows-refresh.cjs').namedBaseline(String(settings.stdout));
+    if (!baseline) return false;
+    return runGit(['cat-file', '-e', `${commit}:${baseline}`], { cwd: root, timeout: 10000 }).status === 0;
   } catch { return null; }
 }
 
@@ -153,13 +172,15 @@ function programmeUpdateText(mergedText, binding, update) {
   return same ? `${bom}${edited}` : `${JSON.stringify(expected, null, 2)}\n`;
 }
 
-// The cloud workflow and guard files in place: { state (the words), on and missing (names) }.
+// The cloud workflow and guard files in place: { state (the words), on and missing (names) }. Some
+// parts on reads "<n> OF <m> ON - Missing: <parts>" (owner wording); none on, "NOT SET UP - Missing: <parts>".
 function presenceRow(entries, files, { defaultBranch = null } = {}) {
   if (!files) return { state: 'Not read', missing: [], on: [] };
   const wanted = entries.filter(entry => !entry.main || defaultBranch === 'main');
   const on = wanted.filter(entry => files.has(fileOf(entry))).map(entry => entry.name);
   const missing = wanted.filter(entry => !files.has(fileOf(entry))).map(entry => entry.name);
-  return { state: [on.length ? `On: ${listed(on)}` : '', missing.length ? `Missing: ${listed(missing)}` : ''].filter(Boolean).join('. '), missing, on };
+  const state = missing.length ? status(on.length ? `${on.length} OF ${wanted.length} ON` : 'NOT SET UP', `Missing: ${listed(missing)}`) : 'ON';
+  return { state, missing, on };
 }
 
 // Branch protection and rulesets, and the security settings, where GitHub was not read for this
@@ -487,7 +508,8 @@ function summaryRows(facts) {
   // A saved state (store.saved: the last background check, when GitHub did not answer now) is shown as
   // that record, raised, and gives no step: no read showed it now.
   const storeAt = store.saved && store.checked_at ? ` ${String(store.checked_at).slice(0, 10)}` : '';
-  if (storeWhy && !store.saved) steps.push({ part: NAME.store, text: `${store.repository} ${storeWhy}: ${require('./toolkit-governance-parts.cjs').STORE_STEP[store.state]}.` });
+  if (!store.repository) steps.push({ part: NAME.store, text: 'The programme file names no evidence store. Say change store in your controller chat, and it sets one up with you.' });
+  else if (storeWhy && !store.saved) steps.push({ part: NAME.store, text: `${store.repository} ${storeWhy}: ${require('./toolkit-governance-parts.cjs').STORE_STEP[store.state]}.` });
   rows.push(mandatoryRow('store', !store.repository ? status('NOT SET UP', 'the programme file names none')
     : store.saved && (store.state === 'usable' || storeWhy) ? recorded('store', `${store.repository}${storeWhy ? ` ${storeWhy}` : ''}, last read${storeAt}`, 'GitHub did not answer for it', store.state === 'usable' ? 'ON' : 'NOT SET UP')
     : store.state === 'usable' ? status('ON', store.repository)
@@ -558,14 +580,37 @@ function summaryRows(facts) {
   // The controller's live lanes, where this run read them (the controller settings).
   if (Number.isSafeInteger(facts.liveLanes) && facts.liveLanes > 0) rows.push(mandatoryRow('lanes', status('ON', String(facts.liveLanes)), 'B. Change'));
   // The parts below show only while they need something.
-  if (!parents.length) rows.push(mandatoryRow('parent', 'NOT SET UP'));
+  // A programme file with no parent, or no required checks and no update that adds some: no Toolkit
+  // command changes it, so the step is the controller's programme file pull request.
+  if (!parents.length) {
+    rows.push(mandatoryRow('parent', 'NOT SET UP'));
+    steps.push({ part: NAME.parent, row: NAME.parent, text: 'The programme file names no parent issue. Tell your controller, which prepares the programme file pull request that adds one for you to merge.' });
+  }
   else if (facts.controller === null) rows.push(mandatoryRow('parent', status('NOT SET UP', `${listedParents}: no programme state yet`)));
   const checks = facts.requiredChecks || [];
-  if (!checks.length) rows.push(mandatoryRow('checks', status('NOT SET UP', 'none listed')));
+  if (!checks.length) {
+    rows.push(mandatoryRow('checks', status('NOT SET UP', 'none listed')));
+    if (!update?.offer?.added?.length && !update?.open && !update?.refresh) steps.push({ part: NAME.checks, row: NAME.checks, text: 'The programme file lists no required checks. Tell your controller, which prepares the programme file pull request that lists them for you to merge.' });
+  }
   for (const [key, entries, options] of [['workflows', WORKFLOW_FILES, { defaultBranch: facts.defaultBranch }], ['guards', GUARD_FILES, {}]]) {
     const present = presenceRow(entries, facts.files, options);
     if (present.state === 'Not read') rows.push(mandatoryRow(key, recorded(key, 'copied by setup', 'the merged commit could not be read here')));
-    else if (present.missing.length || !present.on.length) rows.push(mandatoryRow(key, status('NOT SET UP', present.state || 'none')));
+    else if (present.missing.length) {
+      rows.push(mandatoryRow(key, present.state));
+      // Every row that is not ON names its step: Toolkit's refresh pull request adds the missing copies,
+      // except a plain-text check with no settings or baseline yet, which the plain-text installer adds.
+      const installer = entries.filter(entry => entry.installer && present.missing.includes(entry.name) && facts.plainTextReady !== true).map(entry => entry.name);
+      const refreshed = present.missing.filter(name => !installer.includes(name));
+      const texts = [];
+      if (refreshed.length) {
+        const what = `The ${listed(refreshed)} ${refreshed.length === 1 ? 'is' : 'are'} missing on the default branch.`;
+        const it = refreshed.length === 1 ? 'it' : 'them';
+        texts.push(update?.refresh ? `${what} Toolkit's refresh pull request ${update.refresh.url} adds ${it}: merge it, then say toolkit governance.`
+          : `${what} Your agent opens Toolkit's refresh pull request, which adds ${it}; merge it, then say toolkit governance.`);
+      }
+      if (installer.length) texts.push(`The ${listed(installer)} is missing on the default branch. Your agent runs Toolkit's plain-text installer on a branch (${PLAIN_TEXT_INSTALL}), which adds it with any settings and starting baseline it lacks, and opens its pull request; merge it, then say toolkit governance.`);
+      steps.push({ part: NAME[key], row: NAME[key], text: texts.join(' ') });
+    }
   }
   // The controller's tasks for the CI weaknesses show only while one is not filed yet; the filed ones
   // are named in the lines under the table.
@@ -773,4 +818,4 @@ function parseChange(text, { copies = false, rows = false, update = false, fix =
   throw refused();
 }
 
-module.exports = Object.freeze({ NOT_READ, unreadAgentLine, DOES, FILES_TASKS, TABLE_HEADER, TOOLKIT_REF_LINE, proposalTable, tableLines, WHERE, branchRequiredChecks, summaryParts, finishRows, fixResultLines, mergedFiles, mergedOwnChecks, parseChange, programmeUpdate, programmeUpdateText, questionNumbers, renderFinalTable, renderSummary, rowConversionOffered, settingsRows, settingsStatusLine, summaryRows, updateWords, withTasks });
+module.exports = Object.freeze({ NOT_READ, unreadAgentLine, DOES, FILES_TASKS, TABLE_HEADER, TOOLKIT_REF_LINE, proposalTable, tableLines, WHERE, branchRequiredChecks, summaryParts, finishRows, fixResultLines, mergedFiles, mergedOwnChecks, plainTextReady, parseChange, programmeUpdate, programmeUpdateText, questionNumbers, renderFinalTable, renderSummary, rowConversionOffered, settingsRows, settingsStatusLine, summaryRows, updateWords, withTasks });

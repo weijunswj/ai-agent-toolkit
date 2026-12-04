@@ -210,11 +210,9 @@ function rulesetFindings(result) {
 }
 
 // Every governed repository carries the plain-text check (secure-ci-cd), installed with the governed
-// materials through a pull request. The Toolkit source checkout runs it through its wrapper instead. A
-// repository may switch it off only with a recorded reason (`off_reason` in its settings).
+// materials through a pull request; the Toolkit's own repository too. A repository may switch it off only
+// with a recorded reason (`off_reason` in its settings).
 function plainTextFindings(repoRoot, toolkitRoot) {
-  if (fs.existsSync(path.join(repoRoot, 'skills', 'secure-ci-cd', 'scripts', 'plain-text-check.cjs'))
-    && fs.existsSync(path.join(repoRoot, 'repo', 'scripts', 'check-plain-references.cjs'))) return [];
   let installer;
   try { installer = require(path.join(toolkitRoot, 'skills', 'secure-ci-cd', 'scripts', 'install-plain-text-check.cjs')); }
   catch { return [finding('PLAIN_TEXT_CHECK_NOT_CHECKED', 'info', 'This Toolkit copy has no plain-text check to compare with.')]; }
@@ -346,7 +344,6 @@ function cloudWorkflowFindings(state, toolkitRoot, options = {}) {
   // installer, as the turn-on and the rules refresh do.
   if (!options.toolkitRoot) toolkitRoot = require('./toolkit-cloud-workflows.cjs').sourceRoot({ self: toolkitRoot });
   const workflows = require('./toolkit-cloud-workflows.cjs').installerAt(toolkitRoot);
-  if (workflows.isToolkitCheckout(state.root)) return [];
   // The copies are judged on origin's default branch: its head as this computer's binding read last
   // fetched it (state.merged), read from the checkout's git objects into a scratch folder with no
   // network read. Never the working tree: a checkout behind origin, on another branch or with local
@@ -430,7 +427,6 @@ function cloudSweepReachFindings(state, options = {}) {
 // list put it. Report only, never a drift.
 function cloudWorkflowLeftovers(state) {
   const workflows = require('./toolkit-cloud-workflows.cjs');
-  if (workflows.isToolkitCheckout(state.root)) return [];
   const left = workflows.markedCopies(state.root).map(row => row.file);
   return left.length ? [finding('CLOUD_WORKFLOW_LEFT_OVER', 'info', `Governance is off, but the Toolkit's cloud workflow copies are still here: ${left.join(', ')}. Remove them in a pull request; they do nothing for governance while it is off.`)] : [];
 }

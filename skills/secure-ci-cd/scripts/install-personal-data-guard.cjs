@@ -16,10 +16,10 @@
 // --check changes nothing and reports drift: a hand-edited or outdated copy, missing hooks.
 // --uninstall removes this clone's guard hooks and puts back any hook they had set aside. The committed
 // files (guard copy, config, workflow) are listed, to remove through a pull request.
-// In the Toolkit's own repository the guard source already sits under skills/secure-ci-cd/scripts and its
-// CI runs it, so only the hooks are installed there: no copy and no workflow. The hooks look for the guard
-// at .github/scripts/ first, then at that in-repo path, and block when neither is there. A leftover guard or
-// plain-text check copy under .github/scripts/ there would run instead of the source: a warning and drift.
+// The Toolkit's own repository gets the same copy and workflows as any governed repository. The hooks
+// look for the guard at .github/scripts/ first, then at the Toolkit's source path, and block when neither
+// is there: a Toolkit branch cut before its copies were added has only the source. Remove that fallback
+// once no such branch is in use.
 //
 // Usage: node install-personal-data-guard.cjs --repo <dir>
 //          [--required-check validate|personal-data|none] [--workflow] [--check]
@@ -46,21 +46,6 @@ const WORKFLOW_MARKER = /^# AI-AGENT-TOOLKIT:secure-ci-cd:WORKFLOW ([a-z-]+) sha
 const HOOK_MARKER = 'AI-AGENT-TOOLKIT:secure-ci-cd:HOOK personal-data-guard';
 const HOOKS = ['pre-commit', 'commit-msg', 'pre-push'];
 const SAVED_SUFFIX = '.pre-personal-data-guard';
-// Where the guard source sits in a Toolkit checkout. A repository is the Toolkit itself only when it has
-// both this file and the governance conformance script, so one stray file does not make another repository
-// skip its guard copy and workflow.
-const TOOLKIT_GUARD_SOURCE = path.join('skills', 'secure-ci-cd', 'scripts', 'personal-data-guard.cjs');
-const TOOLKIT_MARKERS = [TOOLKIT_GUARD_SOURCE, path.join('repo', 'scripts', 'toolkit-governance-conformance.cjs')];
-const isToolkitCheckout = top => TOOLKIT_MARKERS.every(marker => fs.existsSync(path.join(top, marker)));
-// In a Toolkit checkout the hooks try .github/scripts first, so a copy of the guard or of the plain-text check
-// there would run instead of the source.
-const SHADOWS = [
-  [VENDORED_PATH, 'the hooks run it instead of the in-repo guard'],
-  [path.join('.github', 'scripts', 'plain-text-check.cjs'), 'the pre-push hook runs it instead of the in-repo plain-text check'],
-];
-const shadowsIn = top => SHADOWS.filter(([rel]) => fs.existsSync(path.join(top, rel)))
-  .map(([rel, effect]) => `${rel.split(path.sep).join('/')} is in this Toolkit checkout, so ${effect}; delete it`);
-const TOOLKIT_NOTE = "is the Toolkit's own repository: it keeps the guard source in skills/secure-ci-cd/scripts and its CI runs the guard";
 
 class InstallError extends Error {
   constructor(message) { super(message); this.name = 'InstallError'; }
@@ -155,7 +140,7 @@ function hookText(name) {
     `# ${name}${SAVED_SUFFIX} next to this file and runs after the guard.`,
     'root=$(git rev-parse --show-toplevel) || exit 1',
     'guard="$root/.github/scripts/personal-data-guard.cjs"',
-    // The Toolkit's own checkout keeps the guard source in place of a vendored copy.
+    // A Toolkit branch cut before its copies were added has only the guard source (see the header).
     'if [ ! -f "$guard" ]; then guard="$root/skills/secure-ci-cd/scripts/personal-data-guard.cjs"; fi',
     `chained="$(dirname "$0")/${name}${SAVED_SUFFIX}"`,
     'if ! command -v node >/dev/null 2>&1; then',
@@ -257,7 +242,6 @@ class GuardInstaller {
 
   install({ requiredCheck = 'none', workflow = false }) {
     const { top, hooks } = this.locate();
-    const toolkit = isToolkitCheckout(top);
     try { fs.mkdirSync(hooks, { recursive: true }); }
     catch (error) { throw new InstallError(`the hooks folder ${hooks} could not be created (${error.code || 'error'}), so nothing was installed.`); }
     const configFile = path.join(top, CONFIG_PATH);
@@ -267,29 +251,19 @@ class GuardInstaller {
     } else {
       this.#say(`Config kept: ${CONFIG_PATH}.`);
     }
-    if (toolkit) {
-      this.#say(`Guard copy skipped: ${top} ${TOOLKIT_NOTE}, so the hooks run ${TOOLKIT_GUARD_SOURCE.split(path.sep).join('/')}.`);
-      for (const shadow of shadowsIn(top)) this.#say(`Warning: ${shadow}.`);
-    }
-    else {
-      writeFile(path.join(top, VENDORED_PATH), vendoredText());
-      this.#say(`Guard copied: ${VENDORED_PATH} (guard v${GUARD_VERSION}).`);
-    }
+    writeFile(path.join(top, VENDORED_PATH), vendoredText());
+    this.#say(`Guard copied: ${VENDORED_PATH} (guard v${GUARD_VERSION}).`);
     for (const name of HOOKS) this.#say(this.#installHook(hooks, name));
     for (const name of HOOKS) {
       const text = readOrNull(path.join(hooks, name));
       if (!text || !text.includes(HOOK_MARKER)) throw new InstallError(`The ${name} hook could not be read back from ${hooks}; treat the guard as not installed.`);
     }
     this.#say(`Hooks folder git uses: ${hooks}`);
-    if (workflow && toolkit) this.#say('CI workflow skipped: the Toolkit\'s own CI already runs the guard.');
-    else if (workflow) {
+    if (workflow) {
       for (const name of WORKFLOWS) this.#say(this.#installWorkflow(top, name));
     }
-    if (toolkit) this.#say('Hooks stay local to this clone; CI is the check that cannot be skipped with --no-verify.');
-    else {
-      this.#say('Next: commit the config, the guard copy and the workflow through a pull request. Hooks stay local to');
-      this.#say('this clone; CI is the check that cannot be skipped with --no-verify.');
-    }
+    this.#say('Next: commit the config, the guard copy and the workflow through a pull request. Hooks stay local to');
+    this.#say('this clone; CI is the check that cannot be skipped with --no-verify.');
   }
 
   #installWorkflow(top, name) {
@@ -346,20 +320,9 @@ class GuardInstaller {
   // Drift report; changes nothing.
   check() {
     const { top, hooks } = this.locate();
-    const toolkit = isToolkitCheckout(top);
-    const shadows = toolkit ? shadowsIn(top) : [];
-    for (const shadow of shadows) this.#say(`Drift: ${shadow}.`);
-    // Hooks are optional in the Toolkit's own clone; once any is there, all of them must be current.
-    if (toolkit && !this.#guardHooks(hooks).some(hook => hook.text?.includes(HOOK_MARKER))) {
-      if (shadows.length) return 1;
-      this.#say(`No drift: ${top} ${TOOLKIT_NOTE}, and no guard hooks are installed in it.`);
-      return 0;
-    }
     const problems = [];
-    if (!toolkit) {
-      const copy = vendoredState(readOrNull(path.join(top, VENDORED_PATH)));
-      if (copy.state !== 'current') problems.push(`guard copy ${VENDORED_PATH}: ${copy.state}`);
-    }
+    const copy = vendoredState(readOrNull(path.join(top, VENDORED_PATH)));
+    if (copy.state !== 'current') problems.push(`guard copy ${VENDORED_PATH}: ${copy.state}`);
     if (!fs.existsSync(path.join(top, CONFIG_PATH))) problems.push(`config ${CONFIG_PATH}: missing`);
     for (const name of HOOKS) {
       const text = readOrNull(path.join(hooks, name));
@@ -368,7 +331,7 @@ class GuardInstaller {
       // Any difference from the current hook text, so a hook from before a template change is found too.
       else if (text.replace(/\r\n/g, '\n') !== hookText(name)) problems.push(`hook ${name}: outdated`);
     }
-    if (problems.length || shadows.length) {
+    if (problems.length) {
       for (const problem of problems) this.#say(`Drift: ${problem}`);
       return 1;
     }

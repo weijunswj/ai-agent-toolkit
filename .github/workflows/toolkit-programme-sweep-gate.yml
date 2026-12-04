@@ -1,3 +1,5 @@
+# AI-AGENT-TOOLKIT:cloud-workflows:RENDERED programme-sweep-gate toolkit=5bc9d7ef8d35841f2cd5cba6ba5ffdb35dbdb8f5 sha256=0a2c14be7136 layout=1
+# A copy of the Toolkit's own workflow, rendered at the Toolkit commit above. It runs Toolkit main, or the commit this repository's TOOLKIT_REF variable pins. Do not edit it here: refresh the repository rules to update it.
 # Toolkit Programme Sweep Gate: starts the cloud sweep only when there is work.
 #
 # It runs every hour at minute 41 (away from the top of the hour, when GitHub delays and drops
@@ -43,7 +45,7 @@ on:
     types: [opened, synchronize, closed, reopened]
     branches: [main]
   workflow_run:
-    workflows: [Validate]
+    workflows: ["Validate"]
     types: [completed]
 
 permissions:
@@ -65,10 +67,12 @@ jobs:
       contents: read
       issues: read
     steps:
-      - name: Check out the gate from main
+      - name: Check out the gate from the Toolkit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
+          repository: weijunswj/ai-agent-toolkit
+          ref: ${{ vars.TOOLKIT_REF || 'main' }}
+          path: .toolkit
           persist-credentials: false
           sparse-checkout: repo/scripts/toolkit-programme-sweep-gate.cjs
           sparse-checkout-cone-mode: false
@@ -81,4 +85,4 @@ jobs:
           CI_WORKFLOW: validate.yml
           # Whether the governance App is set up now, so a sweep that skipped only for want of it is passed over.
           APP_SET: ${{ vars.TOOLKIT_GOVERNANCE_APP_CLIENT_ID != '' }}
-        run: node repo/scripts/toolkit-programme-sweep-gate.cjs
+        run: node .toolkit/repo/scripts/toolkit-programme-sweep-gate.cjs

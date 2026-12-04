@@ -335,14 +335,27 @@ function toolkitRepo(t) {
   return repo;
 }
 
-test('installer in a Toolkit checkout: hooks run the in-repo guard, with no copy and no workflow', (t) => {
+test('installer in a Toolkit checkout: it gets the copy and the workflows as any repository does, and the hooks run the copy', (t) => {
+  // Red before: the installer skipped the copy and the workflows in a Toolkit checkout, so the
+  // Toolkit's own repository did not run what every governed repository gets.
   const repo = toolkitRepo(t);
   const result = repo.installer(['--workflow']);
   assert.equal(result.status, 0, result.all);
-  assert.match(result.all, /Guard copy skipped: .*skills\/secure-ci-cd\/scripts\/personal-data-guard\.cjs/);
-  assert.match(result.all, /CI workflow skipped/);
-  assert.equal(fs.existsSync(path.join(repo.root, '.github', 'scripts')), false, 'no vendored copy');
-  assert.equal(fs.existsSync(path.join(repo.root, '.github', 'workflows')), false, 'no workflow');
+  assert.match(result.all, /Guard copied: \.github[\\/]scripts[\\/]personal-data-guard\.cjs/);
+  assert.doesNotMatch(result.all, /Guard copy skipped|CI workflow skipped/);
+  assert.equal(installer.vendoredState(fs.readFileSync(path.join(repo.root, '.github', 'scripts', 'personal-data-guard.cjs'), 'utf8')).state, 'current', 'the copy is the guard');
+  for (const name of installer.WORKFLOWS) assert.ok(fs.existsSync(path.join(repo.root, '.github', 'workflows', `${name}.yml`)), `${name} workflow written`);
+  assert.equal(repo.installer(['--check']).status, 0);
+  // The copy runs, not the in-repo source: a copy that passes everything lets the hit through.
+  const start = head(repo);
+  fs.writeFileSync(path.join(repo.root, '.github', 'scripts', 'personal-data-guard.cjs'), '#!/usr/bin/env node\nprocess.exit(0);\n');
+  repo.write('stub-check.txt', `${markerEmail()}\n`);
+  repo.git(['add', 'stub-check.txt']);
+  assert.equal(commitThroughHooks(repo, ['-m', 'stub check']).status, 0, 'the hooks ran the copy');
+  assert.match(repo.installer(['--check']).all, /Drift: guard copy \.github[\\/]scripts[\\/]personal-data-guard\.cjs: /, 'a changed copy is drift');
+  // Back to the real copy, with the stub commit gone so the push below checks only what follows.
+  repo.git(['reset', '-q', '--hard', start]);
+  assert.equal(repo.installer([]).status, 0);
   assert.equal(repo.installer(['--check']).status, 0);
 
   const value = markerEmail();
@@ -414,7 +427,7 @@ test('pre-push in a Toolkit checkout: the plain-text check runs from its in-repo
   const plainInstaller = path.resolve(__dirname, '..', '..', 'skills', 'secure-ci-cd', 'scripts', 'install-plain-text-check.cjs');
   const installed = require('node:child_process').spawnSync(process.execPath, [plainInstaller, '--repo', repo.root], { cwd: repo.root, env: repo.env, encoding: 'utf8', windowsHide: true });
   assert.equal(installed.status, 0, `${installed.stdout}${installed.stderr}`);
-  // The Toolkit keeps the check source in place of a vendored copy, like the guard.
+  // A Toolkit branch cut before the copies has only the check source, like the guard.
   fs.rmSync(path.join(repo.root, '.github', 'scripts'), { recursive: true });
   repo.write('skills/secure-ci-cd/scripts/plain-text-check.cjs', fs.readFileSync(path.resolve(__dirname, '..', '..', 'skills', 'secure-ci-cd', 'scripts', 'plain-text-check.cjs'), 'utf8'));
   repo.git(['add', '-A']);
@@ -432,54 +445,18 @@ test('pre-push in a Toolkit checkout: the plain-text check runs from its in-repo
   assert.equal(clean.status, 0, clean.stderr);
 });
 
-test('installer --check in a Toolkit checkout: no guard hooks is not drift, and --uninstall still removes them', (t) => {
+test('installer --check in a Toolkit checkout: a missing copy is drift as in any repository, and an install clears it', (t) => {
+  // Red before: --check in a Toolkit checkout never asked for the copy, so the Toolkit's own
+  // repository could miss it without a word.
   const repo = toolkitRepo(t);
   let result = repo.installer(['--check']);
-  assert.equal(result.status, 0, result.all);
-  assert.match(result.all, /no guard hooks are installed in it/);
+  assert.equal(result.status, 1, result.all);
+  assert.match(result.all, /Drift: guard copy \.github[\\/]scripts[\\/]personal-data-guard\.cjs: missing/);
   assert.equal(repo.installer([]).status, 0);
-  assert.equal(repo.installer(['--uninstall']).status, 0);
   result = repo.installer(['--check']);
   assert.equal(result.status, 0, result.all);
-  assert.match(result.all, /no guard hooks are installed in it/);
-});
-
-test('installer in a Toolkit checkout: a leftover copy at .github/scripts shadows the in-repo guard, so it is drift and a warning', (t) => {
-  const repo = toolkitRepo(t);
-  assert.equal(repo.installer([]).status, 0);
-  // A stub that passes everything, as a hand copy left behind could.
-  repo.write('.github/scripts/personal-data-guard.cjs', '#!/usr/bin/env node\nprocess.exit(0);\n');
-  const result = repo.installer([]);
-  assert.equal(result.status, 0, result.all);
-  assert.match(result.all, /Warning: \.github\/scripts\/personal-data-guard\.cjs is in this Toolkit checkout, so the hooks run it instead of the in-repo guard; delete it/);
-  let check = repo.installer(['--check']);
-  assert.equal(check.status, 1, check.all);
-  assert.match(check.all, /Drift: \.github\/scripts\/personal-data-guard\.cjs is in this Toolkit checkout/);
   assert.equal(repo.installer(['--uninstall']).status, 0);
-  check = repo.installer(['--check']);
-  assert.equal(check.status, 1, 'the copy is drift with no hooks installed too');
-  fs.rmSync(path.join(repo.root, '.github', 'scripts'), { recursive: true });
-  assert.equal(repo.installer(['--check']).status, 0);
-});
-
-test('installer in a Toolkit checkout: a leftover plain-text check copy at .github/scripts shadows the in-repo check, so it is drift and a warning', (t) => {
-  const repo = toolkitRepo(t);
-  assert.equal(repo.installer([]).status, 0);
-  // A stub that passes everything, as a hand copy left behind could.
-  repo.write('.github/scripts/plain-text-check.cjs', '#!/usr/bin/env node\nprocess.exit(0);\n');
-  const result = repo.installer([]);
-  assert.equal(result.status, 0, result.all);
-  assert.match(result.all, /Warning: \.github\/scripts\/plain-text-check\.cjs is in this Toolkit checkout, so the pre-push hook runs it instead of the in-repo plain-text check; delete it\./);
-  assert.doesNotMatch(result.all, /personal-data-guard\.cjs is in this Toolkit checkout/);
-  let check = repo.installer(['--check']);
-  assert.equal(check.status, 1, check.all);
-  assert.match(check.all, /Drift: \.github\/scripts\/plain-text-check\.cjs is in this Toolkit checkout/);
-  assert.equal(repo.installer(['--uninstall']).status, 0);
-  check = repo.installer(['--check']);
-  assert.equal(check.status, 1, 'the copy is drift with no hooks installed too');
-  fs.rmSync(path.join(repo.root, '.github', 'scripts'), { recursive: true });
-  check = repo.installer(['--check']);
-  assert.equal(check.status, 0, check.all);
+  assert.match(repo.installer(['--check']).all, /Drift: hook pre-commit: missing/);
 });
 
 test('installer: the guard source alone does not make a repository the Toolkit, so it gets the copy and workflow', (t) => {
