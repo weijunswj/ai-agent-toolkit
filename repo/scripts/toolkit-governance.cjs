@@ -117,11 +117,18 @@ class GovernanceCliError extends Error {
 
 // Whether an open programme file update (its head's programme file `text`) still sets less than this
 // Toolkit derives, by the one rule (toolkit-governance-summary.cjs programmeUpdate). A head that cannot
-// be read or parsed is not judged behind: the update stays the step, as before.
+// be read or parsed is not judged behind: the update stays the step, as before. Nor is one a newer
+// Toolkit made (its min_toolkit above this release, or one this release cannot compare): raising
+// rewrites min_toolkit to this release, which would lower it.
 function openBehind(text, { running, branchChecks, ownChecks, keyReadable }) {
   let binding = null;
   try { binding = typeof text === 'string' ? JSON.parse(text.replace(/^﻿/, '')) : null; } catch { binding = null; }
   if (!binding || typeof binding !== 'object') return false;
+  if (Object.hasOwn(binding, 'min_toolkit')) {
+    let newer = true;
+    try { newer = require('./toolkit-version.cjs').compareVersions(String(binding.min_toolkit), String(running)) > 0; } catch { newer = true; }
+    if (newer) return false;
+  }
   return Boolean(summary.programmeUpdate({ binding, running, branchChecks, ownChecks, keyReadable }));
 }
 // The opening words for a prepared update: a new pull request, or the open one brought up to date.

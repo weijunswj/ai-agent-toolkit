@@ -393,7 +393,16 @@ test('an open update an older Toolkit made is raised in place to this release, n
   const unread = fixture(t, { quiet: true, minToolkit: '3.208.0' });
   unread.cli = { ...QUIET, protectionReader: protectedBy('validate'), switchTransport: transport({ ...openWith(unread, OLDER), text: null }, none) };
   assert.match((await run(unread, ['programme-update'])).out, /^A programme file update is already open: /m);
-  assert.deepEqual(none, [], 'nothing raised where the open update holds it all or cannot be read');
+  // An open update a newer Toolkit made (min_toolkit above this release) is never raised, even where it
+  // lacks a check now required: raising rewrites min_toolkit to this release, which would lower it.
+  const [major, minor] = RUNNING.split('.').map(Number);
+  const NEWER = `${major}.${minor + 3}.0`;
+  assert.ok(compareVersions(NEWER, RUNNING) > 0);
+  const newer = fixture(t, { quiet: true, minToolkit: '3.208.0' });
+  newer.cli = { ...QUIET, protectionReader: protectedBy('validate', 'newly required'), switchTransport: transport(openWith(newer, NEWER), none) };
+  const kept = await run(newer, ['programme-update']);
+  assert.match(kept.out, /^A programme file update is already open: https:\/\/github\.com\/toolkit-test-fixture\/card\/pull\/40\. Nothing else was prepared/m, kept.out);
+  assert.deepEqual(none, [], 'nothing raised where the open update holds it all, cannot be read or was made by a newer Toolkit');
   // The owner's summary: the question stands, and the yes raises the open update.
   const owner = fixture(t, { quiet: true, minToolkit: '3.208.0' });
   const asked = [];
