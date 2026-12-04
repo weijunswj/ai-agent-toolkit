@@ -126,9 +126,9 @@ test('each card shows "Step N of 7", one short line, its question in the owner\'
   // Step 3 as the owner asked for it: the On and Off lines are the reasons, and the rule that holds
   // either way is one short line under the question.
   assert.deepEqual(journey.cardLines(STEP['auto-merge'], facts), [
-    '**Step 3 of 7: Task auto-merge with merge train**',
-    '1. **Question: Turn on task auto-merge with merge trains?**\n'
-      + '   - **A. Yes (recommended):** a reviewed task pull request with green checks lands on its own in a merge train, and you get a notice after.\n'
+    '**Step 3 of 7: Auto-merge**',
+    '1. **Question: Turn on auto-merge for task pull requests, merge trains and Dependabot?**\n'
+      + '   - **A. Yes (recommended):** a reviewed task pull request with green checks lands on its own in a merge train, a patch or minor Dependabot update merges once its checks pass, and you get a notice after.\n'
       + '   - **B. No:** each one waits for your approval.',
     '',
     'Setup, hooks and CI changes always wait for you.',
@@ -181,6 +181,7 @@ test('in the owner\'s terminal: one step at a time, the store made at step 2, th
   assert.deepEqual(github.calls, [['create', STORE], ['put', STORE, 'archives/README.md'], ['issue', SLUG, 'Programme: fresh']]);
   assert.equal(result.published.length, 1, 'one setup pull request');
   assert.deepEqual(result.published[0].binding.task_prs, { auto_merge: 'after-gates', merge_train: 'on' });
+  assert.deepEqual(result.published[0].binding.dependency_updates, { auto_merge: 'patch-minor', github_actions: 'owner' }, 'step 3 yes covers Dependabot too');
   assert.equal(result.published[0].binding.store.repository, STORE);
 });
 
@@ -391,6 +392,7 @@ test('setup that resumes at step 4 asks for the owner\'s yes before it makes any
   assert.equal(yes.code, 0, yes.err + yes.out);
   assert.deepEqual(retry.calls, [['issue', SLUG, 'Programme: fresh']], 'the store from step 2 is reused');
   assert.deepEqual(yes.published[0].binding.task_prs, { auto_merge: 'off', merge_train: 'off' });
+  assert.deepEqual(yes.published[0].binding.dependency_updates, { auto_merge: 'off', github_actions: 'owner' }, 'step 3 no writes Dependabot off too');
 });
 
 test('a session-start yes leaves step 1 out (J6)', async t => {

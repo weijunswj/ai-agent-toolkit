@@ -507,6 +507,11 @@ const FINDING_CODES = Object.freeze({
   // A bot's pull request (the shard timings refresh, a source-watch notice; not a dependency update,
   // which its own workflow lands) that no task owns, raised on the first sweep that sees it.
   BOT_PR_OPEN: { source: 'reconcile', net: true, no_dispose: true, callout_now: true, ack_max_hours: 24, next_action: 'Controller: today, run `node repo/scripts/toolkit-merge-train.cjs find --pr <n>`: when it can land (a scripted carry the auto-merge check accepts), bring it up to date with main (`gh pr update-branch <n>`) and land it once green, with one notice after; else hand it to the task that acts on it (its `Refs` line) today' },
+  // A dependency update (DEPENDENCY_BOTS) that no task owns and that auto-merge is not landing (row 11,
+  // INT-TK421-1504): the merged programme file leaves Dependabot off, or it is patch-minor and the pull
+  // request is still not armed an hour after it opened (its workflow left it for the owner with one
+  // comment). Raised on the first sweep that sees it, once readers know the code (readersReady).
+  DEPENDENCY_PR_OWNER: { source: 'reconcile', net: true, no_dispose: true, callout_now: true, ack_max_hours: 24, next_action: 'Controller: this turn, post this dependency update\'s merge summary and run its merge, so Toolkit\'s merge card asks the owner (auto-merge does not cover it: Dependabot is off, or its workflow left it for the owner with one comment saying why); a train, a carry or task auto-merge never lands one. Or close it with a closing comment on the owner\'s OK' },
   // A pull request ready to land (a G2 PASS for its head, required checks green) that no train holds
   // while a landing is in flight (an open train, or main's required checks running), at that head.
   // Act-only (owner decision of 30 Nov 2026): on the work queue, so it takes no acknowledgement; it clears
@@ -583,7 +588,7 @@ function pageShapeProblems(body, created, now) {
 const KIND_CODES = new Set(['CLOSING_COMMENT_MISSING', 'CLOSE_DUE', 'PR_UNOWNED', 'WAIT_AGED']);
 const WAIT_DAYS = /^[1-9][0-9]{0,3}d$/;
 // The open-pull-request findings, and the age from which an unowned one is raised.
-const OPEN_PR_CODES = new Set(['PR_UNOWNED', 'PR_RED_UNOWNED', 'BOT_PR_OPEN', 'TRAIN_BOARD_DUE', 'LAND_DUE']);
+const OPEN_PR_CODES = new Set(['PR_UNOWNED', 'PR_RED_UNOWNED', 'BOT_PR_OPEN', 'DEPENDENCY_PR_OWNER', 'TRAIN_BOARD_DUE', 'LAND_DUE']);
 // The landing findings, raised from the boarding read (boardingOf).
 const LANDING_CODES = new Set(['TRAIN_BOARD_DUE', 'LAND_DUE']);
 const PR_UNOWNED_HOURS = 24;
@@ -6254,7 +6259,7 @@ class ProgrammeGraphReader {
         // Keep a five-minute overlap for boundary updates and timestamp precision. The REST list
         // is descending by updated_at, so nothing after this row can be newer than the cutoff.
         if (cutoff !== null && Date.parse(pr.updated_at) < cutoff) return all;
-        all.push({...item, body:[pr.title,pr.body].filter(Boolean).join('\n'), author:pr.user?.login || '', branch:pr.head?.ref || '', head_sha:pr.head?.sha || null, head_repo:pr.head?.repo?.full_name || null, created_at:pr.created_at || null, draft:pr.draft === true, updated_at:pr.updated_at || null, closed_at:pr.closed_at || pr.merged_at || null});
+        all.push({...item, body:[pr.title,pr.body].filter(Boolean).join('\n'), author:pr.user?.login || '', branch:pr.head?.ref || '', head_sha:pr.head?.sha || null, head_repo:pr.head?.repo?.full_name || null, created_at:pr.created_at || null, draft:pr.draft === true, auto_merge:pr.auto_merge === undefined ? null : Boolean(pr.auto_merge), updated_at:pr.updated_at || null, closed_at:pr.closed_at || pr.merged_at || null});
       }
       if (response.json.length < 100) return all;
     }
@@ -6819,7 +6824,8 @@ const VERSION_FILE = 'repo/contracts/toolkit-local-bridge/version.json';
 // TRAIN_BOARD_DUE while a train is open or main's checks run (it starts, joins or stacks a train), and
 // none while a lone landing is in flight (it waits for that merge). Ready: open, not a draft, on the
 // default branch, not a train, on no open train, its newest `Toolkit-G2:` verdict for its head (from an
-// account that can write here) a PASS, and every required check green at that head. A lone landing: such
+// account that can write here) a PASS listing no Lows and no open Mediums above 0 (one that does owes a
+// fix first: FIX_DUE), and every required check green at that head. A lone landing: such
 // a pull request (any review) whose first hundred changed files hold version.json, with a required check
 // still running at its head. Pure.
 function boardingOf(read, open, required, now, options = {}) {
@@ -6854,7 +6860,7 @@ function boardingOf(read, open, required, now, options = {}) {
   // Each open pull request's newest verdict at its current head (REVIEW_DUE, and FIX_DUE's verdict side).
   const verdicts = [...read.pulls].map(([number, pr]) => {
     const found = verdictFor(pr.comments, pr.head);
-    return found ? { number, head: pr.head, verdict: found.verdict, lows: found.lows, at: found.at } : null;
+    return found ? { number, head: pr.head, verdict: found.verdict, lows: found.lows, mediums: found.mediums, at: found.at } : null;
   }).filter(Boolean).sort((a, b) => a.number - b.number);
   // Every head a writer's verdict names on each open pull request, its current head or an older one
   // (REVIEW_DUE: a review was written for that head).
@@ -6869,6 +6875,8 @@ function boardingOf(read, open, required, now, options = {}) {
     }
     const verdict = verdictFor(pr.comments, pr.head);
     if (verdict?.verdict !== 'PASS') continue;
+    // A PASS that lists Lows or open Mediums owes its builder a fix first (FIX_DUE), not a landing.
+    if (verdict.lows > 0 || verdict.mediums > 0) continue;
     if (evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, configured: required }).state !== 'GREEN') continue;
     ready.push({ number, head: pr.head, tier: verdict.tier });
   }
@@ -6956,8 +6964,9 @@ function prBuilders(parent, docs) {
 
 // FIX_DUE's verdict side (row 10): the fix a task's builder owes, or null. The newest verdict at the
 // task's pull request head (its verdict comment, else its state record) is a FAIL, or a PASS whose comment
-// lists Lows (`Lows: <n>`, n above 0); the builder is the task's newest G1 assignment with a recorded
-// session. Returns { issue, pr, head, verdict, lows, at, builder: { assignment, host, session } }, where
+// lists Lows or open Mediums (`Lows: <n>` or `Mediums: <n>`, n above 0); the builder is the task's newest G1
+// assignment with a recorded session. Returns { issue, pr, head, verdict, lows, mediums, at, builder:
+// { assignment, host, session } }, where
 // `at` is when the verdict was written (a fix message must come after it). Whether that builder is idle
 // with no fix message since is read where the session facts are (the turn-end check).
 function fixDueOf(doc, verdicts = []) {
@@ -6967,10 +6976,11 @@ function fixDueOf(doc, verdicts = []) {
   const recorded = [...(doc.review?.verdicts || [])].reverse().find(entry => entry.head === head) || null;
   const verdict = comment ? comment.verdict : recorded ? (recorded.verdict === 'FAILED' ? 'FAIL' : 'PASS') : null;
   const lows = comment ? comment.lows : null;
-  if (!verdict || (verdict === 'PASS' && !(lows > 0))) return null;
+  const mediums = comment?.mediums ?? null;
+  if (!verdict || (verdict === 'PASS' && !(lows > 0) && !(mediums > 0))) return null;
   const sessions = Array.isArray(doc.private?.gate_sessions) ? doc.private.gate_sessions : [];
   const builder = [...sessions].reverse().find(entry => entry.role === 'G1' && entry.session) || null;
-  return { issue: doc.issue, pr: doc.pr.number, head, verdict, lows, at: comment?.at || null,
+  return { issue: doc.issue, pr: doc.pr.number, head, verdict, lows, mediums, at: comment?.at || null,
     builder: builder ? { assignment: builder.assignment, host: builder.host, session: builder.session } : null };
 }
 
@@ -7030,14 +7040,28 @@ function landingDue({ reader, binding, now }) {
 // mention, a task's free-text next action and a queued task own nothing: each has let a pull request
 // hang. Finding (`code`), only where no task owns it: red at its head, else open PR_UNOWNED_HOURS or
 // more (an unread open time counts as old), and a bot's pull request (BOT_ACCOUNT, not a dependency
-// update) at once (BOT_PR_OPEN). Check results not known keep a red finding already open at that head.
+// update) at once (BOT_PR_OPEN). A dependency update that auto-merge is not landing (`binding`, the merged
+// programme file, gives dependencyPolicy: { auto_merge, ready }) at once while Dependabot is off, else once it has
+// stayed un-armed DEPENDENCY_ARM_HOURS (DEPENDENCY_PR_OWNER); only when `ready` (readersReady), else it
+// goes by age as before. An un-armed read (`auto_merge` false) counts; an unread one (null) never does.
+// Check results not known keep a red finding already open at that head.
 // The evidence store has no tasks and no checks, so its rows go by age alone.
 // A bot's login (GitHub Apps and Actions), and the dependency bots whose pull requests a governed
 // repository's dependency auto-merge workflow lands by itself.
 const BOT_ACCOUNT = /(?:\[bot\]$|^app\/)/i;
 const DEPENDENCY_BOTS = new Set(['dependabot[bot]', 'app/dependabot', 'renovate[bot]']);
-function openPrRows({ open = [], storeOpen = [], parent, docs, checks = new Map(), now }) {
+// The dependency workflow arms a pull request within minutes of it opening; one still un-armed this long
+// after is waiting for the owner.
+const DEPENDENCY_ARM_HOURS = 1;
+function dependencyUpdate(pr) { return DEPENDENCY_BOTS.has(String(pr?.author || '').toLowerCase()); }
+// What the merged programme file says about dependency updates, for openPrRows: anything but
+// patch-minor is off, as the dependency workflow reads it.
+function dependencyPolicy(binding) {
+  return { auto_merge: binding?.dependency_updates?.auto_merge === 'patch-minor' ? 'patch-minor' : 'off', ready: newReadersReady(binding) };
+}
+function openPrRows({ open = [], storeOpen = [], parent, docs, checks = new Map(), now, binding = null }) {
   const time = Date.parse(now);
+  const dependency = binding ? dependencyPolicy(binding) : null;
   const claims = referencedIssues(open, { repository: parent.repository });
   const findings = new Map(openFindings(parent.attention).map(entry => [entry.id, entry]));
   const row = (where, pr) => {
@@ -7051,8 +7075,10 @@ function openPrRows({ open = [], storeOpen = [], parent, docs, checks = new Map(
     const red = where === 'repo' && !task && (known ? facts.state === 'RED' : findings.has(idOf('PR_RED_UNOWNED')));
     const opened = Date.parse(pr.created_at || '');
     const old = !Number.isFinite(opened) || time - opened >= PR_UNOWNED_HOURS * HOUR_MS;
-    const bot = where === 'repo' && BOT_ACCOUNT.test(String(pr.author || '')) && !DEPENDENCY_BOTS.has(String(pr.author || '').toLowerCase());
-    const code = task ? null : red ? 'PR_RED_UNOWNED' : bot ? 'BOT_PR_OPEN' : old ? 'PR_UNOWNED' : null;
+    const bot = where === 'repo' && BOT_ACCOUNT.test(String(pr.author || '')) && !dependencyUpdate(pr);
+    const waits = where === 'repo' && dependency?.ready === true && dependencyUpdate(pr) && pr.auto_merge === false
+      && (dependency.auto_merge !== 'patch-minor' || !Number.isFinite(opened) || time - opened >= DEPENDENCY_ARM_HOURS * HOUR_MS);
+    const code = task ? null : red ? 'PR_RED_UNOWNED' : bot ? 'BOT_PR_OPEN' : waits ? 'DEPENDENCY_PR_OWNER' : old ? 'PR_UNOWNED' : null;
     const finding = code ? findings.get(idOf(code)) || null : null;
     const acked = finding?.state === 'acknowledged' && !ackOverdue(finding, time);
     return { where, number: pr.number, title: pr.title || '', draft: pr.draft === true, opened_at: pr.created_at || null,
@@ -8409,13 +8435,15 @@ class Reconciler {
       for (const entry of facts.boarding.ready) findings.push({ code: entry.code, issue: entry.number, head: entry.head, detail: entry.detail });
     }
     const now = this.now();
-    for (const row of openPrRows({ open: openRead ? observed.prGraph.openListed : [], storeOpen: facts.store || [], parent, docs, checks: facts.checks, now })) {
+    for (const row of openPrRows({ open: openRead ? observed.prGraph.openListed : [], storeOpen: facts.store || [], parent, docs, checks: facts.checks, now, binding: this.binding })) {
       if (!row.code) continue;
       // No title: the report is printed in the sweep's log, and a store's titles are private.
       findings.push({ code: row.code, issue: row.number, ...(row.where === 'store' ? { kind: 'store' } : {}), ...(row.head ? { head: row.head } : {}),
         detail: row.code === 'PR_RED_UNOWNED'
           ? `red at ${shortSha(row.head)}${row.failing.length ? ` (failing: ${row.failing.join(', ')})` : ''}, and no task in progress owns it`
-          : `${row.code === 'BOT_PR_OPEN' ? 'a bot\'s pull request, ' : ''}open ${row.opened_at ? `since ${row.opened_at}` : 'at an unread time'}, and no task in progress owns it` });
+          : row.code === 'DEPENDENCY_PR_OWNER'
+            ? `a dependency update, open ${row.opened_at ? `since ${row.opened_at}` : 'at an unread time'} and not armed for auto-merge (${dependencyPolicy(this.binding).auto_merge === 'patch-minor' ? 'its workflow left it for the owner' : 'the programme file leaves Dependabot off'}), and no task in progress owns it`
+            : `${row.code === 'BOT_PR_OPEN' ? 'a bot\'s pull request, ' : ''}open ${row.opened_at ? `since ${row.opened_at}` : 'at an unread time'}, and no task in progress owns it` });
     }
   }
 
@@ -10830,7 +10858,7 @@ class Reconciler {
     const number = this.binding.parent_issue;
     const facts = observed.openPrs;
     const now = this.now();
-    const rows = openPrRows({ open: observed.prGraph.openListed, storeOpen: facts.store || [], parent, docs, checks: facts.checks, now });
+    const rows = openPrRows({ open: observed.prGraph.openListed, storeOpen: facts.store || [], parent, docs, checks: facts.checks, now, binding: this.binding });
     const issue = observed.issues.get(number);
     const writer = new (require('./programme-handover.cjs').ParentHandover)({ binding: this.binding, state: module.exports });
     const result = writer.render({ parent, docs, unreadable, rows, storeUnread: facts.store_unread, comments: observed.comments.get(number) || [], earlier: earlier?.text ?? null,
@@ -11014,7 +11042,7 @@ module.exports = Object.freeze({
   ProgrammeInventory, INVENTORY_CLASSES, INVENTORY_DEADLINE_MS, registeredParents,
   STATE_BRANCH, STATE_PATH, STATE_SCHEMA, SIDECAR_KEEP, BranchStateStore, STATE_BACKENDS, openStore, publicView, validatePublic, documentName,
   refreshWriter, isDecisionHolder, sha256, sessionsOf,
-  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, readOpenPrFacts, boardingOf, landingDue, reviewDueOf, fixDueOf, prBuilders,
+  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, boardingOf, landingDue, reviewDueOf, fixDueOf, prBuilders,
   contextCommentIds, excludedGraphPr, StateBatch, validateSweepRecord, validateSweepHistory, SWEEP_HISTORY_SCHEMA, ROTATION_PASSES, PASS_PHASES, STOPS_PASS,
   DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText,
 });

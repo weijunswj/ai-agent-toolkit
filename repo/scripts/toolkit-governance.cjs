@@ -53,7 +53,7 @@ function publishError(error) {
     : `Proposal publication is unverified (${error.code || 'PROPOSAL_UNAVAILABLE'}), so check GitHub access and matching open proposals before retrying. No local governance decision was written.`);
 }
 
-const COMMANDS = Object.freeze(['status', 'discover', 'enable', 'disable', 'check', 'publish', 'security', 'migrate', 'setup', 'refresh', 'finish', 'off']);
+const COMMANDS = Object.freeze(['status', 'discover', 'enable', 'disable', 'check', 'publish', 'security', 'migrate', 'setup', 'refresh', 'finish', 'off', 'programme-update']);
 // The exit code that means "the questions or summary are shown; stop and wait for the owner's reply",
 // as in setup toolkit. A shown step is finished, not a failure: the app would label any other exit Failed.
 const BANK_SHOWN = 0;
@@ -96,7 +96,8 @@ const USAGE = `Usage: ${governance.governanceCommand('<status|discover|enable|di
   + `       ${governance.governanceCommand('setup --answers "<reference>: <answer>" --ticket <owner reply ticket>')}\n`
   + `       ${governance.governanceCommand('off')} (turn governance off one card at a time; its answers come back through setup --answers)\n`
   + `       ${governance.governanceCommand('migrate [--root <folder>]...')} (protection/security maintenance only; no local decisions)\n`
-  + `       ${governance.governanceCommand('finish')} (right after the setup pull request merges; a later session start runs it otherwise)\n`;
+  + `       ${governance.governanceCommand('finish')} (right after the setup pull request merges; a later session start runs it otherwise)\n`
+  + `       ${governance.governanceCommand('programme-update')} (the controller, when its turn-end check says the programme file is behind: prepares the update pull request with no question)\n`;
 
 const RULES_TEXT = Object.freeze({
   ENABLED: 'Global rules and coding gates, plus GitHub governance: programme records, decision traces and evidence custody.',
@@ -241,6 +242,7 @@ class ToolkitGovernanceCli {
       if (command === 'finish') return await this.#finish(json);
       if (command === 'publish') return this.#publishPending(json, requestedRun);
       if (command === 'off') return await this.#offCommand(json);
+      if (command === 'programme-update') return this.#programmeUpdateCommand(json);
       if (command === 'setup' || command === 'refresh') {
         this.#turnOnNumber = null;
         this.#turnOffNumber = null;
@@ -438,7 +440,7 @@ class ToolkitGovernanceCli {
   }
 
   // Publication uses only a live receipt from an accepted owner answer.
-  // `switches` are the task_prs members the owner's answer sets ({ auto_merge, merge_train }), or null.
+  // `switches` are what the owner's auto-merge answer sets (governance.autoMergeChanges), or null.
   // `bank` is true only when the guided setup publishes its own answer: a yes from anywhere else (an
   // agent's publish --run) is refused, so no turn-on pull request is ever built by hand.
   // `app` is 'keep' from the guided setup (the summary after the merge gives the App line), or null outside it.
@@ -447,7 +449,7 @@ class ToolkitGovernanceCli {
     let binding = adopted ? adopted.binding : null;
     if (!adopted) try { binding = JSON.parse(fs.readFileSync(path.join(this.#cwd, governance.BINDING_FILE), 'utf8')); } catch { /* prepare explains missing adoption */ }
     // setup governance asks the switch with yes; it joins the same proposal, never a local file.
-    if (switches && binding && typeof binding === 'object') binding = { ...binding, task_prs: { ...(binding.task_prs || {}), ...switches } };
+    if (switches && binding && typeof binding === 'object') binding = governance.withSwitchChanges(binding, switches);
     const result = this.#proposals.publish(this.#cwd, run, binding, bank, bank ? this.#rendered : null);
     // A bank turn-on is finished after its merge: protection, rulesets and security settings.
     if (bank && result.proposal?.answer === 'yes') {
@@ -502,17 +504,19 @@ class ToolkitGovernanceCli {
     return { value: answer.answered ? answer.auto_merge : 'unset', answer, removed, lines };
   }
 
-  // One binding pull request that changes only the named task_prs members ({ auto_merge,
-  // merge_train }), built from the exact merged text.
-  #prepareSwitch(root, changes) {
-    if (!this.#switchTransport) throw new GovernanceCliError('GitHub cannot be reached from here, so no pull request was prepared. Nothing was written.');
+  // One binding pull request that sets the owner's auto-merge answer (`on`) and changes nothing else,
+  // built from the exact merged text; null when the merged binding already holds every value.
+  #prepareSwitch(root, on) {
     const identity = governance.readIdentity(root);
     const entry = bindingCache.readBindingCache(identity, governance.userStateDirectory(this.#registryOptions));
     let parsed;
     try { parsed = JSON.parse(String(entry?.text).replace(/^\uFEFF/, '')); } catch { parsed = null; }
     if (!parsed || parsed.schema !== 'toolkit.programme-binding.v2' || parsed.governance !== 'enabled') throw new GovernanceCliError('The merged binding is not an enabled version 2 binding, so the switch cannot be set yet. Nothing was written.');
+    const changes = governance.autoMergeChanges(on, parsed);
+    if (governance.holdsSwitchChanges(parsed, changes)) return null;
+    if (!this.#switchTransport) throw new GovernanceCliError('GitHub cannot be reached from here, so no pull request was prepared. Nothing was written.');
     const kept = withoutRetired(entry.text, parsed);
-    const proposal = { ...kept.binding, task_prs: { ...(kept.binding.task_prs || {}), ...changes } };
+    const proposal = governance.withSwitchChanges(kept.binding, changes);
     if (governance.bindingProblems(proposal, identity).length) throw new GovernanceCliError('The changed binding would not be valid, so no pull request was prepared. Nothing was written.');
     try {
       return this.#switchTransport.publishSwitch(proposal.repository, entry.text, switchText(kept.text, kept.binding, changes), changes);
@@ -616,7 +620,7 @@ class ToolkitGovernanceCli {
             this.#print(false, {}, [`${error.message} Nothing was written. ${current.kind === 'summary' ? CHANGE_ANOTHER : REPLY_AGAIN}`]);
             continue;
           }
-          const code = await this.#applyView(current, state, task, chosen, found);
+          const code = await this.#applyView(current, state, chosen, found);
           const next = this.#nextView;
           this.#nextView = null;
           if (code !== 0 || !next) return code;
@@ -667,7 +671,7 @@ class ToolkitGovernanceCli {
     // A setup step that led to the next one notes that one fresh, so the next reply answers it.
     let code = null;
     try {
-      code = await this.#applyView(view, state, task, chosen, found);
+      code = await this.#applyView(view, state, chosen, found);
       return code;
     } finally {
       const next = this.#nextView;
@@ -1052,7 +1056,7 @@ class ToolkitGovernanceCli {
       defaultBranch: state.merged?.default_branch || null,
       store: store ? { repository: store, state: storeCheck?.state || null, ...(storeCheck?.saved ? { saved: true, checked_at: storeCheck.checked_at || null } : {}) } : null,
       parents: (merged?.parents || []).map(parent => parent.issue),
-      task: { auto_merge: switches.task, merge_train: switches.train },
+      task: { auto_merge: switches.task, merge_train: switches.train, ...(merged ? { dependency: merged.dependency_updates?.auto_merge === 'patch-minor' ? 'patch-minor' : 'off' } : {}) },
       requiredChecks: merged?.required_checks || [],
       settings: settings.rows, unread: settings.unread, finish, drift,
       files: this.#mergedFiles(state),
@@ -1119,7 +1123,7 @@ class ToolkitGovernanceCli {
       try { const copies = cleanupRoute.sweepCopiesWithoutMinToolkit(state.root); keyReadable = !copies.tooOld.length && !copies.unchecked.length; } catch { keyReadable = false; }
     }
     const offer = summary.programmeUpdate({
-      binding: merged, running, holdFrom: require('./toolkit-governance-ready.cjs').HOLD_FROM, branchChecks,
+      binding: merged, running, branchChecks,
       ownChecks: summary.mergedOwnChecks(state.root, state.merged?.commit), keyReadable,
     });
     if (!offer) return null;
@@ -1174,6 +1178,29 @@ class ToolkitGovernanceCli {
     });
   }
 
+  // The controller's step when its turn-end check says the programme file is behind this Toolkit
+  // (toolkit-owed-check-hook.cjs programmeBehind, INT-TK421-1531): the programme file update, prepared
+  // with no question, since it holds only what Toolkit derives (min_toolkit moved to this release, the
+  // required checks, Dependabot following the auto-merge answer); the owner merges it with the merge
+  // card. An owner choice never answered is not written here: the controller asks it once.
+  // The failure this prevents: a repository whose programme file fell behind a release waited for the
+  // owner to type toolkit governance and answer a question about a value nobody chooses.
+  #programmeUpdateCommand(json) {
+    this.#refresh(this.#cwd);
+    const state = this.#state();
+    if (state.state !== 'ENABLED' || !state.root || !state.repository) throw new GovernanceCliError('Governance is not on in this repository, so there is no programme file to update. Nothing was written.');
+    const read = governance.mergedBindingRead(state.root, this.#registryOptions);
+    if (!read?.fresh || !read.binding) throw new GovernanceCliError('The merged programme file could not be read fresh, so nothing was prepared. Run this again.');
+    const update = this.#programmeUpdate(state, read.binding, read);
+    const done = (result, lines) => { this.#print(json, { result, ...(update?.open ? { url: update.open.url } : {}) }, lines); return 0; };
+    if (!update) return done('current', ['The programme file already holds what this Toolkit sets. Nothing was written.']);
+    if (update.open) return done('open', [`A programme file update is already open: ${update.open.url}. Nothing else was prepared; the owner merges it with the merge card.`]);
+    if (!update.offer) return done('waiting', [`The programme file update waits for Toolkit's refresh pull request ${update.refresh.url}, which adds ${update.refresh.checks.join(', ')}. Nothing was written.`]);
+    const prepared = this.#prepareProgrammeUpdate(state.root, update.offer);
+    this.#print(json, { result: 'prepared', url: prepared.url }, [`Prepared ${prepared.url}: it ${summary.updateWords(update.offer)}, and changes nothing else. The owner merges it with the merge card.`]);
+    return 0;
+  }
+
   // The owner's yes to the programme file update: one pull request from the exact merged text.
   #prepareProgrammeUpdate(root, update) {
     if (!this.#switchTransport) throw new GovernanceCliError('GitHub cannot be reached from here, so no pull request was prepared. Nothing was written.');
@@ -1198,8 +1225,8 @@ class ToolkitGovernanceCli {
   }
 
   // The answer applied: a setup step, or a change after setup.
-  #applyView(view, state, task, chosen, found) {
-    if (view.kind === 'summary') return this.#applyChange(state, task, chosen, view.update, view.fix, view.table);
+  #applyView(view, state, chosen, found) {
+    if (view.kind === 'summary') return this.#applyChange(state, chosen, view.update, view.fix, view.table);
     if (view.kind === 'off') return this.#applyOff(view, state, chosen);
     return this.#applyJourney(view, state, chosen, found);
   }
@@ -1291,7 +1318,7 @@ class ToolkitGovernanceCli {
 
   // A change the owner asked for after setup, in words (toolkit-governance-summary.cjs parseChange): at
   // most one pull request, which applies only after the owner merges it.
-  #applyChange(state, task, chosen, update = null, fix = null, table = null) {
+  #applyChange(state, chosen, update = null, fix = null, table = null) {
     if (chosen.governance === 'off') return this.#askOff(state);
     if (chosen.fix === 'no') {
       this.#print(false, {}, ['GitHub settings: not changed. Nothing was written; Toolkit asks again next time.']);
@@ -1326,16 +1353,13 @@ class ToolkitGovernanceCli {
       return cleaned.ok ? 0 : 1;
     }
     if (chosen.taskAutoMerge) {
-      const want = chosen.taskAutoMerge === 'on' ? 'after-gates' : 'off';
-      // No key in the programme file is Off.
-      if (task && (task.value === 'after-gates' ? 'after-gates' : 'off') === want) {
-        this.#print(false, {}, [`Task auto-merge is already ${chosen.taskAutoMerge}. Nothing changed.`]);
+      // One answer sets all three: task pull requests, merge trains and Dependabot patch and minor updates.
+      const prepared = this.#prepareSwitch(state.root, chosen.taskAutoMerge === 'on');
+      if (!prepared) {
+        this.#print(false, {}, [`Auto-merge is already ${chosen.taskAutoMerge} for task pull requests, merge trains and Dependabot. Nothing changed.`]);
         return 0;
       }
-      // On comes with merge trains, as the guided setup asks it; off leaves the train switch as it is.
-      const changes = want === 'after-gates' ? { auto_merge: 'after-gates', merge_train: 'on' } : { auto_merge: 'off' };
-      const prepared = this.#prepareSwitch(state.root, changes);
-      this.#print(false, {}, [`Prepared ${prepared.url}: it sets task auto-merge ${chosen.taskAutoMerge}${want === 'after-gates' ? ' with merge trains' : ''} and changes nothing else. It applies only after you merge it.`, governance.taskSwitchVersionLine(), this.#copiesLine()]);
+      this.#print(false, {}, [`Prepared ${prepared.url}: it sets auto-merge ${chosen.taskAutoMerge} for task pull requests, merge trains and Dependabot patch and minor updates, and changes nothing else. It applies only after you merge it.`, governance.taskSwitchVersionLine(), this.#copiesLine()]);
       return 0;
     }
     this.#print(false, {}, ['Nothing changed.']);
@@ -1346,9 +1370,8 @@ class ToolkitGovernanceCli {
   // 1 to 3. The owner's commands (Toolkit permissions, the Governance App) come after the merge.
   #applyBank(state, chosen, found = null) {
     let code = 0;
-    // Task auto-merge with merge train, as answered; both switches go in the one turn-on pull request.
-    const auto = chosen.taskAutoMerge === 'on';
-    const enabling = { auto_merge: auto ? 'after-gates' : 'off', merge_train: auto ? 'on' : 'off' };
+    // The auto-merge answer: task pull requests, merge trains and Dependabot, all in the one turn-on pull request.
+    const enabling = governance.autoMergeChanges(chosen.taskAutoMerge === 'on');
     if (found?.status === 'pending') {
       // A governance pull request is already open: it is the one to merge or close, never a second.
       const open = this.#proposals.pending(this.#cwd)?.proposals || [];
@@ -1680,41 +1703,17 @@ function withoutRetired(mergedText, parsed) {
 }
 
 // The merged binding text with only the switches changed, so the owner's diff shows only that: each
-// existing value is replaced in place, or a task_prs member goes before the top-level closing brace.
+// existing value is replaced in place inside its own section, a member a section does not hold yet
+// goes at the end of that (flat) section, and a section the binding lacks goes before the top-level
+// closing brace, in its layout. `changes` is { section: { member: value } } (governance.autoMergeChanges).
 // The result must parse to the merged binding plus the switches; anything else is rendered whole.
 function switchText(mergedText, parsed, changes) {
   const text = String(mergedText).replace(/^\uFEFF/, '');
-  const expected = { ...parsed, task_prs: { ...(parsed.task_prs || {}), ...changes } };
-  const matches = (candidate) => { try { return util.isDeepStrictEqual(JSON.parse(candidate), expected); } catch { return false; } };
-  let edited = null;
-  if (parsed.task_prs !== undefined) {
-    edited = text;
-    for (const [name, value] of Object.entries(changes)) {
-      const pattern = new RegExp(`("${name}"\\s*:\\s*)"[^"]*"`, 'g');
-      const found = (text.match(pattern) || []).length;
-      if (found === 1) { edited = edited.replace(pattern, `$1"${value}"`); continue; }
-      // A switch task_prs does not hold yet goes in at the end of its (flat) object, in its layout.
-      const open = /"task_prs"\s*:\s*\{([^{}]*)\}/g;
-      const objects = [...edited.matchAll(open)];
-      if (found !== 0 || Object.hasOwn(parsed.task_prs || {}, name) || objects.length !== 1) { edited = null; break; }
-      const inner = objects[0][1];
-      const trimmed = inner.replace(/\s+$/, '');
-      const line = /(\r?\n)([ \t]+)"/.exec(inner);
-      const member = line ? `,${line[1]}${line[2]}"${name}": "${value}"` : `${trimmed.trim() ? ',' : ''} "${name}": "${value}"`;
-      const start = objects[0].index + objects[0][0].length - 1 - inner.length;
-      edited = `${edited.slice(0, start)}${trimmed}${member}${inner.slice(trimmed.length)}${edited.slice(start + inner.length)}`;
-    }
-  } else {
-    const close = text.lastIndexOf('}');
-    const body = text.slice(0, close).replace(/\s+$/, '');
-    const newline = text.includes('\r\n') ? '\r\n' : '\n';
-    const indent = /\n([ \t]+)"/.exec(body)?.[1];
-    const members = (colon) => Object.entries(changes).map(([name, value]) => `"${name}"${colon}"${value}"`).join(colon === ':' ? ',' : ', ');
-    if (close > 0 && body.length && !body.endsWith('{')) edited = indent === undefined
-      ? `${body},"task_prs":{${members(':')}}${text.slice(body.length)}`
-      : `${body},${newline}${indent}"task_prs": { ${members(': ')} }${text.slice(body.length)}`;
-  }
-  return edited !== null && matches(edited) ? edited : `${JSON.stringify(expected, null, 2)}\n`;
+  const expected = governance.withSwitchChanges(parsed, changes);
+  const edited = governance.switchChangesText(text, parsed, changes);
+  let same = false;
+  try { same = edited !== null && util.isDeepStrictEqual(JSON.parse(edited), expected); } catch { same = false; }
+  return same ? edited : `${JSON.stringify(expected, null, 2)}\n`;
 }
 
 // The bank's view of a cleanup preview: the files it would remove, why the pinned sweep copies hold

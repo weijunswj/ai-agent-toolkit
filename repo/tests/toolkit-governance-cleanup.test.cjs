@@ -412,13 +412,38 @@ test('scan gap cleanup: the preview names the shim replacement in plain words', 
 });
 
 // The floor the cleanup writes is the first release with S2, S3 and the session-start truncation fix,
-// so it can never be newer than this Toolkit; Toolkit's own binding carries the same floor first.
-test('MIN_TOOLKIT is no newer than this Toolkit, and Toolkit\'s own binding carries it', () => {
-  const ROOT = path.join(__dirname, '..', '..');
-  const version = JSON.parse(fs.readFileSync(path.join(ROOT, 'repo', 'contracts', 'toolkit-local-bridge', 'version.json'), 'utf8')).version;
-  const parts = value => value.split('.').map(Number);
-  const [floor, current] = [parts(cleanup.MIN_TOOLKIT), parts(version)];
-  const order = floor.map((part, index) => Math.sign(part - current[index])).find(sign => sign !== 0) || 0;
-  assert.ok(order <= 0, `MIN_TOOLKIT ${cleanup.MIN_TOOLKIT} is newer than version.json ${version}`);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(ROOT, '.github', 'toolkit-programme.json'), 'utf8')).min_toolkit, cleanup.MIN_TOOLKIT);
+// so it can never be newer than this Toolkit. Toolkit's own binding needs a floor at or above it (the
+// cleanup accepts any such floor) and no newer than this Toolkit, else this Toolkit reads its own
+// repository as ERROR toolkit-too-old. It need not equal MIN_TOOLKIT: a programme file update raises it
+// to the running release, and an equality check failed that update on every OS.
+const OWN_ROOT = path.join(__dirname, '..', '..');
+const ownVersion = () => JSON.parse(fs.readFileSync(path.join(OWN_ROOT, 'repo', 'contracts', 'toolkit-local-bridge', 'version.json'), 'utf8')).version;
+function assertOwnFloor(minToolkit, label) {
+  const { compareVersions } = require('../scripts/toolkit-version.cjs');
+  assert.match(String(minToolkit), /^\d+\.\d+\.\d+$/, `${label}: min_toolkit is a release`);
+  assert.ok(compareVersions(minToolkit, cleanup.MIN_TOOLKIT) >= 0, `${label}: min_toolkit ${minToolkit} is below MIN_TOOLKIT ${cleanup.MIN_TOOLKIT}`);
+  assert.ok(compareVersions(minToolkit, ownVersion()) <= 0, `${label}: min_toolkit ${minToolkit} is newer than version.json ${ownVersion()}`);
+}
+
+test('MIN_TOOLKIT is no newer than this Toolkit, and Toolkit\'s own binding asks for at least it and no newer than this Toolkit', () => {
+  const { compareVersions } = require('../scripts/toolkit-version.cjs');
+  assert.ok(compareVersions(cleanup.MIN_TOOLKIT, ownVersion()) <= 0, `MIN_TOOLKIT ${cleanup.MIN_TOOLKIT} is newer than version.json ${ownVersion()}`);
+  assertOwnFloor(JSON.parse(fs.readFileSync(path.join(OWN_ROOT, '.github', 'toolkit-programme.json'), 'utf8')).min_toolkit, 'own binding');
+});
+
+// The programme file update Toolkit opens on this repository (toolkit-governance-summary.cjs, as the
+// governance command and the owed-check hook build it) raises min_toolkit to the running release; the
+// binding it writes still passes the floor check above.
+test('a programme file update of Toolkit\'s own binding still passes the floor check', () => {
+  const summary = require('../scripts/toolkit-governance-summary.cjs');
+  const text = fs.readFileSync(path.join(OWN_ROOT, '.github', 'toolkit-programme.json'), 'utf8');
+  const binding = JSON.parse(text);
+  const running = ownVersion();
+  // Built as it would be when the file asks for an older floor than the running release.
+  const older = { ...binding, min_toolkit: cleanup.MIN_TOOLKIT };
+  const update = summary.programmeUpdate({ binding: older, running });
+  assert.ok(update?.min_toolkit, 'an update from the cleanup floor raises min_toolkit');
+  assert.equal(update.min_toolkit.to, running);
+  const updated = JSON.parse(summary.programmeUpdateText(JSON.stringify(older, null, 2), older, update));
+  assertOwnFloor(updated.min_toolkit, 'after the programme file update');
 });

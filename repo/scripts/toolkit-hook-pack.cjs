@@ -165,7 +165,7 @@ function fixtureErrors(fixture) {
   if (fixture === undefined) return [];
   if (!fixture || typeof fixture !== 'object' || Array.isArray(fixture)) return ['fixture must be an object'];
   const errors = [];
-  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'closure_transport', 'windows_tasks', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts'].includes(key)) errors.push(`fixture has unknown key ${key}`);
+  for (const key of Object.keys(fixture)) if (!['repo', 'transcript', 'files', 'owner_session', 'gate_role', 'evidence_merge', 'slow_proposal', 'issue_closure', 'closure_cloud', 'closure_delay_ms', 'closure_transport', 'windows_tasks', 'bank_open', 'attention_net', 'attention_holder', 'attention_owner_steps', 'desktop_sessions', 'gate_records', 'entrypoint', 'governance_parts', 'slow_ci', 'desktop_self', 'owed_check_aged_hours', 'landing', 'agent_uats', 'agent_uats_read_hours_ago', 'builders', 'side_transcripts', 'parent_live'].includes(key)) errors.push(`fixture has unknown key ${key}`);
   if (fixture.owed_check_aged_hours !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || typeof fixture.owed_check_aged_hours !== 'number'
     || !(fixture.owed_check_aged_hours > 0) || fixture.owed_check_aged_hours > 24 * 30)) errors.push('fixture.owed_check_aged_hours needs an enabled repository and a number of hours above 0, at most 720');
   if (fixture.slow_ci !== undefined && !['shards', 'lopsided'].includes(fixture.slow_ci)) errors.push('fixture.slow_ci is shards or lopsided: a daily slow-CI result not shown yet');
@@ -175,12 +175,15 @@ function fixtureErrors(fixture) {
       || !Number.isInteger(entry.desktop_session) || entry.desktop_session < 0 || entry.desktop_session >= fixture.desktop_sessions.length || Object.keys(entry).some(key => !['issue', 'pr', 'desktop_session'].includes(key))))) errors.push('fixture.builders needs attention_net and desktop_sessions, and entries { issue, pr, desktop_session (an index into desktop_sessions) }');
   if (fixture.agent_uats_read_hours_ago !== undefined && (!Array.isArray(fixture.agent_uats) || typeof fixture.agent_uats_read_hours_ago !== 'number'
     || !(fixture.agent_uats_read_hours_ago > 0) || fixture.agent_uats_read_hours_ago > 24 * 30)) errors.push('fixture.agent_uats_read_hours_ago needs an agent_uats list and a number of hours above 0, at most 720');
-  if (fixture.landing !== undefined && (!['ready', 'ready_held', 'fail', 'unreadable'].includes(fixture.landing) || fixture.repo?.governance !== 'enabled' || fixture.evidence_merge !== undefined)) errors.push('fixture.landing is ready, ready_held, fail or unreadable, in an enabled repository: what the live landing read finds on GitHub');
+  if (fixture.landing !== undefined && (!['ready', 'ready_held', 'fail', 'pass_mediums', 'unreadable'].includes(fixture.landing) || fixture.repo?.governance !== 'enabled' || fixture.evidence_merge !== undefined)) errors.push('fixture.landing is ready, ready_held, fail, pass_mediums or unreadable, in an enabled repository: what the live landing read finds on GitHub');
   if (fixture.desktop_self !== undefined && (!fixture.desktop_self || typeof fixture.desktop_self !== 'object' || Array.isArray(fixture.desktop_self))) errors.push('fixture.desktop_self must be an object of fields for this session\'s own desktop file');
   if (fixture.governance_parts !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || !fixture.governance_parts || typeof fixture.governance_parts !== 'object' || Array.isArray(fixture.governance_parts)
     || Object.keys(fixture.governance_parts).some(key => !['app', 'store'].includes(key))
     || (fixture.governance_parts.app !== undefined && !['missing', 'found'].includes(fixture.governance_parts.app))
     || (fixture.governance_parts.store !== undefined && !['usable', 'missing'].includes(fixture.governance_parts.store)))) errors.push('fixture.governance_parts needs an enabled repository and { app?: missing|found, store?: usable|missing }');
+  if (fixture.parent_live !== undefined && (!Array.isArray(fixture.attention_net) || !Array.isArray(fixture.parent_live)
+    || fixture.parent_live.some(entry => !entry || typeof entry !== 'object' || !Object.hasOwn(require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-state.cjs')).FINDING_CODES, entry.code)
+      || !['new', 'acknowledged', 'resolved', 'disposed'].includes(entry.state) || typeof entry.age_hours !== 'number' || entry.age_hours < 0 || Object.keys(entry).some(key => !['code', 'state', 'age_hours', 'issue', 'kind'].includes(key))))) errors.push('fixture.parent_live needs attention_net, and entries { code (a known finding code), state, age_hours, issue?, kind? }: the findings, open or answered, a live read finds on the parent');
   if (fixture.attention_net !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || !Array.isArray(fixture.attention_net)
     || fixture.attention_net.some(entry => !entry || typeof entry !== 'object' || !/^[A-Z][A-Z_]{0,39}$/.test(String(entry.code)) || !['new', 'acknowledged'].includes(entry.state)
       || typeof entry.age_hours !== 'number' || entry.age_hours < 0 || Object.keys(entry).some(key => !['code', 'state', 'age_hours', 'issue', 'kind'].includes(key))))) errors.push('fixture.attention_net needs an enabled repository and entries { code, state, age_hours, issue?, kind? }');
@@ -505,11 +508,12 @@ class Fixture {
       fs.writeFileSync(file, spec.repo.legacy_answer === 'damaged' ? '{damaged' : fs.readFileSync(path.join(ROOT, 'repo', 'tests', 'fixtures', 'governance-legacy-' + spec.repo.legacy_answer + '.json')));
     }
     if (spec.evidence_merge) this.#evidenceMerge(spec.evidence_merge);
-    else this.#githubFixture({ ...this.#closureFixture(spec), ...this.#landingFixture(spec) }, spec.slow_proposal === true, spec);
-    // The live landing read at a controller's turn end reads GitHub only where governance reads are on.
+    else this.#githubFixture({ ...this.#closureFixture(spec), ...this.#landingFixture(spec), ...this.#parentFixture(spec) }, spec.slow_proposal === true, spec);
+    // The live landing read at a controller's turn end, and the live parent re-check before a stop, read
+    // GitHub only where governance reads are on.
     // A fresh attention cache and a slow-CI check done just now keep the turn end from starting a
     // background refresh or check meanwhile (each would hold the fixture folder open).
-    if (spec.landing) {
+    if (spec.landing || spec.parent_live) {
       delete this.env.TOOLKIT_GOVERNANCE_OFFLINE;
       if (!spec.attention_net) require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-attention-cache.cjs'))
         .writeCache(`toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`, { complete: true, net: [], agentUats: [], heldLandings: this.#heldLandings(spec) }, { home: this.home });
@@ -533,7 +537,12 @@ class Fixture {
     if (spec.attention_net || spec.attention_owner_steps || spec.attention_holder) {
       const repository = `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`;
       const cache = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-attention-cache.cjs'));
-      const net = (spec.attention_net || []).map((entry, index) => ({ id: crypto.createHash('sha256').update(`${index}|${entry.code}`).digest('hex').slice(0, 12), code: entry.code,
+      // With a parent a live read finds, each entry carries its own finding id, as programme.cjs writes the
+      // cache from that parent, so the re-check matches them (a cached entry the parent does not hold stays).
+      const state = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-state.cjs'));
+      const idOf = (entry, index) => (spec.parent_live ? state.findingId(state.FINDING_CODES[entry.code].source, entry.code, entry.issue ?? null, null, entry.kind ?? null)
+        : crypto.createHash('sha256').update(`${index}|${entry.code}`).digest('hex').slice(0, 12));
+      const net = (spec.attention_net || []).map((entry, index) => ({ id: idOf(entry, index), code: entry.code,
         issue: entry.issue ?? null, kind: entry.kind ?? null, state: entry.state, changed_at: this.#now(entry.age_hours * 3600000).toISOString(), due: null }));
       // The owed agent UATs not started, as programme.cjs attention writes them (at one fixed head), or
       // none; not-recorded is a cache an older Toolkit wrote, with no such list.
@@ -800,15 +809,36 @@ class Fixture {
     };
   }
 
+  // The parent document a live read finds (the owed check's re-check before a stop): `parent_live`'s
+  // findings, open or answered, each under its own finding id, in a parent document the state store serves.
+  #parentFixture(spec) {
+    if (!spec.parent_live) return {};
+    const state = require(path.join(ROOT, 'skills', 'github-program-reconciler', 'scripts', 'programme-state.cjs'));
+    const attention = spec.parent_live.map(entry => {
+      const source = state.FINDING_CODES[entry.code].source;
+      const at = this.#now(entry.age_hours * 3600000).toISOString();
+      return { id: state.findingId(source, entry.code, entry.issue ?? null, null, entry.kind ?? null), source, code: entry.code, issue: entry.issue ?? null, head: null,
+        state: entry.state, first_seen: at, changed_at: at, ...(entry.kind ? { kind: entry.kind } : {}) };
+    });
+    const repository = `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`;
+    const doc = { ...state.newParent({ repository, parentIssue: 1 }), attention };
+    return { 'repos/toolkit-test-fixture/store/contents/state/parent-1.json?ref=main': { sha: 'e'.repeat(40), encoding: 'base64', content: Buffer.from(JSON.stringify(doc)).toString('base64') },
+      // With no landing fixture the landing read finds no open pull request.
+      ...(spec.landing ? {} : { [`repos/${repository}/pulls?state=open&per_page=100&sort=updated&direction=desc&page=1`]: [] }) };
+  }
+
   // The cache's held landings: `ready_held` is `ready` with that pull request's LAND_DUE disposed at
   // its head (held on purpose), as attention writes it.
   #heldLandings(spec) { return spec.landing === 'ready_held' ? [{ pr: 2, head: 'a'.repeat(40) }] : []; }
 
   // What the live landing read (programme-state.cjs landingDue) finds: `ready` is one open pull request,
   // #2, with a G2 PASS for its head and green checks while main's checks are done (so it should merge
-  // alone now); `ready_held` is the same; `unreadable` answers nothing, so the open list read fails.
+  // alone now); `ready_held` is the same; `fail` has a FAIL there; `pass_mediums` a PASS listing
+  // `Lows: 0` and `Mediums: 1` (a fix owed, so not ready to land); `unreadable` answers nothing, so
+  // the open list read fails.
   #landingFixture(spec) {
-    if (!['ready', 'ready_held', 'fail'].includes(spec.landing)) return {};
+    if (!['ready', 'ready_held', 'fail', 'pass_mediums'].includes(spec.landing)) return {};
+    const extra = spec.landing === 'pass_mediums' ? '\nLows: 0\nMediums: 1' : '';
     const repository = `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`;
     const head = 'a'.repeat(40);
     const green = [{ __typename: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: this.#now(3600000).toISOString(), checkSuite: { app: { databaseId: 15368 } }, isRequired: true }];
@@ -819,7 +849,7 @@ class Fixture {
       graphql: { data: { repository: {
         defaultBranchRef: { name: 'main', target: { oid: 'f'.repeat(40), committedDate: this.#now(24 * 3600000).toISOString(), statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: green } } } },
         p2: { number: 2, isDraft: false, headRefOid: head, headRefName: 'fixture-change', baseRefName: 'main', files: { pageInfo: { hasNextPage: false }, nodes: [{ path: 'src/change.js' }] },
-          comments: { nodes: [{ body: `Toolkit-G2: ${spec.landing === 'fail' ? 'FAIL' : 'PASS'} ${head} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus`, authorAssociation: 'OWNER', createdAt: this.#now(1800000).toISOString(), updatedAt: this.#now(1800000).toISOString() }] },
+          comments: { nodes: [{ body: `Toolkit-G2: ${spec.landing === 'fail' ? 'FAIL' : 'PASS'} ${head} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus${extra}`, authorAssociation: 'OWNER', createdAt: this.#now(1800000).toISOString(), updatedAt: this.#now(1800000).toISOString() }] },
           commits: { nodes: [{ commit: { oid: head, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: green } } } }] } },
       } } },
     };

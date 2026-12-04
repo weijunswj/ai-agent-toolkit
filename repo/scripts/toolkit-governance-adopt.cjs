@@ -191,7 +191,8 @@ function storeProblem(plan) {
 // governance pull request, which decides nothing until the owner merges it. The caller refuses a plan
 // with a store problem (storeProblem) first, before anything is written.
 // `into` is the scratch folder the turn-on renders its files into (never the checkout).
-function adopt({ root, into, plan, writer, switches = { auto_merge: 'off', merge_train: 'off' }, plainText = null, securityFiles = null }) {
+// `switches` is the owner's auto-merge answer (toolkit-governance-state.cjs autoMergeChanges).
+function adopt({ root, into, plan, writer, switches = governance.autoMergeChanges(false), plainText = null, securityFiles = null }) {
   const made = [];
   // The local, pure steps first, so a render that fails leaves nothing made on GitHub.
   let lines;
@@ -199,15 +200,14 @@ function adopt({ root, into, plan, writer, switches = { auto_merge: 'off', merge
   const store = ensureStore(plan, writer, made);
   const issue = ensureParent(plan, writer, made);
   const [owner, name] = plan.repository.split('/');
-  const binding = {
+  const binding = governance.withSwitchChanges({
     ...plan.draft,
     parents: [{ issue, record_prefix: `INT-${discovery.initials(name)}${issue}-` }],
     store: { kind: 'github', repository: store, branch: 'main', path: `state/${owner}/${name}/` },
-    task_prs: { ...switches },
     // The guided setup's own version: a Toolkit that knows the setup hold (toolkit-governance-ready.cjs),
     // so governance holds while a part is missing, and an older copy reads the file as too new.
     min_toolkit: require('./toolkit-version.cjs').readToolkitVersion(),
-  };
+  }, switches);
   return { binding, made, lines };
 }
 

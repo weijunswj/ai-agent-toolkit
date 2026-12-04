@@ -1,5 +1,41 @@
 # Toolkit Changelog
 
+## 3.237.0
+
+### Added
+
+- The controller's turn-end check in Claude Code now says when a governed repository's merged programme file is behind the running Toolkit: its min_toolkit is below this release (a patch release included), or a value a newer release derives from an answer already given is missing (today, Dependabot following the auto-merge answer). It stops the controller once per release with what the update changes, reads only this computer's copy of the merged file and stores nothing; a repository with no programme file or governance off gets nothing. An auto-merge answer never given is the owner's: the check says to ask it once, and the update never holds it.
+- A new controller command, `toolkit-governance.cjs programme-update`, prepares that update pull request with no question, moving min_toolkit up to this release; the owner merges it with the merge card. An open update is named instead of a second one, and an owner choice is never written by it.
+- `refresh governance` now offers the programme file update whenever min_toolkit is below the running release, the same rule as the turn-end check, as a counted step; before, it offered it only below the setup hold release, so a repository at 3.208.0 was never offered one. The update words mention the setup hold only when the update starts it.
+
+## 3.236.0
+
+### Changed
+
+- A Dependabot or Renovate pull request that auto-merge is not landing now reaches the controller at once, as DEPENDENCY_PR_OWNER, instead of waiting a day: straight away where the programme file leaves Dependabot off, or once it has stayed un-armed for an hour where Dependabot auto-merge is on (its workflow left it for the owner with one comment saying why). The controller asks with the merge card. The finding is written only once the programme file's min_toolkit reaches the release whose readers know it; until then the day-old rule stays.
+- The merge train finder never boards a dependency update, even with a review pass and green checks: its own workflow or the owner's merge card lands one.
+
+## 3.235.0
+
+### Changed
+
+- One auto-merge answer now covers task pull requests, merge trains and Dependabot. Yes sets task auto-merge after the gates, merge trains on and Dependabot patch and minor updates on; no sets all three off. Setup step 3 asks it that way, and the settings table shows the Dependabot part next to auto-merge.
+- Turning auto-merge on or off later prepares one pull request that sets all three and changes nothing else in the programme file. Major updates, early 0.x updates and GitHub Actions updates still wait for you, with one comment saying why.
+- A programme file whose auto-merge answer does not reach Dependabot yet shows that in `toolkit governance`, and the programme file update offer adds the matching Dependabot setting. A setting the file leaves out counts as its default (merge trains on, Dependabot auto-merge off, GitHub Actions updates kept for you), so a file already in step is never offered a change.
+- **One live re-check before a stop:** when the turn-end owed check would stop the controller's turn and show findings or gate closes from this computer's attention cache, it first reads the parent document once from the state store (within 8 seconds) and shows what it holds now. A finding or close the parent shows answered no longer stops the turn; one the read does not hold at all (a read behind the cache) stays. A read that fails or times out keeps the cached entries, with one note.
+- **The re-check never writes:** any call that could write is refused before it is sent, so a store whose read would repair itself (a state-branch binding recomputing its checkpoint) gives the note instead.
+- **Hook pack:** the `fixture.parent_live` key serves the parent's findings, open or answered, to that live read.
+
+## 3.234.0
+
+### Changed
+
+- **A PASS with Lows or open Mediums is a fix owed, not a landing:** a G2 verdict comment may now carry an optional `Mediums: <n>` line after its route stamp, read like `Lows: <n>`. A PASS whose Lows or Mediums count is above 0 no longer shows as ready to land (LAND_DUE) or to board a train (TRAIN_BOARD_DUE); it is a fix owed (FIX_DUE), and the turn-end owed check names both counts.
+- **FIX_DUE finds the builder from the desktop app:** where no gate record names the builder of a pull request owing a fix, the turn-end owed check takes the newest unarchived session the controller's chat started that the Claude desktop app shows with that pull request of this repository as its own. A session that only saw the pull request, such as its reviewer, is never named its builder. Only a pull request with neither is a note.
+- **The merge-train finder skips a PASS listing Lows or open Mediums:** such a pull request owes a fix before it lands, so it never boards a train, and the finder says why.
+- **Gates page:** the verdict's `Mediums: <n>` counts the Mediums the pull request must still fix, not those that became rows.
+- **Hook pack:** `fixture.landing` takes `pass_mediums`, a PASS listing `Lows: 0` and `Mediums: 1`.
+
 ## 3.233.0
 
 ### Changed

@@ -16,7 +16,10 @@
 // - findings due: open programme findings new for 4 hours or more (at once for those due the same turn:
 //   a pull request ready to board a train while a landing is in flight, a bot's pull request), or
 //   acknowledged past their due time, from this computer's attention cache;
-// - gate sessions due: open CLOSE_DUE findings (a finished gate whose session close is not recorded);
+// - gate sessions due: open CLOSE_DUE findings (a finished gate whose session close is not recorded).
+//   Before a stop that would show either from the cache, the parent document is read once live
+//   (parentRecheck, within 8 seconds): an entry the parent shows answered since the cache was written
+//   drops, and one the parent does not hold at all stays; a failed read keeps the cached ones, with a note;
 // - finished side sessions: sessions this one started in the Claude desktop app that are not archived,
 //   not running, have every pull request merged or closed and no step waiting on the owner;
 // - archives the app refused: a finished side session whose archive_session call this chat's own rows
@@ -40,21 +43,27 @@
 // - governance rows not read: the parts a governance table on this computer could not read, which it
 //   showed from Toolkit's own records (toolkit-governance-parts.cjs unreadOf), until a read takes them
 //   off; in a controller's session only (unreadRows).
+// - the programme file behind this Toolkit: the merged programme file's min_toolkit below the release
+//   this check runs from, or a value a newer release derives missing, once per release; in a
+//   controller's session only (programmeBehind).
 // - ready work nobody is on (row 10), in a Claude desktop controller chat only: FIX_DUE, an open PR whose
-//   newest verdict at its head is a FAIL or a PASS listing Lows while its builder session sits idle with no
-//   message from this chat since the verdict; RESULT_UNREAD, a session this chat started that ended a turn
+//   newest verdict at its head is a FAIL or a PASS listing Lows or open Mediums while its builder session
+//   (the cache's record, else a session this chat started that the app shows with that PR) sits idle with
+//   no message from this chat since the verdict; RESULT_UNREAD, a session this chat started that ended a turn
 //   that did work with nothing done about it here since (no message to it, no archive, no programme.cjs
 //   record naming it). Its turns since this chat last acted on it are read from its own transcript: it
 //   is listed when any of them did work (a turn with no tool call, or a background-task wake that wrote
 //   and sent nothing, is no result), naming the end of the newest working turn; a transcript that cannot
 //   be read is listed, with a note. Also a message from such a session with nothing sent to it, archived
 //   or recorded for it here since, once per message.
-// Apart from that one bounded gh read, made only for a controller's session, it reads only local files
-// (no git or other network call). It stops a turn when the list has an entry it has not shown this
-// session before, and again a day after its last stop while an entry not yet answered stays (anything
-// but a finding acknowledged past its due time, which stops once, and a refused archive, which is
-// listed in one stop only). The failure it prevents: a finding never answered stays silent for the
-// rest of a long chat after its one stop.
+// - a stop that would show cached findings or closes reads the parent document once first, live and
+//   read-only (parentRecheck, within 8 seconds): what the parent shows answered drops, the rest stays.
+// Apart from those bounded gh reads, made only for a controller's session, it reads only local files
+// (no git or other network call), and it never writes to GitHub. It stops a turn when the list has an
+// entry it has not shown this session before, and again a day after its last stop while an entry not
+// yet answered stays (anything but a finding acknowledged past its due time, which stops once, and a
+// refused archive, which is listed in one stop only). The failure it prevents: a finding never answered
+// stays silent for the rest of a long chat after its one stop.
 //
 // Who counts as the controller is decided the same in every Claude Code entry point (desktop app, CLI in
 // a terminal, IDE extensions, headless): no variable the host sets decides it, only this session's
@@ -405,7 +414,12 @@ function finishedSideSessions(self, env, deps) {
     started.push({ session: doc.sessionId, names: [doc.sessionId, doc.title, doc.spawnedFrom.title].filter(Boolean).map(String), title: oneLine(doc.spawnedFrom.title || doc.title), at: Number(doc.createdAt),
       archived: doc.isArchived, turns: Number(doc.completedTurns) || 0, endedAt: Number(doc.lastTurnEdgeAt), running: !(Number(doc.lastTurnEdgeAt) >= Number(doc.latestUserFrameAt || 0)),
       // Its own transcript's ids: the one its last reply went to first.
-      cli: [...new Set([doc.lastAssistantCliSessionId, doc.cliSessionId].map(String).filter(id => UUID.test(id)))] });
+      cli: [...new Set([doc.lastAssistantCliSessionId, doc.cliSessionId].map(String).filter(id => UUID.test(id)))],
+      // The pull requests the app shows as its own work (FIX_DUE's builder where no gate record names one).
+      // The app lists a PR under every session that touched it; a reviewer's entry carries onlySeen, so it
+      // is skipped (G2 H1 on PR 1727). Each keeps its repository, matched ignoring case (G2 L1).
+      prs: (doc.prs || []).filter(pr => pr?.onlySeen !== true).map(pr => ({ number: Number(pr?.prNumber), repo: String(pr?.repo || '').toLowerCase() }))
+        .filter(pr => Number.isInteger(pr.number) && pr.number > 0 && pr.repo) });
     // Past its first turn: a second turn ended, or a message came after the first one did.
     if (doc.completedTurns >= 2 || (doc.completedTurns >= 1 && doc.latestUserFrameAt > doc.lastTurnEdgeAt)) movedOn.add(doc.sessionId);
     // autoArchiveExempt: the owner asked the app to keep this session.
@@ -453,11 +467,15 @@ function startRefresh({ root, repository, cache, cacheModule, env, deps }) {
 // (`held_landings`), so the dispose quiets it here too until the head moves. It also hands back each
 // open pull request's verdict at its head (FIX_DUE).
 const LANDING_DEADLINE_MS = 8000;
+// The merged programme file, validated (throws when it cannot be read or is not valid).
+function validBinding(root, state) {
+  return state.validateBinding(JSON.parse(fs.readFileSync(path.join(root, BINDING_FILE), 'utf8').replace(/^﻿/, '')));
+}
 function landingRead({ root, repository, env, deps }) {
   if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return { read: false, items: [], verdicts: null, note: null };
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
   let binding;
-  try { binding = state.validateBinding(JSON.parse(fs.readFileSync(path.join(root, BINDING_FILE), 'utf8').replace(/^﻿/, ''))); }
+  try { binding = validBinding(root, state); }
   catch { return { read: false, items: [], verdicts: null, note: 'the programme file could not be read, so ready pull requests left waiting were not checked' }; }
   try {
     const transport = deps.landingTransport || deadlineTransport(state, LANDING_DEADLINE_MS);
@@ -485,7 +503,7 @@ function deadlineTransport(state, budgetMs) {
 // (INT-TK421-1451), from the live verdicts, the cache's builders, the desktop app's session files and this
 // chat's own transcript. Each item stops the turn once (its key names the verdict or the turn end).
 const RESULT_WINDOW_MS = 24 * 60 * 60 * 1000;
-function readyWork({ transcript, side, cache, cacheModule, landing, env, deps, nowMs }) {
+function readyWork({ repository, transcript, side, cache, cacheModule, landing, env, deps, nowMs }) {
   const items = [];
   const notes = [];
   const sentTo = (names, sinceMs) => transcript.messages.some(message => names.includes(message.target) && message.at > sinceMs);
@@ -494,36 +512,53 @@ function readyWork({ transcript, side, cache, cacheModule, landing, env, deps, n
     ...transcript.messages.filter(message => names.includes(message.target)).map(message => message.at),
     ...transcript.records.filter(record => record.command.includes(session) || (assignment && record.command.includes(assignment))).map(record => record.at),
   ].filter(Number.isFinite));
-  // FIX_DUE: the builder of each open PR whose newest verdict at its head owes a fix.
-  const owed = (landing.verdicts || []).filter(entry => entry.verdict === 'FAIL' || entry.lows > 0);
-  if (owed.length && !cache?.builders) notes.push(`the attention cache does not hold the open pull requests' builders (${cache?.builders_unknown || 'NOT_RECORDED'}), so builders idle after a FAIL or Lows were not checked`);
+  // FIX_DUE: the builder of each open PR whose newest verdict at its head owes a fix (a FAIL, or a PASS
+  // listing Lows or open Mediums). Its builder is the one the cache records, else the newest unarchived
+  // session this chat started that the desktop app shows with that PR of this repository as its own, not
+  // one it only saw (#1467 S2).
+  const owed = (landing.verdicts || []).filter(entry => entry.verdict === 'FAIL' || entry.lows > 0 || entry.mediums > 0);
+  const byHash = new Map();
   if (owed.length && cache?.builders) {
-    const byHash = new Map();
     for (const path_ of sessionFiles(env, deps)) {
       const id = /^(local_[0-9a-f-]{36})\.json$/.exec(path.basename(path_));
       if (id && CLAUDE_SESSION.test(id[1])) byHash.set(cacheModule.gateSessionHash(id[1]), path_);
     }
-    for (const verdict of owed) {
-      const builder = cache.builders.find(entry => entry.pr === verdict.number);
-      // A PR with no builder recorded is never checked silently. The cache lists builders only, so it cannot
-      // tell a programme task's PR with none recorded from a PR no task owns (another lane's or a bot's).
-      if (!builder) {
-        notes.push(`PR #${verdict.number} has ${verdict.verdict === 'FAIL' ? 'a FAIL' : 'Lows'} at ${verdict.head.slice(0, 7)}, but no builder session is recorded for it (no programme task owns it, or its task recorded none), so whether a builder sits idle was not checked; if a task owns it, record its builder with gate-session --issue <n> --assignment <id> --host claude-code --host-session <session_id>`);
-        continue;
-      }
-      const at = Date.parse(verdict.at);
-      const where = builder && byHash.get(builder.builder);
-      if (!where || !Number.isFinite(at)) continue;
+  }
+  const own = String(repository).toLowerCase();
+  const fromDesktop = number => side.started.filter(entry => !entry.archived && entry.prs.some(pr => pr.number === number && pr.repo === own)).sort((a, b) => b.at - a.at)[0] || null;
+  let uncached = 0;
+  for (const verdict of owed) {
+    const counts = [[verdict.lows, 'Low'], [verdict.mediums, 'open Medium']].filter(([count]) => count > 0).map(([count, word]) => `${count} ${word}${count === 1 ? '' : 's'}`);
+    const what = verdict.verdict === 'FAIL' ? 'a FAIL' : `a PASS with ${counts.join(' and ')}`;
+    const recorded = cache?.builders ? cache.builders.find(entry => entry.pr === verdict.number) : null;
+    let builder;
+    if (recorded) {
+      const where = byHash.get(recorded.builder);
+      if (!where) continue;
       let doc;
       try { doc = JSON.parse(fs.readFileSync(where, 'utf8')); } catch { continue; }
-      if (!doc || doc.isArchived === true || !(Number(doc.lastTurnEdgeAt) >= Number(doc.latestUserFrameAt || 0))) continue;
-      const names = [doc.sessionId, doc.title, doc.spawnedFrom?.title, ...transcript.launches.filter(launch => launch.session === doc.sessionId).flatMap(launch => launch.names)].filter(Boolean).map(String);
-      if (sentTo(names, at)) continue;
-      const what = verdict.verdict === 'FAIL' ? 'a FAIL' : `a PASS with ${verdict.lows} Low${verdict.lows === 1 ? '' : 's'}`;
-      items.push({ key: `fixdue:${verdict.number}:${verdict.head}:${verdict.at}`, section: 'fixdue',
-        text: `PR #${verdict.number} at ${verdict.head.slice(0, 7)}: ${what}, and its builder ${oneLine(doc.spawnedFrom?.title || doc.title || doc.sessionId)} (session_id ${doc.sessionId}) is idle with no message from here since the verdict` });
+      if (!doc) continue;
+      builder = { session: doc.sessionId, title: oneLine(doc.spawnedFrom?.title || doc.title || doc.sessionId), names: [doc.sessionId, doc.title, doc.spawnedFrom?.title],
+        archived: doc.isArchived === true, idle: Number(doc.lastTurnEdgeAt) >= Number(doc.latestUserFrameAt || 0) };
+    } else {
+      const found = fromDesktop(verdict.number);
+      // A PR with no builder found is never checked silently. The cache lists builders only, so it cannot
+      // tell a programme task's PR with none recorded from a PR no task owns (another lane's or a bot's).
+      if (!found && !cache?.builders) { uncached += 1; continue; }
+      if (!found) {
+        notes.push(`PR #${verdict.number} has ${what} at ${verdict.head.slice(0, 7)}, but no builder session is recorded for it (no programme task owns it, or its task recorded none) and no session this chat started shows it as its own, so whether a builder sits idle was not checked; if a task owns it, record its builder with gate-session --issue <n> --assignment <id> --host claude-code --host-session <session_id>`);
+        continue;
+      }
+      builder = { session: found.session, title: found.title || found.session, names: found.names, archived: false, idle: !found.running };
     }
+    const at = Date.parse(verdict.at);
+    if (!Number.isFinite(at) || builder.archived || !builder.idle) continue;
+    const names = [...builder.names, ...transcript.launches.filter(launch => launch.session === builder.session).flatMap(launch => launch.names)].filter(Boolean).map(String);
+    if (sentTo(names, at)) continue;
+    items.push({ key: `fixdue:${verdict.number}:${verdict.head}:${verdict.at}`, section: 'fixdue',
+      text: `PR #${verdict.number} at ${verdict.head.slice(0, 7)}: ${what}, and its builder ${builder.title} (session_id ${builder.session}) is idle with no message from here since the verdict` });
   }
+  if (uncached) notes.push(`the attention cache does not hold the open pull requests' builders (${cache?.builders_unknown || 'NOT_RECORDED'}) and no session this chat started shows ${uncached === 1 ? 'one pull request' : `${uncached} pull requests`} owing a fix as its own, so whether ${uncached === 1 ? 'its builder sits' : 'their builders sit'} idle after a FAIL, Lows or open Mediums was not checked`);
   // RESULT_UNREAD: a session this chat started ended a turn that did work, and nothing here since names
   // it. Its turns since this chat last acted on it are read from its own transcript, so a quiet turn (a
   // read-only task wake, a "Linked sessions now" wake) never hides an earlier working one; a transcript
@@ -568,6 +603,83 @@ function readyWork({ transcript, side, cache, cacheModule, landing, env, deps, n
   return { items, notes };
 }
 
+// The findings due and the assignment closes owed, from a list of open net findings in the attention
+// cache's shape (the cache's own, or the parent's as read live before a stop). `live` names the landing
+// codes the live landing read restates.
+function netItems(net, { cache, cacheModule, live, nowMs }) {
+  const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
+  const items = [];
+  const callout = state.netCallout(net.filter(entry => entry.code !== 'CLOSE_DUE' && !(live.has(entry.code) && entry.state === 'new')
+    && !(cache.agent_uats && entry.code === 'AGENT_UAT_UNSTARTED' && (cacheModule.agentUatDecidedAt(cache, entry.issue) ?? -Infinity) >= Date.parse(entry.changed_at))), nowMs);
+  for (const entry of callout.entries) {
+    items.push({ key: `finding:${entry.id}:${entry.state}`, section: 'findings', daily: entry.state === 'new',
+      text: `${entry.code} on ${entry.ref} (${entry.id}), ${entry.state === 'overdue' ? `acknowledged and ${entry.hours} h past its due time` : `new for ${entry.hours} h`}` });
+  }
+  for (const entry of net) {
+    if (entry.code !== 'CLOSE_DUE') continue;
+    const overdue = entry.state === 'acknowledged' && state.netCallout([entry], nowMs).count > 0;
+    if (entry.state !== 'new' && !overdue) continue;
+    items.push({ key: `close:${entry.id}`, section: 'close', daily: entry.state === 'new',
+      text: `assignment ${entry.kind || '(unknown)'} on #${entry.issue} (finding ${entry.id})` });
+  }
+  return items;
+}
+
+// The one live re-check before a stop (#1467 S5): the attention cache can hold a finding or close already
+// answered since it was written (1-2 stops on 2-3 Dec 2026 re-raised one). Before a stop that shows
+// cached findings or closes, the parent document is read once from the state store with the same gh
+// deadline as the landing read: a cached entry the parent shows answered drops, and one the parent does
+// not hold at all (a read behind the cache) stays. Returns { net, held } or { note }; where governance reads are off (a test run) it reads nothing unless a
+// transport is given, and returns null.
+const PARENT_DEADLINE_MS = 8000;
+function parentRecheck({ root, env, deps }) {
+  if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return null;
+  const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
+  const failed = why => ({ note: `the live re-check of the parent's findings did not finish (${oneLine(why, 40)}), so the findings and closes below are as the attention cache holds them` });
+  let binding;
+  try { binding = validBinding(root, state); }
+  catch { return failed('programme file unreadable'); }
+  try {
+    const transport = readOnlyTransport(deps.landingTransport || deadlineTransport(state, PARENT_DEADLINE_MS));
+    const { doc } = state.openStore({ transport, binding }).read('parent', binding.parent_issue);
+    if (!doc) return failed('no parent document');
+    return { net: state.openFindings(doc.attention).filter(entry => state.NET_CODES.has(entry.code))
+      .map(entry => ({ id: entry.id, code: entry.code, issue: entry.issue ?? null, kind: state.KIND_CODES.has(entry.code) ? entry.kind ?? null : null, state: entry.state, changed_at: entry.changed_at, due: entry.due ?? null })),
+      // Every finding the parent holds, answered or open: a cached one it does not hold at all was raised
+      // after the read's copy (a lagging read), so it stays (G2 L1 on PR 1729).
+      held: new Set((Array.isArray(doc.attention) ? doc.attention : []).map(entry => entry?.id).filter(Boolean)) };
+  } catch (error) {
+    return failed(error.readOnly ? 'the store asked to write; nothing sent' : error.code || 'unreadable');
+  }
+}
+
+// The re-check's transport refuses every call that could write before it is sent: a store whose read
+// heals itself (a branch-store binding recomputing its checkpoint or restoring its branch) gives the note
+// instead of writing from a turn-end hook (G2 L2 on PR 1729). GraphQL queries pass; mutations do not.
+function readOnlyTransport(transport) {
+  const refuse = what => Object.assign(new Error(`the turn-end re-check never writes (${what})`), { readOnly: true });
+  const mutation = query => /^\s*mutation\b/.test(String(query || ''));
+  return new Proxy(transport, {
+    get(target, key) {
+      if (key === 'request') {
+        return (method, apiPath, body, options) => {
+          const read = method === 'GET' || (method === 'POST' && apiPath === 'graphql' && !mutation(body?.query));
+          if (!read) throw refuse(`${method} ${apiPath}`);
+          return target.request(method, apiPath, body, options);
+        };
+      }
+      if (key === 'graphql') {
+        return (query, variables) => {
+          if (mutation(query)) throw refuse('a GraphQL mutation');
+          return target.graphql(query, variables);
+        };
+      }
+      const value = target[key];
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
 function owedList({ root, repository, transcript, cache, cacheModule, refreshing = false, self, env, deps }) {
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
   const command = args => require('./toolkit-user-state.cjs').programmeCommand(args, { userHome: deps.home });
@@ -596,21 +708,9 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     } else {
       notes.push(`the attention cache for ${repository} does not hold the owed agent UATs (${cache.agent_uats_unknown || 'NOT_RECORDED'}), so landed tasks whose agent UAT has not started were not checked (run ${attention} to refresh it)`);
     }
-    const callout = state.netCallout(cache.net.filter(entry => entry.code !== 'CLOSE_DUE' && !(live.has(entry.code) && entry.state === 'new')
-      && !(cache.agent_uats && entry.code === 'AGENT_UAT_UNSTARTED' && (cacheModule.agentUatDecidedAt(cache, entry.issue) ?? -Infinity) >= Date.parse(entry.changed_at))), nowMs);
-    for (const entry of callout.entries) {
-      items.push({ key: `finding:${entry.id}:${entry.state}`, section: 'findings', daily: entry.state === 'new',
-        text: `${entry.code} on ${entry.ref} (${entry.id}), ${entry.state === 'overdue' ? `acknowledged and ${entry.hours} h past its due time` : `new for ${entry.hours} h`}` });
-    }
-    for (const entry of cache.net) {
-      if (entry.code !== 'CLOSE_DUE') continue;
-      const overdue = entry.state === 'acknowledged' && state.netCallout([entry], nowMs).count > 0;
-      if (entry.state !== 'new' && !overdue) continue;
-      items.push({ key: `close:${entry.id}`, section: 'close', daily: entry.state === 'new',
-        text: `assignment ${entry.kind || '(unknown)'} on #${entry.issue} (finding ${entry.id})` });
-    }
+    items.push(...netItems(cache.net, { cache, cacheModule, live, nowMs }));
   }
-  if (transcript && transcript.controller) items.push(...unreadRows(repository, deps));
+  if (transcript && transcript.controller) items.push(...unreadRows(repository, deps), ...programmeBehind(root, deps));
   let archived = new Set();
   let movedOn = new Set();
   const side = self ? finishedSideSessions(self, env, deps) : null;
@@ -640,7 +740,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     }
     // Ready work nobody is on: only here, in a Claude desktop controller chat (row 10).
     if (transcript && transcript.controller && !side.note) {
-      const work = readyWork({ transcript, side, cache, cacheModule, landing, env, deps, nowMs });
+      const work = readyWork({ repository, transcript, side, cache, cacheModule, landing, env, deps, nowMs });
       items.push(...work.items);
       notes.push(...work.notes);
     }
@@ -662,7 +762,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
       items.push({ key: `closed:${assignment}`, section: 'closed', daily: true, text: `assignment ${assignment} (its session was archived)` });
     }
   }
-  return { items, notes, command };
+  return { items, notes, command, live: landing.read ? new Set(['LAND_DUE', 'TRAIN_BOARD_DUE']) : new Set() };
 }
 
 // The governance rows not read (INT-TK421-1527): one entry naming them, a new stop whenever the set
@@ -674,6 +774,38 @@ function unreadRows(repository, deps) {
   const whys = [...new Set(found.unread.map(item => item.why))].join('; ');
   return [{ key: `unread:${found.unread.map(item => item.key).join(',')}`, section: 'unread', daily: true,
     text: `${names.join(', ')} on ${repository}: ${whys}${found.since ? ` (since ${found.since.slice(0, 16)}Z)` : ''}` }];
+}
+
+// The programme file behind this Toolkit (INT-TK421-1531): the merged programme file, from this
+// computer's cache of it, compared with the release this check runs from, with setup's own rule
+// (toolkit-governance-summary.cjs programmeUpdate) moving min_toolkit up to this release, a patch release
+// included, and adding what a newer release derives from an answer already given (Dependabot following
+// the auto-merge answer). It lists one entry naming what the update changes; the controller opens the
+// pull request with `toolkit-governance.cjs programme-update`, which applies the same rule. An auto-merge
+// answer never given is the owner's: its own entry says to ask once, and the update never holds it.
+// Nothing is stored: an entry goes once the merged file holds it, and a later release lists it again. No
+// programme file, governance off or anything unreadable lists nothing, and a file with no min_toolkit gets
+// no update entry (setup decides whether its pinned copies can read the key). Local files only.
+// The failure this prevents: a governed repository's programme file stays at an old min_toolkit for good,
+// since nothing but the owner typing toolkit governance ever offered the update.
+function programmeBehind(root, deps) {
+  try {
+    const read = (deps.mergedBindingRead || require('./toolkit-governance-state.cjs').mergedBindingRead)(root, deps.home ? { userHome: deps.home, testOnly: true } : {});
+    const binding = read?.binding;
+    if (!binding || binding.governance !== 'enabled') return [];
+    const items = [];
+    // An owner choice is never derived: an auto-merge answer never given is asked once, in this chat.
+    if (!['after-gates', 'off'].includes(binding.task_prs?.auto_merge)) {
+      items.push({ key: 'behind:choice:auto-merge', section: 'behind', daily: false, text: 'the merged programme file holds no auto-merge answer: ask the owner once, on or off' });
+    }
+    if (!Object.hasOwn(binding, 'min_toolkit')) return items;
+    const running = deps.runningVersion || require('./toolkit-version.cjs').TOOLKIT_VERSION;
+    const update = require('./toolkit-governance-summary.cjs').programmeUpdate({ binding, running });
+    if (!update) return items;
+    const words = require('./toolkit-governance-proposal.cjs').updateWords(update);
+    return [{ key: `behind:${update.min_toolkit?.to || ''}:${update.dependency_updates ? JSON.stringify(update.dependency_updates) : ''}`, section: 'behind', daily: false,
+      text: `the merged programme file is behind Toolkit ${running}: the update ${words}` }, ...items];
+  } catch { return []; }
 }
 
 // ---- owner steps -----------------------------------------------------------------------------------
@@ -737,6 +869,7 @@ const SECTIONS = Object.freeze({
   message: { title: 'Session messages not acted on', step: () => 'Read each message now and act on it this turn: answer it, record what it reports, or send the next step. One that only acknowledges needs nothing.' },
   owner: { title: 'Steps waiting on the owner that can run now', step: command => `Name each one to the owner in your closing message, in one plain line in your own words with what it needs. From then on this check shows its own line to the owner at every turn end until the step is recorded; in a chat the owner did not start it cannot, so name each in every message to the owner. When the owner decides, record it on the task (${command('update --issue <n> --patch <file>')}, or ${command('return')} for a gate's return), file any follow-up and act on it.` },
   findings: { title: 'Findings due', step: command => `Answer each as the parent's holder: fix it, or run ${command('ack --finding <id> --next "<step>"')} or ${command('dispose --finding <id> --reason "<why>"')} (${command('attention')} lists them).` },
+  behind: { title: 'Programme file behind this Toolkit', step: () => `For what Toolkit sets, open the update pull request now, unasked: ${require('./toolkit-governance-state.cjs').governanceCommand('programme-update')} prepares it (an update already open is named instead); the owner merges it with the merge card. For an answer never given, ask the owner once, in plain words, and pass their answer to ${require('./toolkit-governance-state.cjs').governanceCommand('setup')}.` },
   unread: { title: 'Governance rows Toolkit could not read', step: () => `Their table rows show what Toolkit's own records hold, not a live read. Find out why and fix it yourself (the GitHub sign-in with gh auth status, the network, the app's settings file), then run ${require('./toolkit-governance-state.cjs').governanceCommand('setup')} to read them again; ask the owner only for a step that is truly theirs, as a plain ask.` },
   close: { title: 'Gate sessions due to close', step: command => `Run ${command('attention')} for each session, archive it with the app's archive_session tool (never this session), then run ${command(`gate-session ${CLOSED}`)}. ${RETRY} give the owner that chat's name and its link (the app's get_session tool gives its \`link\`) with a plain ask to archive it themselves, run ${command('ack --finding <id> --next "owner archives it by hand: the app refused archive_session"')}, and once it is archived run the gate-session line above.` },
   side: { title: 'Finished side sessions, not archived', step: () => `Archive each with the app's archive_session tool once its report is stored; one whose work goes on stays open, with no message about it. ${RETRY} this check lists it once for the owner.` },
@@ -971,15 +1104,33 @@ function owedCheck(input, deps = {}) {
   owed.items = owed.items.filter(item => item.section !== 'refused' || !told.has(hashOf(item.key)));
   const telling = owed.items.filter(item => item.section === 'refused').map(item => hashOf(item.key));
   // Entries are remembered by hash only. A shorter list (owed work done) never stops the turn again.
-  const keys = owed.items.map(item => hashOf(item.key)).sort();
   const shown = new Set(Array.isArray(previous?.keys) ? previous.keys : []);
-  const noteDigest = sha(owed.notes.join('\n'));
-  const added = keys.some(key => !shown.has(key));
   // Every stop lists every entry, so every remembered entry was in the last stop. A memory file from
   // before this rule, or a time that cannot be right, starts the day now.
   const stoppedAt = Number.isSafeInteger(previous?.stopped_at) && previous.stopped_at > 0 && previous.stopped_at <= nowMs ? previous.stopped_at : nowMs;
-  const daily = !added && owed.items.some(item => item.daily) && nowMs - stoppedAt >= DAY_MS;
-  const stops = added || daily;
+  const decide = () => {
+    const keys = owed.items.map(item => hashOf(item.key)).sort();
+    const added = keys.some(key => !shown.has(key));
+    const daily = !added && owed.items.some(item => item.daily) && nowMs - stoppedAt >= DAY_MS;
+    return { keys, stops: added || daily };
+  };
+  let { keys, stops } = decide();
+  // A stop that would show findings or closes from the cache reads them live once first (S5): entries
+  // answered since the cache was written drop, and the stop is decided again on what is left. A read that
+  // fails keeps the cached entries, with a note.
+  let rechecked = false;
+  if (stops && owed.live && owed.items.some(item => item.section === 'findings' || item.section === 'close')) {
+    const fresh = parentRecheck({ root, env, deps });
+    if (fresh?.note) owed.notes.push(fresh.note);
+    else if (fresh) {
+      const kept = cache.net.filter(entry => !fresh.held.has(entry.id));
+      owed.items = [...owed.items.filter(item => item.section !== 'findings' && item.section !== 'close'), ...netItems([...fresh.net, ...kept], { cache, cacheModule, live: owed.live, nowMs })];
+      // Only a list read wholly live carries no cache age.
+      rechecked = kept.length === 0;
+      ({ keys, stops } = decide());
+    }
+  }
+  const noteDigest = sha(owed.notes.join('\n'));
   const notesChanged = owed.notes.length > 0 && previous?.notes !== noteDigest;
   // A new refused entry always stops the turn (its key is new), so it is told in the stop saved here; the
   // newest TOLD_LIMIT are kept.
@@ -992,7 +1143,8 @@ function owedCheck(input, deps = {}) {
   }
   // A stop shows no owner line: the turn goes on, and the line comes at the turn end that follows.
   if (stops) {
-    const ageMs = cache ? nowMs - Date.parse(cache.as_of) : 0;
+    // Findings read live just now carry no cache age.
+    const ageMs = cache && !rechecked ? nowMs - Date.parse(cache.as_of) : 0;
     const cacheAge = ageMs > cacheModule.STALE_MS ? cacheModule.ageText(ageMs) : null;
     return { outcome: 'BLOCK', output: { decision: 'block', reason: reasonText(owed.items, owed.notes, owed.command, cacheAge) } };
   }

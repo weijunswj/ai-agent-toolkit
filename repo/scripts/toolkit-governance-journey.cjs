@@ -10,7 +10,7 @@
 //
 //   1. GitHub governance        yes / later / no (where it is off already: yes / no)
 //   2. Evidence store           use it / another repository (owner/name) / no store
-//   3. Task auto-merge          yes / no
+//   3. Auto-merge               yes / no (task pull requests, merge trains and Dependabot)
 //   4. Setup pull request       Toolkit makes it with the answers above; the owner approves its merge
 //   5. Protection and security  runs on its own after the merge
 //   6. Toolkit permissions      one command the owner runs
@@ -33,7 +33,7 @@ const { userStateDirectory } = require('./toolkit-user-state.cjs');
 const STEPS = Object.freeze([
   Object.freeze({ number: 1, key: 'governance', title: 'GitHub governance' }),
   Object.freeze({ number: 2, key: 'store', title: 'Evidence store' }),
-  Object.freeze({ number: 3, key: 'auto-merge', title: 'Task auto-merge with merge train' }),
+  Object.freeze({ number: 3, key: 'auto-merge', title: 'Auto-merge' }),
   Object.freeze({ number: 4, key: 'pull-request', title: 'Setup pull request' }),
   Object.freeze({ number: 5, key: 'protection', title: 'Protection and security' }),
   Object.freeze({ number: 6, key: 'permissions', title: 'Toolkit permissions' }),
@@ -75,7 +75,7 @@ function choices(key, { disabled = false } = {}) {
       { value: 'none', label: 'No store (governance stays off)', reason: 'setup stops here, and nothing is made.', words: ['no store', 'none'] }];
   }
   if (key === 'auto-merge') {
-    return [{ value: 'on', label: 'Yes', recommended: true, reason: 'a reviewed task pull request with green checks lands on its own in a merge train, and you get a notice after.', words: ['yes', 'y', 'on'] },
+    return [{ value: 'on', label: 'Yes', recommended: true, reason: 'a reviewed task pull request with green checks lands on its own in a merge train, a patch or minor Dependabot update merges once its checks pass, and you get a notice after.', words: ['yes', 'y', 'on'] },
       { value: 'off', label: 'No', reason: 'each one waits for your approval.', words: ['no', 'n', 'off'] }];
   }
   // Asked only when setup resumes at step 4 (the answer to step 3 makes the pull request at once).
@@ -180,7 +180,7 @@ function cardLines(step, facts = {}) {
       facts.publicRepo ? 'This repository is public: its programme file names the store, never its contents.' : null);
   }
   if (step.key === 'auto-merge') {
-    return cardParts(heading(step), null, 'Turn on task auto-merge with merge trains?', choices('auto-merge'), 'Setup, hooks and CI changes always wait for you.');
+    return cardParts(heading(step), null, 'Turn on auto-merge for task pull requests, merge trains and Dependabot?', choices('auto-merge'), 'Setup, hooks and CI changes always wait for you.');
   }
   if (step.key === 'pull-request') {
     return cardParts(heading(step), `Toolkit makes one pull request for ${slug} with your answers to steps 1 to 3.`, 'Make the setup pull request now?', choices('pull-request'));

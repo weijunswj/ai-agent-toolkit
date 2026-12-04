@@ -49,7 +49,16 @@ function tableLines(rows) {
   return [TABLE_HEADER, '|---|---|---|---|---|', ...ordered.map(row => `| ${row.map(cell).join(' | ')} |`)];
 }
 
-const autoMergeRow = task => choiceRow('task-auto-merge', task.auto_merge === 'after-gates', task.auto_merge === 'after-gates' && task.merge_train === 'off' ? 'merge trains off' : null);
+// `task` is { auto_merge, merge_train, dependency } (dependency_updates.auto_merge, where read). The
+// detail names a part the one answer does not cover yet, so ON or OFF is never wider than the file.
+function autoMergeRow(task) {
+  const on = task.auto_merge === 'after-gates';
+  const behind = [
+    on && task.merge_train === 'off' ? 'merge trains off' : '',
+    task.dependency === undefined || (task.dependency === 'patch-minor') === on ? '' : `Dependabot ${on ? 'off' : 'on'}`,
+  ].filter(Boolean).join(', ');
+  return choiceRow('task-auto-merge', on, behind || null);
+}
 
 // The rows the setup pull request sets, from its programme file: the owner's choices and the store.
 // `binding` is the proposed version 2 programme file.
@@ -57,7 +66,7 @@ function proposalTable(binding) {
   const on = binding?.governance !== 'disabled';
   const rows = [choiceRow('governance', on)];
   if (on) {
-    rows.push(autoMergeRow(binding?.task_prs || {}));
+    rows.push(autoMergeRow({ ...(binding?.task_prs || {}), dependency: binding?.dependency_updates?.auto_merge === 'patch-minor' ? 'patch-minor' : 'off' }));
     if (binding?.store?.repository) rows.push(mandatoryRow('store', status('ON', binding.store.repository), 'B. Change Location'));
   }
   return tableLines(rows);
