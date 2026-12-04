@@ -302,4 +302,10 @@ test('the scope file lists every hook entry with an event reason, and the playbo
   assert.deepEqual(scope.hard_rules.map(rule => rule.id).sort(), Object.keys(named).sort(), 'every hard rule id has its playbook words');
   const list = playbook.match(/\(the closed list in `repo\/contracts\/hooks\/hook-scope\.json`: ([^)]*)\)/)?.[1] || '';
   for (const [id, words] of Object.entries(named)) assert.ok(list.split(', ').some(item => item.replace(/^and /, '') === words), `${id}: "${words}" in the playbook's hard-rule list`);
+  // The list says each rule lives in a policy module; a rule no hook or module enforces yet is named as such,
+  // and the note goes once enforcement lands (review of the one-chat-per-job rule listed a rule with neither).
+  const enforced = new Set([...scope.hooks, ...scope.modules].flatMap(item => (Array.isArray(item.rules) ? item.rules : [])));
+  const unenforced = scope.hard_rules.map(rule => rule.id).filter(id => !enforced.has(id)).map(id => named[id]).sort();
+  const note = playbook.match(/Not yet enforced by any module or hook: ([^.]*)\./)?.[1];
+  assert.deepEqual(note === undefined ? [] : note.split(', ').map(item => item.replace(/^and /, '')).sort(), unenforced, 'the playbook names exactly the hard rules no hook or module enforces yet');
 });
