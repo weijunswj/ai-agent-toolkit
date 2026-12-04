@@ -1468,9 +1468,10 @@ const commands = {
   reopen(args, context, deps = {}) {
     const parentDoc = readParent(context);
     const writer = requireParentHolder(context, parentDoc);
-    // Reopening an accepted gate opens a new assignment of its role; sending a return back does not.
+    // Reopening an accepted gate opens a new assignment of its role, or of the role --role names; sending a
+    // return back does not. The agent UAT hold reads the role the new assignment will have.
     const gate = context.store.read('child', args.issue).doc?.gate;
-    if (gate?.state === 'RETIRED') refuseUnstartedAgentUat(context, parentDoc, gate.role);
+    if (gate?.state === 'RETIRED') refuseUnstartedAgentUat(context, parentDoc, args.role || gate.role);
     const files = context.store.listJournals(args.issue);
     let sessionsDropped = [];
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => {
