@@ -530,6 +530,50 @@ test('the programme file update refuses a moved default branch or a second open 
   assert.match(pr.input.body, /the checks already listed stay.*It applies only after the owner merges it\./s);
 });
 
+// An open update an older Toolkit made is read with its head's programme file, and raised in place on
+// its own branch: never over a moved default branch or a branch pushed since it was read. Red on the
+// base: no head file was read and raiseProgrammeUpdate did not exist.
+test('an open programme file update is read with its file and raised in place on its own branch', () => {
+  const merged = bindingText({ required_checks: [], min_toolkit: '3.208.0' });
+  const update = { min_toolkit: { from: '3.208.0', to: '3.237.0' }, required_checks: [], added: [], branchUnread: false };
+  const text = bindingText({ required_checks: [], min_toolkit: '3.237.0' });
+  const older = bindingText({ required_checks: [], min_toolkit: '3.230.0' });
+  const base = 'b'.repeat(40), head = 'e'.repeat(40), ref = `toolkit/programme-update-${'e'.repeat(32)}`;
+  const file = value => ({ type: 'file', encoding: 'base64', content: Buffer.from(value).toString('base64'), sha: 'c'.repeat(40) });
+  const routes = ({ current = merged, branchAt = head } = {}) => [
+    [/^GET user$/, { login: 'owner' }],
+    [/^GET repos\/toolkit-test-fixture\/switch$/, { default_branch: 'main' }],
+    [/^GET repos\/toolkit-test-fixture\/switch\/git\/ref\/heads\/main$/, { object: { sha: base } }],
+    [new RegExp(`^GET repos/toolkit-test-fixture/switch/git/ref/heads/${ref}$`), { object: { sha: branchAt } }],
+    [/^GET repos\/toolkit-test-fixture\/switch\/pulls\?state=open&per_page=100$/, [{ number: 5, url: `https://github.com/${SLUG}/pull/5`, ref, repo: SLUG, sha: head }]],
+    [new RegExp(`^GET repos/toolkit-test-fixture/switch/contents/\\.github/toolkit-programme\\.json\\?ref=${head}$`), file(older)],
+    [/^GET repos\/toolkit-test-fixture\/switch\/contents\/\.github\/toolkit-programme\.json\?ref=/, file(current)],
+    [/^PUT repos\/toolkit-test-fixture\/switch\/contents\/\.github\/toolkit-programme\.json$/, { commit: { sha: 'd'.repeat(40) } }],
+    [/^PATCH repos\/toolkit-test-fixture\/switch\/pulls\/5$/, input => ({ number: 5, body: input.body })],
+  ];
+  const wrote = calls => calls.some(call => call.input !== undefined && /contents\/|pulls\/5$/.test(call.args[1] || ''));
+  const gh = fakeGh(routes());
+  const open = new GitHubProposalTransport({ run: gh.runner }).openProgrammeUpdate(SLUG);
+  assert.deepEqual(open, { number: 5, url: `https://github.com/${SLUG}/pull/5`, ref, head, text: older }, 'the open update comes with its own file');
+  assert.equal(wrote(gh.calls), false, 'reading writes nothing');
+  const result = new GitHubProposalTransport({ run: gh.runner }).raiseProgrammeUpdate(SLUG, open, merged, text, update);
+  assert.deepEqual(result, { number: 5, url: `https://github.com/${SLUG}/pull/5`, head: 'd'.repeat(40) });
+  const put = gh.calls.find(call => call.args.includes('PUT'));
+  assert.equal(Buffer.from(put.input.content, 'base64').toString('utf8'), text);
+  assert.equal(put.input.branch, ref, 'on the open update\'s own branch, never a new one');
+  assert.equal(put.input.sha, 'c'.repeat(40));
+  const patch = gh.calls.find(call => call.args.includes('PATCH'));
+  assert.equal(patch.input.title, 'Bring the programme file up to date');
+  assert.match(patch.input.body, /^This sets min_toolkit to 3\.237\.0 \(now 3\.208\.0\) in `\.github\/toolkit-programme\.json`\. Nothing else changes\./);
+  assert.ok(!gh.calls.some(call => /git\/refs$|pulls$/.test(call.args[1] || '') && call.input !== undefined), 'no new branch or pull request');
+  const pushed = fakeGh(routes({ branchAt: 'a'.repeat(40) }));
+  assert.throws(() => new GitHubProposalTransport({ run: pushed.runner }).raiseProgrammeUpdate(SLUG, open, merged, text, update), { code: 'PROPOSAL_BRANCH_CHANGED' });
+  assert.equal(wrote(pushed.calls), false, 'nothing written over a branch pushed since it was read');
+  const moved = fakeGh(routes({ current: bindingText() }));
+  assert.throws(() => new GitHubProposalTransport({ run: moved.runner }).raiseProgrammeUpdate(SLUG, open, merged, text, update), { code: 'SWITCH_BASE_CHANGED' });
+  assert.equal(wrote(moved.calls), false, 'nothing written over a moved default branch');
+});
+
 // schedule_folder is retired: the reader still accepts it, but a switch pull request drops it.
 const RETIRED = '  "schedule_folder": "TOOLKIT",\n';
 const withRetired = text => text.replace('  "required_checks"', `${RETIRED}  "required_checks"`);
