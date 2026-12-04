@@ -101,6 +101,17 @@ const MATRIX = [
     task: () => shape(51, { pr: { number: 510, state: 'MERGED', head: SHA }, uat: { state: 'PENDING', at_head: SHA }, agent: { state: 'PASSED', at_head: SHA, evidence: 'evidence/uat-51/RUN.md' },
       blockers: ['waits for the next release copy to be deployed'], rows: { ticked: 2, total: 3 } }),
     status: 'NOW · PAUSED', waiting: 'Note: waits for the next release copy to be deployed (replace with a readable blocker)' },
+  // The same for a decision the task waits on the owner for: a blocker other than the owner's own record
+  // holds it, so the cell names that blocker (a readable one blocks, free text is the controller's note).
+  { name: 'red-first (#1467 row 30 G2 Low): an owner decision a free-text blocker holds reads as that note',
+    task: () => shape(53, { lifecycle: 'WAITING_OWNER', next: 'Owner: pick the release copy', blockers: ['Laptop offline'] }),
+    status: 'NOW · PAUSED', waiting: 'Note: Laptop offline (replace with a readable blocker)' },
+  { name: 'red-first (#1467 row 30 G2 Low): an owner decision a readable blocker holds reads as that blocker',
+    task: () => shape(54, { lifecycle: 'WAITING_OWNER', next: 'Owner: pick the release copy', blockers: ['pr #540: the release copy is built first'] }),
+    status: 'NOW · BLOCKED', waiting: 'Blocked: pr #540: the release copy is built first' },
+  { name: 'an owner decision on a task whose blocker is the owner\'s own record stays the owner\'s',
+    task: () => shape(55, { lifecycle: 'WAITING_OWNER', next: 'Owner: pick the release copy', blockers: ['owner #2 after 2026-11-01: the owner picks the laptop'] }),
+    status: 'NOW · BLOCKED', waiting: 'Owner: pick the release copy' },
   { name: 'red-first (revision 2): G1 just returned, session open, checkpoint 38 min ago, a note listed (SQAG #334 at 17:00Z)',
     task: () => shape(334, { gate: { role: 'G1', id: 'g1-334-s5', state: 'SUBMITTED', at: T0 - 92 * MIN, session: 'open' }, pr: { number: 471, state: 'OPEN', head: SHA },
       uat: { state: 'PENDING', at_head: SHA }, agent: { state: 'STARTED', at_head: SHA, evidence: 'Local parts passed; the installed part runs on the next release copy.' }, blockers: [NOTE_334], rows: { ticked: 2, total: 7 } }),
@@ -218,6 +229,7 @@ const CHORES = new Map([
   ['rows 3 of 3, task PR merged, a leftover G1 whose session closed (#1390 on 3 Dec)', 'close'],
   ['no rows counted, task PR merged, nothing owed', 'close'],
   ['free-text blocker only (SQAG #390)', 'note'],
+  ['red-first (#1467 row 30 G2 Low): an owner decision a free-text blocker holds reads as that note', 'note'],
   ['red-first (#1467 row 30): the owner\'s UAT waiting on a free-text blocker reads as that note, not as the owner\'s', 'note'],
   ['its open task PR passed review at its head, nobody on it', 'merge'],
 ]);

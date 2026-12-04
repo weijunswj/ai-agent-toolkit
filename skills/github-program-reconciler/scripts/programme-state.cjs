@@ -3562,7 +3562,8 @@ function afterLiveGate(outcome, child, facts) {
 //   finished: COMPLETED or RETIRED; never started: QUEUED (its blockers, or the unfinished tasks it
 //   waits on after); live work (liveWork, but a quiet gate): NOW · IN PROGRESS, and a live session
 //   outranks a blocker;
-//   the owner owes a decision: NOW · BLOCKED `Owner: <the task's next action>`; every row done, no open
+//   the owner owes a decision no blocker holds (waitsOnBlocker): NOW · BLOCKED `Owner: <the task's next
+//   action>`; every row done, no open
 //   task PR, no session at work, and only the owner's UAT, readable toolkit or owner
 //   blockers or nothing left: NOW · AWAITING SIGN-OFF naming them, else `Kept open: <reason>` (keptOpen),
 //   else `Controller: close it`; a
@@ -3583,7 +3584,7 @@ function taskBand(outcome, child, facts) {
     const then = live.kind === 'gate' ? afterLiveGate(outcome, child, facts) : null;
     return { status: NOW_IN_PROGRESS, reason: then ? `${live.reason}, then ${then}` : live.reason, chore: live.kind === 'returned' && child.gate.state === 'SUBMITTED' ? 'returned' : null };
   }
-  if (ownerAsk(child) === 'decision') return { status: NOW_BLOCKED, reason: `Owner: ${ownerDecision(child)}` };
+  if (ownerAsk(child) === 'decision' && !waitsOnBlocker(child)) return { status: NOW_BLOCKED, reason: `Owner: ${ownerDecision(child)}` };
   const waits = blockerWaits(child);
   const met = facts.unblocked.has(outcome.issue);
   const ower = uatOwer(child);
@@ -3904,6 +3905,8 @@ function waitsOnBlocker(child) {
 // the owner owes (uatOwer), now or `after` the gate at work. A blocker is never an owner step, and a task
 // that waits on one (waitsOnBlocker) has none until it is removed. The graph's Waiting on cell, CURRENT,
 // `attention`'s owner waits (ownerWaits), the OWNER_OK_CLOSE check and the turn-end owner steps all read it.
+// One cell shows a held owner UAT on purpose: AWAITING SIGN-OFF lists all that is left, so an owner UAT a
+// `toolkit` blocker holds reads beside its release (`Owner: UAT ...; Release <x.y.z>`), not as an owner step.
 function ownerStep(outcome, child) {
   if (!child || isFinished(outcome, child) || waitsOnBlocker(child)) return null;
   const ask = ownerAsk(child);
