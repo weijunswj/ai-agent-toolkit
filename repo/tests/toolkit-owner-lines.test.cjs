@@ -388,7 +388,7 @@ test('H1: only the same line again is a duplicate to remove; a near copy is a hi
 
 test('H1: no line of this repository\'s own instruction files is offered a fix', () => {
   const list = dir => fs.readdirSync(path.join(ROOT, dir)).filter(name => name.endsWith('.md')).map(name => `${dir}/${name}`);
-  const files = ['AGENTS.md', 'CLAUDE.md', 'README.md', 'repo/CONTROLLER.md', ...list('repo/controller'), ...list('repo/contracts/agent-rules'), ...list('repo/docs/agent-playbooks'),
+  const files = ['AGENTS.md', 'README.md', 'repo/CONTROLLER.md', ...list('repo/controller'), ...list('repo/contracts/agent-rules'), ...list('repo/docs/agent-playbooks'),
     ...list('repo/contracts/claude-projects/web-controller-projects'), ...list('repo/contracts/claude-projects/web-controller-projects/reference')];
   assert.ok(files.length > 30);
   const readers = [reader({ placement: { default: 'cloud' } }), reader({ placement: { default: 'any' }, lanes: 1 }), new lintModule.OwnerLineLint({ profiles: PROFILES, environment: {} }),

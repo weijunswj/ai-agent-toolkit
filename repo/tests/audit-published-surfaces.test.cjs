@@ -206,7 +206,6 @@ test('active scan membership is rule-derived and includes roots, docs, contracts
   const activeFiles = audit.activePolicyFiles();
   for (const relPath of [
     'AGENTS.md',
-    'CLAUDE.md',
     'README.md',
     'repo/contracts/source-of-truth-contract.md',
     'repo/docs/FOR_AI_AGENTS.md',

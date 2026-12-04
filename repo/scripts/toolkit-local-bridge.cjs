@@ -45,16 +45,15 @@ const VALIDATE_TOOLKIT_TIMEOUT_MS = 120000;
 const HOOK_LIGHT_VALIDATION_TIMEOUT_MS = 30000;
 const NATIVE_PLUGIN_CACHE_REPORT_ERROR_LIMIT = 5;
 const GIT_CREDENTIAL_HELPERS = ['manager', 'manager-core'];
-const AGENT_RULES_TEMPLATE_DIR = path.join('skills', 'repository-agent-rules', 'repo-local');
-// Per host, the instruction files whose Toolkit markers make a repository Toolkit-managed. A file with
-// a template is also compared with it in a Toolkit source checkout, which builds that file from it.
+// Per host, the instruction files whose Toolkit markers make a repository Toolkit-managed. Toolkit
+// writes neither file any more; an older setup's marked CLAUDE.md shim still counts for Claude Code.
 const AGENT_RULES_PREFLIGHT_FILES = {
   'codex-plugin': [
     { target: 'AGENTS.md' }
   ],
   'claude-plugin': [
     { target: 'AGENTS.md' },
-    { target: 'CLAUDE.md', template: 'CLAUDE.shim.template.md' }
+    { target: 'CLAUDE.md' }
   ]
 };
 const RECONCILIATION_ALLOWED_FLAGS = new Set([
@@ -1252,35 +1251,6 @@ function agentRulesPluginRoot(args, options = {}) {
   return runtimeCodexPluginRoot();
 }
 
-// A Toolkit source checkout's file built from its template. The CLAUDE.md shim has no markers: it is
-// exactly the import line. A file that imports AGENTS.md on a line of its own is current; one still
-// holding the old marked CLAUDE.SHIM block is stale; anything else is the repository's own file.
-function compareAgentRuleFile({ targetRoot, templateRoot, spec }) {
-  const targetPath = path.join(targetRoot, spec.target);
-  const templatePath = path.join(templateRoot, spec.template);
-  if (!fs.existsSync(templatePath)) {
-    return [{ file: spec.target, kind: 'template-missing', detail: `bundled template missing: ${slash(templatePath)}` }];
-  }
-  const expected = normalizeManagedBlockText(fs.readFileSync(templatePath, 'utf8')).trim();
-  if (!fs.existsSync(targetPath)) {
-    return [{ file: spec.target, kind: 'missing', detail: 'required instruction file is missing' }];
-  }
-  if (!fs.statSync(targetPath).isFile()) {
-    return [{ file: spec.target, kind: 'not-file', detail: 'required instruction path is not a file' }];
-  }
-  const text = normalizeManagedBlockText(fs.readFileSync(targetPath, 'utf8'));
-  const parsed = parseManagedMarkerBlocks(text);
-  if (parsed.errors.length) {
-    return parsed.errors.map((error) => ({ file: spec.target, kind: 'broken-marker', detail: error }));
-  }
-  if ([...parsed.blocks.values()].some((block) => block.label === 'CLAUDE.SHIM')) {
-    return [{ file: spec.target, kind: 'stale-block', block: 'CLAUDE.SHIM', detail: `the Toolkit shim is now the single line ${expected}` }];
-  }
-  // Claude Code ignores imports inside fenced code blocks, so only a line outside a fence counts.
-  if (require('./toolkit-managed-block.cjs').hasLineOutsideFences(text, expected)) return [];
-  return [{ file: spec.target, kind: 'unmanaged', detail: `no ${expected} import line found` }];
-}
-
 // The governed-rules copies older setups wrote into a repository (the governed block, its older
 // template block and the Antigravity bootstrap), and broken Toolkit markers in those files.
 // The n8n adapter block older setups copied into AGENTS.md is a leftover too: the global rules carry the n8n rules.
@@ -1392,8 +1362,7 @@ function newestKnownToolkitVersion(state) {
 // Direction is 'newer' when the repository rules or checks may come from a newer Toolkit
 // than the running copy (they stay authoritative; refresh Toolkit), 'differs' when no newer
 // Toolkit is known on this machine (the rules differ from the running Toolkit's
-// templates; which side is newer is unknown), and 'drift' when a Toolkit source
-// checkout's CLAUDE.md differs from its own canonical template.
+// templates; which side is newer is unknown).
 function runAgentRulesPreflight(args, options = {}) {
   if (!args.hook) return { status: 'not-applicable', targetRoot: '', findings: [] };
   const specs = agentRulesPreflightSpecs(args.syncSource);
@@ -1414,13 +1383,11 @@ function runAgentRulesPreflight(args, options = {}) {
 
   const sourceVersion = toolkitSourceCheckoutVersion(targetRoot);
   const reference = sourceVersion ? 'source-checkout' : 'installed-plugin';
-  const templateRoot = path.join(sourceVersion ? targetRoot : pluginRoot, AGENT_RULES_TEMPLATE_DIR);
   const findings = [];
-  // A Toolkit source checkout still builds its root CLAUDE.md from its template, so that is compared.
-  // Its root AGENTS.md is all hand-written and has no template: the installed Toolkit delivers the
-  // governed rules there too. Anywhere else a copy is a leftover to remove, and a missing one is the goal.
-  if (sourceVersion) for (const spec of specs) { if (spec.template) findings.push(...compareAgentRuleFile({ targetRoot, templateRoot, spec })); }
-  else findings.push(...leftoverRuleCopies(targetRoot), ...compareVendoredRepoChecks({ targetRoot, pluginRoot, governanceEnabled: options.governanceEnabled }));
+  // A Toolkit source checkout's root instruction files are all hand-written: the installed Toolkit
+  // delivers the governed rules there too, so nothing is compared. Anywhere else a copy is a leftover
+  // to remove, and a missing one is the goal.
+  if (!sourceVersion) findings.push(...leftoverRuleCopies(targetRoot), ...compareVendoredRepoChecks({ targetRoot, pluginRoot, governanceEnabled: options.governanceEnabled }));
   // A leftover note depends on governance: where it is on, the owner's governance answer removes them.
   const leftovers = findings.some((finding) => finding.kind === 'leftover');
   const governedLeftovers = leftovers && (!rulesManaged || governed());
@@ -1434,12 +1401,11 @@ function runAgentRulesPreflight(args, options = {}) {
   const needed = governanceError === 'toolkit-too-old' && isValidBridgeVersion(held.minToolkit) ? held.minToolkit : '';
   const authorVersion = needed && (!known || compareVersions(needed, known) > 0) ? needed : known;
   const newer = Boolean(authorVersion) && compareVersions(runningVersion, authorVersion) < 0;
-  const result = { ...base, reference, templateRoot, authorVersion, findings, ...(leftovers ? { governed: governedLeftovers } : {}), ...(governanceError ? { governanceError } : {}) };
-  // A source checkout newer than the running copy is reported even when it matches
-  // its own templates: the installed copy is the stale side.
+  const result = { ...base, reference, authorVersion, findings, ...(leftovers ? { governed: governedLeftovers } : {}), ...(governanceError ? { governanceError } : {}) };
+  // A source checkout newer than the running copy is reported: the installed copy is the stale side.
   if (sourceVersion && newer) return { ...result, status: 'needs-attention', direction: 'newer' };
   if (!findings.length) return { ...result, status: 'ok' };
-  return { ...result, status: 'needs-attention', direction: sourceVersion ? 'drift' : newer ? 'newer' : 'differs' };
+  return { ...result, status: 'needs-attention', direction: newer ? 'newer' : 'differs' };
 }
 
 // One neutral line. Never an instruction to halt work or to question the user; it names the step and
@@ -1448,7 +1414,6 @@ function formatAgentRulesPreflight(result) {
   if (result.status !== 'needs-attention') return '';
   const findings = result.findings || [];
   const named = (kinds) => [...new Set(findings.filter((finding) => kinds.includes(finding.kind)).map((finding) => finding.file))].join(', ');
-  const files = named(findings.map((finding) => finding.kind));
   const missingCheck = findings.some((finding) => finding.detail === 'missing');
   // Owner's-choice parts (leftover copies, broken markers) and checks, each with or without the others.
   const OWNER_KINDS = ['leftover', 'broken-marker'];
@@ -1479,9 +1444,6 @@ function formatAgentRulesPreflight(result) {
   }
   if (result.direction === 'newer') {
     return `Toolkit note: this repository's Toolkit rules may come from a newer Toolkit (${result.authorVersion}) than the running copy (${result.runningVersion}); the repository rules are authoritative. Next step: refresh Toolkit (setup toolkit) before this task ends. No files were changed.`;
-  }
-  if (result.direction === 'drift') {
-    return `Toolkit note: this Toolkit checkout's managed instruction blocks (${files}) differ from its own templates; next step: regenerate them with node repo/scripts/sync-agent-instruction-shims.cjs --write before this task ends. No files were changed.`;
   }
   return note(`this repository's Toolkit checks (${named(['repo-check'])}) ${missingCheck ? 'are missing or differ from' : 'differ from'} the running Toolkit ${result.runningVersion}; next step: refresh them with repository-agent-rules before this task ends.`);
 }

@@ -32,7 +32,6 @@ const textExtensions = new Set(['.md', '.txt', '.json', '.yaml', '.yml']);
 const skippedDirs = new Set(['.git', 'node_modules', '_dist', 'dist', 'coverage', '.tmp', '.n8n-local']);
 const defaultScanTargets = [
   'AGENTS.md',
-  'CLAUDE.md',
   'repo/contracts/agent-rules',
   'repo/docs/agent-playbooks',
   'skills'

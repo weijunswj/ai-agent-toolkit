@@ -62,9 +62,9 @@
     {
       "id": "R6",
       "side": "repository",
-      "part": "Instruction files: AGENTS.md, the CLAUDE.md shim and the governed rules",
+      "part": "Instruction files: AGENTS.md, an older setup's CLAUDE.md shim and the governed rules",
       "follows": "plugin",
-      "how": "The governed rules come from the installed Toolkit at session start; a leftover copy in AGENTS.md is named and removed by pull request on the owner's answer.",
+      "how": "The governed rules come from the installed Toolkit at session start; a leftover copy in AGENTS.md is named and removed by pull request on the owner's answer. Toolkit writes no CLAUDE.md (Claude Code reads AGENTS.md itself); a one-line CLAUDE.md an older setup wrote stays as it is.",
       "workflows": [],
       "files": ["AGENTS.md", "CLAUDE.md"],
       "findings": ["GOVERNED_BLOCK_IGNORED", "GOVERNED_BLOCK_LEFTOVER", "MARKERS_BROKEN"]

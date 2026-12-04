@@ -118,44 +118,50 @@ test('the sync check refuses a Toolkit block or the Antigravity bootstrap brough
   assert.equal(fs.existsSync(path.join(dir, '.agents')), false);
 });
 
-test('the CLAUDE.md shim is exactly the import line and no GEMINI.md shim exists', () => {
-  for (const relPath of ['CLAUDE.md', `${repoLocalSourceRoot}/CLAUDE.shim.template.md`, `${repoLocalPublishedRoot}/CLAUDE.shim.template.md`]) {
-    assert.equal(fs.readFileSync(path.join(repoRoot, relPath), 'utf8'), '@AGENTS.md\n', relPath);
-  }
-  for (const relPath of ['GEMINI.md', `${repoLocalSourceRoot}/GEMINI.shim.template.md`, `${repoLocalPublishedRoot}/GEMINI.shim.template.md`]) {
-    assert.equal(exists(relPath), false, relPath);
-  }
+// Toolkit writes and checks no CLAUDE.md (owner decision INT-TK421-1524): Claude Code 2.1.277 and later
+// reads AGENTS.md itself where a repository has no CLAUDE.md. Each row is a file that must not exist.
+const NO_SHIM_FILES = [
+  ['this repository\'s root CLAUDE.md', 'CLAUDE.md'],
+  ['the CLAUDE.md shim template source', `${repoLocalSourceRoot}/CLAUDE.shim.template.md`],
+  ['the CLAUDE.md shim template copy', `${repoLocalPublishedRoot}/CLAUDE.shim.template.md`],
+  ['a root GEMINI.md', 'GEMINI.md'],
+  ['the GEMINI.md shim template source', `${repoLocalSourceRoot}/GEMINI.shim.template.md`],
+  ['the GEMINI.md shim template copy', `${repoLocalPublishedRoot}/GEMINI.shim.template.md`],
+];
+for (const [label, relPath] of NO_SHIM_FILES) {
+  test(`no instruction shim: ${label} does not exist`, () => assert.equal(exists(relPath), false, relPath));
+}
+
+test('the instruction sync writes no CLAUDE.md: its check passes without one and --write adds none', t => {
+  const { PROJECTED_OUTPUTS } = require('../scripts/sync-agent-instruction-shims.cjs');
+  assert.deepEqual(PROJECTED_OUTPUTS.filter(output => /CLAUDE/.test(output.path)), []);
+  const { dir, sync } = syncWorkspace(t);
+  assert.equal(fs.existsSync(path.join(dir, 'CLAUDE.md')), false);
+  const check = sync();
+  assert.equal(check.status, 0, check.stderr);
+  assert.equal(sync('--write').status, 0);
+  assert.equal(fs.existsSync(path.join(dir, 'CLAUDE.md')), false, '--write adds no CLAUDE.md');
+  // An existing CLAUDE.md is the repository's own: the sync neither checks nor rewrites it.
+  fs.writeFileSync(path.join(dir, 'CLAUDE.md'), '# Our own notes\n');
+  assert.equal(sync().status, 0);
+  assert.equal(sync('--write').status, 0);
+  assert.equal(fs.readFileSync(path.join(dir, 'CLAUDE.md'), 'utf8'), '# Our own notes\n');
+});
+
+test('the repository-agent-rules skill expects, writes and checks no CLAUDE.md, and keeps an existing one', () => {
   const skill = readText('skills/repository-agent-rules/SKILL.md');
-  assert.match(skill, /`CLAUDE\.md` is exactly the line `@AGENTS\.md`/);
+  const check = skill.split('## Cheap state check')[1].split('\n## ')[0];
+  assert.match(check, /No instruction file is expected: Claude Code \(2\.1\.277 or later\), Codex and Antigravity read `AGENTS\.md` themselves, so Toolkit writes no `CLAUDE\.md` or `GEMINI\.md` shim and checks for none\./);
+  assert.match(check, /in a Toolkit source checkout they compare nothing;/);
+  assert.match(skill, /Never create or change a `CLAUDE\.md`: Claude Code reads `AGENTS\.md` itself where there is none, and an existing one is the repository's own\./);
+  assert.doesNotMatch(skill, /CLAUDE\.shim\.template|exactly the line `@AGENTS\.md`|A missing `CLAUDE\.md` is created/);
   assert.match(skill, /remove a `GEMINI\.md` that holds only the old Toolkit `GEMINI\.SHIM` block/);
-});
-
-// Claude Code reads AGENTS.md itself where a repository has no CLAUDE.md, and reads both while its
-// "Read AGENTS.md as well as CLAUDE.md" setting is on, so calling the shim expected everywhere sent
-// agents to add a CLAUDE.md nobody needed.
-test('the CLAUDE.md shim is expected only where Claude Code would otherwise miss AGENTS.md', () => {
-  const skill = readText('skills/repository-agent-rules/SKILL.md');
-  const check = skill.split('## Cheap state check')[1].split('\n## ')[0];
-  assert.match(check, /A `CLAUDE\.md` that loads `AGENTS\.md` is expected only when Claude Code would otherwise miss it: the repository has its own `AGENTS\.md` and its own `CLAUDE\.md` \(or `\.claude\/CLAUDE\.md` or `CLAUDE\.local\.md`\), and Claude Code's "Read AGENTS\.md as well as CLAUDE\.md" setting is off,/);
-  assert.doesNotMatch(skill, /where the repository has its own `AGENTS\.md`, a `CLAUDE\.md` that loads it/);
-  assert.match(skill, /A missing `CLAUDE\.md` is created from its template only when the user asks for one/);
-  // The setting's name as Toolkit's own Claude Code settings show it.
-  const { SETTINGS } = require('../scripts/toolkit-claude-user-settings.cjs');
-  assert.ok(SETTINGS.some(spec => spec.label === 'Read AGENTS.md as well as CLAUDE.md'), 'the skill names the setting by its label');
-});
-
-// Checked against the code on 26 Nov 2026: Claude Code below 2.1.277 reads only CLAUDE.md and has no
-// such setting (toolkit-claude-user-settings.cjs host limits), and the session-start preflight compares
-// CLAUDE.md with its template only in a Toolkit source checkout (toolkit-local-bridge.cjs).
-test('the shim wording is true to Claude Code versions and to what the preflight compares', () => {
-  const skill = readText('skills/repository-agent-rules/SKILL.md');
-  const check = skill.split('## Cheap state check')[1].split('\n## ')[0];
-  assert.match(check, /setting is off, or Claude Code is older than 2\.1\.277, which reads only `CLAUDE\.md`\. From 2\.1\.277 Claude Code reads `AGENTS\.md` itself when the repository has no `CLAUDE\.md`/);
-  assert.doesNotMatch(check, /compare only the managed blocks a repository still carries with the bundled templates/);
-  assert.match(check, /in a Toolkit source checkout they compare only `CLAUDE\.md` with its template, the line `@AGENTS\.md`; anywhere else they report a governed-rules, n8n or Antigravity bootstrap block an older setup left/);
+  const readme = readText('skills/repository-agent-rules/README.md');
+  assert.match(readme, /No governed block, Antigravity bootstrap or `CLAUDE\.md` shim template exists/);
+  assert.doesNotMatch(readme, /CLAUDE\.shim\.template/);
   const howTo = readText('repo/docs/HOW-TO-USE.md');
-  assert.doesNotMatch(howTo, /Claude Code loads it through a one-line `CLAUDE\.md`/);
-  assert.match(howTo, /a one-line `CLAUDE\.md` \(`@AGENTS\.md`\) is needed only where the repository has its own `CLAUDE\.md` and that setting is off, or Claude Code is older than 2\.1\.277/);
+  assert.match(howTo, /so Toolkit writes no `CLAUDE\.md`\. A one-line `CLAUDE\.md` \(`@AGENTS\.md`\) an older setup wrote stays as it is\./);
+  assert.doesNotMatch(howTo, /CLAUDE\.shim\.template|is needed only where the repository has its own `CLAUDE\.md`/);
 });
 
 test('the n8n adapter source, which the global rules carry, stays compact and fail-closed', () => {
@@ -440,7 +446,7 @@ test('the repository-agent-rules skill describes the two layers, the opt-in and 
   assert.match(skill, /legacy `\.agent-toolkit-backups\/`/);
   assert.match(skill, /get approval for that exact preview/);
   assert.doesNotMatch(skill, /heavy global|Manual global setup templates/);
-  assert.match(readme, /never a shim without `AGENTS\.md`/);
+  assert.match(readme, /It writes no `CLAUDE\.md`/);
   assert.match(readme, /`setup toolkit` into each harness's user-level file/);
   assert.doesNotMatch(readme, /OpenCode|Model expectation/);
 });
