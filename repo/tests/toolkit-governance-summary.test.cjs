@@ -438,8 +438,12 @@ test('every row that is not ON names its step, counted in the steps left, or say
     "The personal data sweep is missing on the default branch. Your agent opens Toolkit's refresh pull request, which adds it; merge it, then say toolkit governance.",
     "The personal data guard is missing on the default branch. Your agent opens Toolkit's refresh pull request, which adds it; merge it, then say toolkit governance. The plain-text check is missing on the default branch. Your agent runs Toolkit's plain-text installer on a branch (install-plain-text-check.cjs --workflow, in the secure-ci-cd skill), which adds it with any settings and starting baseline it lacks, and opens its pull request; merge it, then say toolkit governance.",
   ]);
-  assert.deepEqual(steps({ files: new Set([...OLD_TOOLKIT, '.github/plain-text.json', '.github/plain-text-baseline.json']) })[1],
+  // The refresh is named only where it adds the check: its settings name a baseline that is there
+  // (plainTextReady, the refresh's own rule). G2 round 2: the two default file names alone named the
+  // refresh for settings pointing at a missing baseline, where the refresh adds nothing.
+  assert.deepEqual(steps({ files: OLD_TOOLKIT, plainTextReady: true })[1],
     "The plain-text check and personal data guard are missing on the default branch. Your agent opens Toolkit's refresh pull request, which adds them; merge it, then say toolkit governance.");
+  assert.match(steps({ files: new Set([...OLD_TOOLKIT, '.github/plain-text.json', '.github/plain-text-baseline.json']), plainTextReady: false })[1], /The plain-text check is missing on the default branch. Your agent runs Toolkit's plain-text installer/);
   assert.deepEqual(steps({ files: new Set(ALL.filter(file => !file.endsWith('plain-text.yml'))) }), [
     "The plain-text check is missing on the default branch. Your agent runs Toolkit's plain-text installer on a branch (install-plain-text-check.cjs --workflow, in the secure-ci-cd skill), which adds it with any settings and starting baseline it lacks, and opens its pull request; merge it, then say toolkit governance.",
   ]);

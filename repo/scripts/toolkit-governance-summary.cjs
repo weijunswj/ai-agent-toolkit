@@ -25,12 +25,6 @@ const WORKFLOW_FILES = Object.freeze([
   { name: 'personal data sweep', file: () => require('./toolkit-cloud-workflows-copied.cjs').SWEEP_WORKFLOW },
   { name: 'dependency auto-merge', file: () => require('./toolkit-governance-security.cjs').WORKFLOW_REL },
 ]);
-// The plain-text check's settings and default baseline: with both on the default branch a refresh adds
-// a missing check (toolkit-cloud-workflows-refresh.cjs missingPlainText). Otherwise the step is the
-// plain-text installer, which is always true: it keeps settings and a baseline that are there (one kept
-// outside .github, which this list cannot see, included) and makes the starting baseline, which needs a
-// scan of the whole repository, where there is none.
-const PLAIN_TEXT_SET_UP = Object.freeze(['.github/plain-text.json', '.github/plain-text-baseline.json']);
 const PLAIN_TEXT_INSTALL = 'install-plain-text-check.cjs --workflow, in the secure-ci-cd skill';
 const GUARD_FILES = Object.freeze([
   { name: 'plain-text check', file: '.github/workflows/plain-text.yml', installer: true },
@@ -47,6 +41,24 @@ function mergedFiles(root, commit, { runGit = require('./toolkit-governance-bind
     const result = runGit(['-c', 'core.quotePath=false', 'ls-tree', '-r', '--name-only', commit, '--', '.github'], { cwd: root, timeout: 10000 });
     if (result.status !== 0) return null;
     return new Set(String(result.stdout).split(/\r?\n/).filter(Boolean));
+  } catch { return null; }
+}
+
+// Whether the plain-text check's settings at the merged commit name a baseline that is there, by the
+// refresh's own rule (toolkit-cloud-workflows-refresh.cjs namedBaseline): true, false (no settings, or
+// settings naming a missing baseline or one outside the repository), or null when the commit cannot be
+// read. Only true lets the Guards step name the refresh for a missing plain-text check, since only then
+// does the refresh add it (missingPlainText). Otherwise the step is the plain-text installer, which is
+// always true: it keeps settings and a baseline that are there and makes the starting baseline, which
+// needs a scan of the whole repository, where there is none.
+function plainTextReady(root, commit, { runGit = require('./toolkit-governance-binding.cjs').defaultRunGit } = {}) {
+  if (typeof root !== 'string' || !/^[0-9a-f]{40}$/i.test(String(commit || ''))) return null;
+  try {
+    const settings = runGit(['show', `${commit}:.github/plain-text.json`], { cwd: root, timeout: 10000 });
+    if (settings.status !== 0) return false;
+    const baseline = require('./toolkit-cloud-workflows-refresh.cjs').namedBaseline(String(settings.stdout));
+    if (!baseline) return false;
+    return runGit(['cat-file', '-e', `${commit}:${baseline}`], { cwd: root, timeout: 10000 }).status === 0;
   } catch { return null; }
 }
 
@@ -587,7 +599,7 @@ function summaryRows(facts) {
       rows.push(mandatoryRow(key, present.state));
       // Every row that is not ON names its step: Toolkit's refresh pull request adds the missing copies,
       // except a plain-text check with no settings or baseline yet, which the plain-text installer adds.
-      const installer = entries.filter(entry => entry.installer && present.missing.includes(entry.name) && !PLAIN_TEXT_SET_UP.every(file => facts.files.has(file))).map(entry => entry.name);
+      const installer = entries.filter(entry => entry.installer && present.missing.includes(entry.name) && facts.plainTextReady !== true).map(entry => entry.name);
       const refreshed = present.missing.filter(name => !installer.includes(name));
       const texts = [];
       if (refreshed.length) {
@@ -806,4 +818,4 @@ function parseChange(text, { copies = false, rows = false, update = false, fix =
   throw refused();
 }
 
-module.exports = Object.freeze({ NOT_READ, unreadAgentLine, DOES, FILES_TASKS, TABLE_HEADER, TOOLKIT_REF_LINE, proposalTable, tableLines, WHERE, branchRequiredChecks, summaryParts, finishRows, fixResultLines, mergedFiles, mergedOwnChecks, parseChange, programmeUpdate, programmeUpdateText, questionNumbers, renderFinalTable, renderSummary, rowConversionOffered, settingsRows, settingsStatusLine, summaryRows, updateWords, withTasks });
+module.exports = Object.freeze({ NOT_READ, unreadAgentLine, DOES, FILES_TASKS, TABLE_HEADER, TOOLKIT_REF_LINE, proposalTable, tableLines, WHERE, branchRequiredChecks, summaryParts, finishRows, fixResultLines, mergedFiles, mergedOwnChecks, plainTextReady, parseChange, programmeUpdate, programmeUpdateText, questionNumbers, renderFinalTable, renderSummary, rowConversionOffered, settingsRows, settingsStatusLine, summaryRows, updateWords, withTasks });

@@ -223,8 +223,19 @@ class BranchSnapshot {
 // null (no settings, or a baseline outside the repository, which a refresh never migrates).
 function baselineFile(folder) {
   const check = require('../../skills/secure-ci-cd/scripts/plain-text-check.cjs');
+  let text;
+  try { text = fs.readFileSync(path.join(folder, check.DEFAULT_CONFIG), 'utf8'); } catch { return null; }
+  return namedBaseline(text);
+}
+
+// The baseline plain-text settings `text` name, read as the check reads its settings file, as a path
+// inside the repository, or null (settings the check refuses, or a baseline outside the repository).
+// The governance summary uses the same rule (plainTextReady), so it names this refresh for a missing
+// plain-text check only where missingPlainText adds it.
+function namedBaseline(text) {
+  const check = require('../../skills/secure-ci-cd/scripts/plain-text-check.cjs');
   let file;
-  try { file = path.posix.normalize(String(check.readConfigFile(path.join(folder, check.DEFAULT_CONFIG)).baseline).split(path.sep).join('/')); } catch { return null; }
+  try { file = path.posix.normalize(String(check.resolveConfig(JSON.parse(String(text).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n'))).baseline).split(path.sep).join('/')); } catch { return null; }
   return file === '.' || file.startsWith('../') || file === '..' || path.posix.isAbsolute(file) || /^[A-Za-z]:/.test(file) ? null : file;
 }
 
@@ -403,4 +414,4 @@ function refreshPr({ repo, ci = null, root, commit, workflows = require('./toolk
   }
 }
 
-module.exports = Object.freeze({ BRANCH, TITLE, GUARD_CONFIG, ghApi, RefreshError, BranchSnapshot, changes, refreshPr, isToolkitFile, pending, vendoredCheck });
+module.exports = Object.freeze({ BRANCH, TITLE, GUARD_CONFIG, ghApi, RefreshError, BranchSnapshot, changes, refreshPr, isToolkitFile, namedBaseline, pending, vendoredCheck });

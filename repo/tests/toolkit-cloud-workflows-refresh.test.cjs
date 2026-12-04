@@ -561,7 +561,7 @@ test('refresh PR: a governed repository missing only its plain-text workflow get
   git(dir, ['commit', '--quiet', '-m', 'every copy but the plain-text workflow']);
   const guards = () => {
     const files = new Set(git(dir, ['ls-tree', '-r', '--name-only', 'HEAD', '--', '.github']).split('\n').filter(Boolean));
-    const facts = { repository: REPOSITORY, defaultBranch: 'main', store: { repository: 'acme/TRANSPORT-app', state: 'usable' }, parents: [1], task: { auto_merge: 'off', merge_train: 'off' },
+    const facts = { plainTextReady: summary.plainTextReady(dir, git(dir, ['rev-parse', 'HEAD'])), repository: REPOSITORY, defaultBranch: 'main', store: { repository: 'acme/TRANSPORT-app', state: 'usable' }, parents: [1], task: { auto_merge: 'off', merge_train: 'off' },
       requiredChecks: ['plain-text'], finish: null, drift: null, files, permissions: { checked: true, app: 'Claude Code', missing: 0, stale: 0 }, app: { variable: 'found', secret: 'found' },
       appCommand: 'x', copies: null, stale: null, controller: { holder: 'ctl' } };
     const result = summary.summaryRows(facts);
@@ -586,6 +586,23 @@ test('refresh PR: a governed repository missing only its plain-text workflow get
   assert.deepEqual(refresh.pending({ target: dir, root: ROOT, commit: COMMIT }).rows.map(row => row.file), []);
   assert.match(guards().step.text, /^The plain-text check is missing on the default branch\. Your agent runs Toolkit's plain-text installer on a branch \(install-plain-text-check\.cjs --workflow, in the secure-ci-cd skill\), which adds it with any settings and starting baseline it lacks, and opens its pull request;/);
   assert.doesNotMatch(guards().step.text, /refresh/);
+  // G2 round 2: settings naming a baseline that is not there, beside a default-named one. The refresh
+  // reads the baseline the settings name and adds nothing, so the step names the installer, not it.
+  const settings = JSON.parse(fs.readFileSync(path.join(dir, '.github/plain-text.json'), 'utf8'));
+  put('.github/plain-text.json', `${JSON.stringify({ ...settings, baseline: 'docs/plain-text-baseline.json' }, null, 2)}\n`);
+  put('.github/plain-text-baseline.json', `${JSON.stringify({ schema: 'toolkit-plain-references-baseline/v2', allowed: [] }, null, 2)}\n`);
+  git(dir, ['add', '-A']);
+  git(dir, ['commit', '--quiet', '-m', 'settings name a missing baseline']);
+  assert.deepEqual(refresh.pending({ target: dir, root: ROOT, commit: COMMIT }).rows.map(row => row.file), []);
+  assert.equal(summary.plainTextReady(dir, git(dir, ['rev-parse', 'HEAD'])), false);
+  assert.match(guards().step.text, /^The plain-text check is missing on the default branch\. Your agent runs Toolkit's plain-text installer/);
+  // The named baseline in place: the refresh adds both files and the step names it.
+  put('docs/plain-text-baseline.json', `${JSON.stringify({ schema: 'toolkit-plain-references-baseline/v2', allowed: [] }, null, 2)}\n`);
+  git(dir, ['add', '-A']);
+  git(dir, ['commit', '--quiet', '-m', 'the named baseline']);
+  assert.equal(summary.plainTextReady(dir, git(dir, ['rev-parse', 'HEAD'])), true);
+  assert.deepEqual(refresh.pending({ target: dir, root: ROOT, commit: COMMIT }).rows.map(row => row.file).sort(), ['.github/scripts/plain-text-check.cjs', '.github/workflows/plain-text.yml']);
+  assert.match(guards().step.text, /^The plain-text check is missing on the default branch\. Your agent opens Toolkit's refresh pull request/);
 });
 
 // The parallel CI shards offer is retired (INT-TK421-1391): a repository still carrying an older
