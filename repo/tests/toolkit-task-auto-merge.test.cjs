@@ -648,6 +648,32 @@ test('hold: a typed approval works as before when the answer is yes, and a stand
   assert.match(decide(ctx, bash(ctx, `gh pr merge 8 --squash --match-head-commit ${HEAD}`, session)).deny, /--merge|--squash/, 'and is used once');
 });
 
+// Owner pick A (row 29): a programme file pull request whose only change is min_toolkit moving up lands
+// under task auto-merge with no card, the merge hold reading its diff; any other programme file change
+// keeps the card. Red on main: the merge hold refused both as changes to the merge rules.
+test('hold: with yes, a programme file pull request that only raises min_toolkit lands with no card; any other programme file change waits', (t) => {
+  const ctx = context(t, HOST);
+  const FILE = '.github/toolkit-programme.json';
+  const text = value => `${JSON.stringify(value, null, 2)}\n`;
+  const current = { ...YES, min_toolkit: '3.237.0' };
+  git(ctx.repo, ['checkout', '-q', '-b', 'programme', ctx.main]);
+  ctx.main = commit(ctx.repo, FILE, text(current));
+  git(ctx.repo, ['update-ref', 'refs/remotes/origin/main', ctx.main]);
+  merged(ctx, current);
+  const raised = commit(ctx.repo, FILE, text({ ...current, min_toolkit: '3.239.0' }));
+  git(ctx.repo, ['checkout', '-q', '-b', 'programme-more', ctx.main]);
+  const more = commit(ctx.repo, FILE, text({ ...current, min_toolkit: '3.239.0', required_checks: [] }));
+  git(ctx.repo, ['checkout', '-q', '-b', 'programme-lower', ctx.main]);
+  const lower = commit(ctx.repo, FILE, text({ ...current, min_toolkit: '3.236.0' }));
+  const session = userSession(ctx);
+  ctx.prHead = raised;
+  assert.equal(decide(ctx, bash(ctx, `gh pr merge 7 --merge --match-head-commit ${raised}`, session)), null, 'a raise alone lands on the standing answer');
+  for (const [head, why] of [[more, 'a raise beside another change'], [lower, 'a lower min_toolkit']]) {
+    ctx.prHead = head;
+    assert.match(decide(ctx, bash(ctx, `gh pr merge 7 --merge --match-head-commit ${head}`, session))?.deny || '', /changes the merge rules \(\.github\/toolkit-programme\.json: the programme binding\)/, why);
+  }
+});
+
 test(`${HOST}: governance reports the repository switch, and the upgrade line when it is not set`, t => {
   const conformance = require('../scripts/toolkit-governance-conformance.cjs');
   const ctx = context(t, HOST);

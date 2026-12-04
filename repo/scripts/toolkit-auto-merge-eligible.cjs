@@ -57,12 +57,18 @@
 // changing the enforcement or setup path must never authorise that same change.
 // A change that only moves version stamps (a managed block's toolkit=<version>, a "Version:
 // <date>.<n>" line, a "version" or BRIDGE_VERSION value), as the release bump at merge time does,
-// does not count. The rest of the gate conditions (review, CI, one merge at a time, no open FAIL)
-// are the controller's to check; see the gate rules' task auto-merge section.
+// does not count. Neither does a programme binding change whose only change is min_toolkit moving up
+// (Toolkit releases several times a day): both ends read as JSON objects, min_toolkit is a plain
+// release number at both ends and higher at the head, and every other member reads the same. A raise
+// only asks more of every Toolkit copy, so it loosens no merge rule; any other binding change, a
+// min_toolkit first set or removed included, still waits. The rest of the gate conditions (review, CI,
+// one merge at a time, no open FAIL) are the controller's to check; see the gate rules' task
+// auto-merge section.
 
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const util = require('node:util');
 
 // Any repository.
 const GENERAL = Object.freeze([
@@ -124,6 +130,27 @@ function withoutStamps(text) {
     .replace(/^(const BRIDGE_VERSION = ')\d+\.\d+\.\d+(';)$/gm, '$1*$2');
 }
 
+// The programme binding's two file names (GENERAL's first two rules).
+const BINDING_FILES = Object.freeze(['.github/toolkit-programme.json', '.github/ai-agent-toolkit-programme.json']);
+const RELEASE = /^(\d{1,9})\.(\d{1,9})\.(\d{1,9})$/;
+
+// { from, to } when the binding text `after` differs from `before` only by min_toolkit moving up, else
+// null. Compared as JSON, as every reader reads the file, so a new layout or member order is no change.
+function minToolkitRaise(before, after) {
+  const read = text => { try { const value = JSON.parse(String(text).replace(/^﻿/, '')); return value && typeof value === 'object' && !Array.isArray(value) ? value : null; } catch { return null; } };
+  const was = read(before);
+  const now = read(after);
+  if (!was || !now) return null;
+  const from = RELEASE.exec(typeof was.min_toolkit === 'string' ? was.min_toolkit : '');
+  const to = RELEASE.exec(typeof now.min_toolkit === 'string' ? now.min_toolkit : '');
+  if (!from || !to) return null;
+  const order = [1, 2, 3].map(part => Math.sign(Number(to[part]) - Number(from[part]))).find(sign => sign !== 0);
+  if (order !== 1) return null;
+  const { min_toolkit: _was, ...wasRest } = was;
+  const { min_toolkit: _now, ...nowRest } = now;
+  return util.isDeepStrictEqual(wasRest, nowRest) ? { from: was.min_toolkit, to: now.min_toolkit } : null;
+}
+
 // The [pattern, why] rules for the Toolkit repository or any other.
 function rulesFor(toolkit) { return toolkit ? [...GENERAL, ...TOOLKIT] : GENERAL; }
 function sectionsFor(toolkit) { return toolkit ? SECTIONS : []; }
@@ -143,13 +170,15 @@ function sectionOf(text, heading) {
 // The verdict for a pull request: { eligible, reasons: [{ path, why }] }. `files` are the changed
 // paths (forward slashes); `toolkit` applies the Toolkit's own list; `stampOnly` lists changed paths
 // whose only change is version stamps; `sectionChanged` lists changed paths whose listed section
-// changed (or that were added or deleted); `versions` maps a version file to { before, after }.
-function eligibility({ files, toolkit = false, stampOnly = [], sectionChanged = [], versions = {} }) {
+// changed (or that were added or deleted); `versions` maps a version file to { before, after };
+// `raised` lists the binding files whose only change is min_toolkit moving up, as { path, from, to },
+// returned as `min_toolkit_raised` so the notice after the merge can name it.
+function eligibility({ files, toolkit = false, stampOnly = [], sectionChanged = [], versions = {}, raised = [] }) {
   const rules = rulesFor(toolkit);
   const sections = sectionsFor(toolkit);
   const reasons = [];
   for (const file of files) {
-    if (stampOnly.includes(file)) continue;
+    if (stampOnly.includes(file) || raised.some(entry => entry.path === file)) continue;
     const hit = rules.find(([pattern]) => pattern.test(file));
     if (hit) { reasons.push({ path: file, why: hit[1] }); continue; }
     const section = sections.find(([pattern]) => pattern.test(file));
@@ -160,7 +189,7 @@ function eligibility({ files, toolkit = false, stampOnly = [], sectionChanged = 
     const to = SEMVER.exec(String(after || ''));
     if (from && to && Number(to[1]) > Number(from[1])) reasons.push({ path: file, why: `a major version bump (${before} to ${after})` });
   }
-  return { eligible: reasons.length === 0, reasons };
+  return { eligible: reasons.length === 0, reasons, ...(raised.length ? { min_toolkit_raised: raised } : {}) };
 }
 
 function git(cwd, args) {
@@ -205,7 +234,12 @@ function eligibilityOf(cwd, base, head) {
     const now = sectionOf(after, section[1]);
     if (was === null || now === null || withoutStamps(was) !== withoutStamps(now)) sectionChanged.push(file);
   }
-  return eligibility({ files, toolkit, stampOnly, sectionChanged, versions });
+  const raised = files.filter(file => BINDING_FILES.includes(file)).flatMap(file => {
+    const [before, after] = ends(file);
+    const raise = before !== null && after !== null ? minToolkitRaise(before, after) : null;
+    return raise ? [{ path: file, ...raise }] : [];
+  });
+  return eligibility({ files, toolkit, stampOnly, sectionChanged, versions, raised });
 }
 
 // The commit a ref names in the repository at `cwd` (a ref such as refs/remotes/origin/main), or
@@ -380,6 +414,9 @@ const AFTER_MERGE = uat => (uat.state === 'OWNER_TEST_NEEDED'
   ? ` Owner test after the merge: ${uat.detail}. The owner tests the installed build; at the merge the controller records UAT PENDING on every linked issue, kept on Refs and open until their OK; then it changes the line to UAT: PASSED (their OK).`
   : '');
 
+// The one notice after the merge for a min_toolkit raise, or ''.
+const RAISED_NOTICE = scope => (scope.min_toolkit_raised || []).map(entry => ` After the merge, tell the owner once that the programme file's min_toolkit moved from ${entry.from} to ${entry.to}.`).join('');
+
 function main(argv, { cwd = process.cwd(), stdout = process.stdout, stderr = process.stderr, stdin } = {}) {
   const value = name => { const at = argv.indexOf(name); return at >= 0 ? argv[at + 1] : undefined; };
   const json = argv.includes('--json');
@@ -404,7 +441,7 @@ function main(argv, { cwd = process.cwd(), stdout = process.stdout, stderr = pro
   const held = setupHeld(cwd);
   const ready = scope.eligible && uat.mergeable && !held;
   if (json) stdout.write(`${JSON.stringify({ ...scope, uat, ...(held ? { governance_held: held } : {}), ready }, null, 2)}\n`);
-  else if (ready) stdout.write(`Auto-merge: yes. Nothing here changes the merge rules and the UAT verdict is ${uat.state} (${uat.detail}), so it merges once the other gate conditions hold.${AFTER_MERGE(uat)}\n`);
+  else if (ready) stdout.write(`Auto-merge: yes. Nothing here changes the merge rules and the UAT verdict is ${uat.state} (${uat.detail}), so it merges once the other gate conditions hold.${AFTER_MERGE(uat)}${RAISED_NOTICE(scope)}\n`);
   else stdout.write(`${[...(held ? [held] : []), ...uatLines(uat), ...scopeLines, ...(scope.eligible ? [] : [AFTER_MERGE(uat).trim()].filter(Boolean))].join('\n')}\n`);
   return ready ? 0 : 1;
 }

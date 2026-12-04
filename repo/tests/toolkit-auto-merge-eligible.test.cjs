@@ -142,7 +142,7 @@ test('nothing in the repository still uses the old label, its workflow or its st
   const source = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'toolkit-auto-merge-eligible.cjs'), 'utf8');
   // Node's own modules, plus the readiness hold read by the full check only, inside a try: a copy
   // without that module still runs and holds nothing for it.
-  assert.deepEqual([...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map(match => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'./toolkit-governance-ready.cjs'"], 'it needs nothing but Node\'s own modules and the optional readiness read');
+  assert.deepEqual([...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map(match => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'node:util'", "'./toolkit-governance-ready.cjs'"], 'it needs nothing but Node\'s own modules and the optional readiness read');
   assert.match(source, /try \{ ready = require\('\.\/toolkit-governance-ready\.cjs'\); \} catch \{ return null; \}/, 'the readiness read is optional');
   assert.equal(fs.existsSync(path.join(__dirname, '..', '..', '.github', 'workflows', 'auto-merge-eligible.yml')), false, 'the label workflow is gone');
   const old = 'toolkit-owner-merge';
@@ -550,4 +550,78 @@ test('the rules say an eligible pull request lands with no card, with one notice
   for (const rel of ['repo/contracts/agent-rules/gate-rules.md', 'repo/CONTROLLER.md', 'repo/controller/roles-and-routes.md', 'repo/docs/agent-playbooks/pr-review-and-ci.md', 'repo/docs/changelog.d/README.md', 'repo/contracts/claude-projects/web-controller-projects/SKILL.md', 'repo/scripts/toolkit-merge-train.cjs', 'repo/scripts/refresh-shard-timings.cjs']) {
     assert.doesNotMatch(page(rel), /posts the effects summary as a notice, then runs|RISKY ones keep the merge card\. |merges after the (?:effects )?notice|post the effects notice, then|RISKY, so the owner\\?'s merge card stays|Before (?:each|every) merge\W/, rel);
   }
+});
+
+// Owner pick A (row 29): Toolkit releases several times a day, so a programme file pull request whose
+// only change is min_toolkit moving up lands under task auto-merge, with one notice after and no merge
+// card. The scope check reads the diff: min_toolkit moved up (both ends a plain release number) and the
+// rest of the file reads the same. Any other change to the programme file keeps the card. Red on main:
+// every programme file change waited.
+test('a programme file change that only raises min_toolkit is eligible; any other change to it waits', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-eligible-raise-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const run = args => spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+  const FILE = '.github/toolkit-programme.json';
+  const commitOn = (from, files) => {
+    if (from) assert.equal(run(['checkout', '-q', '--detach', from]).status, 0);
+    for (const [file, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      if (text === null) fs.rmSync(path.join(root, file));
+      else fs.writeFileSync(path.join(root, file), text);
+    }
+    assert.equal(run(['add', '-A']).status, 0);
+    assert.equal(run(['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'change']).status, 0);
+    return run(['rev-parse', 'HEAD']).stdout.trim();
+  };
+  const binding = (changes = {}) => {
+    const value = { schema: 'toolkit.programme-binding.v2', repository: 'acme/app', governance: 'enabled', min_toolkit: '3.237.0', required_checks: ['validate'],
+      task_prs: { auto_merge: 'after-gates', merge_train: 'off' }, ...changes };
+    for (const [key, entry] of Object.entries(changes)) if (entry === undefined) delete value[key];
+    return `${JSON.stringify(value, null, 2)}\n`;
+  };
+  assert.equal(run(['init', '-q', '-b', 'main']).status, 0);
+  const base = commitOn(null, { 'README.md': 'a\n', [FILE]: binding() });
+  const scope = files => eligible.eligibilityOf(root, base, commitOn(base, files));
+  const WAITS = [{ path: FILE, why: 'the programme binding' }];
+
+  // A raise, a patch raise read as numbers (3.237.10 is above 3.237.9) and the older file name.
+  assert.deepEqual(scope({ [FILE]: binding({ min_toolkit: '3.239.0' }) }), { eligible: true, reasons: [], min_toolkit_raised: [{ path: FILE, from: '3.237.0', to: '3.239.0' }] });
+  const patch = commitOn(base, { [FILE]: binding({ min_toolkit: '3.237.9' }) });
+  assert.equal(eligible.eligibilityOf(root, patch, commitOn(patch, { [FILE]: binding({ min_toolkit: '3.237.10' }) })).eligible, true, 'versions compare as numbers');
+  const OLD = '.github/ai-agent-toolkit-programme.json';
+  const old = commitOn(base, { [OLD]: binding() });
+  assert.equal(eligible.eligibilityOf(root, old, commitOn(old, { [OLD]: binding({ min_toolkit: '3.238.0' }) })).eligible, true, 'the older file name too');
+  // The file is compared as JSON, as every reader reads it: the update may rewrite its layout (one line
+  // for required_checks, or the whole file when an edit in place does not read back), so a new layout or
+  // member order beside the raise still reads as the same rest of the file.
+  assert.equal(scope({ [FILE]: binding({ min_toolkit: '3.238.0' }).replace(/\n {2}/g, '\n    ') }).eligible, true, 'another layout');
+  assert.equal(scope({ [FILE]: (({ min_toolkit: _, ...rest }) => `${JSON.stringify({ ...rest, min_toolkit: '3.238.0' })}\n`)(JSON.parse(binding())) }).eligible, true, 'another member order');
+
+  // Everything else to the programme file keeps the card.
+  const waits = {
+    'a lower min_toolkit': binding({ min_toolkit: '3.236.0' }),
+    'the same min_toolkit with another member changed': binding({ required_checks: [] }),
+    'a raise beside a task auto-merge change': binding({ min_toolkit: '3.239.0', task_prs: { auto_merge: 'off', merge_train: 'off' } }),
+    'a raise beside a new member': binding({ min_toolkit: '3.239.0', dependency_updates: { auto_merge: 'patch-minor' } }),
+    'a raise beside a removed member': binding({ min_toolkit: '3.239.0', required_checks: undefined }),
+    'min_toolkit removed': binding({ min_toolkit: undefined }),
+    'min_toolkit that is not a plain release number': binding({ min_toolkit: '3.239.0-rc.1' }),
+    'a file that is not JSON': `${binding({ min_toolkit: '3.239.0' })}}`,
+    'a raise beside a nested change': binding({ min_toolkit: '3.239.0', task_prs: { auto_merge: 'after-gates', merge_train: 'on' } }),
+  };
+  for (const [why, text] of Object.entries(waits)) assert.deepEqual(scope({ [FILE]: text }), { eligible: false, reasons: WAITS }, why);
+  assert.deepEqual(scope({ [FILE]: null }), { eligible: false, reasons: WAITS }, 'the file deleted');
+  const none = commitOn(base, { [FILE]: binding({ min_toolkit: undefined }) });
+  assert.deepEqual(eligible.eligibilityOf(root, none, commitOn(none, { [FILE]: binding() })), { eligible: false, reasons: WAITS }, 'a min_toolkit first set, not moved up');
+  // A raise beside another merge-rule path: only that path waits.
+  assert.deepEqual(scope({ [FILE]: binding({ min_toolkit: '3.239.0' }), '.github/workflows/ci.yml': 'name: ci\n' }),
+    { eligible: false, reasons: [{ path: '.github/workflows/ci.yml', why: 'a CI workflow' }], min_toolkit_raised: [{ path: FILE, from: '3.237.0', to: '3.239.0' }] });
+
+  // The CLI says so: a ready raise names the one notice after the merge.
+  const out = [];
+  const io = { cwd: root, stdout: { write: text => out.push(text) }, stderr: { write: text => out.push(text) } };
+  const raised = commitOn(base, { [FILE]: binding({ min_toolkit: '3.239.0' }) });
+  assert.equal(eligible.main(['--scope-only', '--base', base, '--head', raised], io), 0);
+  assert.equal(eligible.main(['--body-file', '-', '--base', base, '--head', raised], { ...io, stdin: 'Change.\n\nUAT: NOT_REQUIRED (only min_toolkit moves up)\n' }), 0);
+  assert.match(out.at(-1), /^Auto-merge: yes\. .* After the merge, tell the owner once that the programme file's min_toolkit moved from 3\.237\.0 to 3\.239\.0\.\n$/);
 });
