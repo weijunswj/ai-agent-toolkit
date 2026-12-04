@@ -135,12 +135,12 @@ const RELEASE = /^(\d{1,9})\.(\d{1,9})\.(\d{1,9})$/;
 
 // { from, to } when the binding text `after` differs from `before` only by min_toolkit moving up, else
 // null. Compared as JSON, as every reader reads the file, so a new layout or member order is no change.
-// The raise must also be one every reader can then use: no higher than `running` (this copy's release;
-// a binding that asks for more reads as an error on every computer), and the file within the readers'
-// size limit. A member named twice in one object fails it: the parse keeps the last, so a repeated
+// The raise must also be one Toolkit has released: no higher than `running`, which is by default the
+// newest of this copy's release and the managed checkout's (newestRelease), and the file within the
+// readers' size limit. A binding asking for more than any release reads as an error on every computer. A member named twice in one object fails it: the parse keeps the last, so a repeated
 // member hides from this comparison while git still merges its text and can undo a later change. A
 // copy without the version or binding module finds no raise, so the change keeps the card.
-function minToolkitRaise(before, after, { running } = {}) {
+function minToolkitRaise(before, after, { running, userHome } = {}) {
   let version;
   let limit;
   try { version = require('./toolkit-version.cjs'); limit = require('./toolkit-governance-binding.cjs').BINDING_READ_LIMIT; } catch { return null; }
@@ -158,11 +158,23 @@ function minToolkitRaise(before, after, { running } = {}) {
   const to = RELEASE.exec(typeof now.min_toolkit === 'string' ? now.min_toolkit : '');
   if (!from || !to || version.compareVersions(now.min_toolkit, was.min_toolkit) !== 1) return null;
   let ceiling;
-  try { ceiling = running ?? version.readToolkitVersion(); } catch { return null; }
+  try { ceiling = running ?? newestRelease(version, userHome); } catch { return null; }
   if (!version.SEMVER.test(String(ceiling)) || version.compareVersions(now.min_toolkit, ceiling) === 1) return null;
   const { min_toolkit: _was, ...wasRest } = was;
   const { min_toolkit: _now, ...nowRest } = now;
   return sameJson(wasRest, nowRest) ? { from: was.min_toolkit, to: now.min_toolkit } : null;
+}
+
+// The newest Toolkit release on this computer: this copy's, or the managed checkout's where that is
+// newer (the checkout the bridge keeps current, as recorded in ~/.ai-agent-toolkit/current/state.json).
+// The copy an app runs its hooks from can trail that checkout, and the programme file update raises
+// min_toolkit to the checkout's release, so a ceiling of this copy's release alone refused the update's
+// raise as a merge-rules change (PR 1774, 4 December 2026). `userHome` is for tests.
+function newestRelease(version, userHome) {
+  const own = version.readToolkitVersion();
+  let managed = null;
+  try { managed = version.readToolkitVersion(require('./toolkit-user-state.cjs').managedToolkitFile(version.VERSION_REL_PATH, userHome ? { userHome } : {})); } catch { managed = null; }
+  return managed && version.compareVersions(managed, own) === 1 ? managed : own;
 }
 
 // Whether parsed JSON text names a member twice in one object, at any depth. Only called on text that
@@ -254,8 +266,8 @@ function versionAt(cwd, commit, file) {
 }
 
 // The verdict for the pull request from `base` to `head` in the repository at `cwd`, or null when
-// git cannot read it.
-function eligibilityOf(cwd, base, head) {
+// git cannot read it. `userHome` is for tests (minToolkitRaise).
+function eligibilityOf(cwd, base, head, { userHome } = {}) {
   const SHA = /^[0-9a-f]{7,64}$/i;
   if (!SHA.test(String(base)) || !SHA.test(String(head))) return null;
   const listed = git(cwd, ['diff', '--name-only', '--no-renames', '-z', `${base}...${head}`]);
@@ -286,7 +298,7 @@ function eligibilityOf(cwd, base, head) {
   }
   const raised = files.filter(file => BINDING_FILES.includes(file)).flatMap(file => {
     const [before, after] = ends(file);
-    const raise = before !== null && after !== null ? minToolkitRaise(before, after) : null;
+    const raise = before !== null && after !== null ? minToolkitRaise(before, after, { userHome }) : null;
     return raise ? [{ path: file, ...raise }] : [];
   });
   return eligibility({ files, toolkit, stampOnly, sectionChanged, versions, raised });

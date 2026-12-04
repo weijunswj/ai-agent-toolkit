@@ -272,8 +272,12 @@ test('an older programme file gets one update pull request on the owner\'s yes: 
 // owner's step.
 test('an open update that only raises min_toolkit is the controller\'s under task auto-merge, never the owner\'s step', async t => {
   const url = `https://github.com/${SLUG}/pull/30`;
-  const shown = async ({ taskPrs, change = merged => ({ ...merged, min_toolkit: RUNNING }), unread = false }) => {
-    const ctx = fixture(t, { quiet: true, minToolkit: '3.137.0', taskPrs });
+  // The switches in step with this Toolkit either way (Dependabot follows the one answer), so the
+  // only update is min_toolkit.
+  const shown = async ({ on = true, change = merged => ({ ...merged, min_toolkit: RUNNING }), unread = false }) => {
+    const ctx = fixture(t, on
+      ? { quiet: true, minToolkit: '3.137.0', taskPrs: { auto_merge: 'after-gates' }, dependencyUpdates: { auto_merge: 'patch-minor', github_actions: 'owner' } }
+      : { quiet: true, minToolkit: '3.137.0', taskPrs: { auto_merge: 'off', merge_train: 'off' } });
     const merged = JSON.parse(fs.readFileSync(path.join(ctx.repo, '.github', 'toolkit-programme.json'), 'utf8'));
     const head = `${JSON.stringify(change(merged), null, 2)}\n`;
     ctx.cli = { ...QUIET, protectionReader: protectedBy('validate'), switchTransport: { openProgrammeUpdate: () => ({ number: 30, url, text: unread ? null : head }) } };
@@ -284,7 +288,7 @@ test('an open update that only raises min_toolkit is the controller\'s under tas
   const STEP = /^- \*\*Programme file:\*\* An update waits in https:\/\/github\.com\/toolkit-test-fixture\/card\/pull\/30: its checks run first, then Toolkit's merge card asks you here\.$/m;
   const CONTROLLER = `- For your controller: the update in ${url} only raises min_toolkit, so with task auto-merge on your controller lands it once its checks pass, with one notice to you after. Nothing waits for you.`;
 
-  const on = await shown({ taskPrs: { auto_merge: 'after-gates' } });
+  const on = await shown({});
   assert.doesNotMatch(on, STEP, 'no owner step');
   assert.doesNotMatch(on, /^Waiting for you: [^\n]*Programme file/m, 'not waiting for the owner');
   const lines = on.split('\n');
@@ -294,11 +298,10 @@ test('an open update that only raises min_toolkit is the controller\'s under tas
 
   // The owner's step, with its merge card, everywhere else.
   const owners = {
-    'task auto-merge off': { taskPrs: { auto_merge: 'off' } },
-    'no task auto-merge member': { taskPrs: null },
-    'a raise beside another change': { taskPrs: { auto_merge: 'after-gates' }, change: merged => ({ ...merged, min_toolkit: RUNNING, required_checks: ['validate', 'plain-text'] }) },
-    'a raise past this Toolkit': { taskPrs: { auto_merge: 'after-gates' }, change: merged => ({ ...merged, min_toolkit: '999.0.0' }) },
-    'the update\'s file unread': { taskPrs: { auto_merge: 'after-gates' }, unread: true },
+    'task auto-merge off': { on: false },
+    'a raise beside another change': { change: merged => ({ ...merged, min_toolkit: RUNNING, required_checks: ['validate', 'plain-text'] }) },
+    'a raise past this Toolkit': { change: merged => ({ ...merged, min_toolkit: '999.0.0' }) },
+    'the update\'s file unread': { unread: true },
   };
   for (const [why, options] of Object.entries(owners)) {
     const out = await shown(options);
@@ -306,6 +309,28 @@ test('an open update that only raises min_toolkit is the controller\'s under tas
     assert.match(out, /^Waiting for you: [^\n]*Programme file/m, why);
     assert.doesNotMatch(out, /For your controller: the update/, why);
     assert.match(out.trim().split(/\n\s*\n/).at(-1), /gh pr merge 30 --merge/, why);
+  }
+
+  // The owner's yes to such an update: the reply says the controller lands it and hands the chat no
+  // merge; with task auto-merge off, the chat goes to the merge card as before.
+  for (const on of [true, false]) {
+    const ctx = fixture(t, on
+      ? { quiet: true, minToolkit: '3.137.0', taskPrs: { auto_merge: 'after-gates' }, dependencyUpdates: { auto_merge: 'patch-minor', github_actions: 'owner' } }
+      : { quiet: true, minToolkit: '3.137.0', taskPrs: { auto_merge: 'off', merge_train: 'off' } });
+    const prepared = `https://github.com/${SLUG}/pull/31`;
+    ctx.cli = { ...QUIET, protectionReader: protectedBy('validate'), switchTransport: { openProgrammeUpdate: () => null, publishProgrammeUpdate: () => ({ number: 31, url: prepared, head: 'b'.repeat(40) }) } };
+    assert.equal((await run(ctx, ['setup'])).code, 0);
+    const yes = await reply(ctx, '1A');
+    assert.equal(yes.code, 0, yes.err);
+    const agents = yes.out.trim().split(/\n\s*\n/).at(-1);
+    if (on) {
+      assert.match(yes.out, /^Prepared https:\/\/github\.com\/toolkit-test-fixture\/card\/pull\/31: it sets min_toolkit to [^\n]*, and changes nothing else\. It only raises min_toolkit, so with task auto-merge on it lands once its checks pass, with one notice to the owner after and no merge card;/m);
+      assert.doesNotMatch(yes.out, /An update waits in/, 'no owner step left');
+      assert.doesNotMatch(agents, /gh pr merge 31|gh pr checks 31/, 'the chat is handed no merge');
+    } else {
+      assert.match(yes.out, /and changes nothing else\. It applies only after you merge it\./);
+      assert.match(agents, /gh pr merge 31 --merge/);
+    }
   }
 });
 

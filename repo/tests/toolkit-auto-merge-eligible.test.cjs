@@ -141,9 +141,12 @@ test('a section runs from its heading to the next heading of the same or a highe
 test('nothing in the repository still uses the old label, its workflow or its status', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'toolkit-auto-merge-eligible.cjs'), 'utf8');
   // Node's own modules, plus two optional reads inside a try: the readiness hold read by the full check
-  // only, and the release and read limit a min_toolkit raise is checked against. A copy without those
-  // modules still runs; it holds nothing for readiness, and a raise keeps the card.
-  assert.deepEqual([...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map(match => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'./toolkit-version.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-governance-ready.cjs'"], 'it needs nothing but Node\'s own modules and the optional reads');
+  // only, and the release and read limit a min_toolkit raise is checked against (the managed
+  // checkout's release found through the user-state module). A copy without those modules still runs;
+  // it holds nothing for readiness, a raise keeps the card, and without the user-state module the
+  // ceiling is this copy's own release.
+  assert.deepEqual([...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map(match => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'./toolkit-version.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-user-state.cjs'", "'./toolkit-governance-ready.cjs'"], 'it needs nothing but Node\'s own modules and the optional reads');
+  assert.match(source, /try \{ managed = version\.readToolkitVersion\(require\('\.\/toolkit-user-state\.cjs'\)\.managedToolkitFile\(.*\); \} catch \{ managed = null; \}/, 'the managed checkout read is optional');
   assert.match(source, /try \{ ready = require\('\.\/toolkit-governance-ready\.cjs'\); \} catch \{ return null; \}/, 'the readiness read is optional');
   assert.match(source, /try \{ version = require\('\.\/toolkit-version\.cjs'\); limit = require\('\.\/toolkit-governance-binding\.cjs'\)\.BINDING_READ_LIMIT; \} catch \{ return null; \}/, 'the raise reads are optional and fail to the card');
   assert.equal(fs.existsSync(path.join(__dirname, '..', '..', '.github', 'workflows', 'auto-merge-eligible.yml')), false, 'the label workflow is gone');
