@@ -510,21 +510,43 @@ test('cloud: the CLI in installation mode runs refresh only', () => {
 // The gate and the follow-up: the hourly start and issue, comment and pull request activity run a
 // near-free check with the built-in token, which starts the sweep only when there is work; a pass
 // that stops early starts one more run itself.
+// GitHub blocks pull_request_target by default on public repositories (enforced from 2 December 2026):
+// a workflow using it fails at start on every pull request. The failure this prevents: the gate copies
+// in the Toolkit and in every public governed repository failed at start on each pull request for days.
+test('no workflow the Toolkit runs or ships uses pull_request_target', () => {
+  const files = [];
+  const walk = dir => { for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) { if (!['node_modules', '.git', '.tmp'].includes(entry.name)) walk(full); } else if (/\.ya?ml$/.test(entry.name)) files.push(full);
+  } };
+  walk(path.join(ROOT, '.github', 'workflows'));
+  walk(path.join(ROOT, 'skills'));
+  const using = files.filter(file => /^\s*pull_request_target\s*:/m.test(fs.readFileSync(file, 'utf8'))).map(file => path.relative(ROOT, file).replace(/\\/g, '/'));
+  assert.ok(files.length > 5, 'workflow files were found');
+  assert.deepEqual(using, []);
+});
+
 const gatePath = path.join(ROOT, 'skills/github-program-reconciler/templates/toolkit-programme-sweep-gate.yml');
 const gateWorkflow = () => fs.readFileSync(gatePath, 'utf8').replace(/\r\n/g, '\n');
 const gateScript = () => require(path.join(ROOT, 'repo/scripts/toolkit-programme-sweep-gate.cjs'));
 
-test('gate workflow: hourly at minute 41, narrow activity triggers, bots ignored before a runner starts, main only, no secrets', () => {
+test('gate workflow: hourly at minute 41, narrow activity triggers, bots and forks ignored before a runner starts, main only, no secrets', () => {
   const text = gateWorkflow();
-  assert.match(text, /^on:\n  schedule:\n    - cron: '41 \* \* \* \*'\n  workflow_dispatch:\n  issues:\n    types: \[opened, edited, closed, reopened\]\n  issue_comment:\n    types: \[created\]\n  pull_request_target:\n    types: \[opened, synchronize, closed, reopened\]\n    branches: \[main\]\n  workflow_run:\n    workflows: \[Validate\]\n    types: \[completed\]\n\n/m);
-  assert.doesNotMatch(text, /^\s+(pull_request|push|repository_dispatch):/m);
+  assert.match(text, /^on:\n  schedule:\n    - cron: '41 \* \* \* \*'\n  workflow_dispatch:\n  issues:\n    types: \[opened, edited, closed, reopened\]\n  issue_comment:\n    types: \[created\]\n  pull_request:\n    types: \[opened, synchronize, closed, reopened\]\n    branches: \[main\]\n  workflow_run:\n    workflows: \[Validate\]\n    types: \[completed\]\n\n/m);
+  assert.doesNotMatch(text, /^\s+(pull_request_target|push|repository_dispatch):/m);
   assert.match(text, /CI_WORKFLOW: validate\.yml$/m, 'the hourly start also counts finished CI runs');
   assert.match(text, /^permissions:\n  contents: read\n\n/m);
   assert.match(text, /^    permissions:\n      actions: write\n      checks: read\n      contents: read\n      issues: read\n    steps:/m, 'the built-in token reads issues, contents and run annotations and starts workflow runs, nothing more');
-  assert.match(text, /^    if: \$\{\{ github\.ref == 'refs\/heads\/main' && \(github\.event_name == 'schedule' \|\| github\.event_name == 'workflow_dispatch' \|\| github\.event\.sender\.type != 'Bot'\) \}\}$/m);
+  // A pull request from a fork is skipped: its read-only token could not start the sweep.
+  assert.match(text, /^    if: \$\{\{ \(github\.ref == 'refs\/heads\/main' \|\| \(github\.event_name == 'pull_request' && github\.event\.pull_request\.head\.repo\.full_name == github\.repository\)\) && \(github\.event_name == 'schedule' \|\| github\.event_name == 'workflow_dispatch' \|\| github\.event\.sender\.type != 'Bot'\) \}\}$/m);
   assert.match(text, /concurrency:\n  group: toolkit-programme-sweep-gate-\$\{\{ github\.repository \}\}\n  cancel-in-progress: false/);
   assert.match(text, /timeout-minutes: 3/);
-  assert.doesNotMatch(text, /secrets\.|github\.event\.(?:issue|comment|pull_request|workflow_run)\.|head\.sha|head_ref/, 'no secrets, no event text and nothing from the pull request');
+  // The job's `if:` compares the pull request's head repository with this one (the fork skip above): a
+  // comparison GitHub evaluates before a runner starts, so no event text reaches a step. Every other line
+  // holds none.
+  const jobIf = /^    if: [^\n]*$/m.exec(text)[0];
+  assert.deepEqual(jobIf.match(/github\.event\.[\w.]+/g), ['github.event.pull_request.head.repo.full_name', 'github.event.sender.type']);
+  assert.doesNotMatch(text.replace(jobIf, ''), /secrets\.|github\.event\.(?:issue|comment|pull_request|workflow_run)\.|head\.sha|head_ref/, 'no secrets, no event text and nothing from the pull request');
   assert.match(text, /ref: main\n          persist-credentials: false\n          sparse-checkout: repo\/scripts\/toolkit-programme-sweep-gate\.cjs\n/);
   for (const uses of text.match(/^\s+uses: \S+/gm)) assert.match(uses, /@[0-9a-f]{40}$/);
   assert.match(text, /run: node repo\/scripts\/toolkit-programme-sweep-gate\.cjs$/m);
@@ -578,7 +600,9 @@ test('gate: a pass paused at GitHub\'s hourly App limit resumes only once the li
 
 test('gate: activity (a finished CI run included) starts a sweep when none finished in the last hour, or queues one behind a running sweep', () => {
   const { decide } = gateScript();
-  for (const event of ['issues', 'issue_comment', 'pull_request_target', 'workflow_run']) {
+  // pull_request_target: a governed gate copy rendered before the move to pull_request still sends it
+  // (G2: without it, its pull request events started a sweep as an hourly start, skipping the wait).
+  for (const event of ['issues', 'issue_comment', 'pull_request', 'pull_request_target', 'workflow_run']) {
     assert.equal(decide({ event, now: T, lines: [COMPLETE], changedSince: true, runs: [done(HOUR - 1)] }).start, false);
     assert.equal(decide({ event, now: T, lines: [COMPLETE], changedSince: true, runs: [done(HOUR)] }).start, true);
     // M2: the running pass may have read past this change, so one more waits behind it.
@@ -600,7 +624,7 @@ test('gate: a closed issue starts the sweep at once, skipping the hour\'s wait, 
   // Every other issue action, and a comment, still waits the hour.
   for (const action of ['opened', 'edited', 'reopened', '']) assert.equal(closed({ action }).start, false, action);
   assert.equal(decide({ event: 'issue_comment', action: 'closed', now: T, lines: [COMPLETE], changedSince: true, runs: [done(60 * 1000)] }).start, false, 'only an issue close skips the wait');
-  assert.equal(decide({ event: 'pull_request_target', action: 'closed', now: T, lines: [COMPLETE], changedSince: true, runs: [done(60 * 1000)] }).start, false, 'a merged pull request already starts the sweep by its push');
+  assert.equal(decide({ event: 'pull_request', action: 'closed', now: T, lines: [COMPLETE], changedSince: true, runs: [done(60 * 1000)] }).start, false, 'a merged pull request already starts the sweep by its push');
   // The App limit still holds, and a queued or running sweep is handled as for any activity.
   assert.deepEqual(closed({ lines: [PAUSED], runs: [done(5 * 60 * 1000, RESET_WAIT_MS - 1)] }), { start: false, reason: 'the last pass paused at GitHub\'s hourly App limit, which has not reset yet' });
   assert.equal(closed({ lines: [PAUSED], runs: [done(5 * 60 * 1000, RESET_WAIT_MS)] }).start, true);
