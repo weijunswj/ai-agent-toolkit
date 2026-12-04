@@ -93,6 +93,28 @@ test('row 1: an unstarted agent UAT refuses a new G0 or G1 assignment and writes
   assert.equal(JSON.stringify(fx.child(TASK)), accepted, 'reopen: nothing written');
 });
 
+// G2 M1 on PR 1751: reopen read the hold against the accepted gate's old role, before --role applied, so
+// `reopen --role G1` on an accepted G2 assigned G1 past an unstarted agent UAT, and `--role G2` on an
+// accepted G1 was wrongly refused. The hold reads the role the new assignment will have.
+test('red-first (#1467): reopen --role is held by an unstarted agent UAT by the role it names', () => {
+  for (const [from, to, held] of [['G2', 'G1', true], ['G1', 'G2', false], ['G2', 'G0', true]]) {
+    const fx = fixture();
+    fx.sweep();
+    assert.equal(fx.open(), true, 'the sweep flags the landed task');
+    fx.store.mutate('child', TASK, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, lifecycle: 'ACTIVE', gate: { ...doc.gate, role: from, state: 'RETIRED', assignment: { id: `${from.toLowerCase()}-old`, role: from } } }) });
+    const accepted = JSON.stringify(fx.child(TASK));
+    const run = fx.run(['reopen', '--issue', String(TASK), '--reason', 'next gate', '--role', to, '--assignment', `${to.toLowerCase()}-new`]);
+    if (held) {
+      assert.equal(run.error?.code, 'AGENT_UAT_UNSTARTED', `${from} reopened as ${to}`);
+      assert.match(run.error.message, new RegExp(`^${to} not assigned`));
+      assert.equal(JSON.stringify(fx.child(TASK)), accepted, `${from} reopened as ${to}: nothing written`);
+    } else {
+      assert.equal(run.error, null, `${from} reopened as ${to}: ${run.error?.message}`);
+      assert.equal(fx.child(TASK).gate.role, to);
+    }
+  }
+});
+
 test('row 2: recording the start lets the assignment through at once, before the next sweep', () => {
   const fx = fixture();
   fx.sweep();

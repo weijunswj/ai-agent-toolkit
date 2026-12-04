@@ -733,6 +733,10 @@ function describeOutcome(slug, root, result, outcome) {
   return lines;
 }
 
+// The S7 lines that wait only on default-branch protection: once Toolkit's ruleset protects the branch,
+// the next read offers allow auto-merge as a fix, so a yes that adds that ruleset fixes them too.
+const PROTECTION_WAITS = Object.freeze(['the repository does not allow auto-merge', 'the default branch is not protected the way auto-merge needs (see the default-branch protection findings)']);
+
 // The drift in a dependencySecurity verdict that applySecurity does not fix and that only a person can
 // change on GitHub: a Dependabot auto-merge setting problem, and secret scanning or CodeQL it does not
 // turn on here. A file in the repository is never here (repositoryFileFindings).
@@ -851,10 +855,10 @@ function dependencySecurity(root, { offline = false, reader = ghSecurityReader, 
   else if (!known) s7Status = 'unverified';
   else if (policy.auto_merge === 'patch-minor') {
     if (workflow !== 'current') s7.push(workflow === 'missing' ? `${WORKFLOW_REL} is missing` : workflow === 'outdated' ? `${WORKFLOW_REL} is an older Toolkit copy` : `${WORKFLOW_REL} is not Toolkit's file`);
-    if (read.allow_auto_merge === false) s7.push('the repository does not allow auto-merge');
+    if (read.allow_auto_merge === false) s7.push(PROTECTION_WAITS[0]);
     const branch = protectionResult ? protectionResult.status : 'unverified';
     if (protectionResult && protectionResult.reason === 'binding-has-no-required-checks') s7.push('the binding names no required checks, so auto-merge could merge untested code');
-    else if (['drift', 'not-enforceable', 'not-applicable'].includes(branch)) s7.push('the default branch is not protected the way auto-merge needs (see the default-branch protection findings)');
+    else if (['drift', 'not-enforceable', 'not-applicable'].includes(branch)) s7.push(PROTECTION_WAITS[1]);
     else if (branch !== 'conformant' || read.allow_auto_merge === 'unreadable') s7Status = 'unverified';
     else if (!checksMerged) {
       s7Status = 'unverified';
@@ -914,7 +918,7 @@ module.exports = Object.freeze({
   ghSecurityWriter,
   writeSecurityFiles,
   applySecurity,
-  byHandNotes, repositoryFileFindings,
+  byHandNotes, PROTECTION_WAITS, repositoryFileFindings,
   describeOutcome,
   SETTING_LABELS,
   dependencySecurity,
