@@ -154,13 +154,15 @@ test('S-6 out-of-date permissions: no start line in Claude Code, which has its t
   const root = tmp();
   const enabled = { state: 'ENABLED', rule: 'M1', materials_complete: true, programme_records_bind: false, root };
   const outdated = (folder, host) => ({ checked: true, host, app: host === 'codex' ? 'Codex' : 'Claude Code', missing: 3, stale: 1 });
-  const start = host => gate.sessionLine(root, { stateReader: () => enabled, host, programmeDeps: { permissions: outdated } });
-  assert.doesNotMatch(start('claude'), /Toolkit permissions:/);
+  const start = (host, extra = {}) => gate.sessionLine(root, { stateReader: () => enabled, host, programmeDeps: { permissions: outdated }, ...extra });
+  assert.doesNotMatch(start('claude', { permissionsAtStart: false }), /Toolkit permissions:/);
   assert.match(start('codex'), /Toolkit permissions: Codex's Toolkit permission lines on this computer are out of date \(3 missing, 1 old\)/);
-  // The entry points name their app as the gate reads it, and Claude Code's turn-end line is still there.
+  // The Claude Code entry point leaves the line out and Codex's keeps it; Claude Code's turn-end line is still there.
   const scripts = path.join(__dirname, '..', 'scripts');
-  assert.match(fs.readFileSync(path.join(scripts, 'toolkit-governance-hook.cjs'), 'utf8'), /gate\.sessionLine\(input\.cwd, \{[^}]*host: 'claude'/);
-  assert.match(fs.readFileSync(path.join(scripts, 'toolkit-codex-session-start.cjs'), 'utf8'), /gate\.sessionLine\(input\.cwd, \{[^}]*host: 'codex'/);
+  assert.match(fs.readFileSync(path.join(scripts, 'toolkit-governance-hook.cjs'), 'utf8'), /gate\.sessionLine\(input\.cwd, \{[^}]*host: 'claude'[^}]*permissionsAtStart: false \}\)/);
+  const codex = fs.readFileSync(path.join(scripts, 'toolkit-codex-session-start.cjs'), 'utf8');
+  assert.match(codex, /gate\.sessionLine\(input\.cwd, \{[^}]*host: 'codex'/);
+  assert.doesNotMatch(codex, /permissionsAtStart/);
   assert.match(fs.readFileSync(path.join(scripts, 'toolkit-owed-check-hook.cjs'), 'utf8'), /function permissionsNote\(/);
 });
 

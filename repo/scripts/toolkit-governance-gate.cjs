@@ -1482,16 +1482,17 @@ class ToolGate {
 // governance" line names why that read failed.
 // `localCopy` is this start's catch-up line (toolkit-repo-catchup.cjs), if any: it leads the text, or
 // joins the held block when governance is held and the checkout could not move.
-function sessionLine(cwd, { registryOptions = {}, stateReader = null, now, sessionId = null, programmeDeps = {}, refresh = null, host = null, limit = SESSION_TEXT_LIMIT, localCopy = null } = {}) {
+function sessionLine(cwd, { registryOptions = {}, stateReader = null, now, sessionId = null, programmeDeps = {}, refresh = null, host = null, limit = SESSION_TEXT_LIMIT, localCopy = null, permissionsAtStart = true } = {}) {
   const verdict = new GovernanceGate({ registryOptions, stateReader, now }).evaluate(cwd, { sessionId });
   // Toolkit runs no scheduled tasks on a computer any more (the cloud sweep does that work), so the
   // session line reads no task registry and names no computer task.
-  return verdictLine(verdict, registryOptions, programmeDeps, refresh, host, limit, localCopy);
+  return verdictLine(verdict, registryOptions, programmeDeps, refresh, host, limit, localCopy, permissionsAtStart);
 }
 
 // `host` is the app the calling entry point runs in, for the permissions line (permissionsLine);
-// `limit` is the room the calling hook leaves for this text.
-function verdictLine(verdict, registryOptions, programmeDeps, refresh = null, host = null, limit = SESSION_TEXT_LIMIT, localCopy = null) {
+// `limit` is the room the calling hook leaves for this text. `permissionsAtStart` false leaves the
+// out-of-date permissions line out, for an entry point whose app shows it elsewhere.
+function verdictLine(verdict, registryOptions, programmeDeps, refresh = null, host = null, limit = SESSION_TEXT_LIMIT, localCopy = null, permissionsAtStart = true) {
   const state = verdict.state;
   const copy = typeof localCopy === 'string' && localCopy ? localCopy : null;
   const lead = text => (copy ? `${copy}\n${text}` : text);
@@ -1512,7 +1513,7 @@ function verdictLine(verdict, registryOptions, programmeDeps, refresh = null, ho
   // A missing Governance App or an evidence store that cannot be used, from the last check; while held
   // they are in the block instead.
   const parts = bound ? require('./toolkit-governance-parts.cjs').sessionLines(state, registryOptions, { ...programmeDeps, ...(held ? { partsInBlock: true } : {}) }) : [];
-  const permissions = held && ready.missing.some(item => item.part === 'permissions') ? [] : permissionsLine(state, programmeDeps, host);
+  const permissions = !permissionsAtStart || (held && ready.missing.some(item => item.part === 'permissions')) ? [] : permissionsLine(state, programmeDeps, host);
   const stuck = held && copy && STUCK_COPY.test(copy);
   const block = held ? `${heldBlock(ready, finish, stuck ? copy : null)}\n\n` : '';
   const unchecked = ready && ready.applies && ready.ready && ready.firstCheck ? [UNCHECKED_LINE] : [];
@@ -1556,11 +1557,10 @@ function heldBlock(ready, finish, stuck) {
 // them. Lines never set up at all, where the readiness hold applies, are in the held block instead
 // (toolkit-governance-ready.cjs); out-of-date lines hold nothing. It reads local files only, and any
 // failure drops the line. Cloud sessions (Projects included) never get it: their text is
-// cloudSessionText. Claude Code gets no start line: its turn-end owed check shows the owner the same
-// line directly (toolkit-owed-check-hook.cjs permissionsNote), so the start one only repeated it.
-// Codex has no turn-end line and keeps this one.
+// cloudSessionText. An entry point whose app shows the same line at its first turn end passes
+// permissionsAtStart false to sessionLine, so its start does not repeat it.
 function permissionsLine(state, deps = {}, host = null) {
-  if (state.state !== 'ENABLED' || !state.root || host === 'claude') return [];
+  if (state.state !== 'ENABLED' || !state.root) return [];
   try {
     const found = (deps.permissions || ((root, app) => require('./toolkit-permissions.cjs').permissionsState(root, app ? { host: app } : {})))(state.root, host);
     if (!found || found.checked !== true || !(found.missing > 0 || found.stale > 0)) return [];

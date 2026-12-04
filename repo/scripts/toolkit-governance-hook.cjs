@@ -226,7 +226,9 @@ function respondSteady(event, input, options) {
       // for it; it counts as shown only once that text is built, so a failure there never loses it.
       const slow = slowCiLine(input, options);
       const limit = gate.SESSION_TEXT_LIMIT - Buffer.byteLength(beside, 'utf8') - (slow ? Buffer.byteLength(`\n\n${slow.text}`, 'utf8') : 0);
-      const governance = gate.sessionLine(input.cwd, { ...options, sessionId: gate.sessionIdOf(input), refresh: fresh, host: 'claude', limit, localCopy: caughtUp });
+      // Claude Code's turn-end owed check shows the owner the out-of-date permissions line directly
+      // (toolkit-owed-check-hook.cjs permissionsNote), so the session start leaves it out.
+      const governance = gate.sessionLine(input.cwd, { ...options, sessionId: gate.sessionIdOf(input), refresh: fresh, host: 'claude', limit, localCopy: caughtUp, permissionsAtStart: false });
       noteRulesGiven(input, governance, gate, options);
       text = [governance, slow && slow.markShown() ? slow.text : null].filter(Boolean).join('\n\n');
     }

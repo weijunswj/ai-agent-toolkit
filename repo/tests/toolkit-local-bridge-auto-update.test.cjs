@@ -144,10 +144,12 @@ test('a move that brings a setup row the last setup run did not show is counted 
 // and the prompt hook reads the hub's state file only when a refresh is already due.
 test('counting and saying the new setup rows reads files only', () => {
   const body = (file, name) => {
-    const text = fs.readFileSync(path.join(repoRoot, 'repo', 'scripts', file), 'utf8');
+    // A Windows checkout has CRLF line endings, so the function's end is found on LF text.
+    const text = fs.readFileSync(path.join(repoRoot, 'repo', 'scripts', file), 'utf8').replace(/\r\n/g, '\n');
     const start = text.indexOf(`function ${name}(`);
-    assert.ok(start >= 0, `${file} has ${name}`);
-    return text.slice(start, text.indexOf('\n}\n', start));
+    const end = text.indexOf('\n}\n', start);
+    assert.ok(start >= 0 && end > start, `${file} has ${name}`);
+    return text.slice(start, end);
   };
   for (const [file, name] of [['toolkit-local-bridge.cjs', 'setupBankRows'], ['toolkit-local-bridge.cjs', 'setupRowsAfterMove'], ['toolkit-governance-hook.cjs', 'unsetSettings'], ['toolkit-update-notice.cjs', 'unsetSettingsPhrase']]) {
     assert.doesNotMatch(body(file, name), /spawn|exec|child_process|gitCommand|\bgit\(|https?|fetch\(/, `${file} ${name}`);

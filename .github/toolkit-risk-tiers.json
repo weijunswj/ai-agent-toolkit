@@ -26,6 +26,7 @@
     "repo/contracts/controller-kernel/**",
     "repo/contracts/toolkit-local-bridge/**",
     "repo/contracts/hooks/**",
+    "repo/contracts/toolkit-switches.json",
     "skills/repository-agent-rules/repo-local/**",
     "skills/toolkit-setup/**",
     "skills/toolkit-env/**",
