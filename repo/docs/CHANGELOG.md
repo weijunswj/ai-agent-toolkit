@@ -1,5 +1,31 @@
 # Toolkit Changelog
 
+## 3.242.0
+
+### Changed
+
+- The Toolkit repository runs the plain-text check and the personal data guard only as every governed repository does: from their copies under `.github`, each its own required check. Its validate check no longer runs them a second time from source, and the plain-text baseline now lives at `.github/plain-text-baseline.json`, written by the plain-text installer.
+- The repository-agent-rules skill no longer says to skip the plain-text installer in a Toolkit source checkout.
+
+### Removed
+
+- `repo/scripts/check-plain-references.cjs`, the source wrapper of the plain-text check; its baseline upkeep is the check copy's own `--prune-baseline` and `--migrate-baseline`.
+
+### Fixed
+
+- The plain-text check and its installer refuse settings whose `baseline` path leaves the repository (`..`, an absolute path or a drive letter), so neither reads nor writes a baseline outside it.
+- The governance summary shows the Cloud workflows and Guards rows as ON when every copy is in place, as the other parts do, instead of leaving them out.
+- Where the summary's settings question adds Toolkit's protected default-branch ruleset, the Security settings row no longer lists the same protection, or allow auto-merge that waits on it, to change by hand: they show as drift that yes fixes, and the question names allow auto-merge among its effects.
+- After an answer to the governance summary (its programme file or settings question, or the auto-merge switch), the reply restates every step still left; a question still open is asked again by the summary, with its own reply ticket.
+- A Toolkit pull request the summary names or an answer prepares (a programme file update, Toolkit's refresh pull request, the auto-merge switch) goes to its merge summary and Toolkit's merge card in the same chat: the agent waits for its checks, runs the merge through the merge hold, then shows the summary again. The owner's step says so instead of asking them to merge it and say toolkit governance.
+- **A started agent UAT cannot go stale unseen:** the sweep's board self-check (`BOARD_ROW_STALE`) now names a task whose agent UAT was recorded started more than 24 hours ago with no result, or with no start time recorded, so the controller records the result, restarts it or disposes it with the reason. Before, such a row read "UAT owed, started" for days with no finding.
+- **An unread G2 verdict never shows as Merge due:** when a pass could not read the open pull requests' G2 verdicts, a task whose PR passed review at its head now reads `Merge or fix due: PR #<n> (G2 verdict not read: <code>)` on the board, on a full and a single-task pass alike, instead of a plain merge due that may be a builder's fix due.
+- **A waiting-only turn is no result:** the turn-end owed check no longer lists a side session's turn that left its own background wait running (a CI watch or a monitor) and pushed, saved, posted, sent and asked nothing. A local file edit alone does not make such a turn a result; its result comes when the wait returns.
+- **Last Updated follows work on every open task PR:** a new head on any open pull request of a task, stacked ones included, now counts as real work, so a push moves the task's Last Updated even when its tracked PR has merged. Comments move it only from accounts that can write to the repository (owner, member or collaborator); an outside account's comment on a public task no longer does.
+- **`reopen --role` sets the role it names:** reopening an accepted gate with a new assignment and `--role G0|G1|G2` now gives the correction that role, instead of keeping the old one. `--role` on a gate that is not accepted is refused.
+- **A G1 acceptance stands on a body-only review carry:** when the newest G2 verdict at the live head is a FAIL whose Lows were carried into the task page, and the page keeps the owed UAT and passes the text check, `return --consume --verdict ACCEPT` for the G1 now accepts it, as the landing finder already does. Carries from accounts that cannot write here still count for nothing.
+- **`--dry-run` never writes:** a writing command with no dry run of its own (`update`, `assign`, `return`, `reconcile --apply` and the rest) now refuses `--dry-run` before anything runs, instead of ignoring it and writing. `run-order`, `closing-comment`, `migrate-state`, `file`, `shape` and `rows` keep their dry runs.
+
 ## 3.241.0
 
 ### Changed
