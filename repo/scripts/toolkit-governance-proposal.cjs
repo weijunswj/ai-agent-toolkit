@@ -384,7 +384,13 @@ function updateBody(mergedText, text, update) {
     update.dependency_updates ? `Dependabot: one auto-merge answer covers task pull requests, merge trains and Dependabot, and this repository's is ${dependencyOn(update) ? 'on' : 'off'}. ${SWITCH_MEANING['dependency_updates.auto_merge'][dependencyOn(update) ? 'patch-minor' : 'off']}` : '',
   ].filter(Boolean).join('\n\n');
   const retired = retiredDropped(mergedText, text);
-  return `This ${updateWords(update)} in \`${cache.BINDING_PATH}\`${retired ? `, and deletes ${retired}` : ''}. Nothing else changes.\n\n${why}\n\nIt applies only after the owner merges it. After the merge, \`refresh governance\` reads it back on each computer.`;
+  // The merge-scope check's own rule (toolkit-auto-merge-eligible.cjs): a raise alone lands under task
+  // auto-merge, so its body carries the UAT line that check reads.
+  const raiseOnly = require('./toolkit-auto-merge-eligible.cjs').minToolkitRaise(mergedText, text) !== null;
+  const lands = raiseOnly
+    ? `It only raises min_toolkit, so where task auto-merge is on it lands once its checks pass, with one notice after and no merge card; elsewhere it applies only after the owner merges it.`
+    : 'It applies only after the owner merges it.';
+  return `This ${updateWords(update)} in \`${cache.BINDING_PATH}\`${retired ? `, and deletes ${retired}` : ''}. Nothing else changes.\n\n${why}\n\n${lands} After the merge, \`refresh governance\` reads it back on each computer.${raiseOnly ? '\n\nUAT: NOT_REQUIRED (it only raises min_toolkit; nothing for the owner to try)' : ''}`;
 }
 function startsHold({ from, to }) {
   const { HOLD_FROM } = require('./toolkit-governance-ready.cjs');

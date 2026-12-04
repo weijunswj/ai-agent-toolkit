@@ -528,6 +528,7 @@ test('the programme file update refuses a moved default branch or a second open 
   assert.ok(!pr.input.body.includes(MARKER), 'never read as a governance decision');
   assert.match(pr.input.body, /^This sets min_toolkit to 3\.202\.0 \(now 3\.137\.0\), so governance waits while a setup part is missing, and adds "Quote Basis click budget" and "plain-text" to the required checks in `\.github\/toolkit-programme\.json`\. Nothing else changes\./);
   assert.match(pr.input.body, /the checks already listed stay.*It applies only after the owner merges it\./s);
+  assert.doesNotMatch(pr.input.body, /UAT:|only raises min_toolkit/, 'more than a raise keeps the owner\'s merge');
 });
 
 // An open update an older Toolkit made is read with its head's programme file, and raised in place on
@@ -565,6 +566,10 @@ test('an open programme file update is read with its file and raised in place on
   const patch = gh.calls.find(call => call.args.includes('PATCH'));
   assert.equal(patch.input.title, 'Bring the programme file up to date');
   assert.match(patch.input.body, /^This sets min_toolkit to 3\.237\.0 \(now 3\.208\.0\) in `\.github\/toolkit-programme\.json`\. Nothing else changes\./);
+  // Row 29 (owner pick A): a raise alone says it lands under task auto-merge and carries the UAT line
+  // the merge-scope check reads; the publish test above (more than a raise) keeps the owner's merge.
+  assert.match(patch.input.body, /\n\nIt only raises min_toolkit, so where task auto-merge is on it lands once its checks pass, with one notice after and no merge card; elsewhere it applies only after the owner merges it\. After the merge/);
+  assert.match(patch.input.body, /\n\nUAT: NOT_REQUIRED \(it only raises min_toolkit; nothing for the owner to try\)$/);
   assert.ok(!gh.calls.some(call => /git\/refs$|pulls$/.test(call.args[1] || '') && call.input !== undefined), 'no new branch or pull request');
   const pushed = fakeGh(routes({ branchAt: 'a'.repeat(40) }));
   assert.throws(() => new GitHubProposalTransport({ run: pushed.runner }).raiseProgrammeUpdate(SLUG, open, merged, text, update), { code: 'PROPOSAL_BRANCH_CHANGED' });
