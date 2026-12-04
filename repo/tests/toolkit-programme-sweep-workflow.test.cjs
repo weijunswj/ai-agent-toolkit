@@ -521,12 +521,7 @@ test('no workflow the Toolkit runs or ships uses pull_request_target', () => {
   } };
   walk(path.join(ROOT, '.github', 'workflows'));
   walk(path.join(ROOT, 'skills'));
-  // A rendered copy (the Toolkit's own, like any governed repository's) is made from a template walked
-  // here, and only at a Toolkit commit on main, so its refresh pull request after the merge carries the
-  // template's trigger; the template is what this test holds.
-  const rendered = file => fs.readFileSync(file, 'utf8').startsWith('# AI-AGENT-TOOLKIT:cloud-workflows:RENDERED ');
-  assert.ok(files.some(rendered), 'the Toolkit carries rendered copies');
-  const using = files.filter(file => !rendered(file) && /^\s*pull_request_target\s*:/m.test(fs.readFileSync(file, 'utf8'))).map(file => path.relative(ROOT, file).replace(/\\/g, '/'));
+  const using = files.filter(file => /^\s*pull_request_target\s*:/m.test(fs.readFileSync(file, 'utf8'))).map(file => path.relative(ROOT, file).replace(/\\/g, '/'));
   assert.ok(files.length > 5, 'workflow files were found');
   assert.deepEqual(using, []);
 });
