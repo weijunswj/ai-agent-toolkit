@@ -50,10 +50,10 @@ test('(d) the installed root entrypoints load no model or effort lock', () => {
 test('synthetic captured sources resolve every role while documented host limits stay policy-only', () => {
   const expected = {
     'owner-gpt': {
-      DISCOVERY: { provider: 'openai', model: 'gpt-6.1-sol', reasoning: 'high' },
-      BUILDER: { provider: 'openai', model: 'gpt-6.1-sol', reasoning: 'high' },
-      DESIGN_CHALLENGE: { provider: 'openai', model: 'gpt-6.1-sol', reasoning: 'xhigh' },
-      G2: { reviewer_id: 'sol', provider: 'openai', model: 'gpt-6.1-sol', reasoning: 'xhigh' },
+      DISCOVERY: { provider: 'openai', model: 'gpt-6.2-sol', reasoning: 'high' },
+      BUILDER: { provider: 'openai', model: 'gpt-6.2-sol', reasoning: 'high' },
+      DESIGN_CHALLENGE: { provider: 'openai', model: 'gpt-6.2-sol', reasoning: 'xhigh' },
+      G2: { reviewer_id: 'sol', provider: 'openai', model: 'gpt-6.2-sol', reasoning: 'xhigh' },
     },
     'owner-claude': {
       DISCOVERY: { provider: 'anthropic', model: 'opus-5.5', reasoning: 'high' },

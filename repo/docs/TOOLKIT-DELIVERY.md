@@ -129,7 +129,7 @@ The central named stack registry is the sole source of model and effort choices.
 
 | Selected stack | G0 and G1 lead | Design challenge | Final G2 set |
 |---|---|---|---|
-| `owner-gpt` | Sol 6.1 High | Sol 6.1 XHigh | One Sol 6.1 XHigh review |
+| `owner-gpt` | Sol 6.2 High | Sol 6.2 XHigh | One Sol 6.2 XHigh review |
 | `owner-claude` | Opus 5.5 High | Opus 5.5 XHigh | One Opus 5.5 XHigh review |
 
 This table projects the registry. G0.Discuss resolves to the same selected lead binding as G0.Discovery, with no separate registry role or hardcoded provider/model. Helpers are not in the registry: a lead sets each one's model and effort under the cost rule (`agent-cost-control`), strictly cheaper than itself. Helpers are leaves: no recursive delegation, scope approval, gate dispatch or final acceptance. An absent exact route is reported, never substituted. A gatekeeper is no registry role: it is a launcher session on the mid tier at medium effort under the cost-control ladder, and the controller rules say what it may do.

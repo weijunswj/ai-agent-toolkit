@@ -40,7 +40,7 @@ test('a gate brief is refused at launch unless its lines and launch fields match
     ['the wrong member for the gate', start({ prompt: 'Gate: G1\nRoute: owner-claude DISCOVERY opus-5.5/high\nAssignment: x1' }), {}, /not the G1 route \(BUILDER\)/],
     ['a Route line off the pin', start({ prompt: 'Gate: G1\nRoute: owner-claude BUILDER opus-5.5/xhigh\nAssignment: x1' }), {}, /pin is opus-5\.5\/high/],
     ['the retired Route override line', start({ prompt: `${G1_BRIEF}\nRoute override: INT-1` }), {}, /Route override line .* is retired/],
-    ['a Codex-only route on Claude Code', start({ prompt: 'Gate: G1\nRoute: owner-gpt BUILDER gpt-6.1-sol/high\nAssignment: x1' }), {}, /gpt-6\.1-sol is not a Claude model/],
+    ['a Codex-only route on Claude Code', start({ prompt: 'Gate: G1\nRoute: owner-gpt BUILDER gpt-6.2-sol/high\nAssignment: x1' }), {}, /gpt-6.2-sol is not a Claude model/],
     ['no Assignment line', start({ prompt: 'Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nBuild it.' }), {}, /has no `Assignment:` line/],
     ['an Assignment line that is not an id', start({ prompt: 'Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: #1265 slice four' }), {}, /`Assignment: #1265 slice four` is not an assignment id/],
     // Refused: launch fields.
