@@ -708,11 +708,26 @@ test('automatic validation keeps the canonical full gate and is the only validat
   assert.equal(fs.existsSync(path.join(repoRoot, '.github', 'workflows', 'validate-toolkit.yml')), false);
 });
 
+// The Toolkit runs its CI checks as every governed repository does: the plain-text check and the
+// personal data guard from their copies under .github, in their own required checks, with the
+// plain-text settings and baseline in .github. Red before: validate also ran both from source, and
+// the baseline lived under repo/contracts/plain-references.
+test('the Toolkit runs the plain-text check and the personal data guard only from their .github copies', () => {
+  const settings = JSON.parse(readText('.github/plain-text.json'));
+  assert.equal(settings.baseline, '.github/plain-text-baseline.json');
+  assert.ok(fs.existsSync(path.join(repoRoot, '.github', 'plain-text-baseline.json')), 'the baseline the settings name is there');
+  assert.equal(fs.existsSync(path.join(repoRoot, 'repo', 'contracts', 'plain-references')), false, 'the old baseline folder is gone');
+  assert.equal(fs.existsSync(path.join(repoRoot, 'repo', 'scripts', 'check-plain-references.cjs')), false, 'no source wrapper runs the check a second time');
+  const validate = readText('.github/workflows/validate.yml');
+  assert.doesNotMatch(validate, /personal-data-guard\.cjs|check-plain-references|plain-text-check\.cjs/, 'validate runs neither check from source');
+  assert.doesNotMatch(readText('repo/scripts/validate-toolkit.cjs'), /check-plain-references|plainReferences/);
+});
+
 test('every validation job fetches full history before its own validation floor', () => {
   const relPath = '.github/workflows/validate.yml';
   const source = readText(relPath);
   assert.deepEqual(validationWorkflowCheckoutErrors(source), [], relPath);
-  assert.deepEqual(workflowJobNames(source), ['route', 'tests-linux', 'tests-windows', 'tests-clock-ahead', 'hook-pack', 'hook-pack-windows', 'personal-data-source', 'issue-closure', 'gate', 'validate']);
+  assert.deepEqual(workflowJobNames(source), ['route', 'tests-linux', 'tests-windows', 'tests-clock-ahead', 'hook-pack', 'hook-pack-windows', 'issue-closure', 'gate', 'validate']);
   assert.match(source, /^permissions:\n  contents: read$/m, relPath + ' read-only permissions');
   assert.match(source, /^on:\n  pull_request:\n/m, relPath + ' pull_request trigger');
   assert.match(source, /^  push:\n    branches:\n      - main$/m, relPath + ' main push trigger');
@@ -840,16 +855,4 @@ test('managed source-of-truth and instruction checks pass from an explicit works
     });
     assert.equal(result.status, 0, `${script}\n${result.stderr}`);
   }
-});
-
-test('validator rejects a scratch root with an unused kept term', () => {
-  const cwd = copyRepo();
-  const file = path.join(cwd, '.github/plain-text.json');
-  const config = JSON.parse(fs.readFileSync(file, 'utf8'));
-  config.kept_terms.push({ file: 'docs/absent.md', text: 'V987654', reason: 'unused scratch exemption' });
-  fs.writeFileSync(file, JSON.stringify(config));
-  const result = spawnSync(process.execPath, [path.join(cwd, 'repo/scripts/validate-toolkit.cjs'), '--workspace', cwd], { cwd, encoding: 'utf8', timeout: 30000 });
-  assert.ifError(result.error);
-  assert.equal(result.status, 1, result.stdout + result.stderr);
-  assert.match(result.stderr, /kept term "V987654" for docs\/absent.md is no longer needed \(it exempts nothing\)/);
 });

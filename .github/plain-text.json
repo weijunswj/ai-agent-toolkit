@@ -1,6 +1,6 @@
 {
   "schema": "toolkit-plain-text-config/v1",
-  "description": "Toolkit's own settings for the plain-text check. This repository runs the check as every governed repository does, from its copy under .github/scripts in the plain-text workflow. Until the duplicate is dropped, repo/scripts/check-plain-references.cjs also runs it from source with this file inside the validate check. Banned terms are Toolkit's own shorthand codes; ordinary words are left to people and reviewers. The baseline is empty and only shrinks; while it exists, --init-baseline refuses to write a new one.",
+  "description": "Toolkit's own settings for the plain-text check. This repository runs the check as every governed repository does, from its copy under .github/scripts in the plain-text workflow. Banned terms are Toolkit's own shorthand codes; ordinary words are left to people and reviewers. The baseline is empty and only shrinks; while it exists, --init-baseline refuses to write a new one.",
   "include": [
     ".agents/",
     ".claude-plugin/",
@@ -130,5 +130,5 @@
       "reason": "Markdown's top heading level"
     }
   ],
-  "baseline": "repo/contracts/plain-references/baseline.json"
+  "baseline": ".github/plain-text-baseline.json"
 }

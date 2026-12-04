@@ -10,7 +10,6 @@ const sourceLockAudit = require('./audit-project-source-locks.cjs');
 const sourceWatchReviewState = require('./source-watch-review-state.cjs');
 const surfaceAudit = require('./audit-published-surfaces.cjs');
 const skillPortabilityAudit = require('./audit-skill-portability.cjs');
-const plainReferences = require('./check-plain-references.cjs');
 const versionAtMerge = require('./toolkit-version-at-merge.cjs');
 
 function workspaceRootFromArgs(args = process.argv.slice(2)) {
@@ -970,15 +969,6 @@ function validateTrackedLocalRuntimeFiles(errors) {
 }
 
 
-// User-facing docs, skills and instructions say what a reference means instead of linking GitHub issues or pull requests.
-function validatePlainReferences(errors) {
-  try {
-    const result = plainReferences.check(root);
-    for (const finding of result.failures) fail(errors, plainReferences.describeFailure(finding));
-    for (const entry of result.unusedKept) fail(errors, `kept term "${entry.text}" for ${entry.file} is no longer needed (it exempts nothing); remove it from kept_terms`);
-  } catch (error) { fail(errors, `Plain-references check could not run: ${error.message}`); }
-}
-
 function validateContinuousCoreSources(errors) {
   try {
     const compiler=require('./toolkit-gate-contract-compiler.cjs');
@@ -1020,7 +1010,6 @@ function validateAll() {
   validateContracts(errors);
   validateContinuousCoreSources(errors);
   validateLegacyReferences(errors);
-  validatePlainReferences(errors);
   validateExecutables(errors);
   validateNoSecrets(errors);
   validateTrackedLocalRuntimeFiles(errors);
