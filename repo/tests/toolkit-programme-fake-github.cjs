@@ -449,6 +449,21 @@ class FakeGitHub {
   }
 
   graphqlRoute(body) {
+    // The turn-end prerequisite read: each issue's state and each pull request's merged flag, null when
+    // there is no such issue or pull request.
+    if (body.query.includes('prerequisiteStates')) {
+      if (this.prerequisitesRefused) return ok(502, { message: 'Bad gateway' });
+      const repository = {};
+      for (const [, alias, number] of body.query.matchAll(/(t\d+): issue\(number:(\d+)\)/g)) {
+        const issue = this.issues.get(Number(number));
+        repository[alias] = issue ? { state: issue.state === 'closed' ? 'CLOSED' : 'OPEN' } : null;
+      }
+      for (const [, alias, number] of body.query.matchAll(/(p\d+): pullRequest\(number:(\d+)\)/g)) {
+        const pr = this.prs.get(Number(number));
+        repository[alias] = pr ? { merged: Boolean(pr.merged) } : null;
+      }
+      return ok(200, { data: { repository } });
+    }
     // The status read: each task's title, body and newest comments (the count the query asks for).
     if (body.query.includes('taskStatusPages')) {
       const repository = {};

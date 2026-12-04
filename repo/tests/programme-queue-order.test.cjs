@@ -90,7 +90,7 @@ test('started tasks stay above the queue: a gate starting over a note, a sign-of
   f.mutate(5, doc => ({ ...state.assignGate(doc, { assignment: 'g1-a1', role: 'G1', now: new Date(epoch).toISOString() }), blockers: ['Waiting for a key'] }));
   f.mutate(6, () => ({ blockers: ['task #2: the P0 task lands first'] }));
   f.run();
-  assert.deepEqual(f.rows().map(([issue, status, waiting]) => `${issue} ${status} ${waiting}`), ['#5 NOW · IN PROGRESS G1 starting', '#4 NOW · AWAITING SIGN-OFF Close: every row done',
+  assert.deepEqual(f.rows().map(([issue, status, waiting]) => `${issue} ${status} ${waiting}`), ['#5 NOW · IN PROGRESS G1 starting', '#4 NOW · AWAITING SIGN-OFF Controller: close it',
     '#3 NOW · PAUSED Agent: UAT on PR #33 owed, not started', '#6 NOW · BLOCKED Blocked: task #2: the P0 task lands first', '#2 QUEUED -']);
   const current = f.github.issues.get(1).body.split('**In progress**')[1].split('\n\n')[0];
   assert.deepEqual(current.trim().split('\n').map(line => line.split(' ')[1]), ['#5'], 'only work a session is at leaves the holds');
@@ -134,6 +134,25 @@ test('red-first: a queued task waiting on another keeps its place, marked; the p
   const next = state.explainQueue(after.parent, after.children, after.facts);
   assert.equal(next.next, 2);
   assert.deepEqual(f.rows().filter(([, status]) => status === 'QUEUED').map(([issue, , waiting]) => `${issue} ${waiting}`), ['#2 -', '#3 -', '#4 -', '#5 waits on #2', '#6 -']);
+});
+
+// Controller chores never take a lane (INT-TK421-1529, #1467 S6): paused tasks whose next step is the
+// controller's (a merge due, a free-text note to rewrite, rows to tick after a merge) keep their place in the
+// pick order, marked as the controller's to-do now, and the pick skips them for the first lane work. Red on
+// the S4 head: the pick took the P0 merge due.
+test('red-first: a paused task whose next step is a controller chore keeps its place, is marked the controller\'s to-do, and the pick skips it', () => {
+  const f = fixture([{ issue: 2, priority: 'P0' }, { issue: 3, priority: 'P0' }, { issue: 4, priority: 'P0' }, { issue: 5, lifecycle: 'ACTIVE' }, { issue: 6 }]);
+  f.mutate(2, doc => ({ lifecycle: 'ACTIVE', pr: { ...doc.pr, number: 20, state: 'OPEN', head: SHA }, review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: SHA, verdict: 'PASSED' }] } }));
+  f.mutate(3, () => ({ lifecycle: 'ACTIVE', blockers: ['after the design review'] }));
+  f.mutate(4, doc => ({ lifecycle: 'ACTIVE', pr: { ...doc.pr, number: 40, state: 'MERGED', head: SHA }, private: { ...doc.private, done_when: { ticked: 1, total: 3 } } }));
+  const { parent, children, facts } = boardOf(f);
+  const queue = state.explainQueue(parent, children, facts);
+  assert.deepEqual(queue.rows.map(row => [row.issue, row.band, row.chore]),
+    [[2, 'NOW · PAUSED', 'merge'], [3, 'NOW · PAUSED', 'note'], [4, 'NOW · PAUSED', 'rows'], [5, 'NOW · PAUSED', null], [6, 'QUEUED', null]]);
+  assert.equal(queue.next, 5, 'the first lane work, past the three chores');
+  assert.match(queue.rows[0].why, /, controller's to-do now \(merge due\), skipped by the pick$/);
+  assert.deepEqual(queue.chores, [{ issue: 2, kind: 'merge', step: state.CONTROLLER_CHORES.merge }, { issue: 3, kind: 'note', step: state.CONTROLLER_CHORES.note }, { issue: 4, kind: 'rows', step: state.CONTROLLER_CHORES.rows }]);
+  assert.deepEqual(state.pickOrder(parent, children, facts).rows.map(row => row.chore?.kind ?? null), ['merge', 'note', 'rows', null, null], 'pickOrder carries the same test');
 });
 
 test('a never-started task listing a blocker (shaped like #1223) keeps its place, shows its blocker, and the pick skips it', () => {

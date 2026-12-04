@@ -102,6 +102,25 @@ test('R39: a merged, green tracked PR raises READY_TO_CLOSE only once every row 
   assert.match(ready.detail, /; 1 of 1 row done$/);
 });
 
+// READY_TO_CLOSE fired on tasks with open DONE WHEN rows (10 on one, 2 on another, 3 Dec 2026): with no
+// rows stored it read only the merge and checks. With no stored rows it now waits for the page's rows too.
+// Red on S7's head: the merged, green PR raised it with the page's one row open.
+test('R39b: with no rows stored, a merged, green PR raises READY_TO_CLOSE only once no DONE WHEN row on the page is open', () => {
+  const fx = fixture();
+  const { doc, sha: blob } = fx.store.read('child', 30);
+  fx.store.write('child', 30, { ...doc, candidate: { ...doc.candidate, branch: 'feature' } }, { sha: blob, previous: doc });
+  fx.pr(60, '1', { branch: 'feature', contexts: [green('validate')] });
+  fx.verdict(60, '1');
+  assert.equal(fx.child().private?.rows, undefined, 'no rows stored');
+  const open = fx.reconciler().run().findings;
+  assert.equal(open.some(entry => entry.code === 'READY_TO_CLOSE' && entry.issue === 30), false, 'one DONE WHEN row open on the page: not ready to close');
+  fx.github.issues.get(30).body = PAGE.replace('- [ ] One', '- [x] One');
+  const ready = fx.reconciler().run().findings.find(entry => entry.code === 'READY_TO_CLOSE' && entry.issue === 30);
+  assert.ok(ready, 'every page row ticked: ready to close');
+  assert.match(ready.detail, /^PR #60 merged, checks GREEN at /);
+  assert.doesNotMatch(ready.detail, /unchecked DONE WHEN/);
+});
+
 test('CLOSED_ROWS_UNTICKED reads a closed task with rows by its rows, not its page\'s checkboxes', () => {
   const fx = fixture();
   fx.setRows();
