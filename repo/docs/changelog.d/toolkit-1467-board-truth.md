@@ -1,0 +1,5 @@
+### Fixed
+
+- **An unread G2 verdict never shows as Merge due:** when a pass could not read the open pull requests' G2 verdicts, a task whose PR passed review at its head now reads `Merge or fix due: PR #<n> (G2 verdict not read: <code>)` on the board, on a full and a single-task pass alike, instead of a plain merge due that may be a builder's fix due.
+- **A waiting-only turn is no result:** the turn-end owed check no longer lists a side session's turn that left its own background wait running (a CI watch or a monitor) and pushed, saved, posted, sent and asked nothing. A local file edit alone does not make such a turn a result; its result comes when the wait returns.
+- **Last Updated follows work on every open task PR:** a new head on any open pull request of a task, stacked ones included, now counts as real work, so a push moves the task's Last Updated even when its tracked PR has merged. Comments move it only from accounts that can write to the repository (owner, member or collaborator); an outside account's comment on a public task no longer does.
