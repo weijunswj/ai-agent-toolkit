@@ -1,5 +1,16 @@
 # Toolkit Changelog
 
+## 3.248.0
+
+### Fixed
+
+- **A min_toolkit-only programme file update lands under task auto-merge:** the merge hold accepted a raise only up to the release of the Toolkit copy running its hooks, so an app whose copy trailed the managed checkout refused the update's raise as a merge-rules change. The ceiling is now the newest of that copy's release and the managed checkout's.
+- **Such an update is the controller's, not the owner's:** with task auto-merge on, `refresh governance` lists an open update that only raises `min_toolkit` for the controller instead of showing it as waiting for the owner, and hands the chat no merge step.
+
+### Changed
+
+- **Needs you lists only what you can do now:** an owner test, an OK to close or a merge OK on a task that still waits on something else (a deploy, a merge, a review, another task, a Toolkit version or any blocker the controller recorded) is no longer shown as waiting on you. The turn end stays quiet, or ends with a single ".", until that wait is cleared, and the step is listed at the next turn end after it. A question a gate asked you still shows at once. The controller's rules say the same on every host.
+
 ## 3.247.1
 
 ### Fixed
