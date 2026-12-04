@@ -35,7 +35,9 @@
 //   newest run for some event GitHub stopped before any job started (startup_failure, such as GitHub's
 //   default policy blocking pull_request_target on public repositories). One line names the workflow,
 //   the event, since when and the run, for the agent to fix at the root. A run of that event that starts
-//   again ends it; a read that failed keeps the last result.
+//   again ends it, and so does the workflow's file on the default branch no longer triggering on that
+//   event (a trigger that moved never runs on the old event again); a read that failed keeps the last
+//   result.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -195,14 +197,48 @@ function startFailures(slug, { reader = require('./toolkit-governance-app.cjs').
       if (!byEvent.has(run.event)) byEvent.set(run.event, []);
       byEvent.get(run.event).push(run);
     }
-    for (const [event, list] of byEvent) {
-      if (list[0].conclusion !== START_FAILURE) continue;
+    const refused = [...byEvent].filter(([, list]) => list[0].conclusion === START_FAILURE);
+    if (!refused.length) continue;
+    // An event the workflow's file on the default branch no longer triggers on (a trigger that moved,
+    // as the sweep gate's did) never runs again, so its last refused run would stay the newest: the
+    // file is read, and only when something was refused.
+    const file = ask(`repos/${slug}/contents/${workflow.path.split('/').map(encodeURIComponent).join('/')}`);
+    const triggers = file && file.encoding === 'base64' && typeof file.content === 'string' ? workflowTriggers(Buffer.from(file.content, 'base64').toString('utf8')) : null;
+    if (!triggers) return null;
+    for (const [event, list] of refused) {
+      if (!triggers.has(event)) continue;
       let since = list[0];
       for (const run of list) { if (run.conclusion !== START_FAILURE) break; since = run; }
       found.push({ file: workflow.path, event, since: since.created_at, url: list[0].html_url });
     }
   }
   return cleanStart(found, slug);
+}
+
+// The events a workflow file's `on:` names, as a Set, or null when it cannot be read: a single event,
+// a [list], or a block of event keys (or - items) one level in.
+function workflowTriggers(text) {
+  const lines = String(text).replace(/\r\n?/g, '\n').split('\n');
+  const at = lines.findIndex(line => /^(?:on|"on"|'on'):/.test(line));
+  if (at < 0) return null;
+  const inline = lines[at].replace(/^[^:]+:/, '').replace(/\s#.*$/, '').trim();
+  if (inline) {
+    const names = inline.replace(/^\[|\]$/g, '').split(',').map(name => name.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean);
+    return names.every(name => /^[a-z_]+$/.test(name)) && names.length ? new Set(names) : null;
+  }
+  const events = new Set();
+  let indent = null;
+  for (const line of lines.slice(at + 1)) {
+    if (!line.trim() || /^\s*#/.test(line)) continue;
+    if (!/^\s/.test(line)) break;
+    const lead = /^(\s*)/.exec(line)[1].length;
+    if (indent === null) indent = lead;
+    if (lead !== indent) continue;
+    const name = /^\s*(?:- )?([a-z_]+)\s*(?::.*)?$/.exec(line)?.[1];
+    if (!name) return null;
+    events.add(name);
+  }
+  return events.size ? events : null;
 }
 
 // Keeps only the known shape, with a run link on this repository: [] for none, null when not a list.
@@ -381,6 +417,6 @@ function main(argv = process.argv.slice(2)) {
 }
 
 // Exports first: the readiness module and this file require each other through the state module.
-module.exports = Object.freeze({ SCHEMA, BASENAME, STORE_STEP, STORE_WHY, UNREAD_KEYS, check, record, recordRead, recordUnread, saved, savedStore, sessionLines, startCheck, startFailures, storeState, unreadOf });
+module.exports = Object.freeze({ SCHEMA, BASENAME, STORE_STEP, STORE_WHY, UNREAD_KEYS, check, record, recordRead, recordUnread, saved, savedStore, sessionLines, startCheck, startFailures, storeState, unreadOf, workflowTriggers });
 
 if (require.main === module) process.exitCode = main();

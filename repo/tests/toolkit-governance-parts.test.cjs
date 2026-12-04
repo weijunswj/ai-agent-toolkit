@@ -295,14 +295,17 @@ test('P-13 a Toolkit cloud workflow GitHub refuses at start gives one line with 
     run(903, 'pull_request_target', 'startup_failure', '2026-11-25T23:28:00Z'), run(902, 'pull_request_target', 'success', '2026-11-25T17:07:00Z')],
   12: [run(801, 'workflow_dispatch', 'success', '2026-11-26T08:42:00Z')], 13: [run(701, 'push', 'startup_failure', '2026-11-26T08:00:00Z')] };
   const asked = [];
+  let gateFile = 'name: Gate\non:\n  schedule:\n    - cron: "41 * * * *"\n  pull_request_target:\n    types: [opened]\n  workflow_dispatch: {}\njobs: {}\n';
   const reader = ([url]) => {
     asked.push(url);
     if (url === 'repos/acme/app/actions/workflows?per_page=100') return { ok: true, value: workflows };
+    if (url === 'repos/acme/app/contents/.github/workflows/toolkit-programme-sweep-gate.yml') return { ok: true, value: { encoding: 'base64', content: Buffer.from(gateFile).toString('base64') } };
     const id = /^repos\/acme\/app\/actions\/workflows\/(\d+)\/runs\?per_page=30$/.exec(url)?.[1];
     return id ? { ok: true, value: { workflow_runs: runsOf[id] } } : { ok: false, reason: 'gh-request-failed' };
   };
   const found = parts.startFailures('acme/app', { reader });
-  assert.deepEqual(asked, ['repos/acme/app/actions/workflows?per_page=100', 'repos/acme/app/actions/workflows/11/runs?per_page=30', 'repos/acme/app/actions/workflows/12/runs?per_page=30'], 'only the Toolkit\'s own workflows are read');
+  assert.deepEqual(asked, ['repos/acme/app/actions/workflows?per_page=100', 'repos/acme/app/actions/workflows/11/runs?per_page=30', 'repos/acme/app/contents/.github/workflows/toolkit-programme-sweep-gate.yml',
+    'repos/acme/app/actions/workflows/12/runs?per_page=30'], 'only the Toolkit\'s own workflows are read, and a workflow\'s file only when GitHub refused one of its runs');
   assert.deepEqual(found, [{ file: '.github/workflows/toolkit-programme-sweep-gate.yml', event: 'pull_request_target', since: '2026-11-25T23:28:00Z', url: 'https://github.com/acme/app/actions/runs/905' }]);
   fx.save({ app: APP_SET, store: USABLE, start: found });
   const lines = fx.lines();
@@ -315,6 +318,15 @@ test('P-13 a Toolkit cloud workflow GitHub refuses at start gives one line with 
   runsOf[11].unshift(run(906, 'pull_request_target', 'success', '2026-11-26T09:30:00Z'));
   fx.save({ start: parts.startFailures('acme/app', { reader }) });
   assert.deepEqual(fx.lines(), []);
+  // G2: a trigger that moved (the gate left pull_request_target for pull_request) never runs on the old
+  // event again, so its last refused run stays the newest; the file no longer naming it ends the line.
+  runsOf[11].shift();
+  assert.deepEqual(parts.startFailures('acme/app', { reader }), found, 'still refused while the file names the event');
+  gateFile = gateFile.replace('pull_request_target:', 'pull_request:');
+  assert.deepEqual(parts.startFailures('acme/app', { reader }), [], 'the file no longer triggers on it');
+  // A file that cannot be read or parsed is unknown, never fine.
+  gateFile = 'name: Gate\njobs: {}\n';
+  assert.equal(parts.startFailures('acme/app', { reader }), null);
   fx.save({ start: found });
   assert.equal(parts.startFailures('acme/app', { reader: () => ({ ok: false, reason: 'gh-unavailable' }) }), null, 'unread is unknown, never fine');
   fx.save({ app: APP_SET, start: null });

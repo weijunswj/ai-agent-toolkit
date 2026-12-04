@@ -32,7 +32,11 @@ const HOUR_MS = 60 * 60 * 1000;
 // the limit has reset.
 const RESET_WAIT_MS = HOUR_MS + 60 * 1000;
 const REFRESH_MS = 6 * HOUR_MS;
-const ACTIVITY_EVENTS = Object.freeze(['issues', 'issue_comment', 'pull_request', 'workflow_run']);
+// pull_request_target stays while governed copies rendered before the gate moved to pull_request may
+// still send it (they run this script from Toolkit main, and GitHub still runs that event in private
+// repositories); without it their pull request events would start the sweep as hourly starts do,
+// skipping the hour's wait. Remove once no governed gate copy can name that trigger.
+const ACTIVITY_EVENTS = Object.freeze(['issues', 'issue_comment', 'pull_request', 'pull_request_target', 'workflow_run']);
 const WAITING = new Set(['queued', 'waiting', 'pending', 'requested']);
 // The last sweep that finished its work: a failed or cancelled run may have saved nothing, and a green
 // run that made no pass (`noPass`, by id: queued behind another sweep's lease, main moved, off the

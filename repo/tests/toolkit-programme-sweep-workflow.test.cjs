@@ -600,7 +600,9 @@ test('gate: a pass paused at GitHub\'s hourly App limit resumes only once the li
 
 test('gate: activity (a finished CI run included) starts a sweep when none finished in the last hour, or queues one behind a running sweep', () => {
   const { decide } = gateScript();
-  for (const event of ['issues', 'issue_comment', 'pull_request', 'workflow_run']) {
+  // pull_request_target: a governed gate copy rendered before the move to pull_request still sends it
+  // (G2: without it, its pull request events started a sweep as an hourly start, skipping the wait).
+  for (const event of ['issues', 'issue_comment', 'pull_request', 'pull_request_target', 'workflow_run']) {
     assert.equal(decide({ event, now: T, lines: [COMPLETE], changedSince: true, runs: [done(HOUR - 1)] }).start, false);
     assert.equal(decide({ event, now: T, lines: [COMPLETE], changedSince: true, runs: [done(HOUR)] }).start, true);
     // M2: the running pass may have read past this change, so one more waits behind it.
