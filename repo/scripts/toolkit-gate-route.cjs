@@ -99,13 +99,11 @@ function membersOf(registry, profile) {
   return ` Its members: ${[...roles, ...(ids.length ? [`REVIEWER (${ids.join(', ')})`] : [])].join(', ')}.`;
 }
 
-// The pinned route of one member of a profile: { model, effort, reviewer } or null.
-function pinFor(registry, profile, member) {
-  const stack = profileOf(registry, profile);
-  if (!stack) return null;
-  if (Object.hasOwn(stack.routes || {}, member)) return { model: stack.routes[member].model, effort: stack.routes[member].reasoning, reviewer: false };
-  const reviewer = (stack.reviewers || []).find(entry => entry.reviewer_id === member);
-  return reviewer ? { model: reviewer.model, effort: reviewer.reasoning, reviewer: true } : null;
+// The pinned route of one member of a profile: { model, effort, reviewer } or null, read through the
+// controller settings reader (toolkit-controller-settings.cjs gatePin), which decides a gate's pin:
+// the registry's today. `settings` is that reader, or a stand-in for a test. Local reads only.
+function pinFor(registry, profile, member, { settings = require('./toolkit-controller-settings.cjs') } = {}) {
+  return settings.gatePin({ registry, profile, member });
 }
 
 const LINE = name => new RegExp(`^[ \\t]*(?:[-*][ \\t]+)?(?:\\*\\*)?${name}:(?:\\*\\*)?[ \\t]*(.*?)[ \\t]*$`, 'i');
@@ -215,7 +213,7 @@ const refuse = (gate, reason) => ({ gate, deny: `Toolkit gate route check: ${rea
 // The session's own route check (evaluate) and the Claude Code launch check
 // (toolkit-claude-gate-launch-hook.cjs) both call it, so a brief refused at launch is the brief the
 // started session would refuse. The registry loads only once the lines are well formed.
-function checkBriefRoute(registry, gate, brief) {
+function checkBriefRoute(registry, gate, brief, { settings } = {}) {
   if (brief.override !== null) return { problem: `the brief's Route override line "${brief.override}" is retired: every gate runs on its stack-registry pin. Launch it again without that line, on the pin.` };
   if (!brief.route) return { problem: `this ${gate} brief has no Route line, so nothing says which pin to check. Launch it again with one line \`Route: <profile> <member> <model>/<effort>\` copied from the stack registry, with model and effort pinned in the launch call.` };
   if (brief.route.malformed !== undefined) return { problem: `the brief's Route line "${brief.route.malformed}" is not \`Route: <profile> <member> <model>/<effort>\`. Launch it again with that line.` };
@@ -224,7 +222,7 @@ function checkBriefRoute(registry, gate, brief) {
   const named = resolveMember(registry, profile, brief.route.member);
   if (named.problem) return { problem: named.problem };
   const { member } = named;
-  const pinned = pinFor(registry, profile, member);
+  const pinned = pinFor(registry, profile, member, settings ? { settings } : {});
   if (!pinned) return { problem: `the stack registry has no route ${profile}/${brief.route.member}.${membersOf(registry, profile)} Launch again with \`Route: <profile> <member> <model>/<effort>\` naming one of them.` };
   if (gate === 'G2' ? !pinned.reviewer : pinned.reviewer || ROLE_MEMBER[gate] !== member) return { problem: `${profile}/${member} is not the ${gate} route${gate === 'G2' ? ' (a G2 names a reviewer id)' : ` (${ROLE_MEMBER[gate]})`}. Launch it again on the right route.` };
   if (gate === 'G2' && brief.wording && brief.route.model === pinned.model && brief.route.effort === WORDING_EFFORT) {
@@ -238,7 +236,7 @@ function checkBriefRoute(registry, gate, brief) {
 
 // The session's route decision: { gate: null, stamp: 'Route: UNVERIFIED' } for a session that is not
 // a gate; { gate, deny } for one that must not run; { gate, stamp, proof, pin } for one on its route.
-function evaluate({ input = {}, environment = process.env, registry, transcript } = {}) {
+function evaluate({ input = {}, environment = process.env, registry, transcript, settings } = {}) {
   const file = typeof input.transcript_path === 'string' && input.transcript_path ? input.transcript_path : null;
   // The brief first; the served route only once the session is a gate.
   let read = transcript || (file ? readTranscript(file, { brief: true, served: false }) : { brief: null, model: null, effort: null });
@@ -249,7 +247,7 @@ function evaluate({ input = {}, environment = process.env, registry, transcript 
   gate = marked || gate;
   if (!gate) return { gate: null, stamp: 'Route: UNVERIFIED' };
   if (brief.override === null && !brief.route && marked && !brief.gate) return { gate, stamp: 'Route: UNVERIFIED' };
-  const checked = checkBriefRoute(registry, gate, brief);
+  const checked = checkBriefRoute(registry, gate, brief, { settings });
   if (checked.problem) return refuse(gate, checked.problem);
   registry = checked.registry;
   const { profile, member } = checked.pin;
@@ -444,6 +442,5 @@ function main(argv = process.argv.slice(2), environment = process.env, write = t
   return 0;
 }
 
-if (require.main === module) process.exitCode = main();
-
 module.exports = Object.freeze({ EFFORTS, ROLE_MEMBER, WORDING_EFFORT, checkBriefRoute, declaredGate, evaluate, loadRegistry, main, membersOf, parseBrief, pinFor, preToolUse, readTranscript, registryModel, stampLines, stampStatus, transcriptFor });
+if (require.main === module) process.exitCode = main();

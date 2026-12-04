@@ -51,7 +51,7 @@
     "repo/docs/*-baseline.json",
     "repo/source-watch/**",
     "repo/contracts/ci/**",
-    "repo/contracts/plain-references/**",
+    ".github/plain-text-baseline.json",
     "repo/contracts/topology-scope-policy.json",
     "repo/contracts/claude-model-ladder.json",
     "repo/contracts/cloud-jobs.json",

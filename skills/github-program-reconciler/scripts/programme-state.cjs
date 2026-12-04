@@ -1818,10 +1818,19 @@ function stampChild(previous, next, now, { readers = false } = {}) {
   return stampKeepOpen(previous, next, now);
 }
 
+// The heads noted on the task's open PRs (private.pr_heads), as sorted [pr, head] pairs. A merged or
+// closed PR's heads are left out, so noting an old PR's head is no work; its merge is, through `prs`.
+function openPrHeads(doc) {
+  const open = new Set([doc.pr, ...(doc.prs || [])].filter(pr => isObject(pr) && ['OPEN', 'DRAFT'].includes(pr.state)).map(pr => pr.number));
+  return (doc.private?.pr_heads || []).filter(entry => open.has(entry?.pr)).map(entry => [entry.pr, entry.head ?? null])
+    .sort((a, b) => a[0] - b[0] || String(a[1]).localeCompare(String(b[1])));
+}
+
 // The facts that are real work on a task (INT-TK421-1507): its lifecycle, gate (role, state,
-// assignment, returns), PRs (number, state, head), review verdicts, UAT and the agent's UAT result,
-// blockers, release and ticked rows. Bookkeeping (journals seen, private stamps, pending effects,
-// attention, the Toolkit version stamp) is left out.
+// assignment, returns), PRs (number, state, head), every head the passes noted on the task's open PRs
+// (private.pr_heads: a push to any open task PR, stacked ones included, is work), review verdicts, UAT
+// and the agent's UAT result, blockers, release and ticked rows. Bookkeeping (journals seen, private
+// stamps, pending effects, attention, the Toolkit version stamp) is left out.
 function workDigest(doc) {
   const gate = doc.gate || {};
   const agent = doc.private?.agent_uat;
@@ -1829,6 +1838,7 @@ function workDigest(doc) {
     lifecycle: doc.lifecycle ?? null,
     gate: { role: gate.role ?? null, state: gate.state ?? null, assignment: gate.assignment?.id ?? null, returns: (gate.returns || []).map(entry => [entry.return_id ?? null, entry.consumed ?? null, entry.verdict ?? null]) },
     prs: [doc.pr, ...(doc.prs || [])].filter(isObject).map(pr => [pr.number ?? null, pr.state ?? null, pr.head ?? null]),
+    heads: openPrHeads(doc),
     review: doc.review?.verdicts || [],
     uat: doc.uat || null,
     agent: isObject(agent) ? [agent.state ?? null, agent.at_head ?? null] : null,
@@ -2362,16 +2372,18 @@ function assignGate(doc, { assignment, role, supersede = false, reason = null, n
 }
 
 // The controller reopens a gate. An accepted (RETIRED) gate gets a new assignment for its correction,
-// which removes the acceptance; a submitted return is sent back (REOPEN); a gate waiting on the owner
+// in the role `role` names (its own role when none is named), which removes the acceptance; a submitted return is sent back (REOPEN); a gate waiting on the owner
 // continues once the controller has recorded the answer.
-function reopenGate(doc, { reason, assignment = null, now = null }) {
+function reopenGate(doc, { reason, assignment = null, role = null, now = null }) {
   const why = needsReason(reason, 'reopen');
   const next = clone(doc);
   const gate = next.gate;
   if (gate.state === 'RETIRED') {
     if (!ASSIGNMENT_ID.test(String(assignment || ''))) throw new ProgrammeError('USAGE', 'Reopening an accepted gate needs --assignment <new id> for the correction.');
     if (gate.assignment?.id === assignment || assignmentUsed(next, assignment)) throw new ProgrammeError('USAGE', `Assignment ${assignment} was used before; every assignment needs a new id.`);
+    if (role !== null && !GATE_ROLES.includes(role)) throw new ProgrammeError('USAGE', 'reopen --role takes G0, G1 or G2.');
     endAssignment(next, 'REOPENED', why);
+    if (role !== null) gate.role = role;
     gate.assignment = { id: assignment, role: gate.role };
     gate.state = 'ASSIGNED';
     gate.session_id = null;
@@ -2382,6 +2394,7 @@ function reopenGate(doc, { reason, assignment = null, now = null }) {
     return next;
   }
   if (assignment) throw new ProgrammeError('GATE_STATE', `--assignment is only for reopening an accepted gate; #${next.issue} is ${gate.state || 'not assigned'}.`);
+  if (role !== null) throw new ProgrammeError('USAGE', `--role is only for reopening an accepted gate with a new assignment; #${next.issue} is ${gate.state || 'not assigned'} and keeps role ${gate.role || 'none'}.`);
   if (gate.state === 'SUBMITTED') {
     const pending = gate.returns.filter(entry => !entry.consumed).at(-1);
     if (pending) { pending.consumed = true; pending.verdict = 'REOPEN'; }
@@ -2478,8 +2491,9 @@ function consumeReturn(doc, { returnId, verdict, writer = null, parentDoc = null
   if (verdict === 'ACCEPT' && next.gate.role === 'G1') {
     // The command line passes the live PR head; without it the last observed head is used.
     const head = liveHead === undefined ? next.pr.head : liveHead;
-    const passed = isSha(head) && next.review.state === 'PASSED'
-      && next.review.verdicts.some(item => item.verdict === 'PASSED' && item.head === head);
+    // A body-only review carry at that head (the caller read it as the landing finder does) stands too.
+    const passed = isSha(head) && ((next.review.state === 'PASSED' && next.review.verdicts.some(item => item.verdict === 'PASSED' && item.head === head))
+      || (review?.carried === true && review.head === head));
     if (!passed) {
       throw new ProgrammeError('EVIDENCE_STALE', `G1 is accepted only after a G2 review PASSED at the live PR head (${isSha(head) ? shortSha(head) : 'no PR head found'}). Controller: record the G2 verdict at that head first, or consume this return as REOPEN.`);
     }
@@ -2997,9 +3011,12 @@ const TOOLKIT_COMMENT = /<!-- (?:toolkit-closing|toolkit-parent-repair|programme
 
 // When a row last changed, as a time in milliseconds, or null: a finished row's completion; a started
 // row's last real work (private.worked_at, else its last write until its first real work) or newest
-// comment a person wrote (bot accounts and Toolkit's own comments left out); a queued row none.
+// comment a person who can write here wrote (owner, member or collaborator, the rule records use: an
+// outside account's comment on a public task never moves it; bot accounts and Toolkit's own comments
+// left out); a queued row none.
 function lastUpdatedAt(outcome, child, issue, comments) {
-  const human = comment => !TOOLKIT_COMMENT.test(String(comment.body || '')) && !require('./decision-trace-audit.cjs').isBot(comment);
+  const writer = new Set(require('./decision-history.cjs').writerComments(comments));
+  const human = comment => writer.has(comment) && !TOOLKIT_COMMENT.test(String(comment.body || '')) && !require('./decision-trace-audit.cjs').isBot(comment);
   const times = isFinished(outcome, child) ? [completedAt(child, issue)]
     : graphClass(outcome, child) === 'NOW' ? [child?.private?.worked_at || child?.volatile?.written_at, ...comments.filter(human).map(comment => comment.created_at)] : [];
   const newest = Math.max(...times.filter(Boolean).map(value => Date.parse(value)).filter(Number.isFinite));
@@ -3302,7 +3319,7 @@ function explainQueue(parent, children, facts) {
 // assignment of every unfinished task whose gate is in LIVE_GATE_STATES (journalNeeded;
 // BoardFactsReader reads them); `unblocked`, the tasks with an open or disposed UNBLOCKED finding (every readable
 // blocker met); `finished`, the tasks finished in their documents. `docs` maps issue -> child document.
-function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, owedMerged = null } = {}) {
+function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, verdictsUnread = null, owedMerged = null } = {}) {
   const at = typeof now === 'number' ? now : Date.parse(String(now ?? ''));
   if (!Number.isFinite(at)) throw new ProgrammeError('USAGE', 'A board read needs the time it is read at.');
   if (!(journals instanceof Map)) throw new ProgrammeError('USAGE', 'A board read needs its journal times as a map.');
@@ -3324,6 +3341,9 @@ function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, 
     // The tasks whose newest merged PR, as a pass read it, still says `UAT: OWNER_TEST_NEEDED` with nothing
     // settling it (issue -> PR number; owedMergedUat): the sign-off cell names that owner test.
     owedMerged: owedMerged instanceof Map ? owedMerged : new Map(),
+    // The code of a G2 verdict read the pass tried and failed, or null: a PASS cannot be told from one that
+    // lists fixes, so its cell says the verdict was not read rather than draw a merge due.
+    verdictsUnread: typeof verdictsUnread === 'string' && verdictsUnread ? verdictsUnread : null,
   });
 }
 
@@ -3541,6 +3561,7 @@ function pausedFact(outcome, child, facts, { waits, met, ower }) {
   const pr = child.pr || {};
   if (['OPEN', 'DRAFT'].includes(pr.state) && child.review?.state === 'PASSED' && (child.review.verdicts || []).some(verdict => verdict.head === pr.head)) {
     if (facts.fixOwed?.has(`${pr.number}:${pr.head}`)) return lane(`Fix due: PR #${pr.number} (its G2 PASS lists fixes)`);
+    if (facts.verdictsUnread) return { text: `Merge or fix due: PR #${pr.number} (G2 verdict not read: ${facts.verdictsUnread})`, chore: 'merge' };
     return { text: `Merge due: PR #${pr.number}`, chore: 'merge' };
   }
   return null;
@@ -6955,6 +6976,17 @@ function readBoardVerdicts({ reader, binding, now }) {
   }
 }
 
+// The verdicts a pass's board reads and the code of a verdict read that failed: from the open-PR facts on a
+// refresh pass (no boarding read, as no open pull request could be ready, reads as none) or from
+// readBoardVerdicts on a pass that reads no other open-PR facts.
+function boardVerdictsOf(observed) {
+  if (observed.openPrs) {
+    const unread = observed.openPrs.boarding_unread || null;
+    return { verdicts: observed.openPrs.boarding?.verdicts ?? (unread ? null : []), verdictsUnread: unread };
+  }
+  return { verdicts: observed.boardVerdicts?.verdicts ?? null, verdictsUnread: observed.boardVerdicts?.unread || null };
+}
+
 function readOpenPrFacts({ reader, binding, parent, docs, open, now }) {
   const facts = { store: [], store_unread: null, checks: new Map(), checks_unread: null, boarding: null, boarding_unread: null };
   const attempt = (read, failed) => {
@@ -7415,12 +7447,13 @@ function holdScope(kind) {
 // pass already read (Reconciler.readJournals) are taken as they are; the rest come in one batched store
 // read (StateStore.journalTimes).
 class BoardFactsReader {
-  constructor({ store, now, verdicts = null, owedMerged = null }) {
+  constructor({ store, now, verdicts = null, verdictsUnread = null, owedMerged = null }) {
     const at = Date.parse(String(now ?? ''));
     if (!Number.isFinite(at)) throw new ProgrammeError('USAGE', 'A board read needs the time it is read at.');
     this.store = store;
     this.now = at;
     this.verdicts = verdicts;
+    this.verdictsUnread = verdictsUnread;
     this.owedMerged = owedMerged;
     this.times = new Map();
   }
@@ -7451,7 +7484,7 @@ class BoardFactsReader {
     const missing = needed.filter(entry => !this.times.has(`${entry.issue}:${entry.assignment}`));
     if (missing.length) for (const [key, at] of this.store.journalTimes(missing)) this.times.set(key, at);
     const journals = new Map(needed.map(entry => [entry.issue, { assignment: entry.assignment, at: this.times.get(`${entry.issue}:${entry.assignment}`) ?? null }]));
-    return boardFacts(parent, docs, { now: this.now, journals, verdicts: this.verdicts, owedMerged: this.owedMerged });
+    return boardFacts(parent, docs, { now: this.now, journals, verdicts: this.verdicts, verdictsUnread: this.verdictsUnread, owedMerged: this.owedMerged });
   }
 }
 
@@ -8197,6 +8230,14 @@ class Reconciler {
         const pr = isInt(doc.pr?.number, 1) && ['OPEN', 'DRAFT'].includes(doc.pr.state) ? prsRead.get(doc.pr.number) : null;
         if (pr && ['MERGED', 'CLOSED'].includes(pr.state)) said.push(`its PR #${doc.pr.number} is ${pr.state.toLowerCase()} while its state still says open`);
       }
+      // An agent UAT recorded STARTED reads as work in progress for a day (liveWork); past that, or with no
+      // start time recorded (written before this binding read it), the row still says started with no result.
+      if (uatOwer(doc) === 'agent' && agentUatAt(doc, doc.uat.at_head) === 'STARTED') {
+        const started = Date.parse(String(doc.private.agent_uat.at ?? ''));
+        if (!Number.isFinite(started) || facts.now - started >= LIVE_WINDOW_HOURS * HOUR_MS) {
+          said.push(`its agent UAT at ${shortSha(doc.uat.at_head)} ${Number.isFinite(started) ? `started ${sgtMinute(started)} SGT and has no result after ${LIVE_WINDOW_HOURS} hours` : 'reads started with no start time recorded, so it never shows as at work'}: record its result, restart it, or dispose with the reason`);
+        }
+      }
       if (said.length) findings.push({ code: 'BOARD_ROW_STALE', issue: outcome.issue, detail: `shown ${status} (${cutText(reason, 120)}), but ${said.join('; ')}` });
     }
   }
@@ -8895,7 +8936,7 @@ class Reconciler {
   // seeded with the journals the pass read, so the pass has one clock and reads each journal once.
   boardFactsFor(parent, docs, observed) {
     if (!this.boardReaders) this.boardReaders = new WeakMap();
-    if (!this.boardReaders.has(observed)) this.boardReaders.set(observed, new BoardFactsReader({ store: this.store, now: this.now(), verdicts: observed.openPrs ? observed.openPrs.boarding?.verdicts ?? null : observed.boardVerdicts?.verdicts ?? null, owedMerged: this.owedMergedOf(parent, docs, observed) }).seed(observed.journals));
+    if (!this.boardReaders.has(observed)) this.boardReaders.set(observed, new BoardFactsReader({ store: this.store, now: this.now(), ...boardVerdictsOf(observed), owedMerged: this.owedMergedOf(parent, docs, observed) }).seed(observed.journals));
     return this.boardReaders.get(observed).facts(parent, docs);
   }
 
@@ -11310,7 +11351,7 @@ module.exports = Object.freeze({
   ProgrammeInventory, INVENTORY_CLASSES, INVENTORY_DEADLINE_MS, registeredParents,
   STATE_BRANCH, STATE_PATH, STATE_SCHEMA, SIDECAR_KEEP, BranchStateStore, STATE_BACKENDS, openStore, publicView, validatePublic, documentName,
   refreshWriter, isDecisionHolder, sha256, sessionsOf,
-  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, readBoardVerdicts, boardingOf, landingDue, reviewDueOf, fixDueOf, prBuilders,
+  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, readBoardVerdicts, notePrHeads, boardingOf, landingDue, reviewDueOf, fixDueOf, prBuilders,
   contextCommentIds, excludedGraphPr, StateBatch, validateSweepRecord, validateSweepHistory, SWEEP_HISTORY_SCHEMA, ROTATION_PASSES, PASS_PHASES, STOPS_PASS,
   DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText,
 });

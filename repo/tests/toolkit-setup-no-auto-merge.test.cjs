@@ -66,10 +66,15 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         assert.deepEqual([...head.matchAll(/fs\.openSync\(([^)]*)\)/g)].map((match) => match[1]), ["file, 'r'"]);
         assert.doesNotMatch(head, /\bimport\s*\(|child_process|\bfetch\s*\(|node:https?\b|node:net\b/);
         // The merge-scope check it loads starts only git, with read-only subcommands, and loads only
-        // Node's own modules, plus the readiness hold its full check reads (checked above). Its one file
-        // read is the pull request body its CLI is handed; it writes nothing.
+        // Node's own modules, plus the readiness hold its full check reads (checked above). For a Toolkit
+        // floor raise it also loads the version reader (Node's file and path modules only, checked here)
+        // and takes the binding read limit from the binding cache, whose code runs nothing at load. Its
+        // one file read is the pull request body its CLI is handed; it writes nothing.
         const scope = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-auto-merge-eligible.cjs'), 'utf8');
-        assert.deepEqual([...scope.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'./toolkit-governance-ready.cjs'"]);
+        assert.deepEqual([...scope.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'./toolkit-version.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-governance-ready.cjs'"]);
+        assert.match(scope, /require\('\.\/toolkit-governance-binding\.cjs'\)\.BINDING_READ_LIMIT;/);
+        const versionReader = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-version.cjs'), 'utf8');
+        assert.deepEqual([...versionReader.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:fs'", "'node:path'"]);
         assert.deepEqual([...new Set([...scope.matchAll(/\bfs\.(\w+)/g)].map((match) => match[1]))], ['readFileSync']);
         assert.deepEqual([...scope.matchAll(/(?<![.\w])(?:spawn|exec|execFile|fork)(?:Sync)?\s*\(([^,]*)/g)].map((match) => match[1].trim()), ["'git'"]);
         const subcommands = new Set([...scope.matchAll(/\bgit\(cwd, \['([\w-]+)'/g)].map((match) => match[1]));
@@ -135,14 +140,15 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         assert.doesNotMatch(source, /(?<![.\w])(?:spawn|exec|execFile|fork|execSync|execFileSync)\s*\(|\bimport\s*\(|\bfetch\s*\(|node:https?\b|enablePullRequestAutoMerge|merge\s+--auto\b|--auto-merge\b/i);
         continue;
       }
-      // The governance bank's Agents lines after the turn-on and after the turn-off tell the agent to merge
-      // that pull request through the merge hold, so the owner's own approval lands it; the bank never runs
-      // a merge. Proof: the command text appears only in those two templates, each an instruction that
-      // names the merge hold, and the file starts no process and makes no network call.
+      // The governance bank's Agents lines after the turn-on, after the turn-off and for a pull request the
+      // summary or an answer prepared tell the agent to merge that pull request through the merge hold, so
+      // the owner's own approval lands it; the bank never runs a merge. Proof: the command text appears only
+      // in those three templates, each an instruction that names the merge hold, and the file starts no
+      // process and makes no network call.
       if (path.relative(root, full).split(path.sep).join('/') === 'repo/scripts/toolkit-governance-bank.cjs') {
         const source = fs.readFileSync(full, 'utf8').replace(/\r\n/g, '\n');
         const named = source.split('\n').filter(line => /gh\s+pr\s+merge/i.test(line));
-        assert.deepEqual(named.map(line => /^const (agentsAfterTurnO(?:n|ff)) = number => `Agents: this line is for you alone\./.exec(line)?.[1]), ['agentsAfterTurnOn', 'agentsAfterTurnOff'], 'two lines name the merge command: the turn-off and turn-on Agents lines');
+        assert.deepEqual(named.map(line => /^const (agentsAfterTurnO(?:n|ff)|agentsMerge) = (?:number|\(number, ticket\)) => `Agents: this line is for you alone\./.exec(line)?.[1]), ['agentsAfterTurnOn', 'agentsAfterTurnOff', 'agentsMerge'], 'three lines name the merge command: the turn-on, turn-off and prepared pull request Agents lines');
         for (const line of named) assert.match(line, /merge it with gh pr merge \$\{number\} --merge and do what Toolkit's merge hold says: the owner approves the merge there, never you\./);
         assert.doesNotMatch(source, /child_process|(?<![.\w])(?:spawn|exec|execFile|fork|execSync|execFileSync|spawnSync)\s*\(|\bimport\s*\(|\bfetch\s*\(|node:https?\b|enablePullRequestAutoMerge|merge\s+--auto\b|--auto-merge\b/i);
         continue;

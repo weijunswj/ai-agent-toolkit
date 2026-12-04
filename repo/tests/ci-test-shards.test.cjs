@@ -190,8 +190,11 @@ test('the CI aggregate check passes only when every leg succeeded and covered ev
   }
 });
 
-test('the validate check needs the gate and both pull request text jobs, and every summary of the tested commit', () => {
-  assert.deepEqual(shards.LEG_SETS.validate, ['gate', 'personal-data-source', 'issue-closure']);
+// Personal data is the copied guard's own required check (personal-data), as in every governed
+// repository, so validate no longer runs the guard from source a second time. Red before: the validate
+// check also needed personal-data-source.
+test('the validate check needs the gate and the issue-closure job, and every summary of the tested commit', () => {
+  assert.deepEqual(shards.LEG_SETS.validate, ['gate', 'issue-closure']);
   assert.deepEqual(shards.LEG_SETS.gate, ['tests-linux', 'tests-windows', 'tests-clock-ahead', 'hook-pack', 'hook-pack-windows']);
   const check = (mutate, options = {}) => {
     const fixture = ciFixture();
@@ -206,7 +209,7 @@ test('the validate check needs the gate and both pull request text jobs, and eve
     ['the gate failed', (f) => { f.needs.gate.result = 'failure'; }, /test job gate finished as failure/],
     ['the gate skipped', (f) => { f.needs.gate.result = 'skipped'; }, /gate finished as skipped/],
     ['the gate missing', (f) => { delete f.needs.gate; }, /required job gate is missing/],
-    ['personal-data-source failed (a bad body)', (f) => { f.needs['personal-data-source'].result = 'failure'; }, /personal-data-source finished as failure/],
+    ['issue-closure failed (a bad body)', (f) => { f.needs['issue-closure'].result = 'failure'; }, /issue-closure finished as failure/],
     ['issue-closure missing', (f) => { delete f.needs['issue-closure']; }, /required job issue-closure is missing/],
     ['a summary of another commit', (f) => { f.summaries[1].commit = OTHER_COMMIT; }, /linux summary of shard linux-2 tested commit fedcba987654, not 0123456789ab[\s\S]*linux-2 has no summary/],
     ['a summary with no commit', (f) => { delete f.summaries[2].commit; }, /windows summary of shard windows-1 tested commit unknown/],
@@ -282,7 +285,7 @@ test('a one-file shard run writes run_id into its summary only inside GitHub Act
 
 // The families each Windows hook-pack job runs, as validate.yml lists them.
 function windowsGroups(workflow) {
-  const job = workflow.split('\n  hook-pack-windows:\n')[1].split('\n  personal-data-source:\n')[0];
+  const job = workflow.split('\n  hook-pack-windows:\n')[1].split('\n  issue-closure:\n')[0];
   return /families: \[([^\]]+)\]/.exec(job)[1].split(', ').map(group => /^([a-z+-]+)$/.exec(group)[1]);
 }
 
@@ -384,7 +387,7 @@ function assertDriftGuard(WORKFLOW) {
   const finalVerify = `          ${shards.VERIFY_COMMAND}\n`;
   const heavyIf = "    if: ${{ !cancelled() && needs.route.outputs.mode != 'light' }}\n";
   const gateNeeds = 'needs: [route, tests-linux, tests-windows, tests-clock-ahead, hook-pack, hook-pack-windows]';
-  const validateNeeds = 'needs: [gate, personal-data-source, issue-closure]';
+  const validateNeeds = 'needs: [gate, issue-closure]';
   const mutations = [
     ['a narrowed file list', WORKFLOW.replace(shardStep, 'node repo/scripts/run-tests.cjs repo/tests/skill-routing.test.cjs')],
     ['the runner replaced by node --test', WORKFLOW.replace(shardStep, 'node --test repo/tests/a.test.cjs')],
@@ -407,10 +410,9 @@ function assertDriftGuard(WORKFLOW) {
     ['a body edit no longer runs the checks', WORKFLOW.replace('types: [opened, edited, reopened, synchronize]', 'types: [opened, reopened, synchronize]')],
     ['edit runs in their own group, racing the code run', WORKFLOW.replace("github.event_name == 'pull_request' && github.ref ||", "github.event_name == 'pull_request' && format('{0}-{1}', github.ref, github.event.action) ||")],
     ['the gate not waiting for Windows', WORKFLOW.replace(gateNeeds, 'needs: [route, tests-linux, tests-clock-ahead, hook-pack]')],
-    ['the aggregate not waiting for the personal-data-source check', WORKFLOW.replace(validateNeeds, 'needs: [gate, issue-closure]')],
     ['the gate not waiting for the clock-ahead run', WORKFLOW.replace(gateNeeds, 'needs: [route, tests-linux, tests-windows, hook-pack, hook-pack-windows]')],
-    ['the aggregate not waiting for the gate', WORKFLOW.replace(validateNeeds, 'needs: [personal-data-source, issue-closure]')],
-    ['the aggregate needing the test jobs directly (a light run would skip them)', WORKFLOW.replace(validateNeeds, 'needs: [gate, tests-linux, personal-data-source, issue-closure]')],
+    ['the aggregate not waiting for the gate', WORKFLOW.replace(validateNeeds, 'needs: [issue-closure]')],
+    ['the aggregate needing the test jobs directly (a light run would skip them)', WORKFLOW.replace(validateNeeds, 'needs: [gate, tests-linux, issue-closure]')],
     ['the aggregate condition removed', WORKFLOW.replace(`${validateNeeds}\n    if: \${{ !cancelled() }}\n`, `${validateNeeds}\n`)],
     ['the aggregate run in a cancelled run', WORKFLOW.replace(`${validateNeeds}\n    if: \${{ !cancelled() }}\n`, `${validateNeeds}\n    if: \${{ always() }}\n`)],
     ['the test jobs run only on a light run', WORKFLOW.split(heavyIf).join(heavyIf.replace("!= 'light'", "== 'light'"))],
@@ -427,22 +429,19 @@ function assertDriftGuard(WORKFLOW) {
     ['the validate summary check removed', WORKFLOW.replace(finalVerify, '')],
     ['the validate summary check given the gate set', WORKFLOW.replace(finalVerify, `${verify}\n`)],
     ['a condition on the validate step', WORKFLOW.replace('      - name: Check every job passed\n', "      - name: Check every job passed\n        if: ${{ github.event_name == 'push' }}\n")],
-    ['the clock-ahead job removed', WORKFLOW.replace(/\n  tests-clock-ahead:\n[\s\S]*?(?=\n  personal-data-source:\n)/, '')],
+    ['the clock-ahead job removed', WORKFLOW.replace(/\n  tests-clock-ahead:\n[\s\S]*?(?=\n  hook-pack:\n)/, '')],
     ['the clock-ahead run narrowed to one file', WORKFLOW.replace('--clock-ahead --clock-offset-days 400', 'repo/tests/skill-routing.test.cjs --clock-offset-days 400')],
     ['the clock-ahead run moved one day only', WORKFLOW.replace('--clock-ahead --clock-offset-days 400', '--clock-ahead --clock-offset-days 1')],
     ['a failed shard no longer uploads its summary', WORKFLOW.replace('        if: ${{ !cancelled() }}\n', '')],
-    ['the personal-data-source check narrowed to one mode', WORKFLOW.replace('personal-data-guard.cjs ci', 'personal-data-guard.cjs pr')],
     ['the closure check removed', WORKFLOW.replace(/\n  issue-closure:\n[\s\S]*?(?=\n  gate:\n)/, '')],
-    ['the aggregate not waiting for closure safety', WORKFLOW.replace(validateNeeds, 'needs: [gate, personal-data-source]')],
+    ['the aggregate not waiting for closure safety', WORKFLOW.replace(validateNeeds, 'needs: [gate]')],
     ['the closure check given write permissions', WORKFLOW.replace('      issues: read', '      issues: write')],
     ['the closure check skipped on PRs', WORKFLOW.replace("        if: ${{ github.event_name == 'pull_request' }}", "        if: ${{ github.event_name == 'push' }}")],
-    ['the personal-data-source check on a shallow clone', WORKFLOW.replace(/(\n  personal-data-source:\n[\s\S]*?)fetch-depth: 0/, '$1fetch-depth: 1')],
-    ['the personal-data-source job removed', WORKFLOW.replace(/\n  personal-data-source:\n[\s\S]*?(?=\n  issue-closure:\n)/, '')],
-    ['the personal-data-source job skipped on light runs', WORKFLOW.replace('  personal-data-source:\n', `  personal-data-source:\n    needs: [route]\n${heavyIf}`)],
+    ['the personal data guard run from source again', WORKFLOW.replace('\n  issue-closure:\n', '\n  personal-data-source:\n    runs-on: ubuntu-latest\n    steps:\n      - run: node skills/secure-ci-cd/scripts/personal-data-guard.cjs ci\n\n  issue-closure:\n')],
     ['the closure check skipped on light runs', WORKFLOW.replace('  issue-closure:\n', `  issue-closure:\n    needs: [route]\n${heavyIf}`)],
-    ['the hook pack job removed', WORKFLOW.replace(/\n  hook-pack:\n[\s\S]*?(?=\n  personal-data-source:\n)/, '')],
+    ['the hook pack job removed', WORKFLOW.replace(/\n  hook-pack:\n[\s\S]*?(?=\n  hook-pack-windows:\n)/, '')],
     ['the hook pack dropped on Windows', WORKFLOW.replace('    runs-on: windows-latest\n    timeout-minutes: 15', '    runs-on: ubuntu-latest\n    timeout-minutes: 15')],
-    ['the Windows pack job removed', WORKFLOW.replace(/\n  hook-pack-windows:\n[\s\S]*?(?=\n  personal-data-source:\n)/, '')],
+    ['the Windows pack job removed', WORKFLOW.replace(/\n  hook-pack-windows:\n[\s\S]*?(?=\n  issue-closure:\n)/, '')],
     ['the closure matrix family dropped', WORKFLOW.replace(' closure-matrix,', '')],
     ['the env edit family dropped', WORKFLOW.replace(' env-edit+merge-sequence+', ' merge-sequence+')],
     ['the closure shell family dropped', WORKFLOW.replace(' closure-shell,', '')],

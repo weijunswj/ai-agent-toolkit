@@ -36,7 +36,7 @@ function env(extra = {}) {
 // A completed full run at the head whose every test job passed and whose summaries name the commit.
 function fullRun(id, { createdAt = '2026-11-13T10:00:00Z', tested = TESTED } = {}) {
   const jobs = Object.values(shards.testJobCheckNames(MANIFEST)).flat().map((name) => ({ name, status: 'completed', conclusion: 'success' }));
-  jobs.push({ name: 'personal-data-source', status: 'completed', conclusion: 'failure' }, { name: 'validate', status: 'completed', conclusion: 'failure' });
+  jobs.push({ name: 'issue-closure', status: 'completed', conclusion: 'failure' }, { name: 'validate', status: 'completed', conclusion: 'failure' });
   const artifacts = shards.SYSTEMS.flatMap((system) => shards.shardIds(MANIFEST, system))
     .map((shard) => ({ name: `test-summary-${shard}-attempt-1-${tested}`, expired: false }));
   return {
@@ -104,7 +104,7 @@ test('an edit reuses the newest earlier run that tested exactly this code', asyn
   assert.deepEqual([decision.mode, decision.runId], ['light', '102']);
   assert.ok(calls.includes('actions/runs/102/jobs?filter=latest&per_page=100'), 'only the newest attempt\'s jobs count');
   assert.ok(!calls.some((call) => call.startsWith('actions/runs/101')), 'the newest reusable run is taken first');
-  // A run whose personal-data-source failed (a footer in the body) still has reusable test results.
+  // A run whose issue-closure check failed (a closing line in the body) still has reusable test results.
   assert.equal(newer.run.conclusion, 'failure');
 });
 
@@ -222,7 +222,7 @@ test('this run never reuses itself, and the route looks at a bounded number of r
 // An earlier light run: its test and hook-pack jobs were all skipped.
 function lightRun(id, createdAt) {
   const entry = fullRun(id, { createdAt });
-  entry.jobs = entry.jobs.map((job) => (job.name === 'personal-data-source' || job.name === 'validate' ? job : { ...job, conclusion: 'skipped' }));
+  entry.jobs = entry.jobs.map((job) => (job.name === 'issue-closure' || job.name === 'validate' ? job : { ...job, conclusion: 'skipped' }));
   entry.artifacts = [];
   return entry;
 }
