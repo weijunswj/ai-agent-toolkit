@@ -470,6 +470,7 @@ const FINDING_CODES = Object.freeze({
   UNBLOCKED: { source: 'reconcile', queue: true, next_action: 'Controller: every blocker this task lists is met now (it reads NOW · PAUSED, Ready): remove them with update --patch and resume the task in the next free lane' },
   HANDOVER_STALE: { source: 'reconcile', net: true, ack_max_hours: 24, next_action: 'Controller: rewrite the file with the handover command (handover --issue <n> --apply; any session may), or acknowledge with the next step and a due time while the store cannot be written' },
   BLOCKER_DEAD: { source: 'reconcile', queue: true, next_action: 'Controller: a pull request this task waits on was closed unmerged, so that blocker can never be met: rewrite it for what the task waits on now (update --patch), or remove it' },
+  BOARD_ROW_STALE: { source: 'reconcile', queue: true, next_action: 'Controller: this task\'s board row contradicts what the sweep read (the detail names each fact): fix the state it is drawn from (remove a met blocker, record the owed UAT or its result, or refresh the task), so the row shows who acts next' },
   WAIT_AGED: { source: 'reconcile', queue: true, next_action: 'Controller: this task has waited a day or more with nothing changing: act on what its Waiting on names (close it, chase the owner\'s step, start it in a free lane, or record a readable blocker); it comes back each day the wait stands' },
   BLOCKED_RECHECK: { source: 'reconcile', net: true, ack_max_hours: 24, next_action: 'Controller: this started task lists a blocker no check can read. Check by hand that it still holds, then rewrite it as task #n:, pr #n:, toolkit x.y.z: or owner #n after YYYY-MM-DD: with its text, or remove it; an ack lasts a day' },
   AGENT_UAT_UNSTARTED: { source: 'reconcile', queue: true, next_action: 'Controller: start this task\'s agent UAT now in its own lane, in parallel with the gate lane, and record its start (update --patch, private.agent_uat state STARTED); until then a new G0 or G1 assignment is refused. Or dispose with a reason' },
@@ -3257,7 +3258,7 @@ function explainQueue(parent, children, facts) {
 // assignment of every unfinished task whose gate is in LIVE_GATE_STATES (journalNeeded;
 // BoardFactsReader reads them); `unblocked`, the tasks with an open or disposed UNBLOCKED finding (every readable
 // blocker met); `finished`, the tasks finished in their documents. `docs` maps issue -> child document.
-function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null } = {}) {
+function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, owedMerged = null } = {}) {
   const at = typeof now === 'number' ? now : Date.parse(String(now ?? ''));
   if (!Number.isFinite(at)) throw new ProgrammeError('USAGE', 'A board read needs the time it is read at.');
   if (!(journals instanceof Map)) throw new ProgrammeError('USAGE', 'A board read needs its journal times as a map.');
@@ -3276,6 +3277,9 @@ function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null }
     // (`<number>:<head>`): the builder owes a fix first (FIX_DUE), as the landing read says. The recorded
     // verdict holds no Lows, so a read with no verdicts (null) cannot tell, and a PASS reads as a merge due.
     fixOwed: Array.isArray(verdicts) ? new Set(verdicts.filter(entry => entry.verdict === 'PASS' && (entry.lows > 0 || entry.mediums > 0)).map(entry => `${entry.number}:${entry.head}`)) : null,
+    // The tasks whose newest merged PR, as a pass read it, still says `UAT: OWNER_TEST_NEEDED` with nothing
+    // settling it (issue -> PR number; owedMergedUat): the sign-off cell names that owner test.
+    owedMerged: owedMerged instanceof Map ? owedMerged : new Map(),
   });
 }
 
@@ -3371,6 +3375,13 @@ function liveWork(outcome, child, facts) {
 
 // True when every DONE WHEN row of the task is ticked; with no rows counted, when its task PR merged and
 // it was not set back to planned (its next slice waits).
+// A task the sign-off cell may draw for (taskBand): unfinished, every row done, no open PR. Its owed
+// merged-PR test is read for it on every pass (owedMergedOf).
+function signOffCandidate(outcome, child) {
+  return Boolean(outcome && child && !isFinished(outcome, child) && rowsDone(child)
+    && ![child.pr, ...(child.prs || [])].some(pr => ['OPEN', 'DRAFT'].includes(pr?.state)));
+}
+
 function rowsDone(child) {
   const count = child.private?.done_when;
   if (count) return count.ticked >= count.total;
@@ -3421,7 +3432,8 @@ function afterLiveGate(outcome, child, facts) {
 //   outranks a blocker;
 //   the owner owes a decision: NOW · BLOCKED `Owner: <the task's next action>`; every row done, no open
 //   task PR, no session at work, and only the owner's UAT, readable toolkit or owner
-//   blockers or nothing left: NOW · AWAITING SIGN-OFF naming them, or `Close: every row done`; a
+//   blockers or nothing left: NOW · AWAITING SIGN-OFF naming them, else `Kept open: <reason>` (keptOpen),
+//   else `Controller: close it`; a
 //   readable blocker with no open or disposed UNBLOCKED for its current blockers: NOW · BLOCKED; a quiet
 //   gate with no blocker, not on hold, and no fact it waits on first (pausedFact): NOW · IN PROGRESS
 //   `<gate> quiet since <time>, controller to confirm`; anything else started: NOW · PAUSED with the
@@ -3449,7 +3461,13 @@ function taskBand(outcome, child, facts) {
     && waits.every(entry => entry.wait && ['toolkit', 'owner'].includes(entry.wait.kind))) {
     const left = [ower === 'owner' ? `Owner: ${owedUat(child)}` : null,
       ...(met ? [] : waits.map(entry => (entry.wait.kind === 'toolkit' ? `Release ${entry.wait.target}` : `Owner: ${publicText(entry.text)}`)))].filter(Boolean);
-    return { status: NOW_SIGN_OFF, reason: left.length ? left.join('; ') : 'Close: every row done', chore: left.length ? null : 'close' };
+    if (left.length) return { status: NOW_SIGN_OFF, reason: left.join('; '), chore: null };
+    // Nothing owed on the state: the cell says the reason it is kept open on purpose, else an owner test
+    // its newest merged PR's `UAT:` line still owes with no record settling it, else the controller's close.
+    if (keptOpen(child)) return { status: NOW_SIGN_OFF, reason: `Kept open: ${publicText(child.private.keep_open.reason)}`, chore: null };
+    const owedPr = facts.owedMerged?.get(outcome.issue);
+    if (owedPr) return { status: NOW_SIGN_OFF, reason: `Owner: UAT on PR #${owedPr} (its UAT line)`, chore: null };
+    return { status: NOW_SIGN_OFF, reason: 'Controller: close it', chore: 'close' };
   }
   if (!met && waits.some(entry => entry.wait)) return { status: NOW_BLOCKED, reason: `Blocked: ${child.blockers.map(publicText).join('; ')}` };
   // A quiet gate stays IN PROGRESS until the controller records the task still working, paused (on
@@ -6666,15 +6684,16 @@ function claimsIssue(body, issue, number, repository = null) {
 }
 
 // The PR a task follows in place of its tracked PR (null: keep it). Only PRs that claim the task and
-// were opened after the tracked one count. CLOSED tracked: the one open claimant, else the newest
-// merged one. MERGED tracked on an unfinished task: the one open claimant. Finished tasks only move
+// were opened after the tracked one count. CLOSED tracked: the newest open claimant (with stacked PRs
+// open, the top of the stack), else the newest merged one. MERGED tracked on an unfinished task: the
+// newest open claimant. Finished tasks only move
 // from a CLOSED PR to a merged one; retired tasks never move.
 function replacementPr(history, tracked, claims, { finished, retired }) {
   if (retired || !tracked || !['CLOSED', 'MERGED'].includes(tracked.state)) return null;
   const claimed = new Set(claims);
   const newer = history.filter(pr => pr.number > tracked.number && claimed.has(pr.number));
   const open = [...new Set(newer.filter(pr => pr.state === 'OPEN').map(pr => pr.number))];
-  if (!finished && open.length) return open.length === 1 ? { number: open[0], state: 'OPEN' } : null;
+  if (!finished && open.length) return { number: Math.max(...open), state: 'OPEN' };
   if (tracked.state !== 'CLOSED') return null;
   const merged = mergedSelection(newer.filter(pr => pr.state === 'MERGED'))[0];
   return merged ? { number: merged.number, state: 'MERGED' } : null;
@@ -7064,16 +7083,63 @@ function reviewDueOf(doc, now = new Date().toISOString(), { openHeads = null } =
   return { head: ret.at_head, assignment: ret.assignment, unbound: { assignment: live.assignment, at: live.at } };
 }
 
-// The builder of each task's open pull request (its newest G1 assignment with a recorded session), from
-// the documents given: [{ issue, pr, session }], for this computer's attention cache (FIX_DUE).
+// The builder of every open pull request a task knows (its tracked `pr` and its PR history `prs`, so
+// stacked PRs count while the tracked one is merged): the task's newest G1 assignment with a recorded
+// session. From the documents given: [{ issue, pr, session }], lowest PR first per task, for this
+// computer's attention cache (FIX_DUE).
 function prBuilders(parent, docs) {
   return (parent?.outcomes || []).flatMap(outcome => {
     const doc = docs.get(outcome.issue);
-    if (!doc || !isInt(doc.pr?.number, 1) || doc.pr.state !== 'OPEN') return [];
+    if (!doc) return [];
+    const open = [...new Set([doc.pr, ...(Array.isArray(doc.prs) ? doc.prs : [])].filter(pr => isInt(pr?.number, 1) && pr.state === 'OPEN').map(pr => pr.number))].sort((x, y) => x - y);
     const sessions = Array.isArray(doc.private?.gate_sessions) ? doc.private.gate_sessions : [];
     const builder = [...sessions].reverse().find(entry => entry.role === 'G1' && entry.session);
-    return builder ? [{ issue: outcome.issue, pr: doc.pr.number, session: builder.session }] : [];
+    return builder ? open.map(pr => ({ issue: outcome.issue, pr, session: builder.session })) : [];
   });
+}
+
+// The reader of a pull request body's UAT line (toolkit-auto-merge-eligible.cjs uatVerdict, the merge
+// guard's own reader), returning its state, or null where Toolkit's scripts are not beside this skill (a
+// portable copy): then BOARD_ROW_STALE's UAT check is skipped. Any other load failure throws.
+function uatLineReader() {
+  try { const { uatVerdict } = require('../../../repo/scripts/toolkit-auto-merge-eligible.cjs'); return body => uatVerdict(body).state; }
+  catch (error) { if (error.code === 'MODULE_NOT_FOUND' && String(error.message).includes('toolkit-auto-merge-eligible.cjs')) return null; throw error; }
+}
+
+// The task's newest merged PR, as this pass's discovery read it (`result`: its merged PRs with their
+// bodies and its PR history with heads), when its UAT line still says OWNER_TEST_NEEDED and nothing settles
+// it: no UAT recorded on the task at that PR's head, and no owner pass record for it among the task's
+// comments this pass read (issue-closure.cjs ownerTestRecord, the closure guard's own rule). Returns the PR
+// number, or null (also when the pass read no merged PR body for the task).
+function owedMergedUat(doc, result, comments, uatState) {
+  const merged = [...(result?.merged || [])].filter(pr => typeof pr.body === 'string').sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at) || b.number - a.number)[0];
+  if (!merged || uatState(merged.body) !== 'OWNER_TEST_NEEDED') return null;
+  const head = (result.prs || []).find(pr => pr.number === merged.number)?.head || null;
+  return owedTestSettled(doc, merged.number, head, comments) ? null : merged.number;
+}
+
+// Whether the owner test PR #number owes is settled: a UAT recorded on the task at its head, or an owner
+// pass record for it among the task's comments (issue-closure.cjs ownerTestRecord, the closure guard's own
+// rule).
+function owedTestSettled(doc, number, head, comments) {
+  if (doc.uat?.state && head && doc.uat.at_head === head) return true;
+  const { ownerTestRecord } = require('./issue-closure.cjs');
+  const records = (comments || []).map(ownerTestRecord).filter(record => record?.pr === number).sort((a, b) => b.at - a.at);
+  return records[0]?.verdict === 'PASSED';
+}
+
+// The owner tests the parent page's own PROGRAMME GRAPH names (`Owner: UAT on PR #<n> (its UAT line)`), by
+// task, read back from its STATE block. A block edited by hand (its hash no longer matches) gives none.
+function pageOwedTests(body) {
+  const owed = new Map();
+  const { block } = findStateBlock(String(body || ''));
+  if (!block || block.tampered) return owed;
+  for (const line of block.body.split('\n')) {
+    const issue = graphRowIssue(line);
+    const match = issue ? /(?:^|, )Owner: UAT on PR #([1-9][0-9]*) \(its UAT line\)$/.exec(graphRowCells(line)[3] || '') : null;
+    if (match) owed.set(issue, Number(match[1]));
+  }
+  return owed;
 }
 
 // FIX_DUE's verdict side (row 10): the fix a task's builder owes, or null. The newest verdict at the
@@ -7314,12 +7380,13 @@ function holdScope(kind) {
 // pass already read (Reconciler.readJournals) are taken as they are; the rest come in one batched store
 // read (StateStore.journalTimes).
 class BoardFactsReader {
-  constructor({ store, now, verdicts = null }) {
+  constructor({ store, now, verdicts = null, owedMerged = null }) {
     const at = Date.parse(String(now ?? ''));
     if (!Number.isFinite(at)) throw new ProgrammeError('USAGE', 'A board read needs the time it is read at.');
     this.store = store;
     this.now = at;
     this.verdicts = verdicts;
+    this.owedMerged = owedMerged;
     this.times = new Map();
   }
 
@@ -7349,7 +7416,7 @@ class BoardFactsReader {
     const missing = needed.filter(entry => !this.times.has(`${entry.issue}:${entry.assignment}`));
     if (missing.length) for (const [key, at] of this.store.journalTimes(missing)) this.times.set(key, at);
     const journals = new Map(needed.map(entry => [entry.issue, { assignment: entry.assignment, at: this.times.get(`${entry.issue}:${entry.assignment}`) ?? null }]));
-    return boardFacts(parent, docs, { now: this.now, journals, verdicts: this.verdicts });
+    return boardFacts(parent, docs, { now: this.now, journals, verdicts: this.verdicts, owedMerged: this.owedMerged });
   }
 }
 
@@ -7573,10 +7640,17 @@ class Reconciler {
     const changed = queued.since ? this.reader.changedSince(queued.since) : { issues: new Set(), prs: [], complete: true };
     const prChanged = new Set(changed.prs.map(pr => pr.number));
     const named = referencedIssues(changed.prs, { repository: this.binding.repository });
+    // A blocked task is read when anything it waits on may have moved, so its UNBLOCKED is raised within
+    // one pass, never left to its rotation turn: a `task #n` or `owner #n` blocker whose issue changed (an
+    // owner record is a comment on #n), a `pr #n` blocker whose PR changed, and a `toolkit x.y.z` blocker on
+    // every pass (the pass reads the version anyway).
+    const { blockerWait } = require('./programme-blockers.cjs');
+    const blockerMoved = number => blockerRecheckDue(outcomes.find(outcome => outcome.issue === number), stored(number))
+      && stored(number).blockers.map(blockerWait).some(wait => wait && (['task', 'owner'].includes(wait.kind) ? changed.issues.has(wait.target) : wait.kind === 'pr' ? prChanged.has(wait.target) : wait.kind === 'toolkit'));
     const touched = number => {
       const doc = stored(number);
       return changed.issues.has(number) || (named.get(number) || []).length > 0
-        || [doc?.pr?.number, ...(doc?.prs || []).map(pr => pr.number)].some(pr => pr && prChanged.has(pr));
+        || [doc?.pr?.number, ...(doc?.prs || []).map(pr => pr.number)].some(pr => pr && prChanged.has(pr)) || blockerMoved(number);
     };
     // A page drawn from another revision than the stored one: a controller write leaves no trace
     // on GitHub, so the revision drawn on the page is the evidence. A frozen page is never drawn
@@ -7610,6 +7684,8 @@ class Reconciler {
       // Changed tasks newest change first (the list is read oldest first), then those changed through a PR.
       [...new Set([...[...(changed.order || changed.issues)].reverse().filter(number => tasks.has(number)), ...all.filter(touched)])], all.filter(drifted), all.filter(checksMoved),
       (queued.queue || []).filter(number => tasks.has(number)),
+      // A task waiting for sign-off, so its cell's owed merged-PR test is read on every pass (owedMergedOf).
+      all.filter(number => signOffCandidate(outcomes.find(outcome => outcome.issue === number), stored(number))),
     ];
     // Without a saved queue (a first pass) every task is in scope; otherwise this pass's rotation share.
     const order = [...new Set([...reasons.flat(), ...(queued.since ? all.filter(number => share.has(number)) : all)])];
@@ -8051,6 +8127,47 @@ class Reconciler {
     }
   }
 
+  // Work queue: BOARD_ROW_STALE (owner, INT-TK421-1533: the owner kept catching stale rows by eye). On every
+  // refresh pass that is not single-task, each NOW row is compared with the facts this pass already read
+  // (nothing is read for it), whether or not the pass read the task itself, and one finding per task names
+  // every contradiction: it reads NOW · BLOCKED on a `task #n` the pass read closed or a `pr #n` it read
+  // merged (unless this pass raised UNBLOCKED for it); or, for a task no later read is queued for, its issue
+  // reads closed or its tracked PR merged or closed while its state still says otherwise (a status older
+  // than its newest event). It is a code older Toolkit copies refuse, so it waits for the binding's
+  // min_toolkit (programme-readers.cjs).
+  diffBoard(parent, docs, observed, only, findings) {
+    if (only || !this.refreshFacts || !newReadersReady(this.binding)) return;
+    const { blockerWait } = require('./programme-blockers.cjs');
+    const facts = this.boardFactsFor(parent, docs, observed);
+    const unblocked = new Set(findings.filter(entry => entry.code === 'UNBLOCKED').map(entry => entry.issue));
+    const known = this.passBlockerFacts || this.blockerFacts(observed);
+    // Every PR this pass read, by number: the tracked ones and each task's discovered PR history.
+    const prsRead = new Map();
+    for (const pr of observed.prs?.values() || []) if (pr && isInt(pr.number, 1)) prsRead.set(pr.number, { state: pr.state, head: pr.head || null });
+    for (const result of observed.prGraph?.discovery?.values() || []) for (const pr of result?.prs || []) if (isInt(pr?.number, 1) && !prsRead.has(pr.number)) prsRead.set(pr.number, { state: pr.state, head: pr.head || null });
+    for (const outcome of parent.outcomes) {
+      const doc = docs.get(outcome.issue);
+      if (!doc || graphClass(outcome, doc) !== 'NOW') continue;
+      const { status, reason } = taskBand(outcome, doc, facts);
+      const said = [];
+      if (status === NOW_BLOCKED && !unblocked.has(outcome.issue)) {
+        for (const text of doc.blockers || []) {
+          const wait = blockerWait(text);
+          if (wait?.kind === 'task' && known.known('issue', wait.target)?.state === 'closed') said.push(`it is shown blocked on task #${wait.target}, which closed`);
+          const pr = wait?.kind === 'pr' ? known.known('pr', wait.target) ?? prsRead.get(wait.target) : null;
+          if (pr && (pr.merged === true || pr.state === 'MERGED')) said.push(`it is shown blocked on PR #${wait.target}, which merged`);
+        }
+      }
+      if (!this.sweepLeft?.has(outcome.issue)) {
+        const issue = observed.issues.get(outcome.issue);
+        if (issue?.state === 'closed') said.push(`its issue closed${issue.closed_at ? ` at ${String(issue.closed_at).slice(0, 16)}Z` : ''} while its state still shows it started and unfinished`);
+        const pr = isInt(doc.pr?.number, 1) && ['OPEN', 'DRAFT'].includes(doc.pr.state) ? prsRead.get(doc.pr.number) : null;
+        if (pr && ['MERGED', 'CLOSED'].includes(pr.state)) said.push(`its PR #${doc.pr.number} is ${pr.state.toLowerCase()} while its state still says open`);
+      }
+      if (said.length) findings.push({ code: 'BOARD_ROW_STALE', issue: outcome.issue, detail: `shown ${status} (${cutText(reason, 120)}), but ${said.join('; ')}` });
+    }
+  }
+
   // Work queue: WAIT_AGED (INT-TK421-1507), a task shown NOW · AWAITING SIGN-OFF or NOW · PAUSED that has
   // not changed (Last Updated) for WAIT_AGED_HOURS, naming what it waits on, or one shown NOW · IN PROGRESS
   // for a quiet gate (quietGate), counted from its last checkpoint; each further day of the same wait is a
@@ -8420,6 +8537,7 @@ class Reconciler {
     const { compareVersions } = require('../../../repo/scripts/toolkit-version.cjs');
     const open = openFindings(parent.attention || []).filter(entry => ['UNBLOCKED', 'BLOCKER_DEAD', 'BLOCKED_RECHECK'].includes(entry.code));
     const facts = this.blockerFacts(observed);
+    this.passBlockerFacts = facts;
     for (const outcome of parent.outcomes) {
       if (this.scope && !this.scope.has(outcome.issue)) continue;
       const doc = docs.get(outcome.issue);
@@ -8751,11 +8869,43 @@ class Reconciler {
     catch (error) { if (!error.code || error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error; return null; }
   }
 
+  // Row 14: the tasks waiting for sign-off (every row done, no open PR) whose newest merged PR, as this
+  // pass read it (its discovery, the PR body, the task's comments), still owes an owner test
+  // (owedMergedUat). Such a task is read on every sweep (queuedReads). A pass that did not read it (a
+  // single-task or holder's reconcile reads no other task's discovery, or its discovery or a PR body could
+  // not be read) keeps the owner test the parent page last drew for it (pageOwedTests), while the task's
+  // state still lists that PR as merged and nothing this pass read settles it (owedTestSettled), so the
+  // cell never flips to `Controller: close it` for want of a read (G2 M1 on PR 1737, round 2). A portable
+  // copy without the UAT reader adds nothing.
+  owedMergedOf(parent, docs, observed) {
+    const owed = new Map();
+    const uatState = uatLineReader();
+    if (!uatState) return owed;
+    let drawn = null;
+    for (const outcome of parent.outcomes) {
+      const doc = docs.get(outcome.issue);
+      if (!signOffCandidate(outcome, doc)) continue;
+      const comments = observed.comments.get(outcome.issue);
+      const result = observed.prGraph?.discovery?.get(outcome.issue);
+      const merged = result?.complete && Array.isArray(result.merged) ? result.merged.map(pr => ({ ...pr, body: this.prBody(pr) })) : null;
+      if (merged && merged.every(pr => pr.body !== null)) {
+        const pr = owedMergedUat(doc, { ...result, merged }, comments, uatState);
+        if (pr) owed.set(outcome.issue, pr);
+        continue;
+      }
+      drawn = drawn || pageOwedTests(observed.issues.get(parent.parent_issue)?.body);
+      const kept = drawn.get(outcome.issue);
+      if (!kept || ![doc.pr, ...(doc.prs || [])].some(pr => pr?.number === kept && pr.state === 'MERGED')) continue;
+      if (!owedTestSettled(doc, kept, doc.pr?.number === kept ? doc.pr.head : null, comments)) owed.set(outcome.issue, kept);
+    }
+    return owed;
+  }
+
   // The board facts (boardFacts) for `docs` in the pass that observed `observed`: one reader per pass,
   // seeded with the journals the pass read, so the pass has one clock and reads each journal once.
   boardFactsFor(parent, docs, observed) {
     if (!this.boardReaders) this.boardReaders = new WeakMap();
-    if (!this.boardReaders.has(observed)) this.boardReaders.set(observed, new BoardFactsReader({ store: this.store, now: this.now(), verdicts: observed.openPrs ? observed.openPrs.boarding?.verdicts ?? null : observed.boardVerdicts?.verdicts ?? null }).seed(observed.journals));
+    if (!this.boardReaders.has(observed)) this.boardReaders.set(observed, new BoardFactsReader({ store: this.store, now: this.now(), verdicts: observed.openPrs ? observed.openPrs.boarding?.verdicts ?? null : observed.boardVerdicts?.verdicts ?? null, owedMerged: this.owedMergedOf(parent, docs, observed) }).seed(observed.journals));
     return this.boardReaders.get(observed).facts(parent, docs);
   }
 
@@ -8896,8 +9046,9 @@ class Reconciler {
         const reviewSettled = review === 'PASSED' ? headVerdicts.every(verdict => verdict.verdict === 'PASSED') : review === null && !(desired.review.verdicts || []).length;
         const openSubs = issue.open_sub_issues > 0 || (observed.subIssues.get(issueNumber) || []).some(sub => observed.issues.get(sub.number)?.state !== 'closed');
         const closable = accepted && CLOSABLE_UAT.includes(uat) && reviewSettled && Boolean(pr.base) && pr.base === pr.default_branch && !openSubs;
-        // A task with rows set is ready to close only once every row is done, dropped or moved.
-        if (!desired.private?.rows || !rowsReader().rowsLeft(desired.private.rows).length) findings.push({ code: 'READY_TO_CLOSE', issue: issueNumber, pr: pr.number, head: pr.head, fact_at: pr.merged_at || null, gate, gate_accepted: gateAccepted, accepted, closable, uat, review,
+        // A task with rows set is ready to close only once every row is done, dropped or moved; one with no
+        // rows set, once no DONE WHEN row on its page is open (it fired on pages with 10 and 2 open, 3 Dec 2026).
+        if (desired.private?.rows ? !rowsReader().rowsLeft(desired.private.rows).length : !childRows().uncheckedRows(issue.body)) findings.push({ code: 'READY_TO_CLOSE', issue: issueNumber, pr: pr.number, head: pr.head, fact_at: pr.merged_at || null, gate, gate_accepted: gateAccepted, accepted, closable, uat, review,
           detail: `PR #${pr.number} merged, checks GREEN at ${shortSha(pr.head)}; ${gate || 'unassigned gate'} ${gateAccepted ? 'acceptance recorded' : 'not accepted'}${progressNote(desired, issue.body)}` });
       }
       if (desired.candidate.head && pr.state !== 'MERGED' && pr.state !== 'CLOSED' && desired.candidate.head !== pr.head) {
@@ -9663,6 +9814,7 @@ class Reconciler {
     if (sweep) this.scope = new Set([...sweep.scoped, ...observed.additions.map(outcome => outcome.issue)]);
     const queueFindings = [];
     if (sweep) {
+      this.sweepLeft = new Set([...sweep.left, ...sweep.failed]);
       this.sweepChange = this.queueChange(parent, sweep.left, sweep.failed);
       for (const number of sweep.failed) if ((parent.sweep?.failures?.[number] || 0) + 1 >= 3) queueFindings.push({ code: 'SWEEP_TASK_UNREADABLE', issue: number });
       for (const code of this.queued.findings || []) queueFindings.push({ code, issue: parent.parent_issue });
@@ -9766,6 +9918,7 @@ class Reconciler {
     this.diffAgentUat(parent, desiredDocs, observed, only, findings);
     if (!only) this.diffBlockers(parent, desiredDocs, observed, findings);
     this.diffAged(parent, desiredDocs, observed, only, findings);
+    this.diffBoard(parent, desiredDocs, observed, only, findings);
     this.diffStaleNet(parent, desiredDocs, observed, only, findings);
     this.diffOpenPrs(parent, desiredDocs, observed, findings);
     this.diffMergeWait(parent, desiredDocs, observed, findings);

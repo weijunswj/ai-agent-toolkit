@@ -328,7 +328,7 @@ test('red-first: a holder order that starts, reopens or sends back a gate keeps 
   const skill = fs.readFileSync(path.join(root, 'skills', 'github-program-reconciler', 'SKILL.md'), 'utf8');
   for (const text of [route, skill]) assert.doesNotMatch(text, /Queued in NOW|lane wait|dropped_lane_waits/);
   assert.doesNotMatch(skill, /^- `QUEUED_BUT_MOVING`/m);
-  assert.match(skill, /`TASK_IDLE`, `TASK_MERGED_OPEN`, `UNBLOCKED`, `BLOCKER_DEAD`, `WAIT_AGED` and `AGENT_UAT_UNSTARTED` are its alarms/);
+  assert.match(skill, /`TASK_IDLE`, `TASK_MERGED_OPEN`, `UNBLOCKED`, `BLOCKER_DEAD`, `WAIT_AGED`, `BOARD_ROW_STALE` and `AGENT_UAT_UNSTARTED` are its alarms/);
 });
 
 test('a holder order records the owner\'s answer to a G0 question on the same return, with its reason, through the one return path', t => {

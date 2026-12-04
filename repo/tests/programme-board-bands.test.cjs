@@ -56,9 +56,9 @@ function shape(issue, { lifecycle = 'ACTIVE', gate = null, pr = null, prs = unde
 
 // The board facts for one task, built as the reader gives them: the clock, the journal time of the
 // current assignment, the UNBLOCKED tasks and the finished ones.
-function factsFor({ outcome, doc }, { now = T0, journal, unblocked = false, finished = [], fixOwed = null } = {}) {
+function factsFor({ outcome, doc }, { now = T0, journal, unblocked = false, finished = [], fixOwed = null, owedMerged = new Map() } = {}) {
   const journals = new Map(journal !== undefined ? [[outcome.issue, { assignment: doc.gate.assignment.id, at: journal === null ? null : iso(journal) }]] : []);
-  return { now, journals, unblocked: new Set(unblocked ? [outcome.issue] : []), finished: new Set(finished), fixOwed };
+  return { now, journals, unblocked: new Set(unblocked ? [outcome.issue] : []), finished: new Set(finished), fixOwed, owedMerged };
 }
 
 const MATRIX = [
@@ -114,12 +114,23 @@ const MATRIX = [
   { name: 'leftover live gate on a finished task (#1424)', task: () => shape(1424, { lifecycle: 'DONE', gate: { role: 'G1', id: 'g1-1424-build', session: 'open' } }),
     status: 'COMPLETED', waiting: '-' },
   { name: 'rows 3 of 3, task PR merged, nothing owed (#1390, SQAG #442)', task: () => shape(442, { gate: { role: 'G2', id: 'g2-442-450', state: 'RETIRED', session: 'closed' }, pr: { number: 450, state: 'MERGED', head: SHA }, rows: { ticked: 3, total: 3 } }),
-    status: 'NOW · AWAITING SIGN-OFF', waiting: 'Close: every row done' },
+    status: 'NOW · AWAITING SIGN-OFF', waiting: 'Controller: close it' },
   { name: 'rows 3 of 3, task PR merged, a leftover G1 whose session closed (#1390 on 3 Dec)', task: () => shape(1390, { gate: { role: 'G1', id: 'g1-1390-build', state: 'ACTIVE', session: 'closed' },
     pr: { number: 1400, state: 'MERGED', head: SHA }, rows: { ticked: 3, total: 3 } }), journal: T0 - 30 * HOUR,
-    status: 'NOW · AWAITING SIGN-OFF', waiting: 'Close: every row done' },
+    status: 'NOW · AWAITING SIGN-OFF', waiting: 'Controller: close it' },
+  { name: 'rows 2 of 2, task PR merged, kept open on purpose (#1467 sign-off row)', task: () => {
+      const task = shape(1467, { pr: { number: 1561, state: 'MERGED', head: SHA }, rows: { ticked: 2, total: 2 } });
+      task.doc.private = { ...task.doc.private, keep_open: { reason: 'later rows land in the next slice', at: iso(T0 - HOUR), covers: [1561] } };
+      assert.deepEqual(state.validateChild(task.doc), []);
+      return task;
+    },
+    status: 'NOW · AWAITING SIGN-OFF', waiting: 'Kept open: later rows land in the next slice' },
   { name: 'no rows counted, task PR merged, nothing owed', task: () => shape(9, { pr: { number: 90, state: 'MERGED', head: SHA } }),
-    status: 'NOW · AWAITING SIGN-OFF', waiting: 'Close: every row done' },
+    status: 'NOW · AWAITING SIGN-OFF', waiting: 'Controller: close it' },
+  // Row 14's middle case (#1390 on 3 Dec): the owner test sat only in the merged PR's `UAT:` line. Red on
+  // e1a1bcf: the cell read `Controller: close it`.
+  { name: 'every row ticked, task PR merged, its UAT line still owes the owner test (#1390)', task: () => shape(1390, { pr: { number: 1400, state: 'MERGED', head: SHA }, rows: { ticked: 3, total: 3 } }),
+    owedMerged: new Map([[1390, 1400]]), status: 'NOW · AWAITING SIGN-OFF', waiting: 'Owner: UAT on PR #1400 (its UAT line)' },
   { name: 'every row ticked, the owner owes the UAT', task: () => shape(10, { pr: { number: 100, state: 'MERGED', head: SHA }, rows: { ticked: 4, total: 4 }, uat: { state: 'PENDING', at_head: SHA },
     agent: { state: 'PASSED', at_head: SHA, evidence: 'evidence/g1-10/UAT.md' } }),
     status: 'NOW · AWAITING SIGN-OFF', waiting: 'Owner: UAT on PR #100' },
@@ -158,7 +169,7 @@ const MATRIX = [
 
 for (const row of MATRIX) test(`closure matrix: ${row.name} reads ${row.status} / ${row.waiting}`, () => {
   const task = row.task();
-  const facts = factsFor(task, { journal: row.journal, unblocked: row.unblocked, finished: row.finished });
+  const facts = factsFor(task, { journal: row.journal, unblocked: row.unblocked, finished: row.finished, owedMerged: row.owedMerged });
   assert.equal(state.statusCell(task.outcome, task.doc, facts), row.status);
   assert.equal(state.waitingCell(task.outcome, task.doc, facts), row.waiting);
 });
@@ -166,7 +177,7 @@ for (const row of MATRIX) test(`closure matrix: ${row.name} reads ${row.status} 
 test('every started open task lands in exactly one NOW band with a reason; a month on, IN PROGRESS only as a quiet gate the controller is to confirm', () => {
   for (const row of MATRIX) {
     const task = row.task();
-    const facts = factsFor(task, { journal: row.journal, unblocked: row.unblocked, finished: row.finished });
+    const facts = factsFor(task, { journal: row.journal, unblocked: row.unblocked, finished: row.finished, owedMerged: row.owedMerged });
     const status = state.statusCell(task.outcome, task.doc, facts);
     if (!state.isFinished(task.outcome, task.doc) && state.taskStarted(task.doc)) {
       assert.ok(state.NOW_BANDS.includes(status), `${row.name}: ${status}`);
@@ -208,7 +219,7 @@ test('red-first (INT-TK421-1529): controllerChore names the chore a task\'s next
   assert.deepEqual([...new Set(CHORES.values())].sort(), Object.keys(state.CONTROLLER_CHORES).sort(), 'every chore kind is shown by a real shape');
   for (const row of MATRIX) {
     const task = row.task();
-    const facts = factsFor(task, { journal: row.journal, unblocked: row.unblocked, finished: row.finished });
+    const facts = factsFor(task, { journal: row.journal, unblocked: row.unblocked, finished: row.finished, owedMerged: row.owedMerged });
     const chore = state.controllerChore(task.outcome, task.doc, facts);
     assert.equal(chore?.kind ?? null, CHORES.get(row.name) ?? null, row.name);
     if (chore) assert.equal(chore.step, state.CONTROLLER_CHORES[chore.kind], row.name);
@@ -351,7 +362,7 @@ test('the sweep reads the journals: a bound G0 is IN PROGRESS, one parked a day 
   assert.deepEqual(f.rows().map(([issue, status, waiting]) => `${issue} ${status} ${waiting}`), [
     '#3 NOW · IN PROGRESS G0',
     '#2 NOW · IN PROGRESS G0 quiet since 2026-12-01 21:00 SGT, controller to confirm',
-    '#6 NOW · AWAITING SIGN-OFF Close: every row done',
+    '#6 NOW · AWAITING SIGN-OFF Controller: close it',
     '#4 NOW · BLOCKED Blocked: task #5: the schema lands first',
     '#5 QUEUED -',
     '#7 COMPLETED -',
