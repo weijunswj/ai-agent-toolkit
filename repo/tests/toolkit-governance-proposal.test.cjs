@@ -687,13 +687,21 @@ test('a yes publishes the binding and CI files with no instruction copies, and i
   assert.deepEqual(missingFiles(partial), ['.github/workflows/plain-text.yml']);
 });
 
-test('the default renderer leaves a Toolkit source checkout alone, makes every default workflow, and names a reason and fix when it cannot', t => {
+test('the default renderer makes every default workflow, in a Toolkit source checkout too, and names a reason and fix when it cannot', t => {
   const { cloudWorkflowFiles } = require('../scripts/toolkit-governance-proposal.cjs');
   const workflows = require('../scripts/toolkit-cloud-workflows.cjs');
   const { COPIED_FILES, SWEEPS } = require('./support/default-cloud-workflows.cjs');
-  assert.deepEqual(cloudWorkflowFiles(path.join(__dirname, '..', '..')), { files: {}, warning: null });
   // The commit is set here, so the result never depends on whether this checkout's HEAD is on origin/main.
   const commit = workflows.toolkitHead();
+  // Red before: a Toolkit source checkout got no copies, so the Toolkit's own repository never carried
+  // what every governed repository gets.
+  const own = cloudWorkflowFiles(path.join(__dirname, '..', '..'), { commit });
+  assert.equal(own.warning, null);
+  // The guard's settings file is the repository's own once it is there and current, so it is written only
+  // where it is missing or outdated; the Toolkit's own repository already has a current one.
+  const { GUARD_CONFIG } = require('../scripts/toolkit-cloud-workflows-copied.cjs');
+  assert.ok(fs.existsSync(path.join(__dirname, '..', '..', GUARD_CONFIG)), 'the Toolkit repository keeps its own guard settings');
+  assert.deepEqual(Object.keys(own.files).sort(), [...SWEEPS.map(row => row.file), ...COPIED_FILES.filter(file => file !== GUARD_CONFIG)].sort());
   const f = fixture(t);
   const rendered = cloudWorkflowFiles(f.cwd, { commit });
   assert.equal(rendered.warning, null);

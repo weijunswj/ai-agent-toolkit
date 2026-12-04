@@ -31,14 +31,15 @@ function git(cwd, args) {
 }
 
 // A governed checkout whose sweep and gate are pinned to one Toolkit commit (as before layouts), with
-// an outdated vendored plain-text check and a baseline in the old format, committed on main.
-function governedCheckout(t, { pinned = true, vendored = true, baseline = true } = {}) {
+// an outdated vendored plain-text check and a baseline in the old format, committed on main. Its
+// plain-text workflow is there unless `plainWorkflow` is false.
+function governedCheckout(t, { pinned = true, vendored = true, baseline = true, plainWorkflow = true } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cloud-refresh-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   git(dir, ['init', '--quiet', '-b', 'main']);
   const put = (file, text) => { fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true }); fs.writeFileSync(path.join(dir, file), text); };
   for (const row of SWEEPS) {
-    const text = workflows.render(row.id, source(row.file), COMMIT);
+    const text = workflows.render(row.id, source(row.source), COMMIT);
     put(row.file, pinned ? pinnedCopy(text, COMMIT) : text);
   }
   putCopied(dir, { root: ROOT, commit: COMMIT });
@@ -46,6 +47,7 @@ function governedCheckout(t, { pinned = true, vendored = true, baseline = true }
   put('.github/plain-text.json', `${JSON.stringify({ schema: 'toolkit-plain-text-config/v1', rules: { 'github-link': true, 'number-reference': true, 'pr-number-label': true, 'codex-mode-name': false }, banned_terms: [], explained_terms: [], kept_terms: [] }, null, 2)}\n`);
   if (vendored) put('.github/scripts/plain-text-check.cjs', plainText.vendoredText(`${source('skills/secure-ci-cd/scripts/plain-text-check.cjs')}// an older check\n`));
   if (baseline) put('.github/plain-text-baseline.json', `${JSON.stringify({ schema: 'toolkit-plain-references-baseline/v1', description: 'old', allowed: [{ file: 'README.md', rule: 'number-reference', text: '#12', count: 1 }] }, null, 2)}\n`);
+  if (plainWorkflow) put('.github/workflows/plain-text.yml', source('skills/secure-ci-cd/templates/github-actions/plain-text.yml'));
   git(dir, ['add', '-A']);
   git(dir, ['commit', '--quiet', '-m', 'one']);
   return dir;
@@ -193,8 +195,11 @@ test('refresh PR: governed repositories only; any other repository gets one note
     assert.deepEqual(github.calls, [], 'nothing read from GitHub');
   }
   const github = new FakeGitHub(dir);
-  const toolkit = runRefresh(ROOT, github);
-  assert.match(toolkit.line, /Toolkit source checkout/);
+  // The Toolkit's own checkout is judged like any repository: red before, it got a Toolkit source
+  // checkout note whatever its governance said.
+  const toolkit = runRefresh(ROOT, github, { governance: () => ({ state: 'DISABLED' }) });
+  assert.match(toolkit.line, /governance is off/);
+  assert.doesNotMatch(toolkit.line, /Toolkit source checkout/);
   assert.deepEqual(github.calls, []);
   // A binding last read over 24 hours ago holds, with the step.
   const held = runRefresh(dir, github, { governance: () => ({ ...ENABLED(), governed_effects_hold: true }) });
@@ -255,7 +260,7 @@ test('refresh PR: one pull request with only Toolkit-made files, read back and n
   const files = github.diff(github.refs.get('main'), github.refs.get(BRANCH)).map(entry => entry.filename);
   assert.deepEqual(files, ['.github/plain-text-baseline.json', '.github/scripts/plain-text-check.cjs', ...SWEEPS.map(row => row.file)].sort());
   const head = github.filesOf(github.refs.get(BRANCH));
-  for (const row of SWEEPS) assert.equal(head[row.file], workflows.render(row.id, source(row.file), COMMIT), `${row.file} is today's render`);
+  for (const row of SWEEPS) assert.equal(head[row.file], workflows.render(row.id, source(row.source), COMMIT), `${row.file} is today's render`);
   assert.equal(JSON.parse(head['.github/plain-text-baseline.json']).schema, 'toolkit-plain-references-baseline/v2');
   assert.equal(JSON.parse(head['.github/plain-text-baseline.json']).allowed[0].count, 1, 'the same allowance');
   assert.equal(head['README.md'], 'App\n', 'nothing else changes');
@@ -288,7 +293,7 @@ test('refresh PR: a rerun from a newer Toolkit commit with the same layout and c
   assert.equal(github.pulls[0].body, body, 'the pull request body is left as it is');
   assert.deepEqual(github.writes().slice(writes).filter(call => !/^POST .*\/git\/trees$/.test(call)), [], 'no commit, branch move or body edit');
   // A copy whose body changes still gets a new commit.
-  const changed = { ...workflows, plan: options => { const result = workflows.plan(options); return { ...result, rows: result.rows.map(row => row.id === 'programme-sweep' ? { ...row, expected: workflows.render(row.id, `${source(row.file)}# one more line\n`, newer) } : row) }; } };
+  const changed = { ...workflows, plan: options => { const result = workflows.plan(options); return { ...result, rows: result.rows.map(row => row.id === 'programme-sweep' ? { ...row, expected: workflows.render(row.id, `${source(SWEEPS[0].source)}# one more line\n`, newer) } : row) }; } };
   assert.match(runRefresh(dir, github, { workflows: changed }).line, /^Updated refresh pull request /);
   assert.notEqual(github.refs.get(BRANCH), before);
 });
@@ -321,7 +326,7 @@ test('refresh PR: when the branch moves, every copy on it is the render of the T
   const later = laterToolkit(t);
   assert.match(runRefresh(dir, github, later).line, /^Updated refresh pull request /);
   const files = github.filesOf(github.refs.get(BRANCH));
-  for (const row of SWEEPS) assert.equal(files[row.file], workflows.render(row.id, source(row.file), later.commit), `${row.file} is the render of ${later.commit.slice(0, 7)}`);
+  for (const row of SWEEPS) assert.equal(files[row.file], workflows.render(row.id, source(row.source), later.commit), `${row.file} is the render of ${later.commit.slice(0, 7)}`);
   assert.equal(github.pulls[0].body.split('\n').at(-1), `Toolkit commit: ${later.commit}`);
   assert.equal(github.commits.get(github.refs.get(BRANCH)).message, `Refresh the Toolkit copies\n\nToolkit commit: ${later.commit}`);
 });
@@ -342,7 +347,7 @@ test('refresh PR: works from any checkout of the repository, reading the default
   assert.equal(result.code, 0, result.line);
   assert.match(result.line, /^Opened refresh pull request https:\/\/github\.com\/acme\/app\/pull\/1 \(4 files: /);
   assert.deepEqual(github.diff(github.refs.get('main'), github.refs.get(BRANCH)).map(entry => entry.filename), ['.github/plain-text-baseline.json', '.github/scripts/plain-text-check.cjs', ...SWEEPS.map(row => row.file)].sort());
-  assert.equal(github.filesOf(github.refs.get(BRANCH))[SWEEPS[0].file], workflows.render(SWEEPS[0].id, source(SWEEPS[0].file), COMMIT));
+  assert.equal(github.filesOf(github.refs.get(BRANCH))[SWEEPS[0].file], workflows.render(SWEEPS[0].id, source(SWEEPS[0].source), COMMIT));
   assert.equal(git(dir, ['rev-parse', '--abbrev-ref', 'HEAD']), 'feature', 'the checkout stays on its branch');
   assert.equal(git(dir, ['status', '--porcelain']), status, 'its local changes stay as they were');
   // GitHub's default branch head is not in this checkout: one fetch from origin brings it, and the
@@ -419,7 +424,7 @@ test('refresh PR: a failure at any step is one line and leaves no partial pull r
 
 test('refresh PR: it stops, with the step, on a copy it would roll back, someone else\'s copy or work on its branch', t => {
   const cases = [
-    ['copy from a newer Toolkit', dir => { const row = SWEEPS[0]; fs.writeFileSync(path.join(dir, row.file), pinnedCopy(workflows.render(row.id, source(row.file), 'f'.repeat(40)), 'f'.repeat(40))); git(dir, ['commit', '--quiet', '-am', 'newer']); }, /made by Toolkit commit fffffff, which this Toolkit checkout [^]*update the Toolkit checkout/],
+    ['copy from a newer Toolkit', dir => { const row = SWEEPS[0]; fs.writeFileSync(path.join(dir, row.file), pinnedCopy(workflows.render(row.id, source(row.source), 'f'.repeat(40)), 'f'.repeat(40))); git(dir, ['commit', '--quiet', '-am', 'newer']); }, /made by Toolkit commit fffffff, which this Toolkit checkout [^]*update the Toolkit checkout/],
     ['not a Toolkit copy', dir => { fs.writeFileSync(path.join(dir, SWEEPS[0].file), 'name: Mine\non: push\n'); git(dir, ['commit', '--quiet', '-am', 'mine']); }, /is not a Toolkit copy; move it aside/],
   ];
   for (const [name, change, why] of cases) {
@@ -539,6 +544,65 @@ test('refresh PR: a governed repository missing default workflows gets them in o
   const done = runRefresh(dir, github);
   assert.equal(done.line, 'The Toolkit copies in acme/app are current; no refresh pull request is needed.');
   assert.equal(github.pulls.length, 1);
+});
+
+// G2 of the Toolkit's own copies (M1): the governance summary sent a repository missing only its
+// plain-text workflow to a refresh pull request that never added it, so the Guards row and its step
+// never cleared. With the check's settings and baseline there, the refresh adds the workflow and a
+// missing vendored check, and once merged the row is ON; with no baseline it adds nothing, and the
+// summary names the plain-text installer instead. Red before: the refresh had nothing to do.
+test('refresh PR: a governed repository missing only its plain-text workflow gets it, and the Guards row clears once merged', t => {
+  const summary = require(path.join(ROOT, 'repo/scripts/toolkit-governance-summary.cjs'));
+  const dir = governedCheckout(t, { pinned: false, vendored: false, baseline: false, plainWorkflow: false });
+  const put = (file, text) => { fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true }); fs.writeFileSync(path.join(dir, file), text); };
+  put('.github/scripts/plain-text-check.cjs', plainText.vendoredText(source('skills/secure-ci-cd/scripts/plain-text-check.cjs')));
+  put('.github/plain-text-baseline.json', `${JSON.stringify({ schema: 'toolkit-plain-references-baseline/v2', allowed: [] }, null, 2)}\n`);
+  git(dir, ['add', '-A']);
+  git(dir, ['commit', '--quiet', '-m', 'every copy but the plain-text workflow']);
+  const guards = () => {
+    const files = new Set(git(dir, ['ls-tree', '-r', '--name-only', 'HEAD', '--', '.github']).split('\n').filter(Boolean));
+    const facts = { plainTextReady: summary.plainTextReady(dir, git(dir, ['rev-parse', 'HEAD'])), repository: REPOSITORY, defaultBranch: 'main', store: { repository: 'acme/TRANSPORT-app', state: 'usable' }, parents: [1], task: { auto_merge: 'off', merge_train: 'off' },
+      requiredChecks: ['plain-text'], finish: null, drift: null, files, permissions: { checked: true, app: 'Claude Code', missing: 0, stale: 0 }, app: { variable: 'found', secret: 'found' },
+      appCommand: 'x', copies: null, stale: null, controller: { holder: 'ctl' } };
+    const result = summary.summaryRows(facts);
+    return { row: result.rows.find(row => row[0] === 'Guards'), step: result.steps.find(step => step.row === 'Guards') };
+  };
+  assert.match(guards().step.text, /^The plain-text check is missing on the default branch\. Your agent opens Toolkit's refresh pull request, which adds it;/);
+  const github = new FakeGitHub(dir);
+  const first = runRefresh(dir, github);
+  assert.match(first.line, /^Opened refresh pull request https:\/\/github\.com\/acme\/app\/pull\/1 \(1 file: /, first.line);
+  assert.deepEqual(github.diff(github.refs.get('main'), github.refs.get(BRANCH)).map(entry => entry.filename), ['.github/workflows/plain-text.yml']);
+  assert.ok(github.pulls[0].body.includes('- `.github/workflows/plain-text.yml`: added'), github.pulls[0].body);
+  const added = github.filesOf(github.refs.get(BRANCH))['.github/workflows/plain-text.yml'];
+  assert.equal(added.replace(/\n+$/, ''), source('skills/secure-ci-cd/templates/github-actions/plain-text.yml').replace(/\n+$/, ''), 'the template at the Toolkit commit');
+  // Merged: the row is ON and nothing is left to do.
+  github.advanceMain('.github/workflows/plain-text.yml', added);
+  assert.deepEqual(guards(), { row: undefined, step: undefined });
+  github.pulls[0].state = 'closed';
+  assert.equal(runRefresh(dir, github).line, 'The Toolkit copies in acme/app are current; no refresh pull request is needed.');
+  // With no baseline the refresh adds neither file, and the step names the installer, never the refresh.
+  git(dir, ['rm', '--quiet', '.github/workflows/plain-text.yml', '.github/scripts/plain-text-check.cjs', '.github/plain-text-baseline.json']);
+  git(dir, ['commit', '--quiet', '-m', 'no baseline']);
+  assert.deepEqual(refresh.pending({ target: dir, root: ROOT, commit: COMMIT }).rows.map(row => row.file), []);
+  assert.match(guards().step.text, /^The plain-text check is missing on the default branch\. Your agent runs Toolkit's plain-text installer on a branch \(install-plain-text-check\.cjs --workflow, in the secure-ci-cd skill\), which adds it with any settings and starting baseline it lacks, and opens its pull request;/);
+  assert.doesNotMatch(guards().step.text, /refresh/);
+  // G2 round 2: settings naming a baseline that is not there, beside a default-named one. The refresh
+  // reads the baseline the settings name and adds nothing, so the step names the installer, not it.
+  const settings = JSON.parse(fs.readFileSync(path.join(dir, '.github/plain-text.json'), 'utf8'));
+  put('.github/plain-text.json', `${JSON.stringify({ ...settings, baseline: 'docs/plain-text-baseline.json' }, null, 2)}\n`);
+  put('.github/plain-text-baseline.json', `${JSON.stringify({ schema: 'toolkit-plain-references-baseline/v2', allowed: [] }, null, 2)}\n`);
+  git(dir, ['add', '-A']);
+  git(dir, ['commit', '--quiet', '-m', 'settings name a missing baseline']);
+  assert.deepEqual(refresh.pending({ target: dir, root: ROOT, commit: COMMIT }).rows.map(row => row.file), []);
+  assert.equal(summary.plainTextReady(dir, git(dir, ['rev-parse', 'HEAD'])), false);
+  assert.match(guards().step.text, /^The plain-text check is missing on the default branch\. Your agent runs Toolkit's plain-text installer/);
+  // The named baseline in place: the refresh adds both files and the step names it.
+  put('docs/plain-text-baseline.json', `${JSON.stringify({ schema: 'toolkit-plain-references-baseline/v2', allowed: [] }, null, 2)}\n`);
+  git(dir, ['add', '-A']);
+  git(dir, ['commit', '--quiet', '-m', 'the named baseline']);
+  assert.equal(summary.plainTextReady(dir, git(dir, ['rev-parse', 'HEAD'])), true);
+  assert.deepEqual(refresh.pending({ target: dir, root: ROOT, commit: COMMIT }).rows.map(row => row.file).sort(), ['.github/scripts/plain-text-check.cjs', '.github/workflows/plain-text.yml']);
+  assert.match(guards().step.text, /^The plain-text check is missing on the default branch\. Your agent opens Toolkit's refresh pull request/);
 });
 
 // The parallel CI shards offer is retired (INT-TK421-1391): a repository still carrying an older

@@ -67,7 +67,7 @@ const older = {
   [AUTO]: () => `${security.WORKFLOW_MARKER}0\nname: an older one\n`,
   [PLAIN.script]: () => plainText.vendoredText('#!/usr/bin/env node\n// an older check\n'),
   ...Object.fromEntries(SWEEPS.map(row => [row.file, () => {
-    const text = workflows.render(row.id, `${spawnSync('git', ['show', `${COMMIT}:${row.file}`], { cwd: ROOT, encoding: 'utf8' }).stdout}`, COMMIT);
+    const text = workflows.render(row.id, `${spawnSync('git', ['show', `${COMMIT}:${row.source}`], { cwd: ROOT, encoding: 'utf8' }).stdout}`, COMMIT);
     const body = text.slice(text.indexOf('\n') + 1).replace(/^name: .*$/m, 'name: An older layout');
     return text.slice(0, text.indexOf('\n') + 1).replace(/sha256=[0-9a-f]{12}/, `sha256=${workflows.bodyHash(body)}`) + body;
   }])),

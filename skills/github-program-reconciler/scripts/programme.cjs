@@ -642,7 +642,6 @@ function cloudLayoutFindings(context, deps = {}) {
     const toolkitRoot = path.resolve(__dirname, '..', '..', '..');
     const workflows = require(path.join(toolkitRoot, 'repo', 'scripts', 'toolkit-cloud-workflows.cjs'));
     const refresh = require(path.join(toolkitRoot, 'repo', 'scripts', 'toolkit-cloud-workflows-refresh.cjs'));
-    if (workflows.isToolkitCheckout(context.repoRoot)) return [];
     const found = refresh.pending({ target: context.repoRoot, root: toolkitRoot, commit: workflows.toolkitHead(toolkitRoot), workflows });
     return found.rows.length || found.unmanaged ? ['CLOUD_LAYOUT_STALE'] : [];
   } catch { return null; }

@@ -16,7 +16,8 @@ const { TOOLKIT_VERSION, VERSION_REL_PATH } = require('../scripts/toolkit-versio
 const ROOT = path.resolve(__dirname, '../..');
 const MAIN = '1'.repeat(40);
 const OLD = '3'.repeat(40);
-const SWEEP_FILE = workflows.DEFAULT_CLOUD_WORKFLOWS.find(row => row.id === 'programme-sweep').file;
+const SWEEP_ROW = workflows.DEFAULT_CLOUD_WORKFLOWS.find(row => row.id === 'programme-sweep');
+const SWEEP_FILE = SWEEP_ROW.file;
 const temps = [];
 test.after(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true }); });
 
@@ -39,7 +40,7 @@ const checkout = head => (cwd, args) => {
 };
 
 const sweepCopy = ({ commit = MAIN, edit = text => text } = {}) => {
-  const source = fs.readFileSync(path.join(ROOT, SWEEP_FILE), 'utf8').replace(/\r\n/g, '\n');
+  const source = fs.readFileSync(path.join(ROOT, SWEEP_ROW.source), 'utf8').replace(/\r\n/g, '\n');
   return edit(workflows.render('programme-sweep', source, commit, null));
 };
 // A copy as Toolkit wrote them before layouts: one commit for every Toolkit checkout, and no layout field.
