@@ -809,14 +809,16 @@ test('reads: open pull requests cost one store list a pass, one check batch per 
   assert.deepEqual(reads(some.calls), [1, 1, 1], 'some unowned: two requests, and one boarding read');
   for (let n = 9002; n <= 9021; n += 1) open(n);
   assert.deepEqual(reads(f.run().calls), [1, 2, 2], 'twenty-one unowned: one batch more; twenty-two open: two boarding reads');
-  // No separate GitHub store: nothing to list. An issue-scoped or plain pass reads neither.
+  // No separate GitHub store: nothing to list. An issue-scoped or plain pass reads neither, but it still
+  // redraws the parent board, so it makes the boarding read for the G2 verdicts the board's cells need
+  // (G2 L1 on PR 1733, round 3: without it another task's Fix due was redrawn as Merge due).
   const same = { ...f.binding, store: { ...f.binding.store, repository: f.binding.repository } };
   const counted = (make, options) => { const at = f.github.calls.length; make.plan(options); return reads(f.github.calls.slice(at)); };
   const writer = state.refreshWriter(f.parent());
   assert.deepEqual(counted(f.make({ refreshFacts: true, writer }), {}), [1, 2, 2]);
   assert.deepEqual(counted(f.make({ refreshFacts: true, writer, binding: same }), {}), [0, 2, 2]);
-  assert.deepEqual(counted(f.make({ refreshFacts: true, writer }), { issue: 100 }), [0, 0, 0]);
-  assert.deepEqual(counted(f.make(), {}), [0, 0, 0]);
+  assert.deepEqual(counted(f.make({ refreshFacts: true, writer }), { issue: 100 }), [0, 0, 2]);
+  assert.deepEqual(counted(f.make(), {}), [0, 0, 2]);
   // Merge trains off: the same boarding reads, since a ready pull request there still merges alone and is
   // named (LAND_DUE; #1430 G2 round 1 L6).
   const off = { ...f.binding, task_prs: { merge_train: 'off' } };

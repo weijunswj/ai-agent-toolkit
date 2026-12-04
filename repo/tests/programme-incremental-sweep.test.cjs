@@ -777,3 +777,61 @@ test('T12 handover: more than five out-of-step files: five are written, the rest
   assert.deepEqual(rest.report.handover_tasks.map(entry => [entry.issue, entry.outcome]), [[503, 'WRITTEN']]);
   assert.ok(inStep(f, 503));
 });
+
+test('red-first: a blocked task the sweep has no other reason to read is unblocked within one sweep of its blocker closing', t => {
+  const f = fixture(t, { count: 12, readers: true });
+  f.github.addIssue(1592, { title: 'Outside task' });
+  // #503 is shaped like #1256 on 2 Dec 2026: started, no live gate, blocked on `task #1592: ...`.
+  f.store.mutate('child', 503, { writer: controller, parentDoc: f.parent(), change: doc => ({ ...state.interruptGate(state.assignGate({ ...doc, lifecycle: 'ACTIVE' }, { assignment: 'g1-503-a', role: 'G1' }), { reason: 'stopped' }), blockers: ['task #1592: setup lands first'] }) });
+  // Settle: the full read, then the pass reading the task the write moved, then a rotation-only pass.
+  for (let pass = 0; pass < 3; pass += 1) f.run();
+  const open = () => state.openFindings(f.parent().attention || []).filter(entry => entry.code === 'UNBLOCKED').map(entry => entry.issue);
+  assert.deepEqual(open(), [], '#1592 is still open');
+  Object.assign(f.github.issues.get(1592), { state: 'closed', state_reason: 'completed', closed_at: new Date(f.github.clock).toISOString(), updated_at: f.tick() });
+  const result = f.run();
+  assert.ok(result.report.sweep.tasks.includes(503), 'the task waiting on what changed is read this pass');
+  assert.deepEqual(open(), [503]);
+});
+
+// G2 M1 on PR 1737: every blocker kind is rechecked within one sweep. An `owner #n after` blocker is met by
+// an owner record on #n, a comment that moves #n; a `toolkit x.y.z` blocker by main's version, which every
+// pass reads. Red on e1a1bcf: only `task #n` and `pr #n` blockers queued the read.
+for (const [kind, blocker, meet] of [
+  ['owner', 'owner #1592 after 2026-01-01: the owner picks the order', f => {
+    f.github.addComment(1592, { body: 'TEST-41 OWNER-DECISION: order picked\n---\n- owner', createdAt: new Date(f.github.clock).toISOString() });
+    f.github.issues.get(1592).updated_at = f.tick();
+  }],
+  ['toolkit', 'toolkit 9.0.0: the account copy ships the fix', f => { f.version = '9.0.0'; }],
+]) test(`red-first (G2 M1 on PR 1737): a task blocked on \`${kind}\` is unblocked within one sweep of it being met`, t => {
+  const f = fixture(t, { count: 12, readers: true });
+  f.github.addIssue(1592, { title: 'Outside task' });
+  f.version = '8.0.0';
+  f.github.intercept(call => (call.method === 'GET' && call.path.endsWith('/contents/repo/contracts/toolkit-local-bridge/version.json') && call.path.includes(f.github.repository)
+    ? { status: 200, json: { content: Buffer.from(JSON.stringify({ version: f.version })).toString('base64') } } : undefined));
+  f.store.mutate('child', 503, { writer: controller, parentDoc: f.parent(), change: doc => ({ ...state.interruptGate(state.assignGate({ ...doc, lifecycle: 'ACTIVE' }, { assignment: 'g1-503-a', role: 'G1' }), { reason: 'stopped' }), blockers: [blocker] }) });
+  for (let pass = 0; pass < 3; pass += 1) f.run();
+  const open = () => state.openFindings(f.parent().attention || []).filter(entry => entry.code === 'UNBLOCKED').map(entry => entry.issue);
+  assert.deepEqual(open(), [], 'not met yet');
+  meet(f);
+  const result = f.run();
+  assert.ok(result.report.sweep.tasks.includes(503), 'the blocked task is read this pass');
+  assert.deepEqual(open(), [503]);
+});
+
+// The board checks itself (INT-TK421-1533), a status older than its newest event: a task closed on GitHub
+// whose change the sweep never saw (its update time fell before the pass's bookmark), so no pass reads it
+// until its rotation turn, while the parent's sub-issue list already shows it closed. Red on 0025a8b: the
+// row kept reading NOW with nothing raised.
+test('red-first (INT-TK421-1533): a NOW row whose issue the sweep\'s lists show closed, with no read queued, raises BOARD_ROW_STALE', t => {
+  const f = fixture(t, { count: 12, readers: true });
+  f.store.mutate('child', 503, { writer: controller, parentDoc: f.parent(), change: doc => ({ ...doc, lifecycle: 'ACTIVE' }) });
+  for (let pass = 0; pass < 3; pass += 1) f.run();
+  const open = () => state.openFindings(f.parent().attention || []).filter(entry => entry.code === 'BOARD_ROW_STALE').map(entry => entry.issue);
+  assert.deepEqual(open(), []);
+  const issue = f.github.issues.get(503);
+  Object.assign(issue, { state: 'closed', state_reason: 'completed', closed_at: issue.updated_at });
+  const result = f.run();
+  assert.ok(!result.report.sweep.tasks.includes(503), 'the change was missed, so the task was not read');
+  assert.deepEqual(open(), [503]);
+  assert.match(result.report.findings.find(entry => entry.code === 'BOARD_ROW_STALE')?.detail, /^shown NOW · .+, but its issue closed at .+Z while its state still shows it started and unfinished$/);
+});

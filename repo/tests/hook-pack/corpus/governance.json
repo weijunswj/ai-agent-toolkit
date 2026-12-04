@@ -2203,6 +2203,396 @@
       "status": "pass"
     },
     {
+      "id": "GOV.owed-check-cleared-prerequisite-stops",
+      "source": "turn-end owed check (#1467 S6, INT-TK421-1529): a task whose prerequisites cleared since the last sweep is read live at the controller's turn end and named first for a free lane",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [],
+        "waits": [
+          {
+            "issue": 12,
+            "on": [
+              {
+                "kind": "task",
+                "number": 30,
+                "cleared": true
+              },
+              {
+                "kind": "pr",
+                "number": 31,
+                "cleared": true
+              }
+            ]
+          },
+          {
+            "issue": 13,
+            "on": [
+              {
+                "kind": "task",
+                "number": 32,
+                "cleared": false
+              }
+            ]
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "Tasks whose prerequisites cleared since the last sweep (read live from GitHub) (1):\n- #12: #30 closed, PR #31 merged"
+        ],
+        "context_excludes": [
+          "- #13:"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-day-old-finding-stops-every-turn",
+      "source": "turn-end owed check (#1467 S4, INT-TK421-1492, INT-TK421-1525 1A): a finding unanswered for 24 hours or more stops every turn end until it is answered, not once",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "state",
+      "steps": [
+        {
+          "event": "Stop",
+          "payload": {
+            "stop_hook_active": false
+          },
+          "expect": {
+            "decision": "deny",
+            "reason": "toolkit-owed-check-hook"
+          }
+        }
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [
+          {
+            "code": "TASK_IDLE",
+            "state": "new",
+            "age_hours": 30,
+            "issue": 7
+          }
+        ],
+        "parent_live": [
+          {
+            "code": "TASK_IDLE",
+            "state": "new",
+            "age_hours": 30,
+            "issue": 7
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "Findings due (1):\n- TASK_IDLE on #7",
+          "at every turn end while an entry unanswered for 24 hours or more stays on it"
+        ]
+      },
+      "note": "The second turn end sees the same list and stops again, because the finding is 30 hours old.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-day-old-landing-stops-every-turn",
+      "source": "turn-end owed check (#1467 S4, INT-TK421-1492; G2 H1 on PR 1731): a ready pull request whose LAND_DUE is unanswered for 24 hours or more, read live as ready, stops every turn end, not once per head",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "state",
+      "steps": [
+        {
+          "event": "Stop",
+          "payload": {
+            "stop_hook_active": false
+          },
+          "expect": {
+            "decision": "deny",
+            "reason": "toolkit-owed-check-hook"
+          }
+        }
+      ],
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "landing": "ready",
+        "attention_net": [
+          {
+            "code": "LAND_DUE",
+            "state": "new",
+            "age_hours": 30,
+            "issue": 2
+          }
+        ],
+        "parent_live": [
+          {
+            "code": "LAND_DUE",
+            "state": "new",
+            "age_hours": 30,
+            "issue": 2
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "- LAND_DUE on PR #2: ",
+          "at every turn end while an entry unanswered for 24 hours or more stays on it"
+        ],
+        "context_excludes": [
+          "Findings due"
+        ]
+      },
+      "note": "The second turn end sees the same pull request at the same head and stops again, because its LAND_DUE is 30 hours old.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-owner-ack-listed-once",
+      "source": "turn-end owed check (#1467, an acknowledgement cannot hide a finding for days): an acknowledged finding whose next step is the owner's (ack --owner) stops the turn once for its Needs-you list, with a check of the evidence before naming an owner test",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "state",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [
+          {
+            "code": "READY_TO_CLOSE",
+            "state": "acknowledged",
+            "age_hours": 1,
+            "issue": 7,
+            "owner_next": "the owner runs the UAT on the installed build"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "Acknowledged findings whose next step is the owner's (1):",
+          "- READY_TO_CLOSE on #7: the owner runs the UAT on the installed build",
+          "Before naming an owner test (UAT), check whether evidence you can read settles it"
+        ]
+      },
+      "note": "Listed once per acknowledgement: the hook test S4-7 pins the quiet second turn end (this runner dates the cache again at each step).",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-findings-grouped-by-code",
+      "source": "turn-end owed check (#1467 S4, INT-TK421-1492; G2 M1 on PR 1731): two or more findings of one code are one line with the count, the three oldest refs and the oldest age",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "state",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "attention_net": [
+          {
+            "code": "CLOSING_COMMENT_MISSING",
+            "state": "new",
+            "age_hours": 33,
+            "issue": 100,
+            "kind": "issue"
+          },
+          {
+            "code": "CLOSING_COMMENT_MISSING",
+            "state": "new",
+            "age_hours": 32,
+            "issue": 101,
+            "kind": "issue"
+          },
+          {
+            "code": "CLOSING_COMMENT_MISSING",
+            "state": "new",
+            "age_hours": 31,
+            "issue": 102,
+            "kind": "issue"
+          },
+          {
+            "code": "CLOSING_COMMENT_MISSING",
+            "state": "new",
+            "age_hours": 30,
+            "issue": 103,
+            "kind": "issue"
+          }
+        ],
+        "parent_live": [
+          {
+            "code": "CLOSING_COMMENT_MISSING",
+            "state": "new",
+            "age_hours": 33,
+            "issue": 100,
+            "kind": "issue"
+          },
+          {
+            "code": "CLOSING_COMMENT_MISSING",
+            "state": "new",
+            "age_hours": 32,
+            "issue": 101,
+            "kind": "issue"
+          },
+          {
+            "code": "CLOSING_COMMENT_MISSING",
+            "state": "new",
+            "age_hours": 31,
+            "issue": 102,
+            "kind": "issue"
+          },
+          {
+            "code": "CLOSING_COMMENT_MISSING",
+            "state": "new",
+            "age_hours": 30,
+            "issue": 103,
+            "kind": "issue"
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "context_contains": [
+          "Findings due (4):\n- CLOSING_COMMENT_MISSING (4): #100, #101, #102 and 1 more, the oldest new for 33 h\n"
+        ],
+        "context_excludes": [
+          "CLOSING_COMMENT_MISSING on #103"
+        ]
+      },
+      "status": "pass"
+    },
+    {
       "id": "GOV.owed-check-landing-stop-keeps-merge-summary-and-notice",
       "source": "turn-end owed check (#1467 S3, INT-TK421-1525 and -1528): a stop that names a landing keeps the merge summary before Toolkit's merge card in its item, and a landing under task auto-merge keeps its one-line notice, beside the Needs-you list or \".\"",
       "hosts": [
@@ -3557,6 +3947,416 @@
                   {
                     "type": "text",
                     "text": "Green."
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:31}"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": [
+          "Session results not acted on (1):"
+        ]
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-result-answer-only-silent",
+      "source": "turn-end owed check (#1467 row 9): the controller messaged a side session after its working turn ended, so that turn is acted on, and the session's next turn, which only answered that message (a read, no write), is no new result",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:40}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_send",
+                  "name": "SendMessage",
+                  "input": {
+                    "to": "local_00000000-0000-4000-8000-000000000002",
+                    "message": "When CI is green, hold for the review."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:40}",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_owed_send",
+                  "content": "{\"success\":true,\"message\":\"Message delivered to session (delivery: delivered; message_id: m1)\"}"
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "desktop_sessions": [
+          {
+            "isArchived": false,
+            "prs": [],
+            "completedTurns": 2,
+            "cliSessionId": "22222222-2222-4222-8222-000000000001",
+            "lastTurnEdgeAt": "{minutes_ago:30}",
+            "latestUserFrameAt": "{minutes_ago:40}"
+          }
+        ],
+        "side_transcripts": {
+          "22222222-2222-4222-8222-000000000001": [
+            {
+              "type": "user",
+              "origin": {
+                "kind": "task-notification",
+                "producer": "p",
+                "runId": "r"
+              },
+              "message": {
+                "role": "user",
+                "content": "CI finished."
+              },
+              "timestamp": "{minutes_ago:50}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_side_1",
+                    "name": "Bash",
+                    "input": {
+                      "command": "git push origin toolkit/x"
+                    }
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:49}"
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_side_1",
+                    "content": "ok"
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:49}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Pushed; CI is green."
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:41}"
+            },
+            {
+              "type": "user",
+              "isMeta": true,
+              "origin": {
+                "kind": "peer",
+                "from": "local_00000000-0000-4000-8000-000000000001",
+                "name": "Controller"
+              },
+              "message": {
+                "role": "user",
+                "content": "When CI is green, hold for the review."
+              },
+              "timestamp": "{minutes_ago:40}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_side_2",
+                    "name": "Bash",
+                    "input": {
+                      "command": "gh pr checks 9"
+                    }
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:39}"
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_side_2",
+                    "content": "pass"
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:39}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Holding for the review."
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:31}"
+            }
+          ]
+        }
+      },
+      "expect": {
+        "decision": "allow"
+      },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-result-queued-message-stops",
+      "source": "turn-end owed check (G2 M1 on PR 1736): a message the controller sent while a side session's turn ran waited behind that turn and came before its result, so that working turn is still listed though the session's next turn only answered the message",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "hostile",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:45}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_send",
+                  "name": "SendMessage",
+                  "input": {
+                    "to": "local_00000000-0000-4000-8000-000000000002",
+                    "message": "When CI is green, hold for the review."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:45}",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_owed_send",
+                  "content": "{\"success\":true,\"message\":\"Message queued for session (delivery: queued; message_id: m1)\"}"
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{now}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "desktop_sessions": [
+          {
+            "isArchived": false,
+            "prs": [],
+            "completedTurns": 2,
+            "cliSessionId": "22222222-2222-4222-8222-000000000001",
+            "lastTurnEdgeAt": "{minutes_ago:30}",
+            "latestUserFrameAt": "{minutes_ago:40}"
+          }
+        ],
+        "side_transcripts": {
+          "22222222-2222-4222-8222-000000000001": [
+            {
+              "type": "user",
+              "origin": {
+                "kind": "task-notification",
+                "producer": "p",
+                "runId": "r"
+              },
+              "message": {
+                "role": "user",
+                "content": "CI finished."
+              },
+              "timestamp": "{minutes_ago:50}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_side_1",
+                    "name": "Bash",
+                    "input": {
+                      "command": "git push origin toolkit/x"
+                    }
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:49}"
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_side_1",
+                    "content": "ok"
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:49}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Pushed; CI is green."
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:41}"
+            },
+            {
+              "type": "user",
+              "isMeta": true,
+              "origin": {
+                "kind": "peer",
+                "from": "local_00000000-0000-4000-8000-000000000001",
+                "name": "Controller"
+              },
+              "message": {
+                "role": "user",
+                "content": "When CI is green, hold for the review."
+              },
+              "timestamp": "{minutes_ago:40}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "tool_use",
+                    "id": "toolu_side_2",
+                    "name": "Bash",
+                    "input": {
+                      "command": "gh pr checks 9"
+                    }
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:39}"
+            },
+            {
+              "type": "user",
+              "message": {
+                "role": "user",
+                "content": [
+                  {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_side_2",
+                    "content": "pass"
+                  }
+                ]
+              },
+              "timestamp": "{minutes_ago:39}"
+            },
+            {
+              "type": "assistant",
+              "message": {
+                "role": "assistant",
+                "content": [
+                  {
+                    "type": "text",
+                    "text": "Holding for the review."
                   }
                 ]
               },
