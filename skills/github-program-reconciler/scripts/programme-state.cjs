@@ -459,6 +459,9 @@ const FINDING_CODES = Object.freeze({
   ARCHIVE_SECTION_UNSAFE: { source: 'reconcile', catch_all: true, next_action: 'Controller: fix the text under the `## Archive` line as the reason says, or remove that line; nothing was moved' },
   PASS_STOPPED: { source: 'reconcile', catch_all: true, next_action: 'Run refresh again to finish the remaining work' },
   SWEEP_STUCK: { source: 'reconcile', catch_all: true, next_action: 'Controller: the programme sweep has not finished a pass for 6 hours and read under 10 tasks; check its last runs (rate limit, sign-in, lock) and fix the cause, or tell the owner the exact step it needs today' },
+  // The repository's visibility on GitHub changed since the sweep last read it (one read a full pass,
+  // recorded in the parent's private part). The sweep writes no repository setting; the controller does.
+  VISIBILITY_CHANGED: { source: 'reconcile', net: true, callout_now: true, next_action: 'Controller: the repository\'s visibility changed on GitHub. This turn, without asking, run Toolkit\'s governance command `visibility` in a checkout of this repository (node <Toolkit>/repo/scripts/toolkit-governance.cjs visibility): it reads the visibility again and writes the security settings and Toolkit rulesets that visibility allows, each read back. Then acknowledge this finding with its result' },
   CLOUD_LAYOUT_STALE: { source: 'reconcile', catch_all: true, next_action: 'Controller: a refresh would change this repository\'s Toolkit copies (its workflow copies, the personal data guard, dependency auto-merge or the vendored plain-text check: missing, edited or older), and the cloud sweep never changes workflows. This turn, without asking, from a Toolkit checkout on the latest main, run `node repo/scripts/toolkit-cloud-workflows.cjs --repo <any checkout of this repository> --refresh-pr`. Where task auto-merge is on, the pull request it opens or updates lands on its own: once its checks are green, `--land-refresh` proves every file and names the pinned merge to run; otherwise, or for an unproved one, the owner merges it. Either way `--land-refresh` prints the bold line that ends your message to the owner' },
   SWEEP_TASK_UNREADABLE: { source: 'reconcile', catch_all: true, next_action: 'Controller: check why the sweep could not read this task three passes in a row; it keeps trying after the other tasks' },
   STATE_BRANCH_BUSY: { source: 'reconcile', catch_all: true, next_action: 'Controller: something else kept moving the state branch during three sweeps in a row; find the other writer' },
@@ -944,7 +947,7 @@ const FACT_TIME_CODES = new Set(['CLOSED_WITHOUT_ACCEPTANCE', 'CHILD_STATE_CONFL
 // Codes the reconciler reports once, on the pass that first reads a journal; the next pass no longer
 // sees them although nobody acted. The reconcile pass keeps such a finding open (`hold`) until it is
 // answered or its condition is really gone (see Reconciler.oneTimeHolds).
-const ONE_TIME_CODES = new Set(['RETURN_CAPTURED', 'JOURNAL_ERROR', 'JOURNAL_INVALID', 'STALE_ASSIGNMENT', 'CHILD_REOPENED', 'CHILD_ADDED', 'SETUP_TASK_FILED', 'ARCHIVE_COMMENT_UNTRUSTED', 'ROWS_EDITED']);
+const ONE_TIME_CODES = new Set(['RETURN_CAPTURED', 'JOURNAL_ERROR', 'JOURNAL_INVALID', 'STALE_ASSIGNMENT', 'CHILD_REOPENED', 'CHILD_ADDED', 'SETUP_TASK_FILED', 'ARCHIVE_COMMENT_UNTRUSTED', 'ROWS_EDITED', 'VISIBILITY_CHANGED']);
 
 // A task governance setup filed under the parent: its body holds the weakness marker
 // toolkit-governance-weakness.cjs writes, alone on its line, and optionally the setting that waits on
@@ -6357,6 +6360,16 @@ class ProgrammeGraphReader {
     this.login = login;
   }
 
+  // The repository's visibility (public, private or internal), or null when GitHub's answer does not
+  // say. One GET of the repository; nothing else is read or written.
+  repositoryVisibility() {
+    const response = this.transport.request('GET', `repos/${this.repository}`);
+    if (response.status !== 200) throw ghFailure(response, 'Reading the repository');
+    const repo = response.json;
+    if (!isObject(repo) || typeof repo.private !== 'boolean') return null;
+    return repo.private === false ? 'public' : repo.visibility === 'internal' ? 'internal' : 'private';
+  }
+
   issue(number) {
     const response = this.transport.request('GET', `repos/${this.repository}/issues/${number}`);
     if (response.status === 404 || response.status === 410) return null;
@@ -7461,6 +7474,7 @@ const EFFECT_TEXT = {
   update_state: effect => `Update the state document for #${effect.target.issue} (${effect.fields.join(', ')})`,
   copy_child_lifecycle: effect => `Copy the observed issue lifecycle for #${effect.target.issue}`,
   add_native_children: effect => `Add ${effect.outcomes.length} observed native task(s) to #${effect.target.issue}'s catalogue`,
+  record_visibility: effect => `Record the repository's visibility (${effect.value}) on #${effect.target.issue}`,
   advance_pr_watermark: effect => `Record the complete PR scan on #${effect.target.issue}`,
   advance_closing_scan: effect => `Record closing scan progress on #${effect.target.issue}`,
   post_closing_backstop: effect => `Append closing facts to ${effect.target.kind} #${effect.target.issue}`,
@@ -9766,7 +9780,7 @@ class Reconciler {
   // - RETURN_CAPTURED while the live assignment holds a return no verdict has consumed (a return left
   //   by an interrupted or superseded assignment can no longer be consumed, so it does not hold);
   // - JOURNAL_ERROR and JOURNAL_INVALID while still new and the task has a live gate;
-  // - STALE_ASSIGNMENT, CHILD_REOPENED, CHILD_ADDED and ROWS_EDITED while still new.
+  // - STALE_ASSIGNMENT, CHILD_REOPENED, CHILD_ADDED, ROWS_EDITED and VISIBILITY_CHANGED while still new.
   // An acknowledged one (RETURN_CAPTURED apart) resolves on the next complete pass; a disposed one is
   // closed already.
   oneTimeHolds(attention, children) {
@@ -9777,9 +9791,25 @@ class Reconciler {
         return Boolean(live && gate.returns?.some(item => !item.consumed && item.assignment === live));
       }
       if (entry.state !== 'new') return false;
-      if (['CHILD_REOPENED','CHILD_ADDED','SETUP_TASK_FILED','ROWS_EDITED'].includes(entry.code)) return true;
+      if (['CHILD_REOPENED','CHILD_ADDED','SETUP_TASK_FILED','ROWS_EDITED','VISIBILITY_CHANGED'].includes(entry.code)) return true;
       return entry.code === 'STALE_ASSIGNMENT' || LIVE_GATE_STATES.includes(gate?.state);
     }).map(entry => entry.id);
+  }
+
+  // The repository's visibility, read once a full pass: a change from the recorded one is recorded and
+  // raised as VISIBILITY_CHANGED for the controller (one-time, held open until answered); the first read
+  // is only recorded. A read that fails keeps the record and raises nothing. The sweep writes no
+  // repository setting: the controller applies what the new visibility allows.
+  diffVisibility(parent, effects, findings) {
+    let read = null;
+    try { read = this.reader.repositoryVisibility(); } catch (error) { if (STOPS_PASS.has(error.code)) throw error; }
+    const recorded = parent.private?.visibility?.value ?? null;
+    // A change is recorded only with its finding: while an older copy may still read the parent, it
+    // waits, so it is raised once the binding's readers are ready instead of being recorded unseen.
+    if (!read || read === recorded || (recorded && !newReadersReady(this.binding))) return;
+    const finding = recorded ? { code: 'VISIBILITY_CHANGED', issue: parent.parent_issue, detail: `The repository is now ${read} on GitHub (it was ${recorded}); the controller applies what ${read} allows` } : null;
+    effects.push({ kind: 'record_visibility', target: { issue: parent.parent_issue }, value: read, now: this.now(), ...(finding ? { finding } : {}) });
+    if (finding) findings.push(finding);
   }
 
   // Record reconcile findings from a full pass (only size refusals from a single-issue pass),
@@ -10033,6 +10063,7 @@ class Reconciler {
     this.diffStaleNet(parent, desiredDocs, observed, only, findings);
     this.diffOpenPrs(parent, desiredDocs, observed, findings);
     this.diffMergeWait(parent, desiredDocs, observed, findings);
+    if (!only && !parentOverride) this.diffVisibility(parent, effects, findings);
     this.diffReviewDue(parent, desiredDocs, observed, findings);
     this.diffCloseDue(parent, desiredDocs, observed, only, findings);
     this.diffFreeze(parent, desiredDocs, observed, only, effects, findings);
@@ -10179,7 +10210,7 @@ class Reconciler {
     const outcomes = new Map(plan.parent.outcomes.map(outcome => [outcome.issue, outcome]));
     const record = (effect, outcome, detail = null) => {
       results.push({ kind: effect.kind, target: effect.target, text: effect.text, outcome, ...(detail ? { detail } : {}) });
-      if (batch) staged.push({ effect, result: results.at(-1), key: ['add_native_children', 'update_attention', 'release_update'].includes(effect.kind) ? `parent:${parentNumber}` : `child:${effect.target.issue}` });
+      if (batch) staged.push({ effect, result: results.at(-1), key: ['add_native_children', 'update_attention', 'release_update', 'record_visibility'].includes(effect.kind) ? `parent:${parentNumber}` : `child:${effect.target.issue}` });
       if (this.pass.phase === 'state') this.pass.tick();
     };
     let stoppedRecorded = false;
@@ -10286,7 +10317,7 @@ class Reconciler {
     const withIntent = (effect, run) => { group.push({ effect, run }); };
     const flush = () => { const jobs = group; group = []; withIntents(jobs); };
     const phase = (name, total) => { flush(); if (this.pass.stop()) return false; this.pass.phaseAt(name, total); return true; };
-    this.pass.phaseAt('state', plan.effects.filter(entry => ['add_native_children', 'update_attention', 'release_update', 'create_state', 'update_state', 'copy_child_lifecycle'].includes(entry.kind)).length);
+    this.pass.phaseAt('state', plan.effects.filter(entry => ['add_native_children', 'update_attention', 'release_update', 'record_visibility', 'create_state', 'update_state', 'copy_child_lifecycle'].includes(entry.kind)).length);
 
     // These effects have no caller-supplied patch. Only the refresh observation owner may use them;
     // the lock and parent fence stay in force, and each source issue is checked again before CAS.
@@ -10341,8 +10372,8 @@ class Reconciler {
 
     // 1. State documents: the release data updates first, run again on the document read now (each is
     // idempotent, so one another writer made meanwhile is not made twice) and recorded in the parent's
-    // private part; then the parent's attention findings, re-folded on the document read now so an
-    // acknowledgement made since planning is kept.
+    // private part; then the repository's visibility as read this pass; then the parent's attention
+    // findings, re-folded on the document read now so an acknowledgement made since planning is kept.
     for (const effect of plan.effects.filter(entry => entry.kind === 'release_update')) {
       if (this.pass.stop(PAGE_RESERVE_MS)) break;
       try {
@@ -10350,6 +10381,25 @@ class Reconciler {
           const ran = runReleaseUpdates({ docs: [doc], scope: 'parent', records: doc.private?.release_updates, running: this.toolkitVersion, now: effect.now, registry: this.releaseUpdates });
           if (!ran.applied.length) return null;
           return { ...ran.docs[0], private: { ...ran.docs[0].private, release_updates: ran.records } };
+        } });
+        record(effect, result.outcome === 'NOOP' ? 'NOOP' : 'DONE');
+      } catch (error) {
+        if (STOPS_PASS.has(error.code)) throw error;
+        record(effect, 'HELD', error.message);
+        hold(effect, error.code || 'STATE_WRITE_FAILED', error.message);
+      }
+    }
+    for (const effect of plan.effects.filter(entry => entry.kind === 'record_visibility')) {
+      if (this.pass.stop(PAGE_RESERVE_MS)) break;
+      try {
+        const result = mutateDoc('parent', parentNumber, { change: doc => {
+          if (doc.private?.visibility?.value === effect.value) return null;
+          const next = { ...doc, private: { ...doc.private, visibility: { value: effect.value, at: effect.now } } };
+          // The record and its finding commit together, as adoption does with its notice: a pass that
+          // stops before the attention write still leaves the finding open, and a later pass, which reads
+          // the record as current, would never raise it.
+          if (effect.finding) this.foldParent('visibility', next, attentionFolds([{ source: 'reconcile', complete: false, seen: [effect.finding] }], effect.now));
+          return next;
         } });
         record(effect, result.outcome === 'NOOP' ? 'NOOP' : 'DONE');
       } catch (error) {

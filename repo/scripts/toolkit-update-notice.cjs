@@ -54,7 +54,7 @@ function homeRelative(file, environment) {
 // `git(args)` returns { ok, stdout } for a git command in the checkout. `hooksRunCheckout` is true
 // when this session's hooks run from the checkout itself (Claude Code running Toolkit in place), so
 // the next hook call already runs the new scripts. Returns '' when the run moved nothing.
-function updateNotice({ git, fromCommit, toCommit, changedFiles = [], syncSource = 'claude-plugin', hooksRunCheckout = false, environment = process.env }) {
+function updateNotice({ git, fromCommit, toCommit, changedFiles = [], syncSource = 'claude-plugin', hooksRunCheckout = false, environment = process.env, unsetSettings = {} }) {
   if (!fromCommit || !toCommit || fromCommit === toCommit) return '';
   const show = (commit, file) => { const result = git(['show', `${commit}:${file}`]); return result.ok ? result.stdout : ''; };
   const versionAt = (commit) => { try { return JSON.parse(show(commit, VERSION_FILE)).version || ''; } catch { return ''; } };
@@ -65,6 +65,8 @@ function updateNotice({ git, fromCommit, toCommit, changedFiles = [], syncSource
   const label = (version, commit) => (byCommit ? `${version ? `${version} at ` : ''}${commit.slice(0, 7)}` : version);
   const lines = [`Toolkit update notice: this session start updated Toolkit on this computer from ${label(from, fromCommit)} to ${label(to, toCommit)}.`];
   if (hooksRunCheckout) lines.push("Toolkit's hook scripts in this session run the new code from the next tool call.");
+  const unset = unsetSettingsPhrase(unsetSettings);
+  if (unset) lines.push(unset);
   const titles = changesBetween(show(toCommit, CHANGELOG), from, to);
   if (titles.length) {
     lines.push(`What changed (${CHANGELOG}):`);
@@ -86,4 +88,20 @@ function updateNotice({ git, fromCommit, toCommit, changedFiles = [], syncSource
   return lines.join('\n');
 }
 
-module.exports = Object.freeze({ MAX_CHANGES, changesBetween, updateNotice });
+// One sentence for each app whose setup rows a newer release added have no value on this computer yet
+// (the bridge counts them per app after a move), naming the app whose refresh asks them, or '' for none.
+// The update notice and a chat's mid-conversation rules refresh both carry it. App names come from the
+// switch registry beside this script.
+function unsetSettingsPhrase(unset) {
+  const counts = unset && typeof unset === 'object' && !Array.isArray(unset)
+    ? Object.entries(unset).filter(([, count]) => Number.isInteger(count) && count > 0) : [];
+  if (!counts.length) return '';
+  let names = {};
+  try { names = JSON.parse(require('node:fs').readFileSync(path.join(__dirname, '..', 'contracts', 'toolkit-switches.json'), 'utf8')).setup_app_names || {}; } catch { /* the app's own id */ }
+  return counts.map(([app, count]) => {
+    const name = typeof names[app] === 'string' ? names[app] : app;
+    return `${count} new ${name} Toolkit setting${count === 1 ? ' has' : 's have'} no value yet: tell the user once to say refresh toolkit in ${name}.`;
+  }).join(' ');
+}
+
+module.exports = Object.freeze({ MAX_CHANGES, changesBetween, unsetSettingsPhrase, updateNotice });
