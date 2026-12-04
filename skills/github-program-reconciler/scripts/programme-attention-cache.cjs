@@ -18,6 +18,10 @@
 //   hash only), so the turn-end check can tell a FAIL or a PASS with Lows or open Mediums whose builder
 //   sits idle (FIX_DUE).
 //   Written and read like `agent_uats`.
+// - its open tasks that wait only on tasks closing or pull requests merging (`waits`: issue and each
+//   prerequisite's kind and number, as programme-state.cjs prerequisiteWaits decides), so the turn-end check
+//   reads those prerequisites live in one bounded request and names a task whose prerequisites cleared
+//   before the next sweep does. Written and read like `builders`.
 // - who holds the parent document as that read found it (`parent_holder`): 'setup' (setup's reserved
 //   holder, so no controller has taken over yet), 'controller' or 'unheld', never a session name. The
 //   session start says "No controller yet" only from a fresh cache that reads 'setup'.
@@ -47,6 +51,9 @@ const OWNER_STEP_LIMIT = 200;
 const AGENT_UAT_LIMIT = 200;
 // At most this many builder entries are kept (one per task with an open pull request).
 const BUILDER_LIMIT = 200;
+// At most this many waiting tasks are kept, each with at most WAIT_ON_LIMIT prerequisites.
+const WAIT_LIMIT = 200;
+const WAIT_ON_LIMIT = 20;
 
 function cacheDir(deps = {}) {
   return deps.attentionDir || path.join(deps.home || os.homedir(), '.ai-agent-toolkit', 'user-state', 'programme-attention');
@@ -146,6 +153,25 @@ function buildersOf(value) {
   return out;
 }
 
+// The tasks that wait only on tasks closing or pull requests merging, { issue, on: [{ kind, number }] }
+// with `kind` 'task' or 'pr', one per task, when the list and every entry are well formed, else null.
+const WAIT_KINDS = Object.freeze(['task', 'pr']);
+function waitsOf(value) {
+  if (!Array.isArray(value) || value.length > WAIT_LIMIT) return null;
+  const out = [];
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || out.some(other => other.issue === entry.issue)) return null;
+    if (!Array.isArray(entry.on) || !entry.on.length || entry.on.length > WAIT_ON_LIMIT) return null;
+    const on = [];
+    for (const wait of entry.on) {
+      if (!wait || !WAIT_KINDS.includes(wait.kind) || !positive(wait.number) || on.some(other => other.kind === wait.kind && other.number === wait.number)) return null;
+      on.push({ kind: wait.kind, number: wait.number });
+    }
+    out.push({ issue: entry.issue, on });
+  }
+  return out;
+}
+
 // The tasks whose agent UAT a controller write on this computer decided after the whole list was read:
 // [{ issue, at }], one per task, else null.
 function decidedOf(value) {
@@ -164,6 +190,14 @@ function buildersPart(value) {
   if (value.builders === null) return { builders: null, builders_unknown: REASON.test(String(value.builders_unknown)) ? value.builders_unknown : 'MALFORMED' };
   const list = buildersOf(value.builders);
   return list ? { builders: list, builders_unknown: null } : { builders: null, builders_unknown: 'MALFORMED' };
+}
+
+// The waits part of a cache file as read: { waits, waits_unknown }, as buildersPart.
+function waitsPart(value) {
+  if (!Object.hasOwn(value, 'waits')) return { waits: null, waits_unknown: 'NOT_RECORDED' };
+  if (value.waits === null) return { waits: null, waits_unknown: REASON.test(String(value.waits_unknown)) ? value.waits_unknown : 'MALFORMED' };
+  const list = waitsOf(value.waits);
+  return list ? { waits: list, waits_unknown: null } : { waits: null, waits_unknown: 'MALFORMED' };
 }
 
 // The agent-UAT part of a cache file as read: { agent_uats, agent_uats_unknown, agent_uats_as_of,
@@ -197,7 +231,7 @@ function readCache(repository, deps = {}) {
     const net = netOf(value.net);
     // A missing or malformed held list holds nothing: the live read then lists every ready pull request.
     const held = Object.hasOwn(value, 'held_landings') ? heldLandingsOf(value.held_landings) || [] : [];
-    return net ? { ...value, net, held_landings: held, ...ownerStepsPart(value), ...agentUatsPart(value), ...buildersPart(value), parent_holder: HOLDERS.includes(value.parent_holder) ? value.parent_holder : null } : null;
+    return net ? { ...value, net, held_landings: held, ...ownerStepsPart(value), ...agentUatsPart(value), ...buildersPart(value), ...waitsPart(value), parent_holder: HOLDERS.includes(value.parent_holder) ? value.parent_holder : null } : null;
   } catch { return null; }
 }
 
@@ -243,21 +277,33 @@ function buildersKeys(builders, buildersUnknown, before) {
   return { builders: null, builders_unknown: builders === null && REASON.test(String(buildersUnknown)) ? buildersUnknown : 'MALFORMED' };
 }
 
+// The waits keys to write, as buildersKeys does for the builders.
+function waitsKeys(waits, waitsUnknown, before) {
+  if (waits === undefined) {
+    if (!before || before.waits_unknown === 'NOT_RECORDED') return {};
+    return { waits: before.waits, waits_unknown: before.waits_unknown };
+  }
+  const list = waits === null ? null : waitsOf(waits);
+  if (list) return { waits: list, waits_unknown: null };
+  return { waits: null, waits_unknown: waits === null && REASON.test(String(waitsUnknown)) ? waitsUnknown : 'MALFORMED' };
+}
+
 // Records what a run on this computer read: { complete, net, ownerSteps, ownerStepsUnknown, agentUats,
-// agentUatsUnknown, builders, buildersUnknown, holder, heldLandings }. Never throws: a cache that cannot
+// agentUatsUnknown, builders, buildersUnknown, waits, waitsUnknown, holder, heldLandings }. Never throws: a cache that cannot
 // be written (or a malformed net list) only means the turn-end check says it could not check the findings.
-function writeCache(repository, { complete, net, ownerSteps, ownerStepsUnknown = null, agentUats, agentUatsUnknown = null, builders, buildersUnknown = null, holder = null, heldLandings = [] }, deps = {}) {
+function writeCache(repository, { complete, net, ownerSteps, ownerStepsUnknown = null, agentUats, agentUatsUnknown = null, builders, buildersUnknown = null, waits, waitsUnknown = null, holder = null, heldLandings = [] }, deps = {}) {
   const file = cacheFile(repository, deps);
   const kept = netOf(net);
   const held = heldLandingsOf(heldLandings);
   if (!file || !kept || !held) return false;
   try {
     const asOf = (deps.now || (() => new Date().toISOString()))();
-    const before = ownerSteps === undefined || agentUats === undefined || builders === undefined ? readCache(repository, deps) : null;
+    const before = ownerSteps === undefined || agentUats === undefined || builders === undefined || waits === undefined ? readCache(repository, deps) : null;
     const owner = ownerStepsKeys(ownerSteps, ownerStepsUnknown, ownerSteps === undefined ? before : null, asOf);
     const agent = agentUatsKeys(agentUats, agentUatsUnknown, agentUats === undefined ? before : null, asOf);
     const built = buildersKeys(builders, buildersUnknown, builders === undefined ? before : null);
-    writeAtomically(file, { schema: CACHE_SCHEMA, repository: String(repository).toLowerCase(), as_of: asOf, complete: complete !== false, net: kept, held_landings: held, ...owner, ...agent, ...built, ...(HOLDERS.includes(holder) ? { parent_holder: holder } : {}) });
+    const waiting = waitsKeys(waits, waitsUnknown, waits === undefined ? before : null);
+    writeAtomically(file, { schema: CACHE_SCHEMA, repository: String(repository).toLowerCase(), as_of: asOf, complete: complete !== false, net: kept, held_landings: held, ...owner, ...agent, ...built, ...waiting, ...(HOLDERS.includes(holder) ? { parent_holder: holder } : {}) });
     return true;
   } catch { return false; }
 }
@@ -274,6 +320,23 @@ function patchBuilders(repository, issue, entries, deps = {}) {
   try {
     const { builders: _list, builders_unknown: _unknown, ...value } = before;
     writeAtomically(file, { ...value, builders: list, builders_unknown: null });
+    return true;
+  } catch { return false; }
+}
+
+// Replaces one task's prerequisite waits after an accepted controller write on it (`entries`: none, or
+// that task's one entry), as patchBuilders does. Never throws.
+function patchWaits(repository, issue, entries, deps = {}) {
+  const file = cacheFile(repository, deps);
+  const before = readCache(repository, deps);
+  const own = waitsOf(entries);
+  if (!file || !before || !before.waits || !positive(issue) || !own || own.some(entry => entry.issue !== issue)) return false;
+  const list = waitsOf([...before.waits.filter(entry => entry.issue !== issue), ...own]);
+  if (!list) return false;
+  if (JSON.stringify(list) === JSON.stringify(before.waits)) return true;
+  try {
+    const { waits: _list, waits_unknown: _unknown, ...value } = before;
+    writeAtomically(file, { ...value, waits: list, waits_unknown: null });
     return true;
   } catch { return false; }
 }
@@ -409,4 +472,4 @@ function readGateSessions(repository, deps = {}) {
   return records;
 }
 
-module.exports = Object.freeze({ CACHE_SCHEMA, HOLDERS, HELD_LIMIT, NET_LIMIT, OWNER_STEP_LIMIT, AGENT_UAT_LIMIT, BUILDER_LIMIT, OWNER_KINDS, agentUatsOf, agentUatDecidedAt, patchAgentUats, STALE_MS, START_GAP_MS, GATE_KEEP_MS, netOf, heldLandingsOf, ownerStepsOf, cacheDir, cacheFile, readCache, writeCache, patchOwnerSteps, claimBackgroundStart, ageText, gateSessionHash, readGateSessions, writeGateSession, buildersOf, patchBuilders });
+module.exports = Object.freeze({ CACHE_SCHEMA, HOLDERS, HELD_LIMIT, NET_LIMIT, OWNER_STEP_LIMIT, AGENT_UAT_LIMIT, BUILDER_LIMIT, OWNER_KINDS, agentUatsOf, agentUatDecidedAt, patchAgentUats, STALE_MS, START_GAP_MS, GATE_KEEP_MS, netOf, heldLandingsOf, ownerStepsOf, cacheDir, cacheFile, readCache, writeCache, patchOwnerSteps, claimBackgroundStart, ageText, gateSessionHash, readGateSessions, writeGateSession, buildersOf, patchBuilders, WAIT_LIMIT, WAIT_ON_LIMIT, waitsOf, patchWaits });

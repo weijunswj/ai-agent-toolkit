@@ -574,20 +574,26 @@ function parentOf(issue) {
 }
 
 // Why each queued task sits where it does (state.explainQueue), from the parent and children's
-// documents as they stand now. Read-only: nothing is written.
+// documents as they stand now, and the open pull requests' G2 verdicts read live, as the sweep's board
+// reads them (a PASS at a task's head that lists fixes is the builder's fix, not the controller's merge).
+// Read-only: nothing is written. Verdicts that could not be read leave a waiting task's merge as the
+// chore, and the result says so (`verdicts_unread`).
 function queueOf(context, deps = {}) {
   const parentDoc = readParent(context);
   const snapshot = context.store.readSnapshot();
   const children = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc]));
-  const facts = new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, children);
-  return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, queue: state.explainQueue(parentDoc, children, facts) };
+  const read = state.readBoardVerdicts({ reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }), binding: context.binding, now: nowText(deps) });
+  const facts = new state.BoardFactsReader({ store: context.store, now: nowText(deps), verdicts: read.verdicts }).facts(parentDoc, children);
+  return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, queue: state.explainQueue(parentDoc, children, facts),
+    ...(read.unread ? { verdicts_unread: read.unread } : {}) };
 }
 
 function formatQueue(result) {
   const { rows, cycles } = result.queue;
   const lines = [`Pick order of #${result.parent_issue} (state revision ${result.revision}): NOW · PAUSED tasks first (prerequisites met first), then QUEUED tasks in work order (priority, then quick wins (size S), then other work, then tasks marked last; a task follows the tasks it waits for (after)); a task that waits keeps its place and is skipped. Next: ${result.queue.next ? `#${result.queue.next}` : 'none'}.`,
     ...(rows.length ? rows.map(row => `${row.place}. #${row.issue} · ${row.band === 'QUEUED' ? 'queued' : 'paused'} · ${row.step} · ${row.why}`) : ['No paused or queued tasks.']),
-    ...cycles.map(loop => `Loop (after set aside, DEPENDENCY_CYCLE): ${loop.map(number => `#${number}`).join(', ')}`)];
+    ...cycles.map(loop => `Loop (after set aside, DEPENDENCY_CYCLE): ${loop.map(number => `#${number}`).join(', ')}`),
+    ...(result.verdicts_unread ? [`G2 verdicts not read (${result.verdicts_unread}): a merge due here may be a builder's fix due.`] : [])];
   return `${lines.join('\n')}\n`;
 }
 
@@ -711,7 +717,8 @@ function showAttention(parentDoc, args, deps) {
 }
 
 // This computer's attention cache, for the turn-end owed check: the open net findings, oldest first,
-// IDs, codes and times only, and, when `docs` (childDocsOf) is given, every owner step. Without `docs`
+// IDs, codes and times only, and, when `docs` (childDocsOf) is given, every owner step, owed agent UAT,
+// open pull request's builder and task waiting only on a close or a merge (prerequisiteWaits). Without `docs`
 // (ack, dispose) the owner steps already cached stay. The cloud sweep writes no owner steps: no check
 // there reads its cache, so its request budget is not spent on them. Tests that bring their own GitHub
 // (an origin URL) write it only to a folder they name.
@@ -721,8 +728,10 @@ function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
     .map(entry => ({ id: entry.id, code: entry.code, issue: entry.issue ?? null, kind: state.KIND_CODES.has(entry.code) ? entry.kind ?? null : null, state: entry.state, changed_at: entry.changed_at, due: entry.due ?? null,
       ...(entry.state === 'acknowledged' && state.ownerNext(parentDoc.private?.attention_notes?.[entry.id]) ? { owner_next: state.ownerNext(parentDoc.private.attention_notes[entry.id]) } : {}) }));
   const owner = !docs || context.lease?.host === 'cloud' ? {}
-    : docs.map ? { ownerSteps: ownerStepsReader.ownerSteps({ parent: parentDoc, docs: docs.map, ...stepReaders(context, deps) }), agentUats: state.agentUatsOwed(parentDoc, docs.map), builders: hashedBuilders(parentDoc, docs.map) }
-      : { ownerSteps: null, ownerStepsUnknown: docs.unknown || 'CHILDREN_UNREADABLE', agentUats: null, agentUatsUnknown: docs.unknown || 'CHILDREN_UNREADABLE', builders: null, buildersUnknown: docs.unknown || 'CHILDREN_UNREADABLE' };
+    : docs.map ? { ownerSteps: ownerStepsReader.ownerSteps({ parent: parentDoc, docs: docs.map, ...stepReaders(context, deps) }), agentUats: state.agentUatsOwed(parentDoc, docs.map), builders: hashedBuilders(parentDoc, docs.map),
+      waits: state.prerequisiteWaits(parentDoc, docs.map, { now: nowText(deps), limit: attentionCache.WAIT_ON_LIMIT }) }
+      : { ownerSteps: null, ownerStepsUnknown: docs.unknown || 'CHILDREN_UNREADABLE', agentUats: null, agentUatsUnknown: docs.unknown || 'CHILDREN_UNREADABLE', builders: null, buildersUnknown: docs.unknown || 'CHILDREN_UNREADABLE',
+        waits: null, waitsUnknown: docs.unknown || 'CHILDREN_UNREADABLE' };
   // Who holds the parent, as a kind only: setup's reserved holder means no controller has taken over.
   const session = parentDoc.fence?.holder_session;
   const holder = !session ? 'unheld' : state.isSetupSession(session) ? 'setup' : 'controller';
@@ -757,6 +766,8 @@ function cacheOwnerStep(context, parentDoc, issue, result, deps = {}) {
   const docs = new Map([[issue, result.doc]]);
   if (cached?.agent_uats) attentionCache.patchAgentUats(context.repository, issue, state.agentUatsOwed(parentDoc, docs), deps);
   if (cached?.builders) attentionCache.patchBuilders(context.repository, issue, hashedBuilders(parentDoc, docs), deps);
+  // Its prerequisite waits too, so a blocker the controller removed or rewrote is not read as cleared.
+  if (cached?.waits) attentionCache.patchWaits(context.repository, issue, state.prerequisiteWaits(parentDoc, docs, { now: nowText(deps), limit: attentionCache.WAIT_ON_LIMIT }), deps);
   if (!cached?.owner_steps) return;
   const steps = ownerStepsReader.ownerSteps({ parent: parentDoc, docs, ...stepReaders(context, deps) });
   attentionCache.patchOwnerSteps(context.repository, issue, steps, deps);
@@ -2131,4 +2142,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = Object.freeze({ controllerLanes, ownerDoneWhenBackfill, ownerParentHolder, cloudLayoutFindings, parseArgs, traceArgs, passBudgetMs, sweepRequestCap, toolkitVersion, takeLock, lockState, defaultLockFile, againFile, LOCK_STALE_MS, LOCK_ABANDONED_MS, MAX_PASSES, openContext, commands, localCommands, formatReport, main, MergedSweepBindingReader });
+module.exports = Object.freeze({ controllerLanes, queueOf, ownerDoneWhenBackfill, ownerParentHolder, cloudLayoutFindings, parseArgs, traceArgs, passBudgetMs, sweepRequestCap, toolkitVersion, takeLock, lockState, defaultLockFile, againFile, LOCK_STALE_MS, LOCK_ABANDONED_MS, MAX_PASSES, openContext, commands, localCommands, formatReport, main, MergedSweepBindingReader });

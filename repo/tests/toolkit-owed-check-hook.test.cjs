@@ -89,6 +89,8 @@ function fixture(t, { governed = true } = {}) {
     agentUats: [],
     // The open pull requests' builders the cache holds (none unless a test sets them).
     builders: [],
+    // The tasks waiting only on a close or a merge the cache holds (none unless a test sets them).
+    waits: [],
     // The parent document in the fake state store, as the live re-check before a stop reads it (S5):
     // each entry an open finding by code, issue, state and time, under its own finding id.
     parent(entries) {
@@ -98,7 +100,7 @@ function fixture(t, { governed = true } = {}) {
     // The cache as today's programme.cjs writes it: open net findings, the owner steps (none unless given),
     // the owed agent UATs and the builders.
     net(entries, ownerSteps = [], { asOf = NOW, heldLandings = [] } = {}) {
-      cache.writeCache(fx.repository, { complete: true, ownerSteps, agentUats: fx.agentUats, builders: fx.builders, heldLandings,
+      cache.writeCache(fx.repository, { complete: true, ownerSteps, agentUats: fx.agentUats, builders: fx.builders, waits: fx.waits, heldLandings,
         net: entries.map((entry, index) => ({ id: entry.id || `00000000000${index}`.slice(-12), issue: 7, kind: null, due: null, ...entry })) }, { home, now: () => iso(asOf) });
       return fx;
     },
@@ -1971,6 +1973,88 @@ test('S4-4 a full net list in the cache is one note', t => {
   const under = fixture(t).controller().writeTranscript();
   under.net(full.slice(1).map(entry => { const { source, head, first_seen, ...kept } = finding(entry); return kept; }));
   assert.doesNotMatch(under.run().output?.systemMessage || '', /holds only the oldest/);
+});
+
+// Unblocks seen at the next turn (INT-TK421-1529, #1467 S6): a task freed between sweeps (its prerequisite
+// task closed, its pull request merged) is found at the controller's turn end from one live read of just the
+// cache's prerequisites, and named first for the next free lane. Red-first: the turn end never read them, so
+// the task waited for the next sweep's UNBLOCKED while lanes sat free.
+test('S6-1 red-first: a task whose prerequisites cleared since the last sweep stops the controller\'s turn once, from one live read', t => {
+  const fx = fixture(t).controller().writeTranscript().desktop();
+  fx.waits = [{ issue: 12, on: [{ kind: 'task', number: 30 }, { kind: 'pr', number: 31 }] }, { issue: 13, on: [{ kind: 'task', number: 32 }] }, { issue: 14, on: [{ kind: 'pr', number: 33 }] },
+    { issue: 15, on: [{ kind: 'task', number: 34 }] }];
+  fx.github.addIssue(30, { state: 'closed' });
+  fx.github.addPr(31, { head: 'b'.repeat(40), state: 'MERGED', merged: true });
+  fx.github.addIssue(32);
+  fx.github.addPr(33, { head: 'c'.repeat(40) });
+  fx.net([]);
+  let reads = 0;
+  const real = fx.github;
+  fx.deps.landingTransport = { request: (method, route, body, ...rest) => { if (route === 'graphql' && body?.query?.includes('prerequisiteStates')) reads += 1; return real.request(method, route, body, ...rest); } };
+  const first = fx.run();
+  assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
+  assert.match(first.output.reason, /Tasks whose prerequisites cleared since the last sweep \(read live from GitHub\) \(1\):\n- #12: #30 closed, PR #31 merged\n/);
+  assert.match(first.output.reason, /Name each first for the next free lane, ahead of the pick order/);
+  assert.doesNotMatch(first.output.reason, /#13|#14|#15:/, 'an open task, an open pull request and a task no read found stay waiting');
+  assert.equal(reads, 1, 'one request for every prerequisite');
+  assert.equal(fx.run().outcome, 'SHOWN', 'listed again, but it stops the turn once');
+});
+
+test('S6-2 the prerequisite read: a failed read is a note, an older cache is a note, and a chat that is not the controller\'s reads nothing', t => {
+  const refused = fixture(t).controller().writeTranscript().desktop();
+  refused.waits = [{ issue: 12, on: [{ kind: 'task', number: 30 }] }];
+  refused.github.addIssue(30, { state: 'closed' });
+  refused.github.prerequisitesRefused = true;
+  refused.net([]);
+  const note = refused.run();
+  assert.equal(note.outcome, 'NOTE', JSON.stringify(note));
+  assert.match(note.output.systemMessage, /the live read of the prerequisites tasks wait on did not finish \(refused\), so tasks freed since the last sweep were not checked/);
+  // A cache an older Toolkit wrote holds no waits: said once, never a stop.
+  const older = fixture(t).controller().writeTranscript().desktop();
+  cache.writeCache(older.repository, { complete: true, net: [], ownerSteps: [], agentUats: [], builders: [] }, { home: older.home, now: () => iso(NOW) });
+  const old = older.run();
+  assert.equal(old.outcome, 'NOTE', JSON.stringify(old));
+  assert.match(old.output.systemMessage, /tasks waiting on a close or a merge were not checked, because an older Toolkit wrote the attention cache/);
+  // Not the controller's chat: no read at all.
+  const gate = fixture(t).brief('Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nTask 12').writeTranscript().desktop();
+  gate.waits = [{ issue: 12, on: [{ kind: 'task', number: 30 }] }];
+  gate.github.addIssue(30, { state: 'closed' });
+  gate.net([]);
+  let reads = 0;
+  gate.deps.landingTransport = { request: (...args) => { reads += 1; return gate.github.request(...args); } };
+  assert.doesNotMatch(JSON.stringify(gate.run()), /prerequisites cleared/);
+  assert.equal(reads, 0);
+  // One request holds at most 100 prerequisites; the rest wait for the sweep, with a note.
+  const many = fixture(t).controller().writeTranscript().desktop();
+  many.waits = Array.from({ length: 101 }, (_, i) => ({ issue: 1000 + i, on: [{ kind: 'pr', number: 2000 + i }] }));
+  many.net([]);
+  let asked = '';
+  many.deps.landingTransport = { request: (method, route, body, ...rest) => { if (body?.query?.includes('prerequisiteStates')) asked = body.query; return many.github.request(method, route, body, ...rest); } };
+  const capped = many.run();
+  assert.match(capped.output?.systemMessage || '', /only 100 of the 101 prerequisites tasks wait on were read live/, JSON.stringify(capped));
+  assert.equal((asked.match(/: pullRequest\(/g) || []).length, 100);
+});
+
+// G2 L3 on PR 1733: the unblock read had its own 8-second gh deadline beside the parent re-check's, so a
+// turn end could spend 24 s of the hook's 30 s timeout on live reads. They now share one deadline per turn
+// end, and the total stays well inside the timeout. Red on 54af00c: no shared transport, no pinned total.
+test('S6-3 red-first: the unblock read and the parent re-check share one gh deadline, and the live reads stay under the hook timeout', () => {
+  // The module's two gh seams, recorded: no gh is run.
+  const made = [];
+  const gh = { resolveExecutable: () => 'gh', GitHubTransport: class { constructor(options) { made.push(options); } } };
+  const deps = {};
+  const first = hook.recheckTransport(gh, deps);
+  assert.equal(hook.recheckTransport(gh, deps), first, 'one transport, so one deadline, for both reads in a turn end');
+  assert.equal(made.length, 1);
+  assert.notEqual(hook.recheckTransport(gh, {}), first, 'the next turn end starts its own deadline');
+  const given = { request: () => null };
+  assert.equal(hook.recheckTransport(gh, { landingTransport: given }), given, 'a given transport is used as it is');
+  // Every deadline a turn end starts, in total, leaves the hook at least 10 s of its timeout for the rest.
+  const hooks = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude-plugin', 'hooks', 'hooks.json'), 'utf8')).hooks;
+  const entry = hooks.Stop.flatMap(group => group.hooks).find(item => item.command.includes('toolkit-owed-check-hook.cjs'));
+  const total = Object.values(hook.LIVE_READ_DEADLINES_MS).reduce((sum, ms) => sum + ms, 0);
+  assert.deepEqual(Object.keys(hook.LIVE_READ_DEADLINES_MS).sort(), ['landing', 'recheck']);
+  assert.ok(total + 10000 <= entry.timeout * 1000, `${total} ms of live reads against a ${entry.timeout} s timeout`);
 });
 
 // #1467 row "An acknowledgement cannot hide a finding for days": #1390's READY_TO_CLOSE waited three days
