@@ -16,7 +16,8 @@
 //            not there (a repository that is not the Toolkit: no version to wait for); 'unknown' when it
 //            could not be read. Always null for the other kinds.
 // A step the programme puts after a gate still at work (ownerStep's `after`) is left out until that gate
-// stops: it is not the owner's step yet. `programme.cjs attention` and refresh write the whole list to
+// stops: it is not the owner's step yet. So is every step but a gate's question on a task that lists a
+// blocker other than the owner's own record (waitsOnOther), until the blocker is removed. `programme.cjs attention` and refresh write the whole list to
 // this computer's attention cache, and every accepted controller write on a task replaces that task's
 // entries, so a recorded decision clears at once.
 
@@ -54,6 +55,17 @@ function mergeHeld(outcome, child, carries) {
   return reviewed === pr.head || carries(reviewed, pr.head) !== false;
 }
 
+// True when the task lists a blocker that is not the owner's own record (programme-blockers.cjs: a deploy,
+// a merge, a review, a task, a Toolkit version or any free text). A test, an OK to close, a merge OK or
+// another decision on such a task waits on that, not on the owner, so it is no owner step until the
+// controller removes the blocker (#1467 row 30, owner: "then dont tell me need me until its ready for me").
+// A gate's question to the owner is answered now, so it stays; an `owner #<n> after <date>` blocker is the owner's.
+function waitsOnOther(child) {
+  if (child?.gate?.state === 'WAITING_OWNER') return false;
+  const { blockerWait } = require('./programme-blockers.cjs');
+  return (Array.isArray(child?.blockers) ? child.blockers : []).some(text => blockerWait(text)?.kind !== 'owner');
+}
+
 // The owner steps of the tasks in `docs` (a Map of child documents), in the stored board order (storedOrder).
 // `versionAt(head)` gives a UAT's needs and `carries(from, to)` whether a passed review at `from` still
 // holds at the PR head `to` (carryReader; without it, only a verdict at the PR head counts). A held
@@ -66,6 +78,7 @@ function ownerSteps({ parent, docs, versionAt, carries = () => false }) {
   return state.storedOrder(parent, docs, new Map()).flatMap(outcome => {
     const { issue } = outcome;
     const child = docs.get(issue);
+    if (waitsOnOther(child)) return [];
     const held = mergeHeld(outcome, child, carries) ? [{ issue, kind: 'decision', merge: true, pr: child.pr.number, at_head: child.pr.head, needs: null }] : [];
     const wait = waits.get(issue);
     if (!wait || wait.after) return held;

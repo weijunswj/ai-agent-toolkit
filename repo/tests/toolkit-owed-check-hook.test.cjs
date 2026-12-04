@@ -635,7 +635,7 @@ test('O-27 the stop text asks for the owed work only, and a message to the owner
   const { reason } = fixture(t).launch(1).archive(2).record(2, 'g1-9-a2').writeTranscript().net([{ code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) }]).desktop({}, [finished()]).run().output;
   // INT-TK421-1525: 106 of 116 stop replies on 2-3 Dec reached the owner as status paragraphs. A reply
   // is only a Needs-you list or a single "."; an empty reply is refused by the app, so it is never asked for.
-  assert.match(reason, /^Toolkit owed check: this turn leaves work owed\. Do each owed item now, or record the reason it waits\. Then reply with only a \*\*Needs you:\*\* numbered list of the owner's own steps, each item "\*\*Title:\*\* what they do", when a step is theirs \(steps below that go to the owner included\), or a single "\." when none is\. An owner step's needed text stays in its item as given: the merge summary before Toolkit's merge card, and any exact line a step below gives\. A pull request landed this turn under task auto-merge adds its one-line notice \(what landed, its effect, how to undo it\) after the list or the "\."\. No other status, summary or list of what you did, and never repeat your last message or ask its question again\.\n/);
+  assert.match(reason, /^Toolkit owed check: this turn leaves work owed\. Do each owed item now, or record the reason it waits\. Then reply with only a \*\*Needs you:\*\* numbered list of the owner's own steps, each item "\*\*Title:\*\* what they do", when a step is theirs \(steps below that go to the owner included\), or a single "\." when none is\. List a step only once the owner can do it now: one that still waits on a deploy, a merge, a review or anything else stays off the list, with the wait recorded as a blocker on its task, until that is done\. An owner step's needed text stays in its item as given: the merge summary before Toolkit's merge card, and any exact line a step below gives\. A pull request landed this turn under task auto-merge adds its one-line notice \(what landed, its effect, how to undo it\) after the list or the "\."\. No other status, summary or list of what you did, and never repeat your last message or ask its question again\.\n/);
   assert.doesNotMatch(reason, /no message to them|end the turn with no message/);
   // No step sends the agent to write the owner a reason.
   assert.doesNotMatch(reason, /in your reply|say so|say in/i);
@@ -1620,6 +1620,32 @@ test('owner steps 2.3 five turn ends, a chat answer, then the record', t => {
   assert.equal(fx.run().output.systemMessage, 'Waiting on you: a decision on #1599.', 'answered in chat, not recorded yet');
   cache.patchOwnerSteps(fx.repository, 1599, [], { home: fx.home });
   assert.deepEqual(fx.run(), { outcome: 'NOTHING_OWED', output: null });
+});
+
+// #1467 row 30 (owner, 4 Dec 2026: "then dont tell me need me until its ready for me"): an owner test that
+// waits for a deploy was listed under Needs you. Through the real writer (programme-owner-steps.cjs), a test
+// whose task lists a blocker is no step: the turn end is quiet, so the reply is "."; once the controller
+// removes the blocker, the first turn end lists the test.
+test('red-first (#1467 row 30): a waiting owner test stays off until its wait clears, then is listed at the next turn end', t => {
+  const programmeState = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+  const { ownerSteps } = require('../../skills/github-program-reconciler/scripts/programme-owner-steps.cjs');
+  const outcome = { issue: 1456, class: 'COMMITTED', parent: 421, order: 0 };
+  const parent = programmeState.newParent({ repository: 'acme/app', parentIssue: 421, outcomes: [outcome] });
+  const child = { ...programmeState.newChild({ repository: 'acme/app', outcome }), lifecycle: 'ACTIVE', blockers: ['waits for the next release copy to be deployed'] };
+  Object.assign(child.pr, { number: 1590, state: 'MERGED', head: 'c'.repeat(40) });
+  Object.assign(child.uat, { state: 'PENDING', at_head: HEAD });
+  child.private = { ...child.private, agent_uat: { state: 'OWNER_ONLY', at_head: HEAD, evidence: 'agent run' } };
+  const steps = () => ownerSteps({ parent, docs: new Map([[1456, child]]), versionAt: () => '3.213.3' });
+  const fx = owners(ownerFx(t), steps());
+  assert.deepEqual(fx.run(), { outcome: 'NOTHING_OWED', output: null }, 'waiting on the deploy: not the owner\'s yet');
+  assert.deepEqual(fx.run(), { outcome: 'NOTHING_OWED', output: null }, 'and no line to the owner either');
+  child.blockers = [];
+  cache.patchOwnerSteps(fx.repository, 1456, steps(), { home: fx.home });
+  const listed = fx.run();
+  assert.equal(listed.outcome, 'BLOCK');
+  assert.match(listed.output.reason, /Steps waiting on the owner that can run now \(1\):\n- your test of #1456 on PR #1590 \(needs Toolkit 3\.213\.3; 3\.213\.4 is installed\)/);
+  assert.match(listed.output.reason, /List a step only once the owner can do it now: one that still waits on a deploy, a merge, a review or anything else stays off the list, with the wait recorded as a blocker on its task, until that is done\./);
+  assert.deepEqual(fx.run(), { outcome: 'REMINDED', output: { systemMessage: LINE } });
 });
 
 // #1430 S4 (rows 7 to 9): a session start the app refused is a launch waiting for the owner's go, read
