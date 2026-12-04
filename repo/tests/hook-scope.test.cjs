@@ -294,4 +294,12 @@ test('the scope file lists every hook entry with an event reason, and the playbo
   const playbook = fs.readFileSync(path.join(ROOT, 'repo', 'docs', 'agent-playbooks', 'hook-design.md'), 'utf8');
   assert.match(playbook, /^## Harness-specific by default$/m);
   assert.match(playbook, /repo\/contracts\/hooks\/hook-scope\.json/);
+  // The playbook spells out the closed hard-rule list; a rule id added to the scope file without its words
+  // here left the playbook naming six rules while the file held seven (review of the one-chat-per-job rule).
+  const named = { 'merge-hold': 'the merge hold', 'push-floor': 'the push floor', 'issue-closure': 'closure and UAT',
+    'owner-only': 'owner-only answers and user state', 'gate-routes': 'coding gate routes',
+    'gate-chat-per-job': 'one gate chat per job', 'helper-admission': 'helper admission' };
+  assert.deepEqual(scope.hard_rules.map(rule => rule.id).sort(), Object.keys(named).sort(), 'every hard rule id has its playbook words');
+  const list = playbook.match(/\(the closed list in `repo\/contracts\/hooks\/hook-scope\.json`: ([^)]*)\)/)?.[1] || '';
+  for (const [id, words] of Object.entries(named)) assert.ok(list.split(', ').some(item => item.replace(/^and /, '') === words), `${id}: "${words}" in the playbook's hard-rule list`);
 });
