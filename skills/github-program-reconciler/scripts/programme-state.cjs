@@ -8164,6 +8164,14 @@ class Reconciler {
         const pr = isInt(doc.pr?.number, 1) && ['OPEN', 'DRAFT'].includes(doc.pr.state) ? prsRead.get(doc.pr.number) : null;
         if (pr && ['MERGED', 'CLOSED'].includes(pr.state)) said.push(`its PR #${doc.pr.number} is ${pr.state.toLowerCase()} while its state still says open`);
       }
+      // An agent UAT recorded STARTED reads as work in progress for a day (liveWork); past that, or with no
+      // start time recorded (written before this binding read it), the row still says started with no result.
+      if (uatOwer(doc) === 'agent' && agentUatAt(doc, doc.uat.at_head) === 'STARTED') {
+        const started = Date.parse(String(doc.private.agent_uat.at ?? ''));
+        if (!Number.isFinite(started) || facts.now - started >= LIVE_WINDOW_HOURS * HOUR_MS) {
+          said.push(`its agent UAT at ${shortSha(doc.uat.at_head)} ${Number.isFinite(started) ? `started ${sgtMinute(started)} SGT and has no result after ${LIVE_WINDOW_HOURS} hours` : 'reads started with no start time recorded, so it never shows as at work'}: record its result, restart it, or dispose with the reason`);
+        }
+      }
       if (said.length) findings.push({ code: 'BOARD_ROW_STALE', issue: outcome.issue, detail: `shown ${status} (${cutText(reason, 120)}), but ${said.join('; ')}` });
     }
   }

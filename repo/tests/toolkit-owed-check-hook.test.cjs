@@ -874,7 +874,7 @@ test('O-37c a green PR whose PASS lists Lows or open Mediums is never listed to 
     fx.github.addPr(2, { head: 'a'.repeat(40), contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR) });
     fx.github.addComment(2, { body: `Toolkit-G2: PASS ${'a'.repeat(40)} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\n${lines}`, association: 'OWNER' });
     const result = fx.run();
-    assert.doesNotMatch(result.output?.reason || '', /(LAND_DUE|TRAIN_BOARD_DUE) on PR #2/, `${lines.replace('\n', ', ')} with main ${mainBusy ? 'busy' : 'free'}: ${JSON.stringify(result)}`);
+    assert.doesNotMatch(result.output?.reason || '', /(LAND_DUE|TRAIN_BOARD_DUE) on PR #2/, `${lines.split('\n').join(', ')} with main ${mainBusy ? 'busy' : 'free'}: ${JSON.stringify(result)}`);
   }
   // The same PR with a clean PASS is listed, so the read itself ran.
   const clean = fixture(t).controller().writeTranscript().desktop().net([]);
