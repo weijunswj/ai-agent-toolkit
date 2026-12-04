@@ -234,7 +234,7 @@ test('the controller core, every page and the gate rules name no harness; the ho
   // One gate chat per job (owner, 4 Dec 2026): a parked chat is a spare for exactly one review round, tied to it by
   // the go-ahead's Job line and done after its verdict; on 4 Dec one parked reviewer per lane reviewed four or more
   // pull requests because the old text tied it to the builder and the lane.
-  assert.ok(roles.includes('A G2 chat may start parked as a spare for one review round (host contract); a builder and its pull request\'s round reviewer are one lane.'));
+  assert.ok(roles.includes('A parked G2 is a spare for one review round (host contract); it and its builder are one lane.'));
   assert.doesNotMatch(roles, /G1 starts its G2 parked|the pair is one lane/);
   assert.ok(section.includes('a parked reviewer is a spare G2 chat for exactly one review round'));
   assert.ok(section.includes('with a `Job: review next` line in its brief'));

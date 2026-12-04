@@ -149,7 +149,7 @@ test('S2b.8 the controller rules say a pending owner merge holds no lane and dep
   assert.match(read('repo/controller/roles-and-routes.md'), /A pending owner merge holds no lane; dependants stack on its branch, then retarget\./);
   // Row 12 (INT-TK421-1452): a builder and its reviewer are one lane. Since one gate chat per job (owner,
   // 4 Dec 2026), the parked reviewer is a spare for one review round, not one reviewer per builder or lane.
-  assert.match(read('repo/controller/roles-and-routes.md'), /G2 begins after builder readiness; owner UAT follows the merge \(gate rules\)\. A G2 chat may start parked as a spare for one review round \(host contract\); a builder and its pull request's round reviewer are one lane\./);
+  assert.match(read('repo/controller/roles-and-routes.md'), /G2 begins after builder readiness; owner UAT follows the merge \(gate rules\)\. A parked G2 is a spare for one review round \(host contract\); it and its builder are one lane\./);
 });
 
 test('S2b.7 a ready NORMAL PR the controller merges itself (task auto-merge on, clean scope): no MERGE_WAIT_IDLE, LAND_DUE covers it', () => {

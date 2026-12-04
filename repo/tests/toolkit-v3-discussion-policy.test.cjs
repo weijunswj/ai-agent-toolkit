@@ -79,22 +79,22 @@ function checkpointContinuationContract(rules, text) {
   assert.match(fresh, /Planned G1 segment completion alone checkpoints and continues in the same session/);
   assert.doesNotMatch(fresh, /after each planned G1 segment/);
   // One gate chat per job (owner, 4 Dec 2026): G0 per planning job, G1 per pull request, G2 per review round.
-  assert.match(fresh, /^One gate chat per job\. A G0 chat plans one job \(a new task or a new-design row; one plan may cover several pull requests; fixes to existing work need none\) and ends at its hand-off\./m);
-  assert.match(fresh, /A G1 chat builds one pull request, every fix round, main merge and CI fix included, until it lands; the next pull request starts a fresh builder from the handover file\./);
-  assert.match(fresh, /A G2 chat does one review round on one pull request head, so every review and every recheck is a fresh chat\./);
-  assert.match(fresh, /"Same task" never justifies reusing a chat\./);
-  // A successor only when the old chat cannot be reused or found, or a route switch needs one; never a release.
-  assert.match(fresh, /A second chat on one job comes only when the controller cannot reuse or find the old one \(failed, stopped, gone or faulty\) or a required model, effort or harness switch needs a new one; the controller marks the old chat lost, with the reason, and a Toolkit release mid-job is no reason\./);
-  // No rotation because a chat compacted, and no renewal at an instruction revision: on 4 Dec builders ran
+  assert.match(fresh, /^One gate chat per job: G0 plans one new task or new-design row \(fixes need none\) and ends at hand-off;/m);
+  assert.match(fresh, /G1 builds one pull request with its fix rounds, main merges and CI fixes until it lands;/);
+  assert.match(fresh, /G2 does one review round, so every recheck is a fresh chat\./);
+  assert.match(fresh, /"Same task" never justifies reuse\./);
+  // A successor only when the old chat cannot be reused or found, or a route switch needs one.
+  assert.match(fresh, /A second chat on a job comes only when the controller cannot reuse or find the old one \(failed, stopped, gone or faulty\) or a required model, effort or harness switch needs one; it marks the old one lost\./);
+  // No rotation at a release or a compaction, and no renewal at an instruction revision: on 4 Dec builders ran
   // across six Toolkit releases while the rules said they should renew, and the owner dropped both points.
-  assert.match(fresh, /Nothing rotates a chat because it compacted: a compacted chat carries on with its summary\./);
+  assert.match(fresh, /A Toolkit release or compaction never rotates a chat\./);
   assert.doesNotMatch(fresh, /forced compaction|activated instruction or profile revision|runtime or environment replacement/);
   assert.match(fresh, /ordinary commit, test, helper return, tool call, milestone or evidence upload never requires renewal/);
   assert.match(fresh, /is not a terminal outcome: the executor continues its next dependency-ready authorised step/);
   assert.match(section(text, 7), /Fresh executor contexts are mandatory between G0 and G1, for initial G2 and at the other renewal boundaries in the gate rules/);
   assert.match(section(text, 18), /Planned G1 segment completion alone checkpoints and continues the approved whole-phase Core in the same session; actual required renewal and fresh independent review remain binding/);
   const builder = rules.split('\n').find(line => line.startsWith('- **G1 Builder**')) || '';
-  assert.match(builder, /The builder assignment owns the whole approved outcome across corrections, checkpoints and pull requests, carried from one pull request's G1 chat to the next by the handover file/);
+  assert.match(builder, /The assignment owns the whole approved outcome across corrections, checkpoints and pull requests, each new G1 chat starting from the handover file;/);
   assert.doesNotMatch(builder, /One builder owns/);
 }
 
@@ -102,13 +102,13 @@ test('whole-phase G1 checkpoints and continues while genuine renewal boundaries 
   checkpointContinuationContract(gateRules, directive);
   for (const [target, before, after] of [
     ['rules', 'Planned G1 segment completion alone checkpoints and continues in the same session', 'Planned G1 segment completion always requires a fresh executor'],
-    ['rules', 'A G1 chat builds one pull request, every fix round', 'A G1 chat builds the task\'s pull requests, every fix round'],
-    ['rules', 'so every review and every recheck is a fresh chat', 'so a recheck may reuse the reviewer chat'],
-    ['rules', '"Same task" never justifies reusing a chat.', '"Same task" justifies reusing a chat.'],
-    ['rules', 'a Toolkit release mid-job is no reason', 'a Toolkit release mid-job needs a fresh chat'],
-    ['rules', 'Nothing rotates a chat because it compacted', 'A chat rotates after forced compaction'],
-    ['rules', 'One gate chat per job. A G0', 'A G0'],
-    ['rules', 'The builder assignment owns the whole approved outcome', 'One builder owns the whole approved outcome'],
+    ['rules', 'G1 builds one pull request with its fix rounds', 'G1 builds the task\'s pull requests with their fix rounds'],
+    ['rules', 'so every recheck is a fresh chat', 'so a recheck may reuse the reviewer chat'],
+    ['rules', '"Same task" never justifies reuse.', '"Same task" justifies reuse.'],
+    ['rules', 'or a required model, effort or harness switch needs one;', 'or a new Toolkit release needs one;'],
+    ['rules', 'A Toolkit release or compaction never rotates a chat.', 'A chat rotates after forced compaction.'],
+    ['rules', 'One gate chat per job: G0', 'G0'],
+    ['rules', 'The assignment owns the whole approved outcome', 'One builder owns the whole approved outcome'],
     ['rules', 'never requires renewal', 'requires renewal'],
     ['rules', 'is not a terminal outcome', 'is a terminal outcome'],
     ['text', 'Planned G1 segment completion alone checkpoints and continues the approved whole-phase Core in the same session; actual required renewal and fresh independent review remain binding', 'Every planned segment launches a fresh executor']
@@ -120,8 +120,8 @@ test('whole-phase G1 checkpoints and continues while genuine renewal boundaries 
       `reject renewal regression: ${before}`);
   }
   assert.throws(() => checkpointContinuationContract(gateRules.replace(
-    'One gate chat per job.',
-    'One gate chat per job, and a fresh one after each planned G1 segment before the next.'
+    'One gate chat per job:',
+    'One gate chat per job, and a fresh one after each planned G1 segment before the next:'
   ), directive), 'reject contradictory segment-only mandatory renewal');
 });
 
