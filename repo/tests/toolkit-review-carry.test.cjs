@@ -167,7 +167,7 @@ const sync = (number, files, contents, { ci = true, pull: over = {} } = {}) => e
 
 test('a generated-sync change boards when only managed blocks and whole projected files change', t => {
   const { ready, skipped } = judge(t, [
-    sync(1, ['README.md', 'CLAUDE.md', 'skills/n8n-safety-router/n8n-safety-rules.md'], { [`${BASE}:README.md`]: readme('old'), 'HEAD:README.md': readme('new') }),
+    sync(1, ['README.md', 'skills/n8n-safety-router/n8n-safety-rules.md'], { [`${BASE}:README.md`]: readme('old'), 'HEAD:README.md': readme('new') }),
   ]);
   assert.deepEqual(ready, ['#1'], skipped);
 });
@@ -178,22 +178,21 @@ test('a generated-sync change is refused for hand-written edits, a source file, 
     sync(2, ['README.md', 'repo/contracts/source-of-truth-contract.md'], { [`${BASE}:README.md`]: readme('old'), 'HEAD:README.md': readme('new') }),
     sync(3, ['README.md'], { [`${BASE}:README.md`]: readme('old'), 'HEAD:README.md': readme('new').replace(/<!-- AI-AGENT-TOOLKIT:[^\n]*:END[^\n]*-->/, '') }),
     sync(4, ['README.md'], { [`${BASE}:README.md`]: readme('old'), 'HEAD:README.md': '# AI Agent Toolkit\n\nHand-written text.\n' }),
-    sync(5, ['repo/contracts/agent-rules/repo-local/CLAUDE.shim.template.md'], {}),
+    sync(5, ['repo/contracts/agent-rules/n8n-safety-rules.md'], {}),
   ]);
   assert.deepEqual(ready, []);
   assert.match(skipped, /#1: .*README\.md changes outside its managed blocks/);
   assert.match(skipped, /#2: no review verdict comment for its head 222222222222$/m, 'a source file in the change: an ordinary pull request');
   assert.match(skipped, /#3: .*README\.md has broken or missing managed blocks/);
   assert.match(skipped, /#4: .*README\.md has broken or missing managed blocks/);
-  assert.match(skipped, /#5: no review verdict comment for its head 555555555555$/m, 'the CLAUDE.md shim template is a source');
+  assert.match(skipped, /#5: no review verdict comment for its head 555555555555$/m, 'the n8n safety rules are a source');
 });
 
 test('the sync outputs the carry trusts are exactly the files the two syncs write', () => {
   assert.deepEqual([...carry.OUTPUTS.keys()].sort(), [
-    'CLAUDE.md', 'README.md',
+    'README.md',
     'skills/n8n-environment-setup/references/n8n-safety-rules.md',
     'skills/n8n-safety-router/n8n-safety-rules.md', 'skills/n8n-workflow-transport/references/n8n-safety-rules.md',
-    'skills/repository-agent-rules/repo-local/CLAUDE.shim.template.md',
   ]);
   assert.deepEqual(carry.OUTPUTS.get('README.md'), ['SOURCE-OF-TRUTH-CONTRACT']);
 });
@@ -219,7 +218,7 @@ test("a generated-sync change in a repository whose CI does not run the syncs' -
   // No entry here gives the shared merge base its CI files, so only the head's can be there.
   const headOnly = number => Object.fromEntries(Object.entries(SYNC_CI(sha(number))));
   const none = judge(t, [
-    sync(1, ['CLAUDE.md'], {}, { ci: false }),
+    sync(1, ['skills/n8n-safety-router/n8n-safety-rules.md'], {}, { ci: false }),
     sync(2, ['README.md'], changes, { ci: false }),
     sync(3, ['README.md'], { ...changes, ...headOnly(3) }, { ci: false }),
   ]);
@@ -244,8 +243,8 @@ test('a scripted carry still needs a clean title and body and an on-pin G1 stamp
     refresh(1, good, { pull: { body: `${body('NOT_REQUIRED (manifest-only redistribution)', 'none')}${footer}` } }),
     refresh(2, good, { pull: { title: `Refresh shard timings (${session})` } }),
     refresh(3, good, { pull: { body: body('NOT_REQUIRED (manifest-only redistribution)', 'none').replace(G1_STAMP, 'Route: host-verified opus-5.5/medium pin=owner-claude/BUILDER') } }),
-    sync(4, ['CLAUDE.md'], {}, { pull: { title: `Sync (${session})` } }),
-    sync(5, ['CLAUDE.md'], {}),
+    sync(4, ['skills/n8n-safety-router/n8n-safety-rules.md'], {}, { pull: { title: `Sync (${session})` } }),
+    sync(5, ['skills/n8n-safety-router/n8n-safety-rules.md'], {}),
   ]);
   assert.deepEqual(ready, ['#5'], skipped);
   assert.match(skipped, /#1: its title or body has text the personal-data guard reports \(PDG-AI-FOOTER\)/);

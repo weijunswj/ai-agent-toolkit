@@ -119,14 +119,14 @@ Manual installation means copying a Toolkit-owned `skills/<skill-name>/` folder 
 4. Choose **ANY ONE** supported install location per platform.
 5. Do not paste secrets, tokens, `.env` values, or credentials into repo files.
 
-Repo-local agent instruction installs need a selected or open target repo, or an explicit target path. Generic rules reach every session through the global rules that `setup toolkit` installs in each harness's user-level file. After the owner merges the enabled governance decision on origin's default branch, the installed Toolkit gives every session there the governed rules, and the playbooks come from the `toolkit-playbooks` skill. The repository carries only its programme file and the Toolkit CI checks, never a copy of the governed rules, and never this toolkit repo's root [AGENTS.md](../../AGENTS.md). Its own `AGENTS.md` stays its own. From 2.1.277 Claude Code reads it itself where the repository has no `CLAUDE.md`, and reads both while its "Read AGENTS.md as well as CLAUDE.md" setting is on (setup turns it on); a one-line `CLAUDE.md` (`@AGENTS.md`) is needed only where the repository has its own `CLAUDE.md` and that setting is off, or Claude Code is older than 2.1.277.
+Repo-local agent instruction installs need a selected or open target repo, or an explicit target path. Generic rules reach every session through the global rules that `setup toolkit` installs in each harness's user-level file. After the owner merges the enabled governance decision on origin's default branch, the installed Toolkit gives every session there the governed rules, and the playbooks come from the `toolkit-playbooks` skill. The repository carries only its programme file and the Toolkit CI checks, never a copy of the governed rules, and never this toolkit repo's root [AGENTS.md](../../AGENTS.md). Its own `AGENTS.md` stays its own. From 2.1.277 Claude Code reads it itself where the repository has no `CLAUDE.md`, and reads both while its "Read AGENTS.md as well as CLAUDE.md" setting is on (setup turns it on), so Toolkit writes no `CLAUDE.md`. A one-line `CLAUDE.md` (`@AGENTS.md`) an older setup wrote stays as it is.
 
 ### Manual Skill Folder Locations
 
 | Platform | Manual Toolkit-owned skill folder locations | Active instruction files |
 |---|---|---|
 | Codex | `<repo>\.agents\skills\<skill-name>\`<br>`%USERPROFILE%\.agents\skills\<skill-name>\` | `AGENTS.md` |
-| Claude Code | `<repo>\.claude\skills\<skill-name>\`<br>`%USERPROFILE%\.claude\skills\<skill-name>\` | `AGENTS.md`, `CLAUDE.md` shim |
+| Claude Code | `<repo>\.claude\skills\<skill-name>\`<br>`%USERPROFILE%\.claude\skills\<skill-name>\` | `AGENTS.md`, or the repository's own `CLAUDE.md` |
 | OpenCode | `<repo>\.opencode\skills\<skill-name>\`<br>`%USERPROFILE%\.config\opencode\skills\<skill-name>\`<br>`<repo>\.claude\skills\<skill-name>\`<br>`%USERPROFILE%\.claude\skills\<skill-name>\`<br>`<repo>\.agents\skills\<skill-name>\`<br>`%USERPROFILE%\.agents\skills\<skill-name>\` | `AGENTS.md` |
 | Antigravity 2 | `<workspace>\.agents\skills\<skill-name>\` (portable copy only; no native plugin) | `AGENTS.md` |
 
@@ -276,7 +276,7 @@ Policy layering stays portable:
 
 Templates are canonical material. Review them before copying into a consumer repo and update the owning `skills/**` or `repo/contracts/**` surface directly.
 
-- [Repository agent rules](../../skills/repository-agent-rules/) holds the one-line `CLAUDE.md` shim template only; the rules themselves come from the installed Toolkit.
+- [Repository agent rules](../../skills/repository-agent-rules/) holds the programme file template only; the rules themselves come from the installed Toolkit.
 - [n8n agent rules](../../skills/n8n-safety-router/) contain the full n8n operating ruleset; the global rules carry its short n8n section, so a repository needs no n8n block.
 - [n8n local setup](../../skills/n8n-environment-setup/references/n8n/local-setup.md), [production Cloudflare Tunnel self-hosting](../../skills/n8n-environment-setup/references/n8n/production-cloudflare-tunnel.md), and [Hostinger Coolify VPS n8n](../../skills/n8n-environment-setup/references/n8n/hostinger-vps.md) contain the full local dev, local/CGNAT production, and hosted n8n setup guides.
 - [Codex SSH Hostinger Coolify Setup Maintainer](../../skills/codex-ssh-hostinger-coolify-setup-maintainer/) is the separate skill for Hostinger VPS plus Coolify setup, SSH preflight, maintenance, and incident response. Use it before the hosted n8n guide when Coolify is not already running.
@@ -287,7 +287,7 @@ Templates are canonical material. Review them before copying into a consumer rep
 - [n8n sanitizer helpers](../../skills/n8n-workflow-transport/templates/helper-scripts/sanitizer/) contain sanitizer tooling.
 - [CI/CD templates](../../skills/secure-ci-cd/templates/cicd/) contain CI/CD installer prompts and status templates.
 
-Managed template outputs are intentional. `node repo/scripts/sync-agent-instruction-shims.cjs --write` updates canonical agent-rule templates and root instruction shims from `repo/contracts/agent-rules/`. Other skill templates are maintained directly in their skill folders.
+Managed template outputs are intentional. `node repo/scripts/sync-agent-instruction-shims.cjs --write` updates the n8n safety derivatives from `repo/contracts/agent-rules/`. Other skill templates are maintained directly in their skill folders.
 
 For n8n work, install or load `skills/n8n-safety-router`. The global rules that setup installs carry its short n8n section, so no repository instruction file needs an n8n block; an older one in `AGENTS.md` is a leftover. Do not copy the full n8n rules into global always-on instructions unless you intentionally accept the context cost.
 
@@ -310,7 +310,6 @@ Keep live n8n tokens in user environment variables, not repo files. Codex n8n wo
 
 Use:
 
-- [Claude Code shim template](../../skills/repository-agent-rules/repo-local/CLAUDE.shim.template.md)
 - [n8n agent rules skill](../../skills/n8n-safety-router/)
 - [Local n8n setup reference](../../skills/n8n-environment-setup/references/n8n/local-setup.md)
 - [Local stack templates](../../skills/n8n-environment-setup/templates/.n8n-local/)
@@ -370,6 +369,6 @@ Use [skills/frontend-art-direction/tools/design-system-generator/](../../skills/
 - Do not run live import/export helpers from this toolkit repo.
 - Do not run live n8n import/export helpers in CI.
 - Do not auto-merge or auto-apply upstream updates. Treat upstream changes as review prompts, then use a separate human-approved PR for any source update.
-- Edit the direct canonical AI-facing skill or contract surface; run retained synchronizer checks only for managed root blocks and shims.
+- Edit the direct canonical AI-facing skill or contract surface; run retained synchronizer checks only for managed root blocks and derivatives.
 
 Governance is a repository choice on every computer: the programme file merged on the default branch decides it. Where none is merged, a no is kept in this clone only (in its own git folder), so it reads off here while other clones and computers ask once. Yes prepares the setup pull request, and turning governance off the turn-off pull request; after showing its effects and checks, the agent runs its merge, and Toolkit's merge hold asks you. Until then it is pending. A repository with no decision counts as off: Toolkit asks once per session, and no message or tool waits on the answer. Later asks again next session. If GitHub cannot be checked, ordinary work continues with a plain note, without governance effects or standing task auto-merge. Historical local answers are inert.

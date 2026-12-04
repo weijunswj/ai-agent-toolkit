@@ -63,10 +63,9 @@ test('setup docs claim no retired automatic admission and keep honest enforcemen
   assert.match(bridge, /managed checkout is only its refresh source/i);
 });
 
-test('generated Codex and Claude instruction surfaces preserve the compact host-neutral topology policy', () => {
+test('Codex and Claude instruction sources preserve the compact host-neutral topology policy', () => {
   const agents = fs.readFileSync(path.join(repoRoot, 'repo/contracts/agent-rules/toolkit-governed-rules.md'), 'utf8');
   const global = fs.readFileSync(path.join(repoRoot, 'repo/contracts/agent-rules/global-rules.md'), 'utf8');
-  const claude = fs.readFileSync(path.join(repoRoot, 'skills/repository-agent-rules/repo-local/CLAUDE.shim.template.md'), 'utf8');
   const gate = fs.readFileSync(path.join(repoRoot, 'repo/contracts/agent-rules/gate-rules.md'), 'utf8');
   for (const pattern of [
     /By default G0 delegates suitable separable evidence gathering and G1 suitable independent implementation or validation/,
@@ -83,6 +82,4 @@ test('generated Codex and Claude instruction surfaces preserve the compact host-
     // Hardware tokens need word boundaries: PROGRAMME is a fixed task name, not a RAM policy.
     assert.doesNotMatch(text, /\bRAM\b|reservation|\bCPU\b|Children default|never use Fast|medium non-fast|special-worker|host-parity|profile\/capacity|ADMISSION_DENIED|worker-speedup|fork_turns/);
   }
-  assert.equal(claude, '@AGENTS.md\n');
-  assert.doesNotMatch(claude, /multi_agent_v2|max_concurrent_threads_per_session|agents\.max_threads/);
 });
