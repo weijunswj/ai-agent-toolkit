@@ -312,3 +312,24 @@ test('red-first (G2 L1 on PR 1733, round 2): show --queue reads a PASS listing L
   assert.equal(typeof unread.verdicts_unread, 'string');
   assert.deepEqual(unread.queue.chores.filter(chore => chore.issue === 9).map(chore => chore.kind), ['merge']);
 });
+
+// #1467 row 28 (found by the builder on PR 1750): `status`, the controller's read of one task, draws the
+// same cell as the board. Red on 67a402f: it built its board facts with no G2 verdicts, so a PASS listing
+// Lows read as Merge due there while the board read Fix due.
+test('red-first (#1467): the status read draws the same Fix due as the board for a PASS listing Lows', () => {
+  const fx = fixture({ live: 5 });
+  fx.store.mutate('child', 9, { writer: controller, parentDoc: fx.parent(), change: current => ({ ...current, lifecycle: 'ACTIVE', pr: { ...current.pr, number: 90, state: 'OPEN', head: sha('9') },
+    review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: sha('9'), verdict: 'PASSED' }] } }) });
+  fx.github.addPr(90, { head: sha('9'), contexts: GREEN, branch: 'toolkit/9-work', body: 'Change.\n\nRefs #9', files: ['src/b.js'], createdAt: iso(START - 3600000) });
+  fx.github.addComment(90, { body: `Toolkit-G2: PASS ${sha('9')} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 2\nMediums: 0`, association: 'OWNER' });
+  fx.pass();
+  const board = fx.github.issues.get(421).body.split('\n').find(line => line.includes('#9') && line.includes('PR #90')) || '';
+  assert.match(board, /Fix due: PR #90 \(its G2 PASS lists fixes\)/, 'the board draws Fix due');
+  const reader = new (require('../../skills/github-program-reconciler/scripts/programme-status.cjs').TaskStatusReader)({ state, store: fx.store,
+    reader: new state.ProgrammeGraphReader({ transport: fx.github, repository: 'acme/app' }), history: require('../../skills/github-program-reconciler/scripts/decision-history.cjs'),
+    rows: require('../../skills/github-program-reconciler/scripts/programme-child-rows.cjs'), isBot: require('../../skills/github-program-reconciler/scripts/decision-trace-audit.cjs').isBot,
+    binding: { ...fx.binding, parent_issue: 421, repository: 'acme/app' }, now: () => iso(START) });
+  const task = reader.read({ issues: [9] }).tasks[0];
+  assert.equal(task.waiting, 'Fix due: PR #90 (its G2 PASS lists fixes)', 'status draws the same Fix due');
+  assert.equal(board, `|Issue 9|#9|${task.status}|${task.waiting}|2026-11-30 17:00|`, 'the board line carries the same cells');
+});

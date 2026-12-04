@@ -1492,6 +1492,8 @@ test('continuation makes no duplicate child, no new gate and no false finality',
   assert.equal(assign().outcome, 'NOOP', 'issuing the same assignment again starts no new gate');
   github.addPr(600, { head: SHA_A, merged: true, state: 'MERGED', contexts: [green('validate')], branch: 'h2-allow-list' });
   store.mutate('child', 470, { writer, parentDoc, change: doc => state.applyPatch('child', doc, { candidate: { branch: 'h2-allow-list' } }) });
+  // Every row done: with a row still open the merged PR would be one slice of more, not a conflict (#1467).
+  github.issues.get(470).body = github.issues.get(470).body.replace('- [ ] The task is done.', '- [x] The task is done.');
   const report = reconciler().run({ apply: true });
   assert.ok(codes(report).includes('CHILD_STATE_CONFLICT #470'), 'a merged PR without an accepted return is not completion');
   assert.equal(store.read('child', 470).doc.lifecycle, 'ACTIVE');
