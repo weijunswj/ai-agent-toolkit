@@ -3,18 +3,20 @@
 
 // The Toolkit command list, and what each typed command asks for.
 //
-// A typed command is the user's whole message and nothing else: one of the phrases in ACTIONS below.
-// The toolkit-setup skill runs this script with the message and gets one line that tells the agent
-// what the user asked for, so the agent never has to guess from loose words (an owner once typed
-// "toolkit set env" and got the one-key prompt instead of the editor). Every other request stays
-// plain language, read by the skills. Every typed command is on the printed list, or opens the same
-// action as one that is. The governance gate also reads the governance phrases (typedCommand), so
-// asking for the governance setup again is never taken as an answer to the questions shown.
+// A typed command is the user's whole short message: one of the phrases in ACTIONS below, or one it
+// means (commandIntent: any word order, a synonym, one small typo). The Claude Code and Codex prompt
+// hooks add the one line this module gives for it, and the toolkit-setup skill runs this script with
+// the message for the same line, so the agent never has to guess from loose words (an owner once typed
+// "toolkit set env" and got the one-key prompt instead of the editor). A message close to commands but
+// on none gets a line that has the agent ask the user once. Every other request stays plain language,
+// read by the skills. Every typed command is on the printed list, or opens the same action as one that
+// is. The governance gate also reads the governance phrases (typedCommand), so asking for the
+// governance setup again is never taken as an answer to the questions shown.
 //
 // Advisory only: this module never blocks a prompt, starts no process and writes nothing. It reads where
 // the managed Toolkit checkout is, to name the governance command from there, and for `controller
 // takeover` this host's record of who opened the chat and the governance state of the folder it runs in.
-// A phrase inside a longer message, or with other words around it, is ordinary text and gets no line.
+// A message with words that are no command words is ordinary text and gets no line.
 //
 // Usage: node repo/scripts/toolkit-commands.cjs              prints the command list
 //        node repo/scripts/toolkit-commands.cjs "<message>"  prints the line for that typed command
@@ -76,13 +78,84 @@ function listText() {
   return [...lines, '', 'Anything else: ask in your own words.'].join('\n');
 }
 
-// The typed command a message is, or null. The whole message must be the phrase: letter case, outer
-// spaces, repeated inner spaces and one closing full stop are ignored, and nothing else is.
+// ---- reading a message by intent ----------------------------------------------------------------
+// A short message that means a command runs it, whatever the word order, a synonym or one small typo
+// (owner, 4 Dec 2026, INT-TK421-1538: `governance refresh` once ran a copies refresh instead of the
+// governance setup). Its words are compared as a set with each phrase's words, leaving out `toolkit` and
+// `turn`, which tell no two commands apart. A message close to a command but not on it is never run:
+// the agent asks the user once. Every word must be a command word, a synonym or a filler, and the
+// message must name `toolkit` or `governance`, so ordinary text never matches. `controller takeover` is
+// matched only exactly: only those two words appoint a controller. `enable`, `disable` and `decline` are
+// the governance gate's answer words, so they are no command words here.
+const SYNONYMS = Object.freeze({ update: 'refresh', upgrade: 'refresh', reload: 'refresh', install: 'setup', configure: 'setup', commands: 'command',
+  help: 'cmd', keys: 'env', secrets: 'env', gov: 'governance' });
+const FILLERS = new Set(['please', 'pls', 'the', 'my', 'a', 'run', 'do', 'now', 'can', 'you', 'could', 'this']);
+const LOOSE = new Set(['toolkit', 'turn']);
+const ANCHORS = new Set(['toolkit', 'governance']);
+const EXACT_ONLY = new Set(['takeover']);
+const words = text => text.split(' ').filter(Boolean);
+const VOCABULARY = Object.freeze([...new Set([...PHRASES.flatMap(words), ...Object.keys(SYNONYMS), ...FILLERS])]);
+
+// Optimal string alignment distance, capped: one insertion, deletion, substitution or swap of
+// neighbours counts as one.
+function closeTo(a, b) {
+  if (Math.abs(a.length - b.length) > 1) return false;
+  const rows = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 1; j <= b.length; j += 1) rows[0][j] = j;
+  for (let i = 1; i <= a.length; i += 1) {
+    for (let j = 1; j <= b.length; j += 1) {
+      rows[i][j] = Math.min(rows[i - 1][j] + 1, rows[i][j - 1] + 1, rows[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) rows[i][j] = Math.min(rows[i][j], rows[i - 2][j - 2] + 1);
+    }
+  }
+  return rows[a.length][b.length] <= 1;
+}
+
+// A word as a command word: itself, its one close vocabulary word (four letters or more), then its
+// synonym. Null when it is no command word or close to two.
+function commandWord(word) {
+  let known = VOCABULARY.includes(word) ? word : null;
+  if (!known && word.length >= 4) {
+    const near = VOCABULARY.filter(entry => entry.length >= 4 && closeTo(word, entry));
+    if (near.length === 1) [known] = near;
+  }
+  return known ? (SYNONYMS[known] || known) : null;
+}
+
+const normalised = text => text.trim().replace(/\.$/, '').replace(/[ \t]+/g, ' ').toLowerCase();
+
+// What a message asks for: { phrase, action } for a command (`typed` set when it was read by intent),
+// { ask: [phrase, ...] } when it is close to one or more commands but on none, or null.
+function commandIntent(text) {
+  if (typeof text !== 'string' || text.length > 64 || /[\r\n]/.test(text.trim())) return null;
+  const typed = normalised(text);
+  if (Object.hasOwn(ACTIONS, typed)) return { phrase: typed, action: ACTIONS[typed] };
+  const read = words(typed.replace(/\bset up\b/g, 'setup').replace(/[^a-z ]/g, ' ').replace(/ +/g, ' ')).map(commandWord);
+  if (!read.length || read.length > 6 || read.includes(null) || !read.some(word => ANCHORS.has(word))) return null;
+  const said = new Set(read.filter(word => !FILLERS.has(word) && !LOOSE.has(word)));
+  const exact = [];
+  const near = [];
+  for (const phrase of PHRASES) {
+    if (EXACT_ONLY.has(ACTIONS[phrase])) continue;
+    const wanted = new Set(words(phrase).filter(word => !LOOSE.has(word)));
+    const differ = [...wanted].filter(word => !said.has(word)).length + [...said].filter(word => !wanted.has(word)).length;
+    if (differ === 0) exact.push(phrase);
+    else if (differ === 1) near.push(phrase);
+  }
+  const actions = list => [...new Set(list.map(phrase => ACTIONS[phrase]))];
+  if (exact.length && actions(exact).length === 1) return { phrase: exact[0], action: ACTIONS[exact[0]], typed };
+  const close = exact.length ? exact : near;
+  if (!close.length) return null;
+  // One phrase per command, the first listed.
+  return { ask: actions(close).map(action => close.find(phrase => ACTIONS[phrase] === action)), typed };
+}
+
+// The typed command a message is, or null: its exact phrase (letter case, outer spaces, repeated inner
+// spaces and one closing full stop are ignored), or one command it means (commandIntent). A message
+// over 64 characters or on more than one line is none.
 function typedCommand(text) {
-  if (typeof text !== 'string' || text.length > 64) return null;
-  const phrase = text.trim().replace(/\.$/, '').replace(/[ \t]+/g, ' ').toLowerCase();
-  if (!Object.hasOwn(ACTIONS, phrase)) return null;
-  return { phrase, action: ACTIONS[phrase] };
+  const intent = commandIntent(text);
+  return intent && intent.action ? intent : null;
 }
 
 // ---- controller takeover ------------------------------------------------------------------------
@@ -151,14 +224,35 @@ const CONTEXT = Object.freeze({
   memory: () => "Follow the Memory tidy section of the toolkit-setup skill for the repository of the folder this chat is open in. Only that repository's controller runs it: in a gate, helper or launched session, say so in one line and stop.",
 });
 
-// The line for a message the user typed, or '' when it is not a typed command. `options` is where the
-// takeover looks (takeoverContext); no other command reads it.
+// The line for a message the user typed, or '' when it is no Toolkit command. `options` is where the
+// takeover looks (takeoverContext); no other command reads it. A message read by intent names the
+// command it is; one close to commands but on none asks the user, and nothing runs until they answer.
 function phraseContext(text, options = {}) {
-  const command = typedCommand(text);
-  return command ? `Toolkit command: the user typed \`${command.phrase}\`. ${CONTEXT[command.action](options)}` : '';
+  const intent = commandIntent(text);
+  if (!intent) return '';
+  const typed = intent.typed && `\`${intent.typed.replace(/`/g, '')}\``;
+  if (intent.ask) {
+    const named = intent.ask.map(phrase => `\`${phrase}\``);
+    return named.length === 1
+      ? `Toolkit command: the user's message ${typed} is close to the Toolkit command ${named[0]} but is not it. Ask them once whether to run ${named[0]}, and run nothing until they answer.`
+      : `Toolkit command: the user's message ${typed} is close to more than one Toolkit command: ${named.slice(0, -1).join(', ')} or ${named.at(-1)}. Ask them once which one to run, and run nothing until they answer.`;
+  }
+  const said = typed ? `the user typed ${typed}, which is the Toolkit command \`${intent.phrase}\`. Do what it asks, and nothing else in its place` : `the user typed \`${intent.phrase}\``;
+  return `Toolkit command: ${said}. ${CONTEXT[intent.action](options)}`;
 }
 
-module.exports = Object.freeze({ COMMANDS, GROUPS, PHRASES, listText, typedCommand, phraseContext, bankGuide: CONTEXT.guide, main });
+// The line the Claude Code and Codex prompt hooks add for a prompt, or ''. Only the user's own typed
+// text is read: a relayed or attachment-bearing Projects message, or text with markup, is none. Any
+// failure adds nothing; the toolkit-setup skill still runs this script for the message.
+function promptContext(prompt) {
+  try {
+    const gate = require('./toolkit-governance-gate.cjs');
+    const message = gate.ownerMessage(prompt);
+    return gate.ownTyped(message) ? phraseContext(message.text) : '';
+  } catch { return ''; }
+}
+
+module.exports = Object.freeze({ COMMANDS, GROUPS, PHRASES, listText, commandIntent, typedCommand, phraseContext, promptContext, bankGuide: CONTEXT.guide, main });
 
 function main(argv = process.argv.slice(2), out = process.stdout, err = process.stderr) {
   if (!argv.length) { out.write(`${listText()}\n`); return 0; }

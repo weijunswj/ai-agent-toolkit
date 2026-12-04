@@ -738,9 +738,12 @@ test('typing toolkit governance while the summary is open asks for it afresh, ne
   const prompt = text => hook.respond('UserPromptSubmit', { cwd: ctx.repo, prompt: text, session_id: SESSION }, {
     registryOptions: ctx.registryOptions, environment: { [gate.HOST_SESSION_VARIABLE]: SESSION }, mergeHold: { recordPromptNote: () => ({ count: 0, note: '' }) },
   }).hookSpecificOutput?.additionalContext || '';
-  for (const phrase of ['toolkit governance', 'Governance setup.', 'refresh governance']) {
+  // The hook's own line runs the setup afresh (INT-TK421-1538), for a phrase read by intent too.
+  for (const phrase of ['toolkit governance', 'Governance setup.', 'refresh governance', 'governance refresh']) {
     await run(ctx, ['setup']);
-    assert.equal(prompt(phrase), '', `${phrase}: no ticket and no line`);
+    const line = prompt(phrase);
+    assert.match(line, /^Toolkit command: the user typed `[^`]+`(, which is the Toolkit command `[^`]+`\. Do what it asks, and nothing else in its place)?\. Show the user Toolkit's governance setup/, phrase);
+    assert.doesNotMatch(line, /--ticket/, `${phrase}: no ticket`);
     assert.equal(tickets(ctx).pendingFor(SESSION, epochOf(ctx)), null, `${phrase}: nothing waits for a reply`);
   }
   await run(ctx, ['setup']);

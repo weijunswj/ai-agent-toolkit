@@ -25,6 +25,7 @@ Every new or changed Toolkit hook is harness-specific: each harness (Claude Code
 ## What A Hook Checks
 
 - **An exact effect, never intent.** Match a command and its arguments, a tool name, a path or a field. Never read free text (chat wording, report bodies, prompts, file contents being written) to guess whether a call means something. The readers that tried, a short-answer launch reader and a session resume reader, refused ordinary reads, metadata saves and reports and were removed.
+  - **One owner-decided exception: typed Toolkit commands.** The Claude Code and Codex prompt hooks read a short message the user typed (`toolkit-commands.cjs`) by word order, plain synonyms and one small typo, so `governance refresh` reaches `refresh governance`. This reader only adds advice for the agent, never a refusal or a hold, and adds nothing if it fails. A message close to more than one command, or near one, gets a line telling the agent to ask the user once. Accepted gaps: `toolkit updated` reads as `toolkit refresh`, and `governance` alone opens the governance setup.
 - **One named failure.** The hook's header comment names the concrete failure it prevents, as the global rules ask of every safeguard.
 - **Its own failure.** It says what happens when it cannot read the call or its own process fails: fail closed only where the effect is irreversible or leaks (the merge hold, the push guard), and fail open with a note everywhere else.
 
