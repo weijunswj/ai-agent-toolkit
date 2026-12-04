@@ -301,7 +301,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Design principles](controller/principles.md)",
-      "rule_sha": "4a539342b539",
+      "rule_sha": "b52d47b3ec0b",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -385,13 +385,18 @@
     {
       "file": "repo/controller/principles.md",
       "rule": "**Stale-work net:**",
-      "rule_sha": "199a9f70019f",
-      "covers": "The programme sweep raises the net findings (finished children to judge, owner-OK closes, unexplained new children, closed parents with open children, unticked rows, full polish children and open pull requests no task in progress owns), and in Claude Code the turn-end owed check stops the controller's turn once for each new one due, and again a day after its last stop while one stays unanswered. Judging done, obsolete children, the same-day route of a flagged pull request and folding the owner's OK into the next ask stay judgement.",
+      "rule_sha": "2916ce7001b0",
+      "covers": "The programme sweep raises the net findings (finished children to judge, owner-OK closes, unexplained new children, closed parents with open children, unticked rows, full polish children and open pull requests no task in progress owns), and in Claude Code the turn-end owed check stops the controller's turn once for each new one due, at every turn end while one stays unanswered for 24 hours or more, and again a day after its last stop while another stays unanswered. A contract test fails when a finding code is neither in the net (as a net or catch-all code) nor kept out with a reason, so a new catch joins the net in its own PR. Judging done, obsolete children, the same-day route of a flagged pull request, folding the owner's OK into the next ask and filing the row that fixes a catch the net covered for stay judgement.",
       "enforced_by": [
         {
           "kind": "reconciler",
           "path": "skills/github-program-reconciler/scripts/programme-state.cjs",
           "test": "repo/tests/programme-stale-net.test.cjs"
+        },
+        {
+          "kind": "ci",
+          "path": "skills/github-program-reconciler/scripts/programme-state.cjs",
+          "test": "repo/tests/programme-net-complete.test.cjs"
         },
         {
           "kind": "hook",

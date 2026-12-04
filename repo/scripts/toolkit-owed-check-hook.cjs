@@ -2,8 +2,8 @@
 'use strict';
 
 // Turn-end (Stop) owed check for Claude Code: the controller's session in a governed repository is
-// stopped, with the exact steps, when this turn leaves owed work behind, and again daily while it stays
-// unanswered (see below):
+// stopped, with the exact steps, when this turn leaves owed work behind, and again while it stays
+// unanswered (every turn end once a day old, else daily; see below):
 // - steps waiting on the owner that can run now (a decision, a merge OK owed for a merge held for the
 //   owner, an OK to close, a test whose needed Toolkit version this computer's app has), from the attention
 //   cache's owner steps (programme-owner-steps.cjs). A held merge is its own step, never folded into a test.
@@ -13,9 +13,12 @@
 //   removes it from the cache; an answer in chat alone never clears it. Accepted gap: the turn end right
 //   after a stop shows no line (the host says it follows a block); the stop told the controller to name
 //   each step in that closing message;
-// - findings due: open programme findings new for 4 hours or more (at once for those due the same turn:
-//   a pull request ready to board a train while a landing is in flight, a bot's pull request), or
-//   acknowledged past their due time, from this computer's attention cache;
+// - findings due: open programme findings new for 4 hours or more (24 for the catch-all codes; at once for
+//   those due the same turn: a pull request ready to board a train while a landing is in flight, a bot's
+//   pull request), or acknowledged past their due time, from this computer's attention cache, listed one
+//   line per code so every code is named (two or more of a code as one line: the count and the oldest);
+// - acknowledged findings whose next step is the owner's (ack --owner), within their due time: each ack
+//   listed once, for that turn's Needs-you list, with a check of the evidence before naming an owner test;
 // - gate sessions due: open CLOSE_DUE findings (a finished gate whose session close is not recorded).
 //   Before a stop that would show either from the cache, the parent document is read once live
 //   (parentRecheck, within 8 seconds): an entry the parent shows answered since the cache was written
@@ -50,18 +53,29 @@
 //   newest verdict at its head is a FAIL or a PASS listing Lows or open Mediums while its builder session
 //   (the cache's record, else a session this chat started that the app shows with that PR) sits idle with
 //   no message from this chat since the verdict; RESULT_UNREAD, a session this chat started that ended a turn
-//   that did work with nothing done about it here since (no message to it, no archive, no programme.cjs
-//   record naming it). Its turns since this chat last acted on it are read from its own transcript: it
-//   is listed when any of them did work (a turn with no tool call, or a background-task wake that wrote
-//   and sent nothing, is no result), naming the end of the newest working turn; a transcript that cannot
-//   be read is listed, with a note. Also a message from such a session with nothing sent to it, archived
-//   or recorded for it here since, once per message.
+//   that did work with nothing done about it here since (no message to it, archive or programme.cjs
+//   record naming it after that turn ended). Its turns since this chat last acted on it are read from
+//   its own transcript: it is listed when any of them did work (a turn with no tool call, a
+//   background-task wake that wrote and sent nothing, or a turn this chat's message started that wrote
+//   nothing, is no result), naming the end of the newest working turn; a transcript that cannot be read
+//   is listed, with a note. Also a message from such a session with nothing sent to it, archived or
+//   recorded for it here since, once per message.
 // - a stop that would show cached findings or closes reads the parent document once first, live and
 //   read-only (parentRecheck, within 8 seconds): what the parent shows answered drops, the rest stays.
-// Apart from those bounded gh reads, made only for a controller's session, it reads only local files
-// (no git or other network call), and it never writes to GitHub. It stops a turn when the list has an
-// entry it has not shown this session before, and again a day after its last stop while an entry not
-// yet answered stays (anything but a finding acknowledged past its due time, which stops once, and a
+// - tasks whose prerequisites cleared (INT-TK421-1529), in a controller's session: the attention cache's
+//   tasks that wait only on tasks closing or pull requests merging (its `waits`), each prerequisite read
+//   live and read-only in one GraphQL request (unblockRead, sharing one 8-second deadline with the parent
+//   re-check, so with the landing read's own 8 seconds the live reads take at most 16 of the hook's 30);
+//   a task whose every prerequisite cleared is named first for the next free lane, before the next sweep
+//   raises UNBLOCKED. The failure it prevents: a task freed between sweeps sat for up to a
+//   sweep while lanes idled.
+// Apart from those bounded gh reads (the landing read, the parent re-check and the prerequisite read), made
+// only for a controller's session, it reads only local files (no git or other network call), and it never
+// writes to GitHub. It stops a turn when the list has an entry it has not shown this session before; at
+// every turn end while an entry unanswered for 24 hours or more stays (a finding or gate close, or a ready
+// pull request or agent UAT start whose finding has gone that long, counted since raised or since its
+// acknowledgement fell due); and again a day after its last stop while another entry not yet answered
+// stays (anything but a finding acknowledged past its due time by under 24 hours, which stops once, and a
 // refused archive, which is listed in one stop only). The failure it prevents: a finding never answered
 // stays silent for the rest of a long chat after its one stop.
 //
@@ -317,8 +331,9 @@ class SideTranscripts {
 }
 
 // The side session's turns that ended after `sinceMs` and by `endedAt`, read from the end of its own
-// transcript: each one's start (a message, a background-task wake, its brief or another prompt), its tool
-// calls and how many of them wrote something or sent a message. Null when the turn at `endedAt` is not there.
+// transcript: each one's start and what started it (a message, and which session sent it; a
+// background-task wake; its brief or another prompt), its tool calls and how many of them wrote something
+// or sent a message. Null when the turn at `endedAt` is not there.
 function sideTurns(file, cliId, sinceMs, endedAt) {
   const tail = require('./toolkit-transcript-tail.cjs').readTail(file, TAIL_BYTES);
   if (!tail) return null;
@@ -326,7 +341,7 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
     && Number.isFinite(Date.parse(row.timestamp)) && Date.parse(row.timestamp) <= endedAt + EDGE_SLACK_MS);
   if (!rows.some(row => row.type === 'assistant')) return null;
   // The rows before the tail's first turn start belong to a turn whose start is not in the tail.
-  let turn = { from: 'unknown', tools: 0, writes: 0, sends: 0, lastAt: -Infinity };
+  let turn = { from: 'unknown', by: null, tools: 0, writes: 0, sends: 0, lastAt: -Infinity };
   const turns = [turn];
   let starts = 0;
   for (const row of rows) {
@@ -334,7 +349,8 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
     const results = Array.isArray(content) && content.length > 0 && content.every(part => part?.type === 'tool_result');
     if (row.type === 'user' && !results && (row.isMeta !== true || row.origin?.kind === 'peer')) {
       const kind = row.origin?.kind;
-      turn = { from: kind === 'peer' ? 'message' : kind === 'task-notification' ? 'task' : starts === 0 && tail.complete ? 'brief' : 'other', tools: 0, writes: 0, sends: 0, lastAt: Date.parse(row.timestamp) };
+      turn = { from: kind === 'peer' ? 'message' : kind === 'task-notification' ? 'task' : starts === 0 && tail.complete ? 'brief' : 'other',
+        by: kind === 'peer' ? String(row.origin.from || '') : null, tools: 0, writes: 0, sends: 0, lastAt: Date.parse(row.timestamp) };
       turns.push(turn);
       starts += 1;
       continue;
@@ -356,6 +372,9 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
 // acknowledgement, "Parked", "Holding", a held session's READY), or a background-task wake that wrote
 // nothing and sent nothing. On 2-3 Dec 2026, 36 of 116 stops listed such a turn.
 const noWork = turn => turn.tools === 0 || (turn.from === 'task' && turn.writes === 0 && turn.sends === 0);
+// A turn that a message from this chat (`self`) started and that wrote nothing only answers that message:
+// no new report (#1467 S7).
+const onlyAnswers = (turn, self) => turn.from === 'message' && Boolean(self) && turn.by === self && turn.writes === 0;
 
 // ---- desktop session files ---------------------------------------------------------------------
 
@@ -481,7 +500,7 @@ function landingRead({ root, repository, env, deps }) {
     const transport = deps.landingTransport || deadlineTransport(state, LANDING_DEADLINE_MS);
     const due = state.landingDue({ reader: new state.ProgrammeGraphReader({ transport, repository }), binding, now: new Date(deps.nowMs ?? Date.now()).toISOString() });
     return { read: true, note: null, verdicts: Array.isArray(due.verdicts) ? due.verdicts : [], items: due.ready.map(entry => ({ key: `landing:${entry.code}:${entry.number}:${entry.head}`, section: 'landing',
-      pr: entry.number, head: entry.head, text: `${entry.code} on PR #${entry.number}: ${oneLine(entry.detail, 200)}` })) };
+      restates: `${entry.code}:${entry.number}`, pr: entry.number, head: entry.head, text: `${entry.code} on PR #${entry.number}: ${oneLine(entry.detail, 200)}` })) };
   } catch (error) {
     return { read: false, items: [], verdicts: null, note: `the live read of the open pull requests did not finish (${oneLine(error.code || 'unreadable', 40)}), so ready pull requests left waiting were not checked here` };
   }
@@ -499,11 +518,55 @@ function deadlineTransport(state, budgetMs) {
   return new state.GitHubTransport({ ghPath: state.resolveExecutable('gh'), timeoutMs: budgetMs, run });
 }
 
+// Unblocks seen at the next turn (INT-TK421-1529, #1467 S6): the cache's tasks that wait only on a close or
+// a merge (programme-state.cjs prerequisiteWaits), every prerequisite read live in one GraphQL request
+// within the deadline it shares with the parent re-check (recheckTransport). A task whose every prerequisite cleared (its issue closed, its pull request
+// merged) is listed, named first for the next free lane. Returns { items, notes }; where governance reads
+// are off (a test run) it reads nothing unless a transport is given.
+function unblockRead({ root, cache, env, deps }) {
+  if (!cache || !Array.isArray(cache.net)) return { items: [], notes: [] };
+  if (!Array.isArray(cache.waits)) {
+    const why = cache.waits_unknown === 'NOT_RECORDED' ? 'an older Toolkit wrote the attention cache' : `they could not be read (${oneLine(cache.waits_unknown || 'MALFORMED', 40)})`;
+    return { items: [], notes: [`tasks waiting on a close or a merge were not checked, because ${why}; the next refresh lists them`] };
+  }
+  if (!cache.waits.length || (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1')) return { items: [], notes: [] };
+  const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
+  const failed = why => ({ items: [], notes: [`the live read of the prerequisites tasks wait on did not finish (${oneLine(why, 40)}), so tasks freed since the last sweep were not checked`] });
+  let binding;
+  try { binding = validBinding(root, state); }
+  catch { return failed('programme file unreadable'); }
+  // At most PREREQUISITE_LIMIT prerequisites in the one request, in the cache's task order; a prerequisite
+  // left unread reads as not met, with a note.
+  const wanted = [...new Map(cache.waits.flatMap(entry => entry.on).map(wait => [`${wait.kind}${wait.number}`, wait])).values()];
+  const read = wanted.slice(0, PREREQUISITE_LIMIT);
+  const notes = wanted.length > read.length ? [`only ${PREREQUISITE_LIMIT} of the ${wanted.length} prerequisites tasks wait on were read live, so a task waiting on the rest waits for the next sweep`] : [];
+  const tasks = read.filter(wait => wait.kind === 'task').map(wait => wait.number).sort((a, b) => a - b);
+  const prs = read.filter(wait => wait.kind === 'pr').map(wait => wait.number).sort((a, b) => a - b);
+  const [owner, name] = binding.repository.split('/');
+  const fields = [...tasks.map(number => `t${number}: issue(number:${number}) { state }`), ...prs.map(number => `p${number}: pullRequest(number:${number}) { merged }`)].join('\n');
+  let found;
+  try {
+    const transport = readOnlyTransport(recheckTransport(state, deps));
+    const response = transport.request('POST', 'graphql', { query: `query prerequisiteStates($owner:String!,$name:String!){repository(owner:$owner,name:$name){${fields}}}`, variables: { owner, name } });
+    found = response?.status === 200 ? response.json?.data?.repository : null;
+  } catch (error) {
+    return failed(error.code || 'unreadable');
+  }
+  if (!found) return failed('refused');
+  // Met: the issue is closed (completed or not planned), the pull request merged. Anything unread is unmet.
+  const met = wait => (wait.kind === 'task' ? found[`t${wait.number}`]?.state === 'CLOSED' : found[`p${wait.number}`]?.merged === true);
+  const items = cache.waits.filter(entry => entry.on.every(met)).map(entry => {
+    const what = entry.on.map(wait => (wait.kind === 'task' ? `#${wait.number} closed` : `PR #${wait.number} merged`)).join(', ');
+    return { key: `unblocked:${entry.issue}:${entry.on.map(wait => `${wait.kind}${wait.number}`).join(',')}`, section: 'unblocked', text: `#${entry.issue}: ${what}` };
+  });
+  return { items, notes };
+}
+
 // FIX_DUE and RESULT_UNREAD (row 10): ready work nobody is on, read only in a Claude desktop controller chat
 // (INT-TK421-1451), from the live verdicts, the cache's builders, the desktop app's session files and this
 // chat's own transcript. Each item stops the turn once (its key names the verdict or the turn end).
 const RESULT_WINDOW_MS = 24 * 60 * 60 * 1000;
-function readyWork({ repository, transcript, side, cache, cacheModule, landing, env, deps, nowMs }) {
+function readyWork({ repository, transcript, side, cache, cacheModule, landing, env, deps, nowMs, self }) {
   const items = [];
   const notes = [];
   const sentTo = (names, sinceMs) => transcript.messages.some(message => names.includes(message.target) && message.at > sinceMs);
@@ -563,6 +626,12 @@ function readyWork({ repository, transcript, side, cache, cacheModule, landing, 
   // it. Its turns since this chat last acted on it are read from its own transcript, so a quiet turn (a
   // read-only task wake, a "Linked sessions now" wake) never hides an earlier working one; a transcript
   // that cannot be read is listed (S1, G2 M1 on PR 1726).
+  // Acted on: a message to the session, an archive, or a programme record naming it or its assignment,
+  // made after the turn ended. A message sent while a turn ran says nothing about that turn's result,
+  // which did not exist yet (G2 M1 on PR 1736). A turn that only answers a message from here (it wrote
+  // nothing) is no new result (#1467 row 9); replayed on the controller's chat of 2-3 Dec 2026, that
+  // rule lists 140 session turns instead of 142.
+  const quiet = turn => noWork(turn) || onlyAnswers(turn, self);
   const finished = new Set(side.due.map(entry => entry.session));
   const transcripts = new SideTranscripts(transcript.file);
   let unread = 0;
@@ -577,11 +646,11 @@ function readyWork({ repository, transcript, side, cache, cacheModule, landing, 
     if (since > entry.endedAt || transcript.archived.includes(entry.session)) continue;
     const found = transcripts.find(entry.cli);
     const turns = found ? sideTurns(found.file, found.id, since, entry.endedAt) : null;
-    if (turns && turns.every(noWork)) continue;
+    if (turns && turns.every(quiet)) continue;
     if (!turns) unread += 1;
     // The newest turn that did work, when a quiet turn came after it: the item names that turn's end, so
     // the controller reads it and not only the quiet last reply (G2 L3 on PR 1726 round 2).
-    const worked = turns ? turns.filter(turn => !noWork(turn)).at(-1) : null;
+    const worked = turns ? turns.filter(turn => !quiet(turn)).at(-1) : null;
     const when = worked && worked !== turns.at(-1)
       ? `its turn that did work ended at ${new Date(worked.lastAt).toISOString().slice(0, 16)}Z (later turns did none)`
       : `its turn ended at ${new Date(entry.endedAt).toISOString().slice(0, 16)}Z`;
@@ -591,7 +660,9 @@ function readyWork({ repository, transcript, side, cache, cacheModule, landing, 
   // A message a session this chat started sent here, with nothing sent to it, archived or recorded for it
   // since (the same test as RESULT_UNREAD). Keyed on what was done about that session, not on any tool
   // call: 9 of 10 stops that caught owed work on 2-3 Dec came after a message that began the turn and a
-  // tool call that did something else (G2 M2 on PR 1726). Listed once per message.
+  // tool call that did something else (G2 M2 on PR 1726). Listed once per message. The answer
+  // rule is not applied here: a message sent to that session before this one arrived says nothing about
+  // whether this chat saw this one.
   const started = new Map(side.started.map(entry => [entry.session, entry]));
   for (const peer of transcript.peers) {
     const entry = started.get(peer.from);
@@ -611,27 +682,57 @@ function netItems(net, { cache, cacheModule, live, nowMs }) {
   const items = [];
   const callout = state.netCallout(net.filter(entry => entry.code !== 'CLOSE_DUE' && !(live.has(entry.code) && entry.state === 'new')
     && !(cache.agent_uats && entry.code === 'AGENT_UAT_UNSTARTED' && (cacheModule.agentUatDecidedAt(cache, entry.issue) ?? -Infinity) >= Date.parse(entry.changed_at))), nowMs);
+  // Unanswered for CATCH_ALL_HOURS or more (since raised, or since its acknowledgement fell due): it stops
+  // every turn end until answered (#1467 S4, INT-TK421-1492).
+  const every = entry => entry.hours >= state.CATCH_ALL_HOURS;
   for (const entry of callout.entries) {
-    items.push({ key: `finding:${entry.id}:${entry.state}`, section: 'findings', daily: entry.state === 'new',
-      text: `${entry.code} on ${entry.ref} (${entry.id}), ${entry.state === 'overdue' ? `acknowledged and ${entry.hours} h past its due time` : `new for ${entry.hours} h`}` });
+    const age = entry.state === 'overdue' ? `acknowledged and ${entry.hours} h past its due time` : `new for ${entry.hours} h`;
+    items.push({ key: `finding:${entry.id}:${entry.state}`, section: 'findings', daily: entry.state === 'new', every: every(entry),
+      code: entry.code, ref: entry.ref, age, text: `${entry.code} on ${entry.ref} (${entry.id}), ${age}` });
   }
   for (const entry of net) {
     if (entry.code !== 'CLOSE_DUE') continue;
-    const overdue = entry.state === 'acknowledged' && state.netCallout([entry], nowMs).count > 0;
+    const called = state.netCallout([entry], nowMs).entries[0] || null;
+    const overdue = entry.state === 'acknowledged' && Boolean(called);
     if (entry.state !== 'new' && !overdue) continue;
-    items.push({ key: `close:${entry.id}`, section: 'close', daily: entry.state === 'new',
+    items.push({ key: `close:${entry.id}`, section: 'close', daily: entry.state === 'new', every: Boolean(called) && every(called),
       text: `assignment ${entry.kind || '(unknown)'} on #${entry.issue} (finding ${entry.id})` });
   }
   return items;
 }
 
+// A landing or agent-UAT item restates a cached finding (netItems leaves that finding to it). When the
+// finding it restates (same code and pull request or task) is unanswered for CATCH_ALL_HOURS or more, the
+// item stops every turn end, as the finding would (G2 H1 on PR 1731: a day-old LAND_DUE read live as
+// ready stopped once per head, then never again). `net` is the cached list, or the parent's as re-read.
+function markRestated(items, net, nowMs) {
+  const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
+  const dayOld = new Set(net.filter(entry => (state.netCallout([entry], nowMs).entries[0]?.hours ?? -1) >= state.CATCH_ALL_HOURS)
+    .map(entry => `${entry.code}:${entry.issue}`));
+  for (const item of items) if (item.restates) item.every = dayOld.has(item.restates);
+}
+
 // The one live re-check before a stop (#1467 S5): the attention cache can hold a finding or close already
 // answered since it was written (1-2 stops on 2-3 Dec 2026 re-raised one). Before a stop that shows
-// cached findings or closes, the parent document is read once from the state store with the same gh
-// deadline as the landing read: a cached entry the parent shows answered drops, and one the parent does
+// cached findings or closes, the parent document is read once from the state store within the gh
+// deadline it shares with the unblock read (recheckTransport): a cached entry the parent shows answered drops, and one the parent does
 // not hold at all (a read behind the cache) stays. Returns { net, held } or { note }; where governance reads are off (a test run) it reads nothing unless a
 // transport is given, and returns null.
 const PARENT_DEADLINE_MS = 8000;
+// The most prerequisites the turn-end prerequisite read asks GitHub for in its one request.
+const PREREQUISITE_LIMIT = 100;
+// The gh deadlines one turn end spends on live reads, each started once: the landing read's, and the one
+// the unblock read and the parent re-check share (G2 L3 on PR 1733: each had its own, so a turn end could
+// spend 24 seconds of the hook's 30 on live reads). A test pins their total under the hook's timeout.
+const LIVE_READ_DEADLINES_MS = Object.freeze({ landing: LANDING_DEADLINE_MS, recheck: PARENT_DEADLINE_MS });
+const recheckTransports = new WeakMap();
+// The gh transport the unblock read and the parent re-check share for this turn end (`deps` is one per
+// run): one deadline for both. A given transport (a test) is used as it is.
+function recheckTransport(state, deps) {
+  if (deps.landingTransport) return deps.landingTransport;
+  if (!recheckTransports.has(deps)) recheckTransports.set(deps, deadlineTransport(state, PARENT_DEADLINE_MS));
+  return recheckTransports.get(deps);
+}
 function parentRecheck({ root, env, deps }) {
   if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return null;
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
@@ -640,7 +741,7 @@ function parentRecheck({ root, env, deps }) {
   try { binding = validBinding(root, state); }
   catch { return failed('programme file unreadable'); }
   try {
-    const transport = readOnlyTransport(deps.landingTransport || deadlineTransport(state, PARENT_DEADLINE_MS));
+    const transport = readOnlyTransport(recheckTransport(state, deps));
     const { doc } = state.openStore({ transport, binding }).read('parent', binding.parent_issue);
     if (!doc) return failed('no parent document');
     return { net: state.openFindings(doc.attention).filter(entry => state.NET_CODES.has(entry.code))
@@ -703,12 +804,26 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     // A landed task whose owed agent UAT has not started (#1430): listed until its start is recorded.
     if (cache.agent_uats) {
       for (const entry of cache.agent_uats) {
-        items.push({ key: `agentuat:${entry.issue}:${entry.at_head}`, section: 'agentuat', text: `#${entry.issue} at ${entry.at_head.slice(0, 7)}${entry.pr ? ` (PR #${entry.pr})` : ''}` });
+        items.push({ key: `agentuat:${entry.issue}:${entry.at_head}`, section: 'agentuat', restates: `AGENT_UAT_UNSTARTED:${entry.issue}`, text: `#${entry.issue} at ${entry.at_head.slice(0, 7)}${entry.pr ? ` (PR #${entry.pr})` : ''}` });
       }
     } else {
       notes.push(`the attention cache for ${repository} does not hold the owed agent UATs (${cache.agent_uats_unknown || 'NOT_RECORDED'}), so landed tasks whose agent UAT has not started were not checked (run ${attention} to refresh it)`);
     }
     items.push(...netItems(cache.net, { cache, cacheModule, live, nowMs }));
+    markRestated(items, cache.net, nowMs);
+    // An ack whose next step is the owner's (ack --owner), still within its due time: listed once per ack
+    // for this turn's Needs-you list (#1390 waited three days behind acks on an owner UAT nobody asked for).
+    for (const entry of cache.net) {
+      if (entry.state !== 'acknowledged' || !entry.owner_next || state.ackOverdue(entry, nowMs)) continue;
+      items.push({ key: `ownerack:${entry.id}:${entry.changed_at}`, section: 'ownerack', daily: false,
+        text: `${entry.code} on ${entry.issue ? `#${entry.issue}` : '-'}: ${oneLine(entry.owner_next, 200)} (finding ${entry.id})` });
+    }
+    // Tasks freed since the last sweep, read live: only in a controller's session (INT-TK421-1529).
+    if (transcript && transcript.controller) {
+      const freed = unblockRead({ root, cache, env, deps });
+      items.push(...freed.items);
+      notes.push(...freed.notes);
+    }
   }
   if (transcript && transcript.controller) items.push(...unreadRows(repository, deps), ...programmeBehind(root, deps));
   let archived = new Set();
@@ -740,7 +855,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     }
     // Ready work nobody is on: only here, in a Claude desktop controller chat (row 10).
     if (transcript && transcript.controller && !side.note) {
-      const work = readyWork({ repository, transcript, side, cache, cacheModule, landing, env, deps, nowMs });
+      const work = readyWork({ repository, transcript, side, cache, cacheModule, landing, env, deps, nowMs, self });
       items.push(...work.items);
       notes.push(...work.notes);
     }
@@ -860,14 +975,18 @@ const CLOSED = '--issue <n> --assignment <id> --closed';
 // When the app refuses an archive_session call and quotes the input it wanted, one retry with exactly
 // that input archives it; a second refusal makes it the owner's to archive by hand.
 const RETRY = 'If the app refuses and quotes an input, call it once more with exactly that input (its `session` label included; never build the label yourself). If it refuses again, leave it:';
+// An owner test nobody needed to ask for (#1390): evidence the controller can read may already settle it.
+const UAT_EVIDENCE = 'Before naming an owner test (UAT), check whether evidence you can read settles it (an agent UAT that passed, the merged pull request\'s UAT: line, the checks at its head); if it does, record that instead of asking.';
 const SECTIONS = Object.freeze({
   waiting: { title: 'Session starts the app refused, waiting for the owner', step: (command, rows) => `This needs the owner. End your reply with this exact line: ${require('./toolkit-claude-waiting-launches.cjs').line(rows)}. When the owner says go, start each again with its same title and brief (node repo/scripts/toolkit-claude-waiting-launches.cjs list prints them); never retry a refused start in the same turn.` },
+  unblocked: { title: 'Tasks whose prerequisites cleared since the last sweep (read live from GitHub)', step: command => `Name each first for the next free lane, ahead of the pick order: remove its met blockers (${command('update --issue <n> --patch <file>')}), then start or resume its gate in that lane. A task that only waited on its \`after\` list starts as it stands.` },
   landing: { title: 'Ready pull requests left waiting (read live from GitHub)', step: () => 'Land each this turn by the landing rule: run node repo/scripts/toolkit-merge-train.cjs find --pr <n>. With main free one ready pull request merges alone and two or more go as one train; while a landing is in flight it joins or starts a train. Where its merge waits for the owner\'s merge card, put the card up this turn.' },
   agentuat: { title: 'Landed tasks whose agent UAT has not started', step: command => `Start each now in its own lane, in parallel with the gate lane, with the line Agent UAT: #<n> at <its head> in its brief, then record its start: ${command('update --issue <n> --patch <file>')} with private.agent_uat { "state": "STARTED", "at_head": "<its head>", "evidence": "<where it runs>" }. A landing is not done until each start is recorded.` },
   fixdue: { title: 'Fixes owed, with the builder idle', step: () => 'Send each builder its findings this turn (the verdict comment and its report), so it fixes them at its next turn; or say in the PR why the fix waits.' },
   result: { title: 'Session results not acted on', step: () => 'Read each session\'s final report now and act on it this turn: record it (gate-session, return, update), send the next step, or archive the session once its work is stored.' },
   message: { title: 'Session messages not acted on', step: () => 'Read each message now and act on it this turn: answer it, record what it reports, or send the next step. One that only acknowledges needs nothing.' },
-  owner: { title: 'Steps waiting on the owner that can run now', step: command => `Name each one to the owner in your closing message, in one plain line in your own words with what it needs. From then on this check shows its own line to the owner at every turn end until the step is recorded; in a chat the owner did not start it cannot, so name each in every message to the owner. When the owner decides, record it on the task (${command('update --issue <n> --patch <file>')}, or ${command('return')} for a gate's return), file any follow-up and act on it.` },
+  owner: { title: 'Steps waiting on the owner that can run now', step: command => `Name each one to the owner in your closing message, in one plain line in your own words with what it needs. ${UAT_EVIDENCE} From then on this check shows its own line to the owner at every turn end until the step is recorded; in a chat the owner did not start it cannot, so name each in every message to the owner. When the owner decides, record it on the task (${command('update --issue <n> --patch <file>')}, or ${command('return')} for a gate's return), file any follow-up and act on it.` },
+  ownerack: { title: 'Acknowledged findings whose next step is the owner\'s', step: () => `Put each in this turn's Needs you list once, as the owner's step in plain words, only if the owner can do it now; if it still waits on something else, ack it again with your own next step instead (that replaces the owner's step and keeps the due time). ${UAT_EVIDENCE}` },
   findings: { title: 'Findings due', step: command => `Answer each as the parent's holder: fix it, or run ${command('ack --finding <id> --next "<step>"')} or ${command('dispose --finding <id> --reason "<why>"')} (${command('attention')} lists them).` },
   behind: { title: 'Programme file behind this Toolkit', step: () => `For what Toolkit sets, open the update pull request now, unasked: ${require('./toolkit-governance-state.cjs').governanceCommand('programme-update')} prepares it (an update already open is named instead, or brought up to this release first when an older Toolkit made it); the owner merges it with the merge card. For an answer never given, ask the owner once, in plain words, and pass their answer to ${require('./toolkit-governance-state.cjs').governanceCommand('setup')}.` },
   unread: { title: 'Governance rows Toolkit could not read', step: () => `Their table rows show what Toolkit's own records hold, not a live read. Find out why and fix it yourself (the GitHub sign-in with gh auth status, the network, the app's settings file), then run ${require('./toolkit-governance-state.cjs').governanceCommand('setup')} to read them again; ask the owner only for a step that is truly theirs, as a plain ask.` },
@@ -891,14 +1010,28 @@ function reasonText(items, notes, command, cacheAge = null) {
     if (!rows.length) continue;
     // Findings come from the attention cache; an old cache may list findings already answered.
     const asOf = cacheAge && (section === 'findings' || section === 'close') ? `, from the attention cache as of ${cacheAge} ago` : '';
-    lines.push('', `${spec.title} (${rows.length}${asOf}):`, ...rows.slice(0, LIST_LIMIT).map(item => `- ${item.text}`));
-    if (rows.length > LIST_LIMIT) lines.push(`- and ${rows.length - LIST_LIMIT} more`);
+    // Findings group by code (#1467 S4), one line per code with no cap, so every code is named however
+    // long the backlog (G2 M1 on PR 1731: a 12-line cap left six codes unnamed); 75 codes at most.
+    const shown = section === 'findings' ? groupByCode(rows) : rows.map(item => item.text);
+    const limit = section === 'findings' ? Infinity : LIST_LIMIT;
+    lines.push('', `${spec.title} (${rows.length}${asOf}):`, ...shown.slice(0, limit).map(text => `- ${text}`));
+    if (shown.length > limit) lines.push(`- and ${shown.length - limit} more`);
     lines.push(spec.step(command, rows));
   }
   if (notes.length) lines.push('', ...notes.map(note => `Toolkit could not read everything: ${note}.`));
   const refused = items.some(item => item.section === 'refused') ? ' An archive the app refused is listed in this stop only and never again.' : '';
-  lines.push('', `This check stops a turn again when an entry is added to this list, and once a day while an entry not yet answered (acknowledged, disposed or done) stays on it.${refused}`);
+  lines.push('', `This check stops a turn again when an entry is added to this list, at every turn end while an entry unanswered for 24 hours or more stays on it, and once a day while another entry not yet answered (acknowledged, disposed or done) stays on it.${refused}`);
   return lines.join('\n');
+}
+
+// Findings by code, one line each, in the order the oldest of each comes. A code with one finding keeps
+// its own line (with the id to answer it by); one with more is the count, the three oldest refs and the
+// oldest age (72 missing closing stories on 2 Dec 2026 would have been 72 lines).
+function groupByCode(rows) {
+  const codes = new Map();
+  for (const item of rows) codes.set(item.code, [...(codes.get(item.code) || []), item]);
+  return [...codes.values()].map(group => group.length === 1 ? group[0].text
+    : `${group[0].code} (${group.length}): ${group.slice(0, 3).map(item => item.ref).join(', ')}${group.length > 3 ? ` and ${group.length - 3} more` : ''}, the oldest ${group[0].age}`);
 }
 
 // ---- per-session memory --------------------------------------------------------------------------
@@ -1112,23 +1245,28 @@ function owedCheck(input, deps = {}) {
     const keys = owed.items.map(item => hashOf(item.key)).sort();
     const added = keys.some(key => !shown.has(key));
     const daily = !added && owed.items.some(item => item.daily) && nowMs - stoppedAt >= DAY_MS;
-    return { keys, stops: added || daily };
+    return { keys, stops: added || daily || owed.items.some(item => item.every) };
   };
   let { keys, stops } = decide();
   // A stop that would show findings or closes from the cache reads them live once first (S5): entries
   // answered since the cache was written drop, and the stop is decided again on what is left. A read that
   // fails keeps the cached entries, with a note.
   let rechecked = false;
-  if (stops && owed.live && owed.items.some(item => item.section === 'findings' || item.section === 'close')) {
+  if (stops && owed.live && owed.items.some(item => item.section === 'findings' || item.section === 'close' || item.every && item.restates)) {
     const fresh = parentRecheck({ root, env, deps });
     if (fresh?.note) owed.notes.push(fresh.note);
     else if (fresh) {
       const kept = cache.net.filter(entry => !fresh.held.has(entry.id));
       owed.items = [...owed.items.filter(item => item.section !== 'findings' && item.section !== 'close'), ...netItems([...fresh.net, ...kept], { cache, cacheModule, live: owed.live, nowMs })];
+      markRestated(owed.items, [...fresh.net, ...kept], nowMs);
       // Only a list read wholly live carries no cache age.
       rechecked = kept.length === 0;
       ({ keys, stops } = decide());
     }
+  }
+  // The cache keeps only the oldest NET_LIMIT open net findings; a live read lists them all.
+  if (!rechecked && Array.isArray(cache?.net) && cache.net.length >= cacheModule.NET_LIMIT) {
+    owed.notes.push(`the attention cache holds only the oldest ${cacheModule.NET_LIMIT} open findings, so a newer one may be missing here (run ${owed.command('attention')} to list them all)`);
   }
   const noteDigest = sha(owed.notes.join('\n'));
   const notesChanged = owed.notes.length > 0 && previous?.notes !== noteDigest;
@@ -1166,6 +1304,6 @@ function main(deps = {}) {
   return 0;
 }
 
-module.exports = Object.freeze({ check, main, ownerStartedChat, scanTranscript, sessionFiles, finishedSideSessions, owedList, reasonText, STATE_SCHEMA });
+module.exports = Object.freeze({ check, main, ownerStartedChat, scanTranscript, sessionFiles, finishedSideSessions, owedList, reasonText, recheckTransport, LIVE_READ_DEADLINES_MS, STATE_SCHEMA });
 
 if (require.main === module) process.exitCode = main();

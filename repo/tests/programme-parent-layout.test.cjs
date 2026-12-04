@@ -276,14 +276,14 @@ function mergedFixture() {
   return { f, graph, row, board, order, current, merge };
 }
 
-test('merged task, issue open, gate returned, nothing owed: NOW · AWAITING SIGN-OFF "Close: every row done"; held on purpose it is PAUSED', () => {
+test('merged task, issue open, gate returned, nothing owed: NOW · AWAITING SIGN-OFF "Controller: close it"; held on purpose it is PAUSED', () => {
   const t = mergedFixture();
   t.merge(500);
-  assert.equal(t.board(500), `${SIGN_OFF} | Close: every row done`);
+  assert.equal(t.board(500), `${SIGN_OFF} | Controller: close it`);
   t.merge(501, { lifecycle: 'HOLD' });
   assert.equal(t.board(501), 'NOW · PAUSED | On hold');
   t.merge(502, { gate: { role: null, state: null, session_id: null, route: null, returns: [] } });
-  assert.equal(t.board(502), `${SIGN_OFF} | Close: every row done`, 'no gate recorded at all');
+  assert.equal(t.board(502), `${SIGN_OFF} | Controller: close it`, 'no gate recorded at all');
 });
 
 test('merged and waiting on the owner with a UAT owed: the agent\'s UAT first (PAUSED), then the owner\'s sign-off names the UAT', () => {

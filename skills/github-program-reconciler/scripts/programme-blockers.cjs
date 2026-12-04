@@ -111,6 +111,15 @@ class BlockerFacts {
     return this.cache.get(key);
   }
 
+  // What this pass already holds for a task (`issue`) or pull request (`pr`), reading nothing: the fact
+  // a check read, else (for a task) the issue the caller read, else undefined.
+  known(kind, n) {
+    const key = `${kind} ${n}`;
+    if (this.cache.has(key)) return this.cache.get(key);
+    const seen = kind === 'issue' ? this.seenIssues.get(n) : null;
+    return seen ? { state: seen.state } : undefined;
+  }
+
   get(endpoint) {
     const response = this.request('GET', `repos/${this.repository}/${endpoint}`);
     if (response.status === 404) return null;

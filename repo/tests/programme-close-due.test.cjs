@@ -327,18 +327,18 @@ test('C-2: an accepted gate-session is kept in this computer\'s cache; a refused
   assert.deepEqual(owed({ launches: [], archived: [localId(3)] }), []);
 });
 
-test('C-10: CLOSE_DUE acks up to 72 h, falls due again after, and is never disposed', () => {
+test('C-10: CLOSE_DUE acks up to 24 h, falls due again after, and is never disposed', () => {
   const fx = fixture([{ issue: 102, build: doc => setGate(launch(assign(doc, 'd2', 'G0'), 'd2'), 'RETIRED') }]);
   fx.pass();
   const id = fx.parent().attention.find(entry => entry.code === 'CLOSE_DUE').id;
   const now = new Date(fx.github.clock).toISOString();
   const doc = fx.parent();
-  const over = new Date(fx.github.clock + 73 * HOUR).toISOString();
-  assert.throws(() => state.answerFinding(doc, { id, state: 'acknowledged', next: 'the owner reads it first', due: over, now }), /at most 72 hours ahead for CLOSE_DUE/);
+  const over = new Date(fx.github.clock + 25 * HOUR).toISOString();
+  assert.throws(() => state.answerFinding(doc, { id, state: 'acknowledged', next: 'the owner reads it first', due: over, now }), /at most 24 hours ahead for CLOSE_DUE/);
   assert.throws(() => state.answerFinding(doc, { id, state: 'disposed', reason: 'keep it', now }), error => error.code === 'FINDING_NO_DISPOSE' && /gate-session/.test(error.message));
-  const acked = state.answerFinding(doc, { id, state: 'acknowledged', next: 'the owner reads it first', due: new Date(fx.github.clock + 72 * HOUR).toISOString(), now });
+  const acked = state.answerFinding(doc, { id, state: 'acknowledged', next: 'the owner reads it first', due: new Date(fx.github.clock + 24 * HOUR).toISOString(), now });
   assert.equal(acked.attention.find(item => item.id === id).state, 'acknowledged');
-  const later = new Date(fx.github.clock + 73 * HOUR).toISOString();
+  const later = new Date(fx.github.clock + 25 * HOUR).toISOString();
   const callout = state.netCallout(acked.attention, later);
   assert.deepEqual(callout.entries.map(item => [item.code, item.state]), [['CLOSE_DUE', 'overdue']], 'past due it is in the callout');
 });

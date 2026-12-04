@@ -10,7 +10,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
-const { controllerLanes } = require('../../skills/github-program-reconciler/scripts/programme.cjs');
+const { controllerLanes, queueOf } = require('../../skills/github-program-reconciler/scripts/programme.cjs');
 const checkpoint = require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs');
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 
@@ -74,10 +74,13 @@ function fixture({ live = 3, lanes = 5, tier = 'RISKY', files = ['skills/example
   github.addComment(60, { body: `Toolkit-G2: PASS ${sha('6')} tier=${tier}\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus`, association: 'OWNER' });
   github.mainContexts = GREEN;
   if (settings) github.files.set(SETTINGS_PATH, { text: settingsText(lanes), sha: sha('5') });
-  const fx = { github, store };
+  const fx = { github, store, binding };
   fx.parent = () => store.read('parent', 421).doc;
   fx.pass = () => new state.Reconciler({ store, reader: new state.ProgrammeGraphReader({ transport: github, repository }), mutator: new state.GitHubMutator({ transport: github, repository }),
     binding, writer: state.refreshWriter(fx.parent()), toolkitVersion: '3.9.0', refreshFacts: true, now: () => iso(START), lanes: controllerLanes(store, repository) }).run({ apply: true });
+  // The holder's own reconcile (no refresh facts): the whole parent, or one task (`--issue`).
+  fx.holderPass = (issue = null) => new state.Reconciler({ store, reader: new state.ProgrammeGraphReader({ transport: github, repository }), mutator: new state.GitHubMutator({ transport: github, repository }),
+    binding, writer: controller, toolkitVersion: '3.9.0', refreshFacts: false, now: () => iso(START), lanes: controllerLanes(store, repository) }).run({ apply: true, issue });
   fx.open = code => (fx.parent().attention || []).filter(entry => entry.code === code && ['new', 'acknowledged'].includes(entry.state)).map(entry => entry.issue).sort((a, b) => a - b);
   fx.detail = (report, issue) => report.findings.find(row => row.code === 'MERGE_WAIT_IDLE' && row.issue === issue)?.detail;
   return fx;
@@ -201,9 +204,10 @@ test('L10 a task after a train member\'s task is named while that RISKY train wa
 
 // I5 and I2 (INT-TK421-1507, -1516, -1520): a lane is a session at work. A finished task's leftover gate
 // takes none (2 Dec: 26 finished Toolkit tasks held a live-looking gate). A gate whose session has not
-// checkpointed for a day still reads IN PROGRESS until the controller confirms it (-1520), so it keeps its
-// lane. Red on main before #1671 S1: the finished task's gate counted, so no lane read free.
-test('a finished task\'s leftover gate takes no lane, so a free lane is named; a gate quiet for two days keeps its lane until the controller confirms it', () => {
+// checkpointed for a day still reads IN PROGRESS until the controller confirms it (-1520), but confirming it
+// is a controller chore, so it takes no lane (INT-TK421-1529). Red on main before #1671 S1: the finished
+// task's gate counted, so no lane read free.
+test('a finished task\'s leftover gate takes no lane, so a free lane is named; a gate quiet for two days is the controller\'s to confirm and takes no lane', () => {
   const full = fixture({ live: 5 });
   full.pass();
   assert.deepEqual(full.open('MERGE_WAIT_IDLE'), [10], 'control: five gates at work fill five lanes');
@@ -212,6 +216,99 @@ test('a finished task\'s leftover gate takes no lane, so a free lane is named; a
   assert.deepEqual(finished.open('MERGE_WAIT_IDLE'), [9, 10]);
   assert.match(finished.detail(report, 9), /^1 of 5 lanes free \(4 lanes in use\)/);
   const quiet = fixture({ live: 5, quiet: [4, 5] });
-  quiet.pass();
-  assert.deepEqual(quiet.open('MERGE_WAIT_IDLE'), [10], 'the quiet gates still fill their lanes');
+  const told = quiet.pass();
+  assert.deepEqual(quiet.open('MERGE_WAIT_IDLE'), [9, 10], 'the quiet gates fill no lane');
+  assert.match(quiet.detail(told, 9), /^2 of 5 lanes free \(3 lanes in use\) while #60 waits only for the owner's merge card: start #9, .*; the controller's to-do now, never a lane's: #4 quiet gate to confirm, #5 quiet gate to confirm$/);
+});
+
+// Controller chores never take a lane (INT-TK421-1529, #1467 S6): a G1 that returned with its session open
+// is the controller's step, not a lane's work, and a paused task whose PR passed review at its head is a
+// merge due, never the free-lane pick. Red on the S4 head: the returned gate filled a lane and the pick
+// named the merge due before the queued task.
+test('red-first: a returned gate takes no lane and a merge due is never the free-lane pick; the returned gate is listed as the controller\'s to-do', () => {
+  const fx = fixture({ live: 5 });
+  const doc = fx.store.read('child', 3).doc;
+  fx.store.mutate('child', 3, { writer: controller, parentDoc: fx.parent(), change: () => ({ ...doc, gate: { ...doc.gate, state: 'SUBMITTED' } }) });
+  fx.store.mutate('child', 9, { writer: controller, parentDoc: fx.parent(), change: current => ({ ...current, lifecycle: 'ACTIVE', pr: { ...current.pr, number: 90, state: 'OPEN', head: sha('9') },
+    review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: sha('9'), verdict: 'PASSED' }] } }) });
+  fx.github.addPr(90, { head: sha('9'), contexts: GREEN, branch: 'toolkit/9-work', body: 'Change.\n\nRefs #9', files: ['src/b.js'], createdAt: iso(START - 3600000) });
+  const report = fx.pass();
+  assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [10], 'no lane task left to name: #9 is a merge due');
+  const quietAll = fixture({ live: 5 });
+  const back = quietAll.store.read('child', 3).doc;
+  quietAll.store.mutate('child', 3, { writer: controller, parentDoc: quietAll.parent(), change: () => ({ ...back, gate: { ...back.gate, state: 'SUBMITTED' } }) });
+  const freed = quietAll.pass();
+  assert.deepEqual(quietAll.open('MERGE_WAIT_IDLE'), [9, 10], 'the returned gate frees its lane');
+  assert.match(quietAll.detail(freed, 9), /^1 of 5 lanes free \(4 lanes in use\) while #60 waits .*: start #9, .*; the controller's to-do now, never a lane's: #3 returned gate to act on$/);
+  assert.equal(report.findings.some(row => row.code === 'MERGE_WAIT_IDLE' && row.issue === 9), false);
+});
+
+// G2 L1 on PR 1733, through the sweep: the board reads the verdicts the pass read for the landing rule.
+test('red-first (G2 L1 on PR 1733): the sweep shows a PASS listing Lows as Fix due on the board, not Merge due', () => {
+  const fx = fixture({ live: 5 });
+  fx.store.mutate('child', 9, { writer: controller, parentDoc: fx.parent(), change: current => ({ ...current, lifecycle: 'ACTIVE', pr: { ...current.pr, number: 90, state: 'OPEN', head: sha('9') },
+    review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: sha('9'), verdict: 'PASSED' }] } }) });
+  fx.github.addPr(90, { head: sha('9'), contexts: GREEN, branch: 'toolkit/9-work', body: 'Change.\n\nRefs #9', files: ['src/b.js'], createdAt: iso(START - 3600000) });
+  fx.github.addComment(90, { body: `Toolkit-G2: PASS ${sha('9')} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 2\nMediums: 0`, association: 'OWNER' });
+  fx.pass();
+  const page = fx.github.issues.get(421).body;
+  assert.match(page, /Fix due: PR #90 \(its G2 PASS lists fixes\)/);
+  assert.doesNotMatch(page, /Merge due: PR #90/);
+});
+
+// G2 L1 on PR 1733, round 3 (and M1 on PR 1737, round 2, the same cause): a pass that reads no open-PR
+// facts (the holder's reconcile, one task with --issue or all of them) still redraws every task's cell on
+// the parent board. Red on a60e97c: it read no G2 verdicts, so another task's Fix due was redrawn as Merge
+// due until the next refresh.
+test('red-first (G2 L1 on PR 1733, round 3): a single-task or holder pass keeps another task\'s Fix due, not Merge due', () => {
+  const fx = fixture({ live: 5 });
+  fx.store.mutate('child', 9, { writer: controller, parentDoc: fx.parent(), change: current => ({ ...current, lifecycle: 'ACTIVE', pr: { ...current.pr, number: 90, state: 'OPEN', head: sha('9') },
+    review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: sha('9'), verdict: 'PASSED' }] } }) });
+  fx.github.addPr(90, { head: sha('9'), contexts: GREEN, branch: 'toolkit/9-work', body: 'Change.\n\nRefs #9', files: ['src/b.js'], createdAt: iso(START - 3600000) });
+  fx.github.addComment(90, { body: `Toolkit-G2: PASS ${sha('9')} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 2\nMediums: 0`, association: 'OWNER' });
+  const page = () => fx.github.issues.get(421).body;
+  fx.pass();
+  assert.match(page(), /Fix due: PR #90 \(its G2 PASS lists fixes\)/, 'the refresh draws Fix due');
+  // Another task's cell moves, so the single-task pass writes the parent page.
+  fx.store.mutate('child', 1, { writer: controller, parentDoc: fx.parent(), change: current => ({ ...current, lifecycle: 'HOLD' }) });
+  const before = fx.github.issues.get(421).body;
+  fx.holderPass(1);
+  assert.notEqual(page(), before, 'the single-task pass redrew the parent page');
+  assert.match(page(), /Fix due: PR #90 \(its G2 PASS lists fixes\)/, 'a single-task pass on #1 keeps #9 as Fix due');
+  assert.doesNotMatch(page(), /Merge due: PR #90/);
+  fx.store.mutate('child', 2, { writer: controller, parentDoc: fx.parent(), change: current => ({ ...current, lifecycle: 'HOLD' }) });
+  const again = page();
+  fx.holderPass();
+  assert.notEqual(page(), again, 'the holder\'s reconcile redrew the parent page');
+  assert.match(page(), /Fix due: PR #90 \(its G2 PASS lists fixes\)/, 'the holder\'s whole-parent reconcile keeps it too');
+  assert.doesNotMatch(page(), /Merge due: PR #90/);
+});
+
+// G2 L1 (rest) on PR 1733, round 2: `show --queue`, the controller's pick view, reads the same verdicts as
+// the board beside it. Red on 38dee04: it built its facts with no verdicts, so the task read as the merge
+// chore while the board read Fix due.
+test('red-first (G2 L1 on PR 1733, round 2): show --queue reads a PASS listing Lows as lane work, not the merge chore; an unread verdict says so', () => {
+  const fx = fixture({ live: 5 });
+  fx.store.mutate('child', 9, { writer: controller, parentDoc: fx.parent(), change: current => ({ ...current, lifecycle: 'ACTIVE', pr: { ...current.pr, number: 90, state: 'OPEN', head: sha('9') },
+    review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: sha('9'), verdict: 'PASSED' }] } }) });
+  fx.github.addPr(90, { head: sha('9'), contexts: GREEN, branch: 'toolkit/9-work', body: 'Change.\n\nRefs #9', files: ['src/b.js'], createdAt: iso(START - 3600000) });
+  fx.github.addComment(90, { body: `Toolkit-G2: PASS ${sha('9')} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 2\nMediums: 0`, association: 'OWNER' });
+  const context = { repository: 'acme/app', store: fx.store, transport: fx.github, binding: fx.binding };
+  const queue = queueOf(context, { now: () => iso(START) });
+  assert.equal(queue.verdicts_unread, undefined);
+  assert.deepEqual(queue.queue.chores.filter(chore => chore.issue === 9), [], 'a PASS listing fixes is the builder\'s fix, not the controller\'s merge');
+  assert.equal(queue.queue.rows.find(row => row.issue === 9)?.chore, null);
+  // With no Lows, the same task is the merge chore.
+  const clean = fixture({ live: 5 });
+  clean.store.mutate('child', 9, { writer: controller, parentDoc: clean.parent(), change: current => ({ ...current, lifecycle: 'ACTIVE', pr: { ...current.pr, number: 90, state: 'OPEN', head: sha('9') },
+    review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: sha('9'), verdict: 'PASSED' }] } }) });
+  clean.github.addPr(90, { head: sha('9'), contexts: GREEN, branch: 'toolkit/9-work', body: 'Change.\n\nRefs #9', files: ['src/b.js'], createdAt: iso(START - 3600000) });
+  clean.github.addComment(90, { body: `Toolkit-G2: PASS ${sha('9')} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association: 'OWNER' });
+  const merge = queueOf({ ...context, store: clean.store, transport: clean.github, binding: clean.binding }, { now: () => iso(START) });
+  assert.deepEqual(merge.queue.chores.filter(chore => chore.issue === 9).map(chore => chore.kind), ['merge']);
+  // A verdict read that fails keeps the merge chore and says the verdicts were not read.
+  const refused = { request: () => ({ status: 502, json: null }), graphql: () => ({ status: 502, json: null }) };
+  const unread = queueOf({ ...context, transport: refused }, { now: () => iso(START) });
+  assert.equal(typeof unread.verdicts_unread, 'string');
+  assert.deepEqual(unread.queue.chores.filter(chore => chore.issue === 9).map(chore => chore.kind), ['merge']);
 });

@@ -1076,7 +1076,7 @@ test('the parent page counts the work queue and the graph row is the task, its n
   const body = f.github.issues.get(421).body;
   assert.match(body, /Attention: \d+ new, 0 acknowledged, 1 in the work queue/);
   assert.doesNotMatch(body, /\*\*Work queue\*\*/, 'CURRENT counts the work queue; the attention command lists it');
-  assert.match(body, /^\|Issue 806\|#806\|NOW · AWAITING SIGN-OFF\|Close: every row done\|/m, 'a merged task with nothing owed awaits its close, not in progress');
+  assert.match(body, /^\|Issue 806\|#806\|NOW · AWAITING SIGN-OFF\|Controller: close it\|/m, 'a merged task with nothing owed awaits its close, not in progress');
 });
 
 // Blocks that are only shown: an example of a block inside a code fence, a quote, a list item or

@@ -1,5 +1,44 @@
 # Toolkit Changelog
 
+## 3.240.0
+
+### Fixed
+
+- A programme file update still open that an older Toolkit made, and that sets less than this one (an older `min_toolkit`, say), is no longer named as the step. `programme-update`, or the owner's yes to the summary's question, rewrites the programme file on that update's own branch from the exact merged text and updates its description, so merging it brings the file up to this release instead of leaving it behind for a second update. An open update that already sets what this Toolkit does, whose file cannot be read, or that a newer Toolkit made (its `min_toolkit` above this release, which a raise would lower) is still named.
+- The programme sweep gate starts on pull requests again. GitHub now blocks `pull_request_target` by default on public repositories, so every pull request's gate run failed at start and only the hourly start and the run after each merge kept the board current. The gate now uses `pull_request` and skips a pull request from a fork before a runner starts; it still checks out only its own script from main. Its script still treats `pull_request_target` as pull request activity for gate copies not yet refreshed.
+
+### Added
+
+- The daily governance check also reads the recent runs of the Toolkit's own cloud workflows in a governed repository. When GitHub stopped the newest run for an event before any job started, each session start there carries one line naming the workflow, the event, since when and the run, for the agent to read GitHub's reason and fix it at the root. The line ends when that event starts again, or when the workflow's file no longer triggers on it or is gone.
+- A test fails when any workflow the Toolkit runs or ships uses `pull_request_target`.
+
+## 3.239.0
+
+### Fixed
+
+- **Ready to close reads the task page:** a task with no rows set is no longer reported ready to close while its page still has an unticked DONE WHEN row; once every row there is ticked it is reported as before.
+- **Unblocked within one sweep:** a started task blocked on `task #n`, `owner #n` or `pr #n` is read by the next sweep after that issue or pull request changes, and one waiting on a `toolkit x.y.z` release on every sweep, so it is reported unblocked within one pass instead of on its rotation turn up to twelve passes later.
+- **The sign-off cell says what the close waits on:** a task awaiting sign-off with nothing owed reads `Kept open: <reason>` when it is kept open on purpose, else `Owner: UAT on PR #<n> (its UAT line)` when its newest merged pull request still owes the owner's test with nothing settling it, else `Controller: close it`, instead of `Close: every row done`. Such tasks are read on every sweep, and a single-task or holder's reconcile keeps the owed test the page last drew.
+- **Builders of stacked pull requests:** the turn-end check knows the builder of every open pull request a task has, not only the one it tracks, so a fix owed on a stacked pull request names who owes it. A task whose tracked pull request merged or closed now follows its newest open pull request, the top of a stack, where it used to keep the old one while two were open.
+
+### Added
+
+- **The board checks itself:** each sweep compares every NOW row with what it already read and raises a `BOARD_ROW_STALE` work-queue finding when the row contradicts it: blocked on a task that closed or a pull request that merged, or a row older than its issue's close or its pull request's merge.
+- **Every finding joins the net:** each finding code that asks the controller to act and was outside the stale-work net now joins it as a catch-all code, called out once it has gone unanswered for 24 hours. A contract test fails when a code is neither in the net nor kept out with a written reason, so a new check joins the net in the same pull request.
+- **Unblocks seen at the next turn:** at the controller's turn end, the owed check reads live, in one request, the prerequisites of the tasks waiting only on another task closing or a pull request merging. A task whose prerequisites all cleared since the last sweep is named first for the next free lane, instead of waiting for the sweep. That read shares one deadline with the turn end's re-check of the parent, so the live reads stay well inside the hook's time limit.
+
+### Changed
+
+- **Owed check stops every turn for a day-old finding:** while a finding or gate close has gone unanswered for 24 hours or more (since it was raised, or since its acknowledgement fell due), or a ready pull request or agent UAT start whose finding has, the turn-end owed check stops every turn end, a new controller chat's first one included, until it is fixed, acknowledged or disposed. Newer entries still stop once, then daily.
+- **Findings grouped by code:** the findings due show one line per code, so every code is named however long the list; two or more of one code are one line with the count, the three oldest and the oldest age.
+- **Attention callout heading:** `programme.cjs attention` heads its called-out findings "Unanswered past their callout time", since catch-all codes are called out after 24 hours, not 4.
+- **Full cache note:** when the attention cache holds its maximum of open findings, the owed check says a newer one may be missing and names the command that lists them all.
+- **Acknowledgements last a day:** `programme.cjs ack` takes a due time at most 24 hours ahead for every finding, so a step still waiting takes a fresh ack each day; an acknowledgement stored with a later due counts as answered for 24 hours from when it was made. A second ack before the due time replaces the next step and keeps the due time, or brings it forward, never later.
+- **Owner steps from acknowledgements:** `ack --owner` marks the next step as the owner's, used only when the owner can do it now; the turn-end owed check lists it once for that turn's Needs-you list, and asks the controller first to check whether evidence it can read settles an owner test.
+- **Controller chores never take a lane:** a task whose next step is the controller's own (a merge due, a returned gate, a quiet gate to confirm, a free-text note to rewrite, rows to tick after a merge, a close) holds no lane and is never the free-lane pick. `show --queue` and the free-lane finding list such tasks as the controller's to-do now. One shared function decides chore or lane work, so every check reads it the same way. A task whose G2 PASS lists Lows or open Mediums reads `Fix due`, the builder's lane work, not a merge due, on the board and in `show --queue`, which reads the open pull requests' G2 verdicts live (and says so when it could not); a single-task or holder's reconcile reads them too, so it never redraws another task's fix due as a merge due; a held task with a quiet gate reads `On hold`, not a chore.
+- **A reply that only answers the controller is no result:** a side turn that a message from the controller's chat started, and that wrote nothing (no push, store save, pull request or issue write, programme write or file edit), is no longer listed as a result. Messages a session sends to the controller are listed as before, and so is a working turn whose result came after the controller's last message (a message sent while that turn ran, waiting behind it, does not cover it).
+- **Hook pack:** a `"{minutes_ago:N}"` field in a row's `transcript` entries is dated, as in `side_transcripts`.
+
 ## 3.238.0
 
 ### Changed

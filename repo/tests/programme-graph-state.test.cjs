@@ -88,7 +88,7 @@ test('fix1 M1: reconcile apply holds all three acknowledged refresh-owned findin
   const codes=['CLOSED_WITHOUT_ACCEPTANCE','CHILD_STATE_CONFLICT','PR_WITHOUT_TASK'];
   assert.deepEqual(openCodes(f),codes.slice().sort());
   for(const entry of f.parent().attention.filter(e=>codes.includes(e.code))) {
-    f.store.mutate('parent',1,{writer:holder,change:doc=>state.answerFinding(doc,{next: 'Fixture next step', due:new Date(epoch+72*3600000).toISOString(), id:entry.id,state:'acknowledged',now:new Date(epoch).toISOString()})});
+    f.store.mutate('parent',1,{writer:holder,change:doc=>state.answerFinding(doc,{next: 'Fixture next step', due:new Date(epoch+26*3600000).toISOString(), id:entry.id,state:'acknowledged',now:new Date(epoch+2*3600000).toISOString()})});
   }
   const before=f.parent().attention.filter(e=>codes.includes(e.code));
   f.time(epoch+25*3600000); f.pass(false).run({apply:true});
@@ -482,10 +482,12 @@ test('superseded T2: a closed tracked PR gives way to the one newer open claiman
   assert.deepEqual([...tracked(f),f.child(2).pr.head],[23,'OPEN',NEW]);
 });
 
-test('superseded T3: two newer open claimants are ambiguous, so the closed tracked PR stays tracked',()=>{
+// #1467 row 'The owed check knows the builder of every open task PR': a task with stacked open PRs keeps
+// `pr` on the newest open one (red on 0025a8b: two open claimants kept the old PR tracked).
+test('superseded T3: with two newer open claimants the closed tracked PR gives way to the newest (stacked PRs)',()=>{
   const f=tracking(); pr(f,23,{body:'Refs #2'}); pr(f,24,{body:'Refs #2'});
   f.run();
-  assert.deepEqual(tracked(f),[22,'CLOSED']);
+  assert.deepEqual(tracked(f),[24,'OPEN']);
   assert.ok(!openCodes(f).includes('PR_DISCOVERY_INCOMPLETE'));
 });
 
@@ -558,9 +560,9 @@ test('superseded T10: an open leftover PR is followed until it merges, then the 
   assert.deepEqual(seen,[[24,'OPEN'],[24,'OPEN'],[25,'OPEN']]);
 });
 
-test('superseded T11: a merged tracked PR on an open task gives way only to exactly one newer open claimant',()=>{
+test('superseded T11: a merged tracked PR on an open task gives way only to a newer open claimant, the newest of several',()=>{
   for(const [others,want] of [[[[23,{body:'Refs #2'}]],[23,'OPEN']],[[[21,{body:'Refs #2'}]],[22,'MERGED']],
-    [[[23,{body:'Refs #2'}],[24,{body:'Refs #2'}]],[22,'MERGED']],[[[23,merged('2026-11-07T00:00:00Z')]],[22,'MERGED']]]) {
+    [[[23,{body:'Refs #2'}],[24,{body:'Refs #2'}]],[24,'OPEN']],[[[23,merged('2026-11-07T00:00:00Z')]],[22,'MERGED']]]) {
     const f=tracking('MERGED'); for(const [n,options] of others) pr(f,n,options);
     f.run();
     assert.deepEqual(tracked(f),want,JSON.stringify(others.map(([n])=>n)));
@@ -1283,5 +1285,5 @@ test('DONE WHEN progress: a single-issue pass keeps the count the graph shows fo
   f.pass().run({apply:true,issue:2});
   assert.deepEqual([waitingOf(f,2),waitingOf(f,3)],['Progress: 2/4, Nobody on it','Progress: 2/3, Nobody on it']);
   f.run();
-  assert.equal(waitingOf(f,3),'Progress: 3/3, Close: every row done','every row ticked and nothing owed: the controller\'s close is the sign-off');
+  assert.equal(waitingOf(f,3),'Progress: 3/3, Controller: close it','every row ticked and nothing owed: the controller\'s close is the sign-off');
 });
