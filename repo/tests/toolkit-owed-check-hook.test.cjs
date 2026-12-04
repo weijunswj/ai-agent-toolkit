@@ -863,6 +863,26 @@ test('O-37 a ready pull request left waiting with main free stops the controller
   assert.match(once, /- LAND_DUE on PR #2: /);
 });
 
+// #1467 row 8 (seen 3 Dec 2026): the owed check listed PR 1731 to board while `toolkit-merge-train.cjs find`
+// skipped it for its PASS's 2 Lows. The live ready read judges a verdict as find does: green checks and a
+// PASS listing Lows or open Mediums owe a fix (FIX_DUE), never LAND_DUE or TRAIN_BOARD_DUE, with main free
+// or busy. Red before the S2 fix (70e0a55's parent).
+test('O-37c a green PR whose PASS lists Lows or open Mediums is never listed to land or board', t => {
+  for (const [lines, mainBusy] of [['Lows: 2', false], ['Lows: 2', true], ['Lows: 0\nMediums: 1', true]]) {
+    const fx = fixture(t).controller().writeTranscript().desktop().net([]);
+    fx.github.mainContexts = mainBusy ? [{ ...GREEN_RUN[0], status: 'IN_PROGRESS', conclusion: null, completedAt: null }] : GREEN_RUN;
+    fx.github.addPr(2, { head: 'a'.repeat(40), contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR) });
+    fx.github.addComment(2, { body: `Toolkit-G2: PASS ${'a'.repeat(40)} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\n${lines}`, association: 'OWNER' });
+    const result = fx.run();
+    assert.doesNotMatch(result.output?.reason || '', /(LAND_DUE|TRAIN_BOARD_DUE) on PR #2/, `${lines.replace('\n', ', ')} with main ${mainBusy ? 'busy' : 'free'}: ${JSON.stringify(result)}`);
+  }
+  // The same PR with a clean PASS is listed, so the read itself ran.
+  const clean = fixture(t).controller().writeTranscript().desktop().net([]);
+  clean.github.mainContexts = [{ ...GREEN_RUN[0], status: 'IN_PROGRESS', conclusion: null, completedAt: null }];
+  ready(clean, 2, 'a'.repeat(40));
+  assert.match(clean.run().output.reason, /- TRAIN_BOARD_DUE on PR #2: ready at aaaaaaa/);
+});
+
 // G2 Low on PR 1641 (R2-L4): a ready pull request held on purpose, its LAND_DUE disposed with the
 // reason, still stopped every controller session once per head, because the live read never saw the
 // dispose. The cache now lists disposed landing findings by PR and head, and the live read honours them.
