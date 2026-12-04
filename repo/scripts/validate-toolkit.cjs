@@ -872,6 +872,7 @@ function validateVersionAgainstBase(errors) {
   }
   const commit = verified ? verified.stdout.trim() : '';
   for (const problem of versionAtMerge.versionProblems({ workspace: root, base: commit })) fail(errors, problem);
+  for (const problem of require('./toolkit-readers-first.cjs').readersFirstProblems({ workspace: root, base: commit })) fail(errors, problem);
 }
 
 function validateManagedSurfaces(errors) {
