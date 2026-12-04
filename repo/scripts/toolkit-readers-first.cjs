@@ -49,11 +49,18 @@ const STORED_VALUE_LISTS = Object.freeze({
   ]),
   [ARCHIVE_REL_PATH]: Object.freeze(['NOTE_REASONS', 'GROUPS', 'LEGACY_GROUPS']),
 });
+// Two of those lists work the other way round: a value in them makes a check require more of a
+// document (HEAD_BOUND_UAT an at_head, DECIDED_REVIEW a verdict). Adding one asks less of older
+// copies; removing one that the stored value list beside it still holds is what they refuse, as they
+// keep requiring the extra the head may then leave out. Each names that stored value list.
+const REQUIRING_LISTS = Object.freeze({ HEAD_BOUND_UAT: 'UAT_STATES', DECIDED_REVIEW: 'REVIEW_STATES' });
 // Readers gates: a writer that waits until min_toolkit reaches a release holds it in a
 // `const <NAME>_READERS_SINCE = '<x.y.z>';` line in one of these folders' scripts.
 const GATE = /^const ([A-Z][A-Z0-9_]*_READERS_SINCE) = '(\d+\.\d+\.\d+)';\s*(?:\/\/.*)?$/;
-// Any other line that declares or sets one (an export, an object property) is a problem.
-const GATE_DECLARED = /^\s*(?:const|let|var)\s+[A-Z][A-Z0-9_]*_READERS_SINCE\b|\b[A-Z][A-Z0-9_]*_READERS_SINCE\s*(?:=(?![=>])|:\s*['"`\d])/;
+// Any other line that declares or sets one is a problem: a declaration, an assignment (an export,
+// a quoted key such as an exports[...] one) or an object property, quoted or not, whatever its value.
+const GATE_NAME = '[A-Z][A-Z0-9_]*_READERS_SINCE';
+const GATE_DECLARED = new RegExp(String.raw`^\s*(?:const|let|var)\s+${GATE_NAME}\b|\b${GATE_NAME}['"${'`'}]?\s*\]?\s*=(?![=>])|(?:^|[{,])\s*['"${'`'}]?${GATE_NAME}['"${'`'}]?\s*:`);
 // Lists a check may test that are read another way: FINDING_SOURCES is built from the finding codes'
 // sources, read with the codes.
 const DERIVED_LISTS = Object.freeze(['FINDING_SOURCES']);
@@ -169,9 +176,38 @@ function listSurface(text, rel, where, { atBase = false } = {}) {
       problems.push(`${where} has no "const ${name} = [...]" list of quoted values the readers-first check can read`);
       continue;
     }
-    for (const [, value] of inner.matchAll(/'([^'\\]*)'/g)) items.set(`value:${file}:${name}:${value}`, { label: `the stored value ${value || '""'} (${name} in ${file})`, name: value });
+    for (const [, value] of inner.matchAll(/'([^'\\]*)'/g)) {
+      const stored = REQUIRING_LISTS[name];
+      items.set(`value:${file}:${name}:${value}`, stored
+        ? { label: `the stored value ${value || '""'} without the check ${name} gave it at the base (${file})`, name: value, requires: `value:${file}:${stored}:${value}` }
+        : { label: `the stored value ${value || '""'} (${name} in ${file})`, name: value });
+    }
   }
   return { items, problems };
+}
+
+// The arguments of the call whose "(" is at `open` in `text`, split at its own commas (quotes and
+// brackets skipped), or null when it does not close in `text`.
+function callArguments(text, open) {
+  const found = [];
+  let depth = 0;
+  let quote = null;
+  let from = open + 1;
+  for (let at = open + 1; at < text.length; at += 1) {
+    const char = text[at];
+    if (quote) {
+      if (char === '\\') at += 1;
+      else if (char === quote) quote = null;
+    } else if (`'"\``.includes(char)) quote = char;
+    else if ('([{'.includes(char)) depth += 1;
+    else if (')]}'.includes(char) && depth) depth -= 1;
+    else if (char === ')' || (char === ',' && !depth)) {
+      found.push(text.slice(from, at).trim());
+      if (char === ')') return found;
+      from = at + 1;
+    }
+  }
+  return null;
 }
 
 // The inline lists in the state module's own checks, keyed by the function that holds the check, so a
@@ -179,15 +215,30 @@ function listSurface(text, rel, where, { atBase = false } = {}) {
 // `check(errors, ...)` or `checkShape(errors, ...)` statement (it runs to the first line ending in
 // ";") it reads:
 // - every array of quoted values (inline shapes such as the sweep lease's keys, accepted values such as
-//   its holder host), including a spread of a local `const name = [...];` list of the same function;
+//   its holder host), including a spread of a local `const name = [...];` list of the same function
+//   that the function never changes;
 // - every key set compared as one joined string (`Object.keys(x).sort().join(',') === 'a,b'`).
 // Anything else there that could hold a key or value is a problem, never a skip: an array of quoted
-// values that does not close on its line, a spread of anything but a read list, a shape whose `all` or
-// `optional` is not an array, another joined-string comparison, and a capitalised list tested with
-// `includes` or `has` that is not in STORED_VALUE_LISTS.
+// values that does not close on its line, a spread of anything but a read list (or of a local list the
+// function changes), a shape whose `all` or `optional` is not an array, a shape given to checkShape
+// other than as a quoted SHAPES name, a SHAPES or PUBLIC_SHAPES entry or an inline object, another
+// joined-string comparison (a loose `==` included), and a capitalised list tested with `includes` or
+// `has` that is not in STORED_VALUE_LISTS.
 function inlineSurface(lines, where) {
   const items = new Map();
   const problems = [];
+  // Local lists each function changes (push, unshift, splice, fill, copyWithin, an index or length
+  // set), anywhere in it, so a spread reads only a list that holds what its declaration says.
+  const functionOf = line => (/^\s*(?:async\s+)?function\s*\*?\s*(\w+)\s*\(/.exec(line) || /^ {2}(?:static\s+)?(?:get\s+)?#?(\w+)\s*\([^)]*\)\s*\{\s*$/.exec(line))?.[1];
+  const changed = new Set();
+  let owner = '(top level)';
+  for (const line of lines) {
+    owner = functionOf(line) || owner;
+    for (const [, name] of line.matchAll(/\b([a-z_$][\w$]*)\s*(?:\.(?:push|unshift|splice|fill|copyWithin)\(|\[[^\]]*\]\s*=(?![=>])|\.length\s*=(?![=>]))/g)) changed.add(`${owner}\0${name}`);
+  }
+  // A shape checkShape can be given that the check reads: a quoted SHAPES name (or a choice of two),
+  // an entry of SHAPES or PUBLIC_SHAPES (both read), or an inline object (its keys are read here).
+  const SHAPE_ARGUMENT = /^(?:'[^'\\]+'|[^'?]*\?\s*'[^'\\]+'\s*:\s*'[^'\\]+'|\{[\s\S]*\}|(?:PUBLIC_)?SHAPES(?:\.\w+|\[\w+\]))$/;
   // Items are quoted values, a spread of a named list (`...keys`, `...archiveTools().GROUPS`), or one
   // conditional spread of quoted values (`...(note ? ['copy'] : [])`).
   const SPREAD = String.raw`\.\.\.[A-Za-z_$][\w$]*(?:\(\))?(?:\.[A-Za-z_$][\w$]*(?:\(\))?)*`;
@@ -199,9 +250,9 @@ function inlineSurface(lines, where) {
   let locals = new Map();
   const add = (value, at) => items.set(`inline:${fn}:${value}`, { label: `the stored value or key ${value || '""'} (${at}, programme-state.cjs)`, name: value, fn });
   for (let index = 0; index < lines.length; index += 1) {
-    const named = /^\s*(?:async\s+)?function\s*\*?\s*(\w+)\s*\(/.exec(lines[index]) || /^ {2}(?:static\s+)?(?:get\s+)?#?(\w+)\s*\([^)]*\)\s*\{\s*$/.exec(lines[index]);
+    const named = functionOf(lines[index]);
     if (named) {
-      fn = named[1];
+      fn = named;
       locals = new Map();
     }
     const local = /^\s+const ([a-z_$][\w$]*) = (\[.*\]);\s*$/.exec(lines[index]);
@@ -216,16 +267,23 @@ function inlineSurface(lines, where) {
     for (const [offset, line] of statement.split('\n').entries()) {
       const rest = line.replace(ARRAY, '').replace(JOINED, '');
       if (/\[\s*'/.test(rest)) cannot(offset, 'opens a list of quoted values in a check that does not close on that line');
-      if (/\.join\([^)]*\)\s*[!=]==|[!=]==\s*[\w$.()]+\.join\(/.test(rest)) cannot(offset, 'compares a joined key set in a check other than as `.join(\'<separator>\') === \'<keys>\'`');
+      if (/\.join\([^)]*\)\s*[!=]=|[!=]=\s*[\w$.()]+\.join\(/.test(rest)) cannot(offset, 'compares a joined key set in a check other than as `.join(\'<separator>\') === \'<keys>\'`');
       if (/\b(?:all|optional)\s*:(?!\s*\[)/.test(line)) cannot(offset, 'gives a shape in a check whose keys are not an array of quoted values');
       for (const [, list] of line.matchAll(/\b([A-Z][A-Z0-9_]*)\.(?:includes|has)\(/g)) {
         if (!READ_LISTS.has(list)) cannot(offset, `tests ${list} in a check, a list not in STORED_VALUE_LISTS (toolkit-readers-first.cjs)`);
       }
       for (const [spread] of line.matchAll(new RegExp(SPREAD, 'g'))) {
         const list = spread.split('.').pop().replace(/\(\)$/, '');
-        if (locals.has(list)) for (const value of locals.get(list)) add(value, `a check in ${fn}, through ${list}`);
+        if (locals.has(list) && changed.has(`${fn}\0${list}`)) cannot(offset, `spreads ${list} in a check, a list ${fn} changes after declaring it`);
+        else if (locals.has(list)) for (const value of locals.get(list)) add(value, `a check in ${fn}, through ${list}`);
         else if (!READ_LISTS.has(list)) cannot(offset, `spreads ${list} in a check, which is neither a list in STORED_VALUE_LISTS nor a list of quoted values in ${fn}`);
       }
+    }
+    for (const call of statement.matchAll(/(?<!function\s+)\bcheckShape\(errors,/g)) {
+      const offset = statement.slice(0, call.index).split('\n').length - 1;
+      const shape = callArguments(statement, call.index + 'checkShape'.length)?.[2];
+      if (shape === undefined) cannot(offset, 'calls checkShape with no shape the check can find in that statement');
+      else if (!SHAPE_ARGUMENT.test(shape)) cannot(offset, `passes checkShape the shape ${shape.split('\n')[0].slice(0, 60)}, not a quoted SHAPES name, a SHAPES or PUBLIC_SHAPES entry or an inline { all: [...] }`);
     }
     for (const [array] of statement.matchAll(ARRAY)) {
       for (const [, value] of array.matchAll(/'([^'\\]*)'/g)) add(value, `a check in ${fn}`);
@@ -414,14 +472,19 @@ function readersFirstProblems({ workspace, base }) {
   const was = surface(atBase, base);
   const now = surface(filesAt(workspace, null));
   const problems = [...was.problems, ...now.problems];
-  // A check in a function the base does not have (one renamed or new) adds only values no check at the
-  // base lists, so a rename alone adds nothing.
-  const baseChecks = [...was.items.values()].filter(item => item.fn);
-  const baseFns = new Set(baseChecks.map(item => item.fn));
-  const baseCheckValues = new Set(baseChecks.map(item => item.name));
-  const added = [...now.items].filter(([key, item]) => !was.items.has(key)
-    && !(key.startsWith('schema:') && !was.items.has(`schema-file:${key.split(':')[1]}`))
-    && !(item.fn && !baseFns.has(item.fn) && baseCheckValues.has(item.name)));
+  // A check in a function the base does not have (one renamed or new) adds only values that did not
+  // move there: a value counts as moved when a base function listed it and no longer does, so a rename
+  // or a check moved into a new helper adds nothing, while a key copied from another check is new.
+  const baseChecks = [...was.items].filter(([, item]) => item.fn);
+  const baseFns = new Set(baseChecks.map(([, item]) => item.fn));
+  const moved = new Set(baseChecks.filter(([key]) => !now.items.has(key)).map(([, item]) => item.name));
+  const added = [
+    ...[...now.items].filter(([key, item]) => !was.items.has(key) && !item.requires
+      && !(key.startsWith('schema:') && !was.items.has(`schema-file:${key.split(':')[1]}`))
+      && !(item.fn && !baseFns.has(item.fn) && moved.has(item.name))),
+    // A value gone from a list that requires more (REQUIRING_LISTS) while still a stored value.
+    ...[...was.items].filter(([key, item]) => item.requires && !now.items.has(key) && now.items.has(item.requires)),
+  ];
   const labels = added.map(([, item]) => item.label);
   if (added.length && !section) {
     problems.push(`this branch adds ${listed(labels)}, which older Toolkit copies cannot read; add a "${OLDER_COPIES_HEADING}" section to its changelog fragment naming ${added.length === 1 ? 'it' : 'each'} in backticks, so governed repositories raise min_toolkit to its release before anything writes ${added.length === 1 ? 'it' : 'them'}`);

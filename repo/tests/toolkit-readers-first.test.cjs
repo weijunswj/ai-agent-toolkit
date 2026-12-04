@@ -188,6 +188,11 @@ test('validate fails a pull request that adds what older copies cannot read with
     return null;
   };
   const gate = version => () => edit(READERS, /const NEW_READERS_SINCE = '[^']+';/.exec(read(READERS))[0], `const NEW_READERS_SINCE = '${version}';`);
+  // The sweep history's pass key set moved out of validateSweepHistory into a new helper.
+  const moveIntoHelper = keys => {
+    edit(STATE, "&& Object.keys(entry).sort().join(',') === 'at,complete,left,read' ", '&& validSweepPass(entry) ');
+    edit(STATE, 'function validateSweepHistory(doc) {', `function validSweepPass(entry) {\n  const errors = [];\n  check(errors, Object.keys(entry).sort().join(',') === '${keys}', 'the sweep history pass keys are invalid');\n  return errors.length === 0;\n}\n\nfunction validateSweepHistory(doc) {`);
+  };
   const ROWS = [
     { id: 'C1 nothing on a reader surface', change: () => {}, name: 'NOTHING' },
     { id: 'C2 added finding code', name: 'EXAMPLE_READER_CODE', why: /the finding code EXAMPLE_READER_CODE/,
@@ -220,6 +225,17 @@ test('validate fails a pull request that adds what older copies cannot read with
       change: () => edit(STATE, "=== 'at,complete,left,read'", "=== 'at,complete,example_pass,left,read'") },
     { id: 'C5 added public record field', name: 'example_public', why: /the public record field gate\.example_public/,
       change: () => edit(STATE, "gate: { all: ['role', 'state', 'session_hash', 'assignment', 'returns'],", "gate: { all: ['role', 'state', 'session_hash', 'assignment', 'returns', 'example_public'],") },
+    // A key another check already holds (the lease holder's host) is still new where it is added.
+    { id: 'C5 key another check holds, in a renamed function', name: 'host', why: /the stored value or key host \(a key set in a check in validateSweepHistoryRecord, programme-state\.cjs/,
+      change: () => {
+        edit(STATE, 'function validateSweepHistory(doc) {', 'function validateSweepHistoryRecord(doc) {');
+        edit(STATE, "=== 'at,complete,left,read'", "=== 'at,complete,host,left,read'");
+      } },
+    { id: 'C5 key another check holds, in a check moved to a new helper', name: 'host', why: /the stored value or key host \(a key set in a check in validSweepPass, programme-state\.cjs/,
+      change: () => moveIntoHelper('at,complete,host,left,read') },
+    // HEAD_BOUND_UAT makes a check require at_head: without it older copies refuse what the head writes.
+    { id: 'C5 value removed from a list that requires more', name: 'UAT_PARTIAL_REQUIRED', why: /the stored value UAT_PARTIAL_REQUIRED without the check HEAD_BOUND_UAT gave it/,
+      change: () => edit(STATE, "const HEAD_BOUND_UAT = ['PASSED', 'UAT_RETAINED', 'UAT_PARTIAL_REQUIRED'];", "const HEAD_BOUND_UAT = ['PASSED', 'UAT_RETAINED'];") },
     { id: 'C6 removed code and value', name: 'ATTENTION_FULL',
       change: () => {
         edit(STATE, /\n {2}ATTENTION_FULL: [^\n]*/.exec(read(STATE))[0], '');
@@ -263,6 +279,9 @@ test('validate fails a pull request that adds what older copies cannot read with
     'C5 added sweep holder key (joined key set)': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
     'C5 added sweep history pass key (joined key set)': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
     'C5 added public record field': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C5 key another check holds, in a renamed function': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C5 key another check holds, in a check moved to a new helper': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C5 value removed from a list that requires more': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
     'C6 removed code and value': { none: P, fragment: P, bumped: P, unnamed: P, empty: F },
     'C7 gate at or below the newest flagged release': { none: P, fragment: P, bumped: P, unnamed: P, empty: F },
     'C8 gate at the base\'s next version': { none: F, fragment: P, bumped: P, unnamed: P, empty: F },
@@ -331,12 +350,23 @@ test('validate fails a pull request that adds what older copies cannot read with
       () => edit(STATE, "checkShape(errors, value, { all: ['queue', 'failures'] }, 'sweep');", "checkShape(errors, value, { all: SWEEP_KEYS }, 'sweep');")],
     ['a spread of a list the check does not read', /programme-state\.cjs line \d+ spreads SWEEP_KEYS in a check, which is neither a list in STORED_VALUE_LISTS/,
       () => edit(STATE, "checkShape(errors, value, { all: ['queue', 'failures'] }, 'sweep');", "checkShape(errors, value, { all: [...SWEEP_KEYS, 'failures'] }, 'sweep');")],
+    ['a key set joined and compared loosely', /programme-state\.cjs line \d+ compares a joined key set in a check other than as/,
+      () => edit(STATE, "=== 'busy,graphql'", "== 'busy,graphql'")],
+    ['a shape passed as a named object', /programme-state\.cjs line \d+ passes checkShape the shape HISTORY_SHAPE/,
+      () => edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');", "checkShape(errors, doc, HISTORY_SHAPE, 'sweep history');")],
+    ['a local list changed before its spread', /programme-state\.cjs line \d+ spreads keys in a check, a list validateSweepHistory changes/,
+      () => edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
+        "const keys = ['schema', 'repository', 'started_at'];\n    keys.push('passes', 'example_pushed');\n    checkShape(errors, doc, { all: [...keys] }, 'sweep history');")],
     ['a capitalised list a check tests that is not read', /programme-state\.cjs line \d+ tests EXAMPLE_STATES in a check, a list not in STORED_VALUE_LISTS/,
       () => edit(STATE, 'check(errors, EFFECT_KINDS.includes(', 'check(errors, EXAMPLE_STATES.includes(')],
     ['a readers gate set as an export', /programme-readers\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
       () => edit(READERS, /const NEW_READERS_SINCE = '[^']+';/.exec(read(READERS))[0], "exports.NEW_READERS_SINCE = '3.1.0';")],
     ['a readers gate as an object property', /programme-freeze\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
       () => edit(FREEZE, /const FROZEN_READERS_SINCE = '[^']+';/.exec(read(FREEZE))[0], "const GATES = { FROZEN_READERS_SINCE: '3.1.0' };")],
+    ['a readers gate as an object property from a name', /programme-freeze\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
+      () => edit(FREEZE, /const FROZEN_READERS_SINCE = '[^']+';/.exec(read(FREEZE))[0], 'const GATES = { FROZEN_READERS_SINCE: NEXT_RELEASE };')],
+    ['a readers gate set through a quoted export key', /programme-readers\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
+      () => edit(READERS, /const NEW_READERS_SINCE = '[^']+';/.exec(read(READERS))[0], "exports['NEW_READERS_SINCE'] = '3.1.0';")],
     ['a readers gate in another form', /programme-readers\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
       () => edit(READERS, /const NEW_READERS_SINCE = '[^']+';/.exec(read(READERS))[0], 'const NEW_READERS_SINCE = "3.1.0";')],
     ['a readers gate inside a function, in a nested folder', /scripts\/nested\/deep\.cjs line 2 declares or sets a readers gate the readers-first check cannot read/,
@@ -369,6 +399,30 @@ test('validate fails a pull request that adds what older copies cannot read with
   assert.deepEqual(readers.readersFirstProblems({ workspace: root, base }), [], 'a rename alone');
   edit(STATE, "=== 'at,complete,left,read'", "=== 'at,complete,example_moved,left,read'");
   assert.match(readers.readersFirstProblems({ workspace: root, base }).join('\n'), /adds the stored value or key example_moved \(a key set in a check in validateSweepHistoryRecord/, 'a new key in a renamed function');
+  edit(STATE, "'started_at', 'passes'] }, 'sweep history');", "'started_at', 'passes', 'holder'] }, 'sweep history');");
+  assert.match(readers.readersFirstProblems({ workspace: root, base }).join('\n'), /adds .*the stored value or key holder \(a check in validateSweepHistoryRecord/, 'a key another check holds, added to a renamed function\'s shape');
+  restore();
+  moveIntoHelper('at,complete,left,read');
+  write(FRAGMENT, notes);
+  assert.deepEqual(readers.readersFirstProblems({ workspace: root, base }), [], 'a check moved into a new helper alone');
+  // HEAD_BOUND_UAT and DECIDED_REVIEW make a check require more: an addition asks less of older
+  // copies, a removal of a value still stored is new, and a value gone from the stored values is not.
+  for (const [from, to, why] of [
+    ["const DECIDED_REVIEW = ['PASSED', 'NOT_PASSED'];", "const DECIDED_REVIEW = ['PASSED', 'NOT_PASSED', 'IN_REVIEW'];", null],
+    ["const DECIDED_REVIEW = ['PASSED', 'NOT_PASSED'];", "const DECIDED_REVIEW = ['PASSED'];", /^this branch adds the stored value NOT_PASSED without the check DECIDED_REVIEW gave it/],
+  ]) {
+    restore();
+    edit(STATE, from, to);
+    write(FRAGMENT, notes);
+    const found = readers.readersFirstProblems({ workspace: root, base });
+    if (why) assert.match(found.join('\n'), why, to);
+    else assert.deepEqual(found, [], to);
+  }
+  restore();
+  edit(STATE, "const HEAD_BOUND_UAT = ['PASSED', 'UAT_RETAINED', 'UAT_PARTIAL_REQUIRED'];", "const HEAD_BOUND_UAT = ['PASSED', 'UAT_RETAINED'];");
+  edit(STATE, "'UAT_RETAINED', 'UAT_PARTIAL_REQUIRED', 'UAT_FULL_REQUIRED'];", "'UAT_RETAINED', 'UAT_FULL_REQUIRED'];");
+  write(FRAGMENT, notes);
+  assert.deepEqual(readers.readersFirstProblems({ workspace: root, base }), [], 'a value gone from HEAD_BOUND_UAT and UAT_STATES');
   restore();
   ROWS[2].change();
   write(FRAGMENT, notes);
