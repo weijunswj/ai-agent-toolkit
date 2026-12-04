@@ -9,7 +9,7 @@ const path = require('node:path');
 const test = require('node:test');
 
 const ROOT = process.env.A2A_SOURCE_ROOT || path.resolve(__dirname, '../..');
-const workflowPath = path.join(ROOT, '.github/workflows/toolkit-programme-sweep.yml');
+const workflowPath = path.join(ROOT, 'skills/github-program-reconciler/templates/toolkit-programme-sweep.yml');
 const action = () => require(path.join(ROOT, 'repo/scripts/toolkit-programme-sweep-action.cjs'));
 const cloudJobs = () => require(path.join(ROOT, 'repo/scripts/toolkit-cloud-jobs.cjs'));
 const state = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-state.cjs'));
@@ -46,7 +46,7 @@ test('contract: mint permissions match the row', () => {
   const row = cloudJobs().readCloudJobsContract({ root: ROOT }).jobs.find(job => job.id === 'programme-sweep');
   assert.equal(row.workflow, '.github/workflows/toolkit-programme-sweep.yml');
   assert.equal(row.schedule.cron, '41 * * * *');
-  assert.ok(fs.readFileSync(path.join(ROOT, '.github/workflows/toolkit-programme-sweep-gate.yml'), 'utf8').includes(`- cron: '${row.schedule.cron}'`), 'the gate holds the hourly start');
+  assert.ok(fs.readFileSync(path.join(ROOT, 'skills/github-program-reconciler/templates/toolkit-programme-sweep-gate.yml'), 'utf8').includes(`- cron: '${row.schedule.cron}'`), 'the gate holds the hourly start');
   const minted = name => Object.fromEntries([...step(name).matchAll(/permission-([a-z-]+): (read|write)/g)].map(([, permission, level]) => [permission.replace(/-/g, '_'), level]));
   const wanted = repository => cloudJobs().tokenPermissions(row.tokens.find(token => token.repository === repository));
   assert.deepEqual(minted('Mint the governed repository token'), wanted('governed_repository'));
@@ -526,7 +526,7 @@ test('no workflow the Toolkit runs or ships uses pull_request_target', () => {
   assert.deepEqual(using, []);
 });
 
-const gatePath = path.join(ROOT, '.github/workflows/toolkit-programme-sweep-gate.yml');
+const gatePath = path.join(ROOT, 'skills/github-program-reconciler/templates/toolkit-programme-sweep-gate.yml');
 const gateWorkflow = () => fs.readFileSync(gatePath, 'utf8').replace(/\r\n/g, '\n');
 const gateScript = () => require(path.join(ROOT, 'repo/scripts/toolkit-programme-sweep-gate.cjs'));
 

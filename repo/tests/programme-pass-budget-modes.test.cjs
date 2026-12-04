@@ -35,7 +35,7 @@ test('budget modes: scheduled 50 minutes, after-write 10; each budget < kill < j
 
 test('budget modes: the workflow and its kill take their limits from the setting', () => {
   const scheduled = state.PASS_BUDGETS.scheduled;
-  const workflow = fs.readFileSync(path.join(ROOT, '.github/workflows/toolkit-programme-sweep.yml'), 'utf8');
+  const workflow = fs.readFileSync(path.join(ROOT, 'skills/github-program-reconciler/templates/toolkit-programme-sweep.yml'), 'utf8');
   assert.match(workflow, new RegExp(`timeout-minutes: ${scheduled.jobTimeoutMs / MINUTE}\\b`));
   assert.match(workflow, /toolkit-programme-sweep-action\.cjs refresh/);
   const action = require(path.join(ROOT, 'repo/scripts/toolkit-programme-sweep-action.cjs'));

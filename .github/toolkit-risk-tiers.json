@@ -4,6 +4,7 @@
   "risky": [
     ".github/toolkit-risk-tiers.json",
     ".github/workflows/**",
+    ".github/scripts/**",
     ".github/toolkit-programme.json",
     ".github/dependabot.yml",
     ".github/personal-data-guard.json",

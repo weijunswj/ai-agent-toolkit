@@ -1,3 +1,5 @@
+# AI-AGENT-TOOLKIT:cloud-workflows:RENDERED programme-sweep toolkit=5bc9d7ef8d35841f2cd5cba6ba5ffdb35dbdb8f5 sha256=016476dddbed layout=1
+# A copy of the Toolkit's own workflow, rendered at the Toolkit commit above. It runs Toolkit main, or the commit this repository's TOOLKIT_REF variable pins. Do not edit it here: refresh the repository rules to update it.
 # Toolkit Programme Sweep: the programme refresh, run on GitHub instead of a computer.
 #
 # After every push to main (a merged pull request), when started by hand, and when the gate
@@ -81,6 +83,14 @@ jobs:
           ref: ${{ github.sha }}
           persist-credentials: false
 
+      - name: Check out the Toolkit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: weijunswj/ai-agent-toolkit
+          ref: ${{ vars.TOOLKIT_REF || 'main' }}
+          path: .toolkit
+          persist-credentials: false
+
       - name: Set up Node
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -90,7 +100,7 @@ jobs:
         id: binding
         env:
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-        run: node repo/scripts/toolkit-programme-sweep-action.cjs store
+        run: node .toolkit/repo/scripts/toolkit-programme-sweep-action.cjs store
 
       - name: Mint the governed repository token
         id: governed
@@ -130,7 +140,7 @@ jobs:
           STORE_TOKEN: ${{ steps.store.outputs.token }}
           SWEEP_LOGIN: ${{ steps.governed.outputs.app-slug }}[bot]
           REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
-        run: node repo/scripts/toolkit-programme-sweep-action.cjs refresh
+        run: node .toolkit/repo/scripts/toolkit-programme-sweep-action.cjs refresh
 
       - name: Clean the cloud footer from the owner's posts
         if: ${{ !cancelled() && steps.governed.outcome == 'success' && steps.store.outcome == 'success' && steps.refresh.outputs.refreshed == 'true' && steps.refresh.outputs.at_limit != 'true' }}
@@ -140,7 +150,7 @@ jobs:
           GOVERNED_TOKEN: ${{ steps.governed.outputs.token }}
           STORE_TOKEN: ${{ steps.store.outputs.token }}
           FOOTER_SINCE: ${{ inputs.footer_since }}
-        run: node repo/scripts/toolkit-programme-sweep-action.cjs footers
+        run: node .toolkit/repo/scripts/toolkit-programme-sweep-action.cjs footers
 
   follow-up:
     name: Start the next run after an early stop
@@ -155,7 +165,9 @@ jobs:
       - name: Check out the follow-up script
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          repository: weijunswj/ai-agent-toolkit
+          ref: ${{ vars.TOOLKIT_REF || 'main' }}
+          path: .toolkit
           persist-credentials: false
           sparse-checkout: repo/scripts/toolkit-programme-sweep-gate.cjs
           sparse-checkout-cone-mode: false
@@ -164,4 +176,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           FOLLOW_UP_AT: ${{ needs.sweep.outputs.follow_up_at }}
-        run: node repo/scripts/toolkit-programme-sweep-gate.cjs follow-up
+        run: node .toolkit/repo/scripts/toolkit-programme-sweep-gate.cjs follow-up

@@ -1060,6 +1060,8 @@ class ToolkitGovernanceCli {
       requiredChecks: merged?.required_checks || [],
       settings: settings.rows, unread: settings.unread, finish, drift,
       files: this.#mergedFiles(state),
+      // Whether a refresh adds a missing plain-text check here: its settings name a baseline that is there.
+      plainTextReady: summary.plainTextReady(state.root, state.merged?.commit),
       permissions: { ...permissions, app: permissions.app || governanceBank.APP_NAMES[permissions.host] },
       app,
       // This computer's last read of the App, for its row when GitHub cannot be read now.
