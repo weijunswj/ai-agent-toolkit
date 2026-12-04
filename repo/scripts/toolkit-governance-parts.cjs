@@ -31,6 +31,13 @@
 //   them to the agent, which finds out why and fixes it, and the controller's turn-end check lists them
 //   (unreadOf), until a later read: the next summary, or this background check for the App, the store
 //   and the settings. Never dropped by a read that failed again.
+// - Workflows refused at start: a Toolkit cloud workflow (sweep, gate, guards, plain-text check) whose
+//   newest run for some event GitHub stopped before any job started (startup_failure, such as GitHub's
+//   default policy blocking pull_request_target on public repositories). One line names the workflow,
+//   the event, since when and the run, for the agent to fix at the root. A run of that event that starts
+//   again ends it, and so does the workflow's file on the default branch no longer triggering on that
+//   event (a trigger that moved never runs on the old event again); a read that failed keeps the last
+//   result.
 
 const crypto = require('node:crypto');
 const fs = require('node:fs');
@@ -48,6 +55,8 @@ const UNREAD_KEYS = Object.freeze(['store', 'permissions', 'app', 'protection', 
 const MAX_UNREAD = UNREAD_KEYS.length;
 const STORE_STATES = Object.freeze(['usable', 'missing', 'not-private', 'read-only', 'unverified']);
 const APP_STATES = Object.freeze(['found', 'missing', 'unverified']);
+const START_FAILURE = 'startup_failure';
+const MAX_START_FAILURES = 8;
 // What is wrong with a store that cannot be used, as the session line and the bank's store row say it.
 const STORE_WHY = Object.freeze({ missing: 'cannot be found with this computer\'s GitHub sign-in', 'not-private': 'is not private', 'read-only': 'cannot be written with this computer\'s GitHub sign-in' });
 // Its one fix, the same in the session line and the bank's store row.
@@ -163,13 +172,99 @@ function withRead(entry, keys) {
   return left.length ? { ...rest, unread: left, unread_since: entry.unread_since } : rest;
 }
 
+// The Toolkit's own workflow files in a governed repository: its cloud workflows and the plain-text check.
+function toolkitWorkflowFiles() {
+  const { DEFAULT_FILES } = require('./toolkit-cloud-workflows.cjs');
+  return [...new Set([...DEFAULT_FILES.filter(file => WORKFLOW_FILE.test(file)), '.github/workflows/plain-text.yml'])];
+}
+const WORKFLOW_FILE = /^\.github\/workflows\/[A-Za-z0-9_.-]+\.ya?ml$/;
+
+// The Toolkit workflows GitHub refused at start on `slug`: [{ file, event, since, url }], where the
+// newest finished run of that event is a startup failure (since: the oldest of that unbroken run of
+// them, among the last 30 runs), or null when GitHub could not be read. Reads the workflow list once and
+// the runs of the Toolkit's own workflows the repository has.
+function startFailures(slug, { reader = require('./toolkit-governance-app.cjs').ghReader, files = toolkitWorkflowFiles() } = {}) {
+  const ask = url => { try { const got = reader([url]); return got && got.ok === true ? got.value : null; } catch { return null; } };
+  const listed = ask(`repos/${slug}/actions/workflows?per_page=100`);
+  if (!listed || !Array.isArray(listed.workflows) || listed.total_count > listed.workflows.length) return null;
+  const found = [];
+  for (const workflow of listed.workflows.filter(item => item && files.includes(item.path) && Number.isSafeInteger(item.id))) {
+    const runs = ask(`repos/${slug}/actions/workflows/${workflow.id}/runs?per_page=30`);
+    if (!runs || !Array.isArray(runs.workflow_runs)) return null;
+    const byEvent = new Map();
+    for (const run of runs.workflow_runs) {
+      if (!run || run.status !== 'completed' || typeof run.event !== 'string') continue;
+      if (!byEvent.has(run.event)) byEvent.set(run.event, []);
+      byEvent.get(run.event).push(run);
+    }
+    const refused = [...byEvent].filter(([, list]) => list[0].conclusion === START_FAILURE);
+    if (!refused.length) continue;
+    // An event the workflow's file on the default branch no longer triggers on (a trigger that moved,
+    // as the sweep gate's did) never runs again, so its last refused run would stay the newest: the
+    // file is read, and only when something was refused. GitHub still lists a workflow whose file is
+    // gone, and a file that is gone (404) triggers nothing. A file that cannot be read or parsed leaves
+    // that workflow alone unknown, so its refusals stay named; the other workflows are judged as usual.
+    let read = null;
+    try { read = reader([`repos/${slug}/contents/${workflow.path.split('/').map(encodeURIComponent).join('/')}`]); } catch { read = null; }
+    if (read && read.ok === false && read.reason === 'repository-not-visible') continue;
+    const file = read && read.ok === true ? read.value : null;
+    const triggers = file && file.encoding === 'base64' && typeof file.content === 'string' ? workflowTriggers(Buffer.from(file.content, 'base64').toString('utf8')) : null;
+    for (const [event, list] of refused) {
+      if (triggers && !triggers.has(event)) continue;
+      let since = list[0];
+      for (const run of list) { if (run.conclusion !== START_FAILURE) break; since = run; }
+      found.push({ file: workflow.path, event, since: since.created_at, url: list[0].html_url });
+    }
+  }
+  return cleanStart(found, slug);
+}
+
+// The events a workflow file's `on:` names, as a Set, or null when it cannot be read: a single event,
+// a [list], or a block of event keys (or - items) one level in.
+function workflowTriggers(text) {
+  const lines = String(text).replace(/\r\n?/g, '\n').split('\n');
+  const at = lines.findIndex(line => /^(?:on|"on"|'on'):/.test(line));
+  if (at < 0) return null;
+  const inline = lines[at].replace(/^[^:]+:/, '').replace(/\s#.*$/, '').trim();
+  if (inline) {
+    const names = inline.replace(/^\[|\]$/g, '').split(',').map(name => name.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean);
+    return names.every(name => /^[a-z_]+$/.test(name)) && names.length ? new Set(names) : null;
+  }
+  const events = new Set();
+  let indent = null;
+  for (const line of lines.slice(at + 1)) {
+    if (!line.trim() || /^\s*#/.test(line)) continue;
+    if (!/^\s/.test(line)) break;
+    const lead = /^(\s*)/.exec(line)[1].length;
+    if (indent === null) indent = lead;
+    if (lead !== indent) continue;
+    const name = /^\s*(?:- )?([a-z_]+)\s*(?::.*)?$/.exec(line)?.[1];
+    if (!name) return null;
+    events.add(name);
+  }
+  return events.size ? events : null;
+}
+
+// Keeps only the known shape, with a run link on this repository: [] for none, null when not a list.
+function cleanStart(list, slug = null) {
+  if (!Array.isArray(list)) return null;
+  const kept = [];
+  for (const item of list) {
+    if (!item || !WORKFLOW_FILE.test(String(item.file)) || !/^[a-z_]{1,40}$/.test(String(item.event)) || !Number.isFinite(Date.parse(item.since || ''))) continue;
+    const url = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)\/actions\/runs\/\d+$/.exec(String(item.url || ''));
+    if (!url || (slug && url[1].toLowerCase() !== slug.toLowerCase())) continue;
+    kept.push({ file: item.file, event: item.event, since: new Date(Date.parse(item.since)).toISOString().replace('.000Z', 'Z'), url: item.url });
+  }
+  return kept.slice(0, MAX_START_FAILURES);
+}
+
 // Saves a result of the background check, unread parts included (they are read again after an hour).
 // `settings` is the governance check's settings findings. A part GitHub answered for leaves the rows
 // not read.
-function record(registryOptions, repositoryId, { app = null, store = null, storeRepository = null, settings = null, parent = null } = {}, { now = new Date() } = {}) {
+function record(registryOptions, repositoryId, { app = null, store = null, storeRepository = null, settings = null, parent = null, start = null } = {}, { now = new Date() } = {}) {
   if (typeof repositoryId !== 'string' || !repositoryId) return null;
-  const saved = { app: cleanApp(app), store: cleanStore(storeRepository, store), settings: cleanSettings(settings), parent: cleanParent(parent) };
-  if (!saved.app && !saved.store && !saved.settings && !saved.parent) return null;
+  const saved = { app: cleanApp(app), store: cleanStore(storeRepository, store), settings: cleanSettings(settings), parent: cleanParent(parent), start_failures: cleanStart(start) };
+  if (!saved.app && !saved.store && !saved.settings && !saved.parent && !saved.start_failures) return null;
   const read = [...(saved.app && !unknown(saved.app) ? ['app'] : []), ...(saved.store && saved.store.state !== 'unverified' ? ['store'] : []),
     ...(saved.settings && !saved.settings.unread ? ['protection', 'security'] : [])];
   return update(registryOptions, repositoryId, entry => withRead({ ...(entry || {}), ...Object.fromEntries(Object.entries(saved).filter(([, value]) => value)), checked_at: now.toISOString() }, read));
@@ -214,7 +309,8 @@ function check(root, { registryOptions = {}, reader, now = new Date(), settings 
   const store = storeRepository ? storeState(storeRepository, reader ? { reader } : {}) : null;
   let found = null;
   try { found = settings(state); } catch { found = null; }
-  return record(registryOptions, state.repository_id, { app, store, storeRepository, settings: found }, { now });
+  const start = registryOptions.offline === true ? null : startFailures(state.repository, reader ? { reader } : {});
+  return record(registryOptions, state.repository_id, { app, store, storeRepository, settings: found, start }, { now });
 }
 
 // Saves the governance bank's own reads: only the parts GitHub answered, so a bank read that could not
@@ -283,6 +379,12 @@ function sessionLines(state, registryOptions = {}, deps = {}) {
       const steps = [...new Set(settings.drift.map(id => SETTINGS[id][1]))].map(step => SETTINGS_STEP[step]);
       lines.push(`Toolkit governance: ${slug}'s settings have drifted from what governance needs: ${settings.drift.map(id => SETTINGS[id][0]).join('; ')}. In your first reply, tell the user once, in one line, what drifted and that one yes from them fixes it: ${steps.join('; and ')}. Never change these settings without that yes; nothing waits on it.`);
     }
+    // Toolkit workflows GitHub refused at start: the agent's to fix at the root.
+    const refused = entry && cleanStart(entry.start_failures);
+    if (refused && refused.length) {
+      const named = refused.map(item => `${path.posix.basename(item.file)} on ${slug} for ${item.event} runs since ${item.since.slice(0, 16)}Z (${item.url})`);
+      lines.push(`Toolkit governance: GitHub refused to start ${named.join('; and ')}: GitHub stopped each run before any job started, so ${refused.length === 1 ? 'that workflow does' : 'those workflows do'} nothing for those events. This is for you, the agent: open the run, read the reason GitHub gives there (an Actions policy, a repository setting or a workflow error), and fix it at the root; tell the user only a step that is truly theirs, in one plain line.`);
+    }
     // Rows a summary here could not read: named until a read takes them off (INT-TK421-1527).
     const notRead = entry && cleanUnread(entry.unread);
     if (notRead) {
@@ -319,6 +421,6 @@ function main(argv = process.argv.slice(2)) {
 }
 
 // Exports first: the readiness module and this file require each other through the state module.
-module.exports = Object.freeze({ SCHEMA, BASENAME, STORE_STEP, STORE_WHY, UNREAD_KEYS, check, record, recordRead, recordUnread, saved, savedStore, sessionLines, startCheck, storeState, unreadOf });
+module.exports = Object.freeze({ SCHEMA, BASENAME, STORE_STEP, STORE_WHY, UNREAD_KEYS, check, record, recordRead, recordUnread, saved, savedStore, sessionLines, startCheck, startFailures, storeState, unreadOf, workflowTriggers });
 
 if (require.main === module) process.exitCode = main();
