@@ -491,18 +491,18 @@ function validBinding(root, state) {
   return state.validateBinding(JSON.parse(fs.readFileSync(path.join(root, BINDING_FILE), 'utf8').replace(/^﻿/, '')));
 }
 function landingRead({ root, repository, env, deps }) {
-  if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return { read: false, items: [], verdicts: null, note: null };
+  if (!deps.landingTransport && env.TOOLKIT_GOVERNANCE_OFFLINE === '1') return { read: false, items: [], verdicts: null, ownerWait: null, note: null };
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
   let binding;
   try { binding = validBinding(root, state); }
-  catch { return { read: false, items: [], verdicts: null, note: 'the programme file could not be read, so ready pull requests left waiting were not checked' }; }
+  catch { return { read: false, items: [], verdicts: null, ownerWait: null, note: 'the programme file could not be read, so ready pull requests left waiting were not checked' }; }
   try {
     const transport = deps.landingTransport || deadlineTransport(state, LANDING_DEADLINE_MS);
     const due = state.landingDue({ reader: new state.ProgrammeGraphReader({ transport, repository }), binding, now: new Date(deps.nowMs ?? Date.now()).toISOString() });
-    return { read: true, note: null, verdicts: Array.isArray(due.verdicts) ? due.verdicts : [], items: due.ready.map(entry => ({ key: `landing:${entry.code}:${entry.number}:${entry.head}`, section: 'landing',
+    return { read: true, note: null, verdicts: Array.isArray(due.verdicts) ? due.verdicts : [], ownerWait: Array.isArray(due.owner_wait) ? due.owner_wait.map(entry => entry.number) : [], items: due.ready.map(entry => ({ key: `landing:${entry.code}:${entry.number}:${entry.head}`, section: 'landing',
       restates: `${entry.code}:${entry.number}`, pr: entry.number, head: entry.head, text: `${entry.code} on PR #${entry.number}: ${oneLine(entry.detail, 200)}` })) };
   } catch (error) {
-    return { read: false, items: [], verdicts: null, note: `the live read of the open pull requests did not finish (${oneLine(error.code || 'unreadable', 40)}), so ready pull requests left waiting were not checked here` };
+    return { read: false, items: [], verdicts: null, ownerWait: null, note: `the live read of the open pull requests did not finish (${oneLine(error.code || 'unreadable', 40)}), so ready pull requests left waiting were not checked here` };
   }
 }
 
@@ -516,6 +516,51 @@ function deadlineTransport(state, budgetMs) {
     return spawnSync(command, args, { ...options, timeout: Math.max(1, Math.min(options.timeout || left, left)) });
   };
   return new state.GitHubTransport({ ghPath: state.resolveExecutable('gh'), timeoutMs: budgetMs, run });
+}
+
+// The free-lane half of MERGE_WAIT_IDLE (INT-TK421-1445, -1526): a merge waiting for the owner's card
+// holds no lane. The live lanes are kept only on this computer (toolkit-controller-settings.cjs, one file
+// per repository), so the sweep cannot count them; this check does, at the controller's turn end. While the
+// live landing read finds a merge that waits only for the owner and fewer lanes are in use than live_lanes
+// allows (the attention cache's `lanes`, programme-state.cjs lanesInUse), the next task in the pick order
+// (freeLanePick; a task whose own pull request is the one waiting, or that the sweep already names to start
+// stacked, is left out) is named to start in a free lane, with the controller's chores as its own to-do. With every lane in use, the sweep's stacked-wait findings read "start it when a lane
+// frees" (`full`). Lanes or settings that cannot be read are a note while it matters, never a guess.
+function freeLanes({ root, repository, cache, landing, deps }) {
+  const out = { items: [], notes: [], full: null };
+  const stacked = new Set((cache?.net || []).filter(entry => entry.code === 'MERGE_WAIT_IDLE' && ['new', 'acknowledged'].includes(entry.state)).map(entry => entry.issue));
+  const waits = landing.read ? landing.ownerWait : [];
+  if (!waits.length && !stacked.size) return out;
+  let live = null;
+  try { live = (deps.liveLanes || (() => liveLanesHere(root, repository, deps)))(); } catch { live = null; }
+  if (!Number.isInteger(live)) {
+    out.notes.push(`this computer has no readable controller settings for ${repository}, so free lanes while a merge waits for the owner were not checked (a controller takeover makes them, moving the evidence store's copy, else from Toolkit's default)`);
+    return out;
+  }
+  if (!cache?.lanes) {
+    out.notes.push(`the attention cache for ${repository} does not hold the lanes in use (${cache?.lanes_unknown || 'NOT_RECORDED'}), so free lanes while a merge waits for the owner were not checked`);
+    return out;
+  }
+  const free = live - cache.lanes.in_use;
+  out.full = free <= 0 ? `every lane is in use (${cache.lanes.in_use} of ${live})` : null;
+  const pick = cache.lanes.picks.find(entry => !stacked.has(entry.issue) && !waits.includes(entry.pr))?.issue;
+  if (free <= 0 || !waits.length || !pick) return out;
+  const prs = waits.map(number => `#${number}`).join(', ');
+  // The controller's chores (INT-TK421-1529): its own to-do now, never a lane's.
+  const { CONTROLLER_CHORES } = require(path.join(SCRIPTS, 'programme-state.cjs'));
+  const chores = cache.lanes.chores;
+  const more = chores.count > chores.items.length ? `, and ${chores.count - chores.items.length} more` : '';
+  const todo = chores.items.length ? `; the controller's to-do now, never a lane's: ${chores.items.map(entry => `#${entry.issue} ${CONTROLLER_CHORES[entry.kind]}`).join(', ')}${more}` : '';
+  out.items.push({ key: `freelane:${pick}:${waits.join(',')}`, section: 'freelane', daily: true,
+    text: `${free} of ${live} lanes free (${cache.lanes.in_use} in use) while PR ${prs} wait${waits.length === 1 ? 's' : ''} only for the owner's merge card: start #${pick}, the next task in the pick order (paused work first, then the queue; a controller chore takes no lane), in a free lane${todo}` });
+  return out;
+}
+
+// This computer's live lanes for the repository at `root`, or null with no readable settings file.
+function liveLanesHere(root, repository, deps) {
+  const registryOptions = deps.home ? { userHome: deps.home, testOnly: true } : {};
+  const repositoryId = deps.repositoryId || require('./toolkit-governance-state.cjs').governanceState(root, registryOptions).repository_id;
+  return require('./toolkit-controller-settings.cjs').liveLanes({ repositoryId, repository, registryOptions });
 }
 
 // Unblocks seen at the next turn (INT-TK421-1529, #1467 S6): the cache's tasks that wait only on a close or
@@ -677,7 +722,7 @@ function readyWork({ repository, transcript, side, cache, cacheModule, landing, 
 // The findings due and the assignment closes owed, from a list of open net findings in the attention
 // cache's shape (the cache's own, or the parent's as read live before a stop). `live` names the landing
 // codes the live landing read restates.
-function netItems(net, { cache, cacheModule, live, nowMs }) {
+function netItems(net, { cache, cacheModule, live, nowMs, full = null }) {
   const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
   const items = [];
   const callout = state.netCallout(net.filter(entry => entry.code !== 'CLOSE_DUE' && !(live.has(entry.code) && entry.state === 'new')
@@ -687,8 +732,10 @@ function netItems(net, { cache, cacheModule, live, nowMs }) {
   const every = entry => entry.hours >= state.CATCH_ALL_HOURS;
   for (const entry of callout.entries) {
     const age = entry.state === 'overdue' ? `acknowledged and ${entry.hours} h past its due time` : `new for ${entry.hours} h`;
+    // A stacked start while every lane is in use waits for a lane to free (freeLanes `full`).
+    const wait = entry.code === 'MERGE_WAIT_IDLE' && full ? `; ${full}, so start it stacked when a lane frees` : '';
     items.push({ key: `finding:${entry.id}:${entry.state}`, section: 'findings', daily: entry.state === 'new', every: every(entry),
-      code: entry.code, ref: entry.ref, age, text: `${entry.code} on ${entry.ref} (${entry.id}), ${age}` });
+      code: entry.code, ref: entry.ref, age, text: `${entry.code} on ${entry.ref} (${entry.id}), ${age}${wait}` });
   }
   for (const entry of net) {
     if (entry.code !== 'CLOSE_DUE') continue;
@@ -792,6 +839,9 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   if (landing.note) notes.push(landing.note);
   const held = new Set((cache?.held_landings || []).map(entry => `${entry.pr}:${entry.head}`));
   items.push(...landing.items.filter(item => !held.has(`${item.pr}:${item.head}`)).map(({ pr, head, ...item }) => item));
+  const lanes = transcript && transcript.controller ? freeLanes({ root, repository, cache, landing, deps }) : { items: [], notes: [], full: null };
+  items.push(...lanes.items);
+  notes.push(...lanes.notes);
   if (!cache || !Array.isArray(cache.net)) {
     notes.push(`the attention cache for ${repository} is missing or older than this check, so findings due were not checked (${refreshing ? 'a refresh has started in the background' : `run ${attention} to refresh it`})`);
   } else {
@@ -809,7 +859,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     } else {
       notes.push(`the attention cache for ${repository} does not hold the owed agent UATs (${cache.agent_uats_unknown || 'NOT_RECORDED'}), so landed tasks whose agent UAT has not started were not checked (run ${attention} to refresh it)`);
     }
-    items.push(...netItems(cache.net, { cache, cacheModule, live, nowMs }));
+    items.push(...netItems(cache.net, { cache, cacheModule, live, nowMs, full: lanes.full }));
     markRestated(items, cache.net, nowMs);
     // An ack whose next step is the owner's (ack --owner), still within its due time: listed once per ack
     // for this turn's Needs-you list (#1390 waited three days behind acks on an owner UAT nobody asked for).
@@ -877,7 +927,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
       items.push({ key: `closed:${assignment}`, section: 'closed', daily: true, text: `assignment ${assignment} (its session was archived)` });
     }
   }
-  return { items, notes, command, live: landing.read ? new Set(['LAND_DUE', 'TRAIN_BOARD_DUE']) : new Set() };
+  return { items, notes, command, full: lanes.full, live: landing.read ? new Set(['LAND_DUE', 'TRAIN_BOARD_DUE']) : new Set() };
 }
 
 // The governance rows not read (INT-TK421-1527): one entry naming them, a new stop whenever the set
@@ -982,6 +1032,7 @@ const SECTIONS = Object.freeze({
   unblocked: { title: 'Tasks whose prerequisites cleared since the last sweep (read live from GitHub)', step: command => `Name each first for the next free lane, ahead of the pick order: remove its met blockers (${command('update --issue <n> --patch <file>')}), then start or resume its gate in that lane. A task that only waited on its \`after\` list starts as it stands.` },
   landing: { title: 'Ready pull requests left waiting (read live from GitHub)', step: () => 'Land each this turn by the landing rule: run node repo/scripts/toolkit-merge-train.cjs find --pr <n>. With main free one ready pull request merges alone and two or more go as one train; while a landing is in flight it joins or starts a train. Where its merge waits for the owner\'s merge card, put the card up this turn.' },
   agentuat: { title: 'Landed tasks whose agent UAT has not started', step: command => `Start each now in its own lane, in parallel with the gate lane, with the line Agent UAT: #<n> at <its head> in its brief, then record its start: ${command('update --issue <n> --patch <file>')} with private.agent_uat { "state": "STARTED", "at_head": "<its head>", "evidence": "<where it runs>" }. A landing is not done until each start is recorded.` },
+  freelane: { title: 'Free lanes while a merge waits for the owner', step: command => `A pending owner merge holds no lane: start the named task's gate this turn (${command('show --queue')} shows the pick order and why). If you hold the lane on purpose, such as for the usage pace, say so in your closing message; this check asks again the next day.` },
   fixdue: { title: 'Fixes owed, with the builder idle', step: () => 'Send each builder its findings this turn (the verdict comment and its report), so it fixes them at its next turn; or say in the PR why the fix waits.' },
   result: { title: 'Session results not acted on', step: () => 'Read each session\'s final report now and act on it this turn: record it (gate-session, return, update), send the next step, or archive the session once its work is stored.' },
   message: { title: 'Session messages not acted on', step: () => 'Read each message now and act on it this turn: answer it, record what it reports, or send the next step. One that only acknowledges needs nothing.' },
@@ -1257,7 +1308,7 @@ function owedCheck(input, deps = {}) {
     if (fresh?.note) owed.notes.push(fresh.note);
     else if (fresh) {
       const kept = cache.net.filter(entry => !fresh.held.has(entry.id));
-      owed.items = [...owed.items.filter(item => item.section !== 'findings' && item.section !== 'close'), ...netItems([...fresh.net, ...kept], { cache, cacheModule, live: owed.live, nowMs })];
+      owed.items = [...owed.items.filter(item => item.section !== 'findings' && item.section !== 'close'), ...netItems([...fresh.net, ...kept], { cache, cacheModule, live: owed.live, nowMs, full: owed.full })];
       markRestated(owed.items, [...fresh.net, ...kept], nowMs);
       // Only a list read wholly live carries no cache age.
       rechecked = kept.length === 0;

@@ -28,6 +28,12 @@
 // - the ready pull requests held on purpose (`held_landings`): each LAND_DUE or TRAIN_BOARD_DUE the
 //   controller disposed with its reason, as the PR number and the head it was disposed at, so the
 //   turn-end live landing read lists it no more at that head. Optional: an older cache holds none.
+// - the lanes the programme's tasks use (`lanes`: { in_use, picks }), for the free-lane half of the
+//   turn-end check (INT-TK421-1526): how many lanes the gate sessions at work take (programme-state.cjs
+//   lanesInUse) and the next tasks a free lane takes, in pick order (freeLanePick), each as its task
+//   number and its open pull request's number or null, and the open tasks whose next step is a controller
+//   chore (`chores`: the first few by issue, each with its chore kind, and how many in all), with when they were read (`lanes_as_of`). Written with the owner steps; a list that could not be read
+//   is `lanes: null` with a reason code. Optional like `owner_steps`.
 // - the gate sessions `programme.cjs gate-session` recorded from this computer, one file per
 //   assignment: the host sessions by hash and whether the close is recorded. Only an accepted result
 //   is written, so a refused command leaves nothing.
@@ -51,6 +57,12 @@ const OWNER_STEP_LIMIT = 200;
 const AGENT_UAT_LIMIT = 200;
 // At most this many builder entries are kept (one per task with an open pull request).
 const BUILDER_LIMIT = 200;
+// At most this many next tasks a free lane takes are kept.
+const LANE_PICKS = 5;
+// The controller's chores the lanes part holds at most (programme-state.cjs laneChores, given this limit), and
+// their kinds (programme-state.cjs CONTROLLER_CHORES; a test holds the two lists equal).
+const CHORES_LIMIT = 8;
+const CHORE_KINDS = Object.freeze(['merge', 'returned', 'quiet', 'note', 'rows', 'close']);
 // At most this many waiting tasks are kept, each with at most WAIT_ON_LIMIT prerequisites.
 const WAIT_LIMIT = 200;
 const WAIT_ON_LIMIT = 20;
@@ -184,6 +196,47 @@ function decidedOf(value) {
   return out;
 }
 
+// The lanes in use, the next tasks for a free lane and the controller's chores: { in_use, picks: [{ issue,
+// pr }], chores: { items: [{ issue, kind }], count } }, when well formed, else null.
+function lanesOf(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || !Number.isSafeInteger(value.in_use) || value.in_use < 0) return null;
+  if (!Array.isArray(value.picks) || value.picks.length > LANE_PICKS) return null;
+  const picks = [];
+  for (const entry of value.picks) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !(entry.pr === null || positive(entry.pr)) || picks.some(other => other.issue === entry.issue)) return null;
+    picks.push({ issue: entry.issue, pr: entry.pr });
+  }
+  const chores = value.chores;
+  if (!chores || typeof chores !== 'object' || Array.isArray(chores) || !Array.isArray(chores.items) || chores.items.length > CHORES_LIMIT
+    || !Number.isSafeInteger(chores.count) || chores.count < chores.items.length) return null;
+  const items = [];
+  for (const entry of chores.items) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !CHORE_KINDS.includes(entry.kind) || items.some(other => other.issue === entry.issue)) return null;
+    items.push({ issue: entry.issue, kind: entry.kind });
+  }
+  return { in_use: value.in_use, picks, chores: { items, count: chores.count } };
+}
+
+// The lanes part of a cache file as read: { lanes, lanes_unknown, lanes_as_of }, as ownerStepsPart.
+function lanesPart(value) {
+  if (!Object.hasOwn(value, 'lanes')) return { lanes: null, lanes_unknown: 'NOT_RECORDED', lanes_as_of: null };
+  const asOf = ISO(value.lanes_as_of) ? value.lanes_as_of : null;
+  if (value.lanes === null) return { lanes: null, lanes_unknown: REASON.test(String(value.lanes_unknown)) ? value.lanes_unknown : 'MALFORMED', lanes_as_of: asOf };
+  const lanes = lanesOf(value.lanes);
+  return lanes && asOf ? { lanes, lanes_unknown: null, lanes_as_of: asOf } : { lanes: null, lanes_unknown: 'MALFORMED', lanes_as_of: null };
+}
+
+// The lanes keys to write, as ownerStepsKeys does for owner steps.
+function lanesKeys(lanes, lanesUnknown, before, asOf) {
+  if (lanes === undefined) {
+    if (!before || before.lanes_unknown === 'NOT_RECORDED') return {};
+    return { lanes: before.lanes, lanes_unknown: before.lanes_unknown, lanes_as_of: before.lanes_as_of };
+  }
+  const kept = lanes === null ? null : lanesOf(lanes);
+  if (kept) return { lanes: kept, lanes_unknown: null, lanes_as_of: asOf };
+  return { lanes: null, lanes_unknown: lanes === null && REASON.test(String(lanesUnknown)) ? lanesUnknown : 'MALFORMED', lanes_as_of: asOf };
+}
+
 // The builders part of a cache file as read: { builders, builders_unknown }, as agentUatsPart.
 function buildersPart(value) {
   if (!Object.hasOwn(value, 'builders')) return { builders: null, builders_unknown: 'NOT_RECORDED' };
@@ -231,7 +284,7 @@ function readCache(repository, deps = {}) {
     const net = netOf(value.net);
     // A missing or malformed held list holds nothing: the live read then lists every ready pull request.
     const held = Object.hasOwn(value, 'held_landings') ? heldLandingsOf(value.held_landings) || [] : [];
-    return net ? { ...value, net, held_landings: held, ...ownerStepsPart(value), ...agentUatsPart(value), ...buildersPart(value), ...waitsPart(value), parent_holder: HOLDERS.includes(value.parent_holder) ? value.parent_holder : null } : null;
+    return net ? { ...value, net, held_landings: held, ...ownerStepsPart(value), ...agentUatsPart(value), ...buildersPart(value), ...waitsPart(value), ...lanesPart(value), parent_holder: HOLDERS.includes(value.parent_holder) ? value.parent_holder : null } : null;
   } catch { return null; }
 }
 
@@ -289,21 +342,22 @@ function waitsKeys(waits, waitsUnknown, before) {
 }
 
 // Records what a run on this computer read: { complete, net, ownerSteps, ownerStepsUnknown, agentUats,
-// agentUatsUnknown, builders, buildersUnknown, waits, waitsUnknown, holder, heldLandings }. Never throws: a cache that cannot
-// be written (or a malformed net list) only means the turn-end check says it could not check the findings.
-function writeCache(repository, { complete, net, ownerSteps, ownerStepsUnknown = null, agentUats, agentUatsUnknown = null, builders, buildersUnknown = null, waits, waitsUnknown = null, holder = null, heldLandings = [] }, deps = {}) {
+// agentUatsUnknown, builders, buildersUnknown, waits, waitsUnknown, lanes, lanesUnknown, holder, heldLandings }. Never throws: a
+// cache that cannot be written (or a malformed net list) only means the turn-end check says it could not check the findings.
+function writeCache(repository, { complete, net, ownerSteps, ownerStepsUnknown = null, agentUats, agentUatsUnknown = null, builders, buildersUnknown = null, waits, waitsUnknown = null, lanes, lanesUnknown = null, holder = null, heldLandings = [] }, deps = {}) {
   const file = cacheFile(repository, deps);
   const kept = netOf(net);
   const held = heldLandingsOf(heldLandings);
   if (!file || !kept || !held) return false;
   try {
     const asOf = (deps.now || (() => new Date().toISOString()))();
-    const before = ownerSteps === undefined || agentUats === undefined || builders === undefined || waits === undefined ? readCache(repository, deps) : null;
+    const before = ownerSteps === undefined || agentUats === undefined || builders === undefined || waits === undefined || lanes === undefined ? readCache(repository, deps) : null;
     const owner = ownerStepsKeys(ownerSteps, ownerStepsUnknown, ownerSteps === undefined ? before : null, asOf);
     const agent = agentUatsKeys(agentUats, agentUatsUnknown, agentUats === undefined ? before : null, asOf);
     const built = buildersKeys(builders, buildersUnknown, builders === undefined ? before : null);
     const waiting = waitsKeys(waits, waitsUnknown, waits === undefined ? before : null);
-    writeAtomically(file, { schema: CACHE_SCHEMA, repository: String(repository).toLowerCase(), as_of: asOf, complete: complete !== false, net: kept, held_landings: held, ...owner, ...agent, ...built, ...waiting, ...(HOLDERS.includes(holder) ? { parent_holder: holder } : {}) });
+    const laneKeys = lanesKeys(lanes, lanesUnknown, lanes === undefined ? before : null, asOf);
+    writeAtomically(file, { schema: CACHE_SCHEMA, repository: String(repository).toLowerCase(), as_of: asOf, complete: complete !== false, net: kept, held_landings: held, ...owner, ...agent, ...built, ...waiting, ...laneKeys, ...(HOLDERS.includes(holder) ? { parent_holder: holder } : {}) });
     return true;
   } catch { return false; }
 }
@@ -472,4 +526,4 @@ function readGateSessions(repository, deps = {}) {
   return records;
 }
 
-module.exports = Object.freeze({ CACHE_SCHEMA, HOLDERS, HELD_LIMIT, NET_LIMIT, OWNER_STEP_LIMIT, AGENT_UAT_LIMIT, BUILDER_LIMIT, OWNER_KINDS, agentUatsOf, agentUatDecidedAt, patchAgentUats, STALE_MS, START_GAP_MS, GATE_KEEP_MS, netOf, heldLandingsOf, ownerStepsOf, cacheDir, cacheFile, readCache, writeCache, patchOwnerSteps, claimBackgroundStart, ageText, gateSessionHash, readGateSessions, writeGateSession, buildersOf, patchBuilders, WAIT_LIMIT, WAIT_ON_LIMIT, waitsOf, patchWaits });
+module.exports = Object.freeze({ CACHE_SCHEMA, HOLDERS, HELD_LIMIT, LANE_PICKS, CHORES_LIMIT, CHORE_KINDS, lanesOf, NET_LIMIT, OWNER_STEP_LIMIT, AGENT_UAT_LIMIT, BUILDER_LIMIT, OWNER_KINDS, agentUatsOf, agentUatDecidedAt, patchAgentUats, STALE_MS, START_GAP_MS, GATE_KEEP_MS, netOf, heldLandingsOf, ownerStepsOf, cacheDir, cacheFile, readCache, writeCache, patchOwnerSteps, claimBackgroundStart, ageText, gateSessionHash, readGateSessions, writeGateSession, buildersOf, patchBuilders, WAIT_LIMIT, WAIT_ON_LIMIT, waitsOf, patchWaits });
