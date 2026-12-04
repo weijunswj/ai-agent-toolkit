@@ -140,6 +140,13 @@ function resolveConfig(raw = {}, where = 'settings') {
     }
   }
   if (typeof config.baseline !== 'string' || !config.baseline) throw new CheckError(`${where}: baseline must be a path`);
+  // Inside the repository only: the check reads it and the installer writes it relative to the
+  // repository, so a path that leaves it (../x.json, an absolute or drive path) would be read or written
+  // elsewhere. The copies refresh reads the setting by this rule too.
+  const baselinePath = path.posix.normalize(config.baseline.replace(/\\/g, '/'));
+  if (baselinePath === '.' || baselinePath === '..' || baselinePath.startsWith('../') || path.posix.isAbsolute(baselinePath) || /^[A-Za-z]:/.test(baselinePath)) {
+    throw new CheckError(`${where}: baseline must be a path inside the repository (${config.baseline})`);
+  }
   if (config.off_reason !== undefined && (typeof config.off_reason !== 'string' || !config.off_reason.trim())) throw new CheckError(`${where}: off_reason must be a non-empty reason when present`);
   return Object.freeze(config);
 }

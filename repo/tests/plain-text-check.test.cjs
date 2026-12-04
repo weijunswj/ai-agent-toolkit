@@ -128,6 +128,26 @@ test('malformed settings fail instead of allowing everything', () => {
   assert.throws(() => check.resolveConfig({ banned_terms: [{ term: 'Q#' }] }), /reason and a fix/);
   assert.throws(() => check.resolveConfig({ kept_terms: [{ file: 'a.md', text: 'Q1' }] }), /file, text, reason/);
   assert.throws(() => check.resolveConfig({ off_reason: '  ' }), /off_reason/);
+  // A baseline outside the repository is refused, by the same rule the copies refresh reads it with
+  // (toolkit-cloud-workflows-refresh.cjs namedBaseline): the installer would otherwise write there.
+  for (const outside of ['../x.json', 'docs/../../x.json', '..', '.', '/tmp/x.json', 'C:/x.json', 'c:x.json', '..\\x.json']) {
+    assert.throws(() => check.resolveConfig({ baseline: outside }), /baseline must be a path inside the repository/, outside);
+  }
+  for (const inside of ['docs/plain-text-baseline.json', './.github/b.json', 'a/../b.json']) assert.equal(check.resolveConfig({ baseline: inside }).baseline, inside);
+});
+
+test('the installer refuses settings whose baseline is outside the repository and writes nothing there', (t) => {
+  const parent = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'plain-text-outside-')));
+  t.after(() => fs.rmSync(parent, { recursive: true, force: true }));
+  const root = tempRepo(t, { 'docs/a.md': 'Plain note.\n' });
+  fs.mkdirSync(path.join(root, '.github'), { recursive: true });
+  const escape = path.relative(root, path.join(parent, 'escaped-baseline.json')).split(path.sep).join('/');
+  assert.match(escape, /^\.\.\//);
+  fs.writeFileSync(path.join(root, '.github', 'plain-text.json'), JSON.stringify({ schema: check.CONFIG_SCHEMA, baseline: escape }));
+  const result = run([INSTALLER, '--repo', root, '--workflow'], root);
+  assert.notEqual(result.status, 0, result.stdout);
+  assert.match(`${result.stdout}${result.stderr}`, /baseline must be a path inside the repository/);
+  assert.equal(fs.existsSync(path.join(parent, 'escaped-baseline.json')), false, 'nothing written outside the repository');
 });
 
 test('the command line fails with file, line and fix, passes when clean and exits 2 on bad settings', (t) => {
