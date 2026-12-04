@@ -147,6 +147,25 @@ test('S-3 a governed session start names out-of-date Toolkit permissions in one 
   assert.doesNotMatch(off, /Toolkit permissions:/);
 });
 
+// Claude Code's session start no longer carries the line: its turn-end owed check shows the owner the
+// same line directly, so the start one only repeated it. Codex has no turn-end line and keeps it. Red on
+// main: Claude Code's start carried it too.
+test('S-6 out-of-date permissions: no start line in Claude Code, which has its turn-end line; Codex keeps the start line', () => {
+  const root = tmp();
+  const enabled = { state: 'ENABLED', rule: 'M1', materials_complete: true, programme_records_bind: false, root };
+  const outdated = (folder, host) => ({ checked: true, host, app: host === 'codex' ? 'Codex' : 'Claude Code', missing: 3, stale: 1 });
+  const start = (host, extra = {}) => gate.sessionLine(root, { stateReader: () => enabled, host, programmeDeps: { permissions: outdated }, ...extra });
+  assert.doesNotMatch(start('claude', { permissionsAtStart: false }), /Toolkit permissions:/);
+  assert.match(start('codex'), /Toolkit permissions: Codex's Toolkit permission lines on this computer are out of date \(3 missing, 1 old\)/);
+  // The Claude Code entry point leaves the line out and Codex's keeps it; Claude Code's turn-end line is still there.
+  const scripts = path.join(__dirname, '..', 'scripts');
+  assert.match(fs.readFileSync(path.join(scripts, 'toolkit-governance-hook.cjs'), 'utf8'), /gate\.sessionLine\(input\.cwd, \{[^}]*host: 'claude'[^}]*permissionsAtStart: false \}\)/);
+  const codex = fs.readFileSync(path.join(scripts, 'toolkit-codex-session-start.cjs'), 'utf8');
+  assert.match(codex, /gate\.sessionLine\(input\.cwd, \{[^}]*host: 'codex'/);
+  assert.doesNotMatch(codex, /permissionsAtStart/);
+  assert.match(fs.readFileSync(path.join(scripts, 'toolkit-owed-check-hook.cjs'), 'utf8'), /function permissionsNote\(/);
+});
+
 // The entry point that knows its app names it, and the shared gate passes it to the permissions check
 // (G2 round 1 of PR 1545, L5), rather than guessing from shell markers.
 test('S-4 the session line passes the calling app to the permissions check', () => {
