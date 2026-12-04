@@ -149,6 +149,25 @@ test('red-first (G2 L1 on PR 1731, round 4): a second ack before the due time re
   assert.equal(state.answerFinding(own, { id, state: 'acknowledged', next: 'another step', now: at(21) }).attention[0].due, at(45));
 });
 
+// G2 L1 on PR 1731, round 5: a restate stamps changed_at, and an ack stored before the 24-hour cap (due up
+// to 72 hours out) counts until the earlier of its due and changed_at + 24 hours. Keeping the stored due
+// let each restate move that time later (due t0+24h became t0+34h, then t0+57h). A restate stores the time
+// it keeps, so restating never lengthens the promise.
+test('red-first (G2 L1 on PR 1731, round 5): restating an ack stored with a 72-hour due never moves its due time later', () => {
+  const t0 = '2026-11-23T10:00:00.000Z';
+  const at = hours => new Date(Date.parse(t0) + hours * HOUR).toISOString();
+  const id = state.findingId('reconcile', 'READY_TO_CLOSE', 8, null, undefined);
+  const doc = { attention: [{ id, source: 'reconcile', code: 'READY_TO_CLOSE', issue: 8, head: null, state: 'acknowledged', first_seen: t0, changed_at: t0, due: at(72) }],
+    private: { attention_notes: { [id]: 'wait for the owner' } } };
+  const effective = entry => state.ackOverdue(entry, Date.parse(at(24)) - 1) ? 'early' : state.ackOverdue(entry, Date.parse(at(24))) ? at(24) : 'later';
+  assert.equal(effective(doc.attention[0]), at(24), 'stored with a 72-hour due, it counts for 24 hours');
+  const first = state.answerFinding(doc, { id, state: 'acknowledged', next: 'ask the owner after the release', now: at(10) });
+  assert.equal(first.attention[0].due, at(24), 'the restate stores the due time it keeps');
+  assert.equal(effective(first.attention[0]), at(24), 'still due at t0+24h, not t0+34h');
+  const second = state.answerFinding(first, { id, state: 'acknowledged', next: 'chase the release', now: at(20) });
+  assert.equal(effective(second.attention[0]), at(24), 'a second restate keeps it too');
+});
+
 test('N-9: netCallout: new under 4 h no, new at 4 h yes, acknowledged ahead no, past due yes (at once), catch-all under 24 h no', () => {
   const now = Date.parse('2026-11-23T12:00:00.000Z');
   const at = ms => new Date(ms).toISOString();

@@ -1295,7 +1295,9 @@ function answerFinding(doc, { id, state, reason = null, next = null, due = null,
   const target = changed.attention.find(item => item.id === id);
   target.state = state;
   target.changed_at = now;
-  if (state === 'acknowledged' && (!restate || sooner)) target.due = new Date(dueAt).toISOString();
+  // A restate stores the due time it keeps: the stored due alone, with changed_at moved, could count later
+  // than it did (an ack stored with a due past the 24-hour cap counts until changed_at + 24 hours).
+  if (state === 'acknowledged') target.due = new Date(restate && !sooner ? keptDue : dueAt).toISOString();
   else if (state === 'disposed') delete target.due;
   changed.private = { ...changed.private, attention_notes: { ...(changed.private.attention_notes || {}), [id]: note } };
   return changed;
