@@ -2384,3 +2384,43 @@ test('S7-1 a reply that only answers this chat is no result, and a message queue
   assert.match(message.output?.reason || '', /Session messages not acted on \(1\)/, JSON.stringify(message));
   assert.match(message.output.reason, /Session results not acted on \(1\)/);
 });
+
+// #1467 (seen 4 Dec 2026, 00:20-01:05Z): parked reviewers and builders edited local drafts, started a CI
+// watch and ended "waiting on CI"; each such turn was listed as a result, about ten stops in 45 minutes.
+// A turn that leaves its own background wait running and has no new head, verdict, report or question
+// (no push, store or GitHub write, message or question) only waits: its result comes at a later turn.
+// Red on 1436c1b: the local edit made every one of them a result.
+test('red-first (#1467): a waiting-only turn is not a result; one with a new head, report or question is', t => {
+  const EDIT = { name: 'Edit', input: { file_path: 'report.md', old_string: 'a', new_string: 'b' } };
+  const WATCH = { name: 'Bash', input: { command: 'gh pr checks 9 --watch --interval 60 > ci.log', run_in_background: true } };
+  const MONITOR = { name: 'Monitor', input: { command: 'until grep -q done ci.log; do sleep 30; done', description: 'CI' } };
+  const ASK = { name: 'mcp__ccd_turn__wrap_up', input: { recap: 'x', ask: 'Which fix first?', actions: [{ label: 'A' }] } };
+  const CASES = [
+    // [why, side turn, listed]
+    ['a CI wake that edited a draft and started a CI watch', { from: 'task', calls: [READ_CI, EDIT, WATCH] }, false],
+    ['a CI wake that edited a draft and started a monitor', { from: 'task', calls: [EDIT, MONITOR] }, false],
+    ['a resumed turn that edited a draft and started a monitor', { from: 'brief', calls: [EDIT, MONITOR] }, false],
+    ['a waiting turn that pushed a new head', { from: 'task', calls: [EDIT, PUSH, WATCH] }, true],
+    ['a waiting turn that sent a report', { from: 'task', calls: [EDIT, SEND, WATCH] }, true],
+    ['a waiting turn that saved its report', { from: 'task', calls: [EDIT, SAVE, MONITOR] }, true],
+    ['a waiting turn that asked a question', { from: 'task', calls: [EDIT, WATCH, ASK] }, true],
+    ['a turn that edited with no wait left running (its reply is its report)', { from: 'task', calls: [EDIT] }, true],
+  ];
+  for (const [why, turn, listed] of CASES) {
+    const result = sideResult(t, { rows: sideRows(turn) });
+    assert.equal(listsResult(result), listed, `${why}: ${JSON.stringify(result)}`);
+  }
+  // A wait whose result came back within the same turn is no longer running: the turn's reply is its report.
+  // Claude Code records a background result that lands mid-turn as a `queued_command` attachment whose
+  // prompt holds the notification (G2 M1 on PR 1750: every such row in a real transcript has this shape).
+  // Red before that fix: the turn was dropped as only waiting.
+  const landed = id => ({ type: 'attachment', sessionId: SIDE_CLI, timestamp: iso(SIDE_ENDED - 2000),
+    attachment: { type: 'queued_command', commandMode: 'task-notification', origin: { kind: 'task-notification', producer: 'session-task' },
+      prompt: `<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>${id}</tool-use-id>\n<status>completed</status>\n</task-notification>` } });
+  for (const [id, listed] of [['side_1', true], ['other', false]]) {
+    const rows = sideRows({ from: 'task', calls: [EDIT, WATCH] });
+    const last = rows.pop();
+    rows.push(landed(id), last);
+    assert.equal(listsResult(sideResult(t, { rows })), listed, `a ${id === 'side_1' ? 'wait that ended' : 'different task that ended'} in the turn`);
+  }
+});
