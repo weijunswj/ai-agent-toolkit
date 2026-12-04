@@ -626,17 +626,19 @@ class Fixture {
     if (spec.owner_session) this.#ownerSession();
     if (spec.bank_open) this.#bankOpen(spec.bank_open === 'used');
     this.#files(this.work, spec.files || {});
-    if (spec.transcript) fs.writeFileSync(this.transcript, spec.transcript.map(entry => JSON.stringify(this.expand(entry))).join('\n') + '\n');
+    // In this session's transcript and in side sessions' own, a top-level field written "{minutes_ago:N}"
+    // is that time as an ISO timestamp.
+    const dated = row => Object.fromEntries(Object.entries(row).map(([key, value]) => {
+      const ago = typeof value === 'string' && /^\{minutes_ago:(\d{1,5})\}$/.exec(value);
+      return [key, ago ? this.#now(Number(ago[1]) * 60000).toISOString() : value];
+    }));
+    if (spec.transcript) fs.writeFileSync(this.transcript, spec.transcript.map(entry => JSON.stringify(this.expand(dated(entry)))).join('\n') + '\n');
     // Side sessions' own transcripts, in another project folder beside this session's (a worktree has its
-    // own). A top-level field written "{minutes_ago:N}" is that time as an ISO timestamp.
+    // own).
     if (spec.side_transcripts) {
       const folder = path.join(path.dirname(path.dirname(this.transcript)), 'hook-pack-side');
       fs.mkdirSync(folder, { recursive: true });
       for (const [id, rows] of Object.entries(spec.side_transcripts)) {
-        const dated = row => Object.fromEntries(Object.entries(row).map(([key, value]) => {
-          const ago = typeof value === 'string' && /^\{minutes_ago:(\d{1,5})\}$/.exec(value);
-          return [key, ago ? this.#now(Number(ago[1]) * 60000).toISOString() : value];
-        }));
         fs.writeFileSync(path.join(folder, `${id}.jsonl`), rows.map(row => JSON.stringify(this.expand(dated(row)))).join('\n') + '\n');
       }
     }

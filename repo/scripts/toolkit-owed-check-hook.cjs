@@ -53,12 +53,13 @@
 //   newest verdict at its head is a FAIL or a PASS listing Lows or open Mediums while its builder session
 //   (the cache's record, else a session this chat started that the app shows with that PR) sits idle with
 //   no message from this chat since the verdict; RESULT_UNREAD, a session this chat started that ended a turn
-//   that did work with nothing done about it here since (no message to it, no archive, no programme.cjs
-//   record naming it). Its turns since this chat last acted on it are read from its own transcript: it
-//   is listed when any of them did work (a turn with no tool call, or a background-task wake that wrote
-//   and sent nothing, is no result), naming the end of the newest working turn; a transcript that cannot
-//   be read is listed, with a note. Also a message from such a session with nothing sent to it, archived
-//   or recorded for it here since, once per message.
+//   that did work with nothing done about it here since (no message to it, archive or programme.cjs
+//   record naming it after that turn ended). Its turns since this chat last acted on it are read from
+//   its own transcript: it is listed when any of them did work (a turn with no tool call, a
+//   background-task wake that wrote and sent nothing, or a turn this chat's message started that wrote
+//   nothing, is no result), naming the end of the newest working turn; a transcript that cannot be read
+//   is listed, with a note. Also a message from such a session with nothing sent to it, archived or
+//   recorded for it here since, once per message.
 // - a stop that would show cached findings or closes reads the parent document once first, live and
 //   read-only (parentRecheck, within 8 seconds): what the parent shows answered drops, the rest stays.
 // - tasks whose prerequisites cleared (INT-TK421-1529), in a controller's session: the attention cache's
@@ -330,8 +331,9 @@ class SideTranscripts {
 }
 
 // The side session's turns that ended after `sinceMs` and by `endedAt`, read from the end of its own
-// transcript: each one's start (a message, a background-task wake, its brief or another prompt), its tool
-// calls and how many of them wrote something or sent a message. Null when the turn at `endedAt` is not there.
+// transcript: each one's start and what started it (a message, and which session sent it; a
+// background-task wake; its brief or another prompt), its tool calls and how many of them wrote something
+// or sent a message. Null when the turn at `endedAt` is not there.
 function sideTurns(file, cliId, sinceMs, endedAt) {
   const tail = require('./toolkit-transcript-tail.cjs').readTail(file, TAIL_BYTES);
   if (!tail) return null;
@@ -339,7 +341,7 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
     && Number.isFinite(Date.parse(row.timestamp)) && Date.parse(row.timestamp) <= endedAt + EDGE_SLACK_MS);
   if (!rows.some(row => row.type === 'assistant')) return null;
   // The rows before the tail's first turn start belong to a turn whose start is not in the tail.
-  let turn = { from: 'unknown', tools: 0, writes: 0, sends: 0, lastAt: -Infinity };
+  let turn = { from: 'unknown', by: null, tools: 0, writes: 0, sends: 0, lastAt: -Infinity };
   const turns = [turn];
   let starts = 0;
   for (const row of rows) {
@@ -347,7 +349,8 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
     const results = Array.isArray(content) && content.length > 0 && content.every(part => part?.type === 'tool_result');
     if (row.type === 'user' && !results && (row.isMeta !== true || row.origin?.kind === 'peer')) {
       const kind = row.origin?.kind;
-      turn = { from: kind === 'peer' ? 'message' : kind === 'task-notification' ? 'task' : starts === 0 && tail.complete ? 'brief' : 'other', tools: 0, writes: 0, sends: 0, lastAt: Date.parse(row.timestamp) };
+      turn = { from: kind === 'peer' ? 'message' : kind === 'task-notification' ? 'task' : starts === 0 && tail.complete ? 'brief' : 'other',
+        by: kind === 'peer' ? String(row.origin.from || '') : null, tools: 0, writes: 0, sends: 0, lastAt: Date.parse(row.timestamp) };
       turns.push(turn);
       starts += 1;
       continue;
@@ -369,6 +372,9 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
 // acknowledgement, "Parked", "Holding", a held session's READY), or a background-task wake that wrote
 // nothing and sent nothing. On 2-3 Dec 2026, 36 of 116 stops listed such a turn.
 const noWork = turn => turn.tools === 0 || (turn.from === 'task' && turn.writes === 0 && turn.sends === 0);
+// A turn that a message from this chat (`self`) started and that wrote nothing only answers that message:
+// no new report (#1467 S7).
+const onlyAnswers = (turn, self) => turn.from === 'message' && Boolean(self) && turn.by === self && turn.writes === 0;
 
 // ---- desktop session files ---------------------------------------------------------------------
 
@@ -560,7 +566,7 @@ function unblockRead({ root, cache, env, deps }) {
 // (INT-TK421-1451), from the live verdicts, the cache's builders, the desktop app's session files and this
 // chat's own transcript. Each item stops the turn once (its key names the verdict or the turn end).
 const RESULT_WINDOW_MS = 24 * 60 * 60 * 1000;
-function readyWork({ repository, transcript, side, cache, cacheModule, landing, env, deps, nowMs }) {
+function readyWork({ repository, transcript, side, cache, cacheModule, landing, env, deps, nowMs, self }) {
   const items = [];
   const notes = [];
   const sentTo = (names, sinceMs) => transcript.messages.some(message => names.includes(message.target) && message.at > sinceMs);
@@ -620,6 +626,12 @@ function readyWork({ repository, transcript, side, cache, cacheModule, landing, 
   // it. Its turns since this chat last acted on it are read from its own transcript, so a quiet turn (a
   // read-only task wake, a "Linked sessions now" wake) never hides an earlier working one; a transcript
   // that cannot be read is listed (S1, G2 M1 on PR 1726).
+  // Acted on: a message to the session, an archive, or a programme record naming it or its assignment,
+  // made after the turn ended. A message sent while a turn ran says nothing about that turn's result,
+  // which did not exist yet (G2 M1 on PR 1736). A turn that only answers a message from here (it wrote
+  // nothing) is no new result (#1467 row 9); replayed on the controller's chat of 2-3 Dec 2026, that
+  // rule lists 140 session turns instead of 142.
+  const quiet = turn => noWork(turn) || onlyAnswers(turn, self);
   const finished = new Set(side.due.map(entry => entry.session));
   const transcripts = new SideTranscripts(transcript.file);
   let unread = 0;
@@ -634,11 +646,11 @@ function readyWork({ repository, transcript, side, cache, cacheModule, landing, 
     if (since > entry.endedAt || transcript.archived.includes(entry.session)) continue;
     const found = transcripts.find(entry.cli);
     const turns = found ? sideTurns(found.file, found.id, since, entry.endedAt) : null;
-    if (turns && turns.every(noWork)) continue;
+    if (turns && turns.every(quiet)) continue;
     if (!turns) unread += 1;
     // The newest turn that did work, when a quiet turn came after it: the item names that turn's end, so
     // the controller reads it and not only the quiet last reply (G2 L3 on PR 1726 round 2).
-    const worked = turns ? turns.filter(turn => !noWork(turn)).at(-1) : null;
+    const worked = turns ? turns.filter(turn => !quiet(turn)).at(-1) : null;
     const when = worked && worked !== turns.at(-1)
       ? `its turn that did work ended at ${new Date(worked.lastAt).toISOString().slice(0, 16)}Z (later turns did none)`
       : `its turn ended at ${new Date(entry.endedAt).toISOString().slice(0, 16)}Z`;
@@ -648,7 +660,9 @@ function readyWork({ repository, transcript, side, cache, cacheModule, landing, 
   // A message a session this chat started sent here, with nothing sent to it, archived or recorded for it
   // since (the same test as RESULT_UNREAD). Keyed on what was done about that session, not on any tool
   // call: 9 of 10 stops that caught owed work on 2-3 Dec came after a message that began the turn and a
-  // tool call that did something else (G2 M2 on PR 1726). Listed once per message.
+  // tool call that did something else (G2 M2 on PR 1726). Listed once per message. The answer
+  // rule is not applied here: a message sent to that session before this one arrived says nothing about
+  // whether this chat saw this one.
   const started = new Map(side.started.map(entry => [entry.session, entry]));
   for (const peer of transcript.peers) {
     const entry = started.get(peer.from);
@@ -841,7 +855,7 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     }
     // Ready work nobody is on: only here, in a Claude desktop controller chat (row 10).
     if (transcript && transcript.controller && !side.note) {
-      const work = readyWork({ repository, transcript, side, cache, cacheModule, landing, env, deps, nowMs });
+      const work = readyWork({ repository, transcript, side, cache, cacheModule, landing, env, deps, nowMs, self });
       items.push(...work.items);
       notes.push(...work.notes);
     }
