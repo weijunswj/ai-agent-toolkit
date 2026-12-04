@@ -108,8 +108,15 @@ function decidePrompt(input, environment = process.env) {
   } catch { approvalNote = 'Toolkit could not record merge approvals from this message. A later merge still needs an unused recorded approval.'; }
   const decision = new (gate().PromptHold)({ environment }).decide({ cwd: input?.cwd, prompt: input?.prompt, sessionId: gate().sessionIdOf(input) });
   if (decision.action === 'block') return { block: [decision.reason, approvalNote].filter(Boolean).join('\n') };
-  const context = [decision.context, approvalNote].filter(Boolean).join('\n');
+  // A typed Toolkit command, read by intent, gets its one line (toolkit-commands.cjs), unless the gate
+  // read this message itself (the governance question, a reply to it): the gate comes first.
+  const context = [decision.context, approvalNote, decision.context ? '' : commandLine(input?.prompt)].filter(Boolean).join('\n');
   return context ? { context } : {};
+}
+
+// The typed command's line is advice only: if it cannot be read, the message passes without it.
+function commandLine(prompt) {
+  try { return require('./toolkit-commands.cjs').promptContext(prompt); } catch { return ''; }
 }
 
 const PROMPT_FAILED = `Toolkit: the governance check failed, so your message was held and not sent. If this keeps happening, open Codex in a folder outside any git repository and say \`setup toolkit\` to repair the installed hooks. ${NEVER_OWNER}`;

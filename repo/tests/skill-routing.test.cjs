@@ -557,7 +557,7 @@ test('human setup docs cover platform-specific skill and rule setup fairly', () 
   assert.match(howToUse, /### Manual Skill Folder Locations/);
   assert.match(howToUse, /\| Platform \| Manual Toolkit-owned skill folder locations \| Active instruction files \|/);
   assert.match(howToUse, /\| Codex \| `<repo>\\\.agents\\skills\\<skill-name>\\`<br>`%USERPROFILE%\\\.agents\\skills\\<skill-name>\\` \| `AGENTS\.md` \|/);
-  assert.match(howToUse, /\| Claude Code \| `<repo>\\\.claude\\skills\\<skill-name>\\`<br>`%USERPROFILE%\\\.claude\\skills\\<skill-name>\\` \| `AGENTS\.md`, `CLAUDE\.md` shim \|/);
+  assert.match(howToUse, /\| Claude Code \| `<repo>\\\.claude\\skills\\<skill-name>\\`<br>`%USERPROFILE%\\\.claude\\skills\\<skill-name>\\` \| `AGENTS\.md`, or the repository's own `CLAUDE\.md` \|/);
   assert.match(howToUse, /\| OpenCode \| `<repo>\\\.opencode\\skills\\<skill-name>\\`[^\n]*\| `AGENTS\.md` \|/);
   assert.match(howToUse, /\| Antigravity 2 \| `<workspace>\\\.agents\\skills\\<skill-name>\\` \(portable copy only; no native plugin\) \| `AGENTS\.md` \|/);
   assert.doesNotMatch(howToUse, /bootstrap file into|Antigravity 2 bootstrap|00-agent-toolkit-bootstrap/, 'no install route puts an Antigravity bootstrap into a repository');
@@ -600,7 +600,9 @@ test('human setup docs cover platform-specific skill and rule setup fairly', () 
   assert.doesNotMatch(readme, /\[`(?:AGENTS|CLAUDE|GEMINI)\.template\.md`\]\(skills\/repository-agent-rules\/(?:AGENTS|CLAUDE|GEMINI)\.template\.md\)/);
 
   assert.match(aiRulesReadme, /\| Template \| Target \| When \|/);
-  assert.match(aiRulesReadme, /\| \[repo-local\/CLAUDE\.shim\.template\.md\]\(repo-local\/CLAUDE\.shim\.template\.md\) \| `CLAUDE\.md` \| Claude Code; exactly the line `@AGENTS\.md`, no markers \|/);
+  // Toolkit writes no CLAUDE.md, so no shim template is listed or installed.
+  assert.doesNotMatch(aiRulesReadme, /CLAUDE\.shim\.template/);
+  assert.match(aiRulesReadme, /No governed block, Antigravity bootstrap or `CLAUDE\.md` shim template exists/);
   // The governed block and Antigravity bootstrap are never installed into a repository any more.
   assert.doesNotMatch(aiRulesReadme, /\| \[repo-local\/(?:AGENTS\.managed|antigravity-bootstrap)\.template\.md\]/);
   assert.match(aiRulesReadme, /\| Codex \| `<repo>\\\.agents\\skills\\<skill>\\`/);

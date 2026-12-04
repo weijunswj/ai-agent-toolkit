@@ -2,10 +2,9 @@
 'use strict';
 
 // Projects the canonical agent-rule sources into every instruction surface this repository owns,
-// writing them (--write) or checking them (default), and reports every error in one run:
-//   - the CLAUDE.md shim, which is exactly the import line `@AGENTS.md` with no markers, into its
-//     portable copy and this repository's root CLAUDE.md;
-//   - the n8n safety rules into the three portable n8n skill derivatives.
+// writing them (--write) or checking them (default), and reports every error in one run: the n8n
+// safety rules into the three portable n8n skill derivatives. No CLAUDE.md is written: Claude Code
+// reads AGENTS.md itself where a repository has no CLAUDE.md.
 // Neither the global nor the governed rules are projected here: setup installs the global rules into each
 // harness's user-level file, and the installed Toolkit delivers the governed rules at session start,
 // this repository included, so root AGENTS.md is all hand-written. The check refuses a Toolkit block
@@ -38,16 +37,11 @@ const n8nDerivativePaths = Object.freeze([
   'skills/n8n-environment-setup/references/n8n-safety-rules.md',
   'skills/n8n-workflow-transport/references/n8n-safety-rules.md'
 ]);
-const templateRoot = 'repo/contracts/agent-rules/repo-local';
-const publishedRoot = 'skills/repository-agent-rules/repo-local';
 // Root files that must stay free of Toolkit copies. Antigravity reads AGENTS.md itself.
 const ROOT_AGENTS = 'AGENTS.md';
 // Antigravity's workspace rule folder: this repository keeps nothing there. Matched in any letter
 // case, since a case-insensitive checkout reads .Agents/Rules as the same folder.
 const RULES_FOLDER = Object.freeze(['.agents', 'rules']);
-// The CLAUDE.md shim is recognised by exact content, so it carries no markers. Claude Code reads
-// the import natively; Antigravity reads AGENTS.md itself, so no GEMINI.md shim exists.
-const CLAUDE_SHIM = Object.freeze({ file: 'CLAUDE.shim.template.md', target: 'CLAUDE.md', text: '@AGENTS.md\n' });
 
 function normalizeWorkspaceRel(value) {
   return path.posix.normalize(String(value).replace(/\\/g, '/'));
@@ -187,23 +181,10 @@ class InstructionProjectionOperation {
     }
   }
 
-  #projectClaudeShim() {
-    const relPath = `${templateRoot}/${CLAUDE_SHIM.file}`;
-    const source = this.#readRequired(relPath);
-    if (source === null) return;
-    if (source !== CLAUDE_SHIM.text.trimEnd()) {
-      this.#fail(`${relPath} must be exactly the line @AGENTS.md.`);
-      return;
-    }
-    this.#project(`${publishedRoot}/${CLAUDE_SHIM.file}`, CLAUDE_SHIM.text, 'portable instruction template');
-    this.#project(CLAUDE_SHIM.target, CLAUDE_SHIM.text);
-  }
-
   run() {
     this.#refuseRootCopies();
     this.#readRequired(globalPath);
     this.#projectN8n();
-    this.#projectClaudeShim();
     return { errors: this.#errors };
   }
 }
@@ -215,8 +196,6 @@ function validateAndSync(options = {}) { return new InstructionProjectionOperati
 // file is hand-written).
 const PROJECTED_OUTPUTS = Object.freeze([
   ...n8nDerivativePaths.map(file => ({ path: file, blocks: null })),
-  { path: `${publishedRoot}/${CLAUDE_SHIM.file}`, blocks: null },
-  { path: CLAUDE_SHIM.target, blocks: null },
 ].map(Object.freeze));
 
 if (require.main === module) {

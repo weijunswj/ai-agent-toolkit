@@ -29,7 +29,7 @@ test('setup governance and refresh governance, which Toolkit tells the user to s
     assert.equal(commands.phraseContext(phrase).replace(`\`${phrase}\``, ''), commands.phraseContext('toolkit governance').replace('`toolkit governance`', ''), phrase);
   }
   assert.equal(commands.typedCommand('toolkit setup').action, 'setup', 'plain toolkit setup is still machine setup');
-  assert.equal(commands.typedCommand('please refresh governance'), null);
+  assert.deepEqual(commands.typedCommand('please refresh governance'), { phrase: 'refresh governance', action: 'guide', typed: 'please refresh governance' }, 'a filler word changes nothing');
 });
 
 test('the governance guide runs setup, then offers the next step without answering for the user', t => {
@@ -98,13 +98,44 @@ test('each typed command maps to its own action, whatever the letter case, spaci
   for (const [text, action] of cases) assert.equal(commands.typedCommand(text)?.action, action, text);
 });
 
-test('anything that is not the whole message is plain text', () => {
-  const plain = ['toolkit set env', 'toolkit', 'toolkit cmd please', 'please toolkit cmd', 'toolkit cmd\ntoolkit setup', 'toolkit cmd..', 'toolkit cmd!',
-    'toolkit-cmd', '`toolkit cmd`', '"toolkit cmd"', 'toolkit show env OPENAI_API_KEY', '<b>toolkit cmd</b>', '', ' ', `toolkit cmd${' '.repeat(80)}`, null, undefined, 7, {}, ['toolkit cmd']];
+test('a message with words that are no command words, more lines or more length is plain text', () => {
+  const plain = ['toolkit set env', 'toolkit cmd\ntoolkit setup', 'toolkit show env OPENAI_API_KEY', '<b>toolkit cmd</b>', 'what is toolkit governance', 'toolkit is broken',
+    'please refresh the page', 'refresh', 'update', 'setup', 'takeover controller', 'controller', '', ' ', `toolkit cmd${' '.repeat(80)}`, null, undefined, 7, {}, ['toolkit cmd']];
   for (const text of plain) {
     assert.equal(commands.typedCommand(text), null, String(text));
     assert.equal(commands.phraseContext(text), '', String(text));
   }
+});
+
+// INT-TK421-1538 (owner, 4 Dec 2026): `governance refresh`, typed in a new chat, ran a copies refresh
+// instead of the governance setup, because only exact phrases were commands. A message that means a
+// command runs it, whatever the word order, a synonym or one small typo; one close to commands but on
+// none has the agent ask once. Red on 0c10ffc: each of these read as plain text.
+test('red-first (#1467): a typed command is read by intent: word order, synonyms, fillers, punctuation and one small typo', () => {
+  const cases = [
+    ['governance refresh', 'refresh governance', 'guide'], ['Governace refresh.', 'refresh governance', 'guide'], ['set up governance', 'governance setup', 'guide'],
+    ['refresh toolkit', 'toolkit refresh', 'refresh'], ['update toolkit', 'toolkit refresh', 'refresh'], ['toolkit cmd please', 'toolkit cmd', 'list'],
+    ['please toolkit cmd', 'toolkit cmd', 'list'], ['toolkit cmd!', 'toolkit cmd', 'list'], ['toolkit-cmd', 'toolkit cmd', 'list'], ['`toolkit cmd`', 'toolkit cmd', 'list'],
+    ['toolkti cmd', 'toolkit cmd', 'list'], ['toolkit help', 'toolkit cmd', 'list'], ['toolkit keys', 'toolkit env', 'env'], ['governance off', 'turn off governance', 'off'],
+    ['turn governance off', 'turn off governance', 'off'], ['tidy toolkit memory', 'toolkit memory tidy', 'memory'],
+  ];
+  for (const [text, phrase, action] of cases) {
+    assert.deepEqual(commands.typedCommand(text), { phrase, action, typed: text.trim().replace(/\.$/, '').toLowerCase() }, text);
+    assert.match(commands.phraseContext(text), new RegExp(`^Toolkit command: the user typed \`[^\`]+\`, which is the Toolkit command \`${phrase}\`\\. Do what it asks, and nothing else in its place\\. `), text);
+  }
+  // The exact phrase reads as before, and `controller takeover` is never read by intent.
+  assert.deepEqual(commands.typedCommand('refresh governance'), { phrase: 'refresh governance', action: 'guide' });
+  assert.equal(commands.commandIntent('takeover controller'), null);
+});
+
+test('red-first (#1467): a message close to commands but on none asks the user once, and runs nothing', () => {
+  for (const [text, named] of [['governance refresh off', ['turn off governance', 'refresh governance']], ['toolkit setup env', ['toolkit setup', 'toolkit env']]]) {
+    assert.equal(commands.typedCommand(text), null, text);
+    const line = commands.phraseContext(text);
+    assert.match(line, new RegExp(`^Toolkit command: the user's message \`${text}\` is close to more than one Toolkit command: \`${named[0]}\` or \`${named[1]}\`\\. Ask them once which one to run, and run nothing until they answer\\.$`), text);
+  }
+  assert.equal(commands.phraseContext('toolkit show'), "Toolkit command: the user's message `toolkit show` is close to the Toolkit command `toolkit show env` but is not it. Ask them once whether to run `toolkit show env`, and run nothing until they answer.");
+  assert.match(commands.phraseContext('toolkit'), /is close to more than one Toolkit command: `toolkit cmd`, .* Ask them once which one to run/);
 });
 
 test('the context line names the phrase and the one action to take', () => {
@@ -153,9 +184,9 @@ test('the list is one two-column table per group, in group order, with every com
   assert.equal(lines.filter(line => line.startsWith('| `')).length, commands.COMMANDS.length);
 });
 
-// The prompt hooks add nothing for a typed command (INT-TK421-1323), so the skill is the one route: it
-// sends every typed command to the script, which prints what that command asks for. Read on its own,
-// `toolkit governance` once became a status summary instead of the bank (#1373).
+// The skill sends every typed command to the script too, which prints the hooks' own line, so a chat
+// with no hook line (hooks off or timed out) gets the same route. Read on its own, `toolkit governance`
+// once became a status summary instead of the bank (#1373).
 test('the toolkit-setup skill gets the line for any typed command from the script', () => {
   const skill = fs.readFileSync(path.join(__dirname, '..', '..', 'skills', 'toolkit-setup', 'SKILL.md'), 'utf8');
   assert.match(skill.match(/^description: .*$/m)[0], /`setup toolkit`, `refresh toolkit`, [^\n]*`toolkit cmd`, `toolkit governance`, refresh governance and toolkit permissions/);
@@ -166,7 +197,7 @@ test('the toolkit-setup skill gets the line for any typed command from the scrip
     assert.equal(run.status, 0, phrase);
     assert.equal(run.stdout, `${commands.phraseContext(phrase)}\n`, phrase);
   }
-  for (const text of ['toolkit governance check', 'please toolkit governance', '']) {
+  for (const text of ['toolkit governance check', 'what is toolkit governance', '']) {
     const run = spawnSync(process.execPath, [SCRIPT, text], { encoding: 'utf8' });
     assert.equal(run.status, 1, text);
     assert.equal(run.stdout, '', text);
@@ -180,18 +211,53 @@ test('the how-to guide shows the same commands', () => {
   for (const command of commands.COMMANDS) for (const text of command.type) assert.ok(guide.includes(`\`${text}\``), `${text} is missing from HOW-TO-USE.md`);
 });
 
-// INT-TK421-1323: the host delivers the user's message and the skill reads it; the hook adds no line.
-// The Codex prompt hook is held to the same by the hook pack (CMD.typed-command-adds-no-note).
+// INT-TK421-1538 (superseding the no-line rule of INT-TK421-1323): the prompt hooks add the one line for a
+// typed command, read by intent, so routing never rests on the model loading the toolkit-setup skill. The
+// Codex prompt hook is held to the same by the hook pack (CMD.typed-command-by-intent).
 function prompt(decision, text, environment = {}) {
   const stubGate = { ...gate, PromptHold: class { decide() { return decision; } }, sessionIdOf: () => 'session' };
   const mergeHold = { recordPromptNote: () => ({ count: 0, note: '' }) };
   return claudeHook.respond('UserPromptSubmit', { cwd: process.cwd(), prompt: text }, { gate: stubGate, mergeHold, environment });
 }
+const added = result => result.hookSpecificOutput?.additionalContext || '';
 
-test('Claude Code prompt hook: a typed command adds no note, on a computer or in the cloud', () => {
+test('red-first (#1467): Claude Code prompt hook adds the typed command\'s line, read by intent, on a computer or in the cloud', () => {
   for (const environment of [{}, { CLAUDE_CODE_REMOTE: 'true' }]) {
-    for (const phrase of commands.PHRASES) assert.deepEqual(prompt({ action: 'pass' }, phrase, environment), {}, phrase);
+    for (const phrase of commands.PHRASES) assert.equal(added(prompt({ action: 'pass' }, phrase, environment)), commands.phraseContext(phrase), phrase);
+    assert.match(added(prompt({ action: 'pass' }, 'governance refresh', environment)), /^Toolkit command: the user typed `governance refresh`, which is the Toolkit command `refresh governance`\. Do what it asks, and nothing else in its place\. Show the user Toolkit's governance setup/);
+    assert.match(added(prompt({ action: 'pass' }, 'refresh governance', environment)), /^Toolkit command: the user typed `refresh governance`\. .*Run exactly `node "[^"]*toolkit-governance\.cjs" setup`/);
+    assert.match(added(prompt({ action: 'pass' }, 'governance refresh off', environment)), /close to more than one Toolkit command: `turn off governance` or `refresh governance`\. Ask them once which one to run/);
+    for (const text of ['please refresh the page', 'what is toolkit governance', 'merge 12']) assert.deepEqual(prompt({ action: 'pass' }, text, environment), {}, text);
   }
+  // Only the user's own typed text: a relayed Projects message is none.
+  const wake = `<wake reason="mention" current-time="2026-11-11T05:00:00Z"><project id="chan_example" type="project"><thread ts="cmsg_thread"><message trigger="true" from="agent" trust="relay" id="cmsg_one" sent-at="2026-11-11T05:00:00Z">governance refresh</message></thread></project></wake>`;
+  assert.deepEqual(prompt({ action: 'pass' }, wake), {});
+});
+
+// The command line is advice only: if toolkit-commands.cjs cannot load, both real hook files still pass
+// the message in a governed repository, where a hook failure would hold it.
+test('red-first (#1467): a prompt hook whose command reader cannot load still passes the message, adding no line', () => {
+  const fixtures = require('./toolkit-governed-fixture-support.cjs');
+  const home = fixtures.governedHome();
+  const repo = fixtures.makeGoverned(fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-commands-broken-')), 'commands-broken');
+  try {
+    const env = { ...process.env, TOOLKIT_GOVERNANCE_OFFLINE: '1', HOME: home, USERPROFILE: home, APPDATA: path.join(home, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
+      CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex') };
+    for (const key of Object.keys(env)) if (/^(TOOLKIT_GATE_|TOOLKIT_NATIVE_HELPER_|CLAUDE_CODE_REMOTE)/.test(key)) delete env[key];
+    const preload = path.join(__dirname, 'toolkit-test-module-blocker-preload.cjs');
+    const scripts = path.join(__dirname, '..', 'scripts');
+    const hooks = [[path.join(scripts, 'toolkit-governance-hook.cjs'), '--event', 'UserPromptSubmit'], [path.join(scripts, 'toolkit-codex-helper-hook.cjs')]];
+    for (const [hook, ...args] of hooks) {
+      const send = blocked => spawnSync(process.execPath, ['--require', preload, hook, ...args], { cwd: repo, encoding: 'utf8', timeout: 20000, windowsHide: true,
+        input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', cwd: repo, prompt: 'governance refresh', session_id: 'commands-broken' }), env: { ...env, TOOLKIT_TEST_BLOCKED_MODULES: blocked } });
+      const intact = send('');
+      assert.equal(intact.status, 0, `${hook}: ${intact.stderr}`);
+      assert.match(intact.stdout, /the Toolkit command `refresh governance`/, hook);
+      const broken = send('toolkit-commands.cjs');
+      assert.equal(broken.status, 0, `${hook}: ${broken.stderr}`);
+      assert.doesNotMatch(`${broken.stdout}${broken.stderr}`, /Toolkit command|"block"|"deny"|governance check failed/, hook);
+    }
+  } finally { fs.rmSync(repo, { recursive: true, force: true }); }
 });
 
 test('Claude Code prompt hook: a refusal, the governance question and other governance context are returned unchanged', () => {

@@ -10,7 +10,7 @@ Last reviewed against `main` `51c6bbe`.
 |---|---|---|
 | Skills | `skills/` | The copyable product: one folder per skill, edited directly |
 | Agent-rule sources | `repo/contracts/agent-rules/` | Global rules, gate rules, governed-repository rules, n8n safety rules, skill routing |
-| Repo-local templates | `repo/contracts/agent-rules/repo-local/` | The one-line `CLAUDE.md` shim, projected into `skills/repository-agent-rules/repo-local/`; governed repositories get the governed rules from the installed Toolkit at session start, so no `AGENTS.md` or Antigravity bootstrap copy is shipped |
+| Repo-local templates | `skills/repository-agent-rules/repo-local/` | The programme file template only; governed repositories get the governed rules from the installed Toolkit at session start, so no `AGENTS.md`, `CLAUDE.md` or Antigravity bootstrap copy is shipped |
 | Projects controller skill | `repo/contracts/claude-projects/web-controller-projects/` | Source of the Claude Projects coordinator skill and its `reference/` files, read by the coordinator from the copy pulled from the repo into the project library and saved on claude.ai from a skill card when it fits one, the managed project-instructions block it places and its scheduled task templates; never offered as a plugin skill |
 | Controller kernel | `repo/contracts/controller-kernel/` | Stack registry, controller decision, gate IR and Codex adapter schemas |
 | Bridge contract | `repo/contracts/toolkit-local-bridge/` | Package version and native plugin inputs |
@@ -30,7 +30,7 @@ Last reviewed against `main` `51c6bbe`.
 | Native plugin install | `repo/scripts/setup-claude-toolkit-plugin.cjs`, `repo/scripts/setup-codex-toolkit-plugin.cjs` |
 | Session-start hooks and bridge | `repo/scripts/toolkit-local-bridge.cjs`, `repo/scripts/toolkit-codex-session-start.cjs` |
 | Install check | `repo/scripts/toolkit-install-health.cjs`, `repo/scripts/toolkit-release-identity.cjs` (is a merged fix in each Toolkit copy on this host), `repo/scripts/toolkit-claude-account-copy.cjs` (the Claude app copy steps, shared with the session-start reminder and the daily check-in); Codex's Toolkit state and bundle fingerprint, read from the Codex files only, in `repo/scripts/toolkit-codex-install-state.cjs` (`--check` also asks the Codex the gate will run, named with `--codex`, once through its app-server, and holds gate launches until the files and that Codex agree every hook is on) |
-| Typed commands (`toolkit cmd` and the other phrases the toolkit-setup skill reads) and the command list | `repo/scripts/toolkit-commands.cjs` |
+| Typed commands (`toolkit cmd` and the other phrases both prompt hooks and the toolkit-setup skill read, by intent) and the command list | `repo/scripts/toolkit-commands.cjs` |
 | Report-only scan for Toolkit files left in repositories with governance off | `repo/scripts/toolkit-leftover-files.cjs` |
 | Keys and tokens (`toolkit env`) | `repo/scripts/toolkit-env.cjs`, `repo/scripts/toolkit-env-store.cjs`, `repo/scripts/toolkit-env-feeders.cjs`, `repo/scripts/toolkit-env-editor.cjs` |
 | Global rules installer | `repo/scripts/toolkit-global-rules.cjs` |

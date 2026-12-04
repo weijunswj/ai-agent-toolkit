@@ -1,5 +1,18 @@
 # Toolkit Changelog
 
+## 3.247.0
+
+### Changed
+
+- **Typed commands by intent:** a short message that means a Toolkit command now runs that command, whatever the word order, a plain synonym (`update` for refresh, `keys` for env, `help` for cmd) or one small typo. `governance refresh` opens the governance setup, as `refresh governance` does. A message close to more than one command, such as `toolkit setup env`, gets one question asking which to run, and nothing runs until you answer. Ordinary text, a message on more than one line and the governance answer words stay plain language, and `controller takeover` is still read only as those two words.
+- **The typed-command line is back in the prompt hooks:** the Claude Code and Codex prompt hooks again add one line naming the command a typed message asks for, so the route no longer depends on the agent choosing to load the Toolkit setup skill. The line is left out when the governance question or a reply to it comes with the same message. The skill still reads the message the same way when no hook ran.
+
+## 3.246.0
+
+### Changed
+
+- **No CLAUDE.md shim:** Toolkit no longer writes or checks the one-line `CLAUDE.md` (`@AGENTS.md`). Claude Code 2.1.277 and later reads a repository's `AGENTS.md` itself where it has no `CLAUDE.md`. A `CLAUDE.md` an older setup wrote stays as it is. Toolkit's own repository drops its `CLAUDE.md`, and its session-start check no longer compares one with a template.
+
 ## 3.245.0
 
 ### Changed
