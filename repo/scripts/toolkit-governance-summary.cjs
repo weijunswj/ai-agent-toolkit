@@ -37,8 +37,9 @@ const fileOf = entry => (typeof entry.file === 'function' ? entry.file() : entry
 // once its checks pass. The failure this prevents (owner UAT, 4 December): refresh governance named an
 // update pull request and stopped, so it waited unmerged until the owner found it on GitHub.
 const CARD_HERE = 'its checks run first, then Toolkit\'s merge card asks you here';
+// An update the controller lands under task auto-merge (update.open.lands) is no merge for the chat.
 function namedMerge(facts) {
-  const pull = facts.update?.refresh || facts.update?.open || null;
+  const pull = facts.update?.refresh || (facts.update?.open?.lands ? null : facts.update?.open) || null;
   return pull && Number.isSafeInteger(pull.number) && pull.number > 0 && typeof pull.url === 'string' ? { number: pull.number, url: pull.url } : null;
 }
 
@@ -563,11 +564,14 @@ function summaryRows(facts) {
   const listedParents = parents.map(issue => `#${issue}`).join(', ');
   if (parents.length && facts.controller === null) steps.push({ part: NAME.parent, text: `${listedParents} has no programme state yet, so the sweep cannot draw it. Say toolkit governance to finish setup, which writes it.` });
   // The programme file update: a pull request already waiting is the step; else the question below.
+  // One the controller lands under task auto-merge is listed for it under the table instead.
   const update = facts.update;
+  const controllerItems = [];
   if (update?.open && update.refresh) {
     const checks = update.refresh.checks;
     steps.push({ part: 'Programme file', text: `An update waits in ${update.open.url}, but Toolkit's refresh pull request ${update.refresh.url} adds the ${listed(checks)} ${checks.length === 1 ? 'check' : 'checks'}, which that update does not list. The refresh pull request comes first (${CARD_HERE}); then tell your agent to close the update and say toolkit governance, so one update covers ${checks.length === 1 ? 'it' : 'them'} too.` });
-  } else if (update?.open) steps.push({ part: 'Programme file', text: `An update waits in ${update.open.url}: ${CARD_HERE}.` });
+  } else if (update?.open?.lands) controllerItems.push(`For your controller: the update in ${update.open.url} only raises min_toolkit, so with task auto-merge on your controller lands it once its checks pass, with one notice to you after. Nothing waits for you.`);
+  else if (update?.open) steps.push({ part: 'Programme file', text: `An update waits in ${update.open.url}: ${CARD_HERE}.` });
   else if (update?.refresh) {
     const checks = update.refresh.checks;
     steps.push({ part: 'Programme file', text: `It is behind this Toolkit, and Toolkit's refresh pull request ${update.refresh.url} adds the ${listed(checks)} ${checks.length === 1 ? 'check' : 'checks'}: ${CARD_HERE}. Once it has merged, one pull request brings the programme file up to date, with ${checks.length === 1 ? 'that check' : 'those checks'} included.` });
@@ -592,7 +596,7 @@ function summaryRows(facts) {
     if (!facts.offline && !unread.some(entry => entry.key === key) && /(^|; )Not checked here yet/.test(String(state))) unread.push({ key, why: 'some of it could not be read from GitHub' });
   }
   // What the short cells count, listed under the table.
-  const details = [[NAME.protection, finish.details?.protection || []], [NAME.security, finish.details?.security || []]].filter(([, items]) => items.length);
+  const details = [[NAME.protection, finish.details?.protection || []], [NAME.security, finish.details?.security || []], ['Programme file', controllerItems]].filter(([, items]) => items.length);
   // Settings drift Toolkit fixes: asked after the programme file update, when that is asked too.
   if (finish.fix) steps.push({ part: 'GitHub settings', text: `They have drifted from what governance needs, as the table shows, and one yes fixes them the way a turn-on sets them up. Answer question ${questionNumbers(facts).fix} below.` });
   steps.push(...later);
