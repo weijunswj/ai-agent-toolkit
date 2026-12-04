@@ -164,6 +164,18 @@ function fragmentProblems(rel, text) {
     return !body.slice(start + 1, next === -1 ? undefined : next).some((line) => line.trim());
   });
   if (empty) problems.push(`${rel} has an empty "${OLDER_COPIES_HEADING}" section; name what older Toolkit copies cannot read, or remove the section`);
+  // The fold and the readers-first check read headings line by line, so a quoted heading inside a
+  // fenced code block would still flag the release.
+  let fence = null;
+  const fenced = body.some((line, index) => {
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    if (marker && (!fence || marker[1][0] === fence[0] && marker[1].length >= fence.length)) {
+      fence = fence ? null : marker[1];
+      return false;
+    }
+    return Boolean(fence) && flags.includes(index);
+  });
+  if (fenced) problems.push(`${rel} has a "${OLDER_COPIES_HEADING}" heading inside a fenced code block, which still flags the release; quote it without the "###" or remove it`);
   return problems;
 }
 

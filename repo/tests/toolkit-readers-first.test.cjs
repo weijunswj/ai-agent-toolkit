@@ -111,6 +111,16 @@ test('an empty "Older copies must update" section is a fragment problem, never a
   assert.deepEqual(versionAtMerge.fragmentProblems('feature.md', `${HEADING}\n\n- **x:** it adds EXAMPLE_CODE.\n`), []);
 });
 
+test('the heading quoted inside a fenced code block is a fragment problem, as it would still flag the release', () => {
+  const fenced = `feature.md has a "${HEADING}" heading inside a fenced code block, which still flags the release; quote it without the "###" or remove it`;
+  for (const fence of ['```', '```text', '~~~', '````md']) {
+    const text = `### Changed\n\n- **x:** y, written as:\n\n${fence}\n${HEADING}\n\n- **z:** w\n${fence.replace(/[a-z]+$/, '')}\n`;
+    assert.deepEqual(versionAtMerge.fragmentProblems('feature.md', text), [fenced], fence);
+  }
+  // Outside a closed fence the heading is a real section again.
+  assert.deepEqual(versionAtMerge.fragmentProblems('feature.md', `### Changed\n\n\`\`\`\nnode x\n\`\`\`\n\n${HEADING}\n\n- **z:** it adds \`EXAMPLE_CODE\`.\n`), []);
+});
+
 // The CI check, through validate's own entry (validateVersionAgainstBase, as CI runs it with
 // DIFF_BASE), on a scratch repository holding this repository's real programme state module,
 // programme schemas, readers-gate modules, version file and CHANGELOG.
@@ -125,6 +135,7 @@ test('validate fails a pull request that adds what older copies cannot read with
   const STATE = 'skills/github-program-reconciler/scripts/programme-state.cjs';
   const READERS = 'skills/github-program-reconciler/scripts/programme-readers.cjs';
   const FREEZE = 'skills/github-program-reconciler/scripts/programme-freeze.cjs';
+  const ARCHIVE = 'skills/github-program-reconciler/scripts/programme-page-archive.cjs';
   const SCHEMAS = 'repo/contracts/programme-state';
   const schemaFiles = fs.readdirSync(path.join(repoRoot, SCHEMAS)).filter(name => name.endsWith('.schema.json')).map(name => `${SCHEMAS}/${name}`);
   const { header, entries } = realEntries(12);
@@ -147,7 +158,7 @@ test('validate fails a pull request that adds what older copies cannot read with
   const read = rel => fs.readFileSync(path.join(root, ...rel.split('/')), 'utf8');
   run('init', '-q', '-b', 'main');
   run('config', 'core.autocrlf', 'false');
-  for (const rel of [STATE, READERS, FREEZE, VERSION_REL_PATH, ...schemaFiles]) atBase.set(rel, real(rel));
+  for (const rel of [STATE, READERS, FREEZE, ARCHIVE, VERSION_REL_PATH, ...schemaFiles]) atBase.set(rel, real(rel));
   atBase.set(CHANGELOG, baseChangelog);
   atBase.set('repo/docs/changelog.d/README.md', real('repo/docs/changelog.d/README.md'));
   for (const [rel, text] of atBase) write(rel, text);
@@ -189,10 +200,20 @@ test('validate fails a pull request that adds what older copies cannot read with
       change: () => editSchema(`${SCHEMAS}/child-state-v2.schema.json`, schema => { firstEnum(schema).push('EXAMPLE_VALUE'); }) },
     { id: 'C4 added schema file', name: 'example-v1', why: /the new programme schema example-v1/,
       change: () => write(`${SCHEMAS}/example-v1.schema.json`, `${JSON.stringify({ type: 'object', additionalProperties: false, properties: { schema: { const: 'toolkit.example.v1' } } }, null, 2)}\n`) },
-    { id: 'C5 added stored value (array)', name: 'example_kind', why: /the stored value example_kind \(EFFECT_KINDS/,
+    { id: 'C5 added stored value (array)', name: 'example_kind', why: /the stored value example_kind \(EFFECT_KINDS in programme-state\.cjs/,
       change: () => edit(STATE, "'post_closing_backstop', 'freeze_page'];", "'post_closing_backstop', 'freeze_page', 'example_kind'];") },
-    { id: 'C5 added stored value (frozen)', name: 'example-host', why: /the stored value example-host \(GATE_SESSION_HOSTS/,
+    { id: 'C5 added stored value (frozen)', name: 'example-host', why: /the stored value example-host \(GATE_SESSION_HOSTS in programme-state\.cjs/,
       change: () => edit(STATE, "'codex-app', 'codex-exec']);", "'codex-app', 'codex-exec', 'example-host']);") },
+    { id: 'C5 added sweep stop reason (list over two lines)', name: 'an example stop', why: /the stored value an example stop \(SWEEP_STOP_REASONS in programme-state\.cjs/,
+      change: () => edit(STATE, "\n  'another pass took over', 'a GitHub request failed', 'an error'];", "\n  'another pass took over', 'a GitHub request failed', 'an error', 'an example stop'];") },
+    { id: 'C5 added pass phase', name: 'example_phase', why: /the stored value example_phase \(PASS_PHASES in programme-state\.cjs/,
+      change: () => edit(STATE, "'closing', 'unknown'];", "'closing', 'example_phase', 'unknown'];") },
+    { id: 'C5 added page archive note reason', name: 'example_reason', why: /the stored value example_reason \(NOTE_REASONS in programme-page-archive\.cjs/,
+      change: () => edit(ARCHIVE, "'secret_like', 'comment_not_exact'];", "'secret_like', 'comment_not_exact', 'example_reason'];") },
+    { id: 'C5 added sweep lease key (inline check)', name: 'example_key', why: /the stored value or key example_key \(a check in validateSweepRecord, programme-state\.cjs/,
+      change: () => edit(STATE, "'stopped_passes', 'reason', 'unreported', 'streaks'] }, 'sweep record');", "'stopped_passes', 'reason', 'unreported', 'streaks', 'example_key'] }, 'sweep record');") },
+    { id: 'C5 added sweep holder host (inline check)', name: 'example-place', why: /the stored value or key example-place \(a check in validateSweepRecord, programme-state\.cjs/,
+      change: () => edit(STATE, "['computer', 'cloud'].includes(doc.holder.host)", "['computer', 'cloud', 'example-place'].includes(doc.holder.host)") },
     { id: 'C6 removed code and value', name: 'ATTENTION_FULL',
       change: () => {
         edit(STATE, /\n {2}ATTENTION_FULL: [^\n]*/.exec(read(STATE))[0], '');
@@ -205,7 +226,7 @@ test('validate fails a pull request that adds what older copies cannot read with
   const FRAGMENT = 'repo/docs/changelog.d/feature.md';
   const notes = '### Changed\n\n- **A change:** what it does.\n';
   const section = bullet => `${notes}\n${HEADING}\n\n- ${bullet}\n`;
-  const naming = name => section(`**Governed repositories raise min_toolkit to this release:** it adds ${name}, which older copies refuse.`);
+  const naming = name => section(`**Governed repositories raise min_toolkit to this release:** it adds \`${name}\`, which older copies refuse.`);
   const COLUMNS = {
     none: row => ({ [FRAGMENT]: notes }),
     fragment: row => ({ [FRAGMENT]: naming(row.name) }),
@@ -228,6 +249,11 @@ test('validate fails a pull request that adds what older copies cannot read with
     'C4 added schema file': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
     'C5 added stored value (array)': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
     'C5 added stored value (frozen)': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C5 added sweep stop reason (list over two lines)': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C5 added pass phase': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C5 added page archive note reason': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C5 added sweep lease key (inline check)': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C5 added sweep holder host (inline check)': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
     'C6 removed code and value': { none: P, fragment: P, bumped: P, unnamed: P, empty: F },
     'C7 gate at or below the newest flagged release': { none: P, fragment: P, bumped: P, unnamed: P, empty: F },
     'C8 gate at the base\'s next version': { none: F, fragment: P, bumped: P, unnamed: P, empty: F },
@@ -284,10 +310,18 @@ test('validate fails a pull request that adds what older copies cannot read with
       () => edit(STATE, 'const FINDING_CODES = Object.freeze({\n', "const FINDING_CODES = Object.freeze({\n  EXAMPLE_READER_CODE: {\n    source: 'reconcile', next_action: 'Controller: act' },\n")],
     ['a record shape over two lines', /SHAPES is not one entry on one line/,
       () => edit(STATE, "  fence: { all: ['epoch', 'holder_prefix', 'holder_session'] },", "  fence: {\n    all: ['epoch', 'holder_prefix', 'holder_session'] },")],
-    ['a stored value list over two lines', /no one-line "const EFFECT_KINDS = \[\.\.\.\]" list/,
-      () => edit(STATE, "const EFFECT_KINDS = ['attach', ", "const EFFECT_KINDS = [\n  'attach', ")],
+    ['a stored value list holding a name', /programme-state\.cjs has no "const EFFECT_KINDS = \[\.\.\.\]" list of quoted values/,
+      () => edit(STATE, "const EFFECT_KINDS = ['attach', ", "const EFFECT_KINDS = [EXTRA_KIND, 'attach', ")],
+    ['a page archive list gone', /programme-page-archive\.cjs has no "const NOTE_REASONS = \[\.\.\.\]" list of quoted values/,
+      () => edit(ARCHIVE, 'const NOTE_REASONS = [', 'const NOTE_REASON_LIST = [')],
+    ['a check list over two lines', /programme-state\.cjs line \d+ opens a list of quoted values in a check that does not close on that line/,
+      () => edit(STATE, "['computer', 'cloud'].includes(doc.holder.host)", "['computer',\n      'cloud'].includes(doc.holder.host)")],
     ['a readers gate in another form', /programme-readers\.cjs line \d+ declares a readers gate the readers-first check cannot read/,
       () => edit(READERS, /const NEW_READERS_SINCE = '[^']+';/.exec(read(READERS))[0], 'const NEW_READERS_SINCE = "3.1.0";')],
+    ['a readers gate inside a function, in a nested folder', /scripts\/nested\/deep\.cjs line 2 declares a readers gate the readers-first check cannot read/,
+      () => write('skills/github-program-reconciler/scripts/nested/deep.cjs', "function since() {\n  const DEEP_READERS_SINCE = '3.1.0';\n}\n")],
+    ['a readers gate above both, in a nested folder', /scripts\/nested\/deep\.cjs sets DEEP_READERS_SINCE to 99\.0\.0/,
+      () => write('skills/github-program-reconciler/scripts/nested/deep.cjs', "const DEEP_READERS_SINCE = '99.0.0';\n")],
     ['the state module gone', /programme-state\.cjs cannot be read/, () => write(STATE, null)],
     ['a schema that is not JSON', /child-state-v2\.schema\.json is not readable JSON/, () => write(`${SCHEMAS}/child-state-v2.schema.json`, '{ not json')],
   ];
@@ -296,6 +330,14 @@ test('validate fails a pull request that adds what older copies cannot read with
     change();
     write(FRAGMENT, notes);
     assert.match(readers.readersFirstProblems({ workspace: root, base }).join('\n'), why, id);
+  }
+
+  // A name counts only in backticks: the plain word, or a longer name holding it, never names it.
+  for (const plain of ['it adds EXAMPLE_READER_CODE, which older copies refuse.', 'it adds `EXAMPLE_READER_CODE_TWO`, which older copies refuse.']) {
+    restore();
+    ROWS[1].change();
+    write(FRAGMENT, section(`**Governed repositories raise min_toolkit to this release:** ${plain}`));
+    assert.match(readers.readersFirstProblems({ workspace: root, base }).join('\n'), /does not name the finding code EXAMPLE_READER_CODE,.* in backticks/, plain);
   }
 
   // A stored value list the base does not have at all reads as empty there: its values are added.
