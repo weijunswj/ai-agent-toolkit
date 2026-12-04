@@ -345,3 +345,58 @@ test('N-11: validateAttention accepts the new codes and still refuses kind on ot
   assert.doesNotThrow(() => state.assertValid('parent', { ...parent, attention: [entry('OWNER_OK_CLOSE', { head: HEAD })] }), 'OWNER_OK_CLOSE is head-bound');
   assert.throws(() => state.assertValid('parent', { ...parent, attention: [entry('POLISH_CAP', { kind: 'issue' })] }), /kind belongs to a closing finding/);
 });
+
+// #1467 row 26 (seen 4 Dec 2026: 87 of 134 due findings were about closed tasks or merged PRs and each
+// needed a hand dispose). A finding about finished work clears by itself on the next pass.
+test('red-first (#1467): findings about a closed task or a merged or closed PR clear by themselves', () => {
+  const SIZE = state.bodySizeDiagnostics('x'.repeat(4500), 4000);
+  const fx = fixture([{ issue: 30 }, { issue: 31, state: 'closed' }]);
+  fx.github.issues.get(31).state_reason = 'completed';
+  fx.github.addPr(900, { head: HEAD, merged: true, state: 'MERGED', body: 'Refs #30' });
+  fx.github.addPr(901, { head: 'd'.repeat(40), state: 'CLOSED', body: 'Refs #30' });
+  fx.github.addPr(902, { head: 'e'.repeat(40), state: 'OPEN', body: 'Refs #30' });
+  const now = new Date(fx.github.clock).toISOString();
+  const seed = (code, issue, extra = {}) => ({ id: state.findingId('reconcile', code, issue), source: 'reconcile', code, issue, head: null, state: 'new', first_seen: now, changed_at: now, ...extra });
+  fx.store.mutate('parent', 421, { writer: controller, change: doc => ({ ...doc, attention: [
+    seed('CHILD_ADDED', 31), seed('STALE_ASSIGNMENT', 31), seed('JOURNAL_ERROR', 31), seed('BODY_OVER_BUDGET', 31, { diagnostics: SIZE }),
+    seed('BODY_OVER_BUDGET', 900, { diagnostics: SIZE }), seed('BODY_OVER_BUDGET', 901, { diagnostics: SIZE }),
+    // Unfinished work keeps its findings.
+    seed('CHILD_ADDED', 30), seed('STALE_ASSIGNMENT', 30),
+  ] }) });
+  // A closed task still holding a live gate: its journal error would otherwise wait on the gate.
+  fx.store.mutate('child', 31, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, lifecycle: 'DONE', gate: { ...doc.gate, role: 'G1', state: 'ASSIGNED', assignment: { id: 'g1-31', role: 'G1' } } }) });
+  // A pass that is not complete (a single-task pass of the open task, as most sweeps are not complete
+  // either) clears them: the merged and closed PRs' pages are read for it.
+  const ran = fx.run(['reconcile', '--issue', '30', '--apply']);
+  assert.equal(ran.error, null, ran.error?.message);
+  const finished = ['CHILD_ADDED', 'STALE_ASSIGNMENT', 'JOURNAL_ERROR', 'BODY_OVER_BUDGET'];
+  const left = issue => fx.codes(issue).filter(code => finished.includes(code));
+  assert.deepEqual([left(31), left(900), left(901)], [[], [], []], 'the closed task, the merged PR and the closed PR keep none of them');
+  assert.deepEqual(left(30), ['CHILD_ADDED', 'STALE_ASSIGNMENT'], 'the open task keeps its findings');
+  // A closed task's page over its budget is not raised again by a full pass.
+  fx.github.issues.get(31).body = 'x'.repeat(4500); fx.github.tick();
+  fx.pass();
+  assert.deepEqual(left(31), [], 'a closed task page over its budget is not raised');
+});
+
+// #1467 row 27 (seen 4 Dec 2026 on ten open tasks, raised for up to 16 days): a task's PR merged while
+// DONE WHEN rows are still open is one slice of more to come, not a state conflict.
+test('red-first (#1467): a merged slice of an open task with rows still open is no CHILD_STATE_CONFLICT', () => {
+  const fx = fixture([
+    { issue: 40, body: '## DONE WHEN\n- [x] the first row\n- [ ] the second row\n' }, // rows still open: no conflict
+    { issue: 41, body: ticked },                                                        // every row done: conflict stays
+    { issue: 42, body: unticked, doc: doc => Object.assign(doc, { lifecycle: 'DONE' }) }, // document versus issue: stays
+  ]);
+  for (const [n, pr] of [[40, 50], [41, 51]]) {
+    fx.github.addPr(pr, { head: HEAD, merged: true, state: 'MERGED', body: `Refs #${n}` });
+    fx.store.mutate('child', n, { writer: controller, parentDoc: fx.parent(), change: doc => ({ ...doc, lifecycle: 'ACTIVE', pr: { ...doc.pr, number: pr } }) });
+  }
+  fx.pass();
+  assert.equal(fx.open('CHILD_STATE_CONFLICT', 40), null, 'a merged slice with rows still open raises none');
+  assert.ok(fx.open('CHILD_STATE_CONFLICT', 41), 'a merged PR with every row done and no accepted completion stays');
+  assert.ok(fx.open('CHILD_STATE_CONFLICT', 42), 'a DONE document on an open issue stays');
+  // Once the last row is ticked with no accepted completion, the conflict is raised.
+  fx.github.issues.get(40).body = ticked; fx.github.tick();
+  fx.pass();
+  assert.ok(fx.open('CHILD_STATE_CONFLICT', 40), 'raised once every row is done');
+});
