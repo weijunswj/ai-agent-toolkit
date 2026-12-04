@@ -25,4 +25,4 @@ Migration removes matched text from the current baseline file but not from git h
 
 Use `--prune-baseline` separately to lower counts or remove stale allowances. Pruning never adds allowances or raises counts, and keeps the existing format. Use `--init-baseline` only when no baseline exists. Baseline write commands cannot be combined with each other, `--files` or `--explain`. Normal checks, including `--files`, are read-only.
 
-For Toolkit's own baseline, use `node repo/scripts/check-plain-references.cjs --migrate-baseline` when migration is wanted. That wrapper also supports read-only scoped checks and shrink-only pruning.
+The Toolkit runs the check as any governed repository does, from its `.github` copy, so its own baseline is migrated or pruned with that copy's `--migrate-baseline` or `--prune-baseline`.

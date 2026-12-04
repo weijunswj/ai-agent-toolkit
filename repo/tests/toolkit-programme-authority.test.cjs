@@ -667,3 +667,42 @@ test('user-facing reconciler text names no release numbers or roadmap', () => {
     }
   }
 });
+
+test('red-first (#1467): a writing command given --dry-run refuses it before anything runs, never writes past it', () => {
+  const cli = require('../../skills/github-program-reconciler/scripts/programme.cjs');
+  const who = ['--controller', '--session', 'fixture-session'];
+  // Each command below writes and has no dry run of its own: a --dry-run on it once parsed and the
+  // write went ahead (update printed WRITTEN on 4 Dec).
+  const writes = [
+    ['update', '--issue', '7', '--patch', 'patch.json'],
+    ['update-parent', '--patch', 'patch.json'],
+    ['assign', '--issue', '7', '--role', 'G1', '--assignment', 'a-1'],
+    ['reopen', '--issue', '7', '--reason', 'r'],
+    ['interrupt', '--issue', '7', '--reason', 'r'],
+    ['return', '--issue', '7', '--consume', 'c-1', '--verdict', 'ACCEPT'],
+    ['ack', '--finding', '0123456789ab', '--next', 'n'],
+    ['dispose', '--finding', '0123456789ab', '--reason', 'r'],
+    ['mark-archive', '--issue', '7'],
+    ['gate-session', '--issue', '7', '--assignment', 'a-1', '--seen'],
+    ['reconcile', '--apply'],
+    ['init-parent', '--apply', '--catalogue', 'c.json'],
+    ['done-when-rows', '--issue', '7', '--apply'],
+    ['claim', '--issue', '7', '--lane'],
+    ['takeover', '--surface', 's', '--next', 'n', '--apply'],
+  ].map(argv => [...argv, ...who]);
+  // The executor's own writes (its journal) and refresh write too.
+  writes.push(['bind', '--issue', '7', '--assignment', 'a-1', '--session', 'fixture-session'], ['checkpoint', '--session', 'fixture-session'], ['refresh']);
+  for (const argv of writes) {
+    assert.doesNotThrow(() => cli.parseArgs(argv), `${argv[0]} parses without --dry-run`);
+    assert.throws(() => cli.parseArgs([...argv, '--dry-run']), error => error.code === 'USAGE' && /--dry-run/.test(error.message), `${argv[0]} refuses --dry-run`);
+  }
+  // The commands that preview with --dry-run keep it.
+  for (const argv of [
+    ['shape', '--issue', '7', '--file', 'f.md', ...who],
+    ['rows', '--issue', '7', '--file', 'f.md', '--record', '1', ...who],
+    ['file', '--title', 't', '--file', 'f.md'],
+    ['run-order', '--order', 'o.json', '--session', 'fixture-session'],
+    ['migrate-state'],
+    ['closing-comment', '--pr', '1', '--body-file', 'b.md'],
+  ]) assert.doesNotThrow(() => cli.parseArgs([...argv, '--dry-run']), `${argv[0]} keeps --dry-run`);
+});

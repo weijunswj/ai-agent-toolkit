@@ -326,3 +326,21 @@ test('red-first (G2 L1 on PR 1733, round 2): show --queue reads a PASS listing L
   assert.equal(typeof unread.verdicts_unread, 'string');
   assert.deepEqual(unread.queue.chores.filter(chore => chore.issue === 9).map(chore => chore.kind), ['merge']);
 });
+
+// #1467 (seen 4 Dec 2026 by the PR 1733 G2): a pass whose G2 verdict read failed cannot tell a merge due
+// from a builder's fix due, so the board cell says the verdict was not read, as show --queue does, on a
+// full pass and on a single-task pass alike. Red on 1436c1b: both drew Merge due.
+test('red-first (#1467): a failed G2 verdict read never draws Merge due silently, on a full or a single-task pass', t => {
+  t.mock.method(state.ProgrammeGraphReader.prototype, 'boardingFacts', () => { throw new state.ProgrammeError('BOARDING_UNREAD', 'The boarding read was refused.'); });
+  for (const run of [fx => fx.pass(), fx => fx.holderPass(1)]) {
+    const fx = fixture({ live: 5 });
+    fx.store.mutate('child', 9, { writer: controller, parentDoc: fx.parent(), change: current => ({ ...current, lifecycle: 'ACTIVE', pr: { ...current.pr, number: 90, state: 'OPEN', head: sha('9') },
+      review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: sha('9'), verdict: 'PASSED' }] } }) });
+    fx.github.addPr(90, { head: sha('9'), contexts: GREEN, branch: 'toolkit/9-work', body: 'Change.\n\nRefs #9', files: ['src/b.js'], createdAt: iso(START - 3600000) });
+    fx.store.mutate('child', 1, { writer: controller, parentDoc: fx.parent(), change: current => ({ ...current, lifecycle: 'HOLD' }) });
+    run(fx);
+    const page = fx.github.issues.get(421).body;
+    assert.match(page, /Merge or fix due: PR #90 \(G2 verdict not read: BOARDING_UNREAD\)/);
+    assert.doesNotMatch(page, /Merge due: PR #90/);
+  }
+});

@@ -50,7 +50,7 @@ test('the owner\'s RISKY categories are RISKY in this repository', () => {
     'repo/scripts/toolkit-version.cjs', 'skills/github-program-reconciler/scripts/resolve-executable.cjs',
     'skills/github-program-reconciler/scripts/decision-tags.cjs', 'repo/scripts/update-source-watch-review-branch.sh',
     // What setup and the bridge run after an update, what a workflow with a write token runs, and what an installer copies out.
-    'repo/scripts/validate-toolkit.cjs', 'repo/scripts/sync-repo-doc-contract.cjs', 'repo/scripts/check-plain-references.cjs',
+    'repo/scripts/validate-toolkit.cjs', 'repo/scripts/sync-repo-doc-contract.cjs',
     'repo/tests/toolkit-local-bridge-hook-light.test.cjs', 'repo/tests/toolkit-local-bridge.test.cjs', 'repo/tests/toolkit-test-temp-guard.cjs',
     'repo/scripts/check-project-source-updates.cjs', 'repo/scripts/plan-source-watch-pr-lifecycle.cjs', 'repo/scripts/source-watch-advisory-targets.cjs',
     'skills/secure-ci-cd/templates/github-actions/personal-data-guard.yml', 'skills/skill-product-review/templates/ci/generated-surface-check.template.yml',
