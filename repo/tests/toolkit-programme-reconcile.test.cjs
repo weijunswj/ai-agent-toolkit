@@ -1345,44 +1345,83 @@ test('reclassifying an outcome keeps its identity, document and native link', ()
   assert.match(state.findStateBlock(github.issues.get(423).body).block.body, /^<!-- Task status: QUEUED\b/m);
 });
 
-test('older classes read as COMMITTED and sort by priority like any task, are reported as CLASS_LEGACY, and migrate in one patch', () => {
-  // Written by 3.12.0: `order` counted within each old class, so the old numbers tie across classes
-  // and child number breaks the ties until the migration patch renumbers them.
-  const outcomes = [
-    { issue: 12, class: 'CORE', parent: 7, order: 0 },
-    { issue: 9, class: 'CORE', parent: 7, order: 1 },
-    { issue: 8, class: 'HARDENING', parent: 7, order: 0 },
-    { issue: 11, class: 'LATER', parent: 7, order: 0 },
-    { issue: 10, class: 'COMPLETED', parent: 7, order: 0 },
-  ];
-  const { github, store, reconciler } = setup({
-    repository: 'other/tool', parentIssue: 7, outcomes,
-    issues: gh => { for (const outcome of outcomes) gh.addIssue(outcome.issue, { parent: outcome.parent, state: outcome.class === 'COMPLETED' ? 'closed' : 'open' }); },
-  });
+// A parent written by 3.12.0: `order` counted within each old class, so the old numbers tie across
+// classes and child number breaks the ties until the migration renumbers them.
+const LEGACY_OUTCOMES = Object.freeze([
+  { issue: 12, class: 'CORE', parent: 7, order: 0 },
+  { issue: 9, class: 'CORE', parent: 7, order: 1 },
+  { issue: 8, class: 'HARDENING', parent: 7, order: 0 },
+  { issue: 11, class: 'LATER', parent: 7, order: 0 },
+  { issue: 10, class: 'COMPLETED', parent: 7, order: 0 },
+]);
+const legacySetup = (options = {}) => setup({
+  repository: 'other/tool', parentIssue: 7, outcomes: LEGACY_OUTCOMES.map(outcome => ({ ...outcome })),
+  issues: gh => { for (const outcome of LEGACY_OUTCOMES) gh.addIssue(outcome.issue, { parent: outcome.parent, state: outcome.class === 'COMPLETED' ? 'closed' : 'open' }); },
+  ...options,
+});
+
+test('older classes are converted by the sweep itself, once, recorded, and a later pass writes nothing', () => {
+  const { github, store, reconciler } = legacySetup();
   assert.deepEqual(github.issues.get(7).subs, [12, 9, 8, 11, 10]);
-  const legacy = reconciler().run({ apply: true });
-  assert.deepEqual(legacy.holds, []);
-  assert.equal(kinds(legacy).some(kind => kind.startsWith('reorder')), true, 'the old per-class numbers tie, so the pass reorders');
-  assert.deepEqual(github.issues.get(7).subs, [8, 11, 12, 9, 10], 'open tasks by order, then child number, then the finished one');
-  assert.match(legacy.findings.find(entry => entry.code === 'ORDER_TIE').detail, /#8, #11, #12 share order 0 in the other step of the queue, so child number decides\. Controller: set a distinct order/);
-  const finding = legacy.findings.find(entry => entry.code === 'CLASS_LEGACY');
-  assert.ok(finding, 'CLASS_LEGACY is reported');
-  assert.match(finding.detail, /#12 CORE, #9 CORE, #8 HARDENING, #11 LATER read as COMMITTED and sort like any other task, in work order and then child number/);
-  assert.doesNotMatch(finding.detail, /kept in their old|moves no task/);
-  assert.match(finding.detail, /apply it whole with update-parent/);
-  assert.deepEqual(finding.patch.outcomes.map(entry => [entry.issue, entry.class, entry.order]),
+  const first = reconciler().run({ apply: true });
+  assert.deepEqual(first.holds, []);
+  assert.equal(codes(first).includes('CLASS_LEGACY #7'), false, 'nothing is left for the controller to save by hand');
+  assert.equal(codes(first).some(code => code.startsWith('ORDER_TIE')), false, 'the renumbered order has no ties');
+  const update = first.effects.find(effect => effect.kind === 'release_update');
+  assert.equal(first.results.find(result => result.kind === 'release_update').outcome, 'DONE');
+  assert.match(update.text, /^Run the release data update legacy-task-classes on #7's state document, once, and record it$/);
+  const stored = store.read('parent', 7).doc;
+  assert.deepEqual(stored.outcomes.map(entry => [entry.issue, entry.class, entry.order]),
     [[12, 'COMMITTED', 0], [9, 'COMMITTED', 1], [8, 'COMMITTED', 2], [11, 'COMMITTED', 3], [10, 'COMPLETED', 0]]);
+  assert.deepEqual(Object.keys(stored.private.release_updates), ['legacy-task-classes']);
+  assert.deepEqual({ ...stored.private.release_updates['legacy-task-classes'], first: 'set', last: 'set' }, { first: 'set', last: 'set', count: 1, toolkit: '3.9.1' });
+
+  // The native order follows the converted queue on the next pass: the old CORE, HARDENING, LATER
+  // sequence becomes the priority.
+  reconciler().run({ apply: true });
+  assert.deepEqual(github.issues.get(7).subs, [12, 9, 8, 11, 10]);
+  const revision = store.read('parent', 7).doc.revision;
+  const later = reconciler().run({ apply: true });
+  assert.equal(later.effects.some(effect => effect.kind === 'release_update' || effect.kind === 'reorder'), false, 'a later pass runs no update and moves nothing');
+  assert.equal(store.read('parent', 7).doc.revision, revision, 'and writes nothing');
+  assert.equal(store.read('parent', 7).doc.private.release_updates['legacy-task-classes'].count, 1);
 
   // A write never adds an older class, even to an entry that had another one.
   assert.throws(() => store.mutate('parent', 7, { writer, change: doc => state.applyPatch('parent', doc, { outcomes: doc.outcomes.map(entry => (entry.issue === 11 ? { ...entry, class: 'HARDENING' } : entry)) }) }), /PATCH_REFUSED|older class names/);
   assert.throws(() => state.refuseNewLegacy(null, state.newParent({ repository: 'other/tool', parentIssue: 7, outcomes: [{ issue: 8, class: 'CORE', parent: 7, order: 0 }] })), /older class names/, 'init-parent refuses them too');
+});
 
-  store.mutate('parent', 7, { writer, change: doc => state.applyPatch('parent', doc, finding.patch) });
-  const migrated = reconciler().run({ apply: true });
-  assert.equal(codes(migrated).includes('CLASS_LEGACY #7'), false);
-  assert.equal(codes(migrated).some(code => code.startsWith('ORDER_TIE')), false, 'the renumbered order has no ties');
-  assert.deepEqual(github.issues.get(7).subs, [12, 9, 8, 11, 10], 'the old CORE, HARDENING, LATER sequence becomes the priority');
-  assert.equal(kinds(reconciler().run({ apply: true })).some(kind => kind.startsWith('reorder')), false, 'a later pass moves nothing');
+test('a dry run, a task-scoped pass and a parent file run no release update; the dry run still plans it', () => {
+  const { store, reconciler } = legacySetup();
+  const before = store.read('parent', 7).doc;
+  const dry = reconciler().run({ apply: false });
+  assert.deepEqual(dry.effects.filter(effect => effect.kind === 'release_update').map(effect => effect.text), ["Run the release data update legacy-task-classes on #7's state document, once, and record it"]);
+  const scoped = reconciler().run({ issue: 12, apply: true });
+  assert.equal(scoped.effects.some(effect => effect.kind === 'release_update'), false);
+  assert.match(codes(scoped).join(' '), /CLASS_LEGACY #7/, 'a scoped pass still reports the old classes');
+  const override = reconciler().run({ apply: false, parentOverride: before });
+  assert.equal(override.effects.some(effect => effect.kind === 'release_update'), false);
+  assert.ok(override.findings.find(entry => entry.code === 'CLASS_LEGACY').patch, 'a parent file still gets the hand patch');
+  assert.deepEqual(store.read('parent', 7).doc.outcomes.map(entry => entry.class), before.outcomes.map(entry => entry.class));
+});
+
+test('a release update that fails is one RELEASE_UPDATE_FAILED finding while the other updates run', () => {
+  const failing = Object.freeze({ id: 'always-fails', scope: 'parent', per_pass: 1, needed: () => true, apply: () => { throw new Error('broken on purpose'); } });
+  const { store, binding, reconciler } = legacySetup();
+  const run = (readersAt) => {
+    binding.min_toolkit = readersAt;
+    const built = reconciler();
+    built.releaseUpdates = Object.freeze([failing, ...state.RELEASE_UPDATES]);
+    return built.run({ apply: true });
+  };
+  const older = run('3.0.0');
+  assert.equal(codes(older).includes('RELEASE_UPDATE_FAILED #7'), false, 'not written while an older copy may still read the parent');
+  assert.deepEqual(store.read('parent', 7).doc.outcomes.map(entry => entry.class), ['COMMITTED', 'COMMITTED', 'COMMITTED', 'COMMITTED', 'COMPLETED'], 'the other update ran');
+  const ready = run(require('../../skills/github-program-reconciler/scripts/programme-readers.cjs').NEW_READERS_SINCE);
+  const failed = ready.findings.filter(entry => entry.code === 'RELEASE_UPDATE_FAILED');
+  assert.equal(failed.length, 1);
+  assert.match(failed[0].detail, /always-fails failed on the programme's state document: broken on purpose/);
+  assert.deepEqual(Object.keys(store.read('parent', 7).doc.private.release_updates), ['legacy-task-classes'], 'a failed update is not recorded as run');
 });
 
 test('a moved PR head marks evidence STALE_HEAD and updates both projections together', () => {
