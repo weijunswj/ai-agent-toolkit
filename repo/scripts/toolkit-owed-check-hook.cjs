@@ -2,8 +2,8 @@
 'use strict';
 
 // Turn-end (Stop) owed check for Claude Code: the controller's session in a governed repository is
-// stopped, with the exact steps, when this turn leaves owed work behind, and again daily while it stays
-// unanswered (see below):
+// stopped, with the exact steps, when this turn leaves owed work behind, and again while it stays
+// unanswered (every turn end once a day old, else daily; see below):
 // - steps waiting on the owner that can run now (a decision, a merge OK owed for a merge held for the
 //   owner, an OK to close, a test whose needed Toolkit version this computer's app has), from the attention
 //   cache's owner steps (programme-owner-steps.cjs). A held merge is its own step, never folded into a test.
@@ -13,9 +13,12 @@
 //   removes it from the cache; an answer in chat alone never clears it. Accepted gap: the turn end right
 //   after a stop shows no line (the host says it follows a block); the stop told the controller to name
 //   each step in that closing message;
-// - findings due: open programme findings new for 4 hours or more (at once for those due the same turn:
-//   a pull request ready to board a train while a landing is in flight, a bot's pull request), or
-//   acknowledged past their due time, from this computer's attention cache;
+// - findings due: open programme findings new for 4 hours or more (24 for the catch-all codes; at once for
+//   those due the same turn: a pull request ready to board a train while a landing is in flight, a bot's
+//   pull request), or acknowledged past their due time, from this computer's attention cache, listed one
+//   line per code so every code is named (two or more of a code as one line: the count and the oldest);
+// - acknowledged findings whose next step is the owner's (ack --owner), within their due time: each ack
+//   listed once, for that turn's Needs-you list, with a check of the evidence before naming an owner test;
 // - gate sessions due: open CLOSE_DUE findings (a finished gate whose session close is not recorded).
 //   Before a stop that would show either from the cache, the parent document is read once live
 //   (parentRecheck, within 8 seconds): an entry the parent shows answered since the cache was written
@@ -60,10 +63,13 @@
 //   read-only (parentRecheck, within 8 seconds): what the parent shows answered drops, the rest stays.
 // Apart from those bounded gh reads, made only for a controller's session, it reads only local files
 // (no git or other network call), and it never writes to GitHub. It stops a turn when the list has an
-// entry it has not shown this session before, and again a day after its last stop while an entry not
-// yet answered stays (anything but a finding acknowledged past its due time, which stops once, and a
-// refused archive, which is listed in one stop only). The failure it prevents: a finding never answered
-// stays silent for the rest of a long chat after its one stop.
+// entry it has not shown this session before; at every turn end while an entry unanswered for 24 hours
+// or more stays (a finding or gate close, or a ready pull request or agent UAT start whose finding has
+// gone that long, counted since raised or since its acknowledgement fell due); and again a day after its
+// last stop while another entry not yet answered stays (anything but a finding acknowledged past its due
+// time by under 24 hours, which stops once, and a refused archive, which is listed in one stop only).
+// The failure it prevents: a finding never answered stays silent for the rest of a long chat after its
+// one stop.
 //
 // Who counts as the controller is decided the same in every Claude Code entry point (desktop app, CLI in
 // a terminal, IDE extensions, headless): no variable the host sets decides it, only this session's
@@ -481,7 +487,7 @@ function landingRead({ root, repository, env, deps }) {
     const transport = deps.landingTransport || deadlineTransport(state, LANDING_DEADLINE_MS);
     const due = state.landingDue({ reader: new state.ProgrammeGraphReader({ transport, repository }), binding, now: new Date(deps.nowMs ?? Date.now()).toISOString() });
     return { read: true, note: null, verdicts: Array.isArray(due.verdicts) ? due.verdicts : [], items: due.ready.map(entry => ({ key: `landing:${entry.code}:${entry.number}:${entry.head}`, section: 'landing',
-      pr: entry.number, head: entry.head, text: `${entry.code} on PR #${entry.number}: ${oneLine(entry.detail, 200)}` })) };
+      restates: `${entry.code}:${entry.number}`, pr: entry.number, head: entry.head, text: `${entry.code} on PR #${entry.number}: ${oneLine(entry.detail, 200)}` })) };
   } catch (error) {
     return { read: false, items: [], verdicts: null, note: `the live read of the open pull requests did not finish (${oneLine(error.code || 'unreadable', 40)}), so ready pull requests left waiting were not checked here` };
   }
@@ -611,18 +617,34 @@ function netItems(net, { cache, cacheModule, live, nowMs }) {
   const items = [];
   const callout = state.netCallout(net.filter(entry => entry.code !== 'CLOSE_DUE' && !(live.has(entry.code) && entry.state === 'new')
     && !(cache.agent_uats && entry.code === 'AGENT_UAT_UNSTARTED' && (cacheModule.agentUatDecidedAt(cache, entry.issue) ?? -Infinity) >= Date.parse(entry.changed_at))), nowMs);
+  // Unanswered for CATCH_ALL_HOURS or more (since raised, or since its acknowledgement fell due): it stops
+  // every turn end until answered (#1467 S4, INT-TK421-1492).
+  const every = entry => entry.hours >= state.CATCH_ALL_HOURS;
   for (const entry of callout.entries) {
-    items.push({ key: `finding:${entry.id}:${entry.state}`, section: 'findings', daily: entry.state === 'new',
-      text: `${entry.code} on ${entry.ref} (${entry.id}), ${entry.state === 'overdue' ? `acknowledged and ${entry.hours} h past its due time` : `new for ${entry.hours} h`}` });
+    const age = entry.state === 'overdue' ? `acknowledged and ${entry.hours} h past its due time` : `new for ${entry.hours} h`;
+    items.push({ key: `finding:${entry.id}:${entry.state}`, section: 'findings', daily: entry.state === 'new', every: every(entry),
+      code: entry.code, ref: entry.ref, age, text: `${entry.code} on ${entry.ref} (${entry.id}), ${age}` });
   }
   for (const entry of net) {
     if (entry.code !== 'CLOSE_DUE') continue;
-    const overdue = entry.state === 'acknowledged' && state.netCallout([entry], nowMs).count > 0;
+    const called = state.netCallout([entry], nowMs).entries[0] || null;
+    const overdue = entry.state === 'acknowledged' && Boolean(called);
     if (entry.state !== 'new' && !overdue) continue;
-    items.push({ key: `close:${entry.id}`, section: 'close', daily: entry.state === 'new',
+    items.push({ key: `close:${entry.id}`, section: 'close', daily: entry.state === 'new', every: Boolean(called) && every(called),
       text: `assignment ${entry.kind || '(unknown)'} on #${entry.issue} (finding ${entry.id})` });
   }
   return items;
+}
+
+// A landing or agent-UAT item restates a cached finding (netItems leaves that finding to it). When the
+// finding it restates (same code and pull request or task) is unanswered for CATCH_ALL_HOURS or more, the
+// item stops every turn end, as the finding would (G2 H1 on PR 1731: a day-old LAND_DUE read live as
+// ready stopped once per head, then never again). `net` is the cached list, or the parent's as re-read.
+function markRestated(items, net, nowMs) {
+  const state = require(path.join(SCRIPTS, 'programme-state.cjs'));
+  const dayOld = new Set(net.filter(entry => (state.netCallout([entry], nowMs).entries[0]?.hours ?? -1) >= state.CATCH_ALL_HOURS)
+    .map(entry => `${entry.code}:${entry.issue}`));
+  for (const item of items) if (item.restates) item.every = dayOld.has(item.restates);
 }
 
 // The one live re-check before a stop (#1467 S5): the attention cache can hold a finding or close already
@@ -703,12 +725,20 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
     // A landed task whose owed agent UAT has not started (#1430): listed until its start is recorded.
     if (cache.agent_uats) {
       for (const entry of cache.agent_uats) {
-        items.push({ key: `agentuat:${entry.issue}:${entry.at_head}`, section: 'agentuat', text: `#${entry.issue} at ${entry.at_head.slice(0, 7)}${entry.pr ? ` (PR #${entry.pr})` : ''}` });
+        items.push({ key: `agentuat:${entry.issue}:${entry.at_head}`, section: 'agentuat', restates: `AGENT_UAT_UNSTARTED:${entry.issue}`, text: `#${entry.issue} at ${entry.at_head.slice(0, 7)}${entry.pr ? ` (PR #${entry.pr})` : ''}` });
       }
     } else {
       notes.push(`the attention cache for ${repository} does not hold the owed agent UATs (${cache.agent_uats_unknown || 'NOT_RECORDED'}), so landed tasks whose agent UAT has not started were not checked (run ${attention} to refresh it)`);
     }
     items.push(...netItems(cache.net, { cache, cacheModule, live, nowMs }));
+    markRestated(items, cache.net, nowMs);
+    // An ack whose next step is the owner's (ack --owner), still within its due time: listed once per ack
+    // for this turn's Needs-you list (#1390 waited three days behind acks on an owner UAT nobody asked for).
+    for (const entry of cache.net) {
+      if (entry.state !== 'acknowledged' || !entry.owner_next || state.ackOverdue(entry, nowMs)) continue;
+      items.push({ key: `ownerack:${entry.id}:${entry.changed_at}`, section: 'ownerack', daily: false,
+        text: `${entry.code} on ${entry.issue ? `#${entry.issue}` : '-'}: ${oneLine(entry.owner_next, 200)} (finding ${entry.id})` });
+    }
   }
   if (transcript && transcript.controller) items.push(...unreadRows(repository, deps), ...programmeBehind(root, deps));
   let archived = new Set();
@@ -860,6 +890,8 @@ const CLOSED = '--issue <n> --assignment <id> --closed';
 // When the app refuses an archive_session call and quotes the input it wanted, one retry with exactly
 // that input archives it; a second refusal makes it the owner's to archive by hand.
 const RETRY = 'If the app refuses and quotes an input, call it once more with exactly that input (its `session` label included; never build the label yourself). If it refuses again, leave it:';
+// An owner test nobody needed to ask for (#1390): evidence the controller can read may already settle it.
+const UAT_EVIDENCE = 'Before naming an owner test (UAT), check whether evidence you can read settles it (an agent UAT that passed, the merged pull request\'s UAT: line, the checks at its head); if it does, record that instead of asking.';
 const SECTIONS = Object.freeze({
   waiting: { title: 'Session starts the app refused, waiting for the owner', step: (command, rows) => `This needs the owner. End your reply with this exact line: ${require('./toolkit-claude-waiting-launches.cjs').line(rows)}. When the owner says go, start each again with its same title and brief (node repo/scripts/toolkit-claude-waiting-launches.cjs list prints them); never retry a refused start in the same turn.` },
   landing: { title: 'Ready pull requests left waiting (read live from GitHub)', step: () => 'Land each this turn by the landing rule: run node repo/scripts/toolkit-merge-train.cjs find --pr <n>. With main free one ready pull request merges alone and two or more go as one train; while a landing is in flight it joins or starts a train. Where its merge waits for the owner\'s merge card, put the card up this turn.' },
@@ -867,7 +899,8 @@ const SECTIONS = Object.freeze({
   fixdue: { title: 'Fixes owed, with the builder idle', step: () => 'Send each builder its findings this turn (the verdict comment and its report), so it fixes them at its next turn; or say in the PR why the fix waits.' },
   result: { title: 'Session results not acted on', step: () => 'Read each session\'s final report now and act on it this turn: record it (gate-session, return, update), send the next step, or archive the session once its work is stored.' },
   message: { title: 'Session messages not acted on', step: () => 'Read each message now and act on it this turn: answer it, record what it reports, or send the next step. One that only acknowledges needs nothing.' },
-  owner: { title: 'Steps waiting on the owner that can run now', step: command => `Name each one to the owner in your closing message, in one plain line in your own words with what it needs. From then on this check shows its own line to the owner at every turn end until the step is recorded; in a chat the owner did not start it cannot, so name each in every message to the owner. When the owner decides, record it on the task (${command('update --issue <n> --patch <file>')}, or ${command('return')} for a gate's return), file any follow-up and act on it.` },
+  owner: { title: 'Steps waiting on the owner that can run now', step: command => `Name each one to the owner in your closing message, in one plain line in your own words with what it needs. ${UAT_EVIDENCE} From then on this check shows its own line to the owner at every turn end until the step is recorded; in a chat the owner did not start it cannot, so name each in every message to the owner. When the owner decides, record it on the task (${command('update --issue <n> --patch <file>')}, or ${command('return')} for a gate's return), file any follow-up and act on it.` },
+  ownerack: { title: 'Acknowledged findings whose next step is the owner\'s', step: () => `Put each in this turn's Needs you list once, as the owner's step in plain words, only if the owner can do it now; if it still waits on something else, ack it again with your own next step instead (that replaces the owner's step and keeps the due time). ${UAT_EVIDENCE}` },
   findings: { title: 'Findings due', step: command => `Answer each as the parent's holder: fix it, or run ${command('ack --finding <id> --next "<step>"')} or ${command('dispose --finding <id> --reason "<why>"')} (${command('attention')} lists them).` },
   behind: { title: 'Programme file behind this Toolkit', step: () => `For what Toolkit sets, open the update pull request now, unasked: ${require('./toolkit-governance-state.cjs').governanceCommand('programme-update')} prepares it (an update already open is named instead); the owner merges it with the merge card. For an answer never given, ask the owner once, in plain words, and pass their answer to ${require('./toolkit-governance-state.cjs').governanceCommand('setup')}.` },
   unread: { title: 'Governance rows Toolkit could not read', step: () => `Their table rows show what Toolkit's own records hold, not a live read. Find out why and fix it yourself (the GitHub sign-in with gh auth status, the network, the app's settings file), then run ${require('./toolkit-governance-state.cjs').governanceCommand('setup')} to read them again; ask the owner only for a step that is truly theirs, as a plain ask.` },
@@ -891,14 +924,28 @@ function reasonText(items, notes, command, cacheAge = null) {
     if (!rows.length) continue;
     // Findings come from the attention cache; an old cache may list findings already answered.
     const asOf = cacheAge && (section === 'findings' || section === 'close') ? `, from the attention cache as of ${cacheAge} ago` : '';
-    lines.push('', `${spec.title} (${rows.length}${asOf}):`, ...rows.slice(0, LIST_LIMIT).map(item => `- ${item.text}`));
-    if (rows.length > LIST_LIMIT) lines.push(`- and ${rows.length - LIST_LIMIT} more`);
+    // Findings group by code (#1467 S4), one line per code with no cap, so every code is named however
+    // long the backlog (G2 M1 on PR 1731: a 12-line cap left six codes unnamed); 75 codes at most.
+    const shown = section === 'findings' ? groupByCode(rows) : rows.map(item => item.text);
+    const limit = section === 'findings' ? Infinity : LIST_LIMIT;
+    lines.push('', `${spec.title} (${rows.length}${asOf}):`, ...shown.slice(0, limit).map(text => `- ${text}`));
+    if (shown.length > limit) lines.push(`- and ${shown.length - limit} more`);
     lines.push(spec.step(command, rows));
   }
   if (notes.length) lines.push('', ...notes.map(note => `Toolkit could not read everything: ${note}.`));
   const refused = items.some(item => item.section === 'refused') ? ' An archive the app refused is listed in this stop only and never again.' : '';
-  lines.push('', `This check stops a turn again when an entry is added to this list, and once a day while an entry not yet answered (acknowledged, disposed or done) stays on it.${refused}`);
+  lines.push('', `This check stops a turn again when an entry is added to this list, at every turn end while an entry unanswered for 24 hours or more stays on it, and once a day while another entry not yet answered (acknowledged, disposed or done) stays on it.${refused}`);
   return lines.join('\n');
+}
+
+// Findings by code, one line each, in the order the oldest of each comes. A code with one finding keeps
+// its own line (with the id to answer it by); one with more is the count, the three oldest refs and the
+// oldest age (72 missing closing stories on 2 Dec 2026 would have been 72 lines).
+function groupByCode(rows) {
+  const codes = new Map();
+  for (const item of rows) codes.set(item.code, [...(codes.get(item.code) || []), item]);
+  return [...codes.values()].map(group => group.length === 1 ? group[0].text
+    : `${group[0].code} (${group.length}): ${group.slice(0, 3).map(item => item.ref).join(', ')}${group.length > 3 ? ` and ${group.length - 3} more` : ''}, the oldest ${group[0].age}`);
 }
 
 // ---- per-session memory --------------------------------------------------------------------------
@@ -1112,23 +1159,28 @@ function owedCheck(input, deps = {}) {
     const keys = owed.items.map(item => hashOf(item.key)).sort();
     const added = keys.some(key => !shown.has(key));
     const daily = !added && owed.items.some(item => item.daily) && nowMs - stoppedAt >= DAY_MS;
-    return { keys, stops: added || daily };
+    return { keys, stops: added || daily || owed.items.some(item => item.every) };
   };
   let { keys, stops } = decide();
   // A stop that would show findings or closes from the cache reads them live once first (S5): entries
   // answered since the cache was written drop, and the stop is decided again on what is left. A read that
   // fails keeps the cached entries, with a note.
   let rechecked = false;
-  if (stops && owed.live && owed.items.some(item => item.section === 'findings' || item.section === 'close')) {
+  if (stops && owed.live && owed.items.some(item => item.section === 'findings' || item.section === 'close' || item.every && item.restates)) {
     const fresh = parentRecheck({ root, env, deps });
     if (fresh?.note) owed.notes.push(fresh.note);
     else if (fresh) {
       const kept = cache.net.filter(entry => !fresh.held.has(entry.id));
       owed.items = [...owed.items.filter(item => item.section !== 'findings' && item.section !== 'close'), ...netItems([...fresh.net, ...kept], { cache, cacheModule, live: owed.live, nowMs })];
+      markRestated(owed.items, [...fresh.net, ...kept], nowMs);
       // Only a list read wholly live carries no cache age.
       rechecked = kept.length === 0;
       ({ keys, stops } = decide());
     }
+  }
+  // The cache keeps only the oldest NET_LIMIT open net findings; a live read lists them all.
+  if (!rechecked && Array.isArray(cache?.net) && cache.net.length >= cacheModule.NET_LIMIT) {
+    owed.notes.push(`the attention cache holds only the oldest ${cacheModule.NET_LIMIT} open findings, so a newer one may be missing here (run ${owed.command('attention')} to list them all)`);
   }
   const noteDigest = sha(owed.notes.join('\n'));
   const notesChanged = owed.notes.length > 0 && previous?.notes !== noteDigest;

@@ -296,7 +296,7 @@ test('E2: only the parent holder answers a finding; refresh takes no answer at a
 
 test('E2: the list keeps 200 entries by dropping the oldest closed ones, and stops adding at 500 open', () => {
   const at = n => new Date(Date.UTC(2026, 9, 1) + n * 60000).toISOString();
-  const entry = (n, entryState) => ({ id: state.findingId('inventory', 'NEEDS_PLACEMENT', n, ''), source: 'inventory', code: 'NEEDS_PLACEMENT', issue: n, head: null, state: entryState, first_seen: at(n), changed_at: at(n),
+  const entry = (n, entryState) => ({ id: state.findingId('inventory', 'NEEDS_PLACEMENT', n, ''), source: 'inventory', code: 'NEEDS_PLACEMENT', issue: n, head: null, state: entryState, first_seen: at(n), changed_at: entryState === 'acknowledged' ? at(9990) : at(n),
     ...(entryState === 'acknowledged' ? { due: at(10000) } : {}) });
   // 201 entries after a change: the oldest resolved or disposed goes first.
   const list = [...Array.from({ length: 150 }, (unused, n) => entry(n + 1, n % 2 ? 'resolved' : 'disposed')), ...Array.from({ length: 50 }, (unused, n) => entry(n + 1000, 'acknowledged'))];
@@ -695,7 +695,7 @@ test('L4: inventory and attention only read GitHub, and the inventory command li
 test('N3: a dispose reason goes when its finding drops off the list, and stays while it is listed', () => {
   const fx = fixture();
   const at = n => new Date(Date.UTC(2026, 9, 1) + n * 60000).toISOString();
-  const entry = (n, entryState) => ({ id: state.findingId('inventory', 'NEEDS_PLACEMENT', n, ''), source: 'inventory', code: 'NEEDS_PLACEMENT', issue: n, head: null, state: entryState, first_seen: at(n), changed_at: at(n),
+  const entry = (n, entryState) => ({ id: state.findingId('inventory', 'NEEDS_PLACEMENT', n, ''), source: 'inventory', code: 'NEEDS_PLACEMENT', issue: n, head: null, state: entryState, first_seen: at(n), changed_at: entryState === 'acknowledged' ? at(9990) : at(n),
     ...(entryState === 'acknowledged' ? { due: at(10000) } : {}) });
   // 200 closed entries: the oldest is disposed (it drops first), and one recent disposed entry stays.
   const list = Array.from({ length: 200 }, (unused, n) => entry(5000 + n, n === 0 || n === 199 ? 'disposed' : 'resolved'));
@@ -773,7 +773,7 @@ test('work queue: a stalled-task finding is never acknowledged, leads the list, 
 
 // Findings are the controller's work: an acknowledgement is a promise with a next step and a due time,
 // and a missed one goes back to new and waits on the owner at once.
-test('an ack needs a next step and a due time within 72 hours; past due it is new and waiting at once', () => {
+test('an ack needs a next step and a due time within 24 hours; past due it is new and waiting at once', () => {
   const base = Date.parse('2026-11-13T00:00:00.000Z');
   const at = hours => new Date(base + hours * 3600000).toISOString();
   const doc = state.newParent({ repository: 'acme/app', parentIssue: 421 });
@@ -781,7 +781,7 @@ test('an ack needs a next step and a due time within 72 hours; past due it is ne
   const id = doc.attention[0].id;
   assert.throws(() => state.answerFinding(doc, { id, state: 'acknowledged', now: at(0) }), /ack needs --next/);
   assert.throws(() => state.answerFinding(doc, { id, state: 'acknowledged', next: 'x'.repeat(201), now: at(0) }), /ack needs --next/);
-  assert.throws(() => state.answerFinding(doc, { id, state: 'acknowledged', next: 'Fix CI', due: at(73), now: at(0) }), /at most 72 hours/);
+  assert.throws(() => state.answerFinding(doc, { id, state: 'acknowledged', next: 'Fix CI', due: at(25), now: at(0) }), /at most 24 hours/);
   assert.throws(() => state.answerFinding(doc, { id, state: 'acknowledged', next: 'Fix CI', due: at(-1), now: at(0) }), /after now/);
   assert.throws(() => state.answerFinding(doc, { id, state: 'acknowledged', next: 'Fix CI', due: '2026-11-13T09:00:00', now: at(0) }), /with Z or an offset/, 'no zone is never read as local time');
   assert.equal(state.answerFinding(doc, { id, state: 'acknowledged', next: 'Fix CI', due: '2026-11-13T17:00:00+08:00', now: at(0) }).attention[0].due, at(9));
@@ -795,8 +795,11 @@ test('an ack needs a next step and a due time within 72 hours; past due it is ne
   const folded = state.foldAttention(acked.attention, { source: 'inventory', complete: true, now: at(25), seen: [] });
   assert.equal(folded[0].state, 'new');
   assert.match(state.attentionLine(folded, at(25)), /1 waiting on you/);
-  // Overdue, it is answered again with a new step; a still-current ack is not.
-  assert.equal(state.answerFinding(acked, { id, state: 'acknowledged', next: 'again', now: at(1) }), null, 'a current ack is left as it is');
+  // Overdue, it is answered again with a new step and due time; a still-current ack given the same step is left
+  // as it is, and a new step replaces it with the due time kept (G2 L1 on PR 1731, round 4).
+  const note = acked.private.attention_notes[id];
+  assert.equal(state.answerFinding(acked, { id, state: 'acknowledged', next: note, now: at(1) }), null, 'a current ack given the same step is left as it is');
+  assert.equal(state.answerFinding(acked, { id, state: 'acknowledged', next: 'again', now: at(1) }).attention[0].due, acked.attention[0].due, 'a new step keeps the due time');
   const again = state.answerFinding(acked, { id, state: 'acknowledged', next: 'Owner told; fix lands tonight', now: at(25) });
   assert.equal(again.attention[0].due, at(49));
   assert.doesNotMatch(state.attentionLine(again.attention, at(26)), /waiting on you/);
@@ -868,13 +871,18 @@ test('E4: attention writes the open net findings into the cache for the turn-end
   const newer = '2026-11-13T00:03:00.000Z';
   const merged = { id: state.findingId('reconcile', 'TASK_MERGED_OPEN', 423, ''), source: 'reconcile', code: 'TASK_MERGED_OPEN', issue: 423, head: null, state: 'new', first_seen: newer, changed_at: newer };
   const close = { id: state.findingId('reconcile', 'CLOSE_DUE', 423, '', 'g1-423-a1'), source: 'reconcile', code: 'CLOSE_DUE', issue: 423, head: null, kind: 'g1-423-a1', state: 'acknowledged', first_seen: older, changed_at: older, due: newer };
-  const notNet = { id: state.findingId('inventory', 'INVENTORY_INCOMPLETE', null, ''), source: 'inventory', code: 'INVENTORY_INCOMPLETE', issue: null, head: null, state: 'new', first_seen: older, changed_at: older };
-  assert.equal(state.NET_CODES.has(notNet.code), false);
-  fx.store.mutate('parent', 421, { writer: controller, change: doc => ({ ...doc, attention: [...(doc.attention || []), merged, close, notNet] }) });
+  // Every code is in the net (#1467 S4): a catch-all member is written like the rest, and a finding no
+  // longer open is not.
+  const oldest = '2026-11-11T00:00:00.000Z';
+  const inventory = { id: state.findingId('inventory', 'INVENTORY_INCOMPLETE', null, ''), source: 'inventory', code: 'INVENTORY_INCOMPLETE', issue: null, head: null, state: 'new', first_seen: oldest, changed_at: oldest };
+  const answered = { id: state.findingId('reconcile', 'CHECKS_RED', 424, ''), source: 'reconcile', code: 'CHECKS_RED', issue: 424, head: null, state: 'disposed', first_seen: older, changed_at: older };
+  assert.equal(state.NET_CODES.has(inventory.code), true);
+  fx.store.mutate('parent', 421, { writer: controller, change: doc => ({ ...doc, attention: [...(doc.attention || []), merged, close, inventory, answered] }) });
   fx.run(['attention']);
   const written = cache.readCache('acme/app', { attentionDir: fx.attentionDir });
-  const mine = written.net.filter(entry => [merged.id, close.id, notNet.id].includes(entry.id));
+  const mine = written.net.filter(entry => [merged.id, close.id, inventory.id, answered.id].includes(entry.id));
   assert.deepEqual(mine, [
+    { id: inventory.id, code: 'INVENTORY_INCOMPLETE', issue: null, kind: null, state: 'new', changed_at: oldest, due: null },
     { id: close.id, code: 'CLOSE_DUE', issue: 423, kind: 'g1-423-a1', state: 'acknowledged', changed_at: older, due: newer },
     { id: merged.id, code: 'TASK_MERGED_OPEN', issue: 423, kind: null, state: 'new', changed_at: newer, due: null },
   ]);

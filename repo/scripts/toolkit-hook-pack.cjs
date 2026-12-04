@@ -186,7 +186,8 @@ function fixtureErrors(fixture) {
       || !['new', 'acknowledged', 'resolved', 'disposed'].includes(entry.state) || typeof entry.age_hours !== 'number' || entry.age_hours < 0 || Object.keys(entry).some(key => !['code', 'state', 'age_hours', 'issue', 'kind'].includes(key))))) errors.push('fixture.parent_live needs attention_net, and entries { code (a known finding code), state, age_hours, issue?, kind? }: the findings, open or answered, a live read finds on the parent');
   if (fixture.attention_net !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || !Array.isArray(fixture.attention_net)
     || fixture.attention_net.some(entry => !entry || typeof entry !== 'object' || !/^[A-Z][A-Z_]{0,39}$/.test(String(entry.code)) || !['new', 'acknowledged'].includes(entry.state)
-      || typeof entry.age_hours !== 'number' || entry.age_hours < 0 || Object.keys(entry).some(key => !['code', 'state', 'age_hours', 'issue', 'kind'].includes(key))))) errors.push('fixture.attention_net needs an enabled repository and entries { code, state, age_hours, issue?, kind? }');
+      || typeof entry.age_hours !== 'number' || entry.age_hours < 0 || (entry.owner_next !== undefined && (entry.state !== 'acknowledged' || typeof entry.owner_next !== 'string' || !entry.owner_next))
+      || Object.keys(entry).some(key => !['code', 'state', 'age_hours', 'issue', 'kind', 'owner_next'].includes(key))))) errors.push('fixture.attention_net needs an enabled repository and entries { code, state, age_hours, issue?, kind?, owner_next? (an acknowledged one\'s owner step) }');
   if (fixture.attention_owner_steps !== undefined && (!fixture.repo || fixture.repo.governance !== 'enabled' || !Array.isArray(fixture.attention_owner_steps)
     || fixture.attention_owner_steps.some(entry => !entry || typeof entry !== 'object' || !Number.isInteger(entry.issue) || !['decision', 'uat', 'close_ok'].includes(entry.kind)
       || (entry.merge !== undefined && !(entry.merge === true && entry.kind === 'decision'))
@@ -543,7 +544,7 @@ class Fixture {
       const idOf = (entry, index) => (spec.parent_live ? state.findingId(state.FINDING_CODES[entry.code].source, entry.code, entry.issue ?? null, null, entry.kind ?? null)
         : crypto.createHash('sha256').update(`${index}|${entry.code}`).digest('hex').slice(0, 12));
       const net = (spec.attention_net || []).map((entry, index) => ({ id: idOf(entry, index), code: entry.code,
-        issue: entry.issue ?? null, kind: entry.kind ?? null, state: entry.state, changed_at: this.#now(entry.age_hours * 3600000).toISOString(), due: null }));
+        issue: entry.issue ?? null, kind: entry.kind ?? null, state: entry.state, changed_at: this.#now(entry.age_hours * 3600000).toISOString(), due: null, ...(entry.owner_next ? { owner_next: entry.owner_next } : {}) }));
       // The owed agent UATs not started, as programme.cjs attention writes them (at one fixed head), or
       // none; not-recorded is a cache an older Toolkit wrote, with no such list.
       const agentUats = spec.agent_uats === 'not-recorded' ? undefined : (spec.agent_uats || []).map(entry => ({ issue: entry.issue, at_head: 'c'.repeat(40), pr: entry.pr ?? null }));
