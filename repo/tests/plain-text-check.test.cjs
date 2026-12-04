@@ -130,7 +130,7 @@ test('malformed settings fail instead of allowing everything', () => {
   assert.throws(() => check.resolveConfig({ off_reason: '  ' }), /off_reason/);
   // A baseline outside the repository is refused, by the same rule the copies refresh reads it with
   // (toolkit-cloud-workflows-refresh.cjs namedBaseline): the installer would otherwise write there.
-  for (const outside of ['../x.json', 'docs/../../x.json', '..', '.', '/tmp/x.json', 'C:/x.json', 'c:x.json', '..\\x.json']) {
+  for (const outside of ['../x.json', 'docs/../../x.json', '..', '.', './', 'foo/../', 'docs/', '/tmp/x.json', 'C:/x.json', 'c:x.json', '..\\x.json']) {
     assert.throws(() => check.resolveConfig({ baseline: outside }), /baseline must be a path inside the repository/, outside);
   }
   for (const inside of ['docs/plain-text-baseline.json', './.github/b.json', 'a/../b.json']) assert.equal(check.resolveConfig({ baseline: inside }).baseline, inside);
