@@ -90,7 +90,7 @@ test('started tasks stay above the queue: a gate starting over a note, a sign-of
   f.mutate(5, doc => ({ ...state.assignGate(doc, { assignment: 'g1-a1', role: 'G1', now: new Date(epoch).toISOString() }), blockers: ['Waiting for a key'] }));
   f.mutate(6, () => ({ blockers: ['task #2: the P0 task lands first'] }));
   f.run();
-  assert.deepEqual(f.rows().map(([issue, status, waiting]) => `${issue} ${status} ${waiting}`), ['#5 NOW · IN PROGRESS G1 starting', '#4 NOW · AWAITING SIGN-OFF Close: every row done',
+  assert.deepEqual(f.rows().map(([issue, status, waiting]) => `${issue} ${status} ${waiting}`), ['#5 NOW · IN PROGRESS G1 starting', '#4 NOW · AWAITING SIGN-OFF Controller: close it',
     '#3 NOW · PAUSED Agent: UAT on PR #33 owed, not started', '#6 NOW · BLOCKED Blocked: task #2: the P0 task lands first', '#2 QUEUED -']);
   const current = f.github.issues.get(1).body.split('**In progress**')[1].split('\n\n')[0];
   assert.deepEqual(current.trim().split('\n').map(line => line.split(' ')[1]), ['#5'], 'only work a session is at leaves the holds');

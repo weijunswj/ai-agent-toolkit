@@ -1,5 +1,82 @@
 # Toolkit Changelog
 
+## 3.239.0
+
+### Fixed
+
+- **Ready to close reads the task page:** a task with no rows set is no longer reported ready to close while its page still has an unticked DONE WHEN row; once every row there is ticked it is reported as before.
+- **Unblocked within one sweep:** a started task blocked on `task #n`, `owner #n` or `pr #n` is read by the next sweep after that issue or pull request changes, and one waiting on a `toolkit x.y.z` release on every sweep, so it is reported unblocked within one pass instead of on its rotation turn up to twelve passes later.
+- **The sign-off cell says what the close waits on:** a task awaiting sign-off with nothing owed reads `Kept open: <reason>` when it is kept open on purpose, else `Owner: UAT on PR #<n> (its UAT line)` when its newest merged pull request still owes the owner's test with nothing settling it, else `Controller: close it`, instead of `Close: every row done`. Such tasks are read on every sweep, and a single-task or holder's reconcile keeps the owed test the page last drew.
+- **Builders of stacked pull requests:** the turn-end check knows the builder of every open pull request a task has, not only the one it tracks, so a fix owed on a stacked pull request names who owes it. A task whose tracked pull request merged or closed now follows its newest open pull request, the top of a stack, where it used to keep the old one while two were open.
+
+### Added
+
+- **The board checks itself:** each sweep compares every NOW row with what it already read and raises a `BOARD_ROW_STALE` work-queue finding when the row contradicts it: blocked on a task that closed or a pull request that merged, or a row older than its issue's close or its pull request's merge.
+- **Every finding joins the net:** each finding code that asks the controller to act and was outside the stale-work net now joins it as a catch-all code, called out once it has gone unanswered for 24 hours. A contract test fails when a code is neither in the net nor kept out with a written reason, so a new check joins the net in the same pull request.
+- **Unblocks seen at the next turn:** at the controller's turn end, the owed check reads live, in one request, the prerequisites of the tasks waiting only on another task closing or a pull request merging. A task whose prerequisites all cleared since the last sweep is named first for the next free lane, instead of waiting for the sweep. That read shares one deadline with the turn end's re-check of the parent, so the live reads stay well inside the hook's time limit.
+
+### Changed
+
+- **Owed check stops every turn for a day-old finding:** while a finding or gate close has gone unanswered for 24 hours or more (since it was raised, or since its acknowledgement fell due), or a ready pull request or agent UAT start whose finding has, the turn-end owed check stops every turn end, a new controller chat's first one included, until it is fixed, acknowledged or disposed. Newer entries still stop once, then daily.
+- **Findings grouped by code:** the findings due show one line per code, so every code is named however long the list; two or more of one code are one line with the count, the three oldest and the oldest age.
+- **Attention callout heading:** `programme.cjs attention` heads its called-out findings "Unanswered past their callout time", since catch-all codes are called out after 24 hours, not 4.
+- **Full cache note:** when the attention cache holds its maximum of open findings, the owed check says a newer one may be missing and names the command that lists them all.
+- **Acknowledgements last a day:** `programme.cjs ack` takes a due time at most 24 hours ahead for every finding, so a step still waiting takes a fresh ack each day; an acknowledgement stored with a later due counts as answered for 24 hours from when it was made. A second ack before the due time replaces the next step and keeps the due time, or brings it forward, never later.
+- **Owner steps from acknowledgements:** `ack --owner` marks the next step as the owner's, used only when the owner can do it now; the turn-end owed check lists it once for that turn's Needs-you list, and asks the controller first to check whether evidence it can read settles an owner test.
+- **Controller chores never take a lane:** a task whose next step is the controller's own (a merge due, a returned gate, a quiet gate to confirm, a free-text note to rewrite, rows to tick after a merge, a close) holds no lane and is never the free-lane pick. `show --queue` and the free-lane finding list such tasks as the controller's to-do now. One shared function decides chore or lane work, so every check reads it the same way. A task whose G2 PASS lists Lows or open Mediums reads `Fix due`, the builder's lane work, not a merge due, on the board and in `show --queue`, which reads the open pull requests' G2 verdicts live (and says so when it could not); a single-task or holder's reconcile reads them too, so it never redraws another task's fix due as a merge due; a held task with a quiet gate reads `On hold`, not a chore.
+- **A reply that only answers the controller is no result:** a side turn that a message from the controller's chat started, and that wrote nothing (no push, store save, pull request or issue write, programme write or file edit), is no longer listed as a result. Messages a session sends to the controller are listed as before, and so is a working turn whose result came after the controller's last message (a message sent while that turn ran, waiting behind it, does not cover it).
+- **Hook pack:** a `"{minutes_ago:N}"` field in a row's `transcript` entries is dated, as in `side_transcripts`.
+
+## 3.238.0
+
+### Changed
+
+- The Toolkit's own repository now carries the same copies as every governed repository: the plain-text check, the personal data guard and its sweep, and the rendered programme sweep and its gate. Its required checks add `personal-data` and `plain-text` beside `validate`. The refresh pull request, its landing, the governance check and the copies proof no longer skip it.
+- The programme sweep and its gate are rendered from templates under `skills/github-program-reconciler/templates/`, so the Toolkit's own copies are judged like any other repository's.
+- The personal data guard installer copies the guard and writes its workflows in the Toolkit's own repository too, instead of installing only the hooks.
+
+### Fixed
+
+- A Guards or Cloud workflows row with some parts on now reads, for example, "3 OF 4 ON - Missing: personal data sweep"; NOT SET UP is kept for a row with nothing on.
+- Every settings row that is not ON names its step, counted in the steps left, or says why none is offered. Missing cloud workflow copies, a programme file with no evidence store, parent issue or required checks each get their step.
+- The refresh pull request adds a missing plain-text workflow and vendored check where the check's settings and baseline are already there. Where they are not, the Guards step names the plain-text installer instead of a refresh that would never add it.
+
+## 3.237.0
+
+### Added
+
+- The controller's turn-end check in Claude Code now says when a governed repository's merged programme file is behind the running Toolkit: its min_toolkit is below this release (a patch release included), or a value a newer release derives from an answer already given is missing (today, Dependabot following the auto-merge answer). It stops the controller once per release with what the update changes, reads only this computer's copy of the merged file and stores nothing; a repository with no programme file or governance off gets nothing. An auto-merge answer never given is the owner's: the check says to ask it once, and the update never holds it.
+- A new controller command, `toolkit-governance.cjs programme-update`, prepares that update pull request with no question, moving min_toolkit up to this release; the owner merges it with the merge card. An open update is named instead of a second one, and an owner choice is never written by it.
+- `refresh governance` now offers the programme file update whenever min_toolkit is below the running release, the same rule as the turn-end check, as a counted step; before, it offered it only below the setup hold release, so a repository at 3.208.0 was never offered one. The update words mention the setup hold only when the update starts it.
+
+## 3.236.0
+
+### Changed
+
+- A Dependabot or Renovate pull request that auto-merge is not landing now reaches the controller at once, as DEPENDENCY_PR_OWNER, instead of waiting a day: straight away where the programme file leaves Dependabot off, or once it has stayed un-armed for an hour where Dependabot auto-merge is on (its workflow left it for the owner with one comment saying why). The controller asks with the merge card. The finding is written only once the programme file's min_toolkit reaches the release whose readers know it; until then the day-old rule stays.
+- The merge train finder never boards a dependency update, even with a review pass and green checks: its own workflow or the owner's merge card lands one.
+
+## 3.235.0
+
+### Changed
+
+- One auto-merge answer now covers task pull requests, merge trains and Dependabot. Yes sets task auto-merge after the gates, merge trains on and Dependabot patch and minor updates on; no sets all three off. Setup step 3 asks it that way, and the settings table shows the Dependabot part next to auto-merge.
+- Turning auto-merge on or off later prepares one pull request that sets all three and changes nothing else in the programme file. Major updates, early 0.x updates and GitHub Actions updates still wait for you, with one comment saying why.
+- A programme file whose auto-merge answer does not reach Dependabot yet shows that in `toolkit governance`, and the programme file update offer adds the matching Dependabot setting. A setting the file leaves out counts as its default (merge trains on, Dependabot auto-merge off, GitHub Actions updates kept for you), so a file already in step is never offered a change.
+- **One live re-check before a stop:** when the turn-end owed check would stop the controller's turn and show findings or gate closes from this computer's attention cache, it first reads the parent document once from the state store (within 8 seconds) and shows what it holds now. A finding or close the parent shows answered no longer stops the turn; one the read does not hold at all (a read behind the cache) stays. A read that fails or times out keeps the cached entries, with one note.
+- **The re-check never writes:** any call that could write is refused before it is sent, so a store whose read would repair itself (a state-branch binding recomputing its checkpoint) gives the note instead.
+- **Hook pack:** the `fixture.parent_live` key serves the parent's findings, open or answered, to that live read.
+
+## 3.234.0
+
+### Changed
+
+- **A PASS with Lows or open Mediums is a fix owed, not a landing:** a G2 verdict comment may now carry an optional `Mediums: <n>` line after its route stamp, read like `Lows: <n>`. A PASS whose Lows or Mediums count is above 0 no longer shows as ready to land (LAND_DUE) or to board a train (TRAIN_BOARD_DUE); it is a fix owed (FIX_DUE), and the turn-end owed check names both counts.
+- **FIX_DUE finds the builder from the desktop app:** where no gate record names the builder of a pull request owing a fix, the turn-end owed check takes the newest unarchived session the controller's chat started that the Claude desktop app shows with that pull request of this repository as its own. A session that only saw the pull request, such as its reviewer, is never named its builder. Only a pull request with neither is a note.
+- **The merge-train finder skips a PASS listing Lows or open Mediums:** such a pull request owes a fix before it lands, so it never boards a train, and the finder says why.
+- **Gates page:** the verdict's `Mediums: <n>` counts the Mediums the pull request must still fix, not those that became rows.
+- **Hook pack:** `fixture.landing` takes `pass_mediums`, a PASS listing `Lows: 0` and `Mediums: 1`.
+
 ## 3.233.0
 
 ### Changed

@@ -370,9 +370,11 @@ test('first yes opens the guided setup, a hand-built yes is refused, and the set
   assert.equal(published.files['.github/plain-text.json'], `${JSON.stringify(installer.STARTING_CONFIG, null, 2)}\n`);
   assert.equal(published.files['.github/workflows/plain-text.yml'], fs.readFileSync(path.join(__dirname, '..', '..', 'skills', 'secure-ci-cd', 'templates', 'github-actions', 'plain-text.yml'), 'utf8').replace(/\r\n/g, '\n'));
   for (const name of [...REQUIRED_FILES.filter(entry => entry !== governance.BINDING_FILE), '.github/plain-text-baseline.json', '.github/dependabot.yml']) assert.equal(fs.existsSync(path.join(f.cwd, name)), false, `not in the checkout: ${name}`);
-  // Task auto-merge yes (3A) writes task auto-merge with merge train on with the turn-on, and requires the
-  // plain-text check its own workflow adds next to the check the prepared binding names.
-  assert.deepEqual(JSON.parse(published.files[governance.BINDING_FILE]), { ...binding, required_checks: ['plain-text', 'validate'], task_prs: { auto_merge: 'after-gates', merge_train: 'on' } });
+  // Auto-merge yes (3A) writes task auto-merge, merge trains and Dependabot patch and minor updates on
+  // with the turn-on, and requires the plain-text check its own workflow adds next to the check the
+  // prepared binding names.
+  assert.deepEqual(JSON.parse(published.files[governance.BINDING_FILE]), { ...binding, required_checks: ['plain-text', 'validate'], task_prs: { auto_merge: 'after-gates', merge_train: 'on' },
+    dependency_updates: { auto_merge: 'patch-minor', github_actions: 'owner' } });
   // The fixed summary: what merging does, what the pull request holds and what finishes after the merge,
   // then one closing line after the owner's commands.
   const said = stdout.join('');
@@ -685,13 +687,21 @@ test('a yes publishes the binding and CI files with no instruction copies, and i
   assert.deepEqual(missingFiles(partial), ['.github/workflows/plain-text.yml']);
 });
 
-test('the default renderer leaves a Toolkit source checkout alone, makes every default workflow, and names a reason and fix when it cannot', t => {
+test('the default renderer makes every default workflow, in a Toolkit source checkout too, and names a reason and fix when it cannot', t => {
   const { cloudWorkflowFiles } = require('../scripts/toolkit-governance-proposal.cjs');
   const workflows = require('../scripts/toolkit-cloud-workflows.cjs');
   const { COPIED_FILES, SWEEPS } = require('./support/default-cloud-workflows.cjs');
-  assert.deepEqual(cloudWorkflowFiles(path.join(__dirname, '..', '..')), { files: {}, warning: null });
   // The commit is set here, so the result never depends on whether this checkout's HEAD is on origin/main.
   const commit = workflows.toolkitHead();
+  // Red before: a Toolkit source checkout got no copies, so the Toolkit's own repository never carried
+  // what every governed repository gets.
+  const own = cloudWorkflowFiles(path.join(__dirname, '..', '..'), { commit });
+  assert.equal(own.warning, null);
+  // The guard's settings file is the repository's own once it is there and current, so it is written only
+  // where it is missing or outdated; the Toolkit's own repository already has a current one.
+  const { GUARD_CONFIG } = require('../scripts/toolkit-cloud-workflows-copied.cjs');
+  assert.ok(fs.existsSync(path.join(__dirname, '..', '..', GUARD_CONFIG)), 'the Toolkit repository keeps its own guard settings');
+  assert.deepEqual(Object.keys(own.files).sort(), [...SWEEPS.map(row => row.file), ...COPIED_FILES.filter(file => file !== GUARD_CONFIG)].sort());
   const f = fixture(t);
   const rendered = cloudWorkflowFiles(f.cwd, { commit });
   assert.equal(rendered.warning, null);

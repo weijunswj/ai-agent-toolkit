@@ -424,7 +424,7 @@ const HEAD_BOUND_CODES = new Set(['PR_HEAD_MOVED', 'CHECKS_RED', 'AGENT_UAT_UNST
 // A row may also carry, for the stale-work net (one lifecycle for every check of work left undone):
 //   net: true          a stale-work net member: one unanswered for NET_CALLOUT_HOURS is called out to the
 //                      controller (netCallout); every work-queue code is a member too;
-//   ack_max_hours: n   the longest acknowledgement it takes (default ACK_DUE_MAX_HOURS);
+//   ack_max_hours: n   the longest acknowledgement it takes, at most ACK_DUE_MAX_HOURS (the default);
 //   no_dispose: true   it clears only when its work is done or acknowledged, never by a reasoned dispose,
 //                      since a dispose would let that work hang;
 //   callout_now: true  it is called out at once, not after NET_CALLOUT_HOURS: the work is due the same turn.
@@ -470,6 +470,7 @@ const FINDING_CODES = Object.freeze({
   UNBLOCKED: { source: 'reconcile', queue: true, next_action: 'Controller: every blocker this task lists is met now (it reads NOW · PAUSED, Ready): remove them with update --patch and resume the task in the next free lane' },
   HANDOVER_STALE: { source: 'reconcile', net: true, ack_max_hours: 24, next_action: 'Controller: rewrite the file with the handover command (handover --issue <n> --apply; any session may), or acknowledge with the next step and a due time while the store cannot be written' },
   BLOCKER_DEAD: { source: 'reconcile', queue: true, next_action: 'Controller: a pull request this task waits on was closed unmerged, so that blocker can never be met: rewrite it for what the task waits on now (update --patch), or remove it' },
+  BOARD_ROW_STALE: { source: 'reconcile', queue: true, next_action: 'Controller: this task\'s board row contradicts what the sweep read (the detail names each fact): fix the state it is drawn from (remove a met blocker, record the owed UAT or its result, or refresh the task), so the row shows who acts next' },
   WAIT_AGED: { source: 'reconcile', queue: true, next_action: 'Controller: this task has waited a day or more with nothing changing: act on what its Waiting on names (close it, chase the owner\'s step, start it in a free lane, or record a readable blocker); it comes back each day the wait stands' },
   BLOCKED_RECHECK: { source: 'reconcile', net: true, ack_max_hours: 24, next_action: 'Controller: this started task lists a blocker no check can read. Check by hand that it still holds, then rewrite it as task #n:, pr #n:, toolkit x.y.z: or owner #n after YYYY-MM-DD: with its text, or remove it; an ack lasts a day' },
   AGENT_UAT_UNSTARTED: { source: 'reconcile', queue: true, next_action: 'Controller: start this task\'s agent UAT now in its own lane, in parallel with the gate lane, and record its start (update --patch, private.agent_uat state STARTED); until then a new G0 or G1 assignment is refused. Or dispose with a reason' },
@@ -502,7 +503,7 @@ const FINDING_CODES = Object.freeze({
   ROWS_EDITED: { source: 'reconcile', catch_all: true, next_action: 'Controller: the rows table on this page was edited by hand and was drawn again from the state. Change rows only with the rows command, then dispose of this finding' },
   DONE_WHEN_ROWS_MISSING: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: this open task page has no DONE WHEN checkbox rows, so the programme graph shows no Progress count for it. Plain or numbered rows: convert them with the done-when-rows command, --issue <n> --apply (dry run first, without --apply). No DONE WHEN, or no list rows: write the rows the task must meet as `- [ ]` checkboxes under a `## DONE WHEN` heading. It resolves once the page has one' },
   // One per finished gate assignment (kind = its assignment ID) whose host session is still open.
-  CLOSE_DUE: { source: 'reconcile', net: true, no_dispose: true, ack_max_hours: 72, next_action: 'Controller: check the gate\'s report is in the evidence store, archive its session with its host\'s archive action (HOST-CONTRACT 10; never your own session), then run gate-session --issue <n> --assignment <id> --closed; or acknowledge it with why it stays open' },
+  CLOSE_DUE: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: check the gate\'s report is in the evidence store, archive its session with its host\'s archive action (HOST-CONTRACT 10; never your own session), then run gate-session --issue <n> --assignment <id> --closed; or acknowledge it with why it stays open' },
   // An open pull request no task in progress owns (openPrRows); the issue slot holds its number, and
   // kind `store` marks one in the evidence store. One of the two per pull request: red wins over age.
   PR_UNOWNED: { source: 'reconcile', net: true, no_dispose: true, ack_max_hours: 24, next_action: 'Controller: today, land this open pull request (a train, or the owner\'s merge), hand it to the task that acts on it (its `Refs` line, or update --patch), or close it with a closing comment on the owner\'s OK (an evidence-store one needs no OK); else ack with the next step, at most 24 hours ahead' },
@@ -510,6 +511,11 @@ const FINDING_CODES = Object.freeze({
   // A bot's pull request (the shard timings refresh, a source-watch notice; not a dependency update,
   // which its own workflow lands) that no task owns, raised on the first sweep that sees it.
   BOT_PR_OPEN: { source: 'reconcile', net: true, no_dispose: true, callout_now: true, ack_max_hours: 24, next_action: 'Controller: today, run `node repo/scripts/toolkit-merge-train.cjs find --pr <n>`: when it can land (a scripted carry the auto-merge check accepts), bring it up to date with main (`gh pr update-branch <n>`) and land it once green, with one notice after; else hand it to the task that acts on it (its `Refs` line) today' },
+  // A dependency update (DEPENDENCY_BOTS) that no task owns and that auto-merge is not landing (row 11,
+  // INT-TK421-1504): the merged programme file leaves Dependabot off, or it is patch-minor and the pull
+  // request is still not armed an hour after it opened (its workflow left it for the owner with one
+  // comment). Raised on the first sweep that sees it, once readers know the code (readersReady).
+  DEPENDENCY_PR_OWNER: { source: 'reconcile', net: true, no_dispose: true, callout_now: true, ack_max_hours: 24, next_action: 'Controller: this turn, post this dependency update\'s merge summary and run its merge, so Toolkit\'s merge card asks the owner (auto-merge does not cover it: Dependabot is off, or its workflow left it for the owner with one comment saying why); a train, a carry or task auto-merge never lands one. Or close it with a closing comment on the owner\'s OK' },
   // A pull request ready to land (a G2 PASS for its head, required checks green) that no train holds
   // while a landing is in flight (an open train, or main's required checks running), at that head.
   // Act-only (owner decision of 30 Nov 2026): on the work queue, so it takes no acknowledgement; it clears
@@ -593,7 +599,7 @@ function pageShapeProblems(body, created, now) {
 const KIND_CODES = new Set(['CLOSING_COMMENT_MISSING', 'CLOSE_DUE', 'PR_UNOWNED', 'WAIT_AGED']);
 const WAIT_DAYS = /^[1-9][0-9]{0,3}d$/;
 // The open-pull-request findings, and the age from which an unowned one is raised.
-const OPEN_PR_CODES = new Set(['PR_UNOWNED', 'PR_RED_UNOWNED', 'BOT_PR_OPEN', 'TRAIN_BOARD_DUE', 'LAND_DUE']);
+const OPEN_PR_CODES = new Set(['PR_UNOWNED', 'PR_RED_UNOWNED', 'BOT_PR_OPEN', 'DEPENDENCY_PR_OWNER', 'TRAIN_BOARD_DUE', 'LAND_DUE']);
 // The landing findings, raised from the boarding read (boardingOf).
 const LANDING_CODES = new Set(['TRAIN_BOARD_DUE', 'LAND_DUE']);
 const PR_UNOWNED_HOURS = 24;
@@ -608,11 +614,16 @@ function refText(entry) {
 const ISSUELESS_CODES = new Set(['INVENTORY_INCOMPLETE', 'ATTENTION_FULL']);
 const ATTENTION_NOTE_LIMIT = 200;
 // An acknowledgement is a promise with a deadline: it names the next step (kept with the dispose
-// reasons in `private.attention_notes`) and a due time, 24 hours ahead unless given, at most 72.
-// Past due the finding is new again and counts as waiting on the owner at once. An acknowledged
-// entry from before due times existed falls due 24 hours after its last change.
+// reasons in `private.attention_notes`) and a due time, at most 24 hours ahead, so a step still waiting
+// takes a fresh ack each day (#1390's READY_TO_CLOSE sat three days behind acks due days ahead). Past
+// due the finding is new again and counts as waiting on the owner at once. An acknowledged entry from
+// before due times existed, or stored with a later due, falls due 24 hours after its last change.
 const ACK_DUE_HOURS = 24;
-const ACK_DUE_MAX_HOURS = 72;
+const ACK_DUE_MAX_HOURS = 24;
+// An ack whose next step is the owner's (ack --owner) keeps its note as "Owner: <step>"; the turn-end
+// owed check lists it once for the owner's Needs-you list.
+const OWNER_NOTE = 'Owner: ';
+const ownerNext = note => typeof note === 'string' && note.startsWith(OWNER_NOTE) && note.length > OWNER_NOTE.length ? note.slice(OWNER_NOTE.length) : null;
 const HOUR_MS = 60 * 60 * 1000;
 // A due time is full ISO 8601 with Z or an offset, so text without a zone is never read as local time.
 const DUE_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(?:Z|[+-]\d\d:\d\d)$/;
@@ -1044,7 +1055,8 @@ function foldList(current, { source, seen = [], complete, now, hold = [] }) {
 // When an acknowledged finding falls due: its own due time, else 24 hours after its last change.
 function ackDue(entry) {
   if (entry.state !== 'acknowledged' && !entry.due) return null;
-  const due = entry.due ? Date.parse(entry.due) : Date.parse(entry.changed_at) + ACK_DUE_HOURS * HOUR_MS;
+  const since = Date.parse(entry.changed_at);
+  const due = entry.due ? Math.min(Date.parse(entry.due), Number.isNaN(since) ? Infinity : since + ACK_DUE_MAX_HOURS * HOUR_MS) : since + ACK_DUE_HOURS * HOUR_MS;
   return Number.isNaN(due) ? null : due;
 }
 
@@ -1232,7 +1244,7 @@ const attentionFolds = (folds, now) => list => folds.reduce((next, fold) => fold
 
 // The holder's answer to one finding: acknowledged (still listed, with its next step and due time)
 // or disposed, the next step or reason kept only in `private.attention_notes`.
-function answerFinding(doc, { id, state, reason = null, next = null, due = null, now }) {
+function answerFinding(doc, { id, state, reason = null, next = null, due = null, owner = false, now }) {
   if (!['acknowledged', 'disposed'].includes(state)) throw new ProgrammeError('USAGE', 'A finding is acknowledged or disposed.');
   const entry = (doc.attention || []).find(item => item.id === id);
   if (!entry && Object.hasOwn(keptRecords(doc), id)) throw new ProgrammeError('FINDING_UNKNOWN', `Finding ${id} is already answered (${keptRecords(doc)[id].answer}) and kept off the list; it shows again only if it reopens.`);
@@ -1242,7 +1254,7 @@ function answerFinding(doc, { id, state, reason = null, next = null, due = null,
     throw new ProgrammeError('QUEUE_FINDING_NEEDS_ACTION', `Finding ${id} (${entry.code}) is on the work queue: act on it (${FINDING_CODES[entry.code].next_action}), or dispose --finding ${id} --reason <text>. It clears by itself once the task moves.`);
   }
   const row = FINDING_CODES[entry.code] || {};
-  const maxHours = row.ack_max_hours ?? ACK_DUE_MAX_HOURS;
+  const maxHours = Math.min(row.ack_max_hours ?? ACK_DUE_MAX_HOURS, ACK_DUE_MAX_HOURS);
   if (state === 'disposed' && row.no_dispose === true) {
     throw new ProgrammeError('FINDING_NO_DISPOSE', `Finding ${id} (${entry.code}) is never disposed: a reasoned dispose would leave its work hanging. It clears once the work is done (${row.next_action}); or ack --finding ${id} --next <step> with a due time at most ${maxHours} hours ahead.`);
   }
@@ -1251,7 +1263,8 @@ function answerFinding(doc, { id, state, reason = null, next = null, due = null,
   }
   let dueAt = null;
   if (state === 'acknowledged') {
-    if (!isText(next) || next.length > ATTENTION_NOTE_LIMIT) throw new ProgrammeError('USAGE', `ack needs --next <the step you will take> of at most ${ATTENTION_NOTE_LIMIT} characters.`);
+    const limit = ATTENTION_NOTE_LIMIT - (owner ? OWNER_NOTE.length : 0);
+    if (!isText(next) || next.length > limit) throw new ProgrammeError('USAGE', `ack needs --next <the step you will take> of at most ${limit} characters.`);
     const time = Date.parse(now);
     if (due !== null && !DUE_TIME.test(String(due))) throw new ProgrammeError('USAGE', 'ack --due must be an ISO 8601 date and time with Z or an offset, for example 2026-11-14T09:00:00Z.');
     dueAt = due === null ? time + Math.min(ACK_DUE_HOURS, maxHours) * HOUR_MS : Date.parse(due);
@@ -1266,17 +1279,28 @@ function answerFinding(doc, { id, state, reason = null, next = null, due = null,
   if (current === 'resolved') {
     throw new ProgrammeError('FINDING_STATE', `Finding ${id} is resolved: its condition is gone, so there is nothing to answer. If a pass raises it again, it lists ${entry.due ? `acknowledged until ${entry.due}, then new` : 'as new'}; answer it then.`);
   }
-  if (current === state || (state === 'acknowledged' && current !== 'new')) {
+  const note = state === 'disposed' ? reason : owner ? `${OWNER_NOTE}${next}` : next;
+  // A second ack before the due time replaces the next step (and the owner mark) and keeps that due time,
+  // or an earlier one it gives, so a step that turns out to wait on something else is restated without a
+  // longer promise. The same step with no earlier due time changes nothing.
+  const restate = state === 'acknowledged' && current === 'acknowledged';
+  const keptDue = restate ? ackDue(entry) : null;
+  const sooner = restate && due !== null && dueAt < keptDue;
+  if (restate && (doc.private?.attention_notes || {})[id] === note && !sooner) return null;
+  if (restate && due !== null && dueAt > keptDue) throw new ProgrammeError('USAGE', `Finding ${id} is acknowledged until ${new Date(keptDue).toISOString()}; a new ack keeps that due time or an earlier one, never a later one.`);
+  if (!restate && (current === state || (state === 'acknowledged' && current !== 'new'))) {
     if (current === state) return null;
-    throw new ProgrammeError('FINDING_STATE', `Finding ${id} is ${entry.state}; only a new finding is acknowledged.`);
+    throw new ProgrammeError('FINDING_STATE', `Finding ${id} is ${entry.state}; only a new or acknowledged finding is acknowledged.`);
   }
   const changed = clone(doc);
   const target = changed.attention.find(item => item.id === id);
   target.state = state;
   target.changed_at = now;
-  if (state === 'acknowledged') target.due = new Date(dueAt).toISOString();
-  else delete target.due;
-  changed.private = { ...changed.private, attention_notes: { ...(changed.private.attention_notes || {}), [id]: state === 'disposed' ? reason : next } };
+  // A restate stores the due time it keeps: the stored due alone, with changed_at moved, could count later
+  // than it did (an ack stored with a due past the 24-hour cap counts until changed_at + 24 hours).
+  if (state === 'acknowledged') target.due = new Date(restate && !sooner ? keptDue : dueAt).toISOString();
+  else if (state === 'disposed') delete target.due;
+  changed.private = { ...changed.private, attention_notes: { ...(changed.private.attention_notes || {}), [id]: note } };
   return changed;
 }
 
@@ -3278,7 +3302,7 @@ function explainQueue(parent, children, facts) {
 // assignment of every unfinished task whose gate is in LIVE_GATE_STATES (journalNeeded;
 // BoardFactsReader reads them); `unblocked`, the tasks with an open or disposed UNBLOCKED finding (every readable
 // blocker met); `finished`, the tasks finished in their documents. `docs` maps issue -> child document.
-function boardFacts(parent, docs, { now, journals = new Map() } = {}) {
+function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, owedMerged = null } = {}) {
   const at = typeof now === 'number' ? now : Date.parse(String(now ?? ''));
   if (!Number.isFinite(at)) throw new ProgrammeError('USAGE', 'A board read needs the time it is read at.');
   if (!(journals instanceof Map)) throw new ProgrammeError('USAGE', 'A board read needs its journal times as a map.');
@@ -3293,6 +3317,13 @@ function boardFacts(parent, docs, { now, journals = new Map() } = {}) {
     unblocked: new Set((parent?.attention || []).filter(entry => entry.code === 'UNBLOCKED' && [...OPEN_FINDING_STATES, 'disposed'].includes(entry.state)
       && !(Date.parse(docs?.get(entry.issue)?.private?.blockers_at || '') > Date.parse(entry.changed_at))).map(entry => entry.issue)),
     finished: new Set(outcomes.filter(outcome => isFinished(outcome, docs.get(outcome.issue))).map(outcome => outcome.issue)),
+    // The pull request heads whose newest G2 verdict a pass read is a PASS listing Lows or open Mediums
+    // (`<number>:<head>`): the builder owes a fix first (FIX_DUE), as the landing read says. The recorded
+    // verdict holds no Lows, so a read with no verdicts (null) cannot tell, and a PASS reads as a merge due.
+    fixOwed: Array.isArray(verdicts) ? new Set(verdicts.filter(entry => entry.verdict === 'PASS' && (entry.lows > 0 || entry.mediums > 0)).map(entry => `${entry.number}:${entry.head}`)) : null,
+    // The tasks whose newest merged PR, as a pass read it, still says `UAT: OWNER_TEST_NEEDED` with nothing
+    // settling it (issue -> PR number; owedMergedUat): the sign-off cell names that owner test.
+    owedMerged: owedMerged instanceof Map ? owedMerged : new Map(),
   });
 }
 
@@ -3388,6 +3419,13 @@ function liveWork(outcome, child, facts) {
 
 // True when every DONE WHEN row of the task is ticked; with no rows counted, when its task PR merged and
 // it was not set back to planned (its next slice waits).
+// A task the sign-off cell may draw for (taskBand): unfinished, every row done, no open PR. Its owed
+// merged-PR test is read for it on every pass (owedMergedOf).
+function signOffCandidate(outcome, child) {
+  return Boolean(outcome && child && !isFinished(outcome, child) && rowsDone(child)
+    && ![child.pr, ...(child.prs || [])].some(pr => ['OPEN', 'DRAFT'].includes(pr?.state)));
+}
+
 function rowsDone(child) {
   const count = child.private?.done_when;
   if (count) return count.ticked >= count.total;
@@ -3438,7 +3476,8 @@ function afterLiveGate(outcome, child, facts) {
 //   outranks a blocker;
 //   the owner owes a decision: NOW · BLOCKED `Owner: <the task's next action>`; every row done, no open
 //   task PR, no session at work, and only the owner's UAT, readable toolkit or owner
-//   blockers or nothing left: NOW · AWAITING SIGN-OFF naming them, or `Close: every row done`; a
+//   blockers or nothing left: NOW · AWAITING SIGN-OFF naming them, else `Kept open: <reason>` (keptOpen),
+//   else `Controller: close it`; a
 //   readable blocker with no open or disposed UNBLOCKED for its current blockers: NOW · BLOCKED; a quiet
 //   gate with no blocker, not on hold, and no fact it waits on first (pausedFact): NOW · IN PROGRESS
 //   `<gate> quiet since <time>, controller to confirm`; anything else started: NOW · PAUSED with the
@@ -3466,13 +3505,19 @@ function taskBand(outcome, child, facts) {
     && waits.every(entry => entry.wait && ['toolkit', 'owner'].includes(entry.wait.kind))) {
     const left = [ower === 'owner' ? `Owner: ${owedUat(child)}` : null,
       ...(met ? [] : waits.map(entry => (entry.wait.kind === 'toolkit' ? `Release ${entry.wait.target}` : `Owner: ${publicText(entry.text)}`)))].filter(Boolean);
-    return { status: NOW_SIGN_OFF, reason: left.length ? left.join('; ') : 'Close: every row done', chore: left.length ? null : 'close' };
+    if (left.length) return { status: NOW_SIGN_OFF, reason: left.join('; '), chore: null };
+    // Nothing owed on the state: the cell says the reason it is kept open on purpose, else an owner test
+    // its newest merged PR's `UAT:` line still owes with no record settling it, else the controller's close.
+    if (keptOpen(child)) return { status: NOW_SIGN_OFF, reason: `Kept open: ${publicText(child.private.keep_open.reason)}`, chore: null };
+    const owedPr = facts.owedMerged?.get(outcome.issue);
+    if (owedPr) return { status: NOW_SIGN_OFF, reason: `Owner: UAT on PR #${owedPr} (its UAT line)`, chore: null };
+    return { status: NOW_SIGN_OFF, reason: 'Controller: close it', chore: 'close' };
   }
   if (!met && waits.some(entry => entry.wait)) return { status: NOW_BLOCKED, reason: `Blocked: ${child.blockers.map(publicText).join('; ')}` };
   // A quiet gate stays IN PROGRESS until the controller records the task still working, paused (on
   // hold, its session closed, its gate interrupted) or blocked (any blocker), unless a fact the task
   // waits on comes first (pausedFact).
-  if (live?.kind === 'quiet' && !child.blockers?.length && child.lifecycle !== 'HOLD' && !pausedFact(outcome, child, { waits, met, ower })) {
+  if (live?.kind === 'quiet' && !child.blockers?.length && child.lifecycle !== 'HOLD' && !pausedFact(outcome, child, facts, { waits, met, ower })) {
     return { status: NOW_IN_PROGRESS, reason: live.reason, chore: 'quiet' };
   }
   const paused = pausedReason(outcome, child, facts, { waits, met, ower });
@@ -3480,9 +3525,10 @@ function taskBand(outcome, child, facts) {
 }
 
 // What a started task waits on before anything about its gate, or null: its prerequisites met (an
-// open or disposed UNBLOCKED), the agent's or the owner's owed UAT, a merge due (an open task PR with a
-// G2 PASS at its head).
-function pausedFact(outcome, child, { waits, met, ower }) {
+// open or disposed UNBLOCKED), the agent's or the owner's owed UAT, a fix due (an open task PR whose G2
+// PASS at its head lists Lows or open Mediums, facts.fixOwed: the builder's lane work) or a merge due (an
+// open task PR with a G2 PASS at its head).
+function pausedFact(outcome, child, facts, { waits, met, ower }) {
   const readable = waits.filter(entry => entry.wait);
   const lane = text => ({ text, chore: null });
   if (met && readable.length) return lane(`Ready: ${readable.map(entry => waitPhrase(entry.wait)).join(', ')} met`);
@@ -3493,23 +3539,28 @@ function pausedFact(outcome, child, { waits, met, ower }) {
   }
   if (ower === 'owner') return lane(`Owner: ${owedUat(child)} owed`);
   const pr = child.pr || {};
-  if (['OPEN', 'DRAFT'].includes(pr.state) && child.review?.state === 'PASSED' && (child.review.verdicts || []).some(verdict => verdict.head === pr.head)) return { text: `Merge due: PR #${pr.number}`, chore: 'merge' };
+  if (['OPEN', 'DRAFT'].includes(pr.state) && child.review?.state === 'PASSED' && (child.review.verdicts || []).some(verdict => verdict.head === pr.head)) {
+    if (facts.fixOwed?.has(`${pr.number}:${pr.head}`)) return lane(`Fix due: PR #${pr.number} (its G2 PASS lists fixes)`);
+    return { text: `Merge due: PR #${pr.number}`, chore: 'merge' };
+  }
   return null;
 }
 
-// Why a started task nobody is on waits, the first that applies: what it waits on (pausedFact), its
-// gate's state (returned, session closed, assigned and never started, active with no checkpoint, quiet
-// since its last checkpoint, interrupted), a free-text blocker, rows left after a merge, on hold, set
-// back to planned, else nobody on it.
+// Why a started task nobody is on waits, the first that applies: what it waits on (pausedFact), a
+// returned gate, on hold (holding the task is the controller's confirmation of a quiet gate, so it is no
+// chore: G2 L2 on PR 1733), its gate's state (session closed, assigned and never started, active with no
+// checkpoint, quiet since its last checkpoint, interrupted), a free-text blocker, rows left after a merge,
+// set back to planned, else nobody on it.
 function pausedReason(outcome, child, facts, { waits, met, ower }) {
   const lane = text => ({ text, chore: null });
   const chore = (text, kind) => ({ text, chore: kind });
-  const fact = pausedFact(outcome, child, { waits, met, ower });
+  const fact = pausedFact(outcome, child, facts, { waits, met, ower });
   if (fact) return fact;
   const pr = child.pr || {};
   const gate = child.gate || {};
   const role = gate.role ? publicText(gate.role) : null;
   if (role && gate.state === 'SUBMITTED') return chore(`${role} returned, controller's step`, 'returned');
+  if (child.lifecycle === 'HOLD') return lane('On hold');
   if (role && ['ASSIGNED', 'ACTIVE'].includes(gate.state)) {
     const state = gate.state.toLowerCase();
     if (!gateSessionOpen(child)) return lane(`${role} ${state}, session closed`);
@@ -3522,7 +3573,6 @@ function pausedReason(outcome, child, facts, { waits, met, ower }) {
   if (notes.length) return chore(`Note: ${notes.map(entry => publicText(entry.text)).join('; ')} (replace with a readable blocker)`, 'note');
   const count = child.private?.done_when;
   if ([child.pr, ...(child.prs || [])].some(entry => entry?.state === 'MERGED') && count && count.ticked < count.total) return chore(`Merged; ${count.total - count.ticked} of ${count.total} rows not ticked`, 'rows');
-  if (child.lifecycle === 'HOLD') return lane('On hold');
   // A planned task with its task PR open has not been set back: it is started by that PR.
   if (child.lifecycle === 'PLANNED' && !['OPEN', 'DRAFT'].includes(pr.state)) return lane('Set back to planned');
   return lane('Nobody on it');
@@ -6360,7 +6410,7 @@ class ProgrammeGraphReader {
         // Keep a five-minute overlap for boundary updates and timestamp precision. The REST list
         // is descending by updated_at, so nothing after this row can be newer than the cutoff.
         if (cutoff !== null && Date.parse(pr.updated_at) < cutoff) return all;
-        all.push({...item, body:[pr.title,pr.body].filter(Boolean).join('\n'), author:pr.user?.login || '', branch:pr.head?.ref || '', head_sha:pr.head?.sha || null, head_repo:pr.head?.repo?.full_name || null, created_at:pr.created_at || null, draft:pr.draft === true, updated_at:pr.updated_at || null, closed_at:pr.closed_at || pr.merged_at || null});
+        all.push({...item, body:[pr.title,pr.body].filter(Boolean).join('\n'), author:pr.user?.login || '', branch:pr.head?.ref || '', head_sha:pr.head?.sha || null, head_repo:pr.head?.repo?.full_name || null, created_at:pr.created_at || null, draft:pr.draft === true, auto_merge:pr.auto_merge === undefined ? null : Boolean(pr.auto_merge), updated_at:pr.updated_at || null, closed_at:pr.closed_at || pr.merged_at || null});
       }
       if (response.json.length < 100) return all;
     }
@@ -6669,15 +6719,16 @@ function claimsIssue(body, issue, number, repository = null) {
 }
 
 // The PR a task follows in place of its tracked PR (null: keep it). Only PRs that claim the task and
-// were opened after the tracked one count. CLOSED tracked: the one open claimant, else the newest
-// merged one. MERGED tracked on an unfinished task: the one open claimant. Finished tasks only move
+// were opened after the tracked one count. CLOSED tracked: the newest open claimant (with stacked PRs
+// open, the top of the stack), else the newest merged one. MERGED tracked on an unfinished task: the
+// newest open claimant. Finished tasks only move
 // from a CLOSED PR to a merged one; retired tasks never move.
 function replacementPr(history, tracked, claims, { finished, retired }) {
   if (retired || !tracked || !['CLOSED', 'MERGED'].includes(tracked.state)) return null;
   const claimed = new Set(claims);
   const newer = history.filter(pr => pr.number > tracked.number && claimed.has(pr.number));
   const open = [...new Set(newer.filter(pr => pr.state === 'OPEN').map(pr => pr.number))];
-  if (!finished && open.length) return open.length === 1 ? { number: open[0], state: 'OPEN' } : null;
+  if (!finished && open.length) return { number: Math.max(...open), state: 'OPEN' };
   if (tracked.state !== 'CLOSED') return null;
   const merged = mergedSelection(newer.filter(pr => pr.state === 'MERGED'))[0];
   return merged ? { number: merged.number, state: 'MERGED' } : null;
@@ -6885,6 +6936,25 @@ function failingJobs(contexts) {
 // evidence store's open pull requests (none when the binding names no separate GitHub store) and the
 // check facts of the pull requests no task owns, twenty to a request. A read that fails leaves its
 // part unread with the error's code, which holds or says so, and never reads as none.
+const readBoarding = (reader, binding, open, now) => boardingOf(reader.boardingFacts(open.filter(pr => !pr.draft).map(pr => pr.number)), open, binding.required_checks || [], now,
+  { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off', autoMerge: binding.task_prs?.auto_merge ?? null });
+
+// The open pull requests' G2 verdicts the board reads (a PASS listing fixes is the builder's fix due, not
+// the controller's merge due), for a pass or command that reads no other open-PR facts: a holder's
+// reconcile, a single-task pass, `show --queue`. It is the open list and the same boarding read as
+// readOpenPrFacts. { verdicts: [] } with no open pull request ready; { verdicts: null, unread: <code> }
+// when a read failed, which never reads as none.
+function readBoardVerdicts({ reader, binding, now }) {
+  try {
+    const open = reader.graphPullRequests('open', () => {});
+    if (!open.some(pr => !pr.draft)) return { verdicts: [], unread: null };
+    return { verdicts: readBoarding(reader, binding, open, now).verdicts || [], unread: null };
+  } catch (error) {
+    if (!error.code || error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error;
+    return { verdicts: null, unread: error.code };
+  }
+}
+
 function readOpenPrFacts({ reader, binding, parent, docs, open, now }) {
   const facts = { store: [], store_unread: null, checks: new Map(), checks_unread: null, boarding: null, boarding_unread: null };
   const attempt = (read, failed) => {
@@ -6898,10 +6968,7 @@ function readOpenPrFacts({ reader, binding, parent, docs, open, now }) {
   // Boarding: which open pull requests are ready and how each lands (merge alone, one train, join or
   // stack; each alone where merge trains are off), only when a pull request could be ready (one open
   // and not a draft).
-  if (open.some(pr => !pr.draft)) {
-    attempt(() => { facts.boarding = boardingOf(reader.boardingFacts(open.filter(pr => !pr.draft).map(pr => pr.number)), open, binding.required_checks || [], now, { repository: binding.repository, trainsOff: binding.task_prs?.merge_train === 'off', autoMerge: binding.task_prs?.auto_merge ?? null }); },
-      code => { facts.boarding = null; facts.boarding_unread = code; });
-  }
+  if (open.some(pr => !pr.draft)) attempt(() => { facts.boarding = readBoarding(reader, binding, open, now); }, code => { facts.boarding = null; facts.boarding_unread = code; });
   const unowned = openPrRows({ open, parent, docs, now }).filter(row => !row.task).map(row => row.number);
   if (unowned.length) {
     attempt(() => {
@@ -7051,16 +7118,63 @@ function reviewDueOf(doc, now = new Date().toISOString(), { openHeads = null } =
   return { head: ret.at_head, assignment: ret.assignment, unbound: { assignment: live.assignment, at: live.at } };
 }
 
-// The builder of each task's open pull request (its newest G1 assignment with a recorded session), from
-// the documents given: [{ issue, pr, session }], for this computer's attention cache (FIX_DUE).
+// The builder of every open pull request a task knows (its tracked `pr` and its PR history `prs`, so
+// stacked PRs count while the tracked one is merged): the task's newest G1 assignment with a recorded
+// session. From the documents given: [{ issue, pr, session }], lowest PR first per task, for this
+// computer's attention cache (FIX_DUE).
 function prBuilders(parent, docs) {
   return (parent?.outcomes || []).flatMap(outcome => {
     const doc = docs.get(outcome.issue);
-    if (!doc || !isInt(doc.pr?.number, 1) || doc.pr.state !== 'OPEN') return [];
+    if (!doc) return [];
+    const open = [...new Set([doc.pr, ...(Array.isArray(doc.prs) ? doc.prs : [])].filter(pr => isInt(pr?.number, 1) && pr.state === 'OPEN').map(pr => pr.number))].sort((x, y) => x - y);
     const sessions = Array.isArray(doc.private?.gate_sessions) ? doc.private.gate_sessions : [];
     const builder = [...sessions].reverse().find(entry => entry.role === 'G1' && entry.session);
-    return builder ? [{ issue: outcome.issue, pr: doc.pr.number, session: builder.session }] : [];
+    return builder ? open.map(pr => ({ issue: outcome.issue, pr, session: builder.session })) : [];
   });
+}
+
+// The reader of a pull request body's UAT line (toolkit-auto-merge-eligible.cjs uatVerdict, the merge
+// guard's own reader), returning its state, or null where Toolkit's scripts are not beside this skill (a
+// portable copy): then BOARD_ROW_STALE's UAT check is skipped. Any other load failure throws.
+function uatLineReader() {
+  try { const { uatVerdict } = require('../../../repo/scripts/toolkit-auto-merge-eligible.cjs'); return body => uatVerdict(body).state; }
+  catch (error) { if (error.code === 'MODULE_NOT_FOUND' && String(error.message).includes('toolkit-auto-merge-eligible.cjs')) return null; throw error; }
+}
+
+// The task's newest merged PR, as this pass's discovery read it (`result`: its merged PRs with their
+// bodies and its PR history with heads), when its UAT line still says OWNER_TEST_NEEDED and nothing settles
+// it: no UAT recorded on the task at that PR's head, and no owner pass record for it among the task's
+// comments this pass read (issue-closure.cjs ownerTestRecord, the closure guard's own rule). Returns the PR
+// number, or null (also when the pass read no merged PR body for the task).
+function owedMergedUat(doc, result, comments, uatState) {
+  const merged = [...(result?.merged || [])].filter(pr => typeof pr.body === 'string').sort((a, b) => Date.parse(b.merged_at) - Date.parse(a.merged_at) || b.number - a.number)[0];
+  if (!merged || uatState(merged.body) !== 'OWNER_TEST_NEEDED') return null;
+  const head = (result.prs || []).find(pr => pr.number === merged.number)?.head || null;
+  return owedTestSettled(doc, merged.number, head, comments) ? null : merged.number;
+}
+
+// Whether the owner test PR #number owes is settled: a UAT recorded on the task at its head, or an owner
+// pass record for it among the task's comments (issue-closure.cjs ownerTestRecord, the closure guard's own
+// rule).
+function owedTestSettled(doc, number, head, comments) {
+  if (doc.uat?.state && head && doc.uat.at_head === head) return true;
+  const { ownerTestRecord } = require('./issue-closure.cjs');
+  const records = (comments || []).map(ownerTestRecord).filter(record => record?.pr === number).sort((a, b) => b.at - a.at);
+  return records[0]?.verdict === 'PASSED';
+}
+
+// The owner tests the parent page's own PROGRAMME GRAPH names (`Owner: UAT on PR #<n> (its UAT line)`), by
+// task, read back from its STATE block. A block edited by hand (its hash no longer matches) gives none.
+function pageOwedTests(body) {
+  const owed = new Map();
+  const { block } = findStateBlock(String(body || ''));
+  if (!block || block.tampered) return owed;
+  for (const line of block.body.split('\n')) {
+    const issue = graphRowIssue(line);
+    const match = issue ? /(?:^|, )Owner: UAT on PR #([1-9][0-9]*) \(its UAT line\)$/.exec(graphRowCells(line)[3] || '') : null;
+    if (match) owed.set(issue, Number(match[1]));
+  }
+  return owed;
 }
 
 // FIX_DUE's verdict side (row 10): the fix a task's builder owes, or null. The newest verdict at the
@@ -7141,14 +7255,28 @@ function landingDue({ reader, binding, now }) {
 // mention, a task's free-text next action and a queued task own nothing: each has let a pull request
 // hang. Finding (`code`), only where no task owns it: red at its head, else open PR_UNOWNED_HOURS or
 // more (an unread open time counts as old), and a bot's pull request (BOT_ACCOUNT, not a dependency
-// update) at once (BOT_PR_OPEN). Check results not known keep a red finding already open at that head.
+// update) at once (BOT_PR_OPEN). A dependency update that auto-merge is not landing (`binding`, the merged
+// programme file, gives dependencyPolicy: { auto_merge, ready }) at once while Dependabot is off, else once it has
+// stayed un-armed DEPENDENCY_ARM_HOURS (DEPENDENCY_PR_OWNER); only when `ready` (readersReady), else it
+// goes by age as before. An un-armed read (`auto_merge` false) counts; an unread one (null) never does.
+// Check results not known keep a red finding already open at that head.
 // The evidence store has no tasks and no checks, so its rows go by age alone.
 // A bot's login (GitHub Apps and Actions), and the dependency bots whose pull requests a governed
 // repository's dependency auto-merge workflow lands by itself.
 const BOT_ACCOUNT = /(?:\[bot\]$|^app\/)/i;
 const DEPENDENCY_BOTS = new Set(['dependabot[bot]', 'app/dependabot', 'renovate[bot]']);
-function openPrRows({ open = [], storeOpen = [], parent, docs, checks = new Map(), now }) {
+// The dependency workflow arms a pull request within minutes of it opening; one still un-armed this long
+// after is waiting for the owner.
+const DEPENDENCY_ARM_HOURS = 1;
+function dependencyUpdate(pr) { return DEPENDENCY_BOTS.has(String(pr?.author || '').toLowerCase()); }
+// What the merged programme file says about dependency updates, for openPrRows: anything but
+// patch-minor is off, as the dependency workflow reads it.
+function dependencyPolicy(binding) {
+  return { auto_merge: binding?.dependency_updates?.auto_merge === 'patch-minor' ? 'patch-minor' : 'off', ready: newReadersReady(binding) };
+}
+function openPrRows({ open = [], storeOpen = [], parent, docs, checks = new Map(), now, binding = null }) {
   const time = Date.parse(now);
+  const dependency = binding ? dependencyPolicy(binding) : null;
   const claims = referencedIssues(open, { repository: parent.repository });
   const findings = new Map(openFindings(parent.attention).map(entry => [entry.id, entry]));
   const row = (where, pr) => {
@@ -7162,8 +7290,10 @@ function openPrRows({ open = [], storeOpen = [], parent, docs, checks = new Map(
     const red = where === 'repo' && !task && (known ? facts.state === 'RED' : findings.has(idOf('PR_RED_UNOWNED')));
     const opened = Date.parse(pr.created_at || '');
     const old = !Number.isFinite(opened) || time - opened >= PR_UNOWNED_HOURS * HOUR_MS;
-    const bot = where === 'repo' && BOT_ACCOUNT.test(String(pr.author || '')) && !DEPENDENCY_BOTS.has(String(pr.author || '').toLowerCase());
-    const code = task ? null : red ? 'PR_RED_UNOWNED' : bot ? 'BOT_PR_OPEN' : old ? 'PR_UNOWNED' : null;
+    const bot = where === 'repo' && BOT_ACCOUNT.test(String(pr.author || '')) && !dependencyUpdate(pr);
+    const waits = where === 'repo' && dependency?.ready === true && dependencyUpdate(pr) && pr.auto_merge === false
+      && (dependency.auto_merge !== 'patch-minor' || !Number.isFinite(opened) || time - opened >= DEPENDENCY_ARM_HOURS * HOUR_MS);
+    const code = task ? null : red ? 'PR_RED_UNOWNED' : bot ? 'BOT_PR_OPEN' : waits ? 'DEPENDENCY_PR_OWNER' : old ? 'PR_UNOWNED' : null;
     const finding = code ? findings.get(idOf(code)) || null : null;
     const acked = finding?.state === 'acknowledged' && !ackOverdue(finding, time);
     return { where, number: pr.number, title: pr.title || '', draft: pr.draft === true, opened_at: pr.created_at || null,
@@ -7285,11 +7415,13 @@ function holdScope(kind) {
 // pass already read (Reconciler.readJournals) are taken as they are; the rest come in one batched store
 // read (StateStore.journalTimes).
 class BoardFactsReader {
-  constructor({ store, now }) {
+  constructor({ store, now, verdicts = null, owedMerged = null }) {
     const at = Date.parse(String(now ?? ''));
     if (!Number.isFinite(at)) throw new ProgrammeError('USAGE', 'A board read needs the time it is read at.');
     this.store = store;
     this.now = at;
+    this.verdicts = verdicts;
+    this.owedMerged = owedMerged;
     this.times = new Map();
   }
 
@@ -7319,7 +7451,7 @@ class BoardFactsReader {
     const missing = needed.filter(entry => !this.times.has(`${entry.issue}:${entry.assignment}`));
     if (missing.length) for (const [key, at] of this.store.journalTimes(missing)) this.times.set(key, at);
     const journals = new Map(needed.map(entry => [entry.issue, { assignment: entry.assignment, at: this.times.get(`${entry.issue}:${entry.assignment}`) ?? null }]));
-    return boardFacts(parent, docs, { now: this.now, journals });
+    return boardFacts(parent, docs, { now: this.now, journals, verdicts: this.verdicts, owedMerged: this.owedMerged });
   }
 }
 
@@ -7507,10 +7639,13 @@ class Reconciler {
     }
     const closing = sweep ? sweep.closing : this.refreshFacts && !only ? this.closing.scan(parent,prGraph,this.now,excludedGraphPr) : null;
     const openPrs = sweep ? sweep.openPrs : this.refreshFacts && !only ? this.openPrFacts(parent, children, prGraph) : null;
+    // A pass that reads no open-PR facts (a holder's reconcile, a single-task pass) still redraws the
+    // whole parent board, so it reads the G2 verdicts the board's cells need (G2 L1 on PR 1733, round 3).
+    const boardVerdicts = openPrs ? null : readBoardVerdicts({ reader: this.reader, binding: this.binding, now: this.now() });
     const rowStates = this.rowFacts(parent, children, outcomes, prGraph, comments);
     if (closing && !sweep) this.pass.planning();
     this.pass.phaseAt('planning');
-    return { issues, subIssues, blockedBy, prs, outcomes, journals, references, comments, prPages, prHeads, prUpdated, discovery, additions, prGraph, closing, openPrs, rowStates,
+    return { issues, subIssues, blockedBy, prs, outcomes, journals, references, comments, prPages, prHeads, prUpdated, discovery, additions, prGraph, closing, openPrs, boardVerdicts, rowStates,
       ...(sweep ? { sweep: { ...sweep.result, scoped } } : {}) };
   }
 
@@ -7538,10 +7673,17 @@ class Reconciler {
     const changed = queued.since ? this.reader.changedSince(queued.since) : { issues: new Set(), prs: [], complete: true };
     const prChanged = new Set(changed.prs.map(pr => pr.number));
     const named = referencedIssues(changed.prs, { repository: this.binding.repository });
+    // A blocked task is read when anything it waits on may have moved, so its UNBLOCKED is raised within
+    // one pass, never left to its rotation turn: a `task #n` or `owner #n` blocker whose issue changed (an
+    // owner record is a comment on #n), a `pr #n` blocker whose PR changed, and a `toolkit x.y.z` blocker on
+    // every pass (the pass reads the version anyway).
+    const { blockerWait } = require('./programme-blockers.cjs');
+    const blockerMoved = number => blockerRecheckDue(outcomes.find(outcome => outcome.issue === number), stored(number))
+      && stored(number).blockers.map(blockerWait).some(wait => wait && (['task', 'owner'].includes(wait.kind) ? changed.issues.has(wait.target) : wait.kind === 'pr' ? prChanged.has(wait.target) : wait.kind === 'toolkit'));
     const touched = number => {
       const doc = stored(number);
       return changed.issues.has(number) || (named.get(number) || []).length > 0
-        || [doc?.pr?.number, ...(doc?.prs || []).map(pr => pr.number)].some(pr => pr && prChanged.has(pr));
+        || [doc?.pr?.number, ...(doc?.prs || []).map(pr => pr.number)].some(pr => pr && prChanged.has(pr)) || blockerMoved(number);
     };
     // A page drawn from another revision than the stored one: a controller write leaves no trace
     // on GitHub, so the revision drawn on the page is the evidence. A frozen page is never drawn
@@ -7575,6 +7717,8 @@ class Reconciler {
       // Changed tasks newest change first (the list is read oldest first), then those changed through a PR.
       [...new Set([...[...(changed.order || changed.issues)].reverse().filter(number => tasks.has(number)), ...all.filter(touched)])], all.filter(drifted), all.filter(checksMoved),
       (queued.queue || []).filter(number => tasks.has(number)),
+      // A task waiting for sign-off, so its cell's owed merged-PR test is read on every pass (owedMergedOf).
+      all.filter(number => signOffCandidate(outcomes.find(outcome => outcome.issue === number), stored(number))),
     ];
     // Without a saved queue (a first pass) every task is in scope; otherwise this pass's rotation share.
     const order = [...new Set([...reasons.flat(), ...(queued.since ? all.filter(number => share.has(number)) : all)])];
@@ -8016,6 +8160,47 @@ class Reconciler {
     }
   }
 
+  // Work queue: BOARD_ROW_STALE (owner, INT-TK421-1533: the owner kept catching stale rows by eye). On every
+  // refresh pass that is not single-task, each NOW row is compared with the facts this pass already read
+  // (nothing is read for it), whether or not the pass read the task itself, and one finding per task names
+  // every contradiction: it reads NOW · BLOCKED on a `task #n` the pass read closed or a `pr #n` it read
+  // merged (unless this pass raised UNBLOCKED for it); or, for a task no later read is queued for, its issue
+  // reads closed or its tracked PR merged or closed while its state still says otherwise (a status older
+  // than its newest event). It is a code older Toolkit copies refuse, so it waits for the binding's
+  // min_toolkit (programme-readers.cjs).
+  diffBoard(parent, docs, observed, only, findings) {
+    if (only || !this.refreshFacts || !newReadersReady(this.binding)) return;
+    const { blockerWait } = require('./programme-blockers.cjs');
+    const facts = this.boardFactsFor(parent, docs, observed);
+    const unblocked = new Set(findings.filter(entry => entry.code === 'UNBLOCKED').map(entry => entry.issue));
+    const known = this.passBlockerFacts || this.blockerFacts(observed);
+    // Every PR this pass read, by number: the tracked ones and each task's discovered PR history.
+    const prsRead = new Map();
+    for (const pr of observed.prs?.values() || []) if (pr && isInt(pr.number, 1)) prsRead.set(pr.number, { state: pr.state, head: pr.head || null });
+    for (const result of observed.prGraph?.discovery?.values() || []) for (const pr of result?.prs || []) if (isInt(pr?.number, 1) && !prsRead.has(pr.number)) prsRead.set(pr.number, { state: pr.state, head: pr.head || null });
+    for (const outcome of parent.outcomes) {
+      const doc = docs.get(outcome.issue);
+      if (!doc || graphClass(outcome, doc) !== 'NOW') continue;
+      const { status, reason } = taskBand(outcome, doc, facts);
+      const said = [];
+      if (status === NOW_BLOCKED && !unblocked.has(outcome.issue)) {
+        for (const text of doc.blockers || []) {
+          const wait = blockerWait(text);
+          if (wait?.kind === 'task' && known.known('issue', wait.target)?.state === 'closed') said.push(`it is shown blocked on task #${wait.target}, which closed`);
+          const pr = wait?.kind === 'pr' ? known.known('pr', wait.target) ?? prsRead.get(wait.target) : null;
+          if (pr && (pr.merged === true || pr.state === 'MERGED')) said.push(`it is shown blocked on PR #${wait.target}, which merged`);
+        }
+      }
+      if (!this.sweepLeft?.has(outcome.issue)) {
+        const issue = observed.issues.get(outcome.issue);
+        if (issue?.state === 'closed') said.push(`its issue closed${issue.closed_at ? ` at ${String(issue.closed_at).slice(0, 16)}Z` : ''} while its state still shows it started and unfinished`);
+        const pr = isInt(doc.pr?.number, 1) && ['OPEN', 'DRAFT'].includes(doc.pr.state) ? prsRead.get(doc.pr.number) : null;
+        if (pr && ['MERGED', 'CLOSED'].includes(pr.state)) said.push(`its PR #${doc.pr.number} is ${pr.state.toLowerCase()} while its state still says open`);
+      }
+      if (said.length) findings.push({ code: 'BOARD_ROW_STALE', issue: outcome.issue, detail: `shown ${status} (${cutText(reason, 120)}), but ${said.join('; ')}` });
+    }
+  }
+
   // Work queue: WAIT_AGED (INT-TK421-1507), a task shown NOW · AWAITING SIGN-OFF or NOW · PAUSED that has
   // not changed (Last Updated) for WAIT_AGED_HOURS, naming what it waits on, or one shown NOW · IN PROGRESS
   // for a quiet gate (quietGate), counted from its last checkpoint; each further day of the same wait is a
@@ -8385,6 +8570,7 @@ class Reconciler {
     const { compareVersions } = require('../../../repo/scripts/toolkit-version.cjs');
     const open = openFindings(parent.attention || []).filter(entry => ['UNBLOCKED', 'BLOCKER_DEAD', 'BLOCKED_RECHECK'].includes(entry.code));
     const facts = this.blockerFacts(observed);
+    this.passBlockerFacts = facts;
     for (const outcome of parent.outcomes) {
       if (this.scope && !this.scope.has(outcome.issue)) continue;
       const doc = docs.get(outcome.issue);
@@ -8518,13 +8704,15 @@ class Reconciler {
       for (const entry of facts.boarding.ready) findings.push({ code: entry.code, issue: entry.number, head: entry.head, detail: entry.detail });
     }
     const now = this.now();
-    for (const row of openPrRows({ open: openRead ? observed.prGraph.openListed : [], storeOpen: facts.store || [], parent, docs, checks: facts.checks, now })) {
+    for (const row of openPrRows({ open: openRead ? observed.prGraph.openListed : [], storeOpen: facts.store || [], parent, docs, checks: facts.checks, now, binding: this.binding })) {
       if (!row.code) continue;
       // No title: the report is printed in the sweep's log, and a store's titles are private.
       findings.push({ code: row.code, issue: row.number, ...(row.where === 'store' ? { kind: 'store' } : {}), ...(row.head ? { head: row.head } : {}),
         detail: row.code === 'PR_RED_UNOWNED'
           ? `red at ${shortSha(row.head)}${row.failing.length ? ` (failing: ${row.failing.join(', ')})` : ''}, and no task in progress owns it`
-          : `${row.code === 'BOT_PR_OPEN' ? 'a bot\'s pull request, ' : ''}open ${row.opened_at ? `since ${row.opened_at}` : 'at an unread time'}, and no task in progress owns it` });
+          : row.code === 'DEPENDENCY_PR_OWNER'
+            ? `a dependency update, open ${row.opened_at ? `since ${row.opened_at}` : 'at an unread time'} and not armed for auto-merge (${dependencyPolicy(this.binding).auto_merge === 'patch-minor' ? 'its workflow left it for the owner' : 'the programme file leaves Dependabot off'}), and no task in progress owns it`
+            : `${row.code === 'BOT_PR_OPEN' ? 'a bot\'s pull request, ' : ''}open ${row.opened_at ? `since ${row.opened_at}` : 'at an unread time'}, and no task in progress owns it` });
     }
   }
 
@@ -8671,11 +8859,43 @@ class Reconciler {
     catch (error) { if (!error.code || error.code === 'GH_AUTH' || STOPS_PASS.has(error.code)) throw error; return null; }
   }
 
+  // Row 14: the tasks waiting for sign-off (every row done, no open PR) whose newest merged PR, as this
+  // pass read it (its discovery, the PR body, the task's comments), still owes an owner test
+  // (owedMergedUat). Such a task is read on every sweep (queuedReads). A pass that did not read it (a
+  // single-task or holder's reconcile reads no other task's discovery, or its discovery or a PR body could
+  // not be read) keeps the owner test the parent page last drew for it (pageOwedTests), while the task's
+  // state still lists that PR as merged and nothing this pass read settles it (owedTestSettled), so the
+  // cell never flips to `Controller: close it` for want of a read (G2 M1 on PR 1737, round 2). A portable
+  // copy without the UAT reader adds nothing.
+  owedMergedOf(parent, docs, observed) {
+    const owed = new Map();
+    const uatState = uatLineReader();
+    if (!uatState) return owed;
+    let drawn = null;
+    for (const outcome of parent.outcomes) {
+      const doc = docs.get(outcome.issue);
+      if (!signOffCandidate(outcome, doc)) continue;
+      const comments = observed.comments.get(outcome.issue);
+      const result = observed.prGraph?.discovery?.get(outcome.issue);
+      const merged = result?.complete && Array.isArray(result.merged) ? result.merged.map(pr => ({ ...pr, body: this.prBody(pr) })) : null;
+      if (merged && merged.every(pr => pr.body !== null)) {
+        const pr = owedMergedUat(doc, { ...result, merged }, comments, uatState);
+        if (pr) owed.set(outcome.issue, pr);
+        continue;
+      }
+      drawn = drawn || pageOwedTests(observed.issues.get(parent.parent_issue)?.body);
+      const kept = drawn.get(outcome.issue);
+      if (!kept || ![doc.pr, ...(doc.prs || [])].some(pr => pr?.number === kept && pr.state === 'MERGED')) continue;
+      if (!owedTestSettled(doc, kept, doc.pr?.number === kept ? doc.pr.head : null, comments)) owed.set(outcome.issue, kept);
+    }
+    return owed;
+  }
+
   // The board facts (boardFacts) for `docs` in the pass that observed `observed`: one reader per pass,
   // seeded with the journals the pass read, so the pass has one clock and reads each journal once.
   boardFactsFor(parent, docs, observed) {
     if (!this.boardReaders) this.boardReaders = new WeakMap();
-    if (!this.boardReaders.has(observed)) this.boardReaders.set(observed, new BoardFactsReader({ store: this.store, now: this.now() }).seed(observed.journals));
+    if (!this.boardReaders.has(observed)) this.boardReaders.set(observed, new BoardFactsReader({ store: this.store, now: this.now(), verdicts: observed.openPrs ? observed.openPrs.boarding?.verdicts ?? null : observed.boardVerdicts?.verdicts ?? null, owedMerged: this.owedMergedOf(parent, docs, observed) }).seed(observed.journals));
     return this.boardReaders.get(observed).facts(parent, docs);
   }
 
@@ -8816,8 +9036,9 @@ class Reconciler {
         const reviewSettled = review === 'PASSED' ? headVerdicts.every(verdict => verdict.verdict === 'PASSED') : review === null && !(desired.review.verdicts || []).length;
         const openSubs = issue.open_sub_issues > 0 || (observed.subIssues.get(issueNumber) || []).some(sub => observed.issues.get(sub.number)?.state !== 'closed');
         const closable = accepted && CLOSABLE_UAT.includes(uat) && reviewSettled && Boolean(pr.base) && pr.base === pr.default_branch && !openSubs;
-        // A task with rows set is ready to close only once every row is done, dropped or moved.
-        if (!desired.private?.rows || !rowsReader().rowsLeft(desired.private.rows).length) findings.push({ code: 'READY_TO_CLOSE', issue: issueNumber, pr: pr.number, head: pr.head, fact_at: pr.merged_at || null, gate, gate_accepted: gateAccepted, accepted, closable, uat, review,
+        // A task with rows set is ready to close only once every row is done, dropped or moved; one with no
+        // rows set, once no DONE WHEN row on its page is open (it fired on pages with 10 and 2 open, 3 Dec 2026).
+        if (desired.private?.rows ? !rowsReader().rowsLeft(desired.private.rows).length : !childRows().uncheckedRows(issue.body)) findings.push({ code: 'READY_TO_CLOSE', issue: issueNumber, pr: pr.number, head: pr.head, fact_at: pr.merged_at || null, gate, gate_accepted: gateAccepted, accepted, closable, uat, review,
           detail: `PR #${pr.number} merged, checks GREEN at ${shortSha(pr.head)}; ${gate || 'unassigned gate'} ${gateAccepted ? 'acceptance recorded' : 'not accepted'}${progressNote(desired, issue.body)}` });
       }
       if (desired.candidate.head && pr.state !== 'MERGED' && pr.state !== 'CLOSED' && desired.candidate.head !== pr.head) {
@@ -9583,6 +9804,7 @@ class Reconciler {
     if (sweep) this.scope = new Set([...sweep.scoped, ...observed.additions.map(outcome => outcome.issue)]);
     const queueFindings = [];
     if (sweep) {
+      this.sweepLeft = new Set([...sweep.left, ...sweep.failed]);
       this.sweepChange = this.queueChange(parent, sweep.left, sweep.failed);
       for (const number of sweep.failed) if ((parent.sweep?.failures?.[number] || 0) + 1 >= 3) queueFindings.push({ code: 'SWEEP_TASK_UNREADABLE', issue: number });
       for (const code of this.queued.findings || []) queueFindings.push({ code, issue: parent.parent_issue });
@@ -9686,6 +9908,7 @@ class Reconciler {
     this.diffAgentUat(parent, desiredDocs, observed, only, findings);
     if (!only) this.diffBlockers(parent, desiredDocs, observed, findings);
     this.diffAged(parent, desiredDocs, observed, only, findings);
+    this.diffBoard(parent, desiredDocs, observed, only, findings);
     this.diffStaleNet(parent, desiredDocs, observed, only, findings);
     this.diffOpenPrs(parent, desiredDocs, observed, findings);
     this.diffMergeWait(parent, desiredDocs, observed, findings);
@@ -10903,7 +11126,7 @@ class Reconciler {
     const number = this.binding.parent_issue;
     const facts = observed.openPrs;
     const now = this.now();
-    const rows = openPrRows({ open: observed.prGraph.openListed, storeOpen: facts.store || [], parent, docs, checks: facts.checks, now });
+    const rows = openPrRows({ open: observed.prGraph.openListed, storeOpen: facts.store || [], parent, docs, checks: facts.checks, now, binding: this.binding });
     const issue = observed.issues.get(number);
     const writer = new (require('./programme-handover.cjs').ParentHandover)({ binding: this.binding, state: module.exports });
     const result = writer.render({ parent, docs, unreadable, rows, storeUnread: facts.store_unread, comments: observed.comments.get(number) || [], earlier: earlier?.text ?? null,
@@ -11082,12 +11305,12 @@ module.exports = Object.freeze({
   recordReturn, consumeReturn, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, queueOrder, pickOrder, lanesInUse, freeLanePick, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_PAUSED, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
   evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, storedOrder, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,
-  SECRET_SHAPES, screenSecrets, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, ATTENTION_KEPT_LIMIT, KEPT_ACK_HOURS, findingId, foldAttention, foldList, attentionEntries, parentAttentionWrite, writeParentAttention, attentionFolds, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, findingText, attentionDigest, bodySizeDiagnostics,
+  SECRET_SHAPES, screenSecrets, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, ATTENTION_KEPT_LIMIT, KEPT_ACK_HOURS, findingId, foldAttention, foldList, attentionEntries, parentAttentionWrite, writeParentAttention, attentionFolds, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ownerNext, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, findingText, attentionDigest, bodySizeDiagnostics,
   RefreshBudget, REFRESH_BUDGET_MS, PASS_BUDGETS, PAGE_RESERVE_MS, END_RESERVE_MS, AGAIN_RESERVE_MS, validatePassDiagnostics,
   ProgrammeInventory, INVENTORY_CLASSES, INVENTORY_DEADLINE_MS, registeredParents,
   STATE_BRANCH, STATE_PATH, STATE_SCHEMA, SIDECAR_KEEP, BranchStateStore, STATE_BACKENDS, openStore, publicView, validatePublic, documentName,
   refreshWriter, isDecisionHolder, sha256, sessionsOf,
-  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, readOpenPrFacts, boardingOf, landingDue, reviewDueOf, fixDueOf, prBuilders,
+  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, readBoardVerdicts, boardingOf, landingDue, reviewDueOf, fixDueOf, prBuilders,
   contextCommentIds, excludedGraphPr, StateBatch, validateSweepRecord, validateSweepHistory, SWEEP_HISTORY_SCHEMA, ROTATION_PASSES, PASS_PHASES, STOPS_PASS,
   DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText,
 });

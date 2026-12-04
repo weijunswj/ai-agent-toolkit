@@ -1063,6 +1063,28 @@ function resultUnread(t, { child = {}, then = fx => fx, env = null } = {}) {
   return fx.run();
 }
 
+// #1467 row 15 through FIX_DUE (G2 L1 on PR 1737): a stacked task whose tracked `pr` is merged and whose
+// FAIL sits on an open stacked PR. The cache's builders come from the task's state as the reconciler writes
+// them (state.prBuilders, hashed as programme.cjs does), and the FIX_DUE item names that PR's builder. Red
+// before row 15 (62073496): only the tracked, merged PR was mapped, so the FAIL was a no-builder note.
+test('red-first (G2 L1 on PR 1737): a FAIL on a stacked task\'s non-primary PR names its builder through FIX_DUE', t => {
+  const fx = fixture(t).controller();
+  fx.writeTranscript();
+  const doc = { issue: 7, pr: { number: 1, state: 'MERGED', head: 'b'.repeat(40) },
+    prs: [{ number: 1, state: 'MERGED', merge_sha: 'b'.repeat(40) }, { number: 2, state: 'OPEN', merge_sha: null }],
+    private: { gate_sessions: [{ assignment: 'g1-7-a', role: 'G1', at: iso(NOW - 9 * HOUR), host: 'claude-code', session: CHILD(9), closed_at: null }] } };
+  fx.builders = state.prBuilders({ outcomes: [{ issue: 7 }] }, new Map([[7, doc]])).map(({ issue, pr, session }) => ({ issue, pr, builder: cache.gateSessionHash(session) }));
+  fx.net([]).desktop();
+  fs.writeFileSync(path.join(fx.sessions, `${CHILD(9)}.json`), JSON.stringify({ sessionId: CHILD(9), title: 'G1 builder 7', isArchived: false, completedTurns: 3,
+    lastTurnEdgeAt: NOW - HOUR, latestUserFrameAt: NOW - 3 * HOUR }));
+  fx.github.addPr(2, { head: 'a'.repeat(40), contexts: [], createdAt: iso(NOW - 5 * HOUR) });
+  fx.github.clock = NOW - 2 * HOUR;
+  fx.github.addComment(2, { body: `Toolkit-G2: FAIL ${'a'.repeat(40)} tier=NORMAL\n${VERDICT_ROUTE}`, association: 'OWNER' });
+  const result = fx.run();
+  assert.equal(result.outcome, 'BLOCK', JSON.stringify(result));
+  assert.match(result.output.reason, /- PR #2 at aaaaaaa: a FAIL, and its builder G1 builder 7 \(session_id local_00000000-0000-4000-9000-000000000009\) is idle/);
+});
+
 // G2 Low on PR 1653 (L2): FIX_DUE skipped a PR silently when its task had no builder session recorded,
 // so a FAIL with an unrecorded builder was named nowhere. It is now one note naming the PR.
 test('O-44b FIX_DUE: a FAIL on a PR with no builder session recorded is one note, never silence', t => {
@@ -1250,7 +1272,9 @@ const SIDE_TURNS = [
   ['a background-task wake that sent a message', { from: 'task', calls: [READ_CI, SEND] }, true],
   ['a background-task wake that edited a file', { from: 'task', calls: [{ name: 'Edit', input: { file_path: 'a', old_string: 'b', new_string: 'c' } }] }, true],
   ['a verdict turn: tool calls, a store save and a message', { from: 'message', calls: [READ_CI, SAVE, SEND] }, true],
-  ['a progress turn started by a message that made a tool call', { from: 'message', calls: [READ_CI] }, true],
+  // #1467 S7: a turn this chat's message started that wrote nothing only answers it.
+  ['a reply to this chat\'s message that only read', { from: 'message', calls: [READ_CI] }, false],
+  ['a reply to this chat\'s message that sent a message and wrote nothing', { from: 'message', calls: [READ_CI, SEND] }, false],
   ['a brief turn that did work', { from: 'brief', calls: [PUSH] }, true],
 ];
 
@@ -1680,7 +1704,7 @@ test('D-1 an unanswered entry stops again a day after the last stop, each stop s
   assert.match(again.output.reason, /TASK_IDLE on #7 \(aaaaaaaaaaaa\), new for 24 h/);
   assert.equal(at(fx, NOW + 19 * HOUR + 60000).outcome, 'BLOCK', 'and at every turn end after');
   // Answered (acknowledged, not yet due): gone from the list, so nothing stops.
-  fx.net([{ id: 'aaaaaaaaaaaa', code: 'TASK_IDLE', state: 'acknowledged', changed_at: iso(NOW + DAY), due: iso(NOW + 5 * DAY) }]);
+  fx.net([{ id: 'aaaaaaaaaaaa', code: 'TASK_IDLE', state: 'acknowledged', changed_at: iso(NOW + 2 * DAY - 4 * HOUR), due: iso(NOW + 2 * DAY + 10 * HOUR) }]);
   assert.equal(at(fx, NOW + 2 * DAY).outcome, 'NOTHING_OWED');
 });
 
@@ -1880,32 +1904,6 @@ test('M-1 a held merge is named as a merge OK owed; the test owed on the same ta
   assert.equal(fx.run().output.systemMessage, 'Waiting on you: a decision on #1602 (PR #1613).');
 });
 
-// INT-TK421-1527: governance rows a table on this computer could not read reach the controller at its
-// turn end, by repository name, until a read takes them off; other sessions are never stopped for them.
-test('O-47 governance rows not read stop a controller turn once, again when the set changes, and end once read', t => {
-  const parts = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governance-parts.cjs'));
-  const fx = fixture(t).controller().writeTranscript().desktop().net([]);
-  const options = { userHome: fx.home, testOnly: true };
-  const save = unread => parts.recordUnread(options, 'repo-id-owed', unread, { repository: fx.repository, now: new Date(NOW - 2 * HOUR) });
-  save([{ key: 'protection', why: 'the GitHub CLI could not run' }, { key: 'workflows', why: 'the merged commit could not be read here' }]);
-  const first = fx.run();
-  assert.equal(first.outcome, 'BLOCK');
-  assert.match(first.output.reason, /Governance rows Toolkit could not read \(1\):\n- Branch protection and rulesets, Cloud workflows on toolkit-test-fixture\/owed: the GitHub CLI could not run; the merged commit could not be read here \(since 2026-11-23T10:00Z\)/);
-  // The installed copy's command, never a path inside one repository.
-  assert.match(first.output.reason, /Find out why and fix it yourself [^]*then run node "[^"]+toolkit-governance\.cjs" setup to read them again; ask the owner only for a step that is truly theirs/);
-  assert.doesNotMatch(first.output.reason, /node repo\/scripts\/toolkit-governance\.cjs setup/);
-  assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null }, 'the same rows again are silent');
-  save([{ key: 'workflows', why: 'the merged commit could not be read here' }]);
-  assert.equal(fx.run().outcome, 'BLOCK', 'a changed set stops the turn again');
-  save([]);
-  assert.equal(fx.run().outcome, 'NOTHING_OWED', 'read rows end the entry');
-  // A session that is not the controller's is never stopped for them.
-  save([{ key: 'store', why: 'GitHub did not answer for it' }]);
-  const other = fixture(t).writeTranscript().desktop().net([]);
-  parts.recordUnread({ userHome: other.home, testOnly: true }, 'repo-id-owed', [{ key: 'store', why: 'GitHub did not answer for it' }], { repository: other.repository });
-  assert.equal(other.run().output, null);
-});
-
 // INT-TK421-1526: the free-lane half of MERGE_WAIT_IDLE is the controller's turn-end check, reading the
 // live lanes from this computer's settings file and the lanes in use and the pick from the attention
 // cache, while the live landing read finds a merge that waits only for the owner. Red on the parent: the
@@ -1995,7 +1993,7 @@ test('S4-1 a finding unanswered for 24 hours or more stops every turn end until 
     ['a gate close due at 30 h', [{ ...CLOSE, changed_at: iso(NOW - 30 * HOUR) }], [{ ...CLOSE, changed_at: iso(NOW - 30 * HOUR) }], ['BLOCK', 'BLOCK', 'BLOCK']],
     ['a net member at 5 h', [young], [young], ['BLOCK', 'SHOWN', 'SHOWN']],
     ['a catch-all member at 23 h', [{ ...old, changed_at: iso(NOW - 23 * HOUR) }], [{ ...old, changed_at: iso(NOW - 23 * HOUR) }], ['NOTHING_OWED', 'NOTHING_OWED', 'NOTHING_OWED']],
-    ['acknowledged with a due time ahead', [old], [{ ...old, state: 'acknowledged', due: iso(NOW + 5 * HOUR) }], ['NOTHING_OWED', 'NOTHING_OWED', 'NOTHING_OWED']],
+    ['acknowledged an hour ago with a due time ahead', [old], [{ ...old, state: 'acknowledged', changed_at: iso(NOW - HOUR), due: iso(NOW + 5 * HOUR) }], ['NOTHING_OWED', 'NOTHING_OWED', 'NOTHING_OWED']],
     ['acknowledged, its due time passed a day ago', [{ ...old, state: 'acknowledged', due: iso(NOW - 25 * HOUR) }], [{ ...old, state: 'acknowledged', due: iso(NOW - 25 * HOUR) }], ['BLOCK', 'BLOCK', 'BLOCK']],
     // An answered finding stays on the parent, disposed (one the read does not hold at all stays listed, S5 L1).
     ['disposed since', [old], [{ ...old, state: 'disposed' }], ['NOTHING_OWED', 'NOTHING_OWED', 'NOTHING_OWED']],
@@ -2131,6 +2129,52 @@ test('S6-2 the prerequisite read: a failed read is a note, an older cache is a n
   assert.equal((asked.match(/: pullRequest\(/g) || []).length, 100);
 });
 
+// G2 L3 on PR 1733: the unblock read had its own 8-second gh deadline beside the parent re-check's, so a
+// turn end could spend 24 s of the hook's 30 s timeout on live reads. They now share one deadline per turn
+// end, and the total stays well inside the timeout. Red on 54af00c: no shared transport, no pinned total.
+test('S6-3 red-first: the unblock read and the parent re-check share one gh deadline, and the live reads stay under the hook timeout', () => {
+  // The module's two gh seams, recorded: no gh is run.
+  const made = [];
+  const gh = { resolveExecutable: () => 'gh', GitHubTransport: class { constructor(options) { made.push(options); } } };
+  const deps = {};
+  const first = hook.recheckTransport(gh, deps);
+  assert.equal(hook.recheckTransport(gh, deps), first, 'one transport, so one deadline, for both reads in a turn end');
+  assert.equal(made.length, 1);
+  assert.notEqual(hook.recheckTransport(gh, {}), first, 'the next turn end starts its own deadline');
+  const given = { request: () => null };
+  assert.equal(hook.recheckTransport(gh, { landingTransport: given }), given, 'a given transport is used as it is');
+  // Every deadline a turn end starts, in total, leaves the hook at least 10 s of its timeout for the rest.
+  const hooks = JSON.parse(fs.readFileSync(path.join(ROOT, '.claude-plugin', 'hooks', 'hooks.json'), 'utf8')).hooks;
+  const entry = hooks.Stop.flatMap(group => group.hooks).find(item => item.command.includes('toolkit-owed-check-hook.cjs'));
+  const total = Object.values(hook.LIVE_READ_DEADLINES_MS).reduce((sum, ms) => sum + ms, 0);
+  assert.deepEqual(Object.keys(hook.LIVE_READ_DEADLINES_MS).sort(), ['landing', 'recheck']);
+  assert.ok(total + 10000 <= entry.timeout * 1000, `${total} ms of live reads against a ${entry.timeout} s timeout`);
+});
+
+// #1467 row "An acknowledgement cannot hide a finding for days": #1390's READY_TO_CLOSE waited three days
+// behind acks on an owner UAT nobody asked for. An ack whose next step is the owner's (ack --owner) is
+// listed once, for that turn's Needs-you list; a fresh ack of it is listed again. Red on a2a541a: silent.
+test('S4-7 an acknowledged finding whose next step is the owner\'s stops once for the Needs-you list, and the stop asks for a check of the evidence first', t => {
+  const acked = { id: 'abcabcabcabc', code: 'READY_TO_CLOSE', issue: 1390, state: 'acknowledged', changed_at: iso(NOW - HOUR), due: iso(NOW + 20 * HOUR) };
+  const fx = fixture(t).controller().writeTranscript().desktop();
+  fx.net([{ ...acked, owner_next: 'the owner runs the UAT on the installed build' }]);
+  const first = fx.run();
+  assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
+  assert.match(first.output.reason, /Acknowledged findings whose next step is the owner's \(1\):\n- READY_TO_CLOSE on #1390: the owner runs the UAT on the installed build \(finding abcabcabcabc\)\n/);
+  assert.match(first.output.reason, /Before naming an owner test \(UAT\), check whether evidence you can read settles it/);
+  assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null }, 'once');
+  // A fresh ack the next day is a new entry.
+  fx.net([{ ...acked, changed_at: iso(NOW - 0.5 * HOUR), owner_next: 'the owner runs the UAT on the installed build' }]);
+  assert.equal(fx.run().outcome, 'BLOCK');
+  // The controller's own step is not listed; nor is an owner ack past its due time (it is a finding due again).
+  const own = fixture(t).controller().writeTranscript().desktop();
+  own.net([acked]);
+  assert.equal(own.run().outcome, 'NOTHING_OWED');
+  const late = fixture(t).controller().writeTranscript().desktop();
+  late.net([{ ...acked, due: iso(NOW - HOUR), owner_next: 'the owner runs the UAT' }]);
+  assert.doesNotMatch(late.run().output?.reason || '', /whose next step is the owner's/);
+});
+
 // G2 H1 on PR 1731: a day-old LAND_DUE (or TRAIN_BOARD_DUE) that the live landing read restates, and a
 // day-old AGENT_UAT_UNSTARTED that the cache's agent-UAT list restates, stopped once per head and then
 // never again: the restating item carried no every-turn flag. Red on acb6cef: BLOCK, SHOWN, SHOWN.
@@ -2142,7 +2186,7 @@ test('S4-5 a landing or agent-UAT item restating a finding unanswered for 24 hou
     // [why, cached, live parent, the ready pull request or the owed agent UAT, three turn ends]
     ['a LAND_DUE new for 30 h, read live as ready', [land(30)], [land(30)], 'landing', ['BLOCK', 'BLOCK', 'BLOCK']],
     ['a LAND_DUE new for 5 h', [land(5)], [land(5)], 'landing', ['BLOCK', 'SHOWN', 'SHOWN']],
-    ['a LAND_DUE new for 30 h, acknowledged since with a due time ahead', [land(30)], [{ ...land(30), state: 'acknowledged', due: iso(NOW + 5 * HOUR) }], 'landing', ['BLOCK', 'SHOWN', 'SHOWN']],
+    ['a LAND_DUE new for 30 h, acknowledged an hour ago with a due time ahead', [land(30)], [{ ...land(30), state: 'acknowledged', changed_at: iso(NOW - HOUR), due: iso(NOW + 5 * HOUR) }], 'landing', ['BLOCK', 'SHOWN', 'SHOWN']],
     ['an AGENT_UAT_UNSTARTED new for 30 h, restated by the cached list', [uat(30)], [uat(30)], 'agentuat', ['BLOCK', 'BLOCK', 'BLOCK']],
     ['an AGENT_UAT_UNSTARTED new for 5 h', [uat(5)], [uat(5)], 'agentuat', ['BLOCK', 'SHOWN', 'SHOWN']],
   ];
@@ -2165,6 +2209,108 @@ test('S4-5 a landing or agent-UAT item restating a finding unanswered for 24 hou
   }
 });
 
+// INT-TK421-1527: governance rows a table on this computer could not read reach the controller at its
+// turn end, by repository name, until a read takes them off; other sessions are never stopped for them.
+test('O-47 governance rows not read stop a controller turn once, again when the set changes, and end once read', t => {
+  const parts = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-governance-parts.cjs'));
+  const fx = fixture(t).controller().writeTranscript().desktop().net([]);
+  const options = { userHome: fx.home, testOnly: true };
+  const save = unread => parts.recordUnread(options, 'repo-id-owed', unread, { repository: fx.repository, now: new Date(NOW - 2 * HOUR) });
+  save([{ key: 'protection', why: 'the GitHub CLI could not run' }, { key: 'workflows', why: 'the merged commit could not be read here' }]);
+  const first = fx.run();
+  assert.equal(first.outcome, 'BLOCK');
+  assert.match(first.output.reason, /Governance rows Toolkit could not read \(1\):\n- Branch protection and rulesets, Cloud workflows on toolkit-test-fixture\/owed: the GitHub CLI could not run; the merged commit could not be read here \(since 2026-11-23T10:00Z\)/);
+  // The installed copy's command, never a path inside one repository.
+  assert.match(first.output.reason, /Find out why and fix it yourself [^]*then run node "[^"]+toolkit-governance\.cjs" setup to read them again; ask the owner only for a step that is truly theirs/);
+  assert.doesNotMatch(first.output.reason, /node repo\/scripts\/toolkit-governance\.cjs setup/);
+  assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null }, 'the same rows again are silent');
+  save([{ key: 'workflows', why: 'the merged commit could not be read here' }]);
+  assert.equal(fx.run().outcome, 'BLOCK', 'a changed set stops the turn again');
+  save([]);
+  assert.equal(fx.run().outcome, 'NOTHING_OWED', 'read rows end the entry');
+  // A session that is not the controller's is never stopped for them.
+  save([{ key: 'store', why: 'GitHub did not answer for it' }]);
+  const other = fixture(t).writeTranscript().desktop().net([]);
+  parts.recordUnread({ userHome: other.home, testOnly: true }, 'repo-id-owed', [{ key: 'store', why: 'GitHub did not answer for it' }], { repository: other.repository });
+  assert.equal(other.run().output, null);
+});
+
+// The merged programme file as this computer's cache holds it, version 2 with governance on.
+function behindFixture(t, extra) {
+  const fx = fixture(t).controller().writeTranscript().desktop().net([]);
+  const text = `${JSON.stringify({ schema: 'toolkit.programme-binding.v2', repository: fx.repository, governance: 'enabled',
+    parents: [{ issue: 1, record_prefix: 'INT-FX', writer_prefix: 'FX' }], store: { kind: 'github', repository: 'toolkit-test-fixture/store', branch: 'main', path: 'state/' },
+    required_checks: ['validate'], task_prs: { auto_merge: 'off', merge_train: 'off' }, dependency_updates: { auto_merge: 'off', github_actions: 'owner' }, ...extra }, null, 2)}\n`;
+  support.recordMerged(fx.work, { home: fx.home, text });
+  return fx;
+}
+const behindLine = reason => reason.split('\n').find(line => line.startsWith('- the merged programme file is behind'));
+
+test('O-49 the programme file behind this Toolkit by a patch or a minor stops a controller turn once per release, with the update to open', t => {
+  // Versions at or below this copy's own: a programme file asking for a newer Toolkit is never read here.
+  for (const [min, running] of [['3.207.0', '3.207.1'], ['3.206.0', '3.207.0']]) {
+    const fx = behindFixture(t, { min_toolkit: min });
+    fx.deps.runningVersion = running;
+    const first = fx.run();
+    assert.equal(first.outcome, 'BLOCK', `${min} under ${running}`);
+    assert.match(first.output.reason, /Programme file behind this Toolkit \(1\):/);
+    // Above the setup hold release already, so the words do not claim the update starts the hold.
+    assert.equal(behindLine(first.output.reason), `- the merged programme file is behind Toolkit ${running}: the update sets min_toolkit to ${running} (now ${min})`);
+    assert.match(first.output.reason, /toolkit-governance\.cjs" programme-update prepares it/);
+    // Shown once: the same release stays quiet, nothing stored about it beyond this chat's shown list.
+    assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null });
+    // A later release lists it again.
+    fx.deps.runningVersion = running.replace(/\d+$/, n => String(Number(n) + 1));
+    assert.equal(fx.run().outcome, 'BLOCK');
+  }
+});
+
+test('O-49b an old min_toolkit (3.208.0) is behind the running release; Dependabot behind the auto-merge answer is named too', t => {
+  const { TOOLKIT_VERSION } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-version.cjs'));
+  const old = behindFixture(t, { min_toolkit: '3.208.0' }).run();
+  assert.equal(old.outcome, 'BLOCK');
+  assert.ok(behindLine(old.output.reason).includes(`sets min_toolkit to ${TOOLKIT_VERSION} (now 3.208.0)`), old.output.reason);
+  const fx = behindFixture(t, { min_toolkit: '3.208.0', task_prs: { auto_merge: 'after-gates', merge_train: 'on' }, dependency_updates: undefined });
+  fx.deps.runningVersion = '3.208.0';
+  const dependabot = fx.run();
+  assert.equal(dependabot.outcome, 'BLOCK');
+  assert.match(behindLine(dependabot.output.reason), /the update sets Dependabot auto-merge on, as your auto-merge answer covers Dependabot too$/);
+});
+
+test('O-49c a programme file at this release, newer than it, with no min_toolkit, or not here at all lists nothing', t => {
+  for (const extra of [{ min_toolkit: '3.207.0' }, { min_toolkit: '3.208.0' }, {}]) {
+    const fx = behindFixture(t, extra);
+    fx.deps.runningVersion = '3.207.0';
+    assert.deepEqual(fx.run(), { outcome: 'NOTHING_OWED', output: null }, JSON.stringify(extra));
+  }
+  // No merged programme file on this computer (never read here).
+  const none = fixture(t).controller().writeTranscript().desktop().net([]);
+  none.deps.mergedBindingRead = () => ({ binding: null, fresh: false, refresh_error: null, status: 'unknown' });
+  none.deps.runningVersion = '3.207.0';
+  assert.deepEqual(none.run(), { outcome: 'NOTHING_OWED', output: null });
+  // A session that is not the controller's is never stopped for it.
+  const worker = behindFixture(t, { min_toolkit: '3.206.0' }).brief('Do the task.');
+  worker.rows = worker.rows.filter(row => row.type === 'user' && typeof row.message.content === 'string');
+  worker.writeTranscript();
+  worker.deps.runningVersion = '3.207.0';
+  assert.equal(worker.run().outcome, 'NOT_CONTROLLER');
+});
+
+test('O-49d an auto-merge answer never given is the owner\'s: asked once, never put in the update', t => {
+  const fx = behindFixture(t, { min_toolkit: '3.207.0', task_prs: undefined, dependency_updates: undefined });
+  fx.deps.runningVersion = '3.207.0';
+  const first = fx.run();
+  assert.equal(first.outcome, 'BLOCK');
+  assert.match(first.output.reason, /Programme file behind this Toolkit \(1\):\n- the merged programme file holds no auto-merge answer: ask the owner once, on or off\n/);
+  assert.match(first.output.reason, /For an answer never given, ask the owner once, in plain words, and pass their answer to node "[^"]+toolkit-governance\.cjs" setup\./);
+  assert.equal(behindLine(first.output.reason), undefined, 'nothing derived, so no update');
+  assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null });
+  // Behind too: both entries, the update first.
+  const both = behindFixture(t, { min_toolkit: '3.206.0', task_prs: undefined, dependency_updates: undefined });
+  both.deps.runningVersion = '3.207.0';
+  assert.match(both.run().output.reason, /Programme file behind this Toolkit \(2\):\n- the merged programme file is behind Toolkit 3\.207\.0: the update sets min_toolkit to 3\.207\.0 \(now 3\.206\.0\)[^\n]*\n- the merged programme file holds no auto-merge answer/);
+});
+
 // G2 M1 on PR 1726: a quiet turn (a "Linked sessions now" wake answered with ".", a background-task wake
 // that only read CI) right after a working turn that sent no message hid that working turn: 33 of 88 such
 // pairs in 40 real side transcripts. Every turn since the controller last acted on the session counts.
@@ -2177,7 +2323,9 @@ test('S1-6 a quiet turn never hides an earlier working turn the controller has n
     ['a working turn, then a task wake that only read CI', after('task'), fx => fx, true],
     ['the same, with a message sent to it after the working turn', after('task'), fx => fx.send({ to: CHILD(100) }, { hoursAgo: 2.2 }), false],
     ['the same, with a record naming it after the working turn', after('wake'), fx => fx.shell(`node programme.cjs gate-session --issue 9 --assignment g1-9 --host claude-code --host-session ${CHILD(100)} --session ctl --controller`, { hoursAgo: 2.2 }), false],
-    ['a message sent to it before the working turn ended only', after('wake'), fx => fx.send({ to: CHILD(100) }, { hoursAgo: 2.6 }), true],
+    ['a message sent to it before the working turn began only', after('wake'), fx => fx.send({ to: CHILD(100) }, { hoursAgo: 2.8 }), true],
+    // G2 M1 on PR 1736: a message sent while the working turn ran came before its result, so it is still listed.
+    ['a message sent to it while the working turn ran', after('wake'), fx => fx.send({ to: CHILD(100) }, { hoursAgo: 2.6 }), true],
     ['two quiet turns after one already acted on', [...turnRows({ ...WORKED, endedAt: SIDE_ENDED - 60 * 60 * 1000 }), ...turnRows({ from: 'wake', endedAt: SIDE_ENDED - 20 * 60 * 1000, tag: 'q1' }), ...turnRows({ from: 'task', calls: [READ_CI], tag: 'q2' })], fx => fx.send({ to: CHILD(100) }, { hoursAgo: 2.9 }), false],
   ];
   // G2 L3 on PR 1726 round 2: the item names the working turn's end, not the quiet last turn's, so the
@@ -2192,4 +2340,47 @@ test('S1-6 a quiet turn never hides an earlier working turn the controller has n
   // A last turn that did the work keeps the plain line.
   const plain = sideResult(t, { rows: turnRows({ from: 'message', calls: [PUSH] }), covered: false });
   assert.match(plain.output.reason, /: session_id local_00000000-0000-4000-9000-000000000100, its turn ended at \d{4}-\d\d-\d\dT\d\d:\d\dZ\n/);
+});
+
+// #1467 row 9: in the controller's chat of 1-3 Dec 2026, a session's reply to the controller's message
+// was listed as a new result although it only answered that message. A turn that a message from this chat
+// started and that wrote nothing only answers it. A message, record or archive counts as acting on a
+// working turn only once that turn ended: a message queued behind a turn came before its result (G2 M1 on
+// PR 1736; red on 42a5f77, where a queued message hid the working turn). Shapes: an earlier turn already
+// acted on, a working turn (a CI wake that pushed and reported), then the session's reply turn.
+test('S7-1 a reply that only answers this chat is no result, and a message queued behind a working turn never hides it', t => {
+  const EARLIER = turnRows({ from: 'brief', calls: [PUSH], endedAt: SIDE_ENDED - 3 * HOUR, tag: 'e' });
+  const WORK_END = SIDE_ENDED - 40 * 60 * 1000;
+  const WORK = turnRows({ from: 'task', calls: [READ_CI, PUSH, SEND], endedAt: WORK_END, tag: 'w' });
+  const reply = (calls, from = SELF) => turnRows({ from: 'message', calls, tag: 'r' }).map((row, index) => index === 0 ? { ...row, origin: { ...row.origin, from } } : row);
+  const QUEUED = '{"success":true,"message":"Message queued for session (delivery: queued; message_id: m1)"}';
+  const DELIVERED = '{"success":true,"message":"Message delivered to session (delivery: delivered; message_id: m2)"}';
+  const ack = fx => fx.send({ to: CHILD(100) }, { hoursAgo: 4.9, result: DELIVERED });
+  // The working turn ran from 2 h 50 min to 2 h 40 min ago; the reply turn ended 2 h ago.
+  const queued = fx => ack(fx).send({ to: CHILD(100) }, { hoursAgo: 2.75, result: QUEUED });
+  const CASES = [
+    // [why, reply turn, then (the controller's acts), listed, line]
+    ['a message queued behind the working turn, then a reply that only read', reply([READ_CI]), queued, true, `its turn that did work ended at ${iso(WORK_END - 1000).slice(0, 16)}Z (later turns did none)`],
+    ['a message queued behind the working turn, then a reply with no tool call', reply([]), queued, true, `its turn that did work ended at ${iso(WORK_END - 1000).slice(0, 16)}Z (later turns did none)`],
+    ['a message delivered after the working turn, then a reply that only read', reply([READ_CI]), fx => ack(fx).send({ to: CHILD(100) }, { hoursAgo: 2.6, result: DELIVERED }), false],
+    ['a message queued behind the working turn, then a reply that pushed', reply([READ_CI, PUSH]), queued, true, 'its turn ended at'],
+    ['a message sent before the working turn began only', reply([READ_CI]), fx => ack(fx).send({ to: CHILD(100) }, { hoursAgo: 2.9, result: DELIVERED }), true, `its turn that did work ended at ${iso(WORK_END - 1000).slice(0, 16)}Z (later turns did none)`],
+    ['a reply turn another session\'s message started', reply([READ_CI], CHILD(7)), queued, true, 'its turn ended at'],
+    ['a record naming it made mid-turn, no message', reply([READ_CI]), fx => ack(fx).shell(`node programme.cjs gate-session --issue 9 --assignment g1-9 --host claude-code --host-session ${CHILD(100)} --session ctl --controller`, { hoursAgo: 2.75 }), true, `its turn that did work ended at ${iso(WORK_END - 1000).slice(0, 16)}Z (later turns did none)`],
+  ];
+  for (const [why, last, then, listed, line] of CASES) {
+    const result = sideResult(t, { rows: [...EARLIER, ...WORK, ...last], then, covered: false });
+    assert.equal(listsResult(result), listed, `${why}: ${JSON.stringify(result)}`);
+    assert.doesNotMatch(JSON.stringify(result.output || {}), /could not be read from/, why);
+    if (listed) assert.ok(result.output.reason.includes(line), `${why}: ${result.output.reason}`);
+  }
+  // A working turn that saved to the evidence store instead of pushing: the same (G2 M1 probe G2S7-b).
+  const saved = turnRows({ from: 'task', calls: [READ_CI, SAVE, SEND], endedAt: WORK_END, tag: 'w' });
+  assert.equal(listsResult(sideResult(t, { rows: [...EARLIER, ...saved, ...reply([READ_CI])], then: queued, covered: false })), true, 'a store save before a queued message is listed');
+  // The session's own message from the working turn is listed too: a message queued to it before that
+  // message arrived says nothing about whether this chat read it (2 of the 10 catches on 2-3 Dec).
+  const peer = fx => { fx.rows.push({ type: 'user', isMeta: true, uuid: 'peer-w', sessionId: SESSION, timestamp: iso(NOW - 2.7 * HOUR), origin: { kind: 'peer', from: CHILD(100), name: 'Side' }, message: { role: 'user', content: 'x' } }); return fx; };
+  const message = sideResult(t, { rows: [...EARLIER, ...WORK, ...reply([READ_CI])], then: fx => peer(queued(fx)), covered: false });
+  assert.match(message.output?.reason || '', /Session messages not acted on \(1\)/, JSON.stringify(message));
+  assert.match(message.output.reason, /Session results not acted on \(1\)/);
 });

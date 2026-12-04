@@ -26,10 +26,10 @@ const SHARD_ID = /^[a-z]+-[1-9][0-9]*$/;
 const TEST_JOBS = Object.freeze(['tests-linux', 'tests-windows', 'tests-clock-ahead', 'hook-pack', 'hook-pack-windows']);
 // The jobs the required validate check needs: the gate (every repository check plus the test legs,
 // run here or reused) and the two jobs that read the pull request text, which run on every event.
-const REQUIRED_JOBS = Object.freeze(['gate', 'personal-data', 'issue-closure']);
+const REQUIRED_JOBS = Object.freeze(['gate', 'personal-data-source', 'issue-closure']);
 // The jobs each `--verify-ci --legs <name>` call needs to see succeed.
 const LEG_SETS = Object.freeze({ validate: REQUIRED_JOBS, gate: TEST_JOBS });
-const JOB_ORDER = Object.freeze(['route', ...TEST_JOBS, 'personal-data', 'issue-closure', 'gate', 'validate']);
+const JOB_ORDER = Object.freeze(['route', ...TEST_JOBS, 'personal-data-source', 'issue-closure', 'gate', 'validate']);
 // The Windows hook-pack groups: each matrix member runs the families joined by +.
 const HOOK_PACK_WINDOWS_GROUPS = Object.freeze(['attribution+issue-closure', 'closure-matrix', 'closure-shell', 'env-edit+merge-sequence+push+task-governance', 'fault+governance', 'merge']);
 
@@ -530,11 +530,12 @@ function testJobCheckNames(manifest) {
   };
 }
 
-// The exact text of the personal-data job: every commit of the pull request or push, its messages,
-// branch name and pull request text, checked by the personal-data guard. The validate job waits
-// for it, so the existing required check covers it.
+// The exact text of the personal-data-source job: every commit of the pull request or push, its messages,
+// branch name and pull request text, checked by the personal-data guard from source. The validate
+// job waits for it, so the existing required check covers it until the personal-data check of the
+// copied guard workflow is required too; its own name keeps that check to one producer.
 const PERSONAL_DATA_JOB = [
-  '  personal-data:',
+  '  personal-data-source:',
   '    runs-on: ubuntu-latest',
   '    timeout-minutes: 15',
   '    steps:',
@@ -717,13 +718,13 @@ const WORKFLOW_HEADER = [
   '# attempt of each shard, so re-running a failed shard can clear it. The tests-clock-ahead job runs',
   '# the test files that pin a calendar date with Node\'s clock 400 days ahead, so a test that only',
   '# passes near the date it pins fails now rather than months later. The hook-pack job runs the full',
-  '# pack on Linux; hook-pack-windows runs it in groups of families. The personal-data job checks every',
+  '# pack on Linux; hook-pack-windows runs it in groups of families. The personal-data-source job checks every',
   '# commit of the pull request or push, the commit messages, the branch name and the pull request',
   '# title and body for email addresses, phone numbers and WhatsApp links, and the title and body for',
   '# home-folder paths and AI attribution (values are never printed). The issue-closure job checks',
   '# live PR text and all commits against native descendant state. Both run on every event, light',
   '# runs included, so a fixed body clears them without a new commit. The required validate job',
-  '# needs the gate, personal-data and issue-closure jobs and checks the shard summaries again; a',
+  '# needs the gate, personal-data-source and issue-closure jobs and checks the shard summaries again; a',
   '# cancelled run reports it as cancelled, not failed.',
   'jobs:',
 ].join('\n');
@@ -820,10 +821,10 @@ function workflowErrors(source, manifest) {
   if (hookPackWindows !== undefined && hookPackWindows !== HOOK_PACK_WINDOWS_JOB) errors.push('the hook-pack-windows job differs from its pinned text');
   const clockAhead = jobs.get('tests-clock-ahead');
   if (clockAhead !== undefined && clockAhead !== CLOCK_AHEAD_JOB) errors.push('the tests-clock-ahead job differs from its pinned text');
-  const personalData = jobs.get('personal-data');
+  const personalData = jobs.get('personal-data-source');
   const issueClosure = jobs.get('issue-closure');
   if (issueClosure !== undefined && issueClosure !== ISSUE_CLOSURE_JOB) errors.push('the issue-closure job differs from its pinned text');
-  if (personalData !== undefined && personalData !== PERSONAL_DATA_JOB) errors.push('the personal-data job differs from its pinned text');
+  if (personalData !== undefined && personalData !== PERSONAL_DATA_JOB) errors.push('the personal-data-source job differs from its pinned text');
   const gate = jobs.get('gate');
   if (gate !== undefined) {
     const lines = gate.split('\n');

@@ -68,11 +68,12 @@ test('row 1 (the writer): a disposal pruned off the list stays disposed, with it
 
 // ---------------------------------------------------------------------------------------------
 // End to end: the reconciler on the in-memory GitHub, with merged green pull requests that raise
-// READY_TO_CLOSE (task pages with DONE WHEN rows and no saved rows, as on 2 Dec).
+// READY_TO_CLOSE (task pages with DONE WHEN rows and no saved rows, as on 2 Dec; every row ticked, since an
+// open row on the page holds READY_TO_CLOSE back).
 
 const sha = n => n.toString(16).padStart(40, 'a');
 const green = name => ({ kind: 'CheckRun', name, status: 'COMPLETED', conclusion: 'SUCCESS', required: false });
-const PAGE = '# TASK\n\n## WHY\n\n### PROBLEM\n\nP.\n\n### FIX\n\nF.\n\n### IF WE SKIP\n\nS.\n\n## DONE WHEN\n\n- [ ] One\n\nNearest child: none, a new area.\n';
+const PAGE = '# TASK\n\n## WHY\n\n### PROBLEM\n\nP.\n\n### FIX\n\nF.\n\n### IF WE SKIP\n\nS.\n\n## DONE WHEN\n\n- [x] One\n\nNearest child: none, a new area.\n';
 const controller = { session: 'controller-1', prefix: 'INT-TK421-' };
 
 function world(numbers) {
@@ -526,13 +527,13 @@ test('S2, red-first, 19 Nov: an acknowledged BODY_OVER_BUDGET resolved by a veri
   let doc = parentDoc(listFold([], [finding], false, T0));
   const id = doc.attention[0].id;
   assert.equal(id, '923c35c69cca', 'the 19 Nov id');
-  doc = state.answerFinding(doc, { id, state: 'acknowledged', next: 'mark the archive line today', due: at(T0 + 48 * HOUR), now: at(T0) });
+  doc = state.answerFinding(doc, { id, state: 'acknowledged', next: 'mark the archive line today', due: at(T0 + 24 * HOUR), now: at(T0) });
   // The pass's verified redraw resolves it and keeps the due time (canResolveSize).
   doc.attention = doc.attention.map(item => item.id === id ? { ...item, state: 'resolved', changed_at: at(T0 + HOUR) } : item);
   doc.attention = listFold(doc.attention, [finding], false, T0 + 2 * HOUR);
   const back = doc.attention.find(item => item.id === id);
   assert.equal(back.state, 'acknowledged', 'the promise holds');
-  assert.equal(back.due, at(T0 + 48 * HOUR));
+  assert.equal(back.due, at(T0 + 24 * HOUR));
   assert.equal(doc.private.attention_notes[id], 'mark the archive line today');
 });
 
@@ -681,7 +682,8 @@ const ANSWERS = {
 const ANSWER_MATRIX = [
   // [code, state, answer, outcome: the reading after, 'no change', or the refusal code]
   ['READY_TO_CLOSE', 'entry new', 'ack', 'acknowledged'], ['READY_TO_CLOSE', 'entry new', 'dispose', 'disposed'],
-  ['READY_TO_CLOSE', 'entry acked', 'ack', 'no change'], ['READY_TO_CLOSE', 'entry acked', 'dispose', 'disposed'],
+  // An ack on a current ack restates its step, keeping its due time or an earlier one (G2 L1 on PR 1731, round 4).
+  ['READY_TO_CLOSE', 'entry acked', 'ack', 'acknowledged'], ['READY_TO_CLOSE', 'entry acked', 'dispose', 'disposed'],
   ['READY_TO_CLOSE', 'entry resolved, due kept', 'ack', 'FINDING_STATE'], ['READY_TO_CLOSE', 'entry resolved, due kept', 'dispose', 'FINDING_STATE'],
   ['READY_TO_CLOSE', 'entry disposed', 'ack', 'FINDING_STATE'], ['READY_TO_CLOSE', 'entry disposed', 'dispose', 'no change'],
   ['TASK_IDLE', 'entry new', 'ack', 'QUEUE_FINDING_NEEDS_ACTION'], ['TASK_IDLE', 'entry disposed', 'ack', 'QUEUE_FINDING_NEEDS_ACTION'], ['TASK_IDLE', 'entry disposed', 'dispose', 'no change'],

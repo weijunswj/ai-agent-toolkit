@@ -482,7 +482,9 @@ test('K-01: check exit codes and read-only behaviour', async (t) => {
   }
 });
 
-test('Toolkit source wrapper exempts its checkout from the vendored plain-text check', async t => {
+// Red before: the source wrapper exempted a Toolkit checkout, so the Toolkit's own repository ran the check
+// only from source and never needed the copy every governed repository carries.
+test('a Toolkit source checkout needs the vendored plain-text check as any governed repository does', async t => {
   const ctx = scratch(t);
   const repo = gitRepo(ctx, 'toolkit-source');
   writeGoverned(repo, { plainText: false });
@@ -498,14 +500,9 @@ test('Toolkit source wrapper exempts its checkout from the vendored plain-text c
   const checkIds = async () => JSON.parse((await run(ctx, repo, ['check', '--json'])).stdout)
     .findings.map(entry => entry.id).filter(id => id.startsWith('PLAIN_TEXT_CHECK_'));
   assert.equal(fs.existsSync(path.join(repo, '.github', 'scripts', 'plain-text-check.cjs')), false);
-  assert.deepEqual(await checkIds(), []);
-  fs.rmSync(path.join(repo, 'repo', 'scripts', 'check-plain-references.cjs'));
-  assert.deepEqual(await checkIds(), ['PLAIN_TEXT_CHECK_DRIFT']);
-  // The other half of the exemption: the wrapper is back but the skill's source check is gone.
-  fs.writeFileSync(path.join(repo, 'repo', 'scripts', 'check-plain-references.cjs'), "'use strict';\n");
-  assert.deepEqual(await checkIds(), []);
-  fs.rmSync(path.join(repo, 'skills', 'secure-ci-cd', 'scripts', 'plain-text-check.cjs'));
-  assert.deepEqual(await checkIds(), ['PLAIN_TEXT_CHECK_DRIFT']);
+  assert.deepEqual(await checkIds(), ['PLAIN_TEXT_CHECK_DRIFT'], 'the source and its wrapper do not stand in for the copy');
+  writePlainTextCheck(repo, JSON.parse(fs.readFileSync(path.join(repo, '.github', 'plain-text.json'), 'utf8')));
+  assert.deepEqual(await checkIds(), [], 'the copy clears it');
 });
 
 test('SC-01: security turns on the free settings of a governed repository without a question, and only there', async (t) => {

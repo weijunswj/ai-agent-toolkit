@@ -68,7 +68,7 @@ const ownerOkDoc = ({ agent = 'PASSED', gate = null } = {}) => doc => Object.ass
   ...(gate ? { gate: { ...doc.gate, ...gate } } : {}),
 });
 
-test('N-1: row properties: the net, the default 72-hour ack cap, and no dispose for POLISH_CAP and OWNER_OK_CLOSE', () => {
+test('N-1: row properties: the net, the default 24-hour ack cap, and no dispose for POLISH_CAP and OWNER_OK_CLOSE', () => {
   for (const code of ['OWNER_OK_CLOSE', 'PAGE_SHAPE', 'POLISH_CAP', 'ROWS_UNTICKED', 'READY_TO_CLOSE', 'CLOSED_PARENT_OPEN_CHILD', 'TASK_IDLE', 'TASK_MERGED_OPEN']) {
     assert.ok(state.NET_CODES.has(code), `${code} is in the net`);
   }
@@ -84,17 +84,88 @@ test('N-1: row properties: the net, the default 72-hour ack cap, and no dispose 
     assert.throws(() => state.answerFinding(doc, { id, state: 'disposed', reason: 'not needed', now }), error => {
       assert.equal(error.code, 'FINDING_NO_DISPOSE');
       assert.match(error.message, /never disposed/);
-      assert.match(error.message, new RegExp(`ack --finding ${id} --next <step> with a due time at most 72 hours ahead`), 'names the ack route and its cap');
+      assert.match(error.message, new RegExp(`ack --finding ${id} --next <step> with a due time at most 24 hours ahead`), 'names the ack route and its cap');
       assert.match(error.message, /It clears once the work is done \(Controller: /, 'names the clearing route');
       return true;
     });
   }
-  const over = new Date(Date.parse(now) + 73 * HOUR).toISOString();
-  assert.throws(() => state.answerFinding(doc, { id: doc.attention[0].id, state: 'acknowledged', next: 'ship it', due: over, now }), /at most 72 hours ahead for POLISH_CAP; a longer wait is a tracked task\./);
-  const atCap = state.answerFinding(doc, { id: doc.attention[0].id, state: 'acknowledged', next: 'ship it', due: new Date(Date.parse(now) + 72 * HOUR).toISOString(), now });
+  const over = new Date(Date.parse(now) + 25 * HOUR).toISOString();
+  assert.throws(() => state.answerFinding(doc, { id: doc.attention[0].id, state: 'acknowledged', next: 'ship it', due: over, now }), /at most 24 hours ahead for POLISH_CAP; a longer wait is a tracked task\./);
+  const atCap = state.answerFinding(doc, { id: doc.attention[0].id, state: 'acknowledged', next: 'ship it', due: new Date(Date.parse(now) + 24 * HOUR).toISOString(), now });
   assert.equal(atCap.attention[0].state, 'acknowledged', 'an ack at the cap is taken');
   // Codes without no_dispose keep the reasoned dispose, unchanged.
   for (const id of [doc.attention[2].id, doc.attention[3].id]) assert.equal(state.answerFinding(doc, { id, state: 'disposed', reason: 'a new area', now }).attention.find(item => item.id === id).state, 'disposed');
+});
+
+// #1467 row "An acknowledgement cannot hide a finding for days": #1390's READY_TO_CLOSE sat from 30 Nov to
+// 3 Dec behind acks with due times days ahead, waiting on an owner UAT nobody asked for. An ack's due is
+// at most 24 hours out, an ack stored with a later due counts as answered for 24 hours only, and an ack
+// whose next step is the owner's says so in its note. Red on S4 a2a541a: a 3-day due was taken.
+test('N-ack: an ack is due at most 24 hours out, a stored longer one counts for 24 hours, and --owner marks the owner\'s step', () => {
+  const now = '2026-11-23T10:00:00.000Z';
+  const at = hours => new Date(Date.parse(now) + hours * HOUR).toISOString();
+  const entry = (code, issue, kind) => ({ id: state.findingId('reconcile', code, issue, null, kind), source: 'reconcile', code, issue, head: null, state: 'new', first_seen: now, changed_at: now, ...(kind ? { kind } : {}) });
+  const doc = { attention: [entry('READY_TO_CLOSE', 8), entry('CLOSE_DUE', 9, 'g1-9-one')], private: {} };
+  for (const [index, code] of [[0, 'READY_TO_CLOSE'], [1, 'CLOSE_DUE']]) {
+    assert.throws(() => state.answerFinding(doc, { id: doc.attention[index].id, state: 'acknowledged', next: 'wait for the owner', due: at(72), now }), new RegExp(`at most 24 hours ahead for ${code}`), code);
+    assert.equal(state.answerFinding(doc, { id: doc.attention[index].id, state: 'acknowledged', next: 'wait for the owner', due: at(24), now }).attention[index].due, at(24), code);
+  }
+  // An ack stored with a 3-day due (before this rule) is overdue, so new again, a day after it was made.
+  const stored = { ...doc.attention[0], state: 'acknowledged', due: at(72) };
+  assert.equal(state.ackOverdue(stored, Date.parse(at(23))), false);
+  assert.equal(state.ackOverdue(stored, Date.parse(at(24))), true);
+  assert.equal(state.netCallout([stored], at(25)).entries[0]?.state, 'overdue');
+  // --owner: the note says the step is the owner's.
+  const owned = state.answerFinding(doc, { id: doc.attention[0].id, state: 'acknowledged', next: 'the owner runs the UAT on the installed build', owner: true, now });
+  assert.equal(owned.private.attention_notes[doc.attention[0].id], 'Owner: the owner runs the UAT on the installed build');
+  assert.equal(state.ownerNext(owned.private.attention_notes[doc.attention[0].id]), 'the owner runs the UAT on the installed build');
+  assert.equal(state.ownerNext('rerun CI'), null);
+});
+
+// G2 L1 on PR 1731, round 4: the owner-step text tells the controller to ack again with its own step when the
+// owner's step still waits on something else. Before this, a second ack before the due time was a no-op, so the
+// owner's step stayed stored. Now it replaces the step and the owner mark and keeps the due time.
+test('red-first (G2 L1 on PR 1731, round 4): a second ack before the due time replaces the next step and keeps the due time', () => {
+  const now = '2026-11-23T10:00:00.000Z';
+  const at = hours => new Date(Date.parse(now) + hours * HOUR).toISOString();
+  const id = state.findingId('reconcile', 'READY_TO_CLOSE', 8, null, undefined);
+  const doc = { attention: [{ id, source: 'reconcile', code: 'READY_TO_CLOSE', issue: 8, head: null, state: 'new', first_seen: now, changed_at: now }], private: {} };
+  const owned = state.answerFinding(doc, { id, state: 'acknowledged', next: 'the owner runs the UAT on the installed build', owner: true, due: at(20), now });
+  const later = at(2);
+  const own = state.answerFinding(owned, { id, state: 'acknowledged', next: 'wait for the release, then ask the owner', now: later });
+  assert.ok(own, 'the second ack changes the finding');
+  assert.equal(own.private.attention_notes[id], 'wait for the release, then ask the owner');
+  assert.equal(state.ownerNext(own.private.attention_notes[id]), null, 'the owner mark is gone');
+  assert.equal(own.attention[0].state, 'acknowledged');
+  assert.equal(own.attention[0].due, at(20), 'the due time is kept');
+  assert.equal(own.attention[0].changed_at, later);
+  // The same step again changes nothing; a later due time is refused, so the promise is never lengthened,
+  // and an earlier one is kept.
+  assert.equal(state.answerFinding(own, { id, state: 'acknowledged', next: 'wait for the release, then ask the owner', now: at(3) }), null);
+  assert.equal(state.answerFinding(own, { id, state: 'acknowledged', next: 'wait for the release, then ask the owner', due: at(22), now: at(3) }), null);
+  assert.throws(() => state.answerFinding(own, { id, state: 'acknowledged', next: 'another step', due: at(24), now: at(3) }), /keeps that due time or an earlier one, never a later one/);
+  assert.equal(state.answerFinding(own, { id, state: 'acknowledged', next: 'wait for the release, then ask the owner', due: at(10), now: at(3) }).attention[0].due, at(10));
+  // Past its due time it is answered like a new one again, with a new due time.
+  assert.equal(state.answerFinding(own, { id, state: 'acknowledged', next: 'another step', now: at(21) }).attention[0].due, at(45));
+});
+
+// G2 L1 on PR 1731, round 5: a restate stamps changed_at, and an ack stored before the 24-hour cap (due up
+// to 72 hours out) counts until the earlier of its due and changed_at + 24 hours. Keeping the stored due
+// let each restate move that time later (due t0+24h became t0+34h, then t0+57h). A restate stores the time
+// it keeps, so restating never lengthens the promise.
+test('red-first (G2 L1 on PR 1731, round 5): restating an ack stored with a 72-hour due never moves its due time later', () => {
+  const t0 = '2026-11-23T10:00:00.000Z';
+  const at = hours => new Date(Date.parse(t0) + hours * HOUR).toISOString();
+  const id = state.findingId('reconcile', 'READY_TO_CLOSE', 8, null, undefined);
+  const doc = { attention: [{ id, source: 'reconcile', code: 'READY_TO_CLOSE', issue: 8, head: null, state: 'acknowledged', first_seen: t0, changed_at: t0, due: at(72) }],
+    private: { attention_notes: { [id]: 'wait for the owner' } } };
+  const effective = entry => state.ackOverdue(entry, Date.parse(at(24)) - 1) ? 'early' : state.ackOverdue(entry, Date.parse(at(24))) ? at(24) : 'later';
+  assert.equal(effective(doc.attention[0]), at(24), 'stored with a 72-hour due, it counts for 24 hours');
+  const first = state.answerFinding(doc, { id, state: 'acknowledged', next: 'ask the owner after the release', now: at(10) });
+  assert.equal(first.attention[0].due, at(24), 'the restate stores the due time it keeps');
+  assert.equal(effective(first.attention[0]), at(24), 'still due at t0+24h, not t0+34h');
+  const second = state.answerFinding(first, { id, state: 'acknowledged', next: 'chase the release', now: at(20) });
+  assert.equal(effective(second.attention[0]), at(24), 'a second restate keeps it too');
 });
 
 test('N-9: netCallout: new under 4 h no, new at 4 h yes, acknowledged ahead no, past due yes (at once), catch-all under 24 h no', () => {
@@ -105,7 +176,7 @@ test('N-9: netCallout: new under 4 h no, new at 4 h yes, acknowledged ahead no, 
     mk('POLISH_CAP', 1, { state: 'new', changed_at: at(now - 4 * HOUR + 60000) }),            // H2: 3 h 59 m
     mk('PAGE_SHAPE', 2, { state: 'new', changed_at: at(now - 4 * HOUR) }),              // H3: 4 h
     mk('ROWS_UNTICKED', 3, { state: 'acknowledged', changed_at: at(now - 10 * HOUR), due: at(now + HOUR) }),  // H4
-    mk('READY_TO_CLOSE', 4, { state: 'acknowledged', changed_at: at(now - 30 * HOUR), due: at(now - 2 * HOUR) }), // H5
+    mk('READY_TO_CLOSE', 4, { state: 'acknowledged', changed_at: at(now - 20 * HOUR), due: at(now - 2 * HOUR) }), // H5
     mk('READY_TO_CLOSE', 5, { state: 'new', changed_at: at(now - 60000), due: at(now - HOUR) }),  // past due, stored new again by a pass
     mk('BODY_TOO_LARGE', 6, { state: 'new', changed_at: at(now - 23 * HOUR) }),                // H7: a catch-all member under 24 h (#1467 S4)
     mk('TASK_IDLE', 7, { state: 'resolved', changed_at: at(now - 30 * HOUR) }),                // closed: never

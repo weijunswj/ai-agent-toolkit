@@ -1827,25 +1827,35 @@ test('G0-only acceptance is named but cannot count as merged implementation comp
   }
 });
 
-test('binding checks name workflow jobs that always wait for every test job', () => {
+// A required check may come from any workflow (the copied guard and plain-text workflows produce theirs),
+// but from exactly one job; one in a workflow that runs tests always waits for every test job there.
+test('binding checks name one workflow job each, and one beside test jobs always waits for every test job', () => {
   const root = path.resolve(__dirname, '..', '..');
   const binding = JSON.parse(fs.readFileSync(path.join(root, '.github/toolkit-programme.json'), 'utf8'));
-  const workflow = fs.readFileSync(path.join(root, '.github/workflows/validate.yml'), 'utf8');
   // Only the job keys and their text are needed; no YAML dependency or expression evaluation.
-  const jobText = workflow.split(/^jobs:\s*$/m)[1];
-  assert.ok(jobText, 'the workflow must define jobs');
-  const jobs = new Map([...jobText.matchAll(/^  ([\w-]+):\r?\n([\s\S]*?)(?=^  [\w-]+:|(?![\s\S]))/gm)].map(match => [match[1], match[2]]));
-  const tests = [...jobs].filter(([, body]) => /(?:^|\n)\s+(?:run:\s*)?(?:node\s+[^\n]*run-tests\.cjs(?![^\n]*--verify-ci)|node\s+--test\b|npm\s+(?:run\s+)?test\b)/.test(body)).map(([name]) => name);
-  assert.ok(tests.length > 0, 'the workflow must contain test jobs');
+  const jobsOf = file => {
+    const jobText = fs.readFileSync(path.join(root, '.github/workflows', file), 'utf8').split(/^jobs:\s*$/m)[1] || '';
+    return new Map([...jobText.matchAll(/^  ([\w-]+):\r?\n([\s\S]*?)(?=^  [\w-]+:|(?![\s\S]))/gm)].map(match => [match[1], match[2]]));
+  };
+  const workflows = fs.readdirSync(path.join(root, '.github/workflows')).filter(file => /\.ya?ml$/.test(file)).map(file => ({ file, jobs: jobsOf(file) }));
+  const testsOf = jobs => [...jobs].filter(([, body]) => /(?:^|\n)\s+(?:run:\s*)?(?:node\s+[^\n]*run-tests\.cjs(?![^\n]*--verify-ci)|node\s+--test\b|npm\s+(?:run\s+)?test\b)/.test(body)).map(([name]) => name);
+  assert.ok(testsOf(workflows.find(entry => entry.file === 'validate.yml').jobs).length > 0, 'validate must contain test jobs');
+  assert.ok(binding.required_checks.includes('validate'), 'the binding requires validate, which waits for every test job');
   assert.ok(binding.required_checks.length > 0, 'the binding must require a check');
+  for (const name of binding.required_checks) {
+    const owners = workflows.filter(entry => entry.jobs.has(name));
+    assert.equal(owners.length, 1, `required check ${name} must be a job in exactly one workflow (${owners.map(entry => entry.file).join(', ') || 'none'})`);
+  }
   const needsOf = (body) => /^    needs:\s*\[([^\]]*)\]/m.exec(body)?.[1].split(',').map(value => value.trim().replace(/^['"]|['"]$/g, ''))
     || [...(body.match(/^    needs:\s*\r?\n((?:      - [\w-]+\r?\n)+)/m)?.[1] || '').matchAll(/- ([\w-]+)/g)].map(match => match[1]);
   // The required check runs after failed tests too; only a cancelled run skips it, and that run
   // reports cancelled. It may wait for a test job through another job that also always runs.
   const alwaysRuns = (name, body) => assert.match(body, /^    if: \$\{\{\s*(?:always\(\)|!cancelled\(\))\s*\}\}\s*$/m, `${name} must run even after failed tests`);
   for (const name of binding.required_checks) {
+    const { jobs } = workflows.find(entry => entry.jobs.has(name));
+    const tests = testsOf(jobs);
+    if (!tests.length) continue;
     const body = jobs.get(name);
-    assert.ok(body, `required check ${name} must be a workflow job`);
     alwaysRuns(name, body);
     const waited = new Set();
     const queue = [...needsOf(body)];

@@ -2,9 +2,7 @@
   "schema": "toolkit.programme-binding.v2",
   "repository": "weijunswj/ai-agent-toolkit",
   "governance": "enabled",
-  "min_toolkit": "3.137.0",
-  "parent_lifecycle": { "reopen_incomplete": true, "complete_when_children_closed": true },
-  "detach_finished_children": true,
+  "min_toolkit": "3.238.0",
   "parents": [
     { "issue": 421, "record_prefix": "INT-TK421-", "writer_prefix": "INT-TK421-" }
   ],
@@ -14,7 +12,7 @@
     "branch": "main",
     "path": "state/weijunswj/ai-agent-toolkit/"
   },
-  "required_checks": ["validate"],
+  "required_checks": ["personal-data", "plain-text", "validate"],
   "dependency_updates": {
     "auto_merge": "patch-minor",
     "github_actions": "owner"

@@ -61,7 +61,7 @@ function governedRepo(t, commit, gateCommit = commit, pinned = true, copied = nu
   fs.mkdirSync(path.join(repo, '.github', 'workflows'), { recursive: true });
   if (commit === null) return { dir, repo };
   for (const [id, file] of COPIES) {
-    const source = execFileSync('git', ['show', `HEAD:${file}`], { cwd: ROOT, encoding: 'utf8', windowsHide: true });
+    const source = execFileSync('git', ['show', `HEAD:skills/github-program-reconciler/templates/${path.basename(file)}`], { cwd: ROOT, encoding: 'utf8', windowsHide: true });
     fs.mkdirSync(path.join(repo, path.dirname(file)), { recursive: true });
     const at = id === 'programme-sweep' ? commit : gateCommit;
     fs.writeFileSync(path.join(repo, file), pinned ? pinnedCopy(render(id, source, at), at) : render(id, source, at));
@@ -207,7 +207,7 @@ test('a cloud session shows the stale-copy line for each ENABLED repository', t 
   run(repos.on, ['remote', 'add', 'origin', 'https://github.com/example-owner/governed.git']);
   run(repos.off, ['remote', 'add', 'origin', 'https://github.com/example-owner/off.git']);
   for (const [, folder] of Object.entries(repos)) {
-    for (const [id, file] of COPIES) fs.writeFileSync(path.join(folder, file), pinnedCopy(render(id, execFileSync('git', ['show', `HEAD:${file}`], { cwd: ROOT, encoding: 'utf8' }), toolkit.A), toolkit.A));
+    for (const [id, file] of COPIES) fs.writeFileSync(path.join(folder, file), pinnedCopy(render(id, execFileSync('git', ['show', `HEAD:skills/github-program-reconciler/templates/${path.basename(file)}`], { cwd: ROOT, encoding: 'utf8' }), toolkit.A), toolkit.A));
     putCopied(folder, { root: toolkit.root, commit: toolkit.B });
   }
   seed(repos.on, 'enable', { registryOptions, commit: fetchedHead(repos.on).commit });

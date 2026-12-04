@@ -25,8 +25,9 @@ const WORKFLOW_FILES = Object.freeze([
   { name: 'personal data sweep', file: () => require('./toolkit-cloud-workflows-copied.cjs').SWEEP_WORKFLOW },
   { name: 'dependency auto-merge', file: () => require('./toolkit-governance-security.cjs').WORKFLOW_REL },
 ]);
+const PLAIN_TEXT_INSTALL = 'install-plain-text-check.cjs --workflow, in the secure-ci-cd skill';
 const GUARD_FILES = Object.freeze([
-  { name: 'plain-text check', file: '.github/workflows/plain-text.yml' },
+  { name: 'plain-text check', file: '.github/workflows/plain-text.yml', installer: true },
   { name: 'personal data guard', file: () => require('./toolkit-cloud-workflows-copied.cjs').COPIED_FILES['personal-data-guard'][0] },
 ]);
 const fileOf = entry => (typeof entry.file === 'function' ? entry.file() : entry.file);
@@ -40,6 +41,24 @@ function mergedFiles(root, commit, { runGit = require('./toolkit-governance-bind
     const result = runGit(['-c', 'core.quotePath=false', 'ls-tree', '-r', '--name-only', commit, '--', '.github'], { cwd: root, timeout: 10000 });
     if (result.status !== 0) return null;
     return new Set(String(result.stdout).split(/\r?\n/).filter(Boolean));
+  } catch { return null; }
+}
+
+// Whether the plain-text check's settings at the merged commit name a baseline that is there, by the
+// refresh's own rule (toolkit-cloud-workflows-refresh.cjs namedBaseline): true, false (no settings, or
+// settings naming a missing baseline or one outside the repository), or null when the commit cannot be
+// read. Only true lets the Guards step name the refresh for a missing plain-text check, since only then
+// does the refresh add it (missingPlainText). Otherwise the step is the plain-text installer, which is
+// always true: it keeps settings and a baseline that are there and makes the starting baseline, which
+// needs a scan of the whole repository, where there is none.
+function plainTextReady(root, commit, { runGit = require('./toolkit-governance-binding.cjs').defaultRunGit } = {}) {
+  if (typeof root !== 'string' || !/^[0-9a-f]{40}$/i.test(String(commit || ''))) return null;
+  try {
+    const settings = runGit(['show', `${commit}:.github/plain-text.json`], { cwd: root, timeout: 10000 });
+    if (settings.status !== 0) return false;
+    const baseline = require('./toolkit-cloud-workflows-refresh.cjs').namedBaseline(String(settings.stdout));
+    if (!baseline) return false;
+    return runGit(['cat-file', '-e', `${commit}:${baseline}`], { cwd: root, timeout: 10000 }).status === 0;
   } catch { return null; }
 }
 
@@ -83,24 +102,39 @@ function mergedOwnChecks(root, commit, { runGit = require('./toolkit-governance-
 
 // What one programme file pull request would change, or null when it is in step: { min_toolkit:
 // { from, to } | null, required_checks (the whole new list), added, branchUnread }. min_toolkit moves
-// to the running release only where it is below `holdFrom`; the repository's own checks all stay, in
+// up to the running release whenever it is behind (one target for this summary, the turn-end check and
+// programme-update; a patch release counts); the repository's own checks all stay, in
 // their order, and the missing ones follow sorted. `branchChecks` null means the default branch's
 // protection could not be read, so only Toolkit's own checks can be added. `keyReadable` is false where
 // the file has no min_toolkit and the repository's pinned sweep copies might not know the key
 // (toolkit-governance-cleanup.cjs): adding it there would stop the programme board, so it waits.
-function programmeUpdate({ binding, running, holdFrom, branchChecks = null, ownChecks = [], keyReadable = true }) {
+function programmeUpdate({ binding, running, branchChecks = null, ownChecks = [], keyReadable = true }) {
   if (!binding || binding.governance !== 'enabled') return null;
+  const dependencyUpdates = dependencyBehind(binding);
   const { compareVersions } = require('./toolkit-version.cjs');
   const at = value => /^\d+\.\d+\.\d+$/.test(String(value || ''));
   const current = at(binding.min_toolkit) ? binding.min_toolkit : null;
   let minToolkit = null;
   try {
-    if (at(running) && at(holdFrom) && (current || keyReadable) && (!current || compareVersions(current, holdFrom) < 0) && compareVersions(running, holdFrom) >= 0) minToolkit = { from: current, to: running };
+    if (at(running) && (current || keyReadable) && (!current || compareVersions(current, running) < 0)) minToolkit = { from: current, to: running };
   } catch { minToolkit = null; }
   const kept = Array.isArray(binding.required_checks) ? binding.required_checks : [];
   const added = [...new Set([...(branchChecks || []), ...(ownChecks || [])])].filter(check => typeof check === 'string' && check && !kept.includes(check)).sort();
-  if (!minToolkit && !added.length) return null;
-  return { min_toolkit: minToolkit, required_checks: [...kept, ...added], added, branchUnread: branchChecks === null };
+  if (!minToolkit && !added.length && !dependencyUpdates) return null;
+  return { min_toolkit: minToolkit, required_checks: [...kept, ...added], added, branchUnread: branchChecks === null, ...(dependencyUpdates ? { dependency_updates: dependencyUpdates } : {}) };
+}
+
+// The Dependabot members the programme file needs so its auto-merge answer covers Dependabot too
+// (owner decision INT-TK421-1511), or null when it already does or the answer is not given yet (an
+// unanswered auto-merge is the owner's to answer, never derived). A key every version 2 reader knows.
+// The failure this prevents: a repository with task auto-merge on whose Dependabot pull requests
+// waited for ever, because its programme file predates the one answer and never named Dependabot.
+function dependencyBehind(binding) {
+  const task = binding?.task_prs?.auto_merge;
+  if (task !== 'after-gates' && task !== 'off') return null;
+  const governance = require('./toolkit-governance-state.cjs');
+  const { dependency_updates: wanted } = governance.autoMergeChanges(task === 'after-gates', binding);
+  return governance.holdsSwitchChanges(binding, { dependency_updates: wanted }) ? null : wanted;
 }
 
 // What the update changes, in words: the pull request's own wording (the proposal module, which the
@@ -113,8 +147,10 @@ const updateWords = update => require('./toolkit-governance-proposal.cjs').updat
 function programmeUpdateText(mergedText, binding, update) {
   const util = require('node:util');
   const programme = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+  const governance = require('./toolkit-governance-state.cjs');
   const text = programme.withoutRetiredKeysText(String(mergedText));
-  const expected = { ...programme.withoutRetiredKeys(binding), required_checks: update.required_checks, ...(update.min_toolkit ? { min_toolkit: update.min_toolkit.to } : {}) };
+  const changes = update.dependency_updates ? { dependency_updates: update.dependency_updates } : null;
+  const expected = { ...governance.withSwitchChanges(programme.withoutRetiredKeys(binding), changes), required_checks: update.required_checks, ...(update.min_toolkit ? { min_toolkit: update.min_toolkit.to } : {}) };
   const bom = text.startsWith('﻿') ? '﻿' : '';
   let edited = text.slice(bom.length);
   const checks = /("required_checks"\s*:\s*)\[[^[\]]*\]/g;
@@ -130,18 +166,21 @@ function programmeUpdateText(mergedText, binding, update) {
       edited = indent === undefined ? `${head}, "min_toolkit": "${update.min_toolkit.to}"${edited.slice(head.length)}` : `${head},${newline}${indent}"min_toolkit": "${update.min_toolkit.to}"${edited.slice(head.length)}`;
     }
   }
+  if (edited !== null && changes) edited = governance.switchChangesText(edited, binding, changes);
   let same = false;
   try { same = edited !== null && util.isDeepStrictEqual(JSON.parse(edited), expected); } catch { same = false; }
   return same ? `${bom}${edited}` : `${JSON.stringify(expected, null, 2)}\n`;
 }
 
-// The cloud workflow and guard files in place: { state (the words), on and missing (names) }.
+// The cloud workflow and guard files in place: { state (the words), on and missing (names) }. Some
+// parts on reads "<n> OF <m> ON - Missing: <parts>" (owner wording); none on, "NOT SET UP - Missing: <parts>".
 function presenceRow(entries, files, { defaultBranch = null } = {}) {
   if (!files) return { state: 'Not read', missing: [], on: [] };
   const wanted = entries.filter(entry => !entry.main || defaultBranch === 'main');
   const on = wanted.filter(entry => files.has(fileOf(entry))).map(entry => entry.name);
   const missing = wanted.filter(entry => !files.has(fileOf(entry))).map(entry => entry.name);
-  return { state: [on.length ? `On: ${listed(on)}` : '', missing.length ? `Missing: ${listed(missing)}` : ''].filter(Boolean).join('. '), missing, on };
+  const state = missing.length ? status(on.length ? `${on.length} OF ${wanted.length} ON` : 'NOT SET UP', `Missing: ${listed(missing)}`) : 'ON';
+  return { state, missing, on };
 }
 
 // Branch protection and rulesets, and the security settings, where GitHub was not read for this
@@ -429,7 +468,6 @@ function renderFinalTable(facts) {
     CHANGE_LATER, '', TOOLKIT_REF_LINE];
 }
 
-
 const CHANGE_LATER = 'To change something later, say: turn off governance, task auto-merge on or off, or change store.';
 
 // The one line a yes to the GitHub settings shows for its two rows, in place of a second table: the
@@ -470,7 +508,8 @@ function summaryRows(facts) {
   // A saved state (store.saved: the last background check, when GitHub did not answer now) is shown as
   // that record, raised, and gives no step: no read showed it now.
   const storeAt = store.saved && store.checked_at ? ` ${String(store.checked_at).slice(0, 10)}` : '';
-  if (storeWhy && !store.saved) steps.push({ part: NAME.store, text: `${store.repository} ${storeWhy}: ${require('./toolkit-governance-parts.cjs').STORE_STEP[store.state]}.` });
+  if (!store.repository) steps.push({ part: NAME.store, text: 'The programme file names no evidence store. Say change store in your controller chat, and it sets one up with you.' });
+  else if (storeWhy && !store.saved) steps.push({ part: NAME.store, text: `${store.repository} ${storeWhy}: ${require('./toolkit-governance-parts.cjs').STORE_STEP[store.state]}.` });
   rows.push(mandatoryRow('store', !store.repository ? status('NOT SET UP', 'the programme file names none')
     : store.saved && (store.state === 'usable' || storeWhy) ? recorded('store', `${store.repository}${storeWhy ? ` ${storeWhy}` : ''}, last read${storeAt}`, 'GitHub did not answer for it', store.state === 'usable' ? 'ON' : 'NOT SET UP')
     : store.state === 'usable' ? status('ON', store.repository)
@@ -514,7 +553,7 @@ function summaryRows(facts) {
     const checks = update.refresh.checks;
     steps.push({ part: 'Programme file', text: `It is behind this Toolkit, and Toolkit's refresh pull request ${update.refresh.url} adds the ${listed(checks)} ${checks.length === 1 ? 'check' : 'checks'}. Once it has merged, say toolkit governance: one pull request then brings the programme file up to date, with ${checks.length === 1 ? 'that check' : 'those checks'} included.` });
   }
-  else if (update?.offer) steps.push({ part: 'Programme file', text: `It is behind this Toolkit: one pull request ${updateWords(update.offer)}${update.offer.branchUnread ? " (the default branch's required checks could not be read, so only Toolkit's own are added)" : ''}. Answer question 1 below.` });
+  else if (update?.offer) steps.push({ part: 'Programme file', text: `It is behind this Toolkit: one pull request ${updateWords(update.offer)}${update.offer.branchUnread && (update.offer.added.length || update.offer.min_toolkit) ? " (the default branch's required checks could not be read, so only Toolkit's own are added)" : ''}. Answer question 1 below.` });
   const finish = facts.settings || finishRows(facts.finish, facts.drift, facts.unread || undefined);
   // A part not read here at all shows what the programme file records: governance on sets it up.
   // A part drawn from a saved record (the turn-on record or the last background check, finish.recordOf)
@@ -542,14 +581,37 @@ function summaryRows(facts) {
   if (Number.isSafeInteger(facts.liveLanes) && facts.liveLanes > 0) rows.push(mandatoryRow('lanes', status('ON', facts.liveLanesDefault ? `${facts.liveLanes} (Toolkit's default until a takeover makes the file here)` : String(facts.liveLanes)), 'B. Change'));
   else if (facts.liveLanes === 'unreadable') rows.push(mandatoryRow('lanes', status('NOT AVAILABLE', 'the file here is not readable'), 'B. Change'));
   // The parts below show only while they need something.
-  if (!parents.length) rows.push(mandatoryRow('parent', 'NOT SET UP'));
+  // A programme file with no parent, or no required checks and no update that adds some: no Toolkit
+  // command changes it, so the step is the controller's programme file pull request.
+  if (!parents.length) {
+    rows.push(mandatoryRow('parent', 'NOT SET UP'));
+    steps.push({ part: NAME.parent, row: NAME.parent, text: 'The programme file names no parent issue. Tell your controller, which prepares the programme file pull request that adds one for you to merge.' });
+  }
   else if (facts.controller === null) rows.push(mandatoryRow('parent', status('NOT SET UP', `${listedParents}: no programme state yet`)));
   const checks = facts.requiredChecks || [];
-  if (!checks.length) rows.push(mandatoryRow('checks', status('NOT SET UP', 'none listed')));
+  if (!checks.length) {
+    rows.push(mandatoryRow('checks', status('NOT SET UP', 'none listed')));
+    if (!update?.offer?.added?.length && !update?.open && !update?.refresh) steps.push({ part: NAME.checks, row: NAME.checks, text: 'The programme file lists no required checks. Tell your controller, which prepares the programme file pull request that lists them for you to merge.' });
+  }
   for (const [key, entries, options] of [['workflows', WORKFLOW_FILES, { defaultBranch: facts.defaultBranch }], ['guards', GUARD_FILES, {}]]) {
     const present = presenceRow(entries, facts.files, options);
     if (present.state === 'Not read') rows.push(mandatoryRow(key, recorded(key, 'copied by setup', 'the merged commit could not be read here')));
-    else if (present.missing.length || !present.on.length) rows.push(mandatoryRow(key, status('NOT SET UP', present.state || 'none')));
+    else if (present.missing.length) {
+      rows.push(mandatoryRow(key, present.state));
+      // Every row that is not ON names its step: Toolkit's refresh pull request adds the missing copies,
+      // except a plain-text check with no settings or baseline yet, which the plain-text installer adds.
+      const installer = entries.filter(entry => entry.installer && present.missing.includes(entry.name) && facts.plainTextReady !== true).map(entry => entry.name);
+      const refreshed = present.missing.filter(name => !installer.includes(name));
+      const texts = [];
+      if (refreshed.length) {
+        const what = `The ${listed(refreshed)} ${refreshed.length === 1 ? 'is' : 'are'} missing on the default branch.`;
+        const it = refreshed.length === 1 ? 'it' : 'them';
+        texts.push(update?.refresh ? `${what} Toolkit's refresh pull request ${update.refresh.url} adds ${it}: merge it, then say toolkit governance.`
+          : `${what} Your agent opens Toolkit's refresh pull request, which adds ${it}; merge it, then say toolkit governance.`);
+      }
+      if (installer.length) texts.push(`The ${listed(installer)} is missing on the default branch. Your agent runs Toolkit's plain-text installer on a branch (${PLAIN_TEXT_INSTALL}), which adds it with any settings and starting baseline it lacks, and opens its pull request; merge it, then say toolkit governance.`);
+      steps.push({ part: NAME[key], row: NAME[key], text: texts.join(' ') });
+    }
   }
   // The controller's tasks for the CI weaknesses show only while one is not filed yet; the filed ones
   // are named in the lines under the table.
@@ -757,4 +819,4 @@ function parseChange(text, { copies = false, rows = false, update = false, fix =
   throw refused();
 }
 
-module.exports = Object.freeze({ NOT_READ, unreadAgentLine, DOES, FILES_TASKS, TABLE_HEADER, TOOLKIT_REF_LINE, proposalTable, tableLines, WHERE, branchRequiredChecks, summaryParts, finishRows, fixResultLines, mergedFiles, mergedOwnChecks, parseChange, programmeUpdate, programmeUpdateText, questionNumbers, renderFinalTable, renderSummary, rowConversionOffered, settingsRows, settingsStatusLine, summaryRows, updateWords, withTasks });
+module.exports = Object.freeze({ NOT_READ, unreadAgentLine, DOES, FILES_TASKS, TABLE_HEADER, TOOLKIT_REF_LINE, proposalTable, tableLines, WHERE, branchRequiredChecks, summaryParts, finishRows, fixResultLines, mergedFiles, mergedOwnChecks, plainTextReady, parseChange, programmeUpdate, programmeUpdateText, questionNumbers, renderFinalTable, renderSummary, rowConversionOffered, settingsRows, settingsStatusLine, summaryRows, updateWords, withTasks });

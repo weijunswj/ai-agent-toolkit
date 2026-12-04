@@ -28,7 +28,7 @@ const SLUG = 'toolkit-test-fixture/card';
 const RUNNING = require(path.join(scripts, 'toolkit-version.cjs')).readToolkitVersion();
 // `minToolkit` defaults to none for the full summary (an older programme file) and to the running
 // release where every part is in place; `commitFiles` makes the merged commit a real one holding them.
-function fixture(t, { quiet = false, taskPrs = null, minToolkit = quiet ? RUNNING : null, requiredChecks = ['validate'], commitFiles = null } = {}) {
+function fixture(t, { quiet = false, taskPrs = null, dependencyUpdates = null, minToolkit = quiet ? RUNNING : null, requiredChecks = ['validate'], commitFiles = null } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-governance-summary-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const home = path.join(root, 'home');
@@ -40,6 +40,7 @@ function fixture(t, { quiet = false, taskPrs = null, minToolkit = quiet ? RUNNIN
     store: { kind: 'github', repository: 'toolkit-test-fixture/store', branch: 'main', path: 'state/' },
     required_checks: requiredChecks,
     ...(taskPrs ? { task_prs: taskPrs } : {}),
+    ...(dependencyUpdates ? { dependency_updates: dependencyUpdates } : {}),
     ...(minToolkit ? { min_toolkit: minToolkit } : {}),
   }, null, 2)}\n`;
   fs.writeFileSync(path.join(repo, '.github', 'toolkit-programme.json'), text);
@@ -156,7 +157,7 @@ test('a governed repository shows its steps left, Toolkit permissions first with
 });
 
 test('with every part in place the summary says on and ready, with no command and no step', async t => {
-  const ctx = fixture(t, { quiet: true, taskPrs: { auto_merge: 'after-gates' } });
+  const ctx = fixture(t, { quiet: true, taskPrs: { auto_merge: 'after-gates' }, dependencyUpdates: { auto_merge: 'patch-minor', github_actions: 'owner' } });
   const { out } = await run(ctx, ['setup']);
   assert.equal(out.split('\n')[0], '**Governance: on and ready.**');
   assert.doesNotMatch(out, /```|Say done/);
@@ -170,16 +171,60 @@ test('with every part in place the summary says on and ready, with no command an
   assert.ok(table.includes('| Cloud workflows | Keep records in step from GitHub | ON - copied by setup; not read just now | A. MANDATORY | - |'), table.join('\n'));
 });
 
+// One auto-merge answer covers Dependabot (INT-TK421-1511). A programme file from before that (the SQAG
+// shape: task auto-merge on, no dependency_updates) shows the gap and gets one update that adds it; an
+// unanswered auto-merge is the owner's question, never derived. Red on the parent branch: the row said ON
+// and nothing was offered, so Dependabot pull requests waited unseen.
+test('a programme file whose auto-merge answer does not reach Dependabot shows it and offers one update that adds it', async t => {
+  const cases = [
+    { name: 'on, no dependency_updates', taskPrs: { auto_merge: 'after-gates' }, deps: null, status: 'ON - Dependabot off', adds: { auto_merge: 'patch-minor', github_actions: 'owner' } },
+    { name: 'on, Dependabot off', taskPrs: { auto_merge: 'after-gates' }, deps: { auto_merge: 'off', github_actions: 'auto-merge' }, status: 'ON - Dependabot off', adds: { auto_merge: 'patch-minor' } },
+    { name: 'off, Dependabot on', taskPrs: { auto_merge: 'off' }, deps: { auto_merge: 'patch-minor', github_actions: 'owner' }, status: 'OFF - Dependabot on', adds: { auto_merge: 'off' } },
+    { name: 'on, in step', taskPrs: { auto_merge: 'after-gates' }, deps: { auto_merge: 'patch-minor', github_actions: 'owner' }, status: 'ON', adds: null },
+    { name: 'unanswered', taskPrs: null, deps: null, status: 'OFF', adds: null },
+    // G2 M1 on PR 1730: a missing key reads as its readers' default (Dependabot off, GitHub Actions for
+    // the owner, merge trains on), so these are in step. Red before: each was offered an update that
+    // changed nothing, and the repository read "not ready".
+    { name: 'off, trains off, no dependency_updates', taskPrs: { auto_merge: 'off', merge_train: 'off' }, deps: null, status: 'OFF', adds: null },
+    { name: 'on, Dependabot on, no github_actions', taskPrs: { auto_merge: 'after-gates' }, deps: { auto_merge: 'patch-minor' }, status: 'ON', adds: null },
+    { name: 'on, no merge_train (this repository)', taskPrs: { auto_merge: 'after-gates' }, deps: { auto_merge: 'patch-minor', github_actions: 'owner' }, status: 'ON', adds: null },
+  ];
+  for (const item of cases) {
+    const ctx = fixture(t, { quiet: true, taskPrs: item.taskPrs, dependencyUpdates: item.deps });
+    const { out } = await run(ctx, ['setup']);
+    assert.ok(tableOf(out).some(line => line.startsWith(`| Auto-merge | PRs, merge trains, dependabot | ${item.status} |`)), `${item.name}: ${tableOf(out).join('\n')}`);
+    const binding = JSON.parse(fs.readFileSync(path.join(ctx.repo, '.github', 'toolkit-programme.json'), 'utf8'));
+    const update = summary.programmeUpdate({ binding, running: RUNNING, branchChecks: ['validate'], ownChecks: [] });
+    assert.deepEqual(update?.dependency_updates || null, item.adds, item.name);
+    if (!item.adds) {
+      assert.doesNotMatch(out, /sets Dependabot auto-merge/, `${item.name}: no Dependabot update is offered`);
+      continue;
+    }
+    assert.match(out, /^- \*\*Programme file:\*\* It is behind this Toolkit: one pull request sets Dependabot auto-merge (on|off), as your auto-merge answer covers Dependabot too\. Answer question 1 below\.$/m, item.name);
+    const text = summary.programmeUpdateText(JSON.stringify(binding, null, 2), binding, update);
+    assert.deepEqual(JSON.parse(text).dependency_updates, { ...(item.deps || {}), ...item.adds }, `${item.name}: only Dependabot's members change`);
+    assert.deepEqual({ ...JSON.parse(text), dependency_updates: null }, { ...binding, dependency_updates: null }, `${item.name}: nothing else changes`);
+  }
+});
+
 // ---- the programme file update ----------------------------------------------------------------
 // An older governed programme file (the SQAG shape: min_toolkit 3.137.0, below the setup hold, and no
 // required checks while a ruleset requires one). Red on main: the summary offered nothing, and the
 // finish told the owner to edit required_checks by hand.
+// A governed repository with every Toolkit copy merged (their text is not read here, only that they are
+// there), so its Cloud workflows and Guards rows are on.
+const COPIES_MERGED = (() => {
+  const copied = require(path.join(scripts, 'toolkit-cloud-workflows-copied.cjs'));
+  const files = ['.github/workflows/toolkit-programme-sweep.yml', '.github/workflows/toolkit-programme-sweep-gate.yml', copied.SWEEP_WORKFLOW,
+    require(path.join(scripts, 'toolkit-governance-security.cjs')).WORKFLOW_REL, copied.COPIED_FILES['personal-data-guard'][0]];
+  return Object.fromEntries(files.map(file => [file, 'name: Toolkit copy\n']));
+})();
 const PLAIN_TEXT = 'name: plain-text\non: [pull_request]\njobs:\n  plain-text:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n';
 const RULESET_CHECK = 'Quote Basis click budget';
 const protectedBy = (...contexts) => () => ({ ok: true, default_branch: 'main', repository: {}, rules: [{ type: 'required_status_checks', parameters: { required_status_checks: contexts.map(context => ({ context, integration_id: 15368 })) } }], classic: null, toolkit_ruleset: null });
 
 test('an older programme file gets one update pull request on the owner\'s yes: min_toolkit to this release, the ruleset\'s check and Toolkit\'s own; a no writes nothing', async t => {
-  const ctx = fixture(t, { quiet: true, minToolkit: '3.137.0', requiredChecks: [], commitFiles: { '.github/workflows/plain-text.yml': PLAIN_TEXT } });
+  const ctx = fixture(t, { quiet: true, minToolkit: '3.137.0', requiredChecks: [], commitFiles: { ...COPIES_MERGED, '.github/workflows/plain-text.yml': PLAIN_TEXT } });
   const published = [];
   const writes = [];
   ctx.cli = { ...QUIET, protectionReader: protectedBy(RULESET_CHECK), switchTransport: {
@@ -230,15 +275,91 @@ test('an update already open is the step to merge, never a second question; a fi
   assert.doesNotMatch(ready.out, /\*\*Programme file:\*\*|Question:/, 'the table names the programme file as where the switch lives, but no step asks anything');
 });
 
-test('the update keeps the repository\'s own checks, moves min_toolkit only below the hold, and keeps the file\'s own layout', () => {
+// Owner finding, 3 December (SQAG, min_toolkit 3.208.0): refresh governance offered no update, since
+// the summary moved min_toolkit only below the setup hold release. One target everywhere: the summary,
+// the turn-end check and programme-update all move it up to the running release whenever it is behind,
+// as a counted step. Above the hold already, the words do not claim the update starts the hold.
+test('a programme file at or above the hold but behind this release gets the update as a counted step', async t => {
+  const { compareVersions } = require(path.join(scripts, 'toolkit-version.cjs'));
+  assert.ok(compareVersions('3.208.0', RUNNING) < 0 && compareVersions('3.208.0', require(path.join(scripts, 'toolkit-governance-ready.cjs')).HOLD_FROM) > 0);
+  const ctx = fixture(t, { quiet: true, minToolkit: '3.208.0' });
+  ctx.cli = { ...QUIET, protectionReader: protectedBy('validate'), switchTransport: { openProgrammeUpdate: () => null } };
+  const shown = await run(ctx, ['setup']);
+  assert.equal(shown.code, 0, shown.err);
+  assert.equal(shown.out.split('\n')[0], '**Governance: on, not ready: 1 step left.**', shown.out);
+  assert.ok(shown.out.split('\n').includes(`- **Programme file:** It is behind this Toolkit: one pull request sets min_toolkit to ${RUNNING} (now 3.208.0). Answer question 1 below.`), shown.out);
+  assert.match(shown.out, /^1\. \*\*Question: Bring the programme file up to date\?\*\*$/m);
+});
+
+// The controller's step when its turn-end check says the programme file is behind (toolkit-owed-check-hook.cjs
+// programmeBehind): programme-update prepares the update with no question, since it holds only what
+// Toolkit derives, moving min_toolkit up to this release wherever it is below it (the one rule the setup
+// summary and the turn-end check share too); an open one is named, a file in step and an unanswered auto-merge
+// write nothing. Red on the base: the command does not exist (usage, exit 2).
+test('programme-update prepares the derived programme file update with no question, once, and never writes an owner choice', async t => {
+  const transport = published => ({
+    openProgrammeUpdate: () => null, openRefresh: () => null,
+    publishProgrammeUpdate: (...args) => { published.push(args); return { number: 41, url: `https://github.com/${SLUG}/pull/41`, head: 'c'.repeat(40) }; },
+    publishSwitch: () => { throw new Error('never a switch'); },
+  });
+  // Auto-merge answered on, no Dependabot values.
+  const behind = fixture(t, { quiet: true, taskPrs: { auto_merge: 'after-gates' } });
+  const published = [];
+  behind.cli = { ...QUIET, protectionReader: protectedBy('validate'), switchTransport: transport(published) };
+  const made = await run(behind, ['programme-update']);
+  assert.equal(made.code, 0, made.err);
+  assert.equal(published.length, 1, 'one pull request');
+  const [repository, mergedText, text] = published[0];
+  assert.equal(repository, SLUG);
+  assert.deepEqual(JSON.parse(text), { ...JSON.parse(mergedText), dependency_updates: { auto_merge: 'patch-minor', github_actions: 'owner' } }, 'only Dependabot\'s values are added');
+  assert.equal(made.out.trim(), `Prepared https://github.com/${SLUG}/pull/41: it sets Dependabot auto-merge on, as your auto-merge answer covers Dependabot too, and changes nothing else. The owner merges it with the merge card.`);
+  assert.doesNotMatch(made.out, /Question:|Answer question/, 'no question');
+  // A min_toolkit at or past the setup hold but below this release: moved up to this release.
+  const old = fixture(t, { quiet: true, minToolkit: '3.208.0' });
+  const moved = [];
+  old.cli = { ...QUIET, protectionReader: protectedBy('validate'), switchTransport: transport(moved) };
+  const raised = await run(old, ['programme-update']);
+  assert.equal(raised.code, 0, raised.err);
+  assert.equal(moved.length, 1, raised.out);
+  assert.deepEqual(JSON.parse(moved[0][2]), { ...JSON.parse(moved[0][1]), min_toolkit: RUNNING });
+  assert.match(raised.out, new RegExp(`^Prepared .*: it sets min_toolkit to ${RUNNING.replaceAll('.', '[.]')} [(]now 3[.]208[.]0[)]`, 'm'));
+  // Already open: named, nothing more.
+  const open = fixture(t, { quiet: true, taskPrs: { auto_merge: 'after-gates' } });
+  const none = [];
+  open.cli = { ...QUIET, protectionReader: protectedBy('validate'), switchTransport: { ...transport(none), openProgrammeUpdate: () => ({ number: 40, url: `https://github.com/${SLUG}/pull/40` }) } };
+  const waiting = await run(open, ['programme-update']);
+  assert.equal(waiting.code, 0, waiting.err);
+  assert.match(waiting.out, /^A programme file update is already open: https:\/\/github\.com\/toolkit-test-fixture\/card\/pull\/40\. Nothing else was prepared/m);
+  // In step, and an auto-merge never answered (the owner's choice): nothing written.
+  for (const options of [{ taskPrs: { auto_merge: 'after-gates' }, dependencyUpdates: { auto_merge: 'patch-minor', github_actions: 'owner' } }, { taskPrs: null }]) {
+    const ctx = fixture(t, { quiet: true, ...options });
+    ctx.cli = { ...QUIET, protectionReader: protectedBy('validate'), switchTransport: transport(none) };
+    const result = await run(ctx, ['programme-update']);
+    assert.equal(result.code, 0, result.err);
+    assert.equal(result.out.trim(), 'The programme file already holds what this Toolkit sets. Nothing was written.');
+  }
+  assert.deepEqual(none, [], 'nothing published where nothing is derived');
+  // Governance off here: refused, nothing written.
+  const off = fixture(t, { quiet: true, taskPrs: { auto_merge: 'after-gates' } });
+  fs.writeFileSync(path.join(off.repo, '.github', 'toolkit-programme.json'), `${JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(off.repo, '.github', 'toolkit-programme.json'), 'utf8')), governance: 'disabled' }, null, 2)}\n`);
+  recordMerged(off.repo, { registryPath: off.registryOptions.registryPath, text: fs.readFileSync(path.join(off.repo, '.github', 'toolkit-programme.json'), 'utf8') });
+  off.cli = { ...QUIET, protectionReader: protectedBy('validate'), switchTransport: transport(none) };
+  const refused = await run(off, ['programme-update']);
+  assert.equal(refused.code, 2, refused.out);
+  assert.match(refused.err, /Governance is not on in this repository/);
+  assert.deepEqual(none, []);
+});
+
+test('the update keeps the repository\'s own checks, moves min_toolkit up to the running release whenever it is behind, and keeps the file\'s own layout', () => {
   const binding = { schema: 'toolkit.programme-binding.v2', repository: SLUG, governance: 'enabled', required_checks: ['own-z', 'own-a'], min_toolkit: '3.137.0' };
-  const update = summary.programmeUpdate({ binding, running: '3.202.0', holdFrom: '3.199.0', branchChecks: ['own-a', 'branch'], ownChecks: ['plain-text'] });
+  const update = summary.programmeUpdate({ binding, running: '3.202.0', branchChecks: ['own-a', 'branch'], ownChecks: ['plain-text'] });
   assert.deepEqual(update, { min_toolkit: { from: '3.137.0', to: '3.202.0' }, required_checks: ['own-z', 'own-a', 'branch', 'plain-text'], added: ['branch', 'plain-text'], branchUnread: false });
-  assert.equal(summary.programmeUpdate({ binding: { ...binding, min_toolkit: '3.199.0', required_checks: ['branch', 'plain-text'] }, running: '3.202.0', holdFrom: '3.199.0', branchChecks: ['branch'], ownChecks: ['plain-text'] }), null, 'in step: nothing offered');
-  assert.equal(summary.programmeUpdate({ binding: { ...binding, min_toolkit: '3.199.0' }, running: '3.202.0', holdFrom: '3.199.0', branchChecks: null, ownChecks: [] }), null, 'at the hold already, min_toolkit is left as it is');
-  const unread = summary.programmeUpdate({ binding: { ...binding, min_toolkit: undefined }, running: '3.202.0', holdFrom: '3.199.0', branchChecks: null, ownChecks: ['plain-text'], keyReadable: false });
+  assert.equal(summary.programmeUpdate({ binding: { ...binding, min_toolkit: '3.202.0', required_checks: ['branch', 'plain-text'] }, running: '3.202.0', branchChecks: ['branch'], ownChecks: ['plain-text'] }), null, 'in step: nothing offered');
+  assert.deepEqual(summary.programmeUpdate({ binding: { ...binding, min_toolkit: '3.199.0' }, running: '3.202.0', branchChecks: null, ownChecks: [] })?.min_toolkit, { from: '3.199.0', to: '3.202.0' }, 'at the hold already but behind: moved up to this release');
+  assert.equal(summary.programmeUpdate({ binding: { ...binding, min_toolkit: '3.203.0' }, running: '3.202.0', branchChecks: null, ownChecks: [] }), null, 'newer than this release: never moved down');
+  const unread = summary.programmeUpdate({ binding: { ...binding, min_toolkit: undefined }, running: '3.202.0', branchChecks: null, ownChecks: ['plain-text'], keyReadable: false });
   assert.deepEqual(unread, { min_toolkit: null, required_checks: ['own-z', 'own-a', 'plain-text'], added: ['plain-text'], branchUnread: true }, 'no min_toolkit added while pinned sweep copies might not read it');
-  assert.equal(summary.programmeUpdate({ binding: { ...binding, governance: 'disabled' }, running: '3.202.0', holdFrom: '3.199.0' }), null);
+  assert.equal(summary.programmeUpdate({ binding: { ...binding, governance: 'disabled' }, running: '3.202.0' }), null);
   // Layout: CRLF line ends and four-space indent stay; only the two values change.
   const text = JSON.stringify(binding, null, 4).replace(/\n/g, '\r\n') + '\r\n';
   const written = summary.programmeUpdateText(text, binding, update);
@@ -249,6 +370,86 @@ test('the update keeps the repository\'s own checks, moves min_toolkit only belo
   assert.deepEqual(summary.branchRequiredChecks({ ok: false, reason: 'plan-has-no-protection' }), []);
   assert.equal(summary.branchRequiredChecks({ ok: false, reason: 'forbidden' }), null);
   assert.equal(summary.branchRequiredChecks(null), null);
+});
+
+// Owner UAT of the settings table on this repository: a row with some parts on said NOT SET UP. Some
+// parts on reads "<n> OF <m> ON - Missing: <parts>" (owner wording A); NOT SET UP stays for a row with
+// nothing on. Red before: both read "NOT SET UP - On: ... Missing: ...".
+test('a part-set-up Cloud workflows or Guards row says how many of how many are on', () => {
+  const copied = require(path.join(scripts, 'toolkit-cloud-workflows-copied.cjs'));
+  const WORKFLOWS = ['.github/workflows/toolkit-programme-sweep.yml', '.github/workflows/toolkit-programme-sweep-gate.yml', require(path.join(scripts, 'toolkit-governance-security.cjs')).WORKFLOW_REL];
+  const facts = { repository: 'example-owner/app', defaultBranch: 'main', store: { repository: 'example-owner/TRANSPORT-app', state: 'usable' }, parents: [1],
+    task: { auto_merge: 'off', merge_train: 'off' }, requiredChecks: ['validate'], finish: null, drift: null,
+    permissions: { checked: true, app: 'Claude Code', missing: 0, stale: 0 }, app: { variable: 'found', secret: 'found' }, appCommand: 'x', copies: null, stale: null, controller: { holder: null } };
+  const rowOf = (files, name) => tableOf(summary.renderSummary({ ...facts, files: new Set(files) })).find(line => line.startsWith(`| ${name} |`));
+  assert.equal(rowOf(WORKFLOWS, 'Cloud workflows'), '| Cloud workflows | Keep records in step from GitHub | 3 OF 4 ON - Missing: personal data sweep | A. MANDATORY | - |');
+  assert.equal(rowOf(WORKFLOWS, 'Guards'), '| Guards | Check every pull request and push | NOT SET UP - Missing: plain-text check and personal data guard | A. MANDATORY | - |');
+  assert.equal(rowOf([...WORKFLOWS, copied.COPIED_FILES['personal-data-guard'][0]], 'Guards'), '| Guards | Check every pull request and push | 1 OF 2 ON - Missing: plain-text check | A. MANDATORY | - |');
+  assert.equal(rowOf([...WORKFLOWS, copied.SWEEP_WORKFLOW, copied.COPIED_FILES['personal-data-guard'][0], '.github/workflows/plain-text.yml'], 'Guards'), undefined, 'every part on: no row');
+});
+
+// Owner UAT on this repository: Cloud workflows and Guards read NOT SET UP, yet the top line said one step
+// left and offered only the programme file. Every row that is not ON comes with its step, counted in the
+// steps left, or says why none is offered: GitHub Free, a part not read just now (the agent finds out), or
+// your controller's to do. Red before: Cloud workflows and Guards had no step and said no why.
+test('every row that is not ON names its step, counted in the steps left, or says why none is offered', () => {
+  const copied = require(path.join(scripts, 'toolkit-cloud-workflows-copied.cjs'));
+  const ALL = ['.github/workflows/toolkit-programme-sweep.yml', '.github/workflows/toolkit-programme-sweep-gate.yml', copied.SWEEP_WORKFLOW,
+    require(path.join(scripts, 'toolkit-governance-security.cjs')).WORKFLOW_REL, '.github/workflows/plain-text.yml', copied.COPIED_FILES['personal-data-guard'][0]];
+  const OLD_TOOLKIT = new Set([ALL[0], ALL[1], ALL[3]]);
+  const base = { repository: 'example-owner/app', defaultBranch: 'main', store: { repository: 'example-owner/TRANSPORT-app', state: 'usable' }, parents: [1],
+    task: { auto_merge: 'after-gates', merge_train: 'on' }, requiredChecks: ['validate'], finish: { on: ['the no-force-push ruleset', 'the free dependency and security settings'], unavailable: [], held: [] }, drift: null,
+    files: new Set(ALL), permissions: { checked: true, app: 'Claude Code', missing: 0, stale: 0 }, app: { variable: 'found', secret: 'found' }, appCommand: 'x', copies: null, stale: null, controller: { holder: 'ctl' } };
+  const SHAPES = [
+    ['every part on', {}],
+    ['this repository before its copies', { files: OLD_TOOLKIT }],
+    ['a refresh pull request already open', { files: OLD_TOOLKIT, update: { refresh: { url: 'https://github.com/example-owner/app/pull/7', checks: [] } } }],
+    ['the merged commit not read', { files: null }],
+    ['no store named', { store: {} }],
+    ['the store not private', { store: { repository: 'example-owner/TRANSPORT-app', state: 'not-private' } }],
+    ['no parent', { parents: [] }],
+    ['a parent with no programme state', { controller: null }],
+    ['no required checks', { requiredChecks: [] }],
+    ['the App not set up', { app: { variable: 'missing', secret: 'missing' } }],
+    ['the App partly set up', { app: { variable: 'found', secret: 'missing' } }],
+    ['permissions out of date', { permissions: { checked: true, app: 'Claude Code', missing: 2, stale: 0, update: 'x' } }],
+    ['GitHub Free', { finish: { on: ['the free dependency and security settings'], unavailable: ['the no-force-push ruleset', 'default-branch protection'], held: [] } }],
+    ['copies left', { copies: { files: 2 } }],
+    ['DONE WHEN rows to convert', { doneWhen: { pages: [4], missing: [] }, controller: { holder: null } }],
+    ['DONE WHEN rows under a controller', { doneWhen: { pages: [4], missing: [5] } }],
+  ];
+  const WHY = /not read just now|^NOT AVAILABLE\b|your controller/;
+  for (const [why, change] of SHAPES) {
+    const facts = { ...base, ...change };
+    const result = summary.summaryRows(facts);
+    for (const [name, , cell, recommended] of result.rows) {
+      const word = String(cell).split(' - ')[0];
+      if (recommended === 'A. CURRENT' || word === 'ON' || word === 'UPDATED') continue;
+      assert.ok(result.waiting.includes(name) || WHY.test(cell), `${why}: the ${name} row (${cell}) names no step and says no why`);
+    }
+    // The top line counts the same steps the rows name.
+    const top = summary.renderSummary(facts).split('\n')[0];
+    if (result.waiting.length) assert.match(top, new RegExp(`${new Set(result.waiting).size === 1 ? '1 step' : `${new Set(result.waiting).size} steps`} left`), why);
+  }
+  // The copies step names what is missing, and the refresh pull request where one is open. A plain-text
+  // check with no settings or baseline is the plain-text installer's to add, since the refresh never
+  // makes a starting baseline (G2 M1: the step named a refresh that never added it).
+  const steps = facts => summary.summaryRows({ ...base, ...facts }).steps.filter(step => step.row === 'Cloud workflows' || step.row === 'Guards').map(step => step.text);
+  assert.deepEqual(steps({ files: OLD_TOOLKIT }), [
+    "The personal data sweep is missing on the default branch. Your agent opens Toolkit's refresh pull request, which adds it; merge it, then say toolkit governance.",
+    "The personal data guard is missing on the default branch. Your agent opens Toolkit's refresh pull request, which adds it; merge it, then say toolkit governance. The plain-text check is missing on the default branch. Your agent runs Toolkit's plain-text installer on a branch (install-plain-text-check.cjs --workflow, in the secure-ci-cd skill), which adds it with any settings and starting baseline it lacks, and opens its pull request; merge it, then say toolkit governance.",
+  ]);
+  // The refresh is named only where it adds the check: its settings name a baseline that is there
+  // (plainTextReady, the refresh's own rule). G2 round 2: the two default file names alone named the
+  // refresh for settings pointing at a missing baseline, where the refresh adds nothing.
+  assert.deepEqual(steps({ files: OLD_TOOLKIT, plainTextReady: true })[1],
+    "The plain-text check and personal data guard are missing on the default branch. Your agent opens Toolkit's refresh pull request, which adds them; merge it, then say toolkit governance.");
+  assert.match(steps({ files: new Set([...OLD_TOOLKIT, '.github/plain-text.json', '.github/plain-text-baseline.json']), plainTextReady: false })[1], /The plain-text check is missing on the default branch. Your agent runs Toolkit's plain-text installer/);
+  assert.deepEqual(steps({ files: new Set(ALL.filter(file => !file.endsWith('plain-text.yml'))) }), [
+    "The plain-text check is missing on the default branch. Your agent runs Toolkit's plain-text installer on a branch (install-plain-text-check.cjs --workflow, in the secure-ci-cd skill), which adds it with any settings and starting baseline it lacks, and opens its pull request; merge it, then say toolkit governance.",
+  ]);
+  assert.deepEqual(steps({ files: OLD_TOOLKIT, update: { refresh: { url: 'https://github.com/example-owner/app/pull/7', checks: [] } } })[0],
+    "The personal data sweep is missing on the default branch. Toolkit's refresh pull request https://github.com/example-owner/app/pull/7 adds it: merge it, then say toolkit governance.");
 });
 
 // The toolkit-uat-v4 values of 27 Nov: private on GitHub Free, the finish wrote what GitHub offers there,
@@ -290,7 +491,7 @@ test('the summary after a GitHub Free finish says what is on and what GitHub Fre
   assert.ok(held.split('\n').includes('Waiting for you: Transport Store.'), 'the one line names the store as the thing that waits');
   // Missing workflow files are named.
   const missing = new Set([...files].filter(file => !file.endsWith('plain-text.yml')));
-  assert.ok(tableOf(summary.renderSummary({ ...facts, files: missing })).includes('| Guards | Check every pull request and push | NOT SET UP - On: personal data guard. Missing: plain-text check | A. MANDATORY | - |'));
+  assert.ok(tableOf(summary.renderSummary({ ...facts, files: missing })).includes('| Guards | Check every pull request and push | 1 OF 2 ON - Missing: plain-text check | A. MANDATORY | - |'));
   // One command to run is "it", never "them" (owner UAT, 28 November 2026).
   const one = summary.renderSummary({ ...facts, app: { variable: 'missing', secret: 'missing' } });
   assert.equal([...one.matchAll(/^```powershell$/gm)].length, 1);
@@ -344,7 +545,7 @@ async function reply(ctx, answer) {
 }
 
 test('a change in words is one pull request; a reply that is not one gets one line and the same summary stays open', async t => {
-  const ctx = fixture(t, { quiet: true });
+  const ctx = fixture(t, { quiet: true, taskPrs: { auto_merge: 'off', merge_train: 'off' }, dependencyUpdates: { auto_merge: 'off', github_actions: 'owner' } });
   const calls = [];
   ctx.cli = { ...QUIET, switchTransport: { publishSwitch: (...args) => { calls.push(args); return { number: 12, url: `https://github.com/${SLUG}/pull/12`, head: 'a'.repeat(40) }; } } };
   await run(ctx, ['setup']);
@@ -355,12 +556,12 @@ test('a change in words is one pull request; a reply that is not one gets one li
   assert.doesNotMatch(unclear.out, /^\| /m, 'the table is not shown again');
   agentsLast(unclear.out);
   const already = await reply(ctx, 'task auto-merge off');
-  assert.match(already.out, /^Task auto-merge is already off\. Nothing changed\.$/m);
+  assert.match(already.out, /^Auto-merge is already off for task pull requests, merge trains and Dependabot\. Nothing changed\.$/m);
   const on = await reply(ctx, 'task auto-merge on');
   assert.equal(on.code, 0, on.err);
   assert.equal(calls.length, 1, 'one switch pull request');
-  assert.deepEqual(calls[0][3], { auto_merge: 'after-gates', merge_train: 'on' }, 'on comes with merge trains, as the guided setup asks it');
-  assert.match(on.out, /^Prepared https:\/\/github\.com\/toolkit-test-fixture\/card\/pull\/12: it sets task auto-merge on with merge trains and changes nothing else\. It applies only after you merge it\.$/m);
+  assert.deepEqual(calls[0][3], { task_prs: { auto_merge: 'after-gates', merge_train: 'on' }, dependency_updates: { auto_merge: 'patch-minor' } }, 'one answer sets all three; the GitHub Actions answer stays');
+  assert.match(on.out, /^Prepared https:\/\/github\.com\/toolkit-test-fixture\/card\/pull\/12: it sets auto-merge on for task pull requests, merge trains and Dependabot patch and minor updates, and changes nothing else\. It applies only after you merge it\.$/m);
   const store = await reply(ctx, 'change store');
   assert.match(store.out, /^A new evidence store is set up with the controller: say change store in your controller chat, and it sets up the new store with you\. Nothing changed here\.$/m);
   // After a used change, a bare ok is told the answer was used.
@@ -496,7 +697,7 @@ function fakeGitHub(ctx, { squash = true, alerts = 'enabled', unreadable = null,
   };
   return github;
 }
-const governedSince = t => fixture(t, { quiet: true, requiredChecks: ['plain-text'], commitFiles: { '.github/workflows/plain-text.yml': PLAIN_TEXT, '.github/dependabot.yml': DEPENDABOT } });
+const governedSince = t => fixture(t, { quiet: true, requiredChecks: ['plain-text'], commitFiles: { ...COPIES_MERGED, '.github/workflows/plain-text.yml': PLAIN_TEXT, '.github/dependabot.yml': DEPENDABOT } });
 const rowOf = (out, part) => tableOf(out).find(line => line.startsWith(`| ${part} |`));
 
 test('an already-governed repository with squash and rebase allowed beside an active ruleset shows the drift and offers one yes; a no writes nothing, a yes fixes it the way a turn-on does', async t => {
@@ -735,7 +936,7 @@ const OWN_SQAG_RULES = () => [
 // `ci` is the repository's own workflow file; `noForcePush` false starts with no no-force-push
 // ruleset, which the yes then adds.
 function ownRulesetGitHub(t, { requiredChecks, ci = CI, noForcePush = true }) {
-  const ctx = fixture(t, { quiet: true, requiredChecks, commitFiles: { '.github/workflows/plain-text.yml': PLAIN_TEXT, '.github/workflows/ci.yml': ci, '.github/dependabot.yml': DEPENDABOT } });
+  const ctx = fixture(t, { quiet: true, requiredChecks, commitFiles: { ...COPIES_MERGED, '.github/workflows/plain-text.yml': PLAIN_TEXT, '.github/workflows/ci.yml': ci, '.github/dependabot.yml': DEPENDABOT } });
   const binding = { status: 'ok', text: fs.readFileSync(path.join(ctx.repo, '.github', 'toolkit-programme.json'), 'utf8') };
   const own = { id: 7, name: 'protect-main', target: 'branch', source_type: 'Repository', enforcement: 'active', bypass_actors: [], conditions: { ref_name: { include: ['~DEFAULT_BRANCH'], exclude: [] } }, rules: OWN_SQAG_RULES() };
   const github = { toolkit: null, writes: [], noForcePush };
@@ -1036,9 +1237,9 @@ test('status, check, a --json read and an answer file nothing; only the summary 
   assert.equal((await run(ctx, ['setup'])).code, 0);
   assert.equal(tracker.issues.length, 1, 'the summary shown files it');
   const before = tracker.requests.length;
-  const answer = await reply(ctx, 'task auto-merge off');
+  const answer = await reply(ctx, 'change store');
   assert.equal(answer.code, 0, answer.err);
-  assert.match(answer.out, /^Task auto-merge is already off\. Nothing changed\.$/m);
+  assert.match(answer.out, /Nothing changed here\.$/m);
   assert.equal(tracker.requests.length, before, 'an answer to the summary reads and files nothing more');
   // An answer that finds the summary changed shows it again as it stands: that showing names the task.
   ctx.cli = { ...ctx.cli, permissionsChecker: () => ({ checked: true, host: 'claude', missing: 3, stale: 0, update: 'node fixture-apply.cjs --apply' }) };
@@ -1190,7 +1391,7 @@ test('setup ends with the TOOLKIT_REF line, and the setup pull request shows the
   assert.equal(final.at(-1), 'The cloud workflows run Toolkit main; to hold this repository on one Toolkit commit, set its TOOLKIT_REF repository variable to that commit.');
   assert.doesNotMatch(summary.renderSummary(COMPLETE), /TOOLKIT_REF/, 'said once, at the end of setup');
   // The setup pull request: the rows its programme file sets, rendered by the same table, equal to the summary's rows.
-  const binding = { governance: 'enabled', task_prs: { auto_merge: 'after-gates', merge_train: 'on' }, store: { repository: COMPLETE.store.repository } };
+  const binding = { governance: 'enabled', ...governance.autoMergeChanges(true), store: { repository: COMPLETE.store.repository } };
   const pr = summary.proposalTable(binding);
   assert.deepEqual(pr, [TABLE_HEADER, '|---|---|---|---|---|',
     '| Governance | Turns governance on | ON | A. CURRENT | B. OFF |',
@@ -1201,6 +1402,9 @@ test('setup ends with the TOOLKIT_REF line, and the setup pull request shows the
   assert.deepEqual(summary.proposalTable({ governance: 'enabled', task_prs: { auto_merge: 'off' } }).slice(2), ['| Governance | Turns governance on | ON | A. CURRENT | B. OFF |', '| Auto-merge | PRs, merge trains, dependabot | OFF | A. CURRENT | B. ON |']);
   assert.deepEqual(summary.proposalTable({ governance: 'disabled' }).slice(2), ['| Governance | Turns governance on | OFF | A. CURRENT | B. ON |']);
   assert.equal(tableOf(summary.renderSummary({ ...COMPLETE, task: { auto_merge: 'after-gates', merge_train: 'off' } }))[1], '| Auto-merge | PRs, merge trains, dependabot | ON - merge trains off | A. CURRENT | B. OFF |');
+  // The row never says more than the file: a part the one answer does not reach yet is named.
+  assert.equal(summary.proposalTable({ governance: 'enabled', task_prs: { auto_merge: 'after-gates' } })[3], '| Auto-merge | PRs, merge trains, dependabot | ON - Dependabot off | A. CURRENT | B. OFF |');
+  assert.equal(tableOf(summary.renderSummary({ ...COMPLETE, task: { auto_merge: 'after-gates', merge_train: 'off', dependency: 'off' } }))[1], '| Auto-merge | PRs, merge trains, dependabot | ON - merge trains off, Dependabot off | A. CURRENT | B. OFF |');
 });
 
 // The DONE WHEN backfill under a controller (#1592 DELTA-2 row C6). The failure this prevents: a setup

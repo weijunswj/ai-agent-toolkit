@@ -192,6 +192,21 @@ test('the cache builders part: hashes only, refused whole when malformed, patche
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+// #1467 row "The owed check knows the builder of every open task PR" (3 Dec 2026, PRs 1731, 1733 and 1734):
+// the task's tracked `pr` still named merged PR 1561 while its stacked PRs were open, so they got no builder
+// and FIX_DUE could not name who owed their fix. Every open PR the task knows (its `pr` and its PR history,
+// `prs`) gets the builder. Red on 0025a8b: only the tracked PR was read, so this listed nothing.
+test('red-first: prBuilders names the builder of every open task PR, the tracked one merged and stacked ones open', () => {
+  const doc = { issue: 1467, pr: { number: 1561, state: 'MERGED', head: HEAD },
+    prs: [{ number: 1561, state: 'MERGED', merge_sha: HEAD }, { number: 1731, state: 'OPEN', merge_sha: null }, { number: 1733, state: 'OPEN', merge_sha: null }, { number: 1600, state: 'CLOSED', merge_sha: null }],
+    private: { gate_sessions: [session('g1-a', 'G1', 1), session('g1-b', 'G1', 2)] } };
+  const builder = 'local_00000000-0000-4000-8000-000000000002';
+  assert.deepEqual(state.prBuilders({ outcomes: [{ issue: 1467 }] }, new Map([[1467, doc]])), [{ issue: 1467, pr: 1731, session: builder }, { issue: 1467, pr: 1733, session: builder }]);
+  // The tracked PR open too, and listed again in the history: once each.
+  const open = { ...doc, pr: { number: 1733, state: 'OPEN', head: HEAD } };
+  assert.deepEqual(state.prBuilders({ outcomes: [{ issue: 1467 }] }, new Map([[1467, open]])).map(entry => entry.pr), [1731, 1733]);
+});
+
 // G2 r2 M1 on PR 1653 (disputed; the controller chose to fix the real path, option A). The reviewer's
 // probe built a task whose parked G2 was recorded after the builder's G1 and whose READY return was
 // recorded after that, and expected REVIEW_DUE. Through the state machine that order cannot happen: only
