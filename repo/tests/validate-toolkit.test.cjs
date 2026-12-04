@@ -385,7 +385,7 @@ function parseValidationWorkflowSteps(source, jobName = 'validate') {
   return { steps, errors: [] };
 }
 
-// Every job of the validation workflow (the route job, test shards, the personal-data-source check, the
+// Every job of the validation workflow (the route job, test shards, the issue-closure check, the
 // gate and the validate job) checks out the event's full history before its validation floor.
 function validationWorkflowCheckoutErrors(source) {
   const names = workflowJobNames(source);
