@@ -442,6 +442,5 @@ function main(argv = process.argv.slice(2), environment = process.env, write = t
   return 0;
 }
 
-if (require.main === module) process.exitCode = main();
-
 module.exports = Object.freeze({ EFFORTS, ROLE_MEMBER, WORDING_EFFORT, checkBriefRoute, declaredGate, evaluate, loadRegistry, main, membersOf, parseBrief, pinFor, preToolUse, readTranscript, registryModel, stampLines, stampStatus, transcriptFor });
+if (require.main === module) process.exitCode = main();

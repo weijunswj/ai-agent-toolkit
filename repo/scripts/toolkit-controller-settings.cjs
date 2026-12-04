@@ -101,8 +101,8 @@ function refusedSession(environment) {
   if (LAUNCHER_MARKERS.some(name => environment[name])) return 'A session a Toolkit launcher started as a helper';
   const gateRoute = require('./toolkit-gate-route.cjs');
   let gate;
-  // This module's own pin reader, passed in: run as a command, this module is still loading, so the
-  // check must not require it back.
+  // This module's own pin reader, passed in: run as a command, this module is still loading, and Node
+  // cannot hand its frozen exports to a require back from the check.
   try { ({ gate } = gateRoute.evaluate({ input: { transcript_path: gateRoute.transcriptFor(environment) || '' }, environment, settings: { gatePin } })); } catch { return 'A session whose gate route check could not run'; }
   if (!gate) return null;
   return gate === 'DESIGN_CHALLENGE' ? 'A design challenge session' : `A ${gate} session`;
@@ -487,5 +487,5 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
   }
 }
 
-if (require.main === module) process.exitCode = main();
 module.exports = Object.freeze({ APP_PROFILES, ControllerSettings, DEFAULT_REL, defaultSettings, gatePin, liveLanes, localFile, localSettings, profileFor, readSettings, refusedSession, renderLines, replaceFile, stated, storePath, main });
+if (require.main === module) process.exitCode = main();
