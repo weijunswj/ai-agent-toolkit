@@ -22,9 +22,15 @@
 // is a written rule. `show` and `render` only read. Every write goes through a temporary file and a
 // rename, only over the bytes that were read, and is read back.
 //
-// The file lives in the evidence store at state/<owner>/<repo>/controller-settings.json and is
-// saved there with `toolkit-store.cjs save`, as `set` prints; nothing here pushes. The reader is
-// default-deny: any key, type or character outside the stated forms, or a file not in the exact form
+// The file lives only on this computer (INT-TK421-1515), in Toolkit's user-state folder at
+// controller-settings/<repository id>.json, one per repository, with governance on or off (localFile;
+// `--here` names the one for the repository the command runs in). Only the controller takeover makes a
+// missing file (localSettings): once from the copy an older Toolkit kept in the evidence store, which it
+// then removes, else from Toolkit's default file (repo/contracts/controller-kernel/
+// controller-settings-default.json: one live lane). `show` and `render --here` with no file say so and
+// write nothing, and `set --here` refuses, so nothing here can make a default file that would keep the
+// takeover from moving the store copy. A damaged file is refused, never replaced. Nothing here pushes. The reader
+// is default-deny: any key, type or character outside the stated forms, or a file not in the exact form
 // `set` writes, makes the whole file unreadable, and nothing is rendered from it.
 
 const fs = require('node:fs');
@@ -39,7 +45,14 @@ const GATES = Object.freeze(['G0', 'G1', 'G2']);
 const MAX_LANES = 9;
 const MAX_CHANGES = 20;
 const MAX_BYTES = 64 * 1024;
-const KEYS = Object.freeze(['schema', 'repository', 'stack_profile', 'live_lanes', 'placement', 'said', 'changes']);
+const KEYS = Object.freeze(['schema', 'repository', 'stack_profile', 'live_lanes', 'placement', 'said', 'changes', 'guidance']);
+const DEFAULT_REL = 'repo/contracts/controller-kernel/controller-settings-default.json';
+const DEFAULT_SCHEMA = 'toolkit.controller-settings-default.v1';
+const LOCAL_DIR = 'controller-settings';
+// The repository id Toolkit's user state is keyed by (toolkit-repository-identity.cjs).
+const REPOSITORY_ID = /^[A-Za-z0-9._-]{1,128}$/;
+// Toolkit's own explanation kept in the file: plain text, read and never acted on.
+const GUIDANCE = /^[\x20-\x7e]{1,1000}$/;
 const SETTINGS = Object.freeze(['stack_profile', 'live_lanes', 'placement']);
 const PLACEMENT_KEYS = Object.freeze(['default', 'gates', 'device', 'folder']);
 const SAID_KEYS = Object.freeze(['at', 'owner_said']);
@@ -125,16 +138,20 @@ function readSettings(bytes, profiles) {
   if (text !== toText(value)) bad('another form than the one set writes (a repeated key, or a hand edit)');
   if (value.schema !== SCHEMA) bad('another schema');
   if (typeof value.repository !== 'string' || !REPOSITORY.test(value.repository)) bad('no readable repository');
-  if (typeof value.stack_profile !== 'string' || !PROFILE.test(value.stack_profile) || (profiles && !profiles.includes(value.stack_profile))) bad('a stack profile the stack registry does not have');
+  // No stack profile saved: it follows the app the controller runs in.
+  if (value.stack_profile !== undefined && (typeof value.stack_profile !== 'string' || !PROFILE.test(value.stack_profile) || (profiles && !profiles.includes(value.stack_profile)))) bad('a stack profile the stack registry does not have');
+  if (value.guidance !== undefined && (typeof value.guidance !== 'string' || !GUIDANCE.test(value.guidance))) bad('unreadable guidance text');
   if (!Number.isInteger(value.live_lanes) || value.live_lanes < 1 || value.live_lanes > MAX_LANES) bad(`a live lanes count outside 1 to ${MAX_LANES}`);
-  const placement = value.placement;
+  // A file made from the default has no placement: gates prefer Remote Control, then cloud.
+  const placement = value.placement === undefined ? { default: 'remote_control' } : value.placement;
   if (!plainObject(placement) || !onlyKeys(placement, PLACEMENT_KEYS) || !PLACES.includes(placement.default)) bad('no readable placement');
   if (placement.gates !== undefined && (!plainObject(placement.gates) || !Object.entries(placement.gates).every(([gate, place]) => GATES.includes(gate) && PLACES.includes(place)))) bad('a per-gate placement Toolkit does not know');
   if (placement.device !== undefined && (typeof placement.device !== 'string' || !DEVICE.test(placement.device))) bad('an unreadable device name');
   if (placement.folder !== undefined && (typeof placement.folder !== 'string' || !FOLDER.test(placement.folder))) bad('an unreadable folder');
   const saidEntry = entry => plainObject(entry) && onlyKeys(entry, SAID_KEYS) && isDate(entry.at) && isSaid(entry.owner_said);
   if (!plainObject(value.said) || !onlyKeys(value.said, SETTINGS) || !Object.values(value.said).every(saidEntry)) bad('an unreadable record of what the owner said');
-  if (!Array.isArray(value.changes) || !value.changes.length || value.changes.length > MAX_CHANGES || !value.changes.every(change => plainObject(change) && onlyKeys(change, CHANGE_KEYS)
+  // A file made from the default has no change yet, and then nothing was said; any other file has one.
+  if (!Array.isArray(value.changes) || (!value.changes.length && Object.keys(value.said).length) || value.changes.length > MAX_CHANGES || !value.changes.every(change => plainObject(change) && onlyKeys(change, CHANGE_KEYS)
     && isDate(change.at) && Array.isArray(change.keys) && change.keys.length > 0 && change.keys.every(key => [...SETTINGS, 'repository'].includes(key))
     && isSaid(change.owner_said))) bad('an unreadable change record');
   return value;
@@ -157,28 +174,89 @@ function parsePlacement(text) {
 // The lines rendered from the settings: the project instructions' lines and the GATE ROUTE memory
 // line. The lanes line names the owner only where the owner set the number, with the date they did.
 function renderLines(settings) {
-  const placement = settings.placement;
+  const placement = settings.placement || { default: 'remote_control' };
+  const profile = settings.stack_profile || 'from the app';
   const gates = Object.entries(placement.gates || {}).sort(([a], [b]) => a.localeCompare(b));
   const words = { remote_control: 'on this device by Remote Control', cloud: 'in cloud threads', any: 'wherever the controller starts them' };
   const lanes = settings.said.live_lanes;
   const where = [`Gates run ${words[placement.default]}`, ...gates.map(([gate, place]) => `${gate} ${words[place]}`)].join('; ');
   const on = placement.device || placement.folder ? ` (${[placement.device, placement.folder].filter(Boolean).join(', ')})` : '';
-  const route = ['GATE ROUTE:', 'profile', settings.stack_profile, 'lanes', String(settings.live_lanes), 'placement', placement.default,
+  const route = ['GATE ROUTE:', 'profile', profile, 'lanes', String(settings.live_lanes), 'placement', placement.default,
     ...gates.map(([gate, place]) => `${gate}=${place}`), ...(placement.folder ? ['folder', placement.folder] : [])].join(' ');
   return {
     project_lines: [
       `- Lanes: ${settings.live_lanes} working lane${settings.live_lanes === 1 ? '' : 's'}${lanes ? ` (owner, ${lanes.at.slice(0, 10)})` : ''}`,
-      `- Stack profile: ${settings.stack_profile}`,
+      `- Stack profile: ${profile}`,
       `- ${where}${on}.`,
     ],
     gate_route: route,
   };
 }
 
-// The path in the evidence store this repository's settings are saved at.
+// The path in the evidence store an older Toolkit saved this repository's settings at: read once, by
+// the takeover's move to this computer, and never written.
 function storePath(repository) {
   const [owner, name] = repository.split('/');
   return `state/${owner}/${name}/controller-settings.json`;
+}
+
+// This computer's settings file for the repository with id `repositoryId`.
+function localFile(repositoryId, registryOptions = {}) {
+  if (typeof repositoryId !== 'string' || !REPOSITORY_ID.test(repositoryId)) throw new SettingsError('SETTINGS_ARGUMENTS', 'This repository has no readable identity, so its controller settings have no place on this computer.');
+  return path.join(require('./toolkit-user-state.cjs').userStateDirectory(registryOptions), LOCAL_DIR, `${repositoryId}.json`);
+}
+
+// Toolkit's default settings: { live_lanes, guidance }.
+function defaultSettings(root = path.resolve(__dirname, '..', '..')) {
+  const value = JSON.parse(fs.readFileSync(path.join(root, DEFAULT_REL), 'utf8'));
+  if (value.schema !== DEFAULT_SCHEMA || !Number.isInteger(value.live_lanes) || value.live_lanes < 1 || value.live_lanes > MAX_LANES || !GUIDANCE.test(String(value.guidance || ''))) {
+    throw new SettingsError('SETTINGS_INVALID', 'Toolkit\'s default controller settings file is not readable.');
+  }
+  return { live_lanes: value.live_lanes, guidance: value.guidance };
+}
+
+// This computer's settings for `repository` (owner/name, id `repositoryId`): { file, settings, made },
+// where `made` is null when the file was there, 'store' when it was just made from `storeText` (the
+// copy an older Toolkit kept in the evidence store, its values and history kept), else 'default'. A
+// file that exists is never replaced, even by the store copy; one that cannot be read is refused.
+// The failure this prevents: lanes, the profile and the owner's words living in a store copy that each
+// computer, the cloud sweep and memory notes read differently.
+function localSettings({ repositoryId, repository, registryOptions = {}, storeText = null, root, profiles = null }) {
+  if (typeof repository !== 'string' || !REPOSITORY.test(repository)) throw new SettingsError('SETTINGS_ARGUMENTS', 'Name the repository as owner/name.');
+  const file = localFile(repositoryId, registryOptions);
+  const check = bytes => {
+    const value = readSettings(bytes, profiles);
+    if (value.repository.toLowerCase() !== repository.toLowerCase()) throw new SettingsError('SETTINGS_INVALID', `The controller settings file names ${value.repository}, not ${repository}.`);
+    return value;
+  };
+  let bytes = null;
+  try { bytes = fs.readFileSync(file); } catch (error) {
+    if (error.code !== 'ENOENT') throw new SettingsError('SETTINGS_UNREADABLE', 'The controller settings file could not be read.');
+  }
+  if (bytes) return { file, settings: check(bytes), made: null };
+  let next = null;
+  let made = 'default';
+  if (storeText !== null) {
+    const stored = check(Buffer.from(storeText, 'utf8'));
+    next = { ...stored, guidance: defaultSettings(root).guidance };
+    made = 'store';
+  } else {
+    const base = defaultSettings(root);
+    next = { schema: SCHEMA, repository, live_lanes: base.live_lanes, said: {}, changes: [], guidance: base.guidance };
+  }
+  const text = Buffer.from(toText(next));
+  check(text);
+  replaceFile(file, null, text);
+  return { file, settings: next, made };
+}
+
+// The live lanes this computer's settings give `repository`, for a local check that must never write:
+// the count, or null when there is no readable file yet. Never throws.
+function liveLanes({ repositoryId, repository, registryOptions = {} }) {
+  try {
+    const value = readSettings(fs.readFileSync(localFile(repositoryId, registryOptions)), null);
+    return value.repository.toLowerCase() === String(repository || '').toLowerCase() ? value.live_lanes : null;
+  } catch { return null; }
 }
 
 class ControllerSettings {
@@ -235,9 +313,10 @@ class ControllerSettings {
     if (changes.stack_profile !== undefined) take('stack_profile', changes.stack_profile);
     if (changes.live_lanes !== undefined) take('live_lanes', changes.live_lanes);
     if (changes.placement !== undefined || changes.device !== undefined || changes.folder !== undefined) {
-      const placement = { ...(changes.placement || { default: next.placement.default, ...(next.placement.gates ? { gates: next.placement.gates } : {}) }) };
+      const held = next.placement || { default: 'remote_control' };
+      const placement = { ...(changes.placement || { default: held.default, ...(held.gates ? { gates: held.gates } : {}) }) };
       for (const key of ['device', 'folder']) {
-        const value = changes[key] === undefined ? next.placement[key] : changes[key];
+        const value = changes[key] === undefined ? held[key] : changes[key];
         if (value !== null && value !== undefined) placement[key] = value;
       }
       take('placement', placement);
@@ -265,6 +344,7 @@ function parseArgs(argv) {
   for (let index = 0; index < rest.length; index += 1) {
     const flag = rest[index];
     if (flag === '--json') { options.json = true; continue; }
+    if (flag === '--here') { options.here = true; continue; }
     if (once.has(flag)) throw new SettingsError('SETTINGS_ARGUMENTS', `${flag} is given twice.`);
     once.add(flag);
     const text = value(flag, index);
@@ -284,21 +364,43 @@ function parseArgs(argv) {
     else if (flag === '--folder') options.changes.folder = text === 'none' ? null : text;
     else throw new SettingsError('SETTINGS_ARGUMENTS', `Unknown flag ${flag}.`);
   }
-  if (!options.file) throw new SettingsError('SETTINGS_ARGUMENTS', 'Name the settings file with --file.');
+  if (Boolean(options.file) === Boolean(options.here)) throw new SettingsError('SETTINGS_ARGUMENTS', 'Name the settings file with --here (this computer\'s file for the repository you are in) or --file.');
   if (command === 'set' && !Object.keys(options.changes).length) throw new SettingsError('SETTINGS_ARGUMENTS', 'set needs at least one setting to change.');
   return options;
 }
 
-const USAGE = 'Usage: toolkit-controller-settings.cjs show|render|set --file <settings.json> [set: --owner-said "<words>" and --repository, --stack-profile, --live-lanes, --placement, --device or --folder] [--json]';
+// What a --here run with no file on this computer says: who makes it, and from what.
+const HERE_NONE = 'the next controller takeover makes them, moving the evidence store\'s copy where there is one, else from Toolkit\'s default';
+// The same where GitHub governance is not on (DISABLED, UNDECIDED): the takeover refuses there until it is turned on.
+const HERE_OFF = 'GitHub governance is not on for this repository, and the first controller takeover after it is turned on makes them';
+// Where Toolkit could not read governance here (ERROR, UNAVAILABLE) it does not know it is off: say why and the step.
+function hereUnread(state) {
+  if (state.reason === 'toolkit-too-old') return 'Toolkit could not read this repository\'s governance here because it needs a newer Toolkit than this computer has: update this computer\'s Toolkit (setup toolkit), then the next controller takeover makes them';
+  if (state.state === 'UNAVAILABLE') return 'Toolkit could not read this repository\'s governance here because GitHub could not be checked: the next controller takeover once it can be checked makes them';
+  return 'Toolkit could not read this repository\'s governance here because its programme file on the default branch is not valid: the next controller takeover after it is fixed makes them';
+}
+const USAGE = 'Usage: toolkit-controller-settings.cjs show|render|set --here|--file <settings.json> [set: --owner-said "<words>" and --repository, --stack-profile, --live-lanes, --placement, --device or --folder] [--json]';
 
-function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = process.stderr, environment = process.env, now } = {}) {
+function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = process.stderr, environment = process.env, now, cwd = process.cwd(), registryOptions = {} } = {}) {
   let options;
   try { options = parseArgs(argv); } catch (error) { stderr.write(`${error.message}\n`); return 2; }
   try {
+    let off = null;
+    if (options.here) {
+      const state = require('./toolkit-governance-state.cjs').governanceState(cwd, registryOptions);
+      if (!state.repository_id || !state.repository) throw new SettingsError('SETTINGS_ARGUMENTS', 'This folder is not a GitHub repository Toolkit can identify, so it has no controller settings here. Run it in the repository.');
+      options.file = localFile(state.repository_id, registryOptions);
+      if (state.state !== 'ENABLED') off = ['DISABLED', 'UNDECIDED'].includes(state.state) ? HERE_OFF : hereUnread(state);
+    }
     const settings = new ControllerSettings({ file: options.file, environment, ...(now ? { now } : {}) });
+    // With --here and no file on this computer, only the takeover makes one (it moves the store copy). Where
+    // governance is not ENABLED the takeover refuses, so the words say why and name the step instead.
+    const none = options.here && !settings.read();
+    const who = off || HERE_NONE;
+    if (none && options.command !== 'show') throw new SettingsError('SETTINGS_MISSING', options.command === 'set' ? (off ? `There are no controller settings on this computer yet, so nothing was changed: ${off}.` : `There are no controller settings on this computer yet, so nothing was changed: run the controller takeover first (${HERE_NONE}), then set them.`) : `There are no controller settings on this computer yet: ${who}.`);
     if (options.command === 'show') {
       const value = settings.read();
-      stdout.write(options.json ? `${JSON.stringify({ settings: value })}\n` : `${value ? JSON.stringify(value, null, 2) : 'No controller settings yet.'}\n`);
+      stdout.write(options.json ? `${JSON.stringify({ settings: value })}\n` : `${value ? JSON.stringify(value, null, 2) : options.here ? `No controller settings on this computer yet: ${who}.` : 'No controller settings yet.'}\n`);
       return 0;
     }
     if (options.command === 'render') {
@@ -311,7 +413,7 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
     if (options.json) { stdout.write(`${JSON.stringify({ changed: result.changed, project_lines: result.project_lines, gate_route: result.gate_route })}\n`); return 0; }
     stdout.write(`${[result.changed.length ? `Changed and read back: ${result.changed.join(', ')}.` : 'Nothing changed: the settings already say that.',
       '', 'Project lines:', ...result.project_lines, '', 'Project memory line:', result.gate_route,
-      ...(result.changed.length ? ['', `Save it to the evidence store at ${storePath(result.settings.repository)} with toolkit-store.cjs save (governance off: commit and push it there as any custody file, and read it back), then update the lines above where they are kept. If save reports conflicts, the store's copy won: render again.`] : [])].join('\n')}\n`);
+      ...(result.changed.length ? ['', 'Saved on this computer only, which is where every controller check reads it; no other copy is kept.'] : [])].join('\n')}\n`);
     return 0;
   } catch (error) {
     if (!(error instanceof SettingsError)) { stderr.write(`Controller settings stopped on an unexpected problem (${error?.code || error?.name || 'Error'}). Nothing was changed that did not read back.\n`); return 2; }
@@ -321,4 +423,4 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
 }
 
 if (require.main === module) process.exitCode = main();
-module.exports = Object.freeze({ ControllerSettings, readSettings, refusedSession, replaceFile, main });
+module.exports = Object.freeze({ ControllerSettings, DEFAULT_REL, defaultSettings, liveLanes, localFile, localSettings, readSettings, refusedSession, replaceFile, storePath, main });

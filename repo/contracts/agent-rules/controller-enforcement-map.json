@@ -436,7 +436,7 @@
       "file": "repo/controller/principles.md",
       "rule": "**Finish fast:**",
       "rule_sha": "93822f215822",
-      "covers": "The train finder stacks or joins ready pull requests by the landing rule, so none waits alone, and the sweep raises MERGE_WAIT_IDLE when a merge waiting for the owner's card leaves a lane free with an unblocked queued task, or a task waiting on that pull request with no live gate. Batch size and other lane use stay a judgement.",
+      "covers": "The train finder stacks or joins ready pull requests by the landing rule, so none waits alone, the sweep raises MERGE_WAIT_IDLE for a task waiting on a merge that waits for the owner's card with no live gate, and the controller's turn-end check names the next task while that merge leaves a lane free, from the live lanes in this computer's controller settings file. Batch size and other lane use stay a judgement.",
       "enforced_by": [
         {
           "kind": "script",
@@ -603,7 +603,7 @@
       "file": "repo/controller/roles-and-routes.md",
       "rule": "G2 begins after builder readiness",
       "rule_sha": "3560d30fb93c",
-      "covers": "Stack selection resolves the full reviewer set from the same selection. The sweep's free-lane count (MERGE_WAIT_IDLE) counts a G1 builder and its G2 reviewer on one task as one lane and every other live gate session as its own. After a gate start below its pin, the gate launch hook prints the parked reviewer's steps: a READY-only first turn, the raise to its pinned effort, then the go-ahead (host contract). Starting the parked reviewer with its builder, and fresh contexts and independence when G2 starts, are instruction-only.",
+      "covers": "Stack selection resolves the full reviewer set from the same selection. The free-lane count (the turn-end check, from the attention cache) counts a G1 builder and its G2 reviewer on one task as one lane and every other live gate session as its own. After a gate start below its pin, the gate launch hook prints the parked reviewer's steps: a READY-only first turn, the raise to its pinned effort, then the go-ahead (host contract). Starting the parked reviewer with its builder, and fresh contexts and independence when G2 starts, are instruction-only.",
       "enforced_by": [
         {
           "kind": "hook",
