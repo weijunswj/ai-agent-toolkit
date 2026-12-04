@@ -305,7 +305,10 @@ function settingsOf(get, binding, local) {
   if (!local) return { state: 'unread', text: 'not read (this run names no folder for them)', store: null };
   const settings = require('../../../repo/scripts/toolkit-controller-settings.cjs');
   const profiles = Object.keys(JSON.parse(fs.readFileSync(path.join(TOOLKIT_ROOT, 'repo', 'contracts', 'controller-kernel', 'stack-registry-v3.json'), 'utf8')).profiles || {});
-  const describe = value => `${value.live_lanes} live lane${value.live_lanes === 1 ? '' : 's'}, stack ${value.stack_profile || 'from the app'}`;
+  // The values with where each comes from; the stack profile follows the app this takeover runs in.
+  const describe = value => settings.stated({ settings: value, app: appOf(local) }).text;
+  const ask = value => settings.stated({ settings: value, app: appOf(local) }).ask;
+  const then = value => (ask(value) ? `; ${ask(value)}` : '');
   let file;
   let bytes = null;
   try {
@@ -322,7 +325,7 @@ function settingsOf(get, binding, local) {
       return { state: 'unreadable', text: `not readable: ${error.message.replace(/\.$/, '')}; it is never replaced: fix or remove it on the owner's word`, store: null };
     }
     if (!same(value.repository, binding.repository)) return { state: 'unreadable', text: `saved for ${value.repository}, not this repository, so not used`, store: null };
-    return { state: 'set', text: `${describe(value)} (this computer)`, store: null };
+    return { state: 'set', text: `${describe(value)} (this computer)${then(value)}`, store: null };
   }
   // None on this computer yet: the takeover makes it, from the store's copy where an older Toolkit kept one.
   const store = binding.store || {};
@@ -338,8 +341,12 @@ function settingsOf(get, binding, local) {
     }
   }
   return { state: 'none', text: copy ? `none on this computer yet; the takeover moves the evidence store's copy here (${describe(copy.value)})`
-    : 'none on this computer yet; the takeover makes them from Toolkit\'s default (1 live lane)', store: copy };
+    : `none on this computer yet; the takeover makes them from Toolkit's default (${describe(null)})`, store: copy };
 }
+
+// The app this takeover runs in, which the stack profile follows (INT-TK421-1513): the one the settings
+// home names (a test), else the one its markers show.
+const appOf = local => (local && local.app) || require('../../../repo/scripts/agent-host-markers.cjs').detectAgentHost(process.env);
 
 // Makes this computer's settings file where settingsOf found none: from the store's copy (its values and
 // history kept), which is then removed from the store once the file here reads back equal, else from
@@ -353,10 +360,12 @@ function settleSettings(fact, { local, binding, transport }) {
     if (!error.code) throw error;
     return { state: 'unread', text: `not made on this computer (${error.message.replace(/\.$/, '')}); the next takeover tries again`, store: null };
   }
-  const describe = `${made.settings.live_lanes} live lane${made.settings.live_lanes === 1 ? '' : 's'}, stack ${made.settings.stack_profile || 'from the app'}`;
+  const said = settings.stated({ settings: made.settings, app: appOf(local) });
+  const describe = said.text;
+  const then = said.ask ? `; ${said.ask}` : '';
   // A file that appeared since the dry run (made is null) is used as it is; the store copy stays.
-  if (made.made === null) return { state: 'set', text: `${describe} (this computer, already there${fact.store ? `; the evidence store's copy at ${settings.storePath(binding.repository)} was left in place` : ''})`, store: null };
-  if (made.made !== 'store') return { state: 'set', text: `${describe} (this computer, made from Toolkit's default)`, store: null };
+  if (made.made === null) return { state: 'set', text: `${describe} (this computer, already there${fact.store ? `; the evidence store's copy at ${settings.storePath(binding.repository)} was left in place` : ''})${then}`, store: null };
+  if (made.made !== 'store') return { state: 'set', text: `${describe} (this computer, made from Toolkit's default)${then}`, store: null };
   // The store copy goes only now that this computer's file holds its values, so it is never the sole copy.
   const store = binding.store;
   const where = `repos/${store.repository}/contents/${settings.storePath(binding.repository).split('/').map(encodeURIComponent).join('/')}`;
@@ -365,7 +374,7 @@ function settleSettings(fact, { local, binding, transport }) {
     const answer = transport.request('DELETE', where, { message: 'controller settings: moved to the controller\'s computer', sha: fact.store.sha, branch: store.branch || 'main' });
     removed = answer.status === 200 && transport.request('GET', `${where}?ref=${encodeURIComponent(store.branch || 'main')}`).status === 404;
   } catch (error) { if (!error.code) throw error; }
-  return { state: 'set', text: `${describe} (this computer, moved from the evidence store${removed ? ', whose copy was removed' : `; remove its copy at ${settings.storePath(binding.repository)} with toolkit-store.cjs`})`, store: null };
+  return { state: 'set', text: `${describe} (this computer, moved from the evidence store${removed ? ', whose copy was removed' : `; remove its copy at ${settings.storePath(binding.repository)} with toolkit-store.cjs`})${then}`, store: null };
 }
 
 // ---- one takeover ---------------------------------------------------------------------------
