@@ -172,6 +172,34 @@ test('1.9d a finished task is never a held merge, whatever its document still sa
   }
 });
 
+// #1467 row 30 (owner, 4 Dec 2026: "then dont tell me need me until its ready for me"): an owner test that
+// waits for a deploy was listed as the owner's. A test, an OK to close or a merge OK on a task with a blocker
+// waits on that blocker, not the owner, so it is no owner step until the blocker is removed; this list feeds
+// the turn-end check (Claude Code) and `programme.cjs attention` (every host).
+test('red-first (#1467 row 30): a step that waits on a blocker is not the owner\'s until the blocker goes', () => {
+  const deploy = 'waits for the next release copy to be deployed';
+  const shapes = {
+    1701: child => { owed(child, 1801); agent(child, 'OWNER_ONLY'); },
+    1702: child => { owed(child, 1802); agent(child, 'PASSED'); },
+    1602: child => { heldMerge(child); },
+  };
+  const closeOk = { id: 'b'.repeat(12), code: 'OWNER_OK_CLOSE', issue: 1702, state: 'acknowledged', head: MERGE, first_seen: '2026-12-04T00:00:00Z', changed_at: '2026-12-04T00:00:00Z' };
+  const ready = [MERGE_STEP, { issue: 1701, kind: 'uat', pr: 1801, at_head: MERGE, needs: '3.245.0' }, { issue: 1702, kind: 'close_ok', pr: 1802, at_head: MERGE, needs: null }];
+  const byIssue = steps => steps.slice().sort((a, b) => a.issue - b.issue);
+  for (const blocker of [deploy, 'pr #1900: the fix this test needs', 'task #1650: the release it ships in', 'toolkit 3.246.0: the version it tests']) {
+    const { parent, docs } = world(Object.fromEntries(Object.entries(shapes).map(([issue, shape]) => [issue, child => { shape(child); child.blockers = [blocker]; }])), [closeOk]);
+    assert.deepEqual(ownerSteps({ parent, docs, versionAt: () => '3.245.0' }), [], blocker);
+    // The wait cleared and the controller removed the blocker: the same steps are the owner's now.
+    for (const child of docs.values()) child.blockers = [];
+    assert.deepEqual(byIssue(ownerSteps({ parent, docs, versionAt: () => '3.245.0' })), byIssue(ready), `${blocker}: cleared`);
+  }
+  // A blocker that waits on the owner's own record is theirs to clear, and a question is answered now.
+  const own = world({ 1701: child => { owed(child, 1801); agent(child, 'OWNER_ONLY'); child.blockers = ['owner #1701 after 2026-12-01: the owner picks the copy'] } });
+  assert.deepEqual(ownerSteps({ ...own, versionAt: () => null }), [{ issue: 1701, kind: 'uat', pr: 1801, at_head: MERGE, needs: null }]);
+  const question = world({ 1703: child => { Object.assign(child.gate, { role: 'G2', state: 'WAITING_OWNER', assignment: { id: 'g2-1703', role: 'G2' } }); Object.assign(child.pr, { number: 1803, state: 'OPEN', head: PR_HEAD }); child.blockers = [deploy]; } });
+  assert.deepEqual(ownerSteps({ ...question, versionAt: () => null }), [{ issue: 1703, kind: 'decision', pr: 1803, at_head: PR_HEAD, needs: null }]);
+});
+
 // The landing moves the head after the PASSED verdict: the merging agent merges main and bumps, then asks
 // for the owner's OK (the PR 1607 shape: verdict at the reviewed head, merge summary at the bump).
 const REVIEWED = 'e'.repeat(40);

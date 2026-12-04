@@ -309,7 +309,7 @@ test('the owner-post rule has one home: the principles page, read before every o
     // A Toolkit pull request was once one bullet in a long status and the owner missed it (owner record 1397).
     "A pull request changing Toolkit's own files in a governed repository (a refresh too) that the controller opens, holds or lands gets its own bold line ending the post, never just a bullet: which, what it brings, what next (lands on its own once green, notice after; held until the owner resumes; or needs their merge).",
     // A runnable owner step sat unseen until the owner asked (owner record 1423): named until it is recorded.
-    "Name each step once it can run, and where the turn-end line cannot show, until its decision is recorded; then act.",
+    "Name each step only once it can run, and where the turn-end line cannot show, until its decision is recorded; then act.",
     // 106 of 116 owed-check stop replies reached the owner as status paragraphs (owner record 1525); an
     // owner step's own text and a task auto-merge notice stay (owner record 1528).
     'After a turn-end owed-check stop, reply with only a **Needs you:** list of the owner\'s steps (bold-title items), or "." when none is theirs; a step\'s needed text (the merge summary a merge OK needs, an exact line) stays in its item as given, and a landing under task auto-merge adds its one-line notice.',

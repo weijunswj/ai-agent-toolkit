@@ -775,7 +775,9 @@ test('agent UAT first (#1405): a merged task with a UAT owed and no agent result
 test('owner waits carry gate_live for a non-final gate on the task, blocked or not, and none for a retired or no gate',()=>{
   const cases = [
     ['gate at work, task waiting on the owner', 'WAITING_OWNER', {role:'G2',state:'ACTIVE'}, [], true],
-    ['blocked live gate', 'ACTIVE', {role:'G1',state:'ACTIVE'}, ['Laptop offline'], true],
+    // A blocker other than the owner's own record holds the owner's step (#1467 row 30), so the blocked
+    // gate here waits on the owner's record, the one blocker that leaves the step theirs.
+    ['blocked live gate', 'ACTIVE', {role:'G1',state:'ACTIVE'}, ['owner #2 after 2026-11-01: the owner picks the laptop'], true],
     ['submitted gate, agent UAT passed', 'ACTIVE', {role:'G1',state:'SUBMITTED'}, [], true],
     ['interrupted gate, agent UAT passed', 'ACTIVE', {role:'G1',state:'INTERRUPTED'}, [], true],
     ['retired gate, agent UAT passed', 'ACTIVE', {role:'G1',state:'RETIRED'}, [], false],
@@ -788,6 +790,11 @@ test('owner waits carry gate_live for a non-final gate on the task, blocked or n
     const waits=state.ownerWaits(f.parent(),new Map([[2,f.child(2)]]));
     assert.deepEqual(waits.map(entry=>[entry.issue,entry.agent_uat,entry.gate_live]),[[2,'PASSED',live]],name);
   }
+  // Any other blocker (free text here) holds the step: no owner wait, so the net never offers that close.
+  const f=fixture(); pr(f,22,merged('2026-11-07T00:00:00Z','Refs #2',{head:UAT_HEAD}));
+  owing(f, doc=>({pr:{...doc.pr,number:22},lifecycle:'ACTIVE',uat:{state:'PENDING',at_head:UAT_HEAD},gate:{...doc.gate,role:'G1',state:'ACTIVE'},blockers:['Laptop offline'],private:{...doc.private,agent_uat:agentRecord('PASSED')}}));
+  f.run();
+  assert.deepEqual(state.ownerWaits(f.parent(),new Map([[2,f.child(2)]])),[],'blocked by free text: not the owner\'s yet');
 });
 
 test('agent UAT first: a readable blocker makes a merged task NOW · BLOCKED and shows in place of the agent step',()=>{

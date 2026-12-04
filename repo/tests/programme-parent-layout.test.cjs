@@ -87,7 +87,8 @@ test('a gate at work is the current step and a UAT still owed shows after it; on
   }
   child.gate.state = 'ACTIVE';
   child.blockers = ['waits for PR 1098'];
-  assert.equal(board(504), 'NOW · IN PROGRESS | G1, then Owner: UAT on PR #2017', 'a gate at work outranks a note');
+  // The owner's UAT waits on that note, so it is not theirs yet (#1467 row 30): the note follows the gate.
+  assert.equal(board(504), 'NOW · IN PROGRESS | G1, then Blocked: waits for PR 1098', 'a gate at work outranks a note');
   child.blockers = [];
   child.gate.state = 'WAITING_OWNER';
   assert.equal(board(504, null), 'NOW · BLOCKED | Owner: decision');
