@@ -16,8 +16,9 @@
 //            not there (a repository that is not the Toolkit: no version to wait for); 'unknown' when it
 //            could not be read. Always null for the other kinds.
 // A step the programme puts after a gate still at work (ownerStep's `after`) is left out until that gate
-// stops: it is not the owner's step yet. `programme.cjs attention` and refresh write the whole list to
-// this computer's attention cache, and every accepted controller write on a task replaces that task's
+// stops: it is not the owner's step yet. So is every step but a gate's question on a task that lists a
+// blocker other than the owner's own record (programme-state.cjs waitsOnBlocker), until the blocker is
+// removed. `programme.cjs attention` and refresh write the whole list to this computer's attention cache, and every accepted controller write on a task replaces that task's
 // entries, so a recorded decision clears at once.
 
 const state = require('./programme-state.cjs');
@@ -66,6 +67,8 @@ function ownerSteps({ parent, docs, versionAt, carries = () => false }) {
   return state.storedOrder(parent, docs, new Map()).flatMap(outcome => {
     const { issue } = outcome;
     const child = docs.get(issue);
+    // ownerWaits already leaves out what a blocker holds; a held merge reads it here (state.waitsOnBlocker).
+    if (state.waitsOnBlocker(child)) return [];
     const held = mergeHeld(outcome, child, carries) ? [{ issue, kind: 'decision', merge: true, pr: child.pr.number, at_head: child.pr.head, needs: null }] : [];
     const wait = waits.get(issue);
     if (!wait || wait.after) return held;

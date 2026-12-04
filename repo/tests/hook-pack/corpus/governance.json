@@ -2687,7 +2687,8 @@
         "reason": "toolkit-owed-check-hook",
         "context_contains": [
           "Then reply with only a **Needs you:** numbered list of the owner's own steps",
-          "or a single \".\" when none is"
+          "or a single \".\" when none is",
+          "List a step only once the owner can do it now"
         ],
         "context_excludes": [
           "end the turn with no message"
