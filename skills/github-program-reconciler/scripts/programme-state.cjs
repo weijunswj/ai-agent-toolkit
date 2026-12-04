@@ -2372,16 +2372,18 @@ function assignGate(doc, { assignment, role, supersede = false, reason = null, n
 }
 
 // The controller reopens a gate. An accepted (RETIRED) gate gets a new assignment for its correction,
-// which removes the acceptance; a submitted return is sent back (REOPEN); a gate waiting on the owner
+// in the role `role` names (its own role when none is named), which removes the acceptance; a submitted return is sent back (REOPEN); a gate waiting on the owner
 // continues once the controller has recorded the answer.
-function reopenGate(doc, { reason, assignment = null, now = null }) {
+function reopenGate(doc, { reason, assignment = null, role = null, now = null }) {
   const why = needsReason(reason, 'reopen');
   const next = clone(doc);
   const gate = next.gate;
   if (gate.state === 'RETIRED') {
     if (!ASSIGNMENT_ID.test(String(assignment || ''))) throw new ProgrammeError('USAGE', 'Reopening an accepted gate needs --assignment <new id> for the correction.');
     if (gate.assignment?.id === assignment || assignmentUsed(next, assignment)) throw new ProgrammeError('USAGE', `Assignment ${assignment} was used before; every assignment needs a new id.`);
+    if (role !== null && !GATE_ROLES.includes(role)) throw new ProgrammeError('USAGE', 'reopen --role takes G0, G1 or G2.');
     endAssignment(next, 'REOPENED', why);
+    if (role !== null) gate.role = role;
     gate.assignment = { id: assignment, role: gate.role };
     gate.state = 'ASSIGNED';
     gate.session_id = null;
@@ -2392,6 +2394,7 @@ function reopenGate(doc, { reason, assignment = null, now = null }) {
     return next;
   }
   if (assignment) throw new ProgrammeError('GATE_STATE', `--assignment is only for reopening an accepted gate; #${next.issue} is ${gate.state || 'not assigned'}.`);
+  if (role !== null) throw new ProgrammeError('USAGE', `--role is only for reopening an accepted gate with a new assignment; #${next.issue} is ${gate.state || 'not assigned'} and keeps role ${gate.role || 'none'}.`);
   if (gate.state === 'SUBMITTED') {
     const pending = gate.returns.filter(entry => !entry.consumed).at(-1);
     if (pending) { pending.consumed = true; pending.verdict = 'REOPEN'; }
@@ -2488,8 +2491,9 @@ function consumeReturn(doc, { returnId, verdict, writer = null, parentDoc = null
   if (verdict === 'ACCEPT' && next.gate.role === 'G1') {
     // The command line passes the live PR head; without it the last observed head is used.
     const head = liveHead === undefined ? next.pr.head : liveHead;
-    const passed = isSha(head) && next.review.state === 'PASSED'
-      && next.review.verdicts.some(item => item.verdict === 'PASSED' && item.head === head);
+    // A body-only review carry at that head (the caller read it as the landing finder does) stands too.
+    const passed = isSha(head) && ((next.review.state === 'PASSED' && next.review.verdicts.some(item => item.verdict === 'PASSED' && item.head === head))
+      || (review?.carried === true && review.head === head));
     if (!passed) {
       throw new ProgrammeError('EVIDENCE_STALE', `G1 is accepted only after a G2 review PASSED at the live PR head (${isSha(head) ? shortSha(head) : 'no PR head found'}). Controller: record the G2 verdict at that head first, or consume this return as REOPEN.`);
     }

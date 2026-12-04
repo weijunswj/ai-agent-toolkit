@@ -269,6 +269,46 @@ test('a G1 acceptance needs a G2 review passed at the live PR head', () => {
   assert.equal(fx.child().gate.state, 'SUBMITTED');
 });
 
+// #1467 (seen 3 Dec 2026 on another governed repository): the G2 verdict was a FAIL whose `Carry:
+// body-only` line said only the description failed, the body was fixed at the same head and the PR merged
+// as the carry allows, but `return --consume <G1 return> --verdict ACCEPT` refused EVIDENCE_STALE, so the
+// gate could never be accepted. The consume now reads the carry as the merge train finder does: the FAIL
+// at the live head, its Carry line, the body's UAT line the floor it named or stricter. Red on 1436c1b.
+test('red-first (#1467): a G1 acceptance stands on a body-only review carry at the live head, as the landing finder reads it', () => {
+  const G2 = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
+  const CASES = [
+    // [why, verdict comment lines after the route, the PR body's UAT line, accepted]
+    ['a body-only FAIL, the body fixed with the UAT it named', 'Carry: body-only uat=NOT_REQUIRED', 'UAT: NOT_REQUIRED (internal)', true],
+    ['a body-only FAIL, the body now asks the owner to test (stricter)', 'Carry: body-only uat=NOT_REQUIRED', 'UAT: OWNER_TEST_NEEDED (try the board)', true],
+    ['a body-only FAIL, the body names a weaker UAT than the reviewer did', 'Carry: body-only uat=OWNER_TEST_NEEDED', 'UAT: NOT_REQUIRED (internal)', false],
+    ['a FAIL with no Carry line', '', 'UAT: NOT_REQUIRED (internal)', false],
+  ];
+  for (const [why, carry, uat, accepted] of CASES) {
+    const fx = fixture();
+    withGate(fx, 'SUBMITTED');
+    const parentDoc = fx.parentDoc();
+    fx.store.mutate('child', 423, { writer: controller, parentDoc, change: doc => state.applyPatch('child', doc, { review: { state: 'NOT_PASSED', verdicts: [{ reviewer: 'g2', head: SHA_A, verdict: 'NOT_PASSED' }] } }, { writer: controller, parentDoc }) });
+    fx.github.prs.get(540).body = `Change.\n\nBump: patch\n${uat}\n\nRefs #423\n`;
+    fx.github.addComment(540, { body: `Toolkit-G2: FAIL ${SHA_A} tier=NORMAL\n${G2}\n${carry ? `${carry}\n` : ''}---\nReport: evidence/g2.md` });
+    const { error } = fx.run(['return', '--issue', '423', '--consume', 'r1', '--verdict', 'ACCEPT', '--session', controller.session, '--controller']);
+    if (accepted) {
+      assert.equal(error, null, `${why}: ${error?.code} ${error?.message}`);
+      assert.equal(fx.child().gate.state, 'RETIRED', why);
+    } else {
+      assert.equal(error?.code, 'EVIDENCE_STALE', why);
+      assert.equal(fx.child().gate.state, 'SUBMITTED', why);
+    }
+  }
+  // An outside account's carry is no verdict.
+  const outside = fixture();
+  withGate(outside, 'SUBMITTED');
+  const parentDoc = outside.parentDoc();
+  outside.store.mutate('child', 423, { writer: controller, parentDoc, change: doc => state.applyPatch('child', doc, { review: { state: 'NOT_PASSED', verdicts: [{ reviewer: 'g2', head: SHA_A, verdict: 'NOT_PASSED' }] } }, { writer: controller, parentDoc }) });
+  outside.github.prs.get(540).body = 'Change.\n\nBump: patch\nUAT: NOT_REQUIRED (internal)\n';
+  outside.github.addComment(540, { body: `Toolkit-G2: FAIL ${SHA_A} tier=NORMAL\n${G2}\nCarry: body-only uat=NOT_REQUIRED\n`, association: 'NONE' });
+  assert.equal(outside.run(['return', '--issue', '423', '--consume', 'r1', '--verdict', 'ACCEPT', '--session', controller.session, '--controller']).error?.code, 'EVIDENCE_STALE');
+});
+
 // --- Walks ---
 
 test('W1 G0 to G1 handover: a late turn from the old assignment is reported stale once and changes nothing', () => {
