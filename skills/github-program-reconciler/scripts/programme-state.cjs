@@ -9694,8 +9694,9 @@ class Reconciler {
     // A change is recorded only with its finding: while an older copy may still read the parent, it
     // waits, so it is raised once the binding's readers are ready instead of being recorded unseen.
     if (!read || read === recorded || (recorded && !newReadersReady(this.binding))) return;
-    effects.push({ kind: 'record_visibility', target: { issue: parent.parent_issue }, value: read, now: this.now() });
-    if (recorded) findings.push({ code: 'VISIBILITY_CHANGED', issue: parent.parent_issue, detail: `The repository is now ${read} on GitHub (it was ${recorded}); the controller applies what ${read} allows` });
+    const finding = recorded ? { code: 'VISIBILITY_CHANGED', issue: parent.parent_issue, detail: `The repository is now ${read} on GitHub (it was ${recorded}); the controller applies what ${read} allows` } : null;
+    effects.push({ kind: 'record_visibility', target: { issue: parent.parent_issue }, value: read, now: this.now(), ...(finding ? { finding } : {}) });
+    if (finding) findings.push(finding);
   }
 
   // Record reconcile findings from a full pass (only size refusals from a single-issue pass),
@@ -10254,7 +10255,12 @@ class Reconciler {
       try {
         const result = mutateDoc('parent', parentNumber, { change: doc => {
           if (doc.private?.visibility?.value === effect.value) return null;
-          return { ...doc, private: { ...doc.private, visibility: { value: effect.value, at: effect.now } } };
+          const next = { ...doc, private: { ...doc.private, visibility: { value: effect.value, at: effect.now } } };
+          // The record and its finding commit together, as adoption does with its notice: a pass that
+          // stops before the attention write still leaves the finding open, and a later pass, which reads
+          // the record as current, would never raise it.
+          if (effect.finding) this.foldParent('visibility', next, attentionFolds([{ source: 'reconcile', complete: false, seen: [effect.finding] }], effect.now));
+          return next;
         } });
         record(effect, result.outcome === 'NOOP' ? 'NOOP' : 'DONE');
       } catch (error) {

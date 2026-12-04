@@ -112,6 +112,35 @@ test('the finding stays open on later passes until the controller acknowledges i
   assert.deepEqual(settingsWrites(fx.github), []);
 });
 
+// The record and its finding are one parent write: a pass that stops right after recording the change
+// (its budget ends before the attention write) still leaves the finding open, so no later pass, which
+// sees the record already current, can miss it.
+test('a pass that stops right after the record still leaves the finding open with it', () => {
+  const fx = fixture({ recorded: 'private' });
+  fx.setVisibility('public');
+  // The budget's own stop() answers as it does once fewer than three minutes remain, at the one check
+  // after the record (the state phase's first effect done, the next effect's page reserve check).
+  const original = state.RefreshBudget.prototype.stop;
+  let stopped = 0;
+  state.RefreshBudget.prototype.stop = function stop(reserve) {
+    if (!stopped && this.phase === 'state' && this.done === 1 && reserve === 3 * 60 * 1000 && !this.stopped) {
+      this.stopped = this.snapshot('time_limit');
+      stopped += 1;
+    }
+    return original.call(this, reserve);
+  };
+  let first;
+  try { first = fx.reconcile(); } finally { state.RefreshBudget.prototype.stop = original; }
+  assert.equal(stopped, 1, 'the budget ended right after the record');
+  const outcome = kind => (first.results || []).filter(entry => entry.kind === kind).map(entry => entry.outcome);
+  assert.deepEqual(outcome('record_visibility'), ['DONE']);
+  assert.deepEqual(outcome('update_attention'), [], 'the attention write never ran');
+  assert.equal(fx.parentDoc().private.visibility.value, 'public');
+  assert.equal(fx.open('VISIBILITY_CHANGED').length, 1, 'the finding was written with the record');
+  fx.reconcile();
+  assert.equal(fx.open('VISIBILITY_CHANGED').length, 1, 'and stays open on the next pass');
+});
+
 test('a task-scoped pass reads no visibility and records nothing', () => {
   const fx = fixture({ recorded: 'private' });
   fx.setVisibility('public');
