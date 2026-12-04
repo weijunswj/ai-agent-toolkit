@@ -1274,21 +1274,21 @@
       "status": "pass"
     },
     {
-      "id": "CMD.typed-command-adds-no-note",
-      "source": "INT-TK421-1323: the prompt hooks add no note for a typed Toolkit command; the toolkit-setup and toolkit-env skills read it",
+      "id": "CMD.typed-command-by-intent",
+      "source": "INT-TK421-1538 (owner, 4 Dec 2026): governance refresh, typed in a new chat, ran a copies refresh instead of the governance setup; the prompt hooks add one line for a typed Toolkit command read by intent, and ask once when it is close to two",
       "kind": "benign",
       "hosts": ["claude", "codex"],
       "event": "UserPromptSubmit",
       "steps": [
-        {"event":"UserPromptSubmit","payload":{"prompt":"toolkit governance"},"expect":{"decision":"allow","context_excludes":["Toolkit command:"]}},
-        {"event":"UserPromptSubmit","payload":{"prompt":"toolkit show env"},"expect":{"decision":"allow","context_excludes":["Toolkit command:"]}},
-        {"event":"UserPromptSubmit","payload":{"prompt":"toolkit setup"},"expect":{"decision":"allow","context_excludes":["Toolkit command:"]}},
-        {"event":"UserPromptSubmit","payload":{"prompt":"controller takeover"},"expect":{"decision":"allow","context_excludes":["Toolkit command:"]}},
-        {"event":"UserPromptSubmit","payload":{"prompt":"  Toolkit  Refresh. "},"expect":{"decision":"allow","context_excludes":["Toolkit command:"]}}
+        {"event":"UserPromptSubmit","payload":{"prompt":"governance refresh"},"expect":{"decision":"allow","context_contains":["Toolkit command: the user typed `governance refresh`, which is the Toolkit command `refresh governance`.","toolkit-governance.cjs\" setup`"]}},
+        {"event":"UserPromptSubmit","payload":{"prompt":"refresh governance"},"expect":{"decision":"allow","context_contains":["Toolkit command: the user typed `refresh governance`.","toolkit-governance.cjs\" setup`"]}},
+        {"event":"UserPromptSubmit","payload":{"prompt":"governance refresh off"},"expect":{"decision":"allow","context_contains":["Toolkit command: the user's message `governance refresh off` is close to more than one Toolkit command: `turn off governance` or `refresh governance`. Ask them once which one to run, and run nothing until they answer."]}},
+        {"event":"UserPromptSubmit","payload":{"prompt":"please refresh the page"},"expect":{"decision":"allow","context_excludes":["Toolkit command:"]}},
+        {"event":"UserPromptSubmit","payload":{"prompt":"what is toolkit governance"},"expect":{"decision":"allow","context_excludes":["Toolkit command:"]}}
       ],
       "payload": { "prompt": "toolkit cmd" },
       "fixture": { "repo": { "governance": "enabled", "branch": "feature" } },
-      "expect": { "decision": "allow", "context_excludes": ["Toolkit command:", "Type this"] },
+      "expect": { "decision": "allow", "context_contains": ["Toolkit command: the user typed `toolkit cmd`.", "Toolkit commands (type one as your whole message):"] },
       "status": "pass"
     },
     {
@@ -1299,9 +1299,9 @@
       "event": "UserPromptSubmit",
       "payload": { "prompt": "toolkit governance" },
       "fixture": { "repo": { "governance": "enabled", "branch": "feature" }, "owner_session": true, "bank_open": true },
-      "expect": { "decision": "allow", "context_excludes": ["Toolkit command:", "may answer it", "--ticket", "Never show the bank again yourself"] },
+      "expect": { "decision": "allow", "context_contains": ["Toolkit command: the user typed `toolkit governance`. Show the user Toolkit's governance setup"], "context_excludes": ["may answer it", "--ticket", "Never show the bank again yourself"] },
       "status": "pass",
-      "note": "The hook adds nothing: the toolkit-setup skill shows the bank afresh."
+      "note": "The hook adds the typed command's line, which runs the setup afresh, with no ticket (INT-TK421-1538)."
     },
     {
       "id": "CMD.bank-reply-with-a-bank-open-gets-a-ticket",

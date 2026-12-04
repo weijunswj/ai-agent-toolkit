@@ -4,7 +4,8 @@
 // Claude Code's governance hook: one script for four events, named by --event.
 //   UserPromptSubmit  in an undecided repository, attaches the governance question once per session
 //                     (toolkit-governance-gate.cjs) and lets the message through. It also
-//                     keeps each "merge N" the user types, for the merge hold, and gives the
+//                     keeps each "merge N" the user types, for the merge hold, adds one line for a
+//                     typed Toolkit command, read by intent (toolkit-commands.cjs), and gives the
 //                     new governed rules and stale-copy notes once when Toolkit moved since the
 //                     session start gave them (rulesRefresh below).
 //   PreToolUse        refuses an agent's own answer to that question, everywhere; and in every
@@ -168,7 +169,9 @@ function respondSteady(event, input, options) {
       // cloud sessions, which cannot keep the owner's answer; nothing is held either way.
       const decision = cloud ? { action: 'pass' } : new gate.PromptHold(options).decide({ cwd: input.cwd, prompt: input.prompt, sessionId: gate.sessionIdOf(input) });
       if (decision.action === 'block') return { decision: 'block', reason: [decision.reason, approvalNote].filter(Boolean).join('\n') };
-      const said = [decision.context, approvalNote].filter(Boolean).join('\n');
+      // A typed Toolkit command, read by intent, gets its one line (toolkit-commands.cjs), unless the
+      // gate read this message itself (the governance question, a reply to it): the gate comes first.
+      const said = [decision.context, approvalNote, decision.context ? '' : require('./toolkit-commands.cjs').promptContext(input.prompt)].filter(Boolean).join('\n');
       // Toolkit moved since this chat's session start gave its governed rules: the new ones, once.
       const refresh = cloud ? null : rulesRefresh(input, gate, options, HOST_TEXT_LIMIT - (said ? Buffer.byteLength(`${said}\n\n`, 'utf8') : 0));
       const text = [said, refresh].filter(Boolean).join('\n\n');

@@ -1843,6 +1843,7 @@ module.exports = Object.freeze({
   TICKETS_BASENAME,
   ANSWER_SCRIPT,
   ownerMessage,
+  ownTyped,
   hasFrameMarkup,
   sessionIdOf,
   startSession,

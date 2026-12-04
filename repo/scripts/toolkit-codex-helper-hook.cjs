@@ -108,7 +108,9 @@ function decidePrompt(input, environment = process.env) {
   } catch { approvalNote = 'Toolkit could not record merge approvals from this message. A later merge still needs an unused recorded approval.'; }
   const decision = new (gate().PromptHold)({ environment }).decide({ cwd: input?.cwd, prompt: input?.prompt, sessionId: gate().sessionIdOf(input) });
   if (decision.action === 'block') return { block: [decision.reason, approvalNote].filter(Boolean).join('\n') };
-  const context = [decision.context, approvalNote].filter(Boolean).join('\n');
+  // A typed Toolkit command, read by intent, gets its one line (toolkit-commands.cjs), unless the gate
+  // read this message itself (the governance question, a reply to it): the gate comes first.
+  const context = [decision.context, approvalNote, decision.context ? '' : require('./toolkit-commands.cjs').promptContext(input?.prompt)].filter(Boolean).join('\n');
   return context ? { context } : {};
 }
 
