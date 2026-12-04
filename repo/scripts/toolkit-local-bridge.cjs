@@ -1489,9 +1489,7 @@ function formatAgentRulesPreflight(result) {
   const broken = brokenFiles ? `Toolkit markers in ${brokenFiles} are broken, so Toolkit cannot tell its text from the rest and leaves the file alone; fixing them by hand is the owner's choice, and nothing is due in this task.` : '';
   const owners = [leftover, broken].filter(Boolean);
   const note = (checks) => `Toolkit note: ${[...owners, ...(checks ? [checks] : [])].join(' Also, ')} No files were changed.`;
-  // A source checkout's sync rewrites its whole CLAUDE.md, broken markers included, so there they get
-  // the regenerate step below, never the owner's choice.
-  if (result.reference !== 'source-checkout' && findings.length && findings.every((finding) => OWNER_KINDS.includes(finding.kind))) return note('');
+  if (findings.length && findings.every((finding) => OWNER_KINDS.includes(finding.kind))) return note('');
   // The check installer cannot tell a newer copy from an older one, so with a newer Toolkit on
   // record the step is to refresh Toolkit, never to rewrite the checks from the running copy.
   if (result.direction === 'newer' && checksAndLeftovers) {
