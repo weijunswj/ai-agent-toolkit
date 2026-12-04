@@ -28,7 +28,9 @@ function scratch(t) {
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   return dir;
 }
-function cli(main, argv, environment = {}, now = () => new Date('2026-11-25T08:00:00.000Z')) {
+// A Claude Code session by default, so the stack profile follows the app (owner-claude).
+const CLAUDE = { CLAUDECODE: '1' };
+function cli(main, argv, environment = CLAUDE, now = () => new Date('2026-11-25T08:00:00.000Z')) {
   let out = '', err = '';
   const code = main(argv, { stdout: { write: text => { out += text; return true; } }, stderr: { write: text => { err += text; return true; } }, environment, now, root: ROOT });
   return { code, out, err };
@@ -36,7 +38,7 @@ function cli(main, argv, environment = {}, now = () => new Date('2026-11-25T08:0
 const set = (file, flags) => cli(settingsModule.main, ['set', '--file', file, ...flags, '--owner-said', 'fixture']);
 function settingsIn(dir, flags = ['--live-lanes', '2'], repository = 'example-owner/example-repo') {
   const file = path.join(dir, `settings-${repository.replace('/', '-')}.json`);
-  const made = set(file, ['--repository', repository, '--stack-profile', 'owner-claude', ...flags]);
+  const made = set(file, ['--repository', repository, ...flags]);
   assert.equal(made.code, 0, made.err);
   return file;
 }
@@ -57,13 +59,12 @@ function withFs(replacements, fn) {
   try { return fn(); } finally { Object.assign(fs, real); }
 }
 // A reader with settings in memory, for the tables: { placement, lanes } as the settings file has them.
-function reader({ placement = { default: 'remote_control' }, lanes = 2, block = false } = {}) {
+function reader({ placement = {}, lanes = 2, block = false, environment = CLAUDE } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-owner-lines-'));
   try {
-    const gates = Object.entries(placement.gates || {}).map(([gate, place]) => `,${gate}=${place}`).join('');
-    const file = settingsIn(dir, ['--live-lanes', String(lanes), '--placement', `${placement.default}${gates}`, ...(placement.device ? ['--device', placement.device] : []), ...(placement.folder ? ['--folder', placement.folder] : [])]);
+    const file = settingsIn(dir, ['--live-lanes', String(lanes), ...(placement.device ? ['--device', placement.device] : []), ...(placement.folder ? ['--folder', placement.folder] : [])]);
     const rendered = new settingsModule.ControllerSettings({ file, profiles: PROFILES }).render();
-    return new lintModule.OwnerLineLint({ profiles: PROFILES, settings: rendered.settings, rendered, blockBody: block ? BLOCK : null, environment: {} });
+    return new lintModule.OwnerLineLint({ profiles: PROFILES, settings: rendered.settings, rendered, blockBody: block ? BLOCK : null, environment });
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 }
 
@@ -80,7 +81,12 @@ const THREE_CASES = [
   '- The test repository is example-owner/example-repo.',
   '',
 ].join('\n');
-const SPLIT = ['--live-lanes', '1', '--placement', 'remote_control,G2=cloud', '--folder', 'C:\\work\\example-repo'];
+const SPLIT = ['--live-lanes', '1', '--folder', 'C:\\work\\example-repo'];
+// The lines the settings render: one pointer to the settings file for the live lanes and stack
+// profile (their values are never copied into instructions), and the owner's rule for where gates run.
+const POINTER = 'Live lanes and stack profile: read them from this computer\'s controller settings file with toolkit-controller-settings.cjs show --here, never from memory.';
+const SETTLED = `- ${POINTER}`;
+const RULE = folder => `Gates run on this device by Remote Control, else in cloud threads${folder ? ` (${folder})` : ''}.`;
 
 test('row 2: the three cases are each flagged with one fix, and a reworded duplicate is caught', t => {
   const dir = scratch(t);
@@ -90,11 +96,10 @@ test('row 2: the three cases are each flagged with one fix, and a reworded dupli
   const byLine = Object.fromEntries(result.findings.map(finding => [finding.line, finding]));
   assert.equal(byLine[3].kind, 'overrides-block');
   assert.deepEqual(byLine[3].fix, { action: 'delete' });
-  assert.equal(byLine[4].kind, 'conflicts-setting', 'all gates on the laptop, while the settings put G2 in the cloud');
-  assert.match(byLine[4].message, /It says placement remote_control, but the controller settings say remote_control G2=cloud/);
-  assert.deepEqual(byLine[4].fix, { action: 'replace', with: '- Gates run on this device by Remote Control; G2 in cloud threads (C:\\work\\example-repo).' });
-  assert.equal(byLine[5].kind, 'repeats-setting');
-  assert.deepEqual(byLine[5].fix, { action: 'replace', with: '- Stack profile: owner-claude' });
+  assert.equal(byLine[4].kind, 'repeats-setting', 'all gates on the laptop is the Remote Control half of the owner\'s rule');
+  assert.deepEqual(byLine[4].fix, { action: 'replace', with: `- ${RULE('C:\\work\\example-repo')}` });
+  assert.equal(byLine[5].kind, 'repeats-setting', 'a Claude Code session\'s stack profile is owner-claude');
+  assert.deepEqual(byLine[5].fix, { action: 'replace', with: `- ${POINTER}` });
   assert.equal(byLine[6].kind, 'duplicate', 'the stack line said again in other words');
   assert.deepEqual(byLine[6].fix, { action: 'delete' });
   assert.equal(result.findings.length, 4);
@@ -146,7 +151,8 @@ const NOT_READ = [
 ];
 
 test('H1: the whole line is the shape, or it is unknown: positive and negative controls', () => {
-  const lint = reader({ placement: { default: 'cloud', gates: { G1: 'remote_control' } }, lanes: 9 });
+  // Nine lanes, and a Claude Code session (owner-claude): every line of READ says something else.
+  const lint = reader({ lanes: 9 });
   for (const [body, says] of READ) {
     for (const line of [`- ${body}`, body, `* ${body}`, `1. ${body}`, `-  ${body.replace(' ', '  ')}`]) {
       const { findings, unknown } = lint.check(`${line}\n`);
@@ -159,26 +165,35 @@ test('H1: the whole line is the shape, or it is unknown: positive and negative c
       assert.deepEqual([result.findings, result.unknown], [[], [1]], line);
     }
   }
-  for (const settings of [{ default: 'cloud' }, { default: 'remote_control' }, { default: 'any' }]) {
-    const other = reader({ placement: settings });
-    const against = reader({ placement: settings, block: true });
+  for (const placement of [{}, { device: 'desk', folder: 'C:\\work' }]) {
+    const other = reader({ placement });
+    const against = reader({ placement, block: true });
     for (const line of NOT_READ) {
-      assert.deepEqual([other.check(`- ${line}\n`).findings, other.check(`- ${line}\n`).unknown], [[], [1]], `${settings.default}: ${line}`);
-      assert.deepEqual(against.check(`- ${line}\n`).findings.filter(finding => finding.fix || finding.kind !== 'repeats-block'), [], `${settings.default}, block: ${line}`);
+      assert.deepEqual([other.check(`- ${line}\n`).findings, other.check(`- ${line}\n`).unknown], [[], [1]], `${JSON.stringify(placement)}: ${line}`);
+      assert.deepEqual(against.check(`- ${line}\n`).findings.filter(finding => finding.fix || finding.kind !== 'repeats-block'), [], `${JSON.stringify(placement)}, block: ${line}`);
     }
   }
 });
 
-test('H1: a line that says what the settings say is a repeat only when it says all of it', () => {
-  const split = reader({ placement: { default: 'remote_control', gates: { G2: 'cloud' }, device: 'desk', folder: 'C:\\work' } });
-  const kind = line => split.check(`${line}\n`).findings[0]?.kind;
-  assert.equal(kind('- Gates run on this device by Remote Control; G2 in cloud threads (desk, C:\\work).'), undefined, 'the rendered line itself');
+// Where gates run is the owner's rule, Remote Control first, else cloud (INT-TK421-1512): a line
+// saying the Remote Control half is a repeat, and any other placement is a conflict with the rule.
+test('H1: a placement line repeats the owner\'s rule only when it says Remote Control for every gate', () => {
+  const desk = reader({ placement: { device: 'desk', folder: 'C:\\work' } });
+  const kind = line => desk.check(`${line}\n`).findings[0]?.kind;
+  assert.equal(kind(`- ${RULE('desk, C:\\work')}`), undefined, 'the rendered line itself');
+  assert.equal(kind('- Gates run on this device.'), 'repeats-setting');
+  assert.equal(kind('- Gates run on my computer; G1 on my computer.'), 'repeats-setting', 'a gate at the default adds nothing');
+  for (const line of ['- Gates run on this device; G2 in the cloud.', '- Gates run in cloud threads.', '- Gates run wherever the controller starts them.', '- Gates run on this device (C:\\old).']) {
+    const [found] = desk.check(`${line}\n`).findings;
+    assert.deepEqual([found.kind, found.fix], ['conflicts-setting', { action: 'replace', with: `- ${RULE('desk, C:\\work')}` }], line);
+    assert.match(found.message, /but gates run by Remote Control, else in cloud threads \(the owner's rule\)/, line);
+  }
   // The settings name the device desk, so a laptop may be another computer (M-A): asked, not fixed.
-  assert.equal(kind('- Gates run on this device; G2 in the cloud.'), 'repeats-setting');
-  assert.equal(kind('- Gates run on my computer; G1 on my computer; G2 in the cloud.'), 'repeats-setting', 'a gate at the default adds nothing');
-  assert.equal(kind('- Gates run on my laptop; G2 in the cloud.'), 'conflicts-setting');
-  assert.equal(split.check('- Gates run on my laptop; G2 in the cloud.\n').findings[0].fix, undefined);
-  for (const line of ['- Gates run on my laptop.', '- All gates run on my laptop.', '- Gates run on my laptop; G2 in the cloud (C:\\old).', '- Gates run on my laptop; G2 in the cloud (desk, C:\\old).', '- Gates run on my laptop; G1 in the cloud.']) assert.equal(kind(line), 'conflicts-setting', line);
+  for (const line of ['- Gates run on my laptop.', '- All gates run on my laptop.', '- Gates run on my laptop; G2 in the cloud.', '- Gates run on my laptop; G2 in the cloud (C:\\old).', '- Gates run on my laptop; G1 in the cloud.']) {
+    assert.deepEqual(desk.check(`${line}\n`).findings.map(finding => [finding.kind, finding.fix]), [['conflicts-setting', undefined]], line);
+  }
+  // Naming the device desk makes the laptop this computer: the rule line replaces it.
+  assert.deepEqual(desk.check('- Gates run on my laptop; G2 in the cloud (desk, C:\\old).\n').findings.map(finding => [finding.kind, finding.fix?.action]), [['conflicts-setting', 'replace']]);
   assert.equal(kind('- Gates run on my laptop; G2 in the cloud (other-desk, C:\\old).'), undefined, 'another device name is a word the reader does not know');
 });
 
@@ -186,18 +201,38 @@ test('H1: a second line with another value is a conflict naming both, and an equ
   const dir = scratch(t);
   const extra = ['--settings', settingsIn(dir)];
   const two = check(dir, '- Lanes: 2 working lanes (owner, 2026-11-25)\n- Lanes: 5 working lanes (owner, 2026-11-01)\n', extra);
-  assert.deepEqual([two.code, two.findings.length, two.findings[0].kind, two.findings[0].fix], [1, 1, 'conflicts-line', undefined]);
-  assert.match(two.findings[0].message, /^It says live lanes 5, but line 1 says 2, and the controller settings say 2\./);
+  assert.deepEqual(two.findings.map(finding => [finding.line, finding.kind, finding.fix?.action]), [[1, 'repeats-setting', 'replace'], [2, 'conflicts-line', undefined]]);
+  assert.match(two.findings[1].message, /^It says live lanes 5, but line 1 says 2, and the controller settings say 2\./);
   const without = check(dir, '- Stack: owner-claude\n- Stack: owner-gpt\n');
   assert.deepEqual([without.code, without.findings[1].kind, without.findings[1].fix], [1, 'conflicts-line', undefined]);
   assert.match(without.findings[1].message, /^It says stack profile owner-gpt, but line 1 says owner-claude\./);
   const folders = check(dir, '- Gates run on my laptop (C:\\a).\n- Gates run on my laptop (C:\\b).\n');
   assert.match(folders.findings[1].message, /^It says placement remote_control with C:\\b, but line 1 names C:\\a\./);
-  // The stale line first: it is the one fixed, and the settings' own line after it stays.
-  const stale = check(dir, '- Lanes: 5\n- Lanes: 2 working lanes (owner, 2026-11-25)\n', extra);
-  assert.deepEqual(stale.findings.map(finding => [finding.line, finding.kind]), [[1, 'conflicts-setting']]);
+  // With the settings' own pointer line already in the file, a stale line is removed, not replaced,
+  // and the pointer line stays.
+  const stale = check(dir, `- Lanes: 5\n- ${POINTER}\n`, extra);
+  assert.deepEqual(stale.findings.map(finding => [finding.line, finding.kind, finding.fix]), [[1, 'conflicts-setting', { action: 'delete' }]]);
+  assert.match(stale.findings[0].message, /^It says live lanes 5, but the controller settings say 2\. Remove it, or change the settings on the owner's word\.$/);
   const equal = check(dir, '- Lanes: 2 working lanes (owner, 2026-11-25)\n- 2 working lanes\n', extra);
-  assert.deepEqual(equal.findings.map(finding => [finding.line, finding.kind, finding.fix.action]), [[2, 'duplicate', 'delete']]);
+  assert.deepEqual(equal.findings.map(finding => [finding.line, finding.kind, finding.fix.action]), [[1, 'repeats-setting', 'replace'], [2, 'duplicate', 'delete']]);
+});
+
+// The lanes and stack profile lines are both replaced by the one pointer line, so two of them tapped
+// together leave it once: the first is replaced and the later one removed.
+test('two settings lines replaced by the one pointer line leave it once', t => {
+  const dir = scratch(t);
+  const extra = ['--settings', settingsIn(dir)];
+  const { file, findings } = check(dir, '- Lanes: 2\n- Keep it small.\n- Stack: owner-gpt\n', extra);
+  assert.deepEqual(findings.map(finding => [finding.line, finding.kind, finding.fix?.action]), [[1, 'repeats-setting', 'replace'], [3, 'conflicts-setting', 'replace']]);
+  const applied = apply(file, findings.map(finding => finding.id).join(','), extra);
+  assert.equal(applied.code, 0, applied.err);
+  assert.equal(fs.readFileSync(file, 'utf8'), `- ${POINTER}\n- Keep it small.\n`);
+  assert.deepEqual(fixes(check(dir, fs.readFileSync(file, 'utf8'), extra)), [], 'settled');
+  // Tapped one at a time, the second is offered as a removal once the pointer line is there.
+  const one = check(dir, '- Lanes: 2\n- Stack: owner-gpt\n', extra);
+  assert.equal(apply(one.file, one.findings[1].id, extra).code, 0);
+  const next = check(dir, fs.readFileSync(one.file, 'utf8'), extra);
+  assert.deepEqual(next.findings.map(finding => [finding.line, finding.kind, finding.fix?.action]), [[1, 'repeats-setting', 'delete']]);
 });
 
 // From the G2 round 2 of PR 1522 (M-A): "this device", "my computer" or "by Remote Control" is the
@@ -222,19 +257,18 @@ test('M-A: two lines naming two kinds of computer are a conflict with no fix, ne
 
 test('M-A: a line naming a kind of computer is never what the settings say when they name a device', t => {
   const dir = scratch(t);
-  const withDevice = ['--settings', settingsIn(dir, ['--live-lanes', '2', '--placement', 'remote_control', '--device', 'laptop-1'])];
+  const withDevice = ['--settings', settingsIn(dir, ['--live-lanes', '2', '--device', 'laptop-1'])];
   const found = check(dir, '- Gates run on the desktop.\n', withDevice);
   assert.deepEqual(found.findings.map(finding => [finding.kind, finding.fix]), [['conflicts-setting', undefined]]);
   assert.equal(found.findings[0].message, 'It says placement remote_control on the desktop, but the controller settings name the device laptop-1: it may be another computer. Ask the owner which one stands, or change the settings on the owner\'s word; no fix is offered.');
   assert.equal(found.code, 1, 'a conflict with no fix still needs the owner');
   // When the place differs too, both are named (G2 round 1 of PR 1544, L3).
-  const cloud = ['--settings', settingsIn(dir, ['--live-lanes', '2', '--placement', 'cloud', '--device', 'laptop-1'], 'example-owner/cloud-repo')];
-  assert.match(check(dir, '- Gates run on my desktop.\n', cloud).findings[0].message, /^It says placement remote_control on my desktop, but the controller settings say cloud and name the device laptop-1: it may be another computer\./);
+  assert.match(check(dir, '- Gates run on my desktop; G2 in the cloud.\n', withDevice).findings[0].message, /^It says placement remote_control G2=cloud on my desktop; G2 in the cloud, but gates run by Remote Control, else in cloud threads \(the owner's rule\), and the controller settings name the device laptop-1: it may be another computer\./);
   // The device itself, named in the brackets, is the same computer; "this device" is too.
   assert.deepEqual(check(dir, '- Gates run on my laptop (laptop-1).\n', withDevice).findings.map(finding => finding.kind), ['repeats-setting']);
   assert.deepEqual(check(dir, '- Gates run on this device.\n', withDevice).findings.map(finding => finding.kind), ['repeats-setting']);
   // With no device in the settings, a named kind keeps its one fix (the settings line replaces it).
-  const noDevice = ['--settings', settingsIn(dir, ['--live-lanes', '2', '--placement', 'remote_control'], 'example-owner/other-repo')];
+  const noDevice = ['--settings', settingsIn(dir, ['--live-lanes', '2'], 'example-owner/other-repo')];
   const kept = check(dir, '- Gates run on my laptop.\n', noDevice);
   assert.deepEqual(kept.findings.map(finding => [finding.kind, finding.fix?.action]), [['repeats-setting', 'replace']]);
 });
@@ -391,7 +425,7 @@ test('H1: no line of this repository\'s own instruction files is offered a fix',
   const files = ['AGENTS.md', 'CLAUDE.md', 'README.md', 'repo/CONTROLLER.md', ...list('repo/controller'), ...list('repo/contracts/agent-rules'), ...list('repo/docs/agent-playbooks'),
     ...list('repo/contracts/claude-projects/web-controller-projects'), ...list('repo/contracts/claude-projects/web-controller-projects/reference')];
   assert.ok(files.length > 30);
-  const readers = [reader({ placement: { default: 'cloud' } }), reader({ placement: { default: 'any' }, lanes: 1 }), new lintModule.OwnerLineLint({ profiles: PROFILES, environment: {} }),
+  const readers = [reader(), reader({ placement: { device: 'desk' }, lanes: 1, environment: { CODEX_THREAD_ID: 'thread-1' } }), new lintModule.OwnerLineLint({ profiles: PROFILES, environment: {} }),
     new lintModule.OwnerLineLint({ profiles: PROFILES, blockBody: BLOCK, environment: {} })];
   for (const rel of files) {
     const text = fs.readFileSync(path.join(ROOT, rel), 'utf8');
@@ -405,7 +439,7 @@ test('H1: no line of this repository\'s own instruction files is offered a fix',
 });
 
 test('H1: hostile inputs that hold settings lines are never read as a line with a fix', () => {
-  const lint = reader({ block: true, lanes: 9, placement: { default: 'any' } });
+  const lint = reader({ block: true, lanes: 9 });
   const offers = text => { try { return lint.check(text).findings.some(finding => finding.fix); } catch { return false; } };
   const settingsLines = ['- Lanes: 5 working lanes', '- Stack: owner-gpt', '- Gates run in cloud threads', '- Post format: one paragraph per post'];
   for (const line of settingsLines) assert.ok(offers(`${line}\n`), `control: ${line}`);
@@ -460,9 +494,9 @@ test('M2: a fix is bound to its replacement, its line, the whole file and the se
   const dir = scratch(t);
   const settings = settingsIn(dir);
   const extra = ['--settings', settings, '--repository', 'example-owner/example-repo'];
-  const text = '- Lanes: 5 working lanes\n\nKeep the changelog short and plain for readers.\nKeep the changelog short and plain for readers.\nKeep the changelog short and plain for readers.\n';
+  const text = '- Gates run in cloud threads.\n\nKeep the changelog short and plain for readers.\nKeep the changelog short and plain for readers.\nKeep the changelog short and plain for readers.\n';
   const { file, findings } = check(dir, text, extra);
-  const [lanes, second, third] = findings;
+  const [place, second, third] = findings;
   assert.deepEqual(findings.map(finding => finding.line), [1, 4, 5]);
   assert.equal(new Set(findings.map(finding => finding.id)).size, 3);
   const unchanged = (result, name) => {
@@ -471,20 +505,20 @@ test('M2: a fix is bound to its replacement, its line, the whole file and the se
   };
   // The settings moved on: the replacement shown is no longer the one that would be written.
   const before = fs.readFileSync(settings);
-  assert.equal(set(settings, ['--live-lanes', '9']).code, 0);
-  unchanged(apply(file, lanes.id, extra), 'replacement');
+  assert.equal(set(settings, ['--folder', 'C:\\moved']).code, 0);
+  unchanged(apply(file, place.id, extra), 'replacement');
   fs.writeFileSync(settings, before);
   // Another repository's settings, even where their line reads the same.
   const other = settingsIn(dir, ['--live-lanes', '2'], 'example-owner/other-repo');
-  unchanged(apply(file, lanes.id, ['--settings', other]), 'repository');
-  const named = apply(file, lanes.id, ['--settings', other, '--repository', 'example-owner/example-repo']);
+  unchanged(apply(file, place.id, ['--settings', other]), 'repository');
+  const named = apply(file, place.id, ['--settings', other, '--repository', 'example-owner/example-repo']);
   assert.deepEqual([named.code, named.out], [1, '']);
   assert.match(named.err, /^These controller settings are for example-owner\/other-repo, not example-owner\/example-repo/);
   assert.equal(cli(lintModule.main, ['check', '--file', file, '--settings', other, '--repository', 'example-owner/example-repo']).code, 2);
   // Any change elsewhere in the file, the line moved, and another line's number.
   for (const changed of [`${text}More.\n`, `\n${text}`, text.replace('plain', 'Plain'), text.replace(/\n/g, '\r\n')]) {
     fs.writeFileSync(file, changed);
-    unchanged(apply(file, lanes.id, extra), JSON.stringify(changed));
+    unchanged(apply(file, place.id, extra), JSON.stringify(changed));
     assert.equal(fs.readFileSync(file, 'utf8'), changed);
   }
   fs.writeFileSync(file, text);
@@ -495,9 +529,9 @@ test('M2: a fix is bound to its replacement, its line, the whole file and the se
   assert.match(done.out, new RegExp(`^Applied and read back: ${third.id} \\(removed "Keep the changelog short and plain for readers\\."\\)\\.$`, 'm'));
   const left = fs.readFileSync(file, 'utf8');
   assert.equal(left, text.slice(0, text.lastIndexOf('Keep')));
-  for (const id of [third.id, second.id, lanes.id]) unchanged(apply(file, id, extra), 'applied before');
+  for (const id of [third.id, second.id, place.id]) unchanged(apply(file, id, extra), 'applied before');
   assert.equal(fs.readFileSync(file, 'utf8'), left);
-  for (const ids of ['', ',', `${lanes.id},${lanes.id}`]) assert.equal(apply(file, ids, extra).code, 2, ids);
+  for (const ids of ['', ',', `${place.id},${place.id}`]) assert.equal(apply(file, ids, extra).code, 2, ids);
 });
 
 test('apply changes only the fixes the owner tapped, all at once, and keeps CRLF and list marks', t => {
@@ -511,9 +545,9 @@ test('apply changes only the fixes the owner tapped, all at once, and keeps CRLF
   assert.equal(applied.code, 0, applied.err);
   const expected = THREE_CASES.split('\n');
   expected.splice(5, 1);
-  expected[4] = '- Stack profile: owner-claude';
+  expected[4] = `- ${POINTER}`;
   assert.equal(fs.readFileSync(file, 'utf8'), expected.join('\r\n'), 'the post format and laptop lines the owner did not tap stay');
-  for (const [mark, shown] of [['* ', '* Stack profile: owner-claude'], ['12. ', '12. Stack profile: owner-claude'], ['', 'Stack profile: owner-claude']]) {
+  for (const [mark, shown] of [['* ', `* ${POINTER}`], ['12. ', `12. ${POINTER}`], ['', POINTER]]) {
     const one = check(dir, `${mark}Stack: owner-claude\n`, extra);
     assert.equal(one.findings[0].fix.with, shown);
     assert.equal(apply(one.file, one.findings[0].id, extra).code, 0);
@@ -530,10 +564,10 @@ test('M3: every byte outside the fixed line stays, and a file that is not UTF-8 
   const bytes = (...parts) => Buffer.concat(parts.map(part => Buffer.from(part)));
   const mark = [0xef, 0xbb, 0xbf];
   for (const [name, before, after] of [
-    ['mixed endings', bytes('First.\r\n\r\n- Lanes: 5\r\n\nLast  \n'), bytes('First.\r\n\r\n- Lanes: 2 working lanes (owner, 2026-11-25)\r\n\nLast  \n')],
-    ['a byte order mark', bytes(mark, '- Lanes: 5\n- caf', [0xc3, 0xa9], '\n'), bytes(mark, '- Lanes: 2 working lanes (owner, 2026-11-25)\n- caf', [0xc3, 0xa9], '\n')],
-    ['no last line end', bytes('First.\r\n\r\n- Lanes: 5'), bytes('First.\r\n\r\n- Lanes: 2 working lanes (owner, 2026-11-25)')],
-    ['trailing spaces on the line', bytes('- Lanes: 5  \n- Other.\n'), bytes('- Lanes: 2 working lanes (owner, 2026-11-25)\n- Other.\n')],
+    ['mixed endings', bytes('First.\r\n\r\n- Lanes: 5\r\n\nLast  \n'), bytes(`First.\r\n\r\n${SETTLED}\r\n\nLast  \n`)],
+    ['a byte order mark', bytes(mark, '- Lanes: 5\n- caf', [0xc3, 0xa9], '\n'), bytes(mark, `${SETTLED}\n- caf`, [0xc3, 0xa9], '\n')],
+    ['no last line end', bytes('First.\r\n\r\n- Lanes: 5'), bytes(`First.\r\n\r\n${SETTLED}`)],
+    ['trailing spaces on the line', bytes('- Lanes: 5  \n- Other.\n'), bytes(`${SETTLED}\n- Other.\n`)],
   ]) {
     const { file, findings } = check(dir, before, extra);
     const applied = apply(file, findings[0].id, extra);
@@ -600,7 +634,7 @@ test('a linked owner file stays a link', { skip: process.platform === 'win32' &&
   const { findings } = JSON.parse(cli(lintModule.main, ['check', '--file', link, ...extra, '--json']).out);
   assert.equal(apply(link, findings[0].id, extra).code, 0);
   assert.ok(fs.lstatSync(link).isSymbolicLink());
-  assert.equal(fs.readFileSync(file, 'utf8'), '- Lanes: 2 working lanes (owner, 2026-11-25)\n');
+  assert.equal(fs.readFileSync(file, 'utf8'), `${SETTLED}\n`);
 });
 
 test('check says when it could not run (exit 2), apart from something to settle (1) and nothing to do (0)', t => {

@@ -30,7 +30,7 @@ const BINDING_SCHEMA = 'toolkit.programme-binding.v1';
 // An early name for the binding; reported for the owner, never read or rewritten.
 const LEGACY_BINDING_FILE = Object.freeze(['.github', 'ai-agent-toolkit-programme.json']);
 const AGENTS_READ_LIMIT = 1024 * 1024;
-const BINDING_READ_LIMIT = 64 * 1024;
+const { BINDING_READ_LIMIT } = bindingCache;
 const GIT_FILE_READ_LIMIT = 4096;
 const GIT_CONFIG_READ_LIMIT = 1024 * 1024;
 // A "no" this clone keeps for itself (rule L1): one small file in the clone's common git folder.

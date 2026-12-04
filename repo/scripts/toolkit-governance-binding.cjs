@@ -363,6 +363,7 @@ function isFresh(entry, now = new Date()) {
 }
 
 module.exports = Object.freeze({
+  BINDING_READ_LIMIT,
   cloudSession,
   CACHE_SCHEMA,
   CACHE_DIR,

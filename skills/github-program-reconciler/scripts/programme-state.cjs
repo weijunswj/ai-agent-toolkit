@@ -485,6 +485,7 @@ const FINDING_CODES = Object.freeze({
   JOURNAL_ERROR: { source: 'reconcile', catch_all: true, next_action: "Controller: check the executor's checkpoint failure" },
   JOURNAL_INVALID: { source: 'reconcile', catch_all: true, next_action: 'Controller: check the unusable checkpoint journal' },
   CLASS_LEGACY: { source: 'reconcile', catch_all: true, next_action: 'Controller: migrate the old classes with the patch from reconcile --json' },
+  RELEASE_UPDATE_FAILED: { source: 'reconcile', catch_all: true, next_action: 'Controller: a release data update the sweep runs by itself failed on this document; read why, fix the document on the owner\'s word if it needs it, and the next pass runs the update again' },
   ORDER_TIE: { source: 'reconcile', catch_all: true, next_action: 'Controller: give the tied tasks distinct priorities' },
   DEPENDENCY_CYCLE: { source: 'reconcile', catch_all: true, next_action: 'Controller: these queued tasks each wait for another in a loop, so their `after` is ignored and they keep their place; remove the `after` entry that is wrong with update-parent' },
   DUPLICATE_HIERARCHY: { source: 'reconcile', catch_all: true, next_action: 'Controller: decide which registered parent owns the issue; nothing was moved' },
@@ -1821,10 +1822,19 @@ function stampChild(previous, next, now, { readers = false } = {}) {
   return stampKeepOpen(previous, next, now);
 }
 
+// The heads noted on the task's open PRs (private.pr_heads), as sorted [pr, head] pairs. A merged or
+// closed PR's heads are left out, so noting an old PR's head is no work; its merge is, through `prs`.
+function openPrHeads(doc) {
+  const open = new Set([doc.pr, ...(doc.prs || [])].filter(pr => isObject(pr) && ['OPEN', 'DRAFT'].includes(pr.state)).map(pr => pr.number));
+  return (doc.private?.pr_heads || []).filter(entry => open.has(entry?.pr)).map(entry => [entry.pr, entry.head ?? null])
+    .sort((a, b) => a[0] - b[0] || String(a[1]).localeCompare(String(b[1])));
+}
+
 // The facts that are real work on a task (INT-TK421-1507): its lifecycle, gate (role, state,
-// assignment, returns), PRs (number, state, head), review verdicts, UAT and the agent's UAT result,
-// blockers, release and ticked rows. Bookkeeping (journals seen, private stamps, pending effects,
-// attention, the Toolkit version stamp) is left out.
+// assignment, returns), PRs (number, state, head), every head the passes noted on the task's open PRs
+// (private.pr_heads: a push to any open task PR, stacked ones included, is work), review verdicts, UAT
+// and the agent's UAT result, blockers, release and ticked rows. Bookkeeping (journals seen, private
+// stamps, pending effects, attention, the Toolkit version stamp) is left out.
 function workDigest(doc) {
   const gate = doc.gate || {};
   const agent = doc.private?.agent_uat;
@@ -1832,6 +1842,7 @@ function workDigest(doc) {
     lifecycle: doc.lifecycle ?? null,
     gate: { role: gate.role ?? null, state: gate.state ?? null, assignment: gate.assignment?.id ?? null, returns: (gate.returns || []).map(entry => [entry.return_id ?? null, entry.consumed ?? null, entry.verdict ?? null]) },
     prs: [doc.pr, ...(doc.prs || [])].filter(isObject).map(pr => [pr.number ?? null, pr.state ?? null, pr.head ?? null]),
+    heads: openPrHeads(doc),
     review: doc.review?.verdicts || [],
     uat: doc.uat || null,
     agent: isObject(agent) ? [agent.state ?? null, agent.at_head ?? null] : null,
@@ -2365,16 +2376,18 @@ function assignGate(doc, { assignment, role, supersede = false, reason = null, n
 }
 
 // The controller reopens a gate. An accepted (RETIRED) gate gets a new assignment for its correction,
-// which removes the acceptance; a submitted return is sent back (REOPEN); a gate waiting on the owner
+// in the role `role` names (its own role when none is named), which removes the acceptance; a submitted return is sent back (REOPEN); a gate waiting on the owner
 // continues once the controller has recorded the answer.
-function reopenGate(doc, { reason, assignment = null, now = null }) {
+function reopenGate(doc, { reason, assignment = null, role = null, now = null }) {
   const why = needsReason(reason, 'reopen');
   const next = clone(doc);
   const gate = next.gate;
   if (gate.state === 'RETIRED') {
     if (!ASSIGNMENT_ID.test(String(assignment || ''))) throw new ProgrammeError('USAGE', 'Reopening an accepted gate needs --assignment <new id> for the correction.');
     if (gate.assignment?.id === assignment || assignmentUsed(next, assignment)) throw new ProgrammeError('USAGE', `Assignment ${assignment} was used before; every assignment needs a new id.`);
+    if (role !== null && !GATE_ROLES.includes(role)) throw new ProgrammeError('USAGE', 'reopen --role takes G0, G1 or G2.');
     endAssignment(next, 'REOPENED', why);
+    if (role !== null) gate.role = role;
     gate.assignment = { id: assignment, role: gate.role };
     gate.state = 'ASSIGNED';
     gate.session_id = null;
@@ -2385,6 +2398,7 @@ function reopenGate(doc, { reason, assignment = null, now = null }) {
     return next;
   }
   if (assignment) throw new ProgrammeError('GATE_STATE', `--assignment is only for reopening an accepted gate; #${next.issue} is ${gate.state || 'not assigned'}.`);
+  if (role !== null) throw new ProgrammeError('USAGE', `--role is only for reopening an accepted gate with a new assignment; #${next.issue} is ${gate.state || 'not assigned'} and keeps role ${gate.role || 'none'}.`);
   if (gate.state === 'SUBMITTED') {
     const pending = gate.returns.filter(entry => !entry.consumed).at(-1);
     if (pending) { pending.consumed = true; pending.verdict = 'REOPEN'; }
@@ -2481,8 +2495,9 @@ function consumeReturn(doc, { returnId, verdict, writer = null, parentDoc = null
   if (verdict === 'ACCEPT' && next.gate.role === 'G1') {
     // The command line passes the live PR head; without it the last observed head is used.
     const head = liveHead === undefined ? next.pr.head : liveHead;
-    const passed = isSha(head) && next.review.state === 'PASSED'
-      && next.review.verdicts.some(item => item.verdict === 'PASSED' && item.head === head);
+    // A body-only review carry at that head (the caller read it as the landing finder does) stands too.
+    const passed = isSha(head) && ((next.review.state === 'PASSED' && next.review.verdicts.some(item => item.verdict === 'PASSED' && item.head === head))
+      || (review?.carried === true && review.head === head));
     if (!passed) {
       throw new ProgrammeError('EVIDENCE_STALE', `G1 is accepted only after a G2 review PASSED at the live PR head (${isSha(head) ? shortSha(head) : 'no PR head found'}). Controller: record the G2 verdict at that head first, or consume this return as REOPEN.`);
     }
@@ -2746,6 +2761,60 @@ function legacyMigrationPatch(parent) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Release data updates (pure)
+//
+// One-time document updates each repository's sweep runs by itself, so a document an older Toolkit
+// wrote catches up with no controller step. Each entry: id; scope (only 'parent' is run today); needed(doc) and apply(doc), pure, where apply must
+// leave needed false; per_pass, how many documents one pass changes. An entry is added here only
+// once it is safe unattended in every repository: it never deletes, closes or edits the programme
+// file, and never edits the owner's own page text (the DONE WHEN rows conversion stays a controller
+// step for that reason). Statuses are never stored by an entry.
+const RELEASE_UPDATES = Object.freeze([
+  // The older CORE, HARDENING and LATER classes, retired long ago: the same migration the
+  // CLASS_LEGACY patch made by hand, COMMITTED with the old sequence kept as the order.
+  Object.freeze({ id: 'legacy-task-classes', scope: 'parent', per_pass: 1,
+    needed: doc => (doc.outcomes || []).some(outcome => LEGACY_CLASSES.includes(outcome.class)),
+    apply: doc => ({ ...clone(doc), outcomes: legacyMigrationPatch(doc).outcomes }) }),
+]);
+
+// Runs the scope entries of registry over docs at the running release. records is the parent's
+// private release_updates ({ [id]: { first, last, count, toolkit } }). Returns the documents (changed
+// ones replaced), the records, what was applied ([{ id, index }]) and what failed ([{ id, index,
+// message }]): a failure stops only its entry, for this pass. A document last written by the copy that
+// recorded an entry, or a newer one, is skipped without being read: no write from those copies can
+// bring back what the entry changed. One an older copy wrote since is read again.
+function runReleaseUpdates({ docs, scope, records = {}, running, now, registry = RELEASE_UPDATES }) {
+  const { compareVersions, SEMVER } = require('../../../repo/scripts/toolkit-version.cjs');
+  const next = [...docs];
+  const kept = clone(records || {});
+  const applied = [];
+  const failed = [];
+  for (const entry of registry.filter(item => item.scope === scope)) {
+    let changed = 0;
+    for (let index = 0; index < next.length && changed < entry.per_pass; index += 1) {
+      const doc = next[index];
+      const stamp = doc?.volatile?.toolkit;
+      const ran = kept[entry.id]?.toolkit;
+      if (SEMVER.test(String(stamp ?? '')) && SEMVER.test(String(ran ?? '')) && compareVersions(stamp, ran) >= 0) continue;
+      try {
+        if (!entry.needed(doc)) continue;
+        const updated = entry.apply(doc);
+        if (entry.needed(updated)) throw new ProgrammeError('RELEASE_UPDATE_UNSETTLED', 'the update left the document still needing it');
+        next[index] = updated;
+        changed += 1;
+        const before = kept[entry.id];
+        kept[entry.id] = { first: before?.first || now, last: now, count: (before?.count || 0) + 1, toolkit: running };
+        applied.push({ id: entry.id, index });
+      } catch (error) {
+        failed.push({ id: entry.id, index, message: String(error?.message || error).slice(0, 200) });
+        break;
+      }
+    }
+  }
+  return { docs: next, records: kept, applied, failed };
+}
+
+// ---------------------------------------------------------------------------------------------
 // Check evaluation (pure)
 
 const FAILED_CONCLUSIONS = new Set(['FAILURE', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'ERROR']);
@@ -3000,9 +3069,12 @@ const TOOLKIT_COMMENT = /<!-- (?:toolkit-closing|toolkit-parent-repair|programme
 
 // When a row last changed, as a time in milliseconds, or null: a finished row's completion; a started
 // row's last real work (private.worked_at, else its last write until its first real work) or newest
-// comment a person wrote (bot accounts and Toolkit's own comments left out); a queued row none.
+// comment a person who can write here wrote (owner, member or collaborator, the rule records use: an
+// outside account's comment on a public task never moves it; bot accounts and Toolkit's own comments
+// left out); a queued row none.
 function lastUpdatedAt(outcome, child, issue, comments) {
-  const human = comment => !TOOLKIT_COMMENT.test(String(comment.body || '')) && !require('./decision-trace-audit.cjs').isBot(comment);
+  const writer = new Set(require('./decision-history.cjs').writerComments(comments));
+  const human = comment => writer.has(comment) && !TOOLKIT_COMMENT.test(String(comment.body || '')) && !require('./decision-trace-audit.cjs').isBot(comment);
   const times = isFinished(outcome, child) ? [completedAt(child, issue)]
     : graphClass(outcome, child) === 'NOW' ? [child?.private?.worked_at || child?.volatile?.written_at, ...comments.filter(human).map(comment => comment.created_at)] : [];
   const newest = Math.max(...times.filter(Boolean).map(value => Date.parse(value)).filter(Number.isFinite));
@@ -3305,7 +3377,7 @@ function explainQueue(parent, children, facts) {
 // assignment of every unfinished task whose gate is in LIVE_GATE_STATES (journalNeeded;
 // BoardFactsReader reads them); `unblocked`, the tasks with an open or disposed UNBLOCKED finding (every readable
 // blocker met); `finished`, the tasks finished in their documents. `docs` maps issue -> child document.
-function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, owedMerged = null } = {}) {
+function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, verdictsUnread = null, owedMerged = null } = {}) {
   const at = typeof now === 'number' ? now : Date.parse(String(now ?? ''));
   if (!Number.isFinite(at)) throw new ProgrammeError('USAGE', 'A board read needs the time it is read at.');
   if (!(journals instanceof Map)) throw new ProgrammeError('USAGE', 'A board read needs its journal times as a map.');
@@ -3327,6 +3399,9 @@ function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, 
     // The tasks whose newest merged PR, as a pass read it, still says `UAT: OWNER_TEST_NEEDED` with nothing
     // settling it (issue -> PR number; owedMergedUat): the sign-off cell names that owner test.
     owedMerged: owedMerged instanceof Map ? owedMerged : new Map(),
+    // The code of a G2 verdict read the pass tried and failed, or null: a PASS cannot be told from one that
+    // lists fixes, so its cell says the verdict was not read rather than draw a merge due.
+    verdictsUnread: typeof verdictsUnread === 'string' && verdictsUnread ? verdictsUnread : null,
   });
 }
 
@@ -3544,6 +3619,7 @@ function pausedFact(outcome, child, facts, { waits, met, ower }) {
   const pr = child.pr || {};
   if (['OPEN', 'DRAFT'].includes(pr.state) && child.review?.state === 'PASSED' && (child.review.verdicts || []).some(verdict => verdict.head === pr.head)) {
     if (facts.fixOwed?.has(`${pr.number}:${pr.head}`)) return lane(`Fix due: PR #${pr.number} (its G2 PASS lists fixes)`);
+    if (facts.verdictsUnread) return { text: `Merge or fix due: PR #${pr.number} (G2 verdict not read: ${facts.verdictsUnread})`, chore: 'merge' };
     return { text: `Merge due: PR #${pr.number}`, chore: 'merge' };
   }
   return null;
@@ -6968,6 +7044,17 @@ function readBoardVerdicts({ reader, binding, now }) {
   }
 }
 
+// The verdicts a pass's board reads and the code of a verdict read that failed: from the open-PR facts on a
+// refresh pass (no boarding read, as no open pull request could be ready, reads as none) or from
+// readBoardVerdicts on a pass that reads no other open-PR facts.
+function boardVerdictsOf(observed) {
+  if (observed.openPrs) {
+    const unread = observed.openPrs.boarding_unread || null;
+    return { verdicts: observed.openPrs.boarding?.verdicts ?? (unread ? null : []), verdictsUnread: unread };
+  }
+  return { verdicts: observed.boardVerdicts?.verdicts ?? null, verdictsUnread: observed.boardVerdicts?.unread || null };
+}
+
 function readOpenPrFacts({ reader, binding, parent, docs, open, now }) {
   const facts = { store: [], store_unread: null, checks: new Map(), checks_unread: null, boarding: null, boarding_unread: null };
   const attempt = (read, failed) => {
@@ -7389,6 +7476,7 @@ const EFFECT_TEXT = {
     : effect.state === false ? `Update the ${staleParts(effect)} in #${effect.target.issue}'s body` : `${effect.insert ? 'Add' : effect.move ? 'Move' : 'Update'} the state block in #${effect.target.issue}'s body`),
   replace_pr_nav: effect => `Write the PATH and STATUS blocks at the top of PR #${effect.target.pr}`,
   update_attention: effect => `Update the attention findings on #${effect.target.issue} (${effect.line} after this pass)`,
+  release_update: effect => `Run the release data update${effect.ids.length === 1 ? '' : 's'} ${effect.ids.join(', ')} on #${effect.target.issue}'s state document, once, and record it`,
   post_index_comment: effect => effect.target.directory ? `Move #${effect.target.issue}'s comment topics into index pages` : `Move #${effect.target.issue}'s "${effect.label || effect.target.tag || OTHER_COMMENTS}" comment trace (${effect.lines.length} link(s)) into a new index comment`,
   post_archive_comment: effect => (/^note-/.test(String(effect.target.key)) ? `Move the notes marked under \`## Archive\` off #${effect.target.issue}'s page into a verified comment` : `Archive programme content from #${effect.target.issue} in a verified comment`),
   edit_archive_comment: effect => `Update a registered programme archive comment on #${effect.target.issue}`,
@@ -7429,12 +7517,13 @@ function holdScope(kind) {
 // pass already read (Reconciler.readJournals) are taken as they are; the rest come in one batched store
 // read (StateStore.journalTimes).
 class BoardFactsReader {
-  constructor({ store, now, verdicts = null, owedMerged = null }) {
+  constructor({ store, now, verdicts = null, verdictsUnread = null, owedMerged = null }) {
     const at = Date.parse(String(now ?? ''));
     if (!Number.isFinite(at)) throw new ProgrammeError('USAGE', 'A board read needs the time it is read at.');
     this.store = store;
     this.now = at;
     this.verdicts = verdicts;
+    this.verdictsUnread = verdictsUnread;
     this.owedMerged = owedMerged;
     this.times = new Map();
   }
@@ -7465,7 +7554,7 @@ class BoardFactsReader {
     const missing = needed.filter(entry => !this.times.has(`${entry.issue}:${entry.assignment}`));
     if (missing.length) for (const [key, at] of this.store.journalTimes(missing)) this.times.set(key, at);
     const journals = new Map(needed.map(entry => [entry.issue, { assignment: entry.assignment, at: this.times.get(`${entry.issue}:${entry.assignment}`) ?? null }]));
-    return boardFacts(parent, docs, { now: this.now, journals, verdicts: this.verdicts, owedMerged: this.owedMerged });
+    return boardFacts(parent, docs, { now: this.now, journals, verdicts: this.verdicts, verdictsUnread: this.verdictsUnread, owedMerged: this.owedMerged });
   }
 }
 
@@ -7511,7 +7600,9 @@ class Reconciler {
 
   // `frozenReadersSince` is the first release that reads frozen pages (programme-freeze.cjs
   // FROZEN_READERS_SINCE): pages are frozen only once the binding's min_toolkit is at or above it.
-  constructor({ store, reader, mutator, binding, writer = null, toolkitVersion = null, threshold = DEFAULT_THRESHOLD, now = null, refreshFacts = false, pass = null, readCache = null, frozenReadersSince = undefined }) {
+  constructor({ store, reader, mutator, binding, writer = null, toolkitVersion = null, threshold = DEFAULT_THRESHOLD, now = null, refreshFacts = false, pass = null, readCache = null, frozenReadersSince = undefined, releaseUpdates = RELEASE_UPDATES }) {
+    // The release data updates this copy runs (runReleaseUpdates).
+    this.releaseUpdates = releaseUpdates;
     this.frozenReadersSince = frozenReadersSince === undefined ? freezer().FROZEN_READERS_SINCE : frozenReadersSince;
     this.store = store;
     // The clock attention findings are dated by (the store's clock dates only its own commits).
@@ -8211,6 +8302,14 @@ class Reconciler {
         const pr = isInt(doc.pr?.number, 1) && ['OPEN', 'DRAFT'].includes(doc.pr.state) ? prsRead.get(doc.pr.number) : null;
         if (pr && ['MERGED', 'CLOSED'].includes(pr.state)) said.push(`its PR #${doc.pr.number} is ${pr.state.toLowerCase()} while its state still says open`);
       }
+      // An agent UAT recorded STARTED reads as work in progress for a day (liveWork); past that, or with no
+      // start time recorded (written before this binding read it), the row still says started with no result.
+      if (uatOwer(doc) === 'agent' && agentUatAt(doc, doc.uat.at_head) === 'STARTED') {
+        const started = Date.parse(String(doc.private.agent_uat.at ?? ''));
+        if (!Number.isFinite(started) || facts.now - started >= LIVE_WINDOW_HOURS * HOUR_MS) {
+          said.push(`its agent UAT at ${shortSha(doc.uat.at_head)} ${Number.isFinite(started) ? `started ${sgtMinute(started)} SGT and has no result after ${LIVE_WINDOW_HOURS} hours` : 'reads started with no start time recorded, so it never shows as at work'}: record its result, restart it, or dispose with the reason`);
+        }
+      }
       if (said.length) findings.push({ code: 'BOARD_ROW_STALE', issue: outcome.issue, detail: `shown ${status} (${cutText(reason, 120)}), but ${said.join('; ')}` });
     }
   }
@@ -8909,7 +9008,7 @@ class Reconciler {
   // seeded with the journals the pass read, so the pass has one clock and reads each journal once.
   boardFactsFor(parent, docs, observed) {
     if (!this.boardReaders) this.boardReaders = new WeakMap();
-    if (!this.boardReaders.has(observed)) this.boardReaders.set(observed, new BoardFactsReader({ store: this.store, now: this.now(), verdicts: observed.openPrs ? observed.openPrs.boarding?.verdicts ?? null : observed.boardVerdicts?.verdicts ?? null, owedMerged: this.owedMergedOf(parent, docs, observed) }).seed(observed.journals));
+    if (!this.boardReaders.has(observed)) this.boardReaders.set(observed, new BoardFactsReader({ store: this.store, now: this.now(), ...boardVerdictsOf(observed), owedMerged: this.owedMergedOf(parent, docs, observed) }).seed(observed.journals));
     return this.boardReaders.get(observed).facts(parent, docs);
   }
 
@@ -9947,10 +10046,11 @@ class Reconciler {
     this.diffCloseDue(parent, desiredDocs, observed, only, findings);
     this.diffFreeze(parent, desiredDocs, observed, only, effects, findings);
     if (!only) this.diffDrift(parent, projected, observed, effects, findings, holds);
-    const legacy = parent.outcomes.filter(outcome => LEGACY_CLASSES.includes(outcome.class) && (!only || outcome.issue === only));
+    const updated = this.planReleaseUpdates(parent, only, parentOverride, effects, findings);
+    const legacy = updated ? [] : parent.outcomes.filter(outcome => LEGACY_CLASSES.includes(outcome.class) && (!only || outcome.issue === only));
     if (legacy.length) findings.push({ code: 'CLASS_LEGACY', issue: parent.parent_issue, patch: legacyMigrationPatch(parent),
       detail: `${legacy.map(outcome => `#${outcome.issue} ${outcome.class}`).join(', ')} read as COMMITTED and sort like any other task, in work order and then child number; to migrate, save this finding's patch (reconcile --json) and apply it whole with update-parent, which sets COMMITTED and renumbers order in the old CORE, HARDENING, LATER sequence` });
-    if (!only) for (const tie of orderTies(parent, desiredDocs)) findings.push({ code: 'ORDER_TIE', issue: parent.parent_issue, detail: `${tie.map(outcome => `#${outcome.issue}`).join(', ')} share order ${tie[0].order} in the ${queueStep(tie[0])} step of the queue, so child number decides. Controller: set a distinct order with update-parent; if CLASS_LEGACY is reported too, migrate first, or set COMMITTED and the order in one update-parent patch` });
+    if (!only) for (const tie of orderTies(updated || parent, desiredDocs)) findings.push({ code: 'ORDER_TIE', issue: parent.parent_issue, detail: `${tie.map(outcome => `#${outcome.issue}`).join(', ')} share order ${tie[0].order} in the ${queueStep(tie[0])} step of the queue, so child number decides. Controller: set a distinct order with update-parent; if CLASS_LEGACY is reported too, migrate first, or set COMMITTED and the order in one update-parent patch` });
     if (!only) for (const loop of queueOrder(queuedOutcomes(parent, desiredDocs)).cycles) findings.push({ code: 'DEPENDENCY_CYCLE', issue: parent.parent_issue, detail: `${loop.map(number => `#${number}`).join(', ')} wait for each other in a loop (after), so their after is set aside and they keep their place in the queue. Controller: remove the wrong after entry with update-parent` });
     this.planAttention(parent, projected, observed, only, Boolean(parentOverride), inventory, effects, findings, holds, resolutions, blockHolds);
     this.pass.planning();
@@ -10088,7 +10188,7 @@ class Reconciler {
     const outcomes = new Map(plan.parent.outcomes.map(outcome => [outcome.issue, outcome]));
     const record = (effect, outcome, detail = null) => {
       results.push({ kind: effect.kind, target: effect.target, text: effect.text, outcome, ...(detail ? { detail } : {}) });
-      if (batch) staged.push({ effect, result: results.at(-1), key: ['add_native_children', 'update_attention', 'record_visibility'].includes(effect.kind) ? `parent:${parentNumber}` : `child:${effect.target.issue}` });
+      if (batch) staged.push({ effect, result: results.at(-1), key: ['add_native_children', 'update_attention', 'release_update', 'record_visibility'].includes(effect.kind) ? `parent:${parentNumber}` : `child:${effect.target.issue}` });
       if (this.pass.phase === 'state') this.pass.tick();
     };
     let stoppedRecorded = false;
@@ -10195,7 +10295,7 @@ class Reconciler {
     const withIntent = (effect, run) => { group.push({ effect, run }); };
     const flush = () => { const jobs = group; group = []; withIntents(jobs); };
     const phase = (name, total) => { flush(); if (this.pass.stop()) return false; this.pass.phaseAt(name, total); return true; };
-    this.pass.phaseAt('state', plan.effects.filter(entry => ['add_native_children', 'update_attention', 'record_visibility', 'create_state', 'update_state', 'copy_child_lifecycle'].includes(entry.kind)).length);
+    this.pass.phaseAt('state', plan.effects.filter(entry => ['add_native_children', 'update_attention', 'release_update', 'record_visibility', 'create_state', 'update_state', 'copy_child_lifecycle'].includes(entry.kind)).length);
 
     // These effects have no caller-supplied patch. Only the refresh observation owner may use them;
     // the lock and parent fence stay in force, and each source issue is checked again before CAS.
@@ -10248,8 +10348,25 @@ class Reconciler {
       }
     }
 
-    // 1. State documents: the repository's visibility as read this pass, then the parent's attention
+    // 1. State documents: the release data updates first, run again on the document read now (each is
+    // idempotent, so one another writer made meanwhile is not made twice) and recorded in the parent's
+    // private part; then the repository's visibility as read this pass; then the parent's attention
     // findings, re-folded on the document read now so an acknowledgement made since planning is kept.
+    for (const effect of plan.effects.filter(entry => entry.kind === 'release_update')) {
+      if (this.pass.stop(PAGE_RESERVE_MS)) break;
+      try {
+        const result = mutateDoc('parent', parentNumber, { change: doc => {
+          const ran = runReleaseUpdates({ docs: [doc], scope: 'parent', records: doc.private?.release_updates, running: this.toolkitVersion, now: effect.now, registry: this.releaseUpdates });
+          if (!ran.applied.length) return null;
+          return { ...ran.docs[0], private: { ...ran.docs[0].private, release_updates: ran.records } };
+        } });
+        record(effect, result.outcome === 'NOOP' ? 'NOOP' : 'DONE');
+      } catch (error) {
+        if (STOPS_PASS.has(error.code)) throw error;
+        record(effect, 'HELD', error.message);
+        hold(effect, error.code || 'STATE_WRITE_FAILED', error.message);
+      }
+    }
     for (const effect of plan.effects.filter(entry => entry.kind === 'record_visibility')) {
       if (this.pass.stop(PAGE_RESERVE_MS)) break;
       try {
@@ -11121,6 +11238,22 @@ class Reconciler {
     return { results, holds, attention: attentionLine(parentDoc.attention, this.now()) };
   }
 
+  // Plans the parent-scope release data updates (runReleaseUpdates): one release_update effect for what
+  // applies, one RELEASE_UPDATE_FAILED finding per entry that failed, and the updated parent for the
+  // checks after it, or null when nothing applies. A task-scoped pass, an override or a run with no
+  // known release runs none.
+  planReleaseUpdates(parent, only, override, effects, findings) {
+    if (only || override || !/^\d+\.\d+\.\d+$/.test(String(this.toolkitVersion || ''))) return null;
+    const now = this.now();
+    const ran = runReleaseUpdates({ docs: [parent], scope: 'parent', records: parent.private?.release_updates, running: this.toolkitVersion, now, registry: this.releaseUpdates });
+    if (newReadersReady(this.binding)) {
+      for (const failure of ran.failed) findings.push({ code: 'RELEASE_UPDATE_FAILED', issue: parent.parent_issue, detail: `The release data update ${failure.id} failed on the programme's state document: ${failure.message}. The other updates still ran; this one runs again on the next pass` });
+    }
+    if (!ran.applied.length) return null;
+    effects.push({ kind: 'release_update', target: { issue: parent.parent_issue }, ids: [...new Set(ran.applied.map(entry => entry.id))], now });
+    return ran.docs[0];
+  }
+
   // Writes the parent's attention through writeParentAttention, at this pass's time unless given. The
   // kept answers its bound dropped are counted under `key`, the last write winning, so a write retried
   // on a newer document counts once; the pass report sums them (kept_dropped).
@@ -11355,12 +11488,12 @@ module.exports = Object.freeze({
   recordReturn, consumeReturn, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, queueOrder, pickOrder, lanesInUse, freeLanePick, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_PAUSED, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
   evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, storedOrder, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,
-  SECRET_SHAPES, screenSecrets, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, ATTENTION_KEPT_LIMIT, KEPT_ACK_HOURS, findingId, foldAttention, foldList, attentionEntries, parentAttentionWrite, writeParentAttention, attentionFolds, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ownerNext, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, findingText, attentionDigest, bodySizeDiagnostics,
+  RELEASE_UPDATES, runReleaseUpdates, SECRET_SHAPES, screenSecrets, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, ATTENTION_KEPT_LIMIT, KEPT_ACK_HOURS, findingId, foldAttention, foldList, attentionEntries, parentAttentionWrite, writeParentAttention, attentionFolds, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ownerNext, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, findingText, attentionDigest, bodySizeDiagnostics,
   RefreshBudget, REFRESH_BUDGET_MS, PASS_BUDGETS, PAGE_RESERVE_MS, END_RESERVE_MS, AGAIN_RESERVE_MS, validatePassDiagnostics,
   ProgrammeInventory, INVENTORY_CLASSES, INVENTORY_DEADLINE_MS, registeredParents,
   STATE_BRANCH, STATE_PATH, STATE_SCHEMA, SIDECAR_KEEP, BranchStateStore, STATE_BACKENDS, openStore, publicView, validatePublic, documentName,
   refreshWriter, isDecisionHolder, sha256, sessionsOf,
-  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, readBoardVerdicts, boardingOf, landingDue, reviewDueOf, fixDueOf, prBuilders,
+  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, readBoardVerdicts, notePrHeads, boardingOf, landingDue, reviewDueOf, fixDueOf, prBuilders,
   contextCommentIds, excludedGraphPr, StateBatch, validateSweepRecord, validateSweepHistory, SWEEP_HISTORY_SCHEMA, ROTATION_PASSES, PASS_PHASES, STOPS_PASS,
   DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText,
 });

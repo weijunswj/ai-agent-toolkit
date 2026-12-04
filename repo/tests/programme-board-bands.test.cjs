@@ -873,13 +873,42 @@ test('red-first: Last Updated shows the last real work and a person\'s comments,
   const docs = new Map([[43, task.doc]]);
   const cell = comments => state.renderParentBlockBody(parent, docs, new Map(), new Map([[43, comments]]), state.boardFacts(parent, docs, { now: T0 }))
     .split('\n').find(line => line.includes('|#43|')).split('|')[5];
-  const at = (hour, body, user = { login: 'owner', type: 'User' }) => ({ body, user, created_at: `2026-12-02T${hour}:00:00Z` });
+  const at = (hour, body, user = { login: 'owner', type: 'User' }) => ({ body, user, author_association: 'OWNER', created_at: `2026-12-02T${hour}:00:00Z` });
   assert.equal(cell([]), '2026-12-02 09:00', 'the last real work (01:00Z), not the 09:00Z bookkeeping write');
   assert.equal(cell([at('03', '<!-- toolkit-closing pr=430 -->\nClosing story'), at('04', 'Sweep note', { login: 'toolkit-sweep[bot]', type: 'Bot' }),
     at('05', '<!-- programme-page-archive key=graph-queued-1 -->\nArchived rows')]), '2026-12-02 09:00', 'Toolkit and bot comments are not work');
   assert.equal(cell([at('06', 'The owner asks a question')]), '2026-12-02 14:00', 'a person\'s comment is');
   delete task.doc.private.worked_at;
   assert.equal(cell([]), '2026-12-02 17:00', 'before its first real work, a document shows its last write');
+});
+
+// #1467 (owner, 4 Dec 2026): #1467 read Last Updated 3 Dec 23:49 SGT while its four stacked PRs got new
+// heads overnight. Its tracked PR was the merged #1561 and the stacked PRs sat in `prs`, whose entries hold
+// no head, so no push changed the work digest. Each pass notes every head it sees on the task's PRs
+// (notePrHeads, as desiredChild does); a new head on any open task PR is now work. Red on 1436c1b.
+test('red-first (#1467): a push to a stacked open task PR moves Last Updated; a merged PR\'s head never does', () => {
+  const OLD = 'b'.repeat(40);
+  const NEW = 'c'.repeat(40);
+  const { doc: base } = shape(45, { pr: { number: 450, state: 'MERGED', head: SHA }, prs: [{ number: 452, state: 'OPEN', merge_sha: null }, { number: 451, state: 'OPEN', merge_sha: null }, { number: 450, state: 'MERGED', merge_sha: 'd'.repeat(40) }] });
+  const doc = state.notePrHeads({ ...base, private: { ...base.private, worked_at: EARLIER } }, [{ pr: 451, head: OLD }, { pr: 452, head: OLD.replace(/b/g, 'e') }]);
+  assert.equal(workedAfter(doc, next => state.notePrHeads(next, [{ pr: 451, head: OLD }])), EARLIER, 'the same heads seen again are no work');
+  assert.equal(workedAfter(doc, next => state.notePrHeads(next, [{ pr: 451, head: NEW }])), iso(T0), 'a new head on a stacked open PR is work');
+  assert.equal(workedAfter(doc, next => state.notePrHeads(next, [{ pr: 450, head: NEW }])), EARLIER, 'a merged PR\'s head noted later is not');
+});
+
+// #1467 (owner, 4 Dec 2026): comments move Last Updated only from accounts that can write here (owner,
+// member or collaborator), the rule records use, so an outside account commenting on a public task never
+// moves it. Red on 1436c1b: any person's comment counted.
+test('red-first (#1467): only a comment from an account that can write here moves Last Updated', () => {
+  const task = shape(46, { pr: { number: 460, state: 'OPEN', head: SHA } });
+  task.doc.private = { ...task.doc.private, worked_at: '2026-12-02T01:00:00.000Z' };
+  const parent = { ...state.newParent({ repository: REPO, parentIssue: 1, outcomes: [task.outcome] }), revision: 1 };
+  const docs = new Map([[46, task.doc]]);
+  const cell = comments => state.renderParentBlockBody(parent, docs, new Map(), new Map([[46, comments]]), state.boardFacts(parent, docs, { now: T0 }))
+    .split('\n').find(line => line.includes('|#46|')).split('|')[5];
+  const at = (hour, association) => ({ body: 'A comment', user: { login: 'someone', type: 'User' }, author_association: association, created_at: `2026-12-02T${hour}:00:00Z` });
+  for (const association of ['NONE', 'CONTRIBUTOR', 'FIRST_TIME_CONTRIBUTOR', undefined]) assert.equal(cell([at('06', association)]), '2026-12-02 09:00', `${association}: an outside account's comment is not work`);
+  for (const association of ['OWNER', 'MEMBER', 'COLLABORATOR']) assert.equal(cell([at('06', association)]), '2026-12-02 14:00', `${association}: a writer's comment is`);
 });
 
 // S3 review L2: a document from before the stamp has no worked_at, so Last Updated fell back to its

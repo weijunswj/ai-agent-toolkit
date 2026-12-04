@@ -863,6 +863,26 @@ test('O-37 a ready pull request left waiting with main free stops the controller
   assert.match(once, /- LAND_DUE on PR #2: /);
 });
 
+// #1467 row 8 (seen 3 Dec 2026): the owed check listed PR 1731 to board while `toolkit-merge-train.cjs find`
+// skipped it for its PASS's 2 Lows. The live ready read judges a verdict as find does: green checks and a
+// PASS listing Lows or open Mediums owe a fix (FIX_DUE), never LAND_DUE or TRAIN_BOARD_DUE, with main free
+// or busy. Red before the S2 fix (70e0a55's parent).
+test('O-37c a green PR whose PASS lists Lows or open Mediums is never listed to land or board', t => {
+  for (const [lines, mainBusy] of [['Lows: 2', false], ['Lows: 2', true], ['Lows: 0\nMediums: 1', true]]) {
+    const fx = fixture(t).controller().writeTranscript().desktop().net([]);
+    fx.github.mainContexts = mainBusy ? [{ ...GREEN_RUN[0], status: 'IN_PROGRESS', conclusion: null, completedAt: null }] : GREEN_RUN;
+    fx.github.addPr(2, { head: 'a'.repeat(40), contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR) });
+    fx.github.addComment(2, { body: `Toolkit-G2: PASS ${'a'.repeat(40)} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\n${lines}`, association: 'OWNER' });
+    const result = fx.run();
+    assert.doesNotMatch(result.output?.reason || '', /(LAND_DUE|TRAIN_BOARD_DUE) on PR #2/, `${lines.split('\n').join(', ')} with main ${mainBusy ? 'busy' : 'free'}: ${JSON.stringify(result)}`);
+  }
+  // The same PR with a clean PASS is listed, so the read itself ran.
+  const clean = fixture(t).controller().writeTranscript().desktop().net([]);
+  clean.github.mainContexts = [{ ...GREEN_RUN[0], status: 'IN_PROGRESS', conclusion: null, completedAt: null }];
+  ready(clean, 2, 'a'.repeat(40));
+  assert.match(clean.run().output.reason, /- TRAIN_BOARD_DUE on PR #2: ready at aaaaaaa/);
+});
+
 // G2 Low on PR 1641 (R2-L4): a ready pull request held on purpose, its LAND_DUE disposed with the
 // reason, still stopped every controller session once per head, because the live read never saw the
 // dispose. The cache now lists disposed landing findings by PR and head, and the live read honours them.
@@ -2303,6 +2323,8 @@ test('O-49d an auto-merge answer never given is the owner\'s: asked once, never 
   assert.equal(first.outcome, 'BLOCK');
   assert.match(first.output.reason, /Programme file behind this Toolkit \(1\):\n- the merged programme file holds no auto-merge answer: ask the owner once, on or off\n/);
   assert.match(first.output.reason, /For an answer never given, ask the owner once, in plain words, and pass their answer to node "[^"]+toolkit-governance\.cjs" setup\./);
+  // Row 29 (owner pick A): a raise alone lands under task auto-merge; any other update keeps the card.
+  assert.match(first.output.reason, /with task auto-merge on, one that only raises min_toolkit lands once its checks pass, with one notice to the owner after, and any other goes to the owner's merge card\. For an answer/);
   assert.equal(behindLine(first.output.reason), undefined, 'nothing derived, so no update');
   assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null });
   // Behind too: both entries, the update first.
@@ -2383,4 +2405,44 @@ test('S7-1 a reply that only answers this chat is no result, and a message queue
   const message = sideResult(t, { rows: [...EARLIER, ...WORK, ...reply([READ_CI])], then: fx => peer(queued(fx)), covered: false });
   assert.match(message.output?.reason || '', /Session messages not acted on \(1\)/, JSON.stringify(message));
   assert.match(message.output.reason, /Session results not acted on \(1\)/);
+});
+
+// #1467 (seen 4 Dec 2026, 00:20-01:05Z): parked reviewers and builders edited local drafts, started a CI
+// watch and ended "waiting on CI"; each such turn was listed as a result, about ten stops in 45 minutes.
+// A turn that leaves its own background wait running and has no new head, verdict, report or question
+// (no push, store or GitHub write, message or question) only waits: its result comes at a later turn.
+// Red on 1436c1b: the local edit made every one of them a result.
+test('red-first (#1467): a waiting-only turn is not a result; one with a new head, report or question is', t => {
+  const EDIT = { name: 'Edit', input: { file_path: 'report.md', old_string: 'a', new_string: 'b' } };
+  const WATCH = { name: 'Bash', input: { command: 'gh pr checks 9 --watch --interval 60 > ci.log', run_in_background: true } };
+  const MONITOR = { name: 'Monitor', input: { command: 'until grep -q done ci.log; do sleep 30; done', description: 'CI' } };
+  const ASK = { name: 'mcp__ccd_turn__wrap_up', input: { recap: 'x', ask: 'Which fix first?', actions: [{ label: 'A' }] } };
+  const CASES = [
+    // [why, side turn, listed]
+    ['a CI wake that edited a draft and started a CI watch', { from: 'task', calls: [READ_CI, EDIT, WATCH] }, false],
+    ['a CI wake that edited a draft and started a monitor', { from: 'task', calls: [EDIT, MONITOR] }, false],
+    ['a resumed turn that edited a draft and started a monitor', { from: 'brief', calls: [EDIT, MONITOR] }, false],
+    ['a waiting turn that pushed a new head', { from: 'task', calls: [EDIT, PUSH, WATCH] }, true],
+    ['a waiting turn that sent a report', { from: 'task', calls: [EDIT, SEND, WATCH] }, true],
+    ['a waiting turn that saved its report', { from: 'task', calls: [EDIT, SAVE, MONITOR] }, true],
+    ['a waiting turn that asked a question', { from: 'task', calls: [EDIT, WATCH, ASK] }, true],
+    ['a turn that edited with no wait left running (its reply is its report)', { from: 'task', calls: [EDIT] }, true],
+  ];
+  for (const [why, turn, listed] of CASES) {
+    const result = sideResult(t, { rows: sideRows(turn) });
+    assert.equal(listsResult(result), listed, `${why}: ${JSON.stringify(result)}`);
+  }
+  // A wait whose result came back within the same turn is no longer running: the turn's reply is its report.
+  // Claude Code records a background result that lands mid-turn as a `queued_command` attachment whose
+  // prompt holds the notification (G2 M1 on PR 1750: every such row in a real transcript has this shape).
+  // Red before that fix: the turn was dropped as only waiting.
+  const landed = id => ({ type: 'attachment', sessionId: SIDE_CLI, timestamp: iso(SIDE_ENDED - 2000),
+    attachment: { type: 'queued_command', commandMode: 'task-notification', origin: { kind: 'task-notification', producer: 'session-task' },
+      prompt: `<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>${id}</tool-use-id>\n<status>completed</status>\n</task-notification>` } });
+  for (const [id, listed] of [['side_1', true], ['other', false]]) {
+    const rows = sideRows({ from: 'task', calls: [EDIT, WATCH] });
+    const last = rows.pop();
+    rows.push(landed(id), last);
+    assert.equal(listsResult(sideResult(t, { rows })), listed, `a ${id === 'side_1' ? 'wait that ended' : 'different task that ended'} in the turn`);
+  }
 });
