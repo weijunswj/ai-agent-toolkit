@@ -19,8 +19,8 @@ const {
 } = require('./support/toolkit-local-bridge-fixture.cjs');
 
 test('agent-rules preflight leaves CLAUDE.md alone outside a Toolkit source checkout in Claude hook mode', () => {
-  const templateDir = path.join(repoRoot, 'skills', 'repository-agent-rules', 'repo-local');
-  assert.equal(fs.readFileSync(path.join(templateDir, 'CLAUDE.shim.template.md'), 'utf8'), '@AGENTS.md\n');
+  // Toolkit ships no CLAUDE.md template any more; a CLAUDE.md is the repository's own file.
+  assert.equal(fs.existsSync(path.join(repoRoot, 'skills', 'repository-agent-rules', 'repo-local', 'CLAUDE.shim.template.md')), false);
   const oldMarkedShim = [
     '<!-- AI-AGENT-TOOLKIT:repo/contracts/agent-rules/repo-local/CLAUDE.shim.template.md:BEGIN CLAUDE.SHIM v2 toolkit=3.5.0 sha256=5bab3ffc1689 -->',
     '# Claude Code Instructions',

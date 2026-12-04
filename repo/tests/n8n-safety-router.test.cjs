@@ -161,16 +161,7 @@ test('n8n-safety-router skill and README say the global rules carry the n8n rule
 });
 test('generic AI coding agent templates stay slim and obsolete heavy templates are absent', () => {
   for (const relPath of [
-    'skills/repository-agent-rules/repo-local/CLAUDE.shim.template.md'
-  ]) {
-    const text = readText(relPath);
-    assert.doesNotMatch(text, /\n# n8n MCP workflow rules\n/, relPath);
-    assert.doesNotMatch(text, /\bn8n_live\b/, relPath);
-    assert.doesNotMatch(text, /\n# Skill Routing Rules\n/, relPath);
-    assert.doesNotMatch(text, /Current Toolkit Skill Routing/, relPath);
-  }
-
-  for (const relPath of [
+    'skills/repository-agent-rules/repo-local/CLAUDE.shim.template.md',
     'skills/repository-agent-rules/TOOLKIT-SKILL-ROUTING.template.md',
     'skills/repository-agent-rules/AGENTS.with-toolkit-skills.template.md',
     'skills/repository-agent-rules/CLAUDE.with-toolkit-skills.template.md',

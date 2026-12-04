@@ -5,14 +5,13 @@ Source: skills/repository-agent-rules/README.md
 
 # Repository Agent Rules
 
-Checks and repairs a repository's Toolkit files: the CI checks a governed repository carries (plain-text check, cloud sweep, optional personal-data guard) and the one-line `CLAUDE.md` shim that loads the repository's own `AGENTS.md`. The generic rules every session needs are installed separately by `setup toolkit` into each harness's user-level file; this skill does not write them. The governed rules come from the installed Toolkit at session start and the playbooks from the [toolkit-playbooks](../toolkit-playbooks/) skill, so neither is copied into a repository. Turning governance on is the governance question bank's job (`toolkit governance`): its setup pull request carries the programme file and the CI checks only.
+Checks and repairs a repository's Toolkit files: the CI checks a governed repository carries (plain-text check, cloud sweep, optional personal-data guard). It writes no `CLAUDE.md`: Claude Code reads the repository's own `AGENTS.md` itself where there is no `CLAUDE.md`, and a `CLAUDE.md` an older setup wrote stays as it is. The generic rules every session needs are installed separately by `setup toolkit` into each harness's user-level file; this skill does not write them. The governed rules come from the installed Toolkit at session start and the playbooks from the [toolkit-playbooks](../toolkit-playbooks/) skill, so neither is copied into a repository. Turning governance on is the governance question bank's job (`toolkit governance`): its setup pull request carries the programme file and the CI checks only.
 
 | Template | Target | When |
 |---|---|---|
-| [repo-local/CLAUDE.shim.template.md](repo-local/CLAUDE.shim.template.md) | `CLAUDE.md` | Claude Code; exactly the line `@AGENTS.md`, no markers |
 | [repo-local/toolkit-programme.template.json](repo-local/toolkit-programme.template.json) | `.github/toolkit-programme.json` | A merged enabled repository, or its accepted pending yes |
 
-No governed block or Antigravity bootstrap template exists: neither is installed into a repository. Install a shim only beside the repository's own `AGENTS.md`, never a shim without `AGENTS.md`: shims only point to it. A target repository or explicit path is required.
+No governed block, Antigravity bootstrap or `CLAUDE.md` shim template exists: none is installed into a repository. A target repository or explicit path is required.
 
 A governed block, Antigravity bootstrap or `docs/agent-playbooks/` copy an older setup left is reported as a leftover and left as it is. Explicit repairs back up anything they replace under `_agent-toolkit-backups/` with the shared restore contract, keep every byte outside the markers, and preview any `.gitignore` or `.git/info/exclude` change for exact approval. Legacy `.agent-toolkit-backups/` content is recognised and left untouched.
 
@@ -32,8 +31,4 @@ The repository-local outputs above still go into the target repository, not the 
 
 ## Maintaining
 
-`SKILL.md` and this README are edited directly. The templates are generated from `repo/contracts/agent-rules/`; change the source there and run:
-
-```powershell
-node repo/scripts/sync-agent-instruction-shims.cjs --write
-```
+`SKILL.md`, this README and the programme template are edited directly; nothing here is generated.
