@@ -293,6 +293,7 @@ test('a repository without a list gets the generic defaults, and a broken list i
     assert.equal(loadConfig(dir).config, DEFAULT_CONFIG);
     assert.equal(tierOf('scripts/install.sh', null, DEFAULT_CONFIG), 'RISKY');
     assert.equal(tierOf('.github/workflows/ci.yml', null, DEFAULT_CONFIG), 'RISKY');
+    assert.equal(tierOf('.github/scripts/personal-data-guard.cjs', null, DEFAULT_CONFIG), 'RISKY', 'the guard copies CI runs are RISKY in every governed repository');
     assert.equal(tierOf('src/app.ts', null, DEFAULT_CONFIG), 'NORMAL');
     assert.equal(tierOf('docs/guide.md', null, DEFAULT_CONFIG), 'LIGHT');
     assert.equal(tierOf('AGENTS.md', null, DEFAULT_CONFIG), 'RISKY');

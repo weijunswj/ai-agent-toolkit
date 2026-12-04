@@ -56,40 +56,40 @@ function unrender(text, { ci = null } = {}) {
 }
 
 test('cloud workflows: the sweep copy is the Toolkit file plus a Toolkit checkout that follows main and .toolkit paths', () => {
-  const text = workflows.render('programme-sweep', source(SWEEP.file), COMMIT);
-  const original = source(SWEEP.file).replace(/          ref: \$\{\{ github\.sha \}\}\n          persist-credentials: false\n          sparse-checkout/, '          ref: TOOLKIT\n          persist-credentials: false\n          sparse-checkout');
+  const text = workflows.render('programme-sweep', source(SWEEP.source), COMMIT);
+  const original = source(SWEEP.source).replace(/          ref: \$\{\{ github\.sha \}\}\n          persist-credentials: false\n          sparse-checkout/, '          ref: TOOLKIT\n          persist-credentials: false\n          sparse-checkout');
   assert.equal(unrender(text), original, 'nothing else changes');
   assert.match(text, /- name: Check out this run's commit\n[^\n]+\n        with:\n          ref: \$\{\{ github\.sha \}\}\n          persist-credentials: false\n\n      - name: Check out the Toolkit\n/, 'the governed checkout stays and the Toolkit comes next');
   assert.doesNotMatch(text, /node repo\/scripts\//, 'every script runs from the Toolkit checkout');
   assert.equal((text.match(new RegExp(`repository: weijunswj\\/ai-agent-toolkit\\n {10}ref: ${REF}\\n`, 'g')) || []).length, 2, 'the sweep and the follow-up check out Toolkit main, or the TOOLKIT_REF pin');
   assert.doesNotMatch(text, new RegExp(`ref: ${COMMIT}`), 'no Toolkit checkout is pinned to the render commit');
   for (const uses of text.match(/^\s+uses: \S+/gm)) assert.match(uses, /@[0-9a-f]{40}$/, `${uses.trim()} is pinned by commit`);
-  assert.equal((text.match(/secrets\./g) || []).length, (source(SWEEP.file).match(/secrets\./g) || []).length, 'no new secret use');
+  assert.equal((text.match(/secrets\./g) || []).length, (source(SWEEP.source).match(/secrets\./g) || []).length, 'no new secret use');
   const toolkitStep = text.slice(text.indexOf('- name: Check out the Toolkit'), text.indexOf('- name: Set up Node'));
   assert.doesNotMatch(toolkitStep, /secrets\.|token/, 'the Toolkit checkout uses no token');
   assert.doesNotMatch(text, /^\s+(pull_request|pull_request_target):/m, 'still never for pull requests');
 });
 
 test('cloud workflows: the gate copy checks the Toolkit out and follows the repository CI or drops the trigger', () => {
-  const plain = workflows.render('programme-sweep-gate', source(GATE.file), COMMIT);
+  const plain = workflows.render('programme-sweep-gate', source(GATE.source), COMMIT);
   assert.doesNotMatch(plain, /workflow_run:|CI_WORKFLOW/, 'without a CI workflow the trigger and its input go');
   assert.match(plain, /- name: Check out the gate from the Toolkit\n[^\n]+\n        with:\n          repository: weijunswj\/ai-agent-toolkit\n          ref: \$\{\{ vars\.TOOLKIT_REF \|\| 'main' \}\}\n          path: \.toolkit\n          persist-credentials: false\n          sparse-checkout: repo\/scripts\/toolkit-programme-sweep-gate\.cjs/);
   assert.match(plain, /run: node \.toolkit\/repo\/scripts\/toolkit-programme-sweep-gate\.cjs\n/);
   assert.doesNotMatch(plain, /ref: main/);
   const ci = { file: 'ci.yml', name: 'Build and test' };
-  const followed = workflows.render('programme-sweep-gate', source(GATE.file), COMMIT, ci);
+  const followed = workflows.render('programme-sweep-gate', source(GATE.source), COMMIT, ci);
   assert.match(followed, /workflow_run:\n    workflows: \["Build and test"\]\n    types: \[completed\]/);
   assert.match(followed, /CI_WORKFLOW: ci\.yml/);
-  assert.equal(unrender(followed, { ci }), source(GATE.file).replace(/          ref: main\n/, '          ref: TOOLKIT\n'));
+  assert.equal(unrender(followed, { ci }), source(GATE.source).replace(/          ref: main\n/, '          ref: TOOLKIT\n'));
   assert.equal(workflows.ciWorkflowName('name: "CI"\non: push\n'), 'CI');
   assert.equal(workflows.ciWorkflowName('on: push\n'), null);
 });
 
 test('cloud workflows: the copies carry no header line that only holds in the Toolkit', () => {
   const copies = [
-    workflows.render('programme-sweep', source(SWEEP.file), COMMIT),
-    workflows.render('programme-sweep-gate', source(GATE.file), COMMIT),
-    workflows.render('programme-sweep-gate', source(GATE.file), COMMIT, { file: 'ci.yml', name: 'CI' }),
+    workflows.render('programme-sweep', source(SWEEP.source), COMMIT),
+    workflows.render('programme-sweep-gate', source(GATE.source), COMMIT),
+    workflows.render('programme-sweep-gate', source(GATE.source), COMMIT, { file: 'ci.yml', name: 'CI' }),
   ];
   const wrong = [/a Validate run finishes/, /only its own script from main/, /`programme\.cjs refresh` from the commit it checked out/, /when an issue or pull request changed or a CI run finished/];
   for (const text of copies) for (const phrase of wrong) assert.doesNotMatch(text, phrase);
@@ -105,14 +105,14 @@ test('cloud workflows: a renamed or removed CI workflow leaves a faithful gate c
     const gateFile = path.join(repo, GATE.file);
     fs.mkdirSync(path.dirname(ciFile), { recursive: true });
     fs.writeFileSync(ciFile, 'name: CI\non: push\n');
-    fs.writeFileSync(gateFile, workflows.render('programme-sweep-gate', source(GATE.file), toolkit[at], { file: 'ci.yml', name: 'CI' }));
+    fs.writeFileSync(gateFile, workflows.render('programme-sweep-gate', source(GATE.source), toolkit[at], { file: 'ci.yml', name: 'CI' }));
     const state = () => workflows.plan({ repo, root: toolkit.dir, commit: toolkit.two }).rows.find(row => row.id === 'programme-sweep-gate').state;
     assert.equal(state(), 'current', `${at}: faithful, and the gate's layout is the same at both commits`);
     fs.writeFileSync(ciFile, 'name: Build\non: push\n');
     assert.equal(state(), 'outdated', `${at}: CI workflow renamed`);
     fs.rmSync(ciFile);
     assert.equal(state(), 'outdated', `${at}: CI workflow removed`);
-    assert.deepEqual(conformance.cloudWorkflowFindings(fetchedState(repo), toolkit.dir, { cloudWorkflowsCommit: toolkit.two }).filter(entry => entry.severity === 'drift').map(entry => entry.message).filter(message => message.includes('gate')), [], `${at}: no drift`);
+    assert.deepEqual(conformance.cloudWorkflowFindings(fetchedState(repo), toolkit.dir, { cloudWorkflowsCommit: toolkit.two, toolkitRoot: toolkit.dir }).filter(entry => entry.severity === 'drift').map(entry => entry.message).filter(message => message.includes('gate')), [], `${at}: no drift`);
     // Broken CI lines are a hand edit, even with the hash recomputed.
     const text = fs.readFileSync(gateFile, 'utf8');
     const lines = text.split('\n');
@@ -131,21 +131,68 @@ function toolkitHistory(t) {
   const commit = message => { git(dir, ['add', '-A']); git(dir, ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '--quiet', '-m', message]); return git(dir, ['rev-parse', 'HEAD']); };
   const RENDER = 'repo/scripts/toolkit-cloud-workflows-render.cjs';
   put(RENDER, source(RENDER));
-  for (const name of [...SWEEPS.map(row => row.file), ...COPIED_SOURCES]) put(name, source(name));
+  for (const name of [...SWEEPS.map(row => row.source), ...COPIED_SOURCES]) put(name, source(name));
   const one = commit('one');
-  put(SWEEP.file, source(SWEEP.file).replace('# Toolkit Programme Sweep:', '# Toolkit Programme Sweep (two):'));
+  put(SWEEP.source, source(SWEEP.source).replace('# Toolkit Programme Sweep:', '# Toolkit Programme Sweep (two):'));
   const two = commit('two');
   put(RENDER, `${source(RENDER)}// changed\n`);
   const three = commit('three');
   return { dir, one, two, three };
 }
 
+// Red before: a Toolkit commit from before the templates moved has none under the templates folder, so
+// the plan for a refresh that names it, and the copies proof that re-renders at it, stopped with "missing".
+test('cloud workflows: a Toolkit commit from before the template move renders from where its templates sat', t => {
+  const dir = tempRepo(t);
+  const put = (file, text) => { fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true }); fs.writeFileSync(path.join(dir, file), text); };
+  put('repo/scripts/toolkit-cloud-workflows-render.cjs', source('repo/scripts/toolkit-cloud-workflows-render.cjs'));
+  for (const row of SWEEPS) put(row.file, source(row.source));
+  for (const name of COPIED_SOURCES) put(name, source(name));
+  git(dir, ['add', '-A']);
+  git(dir, ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '--quiet', '-m', 'before the move']);
+  const before = git(dir, ['rev-parse', 'HEAD']);
+  const repo = tempRepo(t);
+  const result = workflows.plan({ repo, root: dir, commit: before });
+  for (const row of SWEEPS) assert.equal(result.rows.find(entry => entry.id === row.id).expected, workflows.render(row.id, source(row.source), before), `${row.id} rendered from its old place`);
+  workflows.apply(result);
+  assert.deepEqual(workflows.plan({ repo, root: dir, commit: before }).rows.filter(row => row.kind === 'rendered').map(row => row.state), ['current', 'current']);
+});
+
+// G2 of the Toolkit's own copies (L2): a copy rendered before the templates moved is re-rendered at its
+// own commit from the templates' old place, so a hand edit with its hash recomputed is still drift.
+// Without that fallback the re-render gives nothing and the hash check alone reads it as outdated.
+test('cloud workflows: a copy from before the template move, edited with a recomputed hash, is edited under a later Toolkit', t => {
+  const dir = tempRepo(t);
+  const put = (file, text) => { fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true }); fs.writeFileSync(path.join(dir, file), text); };
+  const commit = message => { git(dir, ['add', '-A']); git(dir, ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', 'commit', '--quiet', '-m', message]); return git(dir, ['rev-parse', 'HEAD']); };
+  put('repo/scripts/toolkit-cloud-workflows-render.cjs', source('repo/scripts/toolkit-cloud-workflows-render.cjs'));
+  for (const row of SWEEPS) put(row.file, source(row.source));
+  for (const name of COPIED_SOURCES) put(name, source(name));
+  const before = commit('before the move');
+  for (const row of SWEEPS) { put(row.source, source(row.source)); fs.rmSync(path.join(dir, ...row.file.split('/'))); }
+  const after = commit('the move');
+  const forge = text => {
+    const lines = text.split('\n');
+    const body = lines.slice(1).join('\n').replace('      - name: Set up Node\n', '      - name: Extra\n        run: echo hi\n\n      - name: Set up Node\n');
+    const hash = require('node:crypto').createHash('sha256').update(body.replace(/^(\s+(?:- )?uses: [^@\s]+)@[^\n]*$/gm, '$1'), 'utf8').digest('hex').slice(0, 12);
+    return `${lines[0].replace(/sha256=[0-9a-f]{12}/, `sha256=${hash}`)}\n${body}`;
+  };
+  const repo = tempRepo(t);
+  const sweepFile = path.join(repo, SWEEP.file);
+  const state = () => workflows.plan({ repo, root: dir, commit: after }).rows.find(row => row.id === 'programme-sweep').state;
+  fs.mkdirSync(path.dirname(sweepFile), { recursive: true });
+  fs.writeFileSync(sweepFile, workflows.render('programme-sweep', source(SWEEP.source), before));
+  assert.notEqual(state(), 'edited', 'a faithful copy from before the move');
+  fs.writeFileSync(sweepFile, forge(workflows.render('programme-sweep', source(SWEEP.source), before)));
+  assert.equal(state(), 'edited', 'the re-render at the copy\'s own commit, from the templates\' old place, shows the added step');
+});
+
 test('cloud workflows: an older copy is re-rendered at its own commit, so an edit with a recomputed hash is drift', t => {
   const toolkit = toolkitHistory(t);
   const repo = tempRepo(t);
   const sweepFile = path.join(repo, SWEEP.file);
   const state = () => workflows.plan({ repo, root: toolkit.dir, commit: toolkit.two }).rows.find(row => row.id === 'programme-sweep').state;
-  const older = workflows.render('programme-sweep', source(SWEEP.file), toolkit.one);
+  const older = workflows.render('programme-sweep', source(SWEEP.source), toolkit.one);
   fs.mkdirSync(path.dirname(sweepFile), { recursive: true });
   fs.writeFileSync(sweepFile, older);
   assert.equal(state(), 'outdated', 'a faithful older copy is only a note');
@@ -160,25 +207,25 @@ test('cloud workflows: an older copy is re-rendered at its own commit, so an edi
   };
   fs.writeFileSync(sweepFile, forge(older));
   assert.equal(state(), 'edited', 'the re-render at the copy\'s own commit shows the added step');
-  fs.writeFileSync(sweepFile, forge(workflows.render('programme-sweep', source(SWEEP.file), toolkit.two)));
+  fs.writeFileSync(sweepFile, forge(workflows.render('programme-sweep', source(SWEEP.source), toolkit.two)));
   assert.equal(state(), 'edited', 'the same at the current commit');
   // When the re-render cannot be trusted or made, the hash check is all there is.
   const fallback = commit => workflows.plan({ repo, root: toolkit.dir, commit }).rows.find(row => row.id === 'programme-sweep').state;
-  fs.writeFileSync(sweepFile, forge(workflows.render('programme-sweep', source(SWEEP.file), toolkit.one)));
+  fs.writeFileSync(sweepFile, forge(workflows.render('programme-sweep', source(SWEEP.source), toolkit.one)));
   assert.equal(fallback(toolkit.three), 'edited', 'checked against commit one, whose render file matches the running one');
-  fs.writeFileSync(sweepFile, forge(workflows.render('programme-sweep', source(SWEEP.file), toolkit.three)));
+  fs.writeFileSync(sweepFile, forge(workflows.render('programme-sweep', source(SWEEP.source), toolkit.three)));
   assert.equal(workflows.plan({ repo, root: toolkit.dir, commit: toolkit.two }).rows.find(row => row.id === 'programme-sweep').state, 'outdated', 'the render file changed at that commit, so it is not re-rendered');
-  fs.writeFileSync(sweepFile, forge(workflows.render('programme-sweep', source(SWEEP.file), OTHER)));
+  fs.writeFileSync(sweepFile, forge(workflows.render('programme-sweep', source(SWEEP.source), OTHER)));
   assert.equal(state(), 'outdated', 'a commit this checkout does not have is not re-rendered');
-  assert.deepEqual(conformance.cloudWorkflowFindings(fetchedState(repo), toolkit.dir, { cloudWorkflowsCommit: toolkit.two }).map(entry => entry.id).includes('CLOUD_WORKFLOW_OUTDATED'), true);
+  assert.deepEqual(conformance.cloudWorkflowFindings(fetchedState(repo), toolkit.dir, { cloudWorkflowsCommit: toolkit.two, toolkitRoot: toolkit.dir }).map(entry => entry.id).includes('CLOUD_WORKFLOW_OUTDATED'), true);
   fs.writeFileSync(sweepFile, forge(older));
-  assert.ok(conformance.cloudWorkflowFindings(fetchedState(repo), toolkit.dir, { cloudWorkflowsCommit: toolkit.two }).some(entry => entry.id === 'CLOUD_WORKFLOW_DRIFT' && entry.severity === 'drift'), 'conformance reports it as drift');
+  assert.ok(conformance.cloudWorkflowFindings(fetchedState(repo), toolkit.dir, { cloudWorkflowsCommit: toolkit.two, toolkitRoot: toolkit.dir }).some(entry => entry.id === 'CLOUD_WORKFLOW_DRIFT' && entry.severity === 'drift'), 'conformance reports it as drift');
 });
 
 test('cloud workflows: a source that changed shape stops the render', () => {
-  assert.throws(() => workflows.render('programme-sweep', source(SWEEP.file).replace("Check out this run's commit", 'Check out'), COMMIT), /changed shape/);
-  assert.throws(() => workflows.render('programme-sweep-gate', source(GATE.file).replace('ref: main', 'ref: trunk'), COMMIT), /changed shape/);
-  assert.throws(() => workflows.render('programme-sweep', source(SWEEP.file), 'abc'), /40-character/);
+  assert.throws(() => workflows.render('programme-sweep', source(SWEEP.source).replace("Check out this run's commit", 'Check out'), COMMIT), /changed shape/);
+  assert.throws(() => workflows.render('programme-sweep-gate', source(GATE.source).replace('ref: main', 'ref: trunk'), COMMIT), /changed shape/);
+  assert.throws(() => workflows.render('programme-sweep', source(SWEEP.source), 'abc'), /40-character/);
 });
 
 test('cloud workflows: install, check, refresh and the refusals', t => {
@@ -197,9 +244,9 @@ test('cloud workflows: install, check, refresh and the refusals', t => {
   assert.equal(workflows.plan({ repo, root: ROOT, commit: COMMIT }).rows.every(row => row.state === 'current'), true);
   // Stale means the layout only: a copy another commit rendered with the same body is current, and a
   // copy from before layouts, pinned to one commit, is outdated.
-  fs.writeFileSync(sweepFile, workflows.render('programme-sweep', source(SWEEP.file), OTHER));
+  fs.writeFileSync(sweepFile, workflows.render('programme-sweep', source(SWEEP.source), OTHER));
   assert.equal(workflows.plan({ repo, root: ROOT, commit: COMMIT }).rows.find(row => row.id === 'programme-sweep').state, 'current');
-  fs.writeFileSync(sweepFile, pinnedCopy(workflows.render('programme-sweep', source(SWEEP.file), COMMIT), COMMIT));
+  fs.writeFileSync(sweepFile, pinnedCopy(workflows.render('programme-sweep', source(SWEEP.source), COMMIT), COMMIT));
   assert.deepEqual(['state', 'pinned'].map(key => workflows.plan({ repo, root: ROOT, commit: COMMIT }).rows.find(row => row.id === 'programme-sweep')[key]), ['outdated', true]);
   // A Dependabot bump of an action pin reads as an older copy, not a hand edit.
   workflows.apply(workflows.plan({ repo, root: ROOT, commit: COMMIT }));
@@ -211,7 +258,7 @@ test('cloud workflows: install, check, refresh and the refusals', t => {
   assert.equal(workflows.plan({ repo, root: ROOT, commit: COMMIT }).rows.find(row => row.id === 'programme-sweep').state, 'edited');
   // A hand edit of the Toolkit checkout with a recomputed hash is still an edit: a copy with a layout
   // pinned to a commit by hand (the TOOLKIT_REF variable is the way to pin).
-  const current = workflows.render('programme-sweep', source(SWEEP.file), COMMIT);
+  const current = workflows.render('programme-sweep', source(SWEEP.source), COMMIT);
   const lines = current.split('\n');
   const forged = lines.slice(1).join('\n').replace("ref: ${{ vars.TOOLKIT_REF || 'main' }}\n          path: .toolkit\n          persist-credentials: false\n\n", `ref: ${OTHER}\n          path: .toolkit\n          persist-credentials: false\n\n`);
   assert.notEqual(forged, lines.slice(1).join('\n'));
@@ -238,16 +285,17 @@ test('cloud workflows: install, check, refresh and the refusals', t => {
   assert.match(err.text(), /not a Toolkit copy/);
 });
 
-test('cloud workflows: a Toolkit checkout and an unpublished commit are refused, and another default branch leaves out only the sweep', t => {
-  const err = capture();
-  assert.equal(workflows.main(['--repo', ROOT], { out: capture(), err, root: ROOT, commit: COMMIT }), 2);
-  assert.match(err.text(), /Toolkit source checkout/);
-  // An older Toolkit branch, from before the installer, is recognised too.
+test('cloud workflows: a Toolkit checkout gets the copies like any repository, an unpublished commit is refused, and another default branch leaves out only the sweep', t => {
+  // Red before: the plan refused a Toolkit source checkout and the governance check skipped it, so the
+  // Toolkit's own repository never ran what every governed repository gets.
+  const own = workflows.plan({ repo: ROOT, root: ROOT, commit: COMMIT });
+  assert.deepEqual([...new Set(own.rows.map(row => row.id))], workflows.DEFAULT_CLOUD_WORKFLOWS.map(row => row.id), 'the Toolkit checkout is planned in full');
+  // A Toolkit checkout missing its copies is drift, one line per file, as in any repository.
   const older = tempRepo(t);
   fs.mkdirSync(path.join(older, 'repo', 'scripts'), { recursive: true });
   fs.writeFileSync(path.join(older, 'repo', 'scripts', 'toolkit-governance-conformance.cjs'), '');
-  assert.equal(workflows.isToolkitCheckout(older), true);
-  assert.deepEqual(conformance.cloudWorkflowFindings(fetchedState(older), ROOT, { cloudWorkflowsCommit: COMMIT }), []);
+  assert.equal(workflows.isToolkitCheckout(older), true, 'still recognised, for the source-clone lookup of the gate');
+  assert.deepEqual(conformance.cloudWorkflowFindings(fetchedState(older), ROOT, { cloudWorkflowsCommit: COMMIT }).map(entry => `${entry.id}:${entry.severity}`), Array(SWEEPS.length + COPIED_FILES.length).fill('CLOUD_WORKFLOW_DRIFT:drift'));
   const repo = tempRepo(t);
   git(repo, ['symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/trunk']);
   const trunk = workflows.plan({ repo, root: ROOT, commit: COMMIT });
@@ -274,12 +322,11 @@ test('cloud workflows: governance check reports a missing or edited copy as drif
   assert.deepEqual(ids(), Array(SWEEPS.length + COPIED_FILES.length).fill('CLOUD_WORKFLOW_DRIFT:drift'));
   workflows.apply(workflows.plan({ repo, root: ROOT, commit: COMMIT }));
   assert.deepEqual(ids(), []);
-  fs.writeFileSync(path.join(repo, SWEEP.file), workflows.render('programme-sweep', source(SWEEP.file), OTHER));
+  fs.writeFileSync(path.join(repo, SWEEP.file), workflows.render('programme-sweep', source(SWEEP.source), OTHER));
   assert.deepEqual(ids(), [], 'another commit, same layout: current');
-  fs.writeFileSync(path.join(repo, SWEEP.file), pinnedCopy(workflows.render('programme-sweep', source(SWEEP.file), OTHER), OTHER));
+  fs.writeFileSync(path.join(repo, SWEEP.file), pinnedCopy(workflows.render('programme-sweep', source(SWEEP.source), OTHER), OTHER));
   assert.deepEqual(ids(), ['CLOUD_WORKFLOW_OUTDATED:info']);
   assert.match(conformance.cloudWorkflowFindings(fetchedState(repo), ROOT, { cloudWorkflowsCommit: COMMIT })[0].message, /pinned to one older Toolkit commit[^]*--refresh-pr/);
-  assert.deepEqual(conformance.cloudWorkflowFindings({ root: ROOT }, ROOT), [], 'the Toolkit runs its own files');
 });
 
 test('cloud workflows: the sweep action runs Toolkit code from its own checkout in the governed folder', () => {

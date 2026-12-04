@@ -28,7 +28,7 @@ const TIERS = Object.freeze(['LIGHT', 'NORMAL', 'RISKY']);
 const LISTS = Object.freeze([['risky', 'RISKY'], ['normal', 'NORMAL'], ['light', 'LIGHT']]);
 const DEFAULT_CONFIG = Object.freeze({
   schema: SCHEMA,
-  risky: ['.github/toolkit-risk-tiers.json', '.github/workflows/**', '**/AGENTS.md', '**/CLAUDE.md', '**/GEMINI.md', '.agents/rules/**',
+  risky: ['.github/toolkit-risk-tiers.json', '.github/workflows/**', '.github/scripts/**', '**/AGENTS.md', '**/CLAUDE.md', '**/GEMINI.md', '.agents/rules/**',
     '**/*hook*', '**/*install*', '**/setup*', '**/*deploy*', '**/migrations/**', '**/*migration*', '**/.env*',
     '**/*secret*', '**/*credential*', '**/auth/**', '**/Dockerfile*', '**/docker-compose*', '.claude/**', '.codex/**'],
   normal: [],

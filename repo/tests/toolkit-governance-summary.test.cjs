@@ -210,12 +210,20 @@ test('a programme file whose auto-merge answer does not reach Dependabot shows i
 // An older governed programme file (the SQAG shape: min_toolkit 3.137.0, below the setup hold, and no
 // required checks while a ruleset requires one). Red on main: the summary offered nothing, and the
 // finish told the owner to edit required_checks by hand.
+// A governed repository with every Toolkit copy merged (their text is not read here, only that they are
+// there), so its Cloud workflows and Guards rows are on.
+const COPIES_MERGED = (() => {
+  const copied = require(path.join(scripts, 'toolkit-cloud-workflows-copied.cjs'));
+  const files = ['.github/workflows/toolkit-programme-sweep.yml', '.github/workflows/toolkit-programme-sweep-gate.yml', copied.SWEEP_WORKFLOW,
+    require(path.join(scripts, 'toolkit-governance-security.cjs')).WORKFLOW_REL, copied.COPIED_FILES['personal-data-guard'][0]];
+  return Object.fromEntries(files.map(file => [file, 'name: Toolkit copy\n']));
+})();
 const PLAIN_TEXT = 'name: plain-text\non: [pull_request]\njobs:\n  plain-text:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo ok\n';
 const RULESET_CHECK = 'Quote Basis click budget';
 const protectedBy = (...contexts) => () => ({ ok: true, default_branch: 'main', repository: {}, rules: [{ type: 'required_status_checks', parameters: { required_status_checks: contexts.map(context => ({ context, integration_id: 15368 })) } }], classic: null, toolkit_ruleset: null });
 
 test('an older programme file gets one update pull request on the owner\'s yes: min_toolkit to this release, the ruleset\'s check and Toolkit\'s own; a no writes nothing', async t => {
-  const ctx = fixture(t, { quiet: true, minToolkit: '3.137.0', requiredChecks: [], commitFiles: { '.github/workflows/plain-text.yml': PLAIN_TEXT } });
+  const ctx = fixture(t, { quiet: true, minToolkit: '3.137.0', requiredChecks: [], commitFiles: { ...COPIES_MERGED, '.github/workflows/plain-text.yml': PLAIN_TEXT } });
   const published = [];
   const writes = [];
   ctx.cli = { ...QUIET, protectionReader: protectedBy(RULESET_CHECK), switchTransport: {
@@ -363,6 +371,86 @@ test('the update keeps the repository\'s own checks, moves min_toolkit up to the
   assert.equal(summary.branchRequiredChecks(null), null);
 });
 
+// Owner UAT of the settings table on this repository: a row with some parts on said NOT SET UP. Some
+// parts on reads "<n> OF <m> ON - Missing: <parts>" (owner wording A); NOT SET UP stays for a row with
+// nothing on. Red before: both read "NOT SET UP - On: ... Missing: ...".
+test('a part-set-up Cloud workflows or Guards row says how many of how many are on', () => {
+  const copied = require(path.join(scripts, 'toolkit-cloud-workflows-copied.cjs'));
+  const WORKFLOWS = ['.github/workflows/toolkit-programme-sweep.yml', '.github/workflows/toolkit-programme-sweep-gate.yml', require(path.join(scripts, 'toolkit-governance-security.cjs')).WORKFLOW_REL];
+  const facts = { repository: 'example-owner/app', defaultBranch: 'main', store: { repository: 'example-owner/TRANSPORT-app', state: 'usable' }, parents: [1],
+    task: { auto_merge: 'off', merge_train: 'off' }, requiredChecks: ['validate'], finish: null, drift: null,
+    permissions: { checked: true, app: 'Claude Code', missing: 0, stale: 0 }, app: { variable: 'found', secret: 'found' }, appCommand: 'x', copies: null, stale: null, controller: { holder: null } };
+  const rowOf = (files, name) => tableOf(summary.renderSummary({ ...facts, files: new Set(files) })).find(line => line.startsWith(`| ${name} |`));
+  assert.equal(rowOf(WORKFLOWS, 'Cloud workflows'), '| Cloud workflows | Keep records in step from GitHub | 3 OF 4 ON - Missing: personal data sweep | A. MANDATORY | - |');
+  assert.equal(rowOf(WORKFLOWS, 'Guards'), '| Guards | Check every pull request and push | NOT SET UP - Missing: plain-text check and personal data guard | A. MANDATORY | - |');
+  assert.equal(rowOf([...WORKFLOWS, copied.COPIED_FILES['personal-data-guard'][0]], 'Guards'), '| Guards | Check every pull request and push | 1 OF 2 ON - Missing: plain-text check | A. MANDATORY | - |');
+  assert.equal(rowOf([...WORKFLOWS, copied.SWEEP_WORKFLOW, copied.COPIED_FILES['personal-data-guard'][0], '.github/workflows/plain-text.yml'], 'Guards'), undefined, 'every part on: no row');
+});
+
+// Owner UAT on this repository: Cloud workflows and Guards read NOT SET UP, yet the top line said one step
+// left and offered only the programme file. Every row that is not ON comes with its step, counted in the
+// steps left, or says why none is offered: GitHub Free, a part not read just now (the agent finds out), or
+// your controller's to do. Red before: Cloud workflows and Guards had no step and said no why.
+test('every row that is not ON names its step, counted in the steps left, or says why none is offered', () => {
+  const copied = require(path.join(scripts, 'toolkit-cloud-workflows-copied.cjs'));
+  const ALL = ['.github/workflows/toolkit-programme-sweep.yml', '.github/workflows/toolkit-programme-sweep-gate.yml', copied.SWEEP_WORKFLOW,
+    require(path.join(scripts, 'toolkit-governance-security.cjs')).WORKFLOW_REL, '.github/workflows/plain-text.yml', copied.COPIED_FILES['personal-data-guard'][0]];
+  const OLD_TOOLKIT = new Set([ALL[0], ALL[1], ALL[3]]);
+  const base = { repository: 'example-owner/app', defaultBranch: 'main', store: { repository: 'example-owner/TRANSPORT-app', state: 'usable' }, parents: [1],
+    task: { auto_merge: 'after-gates', merge_train: 'on' }, requiredChecks: ['validate'], finish: { on: ['the no-force-push ruleset', 'the free dependency and security settings'], unavailable: [], held: [] }, drift: null,
+    files: new Set(ALL), permissions: { checked: true, app: 'Claude Code', missing: 0, stale: 0 }, app: { variable: 'found', secret: 'found' }, appCommand: 'x', copies: null, stale: null, controller: { holder: 'ctl' } };
+  const SHAPES = [
+    ['every part on', {}],
+    ['this repository before its copies', { files: OLD_TOOLKIT }],
+    ['a refresh pull request already open', { files: OLD_TOOLKIT, update: { refresh: { url: 'https://github.com/example-owner/app/pull/7', checks: [] } } }],
+    ['the merged commit not read', { files: null }],
+    ['no store named', { store: {} }],
+    ['the store not private', { store: { repository: 'example-owner/TRANSPORT-app', state: 'not-private' } }],
+    ['no parent', { parents: [] }],
+    ['a parent with no programme state', { controller: null }],
+    ['no required checks', { requiredChecks: [] }],
+    ['the App not set up', { app: { variable: 'missing', secret: 'missing' } }],
+    ['the App partly set up', { app: { variable: 'found', secret: 'missing' } }],
+    ['permissions out of date', { permissions: { checked: true, app: 'Claude Code', missing: 2, stale: 0, update: 'x' } }],
+    ['GitHub Free', { finish: { on: ['the free dependency and security settings'], unavailable: ['the no-force-push ruleset', 'default-branch protection'], held: [] } }],
+    ['copies left', { copies: { files: 2 } }],
+    ['DONE WHEN rows to convert', { doneWhen: { pages: [4], missing: [] }, controller: { holder: null } }],
+    ['DONE WHEN rows under a controller', { doneWhen: { pages: [4], missing: [5] } }],
+  ];
+  const WHY = /not read just now|^NOT AVAILABLE\b|your controller/;
+  for (const [why, change] of SHAPES) {
+    const facts = { ...base, ...change };
+    const result = summary.summaryRows(facts);
+    for (const [name, , cell, recommended] of result.rows) {
+      const word = String(cell).split(' - ')[0];
+      if (recommended === 'A. CURRENT' || word === 'ON' || word === 'UPDATED') continue;
+      assert.ok(result.waiting.includes(name) || WHY.test(cell), `${why}: the ${name} row (${cell}) names no step and says no why`);
+    }
+    // The top line counts the same steps the rows name.
+    const top = summary.renderSummary(facts).split('\n')[0];
+    if (result.waiting.length) assert.match(top, new RegExp(`${new Set(result.waiting).size === 1 ? '1 step' : `${new Set(result.waiting).size} steps`} left`), why);
+  }
+  // The copies step names what is missing, and the refresh pull request where one is open. A plain-text
+  // check with no settings or baseline is the plain-text installer's to add, since the refresh never
+  // makes a starting baseline (G2 M1: the step named a refresh that never added it).
+  const steps = facts => summary.summaryRows({ ...base, ...facts }).steps.filter(step => step.row === 'Cloud workflows' || step.row === 'Guards').map(step => step.text);
+  assert.deepEqual(steps({ files: OLD_TOOLKIT }), [
+    "The personal data sweep is missing on the default branch. Your agent opens Toolkit's refresh pull request, which adds it; merge it, then say toolkit governance.",
+    "The personal data guard is missing on the default branch. Your agent opens Toolkit's refresh pull request, which adds it; merge it, then say toolkit governance. The plain-text check is missing on the default branch. Your agent runs Toolkit's plain-text installer on a branch (install-plain-text-check.cjs --workflow, in the secure-ci-cd skill), which adds it with any settings and starting baseline it lacks, and opens its pull request; merge it, then say toolkit governance.",
+  ]);
+  // The refresh is named only where it adds the check: its settings name a baseline that is there
+  // (plainTextReady, the refresh's own rule). G2 round 2: the two default file names alone named the
+  // refresh for settings pointing at a missing baseline, where the refresh adds nothing.
+  assert.deepEqual(steps({ files: OLD_TOOLKIT, plainTextReady: true })[1],
+    "The plain-text check and personal data guard are missing on the default branch. Your agent opens Toolkit's refresh pull request, which adds them; merge it, then say toolkit governance.");
+  assert.match(steps({ files: new Set([...OLD_TOOLKIT, '.github/plain-text.json', '.github/plain-text-baseline.json']), plainTextReady: false })[1], /The plain-text check is missing on the default branch. Your agent runs Toolkit's plain-text installer/);
+  assert.deepEqual(steps({ files: new Set(ALL.filter(file => !file.endsWith('plain-text.yml'))) }), [
+    "The plain-text check is missing on the default branch. Your agent runs Toolkit's plain-text installer on a branch (install-plain-text-check.cjs --workflow, in the secure-ci-cd skill), which adds it with any settings and starting baseline it lacks, and opens its pull request; merge it, then say toolkit governance.",
+  ]);
+  assert.deepEqual(steps({ files: OLD_TOOLKIT, update: { refresh: { url: 'https://github.com/example-owner/app/pull/7', checks: [] } } })[0],
+    "The personal data sweep is missing on the default branch. Toolkit's refresh pull request https://github.com/example-owner/app/pull/7 adds it: merge it, then say toolkit governance.");
+});
+
 // The toolkit-uat-v4 values of 27 Nov: private on GitHub Free, the finish wrote what GitHub offers there,
 // the guards and cloud workflows merged.
 test('the summary after a GitHub Free finish says what is on and what GitHub Free does not offer', () => {
@@ -402,7 +490,7 @@ test('the summary after a GitHub Free finish says what is on and what GitHub Fre
   assert.ok(held.split('\n').includes('Waiting for you: Transport Store.'), 'the one line names the store as the thing that waits');
   // Missing workflow files are named.
   const missing = new Set([...files].filter(file => !file.endsWith('plain-text.yml')));
-  assert.ok(tableOf(summary.renderSummary({ ...facts, files: missing })).includes('| Guards | Check every pull request and push | NOT SET UP - On: personal data guard. Missing: plain-text check | A. MANDATORY | - |'));
+  assert.ok(tableOf(summary.renderSummary({ ...facts, files: missing })).includes('| Guards | Check every pull request and push | 1 OF 2 ON - Missing: plain-text check | A. MANDATORY | - |'));
   // One command to run is "it", never "them" (owner UAT, 28 November 2026).
   const one = summary.renderSummary({ ...facts, app: { variable: 'missing', secret: 'missing' } });
   assert.equal([...one.matchAll(/^```powershell$/gm)].length, 1);
@@ -608,7 +696,7 @@ function fakeGitHub(ctx, { squash = true, alerts = 'enabled', unreadable = null,
   };
   return github;
 }
-const governedSince = t => fixture(t, { quiet: true, requiredChecks: ['plain-text'], commitFiles: { '.github/workflows/plain-text.yml': PLAIN_TEXT, '.github/dependabot.yml': DEPENDABOT } });
+const governedSince = t => fixture(t, { quiet: true, requiredChecks: ['plain-text'], commitFiles: { ...COPIES_MERGED, '.github/workflows/plain-text.yml': PLAIN_TEXT, '.github/dependabot.yml': DEPENDABOT } });
 const rowOf = (out, part) => tableOf(out).find(line => line.startsWith(`| ${part} |`));
 
 test('an already-governed repository with squash and rebase allowed beside an active ruleset shows the drift and offers one yes; a no writes nothing, a yes fixes it the way a turn-on does', async t => {
@@ -847,7 +935,7 @@ const OWN_SQAG_RULES = () => [
 // `ci` is the repository's own workflow file; `noForcePush` false starts with no no-force-push
 // ruleset, which the yes then adds.
 function ownRulesetGitHub(t, { requiredChecks, ci = CI, noForcePush = true }) {
-  const ctx = fixture(t, { quiet: true, requiredChecks, commitFiles: { '.github/workflows/plain-text.yml': PLAIN_TEXT, '.github/workflows/ci.yml': ci, '.github/dependabot.yml': DEPENDABOT } });
+  const ctx = fixture(t, { quiet: true, requiredChecks, commitFiles: { ...COPIES_MERGED, '.github/workflows/plain-text.yml': PLAIN_TEXT, '.github/workflows/ci.yml': ci, '.github/dependabot.yml': DEPENDABOT } });
   const binding = { status: 'ok', text: fs.readFileSync(path.join(ctx.repo, '.github', 'toolkit-programme.json'), 'utf8') };
   const own = { id: 7, name: 'protect-main', target: 'branch', source_type: 'Repository', enforcement: 'active', bypass_actors: [], conditions: { ref_name: { include: ['~DEFAULT_BRANCH'], exclude: [] } }, rules: OWN_SQAG_RULES() };
   const github = { toolkit: null, writes: [], noForcePush };

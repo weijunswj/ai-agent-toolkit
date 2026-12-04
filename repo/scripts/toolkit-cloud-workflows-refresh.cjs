@@ -8,13 +8,15 @@
 //
 // It changes only Toolkit-made files: the default cloud workflows (toolkit-cloud-workflows.cjs; a missing
 // one is added, an edited or outdated one brought back), the vendored plain-text check when it is
-// outdated, a plain-text baseline still in the old format (migrated as --migrate-baseline does), and a
+// outdated, the plain-text check's workflow and vendored check when either is missing while its settings
+// and baseline are there, a plain-text baseline still in the old format (migrated as --migrate-baseline
+// does), and a
 // retired Toolkit file still there (toolkit-cloud-workflows.cjs RETIRED_COPIES), which it removes with
 // one line saying why. Everything else in the repository stays as it is. A refresh that removes a file
 // never passes the copy proof (toolkit-copies-proof.cjs), so it waits for the owner's typed merge.
 //
-//   - Governed repositories only: the merged binding must say ENABLED, read in the last 24 hours. Any
-//     other repository (off, undecided, an evidence store, the Toolkit itself) gets one note and
+//   - Governed repositories only, the Toolkit's own included: the merged binding must say ENABLED, read
+//     in the last 24 hours. Any other repository (off, undecided, an evidence store) gets one note and
 //     nothing is written.
 //   - Built on the default branch head on GitHub, from any checkout of the repository (a feature branch
 //     or a worktree included): the files it compares are read from that commit's git objects into a
@@ -46,6 +48,7 @@ const GITHUB_LIMIT = 16 * 1024 * 1024;
 const { COPIED_FILES, GUARD_CONFIG, SWEEP_WORKFLOW, copiedState } = require('./toolkit-cloud-workflows-copied.cjs');
 const COPIED = Object.values(COPIED_FILES).flat();
 const PLAIN_TEXT = Object.freeze({ file: '.github/scripts/plain-text-check.cjs', source: 'skills/secure-ci-cd/scripts/plain-text-check.cjs' });
+const PLAIN_TEXT_WORKFLOW = Object.freeze({ file: '.github/workflows/plain-text.yml', source: 'skills/secure-ci-cd/templates/github-actions/plain-text.yml' });
 // The one line naming the Toolkit commit a refresh was rendered from, in its commit message and body.
 const TOOLKIT_COMMIT_LINE = commit => `Toolkit commit: ${commit}`;
 const TOOLKIT_COMMIT_PATTERN = /^Toolkit commit: [0-9a-f]{40}$/m;
@@ -80,7 +83,7 @@ function ghApi(endpoint, { method = null, input = undefined, missing = false } =
 
 // The vendored plain-text check in the files at `target`, against the check at Toolkit `commit`:
 // { file, state, text } (text: what a refresh writes), or null when the repository has none or that
-// commit has no check. A missing check is installed by the plain-text installer, not by a refresh.
+// commit has no check. A missing check is added by missingPlainText.
 function vendoredCheck({ target, root, commit }) {
   const absolute = path.join(target, ...PLAIN_TEXT.file.split('/'));
   if (!fs.existsSync(absolute)) return null;
@@ -88,6 +91,23 @@ function vendoredCheck({ target, root, commit }) {
   if (!shown.ok) return null;
   const installer = require('../../skills/secure-ci-cd/scripts/install-plain-text-check.cjs');
   return { file: PLAIN_TEXT.file, state: installer.vendoredState(fs.readFileSync(absolute, 'utf8'), shown.stdout).state, text: installer.vendoredText(shown.stdout) };
+}
+
+// The plain-text check's workflow and vendored check missing from the files at `target` while its
+// settings and their baseline are there: a row adding each from Toolkit `commit`. With no settings or
+// no baseline it adds nothing: the starting baseline needs a scan of the whole repository, which the
+// plain-text installer (install-plain-text-check.cjs --workflow) makes and a refresh, reading only the
+// .github folder, cannot (the governance summary names the installer then).
+function missingPlainText({ target, root, commit }) {
+  const baseline = baselineFile(target);
+  if (!baseline || !fs.existsSync(path.join(target, ...baseline.split('/')))) return [];
+  const rows = [];
+  for (const [part, render] of [[PLAIN_TEXT, text => require('../../skills/secure-ci-cd/scripts/install-plain-text-check.cjs').vendoredText(text)], [PLAIN_TEXT_WORKFLOW, text => text]]) {
+    if (fs.existsSync(path.join(target, ...part.file.split('/')))) continue;
+    const shown = git(root, ['show', `${commit}:${part.source}`]);
+    if (shown.ok) rows.push({ file: part.file, text: render(shown.stdout), state: 'missing', kind: 'vendored', toolkit: null, pinned: false, why: 'added' });
+  }
+  return rows;
 }
 
 // Every Toolkit copy a refresh from `commit` would change in the files at `target` (a checkout, or the
@@ -108,6 +128,7 @@ function pending({ target, root, commit, ci = null, defaultBranch = null, workfl
   const vendored = vendoredCheck({ target, root, commit });
   if (vendored?.state === 'outdated') rows.push({ file: vendored.file, text: vendored.text, state: 'outdated', kind: 'vendored', toolkit: null, pinned: false, why: 'vendored check updated' });
   else if (vendored && vendored.state !== 'current') notes.push(`${PLAIN_TEXT.file} is ${vendored.state === 'edited' ? 'edited by hand' : 'not a Toolkit copy'}, so it is left as it is.`);
+  rows.push(...missingPlainText({ target, root, commit }));
   for (const row of result.retired || []) rows.push({ file: row.file, text: null, state: 'retired', kind: 'retired', toolkit: null, pinned: false, why: row.why, remove: true });
   return { rows, unmanaged, notes };
 }
@@ -202,8 +223,19 @@ class BranchSnapshot {
 // null (no settings, or a baseline outside the repository, which a refresh never migrates).
 function baselineFile(folder) {
   const check = require('../../skills/secure-ci-cd/scripts/plain-text-check.cjs');
+  let text;
+  try { text = fs.readFileSync(path.join(folder, check.DEFAULT_CONFIG), 'utf8'); } catch { return null; }
+  return namedBaseline(text);
+}
+
+// The baseline plain-text settings `text` name, read as the check reads its settings file, as a path
+// inside the repository, or null (settings the check refuses, or a baseline outside the repository).
+// The governance summary uses the same rule (plainTextReady), so it names this refresh for a missing
+// plain-text check only where missingPlainText adds it.
+function namedBaseline(text) {
+  const check = require('../../skills/secure-ci-cd/scripts/plain-text-check.cjs');
   let file;
-  try { file = path.posix.normalize(String(check.readConfigFile(path.join(folder, check.DEFAULT_CONFIG)).baseline).split(path.sep).join('/')); } catch { return null; }
+  try { file = path.posix.normalize(String(check.resolveConfig(JSON.parse(String(text).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n'))).baseline).split(path.sep).join('/')); } catch { return null; }
   return file === '.' || file.startsWith('../') || file === '..' || path.posix.isAbsolute(file) || /^[A-Za-z]:/.test(file) ? null : file;
 }
 
@@ -248,7 +280,6 @@ function bodyText(files, commit, notes) {
 // commit }. Governance comes before the Toolkit commit, so a repository that is not governed gets its
 // one note whatever the Toolkit checkout's state.
 function prepare({ target, root, commit, ci, workflows, governance, github }) {
-  if (workflows.isToolkitCheckout(target)) return { note: 'This is a Toolkit source checkout, which runs its own workflow files; there is nothing to refresh.' };
   const state = governance(target);
   if (state.state !== 'ENABLED') {
     const why = state.rule === 'S1' ? 'it is an evidence store' : state.state === 'UNDECIDED' ? 'its governance is not decided' : state.state === 'ERROR' ? 'its programme binding cannot be used' : 'its governance is off';
@@ -364,7 +395,7 @@ function publish({ repository, base, branch, files, notes, commit, github, workf
 // plain-text check and the default baseline (a renamed baseline or a retired file it removes is allowed
 // only when this run chose it).
 function isToolkitFile(name, workflows) {
-  return workflows.DEFAULT_FILES.includes(name) || name === PLAIN_TEXT.file || name === '.github/plain-text-baseline.json';
+  return workflows.DEFAULT_FILES.includes(name) || name === PLAIN_TEXT.file || name === PLAIN_TEXT_WORKFLOW.file || name === '.github/plain-text-baseline.json';
 }
 
 // Runs the whole refresh: { code, line }. Every failure is one line and no pull request change.
@@ -383,4 +414,4 @@ function refreshPr({ repo, ci = null, root, commit, workflows = require('./toolk
   }
 }
 
-module.exports = Object.freeze({ BRANCH, TITLE, GUARD_CONFIG, ghApi, RefreshError, BranchSnapshot, changes, refreshPr, isToolkitFile, pending, vendoredCheck });
+module.exports = Object.freeze({ BRANCH, TITLE, GUARD_CONFIG, ghApi, RefreshError, BranchSnapshot, changes, refreshPr, isToolkitFile, namedBaseline, pending, vendoredCheck });
