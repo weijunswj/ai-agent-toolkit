@@ -151,6 +151,11 @@ function respond(event, input, options = {}) {
   return respondSteady(event, input, options);
 }
 
+// The typed command's line is advice only: if it cannot be read, the message passes without it.
+function commandLine(prompt) {
+  try { return require('./toolkit-commands.cjs').promptContext(prompt); } catch { return ''; }
+}
+
 function respondSteady(event, input, options) {
   const cloud = options.cloud === true;
   let gate;
@@ -171,7 +176,7 @@ function respondSteady(event, input, options) {
       if (decision.action === 'block') return { decision: 'block', reason: [decision.reason, approvalNote].filter(Boolean).join('\n') };
       // A typed Toolkit command, read by intent, gets its one line (toolkit-commands.cjs), unless the
       // gate read this message itself (the governance question, a reply to it): the gate comes first.
-      const said = [decision.context, approvalNote, decision.context ? '' : require('./toolkit-commands.cjs').promptContext(input.prompt)].filter(Boolean).join('\n');
+      const said = [decision.context, approvalNote, decision.context ? '' : commandLine(input.prompt)].filter(Boolean).join('\n');
       // Toolkit moved since this chat's session start gave its governed rules: the new ones, once.
       const refresh = cloud ? null : rulesRefresh(input, gate, options, HOST_TEXT_LIMIT - (said ? Buffer.byteLength(`${said}\n\n`, 'utf8') : 0));
       const text = [said, refresh].filter(Boolean).join('\n\n');

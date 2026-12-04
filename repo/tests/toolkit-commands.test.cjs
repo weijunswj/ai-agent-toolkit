@@ -234,6 +234,32 @@ test('red-first (#1467): Claude Code prompt hook adds the typed command\'s line,
   assert.deepEqual(prompt({ action: 'pass' }, wake), {});
 });
 
+// The command line is advice only: if toolkit-commands.cjs cannot load, both real hook files still pass
+// the message in a governed repository, where a hook failure would hold it.
+test('red-first (#1467): a prompt hook whose command reader cannot load still passes the message, adding no line', () => {
+  const fixtures = require('./toolkit-governed-fixture-support.cjs');
+  const home = fixtures.governedHome();
+  const repo = fixtures.makeGoverned(fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-commands-broken-')), 'commands-broken');
+  try {
+    const env = { ...process.env, TOOLKIT_GOVERNANCE_OFFLINE: '1', HOME: home, USERPROFILE: home, APPDATA: path.join(home, 'AppData', 'Roaming'), LOCALAPPDATA: path.join(home, 'AppData', 'Local'),
+      CLAUDE_CONFIG_DIR: path.join(home, '.claude'), CODEX_HOME: path.join(home, '.codex') };
+    for (const key of Object.keys(env)) if (/^(TOOLKIT_GATE_|TOOLKIT_NATIVE_HELPER_|CLAUDE_CODE_REMOTE)/.test(key)) delete env[key];
+    const preload = path.join(__dirname, 'toolkit-test-module-blocker-preload.cjs');
+    const scripts = path.join(__dirname, '..', 'scripts');
+    const hooks = [[path.join(scripts, 'toolkit-governance-hook.cjs'), '--event', 'UserPromptSubmit'], [path.join(scripts, 'toolkit-codex-helper-hook.cjs')]];
+    for (const [hook, ...args] of hooks) {
+      const send = blocked => spawnSync(process.execPath, ['--require', preload, hook, ...args], { cwd: repo, encoding: 'utf8', timeout: 20000, windowsHide: true,
+        input: JSON.stringify({ hook_event_name: 'UserPromptSubmit', cwd: repo, prompt: 'governance refresh', session_id: 'commands-broken' }), env: { ...env, TOOLKIT_TEST_BLOCKED_MODULES: blocked } });
+      const intact = send('');
+      assert.equal(intact.status, 0, `${hook}: ${intact.stderr}`);
+      assert.match(intact.stdout, /the Toolkit command `refresh governance`/, hook);
+      const broken = send('toolkit-commands.cjs');
+      assert.equal(broken.status, 0, `${hook}: ${broken.stderr}`);
+      assert.doesNotMatch(`${broken.stdout}${broken.stderr}`, /Toolkit command|"block"|"deny"|governance check failed/, hook);
+    }
+  } finally { fs.rmSync(repo, { recursive: true, force: true }); }
+});
+
 test('Claude Code prompt hook: a refusal, the governance question and other governance context are returned unchanged', () => {
   assert.deepEqual(prompt({ action: 'block', reason: 'refused' }, 'toolkit cmd'), { decision: 'block', reason: 'refused' });
   const shown = prompt({ action: 'pass', context: 'governance question' }, 'toolkit cmd');
