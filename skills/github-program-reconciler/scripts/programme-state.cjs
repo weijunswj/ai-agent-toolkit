@@ -424,44 +424,47 @@ const HEAD_BOUND_CODES = new Set(['PR_HEAD_MOVED', 'CHECKS_RED', 'AGENT_UAT_UNST
 // A row may also carry, for the stale-work net (one lifecycle for every check of work left undone):
 //   net: true          a stale-work net member: one unanswered for NET_CALLOUT_HOURS is called out to the
 //                      controller (netCallout); every work-queue code is a member too;
-//   ack_max_hours: n   the longest acknowledgement it takes (default ACK_DUE_MAX_HOURS);
+//   ack_max_hours: n   the longest acknowledgement it takes, at most ACK_DUE_MAX_HOURS (the default);
 //   no_dispose: true   it clears only when its work is done or acknowledged, never by a reasoned dispose,
 //                      since a dispose would let that work hang;
 //   callout_now: true  it is called out at once, not after NET_CALLOUT_HOURS: the work is due the same turn.
+//   catch_all: true    a member of the 24-hour catch-all net (INT-TK421-1492): called out once unanswered for
+//                      CATCH_ALL_HOURS. Every code is in the net (net, catch_all or the work queue) unless
+//   net_exempt: "why"  its row says why not; a contract test keeps the net complete (programme-net-complete).
 const FINDING_CODES = Object.freeze({
   // reconcile source: what the reconciler reports but never changes itself.
-  ISSUE_MISSING: { source: 'reconcile', next_action: 'Controller: fix or remove the catalogue entry; the issue cannot be read or is a pull request' },
-  NATIVE_PARENT_UNEXPECTED: { source: 'reconcile', next_action: 'Controller: set the expected parent in the catalogue, or move the issue natively' },
-  NATIVE_CHILD_UNKNOWN: { source: 'reconcile', next_action: 'Controller: add the issue to the catalogue, or move it out from under the parent' },
-  DEPENDENCY_IMPLIES_PARENT: { source: 'reconcile', next_action: 'Controller: set the native parent on purpose; a dependency never sets one' },
-  PR_HEAD_MOVED: { source: 'reconcile', next_action: 'Controller: re-check review and UAT at the new head before accepting' },
-  CHECKS_RED: { source: 'reconcile', next_action: 'Controller: have the builder fix the failing checks' },
+  ISSUE_MISSING: { source: 'reconcile', catch_all: true, next_action: 'Controller: fix or remove the catalogue entry; the issue cannot be read or is a pull request' },
+  NATIVE_PARENT_UNEXPECTED: { source: 'reconcile', catch_all: true, next_action: 'Controller: set the expected parent in the catalogue, or move the issue natively' },
+  NATIVE_CHILD_UNKNOWN: { source: 'reconcile', catch_all: true, next_action: 'Controller: add the issue to the catalogue, or move it out from under the parent' },
+  DEPENDENCY_IMPLIES_PARENT: { source: 'reconcile', catch_all: true, next_action: 'Controller: set the native parent on purpose; a dependency never sets one' },
+  PR_HEAD_MOVED: { source: 'reconcile', catch_all: true, next_action: 'Controller: re-check review and UAT at the new head before accepting' },
+  CHECKS_RED: { source: 'reconcile', catch_all: true, next_action: 'Controller: have the builder fix the failing checks' },
   READY_TO_CLOSE: { source: 'reconcile', net: true, next_action:'Controller: close the issue as completed if every criterion is met' },
-  CHILD_STATE_CONFLICT: { source: 'reconcile', next_action: 'Controller: bring the state document and the issue in line' },
-  CLOSED_WITHOUT_ACCEPTANCE: { source: 'reconcile', next_action: 'Controller: record G2 and UAT, or confirm the close' },
-  CHILD_REOPENED: { source: 'reconcile', next_action: 'Controller: confirm the restored task lifecycle' },
-  CHILD_ADDED: { source: 'reconcile', next_action: 'Controller: confirm the new task or move it in the catalogue' },
+  CHILD_STATE_CONFLICT: { source: 'reconcile', catch_all: true, next_action: 'Controller: bring the state document and the issue in line' },
+  CLOSED_WITHOUT_ACCEPTANCE: { source: 'reconcile', catch_all: true, next_action: 'Controller: record G2 and UAT, or confirm the close' },
+  CHILD_REOPENED: { source: 'reconcile', catch_all: true, next_action: 'Controller: confirm the restored task lifecycle' },
+  CHILD_ADDED: { source: 'reconcile', catch_all: true, next_action: 'Controller: confirm the new task or move it in the catalogue' },
   // In place of CHILD_ADDED for a task governance setup filed (setupTaskOf), so a controller that holds the parent
   // hears of it at its next turn even when setup ran in another chat. Its diagnostics name a setting
   // that waits on it: then findingText puts it first in the queue.
   SETUP_TASK_FILED: { source: 'reconcile', net: true, callout_now: true, next_action: 'Controller: governance setup filed this task and the sweep added it to the catalogue; confirm its place in the queue, or move it' },
-  PR_WITHOUT_TASK: { source: 'reconcile', next_action: 'Controller: link the PR to a task or dispose with a reason' },
-  CLOSING_COMMENT_MISSING: { source: 'reconcile', next_action: 'The closing agent posts the story with closing-comment; facts alone leave it waiting' },
-  MANAGED_BLOCK_BROKEN: { source: 'reconcile', next_action: 'Controller: repair the broken managed block in the issue body' },
-  BODY_TOO_LARGE: { source: 'reconcile', next_action: 'Controller: arrange an approved reduction of the largest page sections, then refresh' },
-  PAGE_LAYOUT_HELD: { source: 'reconcile', next_action: 'Controller: fix what the finding names on the task page (an unclosed code block, a section that appears twice, an unknown marker or a secret-shaped value); until then its blocks are updated where they are and its text is not moved' },
-  BODY_NEAR_LIMIT: { source: 'reconcile', next_action: 'Controller: arrange an approved reduction of retained page text to restore headroom, then refresh' },
-  BODY_OVER_BUDGET: { source: 'reconcile', next_action: 'Controller: the page is 5 per cent or more over its budget (parent 10,000, task 4,000, PR 3,000 characters). Parent or task page: queue a holder order with a `mark-archive` write that puts one `## Archive` line above the old hand-written text, so the next sweep moves it (and, once moved, removes link lines nothing uses). PR page: its builder trims the description to the CHANGE shape' },
-  ARCHIVE_COMMENT_UNTRUSTED: { source: 'reconcile', next_action: 'Controller: inspect the archive comments on the page this finding names; redraw can publish a fresh verified graph part; archived notes are in the saved page copies in the private store under page-copies/issue-<n>/ and are restored by putting them back on the page under `## Archive` for a fresh comment; the finding stays open until disposed' },
-  ARCHIVE_SECTION_UNSAFE: { source: 'reconcile', next_action: 'Controller: fix the text under the `## Archive` line as the reason says, or remove that line; nothing was moved' },
-  PASS_STOPPED: { source: 'reconcile', next_action: 'Run refresh again to finish the remaining work' },
-  SWEEP_STUCK: { source: 'reconcile', next_action: 'Controller: the programme sweep has not finished a pass for 6 hours and read under 10 tasks; check its last runs (rate limit, sign-in, lock) and fix the cause, or tell the owner the exact step it needs today' },
-  CLOUD_LAYOUT_STALE: { source: 'reconcile', next_action: 'Controller: a refresh would change this repository\'s Toolkit copies (its workflow copies, the personal data guard, dependency auto-merge or the vendored plain-text check: missing, edited or older), and the cloud sweep never changes workflows. This turn, without asking, from a Toolkit checkout on the latest main, run `node repo/scripts/toolkit-cloud-workflows.cjs --repo <any checkout of this repository> --refresh-pr`. Where task auto-merge is on, the pull request it opens or updates lands on its own: once its checks are green, `--land-refresh` proves every file and names the pinned merge to run; otherwise, or for an unproved one, the owner merges it. Either way `--land-refresh` prints the bold line that ends your message to the owner' },
-  SWEEP_TASK_UNREADABLE: { source: 'reconcile', next_action: 'Controller: check why the sweep could not read this task three passes in a row; it keeps trying after the other tasks' },
-  STATE_BRANCH_BUSY: { source: 'reconcile', next_action: 'Controller: something else kept moving the state branch during three sweeps in a row; find the other writer' },
-  GRAPHQL_REFUSED: { source: 'reconcile', next_action: 'Controller: GitHub refused GraphQL to three sweeps in a row; check the sign-in and GitHub status, the sweep reads one document at a time meanwhile' },
-  TRACE_UNLINKED: { source: 'reconcile', next_action: 'Controller: link the decision comments with decision-trace-audit --repair' },
-  TRACE_SUPERSEDED_UNMARKED: { source: 'reconcile', next_action: 'Controller: mark the superseded decision record' },
+  PR_WITHOUT_TASK: { source: 'reconcile', catch_all: true, next_action: 'Controller: link the PR to a task or dispose with a reason' },
+  CLOSING_COMMENT_MISSING: { source: 'reconcile', catch_all: true, next_action: 'The closing agent posts the story with closing-comment; facts alone leave it waiting' },
+  MANAGED_BLOCK_BROKEN: { source: 'reconcile', catch_all: true, next_action: 'Controller: repair the broken managed block in the issue body' },
+  BODY_TOO_LARGE: { source: 'reconcile', catch_all: true, next_action: 'Controller: arrange an approved reduction of the largest page sections, then refresh' },
+  PAGE_LAYOUT_HELD: { source: 'reconcile', catch_all: true, next_action: 'Controller: fix what the finding names on the task page (an unclosed code block, a section that appears twice, an unknown marker or a secret-shaped value); until then its blocks are updated where they are and its text is not moved' },
+  BODY_NEAR_LIMIT: { source: 'reconcile', catch_all: true, next_action: 'Controller: arrange an approved reduction of retained page text to restore headroom, then refresh' },
+  BODY_OVER_BUDGET: { source: 'reconcile', catch_all: true, next_action: 'Controller: the page is 5 per cent or more over its budget (parent 10,000, task 4,000, PR 3,000 characters). Parent or task page: queue a holder order with a `mark-archive` write that puts one `## Archive` line above the old hand-written text, so the next sweep moves it (and, once moved, removes link lines nothing uses). PR page: its builder trims the description to the CHANGE shape' },
+  ARCHIVE_COMMENT_UNTRUSTED: { source: 'reconcile', catch_all: true, next_action: 'Controller: inspect the archive comments on the page this finding names; redraw can publish a fresh verified graph part; archived notes are in the saved page copies in the private store under page-copies/issue-<n>/ and are restored by putting them back on the page under `## Archive` for a fresh comment; the finding stays open until disposed' },
+  ARCHIVE_SECTION_UNSAFE: { source: 'reconcile', catch_all: true, next_action: 'Controller: fix the text under the `## Archive` line as the reason says, or remove that line; nothing was moved' },
+  PASS_STOPPED: { source: 'reconcile', catch_all: true, next_action: 'Run refresh again to finish the remaining work' },
+  SWEEP_STUCK: { source: 'reconcile', catch_all: true, next_action: 'Controller: the programme sweep has not finished a pass for 6 hours and read under 10 tasks; check its last runs (rate limit, sign-in, lock) and fix the cause, or tell the owner the exact step it needs today' },
+  CLOUD_LAYOUT_STALE: { source: 'reconcile', catch_all: true, next_action: 'Controller: a refresh would change this repository\'s Toolkit copies (its workflow copies, the personal data guard, dependency auto-merge or the vendored plain-text check: missing, edited or older), and the cloud sweep never changes workflows. This turn, without asking, from a Toolkit checkout on the latest main, run `node repo/scripts/toolkit-cloud-workflows.cjs --repo <any checkout of this repository> --refresh-pr`. Where task auto-merge is on, the pull request it opens or updates lands on its own: once its checks are green, `--land-refresh` proves every file and names the pinned merge to run; otherwise, or for an unproved one, the owner merges it. Either way `--land-refresh` prints the bold line that ends your message to the owner' },
+  SWEEP_TASK_UNREADABLE: { source: 'reconcile', catch_all: true, next_action: 'Controller: check why the sweep could not read this task three passes in a row; it keeps trying after the other tasks' },
+  STATE_BRANCH_BUSY: { source: 'reconcile', catch_all: true, next_action: 'Controller: something else kept moving the state branch during three sweeps in a row; find the other writer' },
+  GRAPHQL_REFUSED: { source: 'reconcile', catch_all: true, next_action: 'Controller: GitHub refused GraphQL to three sweeps in a row; check the sign-in and GitHub status, the sweep reads one document at a time meanwhile' },
+  TRACE_UNLINKED: { source: 'reconcile', catch_all: true, next_action: 'Controller: link the decision comments with decision-trace-audit --repair' },
+  TRACE_SUPERSEDED_UNMARKED: { source: 'reconcile', catch_all: true, next_action: 'Controller: mark the superseded decision record' },
   TASK_IDLE: { source: 'reconcile', queue: true, next_action: 'Controller: hand the task to a lane, record what it waits on as a blocker (update --patch), put its decision on record or retire it; for a quiet gate, check its session and record it still working (gate-session --seen), paused or blocked' },
   TASK_MERGED_OPEN: { source: 'reconcile', queue: true, next_action: 'Controller: judge its done-when, then close it as completed, plan and hand out its next slice, record what it waits on as a blocker (update --patch), or mark it kept open on purpose with a new keep_open reason' },
   UNBLOCKED: { source: 'reconcile', queue: true, next_action: 'Controller: every blocker this task lists is met now (it reads NOW · PAUSED, Ready): remove them with update --patch and resume the task in the next free lane' },
@@ -470,23 +473,23 @@ const FINDING_CODES = Object.freeze({
   WAIT_AGED: { source: 'reconcile', queue: true, next_action: 'Controller: this task has waited a day or more with nothing changing: act on what its Waiting on names (close it, chase the owner\'s step, start it in a free lane, or record a readable blocker); it comes back each day the wait stands' },
   BLOCKED_RECHECK: { source: 'reconcile', net: true, ack_max_hours: 24, next_action: 'Controller: this started task lists a blocker no check can read. Check by hand that it still holds, then rewrite it as task #n:, pr #n:, toolkit x.y.z: or owner #n after YYYY-MM-DD: with its text, or remove it; an ack lasts a day' },
   AGENT_UAT_UNSTARTED: { source: 'reconcile', queue: true, next_action: 'Controller: start this task\'s agent UAT now in its own lane, in parallel with the gate lane, and record its start (update --patch, private.agent_uat state STARTED); until then a new G0 or G1 assignment is refused. Or dispose with a reason' },
-  PR_UNTRACKED: { source: 'reconcile', next_action: 'Controller: the sweep records a single open PR from this repository itself; for several PRs, a fork or bot PR, or a finished task, pick the PR and record it with update --patch, or dispose of the finding' },
-  COMPLETED_PR_MISSING: { source: 'reconcile', next_action: 'Controller: check the completed task references; no matching merged PR was found' },
-  PR_DISCOVERY_INCOMPLETE: { source: 'reconcile', next_action: 'Controller: retry reconciliation; merged PR discovery could not finish within its read limits' },
-  RETURN_CAPTURED: { source: 'reconcile', next_action: 'Controller: give the waiting return its verdict' },
-  STALE_ASSIGNMENT: { source: 'reconcile', next_action: 'Controller: check the late checkpoint from an ended assignment' },
-  JOURNAL_ERROR: { source: 'reconcile', next_action: "Controller: check the executor's checkpoint failure" },
-  JOURNAL_INVALID: { source: 'reconcile', next_action: 'Controller: check the unusable checkpoint journal' },
-  CLASS_LEGACY: { source: 'reconcile', next_action: 'Controller: migrate the old classes with the patch from reconcile --json' },
-  ORDER_TIE: { source: 'reconcile', next_action: 'Controller: give the tied tasks distinct priorities' },
-  DEPENDENCY_CYCLE: { source: 'reconcile', next_action: 'Controller: these queued tasks each wait for another in a loop, so their `after` is ignored and they keep their place; remove the `after` entry that is wrong with update-parent' },
-  DUPLICATE_HIERARCHY: { source: 'reconcile', next_action: 'Controller: decide which registered parent owns the issue; nothing was moved' },
+  PR_UNTRACKED: { source: 'reconcile', catch_all: true, next_action: 'Controller: the sweep records a single open PR from this repository itself; for several PRs, a fork or bot PR, or a finished task, pick the PR and record it with update --patch, or dispose of the finding' },
+  COMPLETED_PR_MISSING: { source: 'reconcile', catch_all: true, next_action: 'Controller: check the completed task references; no matching merged PR was found' },
+  PR_DISCOVERY_INCOMPLETE: { source: 'reconcile', catch_all: true, next_action: 'Controller: retry reconciliation; merged PR discovery could not finish within its read limits' },
+  RETURN_CAPTURED: { source: 'reconcile', catch_all: true, next_action: 'Controller: give the waiting return its verdict' },
+  STALE_ASSIGNMENT: { source: 'reconcile', catch_all: true, next_action: 'Controller: check the late checkpoint from an ended assignment' },
+  JOURNAL_ERROR: { source: 'reconcile', catch_all: true, next_action: "Controller: check the executor's checkpoint failure" },
+  JOURNAL_INVALID: { source: 'reconcile', catch_all: true, next_action: 'Controller: check the unusable checkpoint journal' },
+  CLASS_LEGACY: { source: 'reconcile', catch_all: true, next_action: 'Controller: migrate the old classes with the patch from reconcile --json' },
+  ORDER_TIE: { source: 'reconcile', catch_all: true, next_action: 'Controller: give the tied tasks distinct priorities' },
+  DEPENDENCY_CYCLE: { source: 'reconcile', catch_all: true, next_action: 'Controller: these queued tasks each wait for another in a loop, so their `after` is ignored and they keep their place; remove the `after` entry that is wrong with update-parent' },
+  DUPLICATE_HIERARCHY: { source: 'reconcile', catch_all: true, next_action: 'Controller: decide which registered parent owns the issue; nothing was moved' },
   // Drift: part of the programme fell behind its state with nothing to fix it (programme-drift.cjs).
-  CHILD_NOT_NATIVE: { source: 'reconcile', next_action: 'Controller: an open task PR names this closed issue, but it is not under the programme parent; attach it natively, mark it outside the programme, or dispose with a reason' },
-  BLOCKS_MISSING: { source: 'reconcile', next_action: 'Controller: this open task page has no generated blocks and nothing redraws it; run refresh, and if it stays, check what holds the page' },
-  BLOCK_BEHIND: { source: 'reconcile', next_action: 'Controller: this open task page shows an older state than the stored one and nothing redraws it; settle any effect left in flight (the pass report names it), then run refresh' },
-  PR_NAV_MISSING: { source: 'reconcile', next_action: 'Controller: this open task PR has no readable PATH block and nothing redraws it; repair or remove the broken markers on the PR page, then run refresh' },
-  NEXT_ACTION_STALE: { source: 'reconcile', next_action: "Controller: the task's next action was set before its latest merge or close; set the next step with update --patch" },
+  CHILD_NOT_NATIVE: { source: 'reconcile', catch_all: true, next_action: 'Controller: an open task PR names this closed issue, but it is not under the programme parent; attach it natively, mark it outside the programme, or dispose with a reason' },
+  BLOCKS_MISSING: { source: 'reconcile', catch_all: true, next_action: 'Controller: this open task page has no generated blocks and nothing redraws it; run refresh, and if it stays, check what holds the page' },
+  BLOCK_BEHIND: { source: 'reconcile', catch_all: true, next_action: 'Controller: this open task page shows an older state than the stored one and nothing redraws it; settle any effect left in flight (the pass report names it), then run refresh' },
+  PR_NAV_MISSING: { source: 'reconcile', catch_all: true, next_action: 'Controller: this open task PR has no readable PATH block and nothing redraws it; repair or remove the broken markers on the PR page, then run refresh' },
+  NEXT_ACTION_STALE: { source: 'reconcile', catch_all: true, next_action: "Controller: the task's next action was set before its latest merge or close; set the next step with update --patch" },
   // Stale-work net rows read from the task pages and owner waits the pass already holds.
   OWNER_OK_CLOSE: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: the task\'s PR merged, its agent UAT PASSED, no gate is open and every DONE WHEN row is ticked, so only the owner\'s OK to close is left: put "reply ok to close" for it in your next ask to the owner and ack this finding, then close the task with its closing comment on the owner\'s OK' },
   PAGE_SHAPE: { source: 'reconcile', net: true, next_action: 'Controller: this task page lacks a fixed part (the detail names it). Write PROBLEM, FIX, IF WE SKIP, DONE WHEN rows and a `Nearest child:` line from the task\'s own words, mark what nobody wrote as `Not written yet.` and ask the owner; new tasks are filed with the file command of the reconciler' },
@@ -496,10 +499,10 @@ const FINDING_CODES = Object.freeze({
   ROWS_CLAIM: { source: 'reconcile', net: true, next_action: 'Controller: a PR claims a row of this task that it does not have or that is dropped, or merged claiming a row its newest G2 verdict does not list. Have its builder fix the Rows line, or settle the row with a record line on the task. It resolves once the claims read clean' },
   FREEZE_HELD: { source: 'reconcile', net: true, next_action: 'Controller: a day after this task closed its page is not frozen, for the reason the finding names. Clear that reason (close the gate, record the UAT, add a Plan in short paragraph to the closing story), and the next pass freezes it' },
   ROWS_LOST: { source: 'reconcile', queue: true, next_action: 'Controller: this page shows rows its state does not hold (a lost or emptied store), so it is left as it is. Run rows --rebuild --issue <n> --controller --session <id> to set them back from the page' },
-  ROWS_EDITED: { source: 'reconcile', next_action: 'Controller: the rows table on this page was edited by hand and was drawn again from the state. Change rows only with the rows command, then dispose of this finding' },
+  ROWS_EDITED: { source: 'reconcile', catch_all: true, next_action: 'Controller: the rows table on this page was edited by hand and was drawn again from the state. Change rows only with the rows command, then dispose of this finding' },
   DONE_WHEN_ROWS_MISSING: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: this open task page has no DONE WHEN checkbox rows, so the programme graph shows no Progress count for it. Plain or numbered rows: convert them with the done-when-rows command, --issue <n> --apply (dry run first, without --apply). No DONE WHEN, or no list rows: write the rows the task must meet as `- [ ]` checkboxes under a `## DONE WHEN` heading. It resolves once the page has one' },
   // One per finished gate assignment (kind = its assignment ID) whose host session is still open.
-  CLOSE_DUE: { source: 'reconcile', net: true, no_dispose: true, ack_max_hours: 72, next_action: 'Controller: check the gate\'s report is in the evidence store, archive its session with its host\'s archive action (HOST-CONTRACT 10; never your own session), then run gate-session --issue <n> --assignment <id> --closed; or acknowledge it with why it stays open' },
+  CLOSE_DUE: { source: 'reconcile', net: true, no_dispose: true, next_action: 'Controller: check the gate\'s report is in the evidence store, archive its session with its host\'s archive action (HOST-CONTRACT 10; never your own session), then run gate-session --issue <n> --assignment <id> --closed; or acknowledge it with why it stays open' },
   // An open pull request no task in progress owns (openPrRows); the issue slot holds its number, and
   // kind `store` marks one in the evidence store. One of the two per pull request: red wins over age.
   PR_UNOWNED: { source: 'reconcile', net: true, no_dispose: true, ack_max_hours: 24, next_action: 'Controller: today, land this open pull request (a train, or the owner\'s merge), hand it to the task that acts on it (its `Refs` line, or update --patch), or close it with a closing comment on the owner\'s OK (an evidence-store one needs no OK); else ack with the next step, at most 24 hours ahead' },
@@ -529,10 +532,10 @@ const FINDING_CODES = Object.freeze({
   // ready merges alone, two or more go as one train. Act-only, like TRAIN_BOARD_DUE.
   LAND_DUE: { source: 'reconcile', queue: true, callout_now: true, next_action: 'Controller: land it this turn (`node repo/scripts/toolkit-merge-train.cjs find --pr <n>`): one ready PR merges alone, two or more go as one train; put up the owner\'s merge card if it waits for one. If it cannot land (its review failed, or the owner said hold), dispose it with that reason' },
   // inventory source: open issues and registered parents.
-  NEEDS_PLACEMENT: { source: 'inventory', next_action: 'Controller: place the issue under a registered parent, or mark it programme:outside' },
+  NEEDS_PLACEMENT: { source: 'inventory', catch_all: true, next_action: 'Controller: place the issue under a registered parent, or mark it programme:outside' },
   CLOSED_PARENT_OPEN_CHILD: { source: 'inventory', net: true, next_action: 'Controller: reopen the parent, or move or close its open descendants' },
-  INVENTORY_INCOMPLETE: { source: 'inventory', next_action: 'Controller: run programme.cjs attention --refresh again; this run could not read every open issue' },
-  ATTENTION_FULL: { source: 'inventory', next_action: 'Controller: answer or dispose open findings; no new finding is recorded until there are fewer than 500' },
+  INVENTORY_INCOMPLETE: { source: 'inventory', catch_all: true, next_action: 'Controller: run programme.cjs attention --refresh again; this run could not read every open issue' },
+  ATTENTION_FULL: { source: 'inventory', catch_all: true, next_action: 'Controller: answer or dispose open findings; no new finding is recorded until there are fewer than 500' },
 });
 // Work-queue findings: a task on the programme graph that needs the controller's next step. They are
 // answered by acting (a lane, a state change, a close) or disposed with a reason, never acknowledged;
@@ -544,8 +547,13 @@ const WORK_QUEUE_CODES = new Set(Object.keys(FINDING_CODES).filter(code => FINDI
 // the real table.
 const QUEUE_NEXT_ACTION_MAX = 300;
 function findingCodeProblems(codes) {
-  return Object.entries(codes).filter(([, row]) => row.queue === true && String(row.next_action || '').length > QUEUE_NEXT_ACTION_MAX)
-    .map(([code, row]) => `${code}: its next step is ${String(row.next_action).length} characters, over the ${QUEUE_NEXT_ACTION_MAX}-character limit for a work-queue finding`);
+  return Object.entries(codes).flatMap(([code, row]) => [
+    ...(row.queue === true && String(row.next_action || '').length > QUEUE_NEXT_ACTION_MAX
+      ? [`${code}: its next step is ${String(row.next_action).length} characters, over the ${QUEUE_NEXT_ACTION_MAX}-character limit for a work-queue finding`] : []),
+    // A row outside the net says why in words; a net member has nothing to be exempt from.
+    ...(row.net_exempt !== undefined && (typeof row.net_exempt !== 'string' || !row.net_exempt.trim() || row.net === true || row.catch_all === true)
+      ? [`${code}: net_exempt is the reason a code stays outside the net, so it is text and never on a net or catch_all row`] : []),
+  ]);
 }
 // Readers first (INT-TK421-1521): a new finding code or key is written only once the binding's
 // min_toolkit reaches the Toolkit whose readers know it (programme-readers.cjs).
@@ -559,10 +567,12 @@ function dropRetiredFindings(doc) {
   }
   return doc;
 }
-// The stale-work net: rows marked `net: true`, and every work-queue code.
-const NET_CODES = new Set(Object.keys(FINDING_CODES).filter(code => FINDING_CODES[code].net === true || WORK_QUEUE_CODES.has(code)));
-// A net finding new for this long, or acknowledged past its due time, is called out to the controller.
+// The stale-work net: rows marked `net: true` or `catch_all: true`, and every work-queue code.
+const NET_CODES = new Set(Object.keys(FINDING_CODES).filter(code => FINDING_CODES[code].net === true || FINDING_CODES[code].catch_all === true || WORK_QUEUE_CODES.has(code)));
+// A net finding new for this long, or acknowledged past its due time, is called out to the controller;
+// a catch-all member after CATCH_ALL_HOURS.
 const NET_CALLOUT_HOURS = 4;
+const CATCH_ALL_HOURS = 24;
 // A task opened within this many days with no `Nearest child:` line raises PAGE_SHAPE; older
 // tasks are left alone, so turning the check on does not flag every old task at once.
 const NEAREST_WINDOW_DAYS = 7;
@@ -603,11 +613,16 @@ function refText(entry) {
 const ISSUELESS_CODES = new Set(['INVENTORY_INCOMPLETE', 'ATTENTION_FULL']);
 const ATTENTION_NOTE_LIMIT = 200;
 // An acknowledgement is a promise with a deadline: it names the next step (kept with the dispose
-// reasons in `private.attention_notes`) and a due time, 24 hours ahead unless given, at most 72.
-// Past due the finding is new again and counts as waiting on the owner at once. An acknowledged
-// entry from before due times existed falls due 24 hours after its last change.
+// reasons in `private.attention_notes`) and a due time, at most 24 hours ahead, so a step still waiting
+// takes a fresh ack each day (#1390's READY_TO_CLOSE sat three days behind acks due days ahead). Past
+// due the finding is new again and counts as waiting on the owner at once. An acknowledged entry from
+// before due times existed, or stored with a later due, falls due 24 hours after its last change.
 const ACK_DUE_HOURS = 24;
-const ACK_DUE_MAX_HOURS = 72;
+const ACK_DUE_MAX_HOURS = 24;
+// An ack whose next step is the owner's (ack --owner) keeps its note as "Owner: <step>"; the turn-end
+// owed check lists it once for the owner's Needs-you list.
+const OWNER_NOTE = 'Owner: ';
+const ownerNext = note => typeof note === 'string' && note.startsWith(OWNER_NOTE) && note.length > OWNER_NOTE.length ? note.slice(OWNER_NOTE.length) : null;
 const HOUR_MS = 60 * 60 * 1000;
 // A due time is full ISO 8601 with Z or an offset, so text without a zone is never read as local time.
 const DUE_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(?:Z|[+-]\d\d:\d\d)$/;
@@ -1039,7 +1054,8 @@ function foldList(current, { source, seen = [], complete, now, hold = [] }) {
 // When an acknowledged finding falls due: its own due time, else 24 hours after its last change.
 function ackDue(entry) {
   if (entry.state !== 'acknowledged' && !entry.due) return null;
-  const due = entry.due ? Date.parse(entry.due) : Date.parse(entry.changed_at) + ACK_DUE_HOURS * HOUR_MS;
+  const since = Date.parse(entry.changed_at);
+  const due = entry.due ? Math.min(Date.parse(entry.due), Number.isNaN(since) ? Infinity : since + ACK_DUE_MAX_HOURS * HOUR_MS) : since + ACK_DUE_HOURS * HOUR_MS;
   return Number.isNaN(due) ? null : due;
 }
 
@@ -1227,7 +1243,7 @@ const attentionFolds = (folds, now) => list => folds.reduce((next, fold) => fold
 
 // The holder's answer to one finding: acknowledged (still listed, with its next step and due time)
 // or disposed, the next step or reason kept only in `private.attention_notes`.
-function answerFinding(doc, { id, state, reason = null, next = null, due = null, now }) {
+function answerFinding(doc, { id, state, reason = null, next = null, due = null, owner = false, now }) {
   if (!['acknowledged', 'disposed'].includes(state)) throw new ProgrammeError('USAGE', 'A finding is acknowledged or disposed.');
   const entry = (doc.attention || []).find(item => item.id === id);
   if (!entry && Object.hasOwn(keptRecords(doc), id)) throw new ProgrammeError('FINDING_UNKNOWN', `Finding ${id} is already answered (${keptRecords(doc)[id].answer}) and kept off the list; it shows again only if it reopens.`);
@@ -1237,7 +1253,7 @@ function answerFinding(doc, { id, state, reason = null, next = null, due = null,
     throw new ProgrammeError('QUEUE_FINDING_NEEDS_ACTION', `Finding ${id} (${entry.code}) is on the work queue: act on it (${FINDING_CODES[entry.code].next_action}), or dispose --finding ${id} --reason <text>. It clears by itself once the task moves.`);
   }
   const row = FINDING_CODES[entry.code] || {};
-  const maxHours = row.ack_max_hours ?? ACK_DUE_MAX_HOURS;
+  const maxHours = Math.min(row.ack_max_hours ?? ACK_DUE_MAX_HOURS, ACK_DUE_MAX_HOURS);
   if (state === 'disposed' && row.no_dispose === true) {
     throw new ProgrammeError('FINDING_NO_DISPOSE', `Finding ${id} (${entry.code}) is never disposed: a reasoned dispose would leave its work hanging. It clears once the work is done (${row.next_action}); or ack --finding ${id} --next <step> with a due time at most ${maxHours} hours ahead.`);
   }
@@ -1246,7 +1262,8 @@ function answerFinding(doc, { id, state, reason = null, next = null, due = null,
   }
   let dueAt = null;
   if (state === 'acknowledged') {
-    if (!isText(next) || next.length > ATTENTION_NOTE_LIMIT) throw new ProgrammeError('USAGE', `ack needs --next <the step you will take> of at most ${ATTENTION_NOTE_LIMIT} characters.`);
+    const limit = ATTENTION_NOTE_LIMIT - (owner ? OWNER_NOTE.length : 0);
+    if (!isText(next) || next.length > limit) throw new ProgrammeError('USAGE', `ack needs --next <the step you will take> of at most ${limit} characters.`);
     const time = Date.parse(now);
     if (due !== null && !DUE_TIME.test(String(due))) throw new ProgrammeError('USAGE', 'ack --due must be an ISO 8601 date and time with Z or an offset, for example 2026-11-14T09:00:00Z.');
     dueAt = due === null ? time + Math.min(ACK_DUE_HOURS, maxHours) * HOUR_MS : Date.parse(due);
@@ -1261,17 +1278,28 @@ function answerFinding(doc, { id, state, reason = null, next = null, due = null,
   if (current === 'resolved') {
     throw new ProgrammeError('FINDING_STATE', `Finding ${id} is resolved: its condition is gone, so there is nothing to answer. If a pass raises it again, it lists ${entry.due ? `acknowledged until ${entry.due}, then new` : 'as new'}; answer it then.`);
   }
-  if (current === state || (state === 'acknowledged' && current !== 'new')) {
+  const note = state === 'disposed' ? reason : owner ? `${OWNER_NOTE}${next}` : next;
+  // A second ack before the due time replaces the next step (and the owner mark) and keeps that due time,
+  // or an earlier one it gives, so a step that turns out to wait on something else is restated without a
+  // longer promise. The same step with no earlier due time changes nothing.
+  const restate = state === 'acknowledged' && current === 'acknowledged';
+  const keptDue = restate ? ackDue(entry) : null;
+  const sooner = restate && due !== null && dueAt < keptDue;
+  if (restate && (doc.private?.attention_notes || {})[id] === note && !sooner) return null;
+  if (restate && due !== null && dueAt > keptDue) throw new ProgrammeError('USAGE', `Finding ${id} is acknowledged until ${new Date(keptDue).toISOString()}; a new ack keeps that due time or an earlier one, never a later one.`);
+  if (!restate && (current === state || (state === 'acknowledged' && current !== 'new'))) {
     if (current === state) return null;
-    throw new ProgrammeError('FINDING_STATE', `Finding ${id} is ${entry.state}; only a new finding is acknowledged.`);
+    throw new ProgrammeError('FINDING_STATE', `Finding ${id} is ${entry.state}; only a new or acknowledged finding is acknowledged.`);
   }
   const changed = clone(doc);
   const target = changed.attention.find(item => item.id === id);
   target.state = state;
   target.changed_at = now;
-  if (state === 'acknowledged') target.due = new Date(dueAt).toISOString();
-  else delete target.due;
-  changed.private = { ...changed.private, attention_notes: { ...(changed.private.attention_notes || {}), [id]: state === 'disposed' ? reason : next } };
+  // A restate stores the due time it keeps: the stored due alone, with changed_at moved, could count later
+  // than it did (an ack stored with a due past the 24-hour cap counts until changed_at + 24 hours).
+  if (state === 'acknowledged') target.due = new Date(restate && !sooner ? keptDue : dueAt).toISOString();
+  else if (state === 'disposed') delete target.due;
+  changed.private = { ...changed.private, attention_notes: { ...(changed.private.attention_notes || {}), [id]: note } };
   return changed;
 }
 
@@ -1318,7 +1346,8 @@ function netCallout(findings, now) {
     if (!entry || !NET_CODES.has(entry.code) || !OPEN_FINDING_STATES.includes(entry.state)) continue;
     const overdue = ackOverdue(entry, time);
     const since = overdue ? ackDue(entry) : Date.parse(entry.changed_at);
-    const wait = FINDING_CODES[entry.code]?.callout_now === true ? 0 : NET_CALLOUT_HOURS * HOUR_MS;
+    const row = FINDING_CODES[entry.code];
+    const wait = row?.callout_now === true ? 0 : (row?.catch_all === true ? CATCH_ALL_HOURS : NET_CALLOUT_HOURS) * HOUR_MS;
     if (!Number.isFinite(since) || (!overdue && (entry.state !== 'new' || time - since < wait))) continue;
     entries.push({ id: entry.id, ref: !isInt(entry.issue, 1) ? '-' : OPEN_PR_CODES.has(entry.code) ? refText(entry).trim() : `#${entry.issue}`, code: entry.code, state: overdue ? 'overdue' : 'new', hours: Math.max(0, Math.floor((time - since) / HOUR_MS)), since });
   }
@@ -11037,12 +11066,12 @@ module.exports = Object.freeze({
   recordReturn, consumeReturn, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, queueOrder, pickOrder, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_PAUSED, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
   evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, storedOrder, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,
-  SECRET_SHAPES, screenSecrets, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, ATTENTION_KEPT_LIMIT, KEPT_ACK_HOURS, findingId, foldAttention, foldList, attentionEntries, parentAttentionWrite, writeParentAttention, attentionFolds, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, findingText, attentionDigest, bodySizeDiagnostics,
+  SECRET_SHAPES, screenSecrets, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, ATTENTION_KEPT_LIMIT, KEPT_ACK_HOURS, findingId, foldAttention, foldList, attentionEntries, parentAttentionWrite, writeParentAttention, attentionFolds, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ownerNext, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, findingText, attentionDigest, bodySizeDiagnostics,
   RefreshBudget, REFRESH_BUDGET_MS, PASS_BUDGETS, PAGE_RESERVE_MS, END_RESERVE_MS, AGAIN_RESERVE_MS, validatePassDiagnostics,
   ProgrammeInventory, INVENTORY_CLASSES, INVENTORY_DEADLINE_MS, registeredParents,
   STATE_BRANCH, STATE_PATH, STATE_SCHEMA, SIDECAR_KEEP, BranchStateStore, STATE_BACKENDS, openStore, publicView, validatePublic, documentName,
   refreshWriter, isDecisionHolder, sha256, sessionsOf,
-  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, boardingOf, landingDue, reviewDueOf, fixDueOf, prBuilders,
+  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, boardingOf, landingDue, reviewDueOf, fixDueOf, prBuilders,
   contextCommentIds, excludedGraphPr, StateBatch, validateSweepRecord, validateSweepHistory, SWEEP_HISTORY_SCHEMA, ROTATION_PASSES, PASS_PHASES, STOPS_PASS,
   DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText,
 });
