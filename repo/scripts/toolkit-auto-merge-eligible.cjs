@@ -68,7 +68,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const util = require('node:util');
 
 // Any repository.
 const GENERAL = Object.freeze([
@@ -148,7 +147,14 @@ function minToolkitRaise(before, after) {
   if (order !== 1) return null;
   const { min_toolkit: _was, ...wasRest } = was;
   const { min_toolkit: _now, ...nowRest } = now;
-  return util.isDeepStrictEqual(wasRest, nowRest) ? { from: was.min_toolkit, to: now.min_toolkit } : null;
+  return sameJson(wasRest, nowRest) ? { from: was.min_toolkit, to: now.min_toolkit } : null;
+}
+
+// Whether two parsed JSON values read the same, object members in any order.
+function sameJson(a, b) {
+  const canonical = value => (Array.isArray(value) ? value.map(canonical)
+    : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value);
+  return JSON.stringify(canonical(a)) === JSON.stringify(canonical(b));
 }
 
 // The [pattern, why] rules for the Toolkit repository or any other.
@@ -459,6 +465,6 @@ function setupHeld(cwd) {
 }
 
 // Exports first: the readiness read can reach this file again through a require cycle.
-module.exports = Object.freeze({ GENERAL, SECTIONS, TOOLKIT, UAT_STATES, commitOf, eligibility, eligibilityOf, main, sectionOf, uatVerdict, withoutStamps });
+module.exports = Object.freeze({ GENERAL, SECTIONS, TOOLKIT, UAT_STATES, commitOf, eligibility, eligibilityOf, main, minToolkitRaise, sectionOf, uatVerdict, withoutStamps });
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
