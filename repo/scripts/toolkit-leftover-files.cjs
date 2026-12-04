@@ -13,9 +13,9 @@
 // A repository whose governance is on gets its governed rules and playbooks from the installed
 // Toolkit, so only those instruction copies (and the retired n8n adapter and shim blocks) are listed there; its checks and workflow copies are in
 // use and shown as kept, except the retired test shards and Shard Timings copies, which are listed everywhere. The repository's programme file is its on/off decision, so it is always kept.
-// A one-line CLAUDE.md is listed only when AGENTS.md has nothing of its own left without the listed
-// blocks; otherwise it loads the repository's own rules and is kept. An older marked shim in CLAUDE.md
-// (CLAUDE.SHIM) that loads the repository's own AGENTS.md is listed to be replaced by that one line.
+// A CLAUDE.md is never Toolkit's to remove, whatever it holds: a one-line CLAUDE.md is always kept, an
+// older marked shim in one (CLAUDE.SHIM) is listed to be replaced by that one line, and a Toolkit block
+// whose removal would leave CLAUDE.md with nothing in it is not listed.
 //
 // It never deletes, writes, stages or fetches anything, and it prints no file contents. Removing a
 // leftover is a later step: one pull request per repository, with the owner's OK.
@@ -29,7 +29,6 @@ const blocks = require('./toolkit-managed-block.cjs');
 const cloud = require('./toolkit-cloud-workflows.cjs');
 
 const DECISION_FILE = '.github/toolkit-programme.json';
-// CLAUDE.md comes last, so whether AGENTS.md keeps text of its own is known when its shim is judged.
 const BLOCK_FILES = Object.freeze(['AGENTS.md', 'GEMINI.md', '.agents/rules/00-agent-toolkit-bootstrap.md', 'CLAUDE.md']);
 // Files many repositories make links or keep as their own, so one that cannot be read is not named.
 const QUIET_FILES = Object.freeze(['GEMINI.md', 'CLAUDE.md']);
@@ -50,6 +49,7 @@ const GOVERNED_COPY_BLOCKS = Object.freeze(['TOOLKIT-GOVERNED-RULES', 'GLOBAL-AG
 const RETIRED_COPY_BLOCKS = Object.freeze(['N8N-AGENT-RULES-ADAPTER', 'GEMINI.SHIM', 'CLAUDE.SHIM']);
 const HISTORY = path.resolve(__dirname, '..', 'contracts', 'agent-rules', 'playbook-history.json');
 const IN_USE = 'governance is on, so it is in use';
+const NEVER_REMOVED = "a CLAUDE.md is the repository's own, so Toolkit never removes one";
 const BROKEN = "its Toolkit markers are broken, so Toolkit cannot tell its text from the rest; fixing them by hand is the owner's choice";
 const USAGE = 'Usage: node repo/scripts/toolkit-leftover-files.cjs scan [--github-folder <folder>] [--json]';
 
@@ -183,33 +183,29 @@ class LeftoverScan {
       const listed = parsed.blocks.filter(block => !result.governed || GOVERNED_COPY_BLOCKS.includes(block.name) || RETIRED_COPY_BLOCKS.includes(block.name));
       const rest = ownText(read.text, listed.map(block => block.name));
       const empties = listed.length > 0 && !rest;
-      const shimReplaced = file === 'CLAUDE.md' && this.#shimLoadsOwnRules(root, result, rest);
+      // CLAUDE.md is never Toolkit's to remove: its marked shim becomes the line unless the rest already
+      // holds it outside fenced code, and blocks that would leave the file with nothing in it stay.
+      const claude = file === 'CLAUDE.md';
+      const shimReplaced = claude && !blocks.hasLineOutsideFences(rest, SHIM_LINE);
+      if (claude && empties && !(shimReplaced && listed.some(block => block.name === 'CLAUDE.SHIM'))) { result.kept.push({ file, reason: NEVER_REMOVED }); continue; }
       for (const block of listed) {
         const edited = block.format >= 2 && block.digest !== blocks.bodyDigest(block.body);
         if (shimReplaced && block.name === 'CLAUDE.SHIM') result.files.push({ file, kind: 'shim-block', block: block.name, proof: 'Toolkit marker', edited });
-        else result.files.push({ file, kind: 'block', block: block.name, proof: 'Toolkit marker', edited, empties });
+        else result.files.push({ file, kind: 'block', block: block.name, proof: 'Toolkit marker', edited, empties: empties && !claude });
       }
     }
   }
 
-  // Whether a marked CLAUDE.md shim still loads the repository's own rules, as the one-line CLAUDE.md
-  // does (#pointer): AGENTS.md is there with text of its own, and the rest of CLAUDE.md does not already
-  // hold the line outside fenced code. Then the block is to be replaced by the line, not removed.
-  #shimLoadsOwnRules(root, result, rest) {
-    if (!readInside(root, 'AGENTS.md') || result.files.some(item => item.file === 'AGENTS.md' && item.empties)) return false;
-    return !blocks.hasLineOutsideFences(rest, SHIM_LINE);
-  }
-
-  // CLAUDE.md that is exactly the one-line pointer older setups wrote. It is a leftover only when AGENTS.md is
-  // missing or has nothing of its own left; otherwise it loads the repository's own rules.
+  // CLAUDE.md that is exactly the one-line pointer older setups wrote is always kept, whatever AGENTS.md
+  // holds: CLAUDE.md is never Toolkit's to remove.
   #pointer(root, result) {
     const read = readInside(root, 'CLAUDE.md');
     if (!read?.text) return;
     if (unix(read.text).trim() !== SHIM_LINE) return;
+    // It loads rules of the repository's own only where AGENTS.md has text that stays.
     const agents = readInside(root, 'AGENTS.md');
     const empties = result.files.some(item => item.file === 'AGENTS.md' && item.empties);
-    if (!agents || empties) result.files.push({ file: 'CLAUDE.md', kind: 'file', proof: "same as Toolkit's shipped copy" });
-    else result.kept.push({ file: 'CLAUDE.md', reason: "it loads this repository's own rules in AGENTS.md" });
+    result.kept.push({ file: 'CLAUDE.md', reason: agents?.text?.trim() && !empties ? "it loads this repository's own rules in AGENTS.md" : NEVER_REMOVED });
   }
 
   // Playbooks that are a copy Toolkit shipped, now or earlier, including retired names. A same-named
@@ -286,7 +282,7 @@ class LeftoverScan {
 }
 
 function describeFile(item) {
-  if (item.kind === 'shim-block') return `- ${item.file}: an older marked form of Toolkit's one-line shim (block ${item.block})${item.edited ? ', edited by hand since' : ''}. It loads your AGENTS.md, so replace the block with the line \`${SHIM_LINE}\` rather than removing it. The rest of the file is yours.`;
+  if (item.kind === 'shim-block') return `- ${item.file}: an older marked form of Toolkit's one-line shim (block ${item.block})${item.edited ? ', edited by hand since' : ''}. Toolkit never removes a CLAUDE.md, so replace the block with the line \`${SHIM_LINE}\`, which loads your AGENTS.md. The rest of the file is yours.`;
   if (item.kind === 'block') return `- ${item.file}: Toolkit block ${item.block} inside the file${item.edited ? ', edited by hand since' : ''}. The rest of the file is yours.`;
   if (item.kind === 'check') return `- ${item.file}: a Toolkit check copy. It keeps working without governance; removing it is your choice, together with its workflow and settings.`;
   if (item.kind === 'workflow' && item.copy) return `- ${item.file}: a Toolkit ${item.copy === 'test-shards' ? 'test shards workflow' : 'Shard Timings'} copy${item.edited ? ', edited by hand since' : ''}. Toolkit no longer sets up CI shards, so removing it is suggested; where governance is on, the rules refresh pull request removes it.`;

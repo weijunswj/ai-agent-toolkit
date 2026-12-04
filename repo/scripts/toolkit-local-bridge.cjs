@@ -1376,8 +1376,8 @@ function compareVendoredRepoChecks({ targetRoot, pluginRoot, governanceEnabled =
   return findings;
 }
 
-// A Toolkit source checkout owns the canonical templates its instruction files are built from; an
-// installed plugin copy of them may be older.
+// The version of a Toolkit source checkout, or '' anywhere else. Its instruction files are hand-written,
+// so the preflight compares nothing there and notes only an installed copy older than the checkout.
 function toolkitSourceCheckoutVersion(targetRoot) {
   if (!isToolkitSourceCheckout(targetRoot)) return '';
   const version = readJsonIfExists(path.join(targetRoot, 'repo', 'contracts', 'toolkit-local-bridge', 'version.json'))?.version || '';
