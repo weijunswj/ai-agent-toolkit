@@ -153,7 +153,8 @@ function spyPreload(root, { codexOnly = false } = {}) {
     '  const original = childProcess[name];',
     '  childProcess[name] = function spy(command, args, ...rest) {',
     "    const line = [command, ...(Array.isArray(args) ? args : [])].join(' ');",
-    `    if (!${codexOnly} || codex(command) || (Array.isArray(args) && args.some(codex))) {`,
+    // An option's value (setup's --setup-rows-seen codex) names the app; it runs nothing.
+    `    if (!${codexOnly} || codex(command) || (Array.isArray(args) && args.some((arg, i) => codex(arg) && !String(args[i - 1] || '').startsWith('--')))) {`,
     "      fs.appendFileSync(log, `${name}: ${line}\\n`);",
     "      throw new Error('refused by the test spy');",
     '    }',
