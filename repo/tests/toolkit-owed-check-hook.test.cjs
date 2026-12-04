@@ -1250,7 +1250,9 @@ const SIDE_TURNS = [
   ['a background-task wake that sent a message', { from: 'task', calls: [READ_CI, SEND] }, true],
   ['a background-task wake that edited a file', { from: 'task', calls: [{ name: 'Edit', input: { file_path: 'a', old_string: 'b', new_string: 'c' } }] }, true],
   ['a verdict turn: tool calls, a store save and a message', { from: 'message', calls: [READ_CI, SAVE, SEND] }, true],
-  ['a progress turn started by a message that made a tool call', { from: 'message', calls: [READ_CI] }, true],
+  // #1467 S7: a turn this chat's message started that wrote nothing only answers it.
+  ['a reply to this chat\'s message that only read', { from: 'message', calls: [READ_CI] }, false],
+  ['a reply to this chat\'s message that sent a message and wrote nothing', { from: 'message', calls: [READ_CI, SEND] }, false],
   ['a brief turn that did work', { from: 'brief', calls: [PUSH] }, true],
 ];
 
@@ -2225,7 +2227,9 @@ test('S1-6 a quiet turn never hides an earlier working turn the controller has n
     ['a working turn, then a task wake that only read CI', after('task'), fx => fx, true],
     ['the same, with a message sent to it after the working turn', after('task'), fx => fx.send({ to: CHILD(100) }, { hoursAgo: 2.2 }), false],
     ['the same, with a record naming it after the working turn', after('wake'), fx => fx.shell(`node programme.cjs gate-session --issue 9 --assignment g1-9 --host claude-code --host-session ${CHILD(100)} --session ctl --controller`, { hoursAgo: 2.2 }), false],
-    ['a message sent to it before the working turn ended only', after('wake'), fx => fx.send({ to: CHILD(100) }, { hoursAgo: 2.6 }), true],
+    ['a message sent to it before the working turn began only', after('wake'), fx => fx.send({ to: CHILD(100) }, { hoursAgo: 2.8 }), true],
+    // G2 M1 on PR 1736: a message sent while the working turn ran came before its result, so it is still listed.
+    ['a message sent to it while the working turn ran', after('wake'), fx => fx.send({ to: CHILD(100) }, { hoursAgo: 2.6 }), true],
     ['two quiet turns after one already acted on', [...turnRows({ ...WORKED, endedAt: SIDE_ENDED - 60 * 60 * 1000 }), ...turnRows({ from: 'wake', endedAt: SIDE_ENDED - 20 * 60 * 1000, tag: 'q1' }), ...turnRows({ from: 'task', calls: [READ_CI], tag: 'q2' })], fx => fx.send({ to: CHILD(100) }, { hoursAgo: 2.9 }), false],
   ];
   // G2 L3 on PR 1726 round 2: the item names the working turn's end, not the quiet last turn's, so the
@@ -2240,4 +2244,47 @@ test('S1-6 a quiet turn never hides an earlier working turn the controller has n
   // A last turn that did the work keeps the plain line.
   const plain = sideResult(t, { rows: turnRows({ from: 'message', calls: [PUSH] }), covered: false });
   assert.match(plain.output.reason, /: session_id local_00000000-0000-4000-9000-000000000100, its turn ended at \d{4}-\d\d-\d\dT\d\d:\d\dZ\n/);
+});
+
+// #1467 row 9: in the controller's chat of 1-3 Dec 2026, a session's reply to the controller's message
+// was listed as a new result although it only answered that message. A turn that a message from this chat
+// started and that wrote nothing only answers it. A message, record or archive counts as acting on a
+// working turn only once that turn ended: a message queued behind a turn came before its result (G2 M1 on
+// PR 1736; red on 42a5f77, where a queued message hid the working turn). Shapes: an earlier turn already
+// acted on, a working turn (a CI wake that pushed and reported), then the session's reply turn.
+test('S7-1 a reply that only answers this chat is no result, and a message queued behind a working turn never hides it', t => {
+  const EARLIER = turnRows({ from: 'brief', calls: [PUSH], endedAt: SIDE_ENDED - 3 * HOUR, tag: 'e' });
+  const WORK_END = SIDE_ENDED - 40 * 60 * 1000;
+  const WORK = turnRows({ from: 'task', calls: [READ_CI, PUSH, SEND], endedAt: WORK_END, tag: 'w' });
+  const reply = (calls, from = SELF) => turnRows({ from: 'message', calls, tag: 'r' }).map((row, index) => index === 0 ? { ...row, origin: { ...row.origin, from } } : row);
+  const QUEUED = '{"success":true,"message":"Message queued for session (delivery: queued; message_id: m1)"}';
+  const DELIVERED = '{"success":true,"message":"Message delivered to session (delivery: delivered; message_id: m2)"}';
+  const ack = fx => fx.send({ to: CHILD(100) }, { hoursAgo: 4.9, result: DELIVERED });
+  // The working turn ran from 2 h 50 min to 2 h 40 min ago; the reply turn ended 2 h ago.
+  const queued = fx => ack(fx).send({ to: CHILD(100) }, { hoursAgo: 2.75, result: QUEUED });
+  const CASES = [
+    // [why, reply turn, then (the controller's acts), listed, line]
+    ['a message queued behind the working turn, then a reply that only read', reply([READ_CI]), queued, true, `its turn that did work ended at ${iso(WORK_END - 1000).slice(0, 16)}Z (later turns did none)`],
+    ['a message queued behind the working turn, then a reply with no tool call', reply([]), queued, true, `its turn that did work ended at ${iso(WORK_END - 1000).slice(0, 16)}Z (later turns did none)`],
+    ['a message delivered after the working turn, then a reply that only read', reply([READ_CI]), fx => ack(fx).send({ to: CHILD(100) }, { hoursAgo: 2.6, result: DELIVERED }), false],
+    ['a message queued behind the working turn, then a reply that pushed', reply([READ_CI, PUSH]), queued, true, 'its turn ended at'],
+    ['a message sent before the working turn began only', reply([READ_CI]), fx => ack(fx).send({ to: CHILD(100) }, { hoursAgo: 2.9, result: DELIVERED }), true, `its turn that did work ended at ${iso(WORK_END - 1000).slice(0, 16)}Z (later turns did none)`],
+    ['a reply turn another session\'s message started', reply([READ_CI], CHILD(7)), queued, true, 'its turn ended at'],
+    ['a record naming it made mid-turn, no message', reply([READ_CI]), fx => ack(fx).shell(`node programme.cjs gate-session --issue 9 --assignment g1-9 --host claude-code --host-session ${CHILD(100)} --session ctl --controller`, { hoursAgo: 2.75 }), true, `its turn that did work ended at ${iso(WORK_END - 1000).slice(0, 16)}Z (later turns did none)`],
+  ];
+  for (const [why, last, then, listed, line] of CASES) {
+    const result = sideResult(t, { rows: [...EARLIER, ...WORK, ...last], then, covered: false });
+    assert.equal(listsResult(result), listed, `${why}: ${JSON.stringify(result)}`);
+    assert.doesNotMatch(JSON.stringify(result.output || {}), /could not be read from/, why);
+    if (listed) assert.ok(result.output.reason.includes(line), `${why}: ${result.output.reason}`);
+  }
+  // A working turn that saved to the evidence store instead of pushing: the same (G2 M1 probe G2S7-b).
+  const saved = turnRows({ from: 'task', calls: [READ_CI, SAVE, SEND], endedAt: WORK_END, tag: 'w' });
+  assert.equal(listsResult(sideResult(t, { rows: [...EARLIER, ...saved, ...reply([READ_CI])], then: queued, covered: false })), true, 'a store save before a queued message is listed');
+  // The session's own message from the working turn is listed too: a message queued to it before that
+  // message arrived says nothing about whether this chat read it (2 of the 10 catches on 2-3 Dec).
+  const peer = fx => { fx.rows.push({ type: 'user', isMeta: true, uuid: 'peer-w', sessionId: SESSION, timestamp: iso(NOW - 2.7 * HOUR), origin: { kind: 'peer', from: CHILD(100), name: 'Side' }, message: { role: 'user', content: 'x' } }); return fx; };
+  const message = sideResult(t, { rows: [...EARLIER, ...WORK, ...reply([READ_CI])], then: fx => peer(queued(fx)), covered: false });
+  assert.match(message.output?.reason || '', /Session messages not acted on \(1\)/, JSON.stringify(message));
+  assert.match(message.output.reason, /Session results not acted on \(1\)/);
 });
