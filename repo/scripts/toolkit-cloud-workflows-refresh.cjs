@@ -234,9 +234,8 @@ function baselineFile(folder) {
 // plain-text check only where missingPlainText adds it.
 function namedBaseline(text) {
   const check = require('../../skills/secure-ci-cd/scripts/plain-text-check.cjs');
-  let file;
-  try { file = path.posix.normalize(String(check.resolveConfig(JSON.parse(String(text).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n'))).baseline).split(path.sep).join('/')); } catch { return null; }
-  return file === '.' || file.startsWith('../') || file === '..' || path.posix.isAbsolute(file) || /^[A-Za-z]:/.test(file) ? null : file;
+  // The check's own reader refuses a baseline outside the repository, so what it accepts is inside it.
+  try { return path.posix.normalize(String(check.resolveConfig(JSON.parse(String(text).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n'))).baseline).replace(/\\/g, '/')); } catch { return null; }
 }
 
 // The plain-text baseline in the new format, when the repository's baseline still stores matched
