@@ -12,7 +12,7 @@ No controller actions (records, gates or GitHub writes) until its last step exce
 
 - Mode and repo: attach the exact named repo and its verified transport store, asking the owner only when settings are unreachable; read the default branch and a file. With no repo, keep coding gates and evidence-store state, no programme records.
 - Toolkit current: check guidebook VERSION against a fresh Toolkit main copy using the guidebook reference; refresh under its safeguards. Check the actual device Toolkit before effects there. A failed refresh preserves the last usable copy, progress and every `stopped by owner` entry.
-- Binding: save BINDING and GATE ROUTE from the exact bound Controller/stack and the owner's rule on where gates run. Keep folder and placement in step with it. No gate launch until that line and launch-route proof are present.
+- Binding: save BINDING and GATE ROUTE from the exact bound Controller/stack and the owner's rule on where gates run. Keep the folder in step with it. No gate launch until that line and launch-route proof are present.
 - Custody and orientation: use the first proven route for read-only state checks. The takeover command proves that the outgoing controller stopped (generic step 7); where it cannot run, the owner's own direct confirmation does. Never run two controllers that both write. Preserve every named file in the verified evidence store before sessions are archived; push and one fetch is Git custody read-back. Generic step 7, not a second Projects record, carries the takeover.
 - Governance and tasks: use the first proven route on the actual device. All graph, sharding and cloud sweep checks require fresh merged ENABLED. With governance off, all other generic steps run. No pending proposal or memory line grants effects.
 
@@ -22,14 +22,14 @@ P1. **Project memory on.** Have the owner turn it on only if the coordinator can
 
 P2. **Device folder and keep-awake** (only when work runs locally).
 - Use the named device and repo folder, else ask once. Have a read-only local Remote Control thread verify the checkout and default branch.
-- When any gate runs on this device (placement `remote_control`), write the folder into the `GATE ROUTE:` line, which generic step 5 saved before the device was named: set it in the controller settings (`toolkit-controller-settings.cjs set --folder`) and save the line their `render` gives.
+- Gates run on this device by Remote Control first, so write the folder into the `GATE ROUTE:` line, which generic step 5 saved before the device was named: set it in the controller settings (`toolkit-controller-settings.cjs set --folder`) and save the line their `render` gives.
 - Verify Toolkit is installed and current there through the supported read-only check. Installation or refresh remains subject to existing approvals and native permissions; preserve every `stopped by owner` entry.
 - Have the owner enable the desktop app's keep-awake for Remote Control if that setting is unreachable (Settings > Claude Code). Closing the lid still sleeps it. Save device and folder to memory.
 
 P3. **Project instructions, project lines and lanes.**
 - A local rc thread renders `node repo/scripts/toolkit-projects-instructions.cjs --render` from bound Toolkit main, saves the block to the shared folder and reads it back.
 - Draft only project facts: repos, transport, device/folder, work placement, owner-granted approvals and project-specific roles. Never copy base rules into those lines.
-- The lanes, stack profile and gate placement lines come from the controller settings (`toolkit-projects-instructions.cjs --render --settings <file>` prints them after the block). Set lanes only when the owner gives a number; the lanes line names the owner and date only then. Otherwise tell them once that the project runs 1 lane at a time, and that "lanes 3" changes it.
+- The settings lines come from the controller settings (`toolkit-projects-instructions.cjs --render --settings <file>` prints them after the block): one points to the settings file for the live lanes and stack profile, holding no values, and one says gates run by Remote Control, else in cloud threads. Set lanes only when the owner gives a number. Otherwise tell them once that the project runs 1 lane at a time, and that "lanes 3" changes it.
 - Lint the project lines (`toolkit-owner-lines.cjs check --file <file> --block projects --settings <file> --repository <owner/name>`), offer its fixes to the owner in one question with each line's text, and apply only the ones they tap, all at once.
 - Block first, one blank line, project lines after; preserve and deduplicate existing owner text below it. Follow `reference/instructions-sync.md`: saved and read-back copy first, markers verified, conflicts held, final saved instructions read back. Record the block's Toolkit version.
 

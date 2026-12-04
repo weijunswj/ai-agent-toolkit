@@ -351,3 +351,46 @@ test('only a published comment whose first line is a verdict is read as a verdic
     if (want) assert.match(got || '', want, name); else assert.equal(got, null, `${name}: ${got}`);
   }
 });
+
+// The route seam (INT-TK421-1515): a gate's pin is read through the controller settings reader, so the
+// settings decide it, and today the reader gives the stack registry's pin unchanged, with local reads only.
+test('a gate\'s pin comes from the controller settings reader, which gives the registry\'s pin today', t => {
+  const dir = scratch(t);
+  // A stand-in reader that pins G1 at xhigh: the check holds the brief to it, not to the registry.
+  const asked = [];
+  const settings = { gatePin: query => { asked.push([query.registry === registry, query.profile, query.member]); return { model: 'opus-5.5', effort: 'xhigh', reviewer: false }; } };
+  const run = (text, effort) => route.evaluate({ input: { transcript_path: transcript(dir, { brief: text, effort }), effort: { level: effort } }, environment: {}, registry, settings });
+  assert.match(run(G1, 'high').deny || '', /the owner-claude\/BUILDER pin is opus-5.5\/xhigh/);
+  assert.deepEqual(asked, [[true, 'owner-claude', 'BUILDER']]);
+  assert.equal(run(brief('G1', 'owner-claude BUILDER opus-5.5/xhigh'), 'xhigh').deny, undefined);
+  // The real reader: the registry's pin for every member of every profile, and none for a name it lacks.
+  const real = require('../scripts/toolkit-controller-settings.cjs');
+  const childProcess = require('node:child_process');
+  const http = require('node:http');
+  const https = require('node:https');
+  const blocked = [[childProcess, ['spawn', 'spawnSync', 'exec', 'execSync', 'execFile', 'execFileSync', 'fork']], [http, ['request', 'get']], [https, ['request', 'get']]];
+  const saved = blocked.flatMap(([owner, names]) => names.map(name => [owner, name, owner[name]]));
+  for (const [owner, name] of saved) owner[name] = () => { throw new Error(`${name} called`); };
+  try {
+    let checked = 0;
+    for (const [profile, stack] of Object.entries(registry.profiles)) {
+      for (const [member, pin] of Object.entries(stack.routes || {})) {
+        assert.deepEqual(real.gatePin({ registry, profile, member }), { model: pin.model, effort: pin.reasoning, reviewer: false }, `${profile}/${member}`);
+        assert.deepEqual(route.pinFor(registry, profile, member), real.gatePin({ registry, profile, member }));
+        checked += 1;
+      }
+      for (const reviewer of stack.reviewers || []) {
+        assert.deepEqual(real.gatePin({ registry, profile, member: reviewer.reviewer_id }), { model: reviewer.model, effort: reviewer.reasoning, reviewer: true }, `${profile}/${reviewer.reviewer_id}`);
+        checked += 1;
+      }
+      for (const member of ['NOT_A_MEMBER', '__proto__', 'constructor', 'hasOwnProperty']) assert.equal(real.gatePin({ registry, profile, member }), null, `${profile}/${member}`);
+    }
+    assert.ok(checked > 6, 'the registry has members to compare');
+    for (const profile of ['no-such-profile', '__proto__', 'toString']) assert.equal(real.gatePin({ registry, profile, member: 'BUILDER' }), null, profile);
+    assert.equal(real.gatePin({ registry: null, profile: 'owner-claude', member: 'BUILDER' }), null);
+    // The check on the real reader is unchanged: G1 at high on its pin is stamped, not refused.
+    assert.equal(route.evaluate({ input: { transcript_path: transcript(dir, { brief: G1 }), effort: { level: 'high' } }, environment: {}, registry }).stamp, 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER');
+  } finally {
+    for (const [owner, name, value] of saved) owner[name] = value;
+  }
+});
