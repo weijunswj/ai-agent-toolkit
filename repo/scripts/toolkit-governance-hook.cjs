@@ -226,7 +226,9 @@ function respondSteady(event, input, options) {
       // for it; it counts as shown only once that text is built, so a failure there never loses it.
       const slow = slowCiLine(input, options);
       const limit = gate.SESSION_TEXT_LIMIT - Buffer.byteLength(beside, 'utf8') - (slow ? Buffer.byteLength(`\n\n${slow.text}`, 'utf8') : 0);
-      const governance = gate.sessionLine(input.cwd, { ...options, sessionId: gate.sessionIdOf(input), refresh: fresh, host: 'claude', limit, localCopy: caughtUp });
+      // Claude Code's turn-end owed check shows the owner the out-of-date permissions line directly
+      // (toolkit-owed-check-hook.cjs permissionsNote), so the session start leaves it out.
+      const governance = gate.sessionLine(input.cwd, { ...options, sessionId: gate.sessionIdOf(input), refresh: fresh, host: 'claude', limit, localCopy: caughtUp, permissionsAtStart: false });
       noteRulesGiven(input, governance, gate, options);
       text = [governance, slow && slow.markShown() ? slow.text : null].filter(Boolean).join('\n\n');
     }
@@ -327,12 +329,21 @@ function rulesRefresh(input, gate, options, room) {
       if (state.programme_records_bind === true) {
         try { notes = (options.staleNotes || staleNotes)(state, registryOptions, Math.min(NOTES_MAX_MS, options.deadline - performance.now() - 500)); } catch { notes = null; }
       }
-      const text = refreshText({ given, copy, notes, room });
+      const text = refreshText({ given, copy, notes, room, unset: unsetSettings(options) });
       if (text) store.record(sessionId, copy.key);
       return text;
     }, { timeoutMs: 0 });
     return read.steady ? read.value : null;
   } catch { return null; }
+}
+// The bridge's count of setup rows a newer release added with no value on this computer
+// (setup_rows_unset in the Toolkit hub's state.json, per app), read only when a refresh is due; none on any failure.
+function unsetSettings(options) {
+  try {
+    const home = options.userHome || require('node:os').homedir();
+    const state = JSON.parse(require('node:fs').readFileSync(require('node:path').join(home, '.ai-agent-toolkit', 'current', 'state.json'), 'utf8'));
+    return state.setup_rows_seen && typeof state.setup_rows_seen === 'object' && state.setup_rows_unset && typeof state.setup_rows_unset === 'object' ? state.setup_rows_unset : {};
+  } catch { return {}; }
 }
 const TREE_MOVING = "Toolkit: an update was still writing Toolkit's files after 15 seconds, so this session start could not read the governance state safely. Continue with the global rules; no governance effects or standing task auto-merge until the next session start.";
 

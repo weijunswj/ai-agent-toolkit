@@ -52,21 +52,27 @@ function bindingLeaves(schema) {
   return leaves;
 }
 
-// The setup question bank's row ids, over both apps and a fresh and an uninstalled computer.
-function bankRows() {
+// The setup question bank's row ids for each app, over a fresh and an uninstalled computer.
+function bankRowsByApp() {
   const core = require('../scripts/setup-toolkit-core.cjs');
   const fixture = core.documentationFixtureState();
   const removed = { ...fixture,
     managed: { ...fixture.managed, exists: false, git: false },
     audit: { ...fixture.audit, repo_auto_update: { enabled: false }, codex_plugin_auto_refresh_enabled: false },
     codexInstall: { ...fixture.codexInstall, plugin: 'missing', versions: [], version: null, hooks: { status: 'read', entries: [] } } };
-  const ids = new Set();
   // A fixed agent profile, so no file outside the checkout is read.
   const profile = { agentProfile: { supported: true, topology: 'root-only' } };
+  const byApp = {};
   for (const host of ['codex', 'claude-code']) {
-    for (const state of [fixture, removed]) for (const spec of core.setupQuestionSpecs(core.parseArgs(['--execute', '--host', host]), { ...state, ...profile })) ids.add(spec.id);
+    byApp[host] = new Set();
+    for (const state of [fixture, removed]) for (const spec of core.setupQuestionSpecs(core.parseArgs(['--execute', '--host', host]), { ...state, ...profile })) byApp[host].add(spec.id);
   }
-  return ids;
+  return byApp;
+}
+
+// The setup question bank's row ids, over both apps.
+function bankRows(byApp = bankRowsByApp()) {
+  return new Set(Object.values(byApp).flatMap(ids => [...ids]));
 }
 
 // The settings the controller settings file holds, as its reader lists them (the SETTINGS constant in
@@ -80,9 +86,11 @@ function controllerSettings() {
 
 // What the code has that the registry must cover.
 function sources() {
+  const byApp = bankRowsByApp();
   return {
     binding: bindingLeaves(read(SCHEMA)),
-    bank: bankRows(),
+    bank: bankRows(byApp),
+    bankByApp: byApp,
     claude: require('../scripts/toolkit-claude-user-settings.cjs').SETTINGS.map(spec => spec.id),
     controller: controllerSettings(),
     journey: new Set(require('../scripts/toolkit-governance-journey.cjs').STEPS.map(step => step.key)),
@@ -138,6 +146,13 @@ function gaps(registry, have) {
     if (entry.kind === 'owner-choice' && !asked) out.push(`${id}: owner choice not asked anywhere`);
     else if (entry.asked !== undefined && !asked) out.push(`${id}: asked names no question`);
     if (entry.shown !== undefined && !places(entry, 'shown', SHOWN, have, seen, out)) out.push(`${id}: shown names no row`);
+    // A setup bank row lists the apps whose setup asks it: the bridge counts a newer release's row for
+    // those apps only, so a row one app's setup never asks is never named or cleared in the other.
+    const bankRow = entry.asked?.setup_bank;
+    if (have.bank.has(bankRow)) {
+      const apps = Object.keys(have.bankByApp).filter(app => have.bankByApp[app].has(bankRow));
+      if (JSON.stringify(entry.setup_apps) !== JSON.stringify(apps)) out.push(`${id}: setup_apps is ${JSON.stringify(entry.setup_apps)}, setup asks it in ${JSON.stringify(apps)}`);
+    }
     if (!Array.isArray(entry.keys)) { out.push(`${id}: keys is not a list`); continue; }
     for (const key of entry.keys) {
       if (covered.has(key)) out.push(`${key}: in both ${covered.get(key)} and ${id}`);
@@ -175,6 +190,10 @@ function gaps(registry, have) {
     if (!FROZEN_SILENT.includes(id)) out.push(`silent list grew: ${id}`);
   }
   for (const id of FROZEN_SILENT) if (!silent.includes(id)) out.push(`silent ${id} left the registry's list only: take it out of FROZEN_SILENT too`);
+  const names = registry.setup_app_names || {};
+  if (JSON.stringify(Object.keys(names)) !== JSON.stringify(Object.keys(have.bankByApp)) || !Object.values(names).every(name => typeof name === 'string' && name.trim())) {
+    out.push(`setup_app_names lists ${JSON.stringify(Object.keys(names))}, setup has ${JSON.stringify(Object.keys(have.bankByApp))}, each with a name`);
+  }
   return out;
 }
 
@@ -302,6 +321,21 @@ test('the schema walker finds a nested key, a changed value list and a list item
     'programme file key required_checks has values ["validate"], its entry required-checks lists null',
     'programme file key task_prs.mode has no entry',
   ]);
+});
+
+test('a setup bank row listing an app whose setup does not ask it, or missing one that does, fails', () => {
+  const registry = fresh();
+  entry(registry, 'codex-helper-capacity').setup_apps = ['codex', 'claude-code'];
+  entry(registry, 'update-source').setup_apps = ['codex'];
+  delete entry(registry, 'claude-toolkit-plugin').setup_apps;
+  assert.deepEqual(gaps(registry, sources()), [
+    'update-source: setup_apps is ["codex"], setup asks it in ["codex","claude-code"]',
+    'claude-toolkit-plugin: setup_apps is undefined, setup asks it in ["claude-code"]',
+    'codex-helper-capacity: setup_apps is ["codex","claude-code"], setup asks it in ["codex"]',
+  ]);
+  const unnamed = fresh();
+  delete unnamed.setup_app_names['claude-code'];
+  assert.deepEqual(gaps(unnamed, sources()), ['setup_app_names lists ["codex"], setup has ["codex","claude-code"], each with a name']);
 });
 
 test('a setup bank row, a Claude Code setting or a controller setting added without an entry fails', () => {
