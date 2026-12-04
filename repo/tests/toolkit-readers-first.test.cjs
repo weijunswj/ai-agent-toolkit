@@ -1,0 +1,275 @@
+'use strict';
+
+// A governed repository's min_toolkit moves only to a release older Toolkit copies must update to
+// (owner, 4 December 2026). A change that adds something older copies cannot read says so in an
+// "### Older copies must update" section of its changelog fragment, naming what it adds; the bump
+// folds the section under its release. This file covers the section's reader (the newest such
+// release in a CHANGELOG) and the CI check that fails a pull request adding a finding code, record
+// field, programme schema property or value, stored value or readers gate without the section.
+// Red on main: neither the reader nor the check existed, and validate passed such a pull request.
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const test = require('node:test');
+const hostile = require('./support/hostile-inputs.cjs');
+
+const repoRoot = path.resolve(__dirname, '..', '..');
+const scripts = path.join(repoRoot, 'repo', 'scripts');
+const readers = require(path.join(scripts, 'toolkit-readers-first.cjs'));
+const versionAtMerge = require(path.join(scripts, 'toolkit-version-at-merge.cjs'));
+const { readToolkitVersion, VERSION_REL_PATH } = require(path.join(scripts, 'toolkit-version.cjs'));
+
+const HEADING = '### Older copies must update';
+const CHANGELOG = 'repo/docs/CHANGELOG.md';
+const realChangelog = fs.readFileSync(path.join(repoRoot, CHANGELOG), 'utf8').replace(/\r\n/g, '\n');
+
+// The first `count` release entries of this repository's own CHANGELOG, as written (real shapes:
+// titles, several sections, long bullets), and their versions newest first.
+function realEntries(count) {
+  const lines = realChangelog.split('\n');
+  const starts = lines.map((line, index) => (/^## \d+\.\d+\.\d+/.test(line) ? index : -1)).filter(index => index !== -1);
+  assert.ok(starts.length > count, 'the CHANGELOG has enough releases for the fixture');
+  const entries = starts.slice(0, count).map((start, index) => lines.slice(start, starts[index + 1]).join('\n').trimEnd());
+  return { header: lines.slice(0, starts[0]).join('\n'), entries, versions: entries.map(entry => /^## (\d+\.\d+\.\d+)/.exec(entry)[1]) };
+}
+const withSection = (entry, bullets) => `${entry}\n\n${HEADING}\n\n${bullets}`;
+const assemble = (header, entries) => `${header}${entries.join('\n\n')}\n`;
+
+test('the newest release older copies must update to is read from real CHANGELOG entries', () => {
+  const { header, entries, versions } = realEntries(6);
+  const shaped = [...entries];
+  // The newest entry mentions the heading inside a bullet and carries an empty section: neither counts.
+  shaped[0] = `${shaped[0]}\n- **A note:** write \`${HEADING}\` in the fragment when older copies cannot read the change.\n\n${HEADING}\n`;
+  shaped[2] = withSection(shaped[2], '- **Governed repositories raise min_toolkit to this release:** it adds the finding code EXAMPLE_CODE, which older copies refuse.');
+  shaped[4] = withSection(shaped[4], '- **An older flagged release:** it adds the record field example_field.');
+  const text = assemble(header, shaped);
+  for (const [name, input] of [['LF', text], ['CRLF', text.replace(/\n/g, '\r\n')], ['a BOM first', `﻿${text}`]]) {
+    assert.equal(readers.readersFirstRelease(input), versions[2], `${name}: the newest release with something in its section`);
+    assert.equal(readers.neededRelease(versions[0], { changelogText: input }), versions[2], `${name}: raised only to it`);
+    assert.equal(readers.neededRelease(versions[3], { changelogText: input }), versions[4], `${name}: never past the release that runs`);
+    assert.equal(readers.neededRelease(versions[5], { changelogText: input }), versions[5], `${name}: none at or below the running release, so the running release`);
+  }
+  // A section under "## Unreleased" names no release.
+  assert.equal(readers.readersFirstRelease(`${header}## Unreleased\n\n${HEADING}\n\n- **x:** y\n\n${entries[0]}\n`), null);
+});
+
+test('no flagged release, or a CHANGELOG that cannot be read, keeps the old rule: the running release', () => {
+  const { header, entries, versions } = realEntries(4);
+  const plain = assemble(header, entries);
+  assert.equal(readers.readersFirstRelease(plain), null);
+  assert.equal(readers.neededRelease(versions[0], { changelogText: plain }), versions[0]);
+  assert.equal(readers.neededRelease(versions[1], { changelogText: plain }), versions[1]);
+  assert.equal(readers.neededRelease(versions[0], { changelogText: null }), versions[0]);
+  assert.equal(readers.neededRelease(versions[0], { changelogFile: path.join(os.tmpdir(), 'no-such-toolkit-changelog', 'CHANGELOG.md') }), versions[0]);
+  assert.equal(readers.neededRelease('not-a-version', { changelogText: plain }), 'not-a-version', 'a running value that is not a version is handed back');
+});
+
+test('this repository\'s own CHANGELOG flags no release yet, so nothing changes for governed repositories', () => {
+  const running = readToolkitVersion(path.join(repoRoot, ...VERSION_REL_PATH.split('/')));
+  assert.equal(readers.readersFirstRelease(realChangelog), null);
+  assert.equal(readers.neededRelease(running), running, 'reads this copy\'s own CHANGELOG by default');
+});
+
+test('only the exact heading flags a release: look-alikes and other line breaks are refused', () => {
+  const body = `\n\n- **Governed repositories raise min_toolkit to this release:** it adds EXAMPLE_CODE.\n`;
+  const flags = text => readers.readersFirstRelease(`## 9.9.9\n\n### Fixed\n\n- **x:** y\n\n${text}\n\n## 9.9.8\n\n### Fixed\n\n- **x:** y\n`) === '9.9.9';
+  assert.equal(flags(`${HEADING}${body}`), true, 'the heading itself flags the release');
+  assert.equal(flags(`${HEADING}  ${body}`), true, 'trailing spaces, as the fold drops them');
+  const lookAlikes = [
+    ['nbsp', HEADING.replace(' copies', ' copies')],
+    ['zero-width space', HEADING.replace('copies', 'cop​ies')],
+    ['cyrillic o', HEADING.replace('Older', 'Оlder')],
+    ['lower case', HEADING.toLowerCase()],
+    ['no space after the hashes', HEADING.replace('### ', '###')],
+    ['second level', HEADING.replace('### ', '## ')],
+    ['fourth level', HEADING.replace('### ', '#### ')],
+    ['indented', `    ${HEADING}`],
+    ['one leading space', ` ${HEADING}`],
+    ['words after it', `${HEADING} (later)`],
+  ].map(([id, heading]) => ({ id, text: `${heading}${body}` }));
+  const breaks = hostile.variants(`${HEADING}${body}`).filter(shape => shape.id !== 'tabs');
+  hostile.expectDefaultDeny(assert, flags, [...lookAlikes, ...breaks, ...hostile.shapes], { allow: ['crlf'] });
+});
+
+test('a fragment\'s section is folded under its release, which then is the newest flagged one', () => {
+  const { header, entries, versions } = realEntries(2);
+  const fragment = `### Added\n\n- **A finding:** EXAMPLE_CODE.\n\n${HEADING}\n\n- **Governed repositories raise min_toolkit to this release:** it adds the finding code EXAMPLE_CODE.\n`;
+  assert.deepEqual(versionAtMerge.fragmentProblems('feature.md', fragment), []);
+  const next = versionAtMerge.nextVersion(versions[0], 'minor');
+  const folded = versionAtMerge.foldFragments(assemble(header, entries), next, [versionAtMerge.parseFragment(fragment), versionAtMerge.parseFragment('### Fixed\n\n- **x:** y\n')]);
+  assert.equal(readers.readersFirstRelease(folded), next);
+});
+
+test('an empty "Older copies must update" section is a fragment problem, never a silent flag', () => {
+  for (const text of [`### Fixed\n\n- **x:** y\n\n${HEADING}\n`, `${HEADING}\n\n\n### Fixed\n\n- **x:** y\n`, `${HEADING}\r\n\r\n`]) {
+    assert.deepEqual(versionAtMerge.fragmentProblems('feature.md', text), [`feature.md has an empty "${HEADING}" section; name what older Toolkit copies cannot read, or remove the section`]);
+  }
+  assert.match(versionAtMerge.unreleasedProblems(`### Fixed\n\n- **x:** y\n\n${HEADING}\n`).join('\n'), /empty "### Older copies must update" section/);
+  assert.deepEqual(versionAtMerge.fragmentProblems('feature.md', `${HEADING}\n\n- **x:** it adds EXAMPLE_CODE.\n`), []);
+});
+
+// The CI check, through validate's own entry (validateVersionAgainstBase, as CI runs it with
+// DIFF_BASE), on a scratch repository holding this repository's real programme state module,
+// programme schemas, readers-gate modules, version file and CHANGELOG.
+test('validate fails a pull request that adds what older copies cannot read without the section naming it', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-readers-first-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const run = (...args) => {
+    const result = spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true });
+    assert.equal(result.status, 0, `git ${args.join(' ')}: ${result.stderr}`);
+    return result.stdout.trim();
+  };
+  const STATE = 'skills/github-program-reconciler/scripts/programme-state.cjs';
+  const READERS = 'skills/github-program-reconciler/scripts/programme-readers.cjs';
+  const FREEZE = 'skills/github-program-reconciler/scripts/programme-freeze.cjs';
+  const SCHEMAS = 'repo/contracts/programme-state';
+  const schemaFiles = fs.readdirSync(path.join(repoRoot, SCHEMAS)).filter(name => name.endsWith('.schema.json')).map(name => `${SCHEMAS}/${name}`);
+  const { header, entries } = realEntries(12);
+  const baseChangelog = assemble(header, entries);
+  const real = rel => fs.readFileSync(path.join(repoRoot, ...rel.split('/')), 'utf8').replace(/\r\n/g, '\n');
+  const write = (rel, text) => {
+    const file = path.join(root, ...rel.split('/'));
+    if (text === null) return fs.rmSync(file, { force: true });
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text);
+  };
+  const read = rel => fs.readFileSync(path.join(root, ...rel.split('/')), 'utf8');
+  run('init', '-q', '-b', 'main');
+  run('config', 'core.autocrlf', 'false');
+  for (const rel of [STATE, READERS, FREEZE, VERSION_REL_PATH, ...schemaFiles]) write(rel, real(rel));
+  write(CHANGELOG, baseChangelog);
+  write('repo/docs/changelog.d/README.md', real('repo/docs/changelog.d/README.md'));
+  run('add', '-A');
+  run('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'base');
+  const base = run('rev-parse', 'HEAD');
+  const baseVersion = JSON.parse(read(VERSION_REL_PATH)).version;
+  const nextMinor = versionAtMerge.nextVersion(baseVersion, 'minor');
+
+  // Each change edits a real file at a real anchor; a missing anchor fails the test, never passes it.
+  const edit = (rel, from, to) => {
+    const text = read(rel);
+    assert.ok(text.includes(from), `${rel} still holds ${JSON.stringify(from.slice(0, 60))}`);
+    write(rel, text.replace(from, to));
+  };
+  const editSchema = (rel, change) => {
+    const schema = JSON.parse(read(rel));
+    change(schema);
+    write(rel, `${JSON.stringify(schema, null, 2)}\n`);
+  };
+  const firstEnum = (node) => {
+    if (Array.isArray(node)) { for (const item of node) { const found = firstEnum(item); if (found) return found; } return null; }
+    if (!node || typeof node !== 'object') return null;
+    if (Array.isArray(node.enum) && node.enum.every(value => typeof value === 'string')) return node.enum;
+    for (const value of Object.values(node)) { const found = firstEnum(value); if (found) return found; }
+    return null;
+  };
+  const gate = version => () => edit(READERS, /const NEW_READERS_SINCE = '[^']+';/.exec(read(READERS))[0], `const NEW_READERS_SINCE = '${version}';`);
+  const ROWS = [
+    { id: 'C1 nothing on a reader surface', change: () => {}, name: 'NOTHING' },
+    { id: 'C2 added finding code', name: 'EXAMPLE_READER_CODE', why: /the finding code EXAMPLE_READER_CODE/,
+      change: () => edit(STATE, 'const FINDING_CODES = Object.freeze({\n', "const FINDING_CODES = Object.freeze({\n  EXAMPLE_READER_CODE: { source: 'reconcile', catch_all: true, next_action: 'Controller: act on the example' },\n") },
+    { id: 'C3 added record field', name: 'holder_example', why: /the programme record field fence\.holder_example/,
+      change: () => edit(STATE, "fence: { all: ['epoch', 'holder_prefix', 'holder_session'] }", "fence: { all: ['epoch', 'holder_prefix', 'holder_session', 'holder_example'] }") },
+    { id: 'C4 added schema property', name: 'example_field', why: /child-state-v2\.schema\.json property example_field/,
+      change: () => editSchema(`${SCHEMAS}/child-state-v2.schema.json`, schema => { schema.properties.example_field = { type: 'string' }; }) },
+    { id: 'C4 added schema value', name: 'EXAMPLE_VALUE', why: /child-state-v2\.schema\.json value EXAMPLE_VALUE/,
+      change: () => editSchema(`${SCHEMAS}/child-state-v2.schema.json`, schema => { firstEnum(schema).push('EXAMPLE_VALUE'); }) },
+    { id: 'C4 added schema file', name: 'example-v1', why: /the new programme schema example-v1/,
+      change: () => write(`${SCHEMAS}/example-v1.schema.json`, `${JSON.stringify({ type: 'object', additionalProperties: false, properties: { schema: { const: 'toolkit.example.v1' } } }, null, 2)}\n`) },
+    { id: 'C5 added stored value (array)', name: 'example_kind', why: /the stored value example_kind \(EFFECT_KINDS/,
+      change: () => edit(STATE, "'post_closing_backstop', 'freeze_page'];", "'post_closing_backstop', 'freeze_page', 'example_kind'];") },
+    { id: 'C5 added stored value (frozen)', name: 'example-host', why: /the stored value example-host \(GATE_SESSION_HOSTS/,
+      change: () => edit(STATE, "'codex-app', 'codex-exec']);", "'codex-app', 'codex-exec', 'example-host']);") },
+    { id: 'C6 removed code and value', name: 'ATTENTION_FULL',
+      change: () => {
+        edit(STATE, /\n {2}ATTENTION_FULL: [^\n]*/.exec(read(STATE))[0], '');
+        edit(STATE, "'reparent', 'detach', ", "'reparent', ");
+      } },
+    { id: 'C7 gate at or below the newest flagged release', name: 'NEW_READERS_SINCE', change: gate(baseVersion) },
+    { id: 'C8 gate at the base\'s next version', name: 'NEW_READERS_SINCE', why: /NEW_READERS_SINCE/, change: gate(nextMinor) },
+    { id: 'C9 gate above both', name: 'NEW_READERS_SINCE', why: /NEW_READERS_SINCE/, change: gate('99.0.0') },
+  ];
+  const FRAGMENT = 'repo/docs/changelog.d/feature.md';
+  const notes = '### Changed\n\n- **A change:** what it does.\n';
+  const section = bullet => `${notes}\n${HEADING}\n\n- ${bullet}\n`;
+  const naming = name => section(`**Governed repositories raise min_toolkit to this release:** it adds ${name}, which older copies refuse.`);
+  const COLUMNS = {
+    none: row => ({ [FRAGMENT]: notes }),
+    fragment: row => ({ [FRAGMENT]: naming(row.name) }),
+    bumped: row => ({
+      [VERSION_REL_PATH]: `${JSON.stringify({ ...JSON.parse(read(VERSION_REL_PATH)), version: nextMinor }, null, 2)}\n`,
+      [CHANGELOG]: versionAtMerge.foldFragments(baseChangelog, nextMinor, [versionAtMerge.parseFragment(naming(row.name))]),
+    }),
+    unnamed: row => ({ [FRAGMENT]: section('**Governed repositories raise min_toolkit to this release:** it adds a rule older copies get wrong.') }),
+    empty: row => ({ [FRAGMENT]: `${notes}\n${HEADING}\n` }),
+  };
+  // Expected outcome per row and column: true passes, false fails.
+  const P = true;
+  const F = false;
+  const EXPECTED = {
+    'C1 nothing on a reader surface': { none: P, fragment: P, bumped: P, unnamed: P, empty: F },
+    'C2 added finding code': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C3 added record field': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C4 added schema property': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C4 added schema value': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C4 added schema file': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C5 added stored value (array)': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C5 added stored value (frozen)': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C6 removed code and value': { none: P, fragment: P, bumped: P, unnamed: P, empty: F },
+    'C7 gate at or below the newest flagged release': { none: P, fragment: P, bumped: P, unnamed: P, empty: F },
+    'C8 gate at the base\'s next version': { none: F, fragment: P, bumped: P, unnamed: P, empty: F },
+    'C9 gate above both': { none: F, fragment: F, bumped: F, unnamed: F, empty: F },
+  };
+
+  const savedRoot = process.env.TOOLKIT_WORKSPACE_ROOT;
+  const savedBase = process.env.DIFF_BASE;
+  process.env.TOOLKIT_WORKSPACE_ROOT = root;
+  const validatePath = require.resolve(path.join(scripts, 'validate-toolkit.cjs'));
+  delete require.cache[validatePath];
+  const { validateVersionAgainstBase } = require(validatePath);
+  delete require.cache[validatePath];
+  t.after(() => {
+    if (savedRoot === undefined) delete process.env.TOOLKIT_WORKSPACE_ROOT; else process.env.TOOLKIT_WORKSPACE_ROOT = savedRoot;
+    if (savedBase === undefined) delete process.env.DIFF_BASE; else process.env.DIFF_BASE = savedBase;
+  });
+  const validate = diffBase => {
+    process.env.DIFF_BASE = diffBase;
+    const errors = [];
+    validateVersionAgainstBase(errors);
+    return errors;
+  };
+
+  assert.deepEqual(ROWS.map(row => row.id), Object.keys(EXPECTED), 'every row has its expected outcomes');
+  for (const row of ROWS) {
+    for (const [column, files] of Object.entries(COLUMNS)) {
+      run('checkout', '-q', '-f', '--detach', base);
+      run('clean', '-fdq');
+      row.change();
+      for (const [rel, text] of Object.entries(files(row))) write(rel, text);
+      const errors = validate(base);
+      const label = `${row.id}, ${column}: ${errors.join(' | ')}`;
+      if (EXPECTED[row.id][column]) {
+        assert.deepEqual(errors, [], label);
+        continue;
+      }
+      assert.ok(errors.length > 0, `${label} should fail`);
+      if (column === 'empty') assert.ok(errors.some(error => /has an empty "### Older copies must update" section/.test(error)), label);
+      else if (column === 'unnamed' && !/^C[89] /.test(row.id)) assert.ok(errors.some(error => new RegExp(`does not name [^|]*${row.name}`).test(error)), label);
+      else assert.ok(errors.some(error => row.why.test(error)), label);
+    }
+  }
+
+  // C10: a base this checkout does not hold is a failure naming the fix, never a skip.
+  run('checkout', '-q', '-f', '--detach', base);
+  run('clean', '-fdq');
+  const missing = 'f'.repeat(40);
+  assert.match(validate(missing).join('\n'), /fetch full history/);
+  assert.match(readers.readersFirstProblems({ workspace: root, base: missing }).join('\n'), /cannot read the base [0-9a-f]{40}.*fetch full history/);
+});
+
+test('this repository passes its own readers-first check', () => {
+  assert.deepEqual(readers.readersFirstProblems({ workspace: repoRoot, base: 'HEAD' }), []);
+});
