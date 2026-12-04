@@ -360,8 +360,11 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
       continue;
     }
     turn.lastAt = Math.max(turn.lastAt, Date.parse(row.timestamp));
-    // A background wait whose result came back within the turn is no longer running.
-    if (row.type === 'user' && turn.waits.size) for (const [, id] of JSON.stringify(content ?? '').matchAll(/<tool-use-id>([^<]+)<\/tool-use-id>/g)) turn.waits.delete(id);
+    // A background wait whose result came back within the turn is no longer running. Claude Code records a
+    // result that lands mid-turn as a `queued_command` attachment whose prompt holds the notification.
+    if (row.type === 'attachment' && row.attachment?.type === 'queued_command' && turn.waits.size) {
+      for (const [, id] of String(row.attachment.prompt ?? '').matchAll(/<tool-use-id>([^<]+)<\/tool-use-id>/g)) turn.waits.delete(id);
+    }
     if (row.type !== 'assistant' || !Array.isArray(content)) continue;
     for (const part of content) {
       if (part?.type !== 'tool_use') continue;

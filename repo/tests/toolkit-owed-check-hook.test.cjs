@@ -2337,9 +2337,16 @@ test('red-first (#1467): a waiting-only turn is not a result; one with a new hea
     assert.equal(listsResult(result), listed, `${why}: ${JSON.stringify(result)}`);
   }
   // A wait whose result came back within the same turn is no longer running: the turn's reply is its report.
-  const rows = sideRows({ from: 'task', calls: [EDIT, WATCH] });
-  const last = rows.pop();
-  rows.push({ type: 'user', isMeta: true, sessionId: SIDE_CLI, timestamp: iso(SIDE_ENDED - 2000), origin: { kind: 'task-notification' },
-    message: { role: 'user', content: '<task-notification>\n<tool-use-id>side_1</tool-use-id>\n<status>completed</status>\n</task-notification>' } }, last);
-  assert.equal(listsResult(sideResult(t, { rows })), true, 'a wait that ended in the turn');
+  // Claude Code records a background result that lands mid-turn as a `queued_command` attachment whose
+  // prompt holds the notification (G2 M1 on PR 1750: every such row in a real transcript has this shape).
+  // Red before that fix: the turn was dropped as only waiting.
+  const landed = id => ({ type: 'attachment', sessionId: SIDE_CLI, timestamp: iso(SIDE_ENDED - 2000),
+    attachment: { type: 'queued_command', commandMode: 'task-notification', origin: { kind: 'task-notification', producer: 'session-task' },
+      prompt: `<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>${id}</tool-use-id>\n<status>completed</status>\n</task-notification>` } });
+  for (const [id, listed] of [['side_1', true], ['other', false]]) {
+    const rows = sideRows({ from: 'task', calls: [EDIT, WATCH] });
+    const last = rows.pop();
+    rows.push(landed(id), last);
+    assert.equal(listsResult(sideResult(t, { rows })), listed, `a ${id === 'side_1' ? 'wait that ended' : 'different task that ended'} in the turn`);
+  }
 });
