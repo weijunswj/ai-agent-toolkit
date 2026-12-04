@@ -403,3 +403,26 @@ test('C-15: default-deny readers for --host and --host-session refuse every host
   assert.equal(takes('codex-app', 'thread_0123456789'), true);
   assert.equal(takes('codex-app', 'thread/0123456789'), false);
 });
+
+// #1467 (seen 3 Dec 2026 on another governed repository, twice): `reopen --role G1` on a RETIRED G2 gate
+// kept role G2, so the board read "G2 starting" for a G1 correction that never launched and the task
+// raised CHILD_STATE_CONFLICT. Reopening an accepted gate sets the role it names (the same role when none
+// is named); a gate that is not accepted keeps its role, so --role there is refused. Red on 1436c1b.
+test('red-first (#1467): reopen --role sets the role it names on an accepted gate', () => {
+  const retiredG2 = doc => setGate(assign(doc, 'g2-a1', 'G2'), 'RETIRED');
+  for (const role of ['G1', 'G0']) {
+    const fx = fixture([{ issue: 30, build: retiredG2 }]);
+    const out = fx.run(['reopen', '--issue', '30', '--reason', 'a correction round', '--assignment', `${role.toLowerCase()}-a2`, '--role', role]);
+    assert.equal(out.error, null, out.error?.message);
+    const gate = fx.child(30).gate;
+    assert.deepEqual([gate.role, gate.assignment, gate.state], [role, { id: `${role.toLowerCase()}-a2`, role }, 'ASSIGNED']);
+    assert.equal(fx.child(30).private.gate_sessions.at(-1).role, role, 'its gate session entry names the new role');
+    assert.match(fx.child(30).next_action, new RegExp(`correct ${role}$`));
+  }
+  const same = fixture([{ issue: 30, build: retiredG2 }]);
+  assert.equal(same.run(['reopen', '--issue', '30', '--reason', 'a second look', '--assignment', 'g2-a2']).error, null);
+  assert.equal(same.child(30).gate.role, 'G2', 'no --role keeps the role');
+  const active = fixture([{ issue: 30, build: doc => setGate(assign(doc, 'g1-a1', 'G1'), 'SUBMITTED') }]);
+  assert.equal(active.run(['reopen', '--issue', '30', '--reason', 'continue', '--role', 'G2']).error?.code, 'USAGE', 'a gate that is not accepted keeps its role');
+  assert.equal(fixture([{ issue: 30, build: retiredG2 }]).run(['reopen', '--issue', '30', '--reason', 'x', '--assignment', 'g3-a2', '--role', 'G3']).error?.code, 'USAGE');
+});
