@@ -90,12 +90,13 @@ function mergedOwnChecks(root, commit, { runGit = require('./toolkit-governance-
 
 // What one programme file pull request would change, or null when it is in step: { min_toolkit:
 // { from, to } | null, required_checks (the whole new list), added, branchUnread }. min_toolkit moves
-// to the running release only where it is below `holdFrom`; the repository's own checks all stay, in
+// up to the running release whenever it is behind (one target for this summary, the turn-end check and
+// programme-update; a patch release counts); the repository's own checks all stay, in
 // their order, and the missing ones follow sorted. `branchChecks` null means the default branch's
 // protection could not be read, so only Toolkit's own checks can be added. `keyReadable` is false where
 // the file has no min_toolkit and the repository's pinned sweep copies might not know the key
 // (toolkit-governance-cleanup.cjs): adding it there would stop the programme board, so it waits.
-function programmeUpdate({ binding, running, holdFrom, branchChecks = null, ownChecks = [], keyReadable = true }) {
+function programmeUpdate({ binding, running, branchChecks = null, ownChecks = [], keyReadable = true }) {
   if (!binding || binding.governance !== 'enabled') return null;
   const dependencyUpdates = dependencyBehind(binding);
   const { compareVersions } = require('./toolkit-version.cjs');
@@ -103,7 +104,7 @@ function programmeUpdate({ binding, running, holdFrom, branchChecks = null, ownC
   const current = at(binding.min_toolkit) ? binding.min_toolkit : null;
   let minToolkit = null;
   try {
-    if (at(running) && at(holdFrom) && (current || keyReadable) && (!current || compareVersions(current, holdFrom) < 0) && compareVersions(running, holdFrom) >= 0) minToolkit = { from: current, to: running };
+    if (at(running) && (current || keyReadable) && (!current || compareVersions(current, running) < 0)) minToolkit = { from: current, to: running };
   } catch { minToolkit = null; }
   const kept = Array.isArray(binding.required_checks) ? binding.required_checks : [];
   const added = [...new Set([...(branchChecks || []), ...(ownChecks || [])])].filter(check => typeof check === 'string' && check && !kept.includes(check)).sort();

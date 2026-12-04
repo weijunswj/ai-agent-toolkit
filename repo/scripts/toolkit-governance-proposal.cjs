@@ -367,13 +367,19 @@ const switchMembers = changes => Object.entries(changes || {}).flatMap(([section
 function updateWords(update) {
   const listed = items => (items.length > 1 ? `${items.slice(0, -1).join(', ')} and ${items[items.length - 1]}` : items[0] || '');
   return [
-    update.min_toolkit ? `sets min_toolkit to ${update.min_toolkit.to}${update.min_toolkit.from ? ` (now ${update.min_toolkit.from})` : ''}, so governance waits while a setup part is missing` : '',
+    // The hold clause only where the update starts the setup hold (toolkit-governance-ready.cjs HOLD_FROM).
+    update.min_toolkit ? `sets min_toolkit to ${update.min_toolkit.to}${update.min_toolkit.from ? ` (now ${update.min_toolkit.from})` : ''}${startsHold(update.min_toolkit) ? ', so governance waits while a setup part is missing' : ''}` : '',
     // Check names are read from GitHub, so each is quoted: one named "Build. Test" reads as a name, never a sentence.
     update.added.length ? `adds ${listed(update.added.map(name => `"${name}"`))} to the required checks${update.required_checks.length > update.added.length ? ', keeping the ones already listed' : ''}` : '',
     update.dependency_updates ? `sets Dependabot auto-merge ${dependencyOn(update) ? 'on' : 'off'}, as your auto-merge answer covers Dependabot too` : '',
   ].filter(Boolean).join(', and ');
 }
 const dependencyOn = update => update.dependency_updates?.auto_merge === 'patch-minor';
+function startsHold({ from, to }) {
+  const { HOLD_FROM } = require('./toolkit-governance-ready.cjs');
+  const { compareVersions } = require('./toolkit-version.cjs');
+  try { return compareVersions(to, HOLD_FROM) >= 0 && (!from || compareVersions(from, HOLD_FROM) < 0); } catch { return true; }
+}
 // The retired binding keys (programme-state.cjs) the merged text holds and the new text leaves out,
 // named as one phrase for the pull request text, or null when none goes.
 function retiredDropped(mergedText, text) {
