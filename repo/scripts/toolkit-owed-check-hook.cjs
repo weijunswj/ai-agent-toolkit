@@ -299,6 +299,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PROJECT_FOLDERS_MAX = 5000;
 // A turn's rows end by its turn edge; rows this long after it belong to a later turn.
 const EDGE_SLACK_MS = 60 * 1000;
+// A question for the owner: the app's question tool, or a turn-end box that asks.
+const ASKS = part => String(part.name || '') === 'AskUserQuestion' || (/(?:^|__)wrap_up$/.test(String(part.name || '')) && Boolean(String(part.input?.ask || '').trim()));
 // A tool call that leaves something behind for others: a push, a store save, a pull request, issue or
 // programme write, or a file edit. A message sent is counted on its own.
 const WRITE_COMMAND = /git push|toolkit-store\.cjs save|gh (?:pr|issue) (?:create|comment|edit|merge|close|reopen)|gh api .*(?:-X (?:POST|PATCH|PUT)|--method (?:POST|PATCH|PUT)|-[fF] body)|programme\.cjs (?:checkpoint|handover|bind)/;
@@ -332,8 +334,10 @@ class SideTranscripts {
 
 // The side session's turns that ended after `sinceMs` and by `endedAt`, read from the end of its own
 // transcript: each one's start and what started it (a message, and which session sent it; a
-// background-task wake; its brief or another prompt), its tool calls and how many of them wrote something
-// or sent a message. Null when the turn at `endedAt` is not there.
+// background-task wake; its brief or another prompt), its tool calls, how many of them wrote something
+// or sent a message, how many left something for others (`delivers`: a push, store or GitHub write, a
+// message, a question) and the background waits it started that had not come back by its end (`waits`).
+// Null when the turn at `endedAt` is not there.
 function sideTurns(file, cliId, sinceMs, endedAt) {
   const tail = require('./toolkit-transcript-tail.cjs').readTail(file, TAIL_BYTES);
   if (!tail) return null;
@@ -341,7 +345,7 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
     && Number.isFinite(Date.parse(row.timestamp)) && Date.parse(row.timestamp) <= endedAt + EDGE_SLACK_MS);
   if (!rows.some(row => row.type === 'assistant')) return null;
   // The rows before the tail's first turn start belong to a turn whose start is not in the tail.
-  let turn = { from: 'unknown', by: null, tools: 0, writes: 0, sends: 0, lastAt: -Infinity };
+  let turn = { from: 'unknown', by: null, tools: 0, writes: 0, sends: 0, delivers: 0, waits: new Set(), lastAt: -Infinity };
   const turns = [turn];
   let starts = 0;
   for (const row of rows) {
@@ -350,19 +354,24 @@ function sideTurns(file, cliId, sinceMs, endedAt) {
     if (row.type === 'user' && !results && (row.isMeta !== true || row.origin?.kind === 'peer')) {
       const kind = row.origin?.kind;
       turn = { from: kind === 'peer' ? 'message' : kind === 'task-notification' ? 'task' : starts === 0 && tail.complete ? 'brief' : 'other',
-        by: kind === 'peer' ? String(row.origin.from || '') : null, tools: 0, writes: 0, sends: 0, lastAt: Date.parse(row.timestamp) };
+        by: kind === 'peer' ? String(row.origin.from || '') : null, tools: 0, writes: 0, sends: 0, delivers: 0, waits: new Set(), lastAt: Date.parse(row.timestamp) };
       turns.push(turn);
       starts += 1;
       continue;
     }
     turn.lastAt = Math.max(turn.lastAt, Date.parse(row.timestamp));
+    // A background wait whose result came back within the turn is no longer running.
+    if (row.type === 'user' && turn.waits.size) for (const [, id] of JSON.stringify(content ?? '').matchAll(/<tool-use-id>([^<]+)<\/tool-use-id>/g)) turn.waits.delete(id);
     if (row.type !== 'assistant' || !Array.isArray(content)) continue;
     for (const part of content) {
       if (part?.type !== 'tool_use') continue;
       turn.tools += 1;
       const name = String(part.name || '');
-      if (/(?:^|__)(?:SendMessage|send_message)$/.test(name)) turn.sends += 1;
-      else if (/^(?:Edit|Write|NotebookEdit)$/.test(name) || WRITE_COMMAND.test(String(part.input?.command || ''))) turn.writes += 1;
+      const command = String(part.input?.command || '');
+      if (/(?:^|__)(?:SendMessage|send_message)$/.test(name)) { turn.sends += 1; turn.delivers += 1; }
+      else if (/^(?:Edit|Write|NotebookEdit)$/.test(name) || WRITE_COMMAND.test(command)) { turn.writes += 1; if (WRITE_COMMAND.test(command)) turn.delivers += 1; }
+      if (ASKS(part)) turn.delivers += 1;
+      if (name === 'Monitor' || (/^(?:Bash|PowerShell)$/.test(name) && part.input?.run_in_background === true)) turn.waits.add(String(part.id || ''));
     }
   }
   return turns.filter(item => item.lastAt > sinceMs);
@@ -375,6 +384,12 @@ const noWork = turn => turn.tools === 0 || (turn.from === 'task' && turn.writes 
 // A turn that a message from this chat (`self`) started and that wrote nothing only answers that message:
 // no new report (#1467 S7).
 const onlyAnswers = (turn, self) => turn.from === 'message' && Boolean(self) && turn.by === self && turn.writes === 0;
+// A turn that left its own background wait running (a CI watch, a monitor) with no new head, verdict,
+// report or question (nothing pushed, saved or written to GitHub, no message, no question) only waits:
+// its result comes at a later turn, when the wait returns (#1467; 4 Dec 2026, 00:20-01:05Z, about ten
+// stops on parked sessions that edited local drafts and waited on CI). A local file edit alone is no
+// result while a wait runs.
+const onlyWaits = turn => turn.waits.size > 0 && turn.delivers === 0;
 
 // ---- desktop session files ---------------------------------------------------------------------
 
@@ -631,7 +646,7 @@ function readyWork({ repository, transcript, side, cache, cacheModule, landing, 
   // which did not exist yet (G2 M1 on PR 1736). A turn that only answers a message from here (it wrote
   // nothing) is no new result (#1467 row 9); replayed on the controller's chat of 2-3 Dec 2026, that
   // rule lists 140 session turns instead of 142.
-  const quiet = turn => noWork(turn) || onlyAnswers(turn, self);
+  const quiet = turn => noWork(turn) || onlyAnswers(turn, self) || onlyWaits(turn);
   const finished = new Set(side.due.map(entry => entry.session));
   const transcripts = new SideTranscripts(transcript.file);
   let unread = 0;

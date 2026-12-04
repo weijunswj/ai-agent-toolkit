@@ -1818,10 +1818,19 @@ function stampChild(previous, next, now, { readers = false } = {}) {
   return stampKeepOpen(previous, next, now);
 }
 
+// The heads noted on the task's open PRs (private.pr_heads), as sorted [pr, head] pairs. A merged or
+// closed PR's heads are left out, so noting an old PR's head is no work; its merge is, through `prs`.
+function openPrHeads(doc) {
+  const open = new Set([doc.pr, ...(doc.prs || [])].filter(pr => isObject(pr) && ['OPEN', 'DRAFT'].includes(pr.state)).map(pr => pr.number));
+  return (doc.private?.pr_heads || []).filter(entry => open.has(entry?.pr)).map(entry => [entry.pr, entry.head ?? null])
+    .sort((a, b) => a[0] - b[0] || String(a[1]).localeCompare(String(b[1])));
+}
+
 // The facts that are real work on a task (INT-TK421-1507): its lifecycle, gate (role, state,
-// assignment, returns), PRs (number, state, head), review verdicts, UAT and the agent's UAT result,
-// blockers, release and ticked rows. Bookkeeping (journals seen, private stamps, pending effects,
-// attention, the Toolkit version stamp) is left out.
+// assignment, returns), PRs (number, state, head), every head the passes noted on the task's open PRs
+// (private.pr_heads: a push to any open task PR, stacked ones included, is work), review verdicts, UAT
+// and the agent's UAT result, blockers, release and ticked rows. Bookkeeping (journals seen, private
+// stamps, pending effects, attention, the Toolkit version stamp) is left out.
 function workDigest(doc) {
   const gate = doc.gate || {};
   const agent = doc.private?.agent_uat;
@@ -1829,6 +1838,7 @@ function workDigest(doc) {
     lifecycle: doc.lifecycle ?? null,
     gate: { role: gate.role ?? null, state: gate.state ?? null, assignment: gate.assignment?.id ?? null, returns: (gate.returns || []).map(entry => [entry.return_id ?? null, entry.consumed ?? null, entry.verdict ?? null]) },
     prs: [doc.pr, ...(doc.prs || [])].filter(isObject).map(pr => [pr.number ?? null, pr.state ?? null, pr.head ?? null]),
+    heads: openPrHeads(doc),
     review: doc.review?.verdicts || [],
     uat: doc.uat || null,
     agent: isObject(agent) ? [agent.state ?? null, agent.at_head ?? null] : null,
@@ -2997,9 +3007,12 @@ const TOOLKIT_COMMENT = /<!-- (?:toolkit-closing|toolkit-parent-repair|programme
 
 // When a row last changed, as a time in milliseconds, or null: a finished row's completion; a started
 // row's last real work (private.worked_at, else its last write until its first real work) or newest
-// comment a person wrote (bot accounts and Toolkit's own comments left out); a queued row none.
+// comment a person who can write here wrote (owner, member or collaborator, the rule records use: an
+// outside account's comment on a public task never moves it; bot accounts and Toolkit's own comments
+// left out); a queued row none.
 function lastUpdatedAt(outcome, child, issue, comments) {
-  const human = comment => !TOOLKIT_COMMENT.test(String(comment.body || '')) && !require('./decision-trace-audit.cjs').isBot(comment);
+  const writer = new Set(require('./decision-history.cjs').writerComments(comments));
+  const human = comment => writer.has(comment) && !TOOLKIT_COMMENT.test(String(comment.body || '')) && !require('./decision-trace-audit.cjs').isBot(comment);
   const times = isFinished(outcome, child) ? [completedAt(child, issue)]
     : graphClass(outcome, child) === 'NOW' ? [child?.private?.worked_at || child?.volatile?.written_at, ...comments.filter(human).map(comment => comment.created_at)] : [];
   const newest = Math.max(...times.filter(Boolean).map(value => Date.parse(value)).filter(Number.isFinite));
@@ -3258,7 +3271,7 @@ function explainQueue(parent, children, facts) {
 // assignment of every unfinished task whose gate is in LIVE_GATE_STATES (journalNeeded;
 // BoardFactsReader reads them); `unblocked`, the tasks with an open or disposed UNBLOCKED finding (every readable
 // blocker met); `finished`, the tasks finished in their documents. `docs` maps issue -> child document.
-function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, owedMerged = null } = {}) {
+function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, verdictsUnread = null, owedMerged = null } = {}) {
   const at = typeof now === 'number' ? now : Date.parse(String(now ?? ''));
   if (!Number.isFinite(at)) throw new ProgrammeError('USAGE', 'A board read needs the time it is read at.');
   if (!(journals instanceof Map)) throw new ProgrammeError('USAGE', 'A board read needs its journal times as a map.');
@@ -3280,6 +3293,9 @@ function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, 
     // The tasks whose newest merged PR, as a pass read it, still says `UAT: OWNER_TEST_NEEDED` with nothing
     // settling it (issue -> PR number; owedMergedUat): the sign-off cell names that owner test.
     owedMerged: owedMerged instanceof Map ? owedMerged : new Map(),
+    // The code of a G2 verdict read the pass tried and failed, or null: a PASS cannot be told from one that
+    // lists fixes, so its cell says the verdict was not read rather than draw a merge due.
+    verdictsUnread: typeof verdictsUnread === 'string' && verdictsUnread ? verdictsUnread : null,
   });
 }
 
@@ -3497,6 +3513,7 @@ function pausedFact(outcome, child, facts, { waits, met, ower }) {
   const pr = child.pr || {};
   if (['OPEN', 'DRAFT'].includes(pr.state) && child.review?.state === 'PASSED' && (child.review.verdicts || []).some(verdict => verdict.head === pr.head)) {
     if (facts.fixOwed?.has(`${pr.number}:${pr.head}`)) return lane(`Fix due: PR #${pr.number} (its G2 PASS lists fixes)`);
+    if (facts.verdictsUnread) return { text: `Merge or fix due: PR #${pr.number} (G2 verdict not read: ${facts.verdictsUnread})`, chore: 'merge' };
     return { text: `Merge due: PR #${pr.number}`, chore: 'merge' };
   }
   return null;
@@ -6920,6 +6937,17 @@ function readBoardVerdicts({ reader, binding, now }) {
   }
 }
 
+// The verdicts a pass's board reads and the code of a verdict read that failed: from the open-PR facts on a
+// refresh pass (no boarding read, as no open pull request could be ready, reads as none) or from
+// readBoardVerdicts on a pass that reads no other open-PR facts.
+function boardVerdictsOf(observed) {
+  if (observed.openPrs) {
+    const unread = observed.openPrs.boarding_unread || null;
+    return { verdicts: observed.openPrs.boarding?.verdicts ?? (unread ? null : []), verdictsUnread: unread };
+  }
+  return { verdicts: observed.boardVerdicts?.verdicts ?? null, verdictsUnread: observed.boardVerdicts?.unread || null };
+}
+
 function readOpenPrFacts({ reader, binding, parent, docs, open, now }) {
   const facts = { store: [], store_unread: null, checks: new Map(), checks_unread: null, boarding: null, boarding_unread: null };
   const attempt = (read, failed) => {
@@ -7380,12 +7408,13 @@ function holdScope(kind) {
 // pass already read (Reconciler.readJournals) are taken as they are; the rest come in one batched store
 // read (StateStore.journalTimes).
 class BoardFactsReader {
-  constructor({ store, now, verdicts = null, owedMerged = null }) {
+  constructor({ store, now, verdicts = null, verdictsUnread = null, owedMerged = null }) {
     const at = Date.parse(String(now ?? ''));
     if (!Number.isFinite(at)) throw new ProgrammeError('USAGE', 'A board read needs the time it is read at.');
     this.store = store;
     this.now = at;
     this.verdicts = verdicts;
+    this.verdictsUnread = verdictsUnread;
     this.owedMerged = owedMerged;
     this.times = new Map();
   }
@@ -7416,7 +7445,7 @@ class BoardFactsReader {
     const missing = needed.filter(entry => !this.times.has(`${entry.issue}:${entry.assignment}`));
     if (missing.length) for (const [key, at] of this.store.journalTimes(missing)) this.times.set(key, at);
     const journals = new Map(needed.map(entry => [entry.issue, { assignment: entry.assignment, at: this.times.get(`${entry.issue}:${entry.assignment}`) ?? null }]));
-    return boardFacts(parent, docs, { now: this.now, journals, verdicts: this.verdicts, owedMerged: this.owedMerged });
+    return boardFacts(parent, docs, { now: this.now, journals, verdicts: this.verdicts, verdictsUnread: this.verdictsUnread, owedMerged: this.owedMerged });
   }
 }
 
@@ -8905,7 +8934,7 @@ class Reconciler {
   // seeded with the journals the pass read, so the pass has one clock and reads each journal once.
   boardFactsFor(parent, docs, observed) {
     if (!this.boardReaders) this.boardReaders = new WeakMap();
-    if (!this.boardReaders.has(observed)) this.boardReaders.set(observed, new BoardFactsReader({ store: this.store, now: this.now(), verdicts: observed.openPrs ? observed.openPrs.boarding?.verdicts ?? null : observed.boardVerdicts?.verdicts ?? null, owedMerged: this.owedMergedOf(parent, docs, observed) }).seed(observed.journals));
+    if (!this.boardReaders.has(observed)) this.boardReaders.set(observed, new BoardFactsReader({ store: this.store, now: this.now(), ...boardVerdictsOf(observed), owedMerged: this.owedMergedOf(parent, docs, observed) }).seed(observed.journals));
     return this.boardReaders.get(observed).facts(parent, docs);
   }
 
@@ -11320,7 +11349,7 @@ module.exports = Object.freeze({
   ProgrammeInventory, INVENTORY_CLASSES, INVENTORY_DEADLINE_MS, registeredParents,
   STATE_BRANCH, STATE_PATH, STATE_SCHEMA, SIDECAR_KEEP, BranchStateStore, STATE_BACKENDS, openStore, publicView, validatePublic, documentName,
   refreshWriter, isDecisionHolder, sha256, sessionsOf,
-  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, readBoardVerdicts, boardingOf, landingDue, reviewDueOf, fixDueOf, prBuilders,
+  SAFE_LIMIT, PAGE_BUDGETS, pageBudgetFinding, renderContextBlockBody, renderNavBlockBody, renderPrNavBlockBody, renderPrStatusBlockBody, upsertPrBlocks, upsertNavBlock, assertBlocksReadBack, NAV_BLOCK_NAME, latestPr, MAX_RELAYS_PER_PASS, TASK_IDLE_HOURS, TASK_MERGED_OPEN_HOURS, REVIEW_BIND_HOURS, KEPT_OPEN_IDLE_HOURS, stampChild, PR_STALE_HOURS, BLOCKED_SKIP_DAYS, WORK_QUEUE_CODES, workQueue, NET_CODES, WAIT_AGED_HOURS, NET_CALLOUT_HOURS, CATCH_ALL_HOURS, NEAREST_WINDOW_DAYS, netCallout, GATE_SESSION_HOSTS, GATE_SESSIONS_LIMIT, recordGateSession, closeDueOf, closeDueSessions, KIND_CODES, refText, OPEN_PR_CODES, openPrRows, DEPENDENCY_BOTS, dependencyUpdate, readOpenPrFacts, readBoardVerdicts, notePrHeads, boardingOf, landingDue, reviewDueOf, fixDueOf, prBuilders,
   contextCommentIds, excludedGraphPr, StateBatch, validateSweepRecord, validateSweepHistory, SWEEP_HISTORY_SCHEMA, ROTATION_PASSES, PASS_PHASES, STOPS_PASS,
   DISCOVERY_BASE, discoveryBudget, CHANGED_PAGES, LIST_PAGE_GUARD, LIVE_GATE_STATES, TERMINAL_LIFECYCLES, cutText,
 });

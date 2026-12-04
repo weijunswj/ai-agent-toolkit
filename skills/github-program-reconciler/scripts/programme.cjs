@@ -583,7 +583,7 @@ function queueOf(context, deps = {}) {
   const snapshot = context.store.readSnapshot();
   const children = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc]));
   const read = state.readBoardVerdicts({ reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }), binding: context.binding, now: nowText(deps) });
-  const facts = new state.BoardFactsReader({ store: context.store, now: nowText(deps), verdicts: read.verdicts }).facts(parentDoc, children);
+  const facts = new state.BoardFactsReader({ store: context.store, now: nowText(deps), verdicts: read.verdicts, verdictsUnread: read.unread }).facts(parentDoc, children);
   return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, queue: state.explainQueue(parentDoc, children, facts),
     ...(read.unread ? { verdicts_unread: read.unread } : {}) };
 }

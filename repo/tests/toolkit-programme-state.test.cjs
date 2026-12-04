@@ -623,17 +623,17 @@ test('the Programme Graph renders deterministic Singapore update times from task
     { lifecycle: 'RETIRED', expected: '-' },
     { lifecycle: 'ACTIVE', written_at: '2026-11-01T06:38:59Z', expected: '2026-11-01 14:38' },
     { lifecycle: 'ACTIVE', written_at: '2026-11-01T06:38:59Z', comments: [
-      { body: 'New update', created_at: '2026-11-01T07:01:00Z' },
-      { body: 'Older update', created_at: '2026-11-01T06:00:00Z' },
+      { author_association: 'OWNER', body: 'New update', created_at: '2026-11-01T07:01:00Z' },
+      { author_association: 'OWNER', body: 'Older update', created_at: '2026-11-01T06:00:00Z' },
     ], expected: '2026-11-01 15:01' },
     { lifecycle: 'ACTIVE', written_at: '2026-10-31T16:30:00Z', comments: [
-      { body: 'Topic\n<!-- programme-trace intent=own-index -->', created_at: '2026-11-02T00:00:00Z' },
-      { body: 'Older update', created_at: '2026-10-31T15:00:00Z' },
+      { author_association: 'OWNER', body: 'Topic\n<!-- programme-trace intent=own-index -->', created_at: '2026-11-02T00:00:00Z' },
+      { author_association: 'OWNER', body: 'Older update', created_at: '2026-10-31T15:00:00Z' },
     ], expected: '2026-11-01 00:30' },
-    { lifecycle: 'ACTIVE', comments: [{ body: 'First update', created_at: '2026-10-31T16:30:00Z' }], expected: '2026-11-01 00:30' },
+    { lifecycle: 'ACTIVE', comments: [{ author_association: 'OWNER', body: 'First update', created_at: '2026-10-31T16:30:00Z' }], expected: '2026-11-01 00:30' },
     { lifecycle: 'ACTIVE', expected: '-' },
-    { class: 'COMMITTED', written_at: '2026-11-01T06:38:59Z', comments: [{ body: 'Queued', created_at: '2026-11-02T00:00:00Z' }], expected: '-' },
-    { class: 'OPTIONAL', written_at: '2026-11-01T06:38:59Z', comments: [{ body: 'Optional', created_at: '2026-11-02T00:00:00Z' }], expected: '-' },
+    { class: 'COMMITTED', written_at: '2026-11-01T06:38:59Z', comments: [{ author_association: 'OWNER', body: 'Queued', created_at: '2026-11-02T00:00:00Z' }], expected: '-' },
+    { class: 'OPTIONAL', written_at: '2026-11-01T06:38:59Z', comments: [{ author_association: 'OWNER', body: 'Optional', created_at: '2026-11-02T00:00:00Z' }], expected: '-' },
   ];
   const outcomes = cases.map((entry, index) => ({ issue: index + 10, class: entry.class || 'COMMITTED', parent: 7, order: index }));
   const parent = state.newParent({ repository: 'acme/app', parentIssue: 7, outcomes });
