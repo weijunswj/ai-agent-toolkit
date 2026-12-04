@@ -1,5 +1,37 @@
 # Toolkit Changelog
 
+## 3.241.1
+
+### Changed
+
+- The Toolkit repository runs the plain-text check and the personal data guard only as every governed repository does: from their copies under `.github`, each its own required check. Its validate check no longer runs them a second time from source, and the plain-text baseline now lives at `.github/plain-text-baseline.json`, written by the plain-text installer.
+- The repository-agent-rules skill no longer says to skip the plain-text installer in a Toolkit source checkout.
+
+### Removed
+
+- `repo/scripts/check-plain-references.cjs`, the source wrapper of the plain-text check; its baseline upkeep is the check copy's own `--prune-baseline` and `--migrate-baseline`.
+
+### Fixed
+
+- **A started agent UAT cannot go stale unseen:** the sweep's board self-check (`BOARD_ROW_STALE`) now names a task whose agent UAT was recorded started more than 24 hours ago with no result, or with no start time recorded, so the controller records the result, restarts it or disposes it with the reason. Before, such a row read "UAT owed, started" for days with no finding.
+- **An unread G2 verdict never shows as Merge due:** when a pass could not read the open pull requests' G2 verdicts, a task whose PR passed review at its head now reads `Merge or fix due: PR #<n> (G2 verdict not read: <code>)` on the board, on a full and a single-task pass alike, instead of a plain merge due that may be a builder's fix due.
+- **A waiting-only turn is no result:** the turn-end owed check no longer lists a side session's turn that left its own background wait running (a CI watch or a monitor) and pushed, saved, posted, sent and asked nothing. A local file edit alone does not make such a turn a result; its result comes when the wait returns.
+- **Last Updated follows work on every open task PR:** a new head on any open pull request of a task, stacked ones included, now counts as real work, so a push moves the task's Last Updated even when its tracked PR has merged. Comments move it only from accounts that can write to the repository (owner, member or collaborator); an outside account's comment on a public task no longer does.
+- **`reopen --role` sets the role it names:** reopening an accepted gate with a new assignment and `--role G0|G1|G2` now gives the correction that role, instead of keeping the old one. `--role` on a gate that is not accepted is refused.
+- **A G1 acceptance stands on a body-only review carry:** when the newest G2 verdict at the live head is a FAIL whose Lows were carried into the task page, and the page keeps the owed UAT and passes the text check, `return --consume --verdict ACCEPT` for the G1 now accepts it, as the landing finder already does. Carries from accounts that cannot write here still count for nothing.
+- **`--dry-run` never writes:** a writing command with no dry run of its own (`update`, `assign`, `return`, `reconcile --apply` and the rest) now refuses `--dry-run` before anything runs, instead of ignoring it and writing. `run-order`, `closing-comment`, `migrate-state`, `file`, `shape` and `rows` keep their dry runs.
+
+## 3.241.0
+
+### Changed
+
+- The controller settings (live lanes, and a stack profile where one is saved) live only on the controller's computer, one file per repository in Toolkit's own state folder, with governance on or off. Only the controller takeover makes a missing file, from Toolkit's default (one live lane, with a short explanation inside) where no older copy exists; a file that exists is never replaced, and a damaged one is refused. `toolkit-controller-settings.cjs show --here` and `set --here` work on the file for the repository you are in; with none yet, `show` says the takeover makes it and `set` refuses. Where GitHub governance is not on, both say the first takeover after it is turned on makes the file, since the takeover refuses until then; where Toolkit could not read governance here, they say why and the step (update this computer's Toolkit when the repository needs a newer one).
+- The first controller takeover on a computer with no file moves the copy an older Toolkit kept in the evidence store to this computer, values and history kept, and removes the store copy only once the file here reads back. The takeover's dry run and done line state the settings, never a device or folder.
+- The governance table's Live lanes row reads this computer's file: Toolkit's default of 1, labelled as the default, while there is none, and NOT AVAILABLE for a file that cannot be read.
+- A merge waiting for the owner's merge card still holds no lane. The hourly sweep's `MERGE_WAIT_IDLE` now names only a task that waits on that merge, to start stacked on its branch, and counts no lanes. The controller's turn-end check names the next task in the pick order while such a merge leaves a lane free, from the live lanes in the file and the lanes in use in this computer's attention cache; with every lane in use it reads the stacked finding as "start it when a lane frees".
+- A task whose next step is a controller chore (a merge due, a returned gate, a quiet gate to confirm) takes no lane and is never the free-lane pick. The turn-end free-lane check lists those chores as the controller's own to-do, from the attention cache, instead of the hourly sweep.
+- The switch registry test fails a MANDATORY setting that no setup step asks and no governance row shows unless it is on the silent list or gives its reason; the four such settings now say why.
+
 ## 3.240.0
 
 ### Fixed

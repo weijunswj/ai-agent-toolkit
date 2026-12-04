@@ -1,0 +1,5 @@
+{
+  "schema": "toolkit-plain-references-baseline/v2",
+  "description": "Existing findings, allowed up to each count until rewritten. This list only shrinks: rewrite an entry, then run with --prune-baseline. Never add entries. Fingerprints replace matched text.",
+  "allowed": []
+}

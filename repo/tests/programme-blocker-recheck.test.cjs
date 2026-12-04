@@ -499,3 +499,35 @@ test('red-first (G2 M1 on PR 1737, round 2): a single-task or holder pass keeps 
   f.time(epoch + 3 * HOUR); f.holderRun(3);
   assert.match(cell(), /Controller: close it/);
 });
+
+// #1467 row 7 (seen 3 Dec 2026 on another governed repository: four rows read "Agent: UAT on PR #<n> owed,
+// started" for up to 2.5 days with no finding): an agent UAT recorded STARTED is work in progress for a
+// day; past that, or with no start time recorded, BOARD_ROW_STALE names it so the controller answers with
+// the result, a restart or a reason. Red on 67a402f: no check, the row stood unseen.
+test('red-first (#1467): an agent UAT started more than a day ago with no result raises BOARD_ROW_STALE', () => {
+  const f = fixture([]);
+  // The store a binding that reads `private.agent_uat.at` opens (openStore): each new run is stamped.
+  f.store.readers = true;
+  const record = evidence => f.mutate(2, doc => ({ uat: { ...doc.uat, state: 'PENDING', at_head: SHA },
+    private: { ...doc.private, agent_uat: { state: 'STARTED', at_head: SHA, evidence } } }));
+  record('evidence/uat/REPORT.md');
+  f.run();
+  assert.deepEqual(f.open('BOARD_ROW_STALE'), [], 'within its day');
+  f.time(epoch + 25 * HOUR);
+  const report = f.run();
+  assert.equal(f.waiting(2), 'Agent: UAT on PR #1579 owed, started');
+  assert.deepEqual(f.open('BOARD_ROW_STALE'), [2]);
+  assert.match(report.findings.find(entry => entry.code === 'BOARD_ROW_STALE').detail,
+    /but its agent UAT at aaaaaaa started \d{4}-\d{2}-\d{2} \d{2}:\d{2} SGT and has no result after 24 hours: record its result, restart it, or dispose with the reason$/);
+  // A restart (a new run, so a new start time) clears it.
+  record('evidence/uat/REPORT-2.md');
+  f.time(epoch + 26 * HOUR); f.run();
+  assert.deepEqual(f.open('BOARD_ROW_STALE'), [], 'restarted: within its day again');
+  // A start recorded with no time never shows as at work, so it is named at once.
+  const old = fixture([]);
+  old.mutate(2, doc => ({ uat: { ...doc.uat, state: 'PENDING', at_head: SHA },
+    private: { ...doc.private, agent_uat: { state: 'STARTED', at_head: SHA, evidence: 'evidence/uat/REPORT.md' } } }));
+  const first = old.run();
+  assert.deepEqual(old.open('BOARD_ROW_STALE'), [2]);
+  assert.match(first.findings.find(entry => entry.code === 'BOARD_ROW_STALE').detail, /reads started with no start time recorded, so it never shows as at work/);
+});

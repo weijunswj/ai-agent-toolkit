@@ -604,3 +604,71 @@ test('--migrate-baseline runs while the check is switched off, and says the chec
   assert.equal(off.stdout, `Plain-text check is switched off in this repository: ${reason}\n`);
   for (const result of [migrated, off]) for (const stream of [result.stdout, result.stderr]) assert.equal(stream.includes(marker), false);
 });
+
+// The reference rules, with explicit settings: every rule on, the Codex rule included (it is off by default).
+const allRules = check.resolveConfig({ rules: { 'codex-mode-name': true } });
+const rulesIn = (text, config = allRules) => check.findInText(text, 'a.md', config).map(finding => [finding.rule, finding.text]);
+
+test('flags GitHub issue, pull request, discussion, commit and compare links, not file, repository or new-issue and list links', () => {
+  for (const kind of ['issues/12', 'pull/34', 'discussions/5', 'commit/abc1234', 'compare/main...topic']) {
+    assert.deepEqual(rulesIn(`See [it](${GITHUB}/${kind}).`).map(([rule]) => rule).filter(rule => rule === 'github-link'), ['github-link'], kind);
+  }
+  assert.deepEqual(rulesIn(`See ${GITHUB}/issues/7${HASH}issuecomment-99`)[0], ['github-link', `${GITHUB}/issues/7${HASH}issuecomment-99`]);
+  assert.deepEqual(rulesIn('Read [the rules](repo/contracts/agent-rules/global-rules.md).'), []);
+  assert.deepEqual(rulesIn(`Read ${GITHUB}/blob/main/README.md and ${GITHUB}/tree/main/skills. Install from ${GITHUB}.`), []);
+  assert.deepEqual(rulesIn(`Report bugs at ${GITHUB}/issues/new, browse ${GITHUB}/issues or ${GITHUB}/pulls.`), []);
+});
+
+test('flags number references and pull request or issue labels, not entities, anchors, colours or plain words', () => {
+  assert.deepEqual(rulesIn(`Fixed in ${HASH}542 (see ${HASH}12).`), [['number-reference', `${HASH}542`], ['number-reference', `${HASH}12`]]);
+  assert.deepEqual(rulesIn(`Use \`${HASH}421\` here.`), [['number-reference', `${HASH}421`]]);
+  assert.deepEqual(rulesIn('Legacy PR 237 block and pull request 9 and issue 4.'), [
+    ['pr-number-label', 'PR 237'], ['pr-number-label', 'pull request 9'], ['pr-number-label', 'issue 4']]);
+  assert.deepEqual(rulesIn(`a&${HASH}64;b, page${HASH}1, ${HASH}${HASH}2 heading, colour "${HASH}334155", ${HASH}12abc, ${HASH}L10`), []);
+  assert.deepEqual(rulesIn('Two issues to fix, PR checks, version 3.9.1.'), []);
+  assert.deepEqual(rulesIn(`See [setup](${HASH}1-install) and [the list](${HASH}12-steps).`), []);
+  for (const line of [`Background: the design came from ${HASH}461.`, `Fill in the form described in ${HASH}613.`,
+    `The CSS refactor landed in ${HASH}1234.`, `Fixed in ${HASH}12-15.`, `Use colour ${HASH}333 for the border.`,
+    `Covers ${HASH}461-and-later.`, `The ${HASH}600-series fixes.`, `See ${HASH}461-era notes.`, `Old link (${HASH}461-era notes) here.`]) {
+    assert.equal(rulesIn(line).filter(([rule]) => rule === 'number-reference').length, 1, line);
+  }
+});
+
+test('the allow marker exempts a line\'s number only with a real reason, and every other rule still applies there', () => {
+  assert.deepEqual(rulesIn(`Use colour ${HASH}333 here <!-- plain-text: allow a colour value -->`), []);
+  assert.deepEqual(rulesIn(`Odd ${HASH}42 here <!-- plain-text: allow a score, not a reference -->`), []);
+  for (const reason of ['', 'x', 'ok fine']) {
+    assert.deepEqual(rulesIn(`Odd ${HASH}42 here <!-- plain-text: allow ${reason} -->`), [['number-reference', `${HASH}42`]], `reason "${reason}" is too thin`);
+  }
+  assert.deepEqual(rulesIn(`Shipped in ${GITHUB}/pull/9 and PR 600 and ${HASH}461 <!-- plain-text: allow a score, not a reference -->`),
+    [['github-link', `${GITHUB}/pull/9`], ['pr-number-label', 'PR 600']], 'the marker hides only the #number');
+  const codes = check.resolveConfig(banned());
+  assert.deepEqual(check.findInText(`The ${CODE} lane <!-- plain-text: allow a score, not a reference -->`, 'a.md', codes).map(f => f.text), [CODE],
+    'banned terms are still reported on a marked line');
+});
+
+test('flags Codex mode class names when that rule is on, but not the mode spellings', () => {
+  assert.deepEqual(rulesIn('MultiAgentV2 spawns and MultiAgentV1 forks'), [['codex-mode-name', 'MultiAgentV2'], ['codex-mode-name', 'MultiAgentV1']]);
+  assert.deepEqual(rulesIn('V1 (`multi_agent`) and V2 (`multi_agent_v2`)'), []);
+  assert.deepEqual(rulesIn('MultiAgentV2 spawns', check.resolveConfig({})), [], 'off by default');
+});
+
+// Toolkit's own settings: what the required plain-text check here scans and flags.
+test('Toolkit\'s own settings scan docs, skills and instructions, flag its shorthand codes and turn the Codex rule on', () => {
+  const config = check.readConfigFile(path.join(ROOT, '.github', 'plain-text.json'));
+  for (const rel of ['README.md', 'AGENTS.md', 'repo/docs/HOW-TO-USE.md', 'repo/CONTROLLER.md', 'skills/x/SKILL.md', 'skills/x/agents/openai.yaml',
+    '.claude-plugin/plugin.json', '.agents/rules/a.md', 'repo/contracts/agent-rules/global-rules.md', 'repo/docs/a.json', 'repo/contracts/x/schema.json']) {
+    assert.notEqual(check.scopeOf(rel, config), null, rel);
+  }
+  for (const rel of ['repo/docs/CHANGELOG.md', 'repo/docs/audits/a.md', 'repo/contracts/third-party/n8n/SKILL.md', 'repo/source-watch/x.md',
+    'repo/tests/fixture.md', 'repo/scripts/a.cjs', 'repo/tests/a.json', '.github/pull_request_template.md', 'node_modules/x/README.md']) {
+    assert.equal(check.scopeOf(rel, config), null, rel);
+  }
+  const code = 'N' + '5';
+  const doc = check.findInText(`Ships with the ${code} work.\nCodex V1 (\`multi_agent\`) and V2 (\`multi_agent_v2\`) are fine.\n`, 'repo/docs/A.md', config, check.scopeOf('repo/docs/A.md', config));
+  assert.deepEqual(doc.map(f => [f.line, f.rule, f.text]), [[1, 'banned-term', code]]);
+  assert.match(check.describeFailure(doc[0], config), /banned-term "N5": a programme or release code; say what the work is/);
+  const json = check.findInText(`{\n  "title": "The ${code} contract",\n  "owned_by": "${code}"\n}\n`, 'repo/contracts/x/a.json', config, check.scopeOf('repo/contracts/x/a.json', config));
+  assert.deepEqual(json.map(f => [f.line, f.rule, f.text]), [[2, 'banned-term', code]], 'only readable fields are checked');
+  assert.deepEqual(rulesIn('MultiAgentV2 spawns', config), [['codex-mode-name', 'MultiAgentV2']]);
+});

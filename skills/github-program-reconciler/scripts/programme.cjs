@@ -47,7 +47,7 @@
 //                                                      claim, both read back. Only this moves a parent's epoch
 //   claim --issue <n> --lane [--takeover]
 //   assign --issue <n> --role G0|G1|G2 --assignment <id> [--supersede --reason <text>]
-//   reopen --issue <n> --reason <text> [--assignment <new id>]
+//   reopen --issue <n> --reason <text> [--assignment <new id> [--role G0|G1|G2]]
 //   interrupt --issue <n> --reason <text>
 //   update --issue <n> --patch <file>
 //   return --issue <n> (--record <return-id> --assignment <id> [--at-head <sha>] | --consume <return-id> --verdict ACCEPT|REOPEN|WAITING_OWNER)
@@ -111,6 +111,7 @@ const VALUES = new Set(['--budget-ms', '--issue', '--parent-file', '--catalogue'
   '--prefix', '--repo-root', '--assignment', '--title', '--file', '--out', '--under', '--reason', '--at-head', '--surface', '--owner-stop', '--session-copy', '--message-file', '--finding', '--deadline-ms', '--plan-digest', '--pr', '--body-file', '--order', '--next', '--due', '--before', '--remove', '--host', '--host-session']);
 const EXECUTOR_COMMANDS = ['bind', 'checkpoint'];
 const LANE_COMMANDS = ['assign', 'interrupt'];
+const DRY_RUN_COMMANDS = ['run-order', 'closing-comment', 'migrate-state', 'file', 'shape', 'rows'];
 
 const usage = message => new ProgrammeError('USAGE', message);
 
@@ -166,6 +167,10 @@ function parseArgs(argv) {
     if (extra.length) throw usage(`run-order takes only --order, --session, --dry-run, --json and --repo-root (got --${extra[0]}): the order names every write and runs it as the parent's holder.`);
     if (!args.order || !args.session) throw usage('run-order needs --order <file> and --session <this session\'s own id>.');
   } else if (args.order !== undefined) throw usage('--order goes with run-order.');
+  // Only these commands preview with --dry-run. Any other would ignore it and write.
+  if (args['dry-run'] && !DRY_RUN_COMMANDS.includes(command)) {
+    throw usage(`--dry-run goes with ${DRY_RUN_COMMANDS.join(', ')}; ${command} has none and would write. ${['reconcile', 'init-parent', 'takeover', 'done-when-rows'].includes(command) ? `Run ${command} without --apply to preview it.` : 'Run show or reconcile (no --apply) to read the state first.'}`);
+  }
   if (EXECUTOR_COMMANDS.includes(command) && args.controller) throw usage(`${command} is an executor command; the controller does not bind or checkpoint.`);
   if (isWrite(args) && !args.controller && !args.setup) {
     throw usage('Only the appointed controller writes programme state. Other sessions run reconcile (a dry run) or show and report to the controller; an executor the controller assigned records its work only in its own checkpoint journal (bind, then its turn-end hook).');
@@ -439,7 +444,19 @@ function openContext(args, deps = {}) {
   store.verify();
   // The session comes from --session only; an inherited environment never makes a session a writer.
   const writer = args.session ? { session: args.session, prefix: args.prefix || binding.writer_prefix } : null;
-  return { binding, transport, repository, store, writer, version, repoRoot, now: deps.now, login: cloud ? environment.SWEEP_LOGIN : null };
+  return { binding, transport, repository, store, writer, version, repoRoot, now: deps.now, login: cloud ? environment.SWEEP_LOGIN : null, settingsHome: settingsHomeOf(repoRoot, cloud, deps) };
+}
+
+// Where this computer keeps the controller settings for the repository (toolkit-controller-settings.cjs
+// localFile): { repositoryId, registryOptions }, or null where there is none to use: the cloud sweep, a
+// test that brings its own GitHub without naming a folder, or a repository Toolkit cannot identify.
+function settingsHomeOf(repoRoot, cloud, deps) {
+  if (deps.settingsHome !== undefined) return deps.settingsHome;
+  if (cloud || deps.originUrl) return null;
+  try {
+    const id = require('../../../repo/scripts/toolkit-governance-state.cjs').governanceState(repoRoot).repository_id;
+    return id ? { repositoryId: id, registryOptions: {} } : null;
+  } catch { return null; }
 }
 
 // The two installation tokens the workflow minted, each for its own repository.
@@ -583,7 +600,7 @@ function queueOf(context, deps = {}) {
   const snapshot = context.store.readSnapshot();
   const children = new Map(parentDoc.outcomes.map(outcome => [outcome.issue, context.store.snapshotDoc(snapshot, 'child', outcome.issue).doc]));
   const read = state.readBoardVerdicts({ reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository }), binding: context.binding, now: nowText(deps) });
-  const facts = new state.BoardFactsReader({ store: context.store, now: nowText(deps), verdicts: read.verdicts }).facts(parentDoc, children);
+  const facts = new state.BoardFactsReader({ store: context.store, now: nowText(deps), verdicts: read.verdicts, verdictsUnread: read.unread }).facts(parentDoc, children);
   return { repository: context.repository, parent_issue: parentDoc.parent_issue, revision: parentDoc.revision, queue: state.explainQueue(parentDoc, children, facts),
     ...(read.unread ? { verdicts_unread: read.unread } : {}) };
 }
@@ -729,9 +746,9 @@ function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
       ...(entry.state === 'acknowledged' && state.ownerNext(parentDoc.private?.attention_notes?.[entry.id]) ? { owner_next: state.ownerNext(parentDoc.private.attention_notes[entry.id]) } : {}) }));
   const owner = !docs || context.lease?.host === 'cloud' ? {}
     : docs.map ? { ownerSteps: ownerStepsReader.ownerSteps({ parent: parentDoc, docs: docs.map, ...stepReaders(context, deps) }), agentUats: state.agentUatsOwed(parentDoc, docs.map), builders: hashedBuilders(parentDoc, docs.map),
-      waits: state.prerequisiteWaits(parentDoc, docs.map, { now: nowText(deps), limit: attentionCache.WAIT_ON_LIMIT }) }
+      waits: state.prerequisiteWaits(parentDoc, docs.map, { now: nowText(deps), limit: attentionCache.WAIT_ON_LIMIT }), ...laneFacts(context, parentDoc, docs.map, deps) }
       : { ownerSteps: null, ownerStepsUnknown: docs.unknown || 'CHILDREN_UNREADABLE', agentUats: null, agentUatsUnknown: docs.unknown || 'CHILDREN_UNREADABLE', builders: null, buildersUnknown: docs.unknown || 'CHILDREN_UNREADABLE',
-        waits: null, waitsUnknown: docs.unknown || 'CHILDREN_UNREADABLE' };
+        waits: null, waitsUnknown: docs.unknown || 'CHILDREN_UNREADABLE', lanes: null, lanesUnknown: docs.unknown || 'CHILDREN_UNREADABLE' };
   // Who holds the parent, as a kind only: setup's reserved holder means no controller has taken over.
   const session = parentDoc.fence?.holder_session;
   const holder = !session ? 'unheld' : state.isSetupSession(session) ? 'setup' : 'controller';
@@ -741,6 +758,28 @@ function cacheAttention(context, parentDoc, complete, deps = {}, docs = null) {
     && Number.isSafeInteger(entry.issue) && entry.issue > 0 && /^[0-9a-f]{40}$/.test(String(entry.head || ''))).map(entry => ({ pr: entry.issue, head: entry.head }))
     .slice(-attentionCache.HELD_LIMIT);
   attentionCache.writeCache(context.repository, { complete, net, ...owner, holder, heldLandings }, deps);
+}
+
+// The lanes in use, the next tasks a free lane takes and the controller's chores, for the turn-end check's free-lane half
+// (INT-TK421-1526): { lanes } or { lanes: null, lanesUnknown }. The board facts read the live gates'
+// checkpoint journals from the store. Accepted gap: a native blocked-by is not read here (it needs a
+// GitHub read per task), so a pick blocked only that way is named; the controller's start reads the
+// task first.
+function laneFacts(context, parentDoc, docs, deps) {
+  try {
+    const board = new state.BoardFactsReader({ store: context.store, now: nowText(deps) }).facts(parentDoc, docs);
+    const picks = [];
+    const skip = new Set();
+    for (let next = state.freeLanePick(parentDoc, docs, board); next !== null && picks.length < attentionCache.LANE_PICKS; next = state.freeLanePick(parentDoc, docs, board, { skip })) {
+      skip.add(next);
+      const pr = docs.get(next)?.pr;
+      picks.push({ issue: next, pr: pr?.state === 'OPEN' && Number.isSafeInteger(pr.number) ? pr.number : null });
+    }
+    return { lanes: { in_use: state.lanesInUse(parentDoc, docs, board), picks, chores: state.laneChores(parentDoc, docs, board, { limit: attentionCache.CHORES_LIMIT }) } };
+  } catch (error) {
+    if (!error.code) throw error;
+    return { lanes: null, lanesUnknown: /^[A-Z][A-Z0-9_]{0,39}$/.test(String(error.code)) ? error.code : 'LANES_UNREAD' };
+  }
 }
 
 // The open pull requests' builders with each host session as a hash only (the cache holds no session ID).
@@ -964,16 +1003,46 @@ function liveHead(context, child) {
 // head the return names (else the live PR head), from an account that can write here, read with the
 // merge train finder's own parser and trust rule. Null when there is no PR, head or such verdict.
 function g2Review(context, child, returnId) {
-  let finder;
-  try { finder = require('../../../repo/scripts/toolkit-merge-train-finder.cjs'); } catch {
-    throw new ProgrammeError('GOVERNANCE_STATE_UNAVAILABLE', 'This copy cannot read G2 verdicts, so a G2 return is not consumed. Use a full Toolkit install. Nothing was written.');
-  }
+  const finder = verdictFinder('a G2 return');
   const reader = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository });
   const number = child.pr.number || (child.candidate.branch ? reader.pullRequestForBranch(child.candidate.branch) : null);
   if (!number) return null;
   const named = child.gate.returns.find(entry => entry.return_id === returnId)?.at_head;
   const head = /^[0-9a-f]{40}$/.test(String(named || '')) ? named : reader.pullRequest(number)?.head || null;
   if (!head) return null;
+  const found = finder.verdictFor(prComments(context, number), head);
+  return found ? { verdict: found.verdict, head, link: found.link } : null;
+}
+
+// The merge train finder, which reads G2 verdicts and review carries; a copy without it cannot judge one.
+function verdictFinder(what) {
+  try { return require('../../../repo/scripts/toolkit-merge-train-finder.cjs'); } catch {
+    throw new ProgrammeError('GOVERNANCE_STATE_UNAVAILABLE', `This copy cannot read G2 verdicts, so ${what} is not consumed. Use a full Toolkit install. Nothing was written.`);
+  }
+}
+
+// A G1 acceptance's review when no G2 PASS is recorded at the live head: a body-only carry, read as the
+// merge train finder reads it (its reviewFor): the newest verdict for the head, from an account that can
+// write here, is a FAIL whose `Carry: body-only uat=<state>` line says only the description failed, and
+// the PR body's UAT line is that state or stricter, with a title and body the personal-data guard passes.
+// { carried: true, head, link } or null.
+function g1Carry(context, child, head) {
+  if (!/^[0-9a-f]{40}$/.test(String(head || ''))) return null;
+  const finder = verdictFinder('a G1 return');
+  const reader = new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository });
+  const number = child.pr.number || (child.candidate.branch ? reader.pullRequestForBranch(child.candidate.branch) : null);
+  if (!number) return null;
+  const found = finder.verdictFor(prComments(context, number), head);
+  if (found?.verdict !== 'FAIL' || !found.carry) return null;
+  const page = reader.issue(number);
+  const carry = require('../../../repo/scripts/toolkit-review-carry.cjs');
+  const { uatVerdict } = require('../../../repo/scripts/toolkit-auto-merge-eligible.cjs');
+  if (!page || !carry.uatKept(found.carry, uatVerdict(page.body || '').state) || carry.textProblem(page.title, page.body)) return null;
+  return { carried: true, head, link: found.link };
+}
+
+// Every comment on a pull request, as the verdict readers need them.
+function prComments(context, number) {
   const comments = [];
   for (let page = 1; ; page += 1) {
     const response = context.transport.request('GET', `repos/${context.repository}/issues/${number}/comments?per_page=100&page=${page}`);
@@ -982,30 +1051,11 @@ function g2Review(context, child, returnId) {
     if (response.json.length < 100) break;
     if (page >= 50) throw new ProgrammeError('GH_FAILED', `PR #${number} has more comments than this reader pages through; nothing was written.`);
   }
-  const found = finder.verdictFor(comments, head);
-  return found ? { verdict: found.verdict, head, link: found.link } : null;
-}
-
-// The live lanes the controller settings allow, for MERGE_WAIT_IDLE: read from the evidence store's
-// controller-settings.json with toolkit-controller-settings.cjs's default-deny reader. Returns a function
-// that gives the count or throws: no file, a file for another repository, a store that cannot hold one
-// (not a GitHub store) or a copy of the skill without Toolkit's scripts.
-function controllerLanes(store, repository) {
-  return () => {
-    if (typeof store?.controllerSettings !== 'function') throw new ProgrammeError('SETTINGS_UNREAD', 'This evidence store holds no controller settings.');
-    const bytes = store.controllerSettings();
-    if (!bytes) throw new ProgrammeError('SETTINGS_MISSING', 'The evidence store has no controller settings file.');
-    let settings;
-    try { settings = require('../../../repo/scripts/toolkit-controller-settings.cjs').readSettings(bytes, null); }
-    catch (error) { throw new ProgrammeError(error.code === 'SETTINGS_INVALID' ? 'SETTINGS_INVALID' : 'SETTINGS_UNREAD', 'The controller settings could not be read.'); }
-    if (String(settings.repository).toLowerCase() !== String(repository).toLowerCase()) throw new ProgrammeError('SETTINGS_OTHER_REPOSITORY', 'The controller settings name another repository.');
-    return settings.live_lanes;
-  };
+  return comments;
 }
 
 function makeReconciler(context) {
   return new state.Reconciler({
-    lanes: controllerLanes(context.store, context.repository),
     store: context.store,
     reader: new state.ProgrammeGraphReader({ transport: context.transport, repository: context.repository, login: context.login || null }),
     mutator: new state.GitHubMutator({ transport: context.transport, repository: context.repository }),
@@ -1434,13 +1484,14 @@ const commands = {
   reopen(args, context, deps = {}) {
     const parentDoc = readParent(context);
     const writer = requireParentHolder(context, parentDoc);
-    // Reopening an accepted gate opens a new assignment of its role; sending a return back does not.
+    // Reopening an accepted gate opens a new assignment of its role, or of the role --role names; sending a
+    // return back does not. The agent UAT hold reads the role the new assignment will have.
     const gate = context.store.read('child', args.issue).doc?.gate;
-    if (gate?.state === 'RETIRED') refuseUnstartedAgentUat(context, parentDoc, gate.role);
+    if (gate?.state === 'RETIRED') refuseUnstartedAgentUat(context, parentDoc, args.role || gate.role);
     const files = context.store.listJournals(args.issue);
     let sessionsDropped = [];
     const result = context.store.mutate('child', args.issue, { writer, parentDoc, change: doc => {
-      const next = state.reopenGate(doc, { reason: args.reason, assignment: args.assignment || null, now: nowText(deps) });
+      const next = state.reopenGate(doc, { reason: args.reason, assignment: args.assignment || null, role: args.role || null, now: nowText(deps) });
       sessionsDropped = gateSessionDrops(doc, next);
       return markJournalsSeen(next, files);
     } });
@@ -1585,7 +1636,8 @@ const commands = {
     } else {
       const child = context.store.read('child', args.issue).doc;
       const head = child && args.verdict === 'ACCEPT' && child.gate.role === 'G1' ? liveHead(context, child) : undefined;
-      const review = child && child.gate.role === 'G2' && ['ACCEPT', 'REOPEN'].includes(args.verdict) ? g2Review(context, child, args.consume) : undefined;
+      const review = child && child.gate.role === 'G2' && ['ACCEPT', 'REOPEN'].includes(args.verdict) ? g2Review(context, child, args.consume)
+        : head && !child.review.verdicts.some(item => item.verdict === 'PASSED' && item.head === head) ? g1Carry(context, child, head) : undefined;
       const now = nowText(deps);
       change = doc => state.consumeReturn(doc, { returnId: args.consume, verdict: args.verdict, writer, parentDoc, liveHead: head, review, reason: args.reason ?? null, now });
     }
@@ -2142,4 +2194,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = Object.freeze({ controllerLanes, queueOf, ownerDoneWhenBackfill, ownerParentHolder, cloudLayoutFindings, parseArgs, traceArgs, passBudgetMs, sweepRequestCap, toolkitVersion, takeLock, lockState, defaultLockFile, againFile, LOCK_STALE_MS, LOCK_ABANDONED_MS, MAX_PASSES, openContext, commands, localCommands, formatReport, main, MergedSweepBindingReader });
+module.exports = Object.freeze({ queueOf, ownerDoneWhenBackfill, ownerParentHolder, cloudLayoutFindings, parseArgs, traceArgs, passBudgetMs, sweepRequestCap, toolkitVersion, takeLock, lockState, defaultLockFile, againFile, LOCK_STALE_MS, LOCK_ABANDONED_MS, MAX_PASSES, openContext, commands, localCommands, formatReport, main, MergedSweepBindingReader });

@@ -100,7 +100,7 @@ function fixture(t, { governed = true } = {}) {
     // The cache as today's programme.cjs writes it: open net findings, the owner steps (none unless given),
     // the owed agent UATs and the builders.
     net(entries, ownerSteps = [], { asOf = NOW, heldLandings = [] } = {}) {
-      cache.writeCache(fx.repository, { complete: true, ownerSteps, agentUats: fx.agentUats, builders: fx.builders, waits: fx.waits, heldLandings,
+      cache.writeCache(fx.repository, { complete: true, ownerSteps, agentUats: fx.agentUats, builders: fx.builders, waits: fx.waits, lanes: fx.lanes, heldLandings,
         net: entries.map((entry, index) => ({ id: entry.id || `00000000000${index}`.slice(-12), issue: 7, kind: null, due: null, ...entry })) }, { home, now: () => iso(asOf) });
       return fx;
     },
@@ -861,6 +861,26 @@ test('O-37 a ready pull request left waiting with main free stops the controller
   const once = again.run().output.reason;
   assert.doesNotMatch(once, /Findings due/);
   assert.match(once, /- LAND_DUE on PR #2: /);
+});
+
+// #1467 row 8 (seen 3 Dec 2026): the owed check listed PR 1731 to board while `toolkit-merge-train.cjs find`
+// skipped it for its PASS's 2 Lows. The live ready read judges a verdict as find does: green checks and a
+// PASS listing Lows or open Mediums owe a fix (FIX_DUE), never LAND_DUE or TRAIN_BOARD_DUE, with main free
+// or busy. Red before the S2 fix (70e0a55's parent).
+test('O-37c a green PR whose PASS lists Lows or open Mediums is never listed to land or board', t => {
+  for (const [lines, mainBusy] of [['Lows: 2', false], ['Lows: 2', true], ['Lows: 0\nMediums: 1', true]]) {
+    const fx = fixture(t).controller().writeTranscript().desktop().net([]);
+    fx.github.mainContexts = mainBusy ? [{ ...GREEN_RUN[0], status: 'IN_PROGRESS', conclusion: null, completedAt: null }] : GREEN_RUN;
+    fx.github.addPr(2, { head: 'a'.repeat(40), contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR) });
+    fx.github.addComment(2, { body: `Toolkit-G2: PASS ${'a'.repeat(40)} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\n${lines}`, association: 'OWNER' });
+    const result = fx.run();
+    assert.doesNotMatch(result.output?.reason || '', /(LAND_DUE|TRAIN_BOARD_DUE) on PR #2/, `${lines.split('\n').join(', ')} with main ${mainBusy ? 'busy' : 'free'}: ${JSON.stringify(result)}`);
+  }
+  // The same PR with a clean PASS is listed, so the read itself ran.
+  const clean = fixture(t).controller().writeTranscript().desktop().net([]);
+  clean.github.mainContexts = [{ ...GREEN_RUN[0], status: 'IN_PROGRESS', conclusion: null, completedAt: null }];
+  ready(clean, 2, 'a'.repeat(40));
+  assert.match(clean.run().output.reason, /- TRAIN_BOARD_DUE on PR #2: ready at aaaaaaa/);
 });
 
 // G2 Low on PR 1641 (R2-L4): a ready pull request held on purpose, its LAND_DUE disposed with the
@@ -1904,6 +1924,76 @@ test('M-1 a held merge is named as a merge OK owed; the test owed on the same ta
   assert.equal(fx.run().output.systemMessage, 'Waiting on you: a decision on #1602 (PR #1613).');
 });
 
+// INT-TK421-1526: the free-lane half of MERGE_WAIT_IDLE is the controller's turn-end check, reading the
+// live lanes from this computer's settings file and the lanes in use and the pick from the attention
+// cache, while the live landing read finds a merge that waits only for the owner. Red on the parent: the
+// sweep counted lanes from a store copy of the settings, and this check named no free lane.
+test('O-48 a free lane while a merge waits for the owner names the next task once; full lanes read the stacked finding as start when a lane frees', t => {
+  const settings = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-controller-settings.cjs'));
+  const quiet = { write: () => true };
+  const fx = fixture(t).controller().writeTranscript().desktop();
+  fx.deps.repositoryId = 'repo-id-owed';
+  const registryOptions = { userHome: fx.home, testOnly: true };
+  const lanesCache = (inUse, net = []) => cache.writeCache(fx.repository, { complete: true, ownerSteps: [], agentUats: [], builders: [],
+    lanes: { in_use: inUse, picks: [{ issue: 6, pr: 60 }, { issue: 9, pr: null }, { issue: 11, pr: null }], chores: { items: [{ issue: 3, kind: 'returned' }, { issue: 4, kind: 'quiet' }], count: 11 } },
+    net: net.map((entry, index) => ({ id: `00000000000${index}`.slice(-12), kind: null, due: null, ...entry })) }, { home: fx.home, now: () => iso(NOW) });
+  // A RISKY ready pull request: it waits only for the owner's merge card.
+  fx.github.mainContexts = GREEN_RUN;
+  fx.github.addPr(60, { head: 'c'.repeat(40), contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR), files: ['repo/scripts/a.cjs'] });
+  fx.github.addComment(60, { body: `Toolkit-G2: PASS ${'c'.repeat(40)} tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus`, association: 'OWNER' });
+  lanesCache(2);
+  // No settings file on this computer yet: a note, never a guess at the lane count.
+  const none = fx.run();
+  assert.doesNotMatch(none.output?.reason || '', /Free lanes/);
+  assert.match(JSON.stringify(none.output), /no readable controller settings for toolkit-test-fixture\/owed, so free lanes while a merge waits for the owner were not checked \(a controller takeover makes them, moving the evidence store's copy, else from Toolkit's default\)/);
+  const made = settings.localSettings({ repositoryId: 'repo-id-owed', repository: fx.repository, registryOptions });
+  assert.equal(settings.main(['set', '--file', made.file, '--live-lanes', '3', '--owner-said', 'three lanes'], { stdout: quiet, stderr: quiet, environment: {} }), 0);
+  const first = fx.run();
+  assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
+  assert.match(first.output.reason, /Free lanes while a merge waits for the owner \(1\):\n- 1 of 3 lanes free \(2 in use\) while PR #60 waits only for the owner's merge card: start #9, the next task in the pick order \(paused work first, then the queue; a controller chore takes no lane\), in a free lane; the controller's to-do now, never a lane's: #3 returned gate to act on, #4 quiet gate to confirm, and 9 more\n/);
+  assert.match(first.output.reason, /A pending owner merge holds no lane: start the named task's gate this turn \(.*show --queue.*\)/);
+  assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null }, 'the same lane and pick stop once');
+  // A task the sweep names to start stacked is left to its finding: the next pick is named instead.
+  lanesCache(2, [{ code: 'MERGE_WAIT_IDLE', issue: 9, state: 'new', changed_at: iso(NOW - HOUR) }]);
+  assert.match(fx.run().output.reason, /start #11, the next task/);
+  // Every lane in use: no free-lane row, and the stacked finding reads start it when a lane frees.
+  lanesCache(3, [{ id: 'aaaaaaaaaaaa', code: 'MERGE_WAIT_IDLE', issue: 10, state: 'new', changed_at: iso(NOW - 5 * HOUR) }]);
+  const full = fx.run();
+  assert.equal(full.outcome, 'BLOCK');
+  assert.doesNotMatch(full.output.reason, /Free lanes/);
+  assert.match(full.output.reason, /- MERGE_WAIT_IDLE on #10 \(aaaaaaaaaaaa\), new for 5 h; every lane is in use \(3 of 3\), so start it stacked when a lane frees/);
+  // A cache an older Toolkit wrote holds no lanes: a note.
+  const file = cache.cacheFile(fx.repository, { home: fx.home });
+  const { lanes, lanes_unknown: unknown, lanes_as_of: asOf, ...older } = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepEqual([lanes.in_use, unknown, asOf], [3, null, iso(NOW)], 'the lanes are written with the owner steps');
+  fs.writeFileSync(file, `${JSON.stringify(older)}\n`);
+  assert.match(JSON.stringify(fx.run().output), /does not hold the lanes in use \(NOT_RECORDED\)/);
+  // A list the writer could not read says why.
+  cache.writeCache(fx.repository, { complete: true, net: [], lanes: null, lanesUnknown: 'CHILDREN_UNREADABLE' }, { home: fx.home, now: () => iso(NOW) });
+  assert.match(JSON.stringify(fx.run().output), /does not hold the lanes in use \(CHILDREN_UNREADABLE\)/);
+  // No merge waits for the owner: nothing is read or said about lanes.
+  fx.github.prs.delete(60);
+  lanesCache(0);
+  assert.doesNotMatch(JSON.stringify(fx.run().output), /lane/);
+});
+
+test('O-48b the cache lanes part holds numbers only and is refused whole when malformed', t => {
+  assert.deepEqual([...cache.CHORE_KINDS], Object.keys(state.CONTROLLER_CHORES), 'the cache knows every chore kind the reconciler names');
+  const fx = fixture(t);
+  const deps = { home: fx.home, now: () => iso(NOW) };
+  const write = lanes => { cache.writeCache(fx.repository, { complete: true, net: [], lanes }, deps); const read = cache.readCache(fx.repository, deps); return [read.lanes, read.lanes_unknown]; };
+  const none = { items: [], count: 0 };
+  const good = { in_use: 2, picks: [{ issue: 9, pr: null }, { issue: 6, pr: 60 }], chores: { items: [{ issue: 3, kind: 'merge' }], count: 4 } };
+  assert.deepEqual(write(good), [good, null]);
+  for (const bad of [{ in_use: -1, picks: [], chores: none }, { in_use: 1, picks: [9], chores: none }, { in_use: 1, picks: [{ issue: 9, pr: null }, { issue: 9, pr: null }], chores: none }, { in_use: 1, picks: [{ issue: 9, pr: null, title: 'free text' }].map(({ title, ...entry }) => ({ ...entry, issue: 'x' })), chores: none },
+    { in_use: 1, picks: Array.from({ length: cache.LANE_PICKS + 1 }, (_, i) => ({ issue: i + 1, pr: null })), chores: none },
+    // The chores hold a known kind per task, never step text, and a count no smaller than the list.
+    { in_use: 1, picks: [] }, { in_use: 1, picks: [], chores: { items: [{ issue: 3, kind: 'merge due' }], count: 1 } }, { in_use: 1, picks: [], chores: { items: [{ issue: 3, kind: 'merge' }], count: 0 } },
+    { in_use: 1, picks: [], chores: { items: Array.from({ length: cache.CHORES_LIMIT + 1 }, (_, i) => ({ issue: i + 1, kind: 'close' })), count: 20 } }]) {
+    assert.deepEqual(write(bad), [null, 'MALFORMED'], JSON.stringify(bad));
+  }
+});
+
 // #1467 S4 (INT-TK421-1492, -1525 1A): the 24-hour net. A finding (or gate close) unanswered for 24 hours
 // or more stops every turn end until it is answered: acted on, acknowledged with a due time, or disposed.
 // One newer than that stops once, then daily, as before. Red on S5's head: the second turn end was silent.
@@ -2123,6 +2213,10 @@ test('S4-5 a landing or agent-UAT item restating a finding unanswered for 24 hou
   for (const [why, cached, live, kind, outcomes] of CASES) {
     const fx = fixture(t).controller().writeTranscript().desktop();
     if (kind === 'agentuat') fx.agentUats = [{ issue: 34, at_head: 'c'.repeat(40), pr: 22 }];
+    // This computer's settings and the lanes in use are readable (every lane busy), so the free-lane check
+    // for a merge waiting on the owner adds nothing unread here.
+    fx.deps.liveLanes = () => 5;
+    fx.lanes = { in_use: 5, picks: [], chores: { items: [], count: 0 } };
     fx.net(cached.map(entry => { const { source, head: at, first_seen, ...kept } = finding(entry); return kept; })).parent(live);
     if (kind === 'landing') { fx.github.mainContexts = GREEN_RUN; ready(fx, 2, head); }
     const runs = [fx.run(), fx.run(), fx.run()];
@@ -2309,4 +2403,44 @@ test('S7-1 a reply that only answers this chat is no result, and a message queue
   const message = sideResult(t, { rows: [...EARLIER, ...WORK, ...reply([READ_CI])], then: fx => peer(queued(fx)), covered: false });
   assert.match(message.output?.reason || '', /Session messages not acted on \(1\)/, JSON.stringify(message));
   assert.match(message.output.reason, /Session results not acted on \(1\)/);
+});
+
+// #1467 (seen 4 Dec 2026, 00:20-01:05Z): parked reviewers and builders edited local drafts, started a CI
+// watch and ended "waiting on CI"; each such turn was listed as a result, about ten stops in 45 minutes.
+// A turn that leaves its own background wait running and has no new head, verdict, report or question
+// (no push, store or GitHub write, message or question) only waits: its result comes at a later turn.
+// Red on 1436c1b: the local edit made every one of them a result.
+test('red-first (#1467): a waiting-only turn is not a result; one with a new head, report or question is', t => {
+  const EDIT = { name: 'Edit', input: { file_path: 'report.md', old_string: 'a', new_string: 'b' } };
+  const WATCH = { name: 'Bash', input: { command: 'gh pr checks 9 --watch --interval 60 > ci.log', run_in_background: true } };
+  const MONITOR = { name: 'Monitor', input: { command: 'until grep -q done ci.log; do sleep 30; done', description: 'CI' } };
+  const ASK = { name: 'mcp__ccd_turn__wrap_up', input: { recap: 'x', ask: 'Which fix first?', actions: [{ label: 'A' }] } };
+  const CASES = [
+    // [why, side turn, listed]
+    ['a CI wake that edited a draft and started a CI watch', { from: 'task', calls: [READ_CI, EDIT, WATCH] }, false],
+    ['a CI wake that edited a draft and started a monitor', { from: 'task', calls: [EDIT, MONITOR] }, false],
+    ['a resumed turn that edited a draft and started a monitor', { from: 'brief', calls: [EDIT, MONITOR] }, false],
+    ['a waiting turn that pushed a new head', { from: 'task', calls: [EDIT, PUSH, WATCH] }, true],
+    ['a waiting turn that sent a report', { from: 'task', calls: [EDIT, SEND, WATCH] }, true],
+    ['a waiting turn that saved its report', { from: 'task', calls: [EDIT, SAVE, MONITOR] }, true],
+    ['a waiting turn that asked a question', { from: 'task', calls: [EDIT, WATCH, ASK] }, true],
+    ['a turn that edited with no wait left running (its reply is its report)', { from: 'task', calls: [EDIT] }, true],
+  ];
+  for (const [why, turn, listed] of CASES) {
+    const result = sideResult(t, { rows: sideRows(turn) });
+    assert.equal(listsResult(result), listed, `${why}: ${JSON.stringify(result)}`);
+  }
+  // A wait whose result came back within the same turn is no longer running: the turn's reply is its report.
+  // Claude Code records a background result that lands mid-turn as a `queued_command` attachment whose
+  // prompt holds the notification (G2 M1 on PR 1750: every such row in a real transcript has this shape).
+  // Red before that fix: the turn was dropped as only waiting.
+  const landed = id => ({ type: 'attachment', sessionId: SIDE_CLI, timestamp: iso(SIDE_ENDED - 2000),
+    attachment: { type: 'queued_command', commandMode: 'task-notification', origin: { kind: 'task-notification', producer: 'session-task' },
+      prompt: `<task-notification>\n<task-id>b1</task-id>\n<tool-use-id>${id}</tool-use-id>\n<status>completed</status>\n</task-notification>` } });
+  for (const [id, listed] of [['side_1', true], ['other', false]]) {
+    const rows = sideRows({ from: 'task', calls: [EDIT, WATCH] });
+    const last = rows.pop();
+    rows.push(landed(id), last);
+    assert.equal(listsResult(sideResult(t, { rows })), listed, `a ${id === 'side_1' ? 'wait that ended' : 'different task that ended'} in the turn`);
+  }
 });
