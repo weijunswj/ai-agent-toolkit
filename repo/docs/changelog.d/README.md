@@ -6,6 +6,21 @@ A fragment holds what a version entry in [CHANGELOG.md](../CHANGELOG.md) holds: 
 
 A branch with one `## Unreleased` section on top of the CHANGELOG may fold it like a fragment. Use `###` sections and bullets, with optional title words in `## Unreleased (<words>)`. Keep any notes main already holds there. New work uses fragments.
 
+## Older copies must update
+
+When a change adds something older Toolkit copies cannot read, its fragment adds a section with that exact heading, `### Older copies must update`, naming each thing it adds:
+
+```text
+### Older copies must update
+
+- **Governed repositories raise min_toolkit to this release:** it adds the finding code WAIT_AGED, which older copies refuse.
+```
+
+- **What needs it:** a finding code, a programme record field, a programme schema property or value, a stored value (an effect kind, a gate or UAT state, a host name), a new readers gate (a `<NAME>_READERS_SINCE` release that a writer waits for), or a format or governance rule older copies would refuse or get wrong.
+- **What it does:** the bump folds the section under the new release, so every installed copy's CHANGELOG names the releases older copies must update to, and the bump says so when it folds one. While no release carries the section, every release counts as one.
+- **What CI checks:** against the pull request base, validate fails a branch that adds a finding code, record field, schema property or value, or stored value without the section naming each by its exact name, and a readers gate above the newest release that carries the section (before the bump, a gate at the next version passes when the branch carries the section; the bumped head is checked exactly). An empty section is a fragment problem. A base the checkout does not hold fails, never skips.
+- **What CI cannot see:** keys under `private`, free-form formats and rules. Add the section yourself there, and keep their writers behind a readers gate, which CI does check.
+
 ## Bump at merge time
 
 The merging agent bumps just before the merge, never the builder. On the pull request branch, after merging main, one command sets the next version, folds every fragment and any `## Unreleased` section under its heading, deletes the fragments, refreshes every copy of the version and bumps the Projects skill Version line if the branch changed that skill:

@@ -130,18 +130,28 @@ test('validate fails a pull request that adds what older copies cannot read with
   const { header, entries } = realEntries(12);
   const baseChangelog = assemble(header, entries);
   const real = rel => fs.readFileSync(path.join(repoRoot, ...rel.split('/')), 'utf8').replace(/\r\n/g, '\n');
+  // The base's files, kept so each case puts back what it wrote without a git checkout per case.
+  const atBase = new Map();
+  const touched = new Set();
   const write = (rel, text) => {
     const file = path.join(root, ...rel.split('/'));
+    touched.add(rel);
     if (text === null) return fs.rmSync(file, { force: true });
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.writeFileSync(file, text);
   };
+  const restore = () => {
+    for (const rel of touched) write(rel, atBase.has(rel) ? atBase.get(rel) : null);
+    touched.clear();
+  };
   const read = rel => fs.readFileSync(path.join(root, ...rel.split('/')), 'utf8');
   run('init', '-q', '-b', 'main');
   run('config', 'core.autocrlf', 'false');
-  for (const rel of [STATE, READERS, FREEZE, VERSION_REL_PATH, ...schemaFiles]) write(rel, real(rel));
-  write(CHANGELOG, baseChangelog);
-  write('repo/docs/changelog.d/README.md', real('repo/docs/changelog.d/README.md'));
+  for (const rel of [STATE, READERS, FREEZE, VERSION_REL_PATH, ...schemaFiles]) atBase.set(rel, real(rel));
+  atBase.set(CHANGELOG, baseChangelog);
+  atBase.set('repo/docs/changelog.d/README.md', real('repo/docs/changelog.d/README.md'));
+  for (const [rel, text] of atBase) write(rel, text);
+  touched.clear();
   run('add', '-A');
   run('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'base');
   const base = run('rev-parse', 'HEAD');
@@ -245,8 +255,7 @@ test('validate fails a pull request that adds what older copies cannot read with
   assert.deepEqual(ROWS.map(row => row.id), Object.keys(EXPECTED), 'every row has its expected outcomes');
   for (const row of ROWS) {
     for (const [column, files] of Object.entries(COLUMNS)) {
-      run('checkout', '-q', '-f', '--detach', base);
-      run('clean', '-fdq');
+      restore();
       row.change();
       for (const [rel, text] of Object.entries(files(row))) write(rel, text);
       const errors = validate(base);
@@ -263,11 +272,42 @@ test('validate fails a pull request that adds what older copies cannot read with
   }
 
   // C10: a base this checkout does not hold is a failure naming the fix, never a skip.
-  run('checkout', '-q', '-f', '--detach', base);
-  run('clean', '-fdq');
+  restore();
+  assert.equal(run('status', '--porcelain'), '', 'each case put back exactly the base');
   const missing = 'f'.repeat(40);
   assert.match(validate(missing).join('\n'), /fetch full history/);
   assert.match(readers.readersFirstProblems({ workspace: root, base: missing }).join('\n'), /cannot read the base [0-9a-f]{40}.*fetch full history/);
+
+  // What the check cannot read on this branch is a problem, never a skip.
+  const unreadable = [
+    ['a finding code over two lines', /FINDING_CODES is not one entry on one line/,
+      () => edit(STATE, 'const FINDING_CODES = Object.freeze({\n', "const FINDING_CODES = Object.freeze({\n  EXAMPLE_READER_CODE: {\n    source: 'reconcile', next_action: 'Controller: act' },\n")],
+    ['a record shape over two lines', /SHAPES is not one entry on one line/,
+      () => edit(STATE, "  fence: { all: ['epoch', 'holder_prefix', 'holder_session'] },", "  fence: {\n    all: ['epoch', 'holder_prefix', 'holder_session'] },")],
+    ['a stored value list over two lines', /no one-line "const EFFECT_KINDS = \[\.\.\.\]" list/,
+      () => edit(STATE, "const EFFECT_KINDS = ['attach', ", "const EFFECT_KINDS = [\n  'attach', ")],
+    ['a readers gate in another form', /programme-readers\.cjs line \d+ declares a readers gate the readers-first check cannot read/,
+      () => edit(READERS, /const NEW_READERS_SINCE = '[^']+';/.exec(read(READERS))[0], 'const NEW_READERS_SINCE = "3.1.0";')],
+    ['the state module gone', /programme-state\.cjs cannot be read/, () => write(STATE, null)],
+    ['a schema that is not JSON', /child-state-v2\.schema\.json is not readable JSON/, () => write(`${SCHEMAS}/child-state-v2.schema.json`, '{ not json')],
+  ];
+  for (const [id, why, change] of unreadable) {
+    restore();
+    change();
+    write(FRAGMENT, notes);
+    assert.match(readers.readersFirstProblems({ workspace: root, base }).join('\n'), why, id);
+  }
+
+  // A stored value list the base does not have at all reads as empty there: its values are added.
+  restore();
+  edit(STATE, /\nconst QUEUE_SIZES = [^\n]*/.exec(read(STATE))[0], '');
+  run('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-am', 'a base without the list');
+  const older = run('rev-parse', 'HEAD');
+  run('checkout', '-q', '-f', base);
+  write(FRAGMENT, notes);
+  const listProblems = readers.readersFirstProblems({ workspace: root, base: older });
+  assert.equal(listProblems.length, 1, listProblems.join(' | '));
+  assert.match(listProblems[0], /adds the stored value S \(QUEUE_SIZES in programme-state\.cjs\), the stored value M .*the stored value L /);
 });
 
 test('this repository passes its own readers-first check', () => {

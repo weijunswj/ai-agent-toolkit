@@ -1,0 +1,3 @@
+### Added
+
+- **Older copies must update:** a change that adds something older Toolkit copies cannot read says so in an `### Older copies must update` section of its changelog fragment, naming each thing it adds. The bump folds the section under the new release and says so when it does. CI fails a pull request that adds a finding code, a programme record field, a programme schema property or value, or a stored value (an effect kind, a gate or UAT state, a host name) without the section naming it, or a readers gate above the newest release that carries the section. An empty section is a fragment problem.

@@ -132,10 +132,12 @@ function bumpNext({ level, base, workspace, today = new Date().toISOString().sli
   }
 
   const notes = [...texts.map(parseFragment), ...(unreleased.notes ? [{ title: unreleased.title, body: unreleased.notes }] : [])];
-  fs.writeFileSync(changelogFile, foldFragments(unreleased.text, version, notes));
+  const folded = foldFragments(unreleased.text, version, notes);
+  fs.writeFileSync(changelogFile, folded);
   for (const rel of fragmentRels) fs.rmSync(path.join(workspace, ...rel.split('/')));
   const result = bumpVersion(version, workspace);
-  return { ...result, baseSha, baseVersion, folded: [...fragmentRels, ...(unreleased.notes ? [`the "${UNRELEASED_HEADING}" section`] : [])], skillVersion };
+  return { ...result, baseSha, baseVersion, folded: [...fragmentRels, ...(unreleased.notes ? [`the "${UNRELEASED_HEADING}" section`] : [])], skillVersion,
+    olderCopiesMustUpdate: require('./toolkit-readers-first.cjs').readersFirstRelease(folded) === version };
 }
 
 function main() {
@@ -145,6 +147,7 @@ function main() {
       const result = bumpNext({ level: args.next, base: args.base, workspace: args.workspace });
       console.log(`Toolkit version is now ${result.version} (${args.base} at ${result.baseSha} was ${result.baseVersion}). Wrote ${result.files.join(', ')}; refreshed ${result.refreshed.join(', ')}.`);
       console.log(`Folded ${result.folded.join(', ')} into ${CHANGELOG_REL_PATH}.${result.skillVersion ? ` Projects skill Version is now ${result.skillVersion}.` : ''}`);
+      if (result.olderCopiesMustUpdate) console.log(`This release carries an "Older copies must update" section: governed repositories raise min_toolkit to ${result.version}.`);
       console.log('Review the diff, commit it as the last commit, push and wait for green CI before the merge.');
       return;
     }
