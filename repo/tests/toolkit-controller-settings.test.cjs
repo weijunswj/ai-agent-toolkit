@@ -245,6 +245,28 @@ test('every state of the flow (governance on, off or undecided, project host or 
   for (const name of Object.keys(states)) assert.deepEqual(outcomes[name], expected, name);
 });
 
+// Found by the agent UAT of S3a-2: run as a command, the gate route check reads each gate's pin through
+// this module (gatePin), which must be whole by then. With the exports set after the command ran, a gate
+// session's brief made the check throw, so the refusal named a check that could not run, with a Node
+// warning about a circular dependency.
+test('run as a command, a gate session named only by its brief is refused as that gate', t => {
+  const dir = scratch(t);
+  const config = path.join(dir, 'config');
+  const id = 'session-1';
+  fs.mkdirSync(path.join(config, 'projects', 'example'), { recursive: true });
+  const brief = 'You are the builder.\nGate: G1\nRoute: owner-claude BUILDER opus-5.5/high\n';
+  fs.writeFileSync(path.join(config, 'projects', 'example', `${id}.jsonl`), `${JSON.stringify({ type: 'user', message: { role: 'user', content: brief } })}\n`);
+  const keep = Object.fromEntries(['SystemRoot', 'windir', 'TEMP', 'TMP', 'PATH'].filter(key => process.env[key]).map(key => [key, process.env[key]]));
+  const env = { ...keep, HOME: dir, USERPROFILE: dir, CLAUDE_CONFIG_DIR: config, CLAUDE_CODE_SESSION_ID: id };
+  const run = spawnSync(process.execPath, [SCRIPT, 'set', '--file', path.join(dir, 'settings.json'), ...FIRST, '--live-lanes', '2', '--owner-said', 'lanes 2'], { cwd: dir, encoding: 'utf8', env });
+  assert.equal(run.status, 1, run.stderr);
+  assert.equal(run.stderr, 'A G1 session cannot change controller settings: only the controller does, on the owner\'s word.\n');
+  assert.equal(fs.existsSync(path.join(dir, 'settings.json')), false);
+  // Without the brief the same command is the controller's, and writes.
+  const controller = spawnSync(process.execPath, [SCRIPT, 'set', '--file', path.join(dir, 'settings.json'), ...FIRST, '--live-lanes', '2', '--owner-said', 'lanes 2'], { cwd: dir, encoding: 'utf8', env: { ...env, CLAUDE_CODE_SESSION_ID: 'session-2' } });
+  assert.deepEqual([controller.status, controller.stderr], [0, '']);
+});
+
 test('bad values are refused before anything is written', t => {
   const file = settingsFile(t);
   const text = fs.readFileSync(file, 'utf8');
