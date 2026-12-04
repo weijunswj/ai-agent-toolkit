@@ -303,6 +303,9 @@ test('a programme file at or above the hold but behind this release gets the upd
 // Toolkit derives, moving min_toolkit up to this release wherever it is below it (the one rule the setup
 // summary and the turn-end check share too); an open one is named, a file in step and an unanswered auto-merge
 // write nothing. Red on the base: the command does not exist (usage, exit 2).
+// What programme-update says about how a programme file update that only raises min_toolkit lands.
+const RAISE_LANDS = 'It only raises min_toolkit, so with task auto-merge on it lands once its checks pass, with one notice to the owner after and no merge card; with it off, the owner merges it with the merge card.';
+
 test('programme-update prepares the derived programme file update with no question, once, and never writes an owner choice', async t => {
   const transport = published => ({
     openProgrammeUpdate: () => null, openRefresh: () => null,
@@ -330,6 +333,8 @@ test('programme-update prepares the derived programme file update with no questi
   assert.equal(moved.length, 1, raised.out);
   assert.deepEqual(JSON.parse(moved[0][2]), { ...JSON.parse(moved[0][1]), min_toolkit: RUNNING });
   assert.match(raised.out, new RegExp(`^Prepared .*: it sets min_toolkit to ${RUNNING.replaceAll('.', '[.]')} [(]now 3[.]208[.]0[)]`, 'm'));
+  // Row 29 (owner pick A): a raise alone lands under task auto-merge, by the merge hold's own rule.
+  assert.ok(raised.out.trim().endsWith(`and changes nothing else. ${RAISE_LANDS}`), raised.out);
   // Already open: named, nothing more.
   const open = fixture(t, { quiet: true, taskPrs: { auto_merge: 'after-gates' } });
   const none = [];
@@ -337,6 +342,7 @@ test('programme-update prepares the derived programme file update with no questi
   const waiting = await run(open, ['programme-update']);
   assert.equal(waiting.code, 0, waiting.err);
   assert.match(waiting.out, /^A programme file update is already open: https:\/\/github\.com\/toolkit-test-fixture\/card\/pull\/40\. Nothing else was prepared/m);
+  assert.match(waiting.out, /Nothing else was prepared\. With task auto-merge on, an update that only raises min_toolkit lands once its checks pass, with one notice to the owner after; any other goes to the owner's merge card\.$/m);
   // In step, and an auto-merge never answered (the owner's choice): nothing written.
   for (const options of [{ taskPrs: { auto_merge: 'after-gates' }, dependencyUpdates: { auto_merge: 'patch-minor', github_actions: 'owner' } }, { taskPrs: null }]) {
     const ctx = fixture(t, { quiet: true, ...options });
@@ -390,7 +396,7 @@ test('an open update an older Toolkit made is raised in place to this release, n
   assert.deepEqual(update.min_toolkit, { from: '3.208.0', to: RUNNING });
   assert.deepEqual(JSON.parse(made.out), { result: 'raised', url: open.url });
   const plain = await run(ctx, ['programme-update']);
-  assert.equal(plain.out.trim(), `Brought the open update ${open.url} up to this Toolkit: it sets min_toolkit to ${RUNNING} (now 3.208.0), and changes nothing else. The owner merges it with the merge card.`);
+  assert.equal(plain.out.trim(), `Brought the open update ${open.url} up to this Toolkit: it sets min_toolkit to ${RUNNING} (now 3.208.0), and changes nothing else. ${RAISE_LANDS}`);
   // An open update that already sets this release is still named, and nothing is written.
   const current = fixture(t, { quiet: true, minToolkit: '3.208.0' });
   const none = [];

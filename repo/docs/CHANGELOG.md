@@ -1,5 +1,25 @@
 # Toolkit Changelog
 
+## 3.244.0
+
+### Added
+
+- **Release data updates run in the sweep:** a data change a release needs on the programme's state documents now runs inside a full sweep pass, once, and is recorded on the parent, instead of waiting for the controller to save a patch by hand. The first one converts the older `CORE`, `HARDENING` and `LATER` classes to `COMMITTED`, keeping their old sequence as the priority. A task-scoped pass, a dry run and a parent file run change nothing.
+- **A failed update is named:** an update that fails stops only itself for that pass and shows as `RELEASE_UPDATE_FAILED` on the controller's attention list; the next pass tries again.
+
+## 3.243.0
+
+### Changed
+
+- A programme file pull request whose only change is `min_toolkit` moving up lands under task auto-merge, with one notice to the owner after and no merge card. The merge hold reads the diff: the programme file is the only file changed, `min_toolkit` is a plain release number at both ends, higher at the head and no later than the running Toolkit, every other member of the file reads the same, no object names a member twice, and the file is within the size the readers accept. Any other programme file change, including a `min_toolkit` first set, removed or lowered, still waits for the owner's merge card.
+- The programme file update pull request for a raise alone says it lands under task auto-merge and carries the UAT line the auto-merge check reads. `programme-update` and the controller's turn-end check say which updates land on their own and which go to the owner's merge card.
+- The stack profile now follows the app the controller runs in: Claude Code uses owner-claude and Codex owner-gpt, with nothing to set. The settings file keeps a stack profile per app (`set --here --stack-profile <id>`, with `--app <name>` for another app), and an app with no single answer is asked once, by the takeover and by `show`. A single stack profile saved by an older Toolkit is still read but ignored, and the next `set` drops it.
+- Where gates run is no longer a setting: they run on this device by Remote Control, else in cloud threads (the owner's rule). `--placement` is refused with that reason, and a placement choice saved by an older Toolkit is ignored and dropped by the next `set`. `--device` and `--folder` still name where a Remote Control gate opens.
+- The project lines and the `GATE ROUTE:` memory line rendered from the settings now point to the settings file and hold no values, so no copy of the live lanes or stack profile can drift. The owner-line lint replaces a lanes or stack profile line with that pointer line, removes a second one, and compares a placement line with the owner's rule.
+- `show --here`, the controller takeover's dry run and its done line state the live lanes and stack profile with where each comes from (the owner, Toolkit's default, the app, or saved for the app).
+- The gate route check reads each gate's pin through the controller settings reader, which gives the stack registry's pin unchanged.
+- The controller-bootstrap skill, the takeover playbook and the Projects skill say to read the live lanes and stack profile from this computer's settings file, never from memory.
+
 ## 3.242.0
 
 ### Changed
