@@ -36,21 +36,28 @@ const ARCHIVE_REL_PATH = 'skills/github-program-reconciler/scripts/programme-pag
 const SCHEMA_DIR_REL_PATH = 'repo/contracts/programme-state';
 const SCHEMA_SUFFIX = '.schema.json';
 // The stored value lists the programme state reader checks documents against, by file: each is every
-// value a stored field or key may hold, so an older copy refuses a document holding a value it lacks.
-// Inline lists in the state module's own checks are read as well (inlineSurface).
+// value a stored field or key may hold (or a subset a check treats apart), so an older copy refuses a
+// document holding a value it lacks. Inline lists in the state module's own checks are read as well
+// (inlineSurface), and a check there that tests a capitalised list not named here is a problem.
 const STORED_VALUE_LISTS = Object.freeze({
   [STATE_REL_PATH]: Object.freeze([
     'CLASSES', 'LEGACY_CLASSES', 'QUEUE_PRIORITIES', 'QUEUE_SIZES', 'LIFECYCLES', 'GATE_ROLES', 'GATE_STATES', 'VERDICTS',
     'RETURN_MODES', 'REQUESTED_VERDICTS', 'PR_STATES', 'CHECK_STATES', 'UAT_STATES', 'REVIEW_STATES', 'REVIEW_VERDICTS',
     'EFFECT_KINDS', 'EFFECT_STATES', 'FINDING_STATES', 'AGENT_UAT_STATES', 'GATE_SESSION_HOSTS', 'SWEEP_STOP_REASONS',
-    'PASS_PHASES', 'BODY_SECTION_KINDS', 'BINDING_V2_KEYS',
+    'PASS_PHASES', 'BODY_SECTION_KINDS', 'BINDING_V2_KEYS', 'HEAD_BOUND_UAT', 'DECIDED_REVIEW', 'KEPT_FIELDS',
+    'HEAD_BOUND_CODES', 'ISSUELESS_CODES',
   ]),
   [ARCHIVE_REL_PATH]: Object.freeze(['NOTE_REASONS', 'GROUPS', 'LEGACY_GROUPS']),
 });
 // Readers gates: a writer that waits until min_toolkit reaches a release holds it in a
 // `const <NAME>_READERS_SINCE = '<x.y.z>';` line in one of these folders' scripts.
 const GATE = /^const ([A-Z][A-Z0-9_]*_READERS_SINCE) = '(\d+\.\d+\.\d+)';\s*(?:\/\/.*)?$/;
-const GATE_DECLARED = /^\s*(?:const|let|var)\s+[A-Z][A-Z0-9_]*_READERS_SINCE\b/;
+// Any other line that declares or sets one (an export, an object property) is a problem.
+const GATE_DECLARED = /^\s*(?:const|let|var)\s+[A-Z][A-Z0-9_]*_READERS_SINCE\b|\b[A-Z][A-Z0-9_]*_READERS_SINCE\s*(?:=(?![=>])|:\s*['"`\d])/;
+// Lists a check may test that are read another way: FINDING_SOURCES is built from the finding codes'
+// sources, read with the codes.
+const DERIVED_LISTS = Object.freeze(['FINDING_SOURCES']);
+const READ_LISTS = new Set([...Object.values(STORED_VALUE_LISTS).flat(), ...DERIVED_LISTS]);
 const LISTED = 20;
 
 // Each "## " entry of a CHANGELOG (or the text before the first, release null) with the lines of its
@@ -126,7 +133,16 @@ function stateSurface(text, where) {
   });
   block('FINDING_CODES', 'const FINDING_CODES = Object.freeze({', '});', line => {
     const match = /^ {2}([A-Z][A-Z0-9_]*): \{.*\},$/.exec(line);
-    return match && [[`code:${match[1]}`, `the finding code ${match[1]}`, match[1]]];
+    const source = match && /\bsource: '([^'\\]+)'/.exec(line)?.[1];
+    return match && [[`code:${match[1]}`, `the finding code ${match[1]}`, match[1]],
+      ...(source ? [[`value:programme-state.cjs:FINDING_SOURCES:${source}`, `the stored value ${source} (FINDING_SOURCES in programme-state.cjs)`, source]] : [])];
+  });
+  // The state branch's public view of each document; its parent and child shapes are SHAPES' without
+  // the private key, read there.
+  block('PUBLIC_SHAPES', 'const PUBLIC_SHAPES = Object.freeze({', '});', line => {
+    if (/^ {2}(\w+): \{ all: SHAPES\.\1\.all\.filter\(key => key !== '\w+'\), optional: SHAPES\.\1\.optional \},$/.test(line)) return [];
+    const match = /^ {2}(\w+): \{ all: \[([^\]]*)\](?:, optional: \[[^\]]*\])? \},$/.exec(line);
+    return match && [...match[2].matchAll(/'([^'\\]+)'/g)].map(([, field]) => [`public:${match[1]}.${field}`, `the public record field ${match[1]}.${field}`, field]);
   });
   const inline = inlineSurface(lines, where);
   for (const [key, item] of inline.items) items.set(key, item);
@@ -135,7 +151,7 @@ function stateSurface(text, where) {
 }
 
 // The values of named lists in one module's text (STORED_VALUE_LISTS). A list is
-// `const NAME = [...];` or `const NAME = Object.freeze([...]);` holding only quoted values, on one or
+// `const NAME = [...];`, `const NAME = Object.freeze([...]);` or `const NAME = new Set([...]);` holding only quoted values, on one or
 // more lines. A list the base does not have at all reads as empty there, so a new list can be named.
 function listSurface(text, rel, where, { atBase = false } = {}) {
   const lines = String(text).replace(/\r\n/g, '\n').split('\n');
@@ -147,8 +163,8 @@ function listSurface(text, rel, where, { atBase = false } = {}) {
     if (from === -1 && atBase) continue;
     const to = from === -1 ? -1 : lines.findIndex((line, index) => index >= from && /\];$|\]\);$/.test(line));
     const joined = to === -1 || to - from > 20 ? null : lines.slice(from, to + 1).join(' ');
-    const match = joined && new RegExp(`^const ${name} = (?:Object\\.freeze\\(\\[(.*)\\]\\)|\\[(.*)\\]);$`).exec(joined);
-    const inner = match ? (match[1] ?? match[2]) : null;
+    const match = joined && new RegExp(`^const ${name} = (?:Object\\.freeze\\(\\[(.*)\\]\\)|new Set\\(\\[(.*)\\]\\)|\\[(.*)\\]);$`).exec(joined);
+    const inner = match ? (match[1] ?? match[2] ?? match[3]) : null;
     if (inner === null || inner.replace(/'[^'\\]*'/g, '').replace(/[\s,]/g, '')) {
       problems.push(`${where} has no "const ${name} = [...]" list of quoted values the readers-first check can read`);
       continue;
@@ -158,35 +174,64 @@ function listSurface(text, rel, where, { atBase = false } = {}) {
   return { items, problems };
 }
 
-// The inline lists in the state module's own checks: every array of quoted values inside a
-// `check(errors, ...)` or `checkShape(errors, ...)` statement (inline shapes such as the sweep lease's
-// keys, and accepted values such as its holder host), keyed by the function that holds the check, so
-// a value or key added to one is new even when another check already lists it. A statement runs to
-// the first line ending in ";". An array of quoted values these lines open but that does not close on
-// its line, or holds anything else, is a problem, never a skip.
+// The inline lists in the state module's own checks, keyed by the function that holds the check, so a
+// value or key added to one is new even when another check already lists it. Inside a
+// `check(errors, ...)` or `checkShape(errors, ...)` statement (it runs to the first line ending in
+// ";") it reads:
+// - every array of quoted values (inline shapes such as the sweep lease's keys, accepted values such as
+//   its holder host), including a spread of a local `const name = [...];` list of the same function;
+// - every key set compared as one joined string (`Object.keys(x).sort().join(',') === 'a,b'`).
+// Anything else there that could hold a key or value is a problem, never a skip: an array of quoted
+// values that does not close on its line, a spread of anything but a read list, a shape whose `all` or
+// `optional` is not an array, another joined-string comparison, and a capitalised list tested with
+// `includes` or `has` that is not in STORED_VALUE_LISTS.
 function inlineSurface(lines, where) {
   const items = new Map();
   const problems = [];
-  // Items are quoted values, or one conditional spread of quoted values: `...(note ? ['copy'] : [])`.
-  const ITEM = String.raw`(?:'[^'\\]*'|\.\.\.\([^()]*\?\s*\[\s*'[^'\\]*'(?:\s*,\s*'[^'\\]*')*\s*\]\s*:\s*\[\s*\]\s*\))`;
+  // Items are quoted values, a spread of a named list (`...keys`, `...archiveTools().GROUPS`), or one
+  // conditional spread of quoted values (`...(note ? ['copy'] : [])`).
+  const SPREAD = String.raw`\.\.\.[A-Za-z_$][\w$]*(?:\(\))?(?:\.[A-Za-z_$][\w$]*(?:\(\))?)*`;
+  const ITEM = String.raw`(?:'[^'\\]*'|${SPREAD}|\.\.\.\([^()]*\?\s*\[\s*'[^'\\]*'(?:\s*,\s*'[^'\\]*')*\s*\]\s*:\s*\[\s*\]\s*\))`;
   const ARRAY = new RegExp(String.raw`\[\s*${ITEM}(?:\s*,\s*${ITEM})*\s*,?\s*\]`, 'g');
+  const QUOTED = new RegExp(String.raw`^\[\s*'[^'\\]*'(?:\s*,\s*'[^'\\]*')*\s*,?\s*\]$`);
+  const JOINED = /\.join\(\s*'([^'\\]*)'\s*\)\s*[!=]==\s*'([^'\\]*)'/g;
   let fn = '(top level)';
+  let locals = new Map();
+  const add = (value, at) => items.set(`inline:${fn}:${value}`, { label: `the stored value or key ${value || '""'} (${at}, programme-state.cjs)`, name: value, fn });
   for (let index = 0; index < lines.length; index += 1) {
     const named = /^\s*(?:async\s+)?function\s*\*?\s*(\w+)\s*\(/.exec(lines[index]) || /^ {2}(?:static\s+)?(?:get\s+)?#?(\w+)\s*\([^)]*\)\s*\{\s*$/.exec(lines[index]);
-    if (named) fn = named[1];
-    const start = lines[index].search(/\bcheck(?:Shape)?\(errors,/);
+    if (named) {
+      fn = named[1];
+      locals = new Map();
+    }
+    const local = /^\s+const ([a-z_$][\w$]*) = (\[.*\]);\s*$/.exec(lines[index]);
+    if (local && QUOTED.test(local[2])) locals.set(local[1], [...local[2].matchAll(/'([^'\\]*)'/g)].map(([, value]) => value));
+    // The check helpers' own definitions are no checks.
+    const start = lines[index].search(/(?<!function\s+)\bcheck(?:Shape)?\(errors,/);
     if (start === -1) continue;
     let end = index;
     while (!/;\s*(?:\/\/.*)?$/.test(lines[end]) && end < index + 12 && end + 1 < lines.length) end += 1;
     const statement = [lines[index].slice(start), ...lines.slice(index + 1, end + 1)].join('\n');
+    const cannot = (offset, what) => problems.push(`${where} line ${index + offset + 1} ${what}, so the readers-first check cannot read it`);
     for (const [offset, line] of statement.split('\n').entries()) {
-      const open = (line.replace(ARRAY, '').match(/\[\s*'/g) || []).length;
-      if (open) problems.push(`${where} line ${index + offset + 1} opens a list of quoted values in a check that does not close on that line, so the readers-first check cannot read it`);
+      const rest = line.replace(ARRAY, '').replace(JOINED, '');
+      if (/\[\s*'/.test(rest)) cannot(offset, 'opens a list of quoted values in a check that does not close on that line');
+      if (/\.join\([^)]*\)\s*[!=]==|[!=]==\s*[\w$.()]+\.join\(/.test(rest)) cannot(offset, 'compares a joined key set in a check other than as `.join(\'<separator>\') === \'<keys>\'`');
+      if (/\b(?:all|optional)\s*:(?!\s*\[)/.test(line)) cannot(offset, 'gives a shape in a check whose keys are not an array of quoted values');
+      for (const [, list] of line.matchAll(/\b([A-Z][A-Z0-9_]*)\.(?:includes|has)\(/g)) {
+        if (!READ_LISTS.has(list)) cannot(offset, `tests ${list} in a check, a list not in STORED_VALUE_LISTS (toolkit-readers-first.cjs)`);
+      }
+      for (const [spread] of line.matchAll(new RegExp(SPREAD, 'g'))) {
+        const list = spread.split('.').pop().replace(/\(\)$/, '');
+        if (locals.has(list)) for (const value of locals.get(list)) add(value, `a check in ${fn}, through ${list}`);
+        else if (!READ_LISTS.has(list)) cannot(offset, `spreads ${list} in a check, which is neither a list in STORED_VALUE_LISTS nor a list of quoted values in ${fn}`);
+      }
     }
     for (const [array] of statement.matchAll(ARRAY)) {
-      for (const [, value] of array.matchAll(/'([^'\\]*)'/g)) {
-        items.set(`inline:${fn}:${value}`, { label: `the stored value or key ${value || '""'} (a check in ${fn}, programme-state.cjs)`, name: value });
-      }
+      for (const [, value] of array.matchAll(/'([^'\\]*)'/g)) add(value, `a check in ${fn}`);
+    }
+    for (const [, separator, joined] of statement.matchAll(JOINED)) {
+      for (const value of separator ? joined.split(separator) : [joined]) add(value, `a key set in a check in ${fn}`);
     }
     index = end;
   }
@@ -326,7 +371,7 @@ function readersGates(workspace) {
         if (!GATE_DECLARED.test(line)) continue;
         const match = GATE.exec(line);
         if (match) gates.push({ rel, name: match[1], version: match[2] });
-        else problems.push(`${rel} line ${index + 1} declares a readers gate the readers-first check cannot read; write it as "const <NAME>_READERS_SINCE = '<x.y.z>';"`);
+        else problems.push(`${rel} line ${index + 1} declares or sets a readers gate the readers-first check cannot read; write it as "const <NAME>_READERS_SINCE = '<x.y.z>';"`);
       }
     }
   }
@@ -369,7 +414,14 @@ function readersFirstProblems({ workspace, base }) {
   const was = surface(atBase, base);
   const now = surface(filesAt(workspace, null));
   const problems = [...was.problems, ...now.problems];
-  const added = [...now.items].filter(([key]) => !was.items.has(key) && !(key.startsWith('schema:') && !was.items.has(`schema-file:${key.split(':')[1]}`)));
+  // A check in a function the base does not have (one renamed or new) adds only values no check at the
+  // base lists, so a rename alone adds nothing.
+  const baseChecks = [...was.items.values()].filter(item => item.fn);
+  const baseFns = new Set(baseChecks.map(item => item.fn));
+  const baseCheckValues = new Set(baseChecks.map(item => item.name));
+  const added = [...now.items].filter(([key, item]) => !was.items.has(key)
+    && !(key.startsWith('schema:') && !was.items.has(`schema-file:${key.split(':')[1]}`))
+    && !(item.fn && !baseFns.has(item.fn) && baseCheckValues.has(item.name)));
   const labels = added.map(([, item]) => item.label);
   if (added.length && !section) {
     problems.push(`this branch adds ${listed(labels)}, which older Toolkit copies cannot read; add a "${OLDER_COPIES_HEADING}" section to its changelog fragment naming ${added.length === 1 ? 'it' : 'each'} in backticks, so governed repositories raise min_toolkit to its release before anything writes ${added.length === 1 ? 'it' : 'them'}`);

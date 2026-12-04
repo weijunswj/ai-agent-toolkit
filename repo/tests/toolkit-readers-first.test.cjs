@@ -214,6 +214,12 @@ test('validate fails a pull request that adds what older copies cannot read with
       change: () => edit(STATE, "'stopped_passes', 'reason', 'unreported', 'streaks'] }, 'sweep record');", "'stopped_passes', 'reason', 'unreported', 'streaks', 'example_key'] }, 'sweep record');") },
     { id: 'C5 added sweep holder host (inline check)', name: 'example-place', why: /the stored value or key example-place \(a check in validateSweepRecord, programme-state\.cjs/,
       change: () => edit(STATE, "['computer', 'cloud'].includes(doc.holder.host)", "['computer', 'cloud', 'example-place'].includes(doc.holder.host)") },
+    { id: 'C5 added sweep holder key (joined key set)', name: 'example_lease', why: /the stored value or key example_lease \(a key set in a check in validateSweepRecord, programme-state\.cjs/,
+      change: () => edit(STATE, "=== 'expires_at,host,nonce,progress'", "=== 'example_lease,expires_at,host,nonce,progress'") },
+    { id: 'C5 added sweep history pass key (joined key set)', name: 'example_pass', why: /the stored value or key example_pass \(a key set in a check in validateSweepHistory, programme-state\.cjs/,
+      change: () => edit(STATE, "=== 'at,complete,left,read'", "=== 'at,complete,example_pass,left,read'") },
+    { id: 'C5 added public record field', name: 'example_public', why: /the public record field gate\.example_public/,
+      change: () => edit(STATE, "gate: { all: ['role', 'state', 'session_hash', 'assignment', 'returns'],", "gate: { all: ['role', 'state', 'session_hash', 'assignment', 'returns', 'example_public'],") },
     { id: 'C6 removed code and value', name: 'ATTENTION_FULL',
       change: () => {
         edit(STATE, /\n {2}ATTENTION_FULL: [^\n]*/.exec(read(STATE))[0], '');
@@ -254,6 +260,9 @@ test('validate fails a pull request that adds what older copies cannot read with
     'C5 added page archive note reason': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
     'C5 added sweep lease key (inline check)': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
     'C5 added sweep holder host (inline check)': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C5 added sweep holder key (joined key set)': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C5 added sweep history pass key (joined key set)': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C5 added public record field': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
     'C6 removed code and value': { none: P, fragment: P, bumped: P, unnamed: P, empty: F },
     'C7 gate at or below the newest flagged release': { none: P, fragment: P, bumped: P, unnamed: P, empty: F },
     'C8 gate at the base\'s next version': { none: F, fragment: P, bumped: P, unnamed: P, empty: F },
@@ -316,9 +325,21 @@ test('validate fails a pull request that adds what older copies cannot read with
       () => edit(ARCHIVE, 'const NOTE_REASONS = [', 'const NOTE_REASON_LIST = [')],
     ['a check list over two lines', /programme-state\.cjs line \d+ opens a list of quoted values in a check that does not close on that line/,
       () => edit(STATE, "['computer', 'cloud'].includes(doc.holder.host)", "['computer',\n      'cloud'].includes(doc.holder.host)")],
-    ['a readers gate in another form', /programme-readers\.cjs line \d+ declares a readers gate the readers-first check cannot read/,
+    ['a key set joined and compared another way', /programme-state\.cjs line \d+ compares a joined key set in a check other than as/,
+      () => edit(STATE, "Object.keys(doc.streaks).sort().join(',') === 'busy,graphql'", "Object.keys(doc.streaks).sort().join(',') === STREAK_KEYS")],
+    ['a shape built from a named list', /programme-state\.cjs line \d+ gives a shape in a check whose keys are not an array of quoted values/,
+      () => edit(STATE, "checkShape(errors, value, { all: ['queue', 'failures'] }, 'sweep');", "checkShape(errors, value, { all: SWEEP_KEYS }, 'sweep');")],
+    ['a spread of a list the check does not read', /programme-state\.cjs line \d+ spreads SWEEP_KEYS in a check, which is neither a list in STORED_VALUE_LISTS/,
+      () => edit(STATE, "checkShape(errors, value, { all: ['queue', 'failures'] }, 'sweep');", "checkShape(errors, value, { all: [...SWEEP_KEYS, 'failures'] }, 'sweep');")],
+    ['a capitalised list a check tests that is not read', /programme-state\.cjs line \d+ tests EXAMPLE_STATES in a check, a list not in STORED_VALUE_LISTS/,
+      () => edit(STATE, 'check(errors, EFFECT_KINDS.includes(', 'check(errors, EXAMPLE_STATES.includes(')],
+    ['a readers gate set as an export', /programme-readers\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
+      () => edit(READERS, /const NEW_READERS_SINCE = '[^']+';/.exec(read(READERS))[0], "exports.NEW_READERS_SINCE = '3.1.0';")],
+    ['a readers gate as an object property', /programme-freeze\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
+      () => edit(FREEZE, /const FROZEN_READERS_SINCE = '[^']+';/.exec(read(FREEZE))[0], "const GATES = { FROZEN_READERS_SINCE: '3.1.0' };")],
+    ['a readers gate in another form', /programme-readers\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
       () => edit(READERS, /const NEW_READERS_SINCE = '[^']+';/.exec(read(READERS))[0], 'const NEW_READERS_SINCE = "3.1.0";')],
-    ['a readers gate inside a function, in a nested folder', /scripts\/nested\/deep\.cjs line 2 declares a readers gate the readers-first check cannot read/,
+    ['a readers gate inside a function, in a nested folder', /scripts\/nested\/deep\.cjs line 2 declares or sets a readers gate the readers-first check cannot read/,
       () => write('skills/github-program-reconciler/scripts/nested/deep.cjs', "function since() {\n  const DEEP_READERS_SINCE = '3.1.0';\n}\n")],
     ['a readers gate above both, in a nested folder', /scripts\/nested\/deep\.cjs sets DEEP_READERS_SINCE to 99\.0\.0/,
       () => write('skills/github-program-reconciler/scripts/nested/deep.cjs', "const DEEP_READERS_SINCE = '99.0.0';\n")],
@@ -339,6 +360,21 @@ test('validate fails a pull request that adds what older copies cannot read with
     write(FRAGMENT, section(`**Governed repositories raise min_toolkit to this release:** ${plain}`));
     assert.match(readers.readersFirstProblems({ workspace: root, base }).join('\n'), /does not name the finding code EXAMPLE_READER_CODE,.* in backticks/, plain);
   }
+
+  // A renamed function adds nothing its checks already listed at the base, and the check helpers' own
+  // definitions are no checks: a new record field is the only item, never "a check in check".
+  restore();
+  edit(STATE, 'function validateSweepHistory(doc) {', 'function validateSweepHistoryRecord(doc) {');
+  write(FRAGMENT, notes);
+  assert.deepEqual(readers.readersFirstProblems({ workspace: root, base }), [], 'a rename alone');
+  edit(STATE, "=== 'at,complete,left,read'", "=== 'at,complete,example_moved,left,read'");
+  assert.match(readers.readersFirstProblems({ workspace: root, base }).join('\n'), /adds the stored value or key example_moved \(a key set in a check in validateSweepHistoryRecord/, 'a new key in a renamed function');
+  restore();
+  ROWS[2].change();
+  write(FRAGMENT, notes);
+  const fieldProblems = readers.readersFirstProblems({ workspace: root, base });
+  assert.equal(fieldProblems.length, 1, fieldProblems.join(' | '));
+  assert.match(fieldProblems[0], /^this branch adds the programme record field fence\.holder_example, which/);
 
   // A stored value list the base does not have at all reads as empty there: its values are added.
   restore();
