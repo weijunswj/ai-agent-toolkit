@@ -1892,6 +1892,82 @@ test('O-47 governance rows not read stop a controller turn once, again when the 
   assert.equal(other.run().output, null);
 });
 
+// The merged programme file as this computer's cache holds it, version 2 with governance on.
+function behindFixture(t, extra) {
+  const fx = fixture(t).controller().writeTranscript().desktop().net([]);
+  const text = `${JSON.stringify({ schema: 'toolkit.programme-binding.v2', repository: fx.repository, governance: 'enabled',
+    parents: [{ issue: 1, record_prefix: 'INT-FX', writer_prefix: 'FX' }], store: { kind: 'github', repository: 'toolkit-test-fixture/store', branch: 'main', path: 'state/' },
+    required_checks: ['validate'], task_prs: { auto_merge: 'off', merge_train: 'off' }, dependency_updates: { auto_merge: 'off', github_actions: 'owner' }, ...extra }, null, 2)}\n`;
+  support.recordMerged(fx.work, { home: fx.home, text });
+  return fx;
+}
+const behindLine = reason => reason.split('\n').find(line => line.startsWith('- the merged programme file is behind'));
+
+test('O-49 the programme file behind this Toolkit by a patch or a minor stops a controller turn once per release, with the update to open', t => {
+  // Versions at or below this copy's own: a programme file asking for a newer Toolkit is never read here.
+  for (const [min, running] of [['3.207.0', '3.207.1'], ['3.206.0', '3.207.0']]) {
+    const fx = behindFixture(t, { min_toolkit: min });
+    fx.deps.runningVersion = running;
+    const first = fx.run();
+    assert.equal(first.outcome, 'BLOCK', `${min} under ${running}`);
+    assert.match(first.output.reason, /Programme file behind this Toolkit \(1\):/);
+    // Above the setup hold release already, so the words do not claim the update starts the hold.
+    assert.equal(behindLine(first.output.reason), `- the merged programme file is behind Toolkit ${running}: the update sets min_toolkit to ${running} (now ${min})`);
+    assert.match(first.output.reason, /toolkit-governance\.cjs" programme-update prepares it/);
+    // Shown once: the same release stays quiet, nothing stored about it beyond this chat's shown list.
+    assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null });
+    // A later release lists it again.
+    fx.deps.runningVersion = running.replace(/\d+$/, n => String(Number(n) + 1));
+    assert.equal(fx.run().outcome, 'BLOCK');
+  }
+});
+
+test('O-49b an old min_toolkit (3.208.0) is behind the running release; Dependabot behind the auto-merge answer is named too', t => {
+  const { TOOLKIT_VERSION } = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-version.cjs'));
+  const old = behindFixture(t, { min_toolkit: '3.208.0' }).run();
+  assert.equal(old.outcome, 'BLOCK');
+  assert.ok(behindLine(old.output.reason).includes(`sets min_toolkit to ${TOOLKIT_VERSION} (now 3.208.0)`), old.output.reason);
+  const fx = behindFixture(t, { min_toolkit: '3.208.0', task_prs: { auto_merge: 'after-gates', merge_train: 'on' }, dependency_updates: undefined });
+  fx.deps.runningVersion = '3.208.0';
+  const dependabot = fx.run();
+  assert.equal(dependabot.outcome, 'BLOCK');
+  assert.match(behindLine(dependabot.output.reason), /the update sets Dependabot auto-merge on, as your auto-merge answer covers Dependabot too$/);
+});
+
+test('O-49c a programme file at this release, newer than it, with no min_toolkit, or not here at all lists nothing', t => {
+  for (const extra of [{ min_toolkit: '3.207.0' }, { min_toolkit: '3.208.0' }, {}]) {
+    const fx = behindFixture(t, extra);
+    fx.deps.runningVersion = '3.207.0';
+    assert.deepEqual(fx.run(), { outcome: 'NOTHING_OWED', output: null }, JSON.stringify(extra));
+  }
+  // No merged programme file on this computer (never read here).
+  const none = fixture(t).controller().writeTranscript().desktop().net([]);
+  none.deps.mergedBindingRead = () => ({ binding: null, fresh: false, refresh_error: null, status: 'unknown' });
+  none.deps.runningVersion = '3.207.0';
+  assert.deepEqual(none.run(), { outcome: 'NOTHING_OWED', output: null });
+  // A session that is not the controller's is never stopped for it.
+  const worker = behindFixture(t, { min_toolkit: '3.206.0' }).brief('Do the task.');
+  worker.rows = worker.rows.filter(row => row.type === 'user' && typeof row.message.content === 'string');
+  worker.writeTranscript();
+  worker.deps.runningVersion = '3.207.0';
+  assert.equal(worker.run().outcome, 'NOT_CONTROLLER');
+});
+
+test('O-49d an auto-merge answer never given is the owner\'s: asked once, never put in the update', t => {
+  const fx = behindFixture(t, { min_toolkit: '3.207.0', task_prs: undefined, dependency_updates: undefined });
+  fx.deps.runningVersion = '3.207.0';
+  const first = fx.run();
+  assert.equal(first.outcome, 'BLOCK');
+  assert.match(first.output.reason, /Programme file behind this Toolkit \(1\):\n- the merged programme file holds no auto-merge answer: ask the owner once, on or off\n/);
+  assert.match(first.output.reason, /For an answer never given, ask the owner once, in plain words, and pass their answer to node "[^"]+toolkit-governance\.cjs" setup\./);
+  assert.equal(behindLine(first.output.reason), undefined, 'nothing derived, so no update');
+  assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null });
+  // Behind too: both entries, the update first.
+  const both = behindFixture(t, { min_toolkit: '3.206.0', task_prs: undefined, dependency_updates: undefined });
+  both.deps.runningVersion = '3.207.0';
+  assert.match(both.run().output.reason, /Programme file behind this Toolkit \(2\):\n- the merged programme file is behind Toolkit 3\.207\.0: the update sets min_toolkit to 3\.207\.0 \(now 3\.206\.0\)[^\n]*\n- the merged programme file holds no auto-merge answer/);
+});
+
 // G2 M1 on PR 1726: a quiet turn (a "Linked sessions now" wake answered with ".", a background-task wake
 // that only read CI) right after a working turn that sent no message hid that working turn: 33 of 88 such
 // pairs in 40 real side transcripts. Every turn since the controller last acted on the session counts.
