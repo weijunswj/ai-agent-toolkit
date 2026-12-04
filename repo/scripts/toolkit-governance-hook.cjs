@@ -327,12 +327,21 @@ function rulesRefresh(input, gate, options, room) {
       if (state.programme_records_bind === true) {
         try { notes = (options.staleNotes || staleNotes)(state, registryOptions, Math.min(NOTES_MAX_MS, options.deadline - performance.now() - 500)); } catch { notes = null; }
       }
-      const text = refreshText({ given, copy, notes, room });
+      const text = refreshText({ given, copy, notes, room, unset: unsetSettings(options) });
       if (text) store.record(sessionId, copy.key);
       return text;
     }, { timeoutMs: 0 });
     return read.steady ? read.value : null;
   } catch { return null; }
+}
+// The bridge's count of setup rows a newer release added with no value on this computer
+// (setup_rows_unset in the Toolkit hub's state.json), read only when a refresh is due; 0 on any failure.
+function unsetSettings(options) {
+  try {
+    const home = options.userHome || require('node:os').homedir();
+    const state = JSON.parse(require('node:fs').readFileSync(require('node:path').join(home, '.ai-agent-toolkit', 'current', 'state.json'), 'utf8'));
+    return Array.isArray(state.setup_rows_seen) && Number.isInteger(state.setup_rows_unset) && state.setup_rows_unset > 0 ? state.setup_rows_unset : 0;
+  } catch { return 0; }
 }
 const TREE_MOVING = "Toolkit: an update was still writing Toolkit's files after 15 seconds, so this session start could not read the governance state safely. Continue with the global rules; no governance effects or standing task auto-merge until the next session start.";
 

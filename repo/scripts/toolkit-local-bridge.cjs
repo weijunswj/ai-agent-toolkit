@@ -153,6 +153,7 @@ function parseArgs(argv = process.argv.slice(2)) {
     else if (arg === '--disable-update-reports') args.disableUpdateReports = true;
     else if (arg === '--enable-codex-doc-limit') args.enableCodexDocLimit = true;
     else if (arg === '--disable-codex-doc-limit') args.disableCodexDocLimit = true;
+    else if (arg === '--setup-rows-seen') args.setupRowsSeen = true;
     else if (arg === '--update-report-retention-days') {
       args.updateReportRetentionDays = Number(next());
       args.updateReportRetentionDaysExplicit = true;
@@ -280,6 +281,7 @@ function printHelp() {
     '  --disable-update-report-open retain failure-only opening; successful reports remain closed',
     '  --enable-codex-doc-limit        owner choice: keep Codex project_doc_max_bytes raised to 65536',
     '  --disable-codex-doc-limit       leave Codex project_doc_max_bytes alone',
+    '  --setup-rows-seen               setup showed this release\'s setup rows: record them as seen',
     '  --enable-codex-plugin-auto-refresh',
     '                                persist opt-in Codex Toolkit cache refresh',
     '  --disable-codex-plugin-auto-refresh',
@@ -794,6 +796,8 @@ function defaultState() {
     open_action_report: null,
     update_report_enabled: true,
     codex_doc_limit_enabled: false,
+    setup_rows_seen: null,
+    setup_rows_unset: 0,
     update_report_open_enabled: false,
     update_report_open_behavior: 'action-required-only',
     legacy_update_report_open_migrated: false,
@@ -850,7 +854,34 @@ function normalizedState(raw) {
   delete state.refresh_pr_auto_merge_enabled;
   // Owner choice from setup: keep Codex's project_doc_max_bytes raised. Only an explicit true enables it.
   state.codex_doc_limit_enabled = state.codex_doc_limit_enabled === true;
+  // The setup rows the last setup run showed on this computer, and how many a later release added since
+  // (setupRowsAfterMove). Absent until a setup run records them: then nothing is counted.
+  state.setup_rows_seen = Array.isArray(state.setup_rows_seen) && state.setup_rows_seen.every((id) => typeof id === 'string') ? state.setup_rows_seen : null;
+  state.setup_rows_unset = Number.isInteger(state.setup_rows_unset) && state.setup_rows_unset > 0 && state.setup_rows_seen ? state.setup_rows_unset : 0;
   return state;
+}
+
+// The setup rows of the Toolkit at `root`: the computer settings setup asks in its bank, from the switch
+// registry (repo/contracts/toolkit-switches.json; a CI test keeps it equal to setup's own bank). Null
+// when the registry cannot be read, so nothing is counted.
+function setupBankRows(root) {
+  try {
+    const registry = JSON.parse(fs.readFileSync(path.join(root, 'repo', 'contracts', 'toolkit-switches.json'), 'utf8'));
+    if (!Array.isArray(registry.switches)) return null;
+    const rows = registry.switches.filter((entry) => entry && entry.side === 'computer' && typeof entry.asked?.setup_bank === 'string').map((entry) => entry.asked.setup_bank);
+    return [...new Set(rows)].sort();
+  } catch { return null; }
+}
+
+// After a run that moved the checkout at `repoPath`: the count of setup rows the new release asks that
+// the last setup run did not show, a newer release's settings with no value yet on this computer. Read
+// from the checkout's files, with no git or network call. A computer whose setup recorded no rows, or a
+// registry that cannot be read, keeps the count it had.
+function setupRowsAfterMove(state, update) {
+  if (!update || !update.fromCommit || update.fromCommit === update.toCommit || !state.setup_rows_seen || !update.repoPath) return state;
+  const rows = setupBankRows(update.repoPath);
+  if (!rows) return state;
+  return { ...state, setup_rows_unset: rows.filter((id) => !state.setup_rows_seen.includes(id)).length };
 }
 
 function applyRequestedState(state, args) {
@@ -874,6 +905,11 @@ function applyRequestedState(state, args) {
   if (args.disableCodexPluginAutoRefresh) next.codex_plugin_auto_refresh_enabled = false;
   if (args.enableCodexDocLimit) next.codex_doc_limit_enabled = true;
   if (args.disableCodexDocLimit) next.codex_doc_limit_enabled = false;
+  // Setup showed the bank: this release's rows are seen and none is left without a value.
+  if (args.setupRowsSeen) {
+    const rows = setupBankRows(next.repo_path ? path.resolve(next.repo_path) : path.resolve(__dirname, '..', '..'));
+    if (rows) { next.setup_rows_seen = rows; next.setup_rows_unset = 0; }
+  }
   return next;
 }
 
@@ -3289,8 +3325,8 @@ class RepositoryAutoUpdateOperation {
       this.#previousObservedRepoCommit = state.last_repo_update_to_commit || '';
       try {
         this.#updateResult = validateAndUpdateRepo(state, args);
-        this.#statusState = applyRepoUpdateStatus(state, this.#updateResult.status, {
-          fromCommit: this.#updateResult.fromCommit, toCommit: this.#updateResult.toCommit });
+        this.#statusState = setupRowsAfterMove(applyRepoUpdateStatus(state, this.#updateResult.status, {
+          fromCommit: this.#updateResult.fromCommit, toCommit: this.#updateResult.toCommit }), this.#updateResult);
         this.#snapshot = this.#snapshotFor(this.#statusState);
         this.#statusState = this.#snapshot.state;
         this.#write(this.#snapshot);
@@ -3444,7 +3480,8 @@ class RepositoryAutoUpdateOperation {
       && samePath(runtimeClaudePluginRoot(), update.repoPath);
     try {
       const notice = updateNotice({ git: (gitArgs) => gitCommand(update.repoPath, gitArgs), fromCommit: update.fromCommit,
-        toCommit: update.toCommit, changedFiles: update.changedFiles, syncSource: args.syncSource, hooksRunCheckout });
+        toCommit: update.toCommit, changedFiles: update.changedFiles, syncSource: args.syncSource, hooksRunCheckout,
+        unsetSettings: this.#statusState?.setup_rows_unset || 0 });
       if (notice) console.log(notice);
     } catch { /* no notice */ }
   }

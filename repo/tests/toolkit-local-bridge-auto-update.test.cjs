@@ -107,6 +107,67 @@ test('the bridge no longer takes the automatic-update switches', () => {
   assert.doesNotMatch(help.stdout, /enable-repo-auto-update|disable-repo-auto-update/);
 });
 
+// The setup rows the registry lists for a computer: the bank rows setup asks.
+const SETUP_ROWS = (() => {
+  const registry = JSON.parse(fs.readFileSync(path.join(repoRoot, 'repo', 'contracts', 'toolkit-switches.json'), 'utf8'));
+  return [...new Set(registry.switches.filter((entry) => entry.side === 'computer' && typeof entry.asked?.setup_bank === 'string').map((entry) => entry.asked.setup_bank))].sort();
+})();
+const UNSET = /^1 new Toolkit setting has no value yet: tell the user once to say refresh toolkit\.$/m;
+
+// A newer release's setting with no value on this computer: the bridge counts it after the move that
+// brought it, from the checkout's files with no git or network call of its own, and the one update
+// notice names it. Red on main: nothing was counted or said.
+test('a move that brings a setup row the last setup run did not show is counted and named once in the notice', (t) => {
+  assert.ok(SETUP_ROWS.length > 1, 'the registry lists setup rows');
+  const cases = [
+    { name: 'one row new since setup', seen: SETUP_ROWS.slice(1), unset: 1 },
+    { name: 'every row seen', seen: SETUP_ROWS, unset: 0 },
+    { name: 'no setup run recorded its rows', seen: undefined, unset: 0 },
+  ];
+  for (const row of cases) {
+    const root = tmpRoot(t);
+    const { origin, managed, upstream } = staleManagedCheckout(root);
+    installToolkit(root, managed);
+    const hub = recordCheckout(root, managed, origin, row.seen ? { setup_rows_seen: row.seen } : {});
+    const result = hook(root, hub, managed, { bridge: path.join(managed, 'repo', 'scripts', 'toolkit-local-bridge.cjs') });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(git(managed, ['rev-parse', 'HEAD']), upstream, row.name);
+    assert.match(result.stdout, NOTICE, row.name);
+    const state = readJson(path.join(hub, 'state.json'));
+    assert.equal(state.setup_rows_unset, row.unset, row.name);
+    assert.equal((result.stdout.match(new RegExp(UNSET.source, 'gm')) || []).length, row.unset ? 1 : 0, row.name);
+    if (!row.unset) assert.doesNotMatch(result.stdout, /no value yet/, row.name);
+  }
+});
+
+// The count adds no git, process or network call: the bridge reads the moved checkout's registry file,
+// and the prompt hook reads the hub's state file only when a refresh is already due.
+test('counting and saying the new setup rows reads files only', () => {
+  const body = (file, name) => {
+    const text = fs.readFileSync(path.join(repoRoot, 'repo', 'scripts', file), 'utf8');
+    const start = text.indexOf(`function ${name}(`);
+    assert.ok(start >= 0, `${file} has ${name}`);
+    return text.slice(start, text.indexOf('\n}\n', start));
+  };
+  for (const [file, name] of [['toolkit-local-bridge.cjs', 'setupBankRows'], ['toolkit-local-bridge.cjs', 'setupRowsAfterMove'], ['toolkit-governance-hook.cjs', 'unsetSettings'], ['toolkit-update-notice.cjs', 'unsetSettingsPhrase']]) {
+    assert.doesNotMatch(body(file, name), /spawn|exec|child_process|gitCommand|\bgit\(|https?|fetch\(/, `${file} ${name}`);
+  }
+});
+
+test('a setup run records this release\'s setup rows as seen and clears the count', (t) => {
+  const root = tmpRoot(t);
+  const hub = path.join(root, '.ai-agent-toolkit', 'current');
+  writeJson(path.join(hub, 'state.json'), { schema_version: 1, architecture_version: 2, setup_rows_seen: ['gone-row'], setup_rows_unset: 3 });
+  const result = spawnSync(process.execPath, [script, '--hub', hub, '--setup-rows-seen', '--write'], { cwd: root, encoding: 'utf8', timeout: 120000, env: { ...process.env, HOME: root, USERPROFILE: root } });
+  assert.equal(result.status, 0, result.stderr);
+  const state = readJson(path.join(hub, 'state.json'));
+  assert.deepEqual(state.setup_rows_seen, SETUP_ROWS);
+  assert.equal(state.setup_rows_unset, 0);
+  // Setup passes the flag on every run that writes its preferences.
+  const setup = fs.readFileSync(path.join(repoRoot, 'repo', 'scripts', 'setup-toolkit-core.cjs'), 'utf8');
+  assert.equal(setup.split("const reportArgs = ['--disable-update-report-open', '--setup-rows-seen'];").length - 1, 2);
+});
+
 test('the update notice lists the changelog titles between the versions and the global rules and new-session lines', () => {
   const changelog = [
     '# Changelog', '', '## 2.1.0 (title words)', '', '### Added', '', '- **Newest thing:** detail.', '- plain bullet without a title', '',

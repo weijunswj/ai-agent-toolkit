@@ -92,7 +92,8 @@ test('distinct piped answers follow the canonical question order without shifts'
   // Automatic updates are always on: setup records the managed checkout as the update source, with no switch.
   assert.match(bridgeArgs, /--repo-path \S+ --repo-branch main --repo-remote \S+ --enable-auto-sync --write/);
   assert.doesNotMatch(bridgeArgs, /--enable-repo-auto-update|--disable-repo-auto-update/);
-  assert.match(bridgeArgs, /--disable-update-report-open --write/);
+  // The setup rows this run showed are recorded as seen, so a later release's new row is counted.
+  assert.match(bridgeArgs, /--disable-update-report-open --setup-rows-seen --write/);
   assert.doesNotMatch(bridgeArgs, /--enable-update-reports|--update-report-retention-days/);
   assert.doesNotMatch(bridgeArgs, /codex-plugin-auto-refresh/);
   assert.doesNotMatch(bridgeArgs, /--enable-target|--disable-target/);

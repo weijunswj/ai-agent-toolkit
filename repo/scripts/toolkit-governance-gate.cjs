@@ -1556,9 +1556,11 @@ function heldBlock(ready, finish, stuck) {
 // them. Lines never set up at all, where the readiness hold applies, are in the held block instead
 // (toolkit-governance-ready.cjs); out-of-date lines hold nothing. It reads local files only, and any
 // failure drops the line. Cloud sessions (Projects included) never get it: their text is
-// cloudSessionText.
+// cloudSessionText. Claude Code gets no start line: its turn-end owed check shows the owner the same
+// line directly (toolkit-owed-check-hook.cjs permissionsNote), so the start one only repeated it.
+// Codex has no turn-end line and keeps this one.
 function permissionsLine(state, deps = {}, host = null) {
-  if (state.state !== 'ENABLED' || !state.root) return [];
+  if (state.state !== 'ENABLED' || !state.root || host === 'claude') return [];
   try {
     const found = (deps.permissions || ((root, app) => require('./toolkit-permissions.cjs').permissionsState(root, app ? { host: app } : {})))(state.root, host);
     if (!found || found.checked !== true || !(found.missing > 0 || found.stale > 0)) return [];

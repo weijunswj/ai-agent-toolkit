@@ -92,13 +92,15 @@ class SessionRules {
 // The refresh text for a chat given the rules of key `given` that now runs `copy`
 // (governedRulesCopy), with the repository's stale-copy `notes` (null when they could not be read;
 // false when the session start gives none here either, while governed effects hold), or null when it
-// does not fit in `room` bytes. The rules always come whole; the notes give way first.
-function refreshText({ given, copy, notes, room }) {
+// does not fit in `room` bytes. The rules always come whole; the notes give way first. `unset` is the
+// bridge's count of setup rows a newer release added with no value here, said in one phrase.
+function refreshText({ given, copy, notes, room, unset = 0 }) {
   const from = versionOf(given);
   const what = notes === false ? 'the Toolkit-governed rules below replace' : 'the Toolkit-governed rules and repository notes below replace';
-  const head = from === copy.version
+  const phrase = require('./toolkit-update-notice.cjs').unsetSettingsPhrase(unset);
+  const head = `${from === copy.version
     ? `Toolkit's governed rules changed in this chat (Toolkit ${copy.version}): ${what} the ones given at this session start.`
-    : `Toolkit changed in this chat from ${from} to ${copy.version}: ${what} the ones given at this session start.`;
+    : `Toolkit changed in this chat from ${from} to ${copy.version}: ${what} the ones given at this session start.`}${phrase ? ` ${phrase}` : ''}`;
   const tails = notes === false ? [''] : [notes === null ? NOTES_UNREAD : notes.length ? notes.join('\n') : NOTES_NONE, NOTES_UNREAD];
   for (const tail of tails) {
     const text = `${head}\n\n${copy.text}${tail ? `\n\n${tail}` : ''}`;
