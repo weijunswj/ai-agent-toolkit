@@ -67,11 +67,16 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         assert.doesNotMatch(head, /\bimport\s*\(|child_process|\bfetch\s*\(|node:https?\b|node:net\b/);
         // The merge-scope check it loads starts only git, with read-only subcommands, and loads only
         // Node's own modules, plus the readiness hold its full check reads (checked above). For a Toolkit
-        // floor raise it also loads the version reader (Node's file and path modules only, checked here)
-        // and takes the binding read limit from the binding cache, whose code runs nothing at load. Its
-        // one file read is the pull request body its CLI is handed; it writes nothing.
+        // floor raise it also loads the version reader (Node's file and path modules only, checked here),
+        // takes the binding read limit from the binding cache, whose code runs nothing at load, and finds
+        // the managed checkout's version file through the user-state module (Node's own modules, plus the
+        // permissions module's path check; it reads, never writes). Its one file read of its own is the
+        // pull request body its CLI is handed; it writes nothing.
         const scope = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-auto-merge-eligible.cjs'), 'utf8');
-        assert.deepEqual([...scope.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'./toolkit-version.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-governance-ready.cjs'"]);
+        assert.deepEqual([...scope.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'./toolkit-version.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-user-state.cjs'", "'./toolkit-governance-ready.cjs'"]);
+        const userState = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-user-state.cjs'), 'utf8');
+        assert.deepEqual([...userState.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:fs'", "'node:os'", "'node:path'", "'./toolkit-permissions.cjs'"]);
+        assert.deepEqual([...new Set([...userState.matchAll(/\bfs\.(\w+)/g)].map((match) => match[1]))].sort(), ['existsSync', 'readFileSync']);
         assert.match(scope, /require\('\.\/toolkit-governance-binding\.cjs'\)\.BINDING_READ_LIMIT;/);
         const versionReader = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-version.cjs'), 'utf8');
         assert.deepEqual([...versionReader.matchAll(/\brequire\s*\(([^)]*)\)/g)].map((match) => match[1].trim()), ["'node:fs'", "'node:path'"]);

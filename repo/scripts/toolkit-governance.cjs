@@ -1204,7 +1204,10 @@ class ToolkitGovernanceCli {
   // Whether the merged programme file is behind this Toolkit (toolkit-governance-summary.cjs
   // programmeUpdate), from a fresh read only: { offer, open } (an update pull request already open),
   // { offer: null, open: null, refresh } (it waits for Toolkit's refresh pull request), or null. Reads
-  // the default branch's protection (never in tests without a reader).
+  // the default branch's protection (never in tests without a reader). With task auto-merge on,
+  // `task_auto_merge` is true, and an open update that only raises min_toolkit carries `lands`: the
+  // controller lands it with no merge card (the merge hold's own rule, minToolkitRaise), so it is
+  // never the owner's step (PR 1774's owner test, 4 December 2026).
   #programmeUpdate(state, merged, read, readProtection = this.#protectionReader || protection.ghProtectionReader) {
     if (!merged || !read?.fresh || !state.root || !state.repository) return null;
     let running = null;
@@ -1236,10 +1239,20 @@ class ToolkitGovernanceCli {
     // An open update an older Toolkit made, which still sets less than this one (an older min_toolkit,
     // say): merging it would leave the file behind, so it is never the step. The offer stands as if
     // none were open, and the yes, or programme-update, raises that update in place.
-    if (open && openBehind(open.text, { running, branchChecks, ownChecks, keyReadable })) return { offer, open: null, raise: open };
-    if (open) return { offer, open };
+    const autoMerge = governance.mergedSwitches(merged).task === 'after-gates';
+    const switched = result => (autoMerge ? { ...result, task_auto_merge: true } : result);
+    if (open && openBehind(open.text, { running, branchChecks, ownChecks, keyReadable })) return switched({ offer, open: null, raise: open });
+    if (open) {
+      // The merged text this computer read, as the update was prepared from (#prepareProgrammeUpdate);
+      // the merge hold compares the two texts again at merge time.
+      let mergedText = null;
+      try { mergedText = bindingCache.readBindingCache(governance.readIdentity(state.root), governance.userStateDirectory(this.#registryOptions))?.text ?? null; } catch { mergedText = null; }
+      const userHome = this.#registryOptions.testOnly === true ? this.#registryOptions.userHome : undefined;
+      const raiseOnly = typeof mergedText === 'string' && typeof open.text === 'string' && require('./toolkit-auto-merge-eligible.cjs').minToolkitRaise(mergedText, open.text, { userHome }) !== null;
+      return switched({ offer, open: autoMerge && raiseOnly ? { ...open, lands: true } : open });
+    }
     if (waiting) return { offer: null, open: null, refresh: waiting };
-    return { offer, open };
+    return switched({ offer, open });
   }
 
   // The owner's yes to the settings fix: the post-merge finish's own writes (rulesets, default-branch
@@ -1452,14 +1465,15 @@ class ToolkitGovernanceCli {
     }
     if (chosen.update === 'yes') {
       if (!update?.offer || update.open) {
-        this.#mergeNumber = numbered(update?.open);
+        this.#mergeNumber = update?.open?.lands ? null : numbered(update?.open);
         this.#print(false, {}, [update?.open ? `A programme file update is already open: ${update.open.url}. Nothing else was prepared.` : 'The programme file is already up to date. Nothing was written.', ...stillLeft()]);
         return 0;
       }
       const prepared = this.#prepareProgrammeUpdate(state.root, update.offer, update.raise);
-      this.#mergeNumber = numbered(prepared);
-      const opened = { number: prepared.number, url: prepared.url };
-      this.#print(false, {}, [`${preparedWords(prepared, update)}: it ${summary.updateWords(update.offer)}, and changes nothing else. It applies only after you merge it.`, ...stillLeft(facts => ({ ...facts, update: { offer: null, open: opened } }))]);
+      const lands = Boolean(prepared.raise_only && update.task_auto_merge);
+      this.#mergeNumber = lands ? null : numbered(prepared);
+      const opened = { number: prepared.number, url: prepared.url, ...(lands ? { lands: true } : {}) };
+      this.#print(false, {}, [`${preparedWords(prepared, update)}: it ${summary.updateWords(update.offer)}, and changes nothing else. ${lands ? RAISE_LANDS : 'It applies only after you merge it.'}`, ...stillLeft(facts => ({ ...facts, update: { offer: null, open: opened } }))]);
       return 0;
     }
     if (chosen.changeStore) {
