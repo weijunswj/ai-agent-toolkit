@@ -1,6 +1,6 @@
 # Toolkit Changelog
 
-## 3.241.1
+## 3.242.0
 
 ### Changed
 
@@ -13,6 +13,11 @@
 
 ### Fixed
 
+- The plain-text check and its installer refuse settings whose `baseline` path leaves the repository (`..`, an absolute path or a drive letter), so neither reads nor writes a baseline outside it.
+- The governance summary shows the Cloud workflows and Guards rows as ON when every copy is in place, as the other parts do, instead of leaving them out.
+- Where the summary's settings question adds Toolkit's protected default-branch ruleset, the Security settings row no longer lists the same protection, or allow auto-merge that waits on it, to change by hand: they show as drift that yes fixes, and the question names allow auto-merge among its effects.
+- After an answer to the governance summary (its programme file or settings question, or the auto-merge switch), the reply restates every step still left; a question still open is asked again by the summary, with its own reply ticket.
+- A Toolkit pull request the summary names or an answer prepares (a programme file update, Toolkit's refresh pull request, the auto-merge switch) goes to its merge summary and Toolkit's merge card in the same chat: the agent waits for its checks, runs the merge through the merge hold, then shows the summary again. The owner's step says so instead of asking them to merge it and say toolkit governance.
 - **A started agent UAT cannot go stale unseen:** the sweep's board self-check (`BOARD_ROW_STALE`) now names a task whose agent UAT was recorded started more than 24 hours ago with no result, or with no start time recorded, so the controller records the result, restarts it or disposes it with the reason. Before, such a row read "UAT owed, started" for days with no finding.
 - **An unread G2 verdict never shows as Merge due:** when a pass could not read the open pull requests' G2 verdicts, a task whose PR passed review at its head now reads `Merge or fix due: PR #<n> (G2 verdict not read: <code>)` on the board, on a full and a single-task pass alike, instead of a plain merge due that may be a builder's fix due.
 - **A waiting-only turn is no result:** the turn-end owed check no longer lists a side session's turn that left its own background wait running (a CI watch or a monitor) and pushed, saved, posted, sent and asked nothing. A local file edit alone does not make such a turn a result; its result comes when the wait returns.

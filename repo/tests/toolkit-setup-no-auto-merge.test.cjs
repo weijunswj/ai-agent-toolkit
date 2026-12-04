@@ -135,14 +135,15 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         assert.doesNotMatch(source, /(?<![.\w])(?:spawn|exec|execFile|fork|execSync|execFileSync)\s*\(|\bimport\s*\(|\bfetch\s*\(|node:https?\b|enablePullRequestAutoMerge|merge\s+--auto\b|--auto-merge\b/i);
         continue;
       }
-      // The governance bank's Agents lines after the turn-on and after the turn-off tell the agent to merge
-      // that pull request through the merge hold, so the owner's own approval lands it; the bank never runs
-      // a merge. Proof: the command text appears only in those two templates, each an instruction that
-      // names the merge hold, and the file starts no process and makes no network call.
+      // The governance bank's Agents lines after the turn-on, after the turn-off and for a pull request the
+      // summary or an answer prepared tell the agent to merge that pull request through the merge hold, so
+      // the owner's own approval lands it; the bank never runs a merge. Proof: the command text appears only
+      // in those three templates, each an instruction that names the merge hold, and the file starts no
+      // process and makes no network call.
       if (path.relative(root, full).split(path.sep).join('/') === 'repo/scripts/toolkit-governance-bank.cjs') {
         const source = fs.readFileSync(full, 'utf8').replace(/\r\n/g, '\n');
         const named = source.split('\n').filter(line => /gh\s+pr\s+merge/i.test(line));
-        assert.deepEqual(named.map(line => /^const (agentsAfterTurnO(?:n|ff)) = number => `Agents: this line is for you alone\./.exec(line)?.[1]), ['agentsAfterTurnOn', 'agentsAfterTurnOff'], 'two lines name the merge command: the turn-off and turn-on Agents lines');
+        assert.deepEqual(named.map(line => /^const (agentsAfterTurnO(?:n|ff)|agentsMerge) = (?:number|\(number, ticket\)) => `Agents: this line is for you alone\./.exec(line)?.[1]), ['agentsAfterTurnOn', 'agentsAfterTurnOff', 'agentsMerge'], 'three lines name the merge command: the turn-on, turn-off and prepared pull request Agents lines');
         for (const line of named) assert.match(line, /merge it with gh pr merge \$\{number\} --merge and do what Toolkit's merge hold says: the owner approves the merge there, never you\./);
         assert.doesNotMatch(source, /child_process|(?<![.\w])(?:spawn|exec|execFile|fork|execSync|execFileSync|spawnSync)\s*\(|\bimport\s*\(|\bfetch\s*\(|node:https?\b|enablePullRequestAutoMerge|merge\s+--auto\b|--auto-merge\b/i);
         continue;

@@ -577,7 +577,7 @@ test('refresh PR: a governed repository missing only its plain-text workflow get
   assert.equal(added.replace(/\n+$/, ''), source('skills/secure-ci-cd/templates/github-actions/plain-text.yml').replace(/\n+$/, ''), 'the template at the Toolkit commit');
   // Merged: the row is ON and nothing is left to do.
   github.advanceMain('.github/workflows/plain-text.yml', added);
-  assert.deepEqual(guards(), { row: undefined, step: undefined });
+  assert.deepEqual(guards(), { row: ['Guards', 'Check every pull request and push', 'ON', 'A. MANDATORY', '-'], step: undefined });
   github.pulls[0].state = 'closed';
   assert.equal(runRefresh(dir, github).line, 'The Toolkit copies in acme/app are current; no refresh pull request is needed.');
   // With no baseline the refresh adds neither file, and the step names the installer, never the refresh.
