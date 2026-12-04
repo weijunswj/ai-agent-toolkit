@@ -107,6 +107,95 @@ test('the bridge no longer takes the automatic-update switches', () => {
   assert.doesNotMatch(help.stdout, /enable-repo-auto-update|disable-repo-auto-update/);
 });
 
+// The setup rows each app's setup asks, as the registry lists them (a CI test keeps them equal to each
+// app's own setup bank). Some rows belong to one app only.
+const REGISTRY = JSON.parse(fs.readFileSync(path.join(repoRoot, 'repo', 'contracts', 'toolkit-switches.json'), 'utf8'));
+const SETUP_ROWS = Object.fromEntries(Object.keys(REGISTRY.setup_app_names).map((app) => [app, [...new Set(REGISTRY.switches
+  .filter((entry) => typeof entry.asked?.setup_bank === 'string' && entry.setup_apps.includes(app)).map((entry) => entry.asked.setup_bank))].sort()]));
+const CODEX = SETUP_ROWS.codex;
+const CLAUDE = SETUP_ROWS['claude-code'];
+const CODEX_ONLY = CODEX.find((id) => !CLAUDE.includes(id));
+const CLAUDE_ONLY = CLAUDE.find((id) => !CODEX.includes(id));
+const without = (list, id) => list.filter((item) => item !== id);
+const unsetLine = (name) => new RegExp(`^1 new ${name} Toolkit setting has no value yet: tell the user once to say refresh toolkit in ${name}\\.$`, 'm');
+
+// A newer release's setting with no value on this computer: the bridge counts it after the move that
+// brought it, for each app whose setup recorded its rows and only from that app's rows, from the
+// checkout's files with no git or network call of its own, and the one update notice names it with its
+// app. Red on main: nothing was counted or said; red on the first build: one app's row was counted for
+// the other.
+test('a move that brings a setup row an app\'s last setup run did not show is counted for that app only and named once', (t) => {
+  assert.ok(CODEX_ONLY && CLAUDE_ONLY, 'each app has a row of its own');
+  const cases = [
+    { name: 'a Codex-only row new where both apps recorded', seen: { codex: without(CODEX, CODEX_ONLY), 'claude-code': CLAUDE }, unset: { codex: 1 }, said: ['Codex'] },
+    { name: 'a Claude Code row new where both apps recorded', seen: { codex: CODEX, 'claude-code': without(CLAUDE, CLAUDE_ONLY) }, unset: { 'claude-code': 1 }, said: ['Claude Code'] },
+    { name: 'only Claude Code recorded: Codex rows are not its settings', seen: { 'claude-code': CLAUDE }, unset: {}, said: [] },
+    { name: 'only Codex recorded, a Claude Code row is not its new setting', seen: { codex: CODEX }, unset: {}, said: [] },
+    { name: 'every row seen', seen: { codex: CODEX, 'claude-code': CLAUDE }, unset: {}, said: [] },
+    { name: 'no setup run recorded its rows', seen: undefined, unset: {}, said: [] },
+  ];
+  for (const row of cases) {
+    const root = tmpRoot(t);
+    const { origin, managed, upstream } = staleManagedCheckout(root);
+    installToolkit(root, managed);
+    const hub = recordCheckout(root, managed, origin, row.seen ? { setup_rows_seen: row.seen } : {});
+    const result = hook(root, hub, managed, { bridge: path.join(managed, 'repo', 'scripts', 'toolkit-local-bridge.cjs') });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(git(managed, ['rev-parse', 'HEAD']), upstream, row.name);
+    assert.match(result.stdout, NOTICE, row.name);
+    const state = readJson(path.join(hub, 'state.json'));
+    assert.deepEqual(state.setup_rows_unset, row.unset, row.name);
+    for (const name of row.said) assert.equal((result.stdout.match(new RegExp(unsetLine(name).source, 'gm')) || []).length, 1, `${row.name}: ${name}`);
+    assert.equal((result.stdout.match(/no value yet/g) || []).length, row.said.length, row.name);
+  }
+});
+
+// The count adds no git, process or network call: the bridge reads the moved checkout's registry file,
+// and the prompt hook reads the hub's state file only when a refresh is already due.
+test('counting and saying the new setup rows reads files only', () => {
+  const body = (file, name) => {
+    // A Windows checkout has CRLF line endings, so the function's end is found on LF text.
+    const text = fs.readFileSync(path.join(repoRoot, 'repo', 'scripts', file), 'utf8').replace(/\r\n/g, '\n');
+    const start = text.indexOf(`function ${name}(`);
+    const end = text.indexOf('\n}\n', start);
+    assert.ok(start >= 0 && end > start, `${file} has ${name}`);
+    return text.slice(start, end);
+  };
+  for (const [file, name] of [['toolkit-local-bridge.cjs', 'setupBankRows'], ['toolkit-local-bridge.cjs', 'setupRowsAfterMove'], ['toolkit-governance-hook.cjs', 'unsetSettings'], ['toolkit-update-notice.cjs', 'unsetSettingsPhrase']]) {
+    assert.doesNotMatch(body(file, name), /spawn|exec|child_process|gitCommand|\bgit\(|https?|fetch\(/, `${file} ${name}`);
+  }
+});
+
+// A setup run records as seen only the rows its own app's setup asks, and clears only that app's count:
+// another app's rows stay unseen and its count stays, since this setup never asked them.
+test('a setup run records its own app\'s setup rows as seen and clears only that app\'s count', (t) => {
+  const cases = [
+    { app: 'claude-code', seen: { 'claude-code': CLAUDE, codex: ['gone-row'] }, unset: { codex: 2 } },
+    { app: 'codex', seen: { codex: CODEX, 'claude-code': ['gone-row'] }, unset: { 'claude-code': 3 } },
+  ];
+  for (const row of cases) {
+    const root = tmpRoot(t);
+    const hub = path.join(root, '.ai-agent-toolkit', 'current');
+    writeJson(path.join(hub, 'state.json'), { schema_version: 1, architecture_version: 2, setup_rows_seen: { codex: ['gone-row'], 'claude-code': ['gone-row'] }, setup_rows_unset: { codex: 2, 'claude-code': 3 } });
+    const result = spawnSync(process.execPath, [script, '--hub', hub, '--setup-rows-seen', row.app, '--write'], { cwd: root, encoding: 'utf8', timeout: 120000, env: { ...process.env, HOME: root, USERPROFILE: root } });
+    assert.equal(result.status, 0, result.stderr);
+    const state = readJson(path.join(hub, 'state.json'));
+    assert.deepEqual(state.setup_rows_seen, row.seen, row.app);
+    assert.deepEqual(state.setup_rows_unset, row.unset, row.app);
+    assert.equal(state.setup_rows_seen[row.app].includes(row.app === 'codex' ? CLAUDE_ONLY : CODEX_ONLY), false, `${row.app} never records the other app's row`);
+  }
+  // An app the registry does not name records nothing.
+  const root = tmpRoot(t);
+  const hub = path.join(root, '.ai-agent-toolkit', 'current');
+  writeJson(path.join(hub, 'state.json'), { schema_version: 1, architecture_version: 2 });
+  const unknown = spawnSync(process.execPath, [script, '--hub', hub, '--setup-rows-seen', 'other-app', '--write'], { cwd: root, encoding: 'utf8', timeout: 120000, env: { ...process.env, HOME: root, USERPROFILE: root } });
+  assert.equal(unknown.status, 0, unknown.stderr);
+  assert.equal(readJson(path.join(hub, 'state.json')).setup_rows_seen, null);
+  // Setup passes its own app on every run that writes its preferences.
+  const setup = fs.readFileSync(path.join(repoRoot, 'repo', 'scripts', 'setup-toolkit-core.cjs'), 'utf8');
+  assert.equal(setup.split("const reportArgs = ['--disable-update-report-open', '--setup-rows-seen', host];").length - 1, 2);
+});
+
 test('the update notice lists the changelog titles between the versions and the global rules and new-session lines', () => {
   const changelog = [
     '# Changelog', '', '## 2.1.0 (title words)', '', '### Added', '', '- **Newest thing:** detail.', '- plain bullet without a title', '',

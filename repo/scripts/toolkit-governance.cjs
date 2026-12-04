@@ -53,7 +53,9 @@ function publishError(error) {
     : `Proposal publication is unverified (${error.code || 'PROPOSAL_UNAVAILABLE'}), so check GitHub access and matching open proposals before retrying. No local governance decision was written.`);
 }
 
-const COMMANDS = Object.freeze(['status', 'discover', 'enable', 'disable', 'check', 'publish', 'security', 'migrate', 'setup', 'refresh', 'finish', 'off', 'programme-update']);
+// The visibilities GitHub gives a repository.
+const VISIBILITIES = Object.freeze(['public', 'private', 'internal']);
+const COMMANDS = Object.freeze(['status', 'discover', 'enable', 'disable', 'check', 'publish', 'security', 'migrate', 'setup', 'refresh', 'finish', 'off', 'programme-update', 'visibility']);
 // How a programme file update lands: the merge hold lets one that only raises min_toolkit through on
 // task auto-merge; any other waits for the owner's merge card.
 const RAISE_LANDS = 'It only raises min_toolkit, so with task auto-merge on it lands once its checks pass, with one notice to the owner after and no merge card; with it off, the owner merges it with the merge card.';
@@ -101,7 +103,8 @@ const USAGE = `Usage: ${governance.governanceCommand('<status|discover|enable|di
   + `       ${governance.governanceCommand('off')} (turn governance off one card at a time; its answers come back through setup --answers)\n`
   + `       ${governance.governanceCommand('migrate [--root <folder>]...')} (protection/security maintenance only; no local decisions)\n`
   + `       ${governance.governanceCommand('finish')} (right after the setup pull request merges; a later session start runs it otherwise)\n`
-  + `       ${governance.governanceCommand('programme-update')} (the controller, when its turn-end check says the programme file is behind: prepares the update pull request with no question)\n`;
+  + `       ${governance.governanceCommand('programme-update')} (the controller, when its turn-end check says the programme file is behind: prepares the update pull request with no question)\n`
+  + `       ${governance.governanceCommand('visibility [--expect public|private|internal] [--json]')} (the controller, when the sweep reports a visibility change: writes what the visibility allows, each read back, with no question)\n`;
 
 const RULES_TEXT = Object.freeze({
   ENABLED: 'Global rules and coding gates, plus GitHub governance: programme records, decision traces and evidence custody.',
@@ -236,6 +239,10 @@ class ToolkitGovernanceCli {
       if (!/^[a-f0-9]{32}$/.test(ticket) || json) { this.#stderr.write(USAGE); return 2; }
       rest = [rest[0]];
     }
+    let expected = null;
+    if (rest[0] === 'visibility' && rest.length === 3 && rest[1] === '--expect' && VISIBILITIES.includes(rest[2])) {
+      expected = rest[2]; rest = ['visibility'];
+    }
     if (rest[0] === 'publish' && rest.length === 3 && rest[1] === '--run' && /^[a-f0-9]{32}$/.test(rest[2])) {
       requestedRun = rest[2]; rest = ['publish'];
     }
@@ -266,6 +273,7 @@ class ToolkitGovernanceCli {
       if (command === 'publish') return this.#publishPending(json, requestedRun);
       if (command === 'off') return await this.#offCommand(json);
       if (command === 'programme-update') return this.#programmeUpdateCommand(json);
+      if (command === 'visibility') return await this.#visibility(json, expected);
       if (command === 'setup' || command === 'refresh') {
         this.#turnOnNumber = null;
         this.#turnOffNumber = null;
@@ -400,6 +408,44 @@ class ToolkitGovernanceCli {
     }
     this.#print(json, { status: before.status, outcome }, lines);
     return ['failed', 'unverified'].includes(outcome.result) || before.status === 'unverified' ? 2 : 0;
+  }
+
+  // The controller's step for the sweep's VISIBILITY_CHANGED finding: read the repository's visibility
+  // again, then run the post-merge finish's own writes (rulesets, default-branch protection, the free
+  // dependency and security settings), each read back, with no question. They write only what GitHub
+  // offers at the visibility read now, and never the repository's own rulesets. `expected` (--expect) is
+  // the visibility the finding named: a different read writes nothing.
+  // The failure this prevents: a repository made public kept no secret scanning, push protection, CodeQL
+  // or no-force-push ruleset until the owner ran setup again.
+  async #visibility(json, expected) {
+    const state = this.#state();
+    if (state.rule === 'ERROR') throw new GovernanceCliError(`The governance state could not be read (${state.error_code}).`);
+    if (state.state !== 'ENABLED' || !state.materials || !state.materials.binding) {
+      this.#print(json, { state: state.state, writes: 0 }, [`Nothing changed. Toolkit applies settings for a visibility change only in a governed repository with a programme binding; this one is ${label(state)}.`]);
+      return 1;
+    }
+    if (!state.programme_records_bind) {
+      this.#print(json, { state: state.state, writes: 0 }, [`Nothing changed. The binding merged on the default branch was last read over 24 hours ago; run ${CMD('status')} online first.`]);
+      return 1;
+    }
+    let read = null;
+    try { read = security.dependencySecurity(state.root, this.#securityReader ? { reader: this.#securityReader } : {}); } catch { read = null; }
+    if (read?.status === 'not-applicable') {
+      this.#print(json, { writes: 0 }, ['Nothing changed. This repository is not on github.com.']);
+      return 1;
+    }
+    const visibility = VISIBILITIES.includes(read?.visibility) ? read.visibility : null;
+    if (!visibility) {
+      this.#print(json, { writes: 0 }, ['Nothing changed: GitHub did not say this repository\'s visibility just now, so nothing was written. Run this again.']);
+      return 2;
+    }
+    if (expected && expected !== visibility) {
+      this.#print(json, { visibility, expected, writes: 0 }, [`Nothing changed: ${read.slug} is ${visibility} on GitHub now, not ${expected}. Nothing was written; the next sweep pass reports what it reads.`]);
+      return 1;
+    }
+    const outcome = await this.#maintenance({ write: () => true }, null).finish(state.root, { sweep: false });
+    this.#print(json, { visibility, outcome }, [`${read.slug} is ${visibility} on GitHub.`, ...summary.fixResultLines(outcome)]);
+    return outcome.result === 'done' ? 0 : 2;
   }
 
   // The post-merge finish of a bank turn-on (toolkit-governance-finish.cjs). It acts only on a

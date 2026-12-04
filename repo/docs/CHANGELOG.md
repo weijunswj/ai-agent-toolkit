@@ -1,5 +1,25 @@
 # Toolkit Changelog
 
+## 3.245.0
+
+### Changed
+
+- **New settings after an update are named:** when an update brings a setup question an app's last setup run on this computer did not show, the update notice says how many of that app's new settings have no value yet and that saying `refresh toolkit` in that app asks them. Each app counts only its own questions, and its refresh clears only its own count. A governed chat whose Toolkit moved mid-conversation gets the same phrase once with its rules refresh. Nothing new runs at session start: the count is read from files the update already brought.
+- **One permissions line in Claude Code:** Claude Code's session start no longer repeats the out-of-date Toolkit permissions line; the first turn end still shows it to the owner directly. Codex keeps its session-start line.
+
+### Added
+
+- **The sweep notices a visibility change:** each full sweep pass reads the repository's visibility once and records it on the parent. When it changes, for example from private to public, the controller's attention list shows `VISIBILITY_CHANGED`, called out at once, and it stays open until the controller answers it. The sweep itself never changes a repository setting. A task-scoped pass reads nothing.
+- **`toolkit governance visibility`:** the controller's step for that finding. It reads the visibility again and applies what GitHub offers at that visibility, with no question: on a public repository the free security settings and the no-force-push ruleset, each read back; on a private repository on GitHub Free it writes nothing and names what GitHub cannot enforce there. With `--expect`, a visibility that has changed again since the finding writes nothing.
+
+## 3.244.1
+
+### Fixed
+
+- **Findings about finished work clear by themselves:** on any pass, complete or not, `CHILD_ADDED`, `STALE_ASSIGNMENT` and `JOURNAL_ERROR` on a closed task resolve, and so does `BODY_OVER_BUDGET` on a closed task or a merged or closed PR. A closed task's page is no longer checked against its budget. Before, each needed a hand dispose.
+- **A merged slice is no state conflict:** an open task whose PR merged while DONE WHEN rows are still open no longer raises `CHILD_STATE_CONFLICT`, since more slices follow. A merged PR with every row done and no accepted completion still raises it, as do the document-versus-issue mismatches.
+- **The status read draws the board's cell:** `programme.cjs status` now reads the open PRs' G2 verdicts as the board does, so a PASS listing fixes reads Fix due there too, not a plain Merge due.
+
 ## 3.244.0
 
 ### Added

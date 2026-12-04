@@ -459,6 +459,9 @@ const FINDING_CODES = Object.freeze({
   ARCHIVE_SECTION_UNSAFE: { source: 'reconcile', catch_all: true, next_action: 'Controller: fix the text under the `## Archive` line as the reason says, or remove that line; nothing was moved' },
   PASS_STOPPED: { source: 'reconcile', catch_all: true, next_action: 'Run refresh again to finish the remaining work' },
   SWEEP_STUCK: { source: 'reconcile', catch_all: true, next_action: 'Controller: the programme sweep has not finished a pass for 6 hours and read under 10 tasks; check its last runs (rate limit, sign-in, lock) and fix the cause, or tell the owner the exact step it needs today' },
+  // The repository's visibility on GitHub changed since the sweep last read it (one read a full pass,
+  // recorded in the parent's private part). The sweep writes no repository setting; the controller does.
+  VISIBILITY_CHANGED: { source: 'reconcile', net: true, callout_now: true, next_action: 'Controller: the repository\'s visibility changed on GitHub. This turn, without asking, run Toolkit\'s governance command `visibility` in a checkout of this repository (node <Toolkit>/repo/scripts/toolkit-governance.cjs visibility): it reads the visibility again and writes the security settings and Toolkit rulesets that visibility allows, each read back. Then acknowledge this finding with its result' },
   CLOUD_LAYOUT_STALE: { source: 'reconcile', catch_all: true, next_action: 'Controller: a refresh would change this repository\'s Toolkit copies (its workflow copies, the personal data guard, dependency auto-merge or the vendored plain-text check: missing, edited or older), and the cloud sweep never changes workflows. This turn, without asking, from a Toolkit checkout on the latest main, run `node repo/scripts/toolkit-cloud-workflows.cjs --repo <any checkout of this repository> --refresh-pr`. Where task auto-merge is on, the pull request it opens or updates lands on its own: once its checks are green, `--land-refresh` proves every file and names the pinned merge to run; otherwise, or for an unproved one, the owner merges it. Either way `--land-refresh` prints the bold line that ends your message to the owner' },
   SWEEP_TASK_UNREADABLE: { source: 'reconcile', catch_all: true, next_action: 'Controller: check why the sweep could not read this task three passes in a row; it keeps trying after the other tasks' },
   STATE_BRANCH_BUSY: { source: 'reconcile', catch_all: true, next_action: 'Controller: something else kept moving the state branch during three sweeps in a row; find the other writer' },
@@ -630,6 +633,8 @@ const HOUR_MS = 60 * 60 * 1000;
 const DUE_TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(?:Z|[+-]\d\d:\d\d)$/;
 const BODY_SECTION_KINDS = ['CURRENT', 'STATE', 'CONTEXT', 'TRACE', 'NAV', 'hand_written'];
 const SIZE_CODES = ['BODY_TOO_LARGE', 'BODY_NEAR_LIMIT', 'BODY_OVER_BUDGET'];
+// One-time findings about a task that need nothing more once the task is closed (planAttention).
+const FINISHED_TASK_CODES = new Set(['CHILD_ADDED', 'STALE_ASSIGNMENT', 'JOURNAL_ERROR']);
 // Page budgets in characters, checked by the run itself: well under GitHub's limit, so a page stays
 // quick to read. Over budget the page is still written and BODY_OVER_BUDGET names its largest parts.
 const PAGE_BUDGETS = Object.freeze({ parent: 10000, child: 4000, pr: 3000 });
@@ -942,7 +947,7 @@ const FACT_TIME_CODES = new Set(['CLOSED_WITHOUT_ACCEPTANCE', 'CHILD_STATE_CONFL
 // Codes the reconciler reports once, on the pass that first reads a journal; the next pass no longer
 // sees them although nobody acted. The reconcile pass keeps such a finding open (`hold`) until it is
 // answered or its condition is really gone (see Reconciler.oneTimeHolds).
-const ONE_TIME_CODES = new Set(['RETURN_CAPTURED', 'JOURNAL_ERROR', 'JOURNAL_INVALID', 'STALE_ASSIGNMENT', 'CHILD_REOPENED', 'CHILD_ADDED', 'SETUP_TASK_FILED', 'ARCHIVE_COMMENT_UNTRUSTED', 'ROWS_EDITED']);
+const ONE_TIME_CODES = new Set(['RETURN_CAPTURED', 'JOURNAL_ERROR', 'JOURNAL_INVALID', 'STALE_ASSIGNMENT', 'CHILD_REOPENED', 'CHILD_ADDED', 'SETUP_TASK_FILED', 'ARCHIVE_COMMENT_UNTRUSTED', 'ROWS_EDITED', 'VISIBILITY_CHANGED']);
 
 // A task governance setup filed under the parent: its body holds the weakness marker
 // toolkit-governance-weakness.cjs writes, alone on its line, and optionally the setting that waits on
@@ -967,7 +972,7 @@ function foldAttention(current, options) {
 }
 
 // foldAttention without the bound: the next list, or `current` itself when nothing changes.
-function foldList(current, { source, seen = [], complete, now, hold = [] }) {
+function foldList(current, { source, seen = [], complete, now, hold = [], finished = [] }) {
   const list = Array.isArray(current) ? current.map(entry => ({ ...entry })) : [];
   const byId = new Map(list.map(entry => [entry.id, entry]));
   const seenIds = new Set();
@@ -1046,6 +1051,14 @@ function foldList(current, { source, seen = [], complete, now, hold = [] }) {
     if (!own || seenIds.has(entry.id) || hold.includes(entry.id) || !settles) continue;
     if (entry.code === 'ATTENTION_FULL' && open() - 1 >= ATTENTION_LIMIT) continue;
     // An acknowledgement's due time stays, so the promise holds if the finding comes back.
+    entry.state = 'resolved';
+    entry.changed_at = now;
+    changed = true;
+  }
+  // A finding about finished work (a closed task, a merged or closed PR) resolves on any pass that read
+  // it so, complete or not, past the holds and the size rule above: nothing is left to do about it.
+  for (const entry of finished.length ? list : []) {
+    if (!finished.includes(entry.id) || seenIds.has(entry.id) || !OPEN_FINDING_STATES.includes(entry.state)) continue;
     entry.state = 'resolved';
     entry.changed_at = now;
     changed = true;
@@ -6347,6 +6360,16 @@ class ProgrammeGraphReader {
     this.login = login;
   }
 
+  // The repository's visibility (public, private or internal), or null when GitHub's answer does not
+  // say. One GET of the repository; nothing else is read or written.
+  repositoryVisibility() {
+    const response = this.transport.request('GET', `repos/${this.repository}`);
+    if (response.status !== 200) throw ghFailure(response, 'Reading the repository');
+    const repo = response.json;
+    if (!isObject(repo) || typeof repo.private !== 'boolean') return null;
+    return repo.private === false ? 'public' : repo.visibility === 'internal' ? 'internal' : 'private';
+  }
+
   issue(number) {
     const response = this.transport.request('GET', `repos/${this.repository}/issues/${number}`);
     if (response.status === 404 || response.status === 410) return null;
@@ -7451,6 +7474,7 @@ const EFFECT_TEXT = {
   update_state: effect => `Update the state document for #${effect.target.issue} (${effect.fields.join(', ')})`,
   copy_child_lifecycle: effect => `Copy the observed issue lifecycle for #${effect.target.issue}`,
   add_native_children: effect => `Add ${effect.outcomes.length} observed native task(s) to #${effect.target.issue}'s catalogue`,
+  record_visibility: effect => `Record the repository's visibility (${effect.value}) on #${effect.target.issue}`,
   advance_pr_watermark: effect => `Record the complete PR scan on #${effect.target.issue}`,
   advance_closing_scan: effect => `Record closing scan progress on #${effect.target.issue}`,
   post_closing_backstop: effect => `Append closing facts to ${effect.target.kind} #${effect.target.issue}`,
@@ -9156,7 +9180,10 @@ class Reconciler {
     }
     if ((desired.lifecycle === 'DONE' || this.refreshFacts && desired.lifecycle === 'RETIRED') && issue.state === 'open') findings.push({ code: 'CHILD_STATE_CONFLICT', issue: issueNumber, detail: `the state document says ${desired.lifecycle} but the issue is open` });
     if (!['DONE', 'RETIRED'].includes(desired.lifecycle) && issue.state === 'closed') findings.push({ code: 'CHILD_STATE_CONFLICT', issue: issueNumber, fact_at: issue.closed_at || null, detail: `the issue is closed but the state document says ${desired.lifecycle}` });
-    if (pr?.state === 'MERGED' && !TERMINAL_LIFECYCLES.includes(desired.lifecycle) && !completionAccepted(desired)) {
+    // A merged PR on an open task with rows still open is one slice of more to come, not a conflict; with
+    // every row done (or no rows) and no accepted completion it is.
+    const rowsOpen = issue.state === 'open' && (desired.private?.rows ? rowsReader().rowsLeft(desired.private.rows).length > 0 : childRows().uncheckedRows(issue.body) > 0);
+    if (pr?.state === 'MERGED' && !TERMINAL_LIFECYCLES.includes(desired.lifecycle) && !completionAccepted(desired) && !rowsOpen) {
       findings.push({ code: 'CHILD_STATE_CONFLICT', issue: issueNumber, detail: `PR #${pr.number} is merged but no accepted completion is recorded` });
     }
   }
@@ -9494,10 +9521,10 @@ class Reconciler {
   // body it was approved with and is never drawn again (diffPrPages skips it), so a complete pass
   // resolves the finding (apply's canResolveSize). Only a finding on a number that is neither a task
   // or parent issue read this pass nor an open PR page is read, one page each; a failed read leaves
-  // the finding open for a later pass.
-  closedPrPages(parent, observed, only) {
+  // the finding open for a later pass. A single-task pass reads them too: a merged or closed PR's
+  // finding is about finished work, which any pass clears (planAttention).
+  closedPrPages(parent, observed) {
     const closed = new Set();
-    if (only) return closed;
     for (const entry of parent.attention || []) {
       if (entry.code !== 'BODY_OVER_BUDGET' || !OPEN_FINDING_STATES.includes(entry.state) || !isInt(entry.issue, 1)) continue;
       if (closed.has(entry.issue) || observed.issues.has(entry.issue)) continue;
@@ -9583,7 +9610,8 @@ class Reconciler {
       }
       if (reason && number !== parent.parent_issue && issue.state === 'open' && !issue.is_pull_request) findings.push({ code: 'PAGE_LAYOUT_HELD', issue: number, detail: `the page was not re-laid: ${reason}` });
       if (number !== parent.parent_issue && current && !move && ordered && traceCurrent && navCurrent && rowsCurrent && currentCurrent && !timeWillChange && issue.body.length < this.threshold) {
-        const settledOver = pageBudgetFinding(number, issue.body, PAGE_BUDGETS.child, { seen: true });
+        // A closed task's page is finished work: no budget finding (planAttention clears an old one).
+        const settledOver = issue.state === 'open' ? pageBudgetFinding(number, issue.body, PAGE_BUDGETS.child, { seen: true }) : null;
         if (settledOver) findings.push(settledOver);
         continue;
       }
@@ -9622,7 +9650,7 @@ class Reconciler {
         continue;
       }
       if (projected.nearLimit) findings.push({ code: 'BODY_NEAR_LIMIT', issue: number, diagnostics: bodySizeDiagnostics(projected.body, Math.min(SAFE_LIMIT, this.threshold)), detail: 'The projected page fits the hard limit but has lost its safe headroom' });
-      const overBudget = pageBudgetFinding(number, projected.body, number === parent.parent_issue ? PAGE_BUDGETS.parent : PAGE_BUDGETS.child, { seen: number !== parent.parent_issue });
+      const overBudget = number === parent.parent_issue || issue.state === 'open' ? pageBudgetFinding(number, projected.body, number === parent.parent_issue ? PAGE_BUDGETS.parent : PAGE_BUDGETS.child, { seen: number !== parent.parent_issue }) : null;
       if (overBudget) findings.push(overBudget);
       const archiveEffects = (projected.archive || []).filter(part => !parent.page_archive?.some(entry => entry.key === part.key && entry.digest === archiveTools().digest(part.body) && entry.comment_id));
       if (projected.noteUnsafe) findings.push({ code: 'ARCHIVE_SECTION_UNSAFE', issue: number, diagnostics: { reason: projected.noteUnsafe }, detail: 'The marked Archive section cannot be moved safely' });
@@ -9752,7 +9780,7 @@ class Reconciler {
   // - RETURN_CAPTURED while the live assignment holds a return no verdict has consumed (a return left
   //   by an interrupted or superseded assignment can no longer be consumed, so it does not hold);
   // - JOURNAL_ERROR and JOURNAL_INVALID while still new and the task has a live gate;
-  // - STALE_ASSIGNMENT, CHILD_REOPENED, CHILD_ADDED and ROWS_EDITED while still new.
+  // - STALE_ASSIGNMENT, CHILD_REOPENED, CHILD_ADDED, ROWS_EDITED and VISIBILITY_CHANGED while still new.
   // An acknowledged one (RETURN_CAPTURED apart) resolves on the next complete pass; a disposed one is
   // closed already.
   oneTimeHolds(attention, children) {
@@ -9763,21 +9791,37 @@ class Reconciler {
         return Boolean(live && gate.returns?.some(item => !item.consumed && item.assignment === live));
       }
       if (entry.state !== 'new') return false;
-      if (['CHILD_REOPENED','CHILD_ADDED','SETUP_TASK_FILED','ROWS_EDITED'].includes(entry.code)) return true;
+      if (['CHILD_REOPENED','CHILD_ADDED','SETUP_TASK_FILED','ROWS_EDITED','VISIBILITY_CHANGED'].includes(entry.code)) return true;
       return entry.code === 'STALE_ASSIGNMENT' || LIVE_GATE_STATES.includes(gate?.state);
     }).map(entry => entry.id);
+  }
+
+  // The repository's visibility, read once a full pass: a change from the recorded one is recorded and
+  // raised as VISIBILITY_CHANGED for the controller (one-time, held open until answered); the first read
+  // is only recorded. A read that fails keeps the record and raises nothing. The sweep writes no
+  // repository setting: the controller applies what the new visibility allows.
+  diffVisibility(parent, effects, findings) {
+    let read = null;
+    try { read = this.reader.repositoryVisibility(); } catch (error) { if (STOPS_PASS.has(error.code)) throw error; }
+    const recorded = parent.private?.visibility?.value ?? null;
+    // A change is recorded only with its finding: while an older copy may still read the parent, it
+    // waits, so it is raised once the binding's readers are ready instead of being recorded unseen.
+    if (!read || read === recorded || (recorded && !newReadersReady(this.binding))) return;
+    const finding = recorded ? { code: 'VISIBILITY_CHANGED', issue: parent.parent_issue, detail: `The repository is now ${read} on GitHub (it was ${recorded}); the controller applies what ${read} allows` } : null;
+    effects.push({ kind: 'record_visibility', target: { issue: parent.parent_issue }, value: read, now: this.now(), ...(finding ? { finding } : {}) });
+    if (finding) findings.push(finding);
   }
 
   // Record reconcile findings from a full pass (only size refusals from a single-issue pass),
   // and inventory findings when the pass carries an inventory.
   // When they change, the parent's CURRENT block is planned again with the new list, so the page
   // shows them after this pass.
-  planAttention(parent, projected, observed, only, override, inventory, effects, findings, holds, resolutions = [], blockHolds = new Set()) {
+  planAttention(parent, projected, observed, only, override, inventory, effects, findings, holds, resolutions = [], blockHolds = new Set(), closedPrs = new Set()) {
     const folds = [];
     // Hold by issue, even when another pass adds the finding after this snapshot was read.
     const incompletePrHolds = [...observed.discovery].filter(([, discovery]) => discovery.complete === false)
       .map(([issue]) => findingId(FINDING_CODES.COMPLETED_PR_MISSING.source, 'COMPLETED_PR_MISSING', issue));
-    const seen = () => findings.filter(finding => ATTENTION.has(finding.code) && (!only || PAGE_CODES.includes(finding.code)));
+    const seen = () => findings.filter(finding => ATTENTION.has(finding.code) && (!only || PAGE_CODES.includes(finding.code)) && !finishedWork(finding.code, finding.issue));
     const refreshHolds = !this.refreshFacts ? (parent.attention || []).filter(entry => {
       if (['CLOSED_WITHOUT_ACCEPTANCE','PR_WITHOUT_TASK','CLOSING_COMMENT_MISSING'].includes(entry.code)) return true;
       if (entry.code !== 'CHILD_STATE_CONFLICT') return false;
@@ -9808,9 +9852,17 @@ class Reconciler {
     // resolves once this pass reads the task closed, or the catalogue has it completed or retired.
     const classOf = new Map(parent.outcomes.map(outcome => [outcome.issue, outcome.class]));
     const taskClosed = issue => observed.issues?.get(issue)?.state === 'closed' || ['COMPLETED', 'RETIRED'].includes(classOf.get(issue));
+    // Findings about finished work clear by themselves on any pass: a page budget on a closed task or a
+    // merged or closed PR (closedPrPages), and a closed task's CHILD_ADDED, STALE_ASSIGNMENT and
+    // JOURNAL_ERROR, which would otherwise wait for a hand dispose.
+    // A task counts as closed when this pass read it closed, the catalogue has it completed or retired, or
+    // its state document is DONE or RETIRED (a pass that did not read the task still knows that).
+    const finishedTask = issue => tasks.has(issue) && (taskClosed(issue) || TERMINAL_LIFECYCLES.includes(projected.get(issue)?.lifecycle));
+    const finishedWork = (code, issue) => code === 'BODY_OVER_BUDGET' ? finishedTask(issue) || closedPrs.has(issue) : FINISHED_TASK_CODES.has(code) && finishedTask(issue);
+    const finished = openFindings(parent.attention).filter(entry => finishedWork(entry.code, entry.issue)).map(entry => entry.id);
     const handoverUnjudged = (parent.attention || []).filter(entry => entry.code === 'HANDOVER_STALE' && !taskClosed(entry.issue)
       && (!this.handoverSeen?.has(entry.issue) || this.handoverCandidates?.has(entry.issue) || this.handoverOutOfStep?.has(entry.issue))).map(entry => entry.id);
-    if (!override) folds.push({ source: 'reconcile', complete: !only, seen: seen(),
+    if (!override) folds.push({ source: 'reconcile', complete: !only, seen: seen(), finished,
       hold: [...this.oneTimeHolds(parent.attention, projected), ...incompletePrHolds,
         ...refreshHolds, ...unreadOpenPrHolds, ...adoptionHolds, ...stoppedHolds, ...sweepStuckHolds, ...layoutHolds, ...unread, ...handoverUnjudged, ...(this.closeDueHolds || []), ...(this.openPrHolds || []), ...(this.mergeWaitHolds || []), ...(this.reviewDueHolds || []), ...(observed.prGraph?.holdWithoutTask || []),
         ...(parent.attention || []).filter(entry=>entry.code==='CLOSING_COMMENT_MISSING' && !observed.closing?.checked.has(`${entry.kind}:${entry.issue}`)).map(entry=>entry.id)] });
@@ -10011,6 +10063,7 @@ class Reconciler {
     this.diffStaleNet(parent, desiredDocs, observed, only, findings);
     this.diffOpenPrs(parent, desiredDocs, observed, findings);
     this.diffMergeWait(parent, desiredDocs, observed, findings);
+    if (!only && !parentOverride) this.diffVisibility(parent, effects, findings);
     this.diffReviewDue(parent, desiredDocs, observed, findings);
     this.diffCloseDue(parent, desiredDocs, observed, only, findings);
     this.diffFreeze(parent, desiredDocs, observed, only, effects, findings);
@@ -10021,10 +10074,10 @@ class Reconciler {
       detail: `${legacy.map(outcome => `#${outcome.issue} ${outcome.class}`).join(', ')} read as COMMITTED and sort like any other task, in work order and then child number; to migrate, save this finding's patch (reconcile --json) and apply it whole with update-parent, which sets COMMITTED and renumbers order in the old CORE, HARDENING, LATER sequence` });
     if (!only) for (const tie of orderTies(updated || parent, desiredDocs)) findings.push({ code: 'ORDER_TIE', issue: parent.parent_issue, detail: `${tie.map(outcome => `#${outcome.issue}`).join(', ')} share order ${tie[0].order} in the ${queueStep(tie[0])} step of the queue, so child number decides. Controller: set a distinct order with update-parent; if CLASS_LEGACY is reported too, migrate first, or set COMMITTED and the order in one update-parent patch` });
     if (!only) for (const loop of queueOrder(queuedOutcomes(parent, desiredDocs)).cycles) findings.push({ code: 'DEPENDENCY_CYCLE', issue: parent.parent_issue, detail: `${loop.map(number => `#${number}`).join(', ')} wait for each other in a loop (after), so their after is set aside and they keep their place in the queue. Controller: remove the wrong after entry with update-parent` });
-    this.planAttention(parent, projected, observed, only, Boolean(parentOverride), inventory, effects, findings, holds, resolutions, blockHolds);
+    const closedPrs = this.closedPrPages(parent, observed);
+    this.planAttention(parent, projected, observed, only, Boolean(parentOverride), inventory, effects, findings, holds, resolutions, blockHolds, closedPrs);
     this.pass.planning();
     for (const effect of effects) effect.text = describeEffect(effect);
-    const closedPrs = this.closedPrPages(parent, observed, only);
     for (const pr of this.fitPrPages) closedPrs.add(pr);
     return { parent, parentSha: parentRead.sha, override: Boolean(parentRead.override), issueScoped: Boolean(only), children, observed, findings, effects, holds, resolutions, snapshot, closedPrs,
       complete: !only && !parentOverride && (!inventory || inventory.complete) && (!observed.prGraph || observed.prGraph.complete) && [...observed.discovery.values()].every(entry => entry.complete !== false)
@@ -10157,7 +10210,7 @@ class Reconciler {
     const outcomes = new Map(plan.parent.outcomes.map(outcome => [outcome.issue, outcome]));
     const record = (effect, outcome, detail = null) => {
       results.push({ kind: effect.kind, target: effect.target, text: effect.text, outcome, ...(detail ? { detail } : {}) });
-      if (batch) staged.push({ effect, result: results.at(-1), key: ['add_native_children', 'update_attention', 'release_update'].includes(effect.kind) ? `parent:${parentNumber}` : `child:${effect.target.issue}` });
+      if (batch) staged.push({ effect, result: results.at(-1), key: ['add_native_children', 'update_attention', 'release_update', 'record_visibility'].includes(effect.kind) ? `parent:${parentNumber}` : `child:${effect.target.issue}` });
       if (this.pass.phase === 'state') this.pass.tick();
     };
     let stoppedRecorded = false;
@@ -10264,7 +10317,7 @@ class Reconciler {
     const withIntent = (effect, run) => { group.push({ effect, run }); };
     const flush = () => { const jobs = group; group = []; withIntents(jobs); };
     const phase = (name, total) => { flush(); if (this.pass.stop()) return false; this.pass.phaseAt(name, total); return true; };
-    this.pass.phaseAt('state', plan.effects.filter(entry => ['add_native_children', 'update_attention', 'release_update', 'create_state', 'update_state', 'copy_child_lifecycle'].includes(entry.kind)).length);
+    this.pass.phaseAt('state', plan.effects.filter(entry => ['add_native_children', 'update_attention', 'release_update', 'record_visibility', 'create_state', 'update_state', 'copy_child_lifecycle'].includes(entry.kind)).length);
 
     // These effects have no caller-supplied patch. Only the refresh observation owner may use them;
     // the lock and parent fence stay in force, and each source issue is checked again before CAS.
@@ -10319,8 +10372,8 @@ class Reconciler {
 
     // 1. State documents: the release data updates first, run again on the document read now (each is
     // idempotent, so one another writer made meanwhile is not made twice) and recorded in the parent's
-    // private part; then the parent's attention findings, re-folded on the document read now so an
-    // acknowledgement made since planning is kept.
+    // private part; then the repository's visibility as read this pass; then the parent's attention
+    // findings, re-folded on the document read now so an acknowledgement made since planning is kept.
     for (const effect of plan.effects.filter(entry => entry.kind === 'release_update')) {
       if (this.pass.stop(PAGE_RESERVE_MS)) break;
       try {
@@ -10328,6 +10381,25 @@ class Reconciler {
           const ran = runReleaseUpdates({ docs: [doc], scope: 'parent', records: doc.private?.release_updates, running: this.toolkitVersion, now: effect.now, registry: this.releaseUpdates });
           if (!ran.applied.length) return null;
           return { ...ran.docs[0], private: { ...ran.docs[0].private, release_updates: ran.records } };
+        } });
+        record(effect, result.outcome === 'NOOP' ? 'NOOP' : 'DONE');
+      } catch (error) {
+        if (STOPS_PASS.has(error.code)) throw error;
+        record(effect, 'HELD', error.message);
+        hold(effect, error.code || 'STATE_WRITE_FAILED', error.message);
+      }
+    }
+    for (const effect of plan.effects.filter(entry => entry.kind === 'record_visibility')) {
+      if (this.pass.stop(PAGE_RESERVE_MS)) break;
+      try {
+        const result = mutateDoc('parent', parentNumber, { change: doc => {
+          if (doc.private?.visibility?.value === effect.value) return null;
+          const next = { ...doc, private: { ...doc.private, visibility: { value: effect.value, at: effect.now } } };
+          // The record and its finding commit together, as adoption does with its notice: a pass that
+          // stops before the attention write still leaves the finding open, and a later pass, which reads
+          // the record as current, would never raise it.
+          if (effect.finding) this.foldParent('visibility', next, attentionFolds([{ source: 'reconcile', complete: false, seen: [effect.finding] }], effect.now));
+          return next;
         } });
         record(effect, result.outcome === 'NOOP' ? 'NOOP' : 'DONE');
       } catch (error) {
