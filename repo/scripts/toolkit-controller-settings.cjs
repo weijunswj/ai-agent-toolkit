@@ -1,18 +1,25 @@
 #!/usr/bin/env node
 'use strict';
 
-// Controller settings: the stack profile, the number of live lanes and where gates run, as one small
-// file the controller keeps in the evidence store, read by every controller type. The project lines
-// and the GATE ROUTE memory line are rendered from it, so they are never kept as prose that drifts
-// (a Projects instructions file once carried a stack line, a lanes line and a "gates on my computer"
-// line that each said something different from the others and from the controller's memory).
+// Controller settings: the number of live lanes and the stack profile, as one small file per repository
+// on the controller's computer. The project lines and the GATE ROUTE memory line rendered from it only
+// point to the file and hold none of its values (INT-TK421-1513), so no copy can drift (a Projects
+// instructions file once carried a stack line, a lanes line and a "gates on my computer" line that each
+// said something different from the others and from the controller's memory).
 //
-//   node repo/scripts/toolkit-controller-settings.cjs show   --file <settings.json> [--json]
-//   node repo/scripts/toolkit-controller-settings.cjs render --file <settings.json> [--json]
-//   node repo/scripts/toolkit-controller-settings.cjs set    --file <settings.json> --owner-said "<the owner's words>"
-//          [--repository <owner/name>] [--stack-profile <id>] [--live-lanes <1-9>]
-//          [--placement <remote_control|cloud|any>[,G0=<place>][,G1=<place>][,G2=<place>]]
+//   node repo/scripts/toolkit-controller-settings.cjs show   --here|--file <settings.json> [--json]
+//   node repo/scripts/toolkit-controller-settings.cjs render --here|--file <settings.json> [--json]
+//   node repo/scripts/toolkit-controller-settings.cjs set    --here|--file <settings.json> --owner-said "<the owner's words>"
+//          [--repository <owner/name>] [--live-lanes <1-9>] [--stack-profile <id> [--app <name>]]
 //          [--device <name> | --device none] [--folder <path> | --folder none] [--json]
+//
+// The stack profile follows the app the controller runs in (profileFor): one saved for that app wins,
+// else Claude Code reads owner-claude and Codex owner-gpt, else there is none yet and the takeover asks
+// the owner once and saves the answer for that app (--app names an app Toolkit cannot tell by its
+// markers). One app's saved answer never changes another's. Where gates run is not a setting
+// (INT-TK421-1512): they prefer Remote Control, then cloud; --device and --folder only name where a
+// Remote Control gate opens. A file an older Toolkit wrote with one stack_profile or a placement choice
+// still reads; neither is used, and the next set writes the file without them.
 //
 // Who may do what (the controller flow model): only a controller session writes, and only on the
 // owner's word, which it passes as --owner-said and which is kept with the change (the last 20
@@ -45,7 +52,7 @@ const GATES = Object.freeze(['G0', 'G1', 'G2']);
 const MAX_LANES = 9;
 const MAX_CHANGES = 20;
 const MAX_BYTES = 64 * 1024;
-const KEYS = Object.freeze(['schema', 'repository', 'stack_profile', 'live_lanes', 'placement', 'said', 'changes', 'guidance']);
+const KEYS = Object.freeze(['schema', 'repository', 'stack_profiles', 'stack_profile', 'live_lanes', 'placement', 'said', 'changes', 'guidance']);
 const DEFAULT_REL = 'repo/contracts/controller-kernel/controller-settings-default.json';
 const DEFAULT_SCHEMA = 'toolkit.controller-settings-default.v1';
 const LOCAL_DIR = 'controller-settings';
@@ -53,7 +60,9 @@ const LOCAL_DIR = 'controller-settings';
 const REPOSITORY_ID = /^[A-Za-z0-9._-]{1,128}$/;
 // Toolkit's own explanation kept in the file: plain text, read and never acted on.
 const GUIDANCE = /^[\x20-\x7e]{1,1000}$/;
-const SETTINGS = Object.freeze(['stack_profile', 'live_lanes', 'placement']);
+// Settings the owner's words are kept for. `stack_profile` (one profile for every app) and the placement
+// choice are retired: an old file's record of them still reads.
+const SETTINGS = Object.freeze(['stack_profiles', 'live_lanes', 'placement', 'stack_profile']);
 const PLACEMENT_KEYS = Object.freeze(['default', 'gates', 'device', 'folder']);
 const SAID_KEYS = Object.freeze(['at', 'owner_said']);
 const CHANGE_KEYS = Object.freeze(['at', 'keys', 'owner_said']);
@@ -63,6 +72,10 @@ const CHANGE_KEYS = Object.freeze(['at', 'keys', 'owner_said']);
 // broken characters.
 const REPOSITORY = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/(?!\.{1,2}$)(?!.*\.git$)[A-Za-z0-9._-]{1,100}$/i;
 const PROFILE = /^[a-z0-9][a-z0-9-]{0,62}$/;
+// An app a stack profile is saved for: a host id such as claude-code or codex, never "unknown".
+const APP = /^(?!unknown$)[a-z0-9][a-z0-9-]{0,30}$/;
+// The profile each app Toolkit can tell by its markers follows when none is saved for it (INT-TK421-1513).
+const APP_PROFILES = Object.freeze({ 'claude-code': 'owner-claude', codex: 'owner-gpt' });
 const DEVICE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 const FOLDER = /^[A-Za-z0-9._:\\/~-][A-Za-z0-9 ._:\\/~-]{0,198}[A-Za-z0-9._:\\/~-]$/;
 const SAID = /^(?:[^\p{Cc}\p{Cs}\u2028\u2029\u202a-\u202e\u2066-\u2069]|[\n\r\t]){1,500}$/u;
@@ -138,13 +151,17 @@ function readSettings(bytes, profiles) {
   if (text !== toText(value)) bad('another form than the one set writes (a repeated key, or a hand edit)');
   if (value.schema !== SCHEMA) bad('another schema');
   if (typeof value.repository !== 'string' || !REPOSITORY.test(value.repository)) bad('no readable repository');
-  // No stack profile saved: it follows the app the controller runs in.
-  if (value.stack_profile !== undefined && (typeof value.stack_profile !== 'string' || !PROFILE.test(value.stack_profile) || (profiles && !profiles.includes(value.stack_profile)))) bad('a stack profile the stack registry does not have');
+  // No stack profile saved for an app: it follows that app. The retired single profile still reads.
+  const knownProfile = profile => typeof profile === 'string' && PROFILE.test(profile) && (!profiles || profiles.includes(profile));
+  if (value.stack_profile !== undefined && !knownProfile(value.stack_profile)) bad('a stack profile the stack registry does not have');
+  if (value.stack_profiles !== undefined && (!plainObject(value.stack_profiles) || !Object.keys(value.stack_profiles).length
+    || !Object.entries(value.stack_profiles).every(([app, profile]) => APP.test(app) && knownProfile(profile)))) bad('a stack profile the stack registry does not have, or for an app Toolkit cannot name');
   if (value.guidance !== undefined && (typeof value.guidance !== 'string' || !GUIDANCE.test(value.guidance))) bad('unreadable guidance text');
   if (!Number.isInteger(value.live_lanes) || value.live_lanes < 1 || value.live_lanes > MAX_LANES) bad(`a live lanes count outside 1 to ${MAX_LANES}`);
-  // A file made from the default has no placement: gates prefer Remote Control, then cloud.
-  const placement = value.placement === undefined ? { default: 'remote_control' } : value.placement;
-  if (!plainObject(placement) || !onlyKeys(placement, PLACEMENT_KEYS) || !PLACES.includes(placement.default)) bad('no readable placement');
+  // Placement holds the device and folder a Remote Control gate opens on; the retired choice (default,
+  // gates) still reads from an older file and is never used.
+  const placement = value.placement === undefined ? {} : value.placement;
+  if (!plainObject(placement) || !onlyKeys(placement, PLACEMENT_KEYS) || (placement.default !== undefined && !PLACES.includes(placement.default))) bad('no readable placement');
   if (placement.gates !== undefined && (!plainObject(placement.gates) || !Object.entries(placement.gates).every(([gate, place]) => GATES.includes(gate) && PLACES.includes(place)))) bad('a per-gate placement Toolkit does not know');
   if (placement.device !== undefined && (typeof placement.device !== 'string' || !DEVICE.test(placement.device))) bad('an unreadable device name');
   if (placement.folder !== undefined && (typeof placement.folder !== 'string' || !FOLDER.test(placement.folder))) bad('an unreadable folder');
@@ -157,40 +174,61 @@ function readSettings(bytes, profiles) {
   return value;
 }
 
-// "remote_control,G2=cloud" -> { default, gates? }, or throws.
-function parsePlacement(text) {
-  const parts = String(text || '').split(',').map(part => part.trim());
-  const [first, ...rest] = parts;
-  if (!PLACES.includes(first)) throw new SettingsError('SETTINGS_ARGUMENTS', `--placement starts with one of ${PLACES.join(', ')}.`);
-  const gates = {};
-  for (const part of rest) {
-    const match = /^(G[012])=(remote_control|cloud|any)$/.exec(part);
-    if (!match || Object.hasOwn(gates, match[1])) throw new SettingsError('SETTINGS_ARGUMENTS', '--placement takes per-gate entries such as G2=cloud, each gate once.');
-    if (match[2] !== first) gates[match[1]] = match[2];
-  }
-  return Object.keys(gates).length ? { default: first, gates } : { default: first };
+// ---- The stack profile and the lines rendered from the settings ----
+
+const APP_LABELS = Object.freeze({ 'claude-code': 'Claude Code', codex: 'Codex' });
+const appLabel = app => APP_LABELS[app] || (APP.test(String(app)) ? app : 'an app Toolkit cannot name by its markers');
+
+// The stack profile for `app` (a detectAgentHost id, or a name the owner gave with --app): { profile,
+// source } where source is 'saved' (the file holds one for this app), 'app' (Claude Code or Codex, by
+// INT-TK421-1513) or null (no single answer yet: the takeover asks the owner once). The retired single
+// stack_profile is never used: a file written before profiles were kept per app follows the app.
+function profileFor({ settings = null, app }) {
+  const saved = settings && settings.stack_profiles && Object.hasOwn(settings.stack_profiles, app) ? settings.stack_profiles[app] : null;
+  if (saved) return { profile: saved, source: 'saved' };
+  if (Object.hasOwn(APP_PROFILES, app)) return { profile: APP_PROFILES[app], source: 'app' };
+  return { profile: null, source: null };
 }
 
-// The lines rendered from the settings: the project instructions' lines and the GATE ROUTE memory
-// line. The lanes line names the owner only where the owner set the number, with the date they did.
+// The step that saves the owner's answer where an app has no single profile: the takeover's one question.
+const askProfile = app => `ask the owner once which stack profile the controller uses in ${appLabel(app)}, then save their answer with toolkit-controller-settings.cjs set --here --stack-profile <id>${Object.hasOwn(APP_LABELS, app) ? '' : ' --app <this app\'s name>'} --owner-said "<their words>"`;
+
+// The values this computer's settings give, stated in one line for the takeover and `show`: the live
+// lanes and the stack profile with where each comes from. `settings` is null where there is no file
+// yet (then Toolkit's default lanes and the app's profile, as the takeover would make them).
+function stated({ settings = null, app, root } = {}) {
+  const lanes = settings ? settings.live_lanes : defaultSettings(root).live_lanes;
+  const lanesFrom = settings ? (settings.said.live_lanes ? 'the owner' : 'Toolkit\'s default') : 'Toolkit\'s default';
+  const { profile, source } = profileFor({ settings, app });
+  const profileText = source === 'saved' ? `stack profile ${profile} (saved for ${appLabel(app)})`
+    : source === 'app' ? `stack profile ${profile} (from ${appLabel(app)})` : `no stack profile yet for ${appLabel(app)}`;
+  // `text` holds the values; `ask` the one step left where this app has no profile, else null.
+  return { live_lanes: lanes, stack_profile: profile, source, text: `${lanes} live lane${lanes === 1 ? '' : 's'} (${lanesFrom}), ${profileText}`, ask: source ? null : askProfile(app) };
+}
+
+// The lines rendered from the settings: the project instructions' lines and the GATE ROUTE memory line.
+// They say where the values are and never what they are (INT-TK421-1513), so no copy of them drifts; the
+// gates line is the owner's rule (INT-TK421-1512) with the device and folder a Remote Control gate opens on.
+const POINTER = 'Live lanes and stack profile: read them from this computer\'s controller settings file with toolkit-controller-settings.cjs show --here, never from memory';
 function renderLines(settings) {
-  const placement = settings.placement || { default: 'remote_control' };
-  const profile = settings.stack_profile || 'from the app';
-  const gates = Object.entries(placement.gates || {}).sort(([a], [b]) => a.localeCompare(b));
-  const words = { remote_control: 'on this device by Remote Control', cloud: 'in cloud threads', any: 'wherever the controller starts them' };
-  const lanes = settings.said.live_lanes;
-  const where = [`Gates run ${words[placement.default]}`, ...gates.map(([gate, place]) => `${gate} ${words[place]}`)].join('; ');
+  const placement = settings.placement || {};
   const on = placement.device || placement.folder ? ` (${[placement.device, placement.folder].filter(Boolean).join(', ')})` : '';
-  const route = ['GATE ROUTE:', 'profile', profile, 'lanes', String(settings.live_lanes), 'placement', placement.default,
-    ...gates.map(([gate, place]) => `${gate}=${place}`), ...(placement.folder ? ['folder', placement.folder] : [])].join(' ');
   return {
-    project_lines: [
-      `- Lanes: ${settings.live_lanes} working lane${settings.live_lanes === 1 ? '' : 's'}${lanes ? ` (owner, ${lanes.at.slice(0, 10)})` : ''}`,
-      `- Stack profile: ${profile}`,
-      `- ${where}${on}.`,
-    ],
-    gate_route: route,
+    project_lines: [`- ${POINTER}.`, `- Gates run on this device by Remote Control, else in cloud threads${on}.`],
+    gate_route: `GATE ROUTE: live lanes and stack profile in this computer's controller settings file (toolkit-controller-settings.cjs show --here); gates by Remote Control, else cloud${placement.folder ? `; folder ${placement.folder}` : ''}`,
   };
+}
+
+// The pinned route of one member of a stack profile, { model, effort, reviewer } or null: the one place
+// the gate route check and the launch check read a gate's pin (INT-TK421-1515: the registry profiles
+// are defaults and the settings decide). Today it is the registry's pin unchanged; when the owner
+// decides per-gate overrides, only this reader and the settings schema change. Local reads only.
+function gatePin({ registry, profile, member }) {
+  const stack = registry && registry.profiles && Object.hasOwn(registry.profiles, profile) ? registry.profiles[profile] : null;
+  if (!stack) return null;
+  if (Object.hasOwn(stack.routes || {}, member)) return { model: stack.routes[member].model, effort: stack.routes[member].reasoning, reviewer: false };
+  const reviewer = (stack.reviewers || []).find(entry => entry.reviewer_id === member);
+  return reviewer ? { model: reviewer.model, effort: reviewer.reasoning, reviewer: true } : null;
 }
 
 // The path in the evidence store an older Toolkit saved this repository's settings at: read once, by
@@ -290,36 +328,54 @@ class ControllerSettings {
     return { settings, ...renderLines(settings) };
   }
 
-  // Applies the owner's changes ({ repository?, stack_profile?, live_lanes?, placement?, device?,
-  // folder? }, device or folder null to remove) with their words, writes once and reads back.
+  // The app this session runs in, as detectAgentHost names it ('unknown' when it cannot tell).
+  app() { return require('./agent-host-markers.cjs').detectAgentHost(this.#environment); }
+
+  // Applies the owner's changes ({ repository?, stack_profile?, app?, live_lanes?, device?, folder? },
+  // device or folder null to remove) with their words, writes once and reads back. A stack profile is
+  // saved for `app`, else for the app this session runs in. The retired single stack_profile and
+  // placement choice an older file holds are left out of what is written.
   set(changes, { ownerSaid }) {
     const refused = refusedSession(this.#environment);
     if (refused) throw new SettingsError('SETTINGS_ROLE', `${refused} cannot change controller settings: only the controller does, on the owner's word.`);
     if (!isSaid(ownerSaid)) throw new SettingsError('SETTINGS_ARGUMENTS', 'Pass the owner\'s own words with --owner-said (text, up to 500 characters): settings change only on the owner\'s word.');
+    const app = changes.app || this.app();
+    if (changes.stack_profile !== undefined && !APP.test(app)) throw new SettingsError('SETTINGS_ARGUMENTS', 'Toolkit cannot tell which app this session runs in, so name the app the stack profile is for with --app <name>.');
     const said = { at: this.#now().toISOString(), owner_said: ownerSaid.trim() };
     const bytes = this.#bytes();
     const before = bytes && readSettings(bytes, changes.stack_profile === undefined ? this.#profiles : null);
-    if (!before && (!changes.repository || !changes.stack_profile)) throw new SettingsError('SETTINGS_ARGUMENTS', 'There are no controller settings yet: the first set needs --repository and --stack-profile.');
-    const next = before ? JSON.parse(JSON.stringify(before)) : { schema: SCHEMA, repository: null, stack_profile: null, live_lanes: 1, placement: { default: 'remote_control' }, said: {}, changes: [] };
+    if (!before && !changes.repository) throw new SettingsError('SETTINGS_ARGUMENTS', 'There are no controller settings yet: the first set needs --repository.');
+    const next = before ? JSON.parse(JSON.stringify(before)) : { schema: SCHEMA, repository: null, live_lanes: 1, said: {}, changes: [] };
+    // Retired values leave with this write (readers before writers: an older file still reads).
+    delete next.stack_profile;
+    delete next.said.stack_profile;
+    if (next.placement) {
+      delete next.placement.default;
+      delete next.placement.gates;
+      if (!Object.keys(next.placement).length) { delete next.placement; delete next.said.placement; }
+    }
     const changed = [];
     // A value the owner gives is recorded even where it equals the default they had not set.
     const take = (key, value) => {
       if (JSON.stringify(next[key]) === JSON.stringify(value) && (key === 'repository' || next.said[key])) return;
-      next[key] = value;
+      if (value === undefined) delete next[key]; else next[key] = value;
       if (key !== 'repository') next.said[key] = said;
       changed.push(key);
     };
     if (changes.repository !== undefined) take('repository', changes.repository);
-    if (changes.stack_profile !== undefined) take('stack_profile', changes.stack_profile);
+    if (changes.stack_profile !== undefined) {
+      const held = next.stack_profiles || {};
+      if (held[app] !== changes.stack_profile || !next.said.stack_profiles) take('stack_profiles', { ...held, [app]: changes.stack_profile });
+    }
     if (changes.live_lanes !== undefined) take('live_lanes', changes.live_lanes);
-    if (changes.placement !== undefined || changes.device !== undefined || changes.folder !== undefined) {
-      const held = next.placement || { default: 'remote_control' };
-      const placement = { ...(changes.placement || { default: held.default, ...(held.gates ? { gates: held.gates } : {}) }) };
+    if (changes.device !== undefined || changes.folder !== undefined) {
+      const held = next.placement || {};
+      const placement = {};
       for (const key of ['device', 'folder']) {
         const value = changes[key] === undefined ? held[key] : changes[key];
         if (value !== null && value !== undefined) placement[key] = value;
       }
-      take('placement', placement);
+      take('placement', Object.keys(placement).length ? placement : undefined);
     }
     if (!changed.length) return { changed: [], settings: before, ...renderLines(before) };
     next.changes = [...next.changes, { at: said.at, keys: changed, owner_said: said.owner_said }].slice(-MAX_CHANGES);
@@ -356,15 +412,19 @@ function parseArgs(argv) {
       if (!REPOSITORY.test(text)) throw new SettingsError('SETTINGS_ARGUMENTS', '--repository is owner/name.');
       options.changes.repository = text;
     } else if (flag === '--stack-profile') options.changes.stack_profile = text;
-    else if (flag === '--live-lanes') {
+    else if (flag === '--app') {
+      if (!APP.test(text)) throw new SettingsError('SETTINGS_ARGUMENTS', '--app is the app\'s name in lowercase letters, digits and hyphens, such as claude-code or codex.');
+      options.changes.app = text;
+    } else if (flag === '--live-lanes') {
       if (!/^[1-9]$/.test(text)) throw new SettingsError('SETTINGS_ARGUMENTS', `--live-lanes is a whole number from 1 to ${MAX_LANES}.`);
       options.changes.live_lanes = Number(text);
-    } else if (flag === '--placement') options.changes.placement = parsePlacement(text);
+    } else if (flag === '--placement') throw new SettingsError('SETTINGS_ARGUMENTS', '--placement is retired: where gates run is not a setting, they prefer Remote Control, then cloud (the owner\'s rule). --device and --folder still name where a Remote Control gate opens.');
     else if (flag === '--device') options.changes.device = text === 'none' ? null : text;
     else if (flag === '--folder') options.changes.folder = text === 'none' ? null : text;
     else throw new SettingsError('SETTINGS_ARGUMENTS', `Unknown flag ${flag}.`);
   }
   if (Boolean(options.file) === Boolean(options.here)) throw new SettingsError('SETTINGS_ARGUMENTS', 'Name the settings file with --here (this computer\'s file for the repository you are in) or --file.');
+  if (options.changes.app && options.changes.stack_profile === undefined) throw new SettingsError('SETTINGS_ARGUMENTS', '--app only names the app a --stack-profile is for.');
   if (command === 'set' && !Object.keys(options.changes).length) throw new SettingsError('SETTINGS_ARGUMENTS', 'set needs at least one setting to change.');
   return options;
 }
@@ -379,7 +439,7 @@ function hereUnread(state) {
   if (state.state === 'UNAVAILABLE') return 'Toolkit could not read this repository\'s governance here because GitHub could not be checked: the next controller takeover once it can be checked makes them';
   return 'Toolkit could not read this repository\'s governance here because its programme file on the default branch is not valid: the next controller takeover after it is fixed makes them';
 }
-const USAGE = 'Usage: toolkit-controller-settings.cjs show|render|set --here|--file <settings.json> [set: --owner-said "<words>" and --repository, --stack-profile, --live-lanes, --placement, --device or --folder] [--json]';
+const USAGE = 'Usage: toolkit-controller-settings.cjs show|render|set --here|--file <settings.json> [set: --owner-said "<words>" and --repository, --live-lanes, --stack-profile [--app], --device or --folder] [--json]';
 
 function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = process.stderr, environment = process.env, now, cwd = process.cwd(), registryOptions = {} } = {}) {
   let options;
@@ -399,8 +459,11 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
     const who = off || HERE_NONE;
     if (none && options.command !== 'show') throw new SettingsError('SETTINGS_MISSING', options.command === 'set' ? (off ? `There are no controller settings on this computer yet, so nothing was changed: ${off}.` : `There are no controller settings on this computer yet, so nothing was changed: run the controller takeover first (${HERE_NONE}), then set them.`) : `There are no controller settings on this computer yet: ${who}.`);
     if (options.command === 'show') {
+      // The values stated in one line, the takeover's words, with or without a file (governed or not).
       const value = settings.read();
-      stdout.write(options.json ? `${JSON.stringify({ settings: value })}\n` : `${value ? JSON.stringify(value, null, 2) : options.here ? `No controller settings on this computer yet: ${who}.` : 'No controller settings yet.'}\n`);
+      const said = stated({ settings: value, app: settings.app() });
+      stdout.write(options.json ? `${JSON.stringify({ settings: value, stated: said })}\n`
+        : `${[`Controller settings: ${said.text}${said.ask ? `; ${said.ask}` : ''}.`, value ? JSON.stringify(value, null, 2) : options.here ? `No controller settings file on this computer yet: ${who}.` : 'No controller settings file yet.'].join('\n')}\n`);
       return 0;
     }
     if (options.command === 'render') {
@@ -423,4 +486,4 @@ function main(argv = process.argv.slice(2), { stdout = process.stdout, stderr = 
 }
 
 if (require.main === module) process.exitCode = main();
-module.exports = Object.freeze({ ControllerSettings, DEFAULT_REL, defaultSettings, liveLanes, localFile, localSettings, readSettings, refusedSession, replaceFile, storePath, main });
+module.exports = Object.freeze({ APP_PROFILES, ControllerSettings, DEFAULT_REL, defaultSettings, gatePin, liveLanes, localFile, localSettings, profileFor, readSettings, refusedSession, renderLines, replaceFile, stated, storePath, main });

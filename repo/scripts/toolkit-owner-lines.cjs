@@ -66,7 +66,8 @@ const PLACE = `(?:${Object.values(PLACES).join('|')})`;
 // naming one is the same place as another line only when both name the same kinds (computerKinds).
 const COMPUTER_KINDS = /\b(laptop|desktop|pc)\b/gi;
 const computerKinds = text => [...new Set((text.match(COMPUTER_KINDS) || []).map(word => word.toLowerCase()))].sort().join(' and ');
-const PLACEMENT = shape(`(?:all )?(?:the )?(?:gates run|gate work runs) (${PLACE})((?:; G[012] ${PLACE})*)(?: \\(([^()]+)\\))?`);
+// ", else in cloud threads" is the owner's rule as the settings line says it (Remote Control first).
+const PLACEMENT = shape(`(?:all )?(?:the )?(?:gates run|gate work runs) (${PLACE})(?:, else in cloud threads)?((?:; G[012] ${PLACE})*)(?: \\(([^()]+)\\))?`);
 const GATE_PLACE = new RegExp(`; (G[012]) (${PLACE})`, 'gi');
 // A folder in the brackets after a placement; a device there is read only when it is the settings' own.
 const FOLDER_ONLY = /^(?:[A-Za-z]:[\\/]|~?[\\/])[A-Za-z0-9._:\\/~-]*$/;
@@ -294,14 +295,20 @@ class OwnerLineLint {
   }
 
   // What the settings say for `key`: { value, tail, body } with the rendered line's text, or null.
+  // The lanes and profile lines are replaced by the one line that points to the settings file, which
+  // holds their values (INT-TK421-1513); where gates run is the owner's rule, Remote Control first
+  // (INT-TK421-1512), with the device and folder the settings name.
   #current(key) {
     if (!this.#settings) return null;
-    const { live_lanes: lanes, stack_profile: profile, placement } = this.#settings;
-    const [lanesLine, profileLine, placementLine] = this.#rendered.project_lines.map(line => line.replace(BULLET, ''));
+    const settingsModule = require('./toolkit-controller-settings.cjs');
+    const { live_lanes: lanes, placement = {} } = this.#settings;
+    const app = require('./agent-host-markers.cjs').detectAgentHost(this.#environment);
+    const profile = settingsModule.profileFor({ settings: this.#settings, app }).profile;
+    const [pointerLine, placementLine] = this.#rendered.project_lines.map(line => line.replace(BULLET, ''));
     return {
-      live_lanes: { value: String(lanes), tail: null, body: lanesLine },
-      stack_profile: { value: profile, tail: null, body: profileLine },
-      placement: { value: placementLabel(placement.default, placement.gates || {}), tail: [placement.device, placement.folder].filter(Boolean).join(', ') || null, body: placementLine },
+      live_lanes: { value: String(lanes), tail: null, body: pointerLine },
+      stack_profile: { value: profile || 'none yet for this app', tail: null, body: pointerLine },
+      placement: { value: 'remote_control', tail: [placement.device, placement.folder].filter(Boolean).join(', ') || null, body: placementLine },
     }[key];
   }
 
@@ -319,7 +326,9 @@ class OwnerLineLint {
     const stated = new Map();
     const seenWords = [];
     const seenSame = new Map();
-    const own = { text: this.#current('placement')?.tail || null, device: this.#settings?.placement.device || null };
+    const own = { text: this.#current('placement')?.tail || null, device: this.#settings?.placement?.device || null };
+    // The settings lines already in the file: a line they cover is removed rather than replaced.
+    const present = new Set(lines.map(entry => entry.body));
     const overlaps = new Map((this.#blockBody ? blockOverlaps(text, this.#blockBody, outside) : []).map(entry => [entry.line, entry.block]));
     const blockSame = new Set(this.#blockBody ? readLines(normalizeBody(this.#blockBody), () => true).filter(line => !line.hold).map(line => sameText(line.body)) : []);
     for (const line of lines) {
@@ -336,7 +345,7 @@ class OwnerLineLint {
         add('held', `It reads like ${says ? `${LABELS[says.key]} ${says.value}` : 'a post format'}, but ${hold}, so no fix is offered.`);
         continue;
       }
-      if (says) { this.#checkSetting(line, says, stated, add); continue; }
+      if (says) { this.#checkSetting(line, says, stated, add, present); continue; }
       if (format) {
         add('overrides-block', 'It sets a post format of its own, against the house format in Toolkit\'s block. Remove it to use the block\'s, or keep it as the owner\'s own choice: end it with "(kept by the owner)".', { action: 'delete' });
         continue;
@@ -363,7 +372,7 @@ class OwnerLineLint {
     return { lines, result: { findings, unknown } };
   }
 
-  #checkSetting(line, says, stated, add) {
+  #checkSetting(line, says, stated, add, present = new Set()) {
     const label = LABELS[says.key];
     const current = this.#current(says.key);
     const isRendered = current && line.body === current.body;
@@ -385,14 +394,16 @@ class OwnerLineLint {
     if (!current) { add('setting', `It states the ${label}, which belongs in the controller settings: set it there on the owner's word, then this line can be rendered from them.`); return; }
     if (isRendered) return;
     // A kind of computer is the settings' device only where the line names that device too.
-    const device = says.key === 'placement' ? this.#settings.placement.device : null;
+    const device = says.key === 'placement' ? this.#settings.placement?.device : null;
     if (device && says.computer && !(says.tail === device || String(says.tail).startsWith(`${device}, `))) {
-      add('conflicts-setting', `It says ${label} ${says.value} ${says.where}, but the controller settings ${says.value === current.value ? '' : `say ${current.value} and `}name the device ${device}: it may be another computer. Ask the owner which one stands, or change the settings on the owner's word; no fix is offered.`);
+      add('conflicts-setting', `It says ${label} ${says.value} ${says.where}, but ${says.value === current.value ? '' : 'gates run by Remote Control, else in cloud threads (the owner\'s rule), and '}the controller settings name the device ${device}: it may be another computer. Ask the owner which one stands, or change the settings on the owner's word; no fix is offered.`);
       return;
     }
-    const fix = { action: 'replace', with: `${line.bullet}${current.body}` };
-    if (says.value === current.value && (!says.tail || says.tail === current.tail)) add('repeats-setting', 'It says what the controller settings already say; the settings line replaces it.', fix);
-    else add('conflicts-setting', `It says ${label} ${says.value}${says.tail ? ` (${says.tail})` : ''}, but the controller settings say ${current.value}${says.tail && current.tail ? ` (${current.tail})` : ''}. Replace it with the settings line, or change the settings on the owner's word.`, fix);
+    const fix = present.has(current.body) ? { action: 'delete' } : { action: 'replace', with: `${line.bullet}${current.body}` };
+    const fixed = fix.action === 'delete' ? 'the settings line already in this file covers it' : 'the settings line replaces it';
+    if (says.value === current.value && (!says.tail || says.tail === current.tail)) add('repeats-setting', `It says what the controller settings already say; ${fixed}.`, fix);
+    else if (says.key === 'placement') add('conflicts-setting', `It says ${label} ${says.value}${says.tail ? ` (${says.tail})` : ''}, but gates run by Remote Control, else in cloud threads (the owner's rule)${says.tail && current.tail ? `, on ${current.tail}` : ''}. ${fix.action === 'delete' ? 'Remove it' : 'Replace it with the settings line'}, or change the device or folder on the owner's word.`, fix);
+    else add('conflicts-setting', `It says ${label} ${says.value}, but the controller settings say ${current.value}. ${fix.action === 'delete' ? 'Remove it' : 'Replace it with the settings line'}, or change the settings on the owner's word.`, fix);
   }
 
   // Applies the fixes named by id, which must all be offered for the text as it is now; returns the
@@ -405,12 +416,21 @@ class OwnerLineLint {
     const chosen = ids.map(id => findings.find(finding => finding.id === id && finding.fix));
     const missing = ids.filter((id, index) => !chosen[index]);
     if (missing.length) throw new LintError('LINT_STALE_FIX', `These fixes are not offered for the file and settings as they are now, so nothing was changed: ${missing.join(', ')}. Run check again and ask the owner again.`);
+    // Two lines replaced by the same settings line leave it once: the first stays, a later one goes.
+    const written = new Set(lines.map(line => line.body));
+    const actions = new Map([...chosen].sort((a, b) => a.line - b.line).map(finding => {
+      if (finding.fix.action !== 'replace') return [finding, 'delete'];
+      const body = finding.fix.with.replace(BULLET, '');
+      if (written.has(body)) return [finding, 'delete'];
+      written.add(body);
+      return [finding, 'replace'];
+    }));
     let next = text;
     for (const finding of [...chosen].sort((a, b) => b.line - a.line)) {
       const { start, end, next: after } = lines.find(line => line.number === finding.line);
-      next = finding.fix.action === 'delete' ? next.slice(0, start) + next.slice(after) : next.slice(0, start) + finding.fix.with + next.slice(end);
+      next = actions.get(finding) === 'delete' ? next.slice(0, start) + next.slice(after) : next.slice(0, start) + finding.fix.with + next.slice(end);
     }
-    return { text: next, applied: chosen.map(finding => ({ id: finding.id, line: finding.line, action: finding.fix.action, text: finding.text })) };
+    return { text: next, applied: chosen.map(finding => ({ id: finding.id, line: finding.line, action: actions.get(finding), text: finding.text })) };
   }
 }
 

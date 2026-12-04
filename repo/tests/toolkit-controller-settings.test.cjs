@@ -35,13 +35,24 @@ function cli(argv, { environment = {}, now = NOW } = {}) {
 const set = (file, flags, options) => cli(['set', '--file', file, ...flags], options);
 const render = file => JSON.parse(cli(['render', '--file', file, '--json']).out);
 const stored = file => JSON.parse(fs.readFileSync(file, 'utf8'));
-const FIRST = ['--repository', 'example-owner/example-repo', '--stack-profile', 'owner-claude'];
+const FIRST = ['--repository', 'example-owner/example-repo'];
+// The environment of a session Claude Code started, and of one Codex started (agent-host-markers.cjs).
+const CLAUDE = { CLAUDECODE: '1' };
+const CODEX = { CODEX_THREAD_ID: 'thread-1' };
 function settingsFile(t, flags = ['--live-lanes', '1']) {
   const file = path.join(scratch(t), 'settings.json');
-  const made = set(file, [...FIRST, '--placement', 'remote_control,G2=cloud', '--folder', 'C:\\work\\example-repo', ...flags, '--owner-said', 'one lane, G2 in the cloud']);
+  const made = set(file, [...FIRST, '--device', 'work-pc', '--folder', 'C:\\work\\example-repo', ...flags, '--owner-said', 'one lane, gates on work-pc']);
   assert.equal(made.code, 0, made.err);
   return file;
 }
+// A file as an older Toolkit wrote it: one stack profile for every app and a placement choice.
+const OLD_AT = '2026-11-20T08:00:00.000Z';
+const oldFile = (extra = {}) => pretty({ schema: 'toolkit.controller-settings.v1', repository: 'example-owner/example-repo', stack_profile: 'owner-gpt', live_lanes: 3,
+  placement: { default: 'cloud', gates: { G2: 'any' }, device: 'work-pc', folder: 'C:\\work\\example-repo' },
+  said: { live_lanes: { at: OLD_AT, owner_said: 'three lanes' }, stack_profile: { at: OLD_AT, owner_said: 'use gpt' }, placement: { at: OLD_AT, owner_said: 'gates in the cloud' } },
+  changes: [{ at: OLD_AT, keys: ['repository', 'stack_profile', 'live_lanes', 'placement'], owner_said: 'set up' }], ...extra });
+const POINTER = '- Live lanes and stack profile: read them from this computer\'s controller settings file with toolkit-controller-settings.cjs show --here, never from memory.';
+const ROUTE = 'GATE ROUTE: live lanes and stack profile in this computer\'s controller settings file (toolkit-controller-settings.cjs show --here); gates by Remote Control, else cloud';
 // Runs fn with fs functions replaced, then puts them back.
 function withFs(replacements, fn) {
   const real = Object.fromEntries(Object.keys(replacements).map(name => [name, fs[name]]));
@@ -49,25 +60,27 @@ function withFs(replacements, fn) {
   try { return fn(real); } finally { Object.assign(fs, real); }
 }
 
-test('row 1: changing live lanes from 1 to 2 changes the rendered project lines and the GATE ROUTE line', t => {
+// INT-TK421-1513: the project lines and the GATE ROUTE memory line only point to the file; no value of
+// live lanes or the stack profile is ever copied into them. Red on the parent: they held both values.
+test('row 1: live lanes change in the file, and the rendered project lines and GATE ROUTE line only point to it', t => {
   const file = settingsFile(t);
   const one = render(file);
-  assert.equal(one.gate_route, 'GATE ROUTE: profile owner-claude lanes 1 placement remote_control G2=cloud folder C:\\work\\example-repo');
-  assert.equal(one.project_lines[0], '- Lanes: 1 working lane (owner, 2026-11-25)');
-  const changed = set(file, ['--live-lanes', '2', '--owner-said', 'lanes 2'], { now: () => new Date('2026-11-26T09:00:00.000Z') });
+  assert.equal(one.gate_route, `${ROUTE}; folder C:\\work\\example-repo`);
+  assert.deepEqual(one.project_lines, [POINTER, '- Gates run on this device by Remote Control, else in cloud threads (work-pc, C:\\work\\example-repo).']);
+  const changed = set(file, ['--live-lanes', '2', '--stack-profile', 'owner-gpt', '--owner-said', 'lanes 2, gpt here'], { environment: CLAUDE, now: () => new Date('2026-11-26T09:00:00.000Z') });
   assert.equal(changed.code, 0, changed.err);
-  assert.match(changed.out, /^Changed and read back: live_lanes\.$/m);
+  assert.match(changed.out, /^Changed and read back: stack_profiles, live_lanes\.$/m);
   // INT-TK421-1515: saved on this computer only; no store copy to save or reconcile.
   assert.match(changed.out, /^Saved on this computer only, which is where every controller check reads it; no other copy is kept.$/m);
   assert.doesNotMatch(changed.out, /evidence store|toolkit-store/);
   const two = render(file);
-  assert.equal(two.gate_route, 'GATE ROUTE: profile owner-claude lanes 2 placement remote_control G2=cloud folder C:\\work\\example-repo');
-  assert.equal(two.project_lines[0], '- Lanes: 2 working lanes (owner, 2026-11-26)');
-  assert.deepEqual(two.project_lines.slice(1), one.project_lines.slice(1), 'only the lanes line moves');
+  assert.deepEqual(two, one, 'the lines hold no value, so a changed value moves none of them');
+  for (const line of [...two.project_lines, two.gate_route]) assert.doesNotMatch(line, /owner-gpt|owner-claude|\b2\b|lanes?:? \d/, line);
+  assert.equal(stored(file).live_lanes, 2);
   // The owner's words are kept with the change and with the setting; the same value again changes nothing.
-  assert.deepEqual(stored(file).changes.at(-1), { at: '2026-11-26T09:00:00.000Z', keys: ['live_lanes'], owner_said: 'lanes 2' });
-  assert.deepEqual(stored(file).said.live_lanes, { at: '2026-11-26T09:00:00.000Z', owner_said: 'lanes 2' });
-  assert.match(set(file, ['--live-lanes', '2', '--owner-said', 'lanes 2']).out, /^Nothing changed: the settings already say that\.$/m);
+  assert.deepEqual(stored(file).changes.at(-1), { at: '2026-11-26T09:00:00.000Z', keys: ['stack_profiles', 'live_lanes'], owner_said: 'lanes 2, gpt here' });
+  assert.deepEqual(stored(file).said.live_lanes, { at: '2026-11-26T09:00:00.000Z', owner_said: 'lanes 2, gpt here' });
+  assert.match(set(file, ['--live-lanes', '2', '--stack-profile', 'owner-gpt', '--owner-said', 'lanes 2'], { environment: CLAUDE }).out, /^Nothing changed: the settings already say that\.$/m);
   // The Projects block renders with the settings' lines after it, and says why when it cannot read them.
   const projects = settings => spawnSync(process.execPath, [path.join(ROOT, 'repo/scripts/toolkit-projects-instructions.cjs'), '--render', '--settings', settings], { encoding: 'utf8' });
   const rendered = projects(file);
@@ -78,24 +91,88 @@ test('row 1: changing live lanes from 1 to 2 changes the rendered project lines 
   assert.match(missing.stderr, /^There are no controller settings yet/);
 });
 
-test('the lanes line names the owner only for a number the owner set, with the date they set it', t => {
+// Stated values (the takeover's words, and show's first line): the live lanes with who set them and the
+// stack profile with where it comes from, with or without a file. Red on the parent: show printed the
+// file only, and no line said where the profile came from.
+test('show states the live lanes and the stack profile with where each comes from, with or without a file', t => {
   const file = path.join(scratch(t), 'settings.json');
-  assert.equal(set(file, [...FIRST, '--owner-said', 'use owner-claude here']).code, 0);
-  assert.equal(render(file).project_lines[0], '- Lanes: 1 working lane', 'the owner gave no number');
-  // The owner says the number that is also the default: it is recorded and named.
+  const first = text => text.split('\n')[0];
+  assert.equal(first(cli(['show', '--file', file], { environment: CLAUDE }).out), 'Controller settings: 1 live lane (Toolkit\'s default), stack profile owner-claude (from Claude Code).');
+  assert.equal(first(cli(['show', '--file', file], { environment: CODEX }).out), 'Controller settings: 1 live lane (Toolkit\'s default), stack profile owner-gpt (from Codex).');
+  assert.equal(first(cli(['show', '--file', file], { environment: {} }).out), 'Controller settings: 1 live lane (Toolkit\'s default), no stack profile yet for an app Toolkit cannot name by its markers; ask the owner once which stack profile the controller uses in an app Toolkit cannot name by its markers, then save their answer with toolkit-controller-settings.cjs set --here --stack-profile <id> --app <this app\'s name> --owner-said "<their words>".');
+  assert.equal(set(file, [...FIRST, '--owner-said', 'set it up']).code, 0);
+  assert.equal(first(cli(['show', '--file', file], { environment: CLAUDE }).out), 'Controller settings: 1 live lane (Toolkit\'s default), stack profile owner-claude (from Claude Code).', 'the owner gave no number');
+  // The owner says the number that is also the default: it is theirs now.
   assert.equal(set(file, ['--live-lanes', '1', '--owner-said', 'one lane'], { now: DAY('2026-11-26') }).code, 0);
-  assert.equal(render(file).project_lines[0], '- Lanes: 1 working lane (owner, 2026-11-26)');
-  assert.equal(set(file, ['--live-lanes', '3', '--owner-said', 'lanes 3'], { now: DAY('2026-11-27') }).code, 0);
+  assert.equal(set(file, ['--stack-profile', 'owner-gpt', '--owner-said', 'gpt in claude code'], { environment: CLAUDE }).code, 0);
+  const shown = JSON.parse(cli(['show', '--file', file, '--json'], { environment: CLAUDE }).out);
+  assert.deepEqual(shown.stated, { live_lanes: 1, stack_profile: 'owner-gpt', source: 'saved', text: '1 live lane (the owner), stack profile owner-gpt (saved for Claude Code)', ask: null });
   // Changes of other settings, even enough to drop the record of this one, move neither date nor words.
+  assert.equal(set(file, ['--live-lanes', '3', '--owner-said', 'lanes 3'], { now: DAY('2026-11-27') }).code, 0);
   for (let day = 1; day <= 25; day += 1) assert.equal(set(file, ['--device', `dev-${day}`, '--owner-said', `device ${day}`], { now: DAY(`2026-12-${String(day).padStart(2, '0')}`) }).code, 0);
   assert.equal(stored(file).changes.length, 20);
   assert.ok(stored(file).changes.every(change => !change.keys.includes('live_lanes')));
-  assert.equal(render(file).project_lines[0], '- Lanes: 3 working lanes (owner, 2026-11-27)');
-  assert.equal(stored(file).said.live_lanes.owner_said, 'lanes 3');
-  // A placement or profile the owner says again for the first time is recorded the same way.
-  const other = path.join(scratch(t), 'settings.json');
-  set(other, [...FIRST, '--owner-said', 'use owner-claude here']);
-  assert.match(set(other, ['--placement', 'remote_control', '--owner-said', 'gates on my computer']).out, /^Changed and read back: placement\.$/m);
+  assert.deepEqual(stored(file).said.live_lanes, { at: '2026-11-27T08:00:00.000Z', owner_said: 'lanes 3' });
+});
+
+// INT-TK421-1513: the stack profile follows the app the controller runs in, never asked where the app
+// gives one. Red on the parent: there was no per-app rule, and a file with no profile read "from the app".
+test('the stack profile follows the app: Claude Code owner-claude, Codex owner-gpt, a Claude Code cloud session owner-claude, both or neither none', () => {
+  const { detectAgentHost } = require('../scripts/agent-host-markers.cjs');
+  const profileOf = environment => settingsModule.profileFor({ settings: null, app: detectAgentHost(environment) });
+  for (const [name, environment, expected] of [
+    ['Claude Code', CLAUDE, { profile: 'owner-claude', source: 'app' }],
+    ['Claude Code by its entrypoint only', { CLAUDE_CODE_ENTRYPOINT: 'cli' }, { profile: 'owner-claude', source: 'app' }],
+    ['a Claude Code cloud session', { CLAUDE_CODE_REMOTE: 'true', CLAUDECODE: '1', CLAUDE_CODE_ENTRYPOINT: 'remote' }, { profile: 'owner-claude', source: 'app' }],
+    ['Codex', CODEX, { profile: 'owner-gpt', source: 'app' }],
+    ['Codex in its sandbox', { CODEX_SANDBOX: 'seatbelt' }, { profile: 'owner-gpt', source: 'app' }],
+    ['both apps (one started from the other)', { ...CLAUDE, ...CODEX }, { profile: null, source: null }],
+    ['neither', {}, { profile: null, source: null }],
+  ]) assert.deepEqual(profileOf(environment), expected, name);
+  // Each app's default is a profile the stack registry has.
+  for (const profile of Object.values(settingsModule.APP_PROFILES)) assert.ok(PROFILES.includes(profile), profile);
+});
+
+// INT-TK421-1513: an answer is saved for its app; an older file's single profile and placement choice
+// still read, are never used, and leave with the next set. Red on the parent: one stack_profile for
+// every app, and --placement was a setting.
+test('a stack profile is saved per app, and an older file\'s single profile and placement choice read, go unused and leave with the next set', t => {
+  const file = path.join(scratch(t), 'settings.json');
+  assert.equal(set(file, [...FIRST, '--stack-profile', 'owner-gpt', '--owner-said', 'gpt in claude code'], { environment: CLAUDE }).code, 0);
+  assert.deepEqual(stored(file).stack_profiles, { 'claude-code': 'owner-gpt' });
+  const value = stored(file);
+  assert.deepEqual(settingsModule.profileFor({ settings: value, app: 'claude-code' }), { profile: 'owner-gpt', source: 'saved' });
+  assert.deepEqual(settingsModule.profileFor({ settings: value, app: 'codex' }), { profile: 'owner-gpt', source: 'app' }, 'one app\'s answer never changes another\'s');
+  // An app Toolkit cannot name by its markers is named with --app, and its answer is its own.
+  const unnamed = set(file, ['--stack-profile', 'owner-claude', '--owner-said', 'claude in opencode']);
+  assert.deepEqual([unnamed.code, unnamed.err], [2, 'Toolkit cannot tell which app this session runs in, so name the app the stack profile is for with --app <name>.\n']);
+  assert.equal(set(file, ['--stack-profile', 'owner-claude', '--app', 'opencode', '--owner-said', 'claude in opencode']).code, 0);
+  assert.deepEqual(stored(file).stack_profiles, { 'claude-code': 'owner-gpt', opencode: 'owner-claude' });
+  assert.deepEqual(settingsModule.profileFor({ settings: stored(file), app: 'opencode' }), { profile: 'owner-claude', source: 'saved' });
+  assert.deepEqual(settingsModule.profileFor({ settings: stored(file), app: 'other-app' }), { profile: null, source: null });
+  for (const [flags, message] of [[['--app', 'opencode'], '--app only names the app a --stack-profile is for.'], [['--stack-profile', 'owner-claude', '--app', 'unknown'], /^--app is the app's name/],
+    [['--stack-profile', 'owner-claude', '--app', 'Open Code'], /^--app is the app's name/],
+    [['--placement', 'cloud'], '--placement is retired: where gates run is not a setting, they prefer Remote Control, then cloud (the owner\'s rule). --device and --folder still name where a Remote Control gate opens.']]) {
+    const refused = set(file, [...flags, '--owner-said', 'x']);
+    assert.equal(refused.code, 2, flags.join(' '));
+    if (typeof message === 'string') assert.equal(refused.err, `${message}\n`); else assert.match(refused.err, message);
+  }
+  // An older file: it reads, its single profile and placement choice are never used, and the next set drops them.
+  const old = path.join(scratch(t), 'old.json');
+  fs.writeFileSync(old, oldFile());
+  assert.equal(read(fs.readFileSync(old)), true, 'an older file still reads');
+  assert.deepEqual(settingsModule.profileFor({ settings: stored(old), app: 'claude-code' }), { profile: 'owner-claude', source: 'app' }, 'the single profile is not used');
+  assert.deepEqual(render(old).project_lines, [POINTER, '- Gates run on this device by Remote Control, else in cloud threads (work-pc, C:\\work\\example-repo).'], 'the saved cloud choice is not used');
+  assert.equal(set(old, ['--live-lanes', '2', '--owner-said', 'two lanes'], { now: DAY('2026-11-28') }).code, 0);
+  const next = stored(old);
+  assert.equal(next.stack_profile, undefined);
+  assert.deepEqual(next.placement, { device: 'work-pc', folder: 'C:\\work\\example-repo' });
+  assert.deepEqual(Object.keys(next.said).sort(), ['live_lanes', 'placement']);
+  assert.deepEqual(next.changes.map(change => change.keys), [['repository', 'stack_profile', 'live_lanes', 'placement'], ['live_lanes']], 'the history is kept as it was');
+  // An older file with only the retired choice in placement loses placement altogether.
+  fs.writeFileSync(old, oldFile({ placement: { default: 'remote_control' } }));
+  assert.equal(set(old, ['--live-lanes', '4', '--owner-said', 'four lanes']).code, 0);
+  assert.deepEqual([stored(old).placement, stored(old).said.placement], [undefined, undefined]);
 });
 
 // ---- Who may write (closure matrix: role x row x state) ---------------------------------------
@@ -164,25 +241,25 @@ test('every state of the flow (governance on, off or undecided, project host or 
     };
   }
   const expected = { gate: 1, helper: 1, controller: 0, files: ['settings.json'],
-    read: 'Project lines:\n- Lanes: 2 working lanes (owner, DATE)\n- Stack profile: owner-claude\n- Gates run on this device by Remote Control.\n\nProject memory line:\nGATE ROUTE: profile owner-claude lanes 2 placement remote_control\n' };
+    read: `Project lines:\n${POINTER}\n- Gates run on this device by Remote Control, else in cloud threads.\n\nProject memory line:\n${ROUTE}\n` };
   for (const name of Object.keys(states)) assert.deepEqual(outcomes[name], expected, name);
 });
 
 test('bad values are refused before anything is written', t => {
   const file = settingsFile(t);
   const text = fs.readFileSync(file, 'utf8');
-  for (const bad of [['--live-lanes', '0'], ['--live-lanes', '10'], ['--placement', 'laptop'], ['--placement', 'cloud,G3=cloud'], ['--placement', 'cloud,G2=any,G2=cloud'],
+  for (const bad of [['--live-lanes', '0'], ['--live-lanes', '10'], ['--placement', 'remote_control'],
     ...['not a repo', 'example-owner/..', 'example-owner/.', 'example-owner/repo.git', 'example-owner/repo.GIT', '-x/repo'].map(name => ['--repository', name])]) {
     assert.equal(set(file, [...bad, '--owner-said', 'x']).code, 2, bad.join(' '));
   }
   assert.equal(set(file, ['--repository', 'example-owner/.github', '--owner-said', 'x']).code, 0, 'a repository may start with a full stop');
   fs.writeFileSync(file, text);
-  assert.equal(set(file, ['--stack-profile', 'no-such-profile', '--owner-said', 'x']).code, 1, 'a profile the registry does not have');
+  assert.equal(set(file, ['--stack-profile', 'no-such-profile', '--owner-said', 'x'], { environment: CLAUDE }).code, 1, 'a profile the registry does not have');
   assert.equal(fs.readFileSync(file, 'utf8'), text);
-  // A first set needs the repository and the profile, and says so.
-  for (const flags of [['--live-lanes', '1'], ['--placement', 'remote_control'], ['--repository', 'example-owner/example-repo'], ['--stack-profile', 'owner-claude']]) {
-    const first = set(`${file}.new`, [...flags, '--owner-said', 'x']);
-    assert.deepEqual([first.code, first.err], [2, 'There are no controller settings yet: the first set needs --repository and --stack-profile.\n'], flags.join(' '));
+  // A first set needs the repository (the profile follows the app), and says so.
+  for (const flags of [['--live-lanes', '1'], ['--device', 'work-pc'], ['--stack-profile', 'owner-claude']]) {
+    const first = set(`${file}.new`, [...flags, '--owner-said', 'x'], { environment: CLAUDE });
+    assert.deepEqual([first.code, first.err], [2, 'There are no controller settings yet: the first set needs --repository.\n'], flags.join(' '));
   }
   assert.ok(!fs.existsSync(`${file}.new`));
 });
@@ -222,7 +299,14 @@ test('the settings reader is default-deny: unknown keys, types, characters and f
     ['unknown place', { ...good, placement: { default: 'laptop' } }],
     ['unknown gate', { ...good, placement: { default: 'cloud', gates: { G9: 'cloud' } } }],
     ['placement extra key', { ...good, placement: { ...good.placement, owner: 'me' } }],
+    ['placement as text', { ...good, placement: 'remote_control' }],
     ['unknown profile', { ...good, stack_profile: 'no-such-profile' }],
+    ['unknown profile for an app', { ...good, stack_profiles: { 'claude-code': 'no-such-profile' } }],
+    ['a profile for "unknown"', { ...good, stack_profiles: { unknown: 'owner-claude' } }],
+    ['a profile for an unreadable app name', { ...good, stack_profiles: { 'Claude Code': 'owner-claude' } }],
+    ['no app in the profiles', { ...good, stack_profiles: {} }],
+    ['profiles as a list', { ...good, stack_profiles: ['owner-claude'] }],
+    ['a profile as a number', { ...good, stack_profiles: { codex: 1 } }],
     ['repository outside its folder', { ...good, repository: 'example-owner/..' }],
     ['no said', (({ said, ...rest }) => rest)(good)],
     ['said for another key', { ...good, said: { ...good.said, repository: good.said.live_lanes } }],
@@ -239,7 +323,7 @@ test('the settings reader is default-deny: unknown keys, types, characters and f
   const text = bytes.toString();
   for (const [name, form] of [
     ['a repeated key', text.replace('"live_lanes": 1', '"live_lanes": 1,\n  "live_lanes": 9')],
-    ['a repeated key in placement', text.replace('"default": "remote_control"', '"default": "remote_control",\n    "default": "cloud"')],
+    ['a repeated key in placement', text.replace('"device": "work-pc"', '"device": "work-pc",\n    "device": "other-pc"')],
     ['one line', JSON.stringify(good)],
     ['a comment', `// settings\n${text}`],
     ['no final newline', text.trimEnd()],
@@ -310,11 +394,18 @@ test('a linked settings file stays a link', { skip: process.platform === 'win32'
 
 test('a profile the registry dropped is repaired by setting another, and holds everything else', t => {
   const file = settingsFile(t);
-  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('"stack_profile": "owner-claude"', '"stack_profile": "dropped-profile"'));
+  assert.equal(set(file, ['--stack-profile', 'owner-gpt', '--owner-said', 'gpt here'], { environment: CLAUDE }).code, 0);
+  fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('"claude-code": "owner-gpt"', '"claude-code": "dropped-profile"'));
   assert.equal(cli(['render', '--file', file]).code, 1);
   assert.equal(set(file, ['--live-lanes', '2', '--owner-said', 'x']).code, 1);
-  assert.equal(set(file, ['--stack-profile', 'owner-claude', '--owner-said', 'back to owner-claude']).code, 0);
-  assert.equal(render(file).project_lines[1], '- Stack profile: owner-claude');
+  assert.equal(set(file, ['--stack-profile', 'owner-claude', '--owner-said', 'back to owner-claude'], { environment: CLAUDE }).code, 0);
+  assert.deepEqual(stored(file).stack_profiles, { 'claude-code': 'owner-claude' });
+  // The retired single profile, dropped from the registry, is repaired the same way, and leaves with that write.
+  const old = path.join(scratch(t), 'old.json');
+  fs.writeFileSync(old, oldFile({ stack_profile: 'dropped-profile' }));
+  assert.equal(set(old, ['--live-lanes', '2', '--owner-said', 'x']).code, 1);
+  assert.equal(set(old, ['--stack-profile', 'owner-claude', '--owner-said', 'claude here'], { environment: CLAUDE }).code, 0);
+  assert.deepEqual([stored(old).stack_profile, stored(old).stack_profiles], [undefined, { 'claude-code': 'owner-claude' }]);
 });
 
 // INT-TK421-1515: the settings live only on this computer, one file per repository in Toolkit's own
@@ -336,20 +427,23 @@ test('this computer\'s settings file: made from the default or the store copy, n
   const value = stored(made.file);
   assert.deepEqual([value.live_lanes, value.stack_profile, value.said, value.changes], [1, undefined, {}, []]);
   assert.equal(value.guidance, settingsModule.defaultSettings().guidance);
-  assert.equal(render(made.file).gate_route, 'GATE ROUTE: profile from the app lanes 1 placement remote_control');
+  assert.equal(render(made.file).gate_route, ROUTE);
   assert.equal(lanes('repo-id-one'), 1);
   assert.equal(lanes('repo-id-one', 'example-owner/other'), null, 'another repository\'s file is not used');
   // A file that exists is never replaced, even by a store copy.
   const before = fs.readFileSync(made.file);
-  const storeText = fs.readFileSync(settingsFile(t, ['--live-lanes', '3']), 'utf8');
+  // The store copy an older Toolkit wrote: a single profile and a placement choice.
+  const storeText = oldFile();
   assert.equal(settingsModule.localSettings({ repositoryId: 'repo-id-one', repository: 'example-owner/example-repo', registryOptions, storeText }).made, null);
   assert.deepEqual(fs.readFileSync(made.file), before);
-  // Moved once from the store copy: its values and history kept, Toolkit's guidance added.
+  // Moved once from the store copy: its values and history kept, Toolkit's guidance added; its single
+  // profile and placement choice come along unused, and the next set drops them.
   const moved = settingsModule.localSettings({ repositoryId: 'repo-id-two', repository: 'example-owner/example-repo', registryOptions, storeText });
   assert.equal(moved.made, 'store');
   const kept = stored(moved.file);
-  assert.deepEqual([kept.live_lanes, kept.stack_profile, kept.changes.length, kept.said.live_lanes.owner_said], [3, 'owner-claude', 1, 'one lane, G2 in the cloud']);
+  assert.deepEqual([kept.live_lanes, kept.stack_profile, kept.changes.length, kept.said.live_lanes.owner_said], [3, 'owner-gpt', 1, 'three lanes']);
   assert.equal(kept.guidance, settingsModule.defaultSettings().guidance);
+  assert.deepEqual(settingsModule.profileFor({ settings: kept, app: 'claude-code' }), { profile: 'owner-claude', source: 'app' });
   // A store copy for another repository is refused, and nothing is written.
   assert.throws(() => settingsModule.localSettings({ repositoryId: 'repo-id-three', repository: 'example-owner/other', registryOptions, storeText }), error => error.code === 'SETTINGS_INVALID');
   assert.equal(fs.existsSync(settingsModule.localFile('repo-id-three', registryOptions)), false);
@@ -429,7 +523,9 @@ test('--here with no file names, for each governance state that is not ENABLED, 
     assert.doesNotMatch(changed.err, /run the controller takeover first/, item.name);
     const shown = run(['show', '--here']);
     assert.equal(shown.code, 0, item.name);
-    assert.match(shown.out, new RegExp(`^No controller settings on this computer yet: ${quote(item.show || item.words)}\\.$`, 'm'), item.name);
+    assert.match(shown.out, new RegExp(`^No controller settings file on this computer yet: ${quote(item.show || item.words)}\\.$`, 'm'), item.name);
+    // The values are stated alike, governed or not (an ungoverned takeover runs this same show).
+    assert.match(shown.out, /^Controller settings: 1 live lane \(Toolkit's default\), no stack profile yet for /, item.name);
     if (item.words) assert.doesNotMatch(`${changed.err}${shown.out}`, /governance is not on/, `${item.name}: Toolkit could not tell, so it does not say governance is off`);
     assert.equal(fs.existsSync(settingsModule.localFile(state.repository_id, registryOptions)), false, `${item.name}: nothing is written`);
   }
