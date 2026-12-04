@@ -1219,8 +1219,8 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "That check exits 1 for bindings and their schemas/readers",
-      "rule_sha": "a85c39b0613c",
-      "covers": "The auto-merge eligibility check exits 1 for every listed path family and for a major bump, so those wait for the owner's merge OK (the merge card, or a typed merge where there is none); the merge hold lifts only CI workflow copies a refresh's copy proof shows are Toolkit main's own render, so an unproved refresh still waits.",
+      "rule_sha": "962a635b348c",
+      "covers": "The auto-merge eligibility check exits 1 for every listed path family and for a major bump, so those wait for the owner's merge OK (the merge card, or a typed merge where there is none); a programme file change that only raises min_toolkit (read as JSON, every other member the same) is not counted, so the merge hold lets it land on the standing answer while any other programme file change still waits; the merge hold lifts only CI workflow copies a refresh's copy proof shows are Toolkit main's own render, so an unproved refresh still waits.",
       "enforced_by": [
         {
           "kind": "script",
@@ -1231,6 +1231,11 @@
           "kind": "script",
           "path": "repo/scripts/toolkit-copies-proof.cjs",
           "test": "repo/tests/toolkit-copies-carry.test.cjs"
+        },
+        {
+          "kind": "script",
+          "path": "repo/scripts/toolkit-merge-hold.cjs",
+          "test": "repo/tests/toolkit-task-auto-merge.test.cjs"
         }
       ]
     }
