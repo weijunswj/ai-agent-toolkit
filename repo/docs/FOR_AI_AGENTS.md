@@ -39,7 +39,7 @@ Use installed skills only when they clearly match the task and improve correctne
 
 | Skill | Use when the task involves |
 | --- | --- |
-| `repository-agent-rules` | A repository's Toolkit files (the CI checks a governed repository carries and the one-line `CLAUDE.md` shim), and Toolkit instruction copies an older setup left. |
+| `repository-agent-rules` | A repository's Toolkit files (the CI checks a governed repository carries), and Toolkit instruction copies an older setup left. |
 | `toolkit-playbooks` | Picking the Toolkit playbook that applies before planning or editing: safety gates, git completion and closing comments, decision traces, privacy-safe checks, generated files, docs governance, local docs, fast tests and sharding, Windows command hygiene, n8n workflows, release readiness, invariant models or model safety flags. Read only the matching playbooks; the skill grants no authority. |
 | `controller-bootstrap` | Explicitly take over or recover an assigned Toolkit controller through the shared takeover playbook, using trusted CURRENT and exact Controller/registry source evidence; ordinary coding, setup, and GitHub programme reconciliation remain separate. |
 | `toolkit-setup` | AI Agent Toolkit plugin setup or refresh, Toolkit Local Bridge setup or troubleshooting, repo-backed Toolkit auto-update, Antigravity portable skills copying, bridge audit, disable, stale bridge state, native Codex or Claude Code plugin update behavior, or bridge setup safety. |

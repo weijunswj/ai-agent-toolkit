@@ -184,7 +184,7 @@ test('no source, skill, doc or test names the removed parent claim or its record
     }
   };
   for (const dir of ['skills', 'repo', '.github', '.claude-plugin', '.codex-plugin']) walk(dir);
-  for (const file of ['README.md', 'AGENTS.md', 'CLAUDE.md']) for (const pattern of removed) if (pattern.test(fs.readFileSync(path.join(root, file), 'utf8'))) named.push(`${file}: ${pattern}`);
+  for (const file of ['README.md', 'AGENTS.md']) for (const pattern of removed) if (pattern.test(fs.readFileSync(path.join(root, file), 'utf8'))) named.push(`${file}: ${pattern}`);
   assert.deepEqual(named, []);
 });
 

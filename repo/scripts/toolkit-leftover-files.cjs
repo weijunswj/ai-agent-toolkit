@@ -28,12 +28,12 @@ const path = require('node:path');
 const blocks = require('./toolkit-managed-block.cjs');
 const cloud = require('./toolkit-cloud-workflows.cjs');
 
-const TEMPLATES = path.resolve(__dirname, '..', '..', 'skills', 'repository-agent-rules', 'repo-local');
 const DECISION_FILE = '.github/toolkit-programme.json';
 // CLAUDE.md comes last, so whether AGENTS.md keeps text of its own is known when its shim is judged.
 const BLOCK_FILES = Object.freeze(['AGENTS.md', 'GEMINI.md', '.agents/rules/00-agent-toolkit-bootstrap.md', 'CLAUDE.md']);
 // Files many repositories make links or keep as their own, so one that cannot be read is not named.
 const QUIET_FILES = Object.freeze(['GEMINI.md', 'CLAUDE.md']);
+// The one-line CLAUDE.md older setups wrote; Toolkit no longer writes it.
 const SHIM_LINE = '@AGENTS.md';
 const VENDORED_CHECKS = Object.freeze(['plain-text-check', 'personal-data-guard']);
 const VENDORED_MARKER = /^\/\/ AI-AGENT-TOOLKIT:secure-ci-cd:VENDORED (\S+) \w+=\d+ sha256=[0-9a-f]{12}$/m;
@@ -45,7 +45,8 @@ const SCANNED_STATES = Object.freeze({ DISABLED: 'governance off', UNDECIDED: 'n
 const GOVERNED_COPY_BLOCKS = Object.freeze(['TOOLKIT-GOVERNED-RULES', 'GLOBAL-AGENTS.MD-TEMPLATE', 'ANTIGRAVITY.BOOTSTRAP']);
 // Blocks that are leftovers in every governance state: the n8n adapter block older setups copied into
 // AGENTS.md (the global rules carry the n8n rules now), and the marked GEMINI.md and CLAUDE.md shims
-// (no GEMINI.md shim is needed, and the CLAUDE.md shim is now the one unmarked line `@AGENTS.md`).
+// (no GEMINI.md shim is needed, and a marked CLAUDE.md shim that still loads AGENTS.md becomes the
+// one unmarked line `@AGENTS.md`, which Toolkit no longer writes but leaves in place).
 const RETIRED_COPY_BLOCKS = Object.freeze(['N8N-AGENT-RULES-ADAPTER', 'GEMINI.SHIM', 'CLAUDE.SHIM']);
 const HISTORY = path.resolve(__dirname, '..', 'contracts', 'agent-rules', 'playbook-history.json');
 const IN_USE = 'governance is on, so it is in use';
@@ -130,14 +131,13 @@ function ownText(text, names) {
 }
 
 class LeftoverScan {
-  #githubFolder; #discover; #governance; #templates; #history;
+  #githubFolder; #discover; #governance; #history;
 
   // `history` maps a playbook name to the hashes of every copy Toolkit shipped (playbook-history.json).
-  constructor({ home = os.homedir(), githubFolder, discover, governance, templates = TEMPLATES, history = null } = {}) {
+  constructor({ home = os.homedir(), githubFolder, discover, governance, history = null } = {}) {
     this.#githubFolder = githubFolder || path.join(home, 'GitHub');
     this.#discover = discover || discoverCheckouts;
     this.#governance = governance || require('./toolkit-governance-state.cjs');
-    this.#templates = templates;
     this.#history = history || JSON.parse(fs.readFileSync(HISTORY, 'utf8')).playbooks;
   }
 
@@ -200,13 +200,12 @@ class LeftoverScan {
     return !blocks.hasLineOutsideFences(rest, SHIM_LINE);
   }
 
-  // CLAUDE.md that is exactly Toolkit's one-line pointer. It is a leftover only when AGENTS.md is
+  // CLAUDE.md that is exactly the one-line pointer older setups wrote. It is a leftover only when AGENTS.md is
   // missing or has nothing of its own left; otherwise it loads the repository's own rules.
   #pointer(root, result) {
     const read = readInside(root, 'CLAUDE.md');
     if (!read?.text) return;
-    const template = fs.readFileSync(path.join(this.#templates, 'CLAUDE.shim.template.md'), 'utf8');
-    if (unix(read.text).trim() !== unix(template).trim()) return;
+    if (unix(read.text).trim() !== SHIM_LINE) return;
     const agents = readInside(root, 'AGENTS.md');
     const empties = result.files.some(item => item.file === 'AGENTS.md' && item.empties);
     if (!agents || empties) result.files.push({ file: 'CLAUDE.md', kind: 'file', proof: "same as Toolkit's shipped copy" });
