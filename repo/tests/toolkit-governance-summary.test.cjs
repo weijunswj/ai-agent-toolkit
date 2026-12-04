@@ -141,6 +141,7 @@ test('a governed repository shows its steps left, Toolkit permissions first with
     '| GitHub App | For repo automation | NOT SET UP | A. MANDATORY | - |',
     '| Branch protection and rulesets | Set up with governance, as the visibility allows | ON - per the programme file; not read just now | A. MANDATORY | - |',
     '| Security settings | Set up with governance, as the plan allows | ON - per the programme file; not read just now | A. MANDATORY | - |',
+    "| Live lanes | Tasks worked at once | ON - 1 (Toolkit's default until a takeover makes the file here) | A. MANDATORY | B. Change |",
     '| Cloud workflows | Keep records in step from GitHub | ON - copied by setup; not read just now | A. MANDATORY | - |',
     '| Guards | Check every pull request and push | ON - copied by setup; not read just now | A. MANDATORY | - |',
     '| Toolkit instruction copies | Left by an older setup | OUT OF DATE - 1 file left; say clean up copies | A. MANDATORY | - |',

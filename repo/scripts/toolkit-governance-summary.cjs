@@ -596,8 +596,9 @@ function summaryRows(facts) {
   // Settings drift Toolkit fixes: asked after the programme file update, when that is asked too.
   if (finish.fix) steps.push({ part: 'GitHub settings', text: `They have drifted from what governance needs, as the table shows, and one yes fixes them the way a turn-on sets them up. Answer question ${questionNumbers(facts).fix} below.` });
   steps.push(...later);
-  // The controller's live lanes, where this run read them (the controller settings).
-  if (Number.isSafeInteger(facts.liveLanes) && facts.liveLanes > 0) rows.push(mandatoryRow('lanes', status('ON', String(facts.liveLanes)), 'B. Change'));
+  // The controller's live lanes, from this computer's controller settings file, where it has one.
+  if (Number.isSafeInteger(facts.liveLanes) && facts.liveLanes > 0) rows.push(mandatoryRow('lanes', status('ON', facts.liveLanesDefault ? `${facts.liveLanes} (Toolkit's default until a takeover makes the file here)` : String(facts.liveLanes)), 'B. Change'));
+  else if (facts.liveLanes === 'unreadable') rows.push(mandatoryRow('lanes', status('NOT AVAILABLE', 'the file here is not readable'), 'B. Change'));
   // The parts below show only while they need something.
   // A programme file with no parent, or no required checks and no update that adds some: no Toolkit
   // command changes it, so the step is the controller's programme file pull request.

@@ -1097,7 +1097,27 @@ class ToolkitGovernanceCli {
       stale: read && !read.fresh ? read.refresh_error || 'no fresh read' : null,
       update: this.#programmeUpdate(state, merged, read, readProtection),
       controller,
+      liveLanes: this.#liveLanes(state),
+      liveLanesDefault: this.#liveLanesDefault(state),
     };
+  }
+
+  // The live lanes for the table (INT-TK421-1515): what this computer's controller settings file gives,
+  // Toolkit's default while there is none (the controller's takeover makes it), 'unreadable' for a file
+  // that cannot be used (never replaced or guessed past), or null with no repository identity. Read only.
+  #liveLanes(state) {
+    const settings = require('./toolkit-controller-settings.cjs');
+    try {
+      if (!fs.existsSync(settings.localFile(state.repository_id, this.#registryOptions))) return settings.defaultSettings().live_lanes;
+    } catch { return null; }
+    return settings.liveLanes({ repositoryId: state.repository_id, repository: state.repository, registryOptions: this.#registryOptions }) ?? 'unreadable';
+  }
+
+  // Whether the Live lanes row shows Toolkit's default because this computer has no settings file yet (G2
+  // L1 on PR 1734): the takeover makes it, moving the store copy first, so the row never reads as the owner's.
+  #liveLanesDefault(state) {
+    const settings = require('./toolkit-controller-settings.cjs');
+    try { return !fs.existsSync(settings.localFile(state.repository_id, this.#registryOptions)); } catch { return false; }
   }
 
   // The parent document for the Controller row (programme.cjs ownerParentHolder): { holder }, null when

@@ -2,15 +2,18 @@
 
 // A merge waiting for the owner's merge card holds nothing (owner decision INT-TK421-1445, #1430 row 6):
 // while a ready pull request waits only for the owner, a free lane takes the next unblocked queued task
-// and a task that waits on that pull request's task starts stacked on its branch. MERGE_WAIT_IDLE names
-// each lane or task left idle for that cause only, on a refresh pass. Red on the parent (67b33a5): no
-// check compared live gates with the lane count, and a task waiting on a pending owner merge was never
-// flagged (TASK_IDLE needs no moving PR).
+// and a task that waits on that pull request's task starts stacked on its branch. The sweep's
+// MERGE_WAIT_IDLE names each task left idle on the stacked side, on a refresh pass, with no lane count
+// (INT-TK421-1526): the live lanes are kept only on the controller's computer, so the free-lane half is
+// the controller's turn-end check (toolkit-owed-check-hook.test.cjs), from the lanes in use and the pick
+// computed here (programme-state.cjs lanesInUse, freeLanePick). Red on the parent (67b33a5): no check
+// compared live gates with the lane count, and a task waiting on a pending owner merge was never flagged
+// (TASK_IDLE needs no moving PR).
 
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const state = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
-const { controllerLanes, queueOf } = require('../../skills/github-program-reconciler/scripts/programme.cjs');
+const { queueOf } = require('../../skills/github-program-reconciler/scripts/programme.cjs');
 const checkpoint = require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs');
 const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
 
@@ -22,18 +25,11 @@ const check = (name, status, conclusion) => ({ __typename: 'CheckRun', name, sta
 const GREEN = [check('validate', 'COMPLETED', 'SUCCESS')];
 const SETTINGS_PATH = 'state/acme/app/controller-settings.json';
 
-// The controller settings file exactly as `toolkit-controller-settings.cjs set` writes it.
-function settingsText(lanes, repository = 'acme/app') {
-  const said = { at: '2026-11-28T18:41:07.945Z', owner_said: `limit to ${lanes} lanes` };
-  return `${JSON.stringify({ schema: 'toolkit.controller-settings.v1', repository, stack_profile: 'owner-claude', live_lanes: lanes,
-    placement: { default: 'remote_control' }, said: { live_lanes: said }, changes: [{ at: said.at, keys: ['live_lanes'], owner_said: said.owner_said }] }, null, 2)}\n`;
-}
-
 // Tasks: #1 to #<live> each run a live gate; #6 has PR #60, ready (G2 PASS, green); #9 is queued; #10 is
 // queued after #6.
 // `finished`: live-gate tasks whose work is done (closed, DONE) with the gate left behind; `quiet`: live-gate
 // tasks whose session last checkpointed two days ago.
-function fixture({ live = 3, lanes = 5, tier = 'RISKY', files = ['skills/example/scripts/a.cjs'], dependentGate = false, settings = true, reviewed = false, finished = [], quiet = [] } = {}) {
+function fixture({ live = 3, tier = 'RISKY', files = ['skills/example/scripts/a.cjs'], dependentGate = false, reviewed = false, finished = [], quiet = [] } = {}) {
   const repository = 'acme/app';
   const github = new FakeGitHub({ repository, store: 'acme/state-store' });
   github.clock = START;
@@ -73,32 +69,46 @@ function fixture({ live = 3, lanes = 5, tier = 'RISKY', files = ['skills/example
   github.addPr(60, { head: sha('6'), contexts: GREEN, branch: 'toolkit/6-work', body: 'Change.\n\nRefs #6', files, createdAt: iso(START - 3600000) });
   github.addComment(60, { body: `Toolkit-G2: PASS ${sha('6')} tier=${tier}\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus`, association: 'OWNER' });
   github.mainContexts = GREEN;
-  if (settings) github.files.set(SETTINGS_PATH, { text: settingsText(lanes), sha: sha('5') });
   const fx = { github, store, binding };
   fx.parent = () => store.read('parent', 421).doc;
   fx.pass = () => new state.Reconciler({ store, reader: new state.ProgrammeGraphReader({ transport: github, repository }), mutator: new state.GitHubMutator({ transport: github, repository }),
-    binding, writer: state.refreshWriter(fx.parent()), toolkitVersion: '3.9.0', refreshFacts: true, now: () => iso(START), lanes: controllerLanes(store, repository) }).run({ apply: true });
+    binding, writer: state.refreshWriter(fx.parent()), toolkitVersion: '3.9.0', refreshFacts: true, now: () => iso(START) }).run({ apply: true });
   // The holder's own reconcile (no refresh facts): the whole parent, or one task (`--issue`).
   fx.holderPass = (issue = null) => new state.Reconciler({ store, reader: new state.ProgrammeGraphReader({ transport: github, repository }), mutator: new state.GitHubMutator({ transport: github, repository }),
-    binding, writer: controller, toolkitVersion: '3.9.0', refreshFacts: false, now: () => iso(START), lanes: controllerLanes(store, repository) }).run({ apply: true, issue });
+    binding, writer: controller, toolkitVersion: '3.9.0', refreshFacts: false, now: () => iso(START) }).run({ apply: true, issue });
   fx.open = code => (fx.parent().attention || []).filter(entry => entry.code === code && ['new', 'acknowledged'].includes(entry.state)).map(entry => entry.issue).sort((a, b) => a - b);
   fx.detail = (report, issue) => report.findings.find(row => row.code === 'MERGE_WAIT_IDLE' && row.issue === issue)?.detail;
+  // What the turn-end check reads from the attention cache: the lanes in use, and the next task a free
+  // lane takes, leaving out the task whose own PR waits (#6) and the tasks the sweep names to start stacked.
+  fx.lanes = () => {
+    const parent = fx.parent();
+    const docs = new Map(parent.outcomes.map(outcome => [outcome.issue, store.read('child', outcome.issue).doc]));
+    const board = new state.BoardFactsReader({ store, now: iso(START) }).facts(parent, docs);
+    return { inUse: state.lanesInUse(parent, docs, board), next: state.freeLanePick(parent, docs, board, { skip: new Set([6, ...fx.open('MERGE_WAIT_IDLE')]) }) };
+  };
+  // The controller's chores the cache holds beside the lanes (laneChores).
+  fx.chores = () => {
+    const parent = fx.parent();
+    const docs = new Map(parent.outcomes.map(outcome => [outcome.issue, store.read('child', outcome.issue).doc]));
+    return state.laneChores(parent, docs, new state.BoardFactsReader({ store, now: iso(START) }).facts(parent, docs));
+  };
   return fx;
 }
 
-test('S2b.1 a RISKY ready PR waits for the owner with 2 of 5 lanes free: the next unblocked queued task is named, at once', () => {
+test('S2b.1 a RISKY ready PR waits for the owner with 3 lanes in use: the sweep names only the stacked task, and the free-lane pick is the next unblocked queued task', () => {
   const fx = fixture();
-  const report = fx.pass();
-  assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [9, 10]);
-  assert.match(fx.detail(report, 9), /^2 of 5 lanes free \(3 lanes in use\) while #60 waits only for the owner's merge card: start #9, the next task in the pick order \(paused work first, then the queue\), in a free lane; a pending owner merge holds nothing$/);
+  fx.pass();
+  assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [10], 'the sweep counts no lanes');
+  assert.deepEqual(fx.lanes(), { inUse: 3, next: 9 });
   assert.ok(state.netCallout(fx.parent().attention, START).entries.some(row => row.code === 'MERGE_WAIT_IDLE'), 'called out at once');
   assert.equal(state.FINDING_CODES.MERGE_WAIT_IDLE.ack_max_hours, 24, 'a deliberate pause may be acknowledged');
 });
 
-test('S2b.2 every lane in use: no free-lane finding', () => {
+test('S2b.2 five gates at work take five lanes', () => {
   const fx = fixture({ live: 5 });
   fx.pass();
   assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [10], 'only the stacked dependent is named');
+  assert.equal(fx.lanes().inUse, 5);
 });
 
 test('S2b.3 free lanes and queued work but no ready PR waiting for the owner: not this cause, nothing named', () => {
@@ -119,21 +129,16 @@ test('S2b.5 that dependent task with a live gate is not named', () => {
   assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), []);
 });
 
-test('S2b.6 unreadable controller settings raise nothing new and hold an open finding', () => {
-  const none = fixture({ settings: false });
-  none.pass();
-  assert.deepEqual(none.open('MERGE_WAIT_IDLE'), [], 'no settings file: nothing raised');
+// INT-TK421-1526: no store copy of the controller settings returns, so the sweep never reads one.
+test('S2b.6 the sweep reads no controller settings: a store copy changes nothing and is never read', () => {
   const fx = fixture();
+  fx.github.files.set(SETTINGS_PATH, { text: '{"live_lanes": 1}\n', sha: sha('5') });
+  const seen = [];
+  const request = fx.github.request.bind(fx.github);
+  fx.github.request = (method, path, ...rest) => { seen.push(path); return request(method, path, ...rest); };
   fx.pass();
-  assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [9, 10]);
-  // A hand edit makes the file unreadable (default-deny): the open findings stay as they are.
-  fx.github.files.set(SETTINGS_PATH, { text: settingsText(5).replace('"live_lanes": 5', '"live_lanes": 5, "extra": 1'), sha: sha('7') });
-  fx.pass();
-  assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [9, 10], 'held while unread');
-  // Settings for another repository read as unread too.
-  fx.github.files.set(SETTINGS_PATH, { text: settingsText(5, 'acme/other'), sha: sha('8') });
-  fx.pass();
-  assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [9, 10]);
+  assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [10]);
+  assert.equal(seen.filter(path => String(path).includes('controller-settings')).length, 0);
 });
 
 test('S2b.8 the controller rules say a pending owner merge holds no lane and dependants stack on its branch', () => {
@@ -161,15 +166,10 @@ test('S2b.7 a ready NORMAL PR the controller merges itself (task auto-merge on, 
 // that task's G2 reviewer, parked until READY, and the two on one task are one lane against the cap.
 // Every other live session counts on its own. Red on eb266ce: a builder and its reviewer were two lanes,
 // so 4 tasks read as no lane free.
-test('row 12 a builder and its parked reviewer on one task are one lane: 4 tasks in use, 1 of 5 lanes free', () => {
+test('row 12 a builder and its parked reviewer on one task are one lane: 4 tasks, 4 lanes in use', () => {
   const fx = fixture({ reviewed: true });
-  const report = fx.pass();
-  assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [9, 10]);
-  assert.match(fx.detail(report, 9), /^1 of 5 lanes free \(4 lanes in use\) while #60 waits only for the owner's merge card/);
-  // Control: the pair still fills one lane, so with 4 lanes none is free (it is one, not none).
-  const full = fixture({ reviewed: true, lanes: 4 });
-  full.pass();
-  assert.deepEqual(full.open('MERGE_WAIT_IDLE'), [10], 'only the stacked dependent is named; no free-lane finding');
+  fx.pass();
+  assert.deepEqual(fx.lanes(), { inUse: 4, next: 9 });
 });
 
 // G2 round 1 L8: a PR's tier is the higher of its verdict's and its files' (the repository's risk-tier
@@ -210,37 +210,51 @@ test('L10 a task after a train member\'s task is named while that RISKY train wa
 test('a finished task\'s leftover gate takes no lane, so a free lane is named; a gate quiet for two days is the controller\'s to confirm and takes no lane', () => {
   const full = fixture({ live: 5 });
   full.pass();
-  assert.deepEqual(full.open('MERGE_WAIT_IDLE'), [10], 'control: five gates at work fill five lanes');
+  assert.equal(full.lanes().inUse, 5, 'control: five gates at work take five lanes');
   const finished = fixture({ live: 5, finished: [5] });
-  const report = finished.pass();
-  assert.deepEqual(finished.open('MERGE_WAIT_IDLE'), [9, 10]);
-  assert.match(finished.detail(report, 9), /^1 of 5 lanes free \(4 lanes in use\)/);
+  finished.pass();
+  assert.deepEqual(finished.lanes(), { inUse: 4, next: 9 });
   const quiet = fixture({ live: 5, quiet: [4, 5] });
-  const told = quiet.pass();
-  assert.deepEqual(quiet.open('MERGE_WAIT_IDLE'), [9, 10], 'the quiet gates fill no lane');
-  assert.match(quiet.detail(told, 9), /^2 of 5 lanes free \(3 lanes in use\) while #60 waits only for the owner's merge card: start #9, .*; the controller's to-do now, never a lane's: #4 quiet gate to confirm, #5 quiet gate to confirm$/);
+  quiet.pass();
+  assert.deepEqual(quiet.lanes(), { inUse: 3, next: 9 }, 'the quiet gates fill no lane');
+  assert.deepEqual(quiet.chores(), { items: [{ issue: 4, kind: 'quiet' }, { issue: 5, kind: 'quiet' }], count: 2 }, 'confirming them is the controller\'s to-do');
+});
+
+// INT-TK421-1529: the pick takes tasks only, never a controller chore, and skips a task that is blocked,
+// waits, is finished or already has a live gate.
+test('the free-lane pick skips blocked, finished and live tasks and the tasks named elsewhere', () => {
+  const fx = fixture();
+  fx.pass();
+  const parent = fx.parent();
+  const docs = new Map(parent.outcomes.map(outcome => [outcome.issue, fx.store.read('child', outcome.issue).doc]));
+  const board = new state.BoardFactsReader({ store: fx.store, now: iso(START) }).facts(parent, docs);
+  // #6 has no live gate (its PR waits), so it is paused work, first in the pick order; the turn-end check
+  // leaves it out by its PR number.
+  assert.equal(state.freeLanePick(parent, docs, board), 6);
+  const skip = new Set([6]);
+  assert.equal(state.freeLanePick(parent, docs, board, { skip }), 9);
+  // #10 waits on #6 (after), so it is the stacked finding's, never the free lane's; #1 to #3 have live gates.
+  assert.equal(state.freeLanePick(parent, docs, board, { skip: new Set([6, 9]) }), null, 'a waiting task or one with a live gate is never picked');
+  assert.equal(state.freeLanePick(parent, docs, board, { skip, blockedBy: issue => (issue === 9 ? [77] : []) }), null, 'a native blocked-by, when read, holds the task');
+  docs.set(9, { ...docs.get(9), blockers: [{ kind: 'owner', text: 'waits for the owner' }] });
+  assert.equal(state.freeLanePick(parent, docs, board, { skip }), null, 'a page blocker holds the task');
 });
 
 // Controller chores never take a lane (INT-TK421-1529, #1467 S6): a G1 that returned with its session open
 // is the controller's step, not a lane's work, and a paused task whose PR passed review at its head is a
 // merge due, never the free-lane pick. Red on the S4 head: the returned gate filled a lane and the pick
 // named the merge due before the queued task.
-test('red-first: a returned gate takes no lane and a merge due is never the free-lane pick; the returned gate is listed as the controller\'s to-do', () => {
+test('red-first: a returned gate takes no lane and a merge due is never the free-lane pick; both are listed as the controller\'s to-do', () => {
   const fx = fixture({ live: 5 });
   const doc = fx.store.read('child', 3).doc;
   fx.store.mutate('child', 3, { writer: controller, parentDoc: fx.parent(), change: () => ({ ...doc, gate: { ...doc.gate, state: 'SUBMITTED' } }) });
   fx.store.mutate('child', 9, { writer: controller, parentDoc: fx.parent(), change: current => ({ ...current, lifecycle: 'ACTIVE', pr: { ...current.pr, number: 90, state: 'OPEN', head: sha('9') },
     review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: sha('9'), verdict: 'PASSED' }] } }) });
   fx.github.addPr(90, { head: sha('9'), contexts: GREEN, branch: 'toolkit/9-work', body: 'Change.\n\nRefs #9', files: ['src/b.js'], createdAt: iso(START - 3600000) });
-  const report = fx.pass();
-  assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [10], 'no lane task left to name: #9 is a merge due');
-  const quietAll = fixture({ live: 5 });
-  const back = quietAll.store.read('child', 3).doc;
-  quietAll.store.mutate('child', 3, { writer: controller, parentDoc: quietAll.parent(), change: () => ({ ...back, gate: { ...back.gate, state: 'SUBMITTED' } }) });
-  const freed = quietAll.pass();
-  assert.deepEqual(quietAll.open('MERGE_WAIT_IDLE'), [9, 10], 'the returned gate frees its lane');
-  assert.match(quietAll.detail(freed, 9), /^1 of 5 lanes free \(4 lanes in use\) while #60 waits .*: start #9, .*; the controller's to-do now, never a lane's: #3 returned gate to act on$/);
-  assert.equal(report.findings.some(row => row.code === 'MERGE_WAIT_IDLE' && row.issue === 9), false);
+  fx.pass();
+  assert.deepEqual(fx.open('MERGE_WAIT_IDLE'), [10], 'the sweep names only the stacked task');
+  assert.deepEqual(fx.lanes(), { inUse: 4, next: null }, 'the returned gate frees its lane, and #9 is a merge due, never the pick');
+  assert.deepEqual(fx.chores(), { items: [{ issue: 3, kind: 'returned' }, { issue: 9, kind: 'merge' }], count: 2 });
 });
 
 // G2 L1 on PR 1733, through the sweep: the board reads the verdicts the pass read for the landing rule.
