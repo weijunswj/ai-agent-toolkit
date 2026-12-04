@@ -237,7 +237,13 @@ test('the controller core, every page and the gate rules name no harness; the ho
   assert.ok(roles.includes('A parked G2 is a spare for one review round (host contract); it and its builder are one lane.'));
   assert.doesNotMatch(roles, /G1 starts its G2 parked|the pair is one lane/);
   assert.ok(section.includes('a parked reviewer is a spare G2 chat for exactly one review round'));
-  assert.ok(section.includes('with a `Job: review next` line in its brief'));
+  assert.ok(section.includes("Each spare's brief has a `Job: review next` line."));
+  // Spares are parked before they are needed (owner, 2 Dec 2026): a G2 started only after the builder's READY
+  // waited for the owner's next message, since the app refuses start_session in a turn a session's event started.
+  // Every pull request now gets a fresh builder, so its first-round spare starts in the same owner turn.
+  assert.ok(section.includes("the first round's spare in the turn that starts the builder, titled for that pull request's first round"));
+  assert.ok(section.includes("while a round is in review, the next round's spare, titled for that next round"));
+  assert.doesNotMatch(section, /parks a spare in an owner turn while a pull request of that lane is in review/);
   assert.ok(section.includes('The go-ahead carries `Job: PR <n> at <full head SHA>`, which ties the spare to that round; after its verdict it is done and takes no more work, so a recheck or the next pull request gets a fresh spare.'));
   assert.ok(section.includes("the spare starts at the controller's effort with its first turn held to `READY`"));
   assert.doesNotMatch(section, /a builder's reviewer starts/);

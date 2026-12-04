@@ -603,7 +603,7 @@
       "file": "repo/controller/roles-and-routes.md",
       "rule": "G2 begins after builder readiness",
       "rule_sha": "ad8e19c0a8bd",
-      "covers": "Stack selection resolves the full reviewer set from the same selection. The free-lane count (the turn-end check, from the attention cache) counts a G1 builder and its G2 reviewer on one task as one lane and every other live gate session as its own. After a gate start below its pin, the gate launch hook prints the parked reviewer's steps: a READY-only first turn, the raise to its pinned effort, then the go-ahead (host contract). Parking a spare for one review round only, and fresh contexts and independence when G2 starts, are instruction-only.",
+      "covers": "Stack selection resolves the full reviewer set from the same selection. The free-lane count (the turn-end check, from the attention cache) counts a G1 builder and its G2 reviewer on one task as one lane and every other live gate session as its own. After a gate start below its pin, the gate launch hook prints the parked reviewer's steps: a READY-only first turn, the raise to its pinned effort, then the go-ahead (host contract). Parking each round's spare ahead of time (the first in the turn that starts its builder) for that round only, and fresh contexts and independence when G2 starts, are instruction-only.",
       "enforced_by": [
         {
           "kind": "hook",
@@ -907,11 +907,11 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "One gate chat per job:",
-      "rule_sha": "205e1ac049ea",
+      "rule_sha": "631f872f2b91",
       "instruction_only": {
         "basis": "planned",
         "why": "Nothing records which job a gate chat holds, so a second review round, pull request or plan in one chat is not caught; whether the controller can reuse or find a chat stays its judgement.",
-        "planned": "#1467 row 31 S2 and S3: a hook keeps this computer's record tying each gate chat to one job and refuses a second job's verdict, branch, plan, brief or message; S4 to S6 add the governed records and train-finder checks."
+        "planned": "#1467 row 31 S2 and S3: a hook keeps this computer's record tying each gate chat to one job and refuses a second job's verdict, branch, plan, brief or message, and S2's `lost` command records the controller marking a chat lost (until then the controller says so in the handover file); S4 to S6 add the governed records and train-finder checks."
       }
     },
     {

@@ -77,14 +77,16 @@ test('approved G0 direction is recorded and continues into G1 without another se
 function checkpointContinuationContract(rules, text) {
   const fresh = rules.match(/## Fresh contexts\n([\s\S]*?)(?=\n## )/)?.[1] || '';
   assert.match(fresh, /Planned G1 segment completion alone checkpoints and continues in the same session/);
+  // A segment never carries a G1 chat into the next pull request (G2 round 1 on the one-chat-per-job rule, L2).
+  assert.match(fresh, /Planned G1 segment completion alone checkpoints and continues in the same session, within its pull request\./);
   assert.doesNotMatch(fresh, /after each planned G1 segment/);
   // One gate chat per job (owner, 4 Dec 2026): G0 per planning job, G1 per pull request, G2 per review round.
-  assert.match(fresh, /^One gate chat per job: G0 plans one new task or new-design row \(fixes need none\) and ends at hand-off;/m);
+  assert.match(fresh, /^One gate chat per job: G0 plans one new task or new-design row \(fixes need none\) until its hand-off;/m);
   assert.match(fresh, /G1 builds one pull request with its fix rounds, main merges and CI fixes until it lands;/);
   assert.match(fresh, /G2 does one review round, so every recheck is a fresh chat\./);
   assert.match(fresh, /"Same task" never justifies reuse\./);
   // A successor only when the old chat cannot be reused or found, or a route switch needs one.
-  assert.match(fresh, /A second chat on a job comes only when the controller cannot reuse or find the old one \(failed, stopped, gone or faulty\) or a required model, effort or harness switch needs one; it marks the old one lost\./);
+  assert.match(fresh, /A second chat comes only when the controller cannot reuse or find the old one \(failed, stopped, gone or faulty\) or a required model, effort or harness switch needs one; it marks the old one lost\./);
   // No rotation at a release or a compaction, and no renewal at an instruction revision: on 4 Dec builders ran
   // across six Toolkit releases while the rules said they should renew, and the owner dropped both points.
   assert.match(fresh, /A Toolkit release or compaction never rotates a chat\./);
@@ -108,6 +110,7 @@ test('whole-phase G1 checkpoints and continues while genuine renewal boundaries 
     ['rules', 'or a required model, effort or harness switch needs one;', 'or a new Toolkit release needs one;'],
     ['rules', 'A Toolkit release or compaction never rotates a chat.', 'A chat rotates after forced compaction.'],
     ['rules', 'One gate chat per job: G0', 'G0'],
+    ['rules', 'in the same session, within its pull request.', 'in the same session, across the task\'s pull requests.'],
     ['rules', 'The assignment owns the whole approved outcome', 'One builder owns the whole approved outcome'],
     ['rules', 'never requires renewal', 'requires renewal'],
     ['rules', 'is not a terminal outcome', 'is a terminal outcome'],
