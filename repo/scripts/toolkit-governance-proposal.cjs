@@ -375,6 +375,17 @@ function updateWords(update) {
   ].filter(Boolean).join(', and ');
 }
 const dependencyOn = update => update.dependency_updates?.auto_merge === 'patch-minor';
+// The programme file update pull request's title and body, for a new one and a raised one alike.
+const UPDATE_TITLE = 'Bring the programme file up to date';
+function updateBody(mergedText, text, update) {
+  const why = [
+    update.min_toolkit ? `min_toolkit ${update.min_toolkit.to}: governance holds programme records, gate records and task auto-merge while a part of the setup is missing (no Governance App, an evidence store that cannot be used, or Toolkit permissions never set up on a computer), and every Toolkit copy older than ${update.min_toolkit.to} is asked to update first.` : '',
+    update.added.length ? `Required checks: ${update.added.map(check => `\`${check}\``).join(', ')} ${update.added.length === 1 ? 'is' : 'are'} already required on the default branch or run by Toolkit's own checks; the checks already listed stay. After the merge, Toolkit's default-branch protection requires the whole list.` : '',
+    update.dependency_updates ? `Dependabot: one auto-merge answer covers task pull requests, merge trains and Dependabot, and this repository's is ${dependencyOn(update) ? 'on' : 'off'}. ${SWITCH_MEANING['dependency_updates.auto_merge'][dependencyOn(update) ? 'patch-minor' : 'off']}` : '',
+  ].filter(Boolean).join('\n\n');
+  const retired = retiredDropped(mergedText, text);
+  return `This ${updateWords(update)} in \`${cache.BINDING_PATH}\`${retired ? `, and deletes ${retired}` : ''}. Nothing else changes.\n\n${why}\n\nIt applies only after the owner merges it. After the merge, \`refresh governance\` reads it back on each computer.`;
+}
 function startsHold({ from, to }) {
   const { HOLD_FROM } = require('./toolkit-governance-ready.cjs');
   const { compareVersions } = require('./toolkit-version.cjs');
@@ -599,13 +610,19 @@ class GitHubProposalTransport {
     const pr = this.#api(`repos/${repository}/pulls`, { title: `Set ${words} for this repository`, head, base: branch, body: `This changes only ${changed} in \`${cache.BINDING_PATH}\`${retired ? `, and deletes ${retired}` : ''}. These are this repository's own switches, read the same way by every app and the Projects controller.\n\n${meaning}\n\nIt applies only after the owner merges it. After the merge, \`refresh governance\` reads it back on each computer.\n\n${require('./toolkit-governance-state.cjs').taskSwitchVersionLine()}` });
     return { number: pr.number, url: pr.html_url, head: result.commit.sha };
   }
-  // The open programme file update of this repository's own (publishProgrammeUpdate), or null.
+  // The open programme file update of this repository's own (publishProgrammeUpdate), or null:
+  // { number, url, ref, head, text }, where text is the programme file on its head, or null when it
+  // cannot be read.
   openProgrammeUpdate(repository) {
     this.#auth();
-    const prs = this.#api(`repos/${repository}/pulls?state=open&per_page=100`, undefined, null, 'map({number, url: .html_url, ref: .head.ref, repo: .head.repo.full_name})');
+    const prs = this.#api(`repos/${repository}/pulls?state=open&per_page=100`, undefined, null, 'map({number, url: .html_url, ref: .head.ref, repo: .head.repo.full_name, sha: .head.sha})');
     if (!Array.isArray(prs) || prs.length === 100) fail('PROPOSAL_LIST_INCOMPLETE');
     const found = prs.find(pr => String(pr.repo).toLowerCase() === repository.toLowerCase() && UPDATE_BRANCH.test(String(pr.ref)));
-    return found ? { number: found.number, url: found.url } : null;
+    if (!found) return null;
+    const head = SHA.test(String(found.sha)) ? found.sha : null;
+    const file = head ? this.#optional(`repos/${repository}/contents/${cache.BINDING_PATH}?ref=${head}`) : null;
+    const text = file && file.type === 'file' && file.encoding === 'base64' && typeof file.content === 'string' ? Buffer.from(file.content, 'base64').toString('utf8') : null;
+    return { number: found.number, url: found.url, ref: found.ref, head, text };
   }
   // This repository's own open Toolkit refresh pull request (toolkit-cloud-workflows-refresh.cjs) and
   // the checks of Toolkit's own (OWN_CHECKS) its head defines: { number, url, checks }, or null when
@@ -638,18 +655,27 @@ class GitHubProposalTransport {
     if (waiting) throw Object.assign(new Error('UPDATE_PR_OPEN'), { code: 'UPDATE_PR_OPEN', url: waiting.url });
     if (this.#optional(`repos/${repository}/git/ref/heads/${head}`)) fail('SWITCH_BRANCH_EXISTS');
     this.#api(`repos/${repository}/git/refs`, { ref: `refs/heads/${head}`, sha: base.object.sha });
-    const title = 'Bring the programme file up to date';
-    const result = this.#api(`repos/${repository}/contents/${cache.BINDING_PATH}`, { message: title, content: Buffer.from(text).toString('base64'), branch: head, sha: current.sha }, 'PUT');
+    const result = this.#api(`repos/${repository}/contents/${cache.BINDING_PATH}`, { message: UPDATE_TITLE, content: Buffer.from(text).toString('base64'), branch: head, sha: current.sha }, 'PUT');
     if (!SHA.test(result.commit?.sha || '')) fail('PROPOSAL_COMMIT_INVALID');
-    const words = updateWords(update);
-    const why = [
-      update.min_toolkit ? `min_toolkit ${update.min_toolkit.to}: governance holds programme records, gate records and task auto-merge while a part of the setup is missing (no Governance App, an evidence store that cannot be used, or Toolkit permissions never set up on a computer), and every Toolkit copy older than ${update.min_toolkit.to} is asked to update first.` : '',
-      update.added.length ? `Required checks: ${update.added.map(check => `\`${check}\``).join(', ')} ${update.added.length === 1 ? 'is' : 'are'} already required on the default branch or run by Toolkit's own checks; the checks already listed stay. After the merge, Toolkit's default-branch protection requires the whole list.` : '',
-      update.dependency_updates ? `Dependabot: one auto-merge answer covers task pull requests, merge trains and Dependabot, and this repository's is ${dependencyOn(update) ? 'on' : 'off'}. ${SWITCH_MEANING['dependency_updates.auto_merge'][dependencyOn(update) ? 'patch-minor' : 'off']}` : '',
-    ].filter(Boolean).join('\n\n');
-    const retired = retiredDropped(mergedText, text);
-    const pr = this.#api(`repos/${repository}/pulls`, { title, head, base: branch, body: `This ${words} in \`${cache.BINDING_PATH}\`${retired ? `, and deletes ${retired}` : ''}. Nothing else changes.\n\n${why}\n\nIt applies only after the owner merges it. After the merge, \`refresh governance\` reads it back on each computer.` });
+    const pr = this.#api(`repos/${repository}/pulls`, { title: UPDATE_TITLE, head, base: branch, body: updateBody(mergedText, text, update) });
     return { number: pr.number, url: pr.html_url, head: result.commit.sha };
+  }
+  // An update still open (`open`, from openProgrammeUpdate) that sets less than this Toolkit derives,
+  // since an older Toolkit made it: its programme file becomes `text`, built from the exact merged text,
+  // in a new commit on its own branch, and its body says what it now changes. One update stays open.
+  // The failure this prevents: an open update that set an older min_toolkit was named as the step, so
+  // after the owner merged it the file was still behind and a second update followed.
+  raiseProgrammeUpdate(repository, open, mergedText, text, update) {
+    this.#bindingBase(repository, mergedText);
+    if (!UPDATE_BRANCH.test(String(open?.ref)) || !SHA.test(String(open?.head)) || !Number.isInteger(open?.number)) fail('PROPOSAL_BRANCH_CHANGED');
+    // Its branch must still be the head that was read, so a commit pushed since is never written over.
+    if (this.#api(`repos/${repository}/git/ref/heads/${open.ref}`).object?.sha !== open.head) fail('PROPOSAL_BRANCH_CHANGED');
+    const file = this.#api(`repos/${repository}/contents/${cache.BINDING_PATH}?ref=${open.head}`);
+    if (file.type !== 'file' || typeof file.sha !== 'string') fail('PROPOSAL_BINDING_INVALID');
+    const result = this.#api(`repos/${repository}/contents/${cache.BINDING_PATH}`, { message: UPDATE_TITLE, content: Buffer.from(text).toString('base64'), branch: open.ref, sha: file.sha }, 'PUT');
+    if (!SHA.test(result.commit?.sha || '')) fail('PROPOSAL_COMMIT_INVALID');
+    this.#api(`repos/${repository}/pulls/${open.number}`, { title: UPDATE_TITLE, body: updateBody(mergedText, text, update) }, 'PATCH');
+    return { number: open.number, url: open.url, head: result.commit.sha };
   }
   // The one turn-on pull request; a turn-off is publishOff.
   publish(repository, binding, wanted) {

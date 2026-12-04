@@ -350,6 +350,73 @@ test('programme-update prepares the derived programme file update with no questi
   assert.deepEqual(none, []);
 });
 
+// Controller finding, 4 December (this repository, Toolkit 3.237.0): the turn-end check said the
+// programme file was behind, but programme-update named the open update an older Toolkit had made,
+// which set min_toolkit to an older release, so after its merge the file would still be behind. An open
+// update that sets less than this Toolkit is raised in place, by programme-update and by the owner's
+// yes alike; one that holds it all is still named. Red on the base: named as done, nothing raised.
+test('an open update an older Toolkit made is raised in place to this release, never named as done', async t => {
+  const OLDER = '3.230.0';
+  const { compareVersions } = require(path.join(scripts, 'toolkit-version.cjs'));
+  assert.ok(compareVersions('3.208.0', OLDER) < 0 && compareVersions(OLDER, RUNNING) < 0);
+  const fileOf = ctx => fs.readFileSync(path.join(ctx.repo, '.github', 'toolkit-programme.json'), 'utf8');
+  const openWith = (ctx, minToolkit) => ({ number: 40, url: `https://github.com/${SLUG}/pull/40`, ref: `toolkit/programme-update-${'e'.repeat(32)}`, head: 'e'.repeat(40), text: `${JSON.stringify({ ...JSON.parse(fileOf(ctx)), min_toolkit: minToolkit }, null, 2)}\n` });
+  const transport = (open, raised) => ({
+    openProgrammeUpdate: () => open, openRefresh: () => null,
+    raiseProgrammeUpdate: (...args) => { raised.push(args); return { number: 40, url: open.url, head: 'f'.repeat(40) }; },
+    publishProgrammeUpdate: () => { throw new Error('never a second update'); },
+    publishSwitch: () => { throw new Error('never a switch'); },
+  });
+  // programme-update: the open update sets an older release, so it is raised, not named.
+  const ctx = fixture(t, { quiet: true, minToolkit: '3.208.0' });
+  const open = openWith(ctx, OLDER);
+  const raised = [];
+  ctx.cli = { ...QUIET, protectionReader: protectedBy('validate'), switchTransport: transport(open, raised) };
+  const made = await run(ctx, ['programme-update', '--json']);
+  assert.equal(made.code, 0, made.err);
+  assert.equal(raised.length, 1, made.out);
+  const [repository, which, mergedText, text, update] = raised[0];
+  assert.equal(repository, SLUG);
+  assert.equal(which, open, 'the open update is the one raised');
+  assert.equal(mergedText, fileOf(ctx), 'built from the exact merged text');
+  assert.deepEqual(JSON.parse(text), { ...JSON.parse(mergedText), min_toolkit: RUNNING });
+  assert.deepEqual(update.min_toolkit, { from: '3.208.0', to: RUNNING });
+  assert.deepEqual(JSON.parse(made.out), { result: 'raised', url: open.url });
+  const plain = await run(ctx, ['programme-update']);
+  assert.equal(plain.out.trim(), `Brought the open update ${open.url} up to this Toolkit: it sets min_toolkit to ${RUNNING} (now 3.208.0), and changes nothing else. The owner merges it with the merge card.`);
+  // An open update that already sets this release is still named, and nothing is written.
+  const current = fixture(t, { quiet: true, minToolkit: '3.208.0' });
+  const none = [];
+  current.cli = { ...QUIET, protectionReader: protectedBy('validate'), switchTransport: transport(openWith(current, RUNNING), none) };
+  const named = await run(current, ['programme-update']);
+  assert.match(named.out, /^A programme file update is already open: https:\/\/github\.com\/toolkit-test-fixture\/card\/pull\/40\. Nothing else was prepared/m);
+  // An open update whose file cannot be read is named, as before.
+  const unread = fixture(t, { quiet: true, minToolkit: '3.208.0' });
+  unread.cli = { ...QUIET, protectionReader: protectedBy('validate'), switchTransport: transport({ ...openWith(unread, OLDER), text: null }, none) };
+  assert.match((await run(unread, ['programme-update'])).out, /^A programme file update is already open: /m);
+  // An open update a newer Toolkit made (min_toolkit above this release) is never raised, even where it
+  // lacks a check now required: raising rewrites min_toolkit to this release, which would lower it.
+  const [major, minor] = RUNNING.split('.').map(Number);
+  const NEWER = `${major}.${minor + 3}.0`;
+  assert.ok(compareVersions(NEWER, RUNNING) > 0);
+  const newer = fixture(t, { quiet: true, minToolkit: '3.208.0' });
+  newer.cli = { ...QUIET, protectionReader: protectedBy('validate', 'newly required'), switchTransport: transport(openWith(newer, NEWER), none) };
+  const kept = await run(newer, ['programme-update']);
+  assert.match(kept.out, /^A programme file update is already open: https:\/\/github\.com\/toolkit-test-fixture\/card\/pull\/40\. Nothing else was prepared/m, kept.out);
+  assert.deepEqual(none, [], 'nothing raised where the open update holds it all, cannot be read or was made by a newer Toolkit');
+  // The owner's summary: the question stands, and the yes raises the open update.
+  const owner = fixture(t, { quiet: true, minToolkit: '3.208.0' });
+  const asked = [];
+  owner.cli = { ...QUIET, protectionReader: protectedBy('validate'), switchTransport: transport(openWith(owner, OLDER), asked) };
+  const shown = await run(owner, ['setup']);
+  assert.ok(shown.out.split('\n').includes(`- **Programme file:** It is behind this Toolkit: one pull request sets min_toolkit to ${RUNNING} (now 3.208.0). Answer question 1 below.`), shown.out);
+  assert.doesNotMatch(shown.out, /An update waits in/);
+  const yes = await reply(owner, '1A');
+  assert.equal(yes.code, 0, yes.err);
+  assert.equal(asked.length, 1, yes.out);
+  assert.ok(yes.out.split('\n').includes(`Brought the open update https://github.com/${SLUG}/pull/40 up to this Toolkit: it sets min_toolkit to ${RUNNING} (now 3.208.0), and changes nothing else. It applies only after you merge it.`), yes.out);
+});
+
 test('the update keeps the repository\'s own checks, moves min_toolkit up to the running release whenever it is behind, and keeps the file\'s own layout', () => {
   const binding = { schema: 'toolkit.programme-binding.v2', repository: SLUG, governance: 'enabled', required_checks: ['own-z', 'own-a'], min_toolkit: '3.137.0' };
   const update = summary.programmeUpdate({ binding, running: '3.202.0', branchChecks: ['own-a', 'branch'], ownChecks: ['plain-text'] });

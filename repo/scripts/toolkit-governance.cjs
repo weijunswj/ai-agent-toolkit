@@ -115,6 +115,25 @@ class GovernanceCliError extends Error {
   }
 }
 
+// Whether an open programme file update (its head's programme file `text`) still sets less than this
+// Toolkit derives, by the one rule (toolkit-governance-summary.cjs programmeUpdate). A head that cannot
+// be read or parsed is not judged behind: the update stays the step, as before. Nor is one a newer
+// Toolkit made (its min_toolkit above this release, or one this release cannot compare): raising
+// rewrites min_toolkit to this release, which would lower it.
+function openBehind(text, { running, branchChecks, ownChecks, keyReadable }) {
+  let binding = null;
+  try { binding = typeof text === 'string' ? JSON.parse(text.replace(/^﻿/, '')) : null; } catch { binding = null; }
+  if (!binding || typeof binding !== 'object') return false;
+  if (Object.hasOwn(binding, 'min_toolkit')) {
+    let newer = true;
+    try { newer = require('./toolkit-version.cjs').compareVersions(String(binding.min_toolkit), String(running)) > 0; } catch { newer = true; }
+    if (newer) return false;
+  }
+  return Boolean(summary.programmeUpdate({ binding, running, branchChecks, ownChecks, keyReadable }));
+}
+// The opening words for a prepared update: a new pull request, or the open one brought up to date.
+const preparedWords = (prepared, update) => (update.raise ? `Brought the open update ${prepared.url} up to this Toolkit` : `Prepared ${prepared.url}`);
+
 class ToolkitGovernanceCli {
   #proposals; #proposalsLive; #pullOutcome; #stdout; #stderr; #ask; #confirm; #interactive; #cwd; #registryOptions; #discoveryGh; #refresh; #rulesetReader; #rulesetCreator; #stateRulesetCreator; #protectionReader; #protectionWriter; #ownRulesetWriter; #securityReader; #securityWriter; #securityFileWriter; #hookReader; #queueReader; #appReader; #switchTransport; #permissionsChecker; #environment; #adoptionWriter; #plainTextInstaller; #firstSweep; #weaknessTasks; #copiesReader; #doneWhen; #parentHolder; #parentSeed; #sweepStarter; #sweepRunReader; #parentPageReader; #offRulesets; #appRemover; #waitClock; #running;
 
@@ -593,7 +612,7 @@ class ToolkitGovernanceCli {
     // a settings fix for the drift read then) never applies to another.
     // A setup step's reference binds an answer to that step as shown (toolkit-governance-journey.cjs).
     const reference = view.reference || (view.update?.offer || view.fix
-      ? require('./toolkit-question-bank.cjs').bankReferenceFromIdentity(crypto.createHash('sha256').update(JSON.stringify([shownReference, view.update?.offer || null, view.update?.open?.url || null, view.fix || null])).digest('hex'))
+      ? require('./toolkit-question-bank.cjs').bankReferenceFromIdentity(crypto.createHash('sha256').update(JSON.stringify([shownReference, view.update?.offer || null, view.update?.open?.url || null, view.fix || null, ...(view.update?.raise ? [view.update.raise.url] : [])])).digest('hex'))
       : shownReference);
     const parts = governanceBank.shownParts(view.parts || []);
     if (answers === null) {
@@ -1144,10 +1163,8 @@ class ToolkitGovernanceCli {
     if (!keyReadable) {
       try { const copies = cleanupRoute.sweepCopiesWithoutMinToolkit(state.root); keyReadable = !copies.tooOld.length && !copies.unchecked.length; } catch { keyReadable = false; }
     }
-    const offer = summary.programmeUpdate({
-      binding: merged, running, branchChecks,
-      ownChecks: summary.mergedOwnChecks(state.root, state.merged?.commit), keyReadable,
-    });
+    const ownChecks = summary.mergedOwnChecks(state.root, state.merged?.commit);
+    const offer = summary.programmeUpdate({ binding: merged, running, branchChecks, ownChecks, keyReadable });
     if (!offer) return null;
     let open = null;
     if (this.#switchTransport) { try { open = this.#switchTransport.openProgrammeUpdate(state.repository); } catch { open = null; } }
@@ -1161,7 +1178,12 @@ class ToolkitGovernanceCli {
     if (this.#switchTransport) { try { refresh = this.#switchTransport.openRefresh(state.repository); } catch { refresh = null; } }
     const coming = refresh ? refresh.checks.filter(check => !offer.required_checks.includes(check)) : [];
     const waiting = coming.length ? { number: refresh.number, url: refresh.url, checks: coming } : null;
-    if (open) return { offer, open, ...(waiting ? { refresh: waiting } : {}) };
+    if (open && waiting) return { offer, open, refresh: waiting };
+    // An open update an older Toolkit made, which still sets less than this one (an older min_toolkit,
+    // say): merging it would leave the file behind, so it is never the step. The offer stands as if
+    // none were open, and the yes, or programme-update, raises that update in place.
+    if (open && openBehind(open.text, { running, branchChecks, ownChecks, keyReadable })) return { offer, open: null, raise: open };
+    if (open) return { offer, open };
     if (waiting) return { offer: null, open: null, refresh: waiting };
     return { offer, open };
   }
@@ -1218,13 +1240,14 @@ class ToolkitGovernanceCli {
     if (!update) return done('current', ['The programme file already holds what this Toolkit sets. Nothing was written.']);
     if (update.open) return done('open', [`A programme file update is already open: ${update.open.url}. Nothing else was prepared; the owner merges it with the merge card.`]);
     if (!update.offer) return done('waiting', [`The programme file update waits for Toolkit's refresh pull request ${update.refresh.url}, which adds ${update.refresh.checks.join(', ')}. Nothing was written.`]);
-    const prepared = this.#prepareProgrammeUpdate(state.root, update.offer);
-    this.#print(json, { result: 'prepared', url: prepared.url }, [`Prepared ${prepared.url}: it ${summary.updateWords(update.offer)}, and changes nothing else. The owner merges it with the merge card.`]);
+    const prepared = this.#prepareProgrammeUpdate(state.root, update.offer, update.raise);
+    this.#print(json, { result: update.raise ? 'raised' : 'prepared', url: prepared.url }, [`${preparedWords(prepared, update)}: it ${summary.updateWords(update.offer)}, and changes nothing else. The owner merges it with the merge card.`]);
     return 0;
   }
 
-  // The owner's yes to the programme file update: one pull request from the exact merged text.
-  #prepareProgrammeUpdate(root, update) {
+  // The owner's yes to the programme file update: one pull request from the exact merged text, or the
+  // open update an older Toolkit made (`raise`) brought up to it in place.
+  #prepareProgrammeUpdate(root, update, raise = null) {
     if (!this.#switchTransport) throw new GovernanceCliError('GitHub cannot be reached from here, so no pull request was prepared. Nothing was written.');
     const identity = governance.readIdentity(root);
     const entry = bindingCache.readBindingCache(identity, governance.userStateDirectory(this.#registryOptions));
@@ -1236,11 +1259,15 @@ class ToolkitGovernanceCli {
     try { proposal = JSON.parse(text.replace(/^﻿/, '')); } catch { proposal = null; }
     if (!proposal || governance.bindingProblems(proposal, identity).length) throw new GovernanceCliError('The updated binding would not be valid, so no pull request was prepared. Nothing was written.');
     try {
-      return this.#switchTransport.publishProgrammeUpdate(proposal.repository, entry.text, text, update);
+      return raise
+        ? this.#switchTransport.raiseProgrammeUpdate(proposal.repository, raise, entry.text, text, update)
+        : this.#switchTransport.publishProgrammeUpdate(proposal.repository, entry.text, text, update);
     } catch (error) {
       throw new GovernanceCliError(error.code === 'SWITCH_BASE_CHANGED'
         ? `The binding on the default branch changed since this computer read it. Run ${CMD('status')}, then ask again; nothing was written.`
-        : error.code === 'UPDATE_PR_OPEN'
+        : error.code === 'PROPOSAL_BRANCH_CHANGED'
+          ? `The open programme file update ${raise?.url || ''} changed since this computer read it, so it was not raised. Ask again; nothing was written.`
+          : error.code === 'UPDATE_PR_OPEN'
           ? `A programme file update is already open, so no second one was prepared: ${error.url}. Merge it, or close it and answer again; nothing was written.`
           : `The programme file update could not be prepared (${error.code || 'unavailable'}). Check GitHub access and open pull requests before retrying.`);
     }
@@ -1356,8 +1383,8 @@ class ToolkitGovernanceCli {
         this.#print(false, {}, [update?.open ? `A programme file update is already open: ${update.open.url}. Merge it, or close it and answer again; nothing was written.` : 'The programme file is already up to date. Nothing was written.']);
         return 0;
       }
-      const prepared = this.#prepareProgrammeUpdate(state.root, update.offer);
-      this.#print(false, {}, [`Prepared ${prepared.url}: it ${summary.updateWords(update.offer)}, and changes nothing else. It applies only after you merge it.`]);
+      const prepared = this.#prepareProgrammeUpdate(state.root, update.offer, update.raise);
+      this.#print(false, {}, [`${preparedWords(prepared, update)}: it ${summary.updateWords(update.offer)}, and changes nothing else. It applies only after you merge it.`]);
       return 0;
     }
     if (chosen.changeStore) {
