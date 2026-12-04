@@ -262,6 +262,53 @@ test('an older programme file gets one update pull request on the owner\'s yes: 
   assert.ok(yes.out.split('\n').includes(`Prepared https://github.com/${SLUG}/pull/31: it ${words}, and changes nothing else. It applies only after you merge it.`), yes.out);
 });
 
+// Row 29, PR 1774's owner test (4 December 2026): refresh governance in a plain chat showed "Waiting for
+// you: Programme file" and handed the chat a merge step for an update that only raised min_toolkit,
+// though with task auto-merge on the controller lands it with one notice after (the merge hold's
+// scope check, toolkit-auto-merge-eligible.cjs minToolkitRaise). Such an update is listed under the
+// programme file for the controller, counts as nothing waiting for the owner and hands the chat no
+// merge. With task auto-merge off, with any other change to the file, or with the update's file
+// unread, it stays the owner's step with its merge card. Red on main: every open update was the
+// owner's step.
+test('an open update that only raises min_toolkit is the controller\'s under task auto-merge, never the owner\'s step', async t => {
+  const url = `https://github.com/${SLUG}/pull/30`;
+  const shown = async ({ taskPrs, change = merged => ({ ...merged, min_toolkit: RUNNING }), unread = false }) => {
+    const ctx = fixture(t, { quiet: true, minToolkit: '3.137.0', taskPrs });
+    const merged = JSON.parse(fs.readFileSync(path.join(ctx.repo, '.github', 'toolkit-programme.json'), 'utf8'));
+    const head = `${JSON.stringify(change(merged), null, 2)}\n`;
+    ctx.cli = { ...QUIET, protectionReader: protectedBy('validate'), switchTransport: { openProgrammeUpdate: () => ({ number: 30, url, text: unread ? null : head }) } };
+    const result = await run(ctx, ['setup']);
+    assert.equal(result.code, 0, result.err);
+    return result.out;
+  };
+  const STEP = /^- \*\*Programme file:\*\* An update waits in https:\/\/github\.com\/toolkit-test-fixture\/card\/pull\/30: its checks run first, then Toolkit's merge card asks you here\.$/m;
+  const CONTROLLER = `- For your controller: the update in ${url} only raises min_toolkit, so with task auto-merge on your controller lands it once its checks pass, with one notice to you after. Nothing waits for you.`;
+
+  const on = await shown({ taskPrs: { auto_merge: 'after-gates' } });
+  assert.doesNotMatch(on, STEP, 'no owner step');
+  assert.doesNotMatch(on, /^Waiting for you: [^\n]*Programme file/m, 'not waiting for the owner');
+  const lines = on.split('\n');
+  assert.equal(lines[lines.indexOf('**Programme file:**') + 1], CONTROLLER, on);
+  agentsLast(on);
+  assert.doesNotMatch(on.trim().split(/\n\s*\n/).at(-1), /gh pr merge 30|gh pr checks 30/, 'the chat is handed no merge');
+
+  // The owner's step, with its merge card, everywhere else.
+  const owners = {
+    'task auto-merge off': { taskPrs: { auto_merge: 'off' } },
+    'no task auto-merge member': { taskPrs: null },
+    'a raise beside another change': { taskPrs: { auto_merge: 'after-gates' }, change: merged => ({ ...merged, min_toolkit: RUNNING, required_checks: ['validate', 'plain-text'] }) },
+    'a raise past this Toolkit': { taskPrs: { auto_merge: 'after-gates' }, change: merged => ({ ...merged, min_toolkit: '999.0.0' }) },
+    'the update\'s file unread': { taskPrs: { auto_merge: 'after-gates' }, unread: true },
+  };
+  for (const [why, options] of Object.entries(owners)) {
+    const out = await shown(options);
+    assert.match(out, STEP, why);
+    assert.match(out, /^Waiting for you: [^\n]*Programme file/m, why);
+    assert.doesNotMatch(out, /For your controller: the update/, why);
+    assert.match(out.trim().split(/\n\s*\n/).at(-1), /gh pr merge 30 --merge/, why);
+  }
+});
+
 test('an update already open is the step to merge, never a second question; a file in step is asked nothing', async t => {
   const open = fixture(t, { quiet: true, minToolkit: '3.137.0' });
   open.cli = { ...QUIET, protectionReader: protectedBy('validate'), switchTransport: { openProgrammeUpdate: () => ({ number: 30, url: `https://github.com/${SLUG}/pull/30` }) } };

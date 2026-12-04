@@ -647,3 +647,80 @@ test('a programme file change that only raises min_toolkit is eligible; any othe
   assert.equal(eligible.main(['--body-file', '-', '--base', base, '--head', raised], { ...io, stdin: 'Change.\n\nUAT: NOT_REQUIRED (only min_toolkit moves up)\n' }), 0);
   assert.match(out.at(-1), /^Auto-merge: yes\. .* After the merge, tell the owner once that the programme file's min_toolkit moved from 3\.237\.0 to 3\.239\.0\.\n$/);
 });
+
+// Row 29, PR 1774 (4 December 2026): the programme file update raising min_toolkit 3.244.0 to 3.245.0
+// was refused as a merge-rules change at 1e866be, behind main, from a chat whose Toolkit hooks ran the
+// copy the Claude app synced from the account, which trailed the release the updater had raised to.
+// The scope reads the diff from the merge base, so a pull request behind main is judged on its own
+// change (the first rows pin that). The refusal came from the release ceiling: it was this copy's own
+// release, so a copy older than the managed checkout refused every raise the updater made from that
+// checkout. The ceiling is now the newest of this copy's release and the managed checkout's (the
+// checkout the bridge keeps current, recorded in ~/.ai-agent-toolkit/current/state.json). A raise
+// past both still waits. Red on main: the managed checkout's release was never read.
+test('a min_toolkit-only pull request behind main lands, up to the managed checkout\'s release', (t) => {
+  const version = require('../scripts/toolkit-version.cjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-eligible-behind-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const run = args => spawnSync('git', args, { cwd: root, encoding: 'utf8' });
+  const FILE = '.github/toolkit-programme.json';
+  const WAITS = [{ path: FILE, why: 'the programme binding' }];
+  const commitOn = (from, files) => {
+    if (from) assert.equal(run(['checkout', '-q', '--detach', from]).status, 0);
+    for (const [file, text] of Object.entries(files)) {
+      fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      fs.writeFileSync(path.join(root, file), text);
+    }
+    assert.equal(run(['add', '-A']).status, 0);
+    assert.equal(run(['-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'change']).status, 0);
+    return run(['rev-parse', 'HEAD']).stdout.trim();
+  };
+  // PR 1774's own programme file, as it was on main then.
+  const binding = min => `${JSON.stringify({ schema: 'toolkit.programme-binding.v2', repository: 'acme/app', governance: 'enabled', min_toolkit: min,
+    parents: [{ issue: 421, record_prefix: 'INT-TK421-', writer_prefix: 'INT-TK421-' }], required_checks: ['validate'], task_prs: { auto_merge: 'after-gates', merge_train: 'off' } }, null, 2)}\n`;
+  const [major, minor] = version.TOOLKIT_VERSION.split('.');
+  const own = version.TOOLKIT_VERSION;
+  const next = `${major}.${Number(minor) + 1}.0`;
+  const after = `${major}.${Number(minor) + 2}.0`;
+  assert.equal(run(['init', '-q', '-b', 'main']).status, 0);
+  const fork = commitOn(null, { 'README.md': 'a\n', [FILE]: binding('3.0.0') });
+  // The update's two commits (the first raise, then the raise again), with main moving on beside them:
+  // a release train's version files and an ordinary file.
+  const first = commitOn(fork, { [FILE]: binding('3.0.1') });
+  const raisedOwn = commitOn(first, { [FILE]: binding(own) });
+  const main = commitOn(fork, { 'README.md': 'b\n', 'repo/contracts/toolkit-local-bridge/version.json': `{ "version": "${own}" }\n` });
+
+  // A fake home with no managed checkout: the ceiling is this copy's release.
+  const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-eligible-home-'));
+  t.after(() => fs.rmSync(empty, { recursive: true, force: true }));
+  const scope = (base, head, userHome = empty) => eligible.eligibilityOf(root, base, head, { userHome });
+  assert.deepEqual(scope(main, raisedOwn), { eligible: true, reasons: [], min_toolkit_raised: [{ path: FILE, from: '3.0.0', to: own }] }, 'behind main, the raise is judged from the merge base');
+  assert.deepEqual(scope(fork, raisedOwn), scope(main, raisedOwn), 'behind main or not, the same verdict');
+  const raisedNext = commitOn(raisedOwn, { [FILE]: binding(next) });
+  assert.deepEqual(scope(main, raisedNext), { eligible: false, reasons: WAITS }, 'past this copy\'s release, with no managed checkout');
+
+  // A managed checkout one release ahead of this copy, as the bridge records it.
+  const managed = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-eligible-managed-'));
+  t.after(() => fs.rmSync(managed, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(managed, 'repo', 'contracts', 'toolkit-local-bridge'), { recursive: true });
+  fs.writeFileSync(path.join(managed, 'repo', 'contracts', 'toolkit-local-bridge', 'version.json'), `{ "version": "${next}" }\n`);
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-eligible-home-'));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(home, '.ai-agent-toolkit', 'current'), { recursive: true });
+  const record = repoPath => fs.writeFileSync(path.join(home, '.ai-agent-toolkit', 'current', 'state.json'), JSON.stringify({ repo_path: repoPath }));
+  record(managed.replace(/\\/g, '/'));
+  assert.deepEqual(scope(main, raisedNext, home), { eligible: true, reasons: [], min_toolkit_raised: [{ path: FILE, from: '3.0.0', to: next }] }, 'up to the managed checkout\'s release');
+  assert.deepEqual(eligible.minToolkitRaise(binding(own), binding(next), { userHome: home }), { from: own, to: next });
+  const raisedAfter = commitOn(raisedNext, { [FILE]: binding(after) });
+  assert.deepEqual(scope(main, raisedAfter, home), { eligible: false, reasons: WAITS }, 'past both releases');
+  // An older managed checkout never lowers the ceiling, and a record that is not a safe path is no
+  // managed checkout.
+  fs.writeFileSync(path.join(managed, 'repo', 'contracts', 'toolkit-local-bridge', 'version.json'), '{ "version": "1.0.0" }\n');
+  assert.equal(scope(main, raisedOwn, home).eligible, true, 'an older managed checkout');
+  assert.equal(scope(main, raisedNext, home).eligible, false, 'an older managed checkout');
+  fs.writeFileSync(path.join(managed, 'repo', 'contracts', 'toolkit-local-bridge', 'version.json'), `{ "version": "${next}" }\n`);
+  record(`${managed.replace(/\\/g, '/')}/../${path.basename(managed)}`);
+  assert.equal(scope(main, raisedNext, home).eligible, false, 'a recorded path with .. is not read');
+  // `running` names the whole ceiling, as before.
+  record(managed.replace(/\\/g, '/'));
+  assert.equal(eligible.minToolkitRaise(binding(own), binding(next), { running: own, userHome: home }), null);
+});
