@@ -201,12 +201,16 @@ function startFailures(slug, { reader = require('./toolkit-governance-app.cjs').
     if (!refused.length) continue;
     // An event the workflow's file on the default branch no longer triggers on (a trigger that moved,
     // as the sweep gate's did) never runs again, so its last refused run would stay the newest: the
-    // file is read, and only when something was refused.
-    const file = ask(`repos/${slug}/contents/${workflow.path.split('/').map(encodeURIComponent).join('/')}`);
+    // file is read, and only when something was refused. GitHub still lists a workflow whose file is
+    // gone, and a file that is gone (404) triggers nothing. A file that cannot be read or parsed leaves
+    // that workflow alone unknown, so its refusals stay named; the other workflows are judged as usual.
+    let read = null;
+    try { read = reader([`repos/${slug}/contents/${workflow.path.split('/').map(encodeURIComponent).join('/')}`]); } catch { read = null; }
+    if (read && read.ok === false && read.reason === 'repository-not-visible') continue;
+    const file = read && read.ok === true ? read.value : null;
     const triggers = file && file.encoding === 'base64' && typeof file.content === 'string' ? workflowTriggers(Buffer.from(file.content, 'base64').toString('utf8')) : null;
-    if (!triggers) return null;
     for (const [event, list] of refused) {
-      if (!triggers.has(event)) continue;
+      if (triggers && !triggers.has(event)) continue;
       let since = list[0];
       for (const run of list) { if (run.conclusion !== START_FAILURE) break; since = run; }
       found.push({ file: workflow.path, event, since: since.created_at, url: list[0].html_url });

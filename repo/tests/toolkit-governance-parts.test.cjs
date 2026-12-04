@@ -295,11 +295,17 @@ test('P-13 a Toolkit cloud workflow GitHub refuses at start gives one line with 
     run(903, 'pull_request_target', 'startup_failure', '2026-11-25T23:28:00Z'), run(902, 'pull_request_target', 'success', '2026-11-25T17:07:00Z')],
   12: [run(801, 'workflow_dispatch', 'success', '2026-11-26T08:42:00Z')], 13: [run(701, 'push', 'startup_failure', '2026-11-26T08:00:00Z')] };
   const asked = [];
+  let sweepFile = 'name: Sweep\non:\n  schedule:\n    - cron: "7 * * * *"\njobs: {}\n';
   let gateFile = 'name: Gate\non:\n  schedule:\n    - cron: "41 * * * *"\n  pull_request_target:\n    types: [opened]\n  workflow_dispatch: {}\njobs: {}\n';
   const reader = ([url]) => {
     asked.push(url);
     if (url === 'repos/acme/app/actions/workflows?per_page=100') return { ok: true, value: workflows };
-    if (url === 'repos/acme/app/contents/.github/workflows/toolkit-programme-sweep-gate.yml') return { ok: true, value: { encoding: 'base64', content: Buffer.from(gateFile).toString('base64') } };
+    const fileAt = { 'repos/acme/app/contents/.github/workflows/toolkit-programme-sweep-gate.yml': gateFile, 'repos/acme/app/contents/.github/workflows/toolkit-programme-sweep.yml': sweepFile };
+    if (Object.hasOwn(fileAt, url)) {
+      if (fileAt[url] === null) return { ok: false, reason: 'repository-not-visible' };
+      if (fileAt[url] === undefined) return { ok: false, reason: 'gh-request-failed' };
+      return { ok: true, value: { encoding: 'base64', content: Buffer.from(fileAt[url]).toString('base64') } };
+    }
     const id = /^repos\/acme\/app\/actions\/workflows\/(\d+)\/runs\?per_page=30$/.exec(url)?.[1];
     return id ? { ok: true, value: { workflow_runs: runsOf[id] } } : { ok: false, reason: 'gh-request-failed' };
   };
@@ -324,9 +330,21 @@ test('P-13 a Toolkit cloud workflow GitHub refuses at start gives one line with 
   assert.deepEqual(parts.startFailures('acme/app', { reader }), found, 'still refused while the file names the event');
   gateFile = gateFile.replace('pull_request_target:', 'pull_request:');
   assert.deepEqual(parts.startFailures('acme/app', { reader }), [], 'the file no longer triggers on it');
-  // A file that cannot be read or parsed is unknown, never fine.
-  gateFile = 'name: Gate\njobs: {}\n';
-  assert.equal(parts.startFailures('acme/app', { reader }), null);
+  // G2 round 2: one workflow's file that cannot be read or parsed leaves only that workflow unknown, so
+  // its refusal stays named; a file that is gone (GitHub still lists its workflow) triggers nothing; and
+  // neither blanks the other workflow's line.
+  gateFile = gateFile.replace('pull_request:', 'pull_request_target:');
+  runsOf[12].unshift(run(802, 'schedule', 'startup_failure', '2026-11-26T09:10:00Z'));
+  const sweepLine = { file: '.github/workflows/toolkit-programme-sweep.yml', event: 'schedule', since: '2026-11-26T09:10:00Z', url: 'https://github.com/acme/app/actions/runs/802' };
+  assert.deepEqual(parts.startFailures('acme/app', { reader }), [found[0], sweepLine], 'two workflows refused');
+  for (const [file, why] of [['name: Gate\njobs: {}\n', 'cannot be parsed'], [undefined, 'cannot be read']]) {
+    gateFile = file;
+    assert.deepEqual(parts.startFailures('acme/app', { reader }), [found[0], sweepLine], `a gate file that ${why}: its refusal stays named, the other workflow is judged as usual`);
+  }
+  gateFile = null;
+  assert.deepEqual(parts.startFailures('acme/app', { reader }), [sweepLine], 'a gate file that is gone triggers nothing; the other line stays');
+  sweepFile = 'name: Sweep\non: [workflow_dispatch]\njobs: {}\n';
+  assert.deepEqual(parts.startFailures('acme/app', { reader }), [], 'the sweep file no longer triggers on schedule either');
   fx.save({ start: found });
   assert.equal(parts.startFailures('acme/app', { reader: () => ({ ok: false, reason: 'gh-unavailable' }) }), null, 'unread is unknown, never fine');
   fx.save({ app: APP_SET, start: null });
