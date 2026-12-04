@@ -54,6 +54,10 @@ function publishError(error) {
 }
 
 const COMMANDS = Object.freeze(['status', 'discover', 'enable', 'disable', 'check', 'publish', 'security', 'migrate', 'setup', 'refresh', 'finish', 'off', 'programme-update']);
+// How a programme file update lands: the merge hold lets one that only raises min_toolkit through on
+// task auto-merge; any other waits for the owner's merge card.
+const RAISE_LANDS = 'It only raises min_toolkit, so with task auto-merge on it lands once its checks pass, with one notice to the owner after and no merge card; with it off, the owner merges it with the merge card.';
+const UPDATE_LANDS = 'With task auto-merge on, an update that only raises min_toolkit lands once its checks pass, with one notice to the owner after; any other goes to the owner\'s merge card.';
 // The exit code that means "the questions or summary are shown; stop and wait for the owner's reply",
 // as in setup toolkit. A shown step is finished, not a failure: the app would label any other exit Failed.
 const BANK_SHOWN = 0;
@@ -1230,7 +1234,8 @@ class ToolkitGovernanceCli {
   // (toolkit-owed-check-hook.cjs programmeBehind, INT-TK421-1531): the programme file update, prepared
   // with no question, since it holds only what Toolkit derives (min_toolkit moved to this release, the
   // required checks, Dependabot following the auto-merge answer); the owner merges it with the merge
-  // card. An owner choice never answered is not written here: the controller asks it once.
+  // card, except one that only raises min_toolkit, which task auto-merge lands with one notice after
+  // (toolkit-auto-merge-eligible.cjs minToolkitRaise, the merge hold's own rule). An owner choice never answered is not written here: the controller asks it once.
   // The failure this prevents: a repository whose programme file fell behind a release waited for the
   // owner to type toolkit governance and answer a question about a value nobody chooses.
   #programmeUpdateCommand(json) {
@@ -1242,10 +1247,10 @@ class ToolkitGovernanceCli {
     const update = this.#programmeUpdate(state, read.binding, read);
     const done = (result, lines) => { this.#print(json, { result, ...(update?.open ? { url: update.open.url } : {}) }, lines); return 0; };
     if (!update) return done('current', ['The programme file already holds what this Toolkit sets. Nothing was written.']);
-    if (update.open) return done('open', [`A programme file update is already open: ${update.open.url}. Nothing else was prepared; the owner merges it with the merge card.`]);
+    if (update.open) return done('open', [`A programme file update is already open: ${update.open.url}. Nothing else was prepared. ${UPDATE_LANDS}`]);
     if (!update.offer) return done('waiting', [`The programme file update waits for Toolkit's refresh pull request ${update.refresh.url}, which adds ${update.refresh.checks.join(', ')}. Nothing was written.`]);
     const prepared = this.#prepareProgrammeUpdate(state.root, update.offer, update.raise);
-    this.#print(json, { result: update.raise ? 'raised' : 'prepared', url: prepared.url }, [`${preparedWords(prepared, update)}: it ${summary.updateWords(update.offer)}, and changes nothing else. The owner merges it with the merge card.`]);
+    this.#print(json, { result: update.raise ? 'raised' : 'prepared', url: prepared.url }, [`${preparedWords(prepared, update)}: it ${summary.updateWords(update.offer)}, and changes nothing else. ${prepared.raise_only ? RAISE_LANDS : 'The owner merges it with the merge card.'}`]);
     return 0;
   }
 
@@ -1262,10 +1267,13 @@ class ToolkitGovernanceCli {
     let proposal;
     try { proposal = JSON.parse(text.replace(/^﻿/, '')); } catch { proposal = null; }
     if (!proposal || governance.bindingProblems(proposal, identity).length) throw new GovernanceCliError('The updated binding would not be valid, so no pull request was prepared. Nothing was written.');
+    // Whether task auto-merge may land it: the merge hold's own rule on the same two texts.
+    const raiseOnly = require('./toolkit-auto-merge-eligible.cjs').minToolkitRaise(entry.text, text) !== null;
     try {
-      return raise
+      const prepared = raise
         ? this.#switchTransport.raiseProgrammeUpdate(proposal.repository, raise, entry.text, text, update)
         : this.#switchTransport.publishProgrammeUpdate(proposal.repository, entry.text, text, update);
+      return { ...prepared, raise_only: raiseOnly };
     } catch (error) {
       throw new GovernanceCliError(error.code === 'SWITCH_BASE_CHANGED'
         ? `The binding on the default branch changed since this computer read it. Run ${CMD('status')}, then ask again; nothing was written.`

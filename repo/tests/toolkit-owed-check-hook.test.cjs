@@ -2323,6 +2323,8 @@ test('O-49d an auto-merge answer never given is the owner\'s: asked once, never 
   assert.equal(first.outcome, 'BLOCK');
   assert.match(first.output.reason, /Programme file behind this Toolkit \(1\):\n- the merged programme file holds no auto-merge answer: ask the owner once, on or off\n/);
   assert.match(first.output.reason, /For an answer never given, ask the owner once, in plain words, and pass their answer to node "[^"]+toolkit-governance\.cjs" setup\./);
+  // Row 29 (owner pick A): a raise alone lands under task auto-merge; any other update keeps the card.
+  assert.match(first.output.reason, /with task auto-merge on, one that only raises min_toolkit lands once its checks pass, with one notice to the owner after, and any other goes to the owner's merge card\. For an answer/);
   assert.equal(behindLine(first.output.reason), undefined, 'nothing derived, so no update');
   assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null });
   // Behind too: both entries, the update first.
