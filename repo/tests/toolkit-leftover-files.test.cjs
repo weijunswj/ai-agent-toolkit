@@ -124,7 +124,8 @@ test('a block edited by hand is still listed, and says so; Windows line endings 
     'CLAUDE.md': '@AGENTS.md\r\n',
   } } });
   const widget = w.of(w.scan(), 'widget');
-  assert.deepEqual(widget.files.map(item => [item.file, Boolean(item.edited)]), [['AGENTS.md', true], ['CLAUDE.md', false], ['docs/agent-playbooks/INDEX.md', false]]);
+  assert.deepEqual(widget.files.map(item => [item.file, Boolean(item.edited)]), [['AGENTS.md', true], ['docs/agent-playbooks/INDEX.md', false]]);
+  assert.deepEqual(widget.kept.map(item => item.file), ['CLAUDE.md'], 'a CLAUDE.md is never listed, Windows line endings or not');
   assert.match(leftovers.describe({ folder: w.folder, readable: true, repositories: [widget] }).join('\n'), /TOOLKIT-GOVERNED-RULES inside the file, edited by hand since\./);
 });
 
@@ -347,7 +348,7 @@ test('a governed repository lists its instruction copies, including earlier and 
       [SWEEPS[0].file]: sweep,
       '.github/toolkit-programme.json': '{ "governance": "enabled" }\n',
     } },
-    // Nothing of its own is left once the block goes, so the one-line CLAUDE.md goes too.
+    // Nothing of its own is left once the block goes, but the one-line CLAUDE.md is never Toolkit's to remove.
     template: { state: 'ENABLED', files: { 'AGENTS.md': managedAgentsCopy(), 'CLAUDE.md': '@AGENTS.md\n', '.agents/rules/00-agent-toolkit-bootstrap.md': antigravityBootstrapCopy() } },
   });
   const scan = () => new leftovers.LeftoverScan({ githubFolder: w.folder, governance: w.governance, history }).scan();
@@ -363,7 +364,8 @@ test('a governed repository lists its instruction copies, including earlier and 
   assert.ok(!listed.includes('docs/agent-playbooks/my-team.md'));
   const plain = w.of(report, 'template');
   assert.deepEqual(plain.files.map(item => [item.file, item.kind, item.empties ?? null]), [
-    ['AGENTS.md', 'block', true], ['.agents/rules/00-agent-toolkit-bootstrap.md', 'block', true], ['CLAUDE.md', 'file', null]]);
+    ['AGENTS.md', 'block', true], ['.agents/rules/00-agent-toolkit-bootstrap.md', 'block', true]]);
+  assert.deepEqual(plain.kept.map(item => item.file), ['CLAUDE.md']);
 });
 
 // Two shipped texts whose hashes were recorded only under another name: project-completion-audit.md
@@ -439,9 +441,9 @@ const CLAUDE_SHIM_ROWS = [
   ['on, own AGENTS.md: the block loads it, so it is replaced by the line', 'ENABLED', '# Mine\n', `${CLAUDE_SHIM}\n`, [['CLAUDE.md', 'shim-block', 'CLAUDE.SHIM']]],
   ['on, own text beside the block: replaced by the line', 'ENABLED', '# Mine\n', `# My Claude notes\n\n${CLAUDE_SHIM}\n`, [['CLAUDE.md', 'shim-block', 'CLAUDE.SHIM']]],
   ['on, the line already outside the block: the block alone goes', 'ENABLED', '# Mine\n', `@AGENTS.md\n\n${CLAUDE_SHIM}\n`, [['CLAUDE.md', 'block', 'CLAUDE.SHIM']]],
-  ['on, AGENTS.md holds only a governed copy: both go', 'ENABLED', `${BLOCK}\n`, `${CLAUDE_SHIM}\n`, [['AGENTS.md', 'block', 'TOOLKIT-GOVERNED-RULES'], ['CLAUDE.md', 'block', 'CLAUDE.SHIM']]],
+  ['on, AGENTS.md holds only a governed copy: its block goes, and the shim still becomes the line', 'ENABLED', `${BLOCK}\n`, `${CLAUDE_SHIM}\n`, [['AGENTS.md', 'block', 'TOOLKIT-GOVERNED-RULES'], ['CLAUDE.md', 'shim-block', 'CLAUDE.SHIM']]],
   ['off, own AGENTS.md: replaced by the line', 'DISABLED', '# Mine\n', `${CLAUDE_SHIM}\n`, [['CLAUDE.md', 'shim-block', 'CLAUDE.SHIM']]],
-  ['off, no AGENTS.md: the block loads nothing, so it goes', 'UNDECIDED', null, `${CLAUDE_SHIM}\n`, [['CLAUDE.md', 'block', 'CLAUDE.SHIM']]],
+  ['off, no AGENTS.md: CLAUDE.md is never removed, so the block still becomes the line', 'UNDECIDED', null, `${CLAUDE_SHIM}\n`, [['CLAUDE.md', 'shim-block', 'CLAUDE.SHIM']]],
   // G2 1543 L1: Claude Code ignores imports inside fenced code blocks, so a fenced line loads nothing
   // and the block still has to become the line.
   ['on, the line only inside a fenced code block: replaced by the line', 'ENABLED', '# Mine\n', `\`\`\`\n@AGENTS.md\n\`\`\`\n\n${CLAUDE_SHIM}\n`, [['CLAUDE.md', 'shim-block', 'CLAUDE.SHIM']]],
@@ -454,7 +456,7 @@ for (const [label, state, agents, claude, expected] of CLAUDE_SHIM_ROWS) {
     assert.deepEqual(row.files.map(item => [item.file, item.kind, item.block]), expected);
     assert.deepEqual([row.kept, row.unproven], [[], []]);
     const text = leftovers.describe({ folder: w.folder, readable: true, repositories: [row] }).join('\n');
-    if (expected.some(item => item[1] === 'shim-block')) assert.match(text, /- CLAUDE\.md: an older marked form of Toolkit's one-line shim \(block CLAUDE\.SHIM\)\. It loads your AGENTS\.md, so replace the block with the line `@AGENTS\.md` rather than removing it\. The rest of the file is yours\./);
+    if (expected.some(item => item[1] === 'shim-block')) assert.match(text, /- CLAUDE\.md: an older marked form of Toolkit's one-line shim \(block CLAUDE\.SHIM\)\. Toolkit never removes a CLAUDE\.md, so replace the block with the line `@AGENTS\.md`, which loads your AGENTS\.md\. The rest of the file is yours\./);
   });
 }
 
@@ -468,3 +470,32 @@ test('scan gap: a CLAUDE.md that is a link, or holds no Toolkit block, is not na
   const row = w.of(w.scan(), 'repo');
   assert.deepEqual([row.files, row.unproven], [[], []], 'a linked CLAUDE.md is left quietly, as a linked GEMINI.md is');
 });
+
+// CLAUDE.md is never Toolkit's to remove, whatever it holds (owner, 4 Dec 2026): the scan never lists
+// one as a file to delete, whatever AGENTS.md holds. Toolkit's own marked shim inside one becomes the
+// line, and a Toolkit block whose removal would leave the file with nothing in it stays.
+// [label, governance, AGENTS.md (null: none), CLAUDE.md, CLAUDE.md listing as [kind, block, empties], kept].
+const KEEP_CLAUDE_ROWS = [
+  ['the one line, AGENTS.md holding only a governed copy', 'ENABLED', `${BLOCK}\n`, '@AGENTS.md\n', [], true],
+  ['the one line, AGENTS.md holding only a governed copy, governance off', 'DISABLED', `${BLOCK}\n`, '@AGENTS.md\n', [], true],
+  ['the one line, no AGENTS.md', 'UNDECIDED', null, '@AGENTS.md\n', [], true],
+  ['the one line, an empty AGENTS.md', 'ENABLED', '', '@AGENTS.md\n', [], true],
+  ['the one line, an AGENTS.md of only blank lines', 'ENABLED', ' \n\n', '@AGENTS.md\n', [], true],
+  ['the marked shim, AGENTS.md holding only a governed copy', 'ENABLED', `${BLOCK}\n`, `${CLAUDE_SHIM}\n`, [['shim-block', 'CLAUDE.SHIM', false]], false],
+  ['the marked shim, no AGENTS.md', 'UNDECIDED', null, `${CLAUDE_SHIM}\n`, [['shim-block', 'CLAUDE.SHIM', false]], false],
+  ['only a governed copy', 'ENABLED', '# Mine\n', `${BLOCK}\n`, [], true],
+];
+for (const [label, state, agents, claude, expected, kept] of KEEP_CLAUDE_ROWS) {
+  test(`CLAUDE.md is never listed to be deleted (${label})`, t => {
+    const w = world(t, { repo: { state, files: { ...(agents === null ? {} : { 'AGENTS.md': agents }), 'CLAUDE.md': claude } } });
+    const row = w.of(w.scan(), 'repo');
+    const listed = row.files.filter(item => item.file === 'CLAUDE.md');
+    assert.deepEqual(listed.map(item => [item.kind, item.block, item.empties ?? false]), expected);
+    assert.equal(listed.some(item => item.kind === 'file' || item.empties), false, 'nothing says to delete CLAUDE.md');
+    assert.equal(row.kept.some(item => item.file === 'CLAUDE.md'), kept);
+    // G2 L1: where AGENTS.md has no text of its own, the one line loads no rules of the repository's own.
+    if (kept) assert.deepEqual(row.kept.filter(item => item.file === 'CLAUDE.md').map(item => item.reason), ["a CLAUDE.md is the repository's own, so Toolkit never removes one"]);
+    const text = leftovers.describe({ folder: w.folder, readable: true, repositories: [row] }).join('\n');
+    if (kept) assert.match(text, /- Kept: CLAUDE\.md, because /);
+  });
+}
