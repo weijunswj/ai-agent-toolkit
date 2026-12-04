@@ -36,14 +36,12 @@ concurrency:
 # attempt of each shard, so re-running a failed shard can clear it. The tests-clock-ahead job runs
 # the test files that pin a calendar date with Node's clock 400 days ahead, so a test that only
 # passes near the date it pins fails now rather than months later. The hook-pack job runs the full
-# pack on Linux; hook-pack-windows runs it in groups of families. The personal-data-source job checks every
-# commit of the pull request or push, the commit messages, the branch name and the pull request
-# title and body for email addresses, phone numbers and WhatsApp links, and the title and body for
-# home-folder paths and AI attribution (values are never printed). The issue-closure job checks
-# live PR text and all commits against native descendant state. Both run on every event, light
-# runs included, so a fixed body clears them without a new commit. The required validate job
-# needs the gate, personal-data-source and issue-closure jobs and checks the shard summaries again; a
-# cancelled run reports it as cancelled, not failed.
+# pack on Linux; hook-pack-windows runs it in groups of families. The issue-closure job checks live
+# PR text and all commits against native descendant state. It runs on every event, light runs
+# included, so a fixed body clears it without a new commit. Personal data and plain text are
+# checked by the copied personal data guard and plain-text workflows, each its own required check.
+# The required validate job needs the gate and issue-closure jobs and checks the shard summaries
+# again; a cancelled run reports it as cancelled, not failed.
 jobs:
   route:
     runs-on: ubuntu-latest
@@ -236,24 +234,6 @@ jobs:
       - name: Run the hook pack
         run: node repo/scripts/toolkit-hook-pack.cjs run --family "${{ matrix.families }}" --budget-seconds 420
 
-  personal-data-source:
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Set up Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 22
-
-      - name: Check for personal data
-        run: node skills/secure-ci-cd/scripts/personal-data-guard.cjs ci
-
   issue-closure:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -352,7 +332,7 @@ jobs:
           node repo/scripts/run-tests.cjs --verify-ci "$RUNNER_TEMP/test-summaries" --legs gate
 
   validate:
-    needs: [gate, personal-data-source, issue-closure]
+    needs: [gate, issue-closure]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
