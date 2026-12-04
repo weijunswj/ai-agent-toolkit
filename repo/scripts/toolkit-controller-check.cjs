@@ -40,7 +40,7 @@
 //   --since          footer scan start (default: 26 hours ago)
 //   --skip           checks the caller already ran elsewhere
 //   --owner-lines    a file of the owner's own lines to lint (instructions, CLAUDE.md, AGENTS.md or memory)
-//   --settings       the controller settings file (state/<owner>/<repo>/controller-settings.json), refused when
+//   --settings       the controller settings file (this computer's, toolkit-controller-settings.cjs localFile), refused when
 //                    it is for another repository than the one this check is for
 //   --expand         every line of every check, passed and skipped ones included (default: one
 //                    line when clear; otherwise each check that needs attention or could not run,

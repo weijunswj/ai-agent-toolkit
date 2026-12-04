@@ -232,11 +232,16 @@ test('the versions cost a fixed number of requests and one read of Toolkit main'
   assert.deepEqual([of('ai-agent-toolkit/commits/main'), of(VERSION_REL_PATH), of(SWEEP_FILE), of('variables/TOOLKIT_REF')], [1, 1, 1, 1]);
 });
 
-// The controller settings (#1242 S5): a takeover by any controller type, Claude Code here, reads the
-// settings the store keeps for this repository with one request and shows them in its dry run and done
-// line, never their device or folder; none, another repository's or an unreadable file is said as such.
+// The controller settings (INT-TK421-1515): they live only on the computer, in Toolkit's user-state
+// folder. A takeover by any controller type, Claude Code here, reads this computer's file and shows it in
+// its dry run and done line, never a device or folder. With none here, the dry run says what the takeover
+// makes and writes nothing; the takeover makes it from the copy an older Toolkit kept in the evidence
+// store (values and history kept), and removes that copy only once the file here reads back, else from
+// Toolkit's default. A damaged or other repository's file is never replaced.
 const settingsModule = require('../scripts/toolkit-controller-settings.cjs');
-const SETTINGS_PATH = `repos/acme/state-store/contents/state/${REPO}/controller-settings.json?ref=main`;
+const SETTINGS_FILE = `state/${REPO}/controller-settings.json`;
+const SETTINGS_PATH = `repos/acme/state-store/contents/${SETTINGS_FILE}?ref=main`;
+const SETTINGS_ID = 'repo-id-acme-app';
 function settingsText(repository = REPO) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'takeover-settings-'));
   temps.push(dir);
@@ -247,33 +252,121 @@ function settingsText(repository = REPO) {
   assert.equal(code, 0);
   return fs.readFileSync(file, 'utf8');
 }
-function withSettings(fx, text) {
-  fx.github.intercept(call => (call.method === 'GET' && call.path === SETTINGS_PATH
-    ? (text === null ? { status: 404, json: {} } : { status: 200, json: { encoding: 'base64', sha: 'e'.repeat(40), content: Buffer.from(text, 'utf8').toString('base64') } }) : undefined));
-  return fx;
+// A fake home for this computer's settings: never the real one.
+function settingsHome() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'takeover-home-'));
+  temps.push(dir);
+  const home = { repositoryId: SETTINGS_ID, registryOptions: { testOnly: true, stateDirectory: dir } };
+  return { home, file: settingsModule.localFile(SETTINGS_ID, home.registryOptions) };
 }
 
-test('a takeover shows this repository\'s controller settings, and says when there are none or they cannot be used', () => {
+test('a takeover shows this computer\'s controller settings, makes them when there are none, and never replaces a file it cannot use', () => {
   const surface = ['--surface', 'Claude Code desktop (host evidence read)', '--next', 'read the repository map'];
-  for (const [label, text, said] of [
-    ['set', settingsText(), 'stack owner-claude, 2 live lanes, gates remote_control, G2 cloud'],
-    ['none', null, 'none saved yet; step 5 sets them on the owner\'s word'],
-    ['another repository', settingsText('acme/other'), 'saved for acme/other, not this repository, so not used'],
-    ['edited by hand', settingsText().replace('"live_lanes": 2', '"live_lanes": 2 '), 'not readable: The controller settings file has another form than the one set writes (a repeated key, or a hand edit); step 5 sets them again on the owner\'s word'],
-  ]) {
-    const fx = withSettings(world(fixture()), text);
-    const dry = fx.run(['takeover', '--session', NEW, ...surface, '--json']);
+  const cases = [
+    { label: 'here', local: settingsText(), store: null, dry: '2 live lanes, stack owner-claude (this computer)', done: '2 live lanes, stack owner-claude (this computer)' },
+    { label: 'moved', local: null, store: settingsText(), dry: 'none on this computer yet; the takeover moves the evidence store\'s copy here (2 live lanes, stack owner-claude)',
+      done: '2 live lanes, stack owner-claude (this computer, moved from the evidence store, whose copy was removed)' },
+    { label: 'default', local: null, store: null, dry: 'none on this computer yet; the takeover makes them from Toolkit\'s default (1 live lane)', done: '1 live lane, stack from the app (this computer, made from Toolkit\'s default)' },
+    { label: 'another repository', local: settingsText('acme/other'), store: null, dry: 'saved for acme/other, not this repository, so not used', done: 'saved for acme/other, not this repository, so not used' },
+    { label: 'edited by hand', local: settingsText().replace('"live_lanes": 2', '"live_lanes": 2 '), store: settingsText(),
+      dry: 'not readable: The controller settings file has another form than the one set writes (a repeated key, or a hand edit); it is never replaced: fix or remove it on the owner\'s word' },
+  ];
+  for (const { label, local, store, dry: said, done: after = said } of cases) {
+    const { home, file } = settingsHome();
+    if (local !== null) { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, local); }
+    const fx = world(fixture());
+    if (store !== null) fx.github.files.set(SETTINGS_FILE, { text: store, sha: 'e'.repeat(40) });
+    const before = local;
+    const dry = fx.run(['takeover', '--session', NEW, ...surface, '--json'], { settingsHome: home });
     assert.equal(dry.error, null, `${label}: ${dry.error?.message}`);
+    assert.deepEqual(Object.keys(dry.result.settings), ['state', 'text'], `${label}: no store copy in the report`);
     assert.equal(dry.result.settings.text, said, label);
     assert.deepEqual([dry.result.ready, dry.result.holds], [true, []], `${label}: a settings fact is never a hold`);
-    assert.equal(dry.calls.filter(call => call.path === SETTINGS_PATH).length, 1, `${label}: read once`);
-    const plain = fx.run(['takeover', '--session', NEW, ...surface]);
+    assert.equal(dry.calls.filter(call => call.path === SETTINGS_PATH).length, local === null ? 1 : 0, `${label}: the store is read only while this computer has none`);
+    assert.equal(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null, before, `${label}: a dry run writes nothing here`);
+    const plain = fx.run(['takeover', '--session', NEW, ...surface], { settingsHome: home });
     assert.ok(plain.result.includes(`\nController settings: ${said}\n`), plain.result);
-    const done = fx.run(['takeover', '--session', NEW, ...surface, '--apply', '--controller', '--json']);
+    const done = fx.run(['takeover', '--session', NEW, ...surface, '--apply', '--controller', '--json'], { settingsHome: home });
     assert.equal(done.error, null, `${label}: ${done.error?.message}`);
-    assert.ok(done.result.done_line.includes(`; controller settings: ${said}; `), done.result.done_line);
+    assert.ok(done.result.done_line.includes(`; controller settings: ${after}; `), `${label}: ${done.result.done_line}`);
     assert.doesNotMatch(done.result.done_line, /desk-1|work\\app/, `${label}: no device or folder`);
+    const kept = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+    if (label === 'moved') {
+      const value = JSON.parse(kept);
+      assert.deepEqual([value.live_lanes, value.stack_profile, value.changes.length, value.placement.gates], [2, 'owner-claude', 1, { G2: 'cloud' }], 'the store\'s values and history are kept');
+      assert.equal(fx.github.files.has(SETTINGS_FILE), false, 'the store copy is removed once this computer holds it');
+    } else if (label === 'default') {
+      assert.deepEqual([JSON.parse(kept).live_lanes, JSON.parse(kept).repository], [1, REPO]);
+    } else {
+      assert.equal(kept, before, `${label}: an existing file is never replaced`);
+      if (store !== null) assert.equal(fx.github.files.has(SETTINGS_FILE), true, `${label}: the store copy stays while this computer's file is not used`);
+    }
   }
+  // A run that names no folder (a test with its own GitHub) reads and writes no settings.
+  const fx = world(fixture());
+  const none = fx.run(['takeover', '--session', NEW, ...surface, '--json']);
+  assert.equal(none.result.settings.text, 'not read (this run names no folder for them)');
+});
+
+// G2 M1 on PR 1734: `show --here` before the first takeover made a default file, so the takeover found a
+// file and never moved the store copy (this repository's 2 lanes, owner-claude and the owner's words were
+// lost). Only the takeover makes a missing file: `show` and `render --here` read, `set --here` refuses.
+test('a settings read or change before the first takeover writes nothing, and the takeover still moves the store copy', t => {
+  const support = require('./toolkit-governed-fixture-support.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'takeover-here-'));
+  temps.push(dir);
+  const home = path.join(dir, 'home');
+  const repo = support.makeGoverned(path.join(dir, 'work'), 'here', { home, enable: false });
+  // The same repository the takeover fixture binds, so the store copy and this computer's file match it.
+  fs.writeFileSync(path.join(repo, '.git', 'config'), `[core]\n\trepositoryformatversion = 0\n[remote "origin"]\n\turl = https://github.com/${REPO}.git\n`);
+  const bindingFile = path.join(repo, '.github', 'toolkit-programme.json');
+  fs.writeFileSync(bindingFile, fs.readFileSync(bindingFile, 'utf8').replace('toolkit-test-fixture/here', REPO));
+  support.recordEnabled(repo, { home });
+  const registryOptions = { testOnly: true, userHome: home };
+  const id = require('../scripts/toolkit-governance-state.cjs').governanceState(repo, registryOptions).repository_id;
+  const file = settingsModule.localFile(id, registryOptions);
+  const cli = argv => {
+    let out = '', err = '';
+    const code = settingsModule.main(argv, { stdout: { write: text => { out += text; return true; } }, stderr: { write: text => { err += text; return true; } }, environment: {}, cwd: repo, registryOptions });
+    return { code, out, err };
+  };
+  const shown = cli(['show', '--here']);
+  assert.equal(shown.code, 0, shown.err);
+  assert.match(shown.out, /^No controller settings on this computer yet: the next controller takeover makes them, moving the evidence store's copy where there is one, else from Toolkit's default\.$/m);
+  assert.equal(cli(['show', '--here', '--json']).out, `${JSON.stringify({ settings: null })}\n`);
+  const rendered = cli(['render', '--here']);
+  assert.equal(rendered.code, 1);
+  assert.match(rendered.err, /the next controller takeover makes them/);
+  const changed = cli(['set', '--here', '--live-lanes', '3', '--owner-said', 'three lanes']);
+  assert.equal(changed.code, 1);
+  assert.match(changed.err, /^There are no controller settings on this computer yet, so nothing was changed: run the controller takeover first/);
+  assert.equal(fs.existsSync(file), false, 'show, render and set --here write nothing');
+  // The takeover after them still moves the store copy, values and history kept.
+  const fx = world(fixture());
+  fx.github.files.set(SETTINGS_FILE, { text: settingsText(), sha: 'e'.repeat(40) });
+  const surface = ['--surface', 'Claude Code desktop (host evidence read)', '--next', 'read the repository map'];
+  const done = fx.run(['takeover', '--session', NEW, ...surface, '--apply', '--controller', '--json'], { settingsHome: { repositoryId: id, registryOptions } });
+  assert.equal(done.error, null, done.error?.message);
+  assert.ok(done.result.done_line.includes('; controller settings: 2 live lanes, stack owner-claude (this computer, moved from the evidence store, whose copy was removed); '), done.result.done_line);
+  const value = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.deepEqual([value.live_lanes, value.stack_profile, value.changes.length, Object.keys(value.said).sort()], [2, 'owner-claude', 1, ['live_lanes', 'placement', 'stack_profile']]);
+  assert.equal(fx.github.files.has(SETTINGS_FILE), false);
+});
+
+// G2 M1 on PR 1734, related: a file that appears between the dry run and the apply is used as it is and
+// said so; the store copy stays, never reported as made from Toolkit's default.
+test('a settings file that appears after the dry run is kept, and the store copy is left in place', () => {
+  const { home, file } = settingsHome();
+  const fx = world(fixture());
+  fx.github.files.set(SETTINGS_FILE, { text: settingsText(), sha: 'e'.repeat(40) });
+  const fact = { state: 'none', text: 'none', store: { text: settingsText(), sha: 'e'.repeat(40) } };
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const local = settingsText().replace('"live_lanes": 2', '"live_lanes": 3');
+  fs.writeFileSync(file, local);
+  const settled = require('../../skills/github-program-reconciler/scripts/programme-takeover.cjs').settleSettings(fact, { local: home, binding: fx.binding, transport: fx.github });
+  assert.deepEqual(settled, { state: 'set', text: `3 live lanes, stack owner-claude (this computer, already there; the evidence store's copy at ${SETTINGS_FILE} was left in place)`, store: null });
+  assert.equal(fs.readFileSync(file, 'utf8'), local);
+  assert.equal(fx.github.files.has(SETTINGS_FILE), true);
 });
 
 test('a session that cannot use the store claims nothing and says to run the takeover where it can', () => {
