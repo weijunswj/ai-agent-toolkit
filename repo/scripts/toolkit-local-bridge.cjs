@@ -153,7 +153,7 @@ function parseArgs(argv = process.argv.slice(2)) {
     else if (arg === '--disable-update-reports') args.disableUpdateReports = true;
     else if (arg === '--enable-codex-doc-limit') args.enableCodexDocLimit = true;
     else if (arg === '--disable-codex-doc-limit') args.disableCodexDocLimit = true;
-    else if (arg === '--setup-rows-seen') args.setupRowsSeen = true;
+    else if (arg === '--setup-rows-seen') args.setupRowsSeen = next();
     else if (arg === '--update-report-retention-days') {
       args.updateReportRetentionDays = Number(next());
       args.updateReportRetentionDaysExplicit = true;
@@ -281,7 +281,7 @@ function printHelp() {
     '  --disable-update-report-open retain failure-only opening; successful reports remain closed',
     '  --enable-codex-doc-limit        owner choice: keep Codex project_doc_max_bytes raised to 65536',
     '  --disable-codex-doc-limit       leave Codex project_doc_max_bytes alone',
-    '  --setup-rows-seen               setup showed this release\'s setup rows: record them as seen',
+    '  --setup-rows-seen <app>         that app\'s setup showed this release\'s rows: record them as seen',
     '  --enable-codex-plugin-auto-refresh',
     '                                persist opt-in Codex Toolkit cache refresh',
     '  --disable-codex-plugin-auto-refresh',
@@ -797,7 +797,7 @@ function defaultState() {
     update_report_enabled: true,
     codex_doc_limit_enabled: false,
     setup_rows_seen: null,
-    setup_rows_unset: 0,
+    setup_rows_unset: {},
     update_report_open_enabled: false,
     update_report_open_behavior: 'action-required-only',
     legacy_update_report_open_migrated: false,
@@ -854,34 +854,47 @@ function normalizedState(raw) {
   delete state.refresh_pr_auto_merge_enabled;
   // Owner choice from setup: keep Codex's project_doc_max_bytes raised. Only an explicit true enables it.
   state.codex_doc_limit_enabled = state.codex_doc_limit_enabled === true;
-  // The setup rows the last setup run showed on this computer, and how many a later release added since
-  // (setupRowsAfterMove). Absent until a setup run records them: then nothing is counted.
-  state.setup_rows_seen = Array.isArray(state.setup_rows_seen) && state.setup_rows_seen.every((id) => typeof id === 'string') ? state.setup_rows_seen : null;
-  state.setup_rows_unset = Number.isInteger(state.setup_rows_unset) && state.setup_rows_unset > 0 && state.setup_rows_seen ? state.setup_rows_unset : 0;
+  // For each app whose setup ran here, the setup rows its last run showed, and how many of that app's
+  // rows a later release added since (setupRowsAfterMove). An app with no recorded rows counts nothing.
+  const seen = plainObject(state.setup_rows_seen) ? Object.entries(state.setup_rows_seen)
+    .filter(([, ids]) => Array.isArray(ids) && ids.every((id) => typeof id === 'string')) : [];
+  state.setup_rows_seen = seen.length ? Object.fromEntries(seen) : null;
+  state.setup_rows_unset = plainObject(state.setup_rows_unset) && state.setup_rows_seen ? Object.fromEntries(Object.entries(state.setup_rows_unset)
+    .filter(([app, count]) => Object.hasOwn(state.setup_rows_seen, app) && Number.isInteger(count) && count > 0)) : {};
   return state;
 }
 
-// The setup rows of the Toolkit at `root`: the computer settings setup asks in its bank, from the switch
-// registry (repo/contracts/toolkit-switches.json; a CI test keeps it equal to setup's own bank). Null
-// when the registry cannot be read, so nothing is counted.
-function setupBankRows(root) {
+const plainObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+// The setup rows `app`'s setup asks in the Toolkit at `root`: the switch registry's setup bank entries
+// that list the app in setup_apps (repo/contracts/toolkit-switches.json; a CI test keeps them equal to
+// each app's own setup bank). Null when the registry cannot be read or does not name the app, so
+// nothing is recorded or counted.
+function setupBankRows(root, app) {
   try {
     const registry = JSON.parse(fs.readFileSync(path.join(root, 'repo', 'contracts', 'toolkit-switches.json'), 'utf8'));
-    if (!Array.isArray(registry.switches)) return null;
-    const rows = registry.switches.filter((entry) => entry && entry.side === 'computer' && typeof entry.asked?.setup_bank === 'string').map((entry) => entry.asked.setup_bank);
+    if (!Array.isArray(registry.switches) || !plainObject(registry.setup_app_names) || !Object.hasOwn(registry.setup_app_names, app)) return null;
+    const rows = registry.switches.filter((entry) => entry && entry.side === 'computer' && typeof entry.asked?.setup_bank === 'string'
+      && Array.isArray(entry.setup_apps) && entry.setup_apps.includes(app)).map((entry) => entry.asked.setup_bank);
     return [...new Set(rows)].sort();
   } catch { return null; }
 }
 
-// After a run that moved the checkout at `repoPath`: the count of setup rows the new release asks that
-// the last setup run did not show, a newer release's settings with no value yet on this computer. Read
-// from the checkout's files, with no git or network call. A computer whose setup recorded no rows, or a
-// registry that cannot be read, keeps the count it had.
+// After a run that moved the checkout at `repoPath`: for each app whose setup recorded its rows here,
+// the count of that app's rows the new release asks that its last setup run did not show, a newer
+// release's settings with no value yet in that app. Read from the checkout's files, with no git or
+// network call. An app whose rows cannot be read keeps the count it had.
 function setupRowsAfterMove(state, update) {
   if (!update || !update.fromCommit || update.fromCommit === update.toCommit || !state.setup_rows_seen || !update.repoPath) return state;
-  const rows = setupBankRows(update.repoPath);
-  if (!rows) return state;
-  return { ...state, setup_rows_unset: rows.filter((id) => !state.setup_rows_seen.includes(id)).length };
+  const unset = { ...state.setup_rows_unset };
+  for (const [app, seen] of Object.entries(state.setup_rows_seen)) {
+    const rows = setupBankRows(update.repoPath, app);
+    if (!rows) continue;
+    const count = rows.filter((id) => !seen.includes(id)).length;
+    if (count) unset[app] = count;
+    else delete unset[app];
+  }
+  return { ...state, setup_rows_unset: unset };
 }
 
 function applyRequestedState(state, args) {
@@ -905,10 +918,16 @@ function applyRequestedState(state, args) {
   if (args.disableCodexPluginAutoRefresh) next.codex_plugin_auto_refresh_enabled = false;
   if (args.enableCodexDocLimit) next.codex_doc_limit_enabled = true;
   if (args.disableCodexDocLimit) next.codex_doc_limit_enabled = false;
-  // Setup showed the bank: this release's rows are seen and none is left without a value.
+  // That app's setup showed its bank: this release's rows for that app are seen and none of them is left
+  // without a value. Another app's rows and count stay, since this setup never asked them.
   if (args.setupRowsSeen) {
-    const rows = setupBankRows(next.repo_path ? path.resolve(next.repo_path) : path.resolve(__dirname, '..', '..'));
-    if (rows) { next.setup_rows_seen = rows; next.setup_rows_unset = 0; }
+    const app = args.setupRowsSeen;
+    const rows = setupBankRows(next.repo_path ? path.resolve(next.repo_path) : path.resolve(__dirname, '..', '..'), app);
+    if (rows) {
+      next.setup_rows_seen = { ...(next.setup_rows_seen || {}), [app]: rows };
+      const { [app]: cleared, ...unset } = next.setup_rows_unset;
+      next.setup_rows_unset = unset;
+    }
   }
   return next;
 }
@@ -3481,7 +3500,7 @@ class RepositoryAutoUpdateOperation {
     try {
       const notice = updateNotice({ git: (gitArgs) => gitCommand(update.repoPath, gitArgs), fromCommit: update.fromCommit,
         toCommit: update.toCommit, changedFiles: update.changedFiles, syncSource: args.syncSource, hooksRunCheckout,
-        unsetSettings: this.#statusState?.setup_rows_unset || 0 });
+        unsetSettings: this.#statusState?.setup_rows_unset || {} });
       if (notice) console.log(notice);
     } catch { /* no notice */ }
   }

@@ -411,8 +411,8 @@ function setupPlan(options = {}) {
   const claudeCliArgs = options.claudeCli ? ['--claude-cli', quote(options.claudeCli)] : [];
   const retentionDays = options.updateReportRetentionDays || DEFAULT_UPDATE_REPORT_RETENTION_DAYS;
   const choices = options.setupChoices || emptySetupChoices();
-  // The setup rows this run showed are recorded as seen, so a later release's new row is counted.
-  const reportArgs = ['--disable-update-report-open', '--setup-rows-seen'];
+  // The setup rows this app's run showed are recorded as seen, so a later release's new row is counted for it.
+  const reportArgs = ['--disable-update-report-open', '--setup-rows-seen', host];
   if (choices.updateReports === 'enable') reportArgs.push('--enable-update-reports');
   else if (choices.updateReports === 'disable') reportArgs.push('--disable-update-reports');
   if (choices.codexDocLimit === 'enable') reportArgs.push('--enable-codex-doc-limit');
@@ -3646,6 +3646,7 @@ function runBridgeWrite(args, label, extraArgs) {
 
 function writeBridgePreferences(args) {
   const choices = args.setupChoices || emptySetupChoices();
+  const host = args.host;
   // Automatic updates are always on: recording the managed checkout as the update source turns them on.
   runBridgeWrite(
     args,
@@ -3662,8 +3663,8 @@ function writeBridgePreferences(args) {
     ]
   );
 
-  // The setup rows this run showed are recorded as seen, so a later release's new row is counted.
-  const reportArgs = ['--disable-update-report-open', '--setup-rows-seen'];
+  // The setup rows this app's run showed are recorded as seen, so a later release's new row is counted for it.
+  const reportArgs = ['--disable-update-report-open', '--setup-rows-seen', host];
   if (choices.updateReports === 'enable') reportArgs.push('--enable-update-reports');
   else if (choices.updateReports === 'disable') reportArgs.push('--disable-update-reports');
   if (choices.codexDocLimit === 'enable') reportArgs.push('--enable-codex-doc-limit');

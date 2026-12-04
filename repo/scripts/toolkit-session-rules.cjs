@@ -93,8 +93,8 @@ class SessionRules {
 // (governedRulesCopy), with the repository's stale-copy `notes` (null when they could not be read;
 // false when the session start gives none here either, while governed effects hold), or null when it
 // does not fit in `room` bytes. The rules always come whole; the notes give way first. `unset` is the
-// bridge's count of setup rows a newer release added with no value here, said in one phrase.
-function refreshText({ given, copy, notes, room, unset = 0 }) {
+// bridge's per-app count of setup rows a newer release added with no value here, said once per app.
+function refreshText({ given, copy, notes, room, unset = {} }) {
   const from = versionOf(given);
   const what = notes === false ? 'the Toolkit-governed rules below replace' : 'the Toolkit-governed rules and repository notes below replace';
   const phrase = require('./toolkit-update-notice.cjs').unsetSettingsPhrase(unset);

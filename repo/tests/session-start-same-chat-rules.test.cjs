@@ -79,10 +79,10 @@ Module._load = function(request, parent, main) {
   // count in the hub, and the refresh names it in one phrase (red on main: the refresh said nothing).
   const hubState = path.join(home, '.ai-agent-toolkit', 'current', 'state.json');
   fs.mkdirSync(path.dirname(hubState), { recursive: true });
-  fs.writeFileSync(hubState, JSON.stringify({ setup_rows_seen: ['update-source'], setup_rows_unset: 1 }));
+  fs.writeFileSync(hubState, JSON.stringify({ setup_rows_seen: { 'claude-code': ['update-source'] }, setup_rows_unset: { 'claude-code': 1 } }));
 
   const first = send('UserPromptSubmit', { prompt: 'next message' });
-  assert.ok(first.includes(`Toolkit changed in this chat from ${release} to ${next}: the Toolkit-governed rules and repository notes below replace the ones given at this session start. 1 new Toolkit setting has no value yet: tell the user once to say refresh toolkit.`), first);
+  assert.ok(first.includes(`Toolkit changed in this chat from ${release} to ${next}: the Toolkit-governed rules and repository notes below replace the ones given at this session start. 1 new Claude Code Toolkit setting has no value yet: tell the user once to say refresh toolkit in Claude Code.`), first);
   assert.equal(first.split('no value yet').length, 2, 'said once');
   assert.ok(first.includes(`Toolkit-governed rules (Toolkit ${next};`));
   assert.ok(first.includes(NEW_RULE));
