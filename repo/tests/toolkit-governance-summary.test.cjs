@@ -384,7 +384,33 @@ test('a part-set-up Cloud workflows or Guards row says how many of how many are 
   assert.equal(rowOf(WORKFLOWS, 'Cloud workflows'), '| Cloud workflows | Keep records in step from GitHub | 3 OF 4 ON - Missing: personal data sweep | A. MANDATORY | - |');
   assert.equal(rowOf(WORKFLOWS, 'Guards'), '| Guards | Check every pull request and push | NOT SET UP - Missing: plain-text check and personal data guard | A. MANDATORY | - |');
   assert.equal(rowOf([...WORKFLOWS, copied.COPIED_FILES['personal-data-guard'][0]], 'Guards'), '| Guards | Check every pull request and push | 1 OF 2 ON - Missing: plain-text check | A. MANDATORY | - |');
-  assert.equal(rowOf([...WORKFLOWS, copied.SWEEP_WORKFLOW, copied.COPIED_FILES['personal-data-guard'][0], '.github/workflows/plain-text.yml'], 'Guards'), undefined, 'every part on: no row');
+  assert.equal(rowOf([...WORKFLOWS, copied.SWEEP_WORKFLOW, copied.COPIED_FILES['personal-data-guard'][0], '.github/workflows/plain-text.yml'], 'Guards'), '| Guards | Check every pull request and push | ON | A. MANDATORY | - |', 'every part on: an ON row');
+});
+
+// Owner pick A after the Cloud workflows test on 4 Dec: Guards and Cloud workflows show as ON rows when
+// every copy is in place, as the other mandatory parts do. Red before: those rows were left out unless
+// a copy was missing.
+test('Cloud workflows and Guards show as ON rows when every copy is in place', () => {
+  const copied = require(path.join(scripts, 'toolkit-cloud-workflows-copied.cjs'));
+  const WORKFLOWS = ['.github/workflows/toolkit-programme-sweep.yml', '.github/workflows/toolkit-programme-sweep-gate.yml', require(path.join(scripts, 'toolkit-governance-security.cjs')).WORKFLOW_REL];
+  const GUARDS = [copied.COPIED_FILES['personal-data-guard'][0], '.github/workflows/plain-text.yml'];
+  const facts = { repository: 'example-owner/app', defaultBranch: 'main', store: { repository: 'example-owner/TRANSPORT-app', state: 'usable' }, parents: [1],
+    task: { auto_merge: 'off', merge_train: 'off' }, requiredChecks: ['validate'], finish: null, drift: null,
+    permissions: { checked: true, app: 'Claude Code', missing: 0, stale: 0 }, app: { variable: 'found', secret: 'found' }, appCommand: 'x', copies: null, stale: null, controller: { holder: null } };
+  const CLOUD_ON = '| Cloud workflows | Keep records in step from GitHub | ON | A. MANDATORY | - |';
+  const GUARDS_ON = '| Guards | Check every pull request and push | ON | A. MANDATORY | - |';
+  for (const [name, files, branch, want] of [
+    ['every copy in place', [...WORKFLOWS, copied.SWEEP_WORKFLOW, ...GUARDS], 'main', [CLOUD_ON, GUARDS_ON]],
+    ['every copy a non-main default branch needs (no sweep or gate there)', [WORKFLOWS[2], copied.SWEEP_WORKFLOW, ...GUARDS], 'trunk', [CLOUD_ON, GUARDS_ON]],
+    ['the guards only', [...WORKFLOWS, ...GUARDS], 'main', ['| Cloud workflows | Keep records in step from GitHub | 3 OF 4 ON - Missing: personal data sweep | A. MANDATORY | - |', GUARDS_ON]],
+    ['the cloud workflows only', [...WORKFLOWS, copied.SWEEP_WORKFLOW], 'main', [CLOUD_ON, '| Guards | Check every pull request and push | NOT SET UP - Missing: plain-text check and personal data guard | A. MANDATORY | - |']],
+  ]) {
+    const result = summary.summaryRows({ ...facts, defaultBranch: branch, files: new Set(files) });
+    const table = tableOf(summary.renderSummary({ ...facts, defaultBranch: branch, files: new Set(files) }));
+    assert.deepEqual(table.filter(line => line.startsWith('| Cloud workflows |') || line.startsWith('| Guards |')), want, name);
+    const on = want.filter(line => line.includes(' | ON | ')).map(line => line.split(' | ')[0].slice(2));
+    assert.deepEqual(result.steps.filter(step => on.includes(step.row)), [], `${name}: an ON row has no step`);
+  }
 });
 
 // Owner UAT on this repository: Cloud workflows and Guards read NOT SET UP, yet the top line said one step
@@ -476,11 +502,14 @@ test('the summary after a GitHub Free finish says what is on and what GitHub Fre
     // GitHub's settings were not read in this summary: the rows are the turn-on record, said as such.
     '| Branch protection and rulesets | Set up with governance, as the visibility allows | NOT AVAILABLE - GitHub Free (private): local guards stand in, per the turn-on record; not read just now | A. MANDATORY | - |',
     '| Security settings | Set up with governance, as the plan allows | ON - per the turn-on record; not read just now | A. MANDATORY | - |',
+    // Every copy is in place at the merged commit, so these show as on.
+    '| Cloud workflows | Keep records in step from GitHub | ON | A. MANDATORY | - |',
+    '| Guards | Check every pull request and push | ON | A. MANDATORY | - |',
   ]);
   assert.equal(text.split('\n').find(line => line.startsWith('| What |')), summary.TABLE_HEADER);
   assert.equal(summary.TABLE_HEADER, '| What | Description | Status | Recommended | Other options |');
   // Live lanes, where this run read them: one MANDATORY row the owner may change.
-  assert.equal(tableOf(summary.renderSummary({ ...facts, liveLanes: 1 })).at(-1), '| Live lanes | Tasks worked at once | ON - 1 | A. MANDATORY | B. Change |');
+  assert.ok(tableOf(summary.renderSummary({ ...facts, liveLanes: 1 })).includes('| Live lanes | Tasks worked at once | ON - 1 | A. MANDATORY | B. Change |'));
   // Held: the top line says what waits; a store that cannot be used is a step; an unread App is never missing.
   const held = summary.renderSummary({ ...facts, store: { repository: 'example-owner/TRANSPORT-toolkit-uat-v4', state: 'not-private' }, app: { variable: 'unverified', secret: 'found' } }, { held: true });
   assert.equal(held.split('\n')[0], '**Governance: on, not ready: 1 step left.** Programme records, gate records and task auto-merge are held until then.');
@@ -826,6 +855,36 @@ test('with no required checks in the programme file, the merge-method drift stil
   assert.match(shown.out, /^2\. \*\*Question: Fix the drifted GitHub settings\?\*\*\n {3}- \*\*A\. Yes \(recommended\):\*\* Toolkit adds the "Toolkit: no force pushes" ruleset \(every branch, no bypass\), then reads each one back\. Nothing else changes\.$/m);
   assert.ok(shown.out.split('\n').includes('- **GitHub settings:** They have drifted from what governance needs, as the table shows, and one yes fixes them the way a turn-on sets them up. Answer question 2 below.'));
   assert.deepEqual(github.writes, []);
+});
+
+// Owner UAT, 4 December: question 1 added the protected default-branch ruleset while the Security
+// settings row listed the same protection as change by hand. A step Toolkit can make is named once, as
+// its question: what waits only on that protection is drift the same yes fixes (the finish writes the
+// ruleset, then reads the security settings again and turns on allow auto-merge), and the yes names
+// that effect. Where the ruleset is not in the yes, the protection stays the owner's step. Red before:
+// "Waiting for you: change by hand: the default branch is not protected ...", ruleset offered or not.
+test('the Security settings row never lists by hand what the same yes fixes by adding Toolkit\'s ruleset', () => {
+  const security = require(path.join(scripts, 'toolkit-governance-security.cjs'));
+  const noAutoMerge = 'the repository does not allow auto-merge';
+  const unprotected = 'the default branch is not protected the way auto-merge needs (see the default-branch protection findings)';
+  const ok = { status: 'ok', details: [] };
+  const offered = { status: 'drift', reason: null, toolkit_ruleset: null, checks: {
+    P1: { status: 'drift', details: ['"validate" is in the binding but not required'], missing: ['validate'], extra: [] },
+    P2: ok, P3: { ...ok, missing: [] }, P4: ok, P5: ok, P6: ok,
+  } };
+  const notOffered = { ...offered, checks: { ...offered.checks, P1: { status: 'drift', details: ['"lint" is required but not in the binding'], missing: [], extra: ['lint'] } } };
+  const securityResult = { status: 'drift', fixes: { alerts: false, security_updates: false, secret_scanning: false, code_scanning: false, private_reporting: false, allow_auto_merge: false, delete_branch_on_merge: false },
+    files: { dependabot: false, workflow: false }, checks: { S7: { status: 'drift', details: [noAutoMerge, unprotected], findings: [] } } };
+  assert.deepEqual(security.byHandNotes(securityResult), [noAutoMerge, unprotected], 'the words dependencySecurity writes');
+  for (const [name, protectionResult, details, effect] of [
+    ['the yes adds Toolkit\'s ruleset', offered, [`Drift: ${noAutoMerge}`, `Drift: ${unprotected}`], true],
+    ['the ruleset is not offered', notOffered, [`Waiting for you: change by hand: ${noAutoMerge}`, `Waiting for you: change by hand: ${unprotected}`, summary.WHERE.security], false],
+  ]) {
+    const rows = summary.settingsRows({ rulesetResult: { status: 'present' }, keepState: null, protectionResult, securityResult });
+    assert.deepEqual(rows.details.security, details, name);
+    const changes = rows.fix?.changes || [];
+    assert.equal(changes.some(change => change.startsWith('turns on allow auto-merge once the default-branch protection reads back')), effect, `${name}: the yes names allow auto-merge only when it turns it on`);
+  }
 });
 
 test('drift Toolkit\'s ruleset cannot fix waits for the owner by hand, and is never offered', () => {

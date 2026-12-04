@@ -275,6 +275,8 @@ function settingsRows(reads) {
   rulesetPart(reads.keepState, { on: 'the ruleset that keeps the programme state branch', missing: 'no ruleset keeps the programme state branch', change: `adds the "${rulesets.KEEP_STATE_RULESET_NAME}" ruleset (that branch only, no deletion, no bypass)` });
   const branch = reads.protectionResult;
   const name = 'default-branch protection';
+  // Whether this yes adds Toolkit's ruleset on the default branch, for the security settings below.
+  let protectionInYes = false;
   if (!branch) rules.unread.push({ name, why: 'the programme file\'s required checks could not be read' });
   else if (branch.status === 'not-applicable') { /* not a github.com repository: nothing to show */ }
   else if (branch.status === 'not-enforceable') rules.free.push(name);
@@ -304,6 +306,7 @@ function settingsRows(reads) {
     for (const entry of own) { changes.push(protection.ownRulesetWords(entry)); ownRulesets.push(entry); }
     if (unreadCheck) rules.unread.push({ name, why: unreadWhy(unreadCheck.details[0]) });
     else if (offer.offered) {
+      protectionInYes = true;
       rules.drift.push(...settingsDrift);
       // Written after the own ruleset change, only where that change leaves it needed (governance review, 28 November 2026).
       const stillNeeded = own.length ? ` where still needed after the change to the repository's own ${own.length === 1 ? 'ruleset' : 'rulesets'}` : '';
@@ -340,7 +343,12 @@ function settingsRows(reads) {
   else if (!result.fixes) secure.unread.push({ name: settingsName, why: unreadWhy(result.unread || result.reason) });
   else if (result.status === 'conformant') secure.on.push('the free dependency and security settings');
   else {
-    const byHand = security.byHandNotes(result);
+    // A step Toolkit can make is named once, as its question: when this yes adds Toolkit's ruleset, the
+    // finish writes it first and then turns on allow auto-merge, so what waits only on that protection is
+    // drift the same yes fixes, never a step by hand. Red before (owner UAT, 4 December): question 1
+    // added the ruleset while this row listed the same protection to change by hand.
+    const follows = protectionInYes ? security.byHandNotes(result).filter(note => security.PROTECTION_WAITS.includes(note)) : [];
+    const byHand = security.byHandNotes(result).filter(note => !follows.includes(note));
     const files = security.repositoryFileFindings(result);
     const fileNotes = files.map(finding => finding.detail);
     secure.controller.push(...fileNotes);
@@ -357,6 +365,7 @@ function settingsRows(reads) {
     if (turnOn.length) changes.push(`turns on ${listed(turnOn)}`);
     const written = [result.files?.dependabot ? security.DEPENDABOT_REL : null, result.files?.workflow ? security.WORKFLOW_REL : null].filter(Boolean);
     if (written.length) changes.push(`writes ${listed(written)} into this working tree, for your controller to commit through a pull request`);
+    if (follows.includes(security.PROTECTION_WAITS[0])) changes.push(`turns on ${security.SETTING_LABELS.allow_auto_merge} once the default-branch protection reads back, as Dependabot auto-merge needs`);
     if (!secure.drift.length && !secure.waiting.length && !secure.controller.length && !secure.unread.length) secure.on.push('the free dependency and security settings');
   }
   // The yes also files each weakness listed for the controller as its task, once (owner decision
@@ -595,7 +604,8 @@ function summaryRows(facts) {
   for (const [key, entries, options] of [['workflows', WORKFLOW_FILES, { defaultBranch: facts.defaultBranch }], ['guards', GUARD_FILES, {}]]) {
     const present = presenceRow(entries, facts.files, options);
     if (present.state === 'Not read') rows.push(mandatoryRow(key, recorded(key, 'copied by setup', 'the merged commit could not be read here')));
-    else if (present.missing.length) {
+    else if (!present.missing.length) rows.push(mandatoryRow(key, 'ON'));
+    else {
       rows.push(mandatoryRow(key, present.state));
       // Every row that is not ON names its step: Toolkit's refresh pull request adds the missing copies,
       // except a plain-text check with no settings or baseline yet, which the plain-text installer adds.
