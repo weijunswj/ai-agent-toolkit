@@ -102,10 +102,17 @@ const MATRIX = [
       blockers: ['waits for the next release copy to be deployed'], rows: { ticked: 2, total: 3 } }),
     status: 'NOW · PAUSED', waiting: 'Note: waits for the next release copy to be deployed (replace with a readable blocker)' },
   // The same for a decision the task waits on the owner for: a blocker other than the owner's own record
-  // holds it, so the cell names that blocker (a readable one blocks, free text is the controller's note).
-  { name: 'red-first (#1467 row 30 G2 Low): an owner decision a free-text blocker holds reads as that note',
+  // holds it, so the cell names that blocker. It stays NOW · BLOCKED, never a free lane's pick (G2 round-3
+  // M1): free text is the controller's note, a met prerequisite or a stopped gate changes nothing.
+  { name: 'red-first (#1467 row 30 G2 Low): an owner decision a free-text blocker holds reads as that blocker, a note to make readable',
     task: () => shape(53, { lifecycle: 'WAITING_OWNER', next: 'Owner: pick the release copy', blockers: ['Laptop offline'] }),
-    status: 'NOW · PAUSED', waiting: 'Note: Laptop offline (replace with a readable blocker)' },
+    status: 'NOW · BLOCKED', waiting: 'Blocked: Laptop offline' },
+  { name: 'red-first (#1467 row 30 G2 M1): an owner decision a met readable blocker holds stays blocked, not Ready',
+    task: () => shape(56, { lifecycle: 'WAITING_OWNER', next: 'Owner: pick the release copy', blockers: ['pr #560: the release copy is built first'] }),
+    unblocked: true, status: 'NOW · BLOCKED', waiting: 'Blocked: pr #560: the release copy is built first' },
+  { name: 'red-first (#1467 row 30 G2 M1): an owner decision a free-text blocker holds, its G1 interrupted, stays blocked',
+    task: () => shape(57, { lifecycle: 'WAITING_OWNER', gate: { role: 'G1', id: 'g1-57-build', state: 'INTERRUPTED', session: 'closed' }, next: 'Owner: pick the release copy', blockers: ['Laptop offline'] }),
+    status: 'NOW · BLOCKED', waiting: 'Blocked: Laptop offline' },
   { name: 'red-first (#1467 row 30 G2 Low): an owner decision a readable blocker holds reads as that blocker',
     task: () => shape(54, { lifecycle: 'WAITING_OWNER', next: 'Owner: pick the release copy', blockers: ['pr #540: the release copy is built first'] }),
     status: 'NOW · BLOCKED', waiting: 'Blocked: pr #540: the release copy is built first' },
@@ -229,7 +236,8 @@ const CHORES = new Map([
   ['rows 3 of 3, task PR merged, a leftover G1 whose session closed (#1390 on 3 Dec)', 'close'],
   ['no rows counted, task PR merged, nothing owed', 'close'],
   ['free-text blocker only (SQAG #390)', 'note'],
-  ['red-first (#1467 row 30 G2 Low): an owner decision a free-text blocker holds reads as that note', 'note'],
+  ['red-first (#1467 row 30 G2 Low): an owner decision a free-text blocker holds reads as that blocker, a note to make readable', 'note'],
+  ['red-first (#1467 row 30 G2 M1): an owner decision a free-text blocker holds, its G1 interrupted, stays blocked', 'note'],
   ['red-first (#1467 row 30): the owner\'s UAT waiting on a free-text blocker reads as that note, not as the owner\'s', 'note'],
   ['its open task PR passed review at its head, nobody on it', 'merge'],
 ]);
@@ -242,6 +250,17 @@ test('red-first (INT-TK421-1529): controllerChore names the chore a task\'s next
     const chore = state.controllerChore(task.outcome, task.doc, facts);
     assert.equal(chore?.kind ?? null, CHORES.get(row.name) ?? null, row.name);
     if (chore) assert.equal(chore.step, state.CONTROLLER_CHORES[chore.kind], row.name);
+  }
+});
+
+test('red-first (#1467 row 30 G2 M1): an owner decision a blocker holds is never a free lane\'s pick', () => {
+  for (const issue of [53, 54, 56, 57]) {
+    const row = MATRIX.find(entry => entry.task().outcome.issue === issue);
+    const task = row.task();
+    const facts = factsFor(task, { journal: row.journal, unblocked: row.unblocked });
+    const parent = { outcomes: [task.outcome] };
+    const docs = new Map([[issue, task.doc]]);
+    assert.equal(state.freeLanePick(parent, docs, facts), null, row.name);
   }
 });
 

@@ -3562,8 +3562,8 @@ function afterLiveGate(outcome, child, facts) {
 //   finished: COMPLETED or RETIRED; never started: QUEUED (its blockers, or the unfinished tasks it
 //   waits on after); live work (liveWork, but a quiet gate): NOW · IN PROGRESS, and a live session
 //   outranks a blocker;
-//   the owner owes a decision no blocker holds (waitsOnBlocker): NOW · BLOCKED `Owner: <the task's next
-//   action>`; every row done, no open
+//   the owner owes a decision: NOW · BLOCKED `Owner: <the task's next action>`, or `Blocked: <blockers>`
+//   while a blocker holds it (waitsOnBlocker); every row done, no open
 //   task PR, no session at work, and only the owner's UAT, readable toolkit or owner
 //   blockers or nothing left: NOW · AWAITING SIGN-OFF naming them, else `Kept open: <reason>` (keptOpen),
 //   else `Controller: close it`; a
@@ -3584,7 +3584,12 @@ function taskBand(outcome, child, facts) {
     const then = live.kind === 'gate' ? afterLiveGate(outcome, child, facts) : null;
     return { status: NOW_IN_PROGRESS, reason: then ? `${live.reason}, then ${then}` : live.reason, chore: live.kind === 'returned' && child.gate.state === 'SUBMITTED' ? 'returned' : null };
   }
-  if (ownerAsk(child) === 'decision' && !waitsOnBlocker(child)) return { status: NOW_BLOCKED, reason: `Owner: ${ownerDecision(child)}` };
+  if (ownerAsk(child) === 'decision') {
+    if (!waitsOnBlocker(child)) return { status: NOW_BLOCKED, reason: `Owner: ${ownerDecision(child)}` };
+    // A blocker holds the owner's decision (waitsOnBlocker): the task stays blocked on it, never a free
+    // lane's pick, even once the blocker is met or its gate stopped; free text is the controller's note.
+    return { status: NOW_BLOCKED, reason: `Blocked: ${child.blockers.map(publicText).join('; ')}`, chore: blockerWaits(child).some(entry => !entry.wait) ? 'note' : null };
+  }
   const waits = blockerWaits(child);
   const met = facts.unblocked.has(outcome.issue);
   const ower = uatOwer(child);
