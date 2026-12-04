@@ -112,7 +112,7 @@ test('cloud workflows: a renamed or removed CI workflow leaves a faithful gate c
     assert.equal(state(), 'outdated', `${at}: CI workflow renamed`);
     fs.rmSync(ciFile);
     assert.equal(state(), 'outdated', `${at}: CI workflow removed`);
-    assert.deepEqual(conformance.cloudWorkflowFindings(fetchedState(repo), toolkit.dir, { cloudWorkflowsCommit: toolkit.two }).filter(entry => entry.severity === 'drift').map(entry => entry.message).filter(message => message.includes('gate')), [], `${at}: no drift`);
+    assert.deepEqual(conformance.cloudWorkflowFindings(fetchedState(repo), toolkit.dir, { cloudWorkflowsCommit: toolkit.two, toolkitRoot: toolkit.dir }).filter(entry => entry.severity === 'drift').map(entry => entry.message).filter(message => message.includes('gate')), [], `${at}: no drift`);
     // Broken CI lines are a hand edit, even with the hash recomputed.
     const text = fs.readFileSync(gateFile, 'utf8');
     const lines = text.split('\n');
@@ -170,9 +170,9 @@ test('cloud workflows: an older copy is re-rendered at its own commit, so an edi
   assert.equal(workflows.plan({ repo, root: toolkit.dir, commit: toolkit.two }).rows.find(row => row.id === 'programme-sweep').state, 'outdated', 'the render file changed at that commit, so it is not re-rendered');
   fs.writeFileSync(sweepFile, forge(workflows.render('programme-sweep', source(SWEEP.file), OTHER)));
   assert.equal(state(), 'outdated', 'a commit this checkout does not have is not re-rendered');
-  assert.deepEqual(conformance.cloudWorkflowFindings(fetchedState(repo), toolkit.dir, { cloudWorkflowsCommit: toolkit.two }).map(entry => entry.id).includes('CLOUD_WORKFLOW_OUTDATED'), true);
+  assert.deepEqual(conformance.cloudWorkflowFindings(fetchedState(repo), toolkit.dir, { cloudWorkflowsCommit: toolkit.two, toolkitRoot: toolkit.dir }).map(entry => entry.id).includes('CLOUD_WORKFLOW_OUTDATED'), true);
   fs.writeFileSync(sweepFile, forge(older));
-  assert.ok(conformance.cloudWorkflowFindings(fetchedState(repo), toolkit.dir, { cloudWorkflowsCommit: toolkit.two }).some(entry => entry.id === 'CLOUD_WORKFLOW_DRIFT' && entry.severity === 'drift'), 'conformance reports it as drift');
+  assert.ok(conformance.cloudWorkflowFindings(fetchedState(repo), toolkit.dir, { cloudWorkflowsCommit: toolkit.two, toolkitRoot: toolkit.dir }).some(entry => entry.id === 'CLOUD_WORKFLOW_DRIFT' && entry.severity === 'drift'), 'conformance reports it as drift');
 });
 
 test('cloud workflows: a source that changed shape stops the render', () => {
