@@ -480,6 +480,7 @@ const KEEP_CLAUDE_ROWS = [
   ['the one line, AGENTS.md holding only a governed copy, governance off', 'DISABLED', `${BLOCK}\n`, '@AGENTS.md\n', [], true],
   ['the one line, no AGENTS.md', 'UNDECIDED', null, '@AGENTS.md\n', [], true],
   ['the one line, an empty AGENTS.md', 'ENABLED', '', '@AGENTS.md\n', [], true],
+  ['the one line, an AGENTS.md of only blank lines', 'ENABLED', ' \n\n', '@AGENTS.md\n', [], true],
   ['the marked shim, AGENTS.md holding only a governed copy', 'ENABLED', `${BLOCK}\n`, `${CLAUDE_SHIM}\n`, [['shim-block', 'CLAUDE.SHIM', false]], false],
   ['the marked shim, no AGENTS.md', 'UNDECIDED', null, `${CLAUDE_SHIM}\n`, [['shim-block', 'CLAUDE.SHIM', false]], false],
   ['only a governed copy', 'ENABLED', '# Mine\n', `${BLOCK}\n`, [], true],
@@ -492,6 +493,8 @@ for (const [label, state, agents, claude, expected, kept] of KEEP_CLAUDE_ROWS) {
     assert.deepEqual(listed.map(item => [item.kind, item.block, item.empties ?? false]), expected);
     assert.equal(listed.some(item => item.kind === 'file' || item.empties), false, 'nothing says to delete CLAUDE.md');
     assert.equal(row.kept.some(item => item.file === 'CLAUDE.md'), kept);
+    // G2 L1: where AGENTS.md has no text of its own, the one line loads no rules of the repository's own.
+    if (kept) assert.deepEqual(row.kept.filter(item => item.file === 'CLAUDE.md').map(item => item.reason), ["a CLAUDE.md is the repository's own, so Toolkit never removes one"]);
     const text = leftovers.describe({ folder: w.folder, readable: true, repositories: [row] }).join('\n');
     if (kept) assert.match(text, /- Kept: CLAUDE\.md, because /);
   });

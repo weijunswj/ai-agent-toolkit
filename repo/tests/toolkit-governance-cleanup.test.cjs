@@ -456,6 +456,7 @@ test('a programme file update of Toolkit\'s own binding still passes the floor c
 const KEEP_CLAUDE_CLEANUP_ROWS = [
   ['a one-line CLAUDE.md beside an AGENTS.md holding only a governed copy', { 'AGENTS.md': `${BLOCK}\n`, 'CLAUDE.md': '@AGENTS.md\n' }, { 'AGENTS.md': null, 'CLAUDE.md': '@AGENTS.md\n' }],
   ['a one-line CLAUDE.md beside an older setup\'s whole AGENTS.md', { 'AGENTS.md': managedAgentsCopy(), 'CLAUDE.md': '@AGENTS.md\n' }, { 'AGENTS.md': null, 'CLAUDE.md': '@AGENTS.md\n' }],
+  ['a one-line CLAUDE.md beside an empty AGENTS.md: both stay as they are', { 'AGENTS.md': '', 'CLAUDE.md': '@AGENTS.md\n' }, { 'AGENTS.md': '', 'CLAUDE.md': '@AGENTS.md\n' }],
   ['a one-line CLAUDE.md with no AGENTS.md', { 'CLAUDE.md': '@AGENTS.md\n' }, { 'CLAUDE.md': '@AGENTS.md\n' }],
   ['a marked shim beside a block-only AGENTS.md becomes the line', { 'AGENTS.md': `${BLOCK}\n`, 'CLAUDE.md': `${CLAUDE_SHIM}\n` }, { 'AGENTS.md': null, 'CLAUDE.md': '@AGENTS.md\n' }],
   ['a CLAUDE.md holding only a governed copy stays as it is', { 'AGENTS.md': '# Mine\n', 'CLAUDE.md': `${BLOCK}\n` }, { 'AGENTS.md': '# Mine\n', 'CLAUDE.md': `${BLOCK}\n` }],

@@ -202,9 +202,10 @@ class LeftoverScan {
     const read = readInside(root, 'CLAUDE.md');
     if (!read?.text) return;
     if (unix(read.text).trim() !== SHIM_LINE) return;
+    // It loads rules of the repository's own only where AGENTS.md has text that stays.
     const agents = readInside(root, 'AGENTS.md');
     const empties = result.files.some(item => item.file === 'AGENTS.md' && item.empties);
-    result.kept.push({ file: 'CLAUDE.md', reason: agents && !empties ? "it loads this repository's own rules in AGENTS.md" : NEVER_REMOVED });
+    result.kept.push({ file: 'CLAUDE.md', reason: agents?.text?.trim() && !empties ? "it loads this repository's own rules in AGENTS.md" : NEVER_REMOVED });
   }
 
   // Playbooks that are a copy Toolkit shipped, now or earlier, including retired names. A same-named
