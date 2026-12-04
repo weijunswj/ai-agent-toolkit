@@ -64,7 +64,7 @@ test('a preview lists the changes and writes nothing; the cleanup removes only t
   assert.deepEqual(cleanup.run({ root: r.root, write: false, governance: r.governance }).changes, []);
 });
 
-test('an AGENTS.md left with nothing of its own goes, with its one-line CLAUDE.md and the bootstrap', t => {
+test('an AGENTS.md left with nothing of its own goes, with the bootstrap; its one-line CLAUDE.md stays', t => {
   const r = repo(t, {
     'AGENTS.md': managedAgentsCopy(),
     'CLAUDE.md': '@AGENTS.md\n',
@@ -73,12 +73,13 @@ test('an AGENTS.md left with nothing of its own goes, with its one-line CLAUDE.m
   });
   const done = cleanup.run({ root: r.root, write: true, governance: r.governance });
   assert.equal(done.ok, true, done.lines.join('\n'));
-  for (const file of ['AGENTS.md', 'CLAUDE.md', '.agents/rules/00-agent-toolkit-bootstrap.md']) assert.equal(read(r.root, file), null, file);
+  for (const file of ['AGENTS.md', '.agents/rules/00-agent-toolkit-bootstrap.md']) assert.equal(read(r.root, file), null, file);
+  assert.equal(read(r.root, 'CLAUDE.md'), '@AGENTS.md\n', 'a CLAUDE.md is never Toolkit\'s to remove');
 });
 
 // The global rules carry the n8n rules, so the n8n block older setups copied into AGENTS.md goes with
 // the other copies where governance is on: the owner's text stays byte for byte, a file that held only
-// the block goes with its one-line CLAUDE.md, and with governance off nothing changes.
+// the block goes (its one-line CLAUDE.md stays), and with governance off nothing changes.
 const N8N_BLOCK_V2 = require('../scripts/toolkit-managed-block.cjs').renderBlock({
   source: 'repo/contracts/agent-rules/n8n-safety-router-adapter.md', name: 'N8N-AGENT-RULES-ADAPTER', version: '3.167.1',
   body: '## n8n Safety Router\n\nUse the n8n Safety Router skill before any n8n work.',
@@ -88,7 +89,7 @@ const N8N_OWN = '# Adopter rules\n\nKeep these exactly.\n';
 const N8N_CLEANUP_ROWS = [
   ['v2 block beside own text, governance on', 'ENABLED', `${N8N_OWN}\n${N8N_BLOCK_V2}\n`, { 'AGENTS.md': N8N_OWN, 'CLAUDE.md': '@AGENTS.md\n' }],
   ['v1 block beside own text, governance on', 'ENABLED', `${N8N_OWN}\n${N8N_BLOCK_V1}\n`, { 'AGENTS.md': N8N_OWN, 'CLAUDE.md': '@AGENTS.md\n' }],
-  ['block only, governance on', 'ENABLED', `${N8N_BLOCK_V2}\n`, { 'AGENTS.md': null, 'CLAUDE.md': null }],
+  ['block only, governance on', 'ENABLED', `${N8N_BLOCK_V2}\n`, { 'AGENTS.md': null, 'CLAUDE.md': '@AGENTS.md\n' }],
   ['v2 block beside own text, governance off', 'DISABLED', `${N8N_OWN}\n${N8N_BLOCK_V2}\n`, null],
 ];
 for (const [label, state, agents, expected] of N8N_CLEANUP_ROWS) {
@@ -371,8 +372,8 @@ test('a cleanup whose write fails exits 1', async t => {
 });
 
 // The shim blocks older setups wrote, as a `repository-agent-rules` refresh treats them: GEMINI.SHIM goes
-// (the file too when nothing else is in it), and CLAUDE.SHIM becomes the line `@AGENTS.md` while the
-// repository has its own AGENTS.md for it to load.
+// (the file too when nothing else is in it), and CLAUDE.SHIM becomes the line `@AGENTS.md`, since a
+// CLAUDE.md is never Toolkit's to remove.
 const { renderBlock } = require('../scripts/toolkit-managed-block.cjs');
 const GEMINI_SHIM = renderBlock({ source: 'repo/contracts/agent-rules/repo-local/GEMINI.shim.template.md', name: 'GEMINI.SHIM', version: '3.5.0', body: '@AGENTS.md' });
 const CLAUDE_SHIM = renderBlock({ source: 'repo/contracts/agent-rules/repo-local/CLAUDE.shim.template.md', name: 'CLAUDE.SHIM', version: '3.5.0', body: '# Claude Code Instructions\n\n@AGENTS.md\n\nRoot `AGENTS.md` is canonical.' });
@@ -383,7 +384,7 @@ const SHIM_CLEANUP_ROWS = [
   ['a CLAUDE.md holding only the shim block becomes the line', { 'AGENTS.md': '# Mine\n', 'CLAUDE.md': `${CLAUDE_SHIM}\n` }, { 'AGENTS.md': '# Mine\n', 'CLAUDE.md': '@AGENTS.md\n' }],
   ['a CLAUDE.md with own text keeps it, the block becoming the line', { 'AGENTS.md': '# Mine\n', 'CLAUDE.md': `# My Claude notes\r\n\r\n${CLAUDE_SHIM.replace(/\n/g, '\r\n')}\r\n` }, { 'CLAUDE.md': '# My Claude notes\r\n\r\n@AGENTS.md\r\n' }],
   ['a CLAUDE.md that already has the line loses only the block', { 'AGENTS.md': '# Mine\n', 'CLAUDE.md': `@AGENTS.md\n\n${CLAUDE_SHIM}\n` }, { 'CLAUDE.md': '@AGENTS.md\n' }],
-  ['a block-only AGENTS.md goes with its marked CLAUDE.md', { 'AGENTS.md': `${BLOCK}\n`, 'CLAUDE.md': `${CLAUDE_SHIM}\n` }, { 'AGENTS.md': null, 'CLAUDE.md': null }],
+  ['a block-only AGENTS.md goes, and its marked CLAUDE.md becomes the line', { 'AGENTS.md': `${BLOCK}\n`, 'CLAUDE.md': `${CLAUDE_SHIM}\n` }, { 'AGENTS.md': null, 'CLAUDE.md': '@AGENTS.md\n' }],
   // G2 1543 L2: one run cleans every listed block in the file, not only the shim.
   ['a CLAUDE.md holding the shim and a governed copy loses both in one run, the shim becoming the line', { 'AGENTS.md': '# Mine\n', 'CLAUDE.md': `# Notes\n\n${BLOCK}\n\n${CLAUDE_SHIM}\n` }, { 'AGENTS.md': '# Mine\n', 'CLAUDE.md': '# Notes\n\n@AGENTS.md\n' }],
   // G2 1543 L1: a fenced `@AGENTS.md` loads nothing, so the shim still becomes the live line.
@@ -447,3 +448,27 @@ test('a programme file update of Toolkit\'s own binding still passes the floor c
   const updated = JSON.parse(summary.programmeUpdateText(JSON.stringify(older, null, 2), older, update));
   assertOwnFloor(updated.min_toolkit, 'after the programme file update');
 });
+
+// CLAUDE.md is never Toolkit's to remove, whatever it holds (owner, 4 Dec 2026): the cleanup keeps it
+// whatever AGENTS.md holds. Toolkit's own marked shim inside one becomes the line, and a Toolkit block
+// whose removal would leave the file with nothing in it stays.
+// [label, files, expected files after --write (null: deleted)].
+const KEEP_CLAUDE_CLEANUP_ROWS = [
+  ['a one-line CLAUDE.md beside an AGENTS.md holding only a governed copy', { 'AGENTS.md': `${BLOCK}\n`, 'CLAUDE.md': '@AGENTS.md\n' }, { 'AGENTS.md': null, 'CLAUDE.md': '@AGENTS.md\n' }],
+  ['a one-line CLAUDE.md beside an older setup\'s whole AGENTS.md', { 'AGENTS.md': managedAgentsCopy(), 'CLAUDE.md': '@AGENTS.md\n' }, { 'AGENTS.md': null, 'CLAUDE.md': '@AGENTS.md\n' }],
+  ['a one-line CLAUDE.md beside an empty AGENTS.md: both stay as they are', { 'AGENTS.md': '', 'CLAUDE.md': '@AGENTS.md\n' }, { 'AGENTS.md': '', 'CLAUDE.md': '@AGENTS.md\n' }],
+  ['a one-line CLAUDE.md with no AGENTS.md', { 'CLAUDE.md': '@AGENTS.md\n' }, { 'CLAUDE.md': '@AGENTS.md\n' }],
+  ['a marked shim beside a block-only AGENTS.md becomes the line', { 'AGENTS.md': `${BLOCK}\n`, 'CLAUDE.md': `${CLAUDE_SHIM}\n` }, { 'AGENTS.md': null, 'CLAUDE.md': '@AGENTS.md\n' }],
+  ['a CLAUDE.md holding only a governed copy stays as it is', { 'AGENTS.md': '# Mine\n', 'CLAUDE.md': `${BLOCK}\n` }, { 'AGENTS.md': '# Mine\n', 'CLAUDE.md': `${BLOCK}\n` }],
+];
+for (const [label, files, expected] of KEEP_CLAUDE_CLEANUP_ROWS) {
+  test(`the cleanup never deletes CLAUDE.md (${label})`, t => {
+    const r = repo(t, { ...files, '.github/toolkit-programme.json': BINDING });
+    const preview = cleanup.run({ root: r.root, write: false, governance: r.governance, sweepReaders: NONE_OLD });
+    assert.equal(preview.changes.some(change => change.file === 'CLAUDE.md' && change.action === 'delete'), false, preview.lines.join('\n'));
+    const done = cleanup.run({ root: r.root, write: true, governance: r.governance, sweepReaders: NONE_OLD });
+    assert.equal(done.ok, true, done.lines.join('\n'));
+    for (const [file, text] of Object.entries(expected)) assert.equal(read(r.root, file), text, file);
+    assert.deepEqual(cleanup.run({ root: r.root, write: false, governance: r.governance, sweepReaders: NONE_OLD }).changes, [], 'a second run finds nothing more');
+  });
+}

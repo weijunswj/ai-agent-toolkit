@@ -7,8 +7,8 @@
 //   - a governed-rules block in AGENTS.md, the Antigravity bootstrap block, an older n8n block or a
 //     marked GEMINI.md shim, keeping every byte outside the markers; a file left with nothing of the
 //     owner's is deleted;
-//   - a one-line CLAUDE.md, only when AGENTS.md has nothing of its own left; an older marked CLAUDE.md
-//     shim is replaced by the line `@AGENTS.md` while AGENTS.md has text of its own, else goes the same way;
+//   - never a CLAUDE.md, whatever it holds: an older marked CLAUDE.md shim is replaced by the line
+//     `@AGENTS.md`, and a Toolkit block whose removal would leave CLAUDE.md with nothing in it stays;
 //   - docs/agent-playbooks/ files that are a copy Toolkit shipped, now or earlier;
 //   - retired workflow copies: a Toolkit test shards or Shard Timings workflow (Toolkit no longer sets up
 //     CI shards, and the rules refresh removes them too).
@@ -125,9 +125,8 @@ function run({ root, write = false, governance = null, sweepReaders = sweepCopie
   const byFile = new Map();
   for (const item of scan.files) (byFile.get(item.file) || byFile.set(item.file, []).get(item.file)).push(item);
   for (const [file, items] of byFile) {
-    // An older marked CLAUDE.md shim that loads the repository's own AGENTS.md becomes the one line,
-    // as a repository-agent-rules refresh does; the file's other listed blocks go in the same run, and
-    // the rest of the file stays.
+    // An older marked CLAUDE.md shim becomes the one line, since a CLAUDE.md is never Toolkit's to
+    // remove; the file's other listed blocks go in the same run, and the rest of the file stays.
     const shim = items.find(item => item.kind === 'shim-block');
     if (shim) {
       let text = fs.readFileSync(path.join(root, file), 'utf8');
