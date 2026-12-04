@@ -88,9 +88,12 @@ class TaskStatusReader {
   }
 
   // The board facts (state.boardFacts) for the documents read: the clock and the journal times the
-  // status rule needs, read once through the store.
+  // status rule needs, read once through the store, and the open PRs' G2 verdicts, read once as the
+  // board and show --queue read them, so a cell here is the board's (Fix due, not a plain Merge due).
   boardFacts(parentDoc, docs) {
-    return new this.state.BoardFactsReader({ store: this.store, now: this.now() }).facts(parentDoc, docs);
+    const { state } = this;
+    if (!this.verdictRead) this.verdictRead = state.readBoardVerdicts({ reader: this.reader, binding: this.binding, now: this.now() });
+    return new state.BoardFactsReader({ store: this.store, now: this.now(), verdicts: this.verdictRead.verdicts, verdictsUnread: this.verdictRead.unread }).facts(parentDoc, docs);
   }
 
   // The controller's turn-end read (INT-TK421-1425): every started task that lists blockers
