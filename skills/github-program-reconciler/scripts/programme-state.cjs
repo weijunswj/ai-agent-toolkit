@@ -3625,7 +3625,8 @@ function pausedFact(outcome, child, facts, { waits, met, ower }) {
     const progress = agentUatProgress(outcome, child);
     return lane(`Agent: ${owedUat(child)} owed${progress ? `, ${progress}` : ''}`);
   }
-  if (ower === 'owner') return lane(`Owner: ${owedUat(child)} owed`);
+  // A UAT the owner owes while a blocker holds it is not theirs yet (waitsOnBlocker): its note comes first.
+  if (ower === 'owner' && !waitsOnBlocker(child)) return lane(`Owner: ${owedUat(child)} owed`);
   const pr = child.pr || {};
   if (['OPEN', 'DRAFT'].includes(pr.state) && child.review?.state === 'PASSED' && (child.review.verdicts || []).some(verdict => verdict.head === pr.head)) {
     if (facts.fixOwed?.has(`${pr.number}:${pr.head}`)) return lane(`Fix due: PR #${pr.number} (its G2 PASS lists fixes)`);
@@ -3890,11 +3891,21 @@ function ownerAsk(child) {
   return ower === 'owner' ? owedUat(child) : 'decision';
 }
 
+// True when the task lists a blocker other than the owner's own record (`owner #<n> after <date>:`): a
+// deploy, a merge, a review, another task, a Toolkit version or any free text. Whatever the owner would owe
+// there waits on that blocker, not on them, until the controller removes it (#1467 row 30, owner: "then dont
+// tell me need me until its ready for me"). A gate's question to the owner is answered now, so it never waits.
+function waitsOnBlocker(child) {
+  if (!child || child.gate?.state === 'WAITING_OWNER') return false;
+  return blockerWaits(child).some(entry => entry.wait?.kind !== 'owner');
+}
+
 // The owner's next step on a task, or null: { ask, after }. The owner's ask (ownerAsk), else a UAT
-// the owner owes (uatOwer), now or `after` the gate at work. A blocker is never an owner step. The
-// graph's Waiting on cell, CURRENT and `attention`'s owner waits (ownerWaits) all read it.
+// the owner owes (uatOwer), now or `after` the gate at work. A blocker is never an owner step, and a task
+// that waits on one (waitsOnBlocker) has none until it is removed. The graph's Waiting on cell, CURRENT,
+// `attention`'s owner waits (ownerWaits), the OWNER_OK_CLOSE check and the turn-end owner steps all read it.
 function ownerStep(outcome, child) {
-  if (!child || isFinished(outcome, child)) return null;
+  if (!child || isFinished(outcome, child) || waitsOnBlocker(child)) return null;
   const ask = ownerAsk(child);
   if (ask) return { ask, after: null };
   if (uatOwer(child) !== 'owner') return null;
@@ -11508,7 +11519,7 @@ module.exports = Object.freeze({
   SETUP_HOLDER, isSetupSession, newParent, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, reopenGate, interruptGate,
   quietGate,
   recordReturn, consumeReturn, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, queueOrder, pickOrder, lanesInUse, freeLanePick, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_PAUSED, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
-  evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, storedOrder, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
+  evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, waitsOnBlocker, storedOrder, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,
   RELEASE_UPDATES, runReleaseUpdates, SECRET_SHAPES, screenSecrets, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, ATTENTION_KEPT_LIMIT, KEPT_ACK_HOURS, findingId, foldAttention, foldList, attentionEntries, parentAttentionWrite, writeParentAttention, attentionFolds, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ownerNext, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, findingText, attentionDigest, bodySizeDiagnostics,
   RefreshBudget, REFRESH_BUDGET_MS, PASS_BUDGETS, PAGE_RESERVE_MS, END_RESERVE_MS, AGAIN_RESERVE_MS, validatePassDiagnostics,

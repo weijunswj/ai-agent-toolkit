@@ -95,6 +95,12 @@ const MATRIX = [
   { name: 'a quiet gate whose task waits on the owner\'s UAT reads PAUSED with that fact', task: () => shape(50, { gate: { role: 'G2', id: 'g2-50-review', state: 'ACTIVE', at: T0 - 30 * HOUR, session: 'open' },
     pr: { number: 500, state: 'OPEN', head: SHA }, uat: { state: 'PENDING', at_head: SHA }, agent: { state: 'PASSED', at_head: SHA, evidence: 'evidence/uat-50/RUN.md' } }),
     journal: T0 - 26 * HOUR, status: 'NOW · PAUSED', waiting: 'Owner: UAT on PR #500 owed' },
+  // #1467 row 30: an owner test that waits for a deploy is not the owner's yet; its free-text blocker is the
+  // controller's to make readable, as for any other note.
+  { name: 'red-first (#1467 row 30): the owner\'s UAT waiting on a free-text blocker reads as that note, not as the owner\'s',
+    task: () => shape(51, { pr: { number: 510, state: 'MERGED', head: SHA }, uat: { state: 'PENDING', at_head: SHA }, agent: { state: 'PASSED', at_head: SHA, evidence: 'evidence/uat-51/RUN.md' },
+      blockers: ['waits for the next release copy to be deployed'], rows: { ticked: 2, total: 3 } }),
+    status: 'NOW · PAUSED', waiting: 'Note: waits for the next release copy to be deployed (replace with a readable blocker)' },
   { name: 'red-first (revision 2): G1 just returned, session open, checkpoint 38 min ago, a note listed (SQAG #334 at 17:00Z)',
     task: () => shape(334, { gate: { role: 'G1', id: 'g1-334-s5', state: 'SUBMITTED', at: T0 - 92 * MIN, session: 'open' }, pr: { number: 471, state: 'OPEN', head: SHA },
       uat: { state: 'PENDING', at_head: SHA }, agent: { state: 'STARTED', at_head: SHA, evidence: 'Local parts passed; the installed part runs on the next release copy.' }, blockers: [NOTE_334], rows: { ticked: 2, total: 7 } }),
@@ -212,6 +218,7 @@ const CHORES = new Map([
   ['rows 3 of 3, task PR merged, a leftover G1 whose session closed (#1390 on 3 Dec)', 'close'],
   ['no rows counted, task PR merged, nothing owed', 'close'],
   ['free-text blocker only (SQAG #390)', 'note'],
+  ['red-first (#1467 row 30): the owner\'s UAT waiting on a free-text blocker reads as that note, not as the owner\'s', 'note'],
   ['its open task PR passed review at its head, nobody on it', 'merge'],
 ]);
 test('red-first (INT-TK421-1529): controllerChore names the chore a task\'s next step is, and null for lane work or anyone else\'s step', () => {

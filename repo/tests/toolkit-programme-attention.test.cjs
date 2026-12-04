@@ -931,6 +931,30 @@ test('attention lists every task waiting on the owner, read from the children at
   assert.match(fx.run(['attention'], {}, { json: false }).result, /^Owner waits: unknown \(STATE_INVALID\)$/m, 'never an empty list from a failed read');
 });
 
+// #1467 row 30 (owner, 4 Dec 2026: "then dont tell me need me until its ready for me"): `attention` is how a
+// controller on any host (Codex has no turn-end check) reads what waits on the owner. A test whose task lists
+// a blocker other than the owner's own record waits on that blocker: no owner wait until it is removed.
+test('red-first (#1467 row 30): attention leaves out an owner test that waits on a blocker, and lists it once the blocker is removed', () => {
+  const catalogue = [{ issue: 431, class: 'COMMITTED', parent: 421, order: 0 }];
+  // One fresh fixture per shape: the task's document as the controller left it, then a real attention read.
+  const attend = (blockers, json = true) => {
+    const fx = fixture({ catalogue });
+    const doc = { ...state.newChild({ repository: 'acme/app', outcome: catalogue[0] }), lifecycle: 'WAITING_OWNER', blockers };
+    Object.assign(doc.pr, { number: 903, state: 'MERGED', head: SHA_A });
+    Object.assign(doc.uat, { state: 'PENDING', at_head: SHA_A });
+    doc.private = { ...doc.private, agent_uat: { state: 'PASSED', at_head: SHA_A, evidence: 'evidence/agent-uat/REPORT.md' } };
+    fx.store.write('child', 431, doc, { sha: null, previous: null });
+    return fx.run(['attention'], {}, { json }).result;
+  };
+  for (const blocker of ['waits for the next release copy to be deployed', 'pr #950: the deploy fix', 'toolkit 3.300.0: the release it tests']) {
+    assert.deepEqual(attend([blocker]).owner_waits, [], blocker);
+    assert.match(attend([blocker], false), /^Owner waits \(0\)$/m, blocker);
+  }
+  // The owner's own record is theirs to make: it does not hold their test.
+  assert.equal(attend(['owner #431 after 2026-12-01: the owner picks the copy']).owner_waits.length, 1);
+  assert.deepEqual(attend([]).owner_waits.map(wait => [wait.issue, wait.ask]), [[431, 'UAT on PR #903']], 'the wait cleared: listed');
+});
+
 // ---- Open pull requests -------------------------------------------------------------------------
 
 test('attention lists every open pull request with its owner, next step and failing jobs, read live, and never a short list', () => {
