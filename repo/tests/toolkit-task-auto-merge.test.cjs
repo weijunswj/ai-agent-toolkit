@@ -665,10 +665,15 @@ test('hold: with yes, a programme file pull request that only raises min_toolkit
   const more = commit(ctx.repo, FILE, text({ ...current, min_toolkit: '3.239.0', required_checks: [] }));
   git(ctx.repo, ['checkout', '-q', '-b', 'programme-lower', ctx.main]);
   const lower = commit(ctx.repo, FILE, text({ ...current, min_toolkit: '3.236.0' }));
+  // A raise that writes a member a second time with its current value: the parse keeps the last, so
+  // the rest reads the same, but git merges that text over a later main change to the member and
+  // undoes it (G2 on the first head, proved through this hold).
+  git(ctx.repo, ['checkout', '-q', '-b', 'programme-twice', ctx.main]);
+  const twice = commit(ctx.repo, FILE, text({ ...current, min_toolkit: '3.239.0' }).replace(/\n}\n$/, `,\n  "task_prs": ${JSON.stringify(current.task_prs)}\n}\n`));
   const session = userSession(ctx);
   ctx.prHead = raised;
   assert.equal(decide(ctx, bash(ctx, `gh pr merge 7 --merge --match-head-commit ${raised}`, session)), null, 'a raise alone lands on the standing answer');
-  for (const [head, why] of [[more, 'a raise beside another change'], [lower, 'a lower min_toolkit']]) {
+  for (const [head, why] of [[more, 'a raise beside another change'], [lower, 'a lower min_toolkit'], [twice, 'a raise that repeats a member']]) {
     ctx.prHead = head;
     assert.match(decide(ctx, bash(ctx, `gh pr merge 7 --merge --match-head-commit ${head}`, session))?.deny || '', /changes the merge rules \(\.github\/toolkit-programme\.json: the programme binding\)/, why);
   }

@@ -140,10 +140,12 @@ test('a section runs from its heading to the next heading of the same or a highe
 
 test('nothing in the repository still uses the old label, its workflow or its status', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'scripts', 'toolkit-auto-merge-eligible.cjs'), 'utf8');
-  // Node's own modules, plus the readiness hold read by the full check only, inside a try: a copy
-  // without that module still runs and holds nothing for it.
-  assert.deepEqual([...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map(match => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'./toolkit-governance-ready.cjs'"], 'it needs nothing but Node\'s own modules and the optional readiness read');
+  // Node's own modules, plus two optional reads inside a try: the readiness hold read by the full check
+  // only, and the release and read limit a min_toolkit raise is checked against. A copy without those
+  // modules still runs; it holds nothing for readiness, and a raise keeps the card.
+  assert.deepEqual([...source.matchAll(/\brequire\s*\(([^)]*)\)/g)].map(match => match[1].trim()), ["'node:fs'", "'node:path'", "'node:child_process'", "'./toolkit-version.cjs'", "'./toolkit-governance-binding.cjs'", "'./toolkit-governance-ready.cjs'"], 'it needs nothing but Node\'s own modules and the optional reads');
   assert.match(source, /try \{ ready = require\('\.\/toolkit-governance-ready\.cjs'\); \} catch \{ return null; \}/, 'the readiness read is optional');
+  assert.match(source, /try \{ version = require\('\.\/toolkit-version\.cjs'\); limit = require\('\.\/toolkit-governance-binding\.cjs'\)\.BINDING_READ_LIMIT; \} catch \{ return null; \}/, 'the raise reads are optional and fail to the card');
   assert.equal(fs.existsSync(path.join(__dirname, '..', '..', '.github', 'workflows', 'auto-merge-eligible.yml')), false, 'the label workflow is gone');
   const old = 'toolkit-owner-merge';
   for (const file of ['repo/scripts/toolkit-auto-merge-eligible.cjs', 'repo/scripts/toolkit-merge-hold.cjs', 'repo/scripts/toolkit-governance-state.cjs',
@@ -613,9 +615,29 @@ test('a programme file change that only raises min_toolkit is eligible; any othe
   assert.deepEqual(scope({ [FILE]: null }), { eligible: false, reasons: WAITS }, 'the file deleted');
   const none = commitOn(base, { [FILE]: binding({ min_toolkit: undefined }) });
   assert.deepEqual(eligible.eligibilityOf(root, none, commitOn(none, { [FILE]: binding() })), { eligible: false, reasons: WAITS }, 'a min_toolkit first set, not moved up');
-  // A raise beside another merge-rule path: only that path waits.
+  // A raise lands with no card only alone: beside any other file, a merge-rule path or an ordinary
+  // one, the programme file waits too.
   assert.deepEqual(scope({ [FILE]: binding({ min_toolkit: '3.239.0' }), '.github/workflows/ci.yml': 'name: ci\n' }),
-    { eligible: false, reasons: [{ path: '.github/workflows/ci.yml', why: 'a CI workflow' }], min_toolkit_raised: [{ path: FILE, from: '3.237.0', to: '3.239.0' }] });
+    { eligible: false, reasons: [...WAITS, { path: '.github/workflows/ci.yml', why: 'a CI workflow' }] });
+  assert.deepEqual(scope({ [FILE]: binding({ min_toolkit: '3.239.0' }), 'README.md': 'b\n' }), { eligible: false, reasons: WAITS }, 'a raise beside an ordinary file');
+
+  // G2 findings on the first head: the raise read through the parse alone.
+  const raise = binding({ min_toolkit: '3.239.0' });
+  const twice = (text, member) => text.replace(/\n}\n$/, `,\n  ${member}\n}\n`);
+  const nestedTwice = raise.replace('"merge_train": "off"', '"merge_train": "off", "auto_merge": "after-gates"');
+  const g2 = {
+    // A repeated member carries an older value the parse hides; git merges its text over a later change.
+    'a raise that repeats a member': twice(raise, '"required_checks": ["validate"]'),
+    'a raise that repeats a nested member': nestedTwice,
+    'a raise that repeats a member under an escaped name': twice(raise, '"gover\\u006eance": "enabled"'),
+    // Every reader refuses a binding asking for more than its own release, or one over its size limit.
+    'a raise above the running Toolkit': binding({ min_toolkit: '999.0.0' }),
+    'a raise over the read limit': raise.replace(/\n}\n$/, `${' '.repeat(64 * 1024)}\n}\n`),
+  };
+  for (const [why, text] of Object.entries(g2)) assert.deepEqual(scope({ [FILE]: text }), { eligible: false, reasons: WAITS }, why);
+  assert.deepEqual(eligible.minToolkitRaise(binding(), raise, { running: '3.239.0' }), { from: '3.237.0', to: '3.239.0' }, 'up to the running release');
+  assert.equal(eligible.minToolkitRaise(binding(), raise, { running: '3.238.9' }), null, 'one past it');
+  assert.notEqual(eligible.minToolkitRaise(binding({ note: 'say \\"a\\": 1, "b"' }), binding({ note: 'say \\"a\\": 1, "b"', min_toolkit: '3.239.0' }), { running: '3.239.0' }), null, 'member-like text inside a string is no member');
 
   // The CLI says so: a ready raise names the one notice after the merge.
   const out = [];

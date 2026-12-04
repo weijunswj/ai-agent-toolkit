@@ -135,19 +135,60 @@ const RELEASE = /^(\d{1,9})\.(\d{1,9})\.(\d{1,9})$/;
 
 // { from, to } when the binding text `after` differs from `before` only by min_toolkit moving up, else
 // null. Compared as JSON, as every reader reads the file, so a new layout or member order is no change.
-function minToolkitRaise(before, after) {
-  const read = text => { try { const value = JSON.parse(String(text).replace(/^﻿/, '')); return value && typeof value === 'object' && !Array.isArray(value) ? value : null; } catch { return null; } };
+// The raise must also be one every reader can then use: no higher than `running` (this copy's release;
+// a binding that asks for more reads as an error on every computer), and the file within the readers'
+// size limit. A member named twice in one object fails it: the parse keeps the last, so a repeated
+// member hides from this comparison while git still merges its text and can undo a later change. A
+// copy without the version or binding module finds no raise, so the change keeps the card.
+function minToolkitRaise(before, after, { running } = {}) {
+  let version;
+  let limit;
+  try { version = require('./toolkit-version.cjs'); limit = require('./toolkit-governance-binding.cjs').BINDING_READ_LIMIT; } catch { return null; }
+  const read = text => {
+    if (!(Buffer.byteLength(String(text)) <= limit)) return null;
+    const body = String(text).replace(/^﻿/, '');
+    let value;
+    try { value = JSON.parse(body); } catch { return null; }
+    return value && typeof value === 'object' && !Array.isArray(value) && !repeatsMember(body) ? value : null;
+  };
   const was = read(before);
   const now = read(after);
   if (!was || !now) return null;
   const from = RELEASE.exec(typeof was.min_toolkit === 'string' ? was.min_toolkit : '');
   const to = RELEASE.exec(typeof now.min_toolkit === 'string' ? now.min_toolkit : '');
-  if (!from || !to) return null;
-  const order = [1, 2, 3].map(part => Math.sign(Number(to[part]) - Number(from[part]))).find(sign => sign !== 0);
-  if (order !== 1) return null;
+  if (!from || !to || version.compareVersions(now.min_toolkit, was.min_toolkit) !== 1) return null;
+  let ceiling;
+  try { ceiling = running ?? version.readToolkitVersion(); } catch { return null; }
+  if (!version.SEMVER.test(String(ceiling)) || version.compareVersions(now.min_toolkit, ceiling) === 1) return null;
   const { min_toolkit: _was, ...wasRest } = was;
   const { min_toolkit: _now, ...nowRest } = now;
   return sameJson(wasRest, nowRest) ? { from: was.min_toolkit, to: now.min_toolkit } : null;
+}
+
+// Whether parsed JSON text names a member twice in one object, at any depth. Only called on text that
+// parsed, so every string is closed.
+function repeatsMember(text) {
+  const objects = [];
+  let wantKey = false;
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (char === '"') {
+      let end = index + 1;
+      while (end < text.length && text[end] !== '"') end += text[end] === '\\' ? 2 : 1;
+      const keys = objects.at(-1);
+      if (wantKey && keys) {
+        const name = JSON.parse(text.slice(index, end + 1));
+        if (keys.has(name)) return true;
+        keys.add(name);
+        wantKey = false;
+      }
+      index = end;
+    } else if (char === '{') { objects.push(new Set()); wantKey = true; }
+    else if (char === '[') { objects.push(null); wantKey = false; }
+    else if (char === '}' || char === ']') { objects.pop(); wantKey = false; }
+    else if (char === ',') wantKey = Boolean(objects.at(-1));
+  }
+  return false;
 }
 
 // Whether two parsed JSON values read the same, object members in any order.
@@ -177,9 +218,12 @@ function sectionOf(text, heading) {
 // paths (forward slashes); `toolkit` applies the Toolkit's own list; `stampOnly` lists changed paths
 // whose only change is version stamps; `sectionChanged` lists changed paths whose listed section
 // changed (or that were added or deleted); `versions` maps a version file to { before, after };
-// `raised` lists the binding files whose only change is min_toolkit moving up, as { path, from, to },
-// returned as `min_toolkit_raised` so the notice after the merge can name it.
-function eligibility({ files, toolkit = false, stampOnly = [], sectionChanged = [], versions = {}, raised = [] }) {
+// `raised` lists the binding files whose only change is min_toolkit moving up, as { path, from, to }.
+// A raise lands with no card only alone: when those files are the whole change, they are returned as
+// `min_toolkit_raised` so the notice after the merge can name it; beside any other file each still
+// waits as the programme binding.
+function eligibility({ files, toolkit = false, stampOnly = [], sectionChanged = [], versions = {}, raised: found = [] }) {
+  const raised = found.length && files.every(file => found.some(entry => entry.path === file)) ? found : [];
   const rules = rulesFor(toolkit);
   const sections = sectionsFor(toolkit);
   const reasons = [];
