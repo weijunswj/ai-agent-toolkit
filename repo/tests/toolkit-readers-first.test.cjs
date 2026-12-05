@@ -415,13 +415,16 @@ test('validate fails a pull request that adds what older copies cannot read with
       () => edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
         `const keys = ['schema', 'repository', 'started_at', 'passes'];\n${body.map(line => `    ${line}\n`).join('')}    checkShape(errors, doc, { all: [...keys] }, 'sweep history');`)]),
     // A division after postfix ++ or --, or after a property named like a keyword, stays a division,
-    // so a template opened later on the line does not hide the code below it.
+    // and a regular expression after `+-` or `-+` (no space) stays a regular expression, so neither a
+    // template opened later on the line nor a backtick inside the regular expression hides the code below.
     ...[
-      ['a property named new', 'const ratio = counts.new / counts.all; const message = `line one\nline two`;'],
-      ['postfix ++', 'const half = count++ / 2; const message = `line one\nline two`;'],
-      ['postfix --', 'const half = count-- / 2; const message = `line one\nline two`;'],
-      ['a property named new inside a two-line template', 'const share = `${counts.new / counts.all}\nmore`;'],
-    ].map(([what, above]) => [`a local list changed through Object.assign below a division after ${what}`, /programme-state\.cjs line \d+ spreads keys in a check, a list validateSweepHistory changes, or hands to other code or another name/,
+      ['a division after a property named new', 'const ratio = counts.new / counts.all; const message = `line one\nline two`;'],
+      ['a division after postfix ++', 'const half = count++ / 2; const message = `line one\nline two`;'],
+      ['a division after postfix --', 'const half = count-- / 2; const message = `line one\nline two`;'],
+      ['a division after a property named new inside a two-line template', 'const share = `${counts.new / counts.all}\nmore`;'],
+      ['a regular expression after +-', 'const neg = 1+-/`/.lastIndex;'],
+      ['a regular expression after -+', 'const pos = 1-+/`/.lastIndex;'],
+    ].map(([what, above]) => [`a local list changed through Object.assign below ${what}`, /programme-state\.cjs line \d+ spreads keys in a check, a list validateSweepHistory changes, or hands to other code or another name/,
       () => {
         edit(STATE, 'function validateSweepHistory(doc) {', `${above}\n\nfunction validateSweepHistory(doc) {`);
         edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
@@ -433,6 +436,10 @@ test('validate fails a pull request that adds what older copies cannot read with
       ['after an if', "if (doc) [keys[3]] = ['example_destructured'];"],
       ['as a for...of target', "for ([keys[3]] of [['example_destructured']]);"],
       ['inside a template', "const note = `${[keys[3]] = ['example_destructured']}`;"],
+      ['as an arrow body', 'const setThird = value => [keys[3]] = [value];'],
+      ['after an else', "if (!doc) void 0; else [keys[3]] = ['example_destructured'];"],
+      ['after a do', "do [keys[3]] = ['example_destructured']; while (false);"],
+      ['after a spread', "const all = [...[keys[3]] = ['example_destructured']];"],
     ].map(([what, line]) => [`a local list changed by a destructuring index set ${what} before its spread`, /programme-state\.cjs line \d+ spreads keys in a check, a list validateSweepHistory changes, or hands to other code or another name/,
       () => edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
         `const keys = ['schema', 'repository', 'started_at', 'passes'];\n    ${line}\n    checkShape(errors, doc, { all: [...keys] }, 'sweep history');`)]),

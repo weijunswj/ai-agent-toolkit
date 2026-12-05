@@ -231,11 +231,12 @@ function callArguments(text, open) {
 // quoted text and regular expressions blanked to their delimiters, a template's text blanked while
 // its ${...} expressions stay, so a change written inside a template is still read. A string
 // continued with a trailing backslash carries on to the next line. A `/` starts a regular expression
-// where an expression may start: at the line start, after an operator or `=>` (a single `+` or `-`,
-// never the postfix `++` or `--`), after `(` `[` `{` `,` `;` `:` `?`, first inside `${`, or after a
-// keyword such as `return`, `case` or `of` (never a property of that name, `counts.new / 2`).
+// where an expression may start: at the line start, after an operator or `=>` (a `+` or `-`, never
+// the postfix `++` or `--`, though `+-` and `-+` still start one), after `(` `[` `{` `,` `;` `:` `?`,
+// first inside `${`, or after a keyword such as `return`, `case` or `of` (never a property of that
+// name, `counts.new / 2`).
 // `unclosed` says the text ends inside a comment, quoted text or template, which the caller reports.
-const REGEX_STARTS = /(?:^|[(,=:[!&|?{};<>*%~^]|(?<![+-])[+-]|\$\{ |(?<![\w$.])(?:return|typeof|case|in|of|else|do|void|delete|yield|await|instanceof|new))\s*$/;
+const REGEX_STARTS = /(?:^|[(,=:[!&|?{};<>*%~^]|(?<!\+)\+|(?<!-)-|\$\{ |(?<![\w$.])(?:return|typeof|case|in|of|else|do|void|delete|yield|await|instanceof|new))\s*$/;
 // The end of quoted text that opens before `from` with quote `q`: { end, continued }, continued when
 // the line ends in a backslash inside it.
 function quoteEnd(line, from, q) {
@@ -248,8 +249,9 @@ function quoteEnd(line, from, q) {
   return { end: line.length, continued: false };
 }
 // The destructuring patterns on one code line that something is assigned to: each `[...]` or `{...}`
-// followed by a lone `=` or, as a loop target, by `of` or `in`, where an expression may start (so an
-// index such as `obj[keys[0]] = x` is no pattern).
+// followed by a lone `=` or, as a loop target, by `of` or `in`, where an expression may start (also
+// an arrow body, a spread, or after `else`, `do` or `yield`; an index such as `obj[keys[0]] = x` is
+// no pattern).
 function destructuringTargets(text) {
   const found = [];
   for (let at = 0; at < text.length; at += 1) {
@@ -263,7 +265,7 @@ function destructuringTargets(text) {
         if (depth === 0) open = back;
       }
     }
-    if (open !== -1 && /(?:^|[;,(=:{}!&|?)]|(?<![\w$.])(?:of|in|return))\s*$/.test(text.slice(0, open))) found.push(text.slice(open, at + 1));
+    if (open !== -1 && /(?:^|[;,(=:{}!&|?)]|=>|\.\.\.|(?<![\w$.])(?:of|in|return|else|do|yield))\s*$/.test(text.slice(0, open))) found.push(text.slice(open, at + 1));
   }
   return found;
 }
@@ -373,7 +375,8 @@ function inlineSurface(lines, where) {
   // call) or to another name (an alias), it may be changed there. The use scan reads code only
   // (codeLines: comments out, quoted text blanked, template ${...} kept). A change in a function
   // declared inside another counts for the outer one too, and so does an index set by destructuring
-  // on one line (`[keys[3]] = ...`, after `;` or `if (...)`, a `for (... of ...)` target, inside `${}`).
+  // on one line (`[keys[3]] = ...`, after `;`, `if (...)`, `else` or `do`, a `for (... of ...)` target,
+  // an arrow body, a spread, inside `${}`).
   // A class method is a two-space `name(...) {` line; a two-space `if`, `for`, `while`, `switch`,
   // `catch` or `with` line is a block inside the function, never a function of its own.
   const METHOD = /^ {2}(?!(?:if|for|while|switch|catch|with)\b)(?:static\s+)?(?:get\s+)?#?(\w+)\s*\([^)]*\)\s*\{\s*$/;
