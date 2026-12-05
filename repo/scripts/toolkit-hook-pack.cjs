@@ -644,6 +644,9 @@ class Fixture {
     }
   }
 
+  // Windows can hold a file for a moment after its process ends, so retry before failing the row.
+  remove() { fs.rmSync(this.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+
   #git(cwd, args) { return git(cwd, args, { env: this.env }); }
 
   // hookEnvironment drops the caller's test clock injection. Fixture timestamps must use the
@@ -1136,8 +1139,7 @@ async function runRow(row, hosts, { roots, scratch }) {
       results.push({ host, observed });
     }
   } finally {
-    // Windows can hold a file for a moment after its process ends, so retry before failing the row.
-    fs.rmSync(fixture.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    fixture.remove();
   }
   return results;
 }

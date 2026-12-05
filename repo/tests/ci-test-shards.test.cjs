@@ -12,6 +12,7 @@ const os = require('node:os');
 const path = require('node:path');
 const shards = require('../scripts/ci-test-shards.cjs');
 const runner = require('../scripts/run-tests.cjs');
+const { holdOnRemove } = require('./support/remove-temp-folder.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const WORKFLOW = fs.readFileSync(path.join(ROOT, '.github', 'workflows', 'validate.yml'), 'utf8').replace(/\r\n/g, '\n');
@@ -813,7 +814,7 @@ test('a run folder that cannot be removed is reported without throwing', (t) => 
   const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-run-removal-'));
   t.after(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
   const err = sink();
-  const run = new runner.TestRun({ root: ROOT, system: shards.platformSystem(), tempRoot, out: sink(), err });
+  const run = new runner.TestRun({ root: ROOT, system: shards.platformSystem(), tempRoot, out: sink(), err, heldWaitMs: 300 });
   const folder = run.createFolder();
   const rmSync = fs.rmSync;
   try {
@@ -826,6 +827,32 @@ test('a run folder that cannot be removed is reported without throwing', (t) => 
     fs.rmSync = rmSync;
   }
   assert.equal(err.text(), `Could not remove the test temp folder ${folder}. The next run removes it once it is more than a day old and no longer held open.\n`);
+});
+
+// Windows can hold a file in a run folder for a moment as the runner removes it. Node 24's rmSync
+// maxRetries gives up on a held file at once (Node 22 retries), so the runner retries on any version.
+test('a run folder, and a stale one, with a file another process holds open are removed once the hold ends', async (t) => {
+  const tempRoot = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-run-held-')));
+  t.after(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
+  const stale = path.join(tempRoot, 'run-stale-xxxx');
+  fs.mkdirSync(stale);
+  fs.writeFileSync(path.join(stale, runner.RUN_MARKER), '{}\n');
+  const aged = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+  fs.utimesSync(stale, aged, aged);
+  const err = sink();
+  const run = new runner.TestRun({ root: ROOT, system: shards.platformSystem(), tempRoot, out: sink(), err });
+  const staleHold = holdOnRemove(t, stale);
+  try { run.createFolder(); } finally { await staleHold.hold?.released; }
+  assert.equal(staleHold.target, stale, 'the stale folder was removed while held');
+  assert.equal(fs.existsSync(stale), false, 'the stale folder goes once the hold ends');
+  t.mock.restoreAll();
+  const runHold = holdOnRemove(t, run.folder);
+  let removed;
+  try { removed = run.removeFolder(); } finally { await runHold.hold?.released; }
+  assert.equal(runHold.target, run.folder, 'the run folder was removed while held');
+  assert.equal(removed, true);
+  assert.equal(fs.existsSync(run.folder), false, 'the run folder goes once the hold ends');
+  assert.doesNotMatch(err.text(), /Could not remove/);
 });
 
 test('local runs pick the test files a change affects', () => {
