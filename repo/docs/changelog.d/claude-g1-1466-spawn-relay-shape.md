@@ -1,0 +1,3 @@
+### Fixed
+
+- **Gate route check reads the cloud Projects spawn opening:** a cloud Projects thread opens with the session context, the host's spawn wake and then the spawn relay. The check read that wake as text before the relay, took the message for a brief quoting a relay, and let Gate and Route lines after a quoted or injected relay close replace the coordinator's gate, so a G2 could read as a G1. The host's one closed spawn wake before the relay now counts as host text, so only the coordinator's note decides. The Claude desktop opening, where the relay is the whole first message, was already read right; the tests and hook pack rows now use both real openings.

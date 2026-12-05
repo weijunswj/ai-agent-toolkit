@@ -7,7 +7,7 @@
 // their PASS verdicts boarded merge trains).
 //
 // A session is a gate when a Toolkit launcher set TOOLKIT_GATE_ROLE, or its brief (the session's
-// first prompt; inside a Claude Projects spawn relay, only the relay's note) has a line
+// first prompt; inside the host's spawn relay, only the relay's note) has a line
 // `Gate: G0|G1|G2|G2 recheck|delta review|design challenge|none` (another value declares nothing, and
 // outside a spawn relay the Route line below must be there too). A brief-declared gate also needs
 //   Route: <profile> <member> <model>/<effort>
@@ -112,15 +112,22 @@ const LINE = name => new RegExp(`^[ \\t]*(?:[-*][ \\t]+)?(?:\\*\\*)?${name}:(?:\
 // closing tag repeats the opening nonce, and the bare form.
 const SESSION_CONTEXT = /<session-context nonce="([A-Za-z0-9]{8,128})">[\s\S]*?<\/session-context nonce="\1">|<session-context>[\s\S]*?<\/session-context>/g;
 const CONTEXT_OPENING = /^\s*<session-context(?: nonce="([A-Za-z0-9]{8,128})")?>/;
+// The host's own spawn wake, which a cloud Projects thread's opening message puts between the session
+// context and the spawn relay: one closed block, the only text left there.
+const SPAWN_WAKE = /^\s*<wake\b[^>]*\breason="spawn"[^>]*>(?:(?!<\/wake>)[\s\S])*<\/wake>\s*$/;
 
-// The text before a spawn relay that is not session context. A context block left open before the relay
-// (the host always closes its own, and Projects treats an unclosed one as untrusted) is context too, so
-// lines in it never decide a gate; a block that closes after the relay holds the relay, which is quoted.
+// The text before a spawn relay that is not the host's own. The real openings (session logs on this
+// computer, 20 October to 4 December 2026, and a cloud Projects thread's own transcript, 15 November
+// 2026) both put reason="spawn" on the relay: on Claude desktop the relay is the whole message; in a
+// cloud Projects thread the session context and one spawn wake come first. A context block left open
+// before the relay (the host always closes its own, and Projects treats an unclosed one as untrusted)
+// is context too, so lines in it never decide a gate; a block that closes after the relay holds the
+// relay, which is quoted.
 function beforeRelay(text, at) {
   const rest = text.slice(0, at).replace(SESSION_CONTEXT, '');
   const opening = CONTEXT_OPENING.exec(rest);
   if (opening && !text.includes(opening[1] ? `</session-context nonce="${opening[1]}">` : '</session-context>', at)) return '';
-  return rest.trim();
+  return rest.replace(SPAWN_WAKE, '').trim();
 }
 
 // The Gate, Route and Assignment lines of a brief, and the retired Route override line's text (kept
