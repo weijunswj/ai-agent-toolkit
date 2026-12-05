@@ -59,9 +59,9 @@ const REQUIRING_LISTS = Object.freeze({ HEAD_BOUND_UAT: 'UAT_STATES', DECIDED_RE
 const GATE = /^const ([A-Z][A-Z0-9_]*_READERS_SINCE) = '(\d+\.\d+\.\d+)';\s*(?:\/\/.*)?$/;
 // Any other line that declares or sets one is a problem: a declaration, an assignment with any
 // operator (`=`, `??=`, `||=` ...; an export, a quoted key such as an exports[...] one), an object
-// property, quoted or not, whatever its value,
-// a property anywhere on its line whose value starts with a quote or digit (after a block comment
-// too), and any quoted gate name (a computed key, Object.defineProperty or Reflect.set by name).
+// property, quoted or not, whatever its value, a getter, setter or method of that name, a property
+// anywhere on its line whose value starts with a quote or digit (after a block comment too), and any
+// quoted gate name (a computed key, Object.defineProperty or Reflect.set by name).
 const GATE_NAME = '[A-Z][A-Z0-9_]*_READERS_SINCE';
 const QUOTE = `['"${'`'}]`;
 const GATE_DECLARED = new RegExp([
@@ -71,10 +71,13 @@ const GATE_DECLARED = new RegExp([
   String.raw`\b${GATE_NAME}\s*:\s*(?:${QUOTE}|\d)`,
   String.raw`${QUOTE}${GATE_NAME}${QUOTE}`,
   String.raw`\b${GATE_NAME}${QUOTE}?\s*\]?\s*(?:[-+*/%&|^]|\*\*|<<|>>>?|&&|\|\||\?\?)=(?![=>])`,
+  String.raw`\b(?:get|set|static|async)\s+\*?\s*${QUOTE}?${GATE_NAME}\b`,
+  String.raw`(?:^|[{,])\s*\*?\s*${GATE_NAME}\s*\(`,
 ].join('|'));
-// A line is also tested with its block comments taken out, so `/* note */ X_READERS_SINCE: NAME` is
-// read as the property it is.
-const gateDeclared = line => GATE_DECLARED.test(line) || GATE_DECLARED.test(line.replace(/\/\*.*?\*\//g, ' '));
+// A line is also tested with its block comments taken out, and as code (codeLines, so a comment
+// opened on an earlier line is left out too): `/* note */ X_READERS_SINCE: NAME` is read as the
+// property it is.
+const gateDeclared = (line, code = line) => GATE_DECLARED.test(line) || GATE_DECLARED.test(line.replace(/\/\*.*?\*\//g, ' ')) || GATE_DECLARED.test(code);
 // Lists a check may test that are read another way: FINDING_SOURCES is built from the finding codes'
 // sources, read with the codes.
 const DERIVED_LISTS = Object.freeze(['FINDING_SOURCES']);
@@ -224,31 +227,44 @@ function callArguments(text, open) {
   return null;
 }
 
-// The inline lists in the state module's own checks, keyed by the function that holds the check, so a
-// value or key added to one is new even when another check already lists it. Inside a
-// `check(errors, ...)` or `checkShape(errors, ...)` statement (it runs to the first line ending in
-// ";") it reads:
-// - every array of quoted values (inline shapes such as the sweep lease's keys, accepted values such as
-//   its holder host), including a spread of a local `const name = [...];` list of the same function
-//   that the function never changes;
-// - every key set compared as one joined string (`Object.keys(x).sort().join(',') === 'a,b'`).
-// Anything else there that could hold a key or value is a problem, never a skip: an array of quoted
-// values that does not close on its line, a spread of anything but a read list (or of a local list the
-// function changes or hands to other code or another name), a shape whose `all` or `optional` is not
-// an array, a shape given to checkShape other than as a quoted SHAPES name, a SHAPES or PUBLIC_SHAPES entry or an inline object, another
-// joined-string comparison (a loose `==` included), and a capitalised list tested with `includes` or
-// `has` that is not in STORED_VALUE_LISTS.
 // Each line as code only, one string per line: comments removed (block comments across lines too),
 // quoted text and regular expressions blanked to their delimiters, a template's text blanked while
-// its ${...} expressions stay, so a change written inside a template is still read. `unclosed` says
+// its ${...} expressions stay, so a change written inside a template is still read. A string
+// continued with a trailing backslash carries on to the next line. A `/` starts a regular expression
+// where an expression may start: at the line start, after an operator or `=>`, after `(` `[` `{` `,`
+// `;` `:` `?`, first inside `${`, or after a keyword such as `return`, `case` or `of`. `unclosed` says
 // the text ends inside a comment, quoted text or template, which the caller reports.
+const REGEX_STARTS = /(?:^|[(,=:[!&|?{};<>+\-*%~^]|\$\{ |\b(?:return|typeof|case|in|of|else|do|void|delete|yield|await|instanceof|new))\s*$/;
+// The end of quoted text that opens before `from` with quote `q`: { end, continued }, continued when
+// the line ends in a backslash inside it.
+function quoteEnd(line, from, q) {
+  for (let end = from; end < line.length; end += 1) {
+    if (line[end] === '\\') {
+      if (end === line.length - 1) return { end: line.length, continued: true };
+      end += 1;
+    } else if (line[end] === q) return { end, continued: false };
+  }
+  return { end: line.length, continued: false };
+}
 function codeLines(lines) {
   const out = [];
   const stack = [];
   let block = false;
+  let quote = null;
   for (const line of lines) {
     let code = '';
-    for (let at = 0; at < line.length; at += 1) {
+    let from = 0;
+    if (quote) {
+      const found = quoteEnd(line, 0, quote);
+      if (found.continued) {
+        out.push('');
+        continue;
+      }
+      code += quote;
+      quote = null;
+      from = found.end + 1;
+    }
+    for (let at = from; at < line.length; at += 1) {
       const char = line[at];
       const next = line[at + 1];
       const top = stack[stack.length - 1];
@@ -266,7 +282,7 @@ function codeLines(lines) {
         } else if (char === '$' && next === '{') {
           stack.push({ depth: 0 });
           at += 1;
-          code += ' ';
+          code += '${ ';
         }
       } else if (char === '/' && next === '*') {
         block = true;
@@ -274,11 +290,11 @@ function codeLines(lines) {
       } else if (char === '/' && next === '/') {
         break;
       } else if (char === '\'' || char === '"') {
-        let end = at + 1;
-        while (end < line.length && line[end] !== char) end += line[end] === '\\' ? 2 : 1;
-        code += char + char;
-        at = end;
-      } else if (char === '/' && /(?:^|[(,=:[!&|?{};]|\breturn|\btypeof)\s*$/.test(code)) {
+        const found = quoteEnd(line, at + 1, char);
+        code += found.continued ? char : char + char;
+        if (found.continued) quote = char;
+        at = found.end;
+      } else if (char === '/' && REGEX_STARTS.test(code)) {
         // A regular expression: skip to its closing slash, outside any [...] class.
         let end = at + 1;
         let inClass = false;
@@ -308,9 +324,23 @@ function codeLines(lines) {
     }
     out.push(code);
   }
-  return { lines: out, unclosed: block || stack.length > 0 };
+  return { lines: out, unclosed: block || stack.length > 0 || quote !== null };
 }
 
+// The inline lists in the state module's own checks, keyed by the function that holds the check, so a
+// value or key added to one is new even when another check already lists it. Inside a
+// `check(errors, ...)` or `checkShape(errors, ...)` statement (it runs to the first line ending in
+// ";") it reads:
+// - every array of quoted values (inline shapes such as the sweep lease's keys, accepted values such as
+//   its holder host), including a spread of a local `const name = [...];` list of the same function
+//   that the function never changes;
+// - every key set compared as one joined string (`Object.keys(x).sort().join(',') === 'a,b'`).
+// Anything else there that could hold a key or value is a problem, never a skip: an array of quoted
+// values that does not close on its line, a spread of anything but a read list (or of a local list the
+// function changes or hands to other code or another name), a shape whose `all` or `optional` is not
+// an array, a shape given to checkShape other than as a quoted SHAPES name, a SHAPES or PUBLIC_SHAPES entry or an inline object, another
+// joined-string comparison (a loose `==` included), and a capitalised list tested with `includes` or
+// `has` that is not in STORED_VALUE_LISTS.
 function inlineSurface(lines, where) {
   const items = new Map();
   const problems = [];
@@ -320,9 +350,13 @@ function inlineSurface(lines, where) {
   // (READ_USE) or its own declaration counts as changed too: given to other code (Object.assign, a
   // call) or to another name (an alias), it may be changed there. The use scan reads code only
   // (codeLines: comments out, quoted text blanked, template ${...} kept). A change in a function
-  // declared inside another counts for the outer one too.
-  const functionOf = line => (/^\s*(?:async\s+)?function\s*\*?\s*(\w+)\s*\(/.exec(line) || /^ {2}(?:static\s+)?(?:get\s+)?#?(\w+)\s*\([^)]*\)\s*\{\s*$/.exec(line))?.[1];
-  const outerOf = line => (/^(?:async\s+)?function\s*\*?\s*(\w+)\s*\(/.exec(line) || /^ {2}(?:static\s+)?(?:get\s+)?#?(\w+)\s*\([^)]*\)\s*\{\s*$/.exec(line))?.[1];
+  // declared inside another counts for the outer one too, and so does an index set by destructuring
+  // (`[keys[3]] = ...`).
+  // A class method is a two-space `name(...) {` line; a two-space `if`, `for`, `while`, `switch`,
+  // `catch` or `with` line is a block inside the function, never a function of its own.
+  const METHOD = /^ {2}(?!(?:if|for|while|switch|catch|with)\b)(?:static\s+)?(?:get\s+)?#?(\w+)\s*\([^)]*\)\s*\{\s*$/;
+  const functionOf = line => (/^\s*(?:async\s+)?function\s*\*?\s*(\w+)\s*\(/.exec(line) || METHOD.exec(line))?.[1];
+  const outerOf = line => (/^(?:async\s+)?function\s*\*?\s*(\w+)\s*\(/.exec(line) || METHOD.exec(line))?.[1];
   const SET = String.raw`(?:(?:[-+*/%&|^]|\*\*|<<|>>>?|&&|\|\||\?\?)?=(?![=>])|\+\+|--)`;
   const READ_USE = new RegExp(String.raw`^\s*(?:\.(?:includes|indexOf|lastIndexOf|join|every|some|find|findIndex|filter|map|slice|at)\s*\(|\.length\b(?!\s*${SET})|\[[^\]]*\](?!\s*${SET}))`);
   const CHANGE = new RegExp(String.raw`\b([a-z_$][\w$]*)\s*(?:\.(?:push|unshift|splice|fill|copyWithin)\(|\[[^\]]*\]\s*${SET}|\.length\s*${SET})`, 'g');
@@ -345,6 +379,8 @@ function inlineSurface(lines, where) {
     for (const [, name] of line.matchAll(/\b([a-z_$][\w$]*)\s*(?:\.(?:push|unshift|splice|fill|copyWithin)\(|\[[^\]]*\]\s*=(?![=>])|\.length\s*=(?![=>]))/g)) change(name);
     for (const [, name] of code.lines[index].matchAll(CHANGE)) change(name);
     const text = code.lines[index];
+    const target = /^\s*(?:\[|\(\s*\{)/.test(text) && /^(.*?)(?<![=!<>+\-*/%&|^?])=(?![=>])/.exec(text);
+    if (target) for (const [, name] of target[1].matchAll(/(?<![\w$.])([a-z_$][\w$]*)\s*\[/g)) change(name);
     for (const use of text.matchAll(/(?<![\w$.])([a-z_$][\w$]*)(?![\w$])/g)) {
       const before = text.slice(0, use.index);
       const after = text.slice(use.index + use[0].length);
@@ -546,8 +582,9 @@ function readersGates(workspace) {
   for (const dir of dirs) {
     for (const rel of scriptsUnder(workspace, dir)) {
       const lines = fs.readFileSync(path.join(workspace, ...rel.split('/')), 'utf8').replace(/\r\n/g, '\n').split('\n');
+      const code = codeLines(lines).lines;
       for (const [index, line] of lines.entries()) {
-        if (!gateDeclared(line)) continue;
+        if (!gateDeclared(line, code[index])) continue;
         const match = GATE.exec(line);
         if (match) gates.push({ rel, name: match[1], version: match[2] });
         else problems.push(`${rel} line ${index + 1} declares or sets a readers gate the readers-first check cannot read; write it as "const <NAME>_READERS_SINCE = '<x.y.z>';"`);

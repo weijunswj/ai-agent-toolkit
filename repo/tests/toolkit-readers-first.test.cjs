@@ -395,6 +395,35 @@ test('validate fails a pull request that adds what older copies cannot read with
     ['a local list changed in a function declared after its spread', /programme-state\.cjs line \d+ spreads keys in a check, a list validateSweepHistory changes, or hands to other code or another name/,
       () => edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
         "const keys = ['schema', 'repository', 'started_at', 'passes'];\n    addKey();\n    checkShape(errors, doc, { all: [...keys] }, 'sweep history');\n    function addKey() { keys.push('example_nested'); }")],
+    // A regular expression after `=>` holding a backtick, in an ordinary line above the check, must not
+    // hide later code; nor may a string continued with a trailing backslash.
+    ...[
+      ['changed through Object.assign', ["Object.assign(keys, { 4: 'example_assigned' });"]],
+      ['changed through an alias', ['const alias = keys;', "alias.push('example_aliased');"]],
+      ['handed to a call', ['extend(keys);']],
+      ['changed by a compound index assignment', ["keys[3] += '_example';"]],
+    ].map(([what, body]) => [`a local list ${what} below a regular expression holding a backtick`, /programme-state\.cjs line \d+ spreads keys in a check, a list validateSweepHistory changes, or hands to other code or another name/,
+      () => {
+        edit(STATE, 'function validateSweepHistory(doc) {', 'const fencedLine = line => /^\\s*`{3}/.test(line);\n\nfunction validateSweepHistory(doc) {');
+        edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
+          `const keys = ['schema', 'repository', 'started_at', 'passes'];\n${body.map(line => `    ${line}\n`).join('')}    checkShape(errors, doc, { all: [...keys] }, 'sweep history');`);
+      }]),
+    ...[
+      ['changed by a destructuring index set', ["[keys[3]] = ['example_destructured'];"]],
+      ['changed on the line after a string continued with a backslash', ["const text = 'abc\\", "def'; keys[3] += '_example';"]],
+    ].map(([what, body]) => [`a local list ${what} before its spread`, /programme-state\.cjs line \d+ spreads keys in a check, a list validateSweepHistory changes, or hands to other code or another name/,
+      () => edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
+        `const keys = ['schema', 'repository', 'started_at', 'passes'];\n${body.map(line => `    ${line}\n`).join('')}    checkShape(errors, doc, { all: [...keys] }, 'sweep history');`)]),
+    ['a readers gate as an object property after a comment opened on an earlier line', /programme-freeze\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
+      () => edit(FREEZE, /const FROZEN_READERS_SINCE = '[^']+';/.exec(read(FREEZE))[0], 'const GATES = {\n  /* note\n  */ FROZEN_READERS_SINCE: NEXT_RELEASE,\n};')],
+    ['a readers gate as a getter', /programme-freeze\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
+      () => edit(FREEZE, /const FROZEN_READERS_SINCE = '[^']+';/.exec(read(FREEZE))[0], 'const GATES = { get FROZEN_READERS_SINCE() { return NEXT_RELEASE; } };')],
+    ...[
+      ['a comment', '/* open'],
+      ['a template', 'const open = `text'],
+      ['quoted text continued with a backslash', "const open = 'text\\"],
+    ].map(([what, tail]) => [`the state module ending inside ${what}`, /programme-state\.cjs ends inside a comment, quoted text or template/,
+      () => write(STATE, `${read(STATE)}\n${tail}`)]),
     ['a readers gate in another form', /programme-readers\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
       () => edit(READERS, /const NEW_READERS_SINCE = '[^']+';/.exec(read(READERS))[0], 'const NEW_READERS_SINCE = "3.1.0";')],
     ['a readers gate inside a function, in a nested folder', /scripts\/nested\/deep\.cjs line 2 declares or sets a readers gate the readers-first check cannot read/,
@@ -470,6 +499,14 @@ test('validate fails a pull request that adds what older copies cannot read with
     "const keys = ['schema', 'repository', 'started_at', 'passes'];\n    /* keys = more */ const note = `${keys.join(',')} or Object.assign(keys)`; // alias = keys\n    checkShape(errors, doc, { all: [...keys] }, `sweep history ${note}`);");
   write(FRAGMENT, notes);
   assert.deepEqual(readers.readersFirstProblems({ workspace: root, base }), [], 'a local list read in a template and named in comments and text');
+  // A two-space `for` line is a block inside its function, never a function: a key another function's
+  // loop already lists is still new where it is added.
+  restore();
+  edit(STATE, 'function validateSweepHistory(doc) {\n', "function validateSweepHistory(doc) {\n  for (const part of []) {\n    check(errors, ['section'].includes(part), 'an example');\n  }\n");
+  write(FRAGMENT, notes);
+  const loopProblems = readers.readersFirstProblems({ workspace: root, base });
+  assert.equal(loopProblems.length, 1, loopProblems.join(' | '));
+  assert.match(loopProblems[0], /^this branch adds the stored value or key section \(a check in validateSweepHistory, programme-state\.cjs\), which/);
   // HEAD_BOUND_UAT and DECIDED_REVIEW make a check require more: an addition asks less of older
   // copies, a removal of a value still stored is new, and a value gone from the stored values is not.
   for (const [from, to, why] of [
