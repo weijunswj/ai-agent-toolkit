@@ -17,6 +17,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { after } = require('node:test');
+const { removeTempFolder } = require('./support/remove-temp-folder.cjs');
 
 // repo/scripts/run-tests.cjs gives each run its own temp folder (removed when the run finishes)
 // and names the temp root it started with in TOOLKIT_TEST_REAL_TEMP, so the guard still watches
@@ -77,7 +78,7 @@ function editorLaunches() {
 after(() => {
   const added = [...realReportNames()].filter(name => !before.has(name));
   const launches = editorLaunches();
-  fs.rmSync(privateTemp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  removeTempFolder(privateTemp);
   const problems = [];
   if (added.length) {
     problems.push(`${added.length} Toolkit update report(s) appeared in the real report folder ${REAL_REPORT_DIR} while this test file ran `
