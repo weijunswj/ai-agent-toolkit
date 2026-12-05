@@ -164,7 +164,7 @@ function directSpawnParts(executable, args = [], options = {}) {
 // Longest a plugin setup waits, after the installed state has verified, for the
 // command that made the change to report its own exit. A parent blocked in
 // synchronous spawns sees the exit event late: measured on a 16-core Windows
-// laptop, at most 0.4 s idle, 0.5 s with every core busy and 2.9 s with twice as
+// computer, at most 0.4 s idle, 0.5 s with every core busy and 2.9 s with twice as
 // many busy processes as cores. A command still running after this is reported
 // as not exiting cleanly and ended.
 const CHILD_EXIT_SETTLE_CAP_MS = 5000;

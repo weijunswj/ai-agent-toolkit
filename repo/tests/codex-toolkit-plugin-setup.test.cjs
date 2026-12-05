@@ -474,7 +474,7 @@ function runSetupWrite(codexHome, fakeCodexPath, options = {}) {
       CODEX_HOME: codexHome,
       // The stale-cache reinstall's add phase took up to 1.5 s idle, 3.8 s with
       // every core busy and 10.9 s with twice as many busy processes as cores on
-      // a 16-core Windows laptop; 30 s is about 2.8 times the worst. Polling stops
+      // a 16-core Windows computer; 30 s is about 2.8 times the worst. Polling stops
       // once the install verifies, so a fast run never waits for this. A test of
       // the deadline itself passes its own short addDeadlineMs.
       CODEX_TOOLKIT_CODEX_PLUGIN_ADD_DEADLINE_MS: options.addDeadlineMs || '30000',
