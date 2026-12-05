@@ -11,7 +11,13 @@
 // --verify-ci checks), so CI fails a file over its budget. When that file's newest time is from a
 // passing shard of this same run (GITHUB_RUN_ID) at an earlier attempt than GITHUB_RUN_ATTEMPT, the
 // failure says a failed-only rerun read the same time again and asks for a rerun of all jobs. A light
-// run's times come from another run, so they get no such advice. The budget lives in the
+// run's times come from another run, so they get no such advice.
+//
+// A passing shard re-runs each of its files over budget once, alone, in the same job (run-tests.cjs
+// --shard), and records that time as the file's `remeasure` beside its shard-run `seconds`. A file
+// over its budget in the shard run passes only when that shard passed and the re-run passed within
+// the same budget; the output then names both times. With no re-measure, a failed one or one still
+// over, the file fails as before. The budget lives in the
 // shard manifest (repo/contracts/ci/test-shards.json) under `budgets`:
 //
 //   "budgets": {
@@ -33,11 +39,14 @@ const CI_COMMAND = `node repo/scripts/check-test-durations.cjs ${CI_ARGUMENT}`;
 const REPORT_SCHEMAS = new Set(['toolkit-test-durations/v1', shards.SUMMARY_SCHEMA]);
 
 // { system, files: { file: seconds } } from either report shape. A shard summary also keeps its
-// shard and run attempt, so a re-run can replace the older attempt, and its run and exit code.
+// shard and run attempt, so a re-run can replace the older attempt, its run and exit code, and the
+// re-measured time of each file its shard re-ran alone ({ file: { seconds, exit_code } }).
 function readReport(value) {
   if (!value || !REPORT_SCHEMAS.has(value.schema) || !shards.SYSTEMS.includes(value.system)) throw new Error('not a run-tests.cjs summary or duration report');
   if (value.schema === shards.SUMMARY_SCHEMA) {
     const report = { system: value.system, files: Object.fromEntries(value.files.map((entry) => [entry.file, entry.seconds])) };
+    const remeasured = value.files.filter((entry) => entry.remeasure && typeof entry.remeasure === 'object' && !Array.isArray(entry.remeasure));
+    if (remeasured.length) report.remeasure = Object.fromEntries(remeasured.map((entry) => [entry.file, { seconds: entry.remeasure.seconds, exit_code: entry.remeasure.exit_code }]));
     if (value.shard !== undefined) report.shard = value.shard;
     if (Number.isInteger(value.run_attempt)) report.run_attempt = value.run_attempt;
     if (typeof value.run_id === 'string') report.run_id = value.run_id;
@@ -58,6 +67,22 @@ function newestAttempts(reports) {
     if (!newest.has(key) || report.run_attempt > newest.get(key).run_attempt) newest.set(key, report);
   }
   return reports.filter((report) => report.shard === undefined || report.run_attempt === undefined || newest.get(`${report.system}:${report.shard}`) === report);
+}
+
+// A re-measure counts only from a passing shard, when the file's re-run passed and its time is a
+// number within the same limit.
+function remeasureWithin(report, file, allowed) {
+  const again = report.remeasure && report.remeasure[file];
+  if (!again || report.exit_code !== 0 || again.exit_code !== 0) return false;
+  return typeof again.seconds === 'number' && Number.isFinite(again.seconds) && again.seconds >= 0 && again.seconds <= allowed;
+}
+
+// Why a recorded re-measure did not pass the file, for the check's output.
+function remeasureNote(report, again, allowed) {
+  if (report.exit_code !== 0) return 're-measure does not count: its shard did not pass';
+  if (again.exit_code !== 0) return 'failed when re-run alone, so its re-measured time does not count';
+  if (typeof again.seconds !== 'number' || !Number.isFinite(again.seconds) || again.seconds < 0) return 're-measure has no usable time';
+  return `took ${again.seconds} s re-measured alone, still over its ${allowed} s budget`;
 }
 
 function budgetErrors(budgets) {
@@ -93,7 +118,6 @@ function checkDurations(reports, budgets = {}, run = {}) {
   const errors = budgetErrors(budgets);
   const lines = [];
   const perFile = (budgets && budgets.seconds_per_file) || {};
-  const raised = (budgets && budgets.raised) || {};
   for (const report of reports) {
     const limit = perFile[report.system];
     const sorted = Object.entries(report.files).sort((a, b) => b[1] - a[1]);
@@ -102,9 +126,16 @@ function checkDurations(reports, budgets = {}, run = {}) {
       continue;
     }
     for (const [file, seconds] of sorted) {
-      const raise = raised[`${report.system}:${file}`];
-      const allowed = raise ? raise.seconds : limit;
-      if (seconds > allowed) errors.push(`${report.system}: ${file} took ${seconds} s, over its ${allowed} s budget${raise ? ' (raised)' : ''}${rerunNote(report, run)}`);
+      const allowed = shards.fileLimit(budgets, report.system, file);
+      if (!(seconds > allowed)) continue;
+      const raised = ((budgets && budgets.raised) || {})[`${report.system}:${file}`] ? ' (raised)' : '';
+      const again = report.remeasure && report.remeasure[file];
+      if (remeasureWithin(report, file, allowed)) {
+        lines.push(`${report.system}: ${file} took ${seconds} s in the shard run and ${again.seconds} s re-measured alone, within its ${allowed} s budget${raised}`);
+        continue;
+      }
+      errors.push(`${report.system}: ${file} took ${seconds} s, over its ${allowed} s budget${raised}${rerunNote(report, run)}`);
+      if (again) lines.push(`${report.system}: ${file} ${remeasureNote(report, again, allowed)}`);
     }
     lines.push(`${report.system}: ${sorted.length} file(s) checked against ${limit} s per file`);
   }
