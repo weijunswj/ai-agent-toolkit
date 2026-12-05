@@ -35,6 +35,14 @@
 // tested (GITHUB_SHA) as `commit`, and --verify-ci there accepts only summaries of the run's own commit,
 // or of TESTED_COMMIT when the gate's legs step names the older merge commit a light run reuses
 // (ci-validate-route.cjs checks that commit is this head merged into an ancestor of today's base).
+//
+// A passing --shard run then re-measures its files over the per-file time budget (the manifest's
+// budgets, as check-test-durations.cjs reads them): the most over first, at most three, each once,
+// alone, in a fresh run folder. The summary keeps the shard-run time as `seconds` (shard balancing
+// reads it) and adds `remeasure: { seconds, exit_code }` to that file's entry. A file that fails its
+// second run fails the shard. A passing re-run whose test, skipped or todo count differs from the
+// shard run's also records `not_counted` (why), and the file keeps its shard-run time. A failed
+// shard, and every other mode, re-runs nothing.
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -51,6 +59,8 @@ const STALE_RUN_AGE_MS = 24 * 60 * 60 * 1000;
 // Written into every run folder this runner creates; the stale sweep removes only folders that carry it.
 const RUN_MARKER = '.toolkit-test-run';
 const RESULTS_FILE = 'test-results.jsonl';
+// The most files a passing shard re-measures alone: a few stalled files cost a few minutes at most.
+const REMEASURE_MAX_FILES = 3;
 const USAGE = 'Usage: node repo/scripts/run-tests.cjs [--changed | --all | --shard <id> --os <linux|windows> | --clock-ahead | --plan | --verify-ci <dir> [--legs gate|validate] | <test file>...] [--clock-offset-days <n>] [--temp-root <dir>] [--summary <file>] [--report-durations <file>] [--concurrency <n>] [--base <ref>]';
 // The run modes a moved clock may go with: a shard run proves CI coverage, so it keeps the real clock.
 const CLOCK_MODES = new Set(['clock-ahead', 'files', 'changed', 'all']);
@@ -223,6 +233,67 @@ class TestRun {
     // The summary records the run's final result, leftovers and removal failures included.
     if (summary) summary.exit_code = exitCode;
     return { exitCode, summary };
+  }
+}
+
+// Re-measures a passing shard's over-budget files. A shard run's file times include stalls and
+// contention windows while other files run beside it; run alone on the same runner, a file shows its
+// own cost, which is what the per-file budget guards. The budget never moves, so a file slow on its
+// own still fails the duration check.
+class ShardRemeasure {
+  // newRun() gives a fresh TestRun; budgets is the manifest's budgets field.
+  constructor({ budgets, system, newRun, out, err, maxFiles = REMEASURE_MAX_FILES }) {
+    this.budgets = budgets;
+    this.system = system;
+    this.newRun = newRun;
+    this.out = out;
+    this.err = err;
+    this.maxFiles = maxFiles;
+  }
+
+  // The shard's file entries over their limit, the most over first (then by name).
+  overBudget(summary) {
+    return summary.files
+      .map((entry) => ({ entry, limit: shards.fileLimit(this.budgets, this.system, entry.file) }))
+      .filter(({ entry, limit }) => limit !== undefined && entry.seconds > limit)
+      .sort((a, b) => ((b.entry.seconds - b.limit) - (a.entry.seconds - a.limit)) || a.entry.file.localeCompare(b.entry.file));
+  }
+
+  // Re-runs the over-budget files of a passing shard and returns the shard's exit code: 1 when a
+  // re-run failed, else the one it was given. Records each re-run on the summary.
+  apply(summary, exitCode) {
+    if (exitCode !== 0 || !summary) return exitCode;
+    const over = this.overBudget(summary);
+    if (!over.length) return exitCode;
+    const chosen = over.slice(0, this.maxFiles);
+    this.out.write(`${over.length} file(s) went over their time budget in this shard run; re-measuring ${chosen.length === over.length ? 'each' : `the ${chosen.length} most over`} once, alone.\n`);
+    if (chosen.length < over.length) this.out.write(`Not re-measured (only the ${this.maxFiles} most over are): ${over.slice(chosen.length).map(({ entry }) => entry.file).join(', ')}.\n`);
+    let result = exitCode;
+    for (const { entry, limit } of chosen) {
+      const again = this.newRun().run([entry.file], { concurrency: 1, label: `re-measure of ${entry.file} alone` });
+      const measured = again.summary && again.summary.files.find((item) => item.file === entry.file);
+      const passed = again.exitCode === 0 && measured && measured.tests > 0 && measured.failed === 0 && measured.cancelled === 0;
+      entry.remeasure = measured ? { seconds: measured.seconds, exit_code: passed ? 0 : 1 } : { exit_code: 1 };
+      const unlike = passed ? ShardRemeasure.unlike(entry, measured) : '';
+      if (unlike) {
+        entry.remeasure.not_counted = unlike;
+        this.out.write(`Re-measure of ${entry.file} does not count, so it keeps its shard-run time: ${unlike}.\n`);
+      } else if (passed) {
+        this.out.write(`Re-measured ${entry.file} alone: ${measured.seconds} s (shard run ${entry.seconds} s, budget ${limit} s).\n`);
+      } else {
+        this.err.write(`${entry.file} passed in the shard run but failed on its second run, alone, so the shard fails.\n`);
+        result = 1;
+      }
+    }
+    summary.exit_code = result;
+    return result;
+  }
+
+  // Why a passing re-run did not run the same tests as the shard run (a test skipped or not
+  // registered the second time), else ''. Its time then measures less work, so it cannot count.
+  static unlike(entry, measured) {
+    if (['tests', 'skipped', 'todo'].every((key) => measured[key] === entry[key])) return '';
+    return `its second run ran ${measured.tests} test(s), ${measured.skipped} skipped, ${measured.todo} todo; the shard run ran ${entry.tests}, ${entry.skipped} skipped, ${entry.todo} todo`;
   }
 }
 
@@ -413,8 +484,9 @@ function main(argv = process.argv.slice(2), { root = shards.ROOT, out = process.
     const system = shards.platformSystem();
     const manifest = shards.loadManifest(root);
     const durations = (manifest.durations_seconds || {})[system] || {};
-    const testRun = new TestRun({ root, system, tempRoot: options.tempRoot || path.join(os.homedir(), 't'), clockOffsetDays: options.clockOffsetDays, out, err });
-    const { exitCode, summary } = testRun.run(shards.runOrder(selection.files, durations), { concurrency: options.concurrency, label: selection.label });
+    const newRun = () => new TestRun({ root, system, tempRoot: options.tempRoot || path.join(os.homedir(), 't'), clockOffsetDays: options.clockOffsetDays, out, err });
+    let { exitCode, summary } = newRun().run(shards.runOrder(selection.files, durations), { concurrency: options.concurrency, label: selection.label });
+    if (selection.shard) exitCode = new ShardRemeasure({ budgets: manifest.budgets, system, newRun, out, err }).apply(summary, exitCode);
     if (summary) {
       if (selection.shard) summary.shard = selection.shard;
       // GitHub Actions numbers each run attempt; the CI check keeps the newest summary of a shard.
@@ -448,4 +520,4 @@ function main(argv = process.argv.slice(2), { root = shards.ROOT, out = process.
 
 if (require.main === module) Promise.resolve(main()).then((code) => { process.exitCode = code; });
 
-module.exports = Object.freeze({ CLOCK_AHEAD_DAYS, CLOCK_PRELOAD, RUN_MARKER, TestRun, main, parseArgs, summarize, tempRootError, measuringRun, testedCommit, verifyCommit });
+module.exports = Object.freeze({ CLOCK_AHEAD_DAYS, CLOCK_PRELOAD, REMEASURE_MAX_FILES, RUN_MARKER, ShardRemeasure, TestRun, main, parseArgs, summarize, tempRootError, measuringRun, testedCommit, verifyCommit });
