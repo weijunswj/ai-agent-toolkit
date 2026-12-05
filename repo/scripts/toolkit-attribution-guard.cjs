@@ -324,18 +324,21 @@ function forcePush({ sub, args }) {
   return false;
 }
 
+// A git folder's config text. A linked worktree's own git folder (.git/worktrees/<name>) has none:
+// its commondir file names the main repository's git folder, whose config it shares.
+function gitDirConfig(gitDir) {
+  const common = readSmallFile(path.join(gitDir, 'commondir')).trim();
+  return readSmallFile(path.join(common ? path.resolve(gitDir, common) : gitDir, 'config'));
+}
+
 // The repository's git config text, also for a worktree whose .git is a file.
 function gitConfigText(root) {
   const dotGit = path.join(root, '.git');
   let gitDir = dotGit;
   try {
-    if (fs.statSync(dotGit).isFile()) {
-      gitDir = path.resolve(root, readSmallFile(dotGit).replace(/^gitdir:\s*/, '').trim());
-      const common = readSmallFile(path.join(gitDir, 'commondir')).trim();
-      if (common) gitDir = path.resolve(gitDir, common);
-    }
+    if (fs.statSync(dotGit).isFile()) gitDir = path.resolve(root, readSmallFile(dotGit).replace(/^gitdir:\s*/, '').trim());
   } catch { return ''; }
-  return readSmallFile(path.join(gitDir, 'config'));
+  return gitDirConfig(gitDir);
 }
 
 // An evidence store by its repository name: a remote URL ending in TRANSPORT-<name>.
@@ -495,7 +498,7 @@ function storePushRefusal(command, cwd, depth = 0, registryOptions = {}, shell =
     const words = pushRemoteWords(git.args);
     // --git-dir or GIT_DIR names the repository itself: its config, else the working folder's.
     let config = '';
-    if (git.gitDir) config = readSmallFile(path.join(git.gitDir, 'config')) || gitConfigText(git.gitDir) || gitConfigText(path.dirname(git.gitDir));
+    if (git.gitDir) config = gitDirConfig(git.gitDir) || gitConfigText(git.gitDir) || gitConfigText(path.dirname(git.gitDir));
     else { const root = repositoryRoot(git.base); config = root ? gitConfigText(root) : ''; }
     const remotes = remoteUrls(config);
     const urls = words.length ? words.flatMap((word) => remotes.get(word) || [word]) : [...remotes.values()].flat();
