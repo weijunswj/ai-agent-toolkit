@@ -597,11 +597,19 @@ function pageShapeProblems(body, created, now) {
   if (created >= PAGE_SHAPE_SINCE) return shape.shapeProblems(body);
   return now - created < NEAREST_WINDOW_DAYS * 24 * HOUR_MS && !shape.hasNearest(body) ? ['no `Nearest child:` line'] : [];
 }
-// Codes whose finding ID also carries a kind: a closing finding's pr or issue, a close-due
-// finding's assignment ID, an unowned pull request's `store`, an aged wait's whole days (`2d`), so
-// each further day of the same wait is a new finding.
-const KIND_CODES = new Set(['CLOSING_COMMENT_MISSING', 'CLOSE_DUE', 'PR_UNOWNED', 'WAIT_AGED']);
+// Codes whose finding ID also carries a kind, and the kinds each accepts: a closing finding's pr or
+// issue, a close-due finding's assignment ID, an unowned pull request's `store` (or none), an aged
+// wait's whole days (`2d`), so each further day of the same wait is a new finding. Every other code
+// carries no kind. The one rule for a finding on the list and for its answer kept off it (kindFits).
 const WAIT_DAYS = /^[1-9][0-9]{0,3}d$/;
+const KIND_RULES = {
+  CLOSING_COMMENT_MISSING: kind => ['pr', 'issue'].includes(kind),
+  CLOSE_DUE: kind => ASSIGNMENT_ID.test(String(kind ?? '')),
+  PR_UNOWNED: kind => kind === undefined || kind === 'store',
+  WAIT_AGED: kind => WAIT_DAYS.test(String(kind ?? '')),
+};
+const KIND_CODES = new Set(Object.keys(KIND_RULES));
+const kindFits = (code, kind) => (Object.hasOwn(KIND_RULES, code) ? KIND_RULES[code](kind) : kind === undefined);
 // The open-pull-request findings, and the age from which an unowned one is raised.
 const OPEN_PR_CODES = new Set(['PR_UNOWNED', 'PR_RED_UNOWNED', 'BOT_PR_OPEN', 'DEPENDENCY_PR_OWNER', 'TRAIN_BOARD_DUE', 'LAND_DUE']);
 // The landing findings, raised from the boarding read (boardingOf).
@@ -865,10 +873,7 @@ function validateAttention(errors, attention) {
     check(errors, HEAD_BOUND_CODES.has(entry.code) ? optional(entry.head, isSha) : entry.head === null, `${at}.head must be a full 40-character SHA for a head-bound code, otherwise null`);
     check(errors, FINDING_STATES.includes(entry.state), `${at}.state must be ${FINDING_STATES.join(', ')}`);
     for (const field of ['first_seen', 'changed_at']) check(errors, isText(entry[field]) && !Number.isNaN(Date.parse(entry[field])), `${at}.${field} must be a date and time`);
-    check(errors, entry.code === 'CLOSING_COMMENT_MISSING' ? ['pr','issue'].includes(entry.kind)
-      : entry.code === 'CLOSE_DUE' ? ASSIGNMENT_ID.test(String(entry.kind ?? ''))
-        : entry.code === 'WAIT_AGED' ? WAIT_DAYS.test(String(entry.kind ?? ''))
-          : entry.kind === undefined || (entry.code === 'PR_UNOWNED' && entry.kind === 'store'),
+    check(errors, kindFits(entry.code, entry.kind),
     `${at}.kind belongs to a closing finding (pr or issue), a close-due finding (its assignment ID), an unowned pull request in the evidence store (store) or an aged wait (its whole days, such as 2d)`);
     check(errors, entry.due === undefined || (isText(entry.due) && !Number.isNaN(Date.parse(entry.due))), `${at}.due must be a date and time`);
     check(errors, FINDING_ID.test(String(entry.id)) && entry.id === findingId(entry.source, entry.code, entry.issue, entry.head, entry.kind), `${at}.id must be the finding's own id`);
@@ -911,8 +916,7 @@ function validateKept(errors, kept) {
     check(errors, Boolean(source), `${at}.code is not a known finding code`);
     check(errors, ISSUELESS_CODES.has(record.code) ? record.issue === null : isInt(record.issue, 1), `${at}.issue must be an issue number${ISSUELESS_CODES.has(record.code) ? ' or null' : ''}`);
     check(errors, record.head === undefined || (HEAD_BOUND_CODES.has(record.code) && isSha(record.head)), `${at}.head must be a full 40-character SHA of a head-bound code, or left out`);
-    check(errors, record.code === 'CLOSING_COMMENT_MISSING' ? ['pr', 'issue'].includes(record.kind) : record.code === 'CLOSE_DUE' ? ASSIGNMENT_ID.test(String(record.kind ?? ''))
-      : record.kind === undefined || (record.code === 'PR_UNOWNED' && record.kind === 'store'), `${at}.kind must match its code, as a finding's does`);
+    check(errors, kindFits(record.code, record.kind), `${at}.kind must match its code, as a finding's does`);
     check(errors, ['disposed', 'acknowledged'].includes(record.answer), `${at}.answer must be disposed or acknowledged`);
     check(errors, isText(record.at) && Number.isFinite(Date.parse(record.at)), `${at}.at must be a date and time`);
     check(errors, record.answer === 'acknowledged' ? isText(record.due) && Number.isFinite(Date.parse(record.due)) : record.due === undefined || (isText(record.due) && Number.isFinite(Date.parse(record.due))), `${at}.due must be a date and time${record.answer === 'acknowledged' ? '' : ', or left out'}`);
