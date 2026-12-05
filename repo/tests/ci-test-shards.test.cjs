@@ -837,10 +837,12 @@ test('a run folder, and a stale one, with a file another process holds open are 
   const stale = path.join(tempRoot, 'run-stale-xxxx');
   fs.mkdirSync(stale);
   fs.writeFileSync(path.join(stale, runner.RUN_MARKER), '{}\n');
-  const aged = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000);
+  // The run's own clock, so the folder is stale however far the test clock is moved.
+  const now = Date.UTC(2026, 9, 23);
+  const aged = new Date(now - 2 * 24 * 60 * 60 * 1000);
   fs.utimesSync(stale, aged, aged);
   const err = sink();
-  const run = new runner.TestRun({ root: ROOT, system: shards.platformSystem(), tempRoot, out: sink(), err });
+  const run = new runner.TestRun({ root: ROOT, system: shards.platformSystem(), tempRoot, now: () => now, out: sink(), err });
   const staleHold = holdOnRemove(t, stale);
   try { run.createFolder(); } finally { await staleHold.hold?.released; }
   assert.equal(staleHold.target, stale, 'the stale folder was removed while held');
