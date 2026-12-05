@@ -379,6 +379,22 @@ test('validate fails a pull request that adds what older copies cannot read with
     ['a local list changed through an alias before its spread', /programme-state\.cjs line \d+ spreads keys in a check, a list validateSweepHistory changes, or hands to other code or another name/,
       () => edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
         "const keys = ['schema', 'repository', 'started_at', 'passes'];\n    const alias = keys;\n    alias.push('example_aliased');\n    checkShape(errors, doc, { all: [...keys] }, 'sweep history');")],
+    ['a readers gate as an object property from a name, after a block comment', /programme-freeze\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
+      () => edit(FREEZE, /const FROZEN_READERS_SINCE = '[^']+';/.exec(read(FREEZE))[0], 'const GATES = {\n  /* note */ FROZEN_READERS_SINCE: NEXT_RELEASE,\n};')],
+    ['a readers gate set with a logical assignment', /programme-readers\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
+      () => edit(READERS, /const NEW_READERS_SINCE = '[^']+';/.exec(read(READERS))[0], "exports.NEW_READERS_SINCE ??= '3.1.0';")],
+    ...[
+      ['changed through Object.assign on a line opening with a block comment', ["/* more */ Object.assign(keys, { 4: 'example_assigned' });"]],
+      ['changed through an alias on a line opening with a block comment', ['/* alias */ const alias = keys;', "alias.push('example_aliased');"]],
+      ['changed by a compound index assignment', ["keys[3] += '_example';"]],
+      ['changed by a logical index assignment', ["keys[4] ??= 'example_logical';"]],
+      ['changed inside a template literal', ["const note = `${Object.assign(keys, { 4: 'example_template' })}`;"]],
+    ].map(([what, body]) => [`a local list ${what} before its spread`, /programme-state\.cjs line \d+ spreads keys in a check, a list validateSweepHistory changes, or hands to other code or another name/,
+      () => edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
+        `const keys = ['schema', 'repository', 'started_at', 'passes'];\n${body.map(line => `    ${line}\n`).join('')}    checkShape(errors, doc, { all: [...keys] }, 'sweep history');`)]),
+    ['a local list changed in a function declared after its spread', /programme-state\.cjs line \d+ spreads keys in a check, a list validateSweepHistory changes, or hands to other code or another name/,
+      () => edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
+        "const keys = ['schema', 'repository', 'started_at', 'passes'];\n    addKey();\n    checkShape(errors, doc, { all: [...keys] }, 'sweep history');\n    function addKey() { keys.push('example_nested'); }")],
     ['a readers gate in another form', /programme-readers\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
       () => edit(READERS, /const NEW_READERS_SINCE = '[^']+';/.exec(read(READERS))[0], 'const NEW_READERS_SINCE = "3.1.0";')],
     ['a readers gate inside a function, in a nested folder', /scripts\/nested\/deep\.cjs line 2 declares or sets a readers gate the readers-first check cannot read/,
@@ -425,6 +441,14 @@ test('validate fails a pull request that adds what older copies cannot read with
       edit(STATE, 'function validateSweepHistory(doc) {', 'function validateSweepHistoryRecord(doc) {');
       edit(STATE, "=== 'at,complete,left,read'", "=== 'at,complete,left,nonce,read'");
     }, /adds the stored value or key nonce \(a key set in a check in validateSweepHistoryRecord/],
+    // Only a call in code counts as the old check calling the new one, never a comment or message.
+    ...[
+      ['a trailing comment', "'the sweep record holder is invalid'); // nonce now in validSweepPass"],
+      ['its message', "'the sweep record holder is invalid (pass keys: validSweepPass)');"],
+    ].map(([where, line]) => [`a key moved from another document's check into a new helper, named in ${where}`, () => {
+      edit(STATE, "'expires_at,host,progress', 'the sweep record holder is invalid');", `'expires_at,host,progress', ${line}`);
+      moveIntoHelper('at,complete,left,nonce,read');
+    }, /adds the stored value or key nonce \(a key set in a check in validSweepPass/]),
   ]) {
     restore();
     edit(STATE, "=== 'expires_at,host,nonce,progress'", "=== 'expires_at,host,progress'");
@@ -440,6 +464,12 @@ test('validate fails a pull request that adds what older copies cannot read with
   const readProblems = readers.readersFirstProblems({ workspace: root, base });
   assert.equal(readProblems.length, 1, readProblems.join(' | '));
   assert.match(readProblems[0], /^this branch adds the stored value or key example_read \(a check in validateSweepHistory, through keys/);
+  // Read in a template, or named in a comment or quoted text, a local list is still only read.
+  restore();
+  edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
+    "const keys = ['schema', 'repository', 'started_at', 'passes'];\n    /* keys = more */ const note = `${keys.join(',')} or Object.assign(keys)`; // alias = keys\n    checkShape(errors, doc, { all: [...keys] }, `sweep history ${note}`);");
+  write(FRAGMENT, notes);
+  assert.deepEqual(readers.readersFirstProblems({ workspace: root, base }), [], 'a local list read in a template and named in comments and text');
   // HEAD_BOUND_UAT and DECIDED_REVIEW make a check require more: an addition asks less of older
   // copies, a removal of a value still stored is new, and a value gone from the stored values is not.
   for (const [from, to, why] of [
