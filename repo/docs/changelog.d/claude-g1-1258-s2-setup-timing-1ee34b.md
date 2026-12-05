@@ -1,4 +1,0 @@
-### Fixed
-
-- **Plugin setup exit wait:** Claude Code and Codex plugin setup no longer warns that `plugin update`, `plugin install` or `plugin add` "did not exit cleanly" when the command finished its work and exited a moment later. Once the installed state verifies, setup waits for the command to report its exit, up to 5 seconds and never past the mutation deadline, and moves on the moment it does; only a command still running after that, or one that exited with an error, gets the warning and is ended.
-- **Setup test timing:** the Codex setup tests give a plugin add 30 seconds to verify instead of 2, measured against a slow reinstall on a busy computer, and the test of the add deadline keeps its own short deadline. The fake Codex CLI exits after installing unless a test is about a command that never exits.
