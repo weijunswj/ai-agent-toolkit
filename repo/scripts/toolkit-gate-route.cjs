@@ -112,9 +112,57 @@ const LINE = name => new RegExp(`^[ \\t]*(?:[-*][ \\t]+)?(?:\\*\\*)?${name}:(?:\
 // closing tag repeats the opening nonce, and the bare form.
 const SESSION_CONTEXT = /<session-context nonce="([A-Za-z0-9]{8,128})">[\s\S]*?<\/session-context nonce="\1">|<session-context>[\s\S]*?<\/session-context>/g;
 const CONTEXT_OPENING = /^\s*<session-context(?: nonce="([A-Za-z0-9]{8,128})")?>/;
+// The `reason="spawn"` attribute of an opening tag, tested on the tag's attribute text alone: a whole
+// attribute (never `data-reason`), so no tag is read with a backtracking pattern.
+const SPAWN_REASON = /(?:^|\s)reason="spawn"(?=\s|\/|$)/;
+
+// The first spawn relay, read in linear time: the first `<relay>` opening tag with the spawn reason,
+// then the first `<note>` after it and the first `</note>` after that. { index, end, note } or null.
+// A tag that does not carry the reason is skipped whole: a `<relay` inside it ends at the same `>`, so
+// its attributes are a part of the skipped tag's.
+function spawnRelay(text) {
+  for (let from = 0; ;) {
+    const at = text.indexOf('<relay', from);
+    if (at < 0) return null;
+    if (/\w/.test(text.charAt(at + '<relay'.length))) { from = at + '<relay'.length; continue; }
+    const tagEnd = text.indexOf('>', at);
+    if (tagEnd < 0) return null;
+    if (SPAWN_REASON.test(text.slice(at + '<relay'.length, tagEnd))) {
+      const open = text.indexOf('<note>', tagEnd);
+      const close = open < 0 ? -1 : text.indexOf('</note>', open + '<note>'.length);
+      return close < 0 ? null : { index: at, end: close + '</note>'.length, note: text.slice(open + '<note>'.length, close) };
+    }
+    from = tagEnd + 1;
+  }
+}
+
+// A note with every relay it quotes removed: each `<relay>` opening tag through the first `</relay>`
+// after it, left to right, in linear time (the end of a tag and the close after it are found once).
+function withoutRelays(text) {
+  let out = '';
+  let from = 0;
+  let tagEnd = -1;
+  for (let at = text.indexOf('<relay'); at >= 0; at = text.indexOf('<relay', at + 1)) {
+    if (/\w/.test(text.charAt(at + '<relay'.length))) continue;
+    if (tagEnd < at) tagEnd = text.indexOf('>', at);
+    const close = tagEnd < 0 ? -1 : text.indexOf('</relay>', tagEnd);
+    if (close < 0) break;
+    out += text.slice(from, at);
+    from = close + '</relay>'.length;
+    at = from - 1;
+  }
+  return out + text.slice(from);
+}
+
 // The host's own spawn wake, which a cloud Projects thread's opening message puts between the session
-// context and the spawn relay: one closed block, the only text left there.
-const SPAWN_WAKE = /^\s*<wake\b[^>]*\breason="spawn"[^>]*>(?:(?!<\/wake>)[\s\S])*<\/wake>\s*$/;
+// context and the spawn relay: one closed block, the only text left there. Read in linear time: the
+// opening tag's attributes are tested apart, and the close is found once.
+function isSpawnWake(text) {
+  const open = /^<wake\b([^>]*)>/.exec(text);
+  if (!open || !SPAWN_REASON.test(open[1])) return false;
+  const close = text.indexOf('</wake>', open[0].length);
+  return close >= 0 && text.slice(close + '</wake>'.length).trim() === '';
+}
 
 // The text before a spawn relay that is not the host's own. The real openings (session logs on this
 // computer, 20 October to 4 December 2026, and a cloud Projects thread's own transcript, 15 November
@@ -127,7 +175,8 @@ function beforeRelay(text, at) {
   const rest = text.slice(0, at).replace(SESSION_CONTEXT, '');
   const opening = CONTEXT_OPENING.exec(rest);
   if (opening && !text.includes(opening[1] ? `</session-context nonce="${opening[1]}">` : '</session-context>', at)) return '';
-  return rest.replace(SPAWN_WAKE, '').trim();
+  const kept = rest.trim();
+  return isSpawnWake(kept) ? '' : kept;
 }
 
 // The Gate, Route and Assignment lines of a brief, and the retired Route override line's text (kept
@@ -136,7 +185,7 @@ function beforeRelay(text, at) {
 function parseBrief(text) {
   const out = { gate: null, route: null, override: null, assignment: null, agentUat: null, wording: false, relay: false };
   if (typeof text !== 'string') return out;
-  const spawn = /<relay\b[^>]*\breason="spawn"[^>]*>[\s\S]*?<note>([\s\S]*?)<\/note>/.exec(text);
+  const spawn = spawnRelay(text);
   if (!spawn) return { ...out, ...briefFields(text.split(/\r?\n/)) };
   // A genuine Projects spawn relay: nothing but the host's session context comes before it. Then only the
   // coordinator's note decides, read from <note> to the last </note>, with any relay it quotes removed, so
@@ -144,15 +193,15 @@ function parseBrief(text) {
   // instructions included) can change the gate.
   if (!beforeRelay(text, spawn.index)) {
     const open = text.indexOf('<note>', spawn.index) + '<note>'.length;
-    const note = text.slice(open, text.lastIndexOf('</note>')).replace(/<relay\b[^>]*>[\s\S]*?<\/relay>/g, '');
+    const note = withoutRelays(text.slice(open, text.lastIndexOf('</note>')));
     return { ...out, ...briefFields(note.split(/\r?\n/)), relay: true };
   }
   // Otherwise the message is a brief that quotes a relay: a brief that declares a gate itself (a Gate line
   // naming one, with a Route line) is read as written, without the quoted relay; else the relay's note.
-  const after = text.slice(spawn.index + spawn[0].length).replace(/^[\s\S]*?<\/relay>/, '');
+  const after = text.slice(spawn.end).replace(/^[\s\S]*?<\/relay>/, '');
   const own = briefFields(`${text.slice(0, spawn.index)}\n${after}`.replace(SESSION_CONTEXT, '').split(/\r?\n/));
   if (typeof own.gate === 'string' && own.gate !== 'none' && own.route !== null) return { ...out, ...own };
-  return { ...out, ...briefFields(spawn[1].split(/\r?\n/)), relay: true };
+  return { ...out, ...briefFields(spawn.note.split(/\r?\n/)), relay: true };
 }
 
 // The brief's fields from its lines, each from the first such line, except Gate: the first Gate line
