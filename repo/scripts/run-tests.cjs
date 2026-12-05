@@ -40,7 +40,9 @@
 // budgets, as check-test-durations.cjs reads them): the most over first, at most three, each once,
 // alone, in a fresh run folder. The summary keeps the shard-run time as `seconds` (shard balancing
 // reads it) and adds `remeasure: { seconds, exit_code }` to that file's entry. A file that fails its
-// second run fails the shard. A failed shard, and every other mode, re-runs nothing.
+// second run fails the shard. A passing re-run whose test, skipped or todo count differs from the
+// shard run's also records `not_counted` (why), and the file keeps its shard-run time. A failed
+// shard, and every other mode, re-runs nothing.
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -272,7 +274,11 @@ class ShardRemeasure {
       const measured = again.summary && again.summary.files.find((item) => item.file === entry.file);
       const passed = again.exitCode === 0 && measured && measured.tests > 0 && measured.failed === 0 && measured.cancelled === 0;
       entry.remeasure = measured ? { seconds: measured.seconds, exit_code: passed ? 0 : 1 } : { exit_code: 1 };
-      if (passed) {
+      const unlike = passed ? ShardRemeasure.unlike(entry, measured) : '';
+      if (unlike) {
+        entry.remeasure.not_counted = unlike;
+        this.out.write(`Re-measure of ${entry.file} does not count, so it keeps its shard-run time: ${unlike}.\n`);
+      } else if (passed) {
         this.out.write(`Re-measured ${entry.file} alone: ${measured.seconds} s (shard run ${entry.seconds} s, budget ${limit} s).\n`);
       } else {
         this.err.write(`${entry.file} passed in the shard run but failed on its second run, alone, so the shard fails.\n`);
@@ -281,6 +287,13 @@ class ShardRemeasure {
     }
     summary.exit_code = result;
     return result;
+  }
+
+  // Why a passing re-run did not run the same tests as the shard run (a test skipped or not
+  // registered the second time), else ''. Its time then measures less work, so it cannot count.
+  static unlike(entry, measured) {
+    if (['tests', 'skipped', 'todo'].every((key) => measured[key] === entry[key])) return '';
+    return `its second run ran ${measured.tests} test(s), ${measured.skipped} skipped, ${measured.todo} todo; the shard run ran ${entry.tests}, ${entry.skipped} skipped, ${entry.todo} todo`;
   }
 }
 

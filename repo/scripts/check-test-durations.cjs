@@ -15,9 +15,9 @@
 //
 // A passing shard re-runs each of its files over budget once, alone, in the same job (run-tests.cjs
 // --shard), and records that time as the file's `remeasure` beside its shard-run `seconds`. A file
-// over its budget in the shard run passes only when that shard passed and the re-run passed within
-// the same budget; the output then names both times. With no re-measure, a failed one or one still
-// over, the file fails as before. The budget lives in the
+// over its budget in the shard run passes only when that shard passed and the re-run passed, ran the
+// same tests and stayed within the same budget; the output then names both times. With no
+// re-measure, a failed one, one marked `not_counted` or one still over, the file fails as before. The budget lives in the
 // shard manifest (repo/contracts/ci/test-shards.json) under `budgets`:
 //
 //   "budgets": {
@@ -46,7 +46,7 @@ function readReport(value) {
   if (value.schema === shards.SUMMARY_SCHEMA) {
     const report = { system: value.system, files: Object.fromEntries(value.files.map((entry) => [entry.file, entry.seconds])) };
     const remeasured = value.files.filter((entry) => entry.remeasure && typeof entry.remeasure === 'object' && !Array.isArray(entry.remeasure));
-    if (remeasured.length) report.remeasure = Object.fromEntries(remeasured.map((entry) => [entry.file, { seconds: entry.remeasure.seconds, exit_code: entry.remeasure.exit_code }]));
+    if (remeasured.length) report.remeasure = Object.fromEntries(remeasured.map((entry) => [entry.file, { seconds: entry.remeasure.seconds, exit_code: entry.remeasure.exit_code, not_counted: entry.remeasure.not_counted }]));
     if (value.shard !== undefined) report.shard = value.shard;
     if (Number.isInteger(value.run_attempt)) report.run_attempt = value.run_attempt;
     if (typeof value.run_id === 'string') report.run_id = value.run_id;
@@ -69,11 +69,11 @@ function newestAttempts(reports) {
   return reports.filter((report) => report.shard === undefined || report.run_attempt === undefined || newest.get(`${report.system}:${report.shard}`) === report);
 }
 
-// A re-measure counts only from a passing shard, when the file's re-run passed and its time is a
-// number within the same limit.
+// A re-measure counts only from a passing shard, when the file's re-run passed, ran the same tests
+// (the runner marks one that did not `not_counted`) and its time is a number within the same limit.
 function remeasureWithin(report, file, allowed) {
   const again = report.remeasure && report.remeasure[file];
-  if (!again || report.exit_code !== 0 || again.exit_code !== 0) return false;
+  if (!again || report.exit_code !== 0 || again.exit_code !== 0 || again.not_counted !== undefined) return false;
   return typeof again.seconds === 'number' && Number.isFinite(again.seconds) && again.seconds >= 0 && again.seconds <= allowed;
 }
 
@@ -81,6 +81,7 @@ function remeasureWithin(report, file, allowed) {
 function remeasureNote(report, again, allowed) {
   if (report.exit_code !== 0) return 're-measure does not count: its shard did not pass';
   if (again.exit_code !== 0) return 'failed when re-run alone, so its re-measured time does not count';
+  if (again.not_counted !== undefined) return `re-measure does not count: ${typeof again.not_counted === 'string' ? again.not_counted : 'its re-run did not run the same tests'}`;
   if (typeof again.seconds !== 'number' || !Number.isFinite(again.seconds) || again.seconds < 0) return 're-measure has no usable time';
   return `took ${again.seconds} s re-measured alone, still over its ${allowed} s budget`;
 }

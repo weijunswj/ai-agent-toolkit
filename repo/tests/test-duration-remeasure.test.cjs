@@ -68,6 +68,8 @@ const NOT_COUNTED = Object.freeze([
   ['a negative time', { seconds: 136.7, remeasure: { seconds: -1, exit_code: 0 } }, {}, /re-measure has no usable time/],
   ['an exit code that is not 0', { seconds: 136.7, remeasure: { seconds: 2, exit_code: '0' } }, {}, /failed when re-run alone/],
   ['a re-measure that is a list', { seconds: 136.7, remeasure: [{ seconds: 2, exit_code: 0 }] }, {}, null],
+  ['a re-run that did not run the same tests', { seconds: 136.7, remeasure: { seconds: 0, exit_code: 0, not_counted: 'its second run ran 3 test(s), 3 skipped, 0 todo; the shard run ran 3, 0 skipped, 0 todo' } }, {}, /re-measure does not count: its second run ran 3 test\(s\), 3 skipped/],
+  ['a not-counted mark that is not text', { seconds: 136.7, remeasure: { seconds: 0, exit_code: 0, not_counted: true } }, {}, /re-measure does not count: its re-run did not run the same tests/],
   // A failed shard's summary never earns the rerun note, and its re-measure never counts.
   ['a re-measure from a failed shard', { seconds: 136.7, remeasure: { seconds: 2, exit_code: 0 } }, { exit_code: 1 }, /re-measure does not count: its shard did not pass/],
 ]);
@@ -111,6 +113,14 @@ require('node:test')('slow and passing the first time, failing the second', asyn
 });
 `,
   'fails.test.cjs': `require('node:test')('fails', () => { throw new Error('fails'); });
+`,
+  'skips-second.test.cjs': `const fs = require('node:fs'); const path = require('node:path');
+const marker = path.join(__dirname, '..', '..', 'state', 'skips-second');
+require('node:test')('slow the first time, skipped the second', async (t) => {
+  if (fs.existsSync(marker)) { t.skip('second run'); return; }
+  fs.writeFileSync(marker, '1');
+  await new Promise((resolve) => setTimeout(resolve, ${SLOW}));
+});
 `,
 });
 
@@ -185,6 +195,25 @@ test('a test that passes in the shard and fails when re-run alone fails the shar
   assert.match(result.err, /repo\/tests\/fails-second\.test\.cjs passed in the shard run but failed on its second run, alone, so the shard fails\./);
 });
 
+test('a re-run that skips tests the shard run ran does not count: the file keeps its shard time and both outputs say why', (t) => {
+  const work = fixtureRepo(t, ['skips-second.test.cjs']);
+  const result = runMain(work, SHARD_ARGS);
+  // Every test the shard run ran passed, so the shard itself still passes.
+  assert.equal(result.code, 0, result.err);
+  assert.equal(result.summary.exit_code, 0);
+  const entry = entryOf(result, 'skips-second.test.cjs');
+  assert.ok(entry.seconds > 3, JSON.stringify(entry));
+  assert.equal(entry.skipped, 0);
+  const reason = 'its second run ran 1 test(s), 1 skipped, 0 todo; the shard run ran 1, 0 skipped, 0 todo';
+  assert.equal(entry.remeasure.not_counted, reason);
+  assert.match(result.out, /Re-measure of repo\/tests\/skips-second\.test\.cjs does not count, so it keeps its shard-run time: its second run ran 1 test\(s\), 1 skipped/);
+  const out = sink();
+  const err = sink();
+  assert.equal(durations.main([path.join(work, 'summary.json')], { root: work, out, err }), 1);
+  assert.match(err.text(), /^- [a-z]+: repo\/tests\/skips-second\.test\.cjs took [\d.]+ s, over its 3 s budget$/m);
+  assert.ok(out.text().includes(`repo/tests/skips-second.test.cjs re-measure does not count: ${reason}`), out.text());
+});
+
 test('a failing shard and a run outside --shard re-run nothing', (t) => {
   const failing = fixtureRepo(t, ['fails.test.cjs', 'slow-always.test.cjs']);
   const failed = runMain(failing, SHARD_ARGS);
@@ -216,7 +245,7 @@ function fakeRuns(times) {
 test('only the three files most over their own limit are re-measured, one at a time; the rest fail the check as before', () => {
   const budgets = { seconds_per_file: { windows: 120 }, raised: { 'windows:repo/tests/raised.test.cjs': { seconds: 180, reason: 'a measured reason for the raise' } } };
   const files = { 'repo/tests/raised.test.cjs': 200, 'repo/tests/a.test.cjs': 130, 'repo/tests/b.test.cjs': 170, 'repo/tests/c.test.cjs': 150, 'repo/tests/d.test.cjs': 125, 'repo/tests/under.test.cjs': 119.9 };
-  const shardSummary = { schema: shards.SUMMARY_SCHEMA, system: 'windows', exit_code: 0, files: Object.entries(files).map(([file, seconds]) => ({ file, tests: 1, passed: 1, failed: 0, cancelled: 0, seconds })), missing: [] };
+  const shardSummary = { schema: shards.SUMMARY_SCHEMA, system: 'windows', exit_code: 0, files: Object.entries(files).map(([file, seconds]) => ({ file, tests: 1, passed: 1, failed: 0, skipped: 0, todo: 0, cancelled: 0, seconds })), missing: [] };
   const { calls, newRun } = fakeRuns(Object.fromEntries(Object.keys(files).map((file) => [file, 10])));
   const out = sink();
   const remeasure = new runner.ShardRemeasure({ budgets, system: 'windows', newRun, out, err: sink() });
