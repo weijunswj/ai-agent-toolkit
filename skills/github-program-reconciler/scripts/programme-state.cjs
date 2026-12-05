@@ -600,7 +600,8 @@ function pageShapeProblems(body, created, now) {
 // Codes whose finding ID also carries a kind, and the kinds each accepts: a closing finding's pr or
 // issue, a close-due finding's assignment ID, an unowned pull request's `store` (or none), an aged
 // wait's whole days (`2d`), so each further day of the same wait is a new finding. Every other code
-// carries no kind. The one rule for a finding on the list and for its answer kept off it (kindFits).
+// carries no kind. The one rule for a finding on the list and for its answer kept off it (kindFits); a code
+// that is not text carries no kind either. The parent schema's attention item states the same rule.
 const WAIT_DAYS = /^[1-9][0-9]{0,3}d$/;
 const KIND_RULES = {
   CLOSING_COMMENT_MISSING: kind => ['pr', 'issue'].includes(kind),
@@ -609,7 +610,7 @@ const KIND_RULES = {
   WAIT_AGED: kind => WAIT_DAYS.test(String(kind ?? '')),
 };
 const KIND_CODES = new Set(Object.keys(KIND_RULES));
-const kindFits = (code, kind) => (Object.hasOwn(KIND_RULES, code) ? KIND_RULES[code](kind) : kind === undefined);
+const kindFits = (code, kind) => (typeof code === 'string' && Object.hasOwn(KIND_RULES, code) ? KIND_RULES[code](kind) : kind === undefined);
 // The open-pull-request findings, and the age from which an unowned one is raised.
 const OPEN_PR_CODES = new Set(['PR_UNOWNED', 'PR_RED_UNOWNED', 'BOT_PR_OPEN', 'DEPENDENCY_PR_OWNER', 'TRAIN_BOARD_DUE', 'LAND_DUE']);
 // The landing findings, raised from the boarding read (boardingOf).

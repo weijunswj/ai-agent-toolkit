@@ -456,8 +456,12 @@ test('red-first (#1671): a disposed WAIT_AGED the bound keeps off the list leave
 });
 
 // One rule decides which kind each code carries: a finding on the list and its answer kept off it read the
-// same kinds, answered either way. Red on 247c6ae for WAIT_AGED's kept answers only.
+// same kinds, answered either way, and the parent schema's attention item states the same rule. Red on
+// 247c6ae for WAIT_AGED's kept answers; red on c6cdfb2 for the schema, which refused a CLOSE_DUE kind.
 test('red-first (#1671): a kept answer accepts exactly the kinds its finding accepts, code by code', () => {
+  const Ajv2020 = require('ajv/dist/2020');
+  const schemaFits = new Ajv2020({ strict: false, allErrors: true })
+    .compile(JSON.parse(fs.readFileSync(path.join(ROOT, 'repo/contracts/programme-state/parent-state-v1.schema.json'), 'utf8')));
   const cases = {
     CLOSING_COMMENT_MISSING: { pr: true, issue: true, none: false, '1d': false },
     CLOSE_DUE: { 'g1-2-fix': true, none: false },
@@ -476,12 +480,29 @@ test('red-first (#1671): a kept answer accepts exactly the kinds its finding acc
       const base = state.newParent({ repository: 'example.test/app', parentIssue: 1 });
       const listed = { ...base, attention: [{ id, source, code, issue: 2, head: null, state: 'disposed', first_seen: at, changed_at: at, ...(kind === undefined ? {} : { kind }) }] };
       assert.equal(kindErrors(listed).length === 0, fits, `${code} ${name}: on the list`);
+      assert.equal(schemaFits(listed), fits, `${code} ${name}: on the list, by the parent schema ${JSON.stringify(schemaFits.errors)}`);
       for (const answer of ['disposed', 'acknowledged']) {
         const record = { code, issue: 2, ...(kind === undefined ? {} : { kind }), answer, at, ...(answer === 'acknowledged' ? { due } : {}) };
         const kept = { ...base, private: { ...base.private, attention_kept: { [id]: record } } };
         assert.equal(kindErrors(kept).length === 0, fits, `${code} ${name}: kept ${answer}`);
       }
     }
+  }
+});
+
+// A code that is not text names no kind rule, though a property lookup reads ['CLOSE_DUE'] as CLOSE_DUE.
+// Red on c6cdfb2: an array code took its text's kind on the list and in the kept answers alike.
+test('red-first (#1671): a code that is not text carries no kind, on the list or kept', () => {
+  const at = new Date(epoch).toISOString();
+  const kindErrors = doc => state.validateParent(doc).filter(error => /\.kind /.test(error));
+  const base = state.newParent({ repository: 'example.test/app', parentIssue: 1 });
+  for (const [code, kind] of [['CLOSE_DUE', 'g1-2-fix'], ['WAIT_AGED', '1d'], ['PR_UNOWNED', 'store'], ['CLOSING_COMMENT_MISSING', 'pr']]) {
+    const source = state.FINDING_CODES[code].source;
+    const id = state.findingId(source, code, 2, null, kind);
+    const listed = { ...base, attention: [{ id, source, code: [code], issue: 2, head: null, state: 'disposed', first_seen: at, changed_at: at, kind }] };
+    assert.notDeepEqual(kindErrors(listed), [], `[${code}] ${kind}: on the list`);
+    const kept = { ...base, private: { ...base.private, attention_kept: { [id]: { code: [code], issue: 2, kind, answer: 'disposed', at } } } };
+    assert.notDeepEqual(kindErrors(kept), [], `[${code}] ${kind}: kept`);
   }
 });
 
