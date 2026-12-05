@@ -30,6 +30,7 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { removeHeld, TIMEOUT_MS: HELD_WAIT_MS } = require('./toolkit-held-remove.cjs');
 
 const PLUGIN_ID = 'ai-agent-toolkit@ai-agent-toolkit-local';
 const MARKETPLACE = 'ai-agent-toolkit-local';
@@ -567,13 +568,14 @@ function filesUnder(base, relative) {
 // one that does replaces it.
 class ToolkitFolderPart {
   key = 'toolkit_folder'; title = 'Toolkit folder'; label = 'Toolkit folder'; unit = 'items'; app = 'shared'; shared = 'the Toolkit folder';
-  #home; #root; #plugins; #linesLeft; #now; #before = new Map(); #savesBackup = false; #planned = false;
-  constructor({ home = os.homedir(), environment = process.env, plugins, linesLeft = () => [], now = () => new Date() } = {}) {
+  #home; #root; #plugins; #linesLeft; #now; #heldWaitMs; #before = new Map(); #savesBackup = false; #planned = false;
+  constructor({ home = os.homedir(), environment = process.env, plugins, linesLeft = () => [], now = () => new Date(), heldWaitMs = HELD_WAIT_MS } = {}) {
     this.#home = home;
     this.#root = path.join(home, '.ai-agent-toolkit');
     this.#plugins = plugins || (() => pluginState({ environment, home }));
     this.#linesLeft = linesLeft;
     this.#now = now;
+    this.#heldWaitMs = heldWaitMs;
   }
   get root() { return this.#root; }
   #present() {
@@ -656,7 +658,7 @@ class ToolkitFolderPart {
     for (const name of this.goingEntries({ savesBackup: fresh })) {
       const target = path.join(this.#root, name);
       if (name === 'backups') { results.push(attempt({ what: display(this.#home, target) }, () => this.#clearBackups(fresh))); continue; }
-      results.push(attempt({ what: display(this.#home, target) }, () => { fs.rmSync(target, { recursive: true, force: true, maxRetries: 3 }); return { result: 'removed' }; }));
+      results.push(attempt({ what: display(this.#home, target) }, () => { removeHeld(target, { timeoutMs: this.#heldWaitMs, what: 'the Toolkit folder entry' }); return { result: 'removed' }; }));
     }
     if (fresh) results.push(gathered);
     try { if (fs.readdirSync(this.#root).length === 0) { fs.rmdirSync(this.#root); results.push({ what: display(this.#home, this.#root), result: 'removed' }); } } catch { /* kept; listed above */ }

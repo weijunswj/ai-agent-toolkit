@@ -34,6 +34,7 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn, spawnSync } = require('node:child_process');
+const { removeHeld } = require('./toolkit-held-remove.cjs');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const CORPUS_REL = 'repo/tests/hook-pack/corpus';
@@ -645,7 +646,7 @@ class Fixture {
   }
 
   // Windows can hold a file for a moment after its process ends, so retry before failing the row.
-  remove() { fs.rmSync(this.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); }
+  remove() { removeHeld(this.dir, { what: 'the hook pack fixture' }); }
 
   #git(cwd, args) { return git(cwd, args, { env: this.env }); }
 
