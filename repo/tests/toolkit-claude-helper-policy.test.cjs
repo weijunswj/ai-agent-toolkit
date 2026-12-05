@@ -215,7 +215,8 @@ test('a brief-declared gate is a gate run: not-cheaper launches are refused, G2 
   const G1 = 'Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\n\nBuild it.';
   const G2 = 'Gate: G2\nRoute: owner-claude opus opus-5.5/xhigh\n\nReview it.';
   const DC = 'Gate: design challenge\nRoute: owner-claude DESIGN_CHALLENGE opus-5.5/xhigh\n\nChallenge it.';
-  const RELAY = '<relay reason="spawn" from="controller"><note>Gate: G1\n\nBuild it.</note></relay>';
+  // A spawn relay as Claude desktop writes it: the whole first message, the host's text before the note.
+  const RELAY = '<relay from="coordinator" session="s" current-time="2026-12-04T07:40:25Z" reason="spawn">\n  Started for you by the coordinator.\n  <note>\nGate: G1\n\nBuild it.\n  </note>\n</relay>';
   const inherit = { subagent_type: 'general-purpose' };
   const cheaper = { subagent_type: 'general-purpose', model: 'haiku', effort: 'xhigh' };
   const decide = (transcript_path, input, { cwd = f.repo, env = f.open } = {}) => hook.decision({ tool_name: 'Agent', hook_event_name: 'PreToolUse', cwd, transcript_path, ...input },
