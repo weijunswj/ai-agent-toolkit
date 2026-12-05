@@ -231,10 +231,11 @@ function callArguments(text, open) {
 // quoted text and regular expressions blanked to their delimiters, a template's text blanked while
 // its ${...} expressions stay, so a change written inside a template is still read. A string
 // continued with a trailing backslash carries on to the next line. A `/` starts a regular expression
-// where an expression may start: at the line start, after an operator or `=>`, after `(` `[` `{` `,`
-// `;` `:` `?`, first inside `${`, or after a keyword such as `return`, `case` or `of`. `unclosed` says
-// the text ends inside a comment, quoted text or template, which the caller reports.
-const REGEX_STARTS = /(?:^|[(,=:[!&|?{};<>+\-*%~^]|\$\{ |\b(?:return|typeof|case|in|of|else|do|void|delete|yield|await|instanceof|new))\s*$/;
+// where an expression may start: at the line start, after an operator or `=>` (a single `+` or `-`,
+// never the postfix `++` or `--`), after `(` `[` `{` `,` `;` `:` `?`, first inside `${`, or after a
+// keyword such as `return`, `case` or `of` (never a property of that name, `counts.new / 2`).
+// `unclosed` says the text ends inside a comment, quoted text or template, which the caller reports.
+const REGEX_STARTS = /(?:^|[(,=:[!&|?{};<>*%~^]|(?<![+-])[+-]|\$\{ |(?<![\w$.])(?:return|typeof|case|in|of|else|do|void|delete|yield|await|instanceof|new))\s*$/;
 // The end of quoted text that opens before `from` with quote `q`: { end, continued }, continued when
 // the line ends in a backslash inside it.
 function quoteEnd(line, from, q) {
@@ -246,6 +247,27 @@ function quoteEnd(line, from, q) {
   }
   return { end: line.length, continued: false };
 }
+// The destructuring patterns on one code line that something is assigned to: each `[...]` or `{...}`
+// followed by a lone `=` or, as a loop target, by `of` or `in`, where an expression may start (so an
+// index such as `obj[keys[0]] = x` is no pattern).
+function destructuringTargets(text) {
+  const found = [];
+  for (let at = 0; at < text.length; at += 1) {
+    if ((text[at] !== ']' && text[at] !== '}') || !/^\s*(?:=(?![=>])|(?:of|in)\b)/.test(text.slice(at + 1))) continue;
+    let depth = 0;
+    let open = -1;
+    for (let back = at; back >= 0 && open === -1; back -= 1) {
+      if (']})'.includes(text[back])) depth += 1;
+      else if ('[{('.includes(text[back])) {
+        depth -= 1;
+        if (depth === 0) open = back;
+      }
+    }
+    if (open !== -1 && /(?:^|[;,(=:{}!&|?)]|(?<![\w$.])(?:of|in|return))\s*$/.test(text.slice(0, open))) found.push(text.slice(open, at + 1));
+  }
+  return found;
+}
+
 function codeLines(lines) {
   const out = [];
   const stack = [];
@@ -351,7 +373,7 @@ function inlineSurface(lines, where) {
   // call) or to another name (an alias), it may be changed there. The use scan reads code only
   // (codeLines: comments out, quoted text blanked, template ${...} kept). A change in a function
   // declared inside another counts for the outer one too, and so does an index set by destructuring
-  // (`[keys[3]] = ...`).
+  // on one line (`[keys[3]] = ...`, after `;` or `if (...)`, a `for (... of ...)` target, inside `${}`).
   // A class method is a two-space `name(...) {` line; a two-space `if`, `for`, `while`, `switch`,
   // `catch` or `with` line is a block inside the function, never a function of its own.
   const METHOD = /^ {2}(?!(?:if|for|while|switch|catch|with)\b)(?:static\s+)?(?:get\s+)?#?(\w+)\s*\([^)]*\)\s*\{\s*$/;
@@ -381,6 +403,7 @@ function inlineSurface(lines, where) {
     const text = code.lines[index];
     const target = /^\s*(?:\[|\(\s*\{)/.test(text) && /^(.*?)(?<![=!<>+\-*/%&|^?])=(?![=>])/.exec(text);
     if (target) for (const [, name] of target[1].matchAll(/(?<![\w$.])([a-z_$][\w$]*)\s*\[/g)) change(name);
+    for (const pattern of destructuringTargets(text)) for (const [, name] of pattern.matchAll(/(?<![\w$.])([a-z_$][\w$]*)\s*\[/g)) change(name);
     for (const use of text.matchAll(/(?<![\w$.])([a-z_$][\w$]*)(?![\w$])/g)) {
       const before = text.slice(0, use.index);
       const after = text.slice(use.index + use[0].length);

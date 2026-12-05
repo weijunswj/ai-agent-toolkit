@@ -414,6 +414,28 @@ test('validate fails a pull request that adds what older copies cannot read with
     ].map(([what, body]) => [`a local list ${what} before its spread`, /programme-state\.cjs line \d+ spreads keys in a check, a list validateSweepHistory changes, or hands to other code or another name/,
       () => edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
         `const keys = ['schema', 'repository', 'started_at', 'passes'];\n${body.map(line => `    ${line}\n`).join('')}    checkShape(errors, doc, { all: [...keys] }, 'sweep history');`)]),
+    // A division after postfix ++ or --, or after a property named like a keyword, stays a division,
+    // so a template opened later on the line does not hide the code below it.
+    ...[
+      ['a property named new', 'const ratio = counts.new / counts.all; const message = `line one\nline two`;'],
+      ['postfix ++', 'const half = count++ / 2; const message = `line one\nline two`;'],
+      ['postfix --', 'const half = count-- / 2; const message = `line one\nline two`;'],
+      ['a property named new inside a two-line template', 'const share = `${counts.new / counts.all}\nmore`;'],
+    ].map(([what, above]) => [`a local list changed through Object.assign below a division after ${what}`, /programme-state\.cjs line \d+ spreads keys in a check, a list validateSweepHistory changes, or hands to other code or another name/,
+      () => {
+        edit(STATE, 'function validateSweepHistory(doc) {', `${above}\n\nfunction validateSweepHistory(doc) {`);
+        edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
+          "const keys = ['schema', 'repository', 'started_at', 'passes'];\n    Object.assign(keys, { 4: 'example_assigned' });\n    checkShape(errors, doc, { all: [...keys] }, 'sweep history');");
+      }]),
+    // A destructuring index set anywhere on a line, not only at its start.
+    ...[
+      ['after a leading semicolon', ";[keys[3]] = ['example_destructured'];"],
+      ['after an if', "if (doc) [keys[3]] = ['example_destructured'];"],
+      ['as a for...of target', "for ([keys[3]] of [['example_destructured']]);"],
+      ['inside a template', "const note = `${[keys[3]] = ['example_destructured']}`;"],
+    ].map(([what, line]) => [`a local list changed by a destructuring index set ${what} before its spread`, /programme-state\.cjs line \d+ spreads keys in a check, a list validateSweepHistory changes, or hands to other code or another name/,
+      () => edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
+        `const keys = ['schema', 'repository', 'started_at', 'passes'];\n    ${line}\n    checkShape(errors, doc, { all: [...keys] }, 'sweep history');`)]),
     ['a readers gate as an object property after a comment opened on an earlier line', /programme-freeze\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
       () => edit(FREEZE, /const FROZEN_READERS_SINCE = '[^']+';/.exec(read(FREEZE))[0], 'const GATES = {\n  /* note\n  */ FROZEN_READERS_SINCE: NEXT_RELEASE,\n};')],
     ['a readers gate as a getter', /programme-freeze\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
@@ -499,6 +521,11 @@ test('validate fails a pull request that adds what older copies cannot read with
     "const keys = ['schema', 'repository', 'started_at', 'passes'];\n    /* keys = more */ const note = `${keys.join(',')} or Object.assign(keys)`; // alias = keys\n    checkShape(errors, doc, { all: [...keys] }, `sweep history ${note}`);");
   write(FRAGMENT, notes);
   assert.deepEqual(readers.readersFirstProblems({ workspace: root, base }), [], 'a local list read in a template and named in comments and text');
+  // A division after a property named like a keyword, inside a one-line template, reads as closed code.
+  restore();
+  edit(STATE, 'function validateSweepHistory(doc) {', 'const share = `${counts.new / counts.all}`;\n\nfunction validateSweepHistory(doc) {');
+  write(FRAGMENT, notes);
+  assert.deepEqual(readers.readersFirstProblems({ workspace: root, base }), [], 'a division inside a one-line template');
   // A two-space `for` line is a block inside its function, never a function: a key another function's
   // loop already lists is still new where it is added.
   restore();
