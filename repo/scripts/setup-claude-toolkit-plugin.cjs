@@ -711,12 +711,12 @@ class ClaudePluginMutationOperation {
       });
       if (!this.#lastState.ok) return null;
       // The synchronous state poll starves the event loop, so a child that
-      // already exited cleanly may not have had its exit event processed
-      // yet. Give it a short bounded settle window before deciding whether
-      // to report it as lingering.
-      const settleDeadline = Date.now() + 250;
-      while (!this.#childExit && !this.#childError && Date.now() < settleDeadline) {
-        await sleep(10);
+      // already exited may not have had its exit event processed yet. Wait
+      // for that event, within the settle cap and the mutation deadline,
+      // before deciding whether to report the child as lingering.
+      if (!this.#childExit && !this.#childError) {
+        const remainingMs = this.#deadlineMs - (Date.now() - this.#startedAt);
+        await processLaunch.waitForChildExit(this.#child, Math.min(processLaunch.CHILD_EXIT_SETTLE_CAP_MS, remainingMs));
       }
       const lingered = !this.#childExit || this.#childExit.code !== 0;
       terminateChild(this.#child);

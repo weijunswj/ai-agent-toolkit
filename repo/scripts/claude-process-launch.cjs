@@ -161,4 +161,31 @@ function directSpawnParts(executable, args = [], options = {}) {
   return { command: target.command, args: [...target.prefix, ...args] };
 }
 
-module.exports = { assertExecutableAvailable, claudeCommandCandidates, claudeSpawnParts, directSpawnParts, resolveClaudeCommandInput, resolvePathExecutable, validateExecutable };
+// Longest a plugin setup waits, after the installed state has verified, for the
+// command that made the change to report its own exit. A parent blocked in
+// synchronous spawns sees the exit event late: measured on a 16-core Windows
+// laptop, at most 0.4 s idle, 0.5 s with every core busy and 2.9 s with twice as
+// many busy processes as cores. A command still running after this is reported
+// as not exiting cleanly and ended.
+const CHILD_EXIT_SETTLE_CAP_MS = 5000;
+
+// Resolves true as soon as the spawned child reports its 'exit' or 'error'
+// event (or already has), false if it is still running after waitMs. The timer
+// keeps the event loop alive for an unref'd child and is cleared on the event.
+function waitForChildExit(child, waitMs) {
+  if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const finish = (exited) => {
+      clearTimeout(timer);
+      child.off('exit', onEvent);
+      child.off('error', onEvent);
+      resolve(exited);
+    };
+    const onEvent = () => finish(true);
+    const timer = setTimeout(() => finish(false), Math.max(0, waitMs));
+    child.once('exit', onEvent);
+    child.once('error', onEvent);
+  });
+}
+
+module.exports = { CHILD_EXIT_SETTLE_CAP_MS, assertExecutableAvailable, claudeCommandCandidates, claudeSpawnParts, directSpawnParts, resolveClaudeCommandInput, resolvePathExecutable, validateExecutable, waitForChildExit };
