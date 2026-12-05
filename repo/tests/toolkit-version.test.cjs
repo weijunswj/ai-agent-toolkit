@@ -169,6 +169,7 @@ test('--next sets the base version plus one, folds the fragment and bumps a chan
   const expected = nextVersion(TOOLKIT_VERSION, 'minor');
   assert.ok(result.stdout.includes(`Toolkit version is now ${expected} `), result.stdout);
   assert.ok(result.stdout.includes(`base at ${lane.run('rev-parse', 'base')} was ${TOOLKIT_VERSION}`), result.stdout);
+  assert.ok(!result.stdout.includes('Older copies must update'), 'a release without the section names no min_toolkit raise');
   assert.equal(readToolkitVersion(path.join(lane.copy, ...VERSION_REL_PATH.split('/'))), expected);
   for (const rel of MANIFEST_REL_PATHS) assert.equal(JSON.parse(lane.read(rel)).version, expected, rel);
   assert.ok(lane.read('README.md').includes(`toolkit=${expected} `), 'markers carry the new version');
@@ -191,10 +192,12 @@ test('--next sets the base version plus one, folds the fragment and bumps a chan
 test('--next major leaves an unchanged Projects skill alone and passes the guard', (t) => {
   const lane = gitCopy(t);
   const skill = lane.read(SKILL);
-  lane.write(FRAGMENT, '### Lane\n\n- **A change:** what it does.\n');
+  lane.write(FRAGMENT, '### Lane\n\n- **A change:** what it does.\n\n### Older copies must update\n\n- **Governed repositories raise min_toolkit to this release:** it adds EXAMPLE_CODE.\n');
   lane.commit('lane work');
   const result = lane.bump('--next', 'major', '--base', 'base');
   assert.equal(result.status, 0, result.stderr || result.stdout);
+  // The merging agent is told the release raises min_toolkit in governed repositories.
+  assert.ok(result.stdout.includes(`This release carries an "Older copies must update" section: governed repositories raise min_toolkit to ${nextVersion(TOOLKIT_VERSION, 'major')}.`), result.stdout);
   assert.equal(lane.read(SKILL), skill);
   assert.ok(lane.read(CHANGELOG_REL_PATH).includes(`## ${nextVersion(TOOLKIT_VERSION, 'major')}\n\n### Lane`), 'no title, plain heading');
   assert.deepEqual(versionProblems({ workspace: lane.copy, base: 'base' }), []);

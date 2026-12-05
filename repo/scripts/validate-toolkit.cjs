@@ -11,6 +11,7 @@ const sourceWatchReviewState = require('./source-watch-review-state.cjs');
 const surfaceAudit = require('./audit-published-surfaces.cjs');
 const skillPortabilityAudit = require('./audit-skill-portability.cjs');
 const versionAtMerge = require('./toolkit-version-at-merge.cjs');
+const readersFirst = require('./toolkit-readers-first.cjs');
 
 function workspaceRootFromArgs(args = process.argv.slice(2)) {
   for (let index = 0; index < args.length; index += 1) {
@@ -872,6 +873,8 @@ function validateVersionAgainstBase(errors) {
   }
   const commit = verified ? verified.stdout.trim() : '';
   for (const problem of versionAtMerge.versionProblems({ workspace: root, base: commit })) fail(errors, problem);
+  // What older Toolkit copies cannot read needs the "Older copies must update" section naming it.
+  for (const problem of readersFirst.readersFirstProblems({ workspace: root, base: commit })) fail(errors, problem);
 }
 
 function validateManagedSurfaces(errors) {
@@ -1039,5 +1042,6 @@ module.exports = {
   validateStrictSkillYaml,
   validationCommandTargetFinding,
   validationCommandTargets,
-  validate
+  validate,
+  validateVersionAgainstBase
 };
