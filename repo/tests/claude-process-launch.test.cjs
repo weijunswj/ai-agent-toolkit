@@ -5,12 +5,38 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
+const { once } = require('node:events');
 const launch = require('../scripts/claude-process-launch.cjs');
 
 // Every temp folder a test makes is removed after the file's tests, also when they fail.
 const tempFolders = [];
-test.after(() => { for (const dir of tempFolders) fs.rmSync(dir, { recursive: true, force: true }); });
+test.after(() => { for (const dir of tempFolders) removeTempFolder(dir); });
+// Windows can still hold a just-run exe for a moment after it exits (EBUSY, or EPERM), so the
+// remove retries for up to 10 s instead of failing the file and leaving the folder. Its own loop:
+// Node 24's rmSync gives up on a held file at once, whatever maxRetries says.
+const HELD_CODES = new Set(['EBUSY', 'EPERM', 'ENOTEMPTY']);
+function removeTempFolder(dir, deadline = Date.now() + 10_000) {
+  for (;;) {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      if (!HELD_CODES.has(error.code) || Date.now() >= deadline) throw error;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+    }
+  }
+}
+// Holds argv[1] open with no sharing for a second (libuv's UV_FS_O_EXLOCK, 0x10000000 on Windows),
+// as Windows can hold a just-run exe. The open retries briefly in case something else holds it first.
+const HOLD_FILE = [
+  "const fs = require('node:fs');",
+  'const end = Date.now() + 5000;',
+  'let fd;',
+  'for (;;) { try { fd = fs.openSync(process.argv[1], fs.constants.O_RDONLY | 0x10000000); break; } catch (error) { if (Date.now() > end) throw error; } }',
+  "process.stdout.write('held');",
+  'setTimeout(() => fs.closeSync(fd), 1000);',
+].join('\n');
 function tempFolder(prefix) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   tempFolders.push(dir);
@@ -283,7 +309,7 @@ test('opted-in Codex PATH lookup searches past a refused Windows wrapper with si
     'direct spawn must select the later executable');
 });
 
-test('opted-in Codex PATH lookup runs the later Windows executable and never the logging wrapper', { skip: process.platform !== 'win32' }, () => {
+test('opted-in Codex PATH lookup runs the later Windows executable and never the logging wrapper', { skip: process.platform !== 'win32' }, async () => {
   const root = tempFolder('direct-codex-path-');
   const wrapperBin = path.join(root, 'wrapper');
   const exeBin = path.join(root, 'native');
@@ -302,6 +328,17 @@ test('opted-in Codex PATH lookup runs the later Windows executable and never the
   assert.equal(parts.command, executable);
   assert.equal(run(parts, { env }).stdout.trim(), executable, 'the later executable must actually run');
   assert.equal(fs.existsSync(marker), false, 'a refused wrapper must never start');
+  // The cleanup copes with the exe still held: another process holds it while the folder is removed.
+  const holder = spawn(process.execPath, ['-e', HOLD_FILE, executable], { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
+  const exited = once(holder, 'exit');
+  try {
+    await Promise.race([once(holder.stdout, 'data'), exited.then(([code]) => { throw new Error(`the holder exited (${code}) before holding the exe`); })]);
+    assert.throws(() => fs.rmSync(executable, { force: true }), { code: /^(EBUSY|EPERM)$/ }, 'the exe is really held');
+    removeTempFolder(root);
+    assert.equal(fs.existsSync(root), false, 'the folder goes once the hold ends');
+  } finally {
+    await exited;
+  }
 });
 
 test('opted-in lookup with only a refused wrapper on PATH keeps the wrapper refusal reason', t => {
