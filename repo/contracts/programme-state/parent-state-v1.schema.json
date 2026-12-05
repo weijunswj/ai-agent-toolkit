@@ -118,7 +118,7 @@
         "additionalProperties": false,
         "required": ["id", "source", "code", "issue", "head", "state", "first_seen", "changed_at"],
         "properties": {
-          "id": { "type": "string", "pattern": "^[0-9a-f]{12}$", "description": "First 12 hex characters of sha256 of source|code|issue|head, with |kind appended for closing findings and store pull requests." },
+          "id": { "type": "string", "pattern": "^[0-9a-f]{12}$", "description": "First 12 hex characters of sha256 of source|code|issue|head, with |kind appended for a code that carries a kind (see allOf)." },
           "source": { "enum": ["reconcile", "inventory"] },
           "code": { "description": "A finding code this Toolkit knows, or one a newer Toolkit added (readers first): read, shown by its code, never resolved, rewritten or dropped here.", "anyOf": [{ "$ref": "#/$defs/knownFindingCode" }, { "type": "string", "pattern": "^[A-Z][A-Z0-9_]{2,40}$" }] },
           "issue": { "type": ["integer", "null"], "minimum": 1 },
@@ -130,7 +130,7 @@
           "due": { "type": "string", "minLength": 1, "description": "When an acknowledgement's promised next step is due; past it the finding is new again and waiting on the owner." },
           "diagnostics": { "anyOf": [{ "$ref": "#/$defs/newerDiagnostics" }, { "$ref": "#/$defs/bodySizeDiagnostics" }, { "$ref": "#/$defs/passStoppedDiagnostics" }, { "$ref": "#/$defs/archiveTrustDiagnostics" }, { "$ref": "#/$defs/archiveSectionDiagnostics" }, { "$ref": "#/$defs/setupTaskDiagnostics" }] }
         },
-        "allOf": [{"if":{"properties":{"code":{"const":"CLOSING_COMMENT_MISSING"}}},"then":{"required":["kind"],"properties":{"kind":{"enum":["pr","issue"]}}},"else":{"if":{"properties":{"code":{"const":"PR_UNOWNED"}}},"then":{"properties":{"kind":{"const":"store"}}},"else":{"if":{"properties":{"code":{"const":"WAIT_AGED"}}},"then":{"required":["kind"],"properties":{"kind":{"type":"string","pattern":"^[1-9][0-9]{0,3}d$"}}},"else":{"if":{"properties":{"code":{"$ref":"#/$defs/knownFindingCode"}}},"then":{"not":{"required":["kind"]}}}}}}],
+        "allOf": [{"if":{"properties":{"code":{"const":"CLOSING_COMMENT_MISSING"}}},"then":{"required":["kind"],"properties":{"kind":{"enum":["pr","issue"]}}},"else":{"if":{"properties":{"code":{"const":"CLOSE_DUE"}}},"then":{"required":["kind"]},"else":{"if":{"properties":{"code":{"const":"PR_UNOWNED"}}},"then":{"properties":{"kind":{"const":"store"}}},"else":{"if":{"properties":{"code":{"const":"WAIT_AGED"}}},"then":{"required":["kind"],"properties":{"kind":{"type":"string","pattern":"^[1-9][0-9]{0,3}d$"}}},"else":{"if":{"properties":{"code":{"$ref":"#/$defs/knownFindingCode"}}},"then":{"not":{"required":["kind"]}}}}}}}],
         "if": { "properties": { "code": { "enum": ["BODY_TOO_LARGE", "BODY_NEAR_LIMIT", "BODY_OVER_BUDGET"] } } },
         "then": { "required": ["diagnostics"], "properties": { "diagnostics": { "$ref": "#/$defs/bodySizeDiagnostics" } } },
         "else": {

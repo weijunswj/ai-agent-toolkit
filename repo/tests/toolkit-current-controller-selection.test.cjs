@@ -8,7 +8,7 @@ const GATEKEEPER_ROUTE={provider:'anthropic',model:'sonnet-5.5',reasoning:'mediu
 const SCHEMAS=()=>[compiler.contractSchema('controller-decision-v2.schema.json'),compiler.contractSchema('gate-contract-ir-v3.schema.json').properties.controller_decision];
 
 test('each owner stack compiles with its exact lead and reviewer, and source or roster forgery cannot compile',()=>{
- for(const [id,lead,member,other] of [['owner-gpt',{provider:'openai',model:'gpt-6.1-sol',reasoning:'high'},'sol','opus'],['owner-claude',{provider:'anthropic',model:'opus-5.5',reasoning:'high'},'opus','sol']]){
+ for(const [id,lead,member,other] of [['owner-gpt',{provider:'openai',model:'gpt-6.2-sol',reasoning:'high'},'sol','opus'],['owner-claude',{provider:'anthropic',model:'opus-5.5',reasoning:'high'},'opus','sol']]){
   const f=currentControllerFixture(id);
   const ajv=new (require('ajv/dist/2020'))({strict:false,allErrors:true});
   assert.equal(ajv.compile(compiler.contractSchema('controller-decision-v2.schema.json'))(f.decision),true);

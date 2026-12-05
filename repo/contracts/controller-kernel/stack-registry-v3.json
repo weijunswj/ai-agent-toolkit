@@ -6,17 +6,17 @@
       "routes": {
         "DISCOVERY": {
           "provider": "openai",
-          "model": "gpt-6.1-sol",
+          "model": "gpt-6.2-sol",
           "reasoning": "high"
         },
         "BUILDER": {
           "provider": "openai",
-          "model": "gpt-6.1-sol",
+          "model": "gpt-6.2-sol",
           "reasoning": "high"
         },
         "DESIGN_CHALLENGE": {
           "provider": "openai",
-          "model": "gpt-6.1-sol",
+          "model": "gpt-6.2-sol",
           "reasoning": "xhigh"
         }
       },
@@ -24,7 +24,7 @@
         {
           "reviewer_id": "sol",
           "provider": "openai",
-          "model": "gpt-6.1-sol",
+          "model": "gpt-6.2-sol",
           "reasoning": "xhigh"
         }
       ]
