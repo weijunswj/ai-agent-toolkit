@@ -12,6 +12,46 @@ const path = require('node:path');
 const test = require('node:test');
 const { spawnSync } = require('node:child_process');
 
+// The real home folder is never reached: HOME and USERPROFILE point at an empty stand-in for the
+// whole file, set before any script loads. A case fails if this process's fs reads or writes there,
+// or if anything is left there (child processes included). Each case passes its own fixture folders.
+const standInHome = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'slow-ci-home-')));
+const savedHome = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+process.env.HOME = standInHome;
+process.env.USERPROFILE = standInHome;
+const homeTouches = [];
+const sameCase = value => process.platform === 'win32' ? value.toLowerCase() : value;
+const inHome = target => {
+  if (typeof target !== 'string') return false;
+  const full = sameCase(path.resolve(target));
+  const home = sameCase(standInHome);
+  return full === home || full.startsWith(home + path.sep);
+};
+const watchedFs = ['accessSync', 'appendFileSync', 'copyFileSync', 'existsSync', 'lstatSync', 'mkdirSync', 'openSync', 'readdirSync', 'readFileSync', 'realpathSync', 'renameSync', 'rmSync', 'statSync', 'unlinkSync', 'writeFileSync'];
+const originalFs = Object.fromEntries(watchedFs.map(name => [name, fs[name]]));
+for (const name of watchedFs) {
+  const original = originalFs[name];
+  fs[name] = Object.assign(function watched(...args) {
+    for (const target of args.slice(0, 2)) if (inHome(target)) homeTouches.push(`${name} ${target}`);
+    return original.apply(this, args);
+  }, original);
+}
+test.afterEach(() => {
+  const touched = homeTouches.splice(0);
+  const left = originalFs.readdirSync(standInHome);
+  // Each case is judged alone: what one case left is cleared before the next.
+  for (const entry of left) originalFs.rmSync(path.join(standInHome, entry), { recursive: true, force: true });
+  assert.deepEqual({ touched, left }, { touched: [], left: [] }, 'a case reached the home folder; pass it fixture folders instead');
+});
+test.after(() => {
+  for (const name of watchedFs) fs[name] = originalFs[name];
+  for (const [key, value] of Object.entries(savedHome)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  fs.rmSync(standInHome, { recursive: true, force: true });
+});
+
 const slowCi = require('../scripts/toolkit-slow-ci.cjs');
 const owed = require('../scripts/toolkit-owed-check-hook.cjs');
 
@@ -28,7 +68,10 @@ function checkout(t, origin = 'https://github.com/acme/app.git') {
   fs.mkdirSync(repo);
   assert.equal(spawnSync('git', ['init', '-q'], { cwd: repo }).status, 0);
   if (origin) assert.equal(spawnSync('git', ['remote', 'add', 'origin', origin], { cwd: repo }).status, 0);
-  return { repo, state: path.join(dir, 'state') };
+  // The case's own home and state folders: hooks given these never reach the real home.
+  const home = path.join(dir, 'home');
+  fs.mkdirSync(home);
+  return { repo, state: path.join(dir, 'state'), home, homeEnvironment: { HOME: home, USERPROFILE: home } };
 }
 
 // One computer: a record, a clock that moves and the background starts it asked for.
@@ -216,12 +259,12 @@ test('turn end: the owed-check hook adds the line for the owner, never in a clou
   const pc = computer(fx);
   pc.record.record(fx.repo, report(SHARDS));
   const stop = { hook_event_name: 'Stop', session_id: 'abc', cwd: fx.repo };
-  assert.equal(owed.check(stop, { env: { CLAUDE_CODE_REMOTE: 'true' }, slowCi: pc.record }).output, null, 'cloud');
-  assert.equal(owed.check(stop, { env: { TOOLKIT_GATE_ROLE: 'G1' }, slowCi: pc.record }).output, null, 'launcher');
-  const shown = owed.check(stop, { env: {}, slowCi: pc.record }).output;
+  assert.equal(owed.check(stop, { env: { CLAUDE_CODE_REMOTE: 'true' }, home: fx.home, slowCi: pc.record }).output, null, 'cloud');
+  assert.equal(owed.check(stop, { env: { TOOLKIT_GATE_ROLE: 'G1' }, home: fx.home, slowCi: pc.record }).output, null, 'launcher');
+  const shown = owed.check(stop, { env: {}, home: fx.home, slowCi: pc.record }).output;
   assert.match(shown.systemMessage, /^Toolkit CI check: acme\/app's CI would gain from shards: CI \/ Validate app took up to 48 min/);
   assert.equal(shown.decision, undefined, 'never a block');
-  assert.equal(owed.check(stop, { env: {}, slowCi: pc.record }).output, null, 'once');
+  assert.equal(owed.check(stop, { env: {}, home: fx.home, slowCi: pc.record }).output, null, 'once');
 });
 
 // The Claude desktop app's session files, as the app writes them: the controller's own chat, and a
@@ -243,10 +286,10 @@ test('a side session leaves the line for the owner\'s own chat, at turn end and 
   const pc = computer(fx);
   const desk = desktop(fx);
   pc.record.record(fx.repo, report(SHARDS));
-  const stop = (session, extra = {}) => owed.check({ hook_event_name: 'Stop', session_id: 'abc', cwd: fx.repo }, { env: { CLAUDE_CODE_HOST_SESSION_ID: session }, slowCi: pc.record, ...desk, ...extra }).output;
+  const stop = (session, extra = {}) => owed.check({ hook_event_name: 'Stop', session_id: 'abc', cwd: fx.repo }, { env: { CLAUDE_CODE_HOST_SESSION_ID: session }, home: fx.home, slowCi: pc.record, ...desk, ...extra }).output;
   assert.equal(stop(SIDE), null, 'a side session\'s turn end');
   const start = session => respond('SessionStart', { cwd: fx.repo, session_id: 's1', source: 'startup' }, {
-    environment: { CLAUDE_CODE_HOST_SESSION_ID: session }, refreshBinding: () => {}, gate: FAKE_GATE, repoCatchUp: { catchUp: () => null }, slowCi: pc.record, desktop: desk,
+    environment: { ...fx.homeEnvironment, CLAUDE_CODE_HOST_SESSION_ID: session }, registryOptions: { testOnly: true, stateDirectory: fx.state }, refreshBinding: () => {}, gate: FAKE_GATE, repoCatchUp: { catchUp: () => null }, slowCi: pc.record, desktop: desk,
   }).hookSpecificOutput?.additionalContext || '';
   assert.equal(start(SIDE), 'Toolkit governance: off here.', 'a side session\'s start');
   assert.equal(stop('local_33333333-3333-4333-8333-333333333333'), null, 'a desktop session whose own file is not found waits too');
@@ -262,7 +305,7 @@ test('Claude Code session start: the line follows the governance text once, neve
   const pc = computer(fx);
   pc.record.record(fx.repo, report(SHARDS));
   const start = environment => respond('SessionStart', { cwd: fx.repo, session_id: 's1', source: 'startup' }, {
-    environment, refreshBinding: () => {}, gate: FAKE_GATE, repoCatchUp: { catchUp: () => null }, slowCi: pc.record,
+    environment: { ...fx.homeEnvironment, ...environment }, registryOptions: { testOnly: true, stateDirectory: fx.state }, refreshBinding: () => {}, gate: FAKE_GATE, repoCatchUp: { catchUp: () => null }, slowCi: pc.record,
   }).hookSpecificOutput?.additionalContext || '';
   assert.equal(start({ TOOLKIT_GATE_ROLE: 'G1' }), 'Toolkit governance: off here.', 'a launcher session neither shows nor uses up the line');
   const first = start({});
@@ -276,7 +319,7 @@ test('Claude Code session start: a governance text that fails does not use the l
   const pc = computer(fx);
   pc.record.record(fx.repo, report(SHARDS));
   const start = gate => respond('SessionStart', { cwd: fx.repo, session_id: 's1', source: 'startup' }, {
-    environment: {}, refreshBinding: () => {}, gate, repoCatchUp: { catchUp: () => null }, slowCi: pc.record,
+    environment: fx.homeEnvironment, registryOptions: { testOnly: true, stateDirectory: fx.state }, refreshBinding: () => {}, gate, repoCatchUp: { catchUp: () => null }, slowCi: pc.record,
   }).hookSpecificOutput?.additionalContext || '';
   assert.doesNotMatch(start({ ...FAKE_GATE, sessionLine() { throw new Error('governance read failed'); } }), /Toolkit CI check/);
   assert.match(start(FAKE_GATE), /\n\nToolkit CI check: acme\/app's CI would gain from shards/, 'the next session start still gives it');

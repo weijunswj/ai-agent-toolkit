@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
-const { assertExecutableAvailable, directSpawnParts } = require('./claude-process-launch.cjs');
+const { CHILD_EXIT_SETTLE_CAP_MS, assertExecutableAvailable, directSpawnParts, waitForChildExit } = require('./claude-process-launch.cjs');
 const { TOOLKIT_VERSION } = require('./toolkit-version.cjs');
 const { CodexConfigLoadCheck } = require('./codex-config-load-check.cjs');
 const { captureCodexConfigSnapshot } = require('./codex-delegation-backup.cjs');
@@ -1639,7 +1639,7 @@ class CodexPluginInstallOperation {
   }
 
   // One verification pass; returns the verified result or null to keep polling.
-  #pollOnce() {
+  async #pollOnce() {
     const options = this.#options;
     try {
       const pluginList = runCodexJson(this.#command, ['plugin', 'list', '--json', '--available']);
@@ -1656,6 +1656,13 @@ class CodexPluginInstallOperation {
         allowConfigCacheFallback: true
       });
       if (!this.#lastState.ok) return null;
+      // The synchronous list call starves the event loop, so an add that already
+      // exited may not have had its exit event processed yet. Wait for that event,
+      // within the settle cap and the add deadline, before calling it lingering.
+      if (!this.#childExit && !this.#childError) {
+        const remainingMs = this.#deadlineMs - (Date.now() - this.#startedAt);
+        await waitForChildExit(this.#child, Math.min(CHILD_EXIT_SETTLE_CAP_MS, remainingMs));
+      }
       const addDidNotExitCleanly = !this.#childExit || this.#childExit.code !== 0;
       terminateChild(this.#child);
       return {
@@ -1683,7 +1690,7 @@ class CodexPluginInstallOperation {
   async run() {
     this.#start();
     while (Date.now() - this.#startedAt <= this.#deadlineMs) {
-      const verified = this.#pollOnce();
+      const verified = await this.#pollOnce();
       if (verified) return verified;
       this.#failIfChildFailed();
       await sleep(this.#pollMs);

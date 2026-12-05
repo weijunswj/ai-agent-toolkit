@@ -125,7 +125,7 @@ test('documented reviewer cardinalities are derived from the pinned registry', (
 test('every documented profile row projects the registry routes and complete reviewer roster', () => {
   const registry = JSON.parse(read('repo/contracts/controller-kernel/stack-registry-v3.json'));
   const delivery = read('repo/docs/TOOLKIT-DELIVERY.md');
-  const names = { 'gpt-6.1-sol': 'Sol 6.1', 'gpt-6-luna': 'Luna', 'opus-5.5': 'Opus 5.5', 'haiku-5.5': 'Haiku 5.5', 'sonnet-5.5': 'Sonnet 5.5' };
+  const names = { 'gpt-6.2-sol': 'Sol 6.2', 'gpt-6-luna': 'Luna', 'opus-5.5': 'Opus 5.5', 'haiku-5.5': 'Haiku 5.5', 'sonnet-5.5': 'Sonnet 5.5' };
   const efforts = { medium: 'Medium', high: 'High', xhigh: 'XHigh', max: 'Max' };
   const label = route => {
     assert.ok(names[route.model], `document the display name for ${route.model}`);

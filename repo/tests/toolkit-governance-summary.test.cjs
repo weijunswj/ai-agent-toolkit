@@ -824,18 +824,19 @@ test('typing toolkit governance while the summary is open asks for it afresh, ne
 
 test('a repository whose governance cannot be read gets one more read, then the line to type it again, never the summary', async t => {
   const cache = require(path.join(scripts, 'toolkit-governance-binding.cjs'));
-  for (const [error, lasting] of [['remote-redirected', true], ['read-timed-out', false]]) {
+  for (const [error, lasting] of [['remote-redirected', true], ['shell-setting-refused', true], ['config-unreadable', true], ['git-not-started', true], ['read-timed-out', false]]) {
     const ctx = fixture(t);
     const stateDir = path.dirname(ctx.registryOptions.registryPath);
     const good = cache.readBindingCache(governance.readIdentity(ctx.repo), stateDir);
     let reads = 0;
-    ctx.cli = { refresh: (cwd, budget) => { reads += 1; cache.writeCache(stateDir, { ...good, refresh_error: error }); return { refreshed: false, error, budget }; } };
+    ctx.cli = { refresh: (cwd, budget) => { reads += 1; cache.writeCache(stateDir, { ...good, refresh_error: error }); return { refreshed: false, error, budget, ...(error === 'shell-setting-refused' ? { refused_key: 'http.<url>.proxy', refused_more: 2 } : {}) }; } };
     const shown = await run(ctx, ['setup']);
     assert.equal(reads, 2, 'one more read after the failed one');
     assert.equal(shown.code, 1, error);
     assert.doesNotMatch(shown.out, /^\| |Governance: on/m, 'no summary from an unread binding');
     if (lasting) assert.match(shown.out, /^Toolkit governance could not be shown because the settings merged for this repository could not be read: .*this does not clear on its own: fix that, then type toolkit governance again\.$/m, error);
-    else assert.match(shown.out, /^Toolkit governance could not be shown because GitHub could not be read just now.*Nothing changed; type toolkit governance again in a moment\.$/m, error);
+    if (error === 'shell-setting-refused') assert.ok(shown.out.includes('could not be read: a Git setting this shell sets for every git command is not one Toolkit accepts for reading the merged settings: `http.<url>.proxy` (and 2 more). Credential helper, username, useHttpPath and interactive settings, HTTP sign-in and timing settings, safe.directory and HTTP settings for other websites (but not their proxy, sslVerify or curloptResolve) are accepted; URL rewrites, other credential settings, and proxy, TLS and redirect settings for this repository\'s address, are not. Nothing changed'), 'the bank names the refused key');
+    if (!lasting) assert.match(shown.out, /^Toolkit governance could not be shown because GitHub could not be read just now.*Nothing changed; type toolkit governance again in a moment\.$/m, error);
     assert.match(shown.out, /Run no other governance command, and never show a status or check in place of it\./);
     agentsLast(shown.out);
     const answered = await run(ctx, ['setup', '--answers', 'ABCD-EFGH-JKMN-PQRS: turn off governance', '--ticket', 'a'.repeat(32)]);

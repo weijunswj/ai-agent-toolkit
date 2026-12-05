@@ -1,0 +1,583 @@
+'use strict';
+
+// A governed repository's min_toolkit moves only to a release older Toolkit copies must update to
+// (owner, 4 December 2026). A change that adds something older copies cannot read says so in an
+// "### Older copies must update" section of its changelog fragment, naming what it adds; the bump
+// folds the section under its release. This file covers the section's reader (the newest such
+// release in a CHANGELOG) and the CI check that fails a pull request adding a finding code, record
+// field, programme schema property or value, stored value or readers gate without the section.
+// Red on main: neither the reader nor the check existed, and validate passed such a pull request.
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const test = require('node:test');
+const hostile = require('./support/hostile-inputs.cjs');
+
+const repoRoot = path.resolve(__dirname, '..', '..');
+const scripts = path.join(repoRoot, 'repo', 'scripts');
+const readers = require(path.join(scripts, 'toolkit-readers-first.cjs'));
+const versionAtMerge = require(path.join(scripts, 'toolkit-version-at-merge.cjs'));
+const { readToolkitVersion, VERSION_REL_PATH } = require(path.join(scripts, 'toolkit-version.cjs'));
+
+const HEADING = '### Older copies must update';
+const CHANGELOG = 'repo/docs/CHANGELOG.md';
+const realChangelog = fs.readFileSync(path.join(repoRoot, CHANGELOG), 'utf8').replace(/\r\n/g, '\n');
+
+// The first `count` release entries of this repository's own CHANGELOG, as written (real shapes:
+// titles, several sections, long bullets), and their versions newest first.
+function realEntries(count) {
+  const lines = realChangelog.split('\n');
+  const starts = lines.map((line, index) => (/^## \d+\.\d+\.\d+/.test(line) ? index : -1)).filter(index => index !== -1);
+  assert.ok(starts.length > count, 'the CHANGELOG has enough releases for the fixture');
+  const entries = starts.slice(0, count).map((start, index) => lines.slice(start, starts[index + 1]).join('\n').trimEnd());
+  return { header: lines.slice(0, starts[0]).join('\n'), entries, versions: entries.map(entry => /^## (\d+\.\d+\.\d+)/.exec(entry)[1]) };
+}
+const withSection = (entry, bullets) => `${entry}\n\n${HEADING}\n\n${bullets}`;
+const assemble = (header, entries) => `${header}${entries.join('\n\n')}\n`;
+
+test('the newest release older copies must update to is read from real CHANGELOG entries', () => {
+  const { header, entries, versions } = realEntries(6);
+  const shaped = [...entries];
+  // The newest entry mentions the heading inside a bullet and carries an empty section: neither counts.
+  shaped[0] = `${shaped[0]}\n- **A note:** write \`${HEADING}\` in the fragment when older copies cannot read the change.\n\n${HEADING}\n`;
+  shaped[2] = withSection(shaped[2], '- **Governed repositories raise min_toolkit to this release:** it adds the finding code EXAMPLE_CODE, which older copies refuse.');
+  shaped[4] = withSection(shaped[4], '- **An older flagged release:** it adds the record field example_field.');
+  const text = assemble(header, shaped);
+  for (const [name, input] of [['LF', text], ['CRLF', text.replace(/\n/g, '\r\n')], ['a BOM first', `﻿${text}`]]) {
+    assert.equal(readers.readersFirstRelease(input), versions[2], `${name}: the newest release with something in its section`);
+    assert.equal(readers.neededRelease(versions[0], { changelogText: input }), versions[2], `${name}: raised only to it`);
+    assert.equal(readers.neededRelease(versions[3], { changelogText: input }), versions[4], `${name}: never past the release that runs`);
+    assert.equal(readers.neededRelease(versions[5], { changelogText: input }), versions[5], `${name}: none at or below the running release, so the running release`);
+  }
+  // A section under "## Unreleased" names no release.
+  assert.equal(readers.readersFirstRelease(`${header}## Unreleased\n\n${HEADING}\n\n- **x:** y\n\n${entries[0]}\n`), null);
+});
+
+test('no flagged release, or a CHANGELOG that cannot be read, keeps the old rule: the running release', () => {
+  const { header, entries, versions } = realEntries(4);
+  const plain = assemble(header, entries);
+  assert.equal(readers.readersFirstRelease(plain), null);
+  assert.equal(readers.neededRelease(versions[0], { changelogText: plain }), versions[0]);
+  assert.equal(readers.neededRelease(versions[1], { changelogText: plain }), versions[1]);
+  assert.equal(readers.neededRelease(versions[0], { changelogText: null }), versions[0]);
+  assert.equal(readers.neededRelease(versions[0], { changelogFile: path.join(os.tmpdir(), 'no-such-toolkit-changelog', 'CHANGELOG.md') }), versions[0]);
+  assert.equal(readers.neededRelease('not-a-version', { changelogText: plain }), 'not-a-version', 'a running value that is not a version is handed back');
+});
+
+test('this repository\'s own CHANGELOG flags no release yet, so nothing changes for governed repositories', () => {
+  const running = readToolkitVersion(path.join(repoRoot, ...VERSION_REL_PATH.split('/')));
+  assert.equal(readers.readersFirstRelease(realChangelog), null);
+  assert.equal(readers.neededRelease(running), running, 'reads this copy\'s own CHANGELOG by default');
+});
+
+test('only the exact heading flags a release: look-alikes and other line breaks are refused', () => {
+  const body = `\n\n- **Governed repositories raise min_toolkit to this release:** it adds EXAMPLE_CODE.\n`;
+  const flags = text => readers.readersFirstRelease(`## 9.9.9\n\n### Fixed\n\n- **x:** y\n\n${text}\n\n## 9.9.8\n\n### Fixed\n\n- **x:** y\n`) === '9.9.9';
+  assert.equal(flags(`${HEADING}${body}`), true, 'the heading itself flags the release');
+  assert.equal(flags(`${HEADING}  ${body}`), true, 'trailing spaces, as the fold drops them');
+  const lookAlikes = [
+    ['nbsp', HEADING.replace(' copies', ' copies')],
+    ['zero-width space', HEADING.replace('copies', 'cop​ies')],
+    ['cyrillic o', HEADING.replace('Older', 'Оlder')],
+    ['lower case', HEADING.toLowerCase()],
+    ['no space after the hashes', HEADING.replace('### ', '###')],
+    ['second level', HEADING.replace('### ', '## ')],
+    ['fourth level', HEADING.replace('### ', '#### ')],
+    ['indented', `    ${HEADING}`],
+    ['one leading space', ` ${HEADING}`],
+    ['words after it', `${HEADING} (later)`],
+  ].map(([id, heading]) => ({ id, text: `${heading}${body}` }));
+  const breaks = hostile.variants(`${HEADING}${body}`).filter(shape => shape.id !== 'tabs');
+  hostile.expectDefaultDeny(assert, flags, [...lookAlikes, ...breaks, ...hostile.shapes], { allow: ['crlf'] });
+});
+
+test('a fragment\'s section is folded under its release, which then is the newest flagged one', () => {
+  const { header, entries, versions } = realEntries(2);
+  const fragment = `### Added\n\n- **A finding:** EXAMPLE_CODE.\n\n${HEADING}\n\n- **Governed repositories raise min_toolkit to this release:** it adds the finding code EXAMPLE_CODE.\n`;
+  assert.deepEqual(versionAtMerge.fragmentProblems('feature.md', fragment), []);
+  const next = versionAtMerge.nextVersion(versions[0], 'minor');
+  const folded = versionAtMerge.foldFragments(assemble(header, entries), next, [versionAtMerge.parseFragment(fragment), versionAtMerge.parseFragment('### Fixed\n\n- **x:** y\n')]);
+  assert.equal(readers.readersFirstRelease(folded), next);
+});
+
+test('an empty "Older copies must update" section is a fragment problem, never a silent flag', () => {
+  for (const text of [`### Fixed\n\n- **x:** y\n\n${HEADING}\n`, `${HEADING}\n\n\n### Fixed\n\n- **x:** y\n`, `${HEADING}\r\n\r\n`]) {
+    assert.deepEqual(versionAtMerge.fragmentProblems('feature.md', text), [`feature.md has an empty "${HEADING}" section; name what older Toolkit copies cannot read, or remove the section`]);
+  }
+  assert.match(versionAtMerge.unreleasedProblems(`### Fixed\n\n- **x:** y\n\n${HEADING}\n`).join('\n'), /empty "### Older copies must update" section/);
+  assert.deepEqual(versionAtMerge.fragmentProblems('feature.md', `${HEADING}\n\n- **x:** it adds EXAMPLE_CODE.\n`), []);
+});
+
+test('the heading quoted inside a fenced code block is a fragment problem, as it would still flag the release', () => {
+  const fenced = `feature.md has a "${HEADING}" heading inside a fenced code block, which still flags the release; quote it without the "###" or remove it`;
+  for (const fence of ['```', '```text', '~~~', '````md']) {
+    const text = `### Changed\n\n- **x:** y, written as:\n\n${fence}\n${HEADING}\n\n- **z:** w\n${fence.replace(/[a-z]+$/, '')}\n`;
+    assert.deepEqual(versionAtMerge.fragmentProblems('feature.md', text), [fenced], fence);
+  }
+  // Outside a closed fence the heading is a real section again.
+  assert.deepEqual(versionAtMerge.fragmentProblems('feature.md', `### Changed\n\n\`\`\`\nnode x\n\`\`\`\n\n${HEADING}\n\n- **z:** it adds \`EXAMPLE_CODE\`.\n`), []);
+});
+
+// The CI check, through validate's own entry (validateVersionAgainstBase, as CI runs it with
+// DIFF_BASE), on a scratch repository holding this repository's real programme state module,
+// programme schemas, readers-gate modules, version file and CHANGELOG.
+test('validate fails a pull request that adds what older copies cannot read without the section naming it', (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-readers-first-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const run = (...args) => {
+    const result = spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true });
+    assert.equal(result.status, 0, `git ${args.join(' ')}: ${result.stderr}`);
+    return result.stdout.trim();
+  };
+  const STATE = 'skills/github-program-reconciler/scripts/programme-state.cjs';
+  const READERS = 'skills/github-program-reconciler/scripts/programme-readers.cjs';
+  const FREEZE = 'skills/github-program-reconciler/scripts/programme-freeze.cjs';
+  const ARCHIVE = 'skills/github-program-reconciler/scripts/programme-page-archive.cjs';
+  const SCHEMAS = 'repo/contracts/programme-state';
+  const schemaFiles = fs.readdirSync(path.join(repoRoot, SCHEMAS)).filter(name => name.endsWith('.schema.json')).map(name => `${SCHEMAS}/${name}`);
+  const { header, entries } = realEntries(12);
+  const baseChangelog = assemble(header, entries);
+  const real = rel => fs.readFileSync(path.join(repoRoot, ...rel.split('/')), 'utf8').replace(/\r\n/g, '\n');
+  // The base's files, kept so each case puts back what it wrote without a git checkout per case.
+  const atBase = new Map();
+  const touched = new Set();
+  const write = (rel, text) => {
+    const file = path.join(root, ...rel.split('/'));
+    touched.add(rel);
+    if (text === null) return fs.rmSync(file, { force: true });
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, text);
+  };
+  const restore = () => {
+    for (const rel of touched) write(rel, atBase.has(rel) ? atBase.get(rel) : null);
+    touched.clear();
+  };
+  const read = rel => fs.readFileSync(path.join(root, ...rel.split('/')), 'utf8');
+  run('init', '-q', '-b', 'main');
+  run('config', 'core.autocrlf', 'false');
+  for (const rel of [STATE, READERS, FREEZE, ARCHIVE, VERSION_REL_PATH, ...schemaFiles]) atBase.set(rel, real(rel));
+  atBase.set(CHANGELOG, baseChangelog);
+  atBase.set('repo/docs/changelog.d/README.md', real('repo/docs/changelog.d/README.md'));
+  for (const [rel, text] of atBase) write(rel, text);
+  touched.clear();
+  run('add', '-A');
+  run('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'base');
+  const base = run('rev-parse', 'HEAD');
+  const baseVersion = JSON.parse(read(VERSION_REL_PATH)).version;
+  const nextMinor = versionAtMerge.nextVersion(baseVersion, 'minor');
+
+  // Each change edits a real file at a real anchor; a missing anchor fails the test, never passes it.
+  const edit = (rel, from, to) => {
+    const text = read(rel);
+    assert.ok(text.includes(from), `${rel} still holds ${JSON.stringify(from.slice(0, 60))}`);
+    write(rel, text.replace(from, to));
+  };
+  const editSchema = (rel, change) => {
+    const schema = JSON.parse(read(rel));
+    change(schema);
+    write(rel, `${JSON.stringify(schema, null, 2)}\n`);
+  };
+  const firstEnum = (node) => {
+    if (Array.isArray(node)) { for (const item of node) { const found = firstEnum(item); if (found) return found; } return null; }
+    if (!node || typeof node !== 'object') return null;
+    if (Array.isArray(node.enum) && node.enum.every(value => typeof value === 'string')) return node.enum;
+    for (const value of Object.values(node)) { const found = firstEnum(value); if (found) return found; }
+    return null;
+  };
+  const gate = version => () => edit(READERS, /const NEW_READERS_SINCE = '[^']+';/.exec(read(READERS))[0], `const NEW_READERS_SINCE = '${version}';`);
+  // The sweep history's pass key set moved out of validateSweepHistory into a new helper.
+  const moveIntoHelper = keys => {
+    edit(STATE, "&& Object.keys(entry).sort().join(',') === 'at,complete,left,read' ", '&& validSweepPass(entry) ');
+    edit(STATE, 'function validateSweepHistory(doc) {', `function validSweepPass(entry) {\n  const errors = [];\n  check(errors, Object.keys(entry).sort().join(',') === '${keys}', 'the sweep history pass keys are invalid');\n  return errors.length === 0;\n}\n\nfunction validateSweepHistory(doc) {`);
+  };
+  const ROWS = [
+    { id: 'C1 nothing on a reader surface', change: () => {}, name: 'NOTHING' },
+    { id: 'C2 added finding code', name: 'EXAMPLE_READER_CODE', why: /the finding code EXAMPLE_READER_CODE/,
+      change: () => edit(STATE, 'const FINDING_CODES = Object.freeze({\n', "const FINDING_CODES = Object.freeze({\n  EXAMPLE_READER_CODE: { source: 'reconcile', catch_all: true, next_action: 'Controller: act on the example' },\n") },
+    { id: 'C3 added record field', name: 'holder_example', why: /the programme record field fence\.holder_example/,
+      change: () => edit(STATE, "fence: { all: ['epoch', 'holder_prefix', 'holder_session'] }", "fence: { all: ['epoch', 'holder_prefix', 'holder_session', 'holder_example'] }") },
+    { id: 'C4 added schema property', name: 'example_field', why: /child-state-v2\.schema\.json property example_field/,
+      change: () => editSchema(`${SCHEMAS}/child-state-v2.schema.json`, schema => { schema.properties.example_field = { type: 'string' }; }) },
+    { id: 'C4 added schema value', name: 'EXAMPLE_VALUE', why: /child-state-v2\.schema\.json value EXAMPLE_VALUE/,
+      change: () => editSchema(`${SCHEMAS}/child-state-v2.schema.json`, schema => { firstEnum(schema).push('EXAMPLE_VALUE'); }) },
+    { id: 'C4 added schema file', name: 'example-v1', why: /the new programme schema example-v1/,
+      change: () => write(`${SCHEMAS}/example-v1.schema.json`, `${JSON.stringify({ type: 'object', additionalProperties: false, properties: { schema: { const: 'toolkit.example.v1' } } }, null, 2)}\n`) },
+    { id: 'C5 added stored value (array)', name: 'example_kind', why: /the stored value example_kind \(EFFECT_KINDS in programme-state\.cjs/,
+      change: () => edit(STATE, "'post_closing_backstop', 'freeze_page'];", "'post_closing_backstop', 'freeze_page', 'example_kind'];") },
+    { id: 'C5 added stored value (frozen)', name: 'example-host', why: /the stored value example-host \(GATE_SESSION_HOSTS in programme-state\.cjs/,
+      change: () => edit(STATE, "'codex-app', 'codex-exec']);", "'codex-app', 'codex-exec', 'example-host']);") },
+    { id: 'C5 added sweep stop reason (list over two lines)', name: 'an example stop', why: /the stored value an example stop \(SWEEP_STOP_REASONS in programme-state\.cjs/,
+      change: () => edit(STATE, "\n  'another pass took over', 'a GitHub request failed', 'an error'];", "\n  'another pass took over', 'a GitHub request failed', 'an error', 'an example stop'];") },
+    { id: 'C5 added pass phase', name: 'example_phase', why: /the stored value example_phase \(PASS_PHASES in programme-state\.cjs/,
+      change: () => edit(STATE, "'closing', 'unknown'];", "'closing', 'example_phase', 'unknown'];") },
+    { id: 'C5 added page archive note reason', name: 'example_reason', why: /the stored value example_reason \(NOTE_REASONS in programme-page-archive\.cjs/,
+      change: () => edit(ARCHIVE, "'secret_like', 'comment_not_exact'];", "'secret_like', 'comment_not_exact', 'example_reason'];") },
+    { id: 'C5 added sweep lease key (inline check)', name: 'example_key', why: /the stored value or key example_key \(a check in validateSweepRecord, programme-state\.cjs/,
+      change: () => edit(STATE, "'stopped_passes', 'reason', 'unreported', 'streaks'] }, 'sweep record');", "'stopped_passes', 'reason', 'unreported', 'streaks', 'example_key'] }, 'sweep record');") },
+    { id: 'C5 added sweep holder host (inline check)', name: 'example-place', why: /the stored value or key example-place \(a check in validateSweepRecord, programme-state\.cjs/,
+      change: () => edit(STATE, "['computer', 'cloud'].includes(doc.holder.host)", "['computer', 'cloud', 'example-place'].includes(doc.holder.host)") },
+    { id: 'C5 added sweep holder key (joined key set)', name: 'example_lease', why: /the stored value or key example_lease \(a key set in a check in validateSweepRecord, programme-state\.cjs/,
+      change: () => edit(STATE, "=== 'expires_at,host,nonce,progress'", "=== 'example_lease,expires_at,host,nonce,progress'") },
+    { id: 'C5 added sweep history pass key (joined key set)', name: 'example_pass', why: /the stored value or key example_pass \(a key set in a check in validateSweepHistory, programme-state\.cjs/,
+      change: () => edit(STATE, "=== 'at,complete,left,read'", "=== 'at,complete,example_pass,left,read'") },
+    { id: 'C5 added public record field', name: 'example_public', why: /the public record field gate\.example_public/,
+      change: () => edit(STATE, "gate: { all: ['role', 'state', 'session_hash', 'assignment', 'returns'],", "gate: { all: ['role', 'state', 'session_hash', 'assignment', 'returns', 'example_public'],") },
+    // A key another check already holds (the lease holder's host) is still new where it is added.
+    { id: 'C5 key another check holds, in a renamed function', name: 'host', why: /the stored value or key host \(a key set in a check in validateSweepHistoryRecord, programme-state\.cjs/,
+      change: () => {
+        edit(STATE, 'function validateSweepHistory(doc) {', 'function validateSweepHistoryRecord(doc) {');
+        edit(STATE, "=== 'at,complete,left,read'", "=== 'at,complete,host,left,read'");
+      } },
+    { id: 'C5 key another check holds, in a check moved to a new helper', name: 'host', why: /the stored value or key host \(a key set in a check in validSweepPass, programme-state\.cjs/,
+      change: () => moveIntoHelper('at,complete,host,left,read') },
+    // HEAD_BOUND_UAT makes a check require at_head: without it older copies refuse what the head writes.
+    { id: 'C5 value removed from a list that requires more', name: 'UAT_PARTIAL_REQUIRED', why: /the stored value UAT_PARTIAL_REQUIRED without the check HEAD_BOUND_UAT gave it/,
+      change: () => edit(STATE, "const HEAD_BOUND_UAT = ['PASSED', 'UAT_RETAINED', 'UAT_PARTIAL_REQUIRED'];", "const HEAD_BOUND_UAT = ['PASSED', 'UAT_RETAINED'];") },
+    { id: 'C6 removed code and value', name: 'ATTENTION_FULL',
+      change: () => {
+        edit(STATE, /\n {2}ATTENTION_FULL: [^\n]*/.exec(read(STATE))[0], '');
+        edit(STATE, "'reparent', 'detach', ", "'reparent', ");
+      } },
+    { id: 'C7 gate at or below the newest flagged release', name: 'NEW_READERS_SINCE', change: gate(baseVersion) },
+    { id: 'C8 gate at the base\'s next version', name: 'NEW_READERS_SINCE', why: /NEW_READERS_SINCE/, change: gate(nextMinor) },
+    { id: 'C9 gate above both', name: 'NEW_READERS_SINCE', why: /NEW_READERS_SINCE/, change: gate('99.0.0') },
+  ];
+  const FRAGMENT = 'repo/docs/changelog.d/feature.md';
+  const notes = '### Changed\n\n- **A change:** what it does.\n';
+  const section = bullet => `${notes}\n${HEADING}\n\n- ${bullet}\n`;
+  const naming = name => section(`**Governed repositories raise min_toolkit to this release:** it adds \`${name}\`, which older copies refuse.`);
+  const COLUMNS = {
+    none: row => ({ [FRAGMENT]: notes }),
+    fragment: row => ({ [FRAGMENT]: naming(row.name) }),
+    bumped: row => ({
+      [VERSION_REL_PATH]: `${JSON.stringify({ ...JSON.parse(read(VERSION_REL_PATH)), version: nextMinor }, null, 2)}\n`,
+      [CHANGELOG]: versionAtMerge.foldFragments(baseChangelog, nextMinor, [versionAtMerge.parseFragment(naming(row.name))]),
+    }),
+    unnamed: row => ({ [FRAGMENT]: section('**Governed repositories raise min_toolkit to this release:** it adds a rule older copies get wrong.') }),
+    empty: row => ({ [FRAGMENT]: `${notes}\n${HEADING}\n` }),
+  };
+  // Expected outcome per row and column: true passes, false fails.
+  const P = true;
+  const F = false;
+  const EXPECTED = {
+    'C1 nothing on a reader surface': { none: P, fragment: P, bumped: P, unnamed: P, empty: F },
+    'C2 added finding code': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C3 added record field': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C4 added schema property': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C4 added schema value': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C4 added schema file': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C5 added stored value (array)': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C5 added stored value (frozen)': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C5 added sweep stop reason (list over two lines)': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C5 added pass phase': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C5 added page archive note reason': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C5 added sweep lease key (inline check)': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C5 added sweep holder host (inline check)': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C5 added sweep holder key (joined key set)': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C5 added sweep history pass key (joined key set)': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C5 added public record field': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C5 key another check holds, in a renamed function': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C5 key another check holds, in a check moved to a new helper': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C5 value removed from a list that requires more': { none: F, fragment: P, bumped: P, unnamed: F, empty: F },
+    'C6 removed code and value': { none: P, fragment: P, bumped: P, unnamed: P, empty: F },
+    'C7 gate at or below the newest flagged release': { none: P, fragment: P, bumped: P, unnamed: P, empty: F },
+    'C8 gate at the base\'s next version': { none: F, fragment: P, bumped: P, unnamed: P, empty: F },
+    'C9 gate above both': { none: F, fragment: F, bumped: F, unnamed: F, empty: F },
+  };
+
+  const savedRoot = process.env.TOOLKIT_WORKSPACE_ROOT;
+  const savedBase = process.env.DIFF_BASE;
+  process.env.TOOLKIT_WORKSPACE_ROOT = root;
+  const validatePath = require.resolve(path.join(scripts, 'validate-toolkit.cjs'));
+  delete require.cache[validatePath];
+  const { validateVersionAgainstBase } = require(validatePath);
+  delete require.cache[validatePath];
+  t.after(() => {
+    if (savedRoot === undefined) delete process.env.TOOLKIT_WORKSPACE_ROOT; else process.env.TOOLKIT_WORKSPACE_ROOT = savedRoot;
+    if (savedBase === undefined) delete process.env.DIFF_BASE; else process.env.DIFF_BASE = savedBase;
+  });
+  const validate = diffBase => {
+    process.env.DIFF_BASE = diffBase;
+    const errors = [];
+    validateVersionAgainstBase(errors);
+    return errors;
+  };
+
+  assert.deepEqual(ROWS.map(row => row.id), Object.keys(EXPECTED), 'every row has its expected outcomes');
+  for (const row of ROWS) {
+    for (const [column, files] of Object.entries(COLUMNS)) {
+      restore();
+      row.change();
+      for (const [rel, text] of Object.entries(files(row))) write(rel, text);
+      const errors = validate(base);
+      const label = `${row.id}, ${column}: ${errors.join(' | ')}`;
+      if (EXPECTED[row.id][column]) {
+        assert.deepEqual(errors, [], label);
+        continue;
+      }
+      assert.ok(errors.length > 0, `${label} should fail`);
+      if (column === 'empty') assert.ok(errors.some(error => /has an empty "### Older copies must update" section/.test(error)), label);
+      else if (column === 'unnamed' && !/^C[89] /.test(row.id)) assert.ok(errors.some(error => new RegExp(`does not name [^|]*${row.name}`).test(error)), label);
+      else assert.ok(errors.some(error => row.why.test(error)), label);
+    }
+  }
+
+  // C10: a base this checkout does not hold is a failure naming the fix, never a skip.
+  restore();
+  assert.equal(run('status', '--porcelain'), '', 'each case put back exactly the base');
+  const missing = 'f'.repeat(40);
+  assert.match(validate(missing).join('\n'), /fetch full history/);
+  assert.match(readers.readersFirstProblems({ workspace: root, base: missing }).join('\n'), /cannot read the base [0-9a-f]{40}.*fetch full history/);
+
+  // What the check cannot read on this branch is a problem, never a skip.
+  const unreadable = [
+    ['a finding code over two lines', /FINDING_CODES is not one entry on one line/,
+      () => edit(STATE, 'const FINDING_CODES = Object.freeze({\n', "const FINDING_CODES = Object.freeze({\n  EXAMPLE_READER_CODE: {\n    source: 'reconcile', next_action: 'Controller: act' },\n")],
+    ['a record shape over two lines', /SHAPES is not one entry on one line/,
+      () => edit(STATE, "  fence: { all: ['epoch', 'holder_prefix', 'holder_session'] },", "  fence: {\n    all: ['epoch', 'holder_prefix', 'holder_session'] },")],
+    ['a stored value list holding a name', /programme-state\.cjs has no "const EFFECT_KINDS = \[\.\.\.\]" list of quoted values/,
+      () => edit(STATE, "const EFFECT_KINDS = ['attach', ", "const EFFECT_KINDS = [EXTRA_KIND, 'attach', ")],
+    ['a page archive list gone', /programme-page-archive\.cjs has no "const NOTE_REASONS = \[\.\.\.\]" list of quoted values/,
+      () => edit(ARCHIVE, 'const NOTE_REASONS = [', 'const NOTE_REASON_LIST = [')],
+    ['a check list over two lines', /programme-state\.cjs line \d+ opens a list of quoted values in a check that does not close on that line/,
+      () => edit(STATE, "['computer', 'cloud'].includes(doc.holder.host)", "['computer',\n      'cloud'].includes(doc.holder.host)")],
+    ['a key set joined and compared another way', /programme-state\.cjs line \d+ compares a joined key set in a check other than as/,
+      () => edit(STATE, "Object.keys(doc.streaks).sort().join(',') === 'busy,graphql'", "Object.keys(doc.streaks).sort().join(',') === STREAK_KEYS")],
+    ['a shape built from a named list', /programme-state\.cjs line \d+ gives a shape in a check whose keys are not an array of quoted values/,
+      () => edit(STATE, "checkShape(errors, value, { all: ['queue', 'failures'] }, 'sweep');", "checkShape(errors, value, { all: SWEEP_KEYS }, 'sweep');")],
+    ['a spread of a list the check does not read', /programme-state\.cjs line \d+ spreads SWEEP_KEYS in a check, which is neither a list in STORED_VALUE_LISTS/,
+      () => edit(STATE, "checkShape(errors, value, { all: ['queue', 'failures'] }, 'sweep');", "checkShape(errors, value, { all: [...SWEEP_KEYS, 'failures'] }, 'sweep');")],
+    ['a key set joined and compared loosely', /programme-state\.cjs line \d+ compares a joined key set in a check other than as/,
+      () => edit(STATE, "=== 'busy,graphql'", "== 'busy,graphql'")],
+    ['a shape passed as a named object', /programme-state\.cjs line \d+ passes checkShape the shape HISTORY_SHAPE/,
+      () => edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');", "checkShape(errors, doc, HISTORY_SHAPE, 'sweep history');")],
+    ['a local list changed before its spread', /programme-state\.cjs line \d+ spreads keys in a check, a list validateSweepHistory changes/,
+      () => edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
+        "const keys = ['schema', 'repository', 'started_at'];\n    keys.push('passes', 'example_pushed');\n    checkShape(errors, doc, { all: [...keys] }, 'sweep history');")],
+    ['a capitalised list a check tests that is not read', /programme-state\.cjs line \d+ tests EXAMPLE_STATES in a check, a list not in STORED_VALUE_LISTS/,
+      () => edit(STATE, 'check(errors, EFFECT_KINDS.includes(', 'check(errors, EXAMPLE_STATES.includes(')],
+    ['a readers gate set as an export', /programme-readers\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
+      () => edit(READERS, /const NEW_READERS_SINCE = '[^']+';/.exec(read(READERS))[0], "exports.NEW_READERS_SINCE = '3.1.0';")],
+    ['a readers gate as an object property', /programme-freeze\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
+      () => edit(FREEZE, /const FROZEN_READERS_SINCE = '[^']+';/.exec(read(FREEZE))[0], "const GATES = { FROZEN_READERS_SINCE: '3.1.0' };")],
+    ['a readers gate as an object property from a name', /programme-freeze\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
+      () => edit(FREEZE, /const FROZEN_READERS_SINCE = '[^']+';/.exec(read(FREEZE))[0], 'const GATES = { FROZEN_READERS_SINCE: NEXT_RELEASE };')],
+    ['a readers gate set through a quoted export key', /programme-readers\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
+      () => edit(READERS, /const NEW_READERS_SINCE = '[^']+';/.exec(read(READERS))[0], "exports['NEW_READERS_SINCE'] = '3.1.0';")],
+    ['a readers gate as an object property after a block comment', /programme-freeze\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
+      () => edit(FREEZE, /const FROZEN_READERS_SINCE = '[^']+';/.exec(read(FREEZE))[0], "const GATES = {\n  /* note */ FROZEN_READERS_SINCE: '3.1.0',\n};")],
+    ['a readers gate as a computed quoted key', /programme-freeze\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
+      () => edit(FREEZE, /const FROZEN_READERS_SINCE = '[^']+';/.exec(read(FREEZE))[0], "const GATES = { ['FROZEN_READERS_SINCE']: '3.1.0' };")],
+    ['a readers gate set with Object.defineProperty', /programme-readers\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
+      () => edit(READERS, /const NEW_READERS_SINCE = '[^']+';/.exec(read(READERS))[0], "Object.defineProperty(exports, 'NEW_READERS_SINCE', { value: '3.1.0' });")],
+    ['a local list changed through Object.assign before its spread', /programme-state\.cjs line \d+ spreads keys in a check, a list validateSweepHistory changes, or hands to other code or another name/,
+      () => edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
+        "const keys = ['schema', 'repository', 'started_at', 'passes'];\n    Object.assign(keys, { 4: 'example_assigned' });\n    checkShape(errors, doc, { all: [...keys] }, 'sweep history');")],
+    ['a local list changed through an alias before its spread', /programme-state\.cjs line \d+ spreads keys in a check, a list validateSweepHistory changes, or hands to other code or another name/,
+      () => edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
+        "const keys = ['schema', 'repository', 'started_at', 'passes'];\n    const alias = keys;\n    alias.push('example_aliased');\n    checkShape(errors, doc, { all: [...keys] }, 'sweep history');")],
+    ['a readers gate as an object property from a name, after a block comment', /programme-freeze\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
+      () => edit(FREEZE, /const FROZEN_READERS_SINCE = '[^']+';/.exec(read(FREEZE))[0], 'const GATES = {\n  /* note */ FROZEN_READERS_SINCE: NEXT_RELEASE,\n};')],
+    ['a readers gate set with a logical assignment', /programme-readers\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
+      () => edit(READERS, /const NEW_READERS_SINCE = '[^']+';/.exec(read(READERS))[0], "exports.NEW_READERS_SINCE ??= '3.1.0';")],
+    ...[
+      ['changed through Object.assign on a line opening with a block comment', ["/* more */ Object.assign(keys, { 4: 'example_assigned' });"]],
+      ['changed through an alias on a line opening with a block comment', ['/* alias */ const alias = keys;', "alias.push('example_aliased');"]],
+      ['changed by a compound index assignment', ["keys[3] += '_example';"]],
+      ['changed by a logical index assignment', ["keys[4] ??= 'example_logical';"]],
+      ['changed inside a template literal', ["const note = `${Object.assign(keys, { 4: 'example_template' })}`;"]],
+    ].map(([what, body]) => [`a local list ${what} before its spread`, /programme-state\.cjs line \d+ spreads keys in a check, a list validateSweepHistory changes, or hands to other code or another name/,
+      () => edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
+        `const keys = ['schema', 'repository', 'started_at', 'passes'];\n${body.map(line => `    ${line}\n`).join('')}    checkShape(errors, doc, { all: [...keys] }, 'sweep history');`)]),
+    ['a local list changed in a function declared after its spread', /programme-state\.cjs line \d+ spreads keys in a check, a list validateSweepHistory changes, or hands to other code or another name/,
+      () => edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
+        "const keys = ['schema', 'repository', 'started_at', 'passes'];\n    addKey();\n    checkShape(errors, doc, { all: [...keys] }, 'sweep history');\n    function addKey() { keys.push('example_nested'); }")],
+    // A regular expression after `=>` holding a backtick, in an ordinary line above the check, must not
+    // hide later code; nor may a string continued with a trailing backslash.
+    ...[
+      ['changed through Object.assign', ["Object.assign(keys, { 4: 'example_assigned' });"]],
+      ['changed through an alias', ['const alias = keys;', "alias.push('example_aliased');"]],
+      ['handed to a call', ['extend(keys);']],
+      ['changed by a compound index assignment', ["keys[3] += '_example';"]],
+    ].map(([what, body]) => [`a local list ${what} below a regular expression holding a backtick`, /programme-state\.cjs line \d+ spreads keys in a check, a list validateSweepHistory changes, or hands to other code or another name/,
+      () => {
+        edit(STATE, 'function validateSweepHistory(doc) {', 'const fencedLine = line => /^\\s*`{3}/.test(line);\n\nfunction validateSweepHistory(doc) {');
+        edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
+          `const keys = ['schema', 'repository', 'started_at', 'passes'];\n${body.map(line => `    ${line}\n`).join('')}    checkShape(errors, doc, { all: [...keys] }, 'sweep history');`);
+      }]),
+    ...[
+      ['changed by a destructuring index set', ["[keys[3]] = ['example_destructured'];"]],
+      ['changed on the line after a string continued with a backslash', ["const text = 'abc\\", "def'; keys[3] += '_example';"]],
+    ].map(([what, body]) => [`a local list ${what} before its spread`, /programme-state\.cjs line \d+ spreads keys in a check, a list validateSweepHistory changes, or hands to other code or another name/,
+      () => edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
+        `const keys = ['schema', 'repository', 'started_at', 'passes'];\n${body.map(line => `    ${line}\n`).join('')}    checkShape(errors, doc, { all: [...keys] }, 'sweep history');`)]),
+    // A division after postfix ++ or --, or after a property named like a keyword, stays a division,
+    // and a regular expression after `+-` or `-+` (no space) stays a regular expression, so neither a
+    // template opened later on the line nor a backtick inside the regular expression hides the code below.
+    ...[
+      ['a division after a property named new', 'const ratio = counts.new / counts.all; const message = `line one\nline two`;'],
+      ['a division after postfix ++', 'const half = count++ / 2; const message = `line one\nline two`;'],
+      ['a division after postfix --', 'const half = count-- / 2; const message = `line one\nline two`;'],
+      ['a division after a property named new inside a two-line template', 'const share = `${counts.new / counts.all}\nmore`;'],
+      ['a regular expression after +-', 'const neg = 1+-/`/.lastIndex;'],
+      ['a regular expression after -+', 'const pos = 1-+/`/.lastIndex;'],
+    ].map(([what, above]) => [`a local list changed through Object.assign below ${what}`, /programme-state\.cjs line \d+ spreads keys in a check, a list validateSweepHistory changes, or hands to other code or another name/,
+      () => {
+        edit(STATE, 'function validateSweepHistory(doc) {', `${above}\n\nfunction validateSweepHistory(doc) {`);
+        edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
+          "const keys = ['schema', 'repository', 'started_at', 'passes'];\n    Object.assign(keys, { 4: 'example_assigned' });\n    checkShape(errors, doc, { all: [...keys] }, 'sweep history');");
+      }]),
+    // A destructuring index set anywhere on a line, not only at its start.
+    ...[
+      ['after a leading semicolon', ";[keys[3]] = ['example_destructured'];"],
+      ['after an if', "if (doc) [keys[3]] = ['example_destructured'];"],
+      ['as a for...of target', "for ([keys[3]] of [['example_destructured']]);"],
+      ['inside a template', "const note = `${[keys[3]] = ['example_destructured']}`;"],
+      ['as an arrow body', 'const setThird = value => [keys[3]] = [value];'],
+      ['after an else', "if (!doc) void 0; else [keys[3]] = ['example_destructured'];"],
+      ['after a do', "do [keys[3]] = ['example_destructured']; while (false);"],
+      ['after a spread', "const all = [...[keys[3]] = ['example_destructured']];"],
+    ].map(([what, line]) => [`a local list changed by a destructuring index set ${what} before its spread`, /programme-state\.cjs line \d+ spreads keys in a check, a list validateSweepHistory changes, or hands to other code or another name/,
+      () => edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
+        `const keys = ['schema', 'repository', 'started_at', 'passes'];\n    ${line}\n    checkShape(errors, doc, { all: [...keys] }, 'sweep history');`)]),
+    ['a readers gate as an object property after a comment opened on an earlier line', /programme-freeze\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
+      () => edit(FREEZE, /const FROZEN_READERS_SINCE = '[^']+';/.exec(read(FREEZE))[0], 'const GATES = {\n  /* note\n  */ FROZEN_READERS_SINCE: NEXT_RELEASE,\n};')],
+    ['a readers gate as a getter', /programme-freeze\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
+      () => edit(FREEZE, /const FROZEN_READERS_SINCE = '[^']+';/.exec(read(FREEZE))[0], 'const GATES = { get FROZEN_READERS_SINCE() { return NEXT_RELEASE; } };')],
+    ...[
+      ['a comment', '/* open'],
+      ['a template', 'const open = `text'],
+      ['quoted text continued with a backslash', "const open = 'text\\"],
+    ].map(([what, tail]) => [`the state module ending inside ${what}`, /programme-state\.cjs ends inside a comment, quoted text or template/,
+      () => write(STATE, `${read(STATE)}\n${tail}`)]),
+    ['a readers gate in another form', /programme-readers\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
+      () => edit(READERS, /const NEW_READERS_SINCE = '[^']+';/.exec(read(READERS))[0], 'const NEW_READERS_SINCE = "3.1.0";')],
+    ['a readers gate inside a function, in a nested folder', /scripts\/nested\/deep\.cjs line 2 declares or sets a readers gate the readers-first check cannot read/,
+      () => write('skills/github-program-reconciler/scripts/nested/deep.cjs', "function since() {\n  const DEEP_READERS_SINCE = '3.1.0';\n}\n")],
+    ['a readers gate above both, in a nested folder', /scripts\/nested\/deep\.cjs sets DEEP_READERS_SINCE to 99\.0\.0/,
+      () => write('skills/github-program-reconciler/scripts/nested/deep.cjs', "const DEEP_READERS_SINCE = '99.0.0';\n")],
+    ['the state module gone', /programme-state\.cjs cannot be read/, () => write(STATE, null)],
+    ['a schema that is not JSON', /child-state-v2\.schema\.json is not readable JSON/, () => write(`${SCHEMAS}/child-state-v2.schema.json`, '{ not json')],
+  ];
+  for (const [id, why, change] of unreadable) {
+    restore();
+    change();
+    write(FRAGMENT, notes);
+    assert.match(readers.readersFirstProblems({ workspace: root, base }).join('\n'), why, id);
+  }
+
+  // A name counts only in backticks: the plain word, or a longer name holding it, never names it.
+  for (const plain of ['it adds EXAMPLE_READER_CODE, which older copies refuse.', 'it adds `EXAMPLE_READER_CODE_TWO`, which older copies refuse.']) {
+    restore();
+    ROWS[1].change();
+    write(FRAGMENT, section(`**Governed repositories raise min_toolkit to this release:** ${plain}`));
+    assert.match(readers.readersFirstProblems({ workspace: root, base }).join('\n'), /does not name the finding code EXAMPLE_READER_CODE,.* in backticks/, plain);
+  }
+
+  // A renamed function adds nothing its checks already listed at the base, and the check helpers' own
+  // definitions are no checks: a new record field is the only item, never "a check in check".
+  restore();
+  edit(STATE, 'function validateSweepHistory(doc) {', 'function validateSweepHistoryRecord(doc) {');
+  write(FRAGMENT, notes);
+  assert.deepEqual(readers.readersFirstProblems({ workspace: root, base }), [], 'a rename alone');
+  edit(STATE, "=== 'at,complete,left,read'", "=== 'at,complete,example_moved,left,read'");
+  assert.match(readers.readersFirstProblems({ workspace: root, base }).join('\n'), /adds the stored value or key example_moved \(a key set in a check in validateSweepHistoryRecord/, 'a new key in a renamed function');
+  edit(STATE, "'started_at', 'passes'] }, 'sweep history');", "'started_at', 'passes', 'holder'] }, 'sweep history');");
+  assert.match(readers.readersFirstProblems({ workspace: root, base }).join('\n'), /adds .*the stored value or key holder \(a check in validateSweepHistoryRecord/, 'a key another check holds, added to a renamed function\'s shape');
+  restore();
+  moveIntoHelper('at,complete,left,read');
+  write(FRAGMENT, notes);
+  assert.deepEqual(readers.readersFirstProblems({ workspace: root, base }), [], 'a check moved into a new helper alone');
+  // A move is matched to the check it left, not by name: a key dropped from the sweep lease's check and
+  // added to the sweep history's new helper or renamed function (another document) is new.
+  for (const [id, change, why] of [
+    ['a key moved from another document\'s check into a new helper', () => moveIntoHelper('at,complete,left,nonce,read'), /adds the stored value or key nonce \(a key set in a check in validSweepPass/],
+    ['a key moved from another document\'s check into a renamed function', () => {
+      edit(STATE, 'function validateSweepHistory(doc) {', 'function validateSweepHistoryRecord(doc) {');
+      edit(STATE, "=== 'at,complete,left,read'", "=== 'at,complete,left,nonce,read'");
+    }, /adds the stored value or key nonce \(a key set in a check in validateSweepHistoryRecord/],
+    // Only a call in code counts as the old check calling the new one, never a comment or message.
+    ...[
+      ['a trailing comment', "'the sweep record holder is invalid'); // nonce now in validSweepPass"],
+      ['its message', "'the sweep record holder is invalid (pass keys: validSweepPass)');"],
+    ].map(([where, line]) => [`a key moved from another document's check into a new helper, named in ${where}`, () => {
+      edit(STATE, "'expires_at,host,progress', 'the sweep record holder is invalid');", `'expires_at,host,progress', ${line}`);
+      moveIntoHelper('at,complete,left,nonce,read');
+    }, /adds the stored value or key nonce \(a key set in a check in validSweepPass/]),
+  ]) {
+    restore();
+    edit(STATE, "=== 'expires_at,host,nonce,progress'", "=== 'expires_at,host,progress'");
+    change();
+    write(FRAGMENT, notes);
+    assert.match(readers.readersFirstProblems({ workspace: root, base }).join('\n'), why, id);
+  }
+  // A local list a function only reads (spread, includes, for...of) is read, and its values are new.
+  restore();
+  edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
+    "const keys = ['schema', 'repository', 'started_at', 'passes', 'example_read'];\n    for (const key of keys) check(errors, keys.includes(key), 'a key');\n    checkShape(errors, doc, { all: [...keys] }, 'sweep history');");
+  write(FRAGMENT, notes);
+  const readProblems = readers.readersFirstProblems({ workspace: root, base });
+  assert.equal(readProblems.length, 1, readProblems.join(' | '));
+  assert.match(readProblems[0], /^this branch adds the stored value or key example_read \(a check in validateSweepHistory, through keys/);
+  // Read in a template, or named in a comment or quoted text, a local list is still only read.
+  restore();
+  edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
+    "const keys = ['schema', 'repository', 'started_at', 'passes'];\n    /* keys = more */ const note = `${keys.join(',')} or Object.assign(keys)`; // alias = keys\n    checkShape(errors, doc, { all: [...keys] }, `sweep history ${note}`);");
+  write(FRAGMENT, notes);
+  assert.deepEqual(readers.readersFirstProblems({ workspace: root, base }), [], 'a local list read in a template and named in comments and text');
+  // A division after a property named like a keyword, inside a one-line template, reads as closed code.
+  restore();
+  edit(STATE, 'function validateSweepHistory(doc) {', 'const share = `${counts.new / counts.all}`;\n\nfunction validateSweepHistory(doc) {');
+  write(FRAGMENT, notes);
+  assert.deepEqual(readers.readersFirstProblems({ workspace: root, base }), [], 'a division inside a one-line template');
+  // A two-space `for` line is a block inside its function, never a function: a key another function's
+  // loop already lists is still new where it is added.
+  restore();
+  edit(STATE, 'function validateSweepHistory(doc) {\n', "function validateSweepHistory(doc) {\n  for (const part of []) {\n    check(errors, ['section'].includes(part), 'an example');\n  }\n");
+  write(FRAGMENT, notes);
+  const loopProblems = readers.readersFirstProblems({ workspace: root, base });
+  assert.equal(loopProblems.length, 1, loopProblems.join(' | '));
+  assert.match(loopProblems[0], /^this branch adds the stored value or key section \(a check in validateSweepHistory, programme-state\.cjs\), which/);
+  // HEAD_BOUND_UAT and DECIDED_REVIEW make a check require more: an addition asks less of older
+  // copies, a removal of a value still stored is new, and a value gone from the stored values is not.
+  for (const [from, to, why] of [
+    ["const DECIDED_REVIEW = ['PASSED', 'NOT_PASSED'];", "const DECIDED_REVIEW = ['PASSED', 'NOT_PASSED', 'IN_REVIEW'];", null],
+    ["const DECIDED_REVIEW = ['PASSED', 'NOT_PASSED'];", "const DECIDED_REVIEW = ['PASSED'];", /^this branch adds the stored value NOT_PASSED without the check DECIDED_REVIEW gave it/],
+  ]) {
+    restore();
+    edit(STATE, from, to);
+    write(FRAGMENT, notes);
+    const found = readers.readersFirstProblems({ workspace: root, base });
+    if (why) assert.match(found.join('\n'), why, to);
+    else assert.deepEqual(found, [], to);
+  }
+  restore();
+  edit(STATE, "const HEAD_BOUND_UAT = ['PASSED', 'UAT_RETAINED', 'UAT_PARTIAL_REQUIRED'];", "const HEAD_BOUND_UAT = ['PASSED', 'UAT_RETAINED'];");
+  edit(STATE, "'UAT_RETAINED', 'UAT_PARTIAL_REQUIRED', 'UAT_FULL_REQUIRED'];", "'UAT_RETAINED', 'UAT_FULL_REQUIRED'];");
+  write(FRAGMENT, notes);
+  assert.deepEqual(readers.readersFirstProblems({ workspace: root, base }), [], 'a value gone from HEAD_BOUND_UAT and UAT_STATES');
+  restore();
+  ROWS[2].change();
+  write(FRAGMENT, notes);
+  const fieldProblems = readers.readersFirstProblems({ workspace: root, base });
+  assert.equal(fieldProblems.length, 1, fieldProblems.join(' | '));
+  assert.match(fieldProblems[0], /^this branch adds the programme record field fence\.holder_example, which/);
+
+  // A stored value list the base does not have at all reads as empty there: its values are added.
+  restore();
+  edit(STATE, /\nconst QUEUE_SIZES = [^\n]*/.exec(read(STATE))[0], '');
+  run('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-am', 'a base without the list');
+  const older = run('rev-parse', 'HEAD');
+  run('checkout', '-q', '-f', base);
+  write(FRAGMENT, notes);
+  const listProblems = readers.readersFirstProblems({ workspace: root, base: older });
+  assert.equal(listProblems.length, 1, listProblems.join(' | '));
+  assert.match(listProblems[0], /adds the stored value S \(QUEUE_SIZES in programme-state\.cjs\), the stored value M .*the stored value L /);
+});
+
+test('this repository passes its own readers-first check', () => {
+  assert.deepEqual(readers.readersFirstProblems({ workspace: repoRoot, base: 'HEAD' }), []);
+});

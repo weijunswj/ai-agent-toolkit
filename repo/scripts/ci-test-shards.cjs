@@ -251,6 +251,16 @@ function estimateShardSeconds(files, durations = {}, concurrency = 3) {
   return Math.max(...slots);
 }
 
+// A file's time limit on one system, from the manifest's budgets: its raised budget, else the
+// system's per-file budget, or undefined when the system has none. The duration check, the shard
+// runner's re-measure and the timing refresh all read this one rule.
+function fileLimit(budgets, system, file) {
+  const limit = ((budgets && budgets.seconds_per_file) || {})[system];
+  if (limit === undefined) return undefined;
+  const raise = ((budgets && budgets.raised) || {})[`${system}:${file}`];
+  return raise ? raise.seconds : limit;
+}
+
 function relativeTestFile(root, file) {
   const relative = path.relative(root, path.resolve(root, file)).split(path.sep).join('/');
   return relative;
@@ -904,6 +914,7 @@ module.exports = Object.freeze({
   dateBoundTestFiles,
   discoverTestFiles,
   estimateShardSeconds,
+  fileLimit,
   gateCommands,
   loadManifest,
   loadSkipList,

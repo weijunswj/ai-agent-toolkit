@@ -1,5 +1,37 @@
 # Toolkit Changelog
 
+## 3.249.0
+
+### Added
+
+- **Older copies must update:** a change that adds something older Toolkit copies cannot read says so in an `### Older copies must update` section of its changelog fragment, naming each thing it adds in backticks. The bump folds the section under the new release and says so when it does. CI fails a pull request that adds a finding code, a programme record field or checked key, a programme schema property or value, or a stored value (an effect kind, a gate or UAT state, a sweep stop reason, a host name) without the section naming it, or a readers gate above the newest release that carries the section. An empty section, or the heading inside a fenced code block, is a fragment problem.
+
+## 3.248.4
+
+### Fixed
+
+- **Plugin setup exit wait:** Claude Code and Codex plugin setup no longer warns that `plugin update`, `plugin install` or `plugin add` "did not exit cleanly" when the command finished its work and exited a moment later. Once the installed state verifies, setup waits for the command to report its exit, up to 5 seconds and never past the mutation deadline, and moves on the moment it does; only a command still running after that, or one that exited with an error, gets the warning and is ended.
+- **Setup test timing:** the Codex setup tests give a plugin add 30 seconds to verify instead of 2, measured against a slow reinstall on a busy computer, and the test of the add deadline keeps its own short deadline. The fake Codex CLI exits after installing unless a test is about a command that never exits.
+
+## 3.248.3
+
+### Fixed
+
+- **Governance reads with a shell's own Git settings:** Toolkit no longer refuses every setting a shell passes to git through `GIT_CONFIG_COUNT` (Codex Desktop on Windows sets ten), which read governance as off and stopped programme commands there. Git now lists the settings and its own URL matcher says which apply to the repository's address; credential `helper`, `username`, `useHttpPath` and `interactive` settings, HTTP sign-in and timing settings, `safe.directory` and HTTP settings for other websites are accepted (apart from their `proxy`, `sslVerify` and `curloptResolve` settings, which still hold the read for any website), while URL rewrites, other credential settings, proxies, TLS and redirect settings for the repository's address, transport commands, remote definitions, includes and unknown keys still hold the read. `toolkit governance status` names the first refused key, never its value (or, where the shell sets such settings, says the git config could not be read when git cannot read its own config files, or that git could not be started), and every git call of the read now runs with the settings that were judged.
+
+## 3.248.2
+
+### Fixed
+
+- The CI test-time check no longer fails a pull request because one test file stalled on a busy runner. A passing shard now runs each file that went over its time budget once more, alone (the three most over at most); the check passes the file only when that second run passed, ran the same tests and stayed within the same budget, and prints both times. A second run that skipped or dropped tests does not count, and the output says why. A file slow on its own still fails, a test that fails in its second run fails the shard, and the budgets stay as measured.
+- The validation guide names the one raised test-time budget that still exists.
+
+## 3.248.1
+
+### Fixed
+
+- **An answered aged wait keeps the programme sweep running:** an aged-wait finding names its whole days (`1d`, `2d`), and once a disposed one was moved off the full attention list into the kept answers, the kept-answers check refused that day count and every sweep pass ended with an invalid parent state, so the programme pages stopped updating. One rule now decides which kind each finding code may carry, read by the attention list and the kept answers alike and stated the same way in the parent state schema.
+
 ## 3.248.0
 
 ### Fixed

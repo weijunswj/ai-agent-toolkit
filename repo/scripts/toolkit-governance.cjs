@@ -74,10 +74,10 @@ const BANK_UNREAD_AGENTS = 'Agents: this line is for you alone. Show the owner t
 const ANSWER_UNREAD = 'Nothing changed, and this answer was not used: GitHub could not be read just now, so this computer cannot confirm the settings merged for this repository. Type toolkit governance again in a moment.';
 // Causes that stay until someone changes this computer's or repository's settings: the unread line
 // names them, so the owner is not told to retry something a retry cannot fix.
-const LASTING_REFRESH_CAUSES = Object.freeze(['remote-redirected', 'hooks-unguarded', 'cache-unwritable']);
-function bankUnreadLine(error) {
+const LASTING_REFRESH_CAUSES = Object.freeze(['remote-redirected', 'shell-setting-refused', 'config-unreadable', 'git-not-started', 'hooks-unguarded', 'cache-unwritable']);
+function bankUnreadLine(error, detail = null) {
   if (!LASTING_REFRESH_CAUSES.includes(error)) return BANK_UNREAD;
-  return `Toolkit governance could not be shown because the settings merged for this repository could not be read: ${bindingCache.refreshReason(error)}. Nothing changed, and this does not clear on its own: fix that, then type toolkit governance again.`;
+  return `Toolkit governance could not be shown because the settings merged for this repository could not be read: ${bindingCache.refreshReason(error, detail)}. Nothing changed, and this does not clear on its own: fix that, then type toolkit governance again.`;
 }
 const CLOUD_BANK = `This is a cloud session, where Toolkit cannot check that a reply is the owner's own, so an answer in this chat cannot be recorded. Answer from a Remote Control session on your computer, or run ${CMD('setup')} in your own terminal.`;
 // The line after a reply that could not be used, asking for the reply again.
@@ -312,7 +312,7 @@ class ToolkitGovernanceCli {
     if (state.merged?.fresh && ['M1', 'M2'].includes(state.rule)) this.#proposals.settle(this.#cwd, state);
     // Why the merged binding was not read just now, in plain words (nothing to say when it was, or
     // when the repository is not a github.com one).
-    const reason = refresh.refreshed === false ? bindingCache.refreshReason(refresh.error) : null;
+    const reason = refresh.refreshed === false ? bindingCache.refreshReason(refresh.error, refresh) : null;
     const lines = describe(state);
     const pending = state.state === 'UNDECIDED' ? this.#proposals.pending(this.#cwd) : null;
     if (pending) lines.push(pending.text);
@@ -333,7 +333,7 @@ class ToolkitGovernanceCli {
     let queue = null;
     try { queue = state.root ? this.#queueReader(state.root) : null; } catch { queue = null; }
     if (queue && queue.count > 0) lines.push(`Queue: ${queue.count} turn${queue.count === 1 ? '' : 's'} waiting (oldest ${String(queue.oldest).slice(0, 10)}); they are written at the next turn end that can reach GitHub, and dropped unwritten after seven days.`);
-    const extra = { ...(governedRules ? { governed_rules: governedRules } : governedPath ? { governed_rules_missing: true } : {}), ...(task ? { task_auto_merge: task.value } : {}), ...(pending ? { pending } : {}), ...(reason ? { refresh: { refreshed: false, reason: refresh.error } } : {}), ...(hooks ? { hooks: hooks.hosts } : {}), ...(queue ? { queue } : {}) };
+    const extra = { ...(governedRules ? { governed_rules: governedRules } : governedPath ? { governed_rules_missing: true } : {}), ...(task ? { task_auto_merge: task.value } : {}), ...(pending ? { pending } : {}), ...(reason ? { refresh: { refreshed: false, reason: refresh.error, ...(refresh.error === 'shell-setting-refused' && refresh.refused_key ? { refused_key: refresh.refused_key, refused_more: refresh.refused_more } : {}) } } : {}), ...(hooks ? { hooks: hooks.hosts } : {}), ...(queue ? { queue } : {}) };
     this.#print(json, { ...state, ...extra }, lines);
     return state.rule === 'ERROR' || state.state === 'ERROR' ? 2 : 0;
   }
@@ -623,7 +623,7 @@ class ToolkitGovernanceCli {
     // to type it again; an answer is refused with nothing written (main adds its Agents line).
     if (unread(state)) {
       const cause = refreshed.refreshed === false ? refreshed.error : null;
-      this.#print(json, { state: state.state, writes: 0 }, answers === null ? [bankUnreadLine(cause), '', BANK_UNREAD_AGENTS] : [ANSWER_UNREAD]);
+      this.#print(json, { state: state.state, writes: 0 }, answers === null ? [bankUnreadLine(cause, refreshed), '', BANK_UNREAD_AGENTS] : [ANSWER_UNREAD]);
       return 1;
     }
     // The open governance pull requests are read again first, so one closed outside Toolkit no longer

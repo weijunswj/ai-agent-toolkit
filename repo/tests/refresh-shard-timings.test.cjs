@@ -58,6 +58,13 @@ test('summaries give rounded times for discovered files only and refuse other fi
   assert.throws(() => refresh.timingsFromSummaries([{ schema: 'other', system: 'linux', files: [] }], FILES), /not a toolkit-test-summary/);
 });
 
+test('shard balancing reads the shard-run time, never a file re-measured alone', () => {
+  // A file run alone is quicker than among other files, so balancing on it would under-fill shards.
+  const remeasured = summary('windows', { [FILES[0]]: 136.7 });
+  remeasured.files[0].remeasure = { seconds: 61.2, exit_code: 0 };
+  assert.deepEqual(refresh.timingsFromSummaries([remeasured], FILES).windows, { [FILES[0]]: 136.7 });
+});
+
 test('balanced and fully timed shards cross no trigger and leave the manifest as it was', () => {
   const current = manifest(even, { systems: {
     linux: { shards: [{ id: 'linux-1', files: FILES.slice(0, 3) }, { id: 'linux-2', rest: true }] },

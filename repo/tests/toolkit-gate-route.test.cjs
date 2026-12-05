@@ -125,7 +125,7 @@ test('only the launch brief counts: text outside the spawn note and later entrie
   assert.deepEqual(route.readTranscript(path.join(dir, 'missing.jsonl')), { brief: null, model: null, effort: null });
   assert.equal(route.registryModel('claude-opus-5-5[1m]'), 'opus-5.5');
   assert.equal(route.registryModel('claude-haiku-5-5-20261001'), 'haiku-5.5');
-  assert.equal(route.registryModel('gpt-6.1-sol'), 'gpt-6.1-sol');
+  assert.equal(route.registryModel('gpt-6.2-sol'), 'gpt-6.2-sol');
 });
 
 // Probes H6 and H7 of the S0 recheck on #1466 (carried as L6 of PR 1706's G2): a brief that only quotes a
@@ -238,7 +238,7 @@ test('stamp status for train acceptance reads the line against the registry', ()
     ['Route: launcher-attested opus-5.5/xhigh pin=owner-claude/opus', 'reviewer', 'missing'],
     ['Route: host-verified opus-5.5/xhigh pin=owner-claude/opus, self-check unavailable', 'reviewer', 'missing'],
     ['Route: host-verified opus-5.5/medium pin=owner-claude/opus', 'reviewer', 'off-pin'],
-    ['Route: host-verified gpt-6.1-sol/xhigh pin=owner-gpt/sol', 'reviewer', 'on-pin'],
+    ['Route: host-verified gpt-6.2-sol/xhigh pin=owner-gpt/sol', 'reviewer', 'on-pin'],
     ['Route: host-verified opus-5.5/high pin=owner-claude/BUILDER', 'reviewer', 'off-pin'],
     ['Route: host-verified opus-5.5/high pin=owner-claude/BUILDER', 'BUILDER', 'on-pin'],
     ['Route: host-verified opus-5.5/high pin=owner-claude/DISCOVERY', 'BUILDER', 'off-pin'],
