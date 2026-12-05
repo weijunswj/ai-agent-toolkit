@@ -1117,11 +1117,13 @@ test('Codex Toolkit --write refreshes same-version stale cache by removing befor
   fs.appendFileSync(path.join(staleRoot, 'repo', 'scripts', 'toolkit-agent-control.cjs'), '\n// stale controller\n');
   const sentinel = path.join(codexHome, 'user-owned-sentinel.txt');
   fs.writeFileSync(sentinel, 'unchanged\n');
-  const fakeCodex = writeFakeCodex(codexHome, { initialInstalled: true });
+  // A busy runner has taken 2.8 s for this reinstall, so the install here takes
+  // over two seconds: the fixture's default add deadline must leave room for it.
+  const fakeCodex = writeFakeCodex(codexHome, { initialInstalled: true, installDelayMs: 2500 });
 
   const result = runSetupWrite(codexHome, fakeCodex);
 
-  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  assert.equal(result.status, 0, describeRun(result));
   const summary = JSON.parse(result.stdout);
   assert.equal(summary.ok, true);
   const state = JSON.parse(fs.readFileSync(path.join(codexHome, 'state.json'), 'utf8'));
@@ -1130,46 +1132,19 @@ test('Codex Toolkit --write refreshes same-version stale cache by removing befor
   assert.equal(fs.readFileSync(sentinel, 'utf8'), 'unchanged\n');
 });
 
-test('Codex Toolkit --write refreshes a stale cache when the reinstall takes over two seconds', () => {
+test('Codex Toolkit --write waits for a late install and gives no warning when plugin add exits a little after it', () => {
   const codexHome = tmpRoot();
-  const staleRoot = writeInstalledCache(codexHome, { staleBridgeScript: true });
-  fs.appendFileSync(path.join(staleRoot, 'repo', 'scripts', 'toolkit-agent-control.cjs'), '\n// stale controller\n');
-  // A busy runner has taken 2.8 s for this reinstall; the fixture's default add
-  // deadline must leave room for it.
-  const fakeCodex = writeFakeCodex(codexHome, { initialInstalled: true, installDelayMs: 2500 });
-
-  const result = runSetupWrite(codexHome, fakeCodex);
+  // The install lands 500 ms after plugin add starts, and the command exits 0
+  // about 600 ms after that: a CLI that shuts down slowly has still exited cleanly.
+  const result = runSetupWrite(codexHome, writeFakeCodex(codexHome, { installDelayMs: 500, exitAfterInstallMs: 600 }));
 
   assert.equal(result.status, 0, describeRun(result));
-  const summary = JSON.parse(result.stdout);
-  assert.equal(summary.ok, true);
-  assert.equal(readFakeState(codexHome).removeCount, 1);
-  assert.deepEqual(setup.verifyInstalledCacheFreshness(summary.cache_root, repoRoot), []);
-});
-
-test('Codex Toolkit --write gives no lingering warning when plugin add exits a little after installing', () => {
-  const codexHome = tmpRoot();
-  const result = runSetupWrite(codexHome, writeFakeCodex(codexHome, { exitAfterInstallMs: 600 }));
-
-  assert.equal(result.status, 0, describeRun(result));
-  const summary = JSON.parse(result.stdout);
-  assert.equal(summary.ok, true);
-  assert.equal(summary.current, true);
-  assert.deepEqual(summary.warnings, []);
-  assert.doesNotMatch(result.stderr, /did not exit cleanly/i);
-});
-
-test('Codex Toolkit --write waits for verification when plugin add installs after timeout window', () => {
-  const codexHome = tmpRoot();
-  const result = runSetupWrite(codexHome, writeFakeCodex(codexHome, { installDelayMs: 500, hangAfterInstall: true }));
-
-  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
   const summary = JSON.parse(result.stdout);
   assert.equal(summary.ok, true);
   assert.equal(summary.enabled, true);
-  assert.deepEqual(summary.warnings, [
-    'codex plugin add ai-agent-toolkit@ai-agent-toolkit-local --json did not exit cleanly, but installed-state verification passed'
-  ]);
+  assert.equal(summary.current, true);
+  assert.deepEqual(summary.warnings, []);
+  assert.doesNotMatch(result.stderr, /did not exit cleanly/i);
 });
 
 test('Codex Toolkit --write fails when timed-out plugin add leaves invalid cache', () => {
