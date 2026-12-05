@@ -292,13 +292,15 @@ function readDefaultBranchBinding(root, { runGit = defaultRunGit, timeout = GIT_
   };
   // A listing git refused is held either way. To name the real cause, git lists the config once more
   // without the shell's GIT_CONFIG_COUNT: when that fails too, git cannot read the config files here
-  // (a broken .git/config, say), so the shell's settings are not blamed. Only the exit status is used.
+  // (a broken .git/config, say), so the shell's settings are not blamed; when it has no exit code at
+  // all, git did not start. Only the exit status is used.
   // Any spelling of the name is left out: Windows reads environment names in any case.
   const listingRefused = listed => {
     if (listed.run.status !== 0) {
       const withoutShell = Object.fromEntries(Object.entries(environment).filter(([name]) => name.toUpperCase() !== 'GIT_CONFIG_COUNT'));
       const plain = git(LIST_CONFIG, deadline, withoutShell);
       if (plain.timedOut) return held(plain);
+      if (!Number.isInteger(plain.status)) return { status: 'unknown', error: 'git-not-started' };
       if (plain.status !== 0) return { status: 'unknown', error: 'config-unreadable' };
     }
     return refusedShell(['GIT_CONFIG_COUNT']);
@@ -387,11 +389,12 @@ function removeKilledFetchLock(git, root, tracking, started) {
 // It holds every code that can reach `status` and the bank: 'refresh-failed' comes only from the
 // side-by-side session-start read, and an origin that cannot be read is answered as 'not-applicable'
 // (refreshMergedBinding) before 'identity-invalid' could be returned.
-const SHELL_SETTING_RULE = 'Credential settings, HTTP sign-in and timing settings, safe.directory and HTTP settings for other websites (but not their proxy, sslVerify or curloptResolve) are accepted; URL rewrites, and proxy, TLS and redirect settings for this repository\'s address, are not';
+const SHELL_SETTING_RULE = 'Credential helper, username, useHttpPath and interactive settings, HTTP sign-in and timing settings, safe.directory and HTTP settings for other websites (but not their proxy, sslVerify or curloptResolve) are accepted; URL rewrites, other credential settings, and proxy, TLS and redirect settings for this repository\'s address, are not';
 const REFRESH_REASONS = Object.freeze({
   'remote-redirected': 'git would fetch origin from somewhere else (a URL rewrite, or a transport, proxy or TLS override in this repository\'s git config, git -c, GIT_CONFIG_COUNT or GIT_CONFIG_PARAMETERS, or GIT_SSH or GIT_SSH_COMMAND for an ssh origin), so the merged binding was not read. A GIT_SSH or GIT_SSH_COMMAND set for good (Plink or TortoiseGit) keeps every refresh of an ssh origin held, and turns queued offline are then dropped unwritten after seven days; an https origin is read normally',
   'shell-setting-refused': 'a Git setting this shell sets for every git command is not one Toolkit accepts for reading the merged settings',
   'config-unreadable': 'git could not read the git config here (this repository\'s own config, or the user\'s global or system config), so the merged binding was not read; git status names the file it cannot read',
+  'git-not-started': 'git could not be started here (it was not found, or this computer could not start it), so the merged binding was not read',
   'remote-unreachable': 'GitHub could not be reached (offline?)',
   'fetch-failed': 'the default branch could not be fetched',
   'read-timed-out': 'a read of GitHub ran out of time (a slow network or a busy computer); it is read again next time',
@@ -423,6 +426,7 @@ const REFRESH_CAUSES = Object.freeze({
   'remote-redirected': 'git settings here would send the read somewhere other than origin',
   'shell-setting-refused': 'a Git setting this shell sets is not one Toolkit accepts; toolkit governance status names it',
   'config-unreadable': 'git could not read the git config here',
+  'git-not-started': 'git could not be started here',
   'remote-unreachable': 'GitHub could not be reached',
   'fetch-failed': 'the default branch could not be fetched',
   'read-timed-out': 'a read of GitHub ran out of time',

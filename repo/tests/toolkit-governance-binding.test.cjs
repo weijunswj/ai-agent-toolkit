@@ -826,7 +826,7 @@ test('shell settings T4: a refusal never shows a value or a subsection, in statu
     return out.join('');
   };
   const text = await status(['status']);
-  assert.match(text, /Refresh held: a Git setting this shell sets for every git command is not one Toolkit accepts for reading the merged settings: `credential\.<url>\.sanitizeprompt` \(and 1 more\)\. Credential settings, HTTP sign-in and timing settings, safe\.directory and HTTP settings for other websites \(but not their proxy, sslVerify or curloptResolve\) are accepted; URL rewrites, and proxy, TLS and redirect settings for this repository's address, are not\. The last read on this computer is kept\./);
+  assert.match(text, /Refresh held: a Git setting this shell sets for every git command is not one Toolkit accepts for reading the merged settings: `credential\.<url>\.sanitizeprompt` \(and 1 more\)\. Credential helper, username, useHttpPath and interactive settings, HTTP sign-in and timing settings, safe\.directory and HTTP settings for other websites \(but not their proxy, sslVerify or curloptResolve\) are accepted; URL rewrites, other credential settings, and proxy, TLS and redirect settings for this repository's address, are not\. The last read on this computer is kept\./);
   const json = JSON.parse(await status(['status', '--json']));
   assert.deepEqual(json.refresh, { refreshed: false, reason: 'shell-setting-refused', refused_key: 'credential.<url>.sanitizeprompt', refused_more: 1 });
   const cacheText = fs.readFileSync(bindingCache.cacheFileFor(path.dirname(ctx.registryPath), governance.readIdentity(repo).repository_id), 'utf8');
@@ -897,22 +897,31 @@ test('shell settings T9: config git cannot read is held as unreadable config, ne
   // status and the session start say so in plain words.
   assert.match(bindingCache.refreshReason('config-unreadable'), /^git could not read the git config here \(this repository's own config, or the user's global or system config\), so the merged binding was not read/);
   assert.equal(bindingCache.refreshCause('config-unreadable'), 'git could not read the git config here');
+  assert.match(bindingCache.refreshReason('git-not-started'), /^git could not be started here \(it was not found, or this computer could not start it\), so the merged binding was not read$/);
+  assert.equal(bindingCache.refreshCause('git-not-started'), 'git could not be started here');
   // A readable config with a count git cannot read is still the shell's own refusal (R10).
   fs.writeFileSync(configFile, good);
   const bogus = read({ ...HOST_GIT_ENV, ...shellEnv(CODEX_PAIRS), GIT_CONFIG_COUNT: '3x' });
   assert.deepEqual([bogus.result.error, bogus.result.refused_key, bogus.transports], ['shell-setting-refused', 'GIT_CONFIG_COUNT', []], 'a bogus count');
   // Modelled, after the origin URL was read: the second listing runs without GIT_CONFIG_COUNT only,
-  // its exit status alone picks the cause, and a timed-out one is a slow read.
+  // its exit status alone picks the cause, a git that did not start is named as such, and one stopped
+  // at its limit is a slow read.
   const environment = shellEnv(CODEX_PAIRS);
+  const exited = status => () => ({ status, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) });
+  const stoppedAtLimit = ({ timeout }) => { const until = Date.now() + timeout + 2; while (Date.now() < until) { /* held until its limit */ } return exited(null)(); };
   for (const [label, plainAnswer, expected] of [
-    ['config unreadable', { status: 128, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }, { status: 'unknown', error: 'config-unreadable' }],
-    ['config readable', ok('system\0core.autocrlf\0'), { status: 'unknown', error: 'shell-setting-refused', refused_key: 'GIT_CONFIG_COUNT', refused_more: 0 }],
+    ['config unreadable', exited(128), { status: 'unknown', error: 'config-unreadable' }],
+    ['config unreadable, exit 1', exited(1), { status: 'unknown', error: 'config-unreadable' }],
+    ['config readable', () => ok('system\0core.autocrlf\0'), { status: 'unknown', error: 'shell-setting-refused', refused_key: 'GIT_CONFIG_COUNT', refused_more: 0 }],
+    ['git did not start', exited(null), { status: 'unknown', error: 'git-not-started' }],
+    ['git could not be spawned', () => { throw new Error('spawn failed'); }, { status: 'unknown', error: 'git-not-started' }],
+    ['second listing stopped at its limit', stoppedAtLimit, { status: 'unknown', error: 'read-timed-out' }],
   ]) {
     const seen = [];
-    const runner = shellGit(environment, { list: () => ({ status: 128, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }) });
-    const result = bindingCache.readDefaultBranchBinding('/r', { ...GUARDED, environment, runGit: (args, options) => {
+    const runner = shellGit(environment, { list: exited(128) });
+    const result = bindingCache.readDefaultBranchBinding('/r', { ...GUARDED, environment, timeout: 200, runGit: (args, options) => {
       seen.push(options.environment);
-      if (args.includes('--list') && options.environment !== environment) return plainAnswer;
+      if (args.includes('--list') && options.environment !== environment) return plainAnswer(options);
       return runner(args, options);
     } });
     assert.deepEqual(result, expected, label);
@@ -1272,7 +1281,7 @@ test('status says in plain words why the merged binding was not read, and says n
   assert.match(await run({ refreshed: false, error: 'remote-redirected' }), /Refresh held: git would fetch origin from somewhere else[^\n]*The last read on this computer is kept\./);
   assert.match(await run({ refreshed: false, error: 'remote-unreachable' }), /Refresh held: GitHub could not be reached/);
   // T8: a refused shell setting names its key, never a value; a key that is not plain words is not shown.
-  const rule = 'Credential settings, HTTP sign-in and timing settings, safe.directory and HTTP settings for other websites (but not their proxy, sslVerify or curloptResolve) are accepted; URL rewrites, and proxy, TLS and redirect settings for this repository\'s address, are not.';
+  const rule = 'Credential helper, username, useHttpPath and interactive settings, HTTP sign-in and timing settings, safe.directory and HTTP settings for other websites (but not their proxy, sslVerify or curloptResolve) are accepted; URL rewrites, other credential settings, and proxy, TLS and redirect settings for this repository\'s address, are not.';
   const named = await run({ refreshed: false, error: 'shell-setting-refused', refused_key: 'http.<url>.proxy', refused_more: 2 });
   assert.ok(named.includes(`Refresh held: a Git setting this shell sets for every git command is not one Toolkit accepts for reading the merged settings: \`http.<url>.proxy\` (and 2 more). ${rule} The last read on this computer is kept.`), named);
   assert.ok((await run({ refreshed: false, error: 'shell-setting-refused', refused_key: 'safe.directory', refused_more: 0 })).includes(`merged settings: \`safe.directory\`. ${rule}`));
