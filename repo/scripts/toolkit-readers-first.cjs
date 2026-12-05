@@ -58,9 +58,18 @@ const REQUIRING_LISTS = Object.freeze({ HEAD_BOUND_UAT: 'UAT_STATES', DECIDED_RE
 // `const <NAME>_READERS_SINCE = '<x.y.z>';` line in one of these folders' scripts.
 const GATE = /^const ([A-Z][A-Z0-9_]*_READERS_SINCE) = '(\d+\.\d+\.\d+)';\s*(?:\/\/.*)?$/;
 // Any other line that declares or sets one is a problem: a declaration, an assignment (an export,
-// a quoted key such as an exports[...] one) or an object property, quoted or not, whatever its value.
+// a quoted key such as an exports[...] one), an object property, quoted or not, whatever its value,
+// a property anywhere on its line whose value starts with a quote or digit (after a block comment
+// too), and any quoted gate name (a computed key, Object.defineProperty or Reflect.set by name).
 const GATE_NAME = '[A-Z][A-Z0-9_]*_READERS_SINCE';
-const GATE_DECLARED = new RegExp(String.raw`^\s*(?:const|let|var)\s+${GATE_NAME}\b|\b${GATE_NAME}['"${'`'}]?\s*\]?\s*=(?![=>])|(?:^|[{,])\s*['"${'`'}]?${GATE_NAME}['"${'`'}]?\s*:`);
+const QUOTE = `['"${'`'}]`;
+const GATE_DECLARED = new RegExp([
+  String.raw`^\s*(?:const|let|var)\s+${GATE_NAME}\b`,
+  String.raw`\b${GATE_NAME}${QUOTE}?\s*\]?\s*=(?![=>])`,
+  String.raw`(?:^|[{,])\s*${QUOTE}?${GATE_NAME}${QUOTE}?\s*:`,
+  String.raw`\b${GATE_NAME}\s*:\s*(?:${QUOTE}|\d)`,
+  String.raw`${QUOTE}${GATE_NAME}${QUOTE}`,
+].join('|'));
 // Lists a check may test that are read another way: FINDING_SOURCES is built from the finding codes'
 // sources, read with the codes.
 const DERIVED_LISTS = Object.freeze(['FINDING_SOURCES']);
@@ -154,7 +163,7 @@ function stateSurface(text, where) {
   const inline = inlineSurface(lines, where);
   for (const [key, item] of inline.items) items.set(key, item);
   problems.push(...inline.problems);
-  return { items, problems };
+  return { items, problems, bodies: inline.bodies };
 }
 
 // The values of named lists in one module's text (STORED_VALUE_LISTS). A list is
@@ -220,21 +229,38 @@ function callArguments(text, open) {
 // - every key set compared as one joined string (`Object.keys(x).sort().join(',') === 'a,b'`).
 // Anything else there that could hold a key or value is a problem, never a skip: an array of quoted
 // values that does not close on its line, a spread of anything but a read list (or of a local list the
-// function changes), a shape whose `all` or `optional` is not an array, a shape given to checkShape
-// other than as a quoted SHAPES name, a SHAPES or PUBLIC_SHAPES entry or an inline object, another
+// function changes or hands to other code or another name), a shape whose `all` or `optional` is not
+// an array, a shape given to checkShape other than as a quoted SHAPES name, a SHAPES or PUBLIC_SHAPES entry or an inline object, another
 // joined-string comparison (a loose `==` included), and a capitalised list tested with `includes` or
 // `has` that is not in STORED_VALUE_LISTS.
 function inlineSurface(lines, where) {
   const items = new Map();
   const problems = [];
   // Local lists each function changes (push, unshift, splice, fill, copyWithin, an index or length
-  // set), anywhere in it, so a spread reads only a list that holds what its declaration says.
+  // set), anywhere in it, so a spread reads only a list that holds what its declaration says. A list
+  // the function uses in any way but a spread, a read (READ_USE) or its own declaration counts as
+  // changed too: given to other code (Object.assign, a call) or to another name (an alias), it may be
+  // changed there. Quoted text and comments are left out first.
   const functionOf = line => (/^\s*(?:async\s+)?function\s*\*?\s*(\w+)\s*\(/.exec(line) || /^ {2}(?:static\s+)?(?:get\s+)?#?(\w+)\s*\([^)]*\)\s*\{\s*$/.exec(line))?.[1];
+  const READ_USE = /^\s*(?:\.(?:includes|indexOf|lastIndexOf|join|every|some|find|findIndex|filter|map|slice|at)\s*\(|\.length\b(?!\s*=(?![=>]))|\[[^\]]*\](?!\s*=(?![=>])))/;
   const changed = new Set();
+  // Bodies of each function, so a check moved into a helper can be matched to the function calling it.
+  const bodies = new Map();
   let owner = '(top level)';
   for (const line of lines) {
     owner = functionOf(line) || owner;
+    bodies.set(owner, `${bodies.get(owner) || ''}${line}\n`);
     for (const [, name] of line.matchAll(/\b([a-z_$][\w$]*)\s*(?:\.(?:push|unshift|splice|fill|copyWithin)\(|\[[^\]]*\]\s*=(?![=>])|\.length\s*=(?![=>]))/g)) changed.add(`${owner}\0${name}`);
+    if (/^\s*(?:\/\/|\/\*|\*)/.test(line)) continue;
+    const code = line.replace(/'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*"|`(?:[^`\\]|\\.)*`/g, "''").replace(/\/\/.*$/, '');
+    for (const use of code.matchAll(/(?<![\w$.])([a-z_$][\w$]*)(?![\w$])/g)) {
+      const before = code.slice(0, use.index);
+      const after = code.slice(use.index + use[0].length);
+      const declared = /\b(?:const|let|var)\s+$/.test(before) && /^\s*=(?![=>])/.test(after);
+      const key = /(?:^|[{,])\s*$/.test(before) && /^\s*:(?!:)/.test(after);
+      const iterated = /\bof\s+$/.test(before);
+      if (!declared && !key && !iterated && !READ_USE.test(after)) changed.add(`${owner}\0${use[1]}`);
+    }
   }
   // A shape checkShape can be given that the check reads: a quoted SHAPES name (or a choice of two),
   // an entry of SHAPES or PUBLIC_SHAPES (both read), or an inline object (its keys are read here).
@@ -274,7 +300,7 @@ function inlineSurface(lines, where) {
       }
       for (const [spread] of line.matchAll(new RegExp(SPREAD, 'g'))) {
         const list = spread.split('.').pop().replace(/\(\)$/, '');
-        if (locals.has(list) && changed.has(`${fn}\0${list}`)) cannot(offset, `spreads ${list} in a check, a list ${fn} changes after declaring it`);
+        if (locals.has(list) && changed.has(`${fn}\0${list}`)) cannot(offset, `spreads ${list} in a check, a list ${fn} changes, or hands to other code or another name, after declaring it`);
         else if (locals.has(list)) for (const value of locals.get(list)) add(value, `a check in ${fn}, through ${list}`);
         else if (!READ_LISTS.has(list)) cannot(offset, `spreads ${list} in a check, which is neither a list in STORED_VALUE_LISTS nor a list of quoted values in ${fn}`);
       }
@@ -293,7 +319,7 @@ function inlineSurface(lines, where) {
     }
     index = end;
   }
-  return { items, problems };
+  return { items, problems, bodies };
 }
 
 // Schema keywords whose contents are no accepted field or value: conditions (`if`, `not`) only test a
@@ -366,18 +392,21 @@ function filesAt(workspace, base) {
   return { read: rel => (texts.has(rel) ? texts.get(rel) : null), schemas };
 }
 
-// Everything older copies read in `files` (from filesAt): { items, problems }. A state module missing
+// Everything older copies read in `files` (from filesAt): { items, problems, bodies } (bodies: the state
+// module's function texts, by name). A state module missing
 // at the base reads as empty; missing from the work tree, the check cannot run.
 function surface(files, base = '') {
   const where = base ? ` at the base ${base}` : '';
   const items = new Map();
   const problems = [];
+  let bodies = new Map();
   const state = files.read(STATE_REL_PATH);
   if (state === null && !base) problems.push(`${STATE_REL_PATH} cannot be read, so the readers-first check cannot run; if it moved, update toolkit-readers-first.cjs`);
   if (state !== null) {
     const parsed = stateSurface(state, `${STATE_REL_PATH}${where}`);
     for (const [key, item] of parsed.items) items.set(key, item);
     problems.push(...parsed.problems);
+    bodies = parsed.bodies;
   }
   for (const rel of Object.keys(STORED_VALUE_LISTS)) {
     const source = rel === STATE_REL_PATH ? state : files.read(rel);
@@ -399,7 +428,7 @@ function surface(files, base = '') {
     const stem = schemaSurface(file, schema, items);
     items.set(`schema-file:${stem}`, { label: `the new programme schema ${stem}`, name: stem });
   }
-  return { items, problems };
+  return { items, problems, bodies };
 }
 
 // Every .cjs file under a folder, nested folders included, as repository paths, sorted.
@@ -472,16 +501,34 @@ function readersFirstProblems({ workspace, base }) {
   const was = surface(atBase, base);
   const now = surface(filesAt(workspace, null));
   const problems = [...was.problems, ...now.problems];
-  // A check in a function the base does not have (one renamed or new) adds only values that did not
-  // move there: a value counts as moved when a base function listed it and no longer does, so a rename
-  // or a check moved into a new helper adds nothing, while a key copied from another check is new.
+  // A check in a function the base does not have (one renamed or new) adds only values that moved
+  // there from the same check: a value counts as moved when a base function listed it and no longer
+  // does, and that function either still exists and calls or names the new one (a check moved into a
+  // helper), or is gone and the new one is the only new function holding any of its values (a rename).
+  // A key copied from another check, or moved out of one document's check into a new function the
+  // other check never calls, is new.
   const baseChecks = [...was.items].filter(([, item]) => item.fn);
   const baseFns = new Set(baseChecks.map(([, item]) => item.fn));
-  const moved = new Set(baseChecks.filter(([key]) => !now.items.has(key)).map(([, item]) => item.name));
+  const newFnsHolding = new Map();
+  for (const item of now.items.values()) {
+    if (item.fn && !baseFns.has(item.fn)) newFnsHolding.set(item.name, new Set([...(newFnsHolding.get(item.name) || []), item.fn]));
+  }
+  const leftFrom = new Map();
+  for (const [key, item] of baseChecks) {
+    if (!now.items.has(key)) leftFrom.set(item.fn, new Set([...(leftFrom.get(item.fn) || []), item.name]));
+  }
+  const code = body => body.split('\n').filter(line => !/^\s*(?:\/\/|\/\*|\*)/.test(line)).join('\n');
+  const mentions = (body, fn) => new RegExp(`(?<![\\w$.])${fn.replace(/[^\w]/g, '\\$&')}(?![\\w$])`).test(code(body));
+  const renamedTo = values => {
+    const holders = new Set([...values].flatMap(value => [...(newFnsHolding.get(value) || [])]));
+    return holders.size === 1 ? [...holders][0] : null;
+  };
+  const movedTo = (fn, name) => [...leftFrom].some(([from, values]) => values.has(name)
+    && (now.bodies.has(from) ? mentions(now.bodies.get(from), fn) : renamedTo(values) === fn));
   const added = [
     ...[...now.items].filter(([key, item]) => !was.items.has(key) && !item.requires
       && !(key.startsWith('schema:') && !was.items.has(`schema-file:${key.split(':')[1]}`))
-      && !(item.fn && !baseFns.has(item.fn) && moved.has(item.name))),
+      && !(item.fn && !baseFns.has(item.fn) && movedTo(item.fn, item.name))),
     // A value gone from a list that requires more (REQUIRING_LISTS) while still a stored value.
     ...[...was.items].filter(([key, item]) => item.requires && !now.items.has(key) && now.items.has(item.requires)),
   ];

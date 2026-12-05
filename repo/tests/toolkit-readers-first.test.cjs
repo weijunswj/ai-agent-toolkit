@@ -367,6 +367,18 @@ test('validate fails a pull request that adds what older copies cannot read with
       () => edit(FREEZE, /const FROZEN_READERS_SINCE = '[^']+';/.exec(read(FREEZE))[0], 'const GATES = { FROZEN_READERS_SINCE: NEXT_RELEASE };')],
     ['a readers gate set through a quoted export key', /programme-readers\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
       () => edit(READERS, /const NEW_READERS_SINCE = '[^']+';/.exec(read(READERS))[0], "exports['NEW_READERS_SINCE'] = '3.1.0';")],
+    ['a readers gate as an object property after a block comment', /programme-freeze\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
+      () => edit(FREEZE, /const FROZEN_READERS_SINCE = '[^']+';/.exec(read(FREEZE))[0], "const GATES = {\n  /* note */ FROZEN_READERS_SINCE: '3.1.0',\n};")],
+    ['a readers gate as a computed quoted key', /programme-freeze\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
+      () => edit(FREEZE, /const FROZEN_READERS_SINCE = '[^']+';/.exec(read(FREEZE))[0], "const GATES = { ['FROZEN_READERS_SINCE']: '3.1.0' };")],
+    ['a readers gate set with Object.defineProperty', /programme-readers\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
+      () => edit(READERS, /const NEW_READERS_SINCE = '[^']+';/.exec(read(READERS))[0], "Object.defineProperty(exports, 'NEW_READERS_SINCE', { value: '3.1.0' });")],
+    ['a local list changed through Object.assign before its spread', /programme-state\.cjs line \d+ spreads keys in a check, a list validateSweepHistory changes, or hands to other code or another name/,
+      () => edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
+        "const keys = ['schema', 'repository', 'started_at', 'passes'];\n    Object.assign(keys, { 4: 'example_assigned' });\n    checkShape(errors, doc, { all: [...keys] }, 'sweep history');")],
+    ['a local list changed through an alias before its spread', /programme-state\.cjs line \d+ spreads keys in a check, a list validateSweepHistory changes, or hands to other code or another name/,
+      () => edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
+        "const keys = ['schema', 'repository', 'started_at', 'passes'];\n    const alias = keys;\n    alias.push('example_aliased');\n    checkShape(errors, doc, { all: [...keys] }, 'sweep history');")],
     ['a readers gate in another form', /programme-readers\.cjs line \d+ declares or sets a readers gate the readers-first check cannot read/,
       () => edit(READERS, /const NEW_READERS_SINCE = '[^']+';/.exec(read(READERS))[0], 'const NEW_READERS_SINCE = "3.1.0";')],
     ['a readers gate inside a function, in a nested folder', /scripts\/nested\/deep\.cjs line 2 declares or sets a readers gate the readers-first check cannot read/,
@@ -405,6 +417,29 @@ test('validate fails a pull request that adds what older copies cannot read with
   moveIntoHelper('at,complete,left,read');
   write(FRAGMENT, notes);
   assert.deepEqual(readers.readersFirstProblems({ workspace: root, base }), [], 'a check moved into a new helper alone');
+  // A move is matched to the check it left, not by name: a key dropped from the sweep lease's check and
+  // added to the sweep history's new helper or renamed function (another document) is new.
+  for (const [id, change, why] of [
+    ['a key moved from another document\'s check into a new helper', () => moveIntoHelper('at,complete,left,nonce,read'), /adds the stored value or key nonce \(a key set in a check in validSweepPass/],
+    ['a key moved from another document\'s check into a renamed function', () => {
+      edit(STATE, 'function validateSweepHistory(doc) {', 'function validateSweepHistoryRecord(doc) {');
+      edit(STATE, "=== 'at,complete,left,read'", "=== 'at,complete,left,nonce,read'");
+    }, /adds the stored value or key nonce \(a key set in a check in validateSweepHistoryRecord/],
+  ]) {
+    restore();
+    edit(STATE, "=== 'expires_at,host,nonce,progress'", "=== 'expires_at,host,progress'");
+    change();
+    write(FRAGMENT, notes);
+    assert.match(readers.readersFirstProblems({ workspace: root, base }).join('\n'), why, id);
+  }
+  // A local list a function only reads (spread, includes, for...of) is read, and its values are new.
+  restore();
+  edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
+    "const keys = ['schema', 'repository', 'started_at', 'passes', 'example_read'];\n    for (const key of keys) check(errors, keys.includes(key), 'a key');\n    checkShape(errors, doc, { all: [...keys] }, 'sweep history');");
+  write(FRAGMENT, notes);
+  const readProblems = readers.readersFirstProblems({ workspace: root, base });
+  assert.equal(readProblems.length, 1, readProblems.join(' | '));
+  assert.match(readProblems[0], /^this branch adds the stored value or key example_read \(a check in validateSweepHistory, through keys/);
   // HEAD_BOUND_UAT and DECIDED_REVIEW make a check require more: an addition asks less of older
   // copies, a removal of a value still stored is new, and a value gone from the stored values is not.
   for (const [from, to, why] of [
