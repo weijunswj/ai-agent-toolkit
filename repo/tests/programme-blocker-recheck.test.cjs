@@ -421,6 +421,91 @@ test('red-first: waitFindingOpen reads kept answers, so a disposal the bound mov
   }
 });
 
+// An answered aged wait keeps the sweep running (#1671, 4 Dec 2026): WAIT_AGED carries its whole days as
+// its kind, and a disposed one the attention bound moved into private.attention_kept made the whole parent
+// invalid ("private.attention_kept.<id>.kind must match its code"), so every sweep pass after it ended
+// STATE_INVALID and the programme pages froze. Red on 247c6ae: the pass that keeps the disposal throws.
+test('red-first (#1671): a disposed WAIT_AGED the bound keeps off the list leaves every later refresh pass valid', () => {
+  const f = fixture(['Waits on the automation PC usage reset']);
+  f.run();
+  disposeOpen(f, 'BLOCKED_RECHECK', 'the owner resets it on Friday');
+  f.time(epoch + 26 * HOUR); f.run();
+  const wait = state.openFindings(f.parent().attention).find(entry => entry.code === 'WAIT_AGED');
+  assert.equal(wait?.kind, '1d');
+  assert.throws(() => state.answerFinding(f.parent(), { id: wait.id, state: 'acknowledged', next: 'chase the owner', now: f.clock() }),
+    error => error.code === 'QUEUE_FINDING_NEEDS_ACTION', 'a work-queue finding is acted on or disposed, never acknowledged');
+  const answered = state.answerFinding(f.parent(), { id: wait.id, state: 'disposed', reason: 'the owner resets it on Friday', now: f.clock() });
+  f.store.mutate('parent', 1, { writer: state.refreshWriter(f.parent()), change: doc => ({ ...doc, attention: answered.attention, private: answered.private }) });
+  // Newer closed entries fill the list past its bound, as on #421, so the next write moves the disposal off it.
+  f.time(epoch + 26 * HOUR + 1800 * 1000);
+  const filler = issue => ({ id: state.findingId('reconcile', 'ISSUE_MISSING', issue, null, null), source: 'reconcile', code: 'ISSUE_MISSING', issue, head: null,
+    state: 'resolved', first_seen: f.clock(), changed_at: f.clock() });
+  f.store.mutate('parent', 1, { writer: state.refreshWriter(f.parent()), change: doc => ({ ...doc, attention: [...doc.attention, ...Array.from({ length: 210 }, (_, i) => filler(5000 + i))] }) });
+  f.time(epoch + 27 * HOUR);
+  assert.doesNotThrow(() => f.run(), 'the pass that keeps the disposal writes a valid parent');
+  const doc = f.parent();
+  assert.equal(doc.attention.some(entry => entry.id === wait.id), false, 'trimmed off the list');
+  assert.deepEqual(doc.private.attention_kept[wait.id], { code: 'WAIT_AGED', issue: 2, kind: '1d', answer: 'disposed', at: new Date(epoch + 26 * HOUR).toISOString(), note: 'the owner resets it on Friday' });
+  assert.deepEqual(state.validateParent(doc), []);
+  assert.deepEqual(aged(f), [], 'the same day\'s wait stays disposed');
+  // The next day's wait is a new finding, and the kept disposal settles as its entry would.
+  f.time(epoch + 50 * HOUR);
+  assert.doesNotThrow(() => f.run());
+  assert.deepEqual(aged(f), ['2 2d']);
+  assert.deepEqual(state.validateParent(f.parent()), []);
+});
+
+// One rule decides which kind each code carries: a finding on the list and its answer kept off it read the
+// same kinds, answered either way, and the parent schema's attention item states the same rule. Red on
+// 247c6ae for WAIT_AGED's kept answers; red on c6cdfb2 for the schema, which refused a CLOSE_DUE kind.
+test('red-first (#1671): a kept answer accepts exactly the kinds its finding accepts, code by code', () => {
+  const Ajv2020 = require('ajv/dist/2020');
+  const schemaFits = new Ajv2020({ strict: false, allErrors: true })
+    .compile(JSON.parse(fs.readFileSync(path.join(ROOT, 'repo/contracts/programme-state/parent-state-v1.schema.json'), 'utf8')));
+  const cases = {
+    CLOSING_COMMENT_MISSING: { pr: true, issue: true, none: false, '1d': false },
+    CLOSE_DUE: { 'g1-2-fix': true, none: false },
+    PR_UNOWNED: { store: true, none: true, '1d': false, pr: false },
+    WAIT_AGED: { '1d': true, '2d': true, '9999d': true, none: false, '0d': false, '10000d': false, d: false, '1h': false, store: false },
+    ISSUE_MISSING: { none: true, '1d': false, store: false, pr: false },
+  };
+  const at = new Date(epoch).toISOString();
+  const due = new Date(epoch + HOUR).toISOString();
+  const kindErrors = doc => state.validateParent(doc).filter(error => /\.kind /.test(error));
+  for (const [code, kinds] of Object.entries(cases)) {
+    const source = state.FINDING_CODES[code].source;
+    for (const [name, fits] of Object.entries(kinds)) {
+      const kind = name === 'none' ? undefined : name;
+      const id = state.findingId(source, code, 2, null, kind ?? null);
+      const base = state.newParent({ repository: 'example.test/app', parentIssue: 1 });
+      const listed = { ...base, attention: [{ id, source, code, issue: 2, head: null, state: 'disposed', first_seen: at, changed_at: at, ...(kind === undefined ? {} : { kind }) }] };
+      assert.equal(kindErrors(listed).length === 0, fits, `${code} ${name}: on the list`);
+      assert.equal(schemaFits(listed), fits, `${code} ${name}: on the list, by the parent schema ${JSON.stringify(schemaFits.errors)}`);
+      for (const answer of ['disposed', 'acknowledged']) {
+        const record = { code, issue: 2, ...(kind === undefined ? {} : { kind }), answer, at, ...(answer === 'acknowledged' ? { due } : {}) };
+        const kept = { ...base, private: { ...base.private, attention_kept: { [id]: record } } };
+        assert.equal(kindErrors(kept).length === 0, fits, `${code} ${name}: kept ${answer}`);
+      }
+    }
+  }
+});
+
+// A code that is not text names no kind rule, though a property lookup reads ['CLOSE_DUE'] as CLOSE_DUE.
+// Red on c6cdfb2: an array code took its text's kind on the list and in the kept answers alike.
+test('red-first (#1671): a code that is not text carries no kind, on the list or kept', () => {
+  const at = new Date(epoch).toISOString();
+  const kindErrors = doc => state.validateParent(doc).filter(error => /\.kind /.test(error));
+  const base = state.newParent({ repository: 'example.test/app', parentIssue: 1 });
+  for (const [code, kind] of [['CLOSE_DUE', 'g1-2-fix'], ['WAIT_AGED', '1d'], ['PR_UNOWNED', 'store'], ['CLOSING_COMMENT_MISSING', 'pr']]) {
+    const source = state.FINDING_CODES[code].source;
+    const id = state.findingId(source, code, 2, null, kind);
+    const listed = { ...base, attention: [{ id, source, code: [code], issue: 2, head: null, state: 'disposed', first_seen: at, changed_at: at, kind }] };
+    assert.notDeepEqual(kindErrors(listed), [], `[${code}] ${kind}: on the list`);
+    const kept = { ...base, private: { ...base.private, attention_kept: { [id]: { code: [code], issue: 2, kind, answer: 'disposed', at } } } };
+    assert.notDeepEqual(kindErrors(kept), [], `[${code}] ${kind}: kept`);
+  }
+});
+
 // The board checks itself (owner, 3 Dec 2026, INT-TK421-1533: the owner kept catching stale rows by eye):
 // each sweep compares every NOW row with the facts it already read and raises BOARD_ROW_STALE, a
 // work-queue finding, for a contradiction. Red on 0025a8b: no such check, so these rows stood unseen.
