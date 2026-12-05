@@ -87,8 +87,10 @@ test('each block stays inside its own budget', () => {
   // are scope-locked, and a third FAIL round waits for the owner's card answer; then to 15,300 (owner
   // OK, 15 November) for the route stamp: launcher-attested or UNVERIFIED where the host keeps no record;
   // then to 15,850 (owner asked for this rule in the gate rules, 15 November) for the scripted review
-  // carry: the classes that board with no fresh G2, and the wording-only G2 at high.
-  assert.ok(crlfBytes(read('repo/contracts/agent-rules/gate-rules.md')) <= 15850, 'gate rules');
+  // carry: the classes that board with no fresh G2, and the wording-only G2 at high; then to 16,150
+  // (owner asked for this rule in the gate rules, 4 December) for one gate chat per job: G0 per plan,
+  // G1 per pull request, G2 per review round, and when a second chat on one job is allowed.
+  assert.ok(crlfBytes(read('repo/contracts/agent-rules/gate-rules.md')) <= 16150, 'gate rules');
 });
 
 test('the Projects controller skill fits a claude.ai skill card, with room for lanes in flight', () => {
