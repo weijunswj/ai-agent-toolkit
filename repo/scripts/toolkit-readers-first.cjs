@@ -270,6 +270,9 @@ function destructuringTargets(text) {
   return found;
 }
 
+// The characters that can change what follows them in code: everything else is copied as it is.
+const CODE_MARKS = '/\'"`{}';
+
 function codeLines(lines) {
   const out = [];
   const stack = [];
@@ -293,9 +296,11 @@ function codeLines(lines) {
       const next = line[at + 1];
       const top = stack[stack.length - 1];
       if (block) {
-        if (char === '*' && next === '/') {
+        const close = line.indexOf('*/', at);
+        if (close === -1) at = line.length;
+        else {
           block = false;
-          at += 1;
+          at = close + 1;
           code += ' ';
         }
       } else if (top?.template) {
@@ -333,6 +338,12 @@ function codeLines(lines) {
       } else if (char === '`') {
         stack.push({ template: true });
         code += '`';
+      } else if (!CODE_MARKS.includes(char)) {
+        // A run of ordinary code, copied at once rather than a character at a time.
+        let end = at + 1;
+        while (end < line.length && !CODE_MARKS.includes(line[end])) end += 1;
+        code += line.slice(at, end);
+        at = end - 1;
       } else {
         if (top && char === '{') top.depth += 1;
         else if (top && char === '}') {
@@ -385,9 +396,22 @@ function inlineSurface(lines, where) {
   const SET = String.raw`(?:(?:[-+*/%&|^]|\*\*|<<|>>>?|&&|\|\||\?\?)?=(?![=>])|\+\+|--)`;
   const READ_USE = new RegExp(String.raw`^\s*(?:\.(?:includes|indexOf|lastIndexOf|join|every|some|find|findIndex|filter|map|slice|at)\s*\(|\.length\b(?!\s*${SET})|\[[^\]]*\](?!\s*${SET}))`);
   const CHANGE = new RegExp(String.raw`\b([a-z_$][\w$]*)\s*(?:\.(?:push|unshift|splice|fill|copyWithin)\(|\[[^\]]*\]\s*${SET}|\.length\s*${SET})`, 'g');
+  // A local list: a one-line `const name = [...];` in a function, holding only quoted values (QUOTED).
+  const LOCAL_LIST = /^\s+const ([a-z_$][\w$]*) = (\[.*\]);\s*$/;
+  const QUOTED = new RegExp(String.raw`^\[\s*'[^'\\]*'(?:\s*,\s*'[^'\\]*')*\s*,?\s*\]$`);
   const code = codeLines(lines);
   if (code.unclosed) problems.push(`${where} ends inside a comment, quoted text or template, so the readers-first check cannot read it`);
   const changed = new Set();
+  // Only a local list (LOCAL_LIST) is ever looked up in `changed`, so only those names are tracked,
+  // and a line is scanned only when it holds one of them: testing every name on every line made a
+  // large module slow to read.
+  const localLists = new Set();
+  for (const line of lines) {
+    const local = LOCAL_LIST.exec(line);
+    if (local && QUOTED.test(local[2])) localLists.add(local[1]);
+  }
+  const localNames = [...localLists];
+  const holdsLocalList = text => localNames.some(name => text.includes(name));
   // Bodies of each function as code, so a check moved into a helper can be matched to the function
   // calling it, never to a comment or message naming it.
   const bodies = new Map();
@@ -398,16 +422,19 @@ function inlineSurface(lines, where) {
     outer = outerOf(line) || outer;
     bodies.set(owner, `${bodies.get(owner) || ''}${code.lines[index]}\n`);
     const change = name => {
+      if (!localLists.has(name)) return;
       changed.add(`${owner}\0${name}`);
       changed.add(`${outer}\0${name}`);
     };
-    for (const [, name] of line.matchAll(/\b([a-z_$][\w$]*)\s*(?:\.(?:push|unshift|splice|fill|copyWithin)\(|\[[^\]]*\]\s*=(?![=>])|\.length\s*=(?![=>]))/g)) change(name);
-    for (const [, name] of code.lines[index].matchAll(CHANGE)) change(name);
+    if (holdsLocalList(line)) for (const [, name] of line.matchAll(/\b([a-z_$][\w$]*)\s*(?:\.(?:push|unshift|splice|fill|copyWithin)\(|\[[^\]]*\]\s*=(?![=>])|\.length\s*=(?![=>]))/g)) change(name);
     const text = code.lines[index];
+    if (!holdsLocalList(text)) continue;
+    for (const [, name] of text.matchAll(CHANGE)) change(name);
     const target = /^\s*(?:\[|\(\s*\{)/.test(text) && /^(.*?)(?<![=!<>+\-*/%&|^?])=(?![=>])/.exec(text);
     if (target) for (const [, name] of target[1].matchAll(/(?<![\w$.])([a-z_$][\w$]*)\s*\[/g)) change(name);
     for (const pattern of destructuringTargets(text)) for (const [, name] of pattern.matchAll(/(?<![\w$.])([a-z_$][\w$]*)\s*\[/g)) change(name);
     for (const use of text.matchAll(/(?<![\w$.])([a-z_$][\w$]*)(?![\w$])/g)) {
+      if (!localLists.has(use[1])) continue;
       const before = text.slice(0, use.index);
       const after = text.slice(use.index + use[0].length);
       const declared = /\b(?:const|let|var)\s+$/.test(before) && /^\s*=(?![=>])/.test(after);
@@ -424,7 +451,6 @@ function inlineSurface(lines, where) {
   const SPREAD = String.raw`\.\.\.[A-Za-z_$][\w$]*(?:\(\))?(?:\.[A-Za-z_$][\w$]*(?:\(\))?)*`;
   const ITEM = String.raw`(?:'[^'\\]*'|${SPREAD}|\.\.\.\([^()]*\?\s*\[\s*'[^'\\]*'(?:\s*,\s*'[^'\\]*')*\s*\]\s*:\s*\[\s*\]\s*\))`;
   const ARRAY = new RegExp(String.raw`\[\s*${ITEM}(?:\s*,\s*${ITEM})*\s*,?\s*\]`, 'g');
-  const QUOTED = new RegExp(String.raw`^\[\s*'[^'\\]*'(?:\s*,\s*'[^'\\]*')*\s*,?\s*\]$`);
   const JOINED = /\.join\(\s*'([^'\\]*)'\s*\)\s*[!=]==\s*'([^'\\]*)'/g;
   let fn = '(top level)';
   let locals = new Map();
@@ -435,7 +461,7 @@ function inlineSurface(lines, where) {
       fn = named;
       locals = new Map();
     }
-    const local = /^\s+const ([a-z_$][\w$]*) = (\[.*\]);\s*$/.exec(lines[index]);
+    const local = LOCAL_LIST.exec(lines[index]);
     if (local && QUOTED.test(local[2])) locals.set(local[1], [...local[2].matchAll(/'([^'\\]*)'/g)].map(([, value]) => value));
     // The check helpers' own definitions are no checks.
     const start = lines[index].search(/(?<!function\s+)\bcheck(?:Shape)?\(errors,/);
@@ -509,9 +535,15 @@ function schemaSurface(file, schema, items) {
   return stem;
 }
 
-// The files the check reads, from the work tree or from the base. The base's files come in one
-// `git cat-file --batch` read after one `git ls-tree`, so a check costs two git runs, not one per file.
-// Null when the base cannot be read.
+// The files the check reads, from the work tree or from the base. Null when the base cannot be read.
+// A base named by its full commit id holds the same files for good, so this process reads them from
+// git once per id; a base named any other way (a branch, HEAD) is read each time. Each read is two
+// git runs, and a run that checks many changes against one base (the readers-first test) would
+// otherwise spend most of its time re-reading it.
+const FULL_COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const basesRead = new Map();
+// What older copies read at a base, parsed once for each set of base files filesAt keeps (read only).
+const baseSurfaces = new WeakMap();
 function filesAt(workspace, base) {
   const fromTree = rel => { try { return fs.readFileSync(path.join(workspace, ...rel.split('/')), 'utf8'); } catch { return null; } };
   if (!base) {
@@ -519,6 +551,16 @@ function filesAt(workspace, base) {
     try { schemas = fs.readdirSync(path.join(workspace, ...SCHEMA_DIR_REL_PATH.split('/'))); } catch { schemas = []; }
     return { read: fromTree, schemas: schemas.filter(name => name.endsWith(SCHEMA_SUFFIX)).sort() };
   }
+  const key = FULL_COMMIT_ID.test(base) ? `${path.resolve(workspace)}\0${base}` : null;
+  if (key && basesRead.has(key)) return basesRead.get(key);
+  const files = baseFiles(workspace, base);
+  if (key && files) basesRead.set(key, files);
+  return files;
+}
+
+// The base's files: one `git cat-file --batch` read after one `git ls-tree`, so a read costs two git
+// runs, not one per file.
+function baseFiles(workspace, base) {
   const listed = git(workspace, ['ls-tree', '--name-only', `${base}^{commit}`, '--', `${SCHEMA_DIR_REL_PATH}/`]);
   if (listed.status !== 0) return null;
   const schemas = listed.stdout.split('\n').map(line => line.trim().split('/').pop()).filter(name => name.endsWith(SCHEMA_SUFFIX)).sort();
@@ -610,7 +652,9 @@ function readersGates(workspace) {
       const lines = fs.readFileSync(path.join(workspace, ...rel.split('/')), 'utf8').replace(/\r\n/g, '\n').split('\n');
       const code = codeLines(lines).lines;
       for (const [index, line] of lines.entries()) {
-        if (!gateDeclared(line, code[index])) continue;
+        // Every form gateDeclared finds holds the gate name, so a line without "_READERS_SINCE" holds
+        // none: its code (codeLines) only drops or blanks text, between delimiters that are no part of a name.
+        if (!line.includes('_READERS_SINCE') || !gateDeclared(line, code[index])) continue;
         const match = GATE.exec(line);
         if (match) gates.push({ rel, name: match[1], version: match[2] });
         else problems.push(`${rel} line ${index + 1} declares or sets a readers gate the readers-first check cannot read; write it as "const <NAME>_READERS_SINCE = '<x.y.z>';"`);
@@ -653,7 +697,8 @@ function readersFirstProblems({ workspace, base }) {
   }
   const section = notes.map(text => [...entries(text)].map(flagText).filter(Boolean).join('\n')).filter(Boolean).join('\n');
 
-  const was = surface(atBase, base);
+  if (!baseSurfaces.has(atBase)) baseSurfaces.set(atBase, surface(atBase, base));
+  const was = baseSurfaces.get(atBase);
   const now = surface(filesAt(workspace, null));
   const problems = [...was.problems, ...now.problems];
   // A check in a function the base does not have (one renamed or new) adds only values that moved
