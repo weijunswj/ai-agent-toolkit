@@ -8,35 +8,12 @@ const path = require('node:path');
 const { execFileSync, spawn } = require('node:child_process');
 const { once } = require('node:events');
 const launch = require('../scripts/claude-process-launch.cjs');
+const { HOLD_FILE, removeTempFolder } = require('./support/remove-temp-folder.cjs');
 
 // Every temp folder a test makes is removed after the file's tests, also when they fail.
 const tempFolders = [];
+// Windows can still hold a just-run exe for a moment after it exits, so the remove retries.
 test.after(() => { for (const dir of tempFolders) removeTempFolder(dir); });
-// Windows can still hold a just-run exe for a moment after it exits (EBUSY, or EPERM), so the
-// remove retries for up to 10 s instead of failing the file and leaving the folder. Its own loop:
-// Node 24's rmSync gives up on a held file at once, whatever maxRetries says.
-const HELD_CODES = new Set(['EBUSY', 'EPERM', 'ENOTEMPTY']);
-function removeTempFolder(dir, deadline = Date.now() + 10_000) {
-  for (;;) {
-    try {
-      fs.rmSync(dir, { recursive: true, force: true });
-      return;
-    } catch (error) {
-      if (!HELD_CODES.has(error.code) || Date.now() >= deadline) throw error;
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
-    }
-  }
-}
-// Holds argv[1] open with no sharing for a second (libuv's UV_FS_O_EXLOCK, 0x10000000 on Windows),
-// as Windows can hold a just-run exe. The open retries briefly in case something else holds it first.
-const HOLD_FILE = [
-  "const fs = require('node:fs');",
-  'const end = Date.now() + 5000;',
-  'let fd;',
-  'for (;;) { try { fd = fs.openSync(process.argv[1], fs.constants.O_RDONLY | 0x10000000); break; } catch (error) { if (Date.now() > end) throw error; } }',
-  "process.stdout.write('held');",
-  'setTimeout(() => fs.closeSync(fd), 1000);',
-].join('\n');
 function tempFolder(prefix) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   tempFolders.push(dir);

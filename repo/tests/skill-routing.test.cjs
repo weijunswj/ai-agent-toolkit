@@ -654,16 +654,38 @@ test('every skill description keeps its trigger phrases where Codex shows them',
   // 13 November session cut every long one at 202 to 206). A quoted phrase or command past that point
   // is never seen there, so `remove toolkit` once read as "computer, repository or governance?".
   const SHOWN = 195;
+  // Every command on Toolkit's printed command list, quoted or not, as the user types it (lower case,
+  // so prose such as "the Toolkit setup script" is no command).
+  const commands = require('../scripts/toolkit-commands.cjs').COMMANDS.flatMap(command => command.type)
+    .map(phrase => new RegExp(`(?<![\\w-])${phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`));
+  const problems = (name, text) => {
+    // The description as hosts show it, without the YAML quotes some descriptions need; a block
+    // scalar (`description: >` or `|`) is its indented lines, which the one-line reader leaves out.
+    let description = validator.parseFrontMatter(text)?.description;
+    if (/^[>|][+-]?\d*$/.test(description || '')) {
+      const block = text.replace(/\r\n/g, '\n').match(/^description:[^\n]*\n((?:[ \t]+[^\n]*(?:\n|$))+)/m);
+      description = block ? block[1].split('\n').map(line => line.trim()).filter(Boolean).join(' ') : '';
+    }
+    if (!description) return [`${name} has no description`];
+    const found = [];
+    if (description.length > 1024) found.push(`${name} description ${description.length} characters`);
+    const ends = [...description.matchAll(/"[^"]*"|`[^`]*`/g)].map(match => ({ text: match[0], end: match.index + match[0].length }));
+    for (const command of commands) {
+      const match = command.exec(description);
+      if (match) ends.push({ text: match[0], end: match.index + match[0].length });
+    }
+    for (const { text: phrase, end } of ends) if (end > SHOWN) found.push(`${name}: ${phrase} ends at ${end}, past ${SHOWN}`);
+    return found;
+  };
+  const skill = description => `---\nname: example\ndescription: ${description}\n---\n\n# Example\n`;
+  const filler = 'Use for example work that needs a long plain description so the trigger falls late. '.repeat(3);
+  assert.notDeepEqual(problems('block-scalar', skill(`>\n  ${filler}\n  Also for \`toolkit env\`.`)), [], 'a block-scalar description is checked, not read as ">"');
+  assert.notDeepEqual(problems('unquoted', skill(`${filler}Also for toolkit env.`)), [], 'an unquoted Toolkit command past the shown part is caught');
+  assert.deepEqual(problems('prose', skill(`\`toolkit env\` and keys. ${filler}Route only Toolkit setup requests here.`)), [], 'prose naming Toolkit is no command');
   const skillsRoot = path.join(repoRoot, 'skills');
   for (const name of fs.readdirSync(skillsRoot)) {
     const file = path.join(skillsRoot, name, 'SKILL.md');
     if (!fs.existsSync(file)) continue;
-    // The description as hosts show it, without the YAML quotes some descriptions need.
-    const description = validator.parseFrontMatter(fs.readFileSync(file, 'utf8'))?.description;
-    assert.ok(description, `${name} has a description`);
-    assert.ok(description.length <= 1024, `${name} description ${description.length} characters`);
-    for (const match of description.matchAll(/"[^"]*"|`[^`]*`/g)) {
-      assert.ok(match.index + match[0].length <= SHOWN, `${name}: ${match[0]} ends at ${match.index + match[0].length}, past ${SHOWN}`);
-    }
+    assert.deepEqual(problems(name, fs.readFileSync(file, 'utf8')), [], name);
   }
 });

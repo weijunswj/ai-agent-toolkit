@@ -12,6 +12,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { stopFakes } = require('./support/stop-fakes.cjs');
+const { removeTempFolder } = require('./support/remove-temp-folder.cjs');
 const installState = require('../scripts/toolkit-codex-install-state.cjs');
 const { CodexToolkitInstall, docLimitState, describeHookStates, readToolkitHookStates, pluginBundleFingerprint,
   expectedToolkitHooks, launchCheck, CHECK_TIMEOUT_MS } = require('../scripts/toolkit-codex-install-state.cjs');
@@ -73,7 +74,7 @@ function fixture(t, { versions = ['3.19.3'], source = '3.19.3', plugin = 'true',
   const codexHome = path.join(root, '.codex');
   t.after(async () => {
     await stopFakes({ logs: [path.join(codexHome, 'fake-hooks-list.log')] });
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    removeTempFolder(root, { timeoutMs: 21_000 }); // the wait maxRetries 20 x 100 ms gave on Node 22
   });
   const managed = path.join(root, 'managed');
   write(path.join(managed, '.codex-plugin', 'plugin.json'), JSON.stringify({ name: 'ai-agent-toolkit', version: source }));
