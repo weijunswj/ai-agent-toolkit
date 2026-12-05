@@ -201,7 +201,7 @@ test('Docker CLI missing exits both CMD launchers after one Enter with identical
         assert.equal(fs.existsSync(wingetMarker), false, `${scenario}: winget was not invoked`);
         outputs.push(result.stdout.replace(/\r/g, ''));
       } finally {
-        removeTempFolder(root);
+        removeTempFolder(root, { timeoutMs: LAUNCH_TIMEOUT_MS });
       }
     }
     assert.equal(outputs[1], outputs[0], `${launcher.id}: winget presence changed behavior`);
@@ -245,7 +245,7 @@ test('Docker Compose missing exits both CMD launchers after one Enter without op
       assert.equal((result.stdout.match(/Press Enter/gi) || []).length, 1, `${launcher.id}: exactly one outer pause`);
       assert.match(fs.readFileSync(dockerLog, 'utf8'), /^compose version\s*$/m, launcher.id);
     } finally {
-      removeTempFolder(root);
+      removeTempFolder(root, { timeoutMs: LAUNCH_TIMEOUT_MS });
     }
   }
 });
@@ -288,7 +288,7 @@ test('Docker ready opens both local and production CMD launcher menus normally',
       assert.match(dockerCalls, /^info\s*$/m, launcher.id);
       assert.doesNotMatch(dockerCalls, /desktop start/i, launcher.id);
     } finally {
-      removeTempFolder(root);
+      removeTempFolder(root, { timeoutMs: LAUNCH_TIMEOUT_MS });
     }
   }
 });

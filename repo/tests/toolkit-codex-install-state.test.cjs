@@ -74,7 +74,7 @@ function fixture(t, { versions = ['3.19.3'], source = '3.19.3', plugin = 'true',
   const codexHome = path.join(root, '.codex');
   t.after(async () => {
     await stopFakes({ logs: [path.join(codexHome, 'fake-hooks-list.log')] });
-    removeTempFolder(root);
+    removeTempFolder(root, { timeoutMs: 21_000 }); // the wait maxRetries 20 x 100 ms gave on Node 22
   });
   const managed = path.join(root, 'managed');
   write(path.join(managed, '.codex-plugin', 'plugin.json'), JSON.stringify({ name: 'ai-agent-toolkit', version: source }));

@@ -311,7 +311,7 @@ function configFake(t, spec = {}) {
   fs.writeFileSync(path.join(f.codexHome, 'fake-config.json'), JSON.stringify(spec));
   t.after(async () => {
     await stopFakes({ logs: [log] });
-    removeTempFolder(root);
+    removeTempFolder(root, { timeoutMs: 21_000 }); // the wait maxRetries 20 x 100 ms gave on Node 22
   });
   return { ...f, log };
 }

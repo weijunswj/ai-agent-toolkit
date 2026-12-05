@@ -41,7 +41,7 @@
 // alone, in a fresh run folder. The summary keeps the shard-run time as `seconds` (shard balancing
 // reads it) and adds `remeasure: { seconds, exit_code }` to that file's entry. A file that fails its
 // second run fails the shard. A passing re-run whose test, skipped or todo count differs from the
-// shard run's, or that skipped other tests by name, also records `not_counted` (why), and the file
+// shard run's, or that skipped other tests (by suite path and name), also records `not_counted` (why), and the file
 // keeps its shard-run time. A failed
 // shard, and every other mode, re-runs nothing.
 
@@ -304,13 +304,14 @@ class ShardRemeasure {
   }
 }
 
-// The skipped or todo tests in list that other does not also name, matched by kind and name with
-// repeats counted (two tests may share a name).
+// The skipped or todo tests in list that other does not also name, matched by kind, suite path
+// and name with repeats counted (two tests in one suite may share a name).
 function skipsNotIn(list = [], other = []) {
+  const keyOf = (item) => JSON.stringify([item.kind, item.suite || [], item.name]);
   const left = new Map();
-  for (const item of other) left.set(`${item.kind}:${item.name}`, (left.get(`${item.kind}:${item.name}`) || 0) + 1);
+  for (const item of other) left.set(keyOf(item), (left.get(keyOf(item)) || 0) + 1);
   return list.filter((item) => {
-    const key = `${item.kind}:${item.name}`;
+    const key = keyOf(item);
     if (!left.get(key)) return true;
     left.set(key, left.get(key) - 1);
     return false;
@@ -319,7 +320,7 @@ function skipsNotIn(list = [], other = []) {
 
 function skipNames(list) {
   if (!list.length) return 'none';
-  const shown = list.slice(0, 3).map((item) => `"${item.name}" (${item.kind})`).join(', ');
+  const shown = list.slice(0, 3).map((item) => `"${[...(item.suite || []), item.name].join(' > ')}" (${item.kind})`).join(', ');
   return list.length > 3 ? `${shown} and ${list.length - 3} more` : shown;
 }
 
@@ -344,7 +345,7 @@ function summarize(root, system, files, lines, exitCode) {
       if (!skipped.file) continue;
       const file = shards.relativeTestFile(root, skipped.file);
       if (!skippedByFile.has(file)) skippedByFile.set(file, []);
-      skippedByFile.get(file).push({ name: skipped.name, kind: skipped.kind });
+      skippedByFile.get(file).push({ name: skipped.name, kind: skipped.kind, suite: Array.isArray(skipped.suite) ? skipped.suite : [] });
     } else if (line.file) byFile.set(shards.relativeTestFile(root, line.file), line);
   }
   const entries = [];

@@ -133,6 +133,19 @@ test('slow the first time, skipped the second', { skip: !first && 'second run' }
 });
 test('skipped the first time, quick the second', { skip: first && 'first run' }, () => {});
 `,
+  // Two tests named "x" in two suites: the shard run runs A > x (slow) and skips B > x; the
+  // second run skips A > x and runs B > x (quick). Same counts and the same leaf names both times.
+  'swaps-suite-skip.test.cjs': `const fs = require('node:fs'); const path = require('node:path'); const { describe, test } = require('node:test');
+const marker = path.join(__dirname, '..', '..', 'state', 'swaps-suite-skip');
+const first = !fs.existsSync(marker);
+if (first) fs.writeFileSync(marker, '1');
+describe('A', () => {
+  test('x', { skip: !first && 'second run' }, async () => { await new Promise((resolve) => setTimeout(resolve, ${SLOW})); });
+});
+describe('B', () => {
+  test('x', { skip: first && 'first run' }, () => {});
+});
+`,
 });
 
 function fixtureRepo(t, names) {
@@ -244,6 +257,23 @@ test('a re-run that skips other tests than the shard run, at the same counts, do
   assert.ok(out.text().includes(`repo/tests/swaps-skip.test.cjs re-measure does not count: ${reason}`), out.text());
 });
 
+test('a re-run that skips a same-named test in another suite does not count: the suite path tells them apart', (t) => {
+  const work = fixtureRepo(t, ['swaps-suite-skip.test.cjs']);
+  const result = runMain(work, SHARD_ARGS);
+  assert.equal(result.code, 0, result.err);
+  const entry = entryOf(result, 'swaps-suite-skip.test.cjs');
+  assert.ok(entry.seconds > 3, JSON.stringify(entry));
+  assert.deepEqual(entry.skipped_tests, [{ name: 'x', kind: 'skip', suite: ['B'] }]);
+  assert.equal(entry.remeasure.exit_code, 0);
+  const reason = 'its second run did not skip the same tests (second run only: "A > x" (skip); shard run only: "B > x" (skip))';
+  assert.equal(entry.remeasure.not_counted, reason);
+  const out = sink();
+  const err = sink();
+  assert.equal(durations.main([path.join(work, 'summary.json')], { root: work, out, err }), 1);
+  assert.match(err.text(), /^- [a-z]+: repo\/tests\/swaps-suite-skip\.test\.cjs took [\d.]+ s, over its 3 s budget$/m);
+  assert.ok(out.text().includes(`repo/tests/swaps-suite-skip.test.cjs re-measure does not count: ${reason}`), out.text());
+});
+
 test('the skipped-test comparison matches names and kinds as a list with repeats, and caps a long list', () => {
   const entry = (skipped_tests) => ({ tests: 9, skipped: 9, todo: 0, skipped_tests });
   const skip = (name, kind = 'skip') => ({ name, kind });
@@ -258,6 +288,13 @@ test('the skipped-test comparison matches names and kinds as a list with repeats
     'its second run did not skip the same tests (second run only: "a" (todo); shard run only: "a" (skip))');
   assert.equal(runner.ShardRemeasure.unlike(entry([]), entry([skip('suite')])),
     'its second run did not skip the same tests (second run only: "suite" (skip); shard run only: none)');
+  // The same name in another suite is another test; the same suite path matches.
+  const inSuite = (name, suite) => ({ name, kind: 'skip', suite });
+  assert.equal(runner.ShardRemeasure.unlike(entry([inSuite('x', ['A', 'inner'])]), entry([inSuite('x', ['A', 'inner'])])), '');
+  assert.equal(runner.ShardRemeasure.unlike(entry([inSuite('x', ['A'])]), entry([inSuite('x', ['B'])])),
+    'its second run did not skip the same tests (second run only: "B > x" (skip); shard run only: "A > x" (skip))');
+  // A suite path is not a name with " > " in it.
+  assert.notEqual(runner.ShardRemeasure.unlike(entry([inSuite('A > x', [])]), entry([inSuite('x', ['A'])])), '');
   const many = ['a', 'b', 'c', 'd', 'e'].map((name) => skip(name));
   assert.equal(runner.ShardRemeasure.unlike(entry(many), entry([])),
     'its second run did not skip the same tests (second run only: none; shard run only: "a" (skip), "b" (skip), "c" (skip) and 2 more)');

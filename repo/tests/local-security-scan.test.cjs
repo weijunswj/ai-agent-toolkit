@@ -161,7 +161,7 @@ function git(cwd, args) {
 
 function scratch(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'local-security-scan-test-'));
-  t.after(() => removeTempFolder(root));
+  t.after(() => removeTempFolder(root, { timeoutMs: 11_000 })); // the wait maxRetries 10 x 200 ms gave on Node 22
   return root;
 }
 

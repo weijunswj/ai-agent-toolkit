@@ -59,7 +59,7 @@ function fixture(t) {
     read: () => new CodexToolkitInstall({ codexHome }).read() };
   t.after(async () => {
     await stopFakes(f);
-    removeTempFolder(root);
+    removeTempFolder(root, { timeoutMs: 21_000 }); // the wait maxRetries 20 x 100 ms gave on Node 22
   });
   const cache = path.join(codexHome, 'plugins/cache/ai-agent-toolkit-local/ai-agent-toolkit/3.19.3');
   write(path.join(cache, '.codex-plugin/plugin.json'), JSON.stringify({ name: 'ai-agent-toolkit', version: '3.19.3' }));
