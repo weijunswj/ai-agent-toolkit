@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
+const { removeTempFolder } = require('./support/remove-temp-folder.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
 
@@ -79,10 +80,6 @@ function prepareLauncherFixture(launcher) {
 // hung launcher; the cleanup waits for a slow child to let go of the folder, so a busy folder does
 // not hide the launcher's own failure.
 const LAUNCH_TIMEOUT_MS = 60000;
-
-function removeLauncherFixture(root) {
-  fs.rmSync(root, { recursive: true, force: true, maxRetries: 50, retryDelay: 200 });
-}
 
 function assertPrintedDockerWindowsInstallUrl(output, message) {
   assert.ok(output.split(/\r?\n/).some((line) => line.trim() === dockerWindowsInstallUrl), message);
@@ -204,7 +201,7 @@ test('Docker CLI missing exits both CMD launchers after one Enter with identical
         assert.equal(fs.existsSync(wingetMarker), false, `${scenario}: winget was not invoked`);
         outputs.push(result.stdout.replace(/\r/g, ''));
       } finally {
-        removeLauncherFixture(root);
+        removeTempFolder(root, { timeoutMs: LAUNCH_TIMEOUT_MS });
       }
     }
     assert.equal(outputs[1], outputs[0], `${launcher.id}: winget presence changed behavior`);
@@ -248,7 +245,7 @@ test('Docker Compose missing exits both CMD launchers after one Enter without op
       assert.equal((result.stdout.match(/Press Enter/gi) || []).length, 1, `${launcher.id}: exactly one outer pause`);
       assert.match(fs.readFileSync(dockerLog, 'utf8'), /^compose version\s*$/m, launcher.id);
     } finally {
-      removeLauncherFixture(root);
+      removeTempFolder(root, { timeoutMs: LAUNCH_TIMEOUT_MS });
     }
   }
 });
@@ -291,7 +288,7 @@ test('Docker ready opens both local and production CMD launcher menus normally',
       assert.match(dockerCalls, /^info\s*$/m, launcher.id);
       assert.doesNotMatch(dockerCalls, /desktop start/i, launcher.id);
     } finally {
-      removeLauncherFixture(root);
+      removeTempFolder(root, { timeoutMs: LAUNCH_TIMEOUT_MS });
     }
   }
 });

@@ -131,6 +131,9 @@ test('a real run names each skipped and todo test in its summary', (t) => {
   assert.equal(entry.todo, 1);
   const named = entry.skipped_tests.map((item) => `${item.kind}:${item.name}`).sort();
   assert.deepEqual(named, ['skip:child skip', 'skip:option skip', 'skip:skipped from inside', 'skip:skipped suite', 'todo:a todo']);
+  // Each names the suites and parent tests it sits in, outermost first.
+  const suites = Object.fromEntries(entry.skipped_tests.map((item) => [item.name, item.suite]));
+  assert.deepEqual(suites, { 'child skip': ['parent'], 'option skip': [], 'skipped from inside': [], 'skipped suite': [], 'a todo': [] });
 });
 
 test('the checked-in skip list is valid and every entry names a discovered test file', () => {
