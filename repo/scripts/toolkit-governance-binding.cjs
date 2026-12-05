@@ -52,15 +52,16 @@ const TRANSPORT_OVERRIDES = '^(core\\.sshcommand|core\\.gitproxy|remote\\.origin
 // GIT_CONFIG_PARAMETERS) that whoever runs the refresh can set. The user's global and system config
 // are not held here.
 const HELD_SCOPES = Object.freeze(['local', 'worktree', 'command']);
-// Environment that changes the config for every git call of the refresh, and, for an ssh origin only,
-// the ssh command (GIT_SSH and GIT_SSH_COMMAND do nothing for https, and Plink or TortoiseGit setups
-// set them for good). The rest of the user's environment is trusted.
-const HELD_CONFIG_ENVIRONMENT = Object.freeze(['GIT_CONFIG_PARAMETERS', 'GIT_CONFIG_COUNT']);
+// GIT_CONFIG_PARAMETERS (git -c from a parent process) changes the config for every git call of the
+// refresh and is held whole: no host needs it. GIT_CONFIG_COUNT is judged key by key (SHELL_CONFIG_MATRIX).
+// For an ssh origin only, the ssh command is held too (GIT_SSH and GIT_SSH_COMMAND do nothing for
+// https, and Plink or TortoiseGit setups set them for good). The rest of the user's environment is trusted.
+const HELD_CONFIG_PARAMETERS = 'GIT_CONFIG_PARAMETERS';
 // A Claude Code cloud container (CLAUDE_CODE_REMOTE=true) sets command-scope config through
 // GIT_CONFIG_COUNT for every git call: ssh spellings of github.com rewritten to canonical https, and
-// no credential prompts. Only exactly these pairs are accepted there; any other key or value, any
-// GIT_CONFIG_PARAMETERS, or the same pairs outside a cloud session stay held. The effective-URL check
-// below still has to resolve to the same repository.
+// no credential prompts. Exactly these pairs are accepted there without the per-key judgement; any
+// other key or value, or the same pairs outside a cloud session, are judged by SHELL_CONFIG_MATRIX
+// (which refuses the rewrites). The effective-URL check below still has to resolve to the same repository.
 const CLOUD_CONFIG_PAIRS = Object.freeze([
   ['url.https://github.com/.insteadof', 'git@github.com:'],
   ['url.https://github.com/.insteadof', 'ssh://git@github.com/'],
@@ -86,6 +87,127 @@ function cloudContainerConfig(environment) {
     if (!CLOUD_CONFIG_PAIRS.some(([k, v]) => k === key.toLowerCase() && v === value)) return false;
   }
   return true;
+}
+
+// The Git settings a shell may set for every git command (GIT_CONFIG_COUNT pairs, and keys they
+// include, which git lists in the `command` scope) that the read accepts, judged by Git's normalised
+// section and final key name, never by value. One table for the reader and its tests. `applies`:
+//   any     judged wherever the key is scoped (credential keys by name, so Git's credential URL
+//           fallback never matters);
+//   origin  an http key judged only when Git's own URL matcher applies it to origin's URL;
+//   other   an http key Git does not apply to origin's URL: Git does not use it for this read (U1).
+// A key no row names is refused (R9): a key joins ACCEPT only through a new row with a cited source.
+// Moves origin or trust = changes which URL git fetches, which server answers or which certificate
+// it accepts.
+const SHELL_CONFIG_MATRIX = Object.freeze([
+  { row: 'A1', section: 'credential', keys: ['helper'], applies: 'any', verdict: 'accept', why: 'supplies a username or password when the server asks; the server is still the TLS-checked origin' },
+  { row: 'A2', section: 'credential', keys: ['interactive'], applies: 'any', verdict: 'accept', why: 'prompting only' },
+  { row: 'A3', section: 'credential', keys: ['usehttppath'], applies: 'any', verdict: 'accept', why: 'which stored credential is picked' },
+  { row: 'A4', section: 'credential', keys: ['username'], applies: 'any', verdict: 'accept', why: 'the username sent' },
+  { row: 'A5', section: 'http', keys: ['extraheader'], applies: 'origin', verdict: 'accept', why: 'adds request headers; TLS still checks the origin and the commit must be the one it advertised' },
+  { row: 'A6', section: 'http', keys: ['version', 'postbuffer', 'lowspeedlimit', 'lowspeedtime', 'maxrequests', 'minsessions', 'keepaliveidle', 'keepaliveinterval', 'keepalivecount', 'retryafter', 'maxretries', 'maxretrytime', 'noepsv', 'useragent'], applies: 'origin', verdict: 'accept', why: 'protocol version, buffers, timing, retries and user agent' },
+  { row: 'A7', section: 'http', keys: ['emptyauth', 'proactiveauth'], applies: 'origin', verdict: 'accept', why: 'when credentials are sent' },
+  { row: 'A8', section: 'safe', keys: ['directory'], applies: 'any', verdict: 'accept', why: 'lets git read a repository another user owns; the repository\'s own config is still checked' },
+  { row: 'U1', section: 'http', keys: '*', applies: 'other', verdict: 'accept', why: 'scoped to another site: Git does not use it for this read' },
+  { row: 'R1', section: 'url', keys: ['insteadof', 'pushinsteadof'], applies: 'any', verdict: 'refuse', why: 'rewrites the URL' },
+  { row: 'R2', section: 'http', keys: ['proxy', 'proxyauthmethod', 'proxysslcert', 'proxysslkey', 'proxysslcertpasswordprotected', 'proxysslcainfo'], applies: 'origin', verdict: 'refuse', why: 'a proxy sits between git and the server' },
+  { row: 'R2', section: 'remote', keys: ['proxy'], applies: 'any', verdict: 'refuse', why: 'a proxy sits between git and the server' },
+  { row: 'R2', section: 'core', keys: ['gitproxy'], applies: 'any', verdict: 'refuse', why: 'a proxy command sits between git and the server' },
+  { row: 'R3', section: 'http', keys: ['sslverify', 'sslcainfo', 'sslcapath', 'sslbackend', 'sslcert', 'sslkey', 'sslcertpasswordprotected', 'sslcerttype', 'sslkeytype', 'sslversion', 'sslcipherlist', 'schannelcheckrevoke', 'schannelusesslcainfo', 'pinnedpubkey', 'ssltry'], applies: 'origin', verdict: 'refuse', why: 'which certificates and TLS versions are trusted' },
+  { row: 'R4', section: 'http', keys: ['curloptresolve', 'followredirects'], applies: 'origin', verdict: 'refuse', why: 'name resolution, or follow-up requests to a redirected address' },
+  { row: 'R5', section: 'core', keys: ['sshcommand'], applies: 'any', verdict: 'refuse', why: 'the transport program' },
+  { row: 'R5', section: 'ssh', keys: ['variant'], applies: 'any', verdict: 'refuse', why: 'the transport program' },
+  { row: 'R5', section: 'remote', keys: ['uploadpack', 'vcs'], applies: 'any', verdict: 'refuse', why: 'the transport program' },
+  { row: 'R5', section: 'protocol', keys: ['allow', 'version'], applies: 'any', verdict: 'refuse', why: 'which transport protocols run' },
+  { row: 'R6', section: 'remote', keys: '*', applies: 'any', verdict: 'refuse', why: 'defines the remote' },
+  { row: 'R7', section: 'include', keys: ['path'], applies: 'any', verdict: 'refuse', why: 'pulls in other settings' },
+  { row: 'R7', section: 'includeif', keys: ['path'], applies: 'any', verdict: 'refuse', why: 'pulls in other settings' },
+  { row: 'R8', section: 'http', keys: ['savecookies', 'cookiefile', 'delegation'], applies: 'origin', verdict: 'refuse', why: 'writes outside the cache or changes credential delegation' },
+  { row: 'R8', section: 'core', keys: ['hookspath', 'fsmonitor'], applies: 'any', verdict: 'refuse', why: 'runs programs' },
+  { row: 'R8', section: 'credential', keys: ['sanitizeprompt', 'protectprotocol'], applies: 'any', verdict: 'refuse', why: 'turns off a credential protection' },
+  { row: 'R8', section: 'safe', keys: ['barerepository'], applies: 'any', verdict: 'refuse', why: 'not needed' },
+  { row: 'R9', section: '*', keys: '*', applies: 'any', verdict: 'refuse', why: 'unknown: refused by default' },
+].map(Object.freeze));
+const NAME_PART = /^[a-z0-9-]+$/;
+// What a refusal may show for a key: never a value, and a subsection (which can hold a URL with a
+// user and password) only as a placeholder.
+const SHOWN_KEY = /^(?:[a-z0-9.<>-]{1,80}|GIT_CONFIG_COUNT)$/;
+const URL_SECTIONS = Object.freeze(['credential', 'http', 'url']);
+
+// A normalised git config name as { section, subsection, key }; null when it has no key.
+function splitConfigName(name) {
+  const first = name.indexOf('.');
+  const last = name.lastIndexOf('.');
+  if (first <= 0 || last === name.length - 1) return null;
+  return { section: name.slice(0, first), subsection: first === last ? null : name.slice(first + 1, last), key: name.slice(last + 1) };
+}
+
+// The matrix row for a key judged by name (an `http` key only once Git applied it to origin).
+function shellConfigRow(section, key) {
+  return SHELL_CONFIG_MATRIX.find(row => row.applies !== 'other' && (row.section === section || row.section === '*') && (row.keys === '*' || row.keys.includes(key)));
+}
+
+function shownKey(parts) {
+  if (!parts) return 'GIT_CONFIG_COUNT';
+  const shown = parts.subsection === null ? `${parts.section}.${parts.key}` : `${parts.section}.${URL_SECTIONS.includes(parts.section) ? '<url>' : '<name>'}.${parts.key}`;
+  return SHOWN_KEY.test(shown) ? shown : 'GIT_CONFIG_COUNT';
+}
+
+// The shell's settings this read refuses, as key names to show (first refused first), from Git's own
+// answers: `names`, every command-scope name git lists, and `applied`, the http keys Git's URL matcher
+// applies to origin's URL from the command scope. A name whose section or key is not plain is refused.
+function judgeShellConfig(names, applied) {
+  const refused = [];
+  const refuse = shown => { if (!refused.includes(shown)) refused.push(shown); };
+  const http = [];
+  for (const name of names) {
+    const parts = splitConfigName(name);
+    if (!parts || !NAME_PART.test(parts.section) || !NAME_PART.test(parts.key)) { refuse(shownKey(null)); continue; }
+    if (parts.section === 'http') { http.push(parts); continue; }
+    if (shellConfigRow(parts.section, parts.key).verdict !== 'accept') refuse(shownKey(parts));
+  }
+  for (const key of applied) {
+    if (!NAME_PART.test(key)) { refuse(shownKey(null)); continue; }
+    if (shellConfigRow('http', key).verdict === 'accept') continue;
+    const listed = http.filter(parts => parts.key === key);
+    refuse(shownKey(listed.length === 0 || listed.some(parts => parts.subsection === null) ? { section: 'http', subsection: null, key } : listed[0]));
+  }
+  return refused;
+}
+
+// `git config --list --show-scope --name-only -z`: scope NUL name NUL pairs. The command-scope names,
+// or null when the output is not that shape.
+function commandScopeNames(stdout) {
+  const fields = stdout.toString('utf8').split('\0');
+  if (fields.pop() !== '' || fields.length % 2 !== 0) return null;
+  const names = [];
+  for (let index = 0; index < fields.length; index += 2) {
+    if (!/^[a-z]+$/.test(fields[index]) || fields[index + 1] === '') return null;
+    if (fields[index] === 'command') names.push(fields[index + 1]);
+  }
+  return names;
+}
+
+// `git config --show-scope -z --get-urlmatch http <url>`: scope NUL name LF value NUL records, the
+// name as `http.<key>`. The command-scope keys, or null when the output is not that shape. Values are
+// dropped unread.
+function commandScopeHttpKeys(stdout) {
+  const fields = stdout.toString('utf8').split('\0');
+  if (fields.pop() !== '' || fields.length % 2 !== 0) return null;
+  const keys = [];
+  for (let index = 0; index < fields.length; index += 2) {
+    const name = fields[index + 1].split('\n', 1)[0];
+    if (!/^[a-z]+$/.test(fields[index]) || !name.startsWith('http.') || name.length === 'http.'.length) return null;
+    if (fields[index] === 'command') keys.push(name.slice('http.'.length));
+  }
+  return keys;
+}
+
+// The URL Git's matcher is asked about: the effective URL for an https origin, else (ssh) its https
+// spelling on github.com, since http settings do not drive an ssh fetch and this is the stricter reading.
+function matcherUrl(effectiveText, resolved) {
+  if (resolved.scheme === 'https') return effectiveText;
+  return `https://github.com${/\.git$/.test(resolved.path) ? resolved.path : `${resolved.path}.git`}`;
 }
 const HELD_SSH_ENVIRONMENT = Object.freeze(['GIT_SSH', 'GIT_SSH_COMMAND']);
 const NO_HOOKS_DIR = 'no-hooks';
@@ -135,35 +257,84 @@ function parseSymref(text) {
 // remote.origin.url). git's own origin also follows url.<x>.insteadOf, [include] files and
 // config.worktree, so the URL git will actually use is checked first, and neither the repository's
 // own config nor command-scope config may carry a transport override (TRANSPORT_OVERRIDES) that would
-// fetch from somewhere else behind the same URL, nor may the environment (HELD_CONFIG_ENVIRONMENT, and HELD_SSH_ENVIRONMENT for an ssh origin): any of
-// these is held as 'remote-redirected' and nothing is fetched (A1). The fetch runs with hooks pointed
-// at `hooksDir`, an empty folder the refresh owns, so no repository hook can move the tracking ref,
-// and the ref must then be the commit the remote itself reported.
+// fetch from somewhere else behind the same URL, nor may the environment (GIT_CONFIG_PARAMETERS, and
+// HELD_SSH_ENVIRONMENT for an ssh origin): any of these is held as 'remote-redirected' and nothing is
+// fetched (A1). A shell's GIT_CONFIG_COUNT pairs are judged key by key after the effective-URL check:
+// Git lists them and its URL matcher says which http ones apply to origin, and a key
+// SHELL_CONFIG_MATRIX does not accept holds the read as 'shell-setting-refused', naming the key (never
+// its value). Every git call runs with `environment`, so what is judged is what the fetch uses. The
+// fetch runs with hooks pointed at `hooksDir`, an empty folder the refresh owns, so no repository hook
+// can move the tracking ref, and the ref must then be the commit the remote itself reported.
 function readDefaultBranchBinding(root, { runGit = defaultRunGit, timeout = GIT_TIMEOUT_MS, deadline = null, expectedRemote = null, hooksDir = null, environment = process.env } = {}) {
   // Each call also says whether its time ran out: the budget was already spent, or the call was
   // stopped at its limit. A failure that follows such a call is 'read-timed-out', so the session line
   // can tell a slow read from a refused one.
-  const git = (args, commandDeadline = deadline) => {
+  const git = (args, commandDeadline = deadline, gitEnvironment = environment) => {
     let remaining = 0;
     const began = Date.now();
     try {
       // Whole milliseconds: spawnSync throws on a fractional timeout, which would read as offline.
       remaining = Math.floor(commandDeadline === null ? timeout : Math.min(timeout, commandDeadline - Date.now()));
       if (!(remaining > 0)) return { status: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), timedOut: true };
-      const run = runGit(args, { cwd: root, timeout: remaining });
+      const run = runGit(args, { cwd: root, timeout: remaining, environment: gitEnvironment });
       return { ...run, timedOut: run.status === null && Date.now() - began >= remaining - TIMEOUT_SLACK_MS };
     } catch { return { status: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), timedOut: false }; }
   };
   const held = (run, error) => ({ status: 'unknown', error: run.timedOut ? 'read-timed-out' : error });
   const set = name => typeof environment[name] === 'string' && environment[name] !== '' && !(name === 'GIT_CONFIG_COUNT' && environment[name] === '0');
-  if (HELD_CONFIG_ENVIRONMENT.some(set) && !cloudContainerConfig(environment)) return { status: 'unknown', error: 'remote-redirected' };
+  const refusedShell = refused => ({ status: 'unknown', error: 'shell-setting-refused', refused_key: refused[0], refused_more: refused.length - 1 });
+  // Command-scope names, or null when git could not list them (a GIT_CONFIG_COUNT git cannot read
+  // stops every git call: R10).
+  const LIST_CONFIG = ['config', '--list', '--show-scope', '--name-only', '-z'];
+  const listShell = () => {
+    const run = git(LIST_CONFIG);
+    return { run, names: run.status === 0 ? commandScopeNames(run.stdout) : null };
+  };
+  // A listing git refused is held either way. To name the real cause, git lists the config once more
+  // without the shell's GIT_CONFIG_COUNT: when that fails too, git cannot read the config files here
+  // (a broken .git/config, say), so the shell's settings are not blamed; when it has no exit code at
+  // all, git did not start. Only the exit status is used.
+  // Any spelling of the name is left out: Windows reads environment names in any case.
+  const listingRefused = listed => {
+    if (listed.run.status !== 0) {
+      const withoutShell = Object.fromEntries(Object.entries(environment).filter(([name]) => name.toUpperCase() !== 'GIT_CONFIG_COUNT'));
+      const plain = git(LIST_CONFIG, deadline, withoutShell);
+      if (plain.timedOut) return held(plain);
+      if (!Number.isInteger(plain.status)) return { status: 'unknown', error: 'git-not-started' };
+      if (plain.status !== 0) return { status: 'unknown', error: 'config-unreadable' };
+    }
+    return refusedShell(['GIT_CONFIG_COUNT']);
+  };
+  if (set(HELD_CONFIG_PARAMETERS)) return { status: 'unknown', error: 'remote-redirected' };
+  const judgeShell = set('GIT_CONFIG_COUNT') && !cloudContainerConfig(environment);
   if (!emptyFolder(hooksDir)) return { status: 'unknown', error: 'hooks-unguarded' };
   const effective = git(['ls-remote', '--get-url', 'origin']);
-  if (effective.status !== 0) return held(effective, 'remote-unreachable');
-  const resolved = validateRemoteIdentity(effective.stdout.toString('utf8').trim());
+  if (effective.status !== 0) {
+    if (judgeShell && !effective.timedOut) {
+      const listed = listShell();
+      if (listed.names === null && !listed.run.timedOut) return listingRefused(listed);
+    }
+    return held(effective, 'remote-unreachable');
+  }
+  const effectiveText = effective.stdout.toString('utf8').trim();
+  const resolved = validateRemoteIdentity(effectiveText);
   // The same repository spelt another way (https, ssh, with or without .git) is the same origin.
   if (!expectedRemote || !resolved.valid || repositoryIdForCanonicalRemote(resolved.canonical) !== repositoryIdForCanonicalRemote(expectedRemote)) return { status: 'unknown', error: 'remote-redirected' };
   if (/^(?:ssh|scp):\/\//.test(resolved.canonical) && HELD_SSH_ENVIRONMENT.some(set)) return { status: 'unknown', error: 'remote-redirected' };
+  if (judgeShell) {
+    const listed = listShell();
+    if (listed.names === null) return listed.run.timedOut ? held(listed.run) : listingRefused(listed);
+    let applied = [];
+    if (listed.names.some(name => name.startsWith('http.'))) {
+      // Exit 1 is "nothing applies to this URL".
+      const matched = git(['config', '--show-scope', '-z', '--get-urlmatch', 'http', matcherUrl(effectiveText, resolved)]);
+      if (matched.timedOut) return held(matched);
+      applied = matched.status === 1 ? [] : matched.status === 0 ? commandScopeHttpKeys(matched.stdout) : null;
+      if (applied === null) return refusedShell(['GIT_CONFIG_COUNT']);
+    }
+    const refused = judgeShellConfig(listed.names, applied);
+    if (refused.length) return refusedShell(refused);
+  }
   // Exit 1 is "no such setting"; anything else that is not a clean 0 cannot be shown safe.
   const overrides = git(['config', '--show-scope', '--get-regexp', TRANSPORT_OVERRIDES]);
   if (overrides.status !== 0 && overrides.status !== 1) return held(overrides, 'remote-redirected');
@@ -218,8 +389,12 @@ function removeKilledFetchLock(git, root, tracking, started) {
 // It holds every code that can reach `status` and the bank: 'refresh-failed' comes only from the
 // side-by-side session-start read, and an origin that cannot be read is answered as 'not-applicable'
 // (refreshMergedBinding) before 'identity-invalid' could be returned.
+const SHELL_SETTING_RULE = 'Credential helper, username, useHttpPath and interactive settings, HTTP sign-in and timing settings, safe.directory and HTTP settings for other websites (but not their proxy, sslVerify or curloptResolve) are accepted; URL rewrites, other credential settings, and proxy, TLS and redirect settings for this repository\'s address, are not';
 const REFRESH_REASONS = Object.freeze({
   'remote-redirected': 'git would fetch origin from somewhere else (a URL rewrite, or a transport, proxy or TLS override in this repository\'s git config, git -c, GIT_CONFIG_COUNT or GIT_CONFIG_PARAMETERS, or GIT_SSH or GIT_SSH_COMMAND for an ssh origin), so the merged binding was not read. A GIT_SSH or GIT_SSH_COMMAND set for good (Plink or TortoiseGit) keeps every refresh of an ssh origin held, and turns queued offline are then dropped unwritten after seven days; an https origin is read normally',
+  'shell-setting-refused': 'a Git setting this shell sets for every git command is not one Toolkit accepts for reading the merged settings',
+  'config-unreadable': 'git could not read the git config here (this repository\'s own config, or the user\'s global or system config), so the merged binding was not read; git status names the file it cannot read',
+  'git-not-started': 'git could not be started here (it was not found, or this computer could not start it), so the merged binding was not read',
   'remote-unreachable': 'GitHub could not be reached (offline?)',
   'fetch-failed': 'the default branch could not be fetched',
   'read-timed-out': 'a read of GitHub ran out of time (a slow network or a busy computer); it is read again next time',
@@ -233,8 +408,14 @@ const REFRESH_REASONS = Object.freeze({
   offline: 'governance reads are switched off here (a test run or TOOLKIT_GOVERNANCE_OFFLINE=1)',
 });
 // An error code from a read that threw (uppercase, such as an identity read failure) gets a generic
-// line naming it; 'not-applicable' (not a github.com repository) has nothing to say.
-function refreshReason(error) {
+// line naming it; 'not-applicable' (not a github.com repository) has nothing to say. A refused shell
+// setting names the key the live refresh found (`detail`: { refused_key, refused_more }), never a value.
+function refreshReason(error, detail = null) {
+  if (error === 'shell-setting-refused') {
+    const key = detail && typeof detail.refused_key === 'string' && SHOWN_KEY.test(detail.refused_key) ? detail.refused_key : null;
+    const more = key && Number.isInteger(detail.refused_more) && detail.refused_more > 0 ? ` (and ${detail.refused_more} more)` : '';
+    return `${REFRESH_REASONS[error]}${key ? `: \`${key}\`${more}` : ''}. ${SHELL_SETTING_RULE}`;
+  }
   if (Object.hasOwn(REFRESH_REASONS, error)) return REFRESH_REASONS[error];
   return /^[A-Z][A-Z0-9_]{0,63}$/.test(String(error || '')) ? `the identity read failed (${error})` : null;
 }
@@ -243,6 +424,9 @@ function refreshReason(error) {
 // governance could not be checked. Only these phrases are shown, never git's output or any setting.
 const REFRESH_CAUSES = Object.freeze({
   'remote-redirected': 'git settings here would send the read somewhere other than origin',
+  'shell-setting-refused': 'a Git setting this shell sets is not one Toolkit accepts; toolkit governance status names it',
+  'config-unreadable': 'git could not read the git config here',
+  'git-not-started': 'git could not be started here',
   'remote-unreachable': 'GitHub could not be reached',
   'fetch-failed': 'the default branch could not be fetched',
   'read-timed-out': 'a read of GitHub ran out of time',
@@ -277,7 +461,8 @@ function writeCache(stateDirectory, entry) {
 
 // Refreshes the cache for one identity (from toolkit-governance-state readIdentity). A failed read
 // keeps the existing entry: offline narrows (see freshness), it never erases what was merged.
-// Returns { refreshed, entry, error }.
+// Returns { refreshed, entry, error }, and for a refused shell setting also { refused_key,
+// refused_more }; only the error code goes into the cache.
 function refreshBindingCache(identity, stateDirectory, { runGit, timeout, deadline, now = () => new Date(), environment = process.env } = {}) {
   if (!identity || !identity.valid || !identity.root || !identity.repository_id) return { refreshed: false, entry: null, error: 'identity-invalid' };
   const hooksDir = path.join(cacheDirFor(stateDirectory), NO_HOOKS_DIR);
@@ -286,7 +471,7 @@ function refreshBindingCache(identity, stateDirectory, { runGit, timeout, deadli
   if (read.status === 'unknown') {
     const previous = readBindingCache(identity, stateDirectory);
     if (previous) { try { writeCache(stateDirectory, { ...previous, refresh_error: read.error }); } catch { /* no new authority */ } }
-    return { refreshed: false, entry: previous, error: read.error };
+    return { refreshed: false, entry: previous, error: read.error, ...(read.refused_key ? { refused_key: read.refused_key, refused_more: read.refused_more } : {}) };
   }
   const entry = {
     schema: CACHE_SCHEMA,
@@ -376,6 +561,8 @@ module.exports = Object.freeze({
   readDefaultBranchBinding,
   cloudContainerConfig,
   CLOUD_CONFIG_PAIRS,
+  SHELL_CONFIG_MATRIX,
+  judgeShellConfig,
   refreshBindingCache,
   readBindingCache,
   readAllBindingCaches,
