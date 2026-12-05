@@ -1,5 +1,18 @@
 # Toolkit Changelog
 
+## 3.248.2
+
+### Fixed
+
+- The CI test-time check no longer fails a pull request because one test file stalled on a busy runner. A passing shard now runs each file that went over its time budget once more, alone (the three most over at most); the check passes the file only when that second run passed, ran the same tests and stayed within the same budget, and prints both times. A second run that skipped or dropped tests does not count, and the output says why. A file slow on its own still fails, a test that fails in its second run fails the shard, and the budgets stay as measured.
+- The validation guide names the one raised test-time budget that still exists.
+
+## 3.248.1
+
+### Fixed
+
+- **An answered aged wait keeps the programme sweep running:** an aged-wait finding names its whole days (`1d`, `2d`), and once a disposed one was moved off the full attention list into the kept answers, the kept-answers check refused that day count and every sweep pass ended with an invalid parent state, so the programme pages stopped updating. One rule now decides which kind each finding code may carry, read by the attention list and the kept answers alike and stated the same way in the parent state schema.
+
 ## 3.248.0
 
 ### Fixed

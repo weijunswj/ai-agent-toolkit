@@ -40,13 +40,6 @@ const STALE_PR_DAYS = 7;
 // What the refresh reads and writes: the Toolkit's v1 manifest and its Validate runs on main.
 const BRANCH = 'main';
 const WORKFLOW_NAME = 'Validate';
-// A file's time budget on one system: its raised budget, else the system's per-file budget.
-function fileBudget(budgets, system, file) {
-  const limit = (budgets.seconds_per_file || {})[system];
-  if (limit === undefined) return undefined;
-  const raise = (budgets.raised || {})[`${system}:${file}`];
-  return raise ? raise.seconds : limit;
-}
 
 const USAGE = 'Usage: node repo/scripts/refresh-shard-timings.cjs [--repo-root <checkout>] [--run <id>] [--write | --open-pr | --warn-if-due]\nBalance trigger: over 1.5x on Linux, over 1.3x on Windows.';
 
@@ -160,7 +153,7 @@ function planRefresh(manifest, discovered, fresh) {
       findings.push(`${system}: slowest shard is ${ratio.toFixed(2)}x the fastest (over ${IMBALANCE_RATIO[system]}x); rebalanced to ${after.map((item) => `${item.id} ${item.seconds}`).join(', ')}`);
     }
     for (const [file, seconds] of Object.entries(measured)) {
-      const allowed = fileBudget(budgets, system, file);
+      const allowed = shards.fileLimit(budgets, system, file);
       if (allowed !== undefined) {
         if (seconds > allowed) findings.push(`${system}: ${file} took ${seconds} s, over its ${allowed} s budget; split it by area or make it faster (refreshing does not fix this)`);
       }
