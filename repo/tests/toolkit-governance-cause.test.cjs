@@ -27,6 +27,10 @@ test('T1: a session start whose own read was held names the cause; governed effe
   failedBefore(ctx, unknown);
   const line = computerStart(ctx, unknown, { refreshed: false, error: 'remote-redirected' });
   assert.match(line, /^Toolkit: couldn't check governance \(git settings here would send the read somewhere other than origin\)\. Continue with the global rules; no governance effects or standing task auto-merge until it can be checked\.$/m);
+  // A refused shell Git setting gets its own fixed phrase, which points to status for the key.
+  const shell = computerStart(ctx, unknown, { refreshed: false, error: 'shell-setting-refused', refused_key: 'http.<url>.proxy', refused_more: 0 });
+  assert.ok(shell.includes("Toolkit: couldn't check governance (a Git setting this shell sets is not one Toolkit accepts; toolkit governance status names it). Continue with the global rules;"), shell);
+  assert.doesNotMatch(shell, /<url>/, 'the session line shows fixed words only');
   const enabled = gitRepo(ctx, 'enabled');
   seedMerged(enabled, 'enable', { registryOptions: ctx.options });
   failedBefore(ctx, enabled);
