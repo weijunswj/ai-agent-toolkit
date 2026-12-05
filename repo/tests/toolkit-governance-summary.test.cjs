@@ -824,7 +824,7 @@ test('typing toolkit governance while the summary is open asks for it afresh, ne
 
 test('a repository whose governance cannot be read gets one more read, then the line to type it again, never the summary', async t => {
   const cache = require(path.join(scripts, 'toolkit-governance-binding.cjs'));
-  for (const [error, lasting] of [['remote-redirected', true], ['shell-setting-refused', true], ['read-timed-out', false]]) {
+  for (const [error, lasting] of [['remote-redirected', true], ['shell-setting-refused', true], ['config-unreadable', true], ['read-timed-out', false]]) {
     const ctx = fixture(t);
     const stateDir = path.dirname(ctx.registryOptions.registryPath);
     const good = cache.readBindingCache(governance.readIdentity(ctx.repo), stateDir);
@@ -835,7 +835,7 @@ test('a repository whose governance cannot be read gets one more read, then the 
     assert.equal(shown.code, 1, error);
     assert.doesNotMatch(shown.out, /^\| |Governance: on/m, 'no summary from an unread binding');
     if (lasting) assert.match(shown.out, /^Toolkit governance could not be shown because the settings merged for this repository could not be read: .*this does not clear on its own: fix that, then type toolkit governance again\.$/m, error);
-    if (error === 'shell-setting-refused') assert.ok(shown.out.includes('could not be read: a Git setting this shell sets for every git command is not one Toolkit accepts for reading the merged settings: `http.<url>.proxy` (and 2 more). Credential settings, HTTP sign-in and timing settings, safe.directory and settings for other websites are accepted; URL rewrites, proxies and TLS settings for this repository\'s address are not. Nothing changed'), 'the bank names the refused key');
+    if (error === 'shell-setting-refused') assert.ok(shown.out.includes('could not be read: a Git setting this shell sets for every git command is not one Toolkit accepts for reading the merged settings: `http.<url>.proxy` (and 2 more). Credential settings, HTTP sign-in and timing settings, safe.directory and HTTP settings for other websites (but not their proxy, sslVerify or curloptResolve) are accepted; URL rewrites, and proxy, TLS and redirect settings for this repository\'s address, are not. Nothing changed'), 'the bank names the refused key');
     if (!lasting) assert.match(shown.out, /^Toolkit governance could not be shown because GitHub could not be read just now.*Nothing changed; type toolkit governance again in a moment\.$/m, error);
     assert.match(shown.out, /Run no other governance command, and never show a status or check in place of it\./);
     agentsLast(shown.out);

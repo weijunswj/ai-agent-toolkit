@@ -269,14 +269,14 @@ function readDefaultBranchBinding(root, { runGit = defaultRunGit, timeout = GIT_
   // Each call also says whether its time ran out: the budget was already spent, or the call was
   // stopped at its limit. A failure that follows such a call is 'read-timed-out', so the session line
   // can tell a slow read from a refused one.
-  const git = (args, commandDeadline = deadline) => {
+  const git = (args, commandDeadline = deadline, gitEnvironment = environment) => {
     let remaining = 0;
     const began = Date.now();
     try {
       // Whole milliseconds: spawnSync throws on a fractional timeout, which would read as offline.
       remaining = Math.floor(commandDeadline === null ? timeout : Math.min(timeout, commandDeadline - Date.now()));
       if (!(remaining > 0)) return { status: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), timedOut: true };
-      const run = runGit(args, { cwd: root, timeout: remaining, environment });
+      const run = runGit(args, { cwd: root, timeout: remaining, environment: gitEnvironment });
       return { ...run, timedOut: run.status === null && Date.now() - began >= remaining - TIMEOUT_SLACK_MS };
     } catch { return { status: null, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0), timedOut: false }; }
   };
@@ -285,9 +285,23 @@ function readDefaultBranchBinding(root, { runGit = defaultRunGit, timeout = GIT_
   const refusedShell = refused => ({ status: 'unknown', error: 'shell-setting-refused', refused_key: refused[0], refused_more: refused.length - 1 });
   // Command-scope names, or null when git could not list them (a GIT_CONFIG_COUNT git cannot read
   // stops every git call: R10).
+  const LIST_CONFIG = ['config', '--list', '--show-scope', '--name-only', '-z'];
   const listShell = () => {
-    const run = git(['config', '--list', '--show-scope', '--name-only', '-z']);
+    const run = git(LIST_CONFIG);
     return { run, names: run.status === 0 ? commandScopeNames(run.stdout) : null };
+  };
+  // A listing git refused is held either way. To name the real cause, git lists the config once more
+  // without the shell's GIT_CONFIG_COUNT: when that fails too, git cannot read the config files here
+  // (a broken .git/config, say), so the shell's settings are not blamed. Only the exit status is used.
+  // Any spelling of the name is left out: Windows reads environment names in any case.
+  const listingRefused = listed => {
+    if (listed.run.status !== 0) {
+      const withoutShell = Object.fromEntries(Object.entries(environment).filter(([name]) => name.toUpperCase() !== 'GIT_CONFIG_COUNT'));
+      const plain = git(LIST_CONFIG, deadline, withoutShell);
+      if (plain.timedOut) return held(plain);
+      if (plain.status !== 0) return { status: 'unknown', error: 'config-unreadable' };
+    }
+    return refusedShell(['GIT_CONFIG_COUNT']);
   };
   if (set(HELD_CONFIG_PARAMETERS)) return { status: 'unknown', error: 'remote-redirected' };
   const judgeShell = set('GIT_CONFIG_COUNT') && !cloudContainerConfig(environment);
@@ -296,7 +310,7 @@ function readDefaultBranchBinding(root, { runGit = defaultRunGit, timeout = GIT_
   if (effective.status !== 0) {
     if (judgeShell && !effective.timedOut) {
       const listed = listShell();
-      if (listed.names === null && !listed.run.timedOut) return refusedShell(['GIT_CONFIG_COUNT']);
+      if (listed.names === null && !listed.run.timedOut) return listingRefused(listed);
     }
     return held(effective, 'remote-unreachable');
   }
@@ -307,7 +321,7 @@ function readDefaultBranchBinding(root, { runGit = defaultRunGit, timeout = GIT_
   if (/^(?:ssh|scp):\/\//.test(resolved.canonical) && HELD_SSH_ENVIRONMENT.some(set)) return { status: 'unknown', error: 'remote-redirected' };
   if (judgeShell) {
     const listed = listShell();
-    if (listed.names === null) return listed.run.timedOut ? held(listed.run) : refusedShell(['GIT_CONFIG_COUNT']);
+    if (listed.names === null) return listed.run.timedOut ? held(listed.run) : listingRefused(listed);
     let applied = [];
     if (listed.names.some(name => name.startsWith('http.'))) {
       // Exit 1 is "nothing applies to this URL".
@@ -373,10 +387,11 @@ function removeKilledFetchLock(git, root, tracking, started) {
 // It holds every code that can reach `status` and the bank: 'refresh-failed' comes only from the
 // side-by-side session-start read, and an origin that cannot be read is answered as 'not-applicable'
 // (refreshMergedBinding) before 'identity-invalid' could be returned.
-const SHELL_SETTING_RULE = 'Credential settings, HTTP sign-in and timing settings, safe.directory and settings for other websites are accepted; URL rewrites, proxies and TLS settings for this repository\'s address are not';
+const SHELL_SETTING_RULE = 'Credential settings, HTTP sign-in and timing settings, safe.directory and HTTP settings for other websites (but not their proxy, sslVerify or curloptResolve) are accepted; URL rewrites, and proxy, TLS and redirect settings for this repository\'s address, are not';
 const REFRESH_REASONS = Object.freeze({
   'remote-redirected': 'git would fetch origin from somewhere else (a URL rewrite, or a transport, proxy or TLS override in this repository\'s git config, git -c, GIT_CONFIG_COUNT or GIT_CONFIG_PARAMETERS, or GIT_SSH or GIT_SSH_COMMAND for an ssh origin), so the merged binding was not read. A GIT_SSH or GIT_SSH_COMMAND set for good (Plink or TortoiseGit) keeps every refresh of an ssh origin held, and turns queued offline are then dropped unwritten after seven days; an https origin is read normally',
   'shell-setting-refused': 'a Git setting this shell sets for every git command is not one Toolkit accepts for reading the merged settings',
+  'config-unreadable': 'git could not read the git config here (this repository\'s own config, or the user\'s global or system config), so the merged binding was not read; git status names the file it cannot read',
   'remote-unreachable': 'GitHub could not be reached (offline?)',
   'fetch-failed': 'the default branch could not be fetched',
   'read-timed-out': 'a read of GitHub ran out of time (a slow network or a busy computer); it is read again next time',
@@ -407,6 +422,7 @@ function refreshReason(error, detail = null) {
 const REFRESH_CAUSES = Object.freeze({
   'remote-redirected': 'git settings here would send the read somewhere other than origin',
   'shell-setting-refused': 'a Git setting this shell sets is not one Toolkit accepts; toolkit governance status names it',
+  'config-unreadable': 'git could not read the git config here',
   'remote-unreachable': 'GitHub could not be reached',
   'fetch-failed': 'the default branch could not be fetched',
   'read-timed-out': 'a read of GitHub ran out of time',

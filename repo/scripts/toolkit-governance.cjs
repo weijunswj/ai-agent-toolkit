@@ -74,7 +74,7 @@ const BANK_UNREAD_AGENTS = 'Agents: this line is for you alone. Show the owner t
 const ANSWER_UNREAD = 'Nothing changed, and this answer was not used: GitHub could not be read just now, so this computer cannot confirm the settings merged for this repository. Type toolkit governance again in a moment.';
 // Causes that stay until someone changes this computer's or repository's settings: the unread line
 // names them, so the owner is not told to retry something a retry cannot fix.
-const LASTING_REFRESH_CAUSES = Object.freeze(['remote-redirected', 'shell-setting-refused', 'hooks-unguarded', 'cache-unwritable']);
+const LASTING_REFRESH_CAUSES = Object.freeze(['remote-redirected', 'shell-setting-refused', 'config-unreadable', 'hooks-unguarded', 'cache-unwritable']);
 function bankUnreadLine(error, detail = null) {
   if (!LASTING_REFRESH_CAUSES.includes(error)) return BANK_UNREAD;
   return `Toolkit governance could not be shown because the settings merged for this repository could not be read: ${bindingCache.refreshReason(error, detail)}. Nothing changed, and this does not clear on its own: fix that, then type toolkit governance again.`;

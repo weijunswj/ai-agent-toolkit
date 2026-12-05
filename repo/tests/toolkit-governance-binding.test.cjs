@@ -201,13 +201,13 @@ test('A4: the cache never upgrades OFF to ON; offline keeps the last read', (t) 
 // Answers by subcommand; `ls-remote --get-url` (the URL git really uses for origin) answers the
 // example origin unless the script says otherwise.
 function fakeGit(script) {
-  return (args) => {
+  return (args, options) => {
     // Leading `-c name=value` pairs (the fetch's hook override) do not change which command it is.
     while (args[0] === '-c') args = args.slice(2);
     const key = args[0] === 'ls-remote' && args[1] === '--get-url' ? 'get-url' : args[0];
     if (key === 'get-url' && !script['get-url']) return { status: 0, stdout: Buffer.from(`${REMOTE}\n`), stderr: Buffer.alloc(0) };
     const answer = script[key];
-    if (typeof answer === 'function') return answer(args);
+    if (typeof answer === 'function') return answer(args, options);
     return answer || { status: 1, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
   };
 }
@@ -260,7 +260,10 @@ test('reader: a fractional deadline gives every git read a whole-millisecond tim
 });
 
 test('reader: default branch from the symref, then the binding at its tip; hostile answers never become a binding', () => {
-  const base = { 'ls-remote': ok(`ref: refs/heads/main\tHEAD\n${SHA}\tHEAD\n`), fetch: ok(''), 'rev-parse': ok(`${SHA}\n`) };
+  // git config answers nothing set, and, like git, lists the config only when no shell count it
+  // cannot read is set (the listing that names a refused count's cause, T9).
+  const config = (args, options) => (args.includes('--list') && options && options.environment && options.environment.GIT_CONFIG_COUNT === undefined ? ok('') : { status: 1, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) });
+  const base = { 'ls-remote': ok(`ref: refs/heads/main\tHEAD\n${SHA}\tHEAD\n`), fetch: ok(''), 'rev-parse': ok(`${SHA}\n`), config };
   const text = JSON.stringify(v2());
   const present = bindingCache.readDefaultBranchBinding('/r', { ...GUARDED, runGit: fakeGit({ ...base, 'ls-tree': ok(`100644 blob ${'c'.repeat(40)}    ${text.length}\t.github/toolkit-programme.json\n`), 'cat-file': ok(text) }) });
   assert.deepEqual([present.status, present.default_branch, present.commit, present.text], ['present', 'main', SHA, text]);
@@ -529,7 +532,10 @@ function shellGit(environment, script = {}) {
   const names = [];
   for (let index = 0; index < Number(environment.GIT_CONFIG_COUNT || 0); index += 1) names.push(gitName(environment[`GIT_CONFIG_KEY_${index}`]));
   const applies = name => { const first = name.indexOf('.'), last = name.lastIndexOf('.'); return first === last || /^https:\/\/(?:github\.com|\*\.com)\//i.test(name.slice(first + 1, last)); };
-  return fakeGit({ ...ABSENT_READ, ...script, config: (args) => {
+  return fakeGit({ ...ABSENT_READ, ...script, config: (args, options) => {
+    // Without the shell's count (the listing that names a refused listing's cause, T9) git lists only
+    // the config files, which `script.plainList` can make unreadable.
+    if (args.includes('--list') && options && options.environment && options.environment.GIT_CONFIG_COUNT === undefined) return script.plainList ? script.plainList(args) : ok('system\0core.autocrlf\0');
     if (args.includes('--list')) return script.list ? script.list(args) : ok(['system\0core.autocrlf\0', ...names.map(name => `command\0${name}\0`)].join(''));
     if (args.includes('--get-urlmatch')) {
       if (script.match) return script.match(args);
@@ -681,6 +687,12 @@ test('shell settings T2: the closure matrix, row by row, with git\'s answers mod
     ['R12: matcher record without http.', http, { match: () => ok('command\0core.sshcommand\nx\0') }],
     ['R12: matcher odd field count', http, { match: () => ok('command\0') }],
   ]) assert.deepEqual(bindingCache.readDefaultBranchBinding('/r', { ...GUARDED, environment, runGit: shellGit(environment, script) }), refusedCount, label);
+  // L3: when git cannot list the config files even without the shell's count, the config is the
+  // cause, before or after the origin URL is read; the read is held either way.
+  for (const [label, script] of [
+    ['every call fails', { 'get-url': broken, list: () => broken, plainList: () => broken }],
+    ['the listings fail', { list: () => broken, plainList: () => broken }],
+  ]) assert.deepEqual(bindingCache.readDefaultBranchBinding('/r', { ...GUARDED, environment: codex, runGit: shellGit(codex, script) }), { status: 'unknown', error: 'config-unreadable' }, `config unreadable: ${label}`);
   // A get-url failure with readable pairs is still the old honest cause.
   assert.equal(bindingCache.readDefaultBranchBinding('/r', { ...GUARDED, environment: codex, runGit: shellGit(codex, { 'get-url': broken }) }).error, 'remote-unreachable');
   // R11: GIT_CONFIG_PARAMETERS stays held whole, before anything is read.
@@ -720,7 +732,12 @@ test('shell settings T3, T7: real git gives the same verdicts, in order, and not
   const read = (environment, label) => {
     const transports = [];
     const configOnly = (args, options) => {
-      assert.equal(options.environment, environment, `${label}: git runs with the judged environment`);
+      // Git runs with the judged environment, apart from the one listing that names the cause of a
+      // listing git refused, which leaves out only the shell's count (T9).
+      if (options.environment !== environment) {
+        const { GIT_CONFIG_COUNT: _count, ...rest } = environment;
+        assert.deepEqual([args.slice(0, 2), options.environment], [['config', '--list'], rest], `${label}: git runs with the judged environment`);
+      }
       if (args[0] === 'config' || (args[0] === 'ls-remote' && args[1] === '--get-url')) return bindingCache.defaultRunGit(args, options);
       transports.push(args.join(' '));
       return NOTHING();
@@ -809,7 +826,7 @@ test('shell settings T4: a refusal never shows a value or a subsection, in statu
     return out.join('');
   };
   const text = await status(['status']);
-  assert.match(text, /Refresh held: a Git setting this shell sets for every git command is not one Toolkit accepts for reading the merged settings: `credential\.<url>\.sanitizeprompt` \(and 1 more\)\. Credential settings, HTTP sign-in and timing settings, safe\.directory and settings for other websites are accepted; URL rewrites, proxies and TLS settings for this repository's address are not\. The last read on this computer is kept\./);
+  assert.match(text, /Refresh held: a Git setting this shell sets for every git command is not one Toolkit accepts for reading the merged settings: `credential\.<url>\.sanitizeprompt` \(and 1 more\)\. Credential settings, HTTP sign-in and timing settings, safe\.directory and HTTP settings for other websites \(but not their proxy, sslVerify or curloptResolve\) are accepted; URL rewrites, and proxy, TLS and redirect settings for this repository's address, are not\. The last read on this computer is kept\./);
   const json = JSON.parse(await status(['status', '--json']));
   assert.deepEqual(json.refresh, { refreshed: false, reason: 'shell-setting-refused', refused_key: 'credential.<url>.sanitizeprompt', refused_more: 1 });
   const cacheText = fs.readFileSync(bindingCache.cacheFileFor(path.dirname(ctx.registryPath), governance.readIdentity(repo).repository_id), 'utf8');
@@ -851,6 +868,59 @@ test('shell settings T6: every git call of the read gets the environment that wa
   let given = null;
   bindingCache.defaultRunGit(['--version'], { environment: { PATH: process.env.PATH, EXAMPLE: 'x' }, spawn: (file, args, options) => { given = options.env; return { status: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }; } });
   assert.equal(given.EXAMPLE, 'x');
+});
+
+test('shell settings T9: config git cannot read is held as unreadable config, never blamed on the shell', (t) => {
+  const ctx = scratch(t);
+  const repo = path.join(ctx.root, 'broken-config');
+  childProcess.execFileSync('git', ['init', '--quiet', repo], { stdio: 'ignore', windowsHide: true });
+  childProcess.execFileSync('git', ['-C', repo, 'remote', 'add', 'origin', REMOTE], { stdio: 'ignore', windowsHide: true });
+  const configFile = path.join(repo, '.git', 'config');
+  const good = fs.readFileSync(configFile);
+  // Only config and the origin URL run; any other git call (a transport) is refused and counted.
+  const read = environment => {
+    const transports = [];
+    const configOnly = (args, options) => {
+      if (args[0] === 'config' || (args[0] === 'ls-remote' && args[1] === '--get-url')) return bindingCache.defaultRunGit(args, options);
+      transports.push(args.join(' '));
+      return NOTHING();
+    };
+    return { result: bindingCache.readDefaultBranchBinding(repo, { expectedRemote: REMOTE, hooksDir: NO_HOOKS, environment, runGit: configOnly }), transports };
+  };
+  // An unterminated section header: git stops on it before any setting is read.
+  fs.appendFileSync(configFile, '[core\n');
+  const codex = read({ ...HOST_GIT_ENV, ...shellEnv(CODEX_PAIRS) });
+  assert.deepEqual([codex.result, codex.transports], [{ status: 'unknown', error: 'config-unreadable' }, []], 'Codex\'s ten with a broken .git/config');
+  // Without shell settings the read is held as before, and still nothing is fetched.
+  const plain = read(HOST_GIT_ENV);
+  assert.deepEqual([plain.result.status, plain.transports], ['unknown', []], 'no shell settings');
+  // status and the session start say so in plain words.
+  assert.match(bindingCache.refreshReason('config-unreadable'), /^git could not read the git config here \(this repository's own config, or the user's global or system config\), so the merged binding was not read/);
+  assert.equal(bindingCache.refreshCause('config-unreadable'), 'git could not read the git config here');
+  // A readable config with a count git cannot read is still the shell's own refusal (R10).
+  fs.writeFileSync(configFile, good);
+  const bogus = read({ ...HOST_GIT_ENV, ...shellEnv(CODEX_PAIRS), GIT_CONFIG_COUNT: '3x' });
+  assert.deepEqual([bogus.result.error, bogus.result.refused_key, bogus.transports], ['shell-setting-refused', 'GIT_CONFIG_COUNT', []], 'a bogus count');
+  // Modelled, after the origin URL was read: the second listing runs without GIT_CONFIG_COUNT only,
+  // its exit status alone picks the cause, and a timed-out one is a slow read.
+  const environment = shellEnv(CODEX_PAIRS);
+  for (const [label, plainAnswer, expected] of [
+    ['config unreadable', { status: 128, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }, { status: 'unknown', error: 'config-unreadable' }],
+    ['config readable', ok('system\0core.autocrlf\0'), { status: 'unknown', error: 'shell-setting-refused', refused_key: 'GIT_CONFIG_COUNT', refused_more: 0 }],
+  ]) {
+    const seen = [];
+    const runner = shellGit(environment, { list: () => ({ status: 128, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) }) });
+    const result = bindingCache.readDefaultBranchBinding('/r', { ...GUARDED, environment, runGit: (args, options) => {
+      seen.push(options.environment);
+      if (args.includes('--list') && options.environment !== environment) return plainAnswer;
+      return runner(args, options);
+    } });
+    assert.deepEqual(result, expected, label);
+    const other = seen.filter(given => given !== environment);
+    assert.equal(other.length, 1, `${label}: one listing without the shell's count`);
+    const { GIT_CONFIG_COUNT: _count, ...rest } = environment;
+    assert.deepEqual(other[0], rest, `${label}: only GIT_CONFIG_COUNT is left out`);
+  }
 });
 
 // ---- matrix B: discovery ---------------------------------------------------------------------------
@@ -1202,7 +1272,7 @@ test('status says in plain words why the merged binding was not read, and says n
   assert.match(await run({ refreshed: false, error: 'remote-redirected' }), /Refresh held: git would fetch origin from somewhere else[^\n]*The last read on this computer is kept\./);
   assert.match(await run({ refreshed: false, error: 'remote-unreachable' }), /Refresh held: GitHub could not be reached/);
   // T8: a refused shell setting names its key, never a value; a key that is not plain words is not shown.
-  const rule = 'Credential settings, HTTP sign-in and timing settings, safe.directory and settings for other websites are accepted; URL rewrites, proxies and TLS settings for this repository\'s address are not.';
+  const rule = 'Credential settings, HTTP sign-in and timing settings, safe.directory and HTTP settings for other websites (but not their proxy, sslVerify or curloptResolve) are accepted; URL rewrites, and proxy, TLS and redirect settings for this repository\'s address, are not.';
   const named = await run({ refreshed: false, error: 'shell-setting-refused', refused_key: 'http.<url>.proxy', refused_more: 2 });
   assert.ok(named.includes(`Refresh held: a Git setting this shell sets for every git command is not one Toolkit accepts for reading the merged settings: \`http.<url>.proxy\` (and 2 more). ${rule} The last read on this computer is kept.`), named);
   assert.ok((await run({ refreshed: false, error: 'shell-setting-refused', refused_key: 'safe.directory', refused_more: 0 })).includes(`merged settings: \`safe.directory\`. ${rule}`));
