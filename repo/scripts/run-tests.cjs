@@ -41,7 +41,8 @@
 // alone, in a fresh run folder. The summary keeps the shard-run time as `seconds` (shard balancing
 // reads it) and adds `remeasure: { seconds, exit_code }` to that file's entry. A file that fails its
 // second run fails the shard. A passing re-run whose test, skipped or todo count differs from the
-// shard run's also records `not_counted` (why), and the file keeps its shard-run time. A failed
+// shard run's, or that skipped other tests by name, also records `not_counted` (why), and the file
+// keeps its shard-run time. A failed
 // shard, and every other mode, re-runs nothing.
 
 const fs = require('node:fs');
@@ -290,11 +291,36 @@ class ShardRemeasure {
   }
 
   // Why a passing re-run did not run the same tests as the shard run (a test skipped or not
-  // registered the second time), else ''. Its time then measures less work, so it cannot count.
+  // registered the second time, or another test skipped at the same counts), else ''. Its time
+  // then measures other work, so it cannot count.
   static unlike(entry, measured) {
-    if (['tests', 'skipped', 'todo'].every((key) => measured[key] === entry[key])) return '';
-    return `its second run ran ${measured.tests} test(s), ${measured.skipped} skipped, ${measured.todo} todo; the shard run ran ${entry.tests}, ${entry.skipped} skipped, ${entry.todo} todo`;
+    if (!['tests', 'skipped', 'todo'].every((key) => measured[key] === entry[key])) {
+      return `its second run ran ${measured.tests} test(s), ${measured.skipped} skipped, ${measured.todo} todo; the shard run ran ${entry.tests}, ${entry.skipped} skipped, ${entry.todo} todo`;
+    }
+    const secondOnly = skipsNotIn(measured.skipped_tests, entry.skipped_tests);
+    const shardOnly = skipsNotIn(entry.skipped_tests, measured.skipped_tests);
+    if (!secondOnly.length && !shardOnly.length) return '';
+    return `its second run did not skip the same tests (second run only: ${skipNames(secondOnly)}; shard run only: ${skipNames(shardOnly)})`;
   }
+}
+
+// The skipped or todo tests in list that other does not also name, matched by kind and name with
+// repeats counted (two tests may share a name).
+function skipsNotIn(list = [], other = []) {
+  const left = new Map();
+  for (const item of other) left.set(`${item.kind}:${item.name}`, (left.get(`${item.kind}:${item.name}`) || 0) + 1);
+  return list.filter((item) => {
+    const key = `${item.kind}:${item.name}`;
+    if (!left.get(key)) return true;
+    left.set(key, left.get(key) - 1);
+    return false;
+  });
+}
+
+function skipNames(list) {
+  if (!list.length) return 'none';
+  const shown = list.slice(0, 3).map((item) => `"${item.name}" (${item.kind})`).join(', ');
+  return list.length > 3 ? `${shown} and ${list.length - 3} more` : shown;
 }
 
 function isMarker(file) {

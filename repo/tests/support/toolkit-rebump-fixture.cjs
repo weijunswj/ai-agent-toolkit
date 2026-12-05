@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { removeTempFolder } = require('./remove-temp-folder.cjs');
 const { PrRebumpOperation } = require('../../scripts/toolkit-rebump-prs.cjs');
 const { VERSION_REL_PATH } = require('../../scripts/toolkit-version.cjs');
 const { MANIFEST_REL_PATHS } = require('../../scripts/bump-version.cjs');
@@ -17,7 +18,7 @@ const read = (root, rel) => fs.readFileSync(path.join(root, rel), 'utf8');
 function fixture(t, level = 'minor') {
   fs.mkdirSync(path.join(ROOT, '.tmp'), { recursive: true });
   const temp = fs.mkdtempSync(path.join(ROOT, '.tmp/rebump-test-'));
-  t.after(() => fs.rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  t.after(() => removeTempFolder(temp));
   const repo = path.join(temp, 'writer'), remote = path.join(temp, 'remote.git');
   fs.mkdirSync(repo);
   const raw = (cwd, args) => {

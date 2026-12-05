@@ -12,6 +12,7 @@ const delegation = require('../scripts/codex-delegation-config.cjs');
 const { GlobalRules } = require('../scripts/toolkit-global-rules.cjs');
 const { ClaudeUserSettings } = require('../scripts/toolkit-claude-user-settings.cjs');
 const { ClaudeSubagentDepthSetting } = require('../scripts/toolkit-claude-subagent-depth.cjs');
+const { removeTempFolder } = require('./support/remove-temp-folder.cjs');
 const { canonicalPath } = require('../scripts/toolkit-canonical-path.cjs');
 const { CodexFeeder } = require('../scripts/toolkit-env-feeders.cjs');
 
@@ -310,7 +311,7 @@ function configFake(t, spec = {}) {
   fs.writeFileSync(path.join(f.codexHome, 'fake-config.json'), JSON.stringify(spec));
   t.after(async () => {
     await stopFakes({ logs: [log] });
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    removeTempFolder(root);
   });
   return { ...f, log };
 }

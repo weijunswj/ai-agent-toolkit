@@ -122,6 +122,17 @@ require('node:test')('slow the first time, skipped the second', async (t) => {
   await new Promise((resolve) => setTimeout(resolve, ${SLOW}));
 });
 `,
+  // The same counts both times (2 tests, 1 skipped), but the second run skips the slow test the
+  // shard run ran and runs the quick one the shard run skipped.
+  'swaps-skip.test.cjs': `const fs = require('node:fs'); const path = require('node:path'); const test = require('node:test');
+const marker = path.join(__dirname, '..', '..', 'state', 'swaps-skip');
+const first = !fs.existsSync(marker);
+if (first) fs.writeFileSync(marker, '1');
+test('slow the first time, skipped the second', { skip: !first && 'second run' }, async () => {
+  await new Promise((resolve) => setTimeout(resolve, ${SLOW}));
+});
+test('skipped the first time, quick the second', { skip: first && 'first run' }, () => {});
+`,
 });
 
 function fixtureRepo(t, names) {
@@ -212,6 +223,44 @@ test('a re-run that skips tests the shard run ran does not count: the file keeps
   assert.equal(durations.main([path.join(work, 'summary.json')], { root: work, out, err }), 1);
   assert.match(err.text(), /^- [a-z]+: repo\/tests\/skips-second\.test\.cjs took [\d.]+ s, over its 3 s budget$/m);
   assert.ok(out.text().includes(`repo/tests/skips-second.test.cjs re-measure does not count: ${reason}`), out.text());
+});
+
+test('a re-run that skips other tests than the shard run, at the same counts, does not count: both outputs name the swapped tests', (t) => {
+  const work = fixtureRepo(t, ['swaps-skip.test.cjs']);
+  const result = runMain(work, SHARD_ARGS);
+  assert.equal(result.code, 0, result.err);
+  const entry = entryOf(result, 'swaps-skip.test.cjs');
+  assert.ok(entry.seconds > 3, JSON.stringify(entry));
+  assert.equal(entry.tests, 2);
+  assert.equal(entry.skipped, 1);
+  assert.equal(entry.remeasure.exit_code, 0);
+  const reason = 'its second run did not skip the same tests (second run only: "slow the first time, skipped the second" (skip); shard run only: "skipped the first time, quick the second" (skip))';
+  assert.equal(entry.remeasure.not_counted, reason);
+  assert.ok(result.out.includes(`Re-measure of repo/tests/swaps-skip.test.cjs does not count, so it keeps its shard-run time: ${reason}.`), result.out);
+  const out = sink();
+  const err = sink();
+  assert.equal(durations.main([path.join(work, 'summary.json')], { root: work, out, err }), 1);
+  assert.match(err.text(), /^- [a-z]+: repo\/tests\/swaps-skip\.test\.cjs took [\d.]+ s, over its 3 s budget$/m);
+  assert.ok(out.text().includes(`repo/tests/swaps-skip.test.cjs re-measure does not count: ${reason}`), out.text());
+});
+
+test('the skipped-test comparison matches names and kinds as a list with repeats, and caps a long list', () => {
+  const entry = (skipped_tests) => ({ tests: 9, skipped: 9, todo: 0, skipped_tests });
+  const skip = (name, kind = 'skip') => ({ name, kind });
+  // The same skips in another order, with a repeated name, match.
+  assert.equal(runner.ShardRemeasure.unlike(entry([skip('a'), skip('b'), skip('a')]), entry([skip('a'), skip('a'), skip('b')])), '');
+  // Entries from a stand-in run without lists match too.
+  assert.equal(runner.ShardRemeasure.unlike({ tests: 1, skipped: 0, todo: 0 }, { tests: 1, skipped: 0, todo: 0 }), '');
+  // A repeated name skipped once more on one side, the same name as another kind, or a suite only one run skipped do not.
+  assert.equal(runner.ShardRemeasure.unlike(entry([skip('a'), skip('b')]), entry([skip('a'), skip('a')])),
+    'its second run did not skip the same tests (second run only: "a" (skip); shard run only: "b" (skip))');
+  assert.equal(runner.ShardRemeasure.unlike(entry([skip('a')]), entry([skip('a', 'todo')])),
+    'its second run did not skip the same tests (second run only: "a" (todo); shard run only: "a" (skip))');
+  assert.equal(runner.ShardRemeasure.unlike(entry([]), entry([skip('suite')])),
+    'its second run did not skip the same tests (second run only: "suite" (skip); shard run only: none)');
+  const many = ['a', 'b', 'c', 'd', 'e'].map((name) => skip(name));
+  assert.equal(runner.ShardRemeasure.unlike(entry(many), entry([])),
+    'its second run did not skip the same tests (second run only: none; shard run only: "a" (skip), "b" (skip), "c" (skip) and 2 more)');
 });
 
 test('a failing shard and a run outside --shard re-run nothing', (t) => {

@@ -14,6 +14,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
+const { removeTempFolder } = require('./support/remove-temp-folder.cjs');
 
 const support = require('./toolkit-governed-fixture-support.cjs');
 const hook = require('../scripts/toolkit-governance-hook.cjs');
@@ -24,7 +25,7 @@ const pack = require('../scripts/toolkit-hook-pack.cjs');
 const ROOT = path.resolve(__dirname, '..', '..');
 const temps = [];
 const tmp = prefix => { const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix)); temps.push(dir); return dir; };
-test.after(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
+test.after(() => { for (const dir of temps) removeTempFolder(dir); });
 
 const nextPatch = version => version.replace(/(\d+)$/, number => String(Number(number) + 1));
 const OLD_NOTE = '⚠️ Stale Toolkit copies:';

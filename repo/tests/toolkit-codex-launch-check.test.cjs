@@ -10,6 +10,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { stopFakes, lingeringPids } = require('./support/stop-fakes.cjs');
+const { removeTempFolder } = require('./support/remove-temp-folder.cjs');
 const { CodexToolkitInstall, pluginBundleFingerprint, expectedToolkitHooks, launchCheck } = require('../scripts/toolkit-codex-install-state.cjs');
 
 const repoRoot = path.resolve(__dirname, '..', '..');
@@ -58,7 +59,7 @@ function fixture(t) {
     read: () => new CodexToolkitInstall({ codexHome }).read() };
   t.after(async () => {
     await stopFakes(f);
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    removeTempFolder(root);
   });
   const cache = path.join(codexHome, 'plugins/cache/ai-agent-toolkit-local/ai-agent-toolkit/3.19.3');
   write(path.join(cache, '.codex-plugin/plugin.json'), JSON.stringify({ name: 'ai-agent-toolkit', version: '3.19.3' }));
