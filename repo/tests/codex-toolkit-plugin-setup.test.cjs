@@ -144,7 +144,7 @@ function installedList(options = {}) {
 // marketplace section; `plugin remove` drops the plugin section and its cache.
 const FAKE_CONFIG_PREFIX = '# user-owned comment\nmodel = "user-model"\n\n[marketplaces.unrelated-local]\nsource_type = "local"\nsource = "C:/unrelated"\n\n[plugins."other@unrelated-local"]\nenabled = false\n';
 
-function writeFakeHangingCodex(codexHome, options = {}) {
+function writeFakeCodex(codexHome, options = {}) {
   const fakeCodexScript = path.join(codexHome, 'fake-codex.cjs');
   const expectedToolkitVersion = setup.EXPECTED_TOOLKIT_VERSION;
   const initialMarketplaceRoot = options.initialMarketplaceRoot !== undefined
@@ -175,6 +175,10 @@ if (args[0] === 'app-server') {
 }
 const omitSessionStart = ${JSON.stringify(Boolean(options.omitSessionStart))};
 const installDelayMs = ${JSON.stringify(options.installDelayMs || 0)};
+// plugin add exits 0 once it has installed (after exitAfterInstallMs, if set), like a
+// normal CLI; hangAfterInstall keeps it running instead, like a CLI that never exits.
+const hangAfterInstall = ${JSON.stringify(Boolean(options.hangAfterInstall))};
+const exitAfterInstallMs = ${JSON.stringify(options.exitAfterInstallMs || 0)};
 const configPrefix = ${JSON.stringify(FAKE_CONFIG_PREFIX)};
 const behaviour = ${JSON.stringify(options.behaviour || {})};
 
@@ -366,7 +370,8 @@ if (args[0] === 'plugin' && args[1] === 'add') {
     state.installedVersion = ${JSON.stringify(expectedToolkitVersion)};
     writeState(state);
     process.stdout.write(JSON.stringify({ pluginId: args[2], authPolicy: 'ON_USE' }) + '\\n');
-    setInterval(() => {}, 1000);
+    if (hangAfterInstall) setInterval(() => {}, 1000);
+    else setTimeout(() => process.exit(0), exitAfterInstallMs);
   };
   if (installDelayMs > 0) setTimeout(finishInstall, installDelayMs);
   else finishInstall();
@@ -467,7 +472,12 @@ function runSetupWrite(codexHome, fakeCodexPath, options = {}) {
     env: {
       ...process.env,
       CODEX_HOME: codexHome,
-      CODEX_TOOLKIT_CODEX_PLUGIN_ADD_DEADLINE_MS: options.addDeadlineMs || '2000',
+      // The stale-cache reinstall's add phase took up to 1.5 s idle, 3.8 s with
+      // every core busy and 10.9 s with twice as many busy processes as cores on
+      // a 16-core Windows computer; 30 s is about 2.8 times the worst. Polling stops
+      // once the install verifies, so a fast run never waits for this. A test of
+      // the deadline itself passes its own short addDeadlineMs.
+      CODEX_TOOLKIT_CODEX_PLUGIN_ADD_DEADLINE_MS: options.addDeadlineMs || '30000',
       CODEX_TOOLKIT_CODEX_PLUGIN_ADD_POLL_MS: '50'
     },
     encoding: 'utf8',
@@ -993,7 +1003,7 @@ test('Codex Toolkit verify-only human output reports the hook state Codex record
   // Other fixture cases keep the fast skills link; this one exercises the real bundle fingerprint.
   writeInstalledCache(codexHome, { readableBundle: true });
   writeCodexConfig(codexHome);
-  const fakeCodex = writeFakeHangingCodex(codexHome);
+  const fakeCodex = writeFakeCodex(codexHome);
 
   const result = runSetupVerify(codexHome, fakeCodex);
 
@@ -1033,7 +1043,7 @@ test('Codex Toolkit isolated CODEX_HOME smoke command is documented', () => {
 
 test('Codex Toolkit --write succeeds when plugin add installs then times out', () => {
   const codexHome = tmpRoot();
-  const result = runSetupWrite(codexHome, writeFakeHangingCodex(codexHome));
+  const result = runSetupWrite(codexHome, writeFakeCodex(codexHome, { hangAfterInstall: true }));
 
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
   const summary = JSON.parse(result.stdout);
@@ -1082,12 +1092,12 @@ test('Codex cache fingerprints include every new installed setup dependency and 
 
 test('Codex Toolkit --write human output reports the changed hook with JSON-aligned pending review state', () => {
   const jsonHome = tmpRoot();
-  const jsonResult = runSetupWrite(jsonHome, writeFakeHangingCodex(jsonHome));
+  const jsonResult = runSetupWrite(jsonHome, writeFakeCodex(jsonHome));
   assert.equal(jsonResult.status, 0, describeRun(jsonResult));
   const summary = JSON.parse(jsonResult.stdout);
 
   const humanHome = tmpRoot();
-  const humanResult = runSetupWrite(humanHome, writeFakeHangingCodex(humanHome), { json: false });
+  const humanResult = runSetupWrite(humanHome, writeFakeCodex(humanHome), { json: false });
 
   assert.equal(humanResult.status, 0, describeRun(humanResult));
   assert.equal(summary.hook_trust_status, 'pending-review');
@@ -1107,11 +1117,13 @@ test('Codex Toolkit --write refreshes same-version stale cache by removing befor
   fs.appendFileSync(path.join(staleRoot, 'repo', 'scripts', 'toolkit-agent-control.cjs'), '\n// stale controller\n');
   const sentinel = path.join(codexHome, 'user-owned-sentinel.txt');
   fs.writeFileSync(sentinel, 'unchanged\n');
-  const fakeCodex = writeFakeHangingCodex(codexHome, { initialInstalled: true });
+  // A busy runner has taken 2.8 s for this reinstall, so the install here takes
+  // over two seconds: the fixture's default add deadline must leave room for it.
+  const fakeCodex = writeFakeCodex(codexHome, { initialInstalled: true, installDelayMs: 2500 });
 
   const result = runSetupWrite(codexHome, fakeCodex);
 
-  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  assert.equal(result.status, 0, describeRun(result));
   const summary = JSON.parse(result.stdout);
   assert.equal(summary.ok, true);
   const state = JSON.parse(fs.readFileSync(path.join(codexHome, 'state.json'), 'utf8'));
@@ -1120,22 +1132,24 @@ test('Codex Toolkit --write refreshes same-version stale cache by removing befor
   assert.equal(fs.readFileSync(sentinel, 'utf8'), 'unchanged\n');
 });
 
-test('Codex Toolkit --write waits for verification when plugin add installs after timeout window', () => {
+test('Codex Toolkit --write waits for a late install and gives no warning when plugin add exits a little after it', () => {
   const codexHome = tmpRoot();
-  const result = runSetupWrite(codexHome, writeFakeHangingCodex(codexHome, { installDelayMs: 500 }));
+  // The install lands 500 ms after plugin add starts, and the command exits 0
+  // about 600 ms after that: a CLI that shuts down slowly has still exited cleanly.
+  const result = runSetupWrite(codexHome, writeFakeCodex(codexHome, { installDelayMs: 500, exitAfterInstallMs: 600 }));
 
-  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  assert.equal(result.status, 0, describeRun(result));
   const summary = JSON.parse(result.stdout);
   assert.equal(summary.ok, true);
   assert.equal(summary.enabled, true);
-  assert.deepEqual(summary.warnings, [
-    'codex plugin add ai-agent-toolkit@ai-agent-toolkit-local --json did not exit cleanly, but installed-state verification passed'
-  ]);
+  assert.equal(summary.current, true);
+  assert.deepEqual(summary.warnings, []);
+  assert.doesNotMatch(result.stderr, /did not exit cleanly/i);
 });
 
 test('Codex Toolkit --write fails when timed-out plugin add leaves invalid cache', () => {
   const codexHome = tmpRoot();
-  const result = runSetupWrite(codexHome, writeFakeHangingCodex(codexHome, { omitSessionStart: true }));
+  const result = runSetupWrite(codexHome, writeFakeCodex(codexHome, { omitSessionStart: true, hangAfterInstall: true }), { addDeadlineMs: '2000' });
 
   assert.equal(result.status, 1, `${result.stdout}\n${result.stderr}`);
   assert.match(result.stderr, /plugin add ai-agent-toolkit@ai-agent-toolkit-local --json did not produce a verified install/i);
@@ -1236,7 +1250,7 @@ function bindingScenario(options = {}) {
   }
   const sentinel = path.join(codexHome, 'user-owned-sentinel.txt');
   fs.writeFileSync(sentinel, 'unchanged\n');
-  const fakeCodex = writeFakeHangingCodex(codexHome, {
+  const fakeCodex = writeFakeCodex(codexHome, {
     initialInstalled: Boolean(options.installed),
     initialMarketplaceRoot: options.marketplaceRoot,
     installedVersion: options.installedVersion,
@@ -1668,7 +1682,7 @@ test('real Codex CLI: mismatch is refused with no effects, then the gated rebind
 
 test('native plugin setup restores config bytes and holds its journal when Codex rejects the final config', () => {
   const codexHome = tmpRoot();
-  const fakeCodex = writeFakeHangingCodex(codexHome, { rejectConfigLoad: true });
+  const fakeCodex = writeFakeCodex(codexHome, { rejectConfigLoad: true });
   const file = path.join(codexHome, 'config.toml');
   const before = fs.existsSync(file) ? fs.readFileSync(file) : null;
   const result = runSetupWrite(codexHome, fakeCodex, { timeout: 20000 });

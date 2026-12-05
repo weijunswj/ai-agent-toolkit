@@ -68,6 +68,9 @@ function writeFakeClaude(stateDir, options = {}) {
   // mutation but does not exit cleanly.
   const lingerAfterInstall = Boolean(options.lingerAfterInstall);
   const lingerAfterUpdate = Boolean(options.lingerAfterUpdate);
+  // A slow-exiting update lands its state, then exits 0 only after this delay,
+  // like a CLI that finishes its real work and takes a moment to shut down.
+  const exitDelayAfterUpdateMs = options.exitDelayAfterUpdateMs || 0;
   const installNeverLands = Boolean(options.installNeverLands);
   const updateSilentNoop = Boolean(options.updateSilentNoop);
   const updatedVersion = options.updatedVersion || expectedVersion();
@@ -77,6 +80,7 @@ function writeFakeClaude(stateDir, options = {}) {
 const fs = require('node:fs');
 
 const statePath = ${JSON.stringify(path.join(stateDir, 'state.json'))};
+const pidPath = ${JSON.stringify(path.join(stateDir, 'mutation.pid'))};
 const args = process.argv.slice(2);
 
 function readState() {
@@ -106,6 +110,11 @@ if (args[0] === 'plugin' && args[1] === 'marketplace' && args[2] === 'add') {
   state.marketplaceAddCount += 1;
   writeState(state);
   process.exit(0);
+}
+
+if (args[0] === 'plugin' && (args[1] === 'install' || args[1] === 'update')) {
+  // Recorded before any state change, so a test can check the process was ended.
+  fs.writeFileSync(pidPath, String(process.pid));
 }
 
 if (args[0] === 'plugin' && args[1] === 'install') {
@@ -158,6 +167,10 @@ if (args[0] === 'plugin' && args[1] === 'update') {
   writeState(state);
   if (${JSON.stringify(lingerAfterUpdate)}) {
     linger();
+    return;
+  }
+  if (${JSON.stringify(exitDelayAfterUpdateMs)} > 0) {
+    setTimeout(() => process.exit(0), ${JSON.stringify(exitDelayAfterUpdateMs)});
     return;
   }
   process.exit(0);
@@ -738,6 +751,64 @@ test('Claude Toolkit plugin update that verifies current despite a lingering pro
   assert.equal(state.uninstallCount, 0, 'a verified update must not trigger uninstall');
   assert.equal(state.marketplaceAddCount, 0, 'a verified update must not trigger marketplace re-add');
   assert.equal(state.installCount, 0, 'a verified update must not trigger reinstall');
+});
+
+test('Claude Toolkit plugin update that lands its state and exits a little later gives no lingering warning', () => {
+  const stateDir = tmpRoot();
+  // The update writes the current state, then exits 0 about 600 ms later: a
+  // CLI that shuts down slowly has still exited cleanly.
+  const fakeClaude = writeFakeClaude(stateDir, {
+    initialInstalled: true,
+    installedVersion: '2.3.0',
+    exitDelayAfterUpdateMs: 600
+  });
+
+  const writeResult = runSetup('--write', fakeClaude);
+  assert.equal(writeResult.status, 0, writeResult.stderr);
+  const summary = JSON.parse(writeResult.stdout);
+  assert.equal(summary.ok, true);
+  assert.equal(summary.version, expectedVersion());
+  assert.deepEqual(summary.warnings, []);
+  assert.doesNotMatch(writeResult.stderr, /did not exit cleanly/i);
+
+  const state = readFakeClaudeState(stateDir);
+  assert.equal(state.updateCount, 1);
+  assert.equal(state.uninstallCount, 0);
+  assert.equal(state.installCount, 0);
+});
+
+function processIsRunning(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return error.code === 'EPERM';
+  }
+}
+
+test('a mutation that verifies but never exits is reported and ended after the settle cap, not the deadline', async () => {
+  const stateDir = tmpRoot();
+  const fakeClaude = writeFakeClaude(stateDir, { initialInstalled: false, initialRepoRoot: repoRoot, lingerAfterInstall: true });
+  const launch = require('../scripts/claude-process-launch.cjs');
+
+  const started = Date.now();
+  const outcome = await setup.runClaudeMutationAndVerify(
+    fakeClaude,
+    ['plugin', 'install', setup.pluginId(), '--scope', 'user'],
+    { repoRoot, deadlineMs: 120000, pollMs: 50 }
+  );
+  const elapsed = Date.now() - started;
+
+  assert.equal(outcome.ok, true, outcome.failure);
+  assert.match(outcome.warning, /plugin install .* did not exit cleanly, but installed-state verification passed/);
+  // The whole settle cap is given to a child that is still running, and the
+  // run ends long before the two-minute mutation deadline.
+  assert.ok(elapsed >= launch.CHILD_EXIT_SETTLE_CAP_MS, `settle wait ended early at ${elapsed}ms`);
+  assert.ok(elapsed < 60000, `lingering mutation held setup for ${elapsed}ms`);
+  const pid = Number(fs.readFileSync(path.join(stateDir, 'mutation.pid'), 'utf8'));
+  const endBy = Date.now() + 10000;
+  while (processIsRunning(pid) && Date.now() < endBy) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(processIsRunning(pid), false, `lingering mutation process ${pid} was not ended`);
 });
 
 test('Claude Toolkit plugin update that exits but never verifies falls back to reinstall with a deadline warning', () => {

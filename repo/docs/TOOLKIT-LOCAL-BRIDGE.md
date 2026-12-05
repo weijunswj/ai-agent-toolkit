@@ -286,7 +286,7 @@ Every Claude invocation path uses `repo/scripts/claude-process-launch.cjs`: plug
 
 Claude plugin mutations (`plugin update` and `plugin install`) are verification-driven, mirroring the Codex `plugin add` behavior. The helper launches the mutating CLI command asynchronously with ignored stdio, then polls `claude plugin list --json` through the state evaluator until the installed, enabled, current, source-correct state verifies. Success means the supported plugin state verified, not that the mutation process exited:
 
-- If the state verifies while the mutation process is still running or did not exit cleanly, setup succeeds and emits a precise `did not exit cleanly, but installed-state verification passed` warning, then terminates or detaches only that direct child.
+- Once the state verifies, setup waits for the mutation process to report its exit, up to 5 seconds and never past the mutation deadline, and moves on the moment it does. A process that exits 0 in that time gives no warning. If it is still running at the end of that wait or did not exit cleanly, setup succeeds and emits a precise `did not exit cleanly, but installed-state verification passed` warning, then terminates or detaches only that direct child.
 - A verified in-place update never falls back to an unnecessary uninstall plus reinstall.
 - If the update mutation fails or its deadline expires without a verified state, setup keeps the reviewed fallback: uninstall, marketplace add, then a verification-driven install.
 - Transient `plugin list` failures during polling are tolerated until the deadline; the final failure carries the last state errors and the last list error.
@@ -346,7 +346,7 @@ codex plugin list --available --json
 
 Acceptance criteria:
 
-- `node repo/scripts/setup-codex-toolkit-plugin.cjs --write --json` exits successfully. If the underlying `codex plugin add ai-agent-toolkit@ai-agent-toolkit-local --json` process keeps running after verification passes, setup output includes a warning that the command did not exit cleanly.
+- `node repo/scripts/setup-codex-toolkit-plugin.cjs --write --json` exits successfully. If the underlying `codex plugin add ai-agent-toolkit@ai-agent-toolkit-local --json` process is still running 5 seconds after verification passes (never past the add deadline), setup output includes a warning that the command did not exit cleanly.
 - `codex plugin list --available --json` shows `ai-agent-toolkit@ai-agent-toolkit-local` installed and enabled with `authPolicy` `ON_USE`.
 - The final cache exists at `CODEX_HOME/plugins/cache/ai-agent-toolkit-local/ai-agent-toolkit/<version>`.
 - The final cache `.codex-plugin/plugin.json` reports the current Toolkit manifest version.
