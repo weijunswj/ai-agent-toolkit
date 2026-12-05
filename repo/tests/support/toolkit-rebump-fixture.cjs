@@ -37,7 +37,7 @@ function fixture(t, level = 'minor') {
   setIdentity(repo);
   git(repo, 'config', 'core.autocrlf', 'false');
   git(repo, 'remote', 'add', 'origin', remote);
-  for (const file of ['toolkit-version.cjs', 'toolkit-version-at-merge.cjs', 'bump-version.cjs']) {
+  for (const file of ['toolkit-version.cjs', 'toolkit-version-at-merge.cjs', 'bump-version.cjs', 'toolkit-readers-first.cjs']) {
     write(repo, `repo/scripts/${file}`, read(ROOT, `repo/scripts/${file}`));
   }
   // The real bump command runs against a small fixture contract. Full repository

@@ -15,6 +15,9 @@ const FRAGMENT_DIR_REL_PATH = 'repo/docs/changelog.d';
 const PROJECTS_SKILL_DIR_REL_PATH = 'repo/contracts/claude-projects/web-controller-projects';
 const PROJECTS_SKILL_REL_PATH = `${PROJECTS_SKILL_DIR_REL_PATH}/SKILL.md`;
 const LEVELS = Object.freeze(['patch', 'minor', 'major']);
+// The notes section that says a change adds something older Toolkit copies cannot read, so governed
+// repositories raise min_toolkit to its release (toolkit-readers-first.cjs reads it).
+const OLDER_COPIES_HEADING = '### Older copies must update';
 
 function nextVersion(version, level) {
   if (!SEMVER.test(version) || !LEVELS.includes(level)) throw new Error('expected a semver version and patch, minor or major');
@@ -154,6 +157,25 @@ function fragmentProblems(rel, text) {
   const first = body.findIndex((line) => line.startsWith('### '));
   if (first === -1) problems.push(`${rel} has no "###" section heading`);
   else if (body.slice(0, first).some((line) => line.trim())) problems.push(`${rel} has text before its first "###" section heading`);
+  // An empty flag would name nothing, so it never stands in for one (toolkit-readers-first.cjs).
+  const flags = body.map((line, index) => (line.trimEnd() === OLDER_COPIES_HEADING ? index : -1)).filter((index) => index !== -1);
+  const empty = flags.some((start) => {
+    const next = body.findIndex((line, index) => index > start && line.startsWith('### '));
+    return !body.slice(start + 1, next === -1 ? undefined : next).some((line) => line.trim());
+  });
+  if (empty) problems.push(`${rel} has an empty "${OLDER_COPIES_HEADING}" section; name what older Toolkit copies cannot read, or remove the section`);
+  // The fold and the readers-first check read headings line by line, so a quoted heading inside a
+  // fenced code block would still flag the release.
+  let fence = null;
+  const fenced = body.some((line, index) => {
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+    if (marker && (!fence || marker[1][0] === fence[0] && marker[1].length >= fence.length)) {
+      fence = fence ? null : marker[1];
+      return false;
+    }
+    return Boolean(fence) && flags.includes(index);
+  });
+  if (fenced) problems.push(`${rel} has a "${OLDER_COPIES_HEADING}" heading inside a fenced code block, which still flags the release; quote it without the "###" or remove it`);
   return problems;
 }
 
@@ -267,7 +289,7 @@ function versionProblems({ workspace, base }) {
 }
 
 module.exports = {
-  CHANGELOG_REL_PATH, FRAGMENT_DIR_REL_PATH, LEVELS, PROJECTS_SKILL_DIR_REL_PATH, PROJECTS_SKILL_REL_PATH, UNRELEASED_HEADING,
+  CHANGELOG_REL_PATH, FRAGMENT_DIR_REL_PATH, LEVELS, OLDER_COPIES_HEADING, PROJECTS_SKILL_DIR_REL_PATH, PROJECTS_SKILL_REL_PATH, UNRELEASED_HEADING,
   changelogAt, changelogHeadings, droppedUnreleasedProblem, headingOf, mergeSections, foldFragments, fragmentFiles, fragmentProblems, git, heldHeadingsProblem,
   nextSkillVersion, nextVersion, parseFragment, skillVersionOf, takeUnreleased, topChangelogVersion, unreleasedProblems, versionAt,
   versionProblems,
