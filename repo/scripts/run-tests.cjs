@@ -50,6 +50,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { spawnSync } = require('node:child_process');
+const { removeHeld } = require('./toolkit-held-remove.cjs');
 const shards = require('./ci-test-shards.cjs');
 
 const REPORTER = path.join(__dirname, 'test-summary-reporter.cjs');
@@ -128,9 +129,13 @@ function tempRootError(root) {
 // moved Date; with Date.now() the stale sweep would see every live run folder as a day old and remove it.
 const wallClock = () => Math.round(performance.timeOrigin + performance.now());
 
+// How long a run folder's removal waits out a held file: the wait rmSync's maxRetries 10 x 200 ms
+// gave on Node 22, so no run gives up sooner than it did there.
+const HELD_WAIT_MS = 11_000;
+
 // One test run: owns its temp folder (removed when the run finishes), the node --test child and the summary it reports.
 class TestRun {
-  constructor({ root, system, tempRoot, clockOffsetDays = null, env = process.env, spawn = spawnSync, now = wallClock, stdio = 'inherit', out = process.stdout, err = process.stderr }) {
+  constructor({ root, system, tempRoot, clockOffsetDays = null, env = process.env, spawn = spawnSync, now = wallClock, stdio = 'inherit', out = process.stdout, err = process.stderr, heldWaitMs = HELD_WAIT_MS }) {
     this.root = root;
     this.system = system;
     this.tempRoot = path.resolve(tempRoot);
@@ -141,6 +146,7 @@ class TestRun {
     this.stdio = stdio;
     this.out = out;
     this.err = err;
+    this.heldWaitMs = heldWaitMs;
     this.folder = null;
     this.leftBehind = [];
   }
@@ -162,7 +168,7 @@ class TestRun {
           this.err.write(`Left ${folder} alone: it has no test-runner marker, so this runner did not make it. Delete it yourself if it is not needed.\n`);
           continue;
         }
-        fs.rmSync(folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+        removeHeld(folder, { timeoutMs: this.heldWaitMs });
         if (!fs.existsSync(folder)) continue;
       } catch {}
       this.err.write(`Could not remove the stale test temp folder ${folder}. The next run removes it once it is more than a day old and no longer held open.\n`);
@@ -181,7 +187,7 @@ class TestRun {
       try { this.leftBehind = fs.readdirSync(this.folder).filter((name) => name !== RESULTS_FILE && name !== RUN_MARKER).sort(); }
       catch (error) { if (error.code !== 'ENOENT') throw error; }
       if (this.leftBehind.length) this.err.write(`Tests left ${this.leftBehind.length} temp item(s) behind: ${this.leftBehind.join(', ')}. Each test removes what it makes (t.after or finally with fs.rmSync), so this run fails.\n`);
-      fs.rmSync(this.folder, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+      removeHeld(this.folder, { timeoutMs: this.heldWaitMs });
       if (!fs.existsSync(this.folder)) return true;
     } catch {}
     this.err.write(`Could not remove the test temp folder ${this.folder}. The next run removes it once it is more than a day old and no longer held open.\n`);
