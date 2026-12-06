@@ -196,6 +196,12 @@ test('a brief keeps its own gate when it quotes a relay or has an earlier Gate l
     ['unclosed session context with G1 lines before a genuine G2 relay', `<session-context>\n${G1}\n${relay(G2)}`, 'G2', true],
     ['unclosed nonce session context with G1 lines before a genuine G2 relay', `<session-context nonce="Ab12Cd34Ef56">\n${G1}\n${relay(G2)}`, 'G2', true],
     ['relay quoted inside a closed session context, then a G1 brief', `<session-context>ctx ${relay(G2)} ctx</session-context>\n${G1}\nBuild it.`, 'G1', false],
+    // A spawn relay written inside the session context (project instructions or a shared file) is quoted
+    // text: the host's own relay comes after the context, so that one is the opening's relay and its note
+    // alone decides.
+    ['real shape: project instructions hold a literal G1 spawn relay; relay note names no gate', real(`Example:\n${relay(`${G1}\nBuild it.`)}`) + relay('Keep the records.'), null, true],
+    ['real shape: project instructions hold a literal G1 spawn relay; genuine G2 relay', real(`Example:\n${relay(`${G1}\nBuild it.`)}`) + relay(G2), 'G2', true],
+    ['closed session context holding a literal G1 spawn relay, then a relay naming no gate', ctx(relay(`${G1}\nBuild it.`)) + relay('Keep the records.'), null, true],
   ];
   // Every wrong reading and every slow parse is listed, so one run names them all.
   const wrong = [];
@@ -216,6 +222,12 @@ test('a brief keeps its own gate when it quotes a relay or has an earlier Gate l
     ['many spawn relay starts with no tag close', '<relay reason="spawn" '.repeat(1000)],
     ['many quoted relay starts in a genuine note', relay(`${G2}\n${'<relay x '.repeat(20000)}`)],
     ['long wake tag', `${context(plain)}<wake ${'a="b" '.repeat(40000)}reason="spawn"></wake>\n${relay(G2)}`],
+    // Session context openings that never close, bare and with nonces, before a relay and in a brief that
+    // quotes one (the old remover took about 14 s on the first and 30 s on the nonce forms).
+    ['many unclosed session context openings before a relay', `${'<session-context>'.repeat(80000)}${relay(G2)}`],
+    ['many unclosed nonce session context openings before a relay', `${'<session-context nonce="Ab12Cd34Ef56">'.repeat(60000)}${relay(G2)}`],
+    ['many unclosed openings with distinct nonces and a closing tag that matches none', `${Array.from({ length: 60000 }, (_, i) => `<session-context nonce="N${String(i).padStart(9, '0')}">`).join('')}</session-context nonce="Zz00Zz00Zz00">${relay(G2)}`],
+    ['many unclosed session context openings in a brief quoting a relay', `Hi\n${'<session-context>'.repeat(80000)}${relay(G2)}`],
   ]) {
     const started = process.hrtime.bigint();
     route.parseBrief(text);
