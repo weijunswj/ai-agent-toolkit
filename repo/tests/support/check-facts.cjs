@@ -8,7 +8,8 @@
 //
 // A run spec: { name = 'validate', id = 1, status = 'completed', conclusion = 'success' (null while
 // running), workflow = '.github/workflows/validate.yml', event = 'pull_request', app = 15368,
-// minute = id (when it completed), joined = true (false: its workflow run is not listed) }.
+// minute = id (when it completed), joined = true (false: its workflow run is not listed), suite = id (its
+// check suite; a re-run of a job keeps its workflow run's suite, and the run list shows that run once) }.
 
 const ACTIONS = 15368;
 const START = Date.UTC(2026, 11, 6, 8, 0);
@@ -17,7 +18,7 @@ function spec(run) {
   return { name: 'validate', id: 1, status: 'completed', conclusion: 'success', workflow: '.github/workflows/validate.yml', event: 'pull_request', app: ACTIONS, joined: true, ...run, minute: run.minute ?? run.id ?? 1 };
 }
 
-const suiteOf = run => 128577000000 + run.id;
+const suiteOf = run => 128577000000 + (run.suite ?? run.id);
 const completedAt = run => (run.status === 'completed' ? new Date(START + run.minute * 60000).toISOString() : null);
 
 // REST: { check_runs, workflow_runs }. Only Actions runs belong to a workflow run.
@@ -25,7 +26,8 @@ function rest(runs) {
   const all = runs.map(spec);
   return {
     check_runs: all.map(run => ({ id: 145767000000 + run.id, name: run.name, status: run.status, conclusion: run.conclusion, completed_at: completedAt(run), app: { id: run.app }, check_suite: { id: suiteOf(run) } })),
-    workflow_runs: all.filter(run => run.app === ACTIONS && run.joined).map(run => ({ id: 47550000000 + run.id, check_suite_id: suiteOf(run), event: run.event, path: run.workflow, status: run.status, conclusion: run.conclusion })),
+    workflow_runs: [...new Map(all.filter(run => run.app === ACTIONS && run.joined).map(run => [suiteOf(run), run])).values()]
+      .map(run => ({ id: 47550000000 + (run.suite ?? run.id), check_suite_id: suiteOf(run), event: run.event, path: run.workflow, status: run.status, conclusion: run.conclusion })),
   };
 }
 

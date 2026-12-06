@@ -2832,9 +2832,19 @@ function runReleaseUpdates({ docs, scope, records = {}, running, now, registry =
 // ---------------------------------------------------------------------------------------------
 // Check evaluation (pure): the shared strict reader (required-checks.cjs) every merge path uses.
 
-// Loaded on first use, as every require below the top-level ones is.
+// Loaded on first use (a check read or a check query built), as every require below the top-level ones is.
 function requiredChecks() {
   return require('./required-checks.cjs');
+}
+
+// A read GitHub refused for the workflow runs at a head: it stops, naming the permission it needs, and
+// never reads as passed or done (required-checks.cjs). stopIfRunsRefused checks a GraphQL answer; every
+// GraphQL transport and batched read calls it before its own error handling.
+function runsRefusedError() {
+  return new ProgrammeError('CHECKS_NEED_ACTIONS_READ', requiredChecks().RUNS_REFUSED);
+}
+function stopIfRunsRefused(response) {
+  if (response?.json?.errors?.length && requiredChecks().runsRefused(response.json.errors)) throw runsRefusedError();
 }
 
 // Required checks at the exact head. Required = GitHub's isRequired flags plus the binding's list
@@ -4736,6 +4746,7 @@ class GitHubTransport {
 
   graphql(query, variables) {
     const response = this.request('POST', 'graphql', { query, variables });
+    stopIfRunsRefused(response);
     if (response.status !== 200 || response.json?.errors?.length) {
       throw new ProgrammeError('GH_GRAPHQL_FAILED', `GraphQL query failed (${response.status}): ${response.json?.errors?.[0]?.message || response.json?.message || ''}`);
     }
@@ -6146,7 +6157,8 @@ const rollupContext = node => requiredChecks().fromRollup(node);
 
 
 
-const PR_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+// Built on use, so the check reader loads only when a pull request is read.
+const prQuery = () => `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     defaultBranchRef { name }
     pullRequest(number: $number) {
@@ -6183,6 +6195,7 @@ class ProgrammeGraphReader {
       const response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){defaultBranchRef{name} ${selection}}}`, variables: { owner, name } });
       if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
       const repo = response.json?.data?.repository;
+      stopIfRunsRefused(response);
       if (response.status !== 200 || response.json?.errors?.length || !repo) {
         for (const number of batch) result.set(number, this.restPullRequest(number));
         continue;
@@ -6220,6 +6233,7 @@ class ProgrammeGraphReader {
       const response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){defaultBranchRef{name target{... on Commit{oid committedDate ${rollup('')}}}} toolkitMarker: object(expression:"HEAD:repo/contracts/agent-rules/global-rules.md") { oid } riskTiers: object(expression:"HEAD:.github/toolkit-risk-tiers.json") { ... on Blob { text } } ${selection}}}`, variables: { owner, name } });
       if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
       const repo = response.json?.data?.repository;
+      stopIfRunsRefused(response);
       if (response.status !== 200 || response.json?.errors?.length || !repo) throw new ProgrammeError('BOARDING_UNREAD', 'The boarding read was refused.');
       const target = repo.defaultBranchRef?.target;
       if (!isSha(target?.oid) || !isText(repo.defaultBranchRef?.name) || !Number.isFinite(Date.parse(String(target.committedDate || '')))) throw new ProgrammeError('PR_DISCOVERY_INCOMPLETE', 'The default branch head is unreadable.');
@@ -6266,16 +6280,18 @@ class ProgrammeGraphReader {
   }
 
   restPullRequest(number) {
-    const request = endpoint => {
+    const request = (endpoint, refused = null) => {
       const response = this.transport.request('GET', `repos/${this.repository}/${endpoint}`);
+      if (refused && (response.status === 403 || response.status === 404)) throw refused();
       if (response.status !== 200) throw ghFailure(response, 'Reading pull request facts');
       return response.json;
     };
     const pr = request(`pulls/${number}`);
     if (!isSha(pr.head?.sha)) throw new ProgrammeError('PR_DISCOVERY_INCOMPLETE', 'The pull request head is unreadable.');
     const checks = request(`commits/${pr.head.sha}/check-runs?per_page=100`);
-    // The workflow runs at the head say which workflow file and event made each Actions check run.
-    const runs = request(`actions/runs?head_sha=${pr.head.sha}&per_page=100`);
+    // The workflow runs at the head say which workflow file and event made each Actions check run. The pull
+    // request and its check runs were just read, so a refusal here is the token's missing permission.
+    const runs = request(`actions/runs?head_sha=${pr.head.sha}&per_page=100`, runsRefusedError);
     const status = request(`commits/${pr.head.sha}/status`);
     const all = (read, key) => Array.isArray(read?.[key]) && read.total_count === read[key].length;
     return { number: pr.number, title: pr.title, state: pr.merged ? 'MERGED' : pr.state === 'closed' ? 'CLOSED' : pr.draft ? 'DRAFT' : 'OPEN',
@@ -6402,7 +6418,7 @@ class ProgrammeGraphReader {
 
   pullRequest(number) {
     const [owner, name] = this.repository.split('/');
-    const repo = this.transport.graphql(PR_QUERY, { owner, name, number })?.repository;
+    const repo = this.transport.graphql(prQuery(), { owner, name, number })?.repository;
     const pr = repo?.pullRequest;
     if (!pr) return null;
     const commit = pr.commits?.nodes?.[0]?.commit;
@@ -6982,10 +6998,12 @@ function withoutCarriers(items) {
 }
 const excludedGraphPr = pr => Boolean(pr && (GRAPH_BOTS.has(pr.author) || pr.branch?.startsWith(GRAPH_GENERATED_BRANCH_PREFIX)));
 
-// The names whose deciding result at the head failed, required or not, each once. A failed run a newer
-// run of the same producer replaced is not a failing job (required-checks.cjs).
-function failingJobs(contexts) {
-  return [...requiredChecks().checkResults(contexts)].filter(([, check]) => check.result === 'failed').map(([name]) => name).sort();
+// The names whose deciding result at the head failed, each once. A failed run a newer run of the same
+// producer replaced is not a failing job, and a name only skipped or neutral runs failed (a matrix
+// placeholder, a job its workflow skipped) is one only when it is required (required-checks.cjs).
+function failingJobs(contexts, configured = []) {
+  const required = new Set([...configured, ...contexts.filter(context => context.required).map(context => context.name)]);
+  return [...requiredChecks().checkResults(contexts)].filter(([name, check]) => check.result === 'failed' && (!check.skipped || required.has(name))).map(([name]) => name).sort();
 }
 
 // What openPrRows needs beyond the open list, read once for a refresh pass or for `attention`: the
@@ -7041,7 +7059,7 @@ function readOpenPrFacts({ reader, binding, parent, docs, open, now }) {
     attempt(() => {
       for (const [number, pr] of reader.pullRequests(unowned)) {
         const { state, at_head } = evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, configured: binding.required_checks });
-        facts.checks.set(number, { state, head: at_head, failing: state === 'RED' ? failingJobs(pr.contexts) : [] });
+        facts.checks.set(number, { state, head: at_head, failing: state === 'RED' ? failingJobs(pr.contexts, binding.required_checks || []) : [] });
       }
     }, code => { facts.checks_unread = code; });
   }
@@ -11455,7 +11473,7 @@ function bindRepository({ transport, originUrl, binding }) {
 module.exports = Object.freeze({
   get IssueClosureGuard() { return require('./issue-closure.cjs').IssueClosureGuard; },
   SCHEMA, ASSIGNMENT_ID, BINDING_FILE, RETIRED_BINDING_KEYS, withoutRetiredKeys, withoutRetiredKeysText, CLASSES, LIFECYCLES, PATCHABLE_CHILD_FIELDS, PATCHABLE_PARENT_FIELDS, BLOCK_SOURCE, BLOCK_NAME, TRACE_BLOCK_NAME,
-  ProgrammeError, GitHubTransport, StateStore, STORE_BACKENDS, ProgrammeGraphReader, GitHubMutator, Reconciler,
+  ProgrammeError, stopIfRunsRefused, GitHubTransport, StateStore, STORE_BACKENDS, ProgrammeGraphReader, GitHubMutator, Reconciler,
   canonical, canonicalText, contentDigest, sameState, validateParent, validateChild, validateBinding, bindingEnabled, assertValid, loadBinding,
   REFRESH_MARK,
   SETUP_HOLDER, isSetupSession, newParent, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, reopenGate, interruptGate,

@@ -203,6 +203,19 @@ test('T5 M9: a failed row a newer run replaced is not red; a red one names every
   assert.equal(report.findings.find(finding => finding.code === 'PR_RED_UNOWNED').detail, 'red at aaaaaaa (failing: gate, validate), and no task in progress owns it');
 });
 
+test('T5b: skipped and neutral jobs beside a real failure are not named failing; a skipped required check is', () => {
+  const fx = fixture([]);
+  // A matrix placeholder skipped and a dependency job neutral, beside the failure that makes it red.
+  fx.pr(1525, { hours: 2, checks: [run('tests-linux', 'SKIPPED'), run('Dependency auto-merge', 'NEUTRAL'), run('gate', 'FAILURE'), run('validate', 'FAILURE')] });
+  const report = fx.pass();
+  assert.deepEqual(fx.row(1525).failing, ['gate', 'validate']);
+  assert.equal(report.findings.find(finding => finding.code === 'PR_RED_UNOWNED').detail, 'red at aaaaaaa (failing: gate, validate), and no task in progress owns it');
+  // The required check skipped is red and named.
+  fx.github.prs.get(1525).contexts = [run('tests-linux', 'SKIPPED'), run('validate', 'SKIPPED')];
+  fx.pass();
+  assert.deepEqual(fx.row(1525).failing, ['validate']);
+});
+
 // M10 is a guard: the base raises CHECKS_RED and TASK_IDLE for these too, and must keep doing so.
 test('T6 M10 to M14: a task in progress owns what it tracks or what names it; queued, finished and mentioned ones do not', () => {
   const fx = fixture([

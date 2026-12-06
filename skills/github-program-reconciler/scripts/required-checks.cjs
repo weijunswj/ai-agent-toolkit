@@ -29,6 +29,16 @@
 //            completed run or a status has a result this reader does not know.
 // The order is failed, then pending, then unknown, then missing, then passed.
 //
+// A check is running when a deciding run or a status is still going, or when a run that cannot be placed
+// (its id, app, workflow file or event unreadable) has not completed: main's CI and a lone landing wait on it.
+// A failed check is `skipped` when only skipped or neutral runs failed it (a matrix placeholder, a job
+// its workflow skipped): it fails a required check all the same, but is not a failing job to name.
+//
+// Which workflow file and event made an Actions run comes from the workflow runs at the head (REST
+// `actions/runs`, GraphQL `checkSuite.workflowRun`). An App installation token reads them only with the
+// Actions (read) permission on a private repository; a refused read is never read as passed or as done:
+// the callers stop with RUNS_REFUSED, which names the permission.
+//
 // evaluate() turns those into one state: RED (a failed check), PENDING (a pending or missing check),
 // UNKNOWN (an unknown check; or the read is not at the exact head, is cut short, or lists no required
 // check), else GREEN.
@@ -36,8 +46,18 @@
 const ACTIONS_APP = 15368;
 const SHA = /^[0-9a-f]{40}$/;
 const RUN_FAILED = new Set(['FAILURE', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'STALE', 'SKIPPED', 'NEUTRAL']);
+const RUN_SKIPPED = new Set(['SKIPPED', 'NEUTRAL']);
 const STATUS_FAILED = new Set(['FAILURE', 'ERROR']);
 const STATUS_PENDING = new Set(['PENDING', 'EXPECTED']);
+
+const RUNS_PERMISSION = 'Actions (read)';
+const RUNS_REFUSED = `GitHub refused the workflow runs at the head, which say which workflow made each check run; the token needs the ${RUNS_PERMISSION} permission. No check reads as passed or done without them.`;
+
+// Whether a GraphQL answer's errors refuse a check run's workflow run (`checkSuite.workflowRun`).
+function runsRefused(errors) {
+  return Array.isArray(errors) && errors.some(error => Array.isArray(error?.path) && error.path.includes('workflowRun')
+    && (error.type === 'FORBIDDEN' || /not accessible by integration/i.test(String(error.message || ''))));
+}
 
 // The GraphQL selection a check run needs here (statusCheckRollup contexts).
 const ROLLUP_CHECK_RUN = 'databaseId name status conclusion checkSuite { app { databaseId } workflowRun { event file { path } } }';
@@ -89,31 +109,47 @@ function statusResult(status) {
   return STATUS_FAILED.has(status.state) ? 'failed' : 'unknown';
 }
 
-// One name's contexts: { result, running }. `running` is true when a deciding run or a status is still
-// going, whatever else the check shows (main's CI and lone landings wait on it).
+// One name's contexts: { result, running, skipped }. `running` is true when a deciding run, a status or
+// a run that cannot be placed is still going, whatever else the check shows (main's CI and lone landings
+// wait on it); `skipped` when only skipped or neutral runs failed it.
 function checkResult(named) {
   const results = [];
   const producers = new Map();
   let actions = false;
+  let unplaced = false;
+  let hard = false;
   for (const context of named) {
-    if (isStatus(context)) { results.push(statusResult(context)); continue; }
+    if (isStatus(context)) {
+      const result = statusResult(context);
+      if (result === 'failed') hard = true;
+      results.push(result);
+      continue;
+    }
     const readable = id(context.id) && id(context.app) && (context.app !== ACTIONS_APP || (text(context.workflow) && text(context.event)));
-    if (!readable) { results.push('unknown'); continue; }
+    if (!readable) {
+      if (context.status !== 'COMPLETED') unplaced = true;
+      results.push('unknown');
+      continue;
+    }
     if (context.app === ACTIONS_APP) actions = true;
     const key = JSON.stringify([context.app, context.workflow || null, context.event || null]);
     const newest = producers.get(key);
     if (!newest || context.id > newest.id) producers.set(key, context);
   }
-  for (const run of producers.values()) results.push(runResult(run));
-  const running = results.includes('pending');
-  if (results.includes('failed')) return { result: 'failed', running };
-  if (running) return { result: 'pending', running };
-  if (results.includes('unknown')) return { result: 'unknown', running };
-  if (!actions) return { result: 'missing', running };
-  return { result: 'passed', running };
+  for (const run of producers.values()) {
+    const result = runResult(run);
+    if (result === 'failed' && !RUN_SKIPPED.has(run.conclusion)) hard = true;
+    results.push(result);
+  }
+  const running = results.includes('pending') || unplaced;
+  if (results.includes('failed')) return { result: 'failed', running, skipped: !hard };
+  if (results.includes('pending')) return { result: 'pending', running, skipped: false };
+  if (results.includes('unknown')) return { result: 'unknown', running, skipped: false };
+  if (!actions) return { result: 'missing', running, skipped: false };
+  return { result: 'passed', running, skipped: false };
 }
 
-// Every name's result among `contexts`: Map<name, { result, running }>, for `names` (default: every name).
+// Every name's result among `contexts`: Map<name, { result, running, skipped }>, for `names` (default: every name).
 function checkResults(contexts, names = null) {
   const list = names || [...new Set(contexts.map(contextName))].filter(Boolean);
   return new Map(list.map(name => [name, checkResult(contexts.filter(context => contextName(context) === name))]));
@@ -142,4 +178,4 @@ function evaluate({ head, rollupOid, contexts = [], complete = true, required = 
   return { state, required_total: names.length, required_passed: named('passed').length, at_head: head, missing, failing, pending, unknown, reason: null };
 }
 
-module.exports = Object.freeze({ ACTIONS_APP, ROLLUP_CHECK_RUN, checkResult, checkResults, contextName, evaluate, fromRest, fromRollup });
+module.exports = Object.freeze({ ACTIONS_APP, ROLLUP_CHECK_RUN, RUNS_PERMISSION, RUNS_REFUSED, checkResult, checkResults, contextName, evaluate, fromRest, fromRollup, runsRefused });

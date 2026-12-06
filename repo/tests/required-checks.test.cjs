@@ -10,7 +10,9 @@
 //   a commit status              the same, never a pass on its own;
 //   a second workflow or event   a producer of its own: its newest run must pass too.
 // Red on the parent: the programme read C2, C5, C6, C7 and C9 GREEN; the finder boarded C3, C4, C6 and
-// C7; the refresh landing landed C2 to C7, C11 and C12; land never read the train's own checks.
+// C7; the refresh landing landed C2 to C7, C11 and C12; land never read the train's own checks. Red at the
+// first review head: C15b read main's CI as done, skipped and neutral jobs were named failing, and a
+// refused workflow-runs read stopped with no word of the permission it needs.
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -42,6 +44,7 @@ const CASES = [
   ['C6', 'two workflow files: the older-run one fails', [{ id: 1, workflow: OTHER_WORKFLOW, conclusion: 'failure', minute: 2 }, { id: 2, minute: 5 }], [], 'RED', 'failed', false],
   ['C7', 'pull_request run fails, the newer push run passes', [{ id: 1, conclusion: 'failure', minute: 2 }, { id: 2, event: 'push', minute: 5 }], [], 'RED', 'failed', false],
   ['C8', 'same producer: older fails, newer passes (a re-run)', [{ id: 1, conclusion: 'failure', minute: 2 }, { id: 2, minute: 5 }], [], 'GREEN', 'passed', false],
+  ['C8b', 'a re-run of the failed job keeps its check suite and passes', [{ id: 1, conclusion: 'failure', minute: 2 }, { id: 2, suite: 1, minute: 5 }], [], 'GREEN', 'passed', false],
   ['C9', 'same producer: an older pass completes after a newer failure', [{ id: 1, minute: 9 }, { id: 2, conclusion: 'failure', minute: 5 }], [], 'RED', 'failed', false],
   ['C10', 'same producer: the newer run is still running', [{ id: 1, minute: 2 }, { id: 2, status: 'in_progress', conclusion: null }], [], 'PENDING', 'pending', true],
   ['C11', 'the deciding run was skipped', [{ id: 1, conclusion: 'skipped' }], [], 'RED', 'failed', false],
@@ -50,6 +53,7 @@ const CASES = [
   ['C13b', 'an older cancelled run beside a newer pass is set aside', [{ id: 1, conclusion: 'cancelled', minute: 2 }, { id: 2, minute: 5 }], [], 'GREEN', 'passed', false],
   ['C14', 'only a matrix leg runs, under another name', [{ id: 1, name: 'validate (x)' }], [], 'PENDING', 'missing', false],
   ['C15', 'an Actions run whose workflow run cannot be read', [{ id: 1, joined: false }], [], 'UNKNOWN', 'unknown', false],
+  ['C15b', 'a running Actions run whose workflow run cannot be read', [{ id: 1, status: 'in_progress', conclusion: null, joined: false }], [], 'UNKNOWN', 'unknown', true],
 ];
 
 // C16: a read that is not at the exact head, or is cut short, is never GREEN.
@@ -67,7 +71,10 @@ test('the shared module reads C1 to C16 alike from GraphQL and REST', () => {
     for (const [source, contexts] of [['rollup', fromRollup], ['rest', fromRest]]) {
       const read = checks.evaluate({ head: HEAD, rollupOid: HEAD, contexts, required: ['validate'] });
       assert.equal(read.state, state, `${id} ${what} (${source})`);
-      assert.deepEqual(checks.checkResult(contexts.filter(context => context.name === 'validate')), { result, running }, `${id} ${what} (${source})`);
+      const check = checks.checkResult(contexts.filter(context => context.name === 'validate'));
+      assert.deepEqual({ result: check.result, running: check.running }, { result, running }, `${id} ${what} (${source})`);
+      // Only C11 and C12 fail through skipped or neutral runs alone.
+      assert.equal(check.skipped, ['C11', 'C12'].includes(id), `${id} ${what} (${source}): skipped`);
     }
   }
   for (const [id, what, extra] of C16) {
@@ -122,6 +129,47 @@ test('the programme reads C1 to C16 the strict way, from its GraphQL read and it
   }
 });
 
+// A token without Actions (read) on a private repository: GitHub refuses the workflow runs (REST 403, or a
+// GraphQL FORBIDDEN error on `checkSuite.workflowRun` with partial data). Every programme read stops and
+// names the permission; none reads the checks as passed or done.
+test('a refused workflow-runs read stops every programme check read, naming the Actions (read) permission', () => {
+  const checks = require('../../skills/github-program-reconciler/scripts/required-checks.cjs');
+  const { GitHubTransport } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+  const refusal = { code: 'CHECKS_NEED_ACTIONS_READ', message: /needs the Actions \(read\) permission/ };
+  const { check_runs: checkRuns } = facts.rest([{ id: 1 }]);
+  const restAnswers = {
+    'repos/owner/a/pulls/7': { number: 7, title: 't', body: '', state: 'open', draft: false, merged: false, head: { sha: HEAD }, base: { ref: 'main', repo: { default_branch: 'main' } } },
+    [`repos/owner/a/commits/${HEAD}/check-runs?per_page=100`]: { total_count: checkRuns.length, check_runs: checkRuns },
+    [`repos/owner/a/commits/${HEAD}/status`]: { total_count: 0, statuses: [] },
+  };
+  const restRefused = (method, endpoint) => (endpoint.startsWith('repos/owner/a/actions/runs')
+    ? { status: 403, json: { message: 'Resource not accessible by integration' } } : { status: 200, json: restAnswers[endpoint] });
+  assert.throws(() => new ProgrammeGraphReader({ repository: 'owner/a', transport: { request: restRefused } }).restPullRequest(7), refusal, 'REST fallback');
+  // GraphQL: the rollup's workflow run is refused and comes back null beside the error.
+  const forbidden = prefix => ({ type: 'FORBIDDEN', path: [...prefix, 'checkSuite', 'workflowRun'], message: 'Resource not accessible by integration' });
+  const node = { ...facts.rollup([{ id: 1 }])[0], checkSuite: { app: { databaseId: checks.ACTIONS_APP }, workflowRun: null } };
+  const commit = { oid: HEAD, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: [node] } } };
+  const pull = { number: 7, title: 't', body: '', state: 'OPEN', isDraft: false, merged: false, headRefOid: HEAD, headRefName: 'pr-7', baseRefName: 'main', mergeable: 'MERGEABLE',
+    files: { pageInfo: { hasNextPage: false }, nodes: [] }, comments: { nodes: [] }, commits: { nodes: [{ commit }] } };
+  const graphqlRefused = path => () => ({ status: 200, json: { data: { repository: { defaultBranchRef: { name: 'main', target: { oid: OTHER, committedDate: '2026-12-01T00:00:00Z', ...commit } }, p7: pull, pullRequest: pull } }, errors: [forbidden(path)] } });
+  const reader = request => new ProgrammeGraphReader({ repository: 'owner/a', transport: { request, graphql: (query, variables) => GitHubTransport.prototype.graphql.call({ request }, query, variables) } });
+  const rollupPath = ['repository', 'p7', 'commits', 'nodes', 0, 'commit', 'statusCheckRollup', 'contexts', 'nodes', 0];
+  assert.throws(() => reader(graphqlRefused(rollupPath)).pullRequests([7]), refusal, 'batched pull requests');
+  assert.throws(() => reader(graphqlRefused(rollupPath)).boardingFacts([7]), refusal, 'boarding');
+  assert.throws(() => reader(graphqlRefused(['repository', 'pullRequest', ...rollupPath.slice(2)])).pullRequest(7), refusal, 'one pull request');
+  // The cloud sweep's request counter and the installation's token router answer GraphQL the same way.
+  const { SweepRequests } = require('../../skills/github-program-reconciler/scripts/programme-sweep.cjs');
+  const { InstallationTransport } = require('../../skills/github-program-reconciler/scripts/programme-installation.cjs');
+  for (const [what, graphql] of [['sweep', SweepRequests.prototype.graphql], ['installation', InstallationTransport.prototype.graphql]]) {
+    const request = graphqlRefused(['repository', 'pullRequest', ...rollupPath.slice(2)]);
+    assert.throws(() => graphql.call({ request }, 'query', {}), refusal, what);
+  }
+  // Another GraphQL error is not called a missing permission.
+  const other = () => ({ status: 200, json: { data: null, errors: [{ type: 'NOT_FOUND', path: ['repository'], message: 'Could not resolve' }] } });
+  assert.throws(() => reader(other).boardingFacts([7]), { code: 'BOARDING_UNREAD' });
+  assert.equal(checks.runsRefused([{ type: 'FORBIDDEN', path: ['repository', 'p7', 'files'] }]), false, 'a refusal elsewhere is not the runs read');
+});
+
 // find's --live facts: one ready pull request (#7) with a PASS at its head, the given checks there, and
 // the same checks at main's head (committed long ago, so a check with no run there is not running).
 function findFacts(f, number, head, runs, statuses) {
@@ -138,7 +186,7 @@ function findFacts(f, number, head, runs, statuses) {
   return file;
 }
 
-test('the merge-train finder boards only C1 and C8, and main\'s CI runs only while a deciding run or status does', t => {
+test('the merge-train finder boards only C1, C8 and C8b, and main\'s CI runs only while a deciding run, a status or an unplaced run does', t => {
   const f = fixture(t);
   const head = f.branch('pr-7', { 'b.txt': 'b\n' });
   for (const [id, what, runs, statuses, , result, running] of CASES) {
@@ -151,7 +199,7 @@ test('the merge-train finder boards only C1 and C8, and main\'s CI runs only whi
   }
 });
 
-test('the refresh landing lands C1 and C8 only; a failed or missing check needs attention, a running one waits, an unreadable one holds', t => {
+test('the refresh landing lands C1, C8 and C8b only; a failed or missing check needs attention, a running one waits, an unreadable one holds', t => {
   const ctx = refreshFixture.context(t);
   const routes = { passed: 'land', failed: 'attention', missing: 'attention', pending: 'wait', unknown: 'hold' };
   const decide = (runs, statuses, { cut = false } = {}) => {
