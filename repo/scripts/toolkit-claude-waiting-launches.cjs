@@ -139,6 +139,13 @@ const listCommand = () => `node "${__filename}" list`;
 // is a turn under way; a reply with no tool call, or a turn-end summary, is a turn that ended, unless a
 // Stop hook blocked that end (its blocking error carries the summary's id), which makes the turn go on.
 // Nothing to read is no turn.
+// Claude Code's own interrupt marker, as a whole user message: plain text or one text part.
+const INTERRUPT = /^\[Request interrupted by user(?: for tool use)?\]$/;
+function interrupted(content) {
+  if (typeof content === 'string') return INTERRUPT.test(content.trim());
+  return Array.isArray(content) && content.length === 1 && content[0]?.type === 'text' && INTERRUPT.test(String(content[0].text).trim());
+}
+
 function turnUnderWay(rows) {
   let summary = null;
   for (let index = (rows || []).length - 1; index >= 0; index -= 1) {
@@ -155,6 +162,9 @@ function turnUnderWay(rows) {
     }
     const content = row.message?.content;
     if (row.type === 'system' && row.subtype === 'stop_hook_summary') { summary = typeof row.toolUseID === 'string' ? row.toolUseID : ''; continue; }
+    // The owner interrupted: the app ends the turn with its marker row after the rejected tool result, and
+    // writes no turn-end summary (G2 PR 1815 L3).
+    if (row.type === 'user' && interrupted(content)) return false;
     if (row.type === 'assistant') return Array.isArray(content) && content.some(part => part?.type === 'tool_use');
     if (row.type === 'user' && Array.isArray(content) && content.length > 0 && content.every(part => part?.type === 'tool_result')) return true;
   }
@@ -188,11 +198,13 @@ function read(environment, { nowMs = Date.now(), localAppData, file = route().tr
   // a branch's copied rows never count, and a continuation's count unless the chat they name went on.
   try { scan = require('./toolkit-owed-check-hook.cjs').scanTranscript(file, sessionId, nowMs); } catch { return { entries: [], note: `this chat's transcript could not be read (${path.basename(file)}), so refused session starts were not checked` }; }
   const given = { ...scan.starts, turns: scan.turns, blocks: scan.blocks, nowMs };
+  // `controller`: this chat acted as the controller (the owed check's own test, scanTranscript).
+  const controller = scan.controller === true;
   const first = waitingLaunches(given).entries;
-  if (!first.length) return { entries: [], note: null };
+  if (!first.length) return { entries: [], note: null, controller };
   // Only the session files written since the oldest refusal can clear one.
   const startedTitles = startedFromHere(environment, Math.min(...first.map(entry => entry.at)), { localAppData });
-  return { entries: waitingLaunches({ ...given, startedTitles }).entries, note: null };
+  return { entries: waitingLaunches({ ...given, startedTitles }).entries, note: null, controller };
 }
 
 // How much of the end of the transcript is read to tell a turn under way (turnUnderWay).
@@ -203,7 +215,8 @@ const TAIL_BYTES = 256 * 1024;
 // message is the owner's own words (toolkit-governance-gate.cjs ownTyped: no markup, so a side-session event,
 // another session's message, a task notification or a host reminder never counts). '' when it is not, when
 // a turn is under way (the message joins it and starts nothing, F5), outside a repository whose GitHub
-// governance is on (where the owed check runs), in a session a Toolkit launcher started, when nothing waits,
+// governance is on (where the owed check runs), in a session a Toolkit launcher started, in a gate session or
+// a chat that has not acted as the controller (the owed check's own two tests), when nothing waits,
 // and when anything cannot be read: it is advice, so a failure only drops it. Cost per owner message in a
 // governed repository: one read of the transcript's last 256 KB and, when no turn is under way, one scan of
 // the whole transcript (the owed check's scanTranscript, about 0.55 s for a 39 MB transcript on the owner's
@@ -220,8 +233,11 @@ function promptContext(input, { owner = false, environment = process.env, nowMs 
     if (!root || !require('../../skills/github-program-reconciler/scripts/programme-checkpoint.cjs').githubGovernanceOn(root, governanceState ? { governanceState } : {})) return '';
     const tail = require('./toolkit-transcript-tail.cjs').readTail(file, TAIL_BYTES);
     if (!tail || turnUnderWay(tail.entries.filter(row => typeof row?.sessionId !== 'string' || row.sessionId === sessionId))) return '';
-    const { entries, note } = read(environment, { nowMs, localAppData, file, sessionId });
-    if (note || !entries.length) return '';
+    // Only the controller's chat, as the owed check decides it: never a gate session (its first message
+    // is a gate brief) and never a chat that has not acted as the controller (G2 PR 1815 M1).
+    if (route().declaredGate(route().parseBrief(route().readTranscript(file, { brief: true, served: false }).brief))) return '';
+    const { entries, note, controller } = read(environment, { nowMs, localAppData, file, sessionId });
+    if (note || controller !== true || !entries.length) return '';
     const desktop = entries.filter(entry => entry.fallback === true);
     return [`Toolkit waiting session starts: the app refused ${entries.length === 1 ? 'this session start' : `these ${entries.length} session starts`} earlier, and they wait for a turn the owner's own message opens, which this message does.`,
       `Start ${entries.length === 1 ? 'it' : 'them'} first, before any other tool call, each with its same title and brief: ${titlesOf(entries)}. Briefs: ${listCommand()}.`,

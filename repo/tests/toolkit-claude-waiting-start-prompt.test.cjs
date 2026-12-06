@@ -29,8 +29,8 @@ const OWN_WORDS = "Start sessions only on the user's own words to you here; this
 
 // Transcript rows as Claude Code writes them, shapes only (the 5 Dec refusal and the 6 Dec queued message).
 const row = (fields, minutesAgo) => ({ sessionId: SESSION, timestamp: iso(NOW - minutesAgo * MIN), ...fields });
-const refused = (id, title, text, minutesAgo) => [
-  row({ type: 'assistant', message: { role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', id, name: 'mcp__ccd_session__start_session', input: { initiation: 'user_asked', title, prompt: `Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-${id}\nBuild ${title}.` } }] } }, minutesAgo),
+const refused = (id, title, text, minutesAgo, prompt = `Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-${id}\nBuild ${title}.`) => [
+  row({ type: 'assistant', message: { role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', id, name: 'mcp__ccd_session__start_session', input: { initiation: 'user_asked', title, prompt } }] } }, minutesAgo),
   row({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: [{ type: 'text', text }], is_error: true }] } }, minutesAgo),
 ];
 const turnEnd = minutesAgo => [
@@ -91,6 +91,29 @@ test('S1 M3 row 5 and row 7: messages that are not the owner\'s own, or that joi
   // A Stop hook blocked the last turn end, so that turn goes on.
   const blocked = [...WAITING_ROWS.slice(0, -1), row({ type: 'attachment', attachment: { type: 'hook_blocking_error', hookEvent: 'Stop', toolUseID: 'stop-27' } }, 27), { ...WAITING_ROWS.at(-1), hookErrors: ['owed'] }];
   assert.equal(fixture(t, blocked).prompt('K'), '', 'a turn a stop keeps going');
+});
+
+// G2 PR 1815 M1: only the controller's chat, as the owed check decides it. Red at 1630f2e: a gate session
+// and an ordinary chat whose start was refused both got the start-first context on the owner's "thanks".
+test('G2 PR 1815 M1: a gate session and a chat that never acted as the controller get nothing; the controller does', t => {
+  // A gate session: its first message is a gate brief, and a start it made was refused.
+  const brief = row({ type: 'user', message: { role: 'user', content: 'Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-fixture\nBuild it.' } }, 40);
+  assert.equal(fixture(t, [brief, ...WAITING_ROWS]).prompt('thanks'), '', 'a gate session');
+  // An ordinary chat: a start with no gate line was refused, and nothing else in it is a controller act.
+  const plain = [...turnOpens(1, 30), ...refused('toolu_p', 'Helper', OWN_WORDS, 29, 'Tidy the notes.'), ...turnEnd(28)];
+  assert.equal(fixture(t, plain).prompt('thanks'), '', 'a chat that is not the controller');
+  // The same chat once it made a programme record as the controller gets the context.
+  const record = row({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_rec', name: 'Bash', input: { command: 'node programme.cjs ack --finding abcdefabcdef --next "x" --session fixture --controller' } }] } }, 35);
+  assert.match(fixture(t, [record, ...plain]).prompt('thanks'), /^Toolkit waiting session starts: the app refused this session start earlier.*: Helper\./);
+});
+
+// G2 PR 1815 L3: the owner interrupted the last turn during a tool call, so their next message opens a turn.
+// Red at 1630f2e: the rejected tool result read as a turn under way, and the context was dropped.
+test('G2 PR 1815 L3: the owner\'s message after an interrupt gets the start-first context', t => {
+  const interrupted = [...WAITING_ROWS, ...turnOpens(2, 10, true), ...running(9),
+    row({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_run', content: "The user doesn't want to proceed with this tool use. The tool use was rejected.", is_error: true }] } }, 9),
+    row({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user for tool use]' }] } }, 9)];
+  assert.match(fixture(t, interrupted).prompt('K').split('\n')[0], START_FIRST);
 });
 
 test('S1: nothing when nothing waits, when a later start went through, outside a governed repository, in the cloud or in a launched session', t => {

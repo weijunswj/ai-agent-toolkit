@@ -5640,7 +5640,7 @@
                   "input": {
                     "initiation": "user_asked",
                     "title": "G1 fixture",
-                    "prompt": "Build it."
+                    "prompt": "Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-fixture\nBuild it."
                   }
                 }
               ]
@@ -5701,7 +5701,7 @@
           "say go"
         ]
       },
-      "note": "M3 row 4: the owner's own message opens a turn, so the prompt hook lists the waiting start first. Claude Code only: the waiting-start reader is Claude desktop only (RK3, issue 1254).",
+      "note": "M3 row 4: the owner's own message opens a turn in the controller's chat (its refused start is a gate brief), so the prompt hook lists the waiting start first. Claude Code only: the waiting-start reader is Claude desktop only (RK3, issue 1254).",
       "status": "pass"
     },
     {

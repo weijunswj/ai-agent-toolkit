@@ -154,6 +154,23 @@ test('S1 M3 rows 4 and 7: a turn under way is told from a turn that ended, past 
   ]) assert.equal(waiting.turnUnderWay(rows), expected, name);
 });
 
+// G2 PR 1815 L3: the owner interrupts during a tool call. Claude Code writes the rejected tool result and
+// then its interrupt marker as a user message, with no turn-end summary; the turn is over, so the owner's
+// next message opens one. Red at 1630f2e: the rejected tool result read as a turn under way.
+test('G2 PR 1815 L3: an owner interrupt ends the turn', () => {
+  const call = { type: 'assistant', message: { role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't', name: 'Bash', input: {} }] } };
+  const rejected = { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: "The user doesn't want to proceed with this tool use. The tool use was rejected.", is_error: true }] } };
+  const marker = text => ({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } });
+  const meta = { type: 'last-prompt' };
+  for (const [name, rows, expected] of [
+    ['interrupted during a tool call', [call, rejected, marker('[Request interrupted by user for tool use]')], false],
+    ['interrupted, then the app wrote its own rows', [call, rejected, marker('[Request interrupted by user for tool use]'), meta], false],
+    ['interrupted while it was writing (plain text marker)', [call, rejected, { type: 'user', message: { role: 'user', content: '[Request interrupted by user]' } }], false],
+    ['a text that only quotes the marker is no interrupt', [call, rejected, marker('see [Request interrupted by user for tool use]')], true],
+    ['a later tool call after an interrupt runs', [call, rejected, marker('[Request interrupted by user for tool use]'), call], true],
+  ]) assert.equal(waiting.turnUnderWay(rows), expected, name);
+});
+
 test('S4.15 list prints each waiting launch of this chat from its own transcript, or that none waits', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'waiting-launches-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
