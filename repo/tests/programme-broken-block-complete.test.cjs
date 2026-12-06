@@ -26,11 +26,16 @@ const ownerText = number => [
   '## DONE WHEN', '', '- [x] Discovery reads tracked files only · PR 1564', '- [x] The check-up flags slow test jobs · PR 1564', '',
 ].join('\n');
 
-// The two ways a page's STATE markers break. The first is what a script edit left on two live pages:
-// the BEGIN STATE line and the hidden lines under it gone, the PR GRAPH table and END STATE kept.
+// Ways a page's STATE markers break, each with what the pass report names. The first is what a script
+// edit left on two live pages: the BEGIN STATE line and the hidden lines under it gone, the PR GRAPH
+// table and END STATE kept. The last is a hand copy of the whole block pasted lower on the page.
 const BREAKS = {
-  'END without BEGIN': body => body.split('\n').filter(line => !/:BEGIN STATE /.test(line) && !/^<!-- (?:programme-state child=|State revision |Task status: )/.test(line)).join('\n'),
-  'BEGIN without END': body => body.split('\n').filter(line => !/:END STATE -->/.test(line)).join('\n'),
+  'END without BEGIN': { detail: /^malformed state block marker at line \d+$/,
+    change: body => body.split('\n').filter(line => !/:BEGIN STATE /.test(line) && !/^<!-- (?:programme-state child=|State revision |Task status: )/.test(line)).join('\n') },
+  // With END STATE gone, the next block's BEGIN line falls inside the open STATE block.
+  'BEGIN without END': { detail: /^a block marker inside the STATE block at line \d+$/, change: body => body.split('\n').filter(line => !/:END STATE -->/.test(line)).join('\n') },
+  'a second copy of the block': { detail: /^duplicate STATE block at line \d+$/,
+    change: body => `${body}\n\n${/<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN STATE [\s\S]*?:END STATE -->/.exec(body)[0]}\n` },
 };
 
 function fixture(t) {
@@ -72,7 +77,7 @@ function fixture(t) {
       stdout: { write: text => { output += text; } }, stderr: { write: () => {} } });
     assert.equal(code, 0, output);
   };
-  return { github, run, page, edit, close, parent, broken, lease, dispose, now };
+  return { github, run, page, edit, close, parent, broken, lease, dispose, now, store };
 }
 
 // Two clean passes draw every page, so the pages carry real blocks before one is broken.
@@ -83,8 +88,8 @@ function drawn(t) {
   return f;
 }
 
-for (const [name, breakBlock] of Object.entries(BREAKS)) {
-  test(`a closed task page with ${name} completes the pass and is raised on every pass`, t => {
+for (const [name, { detail, change: breakBlock }] of Object.entries(BREAKS)) {
+  test(`a closed task page with ${name} completes every pass, and its finding stays open`, t => {
     const f = drawn(t);
     f.close(BROKEN);
     assert.equal(f.run().sweep.complete, true, 'closing the task alone completes');
@@ -95,7 +100,11 @@ for (const [name, breakBlock] of Object.entries(BREAKS)) {
       const report = f.run();
       // A pass that reads the page reports it; a later queued pass that has no reason to read the page
       // again keeps the finding open (below) without re-reporting it.
-      if (pass === 1) assert.ok(report.findings.some(entry => entry.code === 'MANAGED_BLOCK_BROKEN' && entry.issue === BROKEN), 'the pass that reads the broken page reports it');
+      if (pass === 1) {
+        const found = report.findings.find(entry => entry.code === 'MANAGED_BLOCK_BROKEN' && entry.issue === BROKEN);
+        assert.ok(found, 'the pass that reads the broken page reports it');
+        assert.match(found.detail, detail, 'the report names the shape and its line');
+      }
       assert.equal(report.sweep.complete, true, `pass ${pass}: the broken closed page no longer holds the pass (${report.sweep.reason})`);
       assert.equal(report.sweep.reason, null);
       assert.ok(f.parent().private.graph_pr_watermark > watermarkBefore, `pass ${pass} moves the closed-PR watermark`);
@@ -106,11 +115,11 @@ for (const [name, breakBlock] of Object.entries(BREAKS)) {
       assert.equal(open[0].state, 'new', `pass ${pass} keeps the finding open while the page stays broken`);
       assert.equal(f.page(BROKEN).body, brokenBody, 'the broken page is left as it is');
     }
-    assert.match(state.FINDING_CODES.MANAGED_BLOCK_BROKEN.next_action, /^Controller: repair the page's Toolkit markers .*BEGIN.*END.*put the missing line back or remove the stray one/,
+    assert.match(state.findingText(f.broken()[0]), /^MANAGED_BLOCK_BROKEN #501: Controller: repair the page's Toolkit markers so each block has one BEGIN line and one END line/,
       'the attention entry names a plain next step');
   });
 
-  test(`an open task page with ${name} still holds the pass, and the finding is recorded`, t => {
+  test(`an open task page with ${name} still holds the pass, and the finding stays open`, t => {
     const f = drawn(t);
     f.edit(BROKEN, breakBlock);
     const watermarkBefore = f.parent().private.graph_pr_watermark;
@@ -129,7 +138,7 @@ for (const [name, breakBlock] of Object.entries(BREAKS)) {
 test('the live order: a page broken while open holds the pass; once its task closes the pass completes; a repair settles the finding', t => {
   const f = drawn(t);
   const good = f.page(BROKEN).body;
-  f.edit(BROKEN, BREAKS['END without BEGIN']);
+  f.edit(BROKEN, BREAKS['END without BEGIN'].change);
   assert.equal(f.run().sweep.complete, false, 'broken while open: held');
   f.close(BROKEN);
   const closed = f.run();
@@ -149,7 +158,7 @@ test('a closed page\'s finding the controller disposed stays disposed, and the p
   const f = drawn(t);
   f.close(BROKEN);
   f.run();
-  f.edit(BROKEN, BREAKS['END without BEGIN']);
+  f.edit(BROKEN, BREAKS['END without BEGIN'].change);
   f.run();
   const [entry] = f.broken();
   f.dispose(entry.id, 'The task is closed; its page is finished history');
@@ -162,8 +171,38 @@ test('a closed page\'s finding the controller disposed stays disposed, and the p
 
 test('a broken block on the programme page still holds the pass', t => {
   const f = drawn(t);
-  f.edit(421, BREAKS['BEGIN without END']);
+  f.edit(421, BREAKS['BEGIN without END'].change);
   const report = f.run({ code: 1 });
   assert.ok(report.findings.some(entry => entry.code === 'MANAGED_BLOCK_BROKEN' && entry.issue === 421));
   assert.equal(report.sweep.complete, false);
+});
+
+test('the next step names every shape of broken marker the finding covers', () => {
+  const next = state.FINDING_CODES.MANAGED_BLOCK_BROKEN.next_action;
+  for (const shape of [/missing BEGIN or END line/, /stray or malformed marker line/, /marker inside another block/, /second copy of a block/]) assert.match(next, shape);
+});
+
+test('a closed broken page with an open size finding completes every pass', t => {
+  // The complete pass rechecks every page with an open size finding by drawing it again. A broken page
+  // is never drawn, so that recheck held the write and kept every pass incomplete.
+  const f = drawn(t);
+  f.close(BROKEN);
+  f.run();
+  f.edit(BROKEN, BREAKS['END without BEGIN'].change);
+  f.store.mutate('parent', 421, { writer: controller, change: doc => {
+    doc.attention = state.foldAttention(doc.attention, { source: 'reconcile', complete: false, now: f.now(),
+      seen: [{ code: 'BODY_TOO_LARGE', issue: BROKEN, diagnostics: state.bodySizeDiagnostics('x'.repeat(60000), 60000) }] });
+    return doc;
+  } });
+  const watermarkBefore = f.parent().private.graph_pr_watermark;
+  for (let pass = 1; pass <= 3; pass += 1) {
+    // The third pass reads the page again, as a queued pass does once the page changes.
+    if (pass === 3) f.edit(BROKEN, body => `${body}\n`);
+    const report = f.run();
+    assert.deepEqual((report.holds || []).map(hold => `${hold.code} ${hold.target}`), [], `pass ${pass} holds no write`);
+    assert.equal(report.sweep.complete, true, `pass ${pass}: complete (${report.sweep.reason})`);
+    assert.equal(f.lease().last_complete_at, f.now(), `pass ${pass} is the sweep's last complete pass`);
+  }
+  assert.ok(f.parent().private.graph_pr_watermark > watermarkBefore, 'the watermark moves');
+  assert.deepEqual(f.broken().map(entry => [entry.issue, entry.state]), [[BROKEN, 'new']], 'the broken page is still listed');
 });
