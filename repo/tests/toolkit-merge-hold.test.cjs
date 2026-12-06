@@ -989,6 +989,39 @@ test("a launch joined by PowerShell's quote marks or a glob into an approval lin
   }
 });
 
+// Two more PowerShell rules reshape what the launched program receives. An unquoted comma makes an
+// array, which an npm .ps1 shim passes on as one argument, its items joined by spaces
+// (`codex exec merge,618` hands over `merge 618`). Windows PowerShell 5.1, and PowerShell 7 starting a
+// .cmd file, pass a double quote inside an argument unescaped, so the program's own parser reads it
+// again (`codex exec '"merge 618"'` hands over `merge 618`). Each was let through when the launch rule
+// kept the comma and the inner quotes as plain characters.
+test("a launch reshaped by a PowerShell comma array or inner double quotes into an approval line is refused", (t) => {
+  const ctx = context(t);
+  const shapes = [
+    'codex exec merge,618', 'claude -p merge,618', "claude -p merge,'618'", "claude -p 'ok to merge',618", 'codex exec merge,owner/a#5',
+    'codex exec merge,https://github.com/owner/a/pull/5',
+    `codex exec '"merge 618"'`, `codex exec '"merge 618'`, `codex exec 'merge" "618'`, `codex exec '"merge" "618"'`, `codex exec 'merge"" 618'`,
+    `codex exec '"ok" merge 618'`, `codex.cmd exec '"merge 618"'`, `claude -p '"merge 618"'`, `codex exec '"merge #5"'`,
+    `codex exec 'merge" "owner/a#5'`, `codex exec "merge"" 618"`, `claude -p 'Merge it: "https://github.com/owner/a/pull/5"'`,
+  ];
+  for (const command of shapes) {
+    for (const tool of ['Bash', 'PowerShell']) {
+      assert.match(decide(ctx, { cwd: ctx.repo, tool_name: tool, tool_input: { command } })?.deny || '', /must not approve a merge/, `${tool}: ${command}`);
+    }
+  }
+  // Talk-only launches still start: a comma in a flag value, a doubled quote mark inside its own kind
+  // of quotes, a quoted brief and a Windows path.
+  const talk = [
+    'claude -p "Gate: G2 Review. Task #1585 touches the merge hold; do not merge anything." --allowedTools Read,Grep',
+    'codex exec --config a=1,b=2 "Review the merge train script"', 'codex exec "Review the merge train script" --add-dir C:\\a,C:\\b',
+    `claude -p "It''s about the merge rules"`, `claude -p 'It''s about the merge rules'`, `codex exec "Don't merge; review PR 1818 only."`,
+    "codex exec 'Read the merge guard rules (#827) first.'", 'codex exec -C C:\\Users\\x\\GitHub\\repo "Read the merge guard rules (#827) first, then fix the failing tests."',
+  ];
+  for (const command of talk) {
+    for (const tool of ['Bash', 'PowerShell']) assert.equal(decide(ctx, { cwd: ctx.repo, tool_name: tool, tool_input: { command } }), null, `${tool}: ${command}`);
+  }
+});
+
 // The closure table for the launch rule: a launch the hold lets through must never carry text
 // the approval reader counts. Both read merge wording through one definition (mergeWording).
 test('upkeep wording by pull request target: no launch that passes is read as an approval', (t) => {

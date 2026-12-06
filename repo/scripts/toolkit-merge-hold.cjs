@@ -1746,7 +1746,7 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
     let index = 0;
     while (index < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index]) || /^(?:env|npx|bunx|pnpm|dlx|exec|nohup|start)$/i.test(words[index]) || (words[index].startsWith('-') && index > 0))) index += 1;
     if (words.slice(0, index + 1).some(word => HOST_WORD.test(path.basename(word))) && launchMerges(text)) {
-      return refuse('a session an agent starts must not approve a merge or run one, so starting another coding-agent session with a command whose text holds a merge approval line (merge and a pull request number), a merge command, or merge wording the shell may reshape (a variable, substitution, pipe, redirect, line continuation, or an unquoted brace, bracket, glob character or caret) is refused. Keep the pull request number away from the word merge, or ask the user.');
+      return refuse('a session an agent starts must not approve a merge or run one, so starting another coding-agent session with a command whose text holds a merge approval line (merge and a pull request number), a merge command, or merge wording the shell may reshape (a variable, substitution, pipe, redirect, line continuation, an unquoted brace, bracket, glob character or caret, or a double quote inside quotes) is refused. Keep the pull request number away from the word merge, or ask the user.');
     }
   }
   if (GH_ALIAS_MERGE.test(text)) return refuse('a gh alias would hide a merge from Toolkit\'s check, so it is refused.');
@@ -2516,23 +2516,28 @@ function lineApproves(line, cut) {
 
 // Whether a command that starts another coding-agent session would approve or run a merge. Default
 // deny for merge wording: refused unless the text is read as the new session reads it (no expansion,
-// pipe, redirect, line continuation, unquoted brace, bracket, glob character or caret) and no line of it,
-// as typed or as the shell joins its words, is one the approval reader counts, and it names no merge
-// command. Text without merge wording starts, as before. The failure this prevents: a gate brief that
+// pipe, redirect, line continuation, unquoted brace, bracket, glob character or caret, or double quote
+// inside quotes) and no line of it, as typed or as joinedWords joins its words, is one the approval
+// reader counts, and it names no merge command. Text without merge wording starts, as before. The failure this prevents: a gate brief that
 // only discussed merge-guard rules next to an issue number (#827) was refused, and the advice to reword
 // it read as dodging a guard (2 Dec 2026).
 const LAUNCH_RESHAPES = /[$`|<>]|%[A-Za-z_][A-Za-z0-9_]*%|[\\^]\r?\n/;
 const LAUNCH_RUNS_MERGE = new RegExp(`${GH_PR_MERGE.source}|${PULL_MERGE_PATH.source}|${ALWAYS_REFUSED_API.source}|${GH_REPO_SYNC.source}|merge[_-]?pull[_-]?request|${AUTO_MERGE_NAME}`, 'i');
 // The words as the shell joins them: quoted and unquoted parts that touch make one word ("merge "618
-// is the word `merge 618`). A backslash keeps the next character (Bash), or with literalBackslash is a
-// plain character (PowerShell). null when an unquoted character may reshape the words in some shell
-// (brace expansion, a glob, a PowerShell expression or a cmd caret), so the launch is refused.
+// is the word `merge 618`). A backslash keeps the next character (Bash). With literalBackslash, the
+// PowerShell rules this reader handles: a backslash is a plain character, a doubled quote mark inside
+// its kind of quotes is that mark, and an unquoted comma joins with a space (an npm .ps1 shim passes a
+// comma array on as one argument, its items joined by spaces). null when an unquoted character may
+// reshape the words in some shell (brace expansion, a glob, a PowerShell expression or a cmd caret), or
+// a PowerShell word still holds a double quote (Windows PowerShell 5.1, and PowerShell 7 starting a .cmd
+// file, pass it on unescaped and the program reads it again, which is not modelled): refused.
 function joinedWords(text, literalBackslash = false) {
   const words = [];
   let word = null;
   let quote = null;
   for (let at = 0; at < text.length; at += 1) {
     const char = text[at];
+    if (literalBackslash && quote && char === quote && text[at + 1] === quote) { at += 1; word += char; continue; }
     if (quote === "'") { if (char === "'") quote = null; else word += char; continue; }
     if (quote === '"') {
       if (char === '"') quote = null;
@@ -2545,9 +2550,11 @@ function joinedWords(text, literalBackslash = false) {
     if (word === null) word = '';
     if (char === "'" || char === '"') quote = char;
     else if (char === '\\' && !literalBackslash && at + 1 < text.length) { at += 1; word += text[at]; }
+    else if (char === ',' && literalBackslash) word += ' ';
     else word += char;
   }
   if (word !== null) words.push(word);
+  if (literalBackslash && words.some(item => item.includes('"'))) return null;
   return words;
 }
 // PowerShell also reads the typographic quotes as quote marks: ‘ ’ ‚ ‛ as single
@@ -2558,8 +2565,9 @@ function launchMerges(text) {
   if (LAUNCH_RESHAPES.test(text) || LAUNCH_RUNS_MERGE.test(text)) return true;
   const cut = text.length > CUT_RISK_CHARS;
   // Read as typed and with PowerShell's quote marks; each reading as typed, its quoted parts alone and
-  // joined (with escapes undone), and its words as Bash and as PowerShell join them, each word alone
-  // and all of them joined (a host may join separate arguments into one prompt).
+  // joined (with escapes undone), and its words as joinedWords joins them with Bash's rules and with
+  // the PowerShell rules it handles, each word alone and all of them joined (a host may join separate
+  // arguments into one prompt).
   for (const reading of new Set([text, powerShellQuotes(text)])) {
     const parts = wordsOf(reading);
     const pieces = [reading, parts.join(' '), ...parts.flatMap(word => [word, word.replace(/\\(.)/gs, '$1')])];
