@@ -1705,7 +1705,7 @@ test('S1: a stop for other owed work never lists a waiting start as owed or as t
   const result = fx.run();
   assert.equal(result.outcome, 'BLOCK');
   assert.doesNotMatch(result.output.reason, /say go|Waiting on you|Session starts the app refused, waiting for the owner/);
-  assert.match(result.output.reason, /\nSession starts waiting for the owner's next message \(1\): A\. They start at the top of the owner's next turn \(the prompt hook lists them\); never retry them in this turn, and never put them on the Needs you list\.\n/);
+  assert.match(result.output.reason, /\nSession starts waiting for the owner's next message \(1\): A\. They start at the top of the owner's next turn \(the prompt hook lists them\); never retry them in this turn, and never put them on the Needs you list\. While they wait keep chained background work short: an owner message sent into a running turn opens no turn\.\n/);
 });
 
 test('S4.5 and S4.6 a later real start of the same title clears it; a desktop session started from here after it clears it, one started before does not', t => {
@@ -1727,7 +1727,7 @@ test('S4.7 a chat whose only controller act is a refused gate start is the contr
 
 // M3 rows 3, 6 and 7 of the #1467 G0 plan, one row each: the transcript after a refusal two hours ago in an
 // automated turn, then the expected outcome, its text and whether a waitmiss stop is in it.
-const WAITMISS = /Owner turn ended without the waiting session starts \(1\):\n- "A", refused at 2026-11-23T10:00Z\nStart each first at the owner's next message, before any other tool call/;
+const WAITMISS = /Owner turn ended without the waiting session starts \(1\):\n- "A", refused at 2026-11-23T10:00Z\nStart each first at the owner's next message, before any other tool call[^\n]*While starts wait keep chained background work short: an owner message sent into a running turn opens no turn\./;
 test('S1 M3 rows 3, 6 and 7: an owner-opened turn that ends without the waiting start stops once; a queued owner message opens no turn', t => {
   const base = () => refuseStart(fixture(t).controller(), 'A', { hoursAgo: 2 });
   const rows = [

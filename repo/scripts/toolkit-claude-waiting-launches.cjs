@@ -207,7 +207,7 @@ const TAIL_BYTES = 256 * 1024;
 // and when anything cannot be read: it is advice, so a failure only drops it. Cost per owner message in a
 // governed repository: one read of the transcript's last 256 KB and, when no turn is under way, one scan of
 // the whole transcript (the owed check's scanTranscript, about 0.55 s for a 39 MB transcript on the owner's
-// laptop) plus, only when a refusal is found, the desktop session files written since it.
+// computer) plus, only when a refusal is found, the desktop session files written since it.
 function promptContext(input, { owner = false, environment = process.env, nowMs = Date.now(), localAppData, governanceState } = {}) {
   try {
     if (owner !== true || !input || typeof input !== 'object') return '';
