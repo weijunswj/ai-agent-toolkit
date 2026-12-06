@@ -21,7 +21,7 @@ const START = Date.parse('2026-11-30T09:00:00Z');
 const iso = ms => new Date(ms).toISOString();
 const sha = character => character.repeat(40);
 const controller = { session: 'controller-1', prefix: 'INT-TK421-' };
-const check = (name, status, conclusion) => ({ __typename: 'CheckRun', name, status, conclusion, completedAt: status === 'COMPLETED' ? iso(START) : null, checkSuite: { app: { databaseId: 15368 } }, isRequired: false });
+const check = (name, status, conclusion) => ({ __typename: 'CheckRun', name, status, conclusion, completedAt: status === 'COMPLETED' ? iso(START) : null, databaseId: 1, checkSuite: { app: { databaseId: 15368 }, workflowRun: { event: 'pull_request', file: { path: '.github/workflows/validate.yml' } } }, isRequired: false });
 const GREEN = [check('validate', 'COMPLETED', 'SUCCESS')];
 const SETTINGS_PATH = 'state/acme/app/controller-settings.json';
 

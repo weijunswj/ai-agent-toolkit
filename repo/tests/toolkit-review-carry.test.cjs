@@ -12,6 +12,7 @@ const train = require('../scripts/toolkit-merge-train.cjs');
 const carry = require('../scripts/toolkit-review-carry.cjs');
 const riskTier = require('../scripts/toolkit-risk-tier.cjs');
 const { fixture } = require('./support/merge-train-fixture.cjs');
+const checkFacts = require('./support/check-facts.cjs');
 
 const sha = n => String(n).repeat(40).slice(0, 40);
 const BASE = 'f'.repeat(40);
@@ -36,7 +37,7 @@ function judge(t, entries) {
     default_branch: 'main',
     pulls: entries.map(item => item.pull),
     comments: Object.fromEntries(entries.map(item => [item.pull.number, item.comments])),
-    checks: Object.fromEntries(entries.map(item => [item.pull.head.sha, item.checks])),
+    ...checkFacts.liveAll(entries.map(item => [item.pull.head.sha, item.checks])),
     files: Object.fromEntries(entries.map(item => [item.pull.number, item.files])),
     merge_bases: Object.fromEntries(entries.map(item => [`main...${item.pull.head.sha}`, BASE])),
     contents: Object.assign({}, ...entries.map(item => item.contents)),
@@ -55,7 +56,8 @@ const bodyOnly = (number, floor, over = {}) => entry(number, { comments: [verdic
 test('a body-only FAIL at the head boards once the body is fixed, keeping or tightening its UAT', t => {
   const { ready, skipped, members } = judge(t, [
     bodyOnly(1, 'NOT_REQUIRED'),
-    bodyOnly(2, 'NOT_REQUIRED', { pull: { body: body('OWNER_TEST_NEEDED (try the new step)') } }),
+    // An owner-test body boards only with its own Agent UAT: PASSED line (the train finder's rule).
+    bodyOnly(2, 'NOT_REQUIRED', { pull: { body: body('OWNER_TEST_NEEDED (try the new step)', 'patch', 'Agent UAT: PASSED (fresh chat on the branch)\n') } }),
   ]);
   assert.deepEqual(ready, ['#1', '#2'], skipped);
   assert.match(members[0].g2, /^body-only FAIL carried forward: https:\/\/example\.test\/c\//);

@@ -9,6 +9,7 @@ const path = require('node:path');
 const test = require('node:test');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const { fixture, built } = require('./support/merge-train-fixture.cjs');
+const checkFacts = require('./support/check-facts.cjs');
 const { failedBoarding } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 const { userStateDirectory } = require('../scripts/toolkit-user-state.cjs');
 
@@ -24,9 +25,9 @@ function liveWithTrain(f, head, ready) {
   pulls.push({ number: 50, draft: false, base: { ref: 'main' }, head: { ref: 'toolkit-train/one', sha: head, repo: { full_name: 'example/repo' } },
     body: `## Merge train\n\n| Member | Reviewed head | Tier | Bump | Review |\n|---|---|---|---|---|\n| #1 | \`${sha(1)}\` | NORMAL | patch | x |\n` });
   const file = path.join(f.root, `facts-${Math.random().toString(16).slice(2)}.json`);
-  fs.writeFileSync(file, JSON.stringify({ default_branch: 'main', pulls, main_checks: running,
+  fs.writeFileSync(file, JSON.stringify({ default_branch: 'main', pulls, ...checkFacts.live(null, running),
     comments: Object.fromEntries(ready.map(number => [number, [{ body: `Toolkit-G2: PASS ${sha(number)} tier=NORMAL\n${G2_STAMP}`, author_association: 'OWNER', created_at: '2026-11-30T00:01:00Z' }]])),
-    checks: Object.fromEntries(ready.map(number => [sha(number), green])),
+    ...checkFacts.liveAll(ready.map(number => [sha(number), green])),
     files: Object.fromEntries(ready.map(number => [number, [`f${number}.txt`]])) }));
   return file;
 }

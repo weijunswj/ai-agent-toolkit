@@ -7,6 +7,7 @@ const test = require('node:test');
 const { spawnSync } = require('node:child_process');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const { fixture, built, MEMBER_BODY } = require('./support/merge-train-fixture.cjs');
+const checkFacts = require('./support/check-facts.cjs');
 
 test('a clean train boards each member at its reviewed head, bumps once at the highest level and verifies', t => {
   const f = fixture(t);
@@ -186,7 +187,7 @@ test('a train stacked on a running train combines early, takes no bump and canno
   assert.equal(next.stacked, true);
   assert.equal(next.bump, null);
   const live = path.join(f.root, 'live.json');
-  fs.writeFileSync(live, JSON.stringify({ 9: { state: 'OPEN', head: next.head, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
+  fs.writeFileSync(live, JSON.stringify({ ...checkFacts.live(next.head, checkFacts.GREEN), 9: { state: 'OPEN', head: next.head, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
   const landing = train.run(['land', '--manifest', out, '--pr', '9', '--head', next.head, '--main', 'main', '--live', live], f.repo, f.opts);
   assert.equal(landing.ok, false);
   assert.equal(landing.merge, null);
@@ -218,7 +219,7 @@ test('once the running train lands, catchup merges main into the stacked train, 
   const checked = train.run(['verify', '--manifest', out, '--head', 'toolkit-train/two', '--main', 'main'], f.repo, f.opts);
   assert.equal(checked.ok, true, JSON.stringify(checked));
   const live = path.join(f.root, 'live.json');
-  fs.writeFileSync(live, JSON.stringify({ 9: { state: 'OPEN', head: caught.head, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
+  fs.writeFileSync(live, JSON.stringify({ ...checkFacts.live(caught.head, checkFacts.GREEN), 9: { state: 'OPEN', head: caught.head, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
   const landing = train.run(['land', '--manifest', out, '--pr', '9', '--head', caught.head, '--main', 'main', '--live', live], f.repo, f.opts);
   assert.equal(landing.ok, true, JSON.stringify(landing));
   assert.throws(() => train.catchup(f.repo, manifest, { main: 'main', branch: 'toolkit-train/two' }), /main is already inside the train/);
@@ -276,7 +277,7 @@ test('land checks live heads, main and RISKY owner OKs before it names the one m
   const two = f.branch('pr-2', { 'c.txt': 'c\n' });
   const { result, out } = built(f, [f.member(1, one), f.member(2, two, { tier: 'RISKY', owner_ok: 'owner typed merge 2' })]);
   const live = path.join(f.root, 'live.json');
-  const facts = { 50: { state: 'OPEN', head: result.head, body: MEMBER_BODY }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } };
+  const facts = { ...checkFacts.live(result.head, checkFacts.GREEN), 50: { state: 'OPEN', head: result.head, body: MEMBER_BODY }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } };
   fs.writeFileSync(live, JSON.stringify(facts));
   const ready = f.cli('land', '--manifest', out, '--pr', '50', '--head', result.head, '--main', 'main', '--live', live);
   assert.equal(ready.status, 0, ready.stdout);
@@ -314,7 +315,7 @@ test('body lists every member with one Bump line, the strictest UAT line and eve
   const f = fixture(t);
   const manifest = train.checkManifest({ members: [
     f.member(1, '1'.repeat(40)),
-    f.member(2, '2'.repeat(40), { bump: 'minor', tier: 'RISKY', uat: 'UAT: OWNER_TEST_NEEDED (try it)', links: ['Closes #7'] }),
+    f.member(2, '2'.repeat(40), { bump: 'minor', tier: 'RISKY', uat: 'UAT: OWNER_TEST_NEEDED (try it)', agent_uat: 'Agent UAT: PASSED (fresh chat on the branch)', links: ['Closes #7'] }),
   ] });
   const text = train.body(manifest);
   assert.match(text, /^\| #1 \| `1{40}` \| NORMAL \| patch \| G2 PASS report for 1 \|$/m);
@@ -322,8 +323,9 @@ test('body lists every member with one Bump line, the strictest UAT line and eve
   assert.match(text, /^Bump: minor$/m);
   assert.match(text, /^UAT: OWNER_TEST_NEEDED \(each member's own test after the merge: #2\)$/m);
   assert.equal(text.match(/^UAT: /gm).length, 1);
-  // The body check's agent UAT rule holds for a train with an owner-test member, and only there.
-  assert.match(text, /^Agent UAT: PASSED \(each owner-test member's own line: #2\)$/m);
+  // The body check's agent UAT rule holds for a train with an owner-test member, and only there: the
+  // line names each such member with its own evidence (it once said PASSED with none read).
+  assert.match(text, /^Agent UAT: PASSED \(#2: fresh chat on the branch\)$/m);
   assert.deepEqual(require('../scripts/toolkit-pr-body.cjs').lineProblems(text, { toolkit: true }), []);
   assert.match(text, /^Refs #101 \(member #1, UAT: NOT_REQUIRED\)$/m, 'each link line names its member and that member\'s own UAT state');
   assert.doesNotMatch(text, /^(Closes|Fixes|Resolves) /m, 'no closing line on a train that waits on an owner test');

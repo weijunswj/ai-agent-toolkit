@@ -25,10 +25,13 @@
 //     "members": [ { "pr": 12, "head": "<40-hex SHA the review passed>", "g2": "<report link>",
 //                    "tier": "LIGHT|NORMAL|RISKY", "bump": "patch|minor|major|none",
 //                    "uat": "UAT: NOT_REQUIRED (...)", "links": ["Closes #34"],
+//                    "agent_uat": "Agent UAT: PASSED (<evidence>)"   (an OWNER_TEST_NEEDED member's own line, which find copies from its body),
 //                    "owner_ok": "<link to the owner's merge OK, typed or a merge card tap; RISKY members only>",
 //                    "pack_changes": ["<row id>: <why>", ...]   (optional: the member's own "Pack changes" lines) } ],
 //     "onto": { "pr": 40, "branch": "<train branch>", "head": "<40-hex train head>" } }   (optional: written by find)
 // build takes at most six members; body copies every member's pack_changes under one "## Pack changes".
+// With an owner-test member, body writes one `Agent UAT: PASSED (#n: <evidence>; ...)` line naming each
+// such member's own evidence, and refuses (exit 1) when one has no agent_uat, never claiming a pass.
 // With no bump_command, a repository holding repo/scripts/bump-version.cjs uses the line above and
 // any other repository takes no bump commit; "none" turns the bump off. The command runs without a
 // shell, with {level} as the highest member level and {base} as the main commit.
@@ -106,13 +109,18 @@
 // (toolkit-governance-ready.cjs). verify, body, split and eject still check or unwind a train.
 // land refuses a stacked train, refuses while main's required checks are still running at main's head
 // (the train takes joiners until they finish, then lands; a required check with no run there yet counts
-// as running for ten minutes after main's head was committed; --live's "main_checks" lists those runs and
-// "main_committed_at" that time, none listed and no time meaning none running), re-runs verify, requires main to be inside the train (else main moved: rebuild), every
-// member's pull request open at its boarded head, the train pull request at --head and an owner OK
+// as running for ten minutes after main's head was committed; --live's "main_checks", "main_workflow_runs"
+// and "main_statuses" list those (as find reads them) and "main_committed_at" that time, none listed and
+// no time meaning none running), re-runs verify, requires main to be inside the train (else main moved:
+// rebuild), every member's pull request open at its boarded head, the train pull request at --head with
+// every required check the merged binding lists GREEN there (required-checks.cjs, the reader every
+// merge path shares; --live's "checks", "workflow_runs" and "statuses" for that SHA), and an owner OK
 // for every RISKY member. It re-reads each member's live body: a UAT line the auto-merge check calls
 // missing or invalid refuses, and so does a manifest line weaker than the live one (the manifest says
 // NOT_REQUIRED or PASSED while the body says OWNER_TEST_NEEDED), so a stale or hand-built manifest
-// never drops an owner test; a stricter manifest line only keeps a test owed. Then it names the pull
+// never drops an owner test; a stricter manifest line only keeps a test owed. An owner-test member also
+// needs its agent_uat in the manifest and its Agent UAT: PASSED (<evidence>) line still in its live body
+// (read as agentUatVerdict reads it), or land refuses. Then it names the pull
 // request and head to merge, with its route: `auto` when
 // the repository's task auto-merge switch is on, the train's scope and UAT line pass
 // toolkit-auto-merge-eligible.cjs at the train head and no member is RISKY; else `owner` (a merge
@@ -137,6 +145,7 @@ const { spawnSync } = require('node:child_process');
 const governance = require('./toolkit-governance-state.cjs');
 const autoMerge = require('./toolkit-auto-merge-eligible.cjs');
 const finder = require('./toolkit-merge-train-finder.cjs');
+const requiredChecks = require('../../skills/github-program-reconciler/scripts/required-checks.cjs');
 const residue = require('./workspace-residue-report.cjs');
 
 const SHA = /^[0-9a-f]{40}$/;
@@ -226,6 +235,9 @@ function checkManifest(value) {
     if (!['none', ...LEVELS].includes(member.bump)) throw new TrainError(`${where}: "bump" must be none, ${LEVELS.join(', ')}`);
     if (typeof member.uat !== 'string' || !UAT_LINE.test(member.uat.trim()) || member.uat.includes('\n')) {
       throw new TrainError(`${where}: "uat" must be its one UAT: line`);
+    }
+    if (member.agent_uat !== undefined && (typeof member.agent_uat !== 'string' || /[\r\n]/.test(member.agent_uat) || !autoMerge.agentUatVerdict(member.agent_uat).passed)) {
+      throw new TrainError(`${where}: "agent_uat" must be its one Agent UAT: PASSED (<evidence>) line`);
     }
     if (member.links !== undefined && (!Array.isArray(member.links) || !member.links.every(line => typeof line === 'string' && LINK_LINE.test(line.trim())))) {
       throw new TrainError(`${where}: "links" lines must each be "Closes #n", "Fixes #n", "Resolves #n" or "Refs #n"`);
@@ -739,7 +751,7 @@ function eject(cwd, manifest, options) {
       reverts: made,
       bump: rebump,
       members: remaining.map(entry => entry.pr),
-      next: `push ${branch} (no force), run verify and wait for CI; #${member.pr} stays open and must move off ${member.head.slice(0, 12)} or close before the train lands`,
+      next: [`push ${branch} (no force), run verify and wait for CI; #${member.pr} stays open and must move off ${member.head.slice(0, 12)} or close before the train lands`],
       rejoin: `after this train lands, on #${member.pr}'s branch: merge main, then git revert --no-edit ${boardRevert}, fix it and pass a fresh review; it boards a later train`,
     };
   });
@@ -935,10 +947,21 @@ function ejectedRows(manifest) {
     .map(row => ({ pr: row.pr, head: SHA.test(row.head || '') ? row.head : 'unknown', reason: String(row.reason || 'no reason recorded').replace(/[|\r\n`]/g, ' ').slice(0, 200) }));
 }
 
+// The refusal for an owner-test member whose manifest has no Agent UAT: PASSED line: find writes the
+// line from the member's own body, so a manifest without it was made before that or by hand.
+const NO_AGENT_UAT = pr => `#${pr} owes an owner test, but the manifest records no Agent UAT: PASSED line for it, so the train cannot say its agent UAT passed: rebuild the manifest from find once the pull request body has its own Agent UAT: PASSED (<evidence>) line`;
+const ownerTest = member => /^UAT: OWNER_TEST_NEEDED\b/.test(member.uat.trim());
+
 function body(manifest) {
   const members = manifest.members;
   const level = trainLevel(members);
-  const tests = members.filter(member => /^UAT: OWNER_TEST_NEEDED\b/.test(member.uat.trim()));
+  const tests = members.filter(ownerTest);
+  // The Agent UAT line says PASSED only from each owner-test member's own line, naming its evidence.
+  const missing = tests.find(member => member.agent_uat === undefined);
+  if (missing) throw new TrainError(NO_AGENT_UAT(missing.pr), 1);
+  const agentLine = tests.length
+    ? `Agent UAT: PASSED (${tests.map(member => `#${member.pr}: ${autoMerge.agentUatVerdict(member.agent_uat).evidence}`).join('; ')})`
+    : null;
   const uat = tests.length
     ? `UAT: OWNER_TEST_NEEDED (each member's own test after the merge: ${tests.map(member => `#${member.pr}`).join(', ')})`
     : `UAT: NOT_REQUIRED (no member needs an owner test: ${members.map(member => `#${member.pr}`).join(', ')})`;
@@ -958,8 +981,8 @@ function body(manifest) {
     `Tier: ${trainTier(members)}`,
     level === 'none' ? 'Bump: none' : `Bump: ${level}`,
     uat,
-    // The body check asks an owner-test body for its agent UAT line; each such member carries its own.
-    ...(tests.length ? [`Agent UAT: PASSED (each owner-test member's own line: ${tests.map(member => `#${member.pr}`).join(', ')})`] : []),
+    // The body check asks an owner-test body for its agent UAT line.
+    ...(agentLine ? [agentLine] : []),
     '',
     // A Closes line would close its issue before the owner's test, which the issue-closure guard
     // refuses; on such a train it becomes Refs, and the member's own Closes line closes the issue
@@ -1013,27 +1036,47 @@ function livePr(repository, number, liveFile) {
   return { state: value.merged ? 'MERGED' : String(value.state || '').toUpperCase(), head: value.head && value.head.sha, body: typeof value.body === 'string' ? value.body : '' };
 }
 
+// The check contexts at `sha` (required-checks.cjs): --live's "checks", "workflow_runs" and "statuses"
+// for that SHA (its "main_checks", "main_workflow_runs" and "main_statuses" for main's head, `sha`
+// null), else GitHub's (REST). Null when they cannot be read.
+function commitChecks(manifest, sha, options, main = false) {
+  try {
+    if (options.live) return finder.liveChecks(JSON.parse(fs.readFileSync(options.live, 'utf8')), main ? null : sha);
+    return manifest.repository ? finder.readCommitChecks(manifest.repository, sha) : null;
+  } catch { return null; }
+}
+
+const requiredChecksOf = (cwd, options) => governance.mergedBinding(cwd, options.registryOptions || {})?.required_checks || [];
+
 // Whether main's CI is still running at `main`: 'running', 'done' or 'unread'. The required checks are
-// the merged binding's (every check run when it lists none); --live's "main_checks" list stands in
-// for GitHub's check runs at that commit and its "main_committed_at" for the commit's own time.
+// the merged binding's (every check when it lists none); --live's "main_committed_at" stands in for the
+// commit's own time.
 function mainCiState(cwd, manifest, main, options) {
-  let runs;
   let committedAt;
-  if (options.live) {
-    const live = JSON.parse(fs.readFileSync(options.live, 'utf8'));
-    runs = live.main_checks || [];
-    committedAt = live.main_committed_at || null;
-  } else {
+  if (options.live) committedAt = JSON.parse(fs.readFileSync(options.live, 'utf8')).main_committed_at || null;
+  else {
     const time = git(cwd, ['show', '-s', '--format=%cI', main], { allowFail: true });
     if (time.status !== 0 || !Number.isFinite(Date.parse(time.stdout))) return 'unread';
     committedAt = time.stdout;
-    if (!manifest.repository) return 'unread';
-    const result = spawnSync('gh', ['api', '--paginate', '--jq', '.check_runs[]', `repos/${manifest.repository}/commits/${main}/check-runs?per_page=100`], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
-    if (result.error || result.status !== 0) return 'unread';
-    try { runs = result.stdout.split('\n').filter(Boolean).map(line => JSON.parse(line)); } catch { return 'unread'; }
   }
-  const required = governance.mergedBinding(cwd, options.registryOptions || {})?.required_checks || [];
-  return finder.mainRunning(runs, required, { committedAt }) ? 'running' : 'done';
+  const checks = commitChecks(manifest, main, options, true);
+  if (!checks) return 'unread';
+  return finder.mainRunning(checks, requiredChecksOf(cwd, options), { committedAt }) ? 'running' : 'done';
+}
+
+// Why the train pull request's own required checks at `head` do not allow the merge, or null: every
+// check the merged binding lists must read GREEN there (required-checks.cjs), so a red, running,
+// missing or unreadable check refuses even where GitHub enforces nothing.
+function trainChecksProblem(cwd, manifest, head, options) {
+  const required = requiredChecksOf(cwd, options);
+  if (!required.length) return 'the merged binding lists no required check, so nothing shows the train passes CI: set the required checks (refresh governance), then land';
+  const contexts = commitChecks(manifest, head, options);
+  if (!contexts) return `the train pull request's checks at ${head.slice(0, 12)} could not be read: read them again, then land`;
+  const read = requiredChecks.evaluate({ head, rollupOid: head, contexts, required });
+  if (read.state === 'GREEN') return null;
+  const parts = [['failed', read.failing], ['still running', read.pending], ['with no GitHub Actions run', read.missing], ['unreadable', read.unknown]]
+    .filter(([, names]) => names.length).map(([word, names]) => `${names.join(', ')} ${word}`);
+  return `the train pull request's required checks are not green at ${head.slice(0, 12)} (${parts.join('; ')}): land once they are green`;
 }
 
 // The member's live UAT line, judged by the auto-merge check, against the line its manifest
@@ -1046,6 +1089,13 @@ function memberUatProblem(member, facts) {
   const recorded = UAT_LINE.exec(member.uat.trim())[1];
   if (live.state === 'OWNER_TEST_NEEDED' && recorded !== 'OWNER_TEST_NEEDED') {
     return `#${member.pr}: the manifest records UAT ${recorded}, weaker than its live OWNER_TEST_NEEDED: rebuild the manifest from find so the owner's test stays owed`;
+  }
+  // An owner-test member's Agent UAT: PASSED line, which the train body names: in the manifest, and still
+  // in its live body (a line removed after find is weaker, as a UAT line would be).
+  if (recorded === 'OWNER_TEST_NEEDED') {
+    if (member.agent_uat === undefined) return `#${member.pr}: owes an owner test, but the manifest records no Agent UAT: PASSED line for it: rebuild the manifest from find, which reads its line`;
+    const agent = autoMerge.agentUatVerdict(facts.body);
+    if (!agent.passed) return `#${member.pr}: its live body has no Agent UAT: PASSED (<evidence>) line (has ${agent.has}), though the manifest records one: put the line back, or rebuild the manifest from find`;
   }
   return null;
 }
@@ -1064,6 +1114,8 @@ function land(cwd, manifest, options) {
   const train = livePr(manifest.repository, options.pr, options.live);
   if (train.state !== 'OPEN') problems.push(`the train pull request #${options.pr} is ${train.state}`);
   if (train.head !== options.head) problems.push(`the train pull request head is ${String(train.head).slice(0, 12)}, not ${options.head.slice(0, 12)}`);
+  const checksProblem = trainChecksProblem(cwd, manifest, options.head, options);
+  if (checksProblem) problems.push(checksProblem);
   for (const member of manifest.members) {
     const facts = livePr(manifest.repository, member.pr, options.live);
     if (facts.state !== 'OPEN') problems.push(`#${member.pr} is ${facts.state}`);
@@ -1258,7 +1310,8 @@ function print(result, json) {
   }
   if (result.merge_step) lines.push(`Merge step: ${result.merge_step}`);
   for (const problem of result.problems || []) lines.push(`- ${problem}`);
-  if ((result.next || []).length) lines.push('written' in result ? 'Next:' : 'Ejected, still owed:', ...result.next.map(line => `- ${line}`));
+  // build's next lines are the owed steps for the members it ejected; every other command's are its next steps.
+  if ((result.next || []).length) lines.push(Array.isArray(result.ejected) && !('written' in result) ? 'Ejected, still owed:' : 'Next:', ...result.next.map(line => `- ${line}`));
   if ((result.steps || []).length) lines.push(result.merge ? 'After the merge:' : 'Next steps:', ...result.steps.map(line => `- ${line}`));
   process.stdout.write(`${lines.join('\n')}\n`);
 }

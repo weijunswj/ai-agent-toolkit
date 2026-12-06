@@ -1,5 +1,23 @@
 # Toolkit Changelog
 
+## 3.252.0
+
+### Changed
+
+- **One strict green-check reader on every merge path:** the programme (its close list, boarding and main's CI read), the merge-train finder, train `land` and the refresh landing now judge required checks with one shared reader. Only a GitHub Actions run can make a required check pass; another app's run or a commit status of the same name can only fail it, hold it or leave it unread. Each workflow file and event that runs a check counts on its own, and its newest run must pass, so a passing push run or a second workflow no longer hides a failing pull request run. A skipped or neutral required job never passes, and a run whose workflow or event cannot be read holds the merge (and counts as running while it has not completed). Reading which workflow made each run needs the Actions (read) permission on a private repository; where GitHub refuses that read, the programme stops with `CHECKS_NEED_ACTIONS_READ` instead of reading the checks.
+- **Train `land` reads the train's own checks:** `land` now refuses unless every required check the merged binding lists is green at the train pull request's `--head`, so a red or still-running train never gets a merge step, even where GitHub enforces nothing. Its `--live` file gives those checks under `checks`, `workflow_runs` and `statuses` for that SHA, as `find` reads them.
+- **Red pull request notes name real failures:** a job only skipped or neutral runs failed (a matrix placeholder, a job its workflow skipped) is no longer listed as failing beside the real failure, unless it is a required check.
+- **Refresh landing wording:** a required check with no GitHub Actions run now reads "has no GitHub Actions run" instead of "never ran", and a check list cut short, or a run the reader cannot place, holds the landing for a later turn.
+- **Find and land `--live` files use GitHub's own shapes:** check runs as `commits/<sha>/check-runs` lists them, beside `workflow_runs` (from `actions/runs?head_sha=<sha>`) and `statuses`; main's head uses `main_checks`, `main_workflow_runs` and `main_statuses`.
+
+## 3.251.1
+
+### Fixed
+
+- **Merge train Agent UAT line is each member's own:** a train with an owner-test member said `Agent UAT: PASSED` for it without reading the member's body, so two trains claimed an agent UAT that never ran. `find` now boards a `UAT: OWNER_TEST_NEEDED` pull request only with its own visible `Agent UAT: PASSED (<evidence>)` line and copies that line into the manifest as `agent_uat`; the train body names each such member with its own evidence, and refuses when one has none; `land` refuses an owner-test member with no line in the manifest or none left in its live body. The pull request body check, the finder and the train read the line with one shared reader.
+- **Agent UAT line read as GitHub shows it:** a line straight after a `>` quote line, with no blank line between, is part of the quote on GitHub and no longer counts (the body check says `has 0`), and the template's `Agent UAT: PASSED (<evidence>)`, which GitHub shows as `PASSED ()`, is no evidence (the body check says `PASSED with no evidence`). The pull request body check, `find` and the train all read it this way.
+- **Merge train eject prints its result:** run without `--json`, `eject` moved the train branch and then stopped with an error before printing what is owed. It now prints its result and its next step, and exits 0. `join` and `eject` print their next steps under `Next:`; only `build` lists the steps owed for the members it ejected.
+
 ## 3.251.0
 
 ### Changed
