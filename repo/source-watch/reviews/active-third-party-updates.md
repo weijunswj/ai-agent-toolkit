@@ -35,9 +35,9 @@ If meaningful host-harness drift is found, open a separate PR with evidence, rat
 
 - Source repo: `nextlevelbuilder/ui-ux-pro-max-skill`
 - Source ref: `main`
-- Adopted commit: `968fb3156775cd86f2b2be8652fa25971b9ecacd`
-- Reviewed-through commit: `968fb3156775cd86f2b2be8652fa25971b9ecacd`
-- Latest observed commit: `d13dcbe5d2ebc8c31b9bc140614fe3ca55e2634f`
+- Adopted commit: `9b553f6f9ae69c4fa6d9cbeccc97f96d4c229d87`
+- Reviewed-through commit: `9b553f6f9ae69c4fa6d9cbeccc97f96d4c229d87`
+- Latest observed commit: `10c940056cce709c05df020b40e7113d62b3a30e`
 - Why a new review is required: The latest observed upstream commit differs from the human-reviewed-through commit.
 - Prior disposition: `NO_ACTION`
 - Tracker at last review (history; find the current owner at triage): `#473`
@@ -73,8 +73,8 @@ Tracked files:
 - `exact` `src/ui-ux-pro-max/data/typography.csv` -> `skills/frontend-art-direction/tools/design-system-generator/data/typography.csv` @ 70d107d107de30150863c965767320ec33ef29ad
 - `exact` `src/ui-ux-pro-max/data/ui-reasoning.csv` -> `skills/frontend-art-direction/tools/design-system-generator/data/ui-reasoning.csv` @ d29b5be1be8cbbd57e0f379b8f29febf3850c03b
 - `exact` `src/ui-ux-pro-max/data/ux-guidelines.csv` -> `skills/frontend-art-direction/tools/design-system-generator/data/ux-guidelines.csv` @ 5c03eb6c1edee94b02aabdffb5c705b583778ad5
-- `adapted` `src/ui-ux-pro-max/scripts/core.py` -> `skills/frontend-art-direction/tools/design-system-generator/scripts/core.py` @ 1b3f1b019a24431ff1222f4d82ef362d6415078d - Adapted for toolkit local-only safety boundaries and AI-facing tool data layout. Reviewed through 968fb31: exact hex colour lookup (upstream #598) and hex routing in detect_domain (upstream since a38d04c) ported; Arabic synonym normalisation (#586) and its speed-up (#593) not ported, since the adaptation keeps no synonym layer; PySide6 / Qt stack tables (#600) not ported, since desktop stacks are excluded.
-- `adapted` `src/ui-ux-pro-max/scripts/design_system.py` -> `skills/frontend-art-direction/tools/design-system-generator/scripts/design_system.py` @ f9ab78836ec65a0aa11d26777f17d26ff8bdf759 - Adapted for toolkit local-only safety boundaries and AI-facing tool data layout. Reviewed through 968fb31, not ported: HTML preview and preview locale (#576, #588), design-token export (#577) and colour-mode resolver fixes (#608, #617), since the adaptation has no preview, token export or colour-mode resolver.
+- `adapted` `src/ui-ux-pro-max/scripts/core.py` -> `skills/frontend-art-direction/tools/design-system-generator/scripts/core.py` @ 0d42309961cdd3fb9c34f91bfcc16f40f265c5d8 - Adapted for toolkit local-only safety boundaries and AI-facing tool data layout. Reviewed through 968fb31: exact hex colour lookup (upstream #598) and hex routing in detect_domain (upstream since a38d04c) ported; Arabic synonym normalisation (#586) and its speed-up (#593) not ported, since the adaptation keeps no synonym layer; PySide6 / Qt stack tables (#600) not ported, since desktop stacks are excluded. Reviewed through 9b553f6: Chinese and Japanese product aliases (#630), Traditional Chinese aliases and script names (#641) and their CJK word boundaries not ported, since the adaptation keeps no synonym layer.
+- `adapted` `src/ui-ux-pro-max/scripts/design_system.py` -> `skills/frontend-art-direction/tools/design-system-generator/scripts/design_system.py` @ 0cc16f32d67379d357dbd6c41a476c244b0bf9dd - Adapted for toolkit local-only safety boundaries and AI-facing tool data layout. Reviewed through 968fb31, not ported: HTML preview and preview locale (#576, #588), design-token export (#577) and colour-mode resolver fixes (#608, #617), since the adaptation has no preview, token export or colour-mode resolver. Reviewed through 9b553f6: dense internal-tool fix (#633) ported for its query words only, an app-shell pattern in place of a landing pattern and no blur-heavy style, plus two Toolkit changes: the app shell when no landing row is found, and its words split into strong and weak, where operations, dispatch and console beside a store, shop, newsletter, magazine, blog or news word count only with a second weak word or a staff word; not ported: its density-dial notes, empty ANSI swatch (#619), page-type whole words (#623), terminal box widths (#629), preview UI direction (#634), explicit light mode (#639) and Chinese script typography (#641), since the adaptation has no dials, ANSI or box output, page-type detection, preview, colour-mode resolver or locale resolver.
 - `excluded` `README.md` -> `(excluded)` - Excluded from the toolkit local-only subset.
 - `excluded` `src/ui-ux-pro-max/data/catalog-summary.json` -> `(excluded)` - Not adopted: new upstream file listed by refresh-source-lock. Adopt it in a reviewed pull request if the Toolkit needs it.
 - `excluded` `src/ui-ux-pro-max/data/data-provenance.json` -> `(excluded)` - Not adopted: new upstream file listed by refresh-source-lock. Adopt it in a reviewed pull request if the Toolkit needs it.
@@ -91,7 +91,7 @@ Tracked files:
 - `excluded` `src/ui-ux-pro-max/scripts/search.py` -> `(excluded)` - Not adopted: new upstream file listed by refresh-source-lock. Adopt it in a reviewed pull request if the Toolkit needs it.
 - `excluded` `src/ui-ux-pro-max/scripts/validate_data.py` -> `(excluded)` - Not adopted: new upstream file listed by refresh-source-lock. Adopt it in a reviewed pull request if the Toolkit needs it.
 - `excluded` `src/ui-ux-pro-max/data/stacks/pyside6-qss.csv` -> `(excluded)` - Not adopted: a desktop stack, excluded like the other desktop stacks. Adopt it in a reviewed pull request if the Toolkit needs it.
-- `excluded` `src/ui-ux-pro-max/scripts/preview.py` -> `(excluded)` - Not adopted: the HTML preview is not ported (reviewed through 968fb31). Adopt it in a reviewed pull request if the Toolkit needs it.
+- `excluded` `src/ui-ux-pro-max/scripts/preview.py` -> `(excluded)` - Not adopted: the HTML preview is not ported (reviewed through 9b553f6). Adopt it in a reviewed pull request if the Toolkit needs it.
 
 ## Advisory Actions Requiring Review
 
