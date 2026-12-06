@@ -13,6 +13,10 @@
 // backstop. This is best effort: CI and branch rules are the backstop. Not covered:
 // GIT_CONFIG_* environment variables, remote.*.push or remote.*.mirror settings, git aliases, scripts and programs that run git themselves,
 // a cd that is not its own command in the same line, and commands nested more than two shells deep.
+// For store pushes, also not covered: a `GIT_DIR` or `GIT_COMMON_DIR` set by an earlier statement
+// (`export`, `$env:`), a `GIT_COMMON_DIR=` prefix on the same command, `--work-tree` with a relative
+// `--git-dir` (either order), a remote set only in a worktree's config.worktree or in a file the
+// config includes (include.path), and a url.<store>.pushInsteadOf rewrite of another remote.
 //
 // It refuses any raw `git push` to an evidence store that an enabled merged binding cached on this
 // computer names (a delete included, a dry run excepted): store work goes through toolkit-store.cjs,

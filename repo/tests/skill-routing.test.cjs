@@ -654,9 +654,11 @@ test('every skill description keeps its trigger phrases where Codex shows them',
   // 13 November session cut every long one at 202 to 206). A quoted phrase or command past that point
   // is never seen there, so `remove toolkit` once read as "computer, repository or governance?".
   const SHOWN = 195;
-  // Every command on Toolkit's printed command list, quoted or not, as the user types it (lower case,
-  // so prose such as "the Toolkit setup script" is no command).
-  const commands = require('../scripts/toolkit-commands.cjs').COMMANDS.flatMap(command => command.type)
+  // Every command on Toolkit's printed command list and every typed phrase it matches (such as
+  // `refresh governance`, which Toolkit's own messages tell the user to say), quoted or not, as the
+  // user types it (lower case, so prose such as "the Toolkit setup script" is no command).
+  const { COMMANDS, PHRASES } = require('../scripts/toolkit-commands.cjs');
+  const commands = [...new Set([...COMMANDS.flatMap(command => command.type), ...PHRASES])]
     .map(phrase => new RegExp(`(?<![\\w-])${phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`));
   const problems = (name, text) => {
     // The description as hosts show it, without the YAML quotes some descriptions need; a block
