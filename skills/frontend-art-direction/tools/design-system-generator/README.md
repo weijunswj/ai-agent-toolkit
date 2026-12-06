@@ -84,4 +84,6 @@ Upstream marks style and stack rows `active`, `supplemental` or `deprecated` in 
 
 A colour search for one exact `#rrggbb` code returns the palettes that use it in any colour column, in file order, with `match` set to `exact-color` (or `no-exact-color` when none does); any hex code in a query points auto-detection at colours.
 
+A query that names an internal tool (`admin`, `back office`, `operations`, `dispatch`, `ERP`, `console`, `workbench`, `control panel` or `internal tool`, as whole words) gets an app-shell pattern (sidebar, filters, status strip, data table, detail panel) instead of a marketing landing pattern, and no glass or blur-heavy style. A query that also asks for a landing, marketing or home page keeps its landing pattern.
+
 See [third-party notes](LICENSE-THIRD-PARTY-NOTES.md) for attribution.

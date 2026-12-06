@@ -4,6 +4,7 @@
 import argparse
 import csv
 import json
+import re
 
 from core import DATA_DIR, search
 
@@ -16,6 +17,75 @@ SEARCH_CONFIG = {
     "landing": 2,
     "typography": 2,
 }
+
+# Dense internal tools (upstream #633): an app-shell layout instead of a marketing landing
+# pattern, and no glass or blur-heavy style over data tables.
+_INTERNAL_TOOL_QUERY_MARKERS = (
+    "admin", "back-office", "back office", "backoffice", "operations",
+    "dispatch", "erp", "internal tool", "console", "workbench",
+    "control panel",
+)
+_LANDING_QUERY_MARKERS = (
+    "landing", "landing page", "marketing", "homepage", "home page",
+    "waitlist", "coming soon",
+)
+_BLUR_HEAVY_STYLE_MARKERS = (
+    "glassmorphism", "liquid glass", "spatial ui", "frosted glass",
+    "backdrop blur", "backdrop-blur", "optical glass",
+)
+_DENSE_APP_STYLE_PRIORITY = [
+    "Data-Dense Dashboard",
+    "Flat Design",
+    "Minimalism & Swiss Style",
+    "Real-Time Monitoring",
+]
+_LANDING_PATTERN_MARKERS = (
+    "landing", "hero", "cta", "conversion", "funnel", "waitlist",
+    "lead magnet", "webinar", "pricing",
+)
+_APP_SHELL_PATTERN = {
+    "Pattern Name": "App Shell (Sidebar + Filterable Data Table + Detail Panel)",
+    "Section Order": (
+        "Sidebar / Top Navigation > Filter & Search Bar > KPI / Status Strip > "
+        "Primary Data Table > Detail Panel"
+    ),
+    "Primary CTA Placement": "Toolbar action buttons (no marketing hero or trial CTA)",
+    "Color Strategy": "High-contrast neutral surfaces, crisp 1px borders, semantic status badges",
+    "Conversion Optimization": (
+        "Internal application workflow: optimise for scan speed, keyboard navigation "
+        "and data density rather than marketing conversion."
+    ),
+}
+
+
+def _matches_phrase(text, markers):
+    lower = (text or "").lower()
+    return any(re.search(r"\b" + re.escape(marker) + r"\b", lower) for marker in markers)
+
+
+def _query_wants_app_shell(query):
+    """True when the query names an internal tool and does not ask for a landing page."""
+    if _matches_phrase(query, _LANDING_QUERY_MARKERS):
+        return False
+    return _matches_phrase(query, _INTERNAL_TOOL_QUERY_MARKERS)
+
+
+def _style_is_blur_heavy(style):
+    """True when a style row relies on glass or blur translucency, unsuited to dense tables."""
+    if not style:
+        return False
+    haystack = " ".join(
+        str(style.get(field, "") or "")
+        for field in ("Style Category", "Keywords", "Effects & Animation")
+    ).lower()
+    return any(marker in haystack for marker in _BLUR_HEAVY_STYLE_MARKERS)
+
+
+def _pattern_is_landing(pattern_row, fallback_name=""):
+    """True when a landing.csv row (or the fallback name) describes a marketing structure."""
+    row = pattern_row or {}
+    haystack = f"{row.get('Pattern Name', fallback_name)} {row.get('Section Order', '')}".lower()
+    return any(marker in haystack for marker in _LANDING_PATTERN_MARKERS)
 
 
 def _load_reasoning():
@@ -74,9 +144,11 @@ def _results(search_result):
     return search_result.get("results", [])
 
 
-def _select_best_match(rows, priority_keywords=None, name_field="Style Category"):
+def _select_best_match(rows, priority_keywords=None, name_field="Style Category", exclude_blur=False):
     if not rows:
         return {}
+    if exclude_blur:
+        rows = [row for row in rows if not _style_is_blur_heavy(row)] or rows
     if not priority_keywords:
         return rows[0]
 
@@ -96,12 +168,12 @@ def _select_best_match(rows, priority_keywords=None, name_field="Style Category"
     return scored[0][1] if scored[0][0] > 0 else rows[0]
 
 
-def _search_domains(query, reasoning):
+def _search_domains(query, style_priority):
     searches = {}
     for domain, max_results in SEARCH_CONFIG.items():
         domain_query = query
-        if domain == "style" and reasoning.get("style_priority"):
-            domain_query = f"{query} {' '.join(reasoning['style_priority'][:2])}"
+        if domain == "style" and style_priority:
+            domain_query = f"{query} {' '.join(style_priority[:2])}"
         searches[domain] = search(domain_query, domain=domain, max_results=max_results)
     return searches
 
@@ -112,16 +184,28 @@ def generate_design_system(query, project_name=None):
     category = product_rows[0].get("Product Type", "General") if product_rows else "General"
 
     reasoning = _reasoning_for(category)
-    search_results = _search_domains(query, reasoning)
+    dense_app = _query_wants_app_shell(query)
+    style_priority = list(reasoning.get("style_priority", []))
+    if dense_app:
+        # Keep the product's own non-blur priorities ahead of the dense-app fallbacks.
+        style_priority = [
+            name for name in style_priority if not _style_is_blur_heavy({"Style Category": name})
+        ] + _DENSE_APP_STYLE_PRIORITY
+    search_results = _search_domains(query, style_priority)
     search_results["product"] = product_result
 
     best_style = _select_best_match(
         _results(search_results["style"]),
-        reasoning.get("style_priority", []),
+        style_priority,
         name_field="Style Category",
+        exclude_blur=dense_app,
     )
     best_color = _select_best_match(_results(search_results["color"]), [reasoning.get("color_mood", "")], "Product Type")
     best_landing = _select_best_match(_results(search_results["landing"]), [reasoning.get("pattern", "")], "Pattern Name")
+    # With no landing row the output falls back to "Hero > Features > CTA", so an internal tool
+    # takes the app shell then too (a Toolkit addition to upstream #633).
+    if dense_app and (not best_landing or _pattern_is_landing(best_landing, reasoning.get("pattern", ""))):
+        best_landing = _APP_SHELL_PATTERN
     best_typography = _select_best_match(
         _results(search_results["typography"]),
         [reasoning.get("typography_mood", "")],

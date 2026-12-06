@@ -1,7 +1,7 @@
 {
   "source_repo": "nextlevelbuilder/ui-ux-pro-max-skill",
   "source_ref": "main",
-  "source_commit": "968fb3156775cd86f2b2be8652fa25971b9ecacd",
+  "source_commit": "9b553f6f9ae69c4fa6d9cbeccc97f96d4c229d87",
   "source_lifecycle": "active",
   "source_role": "third_party_attribution_source",
   "source_update_policy": "manual_review_required",
@@ -179,15 +179,15 @@
       "mode": "adapted",
       "source_path": "src/ui-ux-pro-max/scripts/core.py",
       "root_surface_path": "skills/frontend-art-direction/tools/design-system-generator/scripts/core.py",
-      "source_blob_sha": "1b3f1b019a24431ff1222f4d82ef362d6415078d",
-      "notes": "Adapted for toolkit local-only safety boundaries and AI-facing tool data layout. Reviewed through 968fb31: exact hex colour lookup (upstream #598) and hex routing in detect_domain (upstream since a38d04c) ported; Arabic synonym normalisation (#586) and its speed-up (#593) not ported, since the adaptation keeps no synonym layer; PySide6 / Qt stack tables (#600) not ported, since desktop stacks are excluded."
+      "source_blob_sha": "0d42309961cdd3fb9c34f91bfcc16f40f265c5d8",
+      "notes": "Adapted for toolkit local-only safety boundaries and AI-facing tool data layout. Reviewed through 968fb31: exact hex colour lookup (upstream #598) and hex routing in detect_domain (upstream since a38d04c) ported; Arabic synonym normalisation (#586) and its speed-up (#593) not ported, since the adaptation keeps no synonym layer; PySide6 / Qt stack tables (#600) not ported, since desktop stacks are excluded. Reviewed through 9b553f6: Chinese and Japanese product aliases (#630), Traditional Chinese aliases and script names (#641) and their CJK word boundaries not ported, since the adaptation keeps no synonym layer."
     },
     {
       "mode": "adapted",
       "source_path": "src/ui-ux-pro-max/scripts/design_system.py",
       "root_surface_path": "skills/frontend-art-direction/tools/design-system-generator/scripts/design_system.py",
-      "source_blob_sha": "f9ab78836ec65a0aa11d26777f17d26ff8bdf759",
-      "notes": "Adapted for toolkit local-only safety boundaries and AI-facing tool data layout. Reviewed through 968fb31, not ported: HTML preview and preview locale (#576, #588), design-token export (#577) and colour-mode resolver fixes (#608, #617), since the adaptation has no preview, token export or colour-mode resolver."
+      "source_blob_sha": "0cc16f32d67379d357dbd6c41a476c244b0bf9dd",
+      "notes": "Adapted for toolkit local-only safety boundaries and AI-facing tool data layout. Reviewed through 968fb31, not ported: HTML preview and preview locale (#576, #588), design-token export (#577) and colour-mode resolver fixes (#608, #617), since the adaptation has no preview, token export or colour-mode resolver. Reviewed through 9b553f6: dense internal-tool fix (#633) ported for its query words only, an app-shell pattern in place of a landing pattern and no blur-heavy style, plus the app shell when no landing row is found; not ported: its density-dial notes, empty ANSI swatch (#619), page-type whole words (#623), terminal box widths (#629), preview UI direction (#634), explicit light mode (#639) and Chinese script typography (#641), since the adaptation has no dials, ANSI or box output, page-type detection, preview, colour-mode resolver or locale resolver."
     },
     {
       "mode": "excluded",
@@ -272,7 +272,7 @@
     {
       "mode": "excluded",
       "source_path": "src/ui-ux-pro-max/scripts/preview.py",
-      "notes": "Not adopted: the HTML preview is not ported (reviewed through 968fb31). Adopt it in a reviewed pull request if the Toolkit needs it."
+      "notes": "Not adopted: the HTML preview is not ported (reviewed through 9b553f6). Adopt it in a reviewed pull request if the Toolkit needs it."
     }
   ]
 }
