@@ -1,5 +1,13 @@
 # Toolkit Changelog
 
+## 3.251.1
+
+### Fixed
+
+- **Merge train Agent UAT line is each member's own:** a train with an owner-test member said `Agent UAT: PASSED` for it without reading the member's body, so two trains claimed an agent UAT that never ran. `find` now boards a `UAT: OWNER_TEST_NEEDED` pull request only with its own visible `Agent UAT: PASSED (<evidence>)` line and copies that line into the manifest as `agent_uat`; the train body names each such member with its own evidence, and refuses when one has none; `land` refuses an owner-test member with no line in the manifest or none left in its live body. The pull request body check, the finder and the train read the line with one shared reader.
+- **Agent UAT line read as GitHub shows it:** a line straight after a `>` quote line, with no blank line between, is part of the quote on GitHub and no longer counts (the body check says `has 0`), and the template's `Agent UAT: PASSED (<evidence>)`, which GitHub shows as `PASSED ()`, is no evidence (the body check says `PASSED with no evidence`). The pull request body check, `find` and the train all read it this way.
+- **Merge train eject prints its result:** run without `--json`, `eject` moved the train branch and then stopped with an error before printing what is owed. It now prints its result and its next step, and exits 0. `join` and `eject` print their next steps under `Next:`; only `build` lists the steps owed for the members it ejected.
+
 ## 3.251.0
 
 ### Changed

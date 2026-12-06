@@ -200,6 +200,11 @@ test('an owner UAT ask needs one visible Agent UAT: PASSED line with evidence fi
     ['<!--\nAgent UAT: PASSED (hidden)\n-->', /\(has 0\)/],
     ['```\nAgent UAT: PASSED (in code)\n```', /\(has 0\)/],
     ['Agent UAT: PASSED (   )', /PASSED with no evidence/],
+    // G2 on PR 1814 (checked with GitHub's renderer): a line right after a quote line, with no blank line
+    // between, renders inside the quote; the template's `<evidence>` renders as `PASSED ()`. Red on c427345.
+    ['> Agent UAT is owed until A1 runs\nAgent UAT: PASSED (lazy)', /\(has 0\)/],
+    ['Agent UAT: PASSED (<evidence>)', /PASSED with no evidence/],
+    ['Agent UAT: PASSED (<b> </b>)', /PASSED with no evidence/],
   ];
   for (const [extra, why] of refused) {
     const result = run(owner(extra));
@@ -210,9 +215,15 @@ test('an owner UAT ask needs one visible Agent UAT: PASSED line with evidence fi
   assert.equal(run(owner('Agent UAT: PASSED (A1 to A3 green: evidence/run-1)')).code, 0);
   // A fence closes on a run at least as long as its opening one, as GitHub renders it.
   assert.equal(run(owner('````\ncode\n`````\nAgent UAT: PASSED (A1 green)')).code, 0);
+  // A blank line ends the quote, and evidence that shows text beside a tag is evidence.
+  assert.equal(run(owner('> a quoted note\n\nAgent UAT: PASSED (A1 green)')).code, 0);
+  assert.equal(run(owner('Agent UAT: PASSED (A1 green, see <code>run-1</code>)')).code, 0);
   // A long line with no closing bracket is refused in linear time.
   const started = Date.now();
   assert.equal(prBody.lineProblems(owner(`Agent UAT: PASSED (${'x '.repeat(100000)}`), { toolkit: true }).length, 1);
+  // So is evidence of many unclosed tags, and a long run of quoted lines.
+  assert.equal(prBody.lineProblems(owner(`Agent UAT: PASSED (x${'<'.repeat(200000)})`), { toolkit: true }).length, 0);
+  assert.equal(prBody.lineProblems(owner(`${'> q\n'.repeat(50000)}Agent UAT: PASSED (A1)`), { toolkit: true }).length, 1);
   assert.ok(Date.now() - started < 2000);
   // Bodies that ask the owner nothing are unaffected, with or without the line.
   assert.equal(run(GOOD).code, 0);
