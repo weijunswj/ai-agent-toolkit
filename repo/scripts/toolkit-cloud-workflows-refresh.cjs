@@ -117,15 +117,18 @@ function missingPlainText({ target, root, commit }) {
 // not the template at `commit`. Then a row bringing it to the template at `commit`; otherwise null. The
 // copy has no managed header, so only an exact earlier template counts: one changed by hand, or a
 // history this checkout does not have, leaves it as it is. A copy that differs only in its pins is
-// current (Dependabot moves them). Without this, a repository keeps the older triggers, such as a push
-// to every branch that runs the required check twice on one commit.
+// current (Dependabot moves them). A pin moved off a full commit SHA (a tag or branch) is a hand edit, as
+// for the guard's copies, so that copy stays. Without this, a repository keeps the older triggers, such
+// as a push to every branch that runs the required check twice on one commit.
 function olderPlainTextWorkflow({ target, root, commit }) {
   const absolute = path.join(target, ...PLAIN_TEXT_WORKFLOW.file.split('/'));
   if (!fs.existsSync(absolute)) return null;
   const shown = git(root, ['show', `${commit}:${PLAIN_TEXT_WORKFLOW.source}`]);
   if (!shown.ok) return null;
   const bare = text => withoutPins(normalise(text));
-  const text = bare(fs.readFileSync(absolute, 'utf8'));
+  const own = normalise(fs.readFileSync(absolute, 'utf8'));
+  if (!require('../../skills/secure-ci-cd/scripts/install-personal-data-guard.cjs').pinsWhole(own)) return null;
+  const text = bare(own);
   if (text === bare(shown.stdout)) return null;
   const history = git(root, ['log', '--format=%H', commit, '--', PLAIN_TEXT_WORKFLOW.source]);
   if (!history.ok) return null;

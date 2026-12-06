@@ -573,6 +573,13 @@ test('refresh: an older Toolkit plain-text workflow is brought to the template; 
   assert.equal(rowOf(bumped(source(template))), null, 'a pin Dependabot moved is not a change of template');
   assert.equal(rowOf(older.replace('timeout-minutes: 10', 'timeout-minutes: 20')), null, 'changed by hand: left as it is');
   assert.equal(rowOf(`# mine\n${older}`), null, 'changed by hand: left as it is');
+  // G2 round 1 (Low 1): a pin moved off a full commit SHA to a tag or branch is a hand edit, as for the
+  // guard's copies, so it stays. Red at 610eace: the older template with `actions/checkout@v4` was rewritten.
+  for (const pin of ['v4', 'main', `${'1'.repeat(40)}x`]) {
+    const tagged = older.replace(/actions\/checkout@[0-9a-f]{40}[^\n]*/, `actions/checkout@${pin}`);
+    assert.notEqual(tagged, older);
+    assert.equal(rowOf(tagged), null, `a pin moved to ${pin} is a hand edit: left as it is`);
+  }
 });
 
 // G2 of the Toolkit's own copies (M1): the governance summary sent a repository missing only its

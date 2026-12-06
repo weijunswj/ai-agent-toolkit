@@ -390,6 +390,6 @@ function main(argv, { out = process.stdout, err = process.stderr, spawn = spawnS
   }
 }
 
-module.exports = Object.freeze({ GuardInstaller, HOOKS, HOOK_MARKER, WORKFLOWS, WORKFLOW_MARKER, configText, currentConfigText, hookText, main, vendoredState, vendoredText, workflowState, workflowText });
+module.exports = Object.freeze({ GuardInstaller, HOOKS, HOOK_MARKER, WORKFLOWS, WORKFLOW_MARKER, configText, currentConfigText, hookText, main, pinsWhole, vendoredState, vendoredText, workflowState, workflowText });
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));
