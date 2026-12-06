@@ -19,8 +19,8 @@ const proposal = require(path.join(ROOT, 'repo/scripts/toolkit-governance-propos
 const guard = require(path.join(ROOT, 'skills/secure-ci-cd/scripts/personal-data-guard.cjs'));
 const COMMIT = workflows.toolkitHead(ROOT);
 
-const CHECK = '.github/workflows/personal-data-guard.yml', SWEEP = '.github/workflows/personal-data-sweep.yml', SCRIPT = '.github/scripts/personal-data-guard.cjs', CONFIG = '.github/personal-data-guard.json';
-const GUARD_FILES = [CHECK, SWEEP, SCRIPT, CONFIG];
+const CHECK = '.github/workflows/personal-data-guard.yml', PUSH = '.github/workflows/personal-data-push.yml', SWEEP = '.github/workflows/personal-data-sweep.yml', SCRIPT = '.github/scripts/personal-data-guard.cjs', CONFIG = '.github/personal-data-guard.json';
+const GUARD_FILES = [CHECK, PUSH, SWEEP, SCRIPT, CONFIG];
 const AUTO_MERGE = '.github/workflows/dependency-auto-merge.yml';
 // Every file a governed repository carries, spelt out so the list in the code cannot drop one unnoticed.
 const EXPECTED = {

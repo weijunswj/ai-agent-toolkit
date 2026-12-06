@@ -1,7 +1,8 @@
 'use strict';
 
 // The default cloud workflows that are copied as they are, not rendered against a Toolkit commit: the
-// personal data guard (its check and sweep workflows, its script and its settings file; no local hooks)
+// personal data guard (its check, push scan and sweep workflows, its script and its settings file; no
+// local hooks)
 // and dependency auto-merge. toolkit-cloud-workflows.cjs lists them in DEFAULT_CLOUD_WORKFLOWS and asks
 // here for their rows: { id, file, expected, state, kind: 'copied', held }.
 //
@@ -18,10 +19,12 @@ const path = require('node:path');
 const security = require('./toolkit-governance-security.cjs');
 
 const GUARD_WORKFLOW = '.github/workflows/personal-data-guard.yml';
+const PUSH_WORKFLOW = '.github/workflows/personal-data-push.yml';
 const SWEEP_WORKFLOW = '.github/workflows/personal-data-sweep.yml';
 const GUARD_SCRIPT = '.github/scripts/personal-data-guard.cjs';
 const GUARD_CONFIG = '.github/personal-data-guard.json';
 const GUARD_TEMPLATE = 'skills/secure-ci-cd/templates/github-actions/personal-data-guard.yml';
+const PUSH_TEMPLATE = 'skills/secure-ci-cd/templates/github-actions/personal-data-push.yml';
 const SWEEP_TEMPLATE = 'skills/secure-ci-cd/templates/github-actions/personal-data-sweep.yml';
 const GUARD_SOURCE = 'skills/secure-ci-cd/scripts/personal-data-guard.cjs';
 
@@ -49,6 +52,7 @@ const guardInstaller = () => require('../../skills/secure-ci-cd/scripts/install-
 // own): { source, expected(raw), state(text, raw) }. The guard's settings file has no such state.
 const COPIES = Object.freeze({
   [GUARD_WORKFLOW]: { source: GUARD_TEMPLATE, expected: raw => guardInstaller().workflowText('personal-data-guard', raw), state: (text, raw) => guardInstaller().workflowState(text, 'personal-data-guard', raw).state },
+  [PUSH_WORKFLOW]: { source: PUSH_TEMPLATE, expected: raw => guardInstaller().workflowText('personal-data-push', raw), state: (text, raw) => guardInstaller().workflowState(text, 'personal-data-push', raw).state },
   [SWEEP_WORKFLOW]: { source: SWEEP_TEMPLATE, expected: raw => guardInstaller().workflowText('personal-data-sweep', raw), state: (text, raw) => guardInstaller().workflowState(text, 'personal-data-sweep', raw).state },
   [GUARD_SCRIPT]: { source: GUARD_SOURCE, expected: raw => guardInstaller().vendoredText(raw), state: (text, raw) => guardInstaller().vendoredState(text, raw).state },
   [security.WORKFLOW_REL]: { source: security.WORKFLOW_TEMPLATE_REL, expected: raw => raw, state: (text, raw = fs.readFileSync(path.join(TOOLKIT_ROOT, ...security.WORKFLOW_TEMPLATE_REL.split('/')), 'utf8').replace(/\r\n/g, '\n')) => (text === null ? 'missing' : text.replace(/\r\n/g, '\n') === raw ? 'current' : text.startsWith(security.WORKFLOW_MARKER) ? 'outdated' : 'unmanaged') },
@@ -69,7 +73,7 @@ const clashNote = (file, id) => `${file} is not a Toolkit copy, so it is left as
 const ROWS = Object.freeze({
   'personal-data-guard'(target, source) {
     const installer = guardInstaller();
-    const rows = [GUARD_WORKFLOW, SWEEP_WORKFLOW, GUARD_SCRIPT].map(file => copyRow(target, file, source));
+    const rows = [GUARD_WORKFLOW, PUSH_WORKFLOW, SWEEP_WORKFLOW, GUARD_SCRIPT].map(file => copyRow(target, file, source));
     const config = readPlain(target, GUARD_CONFIG);
     if (config === null || config === FOREIGN) rows.push({ file: GUARD_CONFIG, expected: installer.configText(), state: config === null ? 'missing' : 'unmanaged' });
     else if (installer.currentConfigText(config) !== config) rows.push({ file: GUARD_CONFIG, expected: installer.currentConfigText(config), state: 'outdated', why: 'the retired identity setting, which no guard reads any more, taken out' });
@@ -88,7 +92,7 @@ function copiedRows({ id, consequence }, target, source) {
 
 // The files each of these workflows may have, its workflow file first.
 const COPIED_FILES = Object.freeze({
-  'personal-data-guard': Object.freeze([GUARD_WORKFLOW, SWEEP_WORKFLOW, GUARD_SCRIPT, GUARD_CONFIG]),
+  'personal-data-guard': Object.freeze([GUARD_WORKFLOW, PUSH_WORKFLOW, SWEEP_WORKFLOW, GUARD_SCRIPT, GUARD_CONFIG]),
   'dependency-auto-merge': Object.freeze([security.WORKFLOW_REL]),
 });
 // The Toolkit files they are made from.

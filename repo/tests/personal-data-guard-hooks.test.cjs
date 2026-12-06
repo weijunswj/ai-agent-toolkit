@@ -259,10 +259,12 @@ test('installer --check: a hand-edited or outdated guard copy and missing hooks 
   assert.equal(installer.vendoredState(null).state, 'missing');
 });
 
-test('the CI template checks pull requests and every branch push without interpolating event text', () => {
-  const text = fs.readFileSync(TEMPLATE, 'utf8');
-  assert.match(text, /pull_request:/);
-  assert.match(text, /branches: \['\*\*'\]/);
+test('the CI template checks pull requests and pushes to main, once per commit, without interpolating event text', () => {
+  const text = fs.readFileSync(TEMPLATE, 'utf8').replace(/\r\n/g, '\n');
+  // Pushes to other branches and tags go to the push scan workflow under its own name: here they would be
+  // a second run of the required check on the same commit.
+  assert.match(text, /^on:\n {2}pull_request:\n {4}types: \[opened, edited, reopened, synchronize\]\n {2}push:\n {4}branches: \[main\]\n\n/m);
+  assert.doesNotMatch(text, /tags:|'\*\*'/);
   assert.match(text, /fetch-depth: 0/);
   assert.match(text, /persist-credentials: false/);
   assert.match(text, /contents: read/);

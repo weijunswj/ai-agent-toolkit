@@ -8,9 +8,10 @@
 //   - installs pre-commit, commit-msg and pre-push hooks in the folder git actually runs hooks from
 //     (git rev-parse --git-path hooks, which follows core.hooksPath). A hook that is already there
 //     and is not this guard's is kept as <name>.pre-personal-data-guard and runs after the guard.
-//   - with --workflow, adds .github/workflows/personal-data-guard.yml (the check) and
-//     personal-data-sweep.yml (the report-only sweep, started by hand) from the templates with a managed
-//     header, and brings its own older copies up to date. A hand-edited copy or someone else's is kept.
+//   - with --workflow, adds .github/workflows/personal-data-guard.yml (the check, on pull requests and
+//     pushes to main), personal-data-push.yml (the scan of pushes to other branches and tags, under a
+//     check name no rule requires) and personal-data-sweep.yml (the report-only sweep, started by hand)
+//     from the templates with a managed header, and brings its own older copies up to date. A hand-edited copy or someone else's is kept.
 // A governed repository gets the config, guard copy and workflows by default, without hooks
 // (repo/scripts/toolkit-cloud-workflows.cjs, which uses the texts and states exported here).
 // --check changes nothing and reports drift: a hand-edited or outdated copy, missing hooks.
@@ -32,9 +33,9 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
 const GUARD_SOURCE = path.join(__dirname, 'personal-data-guard.cjs');
-// The check's workflow and the sweep's. The sweep is a workflow of its own, so running it never adds a
-// passing result to the check.
-const WORKFLOWS = ['personal-data-guard', 'personal-data-sweep'];
+// The check's workflow, the push scan's and the sweep's. The push scan and the sweep are workflows of
+// their own with their own job names, so their runs never add a result to the required check.
+const WORKFLOWS = ['personal-data-guard', 'personal-data-push', 'personal-data-sweep'];
 const workflowTemplate = name => path.join(__dirname, '..', 'templates', 'github-actions', `${name}.yml`);
 const { GUARD_VERSION, CONFIG_SCHEMA, PASS_UNREAD, validateConfig } = require('./personal-data-guard.cjs');
 
