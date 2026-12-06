@@ -1,15 +1,5 @@
 # Toolkit Changelog
 
-## 3.251.2
-
-### Changed
-
-- **One strict green-check reader on every merge path:** the programme (its close list, boarding and main's CI read), the merge-train finder, train `land` and the refresh landing now judge required checks with one shared reader. Only a GitHub Actions run can make a required check pass; another app's run or a commit status of the same name can only fail it, hold it or leave it unread. Each workflow file and event that runs a check counts on its own, and its newest run must pass, so a passing push run or a second workflow no longer hides a failing pull request run. A skipped or neutral required job never passes, and a run whose workflow or event cannot be read holds the merge (and counts as running while it has not completed). Reading which workflow made each run needs the Actions (read) permission on a private repository; where GitHub refuses that read, the programme stops with `CHECKS_NEED_ACTIONS_READ` instead of reading the checks.
-- **Train `land` reads the train's own checks:** `land` now refuses unless every required check the merged binding lists is green at the train pull request's `--head`, so a red or still-running train never gets a merge step, even where GitHub enforces nothing. Its `--live` file gives those checks under `checks`, `workflow_runs` and `statuses` for that SHA, as `find` reads them.
-- **Red pull request notes name real failures:** a job only skipped or neutral runs failed (a matrix placeholder, a job its workflow skipped) is no longer listed as failing beside the real failure, unless it is a required check.
-- **Refresh landing wording:** a required check with no GitHub Actions run now reads "has no GitHub Actions run" instead of "never ran", and a check list cut short, or a run the reader cannot place, holds the landing for a later turn.
-- **Find and land `--live` files use GitHub's own shapes:** check runs as `commits/<sha>/check-runs` lists them, beside `workflow_runs` (from `actions/runs?head_sha=<sha>`) and `statuses`; main's head uses `main_checks`, `main_workflow_runs` and `main_statuses`.
-
 ## 3.251.1
 
 ### Fixed
