@@ -16,7 +16,7 @@ const at = minutes => new Date(Date.UTC(2026, 10, 15, 0, minutes)).toISOString()
 // Route stamps (toolkit-gate-route.cjs): the G2 one is the verdict's second line, the G1 one a body line.
 const G2_STAMP = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
 const G1_STAMP = 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER';
-const verdict = (head, { result = 'PASS', tier = 'NORMAL', who = 'OWNER', when = 1, route = G2_STAMP, counts = '' } = {}) => ({
+const verdict = (head, { result = 'PASS', tier = 'NORMAL', who = 'OWNER', when = 1, route = G2_STAMP, counts = 'Lows: 0\nMediums: 0\n' } = {}) => ({
   body: `Toolkit-G2: ${result} ${head} tier=${tier}\n${route === null ? '' : `${route}\n`}${counts}---\nReport: evidence/g2.md`, author_association: who, created_at: at(when), html_url: `https://example.test/c/${head.slice(0, 4)}-${when}`,
 });
 const green = [{ id: 1, name: 'validate', status: 'completed', conclusion: 'success' }];
@@ -180,7 +180,7 @@ test('find skips each unready pull request with its reason', t => {
     ready(20, { files: ['repo/contracts/toolkit-local-bridge/version.json'] }),
     ready(21, { pull: { body: 'Free text.\n\nBump: patch\nUAT: laptop paste check done' } }),
     // G2 L2 on PR 1727: a PASS listing Lows or open Mediums owes a fix before landing, so it never boards.
-    ready(22, { comments: [verdict(sha(22), { counts: 'Lows: 2\n' })] }),
+    ready(22, { comments: [verdict(sha(22), { counts: 'Lows: 2\nMediums: 0\n' })] }),
     ready(23, { comments: [verdict(sha(23), { counts: 'Lows: 0\nMediums: 1\n' })] }),
     ready(24, { comments: [verdict(sha(24), { counts: 'Lows: 0\nMediums: 0\n' })] }),
   ]);

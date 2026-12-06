@@ -1,0 +1,273 @@
+'use strict';
+
+// The review round cap in code (#1467 S2, gate rules' Round cap; owner, INT-TK421-1590, -1602): one
+// reader (review-cap.cjs) decides when a G2 verdict lets its pull request land, for the merge train
+// finder (`find`) and the sweep's boarding read (LAND_DUE, TRAIN_BOARD_DUE) alike. Red on main (478693b):
+// a round-2 PASS whose findings are rows was refused as a fix owed (four PRs landed alone on 6 Dec 2026),
+// a PASS with no count lines read as clean (PR 1817's shape), a carried PASS skipped its counts, and the
+// sweep called an owner-test pull request with no Agent UAT line ready.
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const ROOT = process.env.A2A_SOURCE_ROOT || path.resolve(__dirname, '../..');
+const train = require(path.join(ROOT, 'repo/scripts/toolkit-merge-train.cjs'));
+const finder = require(path.join(ROOT, 'repo/scripts/toolkit-merge-train-finder.cjs'));
+const state = require(path.join(ROOT, 'skills/github-program-reconciler/scripts/programme-state.cjs'));
+const { fixture: trainFixture } = require('./support/merge-train-fixture.cjs');
+const checkFacts = require('./support/check-facts.cjs');
+const hostile = require('./support/hostile-inputs.cjs');
+const { FakeGitHub } = require('./toolkit-programme-fake-github.cjs');
+
+const reviewCap = () => require(path.join(ROOT, 'skills/github-program-reconciler/scripts/review-cap.cjs'));
+
+const G2_STAMP = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
+const G1_STAMP = 'Route: host-verified opus-5.5/high pin=owner-claude/BUILDER';
+// A 40-hex head for pull request n: k 0 is its current head, 1 to 9 older ones.
+const hx = (n, k = 0) => `${k.toString(16)}${n.toString(16).padStart(3, '0')}`.repeat(10);
+const START = Date.parse('2026-12-06T09:00:00Z');
+const iso = ms => new Date(ms).toISOString();
+
+// A verdict comment: `counts` [lows, mediums] or null for no count lines; `findings` its Finding lines.
+function verdictBody({ n, k = 0, result = 'PASS', counts = [0, 0], findings = [], carry = null }) {
+  const lines = [`Toolkit-G2: ${result} ${hx(n, k)} tier=NORMAL`, G2_STAMP];
+  if (counts) lines.push(`Lows: ${counts[0]}`, `Mediums: ${counts[1]}`);
+  lines.push(...findings);
+  if (carry) lines.push(`Carry: body-only uat=${carry}`);
+  return `${lines.join('\n')}\n\nReview report.\n---\nReport: evidence/g2.md`;
+}
+const F = (id, kind = 'real', extra = '') => `Finding: ${id} kind=${kind} family=landing-shape${extra}`;
+const row = (pr, ids, tick = ' ') => `- [${tick}] **PR ${pr} G2 ${ids} (real, no tested fix):** found in review. Fix later.`;
+const page = rows => `# TASK\n\n## WHY\n\nWhy.\n\n## DONE WHEN\n\n- [ ] A row of the task.\n${rows.join('\n')}\n\n## PLAN\n\nPlan.\n`;
+const HOSTILE_PAGE = pr => [
+  '# TASK', '', '## WHY', '', `- [ ] **PR ${pr} G2 L5 (real):** outside DONE WHEN`, '', '## DONE WHEN', '',
+  `- [ ] **PR 999 G2 L5 (real):** another pull request`,
+  `> - [ ] **PR ${pr} G2 L5 (real):** quoted`, '',
+  '```', `- [ ] **PR ${pr} G2 L5 (real):** fenced`, '```', '',
+  `<!-- - [ ] **PR ${pr} G2 L5 (real):** commented -->`, '',
+  '- [ ] A parent row', `  - [ ] **PR ${pr} G2 L5 (real):** nested`,
+  `- [ ] PR ${pr} G2 L5: not the tag`, `- [ ] **PR ${pr} G2 L5x (real):** not an id`, '',
+].join('\n');
+
+// M1: the landing table (G0 plan, closure matrix M1), one pull request per row (number 100 + row).
+// comments: verdicts oldest first, each { k (older head 1-9, 0 the head), result, counts, findings, who,
+// carry }; tasks: the named tasks' pages; find / board: 'ready' or what the skip or verdict state says.
+const ROWS = [
+  { row: 1, comments: [{}], find: 'ready', board: 'ready' },
+  { row: 2, comments: [{ counts: [2, 0], findings: [F('L1'), F('L2')] }], find: /lists 2 Lows: a fix is owed before it lands/, board: 'fix' },
+  { row: 3, comments: [{ counts: null }], find: /cannot land: it has no `Lows:` and `Mediums:` lines/, board: 'invalid' },
+  { row: 4, comments: [{ k: 1 }, {}], find: 'ready', board: 'ready' },
+  { row: 5, comments: [{ k: 1 }, { counts: [2, 1], findings: [F('L1'), F('L2'), F('M1')] }], tasks: n => ({ 1: page([row(n, 'L1 and L2'), row(n, 'M1', 'x')]) }), find: 'ready', board: 'ready' },
+  { row: 6, comments: [{ k: 1 }, { counts: [2, 0], findings: [F('L1'), F('L2')] }], tasks: n => ({ 1: page([row(n, 'L1')]) }), find: /round-2 PASS lists L2 with no row on #\d+: the controller adds/, board: 'rows', unrowed: ['L2'] },
+  { row: 7, comments: [{ k: 1 }, { counts: [1, 0], findings: [F('L1', 'rare-untested')] }], tasks: n => ({ 1: page([row(n, 'L1')]) }), find: 'ready', board: 'ready' },
+  { row: 8, comments: [{ k: 1 }, { counts: [2, 0], findings: [F('L1')] }], tasks: n => ({ 1: page([row(n, 'L1')]) }), find: /cannot land: its counts \(Lows 2, Mediums 0\) and its Finding lines \(1 L, 0 M\) differ/, board: 'invalid' },
+  { row: 9, comments: [{ k: 1 }, { counts: [3, 0] }], find: /cannot land: a round-2 verdict with findings needs one `Finding:/, board: 'invalid' },
+  { row: 10, comments: [{ k: 1 }, { result: 'FAIL' }], find: /its newest verdict for \w+ is FAIL/, board: 'fail' },
+  { row: 11, comments: [{ k: 1 }, { result: 'FAIL', carry: 'NOT_REQUIRED' }], find: 'ready', board: 'fail' },
+  { row: 12, comments: [1, 2, 3, 4, 5, 6, 7, 8].map(k => ({ k: 10 - k })).concat([{ counts: [0, 1], findings: [F('M1')] }]), tasks: n => ({ 1: page([row(n, 'M1')]) }), find: 'ready', board: 'ready', round: 9 },
+  { row: 13, moved: true, comments: [{ k: 1, counts: [2, 0], findings: [F('L1'), F('L2')] }], find: /its PASS for \w+ lists 2 Lows: a fix is owed before it lands/, board: null },
+  { row: 14, moved: true, comments: [{ k: 2 }, { k: 1, counts: [1, 0], findings: [F('L1')] }], tasks: n => ({ 1: page([row(n, 'L1')]) }), find: 'ready', board: null },
+  { row: 15, comments: [{ k: 1, who: 'CONTRIBUTOR' }, { counts: [1, 0], findings: [F('L1')] }], find: /lists 1 Low: a fix is owed before it lands/, board: 'fix', round: 1 },
+  { row: 16, comments: [{ k: 1 }, { counts: [1, 0], findings: [F('L1', 'rare-tested')] }], tasks: n => ({ 1: page([row(n, 'L1')]) }), find: /cannot land: Finding L1 is rare-tested with no `fix=`/, board: 'invalid' },
+  { row: 17, comments: [{ k: 1 }, { counts: [1, 0], findings: [F('L1')] }], tasks: () => ({ 1: null }), find: /lists findings and the page of #\d+ could not be read/, board: 'unread' },
+  { row: 18, noTask: true, comments: [{ k: 1 }, { counts: [1, 0], findings: [F('L1')] }], find: /cannot land: it names no task/, board: 'invalid' },
+  { row: 19, comments: [{ k: 1, counts: [1, 0], findings: [F('L3')] }, { counts: [1, 0], findings: [F('L3')] }], tasks: n => ({ 1: page([row(n, 'L3')]) }), find: /cannot land: L3 was already used by an earlier verdict/, board: 'invalid' },
+  { row: 20, comments: [{ k: 1 }, { counts: [1, 0], findings: [F('L5')] }], tasks: n => ({ 1: HOSTILE_PAGE(n) }), find: /round-2 PASS lists L5 with no row/, board: 'rows', unrowed: ['L5'] },
+  { row: 21, comments: [{ counts: [1, 0], findings: [F('L1')] }, { counts: [1, 0], findings: [F('L1')] }], find: /lists 1 Low: a fix is owed before it lands/, board: 'fix', round: 1 },
+  { row: 22, ownerTest: true, comments: [{}], find: /an owner-test pull request needs its own Agent UAT: PASSED/, board: 'ready', boardReady: false },
+  { row: 23, comments: [{ k: 1 }, { counts: [1, 0], findings: [F('L1')] }], tasks: n => ({ 1: page([row(n + 1, 'L1')]), 2: page([row(n, 'L1')]) }), find: 'ready', board: 'ready' },
+];
+
+const prOf = spec => 100 + spec.row;
+// Task numbers: 500 + row for the first named task, 600 + row for the second.
+const taskOf = (spec, index) => (index === 1 ? 500 : 600) + spec.row;
+function bodyOf(spec) {
+  const n = prOf(spec);
+  const tasks = spec.noTask ? [] : Object.keys(spec.tasks ? spec.tasks(n) : { 1: '' }).map(index => taskOf(spec, Number(index)));
+  const uat = spec.ownerTest ? 'UAT: OWNER_TEST_NEEDED (try it)' : 'UAT: NOT_REQUIRED (internal)';
+  return [`Change ${n}.`, '', G1_STAMP, 'Bump: patch', uat, '', ...tasks.map(task => `Refs #${task}`)].join('\n');
+}
+const pagesOf = spec => (spec.tasks ? Object.entries(spec.tasks(prOf(spec))).map(([index, text]) => [taskOf(spec, Number(index)), text]) : (spec.noTask ? [] : [[taskOf(spec, 1), page([])]]));
+
+// The table through `find --live`: one run judges every row (a pull request is ready when it is not skipped).
+function runFind(t) {
+  const f = trainFixture(t);
+  t.mock.method(finder.LiveFacts.prototype, 'carries', () => true);
+  const pulls = [];
+  const comments = {};
+  const heads = [];
+  const issues = {};
+  let minute = 0;
+  for (const spec of ROWS) {
+    const n = prOf(spec);
+    const head = spec.moved ? hx(n, 9) : hx(n);
+    pulls.push({ number: n, draft: false, base: { ref: 'main' }, head: { sha: head }, body: bodyOf(spec), title: `Change ${n}` });
+    comments[n] = spec.comments.map(entry => ({ body: verdictBody({ n, ...entry }), author_association: entry.who || 'OWNER', created_at: iso(START + (minute += 1) * 60000), html_url: `https://example.test/c/${n}-${minute}` }));
+    heads.push([head, [{ id: 1, name: 'validate', status: 'completed', conclusion: 'success' }]]);
+    for (const [task, text] of pagesOf(spec)) if (typeof text === 'string') issues[task] = text;
+  }
+  const live = path.join(f.root, 'facts.json');
+  fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', pulls, comments, ...checkFacts.liveAll(heads), files: Object.fromEntries(pulls.map(pull => [pull.number, ['b.txt']])), issues }));
+  const result = train.run(['find', '--out', path.join(f.root, 'found.json'), '--live', live, '--pr', pulls.map(pull => pull.number).join(',')], f.repo, f.opts);
+  const skips = new Map(result.skipped.map(line => [Number(/^#(\d+): /.exec(line)[1]), line.replace(/^#\d+: /, '')]));
+  return { result, skips };
+}
+
+// The table through the sweep's live landing read (programme-state.cjs landingDue: boardingFacts, then
+// boardingOf) against the fake GitHub. `refuseTasks` makes the task-page read fail.
+function runBoard({ refuseTasks = false } = {}) {
+  const repository = 'acme/app';
+  const github = new FakeGitHub({ repository, store: 'acme/state-store' });
+  github.clock = START;
+  github.boardingTasksRefused = refuseTasks;
+  const binding = state.validateBinding({ schema: state.SCHEMA.bindingV2, repository, governance: 'enabled', parents: [{ issue: 421, record_prefix: 'INT-TK421-' }],
+    store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'] });
+  const green = [{ __typename: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: iso(START), databaseId: 1, checkSuite: { app: { databaseId: 15368 }, workflowRun: { event: 'pull_request', file: { path: '.github/workflows/validate.yml' } } }, isRequired: false }];
+  github.mainContexts = green;
+  for (const spec of ROWS) {
+    const n = prOf(spec);
+    github.addPr(n, { head: spec.moved ? hx(n, 9) : hx(n), contexts: green, body: bodyOf(spec), createdAt: iso(START - 3600000) });
+    for (const entry of spec.comments) github.addComment(n, { body: verdictBody({ n, ...entry }), association: entry.who || 'OWNER' });
+    for (const [task, text] of pagesOf(spec)) if (typeof text === 'string') github.addIssue(task, { body: text });
+  }
+  const due = state.landingDue({ reader: new state.ProgrammeGraphReader({ transport: github, repository }), binding, now: iso(START + 3600000) });
+  return { due, verdict: n => (due.verdicts || []).find(entry => entry.number === n) || null, ready: new Set(due.ready.map(entry => entry.number)) };
+}
+
+test('M1 landing table through find --live: ready, fix, rows and invalid by the round cap', t => {
+  const { skips } = runFind(t);
+  const wrong = [];
+  for (const spec of ROWS) {
+    const skip = skips.get(prOf(spec));
+    if (spec.find === 'ready' ? skip !== undefined : !(skip && spec.find.test(skip))) wrong.push(`row ${spec.row} (#${prOf(spec)}): expected ${spec.find}, got ${skip === undefined ? 'ready' : skip}`);
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test('M1 landing table through the sweep\'s boarding read: the same answer as find, with the Agent UAT rule', () => {
+  const { verdict, ready } = runBoard();
+  const wrong = [];
+  for (const spec of ROWS) {
+    const n = prOf(spec);
+    const entry = verdict(n);
+    const isReady = ready.has(n);
+    const wantReady = spec.board === 'ready' && spec.boardReady !== false;
+    if (isReady !== wantReady) wrong.push(`row ${spec.row} (#${n}): ready ${isReady}, expected ${wantReady}`);
+    if (spec.board === null) { if (entry) wrong.push(`row ${spec.row}: a verdict at a moved head`); continue; }
+    if (spec.row === 17) continue; // the page read here succeeds; the refused read is its own test
+    if (entry?.state !== spec.board) wrong.push(`row ${spec.row} (#${n}): state ${entry?.state}, expected ${spec.board}`);
+    if (spec.unrowed && JSON.stringify(entry?.unrowed) !== JSON.stringify(spec.unrowed)) wrong.push(`row ${spec.row}: unrowed ${JSON.stringify(entry?.unrowed)}`);
+    if (spec.round && entry?.round !== spec.round) wrong.push(`row ${spec.row}: round ${entry?.round}, expected ${spec.round}`);
+  }
+  assert.deepEqual(wrong, []);
+});
+
+test('M1 row 17: a task-page read that fails leaves a round-2 PASS with findings unread, never ready, and the rest decided', () => {
+  const { verdict, ready } = runBoard({ refuseTasks: true });
+  for (const row of [5, 6, 7, 12, 17, 23]) {
+    assert.equal(verdict(100 + row).state, 'unread', `row ${row}`);
+    assert.equal(ready.has(100 + row), false, `row ${row}`);
+  }
+  assert.equal(ready.has(101), true, 'a verdict that needs no page still lands');
+  assert.equal(verdict(102).state, 'fix');
+});
+
+// Replay of the four round-2 PASSes of 6 Dec 2026 (shapes of their public verdict comments): with a block
+// and tagged rows each lands; the count lines alone (their real shape) never do, and PR 1817's count-less
+// PASS is invalid where it read as clean.
+test('replay: the 1813, 1814 and 1815 round-2 shapes land once their findings are blocks and rows; 1817\'s count-less PASS does not', () => {
+  const cap = reviewCap();
+  const comment = (body, minute) => ({ body, author_association: 'OWNER', created_at: iso(START + minute * 60000) });
+  const real = [[1813, 3, 0], [1814, 5, 0], [1815, 2, 0]];
+  for (const [pr, lows, mediums] of real) {
+    const round1 = comment(`Toolkit-G2: PASS ${hx(pr, 1)} tier=RISKY\n${G2_STAMP}\nLows: 4\nMediums: 1\n\nG2 round 1.`, 1);
+    const asWritten = comment(`Toolkit-G2: PASS ${hx(pr)} tier=RISKY\n${G2_STAMP}\nLows: ${lows}\nMediums: ${mediums}\n\nDelta G2, round 2 of 2.`, 2);
+    const verdict = finder.verdictFor([round1, asWritten], hx(pr));
+    const body = `Change.\n\nRefs #1467`;
+    assert.equal(cap.landingReview({ comments: [round1, asWritten], verdict, number: pr, body, issueBody: () => page([]) }).state, 'invalid', `${pr} as written`);
+    const ids = Array.from({ length: lows }, (_, index) => `L${index + 5}`);
+    const blocked = comment(`Toolkit-G2: PASS ${hx(pr)} tier=RISKY\n${G2_STAMP}\nLows: ${lows}\nMediums: ${mediums}\n${ids.map(id => F(id)).join('\n')}\n\nDelta G2, round 2 of 2.`, 2);
+    const review = cap.landingReview({ comments: [round1, blocked], verdict: finder.verdictFor([round1, blocked], hx(pr)), number: pr, body, issueBody: () => page(ids.map(id => row(pr, id))) });
+    assert.deepEqual([review.state, review.round], ['ready', 2], `${pr} with block and rows`);
+  }
+  const countless = comment(`Toolkit-G2: PASS ${hx(1817)} tier=RISKY\n${G2_STAMP}\n\nDelta G2, round 2 of 2. M2, M3, L4 and L5 below.`, 2);
+  const review = cap.landingReview({ comments: [countless], verdict: finder.verdictFor([countless], hx(1817)), number: 1817, body: 'Refs #1321', issueBody: () => page([]) });
+  assert.equal(review.state, 'invalid');
+});
+
+test('the findings block reader: exact shapes only', () => {
+  const { readBlock } = reviewCap();
+  const ok = lines => readBlock(['Route: x', ...lines]);
+  assert.deepEqual(ok(['Lows: 0', 'Mediums: 0']).ok, true);
+  assert.deepEqual(ok(['Rows: 3, 4 (part)', 'Mediums: 1', 'Lows: 1', F('M1'), F('L2', 'rare-tested', ' fix=evidence/g2/fix.patch')]).findings.map(entry => [entry.id, entry.kind, entry.fix]),
+    [['M1', 'real', null], ['L2', 'rare-tested', 'evidence/g2/fix.patch']]);
+  assert.equal(ok(['Lows: 1', 'Mediums: 0', F('L1', 'rare-tested', ' fix=https://github.com/acme/app/pull/1#issuecomment-1')]).ok, true);
+  const refused = [
+    [['Mediums: 0'], /no `Lows:` line/],
+    [['Lows: 0'], /no `Mediums:` line/],
+    [['Lows: 0', 'Lows: 0', 'Mediums: 0'], /two `Lows:` lines/],
+    [['Lows: 01', 'Mediums: 0'], /count line does not read/],
+    [['lows: 0', 'Mediums: 0'], /count line does not read/],
+    [['Lows: 1', 'Mediums: 0', F('L1'), F('L2')], /differ/],
+    [['Lows: 0', 'Mediums: 0', F('M1')], /differ/],
+    [['Lows: 1', 'Mediums: 0', F('L1'), F('L1')], /listed twice/],
+    [['Lows: 1', 'Mediums: 0', 'Finding: L-A kind=real family=x'], /Finding line does not read/],
+    [['Lows: 1', 'Mediums: 0', 'Finding: L0 kind=real family=x'], /Finding line does not read/],
+    [['Lows: 1', 'Mediums: 0', 'Finding: L100 kind=real family=x'], /Finding line does not read/],
+    [['Lows: 1', 'Mediums: 0', 'Finding: L1 kind=bad family=x'], /Finding line does not read/],
+    [['Lows: 1', 'Mediums: 0', 'Finding: L1 kind=real family=Has-Caps'], /Finding line does not read/],
+    [['Lows: 1', 'Mediums: 0', 'Finding: L1 kind=real family=two words'], /Finding line does not read/],
+    [['Lows: 1', 'Mediums: 0', `Finding: L1 kind=real family=${'a'.repeat(41)}`], /Finding line does not read/],
+    [['Lows: 1', 'Mediums: 0', 'Finding: L1 kind=real family=x fix=evidence/a'], /takes no `fix=`/],
+    [['Lows: 1', 'Mediums: 0', 'Finding: L1 kind=rare-untested family=x fix=evidence/a'], /takes no `fix=`/],
+    [['Lows: 1', 'Mediums: 0', 'Finding: L1 kind=rare-tested family=x'], /no `fix=`/],
+    [['Lows: 1', 'Mediums: 0', 'Finding: L1 kind=rare-tested family=x fix=evidence/../outside'], /climbs out/],
+    [['Lows: 1', 'Mediums: 0', 'Finding: L1 kind=rare-tested family=x fix=http://plain.test/x'], /Finding line does not read/],
+    [['Lows: 1', 'Mediums: 0', 'finding: L1 kind=real family=x'], /Finding line does not read/],
+  ];
+  for (const [lines, why] of refused) {
+    const read = ok(lines);
+    assert.equal(read.ok, false, JSON.stringify(lines));
+    assert.match(read.problem, why, JSON.stringify(lines));
+  }
+});
+
+test('the findings block reader refuses hostile Finding and count lines (hostile-inputs)', () => {
+  const { readBlock } = reviewCap();
+  const good = ['Route: x', 'Lows: 1', 'Mediums: 0', F('L1')];
+  assert.equal(readBlock(good).ok, true);
+  const accepts = text => readBlock(text.split(/\r?\n/)).ok;
+  // Every break, BOM and tab variant of the block, then the shared hostile shapes put on the Finding line.
+  const shapes = hostile.variants(good.join('\n')).filter(shape => shape.id !== 'tabs')
+    .concat(hostile.cases(['line-breaks', 'invisible', 'free-text'], ['text']).map(shape => ({ id: shape.id, text: [...good.slice(0, 3), `${F('L1')}${shape.text}`].join('\n') })))
+    .concat([
+      { id: 'zero-width-in-id', text: [...good.slice(0, 3), F('L1').replace('L1', `L${String.fromCodePoint(0x200b)}1`)].join('\n') },
+      { id: 'nul', text: [...good.slice(0, 3), `${F('L1')}${String.fromCodePoint(0)}`].join('\n') },
+      { id: 'cr-inside', text: [...good.slice(0, 3), F('L1').replace(' kind', `${String.fromCodePoint(0x0d)} kind`)].join('\n') },
+      { id: 'nbsp', text: [...good.slice(0, 3), F('L1').replace(' kind', `${String.fromCodePoint(0xa0)}kind`)].join('\n') },
+      { id: 'overlong', text: [...good.slice(0, 3), `${F('L1')}${' '.repeat(500)}`].join('\n') },
+      { id: 'cyrillic-lows', text: ['Route: x', `L${String.fromCodePoint(0x043e)}ws: 0`, 'Mediums: 0'].join('\n') },
+    ]);
+  hostile.expectDefaultDeny(assert, accepts, shapes, { allow: ['crlf'] });
+  const large = hostile.timing(text => readBlock(text.split('\n')), size => ['Route: x', 'Lows: 1', 'Mediums: 0', F('L1'), ...Array.from({ length: Math.ceil(size / 20) }, () => 'Rows: 1, 2, 3')].join('\n'));
+  assert.ok(large.ok, large.message);
+});
+
+test('rounds: writers\' verdicts in the order first written, the same first line once', () => {
+  const { roundOf } = reviewCap();
+  const c = (k, minute, who = 'OWNER', result = 'PASS') => ({ body: `Toolkit-G2: ${result} ${hx(1, k)} tier=NORMAL\n${G2_STAMP}`, author_association: who, created_at: iso(START + minute * 60000) });
+  const comments = [c(1, 1), c(1, 2), c(2, 3, 'NONE'), c(0, 4)];
+  assert.equal(roundOf(comments, `Toolkit-G2: PASS ${hx(1, 1)} tier=NORMAL`), 1);
+  assert.equal(roundOf(comments, `Toolkit-G2: PASS ${hx(1, 0)} tier=NORMAL`), 2, 'a duplicate counts once and a non-writer not at all');
+  assert.equal(roundOf([c(0, 5), c(1, 1)], `Toolkit-G2: PASS ${hx(1, 0)} tier=NORMAL`), 2, 'by when it was written, not list order');
+  assert.equal(roundOf([c(0, 1, 'OWNER', 'FAIL'), c(0, 2)], `Toolkit-G2: PASS ${hx(1, 0)} tier=NORMAL`), 2, 'a FAIL and a PASS at one head are two rounds');
+});
+
+test('row tags: only a top-level DONE WHEN checkbox item with this pull request\'s tag counts', () => {
+  const { rowTags } = reviewCap();
+  assert.deepEqual([...rowTags(HOSTILE_PAGE(120), 120)], []);
+  assert.deepEqual([...rowTags(page([row(7, 'L1, L2 and M3'), row(7, 'L4', 'x'), '- [ ] **PR 7 G2d M5:** delta, no kind', '* [X] **PR 7 G2 L6 (nit):** star bullet']), 7)].sort(), ['L1', 'L2', 'L4', 'L6', 'M3', 'M5']);
+  assert.deepEqual([...rowTags(page([row(7, 'L1')]).replace(/\n/g, '\r\n'), 7)], ['L1'], 'CRLF pages read alike');
+  assert.deepEqual([...rowTags(`## DONE WHEN\n\n<!-- AI-AGENT-TOOLKIT:programme-state:BEGIN ROWS v2 toolkit=1.0.0 sha256=000000000000 -->\n${row(7, 'L1')}\n<!-- AI-AGENT-TOOLKIT:programme-state:END ROWS -->\n`, 7)], [], 'not inside a generated block');
+});
