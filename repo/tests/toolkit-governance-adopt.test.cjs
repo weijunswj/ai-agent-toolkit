@@ -107,7 +107,7 @@ test('the one turn-on pull request carries every default cloud workflow, says wh
 // settings into the checkout, which the merged pull request then also held, so the session-start
 // catch-up refused to move the default branch; and the binding required no checks, so the owner was
 // asked to edit required_checks and run migrate.
-test('a turn-on leaves the checkout exactly as it was, carries the same 13 files and requires its own checks', async t => {
+test('a turn-on leaves the checkout exactly as it was, carries the same 14 files and requires its own checks', async t => {
   const workflows = require(path.join(scripts, 'toolkit-cloud-workflows.cjs'));
   const { cloudWorkflowFiles } = require(path.join(scripts, 'toolkit-governance-proposal.cjs'));
   const ROOT = path.resolve(scripts, '..', '..');
@@ -126,7 +126,7 @@ test('a turn-on leaves the checkout exactly as it was, carries the same 13 files
   const expected = ['.github/toolkit-programme.json', '.github/plain-text.json', '.github/plain-text-baseline.json', '.github/scripts/plain-text-check.cjs',
     '.github/workflows/plain-text.yml', '.github/dependabot.yml', ...SWEEPS.map(row => row.file), ...COPIED_FILES];
   assert.deepEqual(Object.keys(files).sort(), [...new Set(expected)].sort());
-  assert.equal(Object.keys(files).length, 13);
+  assert.equal(Object.keys(files).length, 14);
   const baseline = JSON.parse(files['.github/plain-text-baseline.json']);
   assert.deepEqual(baseline.allowed.map(entry => [entry.file, entry.rule]), [['AGENTS.md', 'github-link']], 'the baseline is made from the checkout\'s own text');
   assert.match(files['.github/scripts/plain-text-check.cjs'], /^\/\/ AI-AGENT-TOOLKIT:secure-ci-cd:VENDORED plain-text-check /m);

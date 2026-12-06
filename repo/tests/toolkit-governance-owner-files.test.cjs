@@ -23,8 +23,8 @@ const COMMIT = workflows.toolkitHead(ROOT);
 const SLUG = 'example-owner/example-repo';
 const BASE = '9'.repeat(40), HEAD = 'a'.repeat(40);
 const CONFIG = '.github/personal-data-guard.json', SCRIPT = '.github/scripts/personal-data-guard.cjs', AUTO = security.WORKFLOW_REL;
-const CHECK = '.github/workflows/personal-data-guard.yml', SWEEP = '.github/workflows/personal-data-sweep.yml';
-const GUARD = [CHECK, SWEEP, SCRIPT, CONFIG];
+const CHECK = '.github/workflows/personal-data-guard.yml', PUSH = '.github/workflows/personal-data-push.yml', SWEEP = '.github/workflows/personal-data-sweep.yml';
+const GUARD = [CHECK, PUSH, SWEEP, SCRIPT, CONFIG];
 const PLAIN = { settings: '.github/plain-text.json', baseline: '.github/plain-text-baseline.json', script: '.github/scripts/plain-text-check.cjs', workflow: '.github/workflows/plain-text.yml' };
 const BINDING = '.github/toolkit-programme.json';
 const RENDERED = SWEEPS.map(row => row.file);
@@ -62,6 +62,7 @@ function wantedFiles(t) {
 // An older copy of a file Toolkit made, and one edited by hand.
 const older = {
   [CHECK]: () => guard.workflowText('personal-data-guard', 'name: an older check\n'),
+  [PUSH]: () => guard.workflowText('personal-data-push', 'name: an older push scan\n'),
   [SWEEP]: () => guard.workflowText('personal-data-sweep', 'name: an older sweep\n'),
   [SCRIPT]: () => guard.vendoredText('#!/usr/bin/env node\n// an older guard\n'),
   [AUTO]: () => `${security.WORKFLOW_MARKER}0\nname: an older one\n`,
@@ -266,6 +267,6 @@ test('the turn-on names the kept files and never counts a workflow GitHub alread
     const result = owner.publish(dir, request.run, binding);
     assert.deepEqual(result.added, added, name);
     if (note) assert.ok(result.notes.some(line => line.startsWith(note)), name); else assert.equal(result.notes, undefined, name);
-    assert.deepEqual(result.files.filter(file => GUARD.includes(file)).length, note ? 0 : 4, name);
+    assert.deepEqual(result.files.filter(file => GUARD.includes(file)).length, note ? 0 : 5, name);
   }
 });

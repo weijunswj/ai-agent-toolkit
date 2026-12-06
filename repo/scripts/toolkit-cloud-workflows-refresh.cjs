@@ -9,7 +9,8 @@
 // It changes only Toolkit-made files: the default cloud workflows (toolkit-cloud-workflows.cjs; a missing
 // one is added, an edited or outdated one brought back), the vendored plain-text check when it is
 // outdated, the plain-text check's workflow and vendored check when either is missing while its settings
-// and baseline are there, a plain-text baseline still in the old format (migrated as --migrate-baseline
+// and baseline are there, the plain-text check's workflow when it is an older Toolkit template, a
+// plain-text baseline still in the old format (migrated as --migrate-baseline
 // does), and a
 // retired Toolkit file still there (toolkit-cloud-workflows.cjs RETIRED_COPIES), which it removes with
 // one line saying why. Everything else in the repository stays as it is. A refresh that removes a file
@@ -46,6 +47,7 @@ const BRANCH = 'toolkit/refresh-cloud-workflows';
 const TITLE = 'Refresh the Toolkit copies';
 const GITHUB_LIMIT = 16 * 1024 * 1024;
 const { COPIED_FILES, GUARD_CONFIG, SWEEP_WORKFLOW, copiedState } = require('./toolkit-cloud-workflows-copied.cjs');
+const { normalise, withoutPins } = require('./toolkit-cloud-workflows-render.cjs');
 const COPIED = Object.values(COPIED_FILES).flat();
 const PLAIN_TEXT = Object.freeze({ file: '.github/scripts/plain-text-check.cjs', source: 'skills/secure-ci-cd/scripts/plain-text-check.cjs' });
 const PLAIN_TEXT_WORKFLOW = Object.freeze({ file: '.github/workflows/plain-text.yml', source: 'skills/secure-ci-cd/templates/github-actions/plain-text.yml' });
@@ -110,6 +112,33 @@ function missingPlainText({ target, root, commit }) {
   return rows;
 }
 
+// The plain-text check's workflow when it is an older Toolkit template: its text, action pins aside, is
+// the template as an earlier Toolkit commit shipped it (read from the Toolkit checkout's own history), and
+// not the template at `commit`. Then a row bringing it to the template at `commit`; otherwise null. The
+// copy has no managed header, so only an exact earlier template counts: one changed by hand, or a
+// history this checkout does not have, leaves it as it is. A copy that differs only in its pins is
+// current (Dependabot moves them). A pin moved off a full commit SHA (a tag or branch) is a hand edit, as
+// for the guard's copies, so that copy stays. Without this, a repository keeps the older triggers, such
+// as a push to every branch that runs the required check twice on one commit.
+function olderPlainTextWorkflow({ target, root, commit }) {
+  const absolute = path.join(target, ...PLAIN_TEXT_WORKFLOW.file.split('/'));
+  if (!fs.existsSync(absolute)) return null;
+  const shown = git(root, ['show', `${commit}:${PLAIN_TEXT_WORKFLOW.source}`]);
+  if (!shown.ok) return null;
+  const bare = text => withoutPins(normalise(text));
+  const own = normalise(fs.readFileSync(absolute, 'utf8'));
+  if (!require('../../skills/secure-ci-cd/scripts/install-personal-data-guard.cjs').pinsWhole(own)) return null;
+  const text = bare(own);
+  if (text === bare(shown.stdout)) return null;
+  const history = git(root, ['log', '--format=%H', commit, '--', PLAIN_TEXT_WORKFLOW.source]);
+  if (!history.ok) return null;
+  for (const at of history.stdout.split('\n').filter(line => /^[0-9a-f]{40}$/.test(line))) {
+    const older = git(root, ['show', `${at}:${PLAIN_TEXT_WORKFLOW.source}`]);
+    if (older.ok && bare(older.stdout) === text) return { file: PLAIN_TEXT_WORKFLOW.file, text: shown.stdout, state: 'outdated', kind: 'vendored', toolkit: null, pinned: false, why: 'plain-text workflow updated to the Toolkit template' };
+  }
+  return null;
+}
+
 // Every Toolkit copy a refresh from `commit` would change in the files at `target` (a checkout, or the
 // refresh's snapshot of the default branch head), in the order the refresh lists them, without writing
 // or refusing anything: { rows: [{ file, text, state, kind, toolkit, pinned, why, remove? }], unmanaged,
@@ -129,6 +158,8 @@ function pending({ target, root, commit, ci = null, defaultBranch = null, workfl
   if (vendored?.state === 'outdated') rows.push({ file: vendored.file, text: vendored.text, state: 'outdated', kind: 'vendored', toolkit: null, pinned: false, why: 'vendored check updated' });
   else if (vendored && vendored.state !== 'current') notes.push(`${PLAIN_TEXT.file} is ${vendored.state === 'edited' ? 'edited by hand' : 'not a Toolkit copy'}, so it is left as it is.`);
   rows.push(...missingPlainText({ target, root, commit }));
+  const older = olderPlainTextWorkflow({ target, root, commit });
+  if (older) rows.push(older);
   for (const row of result.retired || []) rows.push({ file: row.file, text: null, state: 'retired', kind: 'retired', toolkit: null, pinned: false, why: row.why, remove: true });
   return { rows, unmanaged, notes };
 }
