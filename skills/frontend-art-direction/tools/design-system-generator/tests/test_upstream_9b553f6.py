@@ -1,8 +1,8 @@
 """The dense internal-tool fix adopted from upstream ui-ux-pro-max (#633), reviewed through 9b553f6.
 
 An internal tool (admin, back-office, dispatch, ERP, console) gets an app-shell layout instead of a
-marketing landing pattern, and never a glass or blur-heavy style. Landing-page asks and other
-dashboards keep their old result.
+marketing landing pattern, and never a glass or blur-heavy style. Landing-page asks, other
+dashboards and ordinary sites that only mention a tool word keep their old result.
 """
 
 import importlib
@@ -63,8 +63,8 @@ class Upstream9b553f6Tests(unittest.TestCase):
                 self.assertNotEqual(self.generate(query)["pattern"]["name"], APP_SHELL)
 
     def test_public_sites_with_a_weak_tool_word_keep_their_pattern(self):
-        # "console", "dispatch" and "operations" also name products and topics; next to a shop,
-        # newsletter or blog word they do not make an internal tool.
+        # "console", "dispatch" and "operations" also name products and topics; a shop, newsletter
+        # or blog named by the query is not an internal tool.
         for query in ("video game console online store", "Xbox console accessories store", "news dispatch newsletter",
                       "restaurant operations blog", "operations magazine", "console shop for retro games",
                       "retro game console e-commerce shop", "The Dispatch magazine"):
@@ -73,14 +73,114 @@ class Upstream9b553f6Tests(unittest.TestCase):
                 self.assertNotEqual(self.generate(query)["pattern"]["name"], APP_SHELL)
 
     def test_tool_words_still_win_where_the_tool_is_internal(self):
-        # A strong word always counts; a weak word counts beside a shop word when a second weak
-        # word or a staff word says the tool is for the business itself.
+        # Admin and ERP count on their own; console, dispatch and operations count with a tool noun,
+        # a second tool word or a staff word, even beside a shop or news word.
         for query in ("store operations console for staff", "admin panel for an online store",
                       "dispatch console for delivery drivers", "warehouse operations dashboard",
                       "news dispatch console for editors and staff", "operations console", "ERP for a shoe shop"):
             with self.subTest(query=query):
                 self.assertTrue(self.design_system._query_wants_app_shell(query))
                 self.assertEqual(self.generate(query)["pattern"]["name"], APP_SHELL)
+
+    def assert_reading(self, queries, internal):
+        for query in queries:
+            with self.subTest(query=query):
+                self.assertIs(self.design_system._query_wants_app_shell(query), internal)
+                is_app_shell = self.generate(query)["pattern"]["name"] == APP_SHELL
+                self.assertIs(is_app_shell, internal)
+
+    def test_ordinary_sites_named_with_tool_words_keep_their_pattern(self):
+        # The thing the query names is a newspaper, retailer, store or firm, not a tool, whatever
+        # tool word sits in front of it (review probe set, 28 sites that got the app shell).
+        self.assert_reading((
+            "Columbus Dispatch newspaper", "The Morning Dispatch podcast", "game console retailer",
+            "Xbox console marketplace", "console gaming community forum", "retro console museum",
+            "console table furniture", "special operations veterans charity", "operations management online course",
+            "PlayStation console", "console storefront", "console shopping site", "game console reviews website",
+            "woodworking workbench store", "garage workbench shop", "ERP consulting firm",
+            "ERP software company website", "virtual admin assistant services", "admin jobs board",
+            "control panel manufacturer website", "solar control panel shop", "ERP news blog",
+            "workbench furniture e-commerce", "Dispatch: game console news", "staff picks game console store",
+            "employee-owned game console shop", "news about internal operations", "console operations blog",
+        ), internal=False)
+
+    def test_internal_tools_beside_a_shop_or_news_word_get_the_app_shell(self):
+        # A dashboard, board, panel or tool for a shop or newsroom is still an internal tool
+        # (review probe set, 14 tools that lost the app shell).
+        self.assert_reading((
+            "store operations dashboard", "Shopify store operations dashboard", "e-commerce operations dashboard",
+            "ecommerce order dispatch dashboard", "order dispatch system for an online store",
+            "online store dispatch panel", "shop floor operations dashboard", "machine shop dispatch board",
+            "repair shop dispatch software", "news operations center dashboard", "news desk dispatch tool for editors",
+            "magazine dispatch scheduling tool", "shop console for managers", "warehouse dispatch for an online shop",
+        ), internal=True)
+
+    def test_a_staff_word_alone_makes_a_console_a_tool(self):
+        # One tool word and no tool noun: only the staff word ("managers") says it is internal.
+        self.assert_reading(("shop console for managers",), internal=True)
+        self.assert_reading(("shop console for gamers",), internal=False)
+
+    def test_a_second_tool_word_alone_makes_a_console_a_tool(self):
+        # No tool noun or staff word: only "operations" beside "console" says it is internal.
+        self.assert_reading(("machine shop operations console",), internal=True)
+        self.assert_reading(("machine shop game console",), internal=False)
+
+    def test_plural_tool_words_count(self):
+        self.assert_reading(("store operations dashboards", "news desk dispatch tools", "store admin consoles"), internal=True)
+
+    def test_internal_tools_named_with_a_design_word_get_the_app_shell(self):
+        # A design word, "built with", "of" or a comma after the tool noun does not hide it
+        # (G2 round 1 finding 1: main gave each the app shell).
+        self.assert_reading((
+            "admin dashboard UI", "admin panel design", "admin page", "ERP platform", "admin panel built with React",
+            "admin panel of an online store", "control panel UI", "operations dashboard dark mode",
+            "ERP dashboard template", "admin status board", "operations control center", "warehouse ERP UI",
+            "SaaS admin dashboard design", "ERP dashboard, clean and modern", "admin area for a bakery website",
+            "ERP inventory module",
+        ), internal=True)
+
+    def test_internal_tools_with_a_glass_word_and_a_design_word_avoid_blur(self):
+        for query in ("liquid glass ERP dashboard UI", "glassmorphism ERP platform"):
+            with self.subTest(query=query):
+                result = self.generate(query)
+                self.assertEqual(result["pattern"]["name"], APP_SHELL)
+                self.assert_no_blur(result)
+
+    def test_consumer_apps_with_a_tool_word_keep_their_pattern(self):
+        # An app or portal for a shop or news brand is not an internal tool because its subject
+        # holds a tool word (G2 round 1 finding 2).
+        self.assert_reading((
+            "mobile app for a game console store", "game console shop app", "console gaming news portal",
+            "Columbus Dispatch news app", "The Dispatch magazine app", "booking app for a console repair shop",
+            "operations magazine reader app", "video game console store mobile app", "game console news app",
+            "console accessories shop portal", "dispatch news app for commuters",
+        ), internal=False)
+
+    def test_internal_apps_and_portals_keep_the_app_shell(self):
+        # A tool word right before the app or portal, or a staff word, still makes it internal.
+        self.assert_reading((
+            "IT admin web app", "dispatch app for field technicians", "school admin portal concept",
+            "operations hub for store managers", "bookstore operations portal",
+        ), internal=True)
+
+    def test_a_staff_word_makes_an_app_with_a_tool_word_internal(self):
+        # The tool word is not right before "app": only the staff word ("drivers") says it is internal.
+        self.assert_reading(("dispatch scheduling app for drivers",), internal=True)
+        self.assert_reading(("dispatch scheduling app for commuters",), internal=False)
+
+    def test_workbench_counts_on_its_own(self):
+        # A workbench is a tool like an admin or an ERP; a workbench store is still a store.
+        self.assert_reading(("claims workbench", "underwriter workbench", "data science workbench"), internal=True)
+        self.assert_reading(("woodworking workbench store",), internal=False)
+
+    def test_control_panel_counts_as_a_tool_word(self):
+        # No other tool word: only "control panel" makes the panel a tool.
+        self.assert_reading(("hosting control panel",), internal=True)
+        self.assert_reading(("hosting price panel",), internal=False)
+
+    def test_plural_internal_tools_always_count(self):
+        # "internal tools" names no tool word or noun the head reading counts.
+        self.assert_reading(("internal tools for a bakery",), internal=True)
 
     def test_blur_heavy_style_check_reads_the_style_row(self):
         heavy = self.design_system._style_is_blur_heavy
