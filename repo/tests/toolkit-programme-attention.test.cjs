@@ -985,7 +985,7 @@ test('attention lists every open pull request with its owner, next step and fail
   assert.match(text, new RegExp(`^- ${ids.store} new PR_UNOWNED store PR 12: Controller: today, land`, 'm'));
   assert.match(text, new RegExp(`^- ${ids.red} new PR_RED_UNOWNED PR #902 at bbbbbbb: Controller: read the failing job`, 'm'));
   const reads = fx.github.calls.slice(at);
-  const boarding = call => (call.body?.query || '').includes('comments(last:20)');
+  const boarding = call => (call.body?.query || '').includes('toolkitMarker');
   assert.deepEqual([reads.filter(call => /\/pulls\?state=open/.test(call.path)).length, reads.filter(call => /p90\d: pullRequest/.test(call.body?.query || '') && !boarding(call)).length, reads.filter(boarding).length], [2, 1, 1], 'two lists, one check batch and one boarding read');
   // The owner of an acknowledged one is the controller, until its due time.
   const acked = fx.ctrl(['ack', '--finding', ids.red, '--next', 'gate failed on a full disk; rerun every job']);

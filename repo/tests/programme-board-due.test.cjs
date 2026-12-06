@@ -37,7 +37,7 @@ function fixture({ trainsOff = false } = {}) {
   store.write('parent', 421, state.claimDocument(state.newParent({ repository, parentIssue: 421, outcomes: [] }), controller, {}), { sha: null, previous: null });
   fx.parent = () => store.read('parent', 421).doc;
   fx.pr = (number, { head = sha('a'), checks = GREEN, ...options } = {}) => github.addPr(number, { head, contexts: checks, createdAt: iso(START - HOUR), ...options });
-  fx.pass_ = (number, head) => github.addComment(number, { body: `Toolkit-G2: PASS ${head} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus`, association: 'OWNER' });
+  fx.pass_ = (number, head) => github.addComment(number, { body: `Toolkit-G2: PASS ${head} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association:'OWNER' });
   fx.train = (number, members) => fx.pr(number, { head: sha('e'), branch: 'toolkit-train/one',
     body: `## Merge train\n\n| Member | Reviewed head | Tier | Bump | Review |\n|---|---|---|---|---|\n${members.map(([pr, head]) => `| #${pr} | \`${head}\` | NORMAL | patch | x |`).join('\n')}\n` });
   fx.pass = () => new state.Reconciler({ store, reader: new state.ProgrammeGraphReader({ transport: github, repository }), mutator: new state.GitHubMutator({ transport: github, repository }),
@@ -108,19 +108,21 @@ test('S2.2 main free and two ready pull requests: LAND_DUE for both, saying they
 // #1467 S2 (INT-TK421-1525 3A): on 2-3 Dec 2026, 8 owed-check stops told the controller to land pull
 // requests held on purpose for their Lows or an open Medium. A PASS that lists Lows above 0, or the
 // optional `Mediums: <n>` line above 0, owes a fix first (FIX_DUE), so it is neither LAND_DUE nor
-// TRAIN_BOARD_DUE; Lows 0, or no Lows and no Mediums line, is ready as before.
+// TRAIN_BOARD_DUE; Lows 0 and Mediums 0 is ready. Since the round cap (#1467 S2, review-cap.cjs) a PASS
+// needs both count lines: with either missing, or one that is not a count, it is never ready (it read as clean).
 test('S2-1 a PASS with Lows or open Mediums above 0 is not ready to land, with main free or a train open', () => {
   const STAMP = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
   const CASES = [
     // [why, extra verdict lines, ready]
-    ['no Lows line and no Mediums line', '', true],
-    ['Lows: 0', '\nLows: 0', true],
-    ['Lows: 0 and Mediums: 0', '\nRows: 3\nLows: 0\nMediums: 0', true],
+    ['no Lows line and no Mediums line', '', false],
+    ['Lows: 0 with no Mediums line', '\nLows: 0', false],
+    ['Lows: 0 and Mediums: 0', '\nLows: 0\nMediums: 0', true],
+    ['Lows: 0 and Mediums: 0 after a Rows line', '\nRows: 3\nLows: 0\nMediums: 0', true],
     ['Lows: 6', '\nLows: 6', false],
     ['Mediums: 1 with Lows: 0', '\nLows: 0\nMediums: 1', false],
     ['Mediums: 1 with no Lows line', '\nMediums: 1', false],
     ['Lows: 2 and Mediums: 1 after a Rows line', '\nRows: 3\nLows: 2\nMediums: 1\n---\nReport: x', false],
-    ['a Mediums line that is not a count', '\nMediums: some', true],
+    ['a Mediums line that is not a count', '\nLows: 0\nMediums: some', false],
   ];
   for (const [why, lines, ready] of CASES) {
     for (const running of [false, true]) {

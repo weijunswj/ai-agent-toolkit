@@ -45,6 +45,14 @@
 // file written in the same command), can carry any stamp (the finder trusts only the line, and RISKY
 // pull requests need a verified or attested one); after /clear the transcript starts again without the brief; until the
 // transcript has its first assistant entry only effort is checked.
+//
+// Review format (the round cap, review-cap.cjs): a published verdict also carries `Lows: <n>` and
+// `Mediums: <n>` and one `Finding:` line per finding in its header (the lines up to the first blank
+// one), at any round, so the landing read can tell a fix round from rows. The failure it prevents: a
+// verdict with no count lines, or findings only in prose, read as clean and boarded a train (PR 1817's
+// PASS, 5 Dec 2026). The same reader the landing uses (readBlock) decides; in a shell command a quote
+// ends the body, so the header is read up to the first quote. Accepted gap, as for the stamp: a body
+// the hook cannot read can carry any header, and the landing read refuses it there.
 
 const fs = require('node:fs');
 const os = require('node:os');
@@ -418,9 +426,28 @@ function lineAfterVerdict(text) {
   return next ? next[1].replace(/["'\s]+$/, '') : '';
 }
 
-// Why this call's published text carries the wrong stamp for this session, or null.
+// Why a verdict's header does not carry the review format, or null. `shell` is true for a shell
+// command's text: its literal \n breaks lines too, and a quote ends the body.
+function blockProblem(text, shell) {
+  const header = [];
+  for (const raw of String(text).split(shell ? /\r?\n|\\n/ : /\r?\n/).slice(1)) {
+    const quote = shell ? raw.search(/["']/) : -1;
+    const line = quote >= 0 ? raw.slice(0, quote) : raw;
+    if (!line.trim()) break;
+    header.push(line);
+    if (quote >= 0) break;
+  }
+  const reviewCap = require(path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts', 'review-cap.cjs'));
+  const block = reviewCap.readBlock(header);
+  if (block.ok && !block.blockless) return null;
+  const why = block.ok ? `its counts (Lows ${block.lows}, Mediums ${block.mediums}) have no Finding lines` : block.problem;
+  return `a Toolkit-G2 verdict's header (the lines before the first blank one) carries \`Lows: <n>\` and \`Mediums: <n>\` lines and ${reviewCap.FINDING_FORMAT}, so the landing read can tell a fix round from rows. This one does not: ${why}.`;
+}
+
+// Why this call's published text carries the wrong stamp or review format for this session, or null.
 function stampProblem(input, decision) {
   const texts = publishedTexts(input, input && input.cwd);
+  const shell = SHELL.test(String(input && input.tool_name || ''));
   const expected = decision.stamp;
   for (const text of texts.verdict) {
     const after = lineAfterVerdict(text);
@@ -429,6 +456,8 @@ function stampProblem(input, decision) {
     if (decision.gate && decision.gate !== 'G2') return `a ${decision.gate} session does not post a Toolkit-G2 verdict. A G2 session on the reviewer route does.`;
     if (decision.gate === 'G2' && after !== expected) return `the line after the Toolkit-G2 verdict line must be this session's route stamp, exactly:\n${expected}`;
     if (!decision.gate && !/^Route: UNVERIFIED\b/.test(after)) return `this session is not a declared G2 (no \`Gate: G2\` brief line or launcher mark), so its verdict's next line must be \`Route: UNVERIFIED\`. Only a hooked gate session on its pin can stamp a verified route.`;
+    const block = blockProblem(text, shell);
+    if (block) return block;
   }
   if (decision.gate === 'G1' && texts.body.length) {
     if (decision.helper) return 'a helper does not write the pull request body. The G1 session writes it with its own route stamp.';

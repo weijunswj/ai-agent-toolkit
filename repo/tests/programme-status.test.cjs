@@ -67,7 +67,7 @@ test('red-first: status on a #1539-shaped task prints rows 3/5, the close-out li
   const { code, out } = f.run(['status', '--issue', '2']);
   assert.equal(code, 0);
   assert.match(out, /^#2 Task 2 title$/m);
-  assert.match(out, /^- NOW · PAUSED · Waiting on: Note: Row 5: automation tidies its own memory \(replace with a readable blocker\)$/m);
+  assert.match(out, /^- NOW · LANE HELD · Waiting on: Note: Row 5: automation tidies its own memory \(replace with a readable blocker\)$/m);
   assert.match(out, /^- Rows: 3\/5 ticked$/m);
   assert.match(out, /^- Next: Row 5 automation half; then close$/m);
   assert.match(out, /^- Owner record: TEST-12 2026-11-28: TEST-12 OWNER-DECISION: SQAG's half of row 4 counts as done https:\/\/github\.com\/example\.test\/app\/issues\/2#issuecomment-\d+$/m);
@@ -103,7 +103,7 @@ test('a list and --open give one block per task, --open in band order with finis
   assert.deepEqual(listed.tasks.map(task => task.owner_record?.record), ['TEST-20', 'TEST-20']);
   assert.equal(listed.tasks[0].owner_record.on, 1, 'a record on the parent that names the task');
   const open = f.json(['status', '--open']);
-  assert.deepEqual(open.tasks.map(task => [task.issue, task.status]), [[3, 'NOW · IN PROGRESS'], [2, 'NOW · PAUSED'], [5, 'QUEUED']]);
+  assert.deepEqual(open.tasks.map(task => [task.issue, task.status]), [[3, 'NOW · IN PROGRESS'], [2, 'NOW · LANE HELD'], [5, 'QUEUED']]);
   assert.match(f.run(['status', '--open']).out, /^Status of 3 tasks under #1 \(state revision \d+\)\. Answer the owner from these lines, not from row counts alone\.$/m);
 });
 

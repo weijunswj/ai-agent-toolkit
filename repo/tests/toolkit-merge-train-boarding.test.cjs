@@ -26,7 +26,7 @@ function liveWithTrain(f, head, ready) {
     body: `## Merge train\n\n| Member | Reviewed head | Tier | Bump | Review |\n|---|---|---|---|---|\n| #1 | \`${sha(1)}\` | NORMAL | patch | x |\n` });
   const file = path.join(f.root, `facts-${Math.random().toString(16).slice(2)}.json`);
   fs.writeFileSync(file, JSON.stringify({ default_branch: 'main', pulls, ...checkFacts.live(null, running),
-    comments: Object.fromEntries(ready.map(number => [number, [{ body: `Toolkit-G2: PASS ${sha(number)} tier=NORMAL\n${G2_STAMP}`, author_association: 'OWNER', created_at: '2026-11-30T00:01:00Z' }]])),
+    comments: Object.fromEntries(ready.map(number => [number, [{ body: `Toolkit-G2: PASS ${sha(number)} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0`, author_association: 'OWNER', created_at: '2026-11-30T00:01:00Z' }]])),
     ...checkFacts.liveAll(ready.map(number => [sha(number), green])),
     files: Object.fromEntries(ready.map(number => [number, [`f${number}.txt`]])) }));
   return file;

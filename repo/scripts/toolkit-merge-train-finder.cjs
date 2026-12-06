@@ -18,6 +18,10 @@
 //     whose first line is exactly `Toolkit-G2: PASS <40-hex head> tier=LIGHT|NORMAL|RISKY` (or FAIL),
 //     written by an account that can write to the repository (author association OWNER, MEMBER or
 //     COLLABORATOR); every other comment is ignored;
+//   - the round cap lets that verdict land (review-cap.cjs landingReview, the rule the sweep's boarding read
+//     applies too): it has `Lows:` and `Mediums:` lines; above 0 in round 1 the builder owes a fix; from
+//     round 2 each finding of its block is a `**PR <n> G2 <id>` DONE WHEN row on a task the body names
+//     (then it lands; else the controller adds the rows, never a fix round). A carried PASS is judged alike;
 //   - its route stamps hold (toolkit-gate-route.cjs): the verdict's second line and the body's one
 //     `Route:` stamp line (the G1 builder's) are on their stack-registry pin, or carry an owner
 //     override; an off-pin stamp never boards, and a RISKY pull request also needs both stamps
@@ -75,7 +79,7 @@
 //     "files": { "12": ["path/a.txt"] },
 //     "merge_bases": { "main...<sha>": "<sha>" }, "contents": { "<sha>:<path>": "<text>" },
 //     "main_checks": [ <check run> ], "main_workflow_runs": [ <workflow run> ], "main_statuses": [ <status> ],
-//     "main_committed_at": "<ISO>",
+//     "main_committed_at": "<ISO>", "issues": { "<n>": "<task page body>" },
 //     "api": { "repos/<owner>/<repo>/compare/<a>...<b>": { ... } } }
 // ("api" holds GitHub's own REST answers by path, for the carry reader; a path not listed reads as
 // unreadable, so the carry is unknown and the pull request is skipped.)
@@ -97,6 +101,7 @@ const { dependencyUpdate } = require('../../skills/github-program-reconciler/scr
 const requiredChecks = require('../../skills/github-program-reconciler/scripts/required-checks.cjs');
 const { failedBoarding, landingRoute, stackTip } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 const g2 = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
+const reviewCap = require('../../skills/github-program-reconciler/scripts/review-cap.cjs');
 const { carryReader } = require('../../skills/github-program-reconciler/scripts/programme-owner-steps.cjs');
 
 const { VERDICT } = g2;
@@ -151,6 +156,14 @@ class GitHubFacts {
     return this.#carries(from, to);
   }
   #carries = null;
+  // A task page's text (an issue body), or null when it could not be read: the round cap reads the rows a
+  // round-2-or-later verdict's findings need, one REST read per named task, once a run.
+  issueBody(number) {
+    return this.#once(`issue:${number}`, () => {
+      const result = spawnSync('gh', ['api', `repos/${this.repository}/issues/${number}`, '--jq', '.body // ""'], { encoding: 'utf8', windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+      return result.error || result.status !== 0 ? null : result.stdout.replace(/\n$/, '');
+    });
+  }
   // A file's text at a commit, or null when it is not there.
   text(ref, file) {
     const result = spawnSync('gh', ['api', '-H', 'Accept: application/vnd.github.raw+json', `repos/${this.repository}/contents/${file.split('/').map(encodeURIComponent).join('/')}?ref=${ref}`], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
@@ -173,6 +186,7 @@ class LiveFacts {
   files(number) { return (this.facts.files || {})[String(number)] || []; }
   mergeBase(base, head) { return (this.facts.merge_bases || {})[`${base}...${head}`] || base; }
   text(ref, file) { const value = (this.facts.contents || {})[`${ref}:${file}`]; return typeof value === 'string' ? value : null; }
+  issueBody(number) { const value = (this.facts.issues || {})[String(number)]; return typeof value === 'string' ? value : null; }
   carries(from, to) {
     const api = this.facts.api || {};
     this.reader ??= carryReader({ repository: this.repository, transport: {
@@ -281,11 +295,13 @@ function judge(pull, facts, { required, branch, held, tiers, registry }) {
   if (dependencyUpdate({ author: pull.user && pull.user.login })) return { skip: 'a dependency update: its own workflow lands it, else the owner\'s merge card' };
   if (!pull.base || pull.base.ref !== branch) return { skip: `based on ${pull.base && pull.base.ref}, not ${branch}` };
   if (held.has(pull.number)) return { skip: 'already on an open train' };
-  const verdict = verdictFor(facts.comments(pull.number), head);
+  const comments = facts.comments(pull.number);
+  const verdict = verdictFor(comments, head);
   if (verdict && verdict.verdict !== 'PASS' && !verdict.carry) return { skip: `its newest verdict for ${head.slice(0, 12)} is FAIL` };
-  // A PASS listing Lows or open Mediums owes its builder a fix before it lands (the controller's gates page).
-  const owed = verdict && verdict.verdict === 'PASS' ? [[verdict.lows, 'Low'], [verdict.mediums, 'open Medium']].filter(([count]) => count > 0) : [];
-  if (owed.length) return { skip: `its PASS for ${head.slice(0, 12)} lists ${owed.map(([count, word]) => `${count} ${word}${count === 1 ? '' : 's'}`).join(' and ')}: a fix is owed before it lands` };
+  // The round cap (review-cap.cjs): the verdict's counts and findings block decide a fix owed, rows owed
+  // or a landing, the same rule the sweep's boarding read applies.
+  const cap = verdict && capProblem(pull, facts, comments, verdict, head);
+  if (cap) return { skip: cap };
   const missing = missingChecks(facts.checks(head), required);
   if (missing.length) return { skip: `required checks not green: ${missing.join(', ')}` };
   const body = String(pull.body || '');
@@ -307,6 +323,14 @@ function judge(pull, facts, { required, branch, held, tiers, registry }) {
   const links = body.split(/\r?\n/).map(line => line.trim()).filter(line => LINK.test(line));
   const pack = packChanges(body);
   return { member: { pr: pull.number, head, g2: review.g2, tier: review.tier, bump: bumps[0][1], uat: uat[0].trim(), links, ...(pack.length ? { pack_changes: pack } : {}) } };
+}
+
+// Why the round cap keeps `verdict` (at `head`) from landing, or null (review-cap.cjs landingReview): a fix
+// owed in round 1, rows owed from round 2, a verdict whose count lines or findings block does not read, or a
+// named task page that could not be read. Task pages are read only for a round-2-or-later verdict with findings.
+function capProblem(pull, facts, comments, verdict, head) {
+  const review = reviewCap.landingReview({ comments, verdict, number: pull.number, body: String(pull.body || ''), repository: facts.repository, issueBody: number => facts.issueBody(number) });
+  return review.state === 'ready' ? null : reviewCap.skipText(review, { number: pull.number, head, verdict: verdict.verdict });
 }
 
 // An owner-test member boards only with its own Agent UAT: PASSED (<evidence>) line (gate rules: an
@@ -360,6 +384,9 @@ function reviewFor(pull, facts, verdict, files, uatState, byFiles, tiers) {
     const from = newest.head.slice(0, 12);
     if (carried === true) {
       const passed = verdictFor(facts.comments(pull.number), newest.head);
+      // A carried PASS is judged by the round cap like one at the head: its Lows still count.
+      const cap = capProblem(pull, facts, facts.comments(pull.number), passed, newest.head);
+      if (cap) return { skip: cap };
       return { verdict: passed, tier: higher(byFiles, passed.tier), g2: `${passed.link} (PASS at ${from}, carried over clean main merges and version bumps)`, route: { wording } };
     }
     none += `; its PASS at ${from} does not carry to it (${carried === false ? 'a commit since is more than a clean main merge or a version bump' : 'the commits since could not be read in full'}): it needs a delta review`;

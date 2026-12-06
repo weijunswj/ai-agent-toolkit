@@ -262,7 +262,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Roles and routes](controller/roles-and-routes.md)",
-      "rule_sha": "d0f9e25800e1",
+      "rule_sha": "0a05a3ca6465",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -275,7 +275,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Gates](controller/gates.md)",
-      "rule_sha": "dcd59ae766ff",
+      "rule_sha": "f4dc9f36e47d",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -561,7 +561,7 @@
     {
       "file": "repo/controller/roles-and-routes.md",
       "rule": "**Merge-train lanes:**",
-      "rule_sha": "aa06c47e9822",
+      "rule_sha": "d2362593a330",
       "covers": "The merge-train script's verify lists the files two or more members change, so the controller sees when a train needs a delta review; a hand-resolved or edited merge fails verify, so a lane cannot fix a conflict inside the train. For route owner, land prints the merge step: the agent gives the effects and runs the exact merge, and the merge guard asks; it asks first only where no guard is known to run or task auto-merge would let the merge through unasked. The lane's model tier, skipping G0 and G1, and following that step stay instruction-only.",
       "enforced_by": [
         {
@@ -687,12 +687,35 @@
     {
       "file": "repo/controller/gates.md",
       "rule": "G2 tests scope, execution, security and evidence",
-      "rule_sha": "5bec59eb1380",
-      "instruction_only": {
-        "basis": "planned",
-        "why": "Rating findings stays the reviewer's judgement; counting review rounds per pull request is code-decidable. The verdict comment's Lows and Mediums lines are already read by code: a PASS with either above 0 is a fix owed (FIX_DUE), never LAND_DUE or TRAIN_BOARD_DUE, and the train finder never boards it (programme-board-due.test.cjs S2-1, toolkit-owed-check-hook.test.cjs S2-2, toolkit-merge-train-finder.test.cjs).",
-        "planned": "#1030 L3: the train finder counts Toolkit-G2 verdicts per pull request and prints the round, and the cap rule on a third."
-      }
+      "rule_sha": "65d3d76f6b8a",
+      "covers": "The verdict comment's format: the review hook refuses a verdict whose header lacks valid Lows:, Mediums: and Finding: lines. Its rounds are counted per pull request (review-cap.cjs); a round-1 PASS with findings is a fix owed (FIX_DUE), a later one lands only once each finding is a tagged task row, in the train finder, the landing sweep and the turn-end owed check. Rating findings stays the reviewer's judgement.",
+      "enforced_by": [
+        {
+          "kind": "script",
+          "path": "skills/github-program-reconciler/scripts/review-cap.cjs",
+          "test": "repo/tests/review-cap.test.cjs"
+        },
+        {
+          "kind": "script",
+          "path": "repo/scripts/toolkit-merge-train-finder.cjs",
+          "test": "repo/tests/review-cap.test.cjs"
+        },
+        {
+          "kind": "reconciler",
+          "path": "skills/github-program-reconciler/scripts/programme-state.cjs",
+          "test": "repo/tests/review-cap.test.cjs"
+        },
+        {
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-owed-check-hook.cjs",
+          "test": "repo/tests/toolkit-owed-check-hook.test.cjs"
+        },
+        {
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-gate-route.cjs",
+          "test": "repo/tests/toolkit-gate-route.test.cjs"
+        }
+      ]
     },
     {
       "file": "repo/controller/gates.md",
@@ -1122,12 +1145,35 @@
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",
       "rule": "**Round cap:**",
-      "rule_sha": "740991be07ec",
-      "instruction_only": {
-        "basis": "planned",
-        "why": "Whether a finding is a proved High stays a judgement; counting Toolkit-G2 verdicts per pull request is code-decidable.",
-        "planned": "#1030 L3: the train finder counts Toolkit-G2 verdicts per pull request and prints the round, and the cap rule on a third."
-      }
+      "rule_sha": "f50ae7208d4a",
+      "covers": "Counting Toolkit-G2 verdicts per pull request, no fix round from round 2, landing once each finding in the block is a `PR <n> G2 <id>` row on a task the PR names (review-cap.cjs, read by the train finder, the landing sweep and the turn-end owed check), and the review hook refusing a verdict without its count lines and findings block. Whether a finding is a proved High stays the reviewer's judgement.",
+      "enforced_by": [
+        {
+          "kind": "script",
+          "path": "skills/github-program-reconciler/scripts/review-cap.cjs",
+          "test": "repo/tests/review-cap.test.cjs"
+        },
+        {
+          "kind": "script",
+          "path": "repo/scripts/toolkit-merge-train-finder.cjs",
+          "test": "repo/tests/review-cap.test.cjs"
+        },
+        {
+          "kind": "reconciler",
+          "path": "skills/github-program-reconciler/scripts/programme-state.cjs",
+          "test": "repo/tests/review-cap.test.cjs"
+        },
+        {
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-owed-check-hook.cjs",
+          "test": "repo/tests/toolkit-owed-check-hook.test.cjs"
+        },
+        {
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-gate-route.cjs",
+          "test": "repo/tests/toolkit-gate-route.test.cjs"
+        }
+      ]
     },
     {
       "file": "repo/contracts/agent-rules/gate-rules.md",

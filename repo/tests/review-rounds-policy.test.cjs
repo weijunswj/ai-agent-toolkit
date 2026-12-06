@@ -5,7 +5,7 @@
 // risk or a new task: follow-ups stay on their task, INT-TK421-1428 and 1431), rechecks scoped to the fix,
 // and small fixes batched into the next slice. Limits stop review looping: a blocker needs proof,
 // rechecks after a FAIL are scope-locked, and a PR gets two G2 rounds; from round 2 only a proved High or
-// a known material shipping-floor defect blocks, so other open Mediums become rows or accepted risks.
+// a known material shipping-floor defect blocks, so each other finding gets a tagged task row.
 // The negative checks stop a later edit from quietly letting proved High findings or shipping-floor
 // defects through, or bringing back the owner card that let rounds run on.
 const assert = require('node:assert/strict');
@@ -88,7 +88,7 @@ test('rechecks after a FAIL are scope-locked; proved High on untouched code stil
 });
 
 test('round cap: two G2 rounds, then only a proved High or a shipping-floor defect blocks', () => {
-  assert.match(GATE, /\*\*Round cap:\*\* a PR gets two G2 rounds \(`Toolkit-G2:` verdicts, deltas included\)\. From round 2 only a proved High or a known material shipping-floor defect blocks; else the verdict passes; open Mediums become rows or accepted risks\. Any further round rechecks only an open blocker's fix or a later RISKY delta\./);
+  assert.match(GATE, /\*\*Round cap:\*\* a PR gets two G2 rounds \(`Toolkit-G2:` verdicts, deltas included\)\. From round 2 only a proved High or a known material shipping-floor defect blocks; else the verdict passes and each finding gets a `PR <n> G2 <id>` row\. Any further round rechecks only an open blocker's fix or a later RISKY delta\./);
   assert.match(GATE, /after two NOT PASSED rechecks of one family a consolidated root-cause reassessment comes first/);
   assert.match(CONTROLLER, /Count each PR's G2 rounds; from round 2 sort open non-floor Mediums the same way, and with no blocker open send the PR to the train \(gate rules' round cap\)/);
   assert.match(SKILL, /the scope lock and the PR's round count \(gate rules' round cap\)/);

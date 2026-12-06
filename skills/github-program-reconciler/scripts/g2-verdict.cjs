@@ -7,7 +7,9 @@
 // write to the repository (author association OWNER, MEMBER or COLLABORATOR); every other comment is
 // ignored. After the route stamp (the second line) a verdict may carry `Lows: <n>`, the number of Low
 // findings it lists (0 to 999), so ready work with Lows left is visible, and `Mediums: <n>`, the open Medium
-// findings a PASS leaves (0 to 999); with no such line the count is unknown (null). It loads nothing and reads nothing but its arguments.
+// findings a PASS leaves (0 to 999); with no such line the count is unknown (null). The verdict's header is its
+// lines after the first up to the first blank line (headerLines): the route stamp, then the count lines and the
+// findings block that review-cap.cjs reads. It loads nothing and reads nothing but its arguments.
 
 const VERDICT = /^Toolkit-G2: (PASS|FAIL) ([0-9a-f]{40}) tier=(LIGHT|NORMAL|RISKY)[ \t]*$/;
 const WRITERS = Object.freeze(['OWNER', 'MEMBER', 'COLLABORATOR']);
@@ -24,20 +26,22 @@ function carryFloor(lines) {
 }
 
 // The newest verdict comment for `head` from an account that can write here, or null:
-// { verdict, tier, route, carry, lows, mediums, at, link }. `route` is the comment's second line; `carry` is
+// { verdict, tier, route, carry, lows, mediums, at, link, line, header, created }. `route` is the comment's second line; `carry` is
 // what `carryFloor(lines after the second)` makes of the rest (null without one); `lows` is the first
-// `Lows: <n>` line after the second, or null, and `mediums` the same for `Mediums: <n>`; `at` is when the verdict was written or last edited.
+// `Lows: <n>` line after the second, or null, and `mediums` the same for `Mediums: <n>`; `at` is when the verdict was written or last edited,
+// `created` when it was first written; `line` is its first line and `header` its header lines (headerLines).
 function verdictFor(comments, head, { carryFloor = () => null } = {}) {
   const found = (Array.isArray(comments) ? comments : [])
     .filter(comment => comment && WRITERS.includes(comment.author_association))
     .map(comment => ({ comment, lines: String(comment.body || '').split(/\r?\n/) }))
-    .map(({ comment, lines }) => ({ comment, route: lines[1] ?? null, carry: carryFloor(lines.slice(2)), lows: lowsOf(lines.slice(2)), mediums: lowsOf(lines.slice(2), MEDIUMS), match: VERDICT.exec(lines[0]) }))
+    .map(({ comment, lines }) => ({ comment, lines, route: lines[1] ?? null, carry: carryFloor(lines.slice(2)), lows: lowsOf(lines.slice(2)), mediums: lowsOf(lines.slice(2), MEDIUMS), match: VERDICT.exec(lines[0]) }))
     .filter(entry => entry.match && entry.match[2] === head)
     // An edited verdict counts from its edit.
     .sort((a, b) => Date.parse(a.comment.updated_at || a.comment.created_at) - Date.parse(b.comment.updated_at || b.comment.created_at));
   const last = found[found.length - 1];
   return last ? { verdict: last.match[1], tier: last.match[3], route: last.route, carry: last.carry, lows: last.lows, mediums: last.mediums,
-    at: last.comment.updated_at || last.comment.created_at || null, link: last.comment.html_url || `verdict for ${head}` } : null;
+    at: last.comment.updated_at || last.comment.created_at || null, link: last.comment.html_url || `verdict for ${head}`,
+    line: last.lines[0].replace(/[ \t]+$/, ''), header: headerOf(last.lines), created: last.comment.created_at || null } : null;
 }
 
 // Every head a verdict comment from an account that can write here names, PASS or FAIL, once each in
@@ -50,6 +54,16 @@ function verdictHeads(comments) {
   return [...new Set(heads)];
 }
 
+// A verdict comment's header lines: every line after the first up to the first blank one (none when the
+// second line is blank). Lines are split at LF or CRLF only, so a stray CR stays in its line.
+function headerLines(body) {
+  return headerOf(String(body ?? '').split(/\r?\n/));
+}
+function headerOf(lines) {
+  const end = lines.findIndex((line, index) => index > 0 && !line.trim());
+  return lines.slice(1, end < 0 ? lines.length : end);
+}
+
 // The first `Lows: <n>` line's count (or the first line `pattern` matches), or null when there is none.
 function lowsOf(lines, pattern = LOWS) {
   for (const line of lines) {
@@ -59,4 +73,4 @@ function lowsOf(lines, pattern = LOWS) {
   return null;
 }
 
-module.exports = Object.freeze({ LOWS, MEDIUMS, VERDICT, WRITERS, CARRY, carryFloor, lowsOf, verdictFor, verdictHeads });
+module.exports = Object.freeze({ LOWS, MEDIUMS, VERDICT, WRITERS, CARRY, carryFloor, headerLines, lowsOf, verdictFor, verdictHeads });
