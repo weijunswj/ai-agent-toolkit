@@ -866,7 +866,10 @@ class Fixture {
     const extra = spec.landing === 'pass_mediums' ? '\nLows: 0\nMediums: 1' : '';
     const repository = `toolkit-test-fixture/hook-pack-${spec.repo.name || 'fixture'}`;
     const head = 'a'.repeat(40);
-    const green = [{ __typename: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: this.#now(3600000).toISOString(), checkSuite: { app: { databaseId: 15368 } }, isRequired: true }];
+    // A GitHub Actions run of validate.yml, as the strict check reader needs it: run id, app and the
+    // workflow file and event that made it.
+    const green = [{ __typename: 'CheckRun', databaseId: 1, name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: this.#now(3600000).toISOString(),
+      checkSuite: { app: { databaseId: 15368 }, workflowRun: { event: 'pull_request', file: { path: '.github/workflows/validate.yml' } } }, isRequired: true }];
     return {
       [`repos/${repository}/pulls?state=open&per_page=100&sort=updated&direction=desc&page=1`]: [{ number: 2, title: 'Fixture change', body: 'Refs #1', draft: false, state: 'open',
         created_at: this.#now(7200000).toISOString(), updated_at: this.#now(3600000).toISOString(), head: { ref: 'fixture-change', sha: head, repo: { full_name: repository } },

@@ -7,7 +7,7 @@
 // The failure it prevents: a merge path reading GREEN while a required check is red or still running,
 // because a second run, a second workflow, another app or a commit status reports the same name and the
 // reader let the wrong one decide. Where GitHub cannot protect the branch (a private repository on
-// GitHub Free) these readers are the only gate before `gh pr merge`.
+// GitHub Free) these readers are the only gate before a merge.
 //
 // Who may do what, for one required check name at one head:
 //   GitHub Actions (app 15368)   its runs are the only ones that can make the check pass;

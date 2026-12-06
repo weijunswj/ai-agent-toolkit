@@ -2832,14 +2832,17 @@ function runReleaseUpdates({ docs, scope, records = {}, running, now, registry =
 // ---------------------------------------------------------------------------------------------
 // Check evaluation (pure): the shared strict reader (required-checks.cjs) every merge path uses.
 
-const requiredChecks = require('./required-checks.cjs');
+// Loaded on first use, as every require below the top-level ones is.
+function requiredChecks() {
+  return require('./required-checks.cjs');
+}
 
 // Required checks at the exact head. Required = GitHub's isRequired flags plus the binding's list
 // (`configured`). Only GitHub Actions can make a check pass; another app, a status, a second workflow
 // or event can only fail it, hold it or make it unknown; skipped, neutral, missing, paginated or off-head is never
 // GREEN (required-checks.cjs says how each check reads).
 function evaluateChecks({ head, rollupOid, contexts = [], complete = true, configured = [] }) {
-  return requiredChecks.evaluate({ head, rollupOid, contexts, complete, required: configured });
+  return requiredChecks().evaluate({ head, rollupOid, contexts, complete, required: configured });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -6139,7 +6142,7 @@ function openStore({ transport, binding, now, toolkitVersion = null, localCheckp
 
 // One rollup node as a check context: a check run carries its id, the app that set it and its
 // workflow file and event (required-checks.cjs).
-const rollupContext = requiredChecks.fromRollup;
+const rollupContext = node => requiredChecks().fromRollup(node);
 
 
 
@@ -6152,7 +6155,7 @@ const PR_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
         pageInfo { hasNextPage }
         nodes {
           __typename
-          ... on CheckRun { ${requiredChecks.ROLLUP_CHECK_RUN} isRequired(pullRequestNumber: $number) }
+          ... on CheckRun { ${requiredChecks().ROLLUP_CHECK_RUN} isRequired(pullRequestNumber: $number) }
           ... on StatusContext { context state isRequired(pullRequestNumber: $number) }
         } } } } } }
     }
@@ -6176,7 +6179,7 @@ class ProgrammeGraphReader {
     for (let start = 0; start < unique.length; start += 20) {
       const batch = unique.slice(start, start + 20);
       if (!batch.every(number => Number.isSafeInteger(number) && number > 0)) throw new ProgrammeError('USAGE', 'Pull request numbers must be positive integers.');
-      const selection = batch.map(number => `p${number}: pullRequest(number:${number}) { number title body state isDraft merged mergedAt mergeCommit { oid } headRefOid baseRefName mergeable commits(last:1) { nodes { commit { oid statusCheckRollup { contexts(first:100) { pageInfo { hasNextPage } nodes { __typename ... on CheckRun { ${requiredChecks.ROLLUP_CHECK_RUN} isRequired(pullRequestNumber:${number}) } ... on StatusContext { context state isRequired(pullRequestNumber:${number}) } } } } } } } }`).join('\n');
+      const selection = batch.map(number => `p${number}: pullRequest(number:${number}) { number title body state isDraft merged mergedAt mergeCommit { oid } headRefOid baseRefName mergeable commits(last:1) { nodes { commit { oid statusCheckRollup { contexts(first:100) { pageInfo { hasNextPage } nodes { __typename ... on CheckRun { ${requiredChecks().ROLLUP_CHECK_RUN} isRequired(pullRequestNumber:${number}) } ... on StatusContext { context state isRequired(pullRequestNumber:${number}) } } } } } } } }`).join('\n');
       const response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){defaultBranchRef{name} ${selection}}}`, variables: { owner, name } });
       if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
       const repo = response.json?.data?.repository;
@@ -6207,7 +6210,7 @@ class ProgrammeGraphReader {
     const unique = [...new Set(numbers)];
     if (!unique.every(number => Number.isSafeInteger(number) && number > 0)) throw new ProgrammeError('USAGE', 'Pull request numbers must be positive integers.');
     const [owner, name] = this.repository.split('/');
-    const rollup = required => `statusCheckRollup { contexts(first:100) { pageInfo { hasNextPage } nodes { __typename ... on CheckRun { ${requiredChecks.ROLLUP_CHECK_RUN} ${required} } ... on StatusContext { context state ${required} } } } }`;
+    const rollup = required => `statusCheckRollup { contexts(first:100) { pageInfo { hasNextPage } nodes { __typename ... on CheckRun { ${requiredChecks().ROLLUP_CHECK_RUN} ${required} } ... on StatusContext { context state ${required} } } } }`;
     const out = { main: null, toolkit: false, pulls: new Map() };
     const batches = [];
     for (let start = 0; start < unique.length; start += 20) batches.push(unique.slice(start, start + 20));
@@ -6279,7 +6282,7 @@ class ProgrammeGraphReader {
       head: pr.head.sha, base: pr.base?.ref, default_branch: pr.base?.repo?.default_branch || null, mergeable: pr.mergeable,
       train: trainRows(pr.body), merged_at: pr.merged_at || null, merge_sha: pr.merge_commit_sha || null, rollupOid: pr.head.sha,
       complete: all(checks, 'check_runs') && all(runs, 'workflow_runs') && all(status, 'statuses'),
-      contexts: requiredChecks.fromRest({ checkRuns: checks.check_runs || [], workflowRuns: runs.workflow_runs || [], statuses: status.statuses || [] }) };
+      contexts: requiredChecks().fromRest({ checkRuns: checks.check_runs || [], workflowRuns: runs.workflow_runs || [], statuses: status.statuses || [] }) };
   }
 
   // The login archive comments are written under. The cloud sweep is given its App's login and
@@ -6982,7 +6985,7 @@ const excludedGraphPr = pr => Boolean(pr && (GRAPH_BOTS.has(pr.author) || pr.bra
 // The names whose deciding result at the head failed, required or not, each once. A failed run a newer
 // run of the same producer replaced is not a failing job (required-checks.cjs).
 function failingJobs(contexts) {
-  return [...requiredChecks.checkResults(contexts)].filter(([, check]) => check.result === 'failed').map(([name]) => name).sort();
+  return [...requiredChecks().checkResults(contexts)].filter(([, check]) => check.result === 'failed').map(([name]) => name).sort();
 }
 
 // What openPrRows needs beyond the open list, read once for a refresh pass or for `attention`: the
@@ -7081,10 +7084,10 @@ function boardingOf(read, open, required, now, options = {}) {
   // GitHub makes a push's check runs a little after it lands); after that, a check with no run on main
   // is not running.
   const mayStart = mainCheckMayStart(read.main.committed_at, Date.parse(now));
-  const running = [...requiredChecks.checkResults(read.main.contexts, required.length ? required : null).values()]
+  const running = [...requiredChecks().checkResults(read.main.contexts, required.length ? required : null).values()]
     .some(check => check.running || (check.result === 'missing' && mayStart));
   // A check still running at a pull request's head; one with no run there yet does not count.
-  const checksRunning = pr => [...requiredChecks.checkResults(pr.contexts, required.length ? required : null).values()].some(check => check.running);
+  const checksRunning = pr => [...requiredChecks().checkResults(pr.contexts, required.length ? required : null).values()].some(check => check.running);
   // Each open pull request's newest verdict at its current head (REVIEW_DUE, and FIX_DUE's verdict side).
   const verdicts = [...read.pulls].map(([number, pr]) => {
     const found = verdictFor(pr.comments, pr.head);

@@ -119,7 +119,15 @@ test('no script, skill or plugin hook runs a pull request merge', () => {
         assert.deepEqual(named, ["const command = `gh pr merge ${merge.pr}${merge.repository ? ` --repo ${merge.repository}` : ''} --merge --match-head-commit ${merge.head}`;"]);
         const step = source.slice(source.indexOf('function mergeStep('), source.indexOf('\n}\n', source.indexOf('function mergeStep(')));
         assert.deepEqual(step.split('\n').filter(line => line.includes('${command}')).map(line => line.trim().startsWith('if (merge.route') || line.trim().startsWith('return ')), [true, true], 'the command is only returned as text');
-        assert.deepEqual([...source.matchAll(/\bspawnSync\(\s*([^,]+),\s*(\[?[^,\]]*)/g)].map(match => [match[1].trim(), match[2].trim()]), [['\'git\'', 'args'], ['argv[0]', 'argv.slice(1)'], ['\'gh\'', "['api'"], ['\'gh\'', "['api'"]], 'git, the bump command, and read-only gh api reads of a pull request and of main\'s check runs');
+        assert.deepEqual([...source.matchAll(/\bspawnSync\(\s*([^,]+),\s*(\[?[^,\]]*)/g)].map(match => [match[1].trim(), match[2].trim()]), [['\'git\'', 'args'], ['argv[0]', 'argv.slice(1)'], ['\'gh\'', "['api'"]], 'git, the bump command, and a read-only gh api read of a pull request');
+        // Its check reads (the train head's and main's) go through the finder's readCommitChecks, whose
+        // only process is ghPages: a paginated gh api GET with no --method.
+        const finderSource = fs.readFileSync(path.join(root, 'repo', 'scripts', 'toolkit-merge-train-finder.cjs'), 'utf8').replace(/\r\n/g, '\n');
+        assert.deepEqual([...source.matchAll(/\bfinder\.(readCommitChecks|liveChecks)\(/g)].map(match => match[1]).sort(), ['liveChecks', 'readCommitChecks'], 'check reads go through the finder');
+        const readChecks = finderSource.slice(finderSource.indexOf('function readCommitChecks('), finderSource.indexOf('\n}\n', finderSource.indexOf('function readCommitChecks(')));
+        assert.deepEqual([...readChecks.matchAll(/\b(spawnSync|ghPages)\(/g)].map(match => match[1]), ['ghPages', 'ghPages', 'ghPages'], 'readCommitChecks starts nothing but ghPages');
+        const pages = finderSource.slice(finderSource.indexOf('function ghPages('), finderSource.indexOf('\n}\n', finderSource.indexOf('function ghPages(')));
+        assert.deepEqual([...pages.matchAll(/\bspawnSync\(([^)]*\])/g)].map(match => match[1]), ["'gh', ['api', '--paginate', '--jq', jq, endpoint]"], 'ghPages runs one gh api GET');
         assert.doesNotMatch(source, /(?<![.\w])(?:spawn|exec|execFile|fork|execSync|execFileSync)\s*\(|\bimport\s*\(|\bfetch\s*\(|node:https?\b|enablePullRequestAutoMerge|merge\s+--auto\b|--auto-merge\b/i);
         continue;
       }
