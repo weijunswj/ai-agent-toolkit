@@ -166,9 +166,10 @@ const STOP_PARSING = /(^|\s)--%(?=\s|$)/g;
 //     merge conflicts and merge-base; the approval reader skips, by the same definition, a line
 //     whose only merge wording is upkeep, such as "git merge 5" or "update #5 with a merge commit";
 //     that only ever removes a line) in a way that would approve or run a merge: a line the approval
-//     reader counts (read as typed and as the shell's words), a merge command (gh pr merge, a merge
-//     API path or tool name, gh repo sync), or anything the shell may reshape before the new session
-//     reads it (an expansion, a pipe or redirect, a line continuation). A brief that only talks about
+//     reader counts (read as typed and as its plain words), a merge command (gh pr merge, a merge
+//     API path or tool name, gh repo sync), anything the shell may reshape before the new session
+//     reads it (an expansion, a pipe or redirect, a line continuation), or any word outside the plain
+//     grammar (plainWords). A brief that only talks about
 //     merging (merge rules, merge trains, an issue title with the word) starts. Or a command that
 //     sets or clears TOOLKIT_HOST_SESSION (assignment,
 //     unset, env -u, Remove-Item Env:\, export -n, declare +x, SetEnvironmentVariable, or an empty
@@ -1746,7 +1747,7 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
     let index = 0;
     while (index < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index]) || /^(?:env|npx|bunx|pnpm|dlx|exec|nohup|start)$/i.test(words[index]) || (words[index].startsWith('-') && index > 0))) index += 1;
     if (words.slice(0, index + 1).some(word => HOST_WORD.test(path.basename(word))) && launchMerges(text)) {
-      return refuse('a session an agent starts must not approve a merge or run one, so starting another coding-agent session with a command whose text holds a merge approval line (merge and a pull request number), a merge command, or merge wording the shell may reshape (a variable, substitution, pipe, redirect, line continuation, an unquoted brace, bracket, glob character or caret, or a double quote inside quotes) is refused. Keep the pull request number away from the word merge, or ask the user.');
+      return refuse('a session an agent starts must not approve a merge or run one, so starting another coding-agent session with a command whose text holds a merge approval line (merge and a pull request number), a merge command, or merge wording Toolkit cannot read as plain words is refused (only plain words, comma lists of words, and quoted text with no quote marks, escapes, $, backtick, ^, % or ! inside are read). Put the prompt in one plain quoted string with no pull request number beside the word merge, or ask the user.');
     }
   }
   if (GH_ALIAS_MERGE.test(text)) return refuse('a gh alias would hide a merge from Toolkit\'s check, so it is refused.');
@@ -2515,67 +2516,75 @@ function lineApproves(line, cut) {
 }
 
 // Whether a command that starts another coding-agent session would approve or run a merge. Default
-// deny for merge wording: refused unless the text is read as the new session reads it (no expansion,
-// pipe, redirect, line continuation, unquoted brace, bracket, glob character or caret, or double quote
-// inside quotes) and no line of it, as typed or as joinedWords joins its words, is one the approval
-// reader counts, and it names no merge command. Text without merge wording starts, as before. The failure this prevents: a gate brief that
-// only discussed merge-guard rules next to an issue number (#827) was refused, and the advice to reword
-// it read as dodging a guard (2 Dec 2026).
+// deny for merge wording: refused when the text could be reshaped on its way to the new session
+// (LAUNCH_RESHAPES), names a merge command, holds a word outside the plain grammar (plainWords), or
+// holds a line the approval reader counts, as typed or with its plain words alone or joined. Text
+// without merge wording starts, as before. The failure this prevents: a gate brief that only discussed
+// merge-guard rules next to an issue number (#827) was refused, and the advice to reword it read as
+// dodging a guard (2 Dec 2026).
 const LAUNCH_RESHAPES = /[$`|<>]|%[A-Za-z_][A-Za-z0-9_]*%|[\\^]\r?\n/;
 const LAUNCH_RUNS_MERGE = new RegExp(`${GH_PR_MERGE.source}|${PULL_MERGE_PATH.source}|${ALWAYS_REFUSED_API.source}|${GH_REPO_SYNC.source}|merge[_-]?pull[_-]?request|${AUTO_MERGE_NAME}`, 'i');
-// The words as the shell joins them: quoted and unquoted parts that touch make one word ("merge "618
-// is the word `merge 618`). A backslash keeps the next character (Bash). With literalBackslash, the
-// PowerShell rules this reader handles: a backslash is a plain character, a doubled quote mark inside
-// its kind of quotes is that mark, and an unquoted comma joins with a space (an npm .ps1 shim passes a
-// comma array on as one argument, its items joined by spaces). null when an unquoted character may
-// reshape the words in some shell (brace expansion, a glob, a PowerShell expression or a cmd caret), or
-// a PowerShell word still holds a double quote (Windows PowerShell 5.1, and PowerShell 7 starting a .cmd
-// file, pass it on unescaped and the program reads it again, which is not modelled): refused.
-function joinedWords(text, literalBackslash = false) {
+// The plain grammar: shapes that Bash, PowerShell 7 and 5.1, and an npm .ps1 or .cmd shim all hand
+// over unchanged. No shell is modelled, so a shell rule nobody listed meets a refusal. The failure
+// this prevents: four review rounds each found one more shell rule (touching quotes, PowerShell's
+// curly quotes, comma arrays, number items in comma lists) that turned a launch the old joiner read
+// as talk into a merge approval line in the new session.
+// A bare word: no quote, expansion or cmd character; `#` and `@` never first (a comment, a splat); a
+// backslash only before a letter, digit, `_` or `.` (a Windows path). A dash word holds no colon
+// (`-p:618` is split in two by the .ps1 shim) and is never a bare `--` (the shim drops it).
+const PLAIN_BARE = /^[A-Za-z0-9_./:=+-](?:[A-Za-z0-9_./:=+#@-]|\\(?=[A-Za-z0-9_.]))*$/;
+// An item of an unquoted comma list starts with a letter or `_`, so PowerShell never reads it as a
+// number; the list reads as its items joined by single spaces, as the .ps1 shim passes it on.
+const PLAIN_ITEM = /^[A-Za-z_](?:[A-Za-z0-9_./:=+#@-]|\\(?=[A-Za-z0-9_.]))*$/;
+// Quoted text: no quote mark of any kind inside (a plain apostrophe is allowed inside double quotes,
+// literal in every route), no cmd escape or expansion (^ % !), and in double quotes no $ or backtick.
+const PLAIN_SINGLE = /^'([^'"‘-„^%!]*)'$/;
+const PLAIN_DOUBLE = /^"([^"‘-„$`^%!]*)"$/;
+const PLAIN_SPACE = /[ \t\r\n]/;
+// The prompt's words under the plain grammar, or null (refused) when any token is outside it.
+function plainWords(text) {
   const words = [];
-  let word = null;
-  let quote = null;
-  for (let at = 0; at < text.length; at += 1) {
-    const char = text[at];
-    if (literalBackslash && quote && char === quote && text[at + 1] === quote) { at += 1; word += char; continue; }
-    if (quote === "'") { if (char === "'") quote = null; else word += char; continue; }
-    if (quote === '"') {
-      if (char === '"') quote = null;
-      else if (char === '\\' && !literalBackslash && at + 1 < text.length) { at += 1; word += text[at]; }
-      else word += char;
-      continue;
+  let at = 0;
+  while (at < text.length) {
+    if (PLAIN_SPACE.test(text[at])) { at += 1; continue; }
+    let end = at;
+    if (text[at] === "'" || text[at] === '"') {
+      end = text.indexOf(text[at], at + 1);
+      if (end < 0) return null;
+      end += 1;
+      if (end < text.length && !PLAIN_SPACE.test(text[end])) return null;
+    } else {
+      while (end < text.length && !PLAIN_SPACE.test(text[end])) end += 1;
     }
-    if (/\s/.test(char)) { if (word !== null) words.push(word); word = null; continue; }
-    if (/[{}()^*?[\]]/.test(char)) return null;
-    if (word === null) word = '';
-    if (char === "'" || char === '"') quote = char;
-    else if (char === '\\' && !literalBackslash && at + 1 < text.length) { at += 1; word += text[at]; }
-    else if (char === ',' && literalBackslash) word += ' ';
-    else word += char;
+    const token = text.slice(at, end);
+    at = end;
+    const quoted = PLAIN_SINGLE.exec(token) || PLAIN_DOUBLE.exec(token);
+    if (quoted) {
+      if (/\\(?![A-Za-z0-9_.])/.test(quoted[1])) return null;
+      // PowerShell passes an argument with no space or tab to a .cmd shim without quotes.
+      if (!/[ \t]/.test(quoted[1]) && /[&|<>()]/.test(quoted[1])) return null;
+      words.push(quoted[1]);
+    } else if (token.includes(',')) {
+      const items = token.split(',');
+      if (!items.every(item => PLAIN_ITEM.test(item))) return null;
+      words.push(items.join(' '));
+    } else if (PLAIN_BARE.test(token) && !(token.startsWith('-') && (token === '--' || token.includes(':')))) {
+      words.push(token);
+    } else return null;
   }
-  if (word !== null) words.push(word);
-  if (literalBackslash && words.some(item => item.includes('"'))) return null;
   return words;
 }
-// PowerShell also reads the typographic quotes as quote marks: ‘ ’ ‚ ‛ as single
-// quotes and “ ” „ as double quotes, any of them closing any of its kind.
-function powerShellQuotes(text) { return text.replace(/[‘’‚‛]/g, "'").replace(/[“”„]/g, '"'); }
 function launchMerges(text) {
   if (!mergeWording(text)) return false;
   if (LAUNCH_RESHAPES.test(text) || LAUNCH_RUNS_MERGE.test(text)) return true;
+  const words = plainWords(text);
+  if (words === null) return true;
   const cut = text.length > CUT_RISK_CHARS;
-  // Read as typed and with PowerShell's quote marks; each reading as typed, its quoted parts alone and
-  // joined (with escapes undone), and its words as joinedWords joins them with Bash's rules and with
-  // the PowerShell rules it handles, each word alone and all of them joined (a host may join separate
-  // arguments into one prompt).
-  for (const reading of new Set([text, powerShellQuotes(text)])) {
-    const parts = wordsOf(reading);
-    const pieces = [reading, parts.join(' '), ...parts.flatMap(word => [word, word.replace(/\\(.)/gs, '$1')])];
-    for (const literalBackslash of [false, true]) {
-      const joined = joinedWords(reading, literalBackslash);
-      if (joined === null) return true;
-      pieces.push(...joined, joined.join(' '));
-    }
+  // Two readings: the words as accepted, and with each backslash escape undone (Bash drops a backslash
+  // outside quotes). Each reading is checked as the whole text, word by word, and with all words
+  // joined by one space (a host may join separate arguments into one prompt).
+  for (const reading of [words, words.map(word => word.replace(/\\(.)/gs, '$1'))]) {
+    const pieces = [text, ...reading, reading.join(' ')];
     if (pieces.some(piece => normalise(piece).split(PROMPT_LINES).some(line => lineApproves(line, cut)))) return true;
   }
   return false;

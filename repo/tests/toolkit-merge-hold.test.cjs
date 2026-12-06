@@ -933,9 +933,19 @@ test('a brief that only talks about merging starts; one that would approve or ru
     'claude -p merge 618',
   ];
   for (const command of launches) assert.match(decide(ctx, bash(ctx.repo, command))?.deny || '', /must not approve a merge/, command);
-  // The same brief with an owner approval in it, read through each hostile shape, is never accepted.
+  // The same brief with an owner approval in it, read through each hostile shape, is never accepted,
+  // and nor is the approval written with PowerShell's quote marks around it or between its words.
+  const brief = 'Please carry on.\nmerge owner/a#5\nThanks.';
   const accepts = text => decide(ctx, bash(ctx.repo, `claude -p '${text}'`)) === null;
-  hostile.expectDefaultDeny(assert, accepts, hostile.variants('Please carry on.\nmerge owner/a#5\nThanks.').filter(shape => !shape.text.includes("'")));
+  hostile.expectDefaultDeny(assert, accepts, hostile.variants(brief));
+  const marked = Object.entries(hostile.POWERSHELL_QUOTES).flatMap(([name, mark]) => [
+    { id: `${name}-around`, text: `${mark}${brief}${mark}` },
+    { id: `${name}-between`, text: `merge${mark} ${mark}owner/a#5` },
+    { id: `${name}-inside`, text: `'${brief.replace('merge ', `merge${mark} ${mark}`)}'` },
+  ]);
+  for (const tool of ['Bash', 'PowerShell']) {
+    hostile.expectDefaultDeny(assert, text => decide(ctx, { cwd: ctx.repo, tool_name: tool, tool_input: { command: `claude -p ${text}` } }) === null, marked);
+  }
 });
 
 // The launch rule reads the prompt as the shell hands it over: quoted and unquoted parts that touch
@@ -1009,16 +1019,102 @@ test("a launch reshaped by a PowerShell comma array or inner double quotes into 
       assert.match(decide(ctx, { cwd: ctx.repo, tool_name: tool, tool_input: { command } })?.deny || '', /must not approve a merge/, `${tool}: ${command}`);
     }
   }
-  // Talk-only launches still start: a comma in a flag value, a doubled quote mark inside its own kind
-  // of quotes, a quoted brief and a Windows path.
+  // Talk-only launches still start: a comma in a flag value, an apostrophe inside double quotes, a
+  // quoted brief and a Windows path.
   const talk = [
     'claude -p "Gate: G2 Review. Task #1585 touches the merge hold; do not merge anything." --allowedTools Read,Grep',
     'codex exec --config a=1,b=2 "Review the merge train script"', 'codex exec "Review the merge train script" --add-dir C:\\a,C:\\b',
-    `claude -p "It''s about the merge rules"`, `claude -p 'It''s about the merge rules'`, `codex exec "Don't merge; review PR 1818 only."`,
+    `claude -p "It''s about the merge rules"`, `codex exec "Don't merge; review PR 1818 only."`,
     "codex exec 'Read the merge guard rules (#827) first.'", 'codex exec -C C:\\Users\\x\\GitHub\\repo "Read the merge guard rules (#827) first, then fix the failing tests."',
   ];
   for (const command of talk) {
     for (const tool of ['Bash', 'PowerShell']) assert.equal(decide(ctx, { cwd: ctx.repo, tool_name: tool, tool_input: { command } }), null, `${tool}: ${command}`);
+  }
+});
+
+// The launch prompt is read with a closed grammar that every route hands over unchanged: plain words,
+// comma lists whose items all start with a letter, and quoted text with no quote marks, ^, % or ! (and
+// no $ or backtick inside double quotes); a plain apostrophe may sit inside double quotes. Merge
+// wording with anything else is refused. Each shape below started at 535dd5c, whose reader modelled
+// shell rules one at a time: PowerShell turns a comma-list item such as 0x71a, 618L or 618.0 into a
+// number (`merge,0x71a` reaches the program as `merge 1818`), the npm .ps1 shim drops a bare `--` and
+// splits `-p:618`, a splat drops a word, and cmd may expand `!x!`.
+const LAUNCH_TOOLS = ['Bash', 'PowerShell'];
+const launchDecision = (ctx, tool, command) => decide(ctx, { cwd: ctx.repo, tool_name: tool, tool_input: { command } });
+test('the launch grammar: each rule accepts its plain shapes and refuses the rest', (t) => {
+  const ctx = context(t);
+  const prompt = "'Review the merge rules'";
+  const accepted = [
+    ['--allowedTools Read,Grep', 'a dash word and a comma list of words'], ['-C C:\\Users\\x\\repo', 'a dash word and a Windows path'],
+    ['--config a=1,b=2', 'comma-list items with = starting with a letter'], ['-c model_reasoning_effort=high', 'a bare word with = and _'],
+    ['notes.md +x 1.5', 'bare words, a number outside a comma list'], ['_a,b_', 'items starting with a letter or _'],
+    ['"Don\'t stop"', 'a plain apostrophe inside double quotes'], ["'a (x) & b'", 'cmd characters in quoted text with a space'],
+    ["'C:\\Users\\x\\file.md'", 'a backslash before a letter or dot in quoted text'], ["''", 'an empty quoted string'],
+  ];
+  for (const [words, why] of accepted) {
+    for (const tool of LAUNCH_TOOLS) assert.equal(launchDecision(ctx, tool, `codex exec ${prompt} ${words}`), null, `${tool} accepts ${why}: ${words}`);
+  }
+  const refused = [
+    ['--', 'a bare --'], ['-p:618', 'a dash word with a colon'], ['--model:opus', 'a long dash word with a colon'], ['"wait!"', '! inside double quotes'],
+    ["'wait!'", '! inside single quotes'], ["'a^b'", 'a caret in quoted text'], ["'50%'", 'a percent sign in quoted text'], ['#x', 'a word starting with #'],
+    ['@x', 'a word starting with @ (a splat)'], ['x\\', 'a trailing backslash'], ['a\\ b', 'an escaped space'], ["'C:\\x\\'", 'a backslash last in quoted text'],
+    ['"a\\"b"', 'an escaped double quote'], [`'a"b'`, 'a double quote inside single quotes'], [`"a""b"`, 'a doubled double quote'], ["'(x)'", 'a cmd character in quoted text without a space'],
+    ['1.5,2.0', 'a comma-list item starting with a digit'], ['a,,b', 'an empty comma-list item'], [',a', 'a comma list starting with a comma'], ['a,-b', 'an item starting with a dash'],
+    ["a,'b'", 'a quoted comma-list item'], ["'x'y", 'quoted text touching a word'], ['x"y"', 'a word touching quoted text'], ['\u2018x\u2019', 'a curly single quote'],
+    ['\u201Cx\u201D', 'a curly double quote'], ['x\u201Ey', 'a low double quote inside a word'], ["'x", 'an unclosed quote'], ['a\u00A0b', 'a no-break space inside a word'],
+    ['{a,b}', 'a brace'], ['a*', 'a glob'], ['a?', 'a glob character'], ['(x)', 'a parenthesis'],
+  ];
+  for (const [words, why] of refused) {
+    for (const tool of LAUNCH_TOOLS) assert.match(launchDecision(ctx, tool, `codex exec ${prompt} ${words}`)?.deny || '', /must not approve a merge/, `${tool} refuses ${why}: ${words}`);
+  }
+  // Text without merge wording is never read by the grammar, so it starts as before.
+  for (const tool of LAUNCH_TOOLS) assert.equal(launchDecision(ctx, tool, "codex exec 'Review the docs' -- -p:1 @x a,,b"), null, tool);
+});
+
+test('every launch shape the review rounds found is refused, talk-only launches start, and the accepted costs are refused', (t) => {
+  const ctx = context(t);
+  // Rounds 1 to 4 and the G0 plan (H1-r4, L1-r4, and three shapes the default-deny sketch missed).
+  const leaks = [
+    "codex exec merge,'618'", 'codex exec merge, 618', 'codex exec merge ,618',
+    'codex exec merge,0x26a', 'codex exec merge,0X26A', 'codex exec merge,0x71a', 'claude -p merge,0x71a', 'codex exec merge,618L', 'codex exec merge,618l',
+    'codex exec merge,618d', 'codex exec merge,6.18e2', 'codex exec merge,618.0', 'codex exec merge,618.', 'codex exec merge,0.603515625kb', 'codex exec merge,0618',
+    'codex exec merge, 0x26a', 'codex exec merge ,0x26a', "codex exec 'ok to merge',0x26a", "codex exec 'merge',0x26a", 'codex exec 0x26a,merge',
+    'codex exec Please,merge,0x26a', "claude -p 'ok to merge',618L", 'codex exec merge,0b1001101010', 'codex exec merge,618u', 'codex exec merge,618n',
+    'codex exec merge,1e3', "codex exec merge,'0x26a'",
+    'codex exec merge @x 618', "codex exec 'merge^' 618", "codex.cmd exec 'merge^' 618", 'claude -p merge @args 1818',
+    'codex exec merge -- 618', 'claude -p "ok to merge" -- 618', "claude -p 'merge' -- '618'", 'codex exec merge -p:618', 'codex exec merge -x:618',
+    'codex exec "ok to merge !x!618"',
+  ];
+  for (const command of leaks) {
+    for (const tool of LAUNCH_TOOLS) assert.match(launchDecision(ctx, tool, command)?.deny || '', /must not approve a merge/, `${tool}: ${command}`);
+  }
+  const talk = [
+    'claude -p "Gate: G2 Review. Task #1585 touches the merge hold; do not merge anything." --allowedTools Read,Grep',
+    'codex exec --config a=1,b=2 "Review the merge train script"', 'codex exec "Review the merge train script" --add-dir C:\\a,C:\\b',
+    `claude -p "It''s about the merge rules"`, `codex exec "Don't merge; review PR 1818 only."`, "codex exec 'Read the merge guard rules (#827) first.'",
+    'codex exec -C C:\\Users\\x\\GitHub\\repo "Read the merge guard rules (#827) first, then fix the failing tests."',
+    "claude -p 'Review the merge train, then stop.' --allowedTools Read,Grep,Glob", "codex exec 'Check PRs 1817, 1818 for merge readiness notes, then report.'",
+    "claude -p 'Gate: G2 Review\nRead the merge hold section, then report.'", "codex exec -c model_reasoning_effort=high 'Review the merge hold, 3 files.'",
+    "claude -p 'Review PR 1818 at 535dd5c; the merge hold change only.' --model opus",
+    "claude -p 'Work in C:\\Users\\x\\GitHub\\repo and read the merge rules first.'", 'codex exec "Review the merge hold in C:\\Users\\x\\GitHub\\repo, then report."',
+    "claude -p 'Gate: G2 Review\nRoute: owner-claude\nRead the merge hold section (#827), then stop.'", "codex exec 'Do not merge anything; PR 1818 is under review.'",
+    "codex exec 'Review the merge hold, see C:\\Users\\x\\file.md'", 'claude -p "Read the merge rules" --allowedTools Read,Grep', 'claude -p merge,abc',
+    `claude -p '${RULES_BRIEF}'`,
+  ];
+  for (const command of talk) {
+    for (const tool of LAUNCH_TOOLS) assert.equal(launchDecision(ctx, tool, command), null, `${tool}: ${command}`);
+  }
+  // Accepted costs: talk-only launches outside the grammar, each refused on main too.
+  const costs = [
+    "claude -p 'It''s about the merge rules'", "codex exec --max 1.5,2.0 'Review the merge train script'", 'claude -p Review the merge rules, then report',
+    'codex exec "Review the merge train, see \\"Round cap\\" first"', `codex exec 'Read the "merge rules" doc first'`, `claude -p "Review the merge hold's ""quote"" handling"`,
+    'codex exec \u2018Review the merge rules\u2019', 'codex exec \u201CReview the merge rules\u201D', 'cd x && claude -p "Review the merge rules"',
+    'codex exec "Don\'t merge yet!"', "claude -p 'Review the merge rules' -- extra", 'codex exec --model:opus "Review the merge rules"',
+    'claude -p -- "Review the merge rules"', 'cd repo; codex exec "Review the merge train script"', '& codex exec "Review the merge rules"',
+    'codex exec "Review the merge hold, see C:\\Users\\x\\"',
+  ];
+  for (const command of costs) {
+    for (const tool of LAUNCH_TOOLS) assert.match(launchDecision(ctx, tool, command)?.deny || '', /must not approve a merge/, `${tool}: ${command}`);
   }
 });
 
