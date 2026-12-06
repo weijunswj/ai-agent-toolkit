@@ -9,6 +9,7 @@ const path = require('node:path');
 const test = require('node:test');
 const { spawnSync } = require('node:child_process');
 const cleanup = require('../scripts/toolkit-cleanup.cjs');
+const { holdOnRemove } = require('./support/remove-temp-folder.cjs');
 
 const git = (cwd, ...args) => {
   const result = spawnSync('git', ['-C', cwd, '-c', 'user.name=T', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args], { encoding: 'utf8' });
@@ -542,4 +543,39 @@ test('a Windows short name cannot hide a worktree: paths are compared by the nam
   assert.deepEqual([below.cleaned, above.cleaned], Array(2).fill({ worktrees: 0, files: 0, folders: 0, branches: 0 }));
   assert.equal(fs.readFileSync(path.join(tree, 'notes', 'unsaved.txt'), 'utf8'), 'only copy\n');
   assert.equal(fs.readFileSync(path.join(tempTree, 'unsaved.txt'), 'utf8'), 'only copy\n');
+});
+
+// Windows can hold a file in a scrap for a moment (a virus scan, an editor letting go). Node 24's
+// rmSync maxRetries gives up on a held file at once (Node 22 retries), so cleanup retries on any
+// version, and a scrap still held at the deadline is reported failed, never counted as cleaned.
+test('a scrap with a file another process holds open is removed once the hold ends', async t => {
+  const w = world(t);
+  const folder = path.join(w.main, '.tmp', 'run-held');
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, 'a.txt'), 'x');
+  const seen = holdOnRemove(t, folder);
+  let done;
+  try { done = w.apply({ paths: [folder] }); } finally { await seen.hold?.released; }
+  assert.equal(seen.target, folder, 'the scrap was removed while held');
+  assert.equal(byPath(done, folder).action, 'removed');
+  assert.deepEqual([done.failed, done.cleaned], [[], { worktrees: 0, files: 1, folders: 1, branches: 0 }]);
+  assert.equal(fs.existsSync(folder), false);
+});
+
+test('a scrap still held when the wait ends is reported failed with its error and counted nowhere', t => {
+  const w = world(t);
+  const folder = path.join(w.main, '.tmp', 'run-stuck');
+  fs.mkdirSync(folder);
+  fs.writeFileSync(path.join(folder, 'a.txt'), 'x');
+  let tries = 0;
+  const stuck = new Proxy(fs, { get: (target, key) => (key === 'rmSync'
+    ? (item, options) => { if (path.resolve(item) !== folder) return target.rmSync(item, options); tries += 1; throw Object.assign(new Error(`EPERM: operation not permitted, rmdir '${item}'`), { code: 'EPERM' }); }
+    : target[key]) });
+  const started = Date.now();
+  const done = w.apply({ paths: [folder] }, { fs: stuck, heldWaitMs: 300 });
+  assert.ok(Date.now() - started >= 300, 'it waited for the hold to end');
+  assert.ok(tries >= 3, `tried ${tries} times`);
+  assert.deepEqual([byPath(done, folder).action, byPath(done, folder).reason], ['failed', 'EPERM']);
+  assert.deepEqual([done.failed, done.cleaned], [[folder], { worktrees: 0, files: 0, folders: 0, branches: 0 }]);
+  assert.equal(fs.existsSync(path.join(folder, 'a.txt')), true);
 });

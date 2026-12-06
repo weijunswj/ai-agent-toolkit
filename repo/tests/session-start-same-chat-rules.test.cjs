@@ -14,7 +14,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
-const { removeTempFolder } = require('./support/remove-temp-folder.cjs');
+const { holdOnRemove, removeTempFolder } = require('./support/remove-temp-folder.cjs');
 
 const support = require('./toolkit-governed-fixture-support.cjs');
 const hook = require('../scripts/toolkit-governance-hook.cjs');
@@ -277,4 +277,14 @@ if (process.argv.includes('--notes')) {
   const folder = fs.readFileSync(said, 'utf8');
   assert.ok(folder.includes('toolkit-refresh-snapshot-'));
   assert.equal(fs.existsSync(folder), false, `left behind: ${folder}`);
+});
+
+// Windows can still hold a file in the notes read's temporary folder as it is removed. Node 24's rmSync
+// maxRetries gives up on a held file at once (Node 22 retries), so the removal retries on any version.
+test('a notes read whose temporary folder has a file another process holds open removes it once the hold ends', async (t) => {
+  const dir = tmp('same-chat-notes-held-');
+  const seen = holdOnRemove(t, target => path.basename(target).startsWith('toolkit-session-notes-'));
+  try { rulesModule.staleNotes({ state: 'ENABLED', root: dir }, {}, 1500); } finally { await seen.hold?.released; }
+  assert.ok(seen.target, 'the temporary folder was removed while held');
+  assert.equal(fs.existsSync(seen.target), false, `left behind: ${seen.target}`);
 });

@@ -385,6 +385,7 @@ test('Codex settings: damaged markers left alone while the rules blocks go is th
 
 // ---- The other parts: app settings, helper agent files, skill copies and the Toolkit folder ----
 const parts = require('../scripts/toolkit-remove-parts.cjs');
+const { holdOnRemove } = require('./support/remove-temp-folder.cjs');
 const { ClaudeSubagentDepthSetting } = require('../scripts/toolkit-claude-subagent-depth.cjs');
 const { canonicalPath } = require('../scripts/toolkit-canonical-path.cjs');
 const { OfficialN8nSkills } = require('../scripts/toolkit-n8n-official-skills.cjs');
@@ -1254,4 +1255,47 @@ test('an empty update reports folder is still listed and goes, with its parent',
   assert.deepEqual(itemsOf(plan, 'update_reports').map(item => item.action), ['remove']);
   assert.equal(h.make().apply(plan.code).ok, true);
   assert.equal(fs.existsSync(path.dirname(h.reportDir)), false);
+});
+
+// Windows can hold a file in the Toolkit folder for a moment (a virus scan, a process letting go).
+// Node 24's rmSync maxRetries gives up on a held file at once (Node 22 retries), so the removal
+// retries on any version, and an entry still held at the deadline is reported failed, never removed.
+test('the Toolkit folder: an entry with a file another process holds open is removed once the hold ends', async t => {
+  const home = s.tempHome(t);
+  const folder = path.join(home, '.ai-agent-toolkit');
+  const source = path.join(folder, 'source');
+  fs.mkdirSync(source, { recursive: true }); fs.writeFileSync(path.join(source, 'x'), 'x');
+  const part = new parts.ToolkitFolderPart({ home, plugins: () => ({}) });
+  const items = part.plan();
+  const seen = holdOnRemove(t, source);
+  let results;
+  try { results = part.apply(items); } finally { await seen.hold?.released; }
+  assert.equal(seen.target, source, 'the entry was removed while held');
+  assert.deepEqual(results, [{ what: '~/.ai-agent-toolkit/source', result: 'removed' }, { what: '~/.ai-agent-toolkit', result: 'removed' }]);
+  assert.equal(fs.existsSync(folder), false);
+});
+
+test('the Toolkit folder: an entry still held when the wait ends is reported failed, naming it, and the folder is kept', t => {
+  const home = s.tempHome(t);
+  const folder = path.join(home, '.ai-agent-toolkit');
+  const source = path.join(folder, 'source');
+  fs.mkdirSync(source, { recursive: true }); fs.writeFileSync(path.join(source, 'x'), 'x');
+  const part = new parts.ToolkitFolderPart({ home, plugins: () => ({}), heldWaitMs: 300 });
+  const items = part.plan();
+  const rmSync = fs.rmSync;
+  let tries = 0;
+  t.mock.method(fs, 'rmSync', (target, options) => {
+    if (target !== source) return rmSync.call(fs, target, options);
+    tries += 1;
+    throw Object.assign(new Error(`EPERM: operation not permitted, rmdir '${target}'`), { code: 'EPERM' });
+  });
+  const started = Date.now();
+  const results = part.apply(items);
+  assert.ok(Date.now() - started >= 300, 'it waited for the hold to end');
+  assert.ok(tries >= 3, `tried ${tries} times`);
+  assert.equal(results.length, 1);
+  assert.equal(results[0].what, '~/.ai-agent-toolkit/source');
+  assert.equal(results[0].result, 'failed');
+  assert.match(results[0].reason, /^Could not remove the Toolkit folder entry .+source: still failing after 300 ms of retries \(EPERM: operation not permitted/);
+  assert.equal(fs.readFileSync(path.join(source, 'x'), 'utf8'), 'x');
 });

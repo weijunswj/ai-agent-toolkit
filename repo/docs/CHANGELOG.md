@@ -1,5 +1,18 @@
 # Toolkit Changelog
 
+## 3.250.2
+
+### Fixed
+
+- **Removals wait out a held file on every Node version:** `toolkit cleanup`, `remove toolkit`, the same-chat rules refresh, the test runner and the hook test pack now retry a file Windows still holds (EBUSY or EPERM) every 100 ms up to a set wait. Node 24's own retry gave up on a held file at once. When the wait ends, the test runner and the hook test pack fail naming the folder, and `toolkit cleanup` and `remove toolkit` report the item as failed. The same-chat rules refresh leaves its temporary folder behind without failing, as before, so a held file never stops a chat.
+
+## 3.250.1
+
+### Fixed
+
+- **Gate route check reads the cloud Projects spawn opening:** a cloud Projects thread opens with the session context, the host's spawn wake and then the spawn relay. The check read that wake as text before the relay, took the message for a brief quoting a relay, and let Gate and Route lines after a quoted or injected relay close replace the coordinator's gate, so a G2 could read as a G1. The host's one closed spawn wake before the relay now counts as host text, so only the coordinator's note decides. The Claude desktop opening, where the relay is the whole first message, was already read right; the tests and hook pack rows now use both real openings.
+- **Gate route check reads wake and relay tags in linear time:** the spawn wake, the spawn relay and the relays quoted in a note are now found without backtracking patterns, so a first message that repeats `reason="spawn"` in one tag, opens many relay tags that never close, or quotes many relays in a note parses at once instead of taking seconds to minutes. The spawn reason is the whole `reason` attribute: `data-reason="spawn"` marks neither a wake nor a relay.
+
 ## 3.250.0
 
 ### Fixed

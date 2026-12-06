@@ -50,6 +50,7 @@ const nodeFs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { removeHeld, TIMEOUT_MS: HELD_WAIT_MS } = require('./toolkit-held-remove.cjs');
 const { githubSlug } = require('./toolkit-permissions.cjs');
 
 const STALE_DAYS = 7;
@@ -79,10 +80,10 @@ const fold = text => (path.sep === '\\' ? text.toLowerCase() : text);
 const isGitName = name => name.toLowerCase() === '.git';
 
 class ScratchCleaner {
-  #fs; #run; #home; #tmpdir; #cwd; #now;
+  #fs; #run; #home; #tmpdir; #cwd; #now; #heldWaitMs;
 
-  constructor({ fs = nodeFs, run = spawnSync, home = os.homedir(), tmpdir = os.tmpdir(), cwd = process.cwd(), now = () => new Date() } = {}) {
-    this.#fs = fs; this.#run = run; this.#home = home; this.#tmpdir = tmpdir; this.#cwd = cwd; this.#now = now;
+  constructor({ fs = nodeFs, run = spawnSync, home = os.homedir(), tmpdir = os.tmpdir(), cwd = process.cwd(), now = () => new Date(), heldWaitMs = HELD_WAIT_MS } = {}) {
+    this.#fs = fs; this.#run = run; this.#home = home; this.#tmpdir = tmpdir; this.#cwd = cwd; this.#now = now; this.#heldWaitMs = heldWaitMs;
   }
 
   #git(cwd, args, { timeout = 30000 } = {}) {
@@ -389,7 +390,7 @@ class ScratchCleaner {
           if (!removed.ok) throw new Error(removed.err || 'git refused to remove the worktree');
           result.cleaned.worktrees += 1;
         } else {
-          this.#fs.rmSync(item.path, { recursive: item.kind === 'folder', force: false, maxRetries: 3, retryDelay: 200 });
+          removeHeld(item.path, { fs: this.#fs, recursive: item.kind === 'folder', force: false, timeoutMs: this.#heldWaitMs, what: 'the scrap' });
           result.cleaned.files += item.files;
           if (item.kind === 'folder') result.cleaned.folders += 1;
         }
