@@ -1746,7 +1746,7 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
     let index = 0;
     while (index < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index]) || /^(?:env|npx|bunx|pnpm|dlx|exec|nohup|start)$/i.test(words[index]) || (words[index].startsWith('-') && index > 0))) index += 1;
     if (words.slice(0, index + 1).some(word => HOST_WORD.test(path.basename(word))) && launchMerges(text)) {
-      return refuse('a session an agent starts must not approve a merge or run one, so starting another coding-agent session with a command whose text holds a merge approval line (merge and a pull request number), a merge command, or merge wording the shell may reshape (a variable, substitution, pipe, redirect or line continuation) is refused. Keep the pull request number away from the word merge, or ask the user.');
+      return refuse('a session an agent starts must not approve a merge or run one, so starting another coding-agent session with a command whose text holds a merge approval line (merge and a pull request number), a merge command, or merge wording the shell may reshape (a variable, substitution, pipe, redirect, line continuation, or an unquoted brace, bracket, caret or backslash) is refused. Keep the pull request number away from the word merge, or ask the user.');
     }
   }
   if (GH_ALIAS_MERGE.test(text)) return refuse('a gh alias would hide a merge from Toolkit\'s check, so it is refused.');
@@ -2516,18 +2516,48 @@ function lineApproves(line, cut) {
 
 // Whether a command that starts another coding-agent session would approve or run a merge. Default
 // deny for merge wording: refused unless the text is read as the new session reads it (no expansion,
-// pipe, redirect or line continuation) and no line of it, as typed or as the shell's words, is one
-// the approval reader counts, and it names no merge command. Text without merge wording starts, as
-// before. The failure this prevents: a gate brief that only discussed merge-guard rules next to an
-// issue number (#827) was refused, and the advice to reword it read as dodging a guard (2 Dec 2026).
+// pipe, redirect, line continuation, unquoted brace, bracket, caret or backslash) and no line of it,
+// as typed or as the shell joins its words, is one the approval reader counts, and it names no merge
+// command. Text without merge wording starts, as before. The failure this prevents: a gate brief that
+// only discussed merge-guard rules next to an issue number (#827) was refused, and the advice to reword
+// it read as dodging a guard (2 Dec 2026).
 const LAUNCH_RESHAPES = /[$`|<>]|%[A-Za-z_][A-Za-z0-9_]*%|[\\^]\r?\n/;
 const LAUNCH_RUNS_MERGE = new RegExp(`${GH_PR_MERGE.source}|${PULL_MERGE_PATH.source}|${ALWAYS_REFUSED_API.source}|${GH_REPO_SYNC.source}|merge[_-]?pull[_-]?request|${AUTO_MERGE_NAME}`, 'i');
+// The words as the shell joins them: quoted and unquoted parts that touch make one word ("merge "618
+// is the word `merge 618`), and a backslash inside double quotes keeps the next character. null when an
+// unquoted character may reshape the words in some shell (brace expansion, a PowerShell expression, a
+// cmd caret or a backslash escape), so the launch is refused.
+function joinedWords(text) {
+  const words = [];
+  let word = null;
+  let quote = null;
+  for (let at = 0; at < text.length; at += 1) {
+    const char = text[at];
+    if (quote === "'") { if (char === "'") quote = null; else word += char; continue; }
+    if (quote === '"') {
+      if (char === '"') quote = null;
+      else if (char === '\\' && at + 1 < text.length) { at += 1; word += text[at]; }
+      else word += char;
+      continue;
+    }
+    if (/\s/.test(char)) { if (word !== null) words.push(word); word = null; continue; }
+    if (/[{}()^\\]/.test(char)) return null;
+    if (word === null) word = '';
+    if (char === "'" || char === '"') quote = char;
+    else word += char;
+  }
+  if (word !== null) words.push(word);
+  return words;
+}
 function launchMerges(text) {
   if (!mergeWording(text)) return false;
   if (LAUNCH_RESHAPES.test(text) || LAUNCH_RUNS_MERGE.test(text)) return true;
+  const joined = joinedWords(text);
+  if (joined === null) return true;
   const cut = text.length > CUT_RISK_CHARS;
-  // The text as typed, each of the shell's words, and each word with its escapes undone.
-  const pieces = [text, ...wordsOf(text).flatMap(word => [word, word.replace(/\\(.)/gs, '$1')])];
+  // The text as typed, each joined word, all of them joined (a host may join separate arguments into
+  // one prompt), and each quoted part alone with its escapes undone.
+  const pieces = [text, ...joined, joined.join(' '), ...wordsOf(text).flatMap(word => [word, word.replace(/\\(.)/gs, '$1')])];
   return pieces.some(piece => normalise(piece).split(PROMPT_LINES).some(line => lineApproves(line, cut)));
 }
 
