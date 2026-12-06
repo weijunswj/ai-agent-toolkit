@@ -72,7 +72,7 @@ test('row 1 (the writer): a disposal pruned off the list stays disposed, with it
 // open row on the page holds READY_TO_CLOSE back).
 
 const sha = n => n.toString(16).padStart(40, 'a');
-const green = name => ({ kind: 'CheckRun', name, status: 'COMPLETED', conclusion: 'SUCCESS', required: false });
+const green = name => ({ __typename: 'CheckRun', databaseId: 1, name, status: 'COMPLETED', conclusion: 'SUCCESS', isRequired: false, checkSuite: { app: { databaseId: 15368 }, workflowRun: { event: 'pull_request', file: { path: '.github/workflows/validate.yml' } } } });
 const PAGE = '# TASK\n\n## WHY\n\n### PROBLEM\n\nP.\n\n### FIX\n\nF.\n\n### IF WE SKIP\n\nS.\n\n## DONE WHEN\n\n- [x] One\n\nNearest child: none, a new area.\n';
 const controller = { session: 'controller-1', prefix: 'INT-TK421-' };
 
@@ -471,7 +471,7 @@ function reviewWorld() {
     store: { kind: 'github', repository: 'acme/state-store', branch: 'main', path: `state/${repository}/` }, required_checks: ['validate'],
   });
   const catalogue = [{ issue: 5, class: 'COMMITTED', parent: 421, order: 1 }];
-  const GREEN = [{ __typename: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: at(START), checkSuite: { app: { databaseId: 15368 } }, isRequired: false }];
+  const GREEN = [{ __typename: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: at(START), databaseId: 1, checkSuite: { app: { databaseId: 15368 }, workflowRun: { event: 'pull_request', file: { path: '.github/workflows/validate.yml' } } }, isRequired: false }];
   github.addIssue(421, { body: '## CURRENT\n' });
   github.addIssue(5, { parent: 421 });
   const store = new state.StateStore({ transport: github, store: binding.store, now: () => at(github.clock), toolkitVersion: '3.9.0' });

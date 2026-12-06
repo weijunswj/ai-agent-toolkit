@@ -31,7 +31,7 @@ test.after(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, fo
 const worlds = [];
 
 // One check run of GitHub Actions, completed `minute` minutes after START.
-const run = (name, conclusion, minute = 0) => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion, completedAt: iso(START + minute * 60000), checkSuite: { app: { databaseId: 15368 } }, isRequired: false });
+const run = (name, conclusion, minute = 0) => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion, completedAt: iso(START + minute * 60000), databaseId: minute + 1, checkSuite: { app: { databaseId: 15368 }, workflowRun: { event: 'pull_request', file: { path: '.github/workflows/validate.yml' } } }, isRequired: false });
 const GREEN = [run('validate', 'SUCCESS')];
 const RED = [run('tests-linux (linux-1)', 'FAILURE'), run('gate', 'FAILURE'), run('validate', 'FAILURE')];
 // The shape that once read as red: failed rows a newer run of the same checks replaced.

@@ -15,6 +15,7 @@ const { spawnSync } = require('node:child_process');
 const test = require('node:test');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const { fixture, built } = require('./support/merge-train-fixture.cjs');
+const checkFacts = require('./support/check-facts.cjs');
 
 const at = minutes => new Date(Date.UTC(2026, 10, 27, 0, minutes)).toISOString();
 const G2_STAMP = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
@@ -31,9 +32,9 @@ function facts(f, { ready = [], trains = [], main = [], committedAt = undefined 
   }
   const file = path.join(f.root, `facts-${Math.random().toString(16).slice(2)}.json`);
   fs.writeFileSync(file, JSON.stringify({
-    default_branch: 'main', pulls, main_checks: main, ...(committedAt ? { main_committed_at: committedAt } : {}),
+    default_branch: 'main', pulls, ...checkFacts.live(null, main), ...(committedAt ? { main_committed_at: committedAt } : {}),
     comments: Object.fromEntries(ready.map(([number, head]) => [number, [{ body: `Toolkit-G2: PASS ${head} tier=NORMAL\n${G2_STAMP}`, author_association: 'OWNER', created_at: at(1) }]])),
-    checks: Object.fromEntries(ready.map(([, head]) => [head, green])),
+    ...checkFacts.liveAll(ready.map(([, head]) => [head, green])),
     files: Object.fromEntries(ready.map(([number]) => [number, [`f${number}.txt`]])),
   }));
   return file;
@@ -183,7 +184,7 @@ test('land waits while main\'s required checks run: the train still takes joiner
   const first = built(f, [f.member(1, one)]);
   const live = main => {
     const file = path.join(f.root, `land-${main.length}.json`);
-    fs.writeFileSync(file, JSON.stringify({ 50: { state: 'OPEN', head: first.result.head, body: '' }, 1: { state: 'OPEN', head: one, body: 'Change.\n\nBump: patch\nUAT: NOT_REQUIRED (internal)\n' }, main_checks: main }));
+    fs.writeFileSync(file, JSON.stringify({ ...checkFacts.live(first.result.head, checkFacts.GREEN), 50: { state: 'OPEN', head: first.result.head, body: '' }, 1: { state: 'OPEN', head: one, body: 'Change.\n\nBump: patch\nUAT: NOT_REQUIRED (internal)\n' }, ...checkFacts.live(null, main) }));
     return file;
   };
   const busy = train.run(['land', '--manifest', first.out, '--pr', '50', '--head', first.result.head, '--main', 'main', '--live', live(running)], f.repo, f.opts);
@@ -214,7 +215,7 @@ test('a required check with no run yet at a new main head counts as running, unt
   const first = built(f, [f.member(1, one)]);
   const live = at => {
     const file = path.join(f.root, `land-${Date.parse(at)}.json`);
-    fs.writeFileSync(file, JSON.stringify({ 50: { state: 'OPEN', head: first.result.head, body: '' }, 1: { state: 'OPEN', head: one, body: 'Change.\n\nBump: patch\nUAT: NOT_REQUIRED (internal)\n' }, main_checks: [], main_committed_at: at }));
+    fs.writeFileSync(file, JSON.stringify({ ...checkFacts.live(first.result.head, checkFacts.GREEN), 50: { state: 'OPEN', head: first.result.head, body: '' }, 1: { state: 'OPEN', head: one, body: 'Change.\n\nBump: patch\nUAT: NOT_REQUIRED (internal)\n' }, main_checks: [], main_committed_at: at }));
     return file;
   };
   const waits = train.run(['land', '--manifest', first.out, '--pr', '50', '--head', first.result.head, '--main', 'main', '--live', live(fresh)], f.repo, f.opts);

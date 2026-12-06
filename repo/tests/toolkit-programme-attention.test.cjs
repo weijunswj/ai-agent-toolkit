@@ -962,7 +962,7 @@ test('attention lists every open pull request with its owner, next step and fail
   const fx = fixture({ catalogue });
   fx.store.write('child', 423, { ...state.newChild({ repository: 'acme/app', outcome: catalogue[0] }), lifecycle: 'ACTIVE', next_action: `Builder: ${'finish the slice '.repeat(12)}` }, { sha: null, previous: null });
   const before = hours => new Date(fx.github.clock - hours * 3600 * 1000).toISOString();
-  const job = (name, conclusion) => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion, completedAt: before(1), checkSuite: { app: { databaseId: 15368 } }, isRequired: false });
+  const job = (name, conclusion) => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion, completedAt: before(1), databaseId: 1, checkSuite: { app: { databaseId: 15368 }, workflowRun: { event: 'pull_request', file: { path: '.github/workflows/validate.yml' } } }, isRequired: false });
   fx.github.addPr(900, { head: SHA_A, title: 'The owned slice', body: 'Refs #423', createdAt: before(30), contexts: [job('validate', 'FAILURE')] });
   fx.github.addPr(901, { head: SHA_A, title: 'A title that runs past\u0007 the sixty characters the list keeps of it', createdAt: before(7 * 24 + 1), author: 'app/github-actions', isDraft: true });
   fx.github.addPr(902, { head: SHA_B, title: 'Refresh the shards', createdAt: before(2), contexts: [job('gate', 'FAILURE'), job('validate', 'FAILURE'), job('lint', 'SUCCESS')] });

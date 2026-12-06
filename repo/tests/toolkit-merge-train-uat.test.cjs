@@ -9,6 +9,7 @@ const path = require('node:path');
 const test = require('node:test');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const { fixture, built, MEMBER_BODY } = require('./support/merge-train-fixture.cjs');
+const checkFacts = require('./support/check-facts.cjs');
 
 const bodyWith = line => `Change.\n\nBump: patch\n${line}\n\nRefs #101\n`;
 const NONE = 'UAT: NOT_REQUIRED (internal)';
@@ -44,7 +45,7 @@ test('land refuses a member whose live UAT line is missing, invalid or stricter 
       value.members[0].uat = row.uat;
       fs.writeFileSync(manifest, JSON.stringify(value));
       const member = { state: 'OPEN', head: one, ...(row.live === null ? {} : { body: row.live }) };
-      fs.writeFileSync(live, JSON.stringify({ 50: { state: 'OPEN', head: result.head }, 1: member, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
+      fs.writeFileSync(live, JSON.stringify({ ...checkFacts.live(result.head , checkFacts.GREEN), 50: { state: 'OPEN', head: result.head }, 1: member, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
       if (row.throws) { assert.throws(land, row.throws); return; }
       const landing = land();
       if (row.refuse) {
@@ -64,7 +65,7 @@ test('land refuses a member whose live UAT line is missing, invalid or stricter 
     });
   }
   // Untouched: the boarded manifest still lands at the same facts.
-  fs.writeFileSync(live, JSON.stringify({ 50: { state: 'OPEN', head: result.head }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
+  fs.writeFileSync(live, JSON.stringify({ ...checkFacts.live(result.head , checkFacts.GREEN), 50: { state: 'OPEN', head: result.head }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
   assert.equal(train.run(['land', '--manifest', out, '--pr', '50', '--head', result.head, '--main', 'main', '--live', live], f.repo, f.opts).ok, true);
 });
 
@@ -75,7 +76,7 @@ test('land names only the bad member and lists its UAT problem with every other 
   const { result, out } = built(f, [f.member(1, one), f.member(2, two)]);
   const live = path.join(f.root, 'live.json');
   // Row 10: #1 is fine, #2 has no UAT line and the train pull request moved on.
-  fs.writeFileSync(live, JSON.stringify({ 50: { state: 'OPEN', head: 'e'.repeat(40) }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: 'Bump: patch\n' } }));
+  fs.writeFileSync(live, JSON.stringify({ ...checkFacts.live('e'.repeat(40) , checkFacts.GREEN), 50: { state: 'OPEN', head: 'e'.repeat(40) }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: 'Bump: patch\n' } }));
   const cli = f.cli('land', '--manifest', out, '--pr', '50', '--head', result.head, '--main', 'main', '--live', live);
   assert.equal(cli.status, 1, cli.stdout);
   const { problems, merge } = JSON.parse(cli.stdout);

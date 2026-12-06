@@ -9,6 +9,7 @@ const test = require('node:test');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const finder = require('../scripts/toolkit-merge-train-finder.cjs');
 const { fixture } = require('./support/merge-train-fixture.cjs');
+const checkFacts = require('./support/check-facts.cjs');
 
 const sha = n => String(n).repeat(40).slice(0, 40);
 const at = minutes => new Date(Date.UTC(2026, 10, 15, 0, minutes)).toISOString();
@@ -35,7 +36,7 @@ function facts(f, entries, more = {}) {
     default_branch: 'main',
     pulls: [...entries.map(entry => entry.pull), ...(more.pulls || [])],
     comments: Object.fromEntries(entries.map(entry => [entry.pull.number, entry.comments])),
-    checks: Object.fromEntries(entries.map(entry => [entry.pull.head.sha, entry.checks])),
+    ...checkFacts.liveAll(entries.map(entry => [entry.pull.head.sha, entry.checks])),
     files: Object.fromEntries(entries.map(entry => [entry.pull.number, entry.files])),
   }));
   return file;
@@ -52,7 +53,8 @@ test('verdicts: only an exact first line from a writer counts, and the newest fo
   assert.equal(finder.verdictFor([verdict(sha(8))], head), null, 'another head');
   assert.equal(finder.verdictFor([verdict(head, { when: 1 }), verdict(head, { result: 'FAIL', when: 2 })], head).verdict, 'FAIL');
   assert.equal(finder.verdictFor([verdict(head, { result: 'FAIL', when: 1 }), verdict(head, { tier: 'RISKY', when: 2 })], head).tier, 'RISKY');
-  assert.deepEqual(finder.missingChecks([{ id: 1, name: 'validate', status: 'completed', conclusion: 'success' }, { id: 2, name: 'validate', status: 'completed', conclusion: 'failure' }], ['validate']), ['validate'], 'the latest run counts');
+  const head7 = sha(7);
+  assert.deepEqual(finder.missingChecks(finder.liveChecks(checkFacts.live(head7, [{ id: 1 }, { id: 2, conclusion: 'failure' }]), head7), ['validate']), ['validate'], 'the latest run counts');
   assert.deepEqual(finder.packChanges('x\n## Pack changes\n\n- row-1: why\n- row-2: why\n\n## Next\n- not this'), ['- row-1: why', '- row-2: why']);
 });
 

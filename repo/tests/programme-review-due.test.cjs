@@ -17,7 +17,7 @@ const iso = ms => new Date(ms).toISOString();
 const sha = character => character.repeat(40);
 const HEAD = sha('5');
 const controller = { session: 'controller-1', prefix: 'INT-TK421-' };
-const GREEN = [{ __typename: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: iso(START), checkSuite: { app: { databaseId: 15368 } }, isRequired: false }];
+const GREEN = [{ __typename: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: iso(START), databaseId: 1, checkSuite: { app: { databaseId: 15368 }, workflowRun: { event: 'pull_request', file: { path: '.github/workflows/validate.yml' } } }, isRequired: false }];
 const session = (assignment, role, n) => ({ assignment, role, at: iso(START - (10 - n) * 600000), host: 'claude-code', session: `local_00000000-0000-4000-8000-${String(n).padStart(12, '0')}`, closed_at: null });
 
 // Task #5: its builder g1-5 returned READY at HEAD on open PR #50 and the controller accepted it.

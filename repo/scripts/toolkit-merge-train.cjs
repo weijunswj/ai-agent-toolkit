@@ -106,9 +106,12 @@
 // (toolkit-governance-ready.cjs). verify, body, split and eject still check or unwind a train.
 // land refuses a stacked train, refuses while main's required checks are still running at main's head
 // (the train takes joiners until they finish, then lands; a required check with no run there yet counts
-// as running for ten minutes after main's head was committed; --live's "main_checks" lists those runs and
-// "main_committed_at" that time, none listed and no time meaning none running), re-runs verify, requires main to be inside the train (else main moved: rebuild), every
-// member's pull request open at its boarded head, the train pull request at --head and an owner OK
+// as running for ten minutes after main's head was committed; --live's "main_checks", "main_workflow_runs"
+// and "main_statuses" list those (as find reads them) and "main_committed_at" that time, none listed and
+// no time meaning none running), re-runs verify, requires main to be inside the train (else main moved:
+// rebuild), every member's pull request open at its boarded head, the train pull request at --head with
+// every required check the merged binding lists GREEN there (required-checks.cjs, the reader every
+// merge path shares; --live's "checks", "workflow_runs" and "statuses" for that SHA), and an owner OK
 // for every RISKY member. It re-reads each member's live body: a UAT line the auto-merge check calls
 // missing or invalid refuses, and so does a manifest line weaker than the live one (the manifest says
 // NOT_REQUIRED or PASSED while the body says OWNER_TEST_NEEDED), so a stale or hand-built manifest
@@ -137,6 +140,7 @@ const { spawnSync } = require('node:child_process');
 const governance = require('./toolkit-governance-state.cjs');
 const autoMerge = require('./toolkit-auto-merge-eligible.cjs');
 const finder = require('./toolkit-merge-train-finder.cjs');
+const requiredChecks = require('../../skills/github-program-reconciler/scripts/required-checks.cjs');
 const residue = require('./workspace-residue-report.cjs');
 
 const SHA = /^[0-9a-f]{40}$/;
@@ -1013,27 +1017,47 @@ function livePr(repository, number, liveFile) {
   return { state: value.merged ? 'MERGED' : String(value.state || '').toUpperCase(), head: value.head && value.head.sha, body: typeof value.body === 'string' ? value.body : '' };
 }
 
+// The check contexts at `sha` (required-checks.cjs): --live's "checks", "workflow_runs" and "statuses"
+// for that SHA (its "main_checks", "main_workflow_runs" and "main_statuses" for main's head, `sha`
+// null), else GitHub's (REST). Null when they cannot be read.
+function commitChecks(manifest, sha, options, main = false) {
+  try {
+    if (options.live) return finder.liveChecks(JSON.parse(fs.readFileSync(options.live, 'utf8')), main ? null : sha);
+    return manifest.repository ? finder.readCommitChecks(manifest.repository, sha) : null;
+  } catch { return null; }
+}
+
+const requiredChecksOf = (cwd, options) => governance.mergedBinding(cwd, options.registryOptions || {})?.required_checks || [];
+
 // Whether main's CI is still running at `main`: 'running', 'done' or 'unread'. The required checks are
-// the merged binding's (every check run when it lists none); --live's "main_checks" list stands in
-// for GitHub's check runs at that commit and its "main_committed_at" for the commit's own time.
+// the merged binding's (every check when it lists none); --live's "main_committed_at" stands in for the
+// commit's own time.
 function mainCiState(cwd, manifest, main, options) {
-  let runs;
   let committedAt;
-  if (options.live) {
-    const live = JSON.parse(fs.readFileSync(options.live, 'utf8'));
-    runs = live.main_checks || [];
-    committedAt = live.main_committed_at || null;
-  } else {
+  if (options.live) committedAt = JSON.parse(fs.readFileSync(options.live, 'utf8')).main_committed_at || null;
+  else {
     const time = git(cwd, ['show', '-s', '--format=%cI', main], { allowFail: true });
     if (time.status !== 0 || !Number.isFinite(Date.parse(time.stdout))) return 'unread';
     committedAt = time.stdout;
-    if (!manifest.repository) return 'unread';
-    const result = spawnSync('gh', ['api', '--paginate', '--jq', '.check_runs[]', `repos/${manifest.repository}/commits/${main}/check-runs?per_page=100`], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
-    if (result.error || result.status !== 0) return 'unread';
-    try { runs = result.stdout.split('\n').filter(Boolean).map(line => JSON.parse(line)); } catch { return 'unread'; }
   }
-  const required = governance.mergedBinding(cwd, options.registryOptions || {})?.required_checks || [];
-  return finder.mainRunning(runs, required, { committedAt }) ? 'running' : 'done';
+  const checks = commitChecks(manifest, main, options, true);
+  if (!checks) return 'unread';
+  return finder.mainRunning(checks, requiredChecksOf(cwd, options), { committedAt }) ? 'running' : 'done';
+}
+
+// Why the train pull request's own required checks at `head` do not allow the merge, or null: every
+// check the merged binding lists must read GREEN there (required-checks.cjs), so a red, running,
+// missing or unreadable check refuses even where GitHub enforces nothing.
+function trainChecksProblem(cwd, manifest, head, options) {
+  const required = requiredChecksOf(cwd, options);
+  if (!required.length) return 'the merged binding lists no required check, so nothing shows the train passes CI: set the required checks (refresh governance), then land';
+  const contexts = commitChecks(manifest, head, options);
+  if (!contexts) return `the train pull request's checks at ${head.slice(0, 12)} could not be read: read them again, then land`;
+  const read = requiredChecks.evaluate({ head, rollupOid: head, contexts, required });
+  if (read.state === 'GREEN') return null;
+  const parts = [['failed', read.failing], ['still running', read.pending], ['with no GitHub Actions run', read.missing], ['unreadable', read.unknown]]
+    .filter(([, names]) => names.length).map(([word, names]) => `${names.join(', ')} ${word}`);
+  return `the train pull request's required checks are not green at ${head.slice(0, 12)} (${parts.join('; ')}): land once they are green`;
 }
 
 // The member's live UAT line, judged by the auto-merge check, against the line its manifest
@@ -1064,6 +1088,8 @@ function land(cwd, manifest, options) {
   const train = livePr(manifest.repository, options.pr, options.live);
   if (train.state !== 'OPEN') problems.push(`the train pull request #${options.pr} is ${train.state}`);
   if (train.head !== options.head) problems.push(`the train pull request head is ${String(train.head).slice(0, 12)}, not ${options.head.slice(0, 12)}`);
+  const checksProblem = trainChecksProblem(cwd, manifest, options.head, options);
+  if (checksProblem) problems.push(checksProblem);
   for (const member of manifest.members) {
     const facts = livePr(manifest.repository, member.pr, options.live);
     if (facts.state !== 'OPEN') problems.push(`#${member.pr} is ${facts.state}`);

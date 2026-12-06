@@ -17,6 +17,7 @@ const { spawnSync } = require('node:child_process');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const { carryReader } = require('../../skills/github-program-reconciler/scripts/programme-owner-steps.cjs');
 const { fixture } = require('./support/merge-train-fixture.cjs');
+const checkFacts = require('./support/check-facts.cjs');
 
 const REPOSITORY = 'example/repo';
 const G2_STAMP = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
@@ -145,7 +146,7 @@ test('row 11: a PASS carries over a clean main merge (PR 1608 shape); hand-resol
   fs.writeFileSync(live, JSON.stringify({
     default_branch: 'main', pulls,
     comments: Object.fromEntries(pulls.map(pull => [pull.number, [pull.number === 8 ? { ...verdict, body: verdict.body.replace(reviewed, plain) } : verdict]])),
-    checks: Object.fromEntries(pulls.map(pull => [pull.head.sha, green])),
+    ...checkFacts.liveAll(pulls.map(pull => [pull.head.sha, green])),
     files: Object.fromEntries(pulls.map(pull => [pull.number, ['rules.js']])),
     api,
   }));
@@ -172,7 +173,7 @@ test('row 11: a newest verdict that is a FAIL, or a PASS from a non-writer, carr
   const live = path.join(f.root, 'facts.json');
   fs.writeFileSync(live, JSON.stringify({ default_branch: 'main', pulls,
     comments: { 1: [pass(1), fail], 2: [{ ...pass(1), author_association: 'CONTRIBUTOR' }] },
-    checks: { [heads.clean]: green }, files: { 1: ['rules.js'], 2: ['rules.js'] }, api }));
+    ...checkFacts.live(heads.clean, green), files: { 1: ['rules.js'], 2: ['rules.js'] }, api }));
   const result = train.run(['find', '--out', path.join(f.root, 'found.json'), '--live', live, '--pr', '1,2'], f.repo, f.opts);
   assert.deepEqual(result.ready, []);
   for (const line of result.skipped) assert.match(line, /no review verdict comment for its head [0-9a-f]{12}$/, line);

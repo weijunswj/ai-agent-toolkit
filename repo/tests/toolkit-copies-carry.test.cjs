@@ -14,6 +14,7 @@ const path = require('node:path');
 const test = require('node:test');
 
 const hostile = require('./support/hostile-inputs.cjs');
+const checkFacts = require('./support/check-facts.cjs');
 const workflows = require('../scripts/toolkit-cloud-workflows.cjs');
 const refresh = require('../scripts/toolkit-cloud-workflows-refresh.cjs');
 const { commitLine, scopeWithProof } = require('../scripts/toolkit-copies-proof.cjs');
@@ -43,12 +44,13 @@ function github(ctx, head, { checks = [['validate', 'completed', 'success']], pi
       const variables = shared.map(name => ({ name, value: 'x' }));
       return { total_count: variables.length, variables: variables.slice((Number(sharedPage[1]) - 1) * 30, Number(sharedPage[1]) * 30) };
     }
+    // GitHub Actions check runs, each with its workflow run (support/check-facts.cjs).
+    const facts = checkFacts.rest(checks.map(([name, status, conclusion], id) => ({ name, status, conclusion, id: id + 1 })));
     const page = new RegExp(`^repos/${SLUG}/commits/${head}/check-runs\\?per_page=100&page=(\\d+)$`).exec(endpoint);
-    if (page) {
-      const runs = checks.map(([name, status, conclusion], id) => ({ id: id + 1, name, status, conclusion }));
-      return { total_count: runs.length, check_runs: runs.slice((Number(page[1]) - 1) * 100, Number(page[1]) * 100) };
-    }
-    if (endpoint === `repos/${SLUG}/commits/${head}/status`) return { statuses: [] };
+    if (page) return { total_count: facts.check_runs.length, check_runs: facts.check_runs.slice((Number(page[1]) - 1) * 100, Number(page[1]) * 100) };
+    const runs = new RegExp(`^repos/${SLUG}/actions/runs\\?head_sha=${head}&per_page=100&page=(\\d+)$`).exec(endpoint);
+    if (runs) return { total_count: facts.workflow_runs.length, workflow_runs: facts.workflow_runs.slice((Number(runs[1]) - 1) * 100, Number(runs[1]) * 100) };
+    if (endpoint === `repos/${SLUG}/commits/${head}/status`) return { total_count: 0, statuses: [] };
     throw new Error(`unexpected read ${endpoint}`);
   };
   read.calls = calls;
@@ -96,7 +98,7 @@ test('closure matrix: a proved refresh lands pinned with a notice; everything el
     ['1', 'switch on, unpinned, all copies, proof passes, on main, green', () => head, {}, 'land', /is proved \(every file is Toolkit commit [0-9a-f]{7}'s render, on Toolkit main\) and green/],
     ['2', 'a required check still running', () => head, { checks: [['validate', 'in_progress', null]] }, 'wait', /still running .* nothing to ask/],
     ['3', 'a required check failed', () => head, { checks: [['validate', 'completed', 'failure']] }, 'attention', /validate failed .* a Toolkit copy that breaks this repository's CI needs a person/],
-    ['3', 'a required check never ran', () => head, { checks: [] }, 'attention', /validate never ran/],
+    ['3', 'a required check never ran', () => head, { checks: [] }, 'attention', /validate has no GitHub Actions run/],
     ['4', 'one byte differs from the render', () => ctx.refreshHead({ change: repo => fs.appendFileSync(path.join(repo, '.github', 'workflows', 'toolkit-programme-sweep.yml'), ' ') }), {}, 'owner', /toolkit-programme-sweep\.yml differs from Toolkit commit [0-9a-f]{7}'s render/],
     ['5', 'another path changed too', () => ctx.refreshHead({ change: repo => fs.writeFileSync(path.join(repo, 'README.md'), 'b\n') }), {}, 'owner', /README\.md is not a file a refresh at [0-9a-f]{7} writes here/],
     ['5', 'a file deleted', () => ctx.refreshHead({ change: repo => fs.rmSync(path.join(repo, 'README.md')) }), {}, 'owner', /README\.md is deleted/],
