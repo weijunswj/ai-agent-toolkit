@@ -138,7 +138,7 @@ test('body names each owner-test member\'s own evidence on one line, and the man
   const text = train.body(train.checkManifest({ members: [owed(1, 'chat (fresh) on the branch'), f.member(2, '2'.repeat(40)), owed(3, 'scratch repo run')] }));
   assert.match(text, /^Agent UAT: PASSED \(#1: chat \(fresh\) on the branch; #3: scratch repo run\)$/m);
   assert.equal(require('../scripts/toolkit-auto-merge-eligible.cjs').agentUatVerdict(text).evidence, '#1: chat (fresh) on the branch; #3: scratch repo run');
-  for (const bad of ['Agent UAT: OWED (later)', 'Agent UAT: PASSED', 'Agent UAT: PASSED ()', 'Agent UAT: PASSED (one)\nAgent UAT: PASSED (two)', 'UAT: PASSED (x)', 7]) {
+  for (const bad of ['Agent UAT: OWED (later)', 'Agent UAT: PASSED', 'Agent UAT: PASSED ()', 'Agent UAT: PASSED (<evidence>)', 'Agent UAT: PASSED (one)\nAgent UAT: PASSED (two)', 'UAT: PASSED (x)', 7]) {
     assert.throws(() => train.checkManifest({ members: [owed(1, 'x', { agent_uat: bad })] }), /member 1: "agent_uat" must be its one Agent UAT: PASSED \(<evidence>\) line/, String(bad));
   }
 });

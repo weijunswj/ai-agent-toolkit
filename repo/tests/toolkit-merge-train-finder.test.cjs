@@ -138,6 +138,9 @@ test('find boards an owner-test pull request only with its own Agent UAT: PASSED
     ['hidden in a comment', '<!--\nAgent UAT: PASSED (fresh chat)\n-->', '(has none)'],
     ['hidden in fenced code', '```\nAgent UAT: PASSED (fresh chat)\n```', '(has none)'],
     ['two lines', 'Agent UAT: PASSED (fresh chat)\nAgent UAT: PASSED (again)', '(has 2)'],
+    // G2 on PR 1814: GitHub renders these inside the quote and as `PASSED ()`. Red on c427345.
+    ['continuing a quote', '> the agent steps run first\nAgent UAT: PASSED (fresh chat)', '(has none)'],
+    ['the template placeholder', 'Agent UAT: PASSED (<evidence>)', '(has Agent UAT: PASSED with no evidence)'],
   ];
   for (const [name, line, has] of rows) {
     const result = judged([real(1767, withLine(1767, line))], [1767]);

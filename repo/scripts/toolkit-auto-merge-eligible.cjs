@@ -433,18 +433,31 @@ function uatVerdict(body) {
 
 // The body's agent UAT line, as the pull request body check and the merge train read it: exactly one
 // visible `Agent UAT: <state> (<evidence>)` line. Lines inside HTML comments or fenced code (closed by a
-// run of its character at least as long as the opening one) are not visible and do not count. It is
-// `passed` only as `Agent UAT: PASSED` with evidence in brackets; `count` is how many visible lines there
+// run of its character at least as long as the opening one) are not visible and do not count, nor are
+// lines a quote holds: a `>` line and the plain lines straight after it, up to a blank line (GitHub
+// renders those inside the quote). It is `passed` only as `Agent UAT: PASSED` with evidence in brackets
+// that shows some text once HTML tags are taken out (the template's `<evidence>` renders as `()`);
+// `count` is how many visible lines there
 // are, `state` the one line's state, `evidence` its trimmed bracket text, `line` the line rebuilt as
 // `Agent UAT: <state> (<evidence>)` and `has` what a refusal says the body holds ("none", a count, or the
 // one line's state). The merge check itself does not read this line.
 const AGENT_UAT = /^Agent UAT:[ \t]*(\S+)(?:[ \t]+\((.*)\))?[ \t]*$/gm;
 const HIDDEN = /<!--[\s\S]*?(?:-->|$(?![\s\S]))|^ {0,3}((`|~)\2{2,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1\2*[ \t]*$|$(?![\s\S]))/gm;
+// The text minus the lines a quote holds: each `>` line and the non-blank lines that continue it.
+function unquoted(text) {
+  let quoted = false;
+  return text.split('\n').filter(line => {
+    if (/^ {0,3}>/.test(line)) { quoted = true; return false; }
+    if (!line.trim()) quoted = false;
+    return !quoted;
+  }).join('\n');
+}
 function agentUatVerdict(body) {
-  const lines = typeof body === 'string' ? [...body.replace(/\r\n?/g, '\n').replace(HIDDEN, '').matchAll(AGENT_UAT)] : [];
+  const lines = typeof body === 'string' ? [...unquoted(body.replace(/\r\n?/g, '\n').replace(HIDDEN, '')).matchAll(AGENT_UAT)] : [];
   if (lines.length !== 1) return { passed: false, count: lines.length, state: null, evidence: null, line: null, has: lines.length ? String(lines.length) : 'none' };
   const [, state, bracket] = lines[0];
-  const evidence = bracket && bracket.trim() ? bracket.trim() : null;
+  // `[^<>]` keeps the tag strip linear on a body of many unclosed `<`.
+  const evidence = bracket && bracket.replace(/<[^<>]*>/g, '').trim() ? bracket.trim() : null;
   return { passed: state === 'PASSED' && evidence !== null, count: 1, state, evidence,
     line: evidence === null ? `Agent UAT: ${state}` : `Agent UAT: ${state} (${evidence})`, has: `Agent UAT: ${state}${evidence === null ? ' with no evidence' : ''}` };
 }
