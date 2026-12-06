@@ -3980,6 +3980,8 @@ class NewSessionNotice {
     return changed ? this.#add(HOST_LABELS[this.#host]) : this;
   }
   addGlobalRules(result) { return result?.status === 'updated' ? this.#add(HOST_LABELS[this.#host]) : this; }
+  // Codex's retired helper files: a removal counts, as Claude Code's install check counts its own.
+  addHelperPresets(result) { return result?.status === 'removed' ? this.#add(HOST_LABELS[this.#host]) : this; }
   // Claude Code's install check refreshes its global rules and helper definitions and marks a write updated.
   addInstallCheck(result) {
     return (result?.checks || []).some((check) => check.updated === true) ? this.#add(HOST_LABELS[this.#host]) : this;
@@ -4027,10 +4029,11 @@ function setupGlobalRules(args) {
 // Codex setup removes the retired Toolkit helper agent files Toolkit wrote (after a backup) and
 // reports any file it left. Setup no longer writes helper agents (owner decision on #1466). A removal
 // that fails is held, so setup asks for action.
-function runCodexHelperAgents(presets = RetiredHelperPresets.forApp('codex')) {
+function runCodexHelperAgents(presets = RetiredHelperPresets.forApp('codex'), notice = null) {
   let result;
   try { result = presets.retire(); }
   catch (error) { result = { status: 'held', detail: error.message }; }
+  notice?.addHelperPresets(result);
   console.log('');
   console.log('## Toolkit helpers');
   if (result.status === 'held') console.log(`Codex: the retired Toolkit helper files could not be removed: ${String(result.detail).replace(/\\/g, '/')} Run setup toolkit again.`);
@@ -4131,7 +4134,7 @@ class ToolkitSetupExecution {
       questionBank: this.#questionBank, validationResults: this.#validationResults, installCheck });
     for (const line of [...leftoverTaskLines(), ...cloudSweepSkipLines()]) console.log(line);
     const globalRules = args.host === 'claude-code' ? null : runCodexGlobalRules(args);
-    const codexHelpers = args.host === 'claude-code' ? null : runCodexHelperAgents();
+    const codexHelpers = args.host === 'claude-code' ? null : runCodexHelperAgents(undefined, notice);
     notice.addGlobalRules(globalRules).addInstallCheck(installCheck);
     const closing = notice.lines();
     if (closing.length) console.log(['', ...closing].join('\n'));
@@ -4273,6 +4276,7 @@ const {
 module.exports = {
   assertSupportedComputer,
   NewSessionNotice,
+  runCodexHelperAgents,
   leftoverTaskLines,
   permissionsSummaryLines,
   cloudSweepSkipLines,

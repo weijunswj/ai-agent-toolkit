@@ -16,6 +16,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
+const { removeTempFolder } = require('./support/remove-temp-folder.cjs');
 
 const scripts = path.join(__dirname, '..', '..', 'skills', 'secure-ci-cd', 'scripts');
 const patterns = require(path.join(scripts, 'secret-patterns.cjs'));
@@ -160,7 +161,7 @@ function git(cwd, args) {
 
 function scratch(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'local-security-scan-test-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
+  t.after(() => removeTempFolder(root, { timeoutMs: 11_000 })); // the wait maxRetries 10 x 200 ms gave on Node 22
   return root;
 }
 

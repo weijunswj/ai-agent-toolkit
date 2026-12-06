@@ -229,10 +229,24 @@ test('the controller core, every page and the gate rules name no harness; the ho
   assert.ok(roles.includes("fresh in the controller's harness, by that host's launch route and hold ([host contract](../docs/HOST-CONTRACT.md))"));
   assert.ok(roles.includes('in gates helpers never launch; elsewhere a subagent may start a cheaper one (cost rule)'));
   assert.doesNotMatch(roles, /spawn depth stays 1/);
-  // A builder's parked reviewer is raised to its pinned effort right after its first reply: the roles page points
+  // A parked reviewer is raised to its pinned effort right after its first reply: the roles page points
   // to the host contract, which says how the Claude desktop app does it (start_session caps effort at the starter's).
-  assert.ok(roles.includes('G1 starts its G2 parked (host contract); the pair is one lane.'));
-  assert.ok(section.includes("a builder's reviewer starts at the controller's effort with its first turn held to `READY`"));
+  // One gate chat per job (owner, 4 Dec 2026): a parked chat is a spare for exactly one review round, tied to it by
+  // the go-ahead's Job line and done after its verdict; on 4 Dec one parked reviewer per lane reviewed four or more
+  // pull requests because the old text tied it to the builder and the lane.
+  assert.ok(roles.includes('A parked G2 is a spare for one review round (host contract); it and its builder are one lane.'));
+  assert.doesNotMatch(roles, /G1 starts its G2 parked|the pair is one lane/);
+  assert.ok(section.includes('a parked reviewer is a spare G2 chat for exactly one review round'));
+  assert.ok(section.includes("Each spare's brief has a `Job: review next` line."));
+  // Spares are parked before they are needed (owner, 2 Dec 2026): a G2 started only after the builder's READY
+  // waited for the owner's next message, since the app refuses start_session in a turn a session's event started.
+  // Every pull request now gets a fresh builder, so its first-round spare starts in the same owner turn.
+  assert.ok(section.includes("the first round's spare in the turn that starts the builder, titled for that pull request's first round"));
+  assert.ok(section.includes("while a round is in review, the next round's spare, titled for that next round"));
+  assert.doesNotMatch(section, /parks a spare in an owner turn while a pull request of that lane is in review/);
+  assert.ok(section.includes('The go-ahead carries `Job: PR <n> at <full head SHA>`, which ties the spare to that round; after its verdict it is done and takes no more work, so a recheck or the next pull request gets a fresh spare.'));
+  assert.ok(section.includes("the spare starts at the controller's effort with its first turn held to `READY`"));
+  assert.doesNotMatch(section, /a builder's reviewer starts/);
   assert.ok(section.includes("right after that first reply the controller raises it to its pinned effort (`set_session_effort`, read back with `get_session`)"));
   // r3 L5: the gate launch hook's printed steps still say to assign the G2 at once, so the contract names the
   // controller, not the hook, as the one who follows them.

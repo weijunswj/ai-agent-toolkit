@@ -17,6 +17,7 @@
     { "id": "issue-closure", "rule": "Closing words only when UAT allows them." },
     { "id": "owner-only", "rule": "Agents never answer owner-only questions and never edit Toolkit user state." },
     { "id": "gate-routes", "rule": "Coding gate sessions keep their route and stamp their verdicts." },
+    { "id": "gate-chat-per-job", "rule": "Each coding gate chat does one job: one G0 plan, one G1 pull request or one G2 review round." },
     { "id": "helper-admission", "rule": "Helpers in gate runs are admitted only when cheaper than the lead, one layer deep, and every subagent passes the cost check." }
   ],
   "hooks": [

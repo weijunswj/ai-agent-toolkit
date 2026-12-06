@@ -10,6 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const test = require('node:test');
+const { removeTempFolder } = require('./support/remove-temp-folder.cjs');
 const { TOOLKIT_VERSION, VERSION_REL_PATH, compareVersions, readToolkitVersion } = require('../scripts/toolkit-version.cjs');
 const { MANIFEST_REL_PATHS, parseArgs } = require('../scripts/bump-version.cjs');
 const {
@@ -103,7 +104,7 @@ test('bump-version refuses a non-semver version without writing', () => {
 // A git copy of the repository with one "base" commit, as main would be at merge time.
 function gitCopy(t) {
   const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-next-'));
-  t.after(() => fs.rmSync(copy, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  t.after(() => removeTempFolder(copy));
   for (const rel of trackedFiles()) {
     const target = path.join(copy, rel);
     fs.mkdirSync(path.dirname(target), { recursive: true });
