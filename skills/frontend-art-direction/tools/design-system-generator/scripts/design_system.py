@@ -22,22 +22,36 @@ SEARCH_CONFIG = {
 # pattern, and no glass or blur-heavy style over data tables.
 # Upstream matches single words, but its words also name products, trades and publications
 # ("game console retailer", "Columbus Dispatch newspaper", "ERP consulting firm"). A Toolkit change
-# reads the head noun of the main phrase (its last word before "for", "about" and similar) instead:
+# reads the head noun of the main phrase (its last word before "for", "about", "of", a comma and
+# similar, after any trailing design words such as "UI" or "template") instead:
 # "store operations dashboard" is a dashboard, "woodworking workbench store" is a store.
 _ALWAYS_INTERNAL_TOOL_PHRASES = ("internal tool", "internal tools", "back-office", "back office", "backoffice")
-# A tool in its own right when it heads the phrase ("ERP for a shoe shop", "school admin").
-_SYSTEM_HEAD_WORDS = ("admin", "erp")
+# A tool in its own right when it heads the phrase ("ERP for a shoe shop", "claims workbench").
+_SYSTEM_HEAD_WORDS = ("admin", "erp", "workbench")
 # Name a tool only beside a second tool word or a staff or workplace word ("operations console",
 # "shop console for managers", "warehouse dispatch"); alone they also name products ("PlayStation console").
-_TOPIC_HEAD_WORDS = ("operations", "dispatch", "console", "workbench")
+_TOPIC_HEAD_WORDS = ("operations", "dispatch", "console")
 # Tool nouns: a tool when an internal-tool word is in the query ("machine shop dispatch board").
 _TOOL_HEAD_WORDS = (
     "dashboard", "panel", "system", "software", "tool", "portal", "app", "application",
-    "interface", "backend", "board", "screen", "center", "centre",
+    "interface", "backend", "board", "screen", "center", "centre", "platform", "hub", "area",
+    "suite", "workspace", "module",
 )
-# Board, screen and center also name job boards, TV screens and venues, so they need a tool word
-# right before them ("dispatch board", "operations center").
-_ADJACENT_ONLY_HEAD_WORDS = ("board", "screen", "center", "centre")
+# These also name job boards, TV screens, venues and consumer platforms, so they need a tool word
+# right before them ("dispatch board", "operations center", "ERP platform", "admin area").
+_ADJACENT_ONLY_HEAD_WORDS = ("board", "screen", "center", "centre", "platform", "hub", "area")
+# Apps and portals are also consumer products ("game console shop app"): they need a tool word right
+# before them, or a tool word and a staff or workplace word ("dispatch app for field technicians").
+_APP_HEAD_WORDS = ("app", "application", "portal")
+# Words that may sit between that tool word and the head ("admin status board", "IT admin web app").
+_ADJACENT_SKIP_WORDS = ("control", "command", "status", "web", "mobile", "desktop", "saas")
+# Design words that trail the noun and are dropped before reading it ("admin dashboard UI").
+_TRAILING_DESIGN_WORDS = (
+    "ui", "ux", "design", "designs", "redesign", "template", "templates", "theme", "themes", "mode",
+    "dark", "light", "style", "styles", "layout", "layouts", "mockup", "mockups", "wireframe",
+    "wireframes", "kit", "concept", "concepts", "prototype", "minimal", "minimalist", "modern", "clean",
+    "professional", "page", "pages", "view", "views", "built", "designed", "made", "version", "responsive",
+)
 _INTERNAL_TOOL_WORDS = _SYSTEM_HEAD_WORDS + _TOPIC_HEAD_WORDS
 _HEAD_VOCABULARY = _INTERNAL_TOOL_WORDS + _TOOL_HEAD_WORDS
 _STAFF_AND_WORKPLACE_MARKERS = (
@@ -49,7 +63,7 @@ _STAFF_AND_WORKPLACE_MARKERS = (
 )
 _MAIN_PHRASE_ENDS = (
     "for", "about", "with", "to", "in", "on", "at", "by", "from", "that", "which", "where",
-    "using", "via",
+    "using", "via", "of",
 )
 _LANDING_QUERY_MARKERS = (
     "landing", "landing page", "marketing", "homepage", "home page",
@@ -106,12 +120,24 @@ def _singular(word):
 
 
 def _main_phrase_words(query):
-    """The query's words before the first "for", "about" and similar: "ERP for a shoe shop" -> ["erp"]."""
-    words = _words(query)
+    """The query's words before the first comma, "for", "about" and similar, without trailing design
+    words: "ERP for a shoe shop" -> ["erp"], "admin dashboard UI" -> ["admin", "dashboard"]."""
+    words = _words((query or "").split(",", 1)[0])
     for index, word in enumerate(words):
         if word in _MAIN_PHRASE_ENDS:
-            return words[:index]
+            words = words[:index]
+            break
+    while words and words[-1] in _TRAILING_DESIGN_WORDS:
+        words = words[:-1]
     return words
+
+
+def _tool_word_before_head(words):
+    """True when a tool word stands right before the head, skipping words like "status" or "web"."""
+    index = len(words) - 2
+    while index >= 0 and words[index] in _ADJACENT_SKIP_WORDS:
+        index -= 1
+    return index >= 0 and _singular(words[index]) in _INTERNAL_TOOL_WORDS
 
 
 def _query_wants_app_shell(query):
@@ -132,7 +158,11 @@ def _query_wants_app_shell(query):
         # The head counts itself, so a second tool word makes two.
         return tool_words > 1 or _matches_phrase(query, _STAFF_AND_WORKPLACE_MARKERS)
     if head in _ADJACENT_ONLY_HEAD_WORDS:
-        return len(words) > 1 and _singular(words[-2]) in _INTERNAL_TOOL_WORDS
+        return _tool_word_before_head(words)
+    if head in _APP_HEAD_WORDS:
+        return _tool_word_before_head(words) or (
+            tool_words > 0 and _matches_phrase(query, _STAFF_AND_WORKPLACE_MARKERS)
+        )
     if head in _TOOL_HEAD_WORDS:
         return tool_words > 0
     return False

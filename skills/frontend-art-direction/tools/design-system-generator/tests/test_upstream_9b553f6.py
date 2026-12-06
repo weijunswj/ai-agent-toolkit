@@ -128,6 +128,60 @@ class Upstream9b553f6Tests(unittest.TestCase):
     def test_plural_tool_words_count(self):
         self.assert_reading(("store operations dashboards", "news desk dispatch tools", "store admin consoles"), internal=True)
 
+    def test_internal_tools_named_with_a_design_word_get_the_app_shell(self):
+        # A design word, "built with", "of" or a comma after the tool noun does not hide it
+        # (G2 round 1 finding 1: main gave each the app shell).
+        self.assert_reading((
+            "admin dashboard UI", "admin panel design", "admin page", "ERP platform", "admin panel built with React",
+            "admin panel of an online store", "control panel UI", "operations dashboard dark mode",
+            "ERP dashboard template", "admin status board", "operations control center", "warehouse ERP UI",
+            "SaaS admin dashboard design", "ERP dashboard, clean and modern", "admin area for a bakery website",
+            "ERP inventory module",
+        ), internal=True)
+
+    def test_internal_tools_with_a_glass_word_and_a_design_word_avoid_blur(self):
+        for query in ("liquid glass ERP dashboard UI", "glassmorphism ERP platform"):
+            with self.subTest(query=query):
+                result = self.generate(query)
+                self.assertEqual(result["pattern"]["name"], APP_SHELL)
+                self.assert_no_blur(result)
+
+    def test_consumer_apps_with_a_tool_word_keep_their_pattern(self):
+        # An app or portal for a shop or news brand is not an internal tool because its subject
+        # holds a tool word (G2 round 1 finding 2).
+        self.assert_reading((
+            "mobile app for a game console store", "game console shop app", "console gaming news portal",
+            "Columbus Dispatch news app", "The Dispatch magazine app", "booking app for a console repair shop",
+            "operations magazine reader app", "video game console store mobile app", "game console news app",
+            "console accessories shop portal", "dispatch news app for commuters",
+        ), internal=False)
+
+    def test_internal_apps_and_portals_keep_the_app_shell(self):
+        # A tool word right before the app or portal, or a staff word, still makes it internal.
+        self.assert_reading((
+            "IT admin web app", "dispatch app for field technicians", "school admin portal concept",
+            "operations hub for store managers", "bookstore operations portal",
+        ), internal=True)
+
+    def test_a_staff_word_makes_an_app_with_a_tool_word_internal(self):
+        # The tool word is not right before "app": only the staff word ("drivers") says it is internal.
+        self.assert_reading(("dispatch scheduling app for drivers",), internal=True)
+        self.assert_reading(("dispatch scheduling app for commuters",), internal=False)
+
+    def test_workbench_counts_on_its_own(self):
+        # A workbench is a tool like an admin or an ERP; a workbench store is still a store.
+        self.assert_reading(("claims workbench", "underwriter workbench", "data science workbench"), internal=True)
+        self.assert_reading(("woodworking workbench store",), internal=False)
+
+    def test_control_panel_counts_as_a_tool_word(self):
+        # No other tool word: only "control panel" makes the panel a tool.
+        self.assert_reading(("hosting control panel",), internal=True)
+        self.assert_reading(("hosting price panel",), internal=False)
+
+    def test_plural_internal_tools_always_count(self):
+        # "internal tools" names no tool word or noun the head reading counts.
+        self.assert_reading(("internal tools for a bakery",), internal=True)
+
     def test_blur_heavy_style_check_reads_the_style_row(self):
         heavy = self.design_system._style_is_blur_heavy
         self.assertTrue(heavy({"Style Category": "Glassmorphism"}))
