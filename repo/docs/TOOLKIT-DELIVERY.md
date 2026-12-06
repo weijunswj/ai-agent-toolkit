@@ -26,7 +26,7 @@ Every open outcome is committed or optional, with one stable child issue per coh
 
 | Group | Meaning | Admission |
 |---|---|---|
-| In flight | Started work, in the owner's bands: `NOW · IN PROGRESS` while a session is really at work on it (a checkpoint in the last day, a launch in the last hour, or a return still being handed off), `NOW · AWAITING SIGN-OFF` once every row is done and only the owner's UAT, a release, an owner step or the close is left, `NOW · BLOCKED` while a readable prerequisite is unmet or the owner owes a decision, else `NOW · PAUSED` with its reason. A started task never goes back to the queue. The complete usable release currently approved, with its necessary security, privacy, integrity and recovery floor. | The user agrees the outcome; routine means are delegated. |
+| In flight | Started work, in the owner's bands: `NOW · IN PROGRESS` while a session is really at work on it (a checkpoint in the last day, a launch in the last hour, or a return still being handed off), `NOW · AWAITING SIGN-OFF` once every row is done and only the owner's UAT, a release, an owner step or the close is left, `NOW · BLOCKED` while a readable prerequisite is unmet or the owner owes a decision, `NOW · LANE HELD` while its lane still holds it (rows still open, not on hold or set back to planned, and no unmet prerequisite on another task or pull request), else `NOW · PAUSED` with its reason. A started task never goes back to the queue. The complete usable release currently approved, with its necessary security, privacy, integrity and recovery floor. | The user agrees the outcome; routine means are delegated. |
 | Queued | Every open outcome not started yet (no gate ran, no PR open, no row ticked), in one queue in work order; the top one starts next as a lane frees. A planned release has a name, not a version number; the version is taken when it merges, and it does not change the group. | The user agrees new material capabilities and the order rules below. |
 
 Optional work the user keeps sits at the end of the queue with the tasks marked to go last. Committed work is not optional: anything uncommitted is closed with its reason or kept as optional by the user. A clarification may join the current release; a material addition is proposed with its effect on the finish line.
@@ -55,13 +55,14 @@ The queue is sorted on every sweep, from fields on the parent's task list, in fo
 - **Dependencies hold:** a task whose `after` names a queued task moves to just after the last task it waits for, across steps if need be. A task it waits for that is finished or not catalogued is already met; one already started (in any NOW band) is not, so the waiting task counts as blocked. Tasks that wait for each other in a loop keep their place and raise `DEPENDENCY_CYCLE`.
 - **Ties:** inside a step, the hand-set `order`, then child issue number; tasks that share every sort key raise `ORDER_TIE`.
 - **Waiting tasks** (a listed blocker, or waiting for a started or waiting task) keep their place, marked in Waiting on, and rise on their own once that clears.
-- **Pick order:** a free lane takes `NOW · PAUSED` work first (prerequisites met first), then the top queued task that does not wait; `programme.cjs show --queue` prints it.
+- **Pick order:** a lane goes back to `NOW · LANE HELD` work first, then `NOW · PAUSED` work (in each, prerequisites met first), then the top queued task that does not wait; `programme.cjs show --queue` prints it.
 - **Explain:** `programme.cjs show --queue` prints, read-only, each queued task's place, step and why.
 
 **Lanes.** Each free lane starts the top task of the queue.
 
 - Lane order: first fix a red CI result or a failed G2, then run a G2 or recheck of a built PR, then any other step, first started first.
-- Any known wait (CI, review, the user) parks the task and names the wait on its child; the lane takes the next task from the queue and returns when the wait clears.
+- A lane stays on its task until every row is done. CI, review and owner waits never free it; only a prerequisite on another task does, recorded on the task as a readable blocker, and the task returns to the front of the pick order once that prerequisite clears. Starting a new task while every lane holds a task is a lane-hop: `programme.cjs show --queue` and the turn-end owed check flag it.
+- Lane split: one lane for the main release the owner names and the tasks chained to it; the other lanes take quick wins (size S) until every quick win is finished, and then the controller tells the owner.
 - Jumps: a new P0 task starts at once. A small fix joins the lane's next slice. Any other new user ask is placed in the queue by its priority and size.
 - Rechecks of failed PRs come before new builds. From a PR's second G2 round only a proved High or a known material shipping-floor defect holds it; other open Mediums and Lows are sorted as Follow-ups below says (gate rules' round cap). The merge train keeps its own lane and never waits.
 

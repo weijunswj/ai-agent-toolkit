@@ -262,7 +262,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Roles and routes](controller/roles-and-routes.md)",
-      "rule_sha": "d0f9e25800e1",
+      "rule_sha": "0a05a3ca6465",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -561,7 +561,7 @@
     {
       "file": "repo/controller/roles-and-routes.md",
       "rule": "**Merge-train lanes:**",
-      "rule_sha": "aa06c47e9822",
+      "rule_sha": "d2362593a330",
       "covers": "The merge-train script's verify lists the files two or more members change, so the controller sees when a train needs a delta review; a hand-resolved or edited merge fails verify, so a lane cannot fix a conflict inside the train. For route owner, land prints the merge step: the agent gives the effects and runs the exact merge, and the merge guard asks; it asks first only where no guard is known to run or task auto-merge would let the merge through unasked. The lane's model tier, skipping G0 and G1, and following that step stay instruction-only.",
       "enforced_by": [
         {

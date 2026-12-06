@@ -615,7 +615,42 @@ function freeLanes({ root, repository, cache, landing, deps }) {
   const more = chores.count > chores.items.length ? `, and ${chores.count - chores.items.length} more` : '';
   const todo = chores.items.length ? `; the controller's to-do now, never a lane's: ${chores.items.map(entry => `#${entry.issue} ${CONTROLLER_CHORES[entry.kind]}`).join(', ')}${more}` : '';
   out.items.push({ key: `freelane:${pick}:${waits.join(',')}`, section: 'freelane', daily: true,
-    text: `${free} of ${live} lanes free (${cache.lanes.in_use} in use) while PR ${prs} wait${waits.length === 1 ? 's' : ''} only for the owner's merge card: start #${pick}, the next task in the pick order (paused work first, then the queue; a controller chore takes no lane), in a free lane${todo}` });
+    text: `${free} of ${live} lanes free (${cache.lanes.in_use} in use) while PR ${prs} wait${waits.length === 1 ? 's' : ''} only for the owner's merge card: start #${pick}, the next task in the pick order (held, then paused work first, then the queue; a controller chore is never the pick), in a free lane${todo}` });
+  return out;
+}
+
+// Lane-hops (INT-TK421-1603, -1604): a lane stays on its task until every row is done, and CI, review and
+// owner waits never free it; only a prerequisite on another task does. The attention cache's `lanes.held`
+// lists the open tasks their lanes hold (programme-state.cjs heldTasks). While as many tasks are held as
+// this computer has live lanes, a gate this session launched for a task not on that list started a new task
+// in a held lane; more held tasks than lanes means a lane already did. The task is read off the brief's
+// Assignment line (`issue #<n>` or `#<n>`, else the number after the gate in an id like `g1-<n>-...`); a
+// launch whose task it cannot read is left out. Unknown live lanes or held tasks are a note, never a guess.
+function laneHops({ root, repository, cache, transcript, deps }) {
+  const out = { items: [], notes: [] };
+  const taskOf = assignment => {
+    const text = String(assignment || '');
+    const match = /#(\d+)\b/.exec(text) || /^`?[a-z][a-z0-9]*-(\d+)\b/i.exec(text.trim());
+    return match ? Number(match[1]) : null;
+  };
+  const launches = transcript.launches.map(launch => ({ ...launch, task: taskOf(launch.assignment) })).filter(launch => launch.task);
+  const held = Array.isArray(cache?.lanes?.held) ? cache.lanes.held : null;
+  if (!launches.length && !held?.length) return out;
+  let live = null;
+  try { live = (deps.liveLanes || (() => liveLanesHere(root, repository, deps)))(); } catch { live = null; }
+  if (!Number.isInteger(live) || held === null) {
+    if (launches.length) out.notes.push(`${held === null ? `the attention cache for ${repository} does not list the tasks their lanes hold (${cache?.lanes ? 'an older Toolkit wrote it' : cache?.lanes_unknown || 'NOT_RECORDED'})` : `this computer has no readable controller settings for ${repository}`}, so this turn's gate launches were not checked for lane-hops`);
+    return out;
+  }
+  const named = held.map(number => `#${number}`).join(', ');
+  if (held.length >= live) {
+    for (const launch of launches.filter(entry => !held.includes(entry.task))) {
+      out.items.push({ key: `lanehop:${launch.session}`, section: 'lanehop', daily: false,
+        text: `${launch.gate} "${launch.title || '(no title)'}" started #${launch.task} while every lane holds a task with open rows (${held.length} of ${live}: ${named})` });
+    }
+  }
+  if (held.length > live) out.items.push({ key: `lanehop:over:${held.join(',')}:${live}`, section: 'lanehop', daily: true,
+    text: `${held.length} tasks are held for ${live} lanes (${named}): a lane left a task with open rows` });
   return out;
 }
 
@@ -909,6 +944,9 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   const lanes = transcript && transcript.controller ? freeLanes({ root, repository, cache, landing, deps }) : { items: [], notes: [], full: null };
   items.push(...lanes.items);
   notes.push(...lanes.notes);
+  const hops = transcript && transcript.controller ? laneHops({ root, repository, cache, transcript, deps }) : { items: [], notes: [] };
+  items.push(...hops.items);
+  notes.push(...hops.notes);
   if (!cache || !Array.isArray(cache.net)) {
     notes.push(`the attention cache for ${repository} is missing or older than this check, so findings due were not checked (${refreshing ? 'a refresh has started in the background' : `run ${attention} to refresh it`})`);
   } else {
@@ -1109,7 +1147,8 @@ const SECTIONS = Object.freeze({
   landing: { title: 'Ready pull requests left waiting (read live from GitHub)', step: () => 'Land each this turn by the landing rule: run node repo/scripts/toolkit-merge-train.cjs find --pr <n>. With main free one ready pull request merges alone and two or more go as one train; while a landing is in flight it joins or starts a train. Where its merge waits for the owner\'s merge card, put the card up this turn.' },
   reviewcap: { title: 'G2 findings with no row, or verdicts that cannot land (round cap, read live from GitHub)', step: () => 'For each finding with no row, add the DONE WHEN row on the named task page this turn, its text starting `**PR <n> G2 <id> (` (one row may name several ids, `L1 and L2`; a delta review writes `G2d`), so the pull request lands; never send round-2-or-later findings back to the builder for a fix round. For a verdict that cannot land, ask its reviewer to post it again with `Lows:`, `Mediums:` and one `Finding:` line per finding.' },
   agentuat: { title: 'Landed tasks whose agent UAT has not started', step: command => `Start each now in its own lane, in parallel with the gate lane, with the line Agent UAT: #<n> at <its head> in its brief, then record its start: ${command('update --issue <n> --patch <file>')} with private.agent_uat { "state": "STARTED", "at_head": "<its head>", "evidence": "<where it runs>" }. A landing is not done until each start is recorded.` },
-  freelane: { title: 'Free lanes while a merge waits for the owner', step: command => `A pending owner merge holds no lane: start the named task's gate this turn (${command('show --queue')} shows the pick order and why). If you hold the lane on purpose, such as for the usage pace, say so in your closing message; this check asks again the next day.` },
+  freelane: { title: 'Free lanes while a merge waits for the owner', step: command => `A lane is free while a merge waits for the owner: start the named task's gate this turn (${command('show --queue')} shows the pick order and why). If you hold the lane on purpose, such as for the usage pace, say so in your closing message; this check asks again the next day.` },
+  lanehop: { title: 'Lane-hops: a new task started while every lane holds a task', step: command => `A lane stays on its task until every row is done: CI, a review, a merge or the owner never free it, only a prerequisite on another task does. Send the lane back to its held task (${command('show --queue')} lists them), or record that prerequisite on the held task as a readable blocker (\`task #<n>: ...\` or \`pr #<n>: ...\`). If the owner chose the start, say so in your closing message.` },
   fixdue: { title: 'Fixes owed, with the builder idle', step: () => 'Send each builder its findings this turn (the verdict comment and its report), so it fixes them at its next turn; or say in the PR why the fix waits.' },
   result: { title: 'Session results not acted on', step: () => 'Read each session\'s final report now and act on it this turn: record it (gate-session, return, update), send the next step, or archive the session once its work is stored.' },
   message: { title: 'Session messages not acted on', step: () => 'Read each message now and act on it this turn: answer it, record what it reports, or send the next step. One that only acknowledges needs nothing.' },

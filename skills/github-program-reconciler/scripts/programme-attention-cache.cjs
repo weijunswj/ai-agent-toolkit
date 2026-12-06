@@ -32,7 +32,9 @@
 //   turn-end check (INT-TK421-1526): how many lanes the gate sessions at work take (programme-state.cjs
 //   lanesInUse) and the next tasks a free lane takes, in pick order (freeLanePick), each as its task
 //   number and its open pull request's number or null, and the open tasks whose next step is a controller
-//   chore (`chores`: the first few by issue, each with its chore kind, and how many in all), with when they were read (`lanes_as_of`). Written with the owner steps; a list that could not be read
+//   chore (`chores`: the first few by issue, each with its chore kind, and how many in all), and the open tasks their lanes
+//   hold (`held`: issue numbers, lowest first, programme-state.cjs heldTasks; a lane stays on its task until every row is
+//   done, for the turn-end lane-hop check), with when they were read (`lanes_as_of`). Written with the owner steps; a list that could not be read
 //   is `lanes: null` with a reason code. Optional like `owner_steps`.
 // - the gate sessions `programme.cjs gate-session` recorded from this computer, one file per
 //   assignment: the host sessions by hash and whether the close is recorded. Only an accepted result
@@ -62,6 +64,8 @@ const LANE_PICKS = 5;
 // The controller's chores the lanes part holds at most (programme-state.cjs laneChores, given this limit), and
 // their kinds (programme-state.cjs CONTROLLER_CHORES; a test holds the two lists equal).
 const CHORES_LIMIT = 8;
+// The most held tasks the lanes part keeps; a longer list is malformed (more than any live lane setting).
+const LANES_HELD_LIMIT = 50;
 const CHORE_KINDS = Object.freeze(['merge', 'returned', 'quiet', 'note', 'rows', 'findings', 'close']);
 // At most this many waiting tasks are kept, each with at most WAIT_ON_LIMIT prerequisites.
 const WAIT_LIMIT = 200;
@@ -196,8 +200,9 @@ function decidedOf(value) {
   return out;
 }
 
-// The lanes in use, the next tasks for a free lane and the controller's chores: { in_use, picks: [{ issue,
-// pr }], chores: { items: [{ issue, kind }], count } }, when well formed, else null.
+// The lanes in use, the next tasks for a free lane, the controller's chores and the held tasks: { in_use,
+// picks: [{ issue, pr }], chores: { items: [{ issue, kind }], count }, held: [issue] or null }, when well
+// formed, else null. A cache an older Toolkit wrote has no `held`; that and `held: null` read as null (unknown, never none).
 function lanesOf(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || !Number.isSafeInteger(value.in_use) || value.in_use < 0) return null;
   if (!Array.isArray(value.picks) || value.picks.length > LANE_PICKS) return null;
@@ -214,7 +219,12 @@ function lanesOf(value) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !positive(entry.issue) || !CHORE_KINDS.includes(entry.kind) || items.some(other => other.issue === entry.issue)) return null;
     items.push({ issue: entry.issue, kind: entry.kind });
   }
-  return { in_use: value.in_use, picks, chores: { items, count: chores.count } };
+  let held = null;
+  if (Object.hasOwn(value, 'held') && value.held !== null) {
+    if (!Array.isArray(value.held) || value.held.length > LANES_HELD_LIMIT || !value.held.every((issue, index) => positive(issue) && (index === 0 || issue > value.held[index - 1]))) return null;
+    held = [...value.held];
+  }
+  return { in_use: value.in_use, picks, chores: { items, count: chores.count }, held };
 }
 
 // The lanes part of a cache file as read: { lanes, lanes_unknown, lanes_as_of }, as ownerStepsPart.
@@ -526,4 +536,4 @@ function readGateSessions(repository, deps = {}) {
   return records;
 }
 
-module.exports = Object.freeze({ CACHE_SCHEMA, HOLDERS, HELD_LIMIT, LANE_PICKS, CHORES_LIMIT, CHORE_KINDS, lanesOf, NET_LIMIT, OWNER_STEP_LIMIT, AGENT_UAT_LIMIT, BUILDER_LIMIT, OWNER_KINDS, agentUatsOf, agentUatDecidedAt, patchAgentUats, STALE_MS, START_GAP_MS, GATE_KEEP_MS, netOf, heldLandingsOf, ownerStepsOf, cacheDir, cacheFile, readCache, writeCache, patchOwnerSteps, claimBackgroundStart, ageText, gateSessionHash, readGateSessions, writeGateSession, buildersOf, patchBuilders, WAIT_LIMIT, WAIT_ON_LIMIT, waitsOf, patchWaits });
+module.exports = Object.freeze({ CACHE_SCHEMA, HOLDERS, HELD_LIMIT, LANE_PICKS, CHORES_LIMIT, LANES_HELD_LIMIT, CHORE_KINDS, lanesOf, NET_LIMIT, OWNER_STEP_LIMIT, AGENT_UAT_LIMIT, BUILDER_LIMIT, OWNER_KINDS, agentUatsOf, agentUatDecidedAt, patchAgentUats, STALE_MS, START_GAP_MS, GATE_KEEP_MS, netOf, heldLandingsOf, ownerStepsOf, cacheDir, cacheFile, readCache, writeCache, patchOwnerSteps, claimBackgroundStart, ageText, gateSessionHash, readGateSessions, writeGateSession, buildersOf, patchBuilders, WAIT_LIMIT, WAIT_ON_LIMIT, waitsOf, patchWaits });

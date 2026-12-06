@@ -2067,8 +2067,8 @@ test('O-48 a free lane while a merge waits for the owner names the next task onc
   assert.equal(settings.main(['set', '--file', made.file, '--live-lanes', '3', '--owner-said', 'three lanes'], { stdout: quiet, stderr: quiet, environment: {} }), 0);
   const first = fx.run();
   assert.equal(first.outcome, 'BLOCK', JSON.stringify(first));
-  assert.match(first.output.reason, /Free lanes while a merge waits for the owner \(1\):\n- 1 of 3 lanes free \(2 in use\) while PR #60 waits only for the owner's merge card: start #9, the next task in the pick order \(paused work first, then the queue; a controller chore takes no lane\), in a free lane; the controller's to-do now, never a lane's: #3 returned gate to act on, #4 quiet gate to confirm, and 9 more\n/);
-  assert.match(first.output.reason, /A pending owner merge holds no lane: start the named task's gate this turn \(.*show --queue.*\)/);
+  assert.match(first.output.reason, /Free lanes while a merge waits for the owner \(1\):\n- 1 of 3 lanes free \(2 in use\) while PR #60 waits only for the owner's merge card: start #9, the next task in the pick order \(held, then paused work first, then the queue; a controller chore is never the pick\), in a free lane; the controller's to-do now, never a lane's: #3 returned gate to act on, #4 quiet gate to confirm, and 9 more\n/);
+  assert.match(first.output.reason, /A lane is free while a merge waits for the owner: start the named task's gate this turn \(.*show --queue.*\)/);
   assert.deepEqual(fx.run(), { outcome: 'SHOWN', output: null }, 'the same lane and pick stop once');
   // A task the sweep names to start stacked is left to its finding: the next pick is named instead.
   lanesCache(2, [{ code: 'MERGE_WAIT_IDLE', issue: 9, state: 'new', changed_at: iso(NOW - HOUR) }]);
@@ -2101,7 +2101,15 @@ test('O-48b the cache lanes part holds numbers only and is refused whole when ma
   const write = lanes => { cache.writeCache(fx.repository, { complete: true, net: [], lanes }, deps); const read = cache.readCache(fx.repository, deps); return [read.lanes, read.lanes_unknown]; };
   const none = { items: [], count: 0 };
   const good = { in_use: 2, picks: [{ issue: 9, pr: null }, { issue: 6, pr: 60 }], chores: { items: [{ issue: 3, kind: 'merge' }], count: 4 } };
-  assert.deepEqual(write(good), [good, null]);
+  // A lanes part with no held list (an older writer) reads the held tasks as unknown, never as none.
+  assert.deepEqual(write(good), [{ ...good, held: null }, null]);
+  const held = { ...good, held: [3, 9] };
+  assert.deepEqual(write(held), [held, null]);
+  assert.deepEqual(write({ ...good, held: null }), [{ ...good, held: null }, null]);
+  // The held list is issue numbers only, lowest first, each once, at most LANES_HELD_LIMIT.
+  for (const bad of [[9, 3], [3, 3], ['3'], [0], 3, Array.from({ length: cache.LANES_HELD_LIMIT + 1 }, (_, i) => i + 1)]) {
+    assert.deepEqual(write({ ...good, held: bad }), [null, 'MALFORMED'], JSON.stringify(bad));
+  }
   for (const bad of [{ in_use: -1, picks: [], chores: none }, { in_use: 1, picks: [9], chores: none }, { in_use: 1, picks: [{ issue: 9, pr: null }, { issue: 9, pr: null }], chores: none }, { in_use: 1, picks: [{ issue: 9, pr: null, title: 'free text' }].map(({ title, ...entry }) => ({ ...entry, issue: 'x' })), chores: none },
     { in_use: 1, picks: Array.from({ length: cache.LANE_PICKS + 1 }, (_, i) => ({ issue: i + 1, pr: null })), chores: none },
     // The chores hold a known kind per task, never step text, and a count no smaller than the list.
@@ -2109,6 +2117,39 @@ test('O-48b the cache lanes part holds numbers only and is refused whole when ma
     { in_use: 1, picks: [], chores: { items: Array.from({ length: cache.CHORES_LIMIT + 1 }, (_, i) => ({ issue: i + 1, kind: 'close' })), count: 20 } }]) {
     assert.deepEqual(write(bad), [null, 'MALFORMED'], JSON.stringify(bad));
   }
+});
+
+// INT-TK421-1603, -1604: a lane stays on its task until every row is done. The attention cache lists the
+// tasks their lanes hold; while as many are held as this computer has live lanes, a gate launched for a task
+// not on that list is a lane-hop, as is a count of held tasks above the live lanes. Red on 6fb81c3: no check
+// read the held tasks, so a new task started in a held lane went unflagged.
+test('O-48c a gate launched for a new task while every lane holds a task is a lane-hop; a launch on a held task is not', t => {
+  const settings = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-controller-settings.cjs'));
+  const quiet = { write: () => true };
+  const run = ({ held, launchOn, live = 2 }) => {
+    const fx = fixture(t).controller();
+    if (launchOn) fx.launch(launchOn, { brief: `Assignment: g1-${launchOn}-build (issue #${launchOn}, toolkit-test-fixture/owed)` });
+    fx.writeTranscript().desktop();
+    fx.deps.repositoryId = 'repo-id-owed';
+    const made = settings.localSettings({ repositoryId: 'repo-id-owed', repository: fx.repository, registryOptions: { userHome: fx.home, testOnly: true } });
+    assert.equal(settings.main(['set', '--file', made.file, '--live-lanes', String(live), '--owner-said', 'lanes'], { stdout: quiet, stderr: quiet, environment: {} }), 0);
+    cache.writeCache(fx.repository, { complete: true, ownerSteps: [], agentUats: [], builders: [], net: [],
+      lanes: { in_use: 2, picks: [], chores: { items: [], count: 0 }, ...(held === undefined ? {} : { held }) } }, { home: fx.home, now: () => iso(NOW) });
+    return fx.run();
+  };
+  const hop = run({ held: [3, 5], launchOn: 7 });
+  assert.equal(hop.outcome, 'BLOCK');
+  assert.match(hop.output.reason, /Lane-hops: a new task started while every lane holds a task \(1\):\n- G1 "Gate 7" started #7 while every lane holds a task with open rows \(2 of 2: #3, #5\)\n/);
+  assert.match(hop.output.reason, /A lane stays on its task until every row is done: CI, a review, a merge or the owner never free it, only a prerequisite on another task does\./);
+  // A launch on a held task is its lane's own work; a free lane leaves room for a new task.
+  assert.doesNotMatch(run({ held: [3, 5], launchOn: 3 }).output?.reason || '', /Lane-hops/);
+  assert.doesNotMatch(run({ held: [3], launchOn: 7 }).output?.reason || '', /Lane-hops/);
+  // More held tasks than lanes: a lane already left a task with open rows, with no launch this turn.
+  assert.match(run({ held: [3, 5, 8] }).output.reason, /- 3 tasks are held for 2 lanes \(#3, #5, #8\): a lane left a task with open rows\n/);
+  // A cache an older Toolkit wrote has no held list: a note while a launch needs it, never a guess.
+  const older = run({ launchOn: 7 });
+  assert.doesNotMatch(older.output?.reason || '', /Lane-hops/);
+  assert.match(JSON.stringify(older.output), /does not list the tasks their lanes hold \(an older Toolkit wrote it\), so this turn's gate launches were not checked for lane-hops/);
 });
 
 // #1467 S4 (INT-TK421-1492, -1525 1A): the 24-hour net. A finding (or gate close) unanswered for 24 hours

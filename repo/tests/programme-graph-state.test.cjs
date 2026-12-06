@@ -718,7 +718,7 @@ const agentRecord = (agentState, head = UAT_HEAD) => ({state:agentState,at_head:
 const AGENT_MATRIX = [
   // [row, uat, agent_uat, gate, lifecycle, waiting, CURRENT tail, owner waits, PR row]
   // No session is at work on any of these (no checkpoint journal), so each is a hold, off CURRENT; the
-  // Waiting on cell says whose step it is. An open PR with nothing owed and nobody on it: NOW · PAUSED.
+  // Waiting on cell says whose step it is. An open PR with nothing owed and nobody on it: NOW · LANE HELD.
   ['1 settled', {state:'NOT_REQUIRED',at_head:null}, agentRecord('FAILED'), null, 'ACTIVE', 'Nobody on it', null, [], '#22 OPEN'],
   ['2 owed, no agent result', null, null, null, 'ACTIVE', 'Agent: UAT on PR #22 owed', null, [], '#22 OPEN · Agent UAT owed'],
   ['3 owed, agent PASSED', null, agentRecord('PASSED'), null, 'ACTIVE', 'Owner: UAT on PR #22 owed', null, [2], '#22 OPEN · Owner UAT owed'],
@@ -814,7 +814,7 @@ test('agent UAT first: a task owing the agent\'s UAT sorts after work in progres
   f.run();
   const rows=f.github.issues.get(1).body.split('\n').filter(line=>/^\|[^|]*\|#\d+\|/.test(line)).map(line=>line.split('|').slice(2,4).join(' '));
   assert.deepEqual(rows,['#3 NOW · IN PROGRESS','#4 NOW · AWAITING SIGN-OFF','#2 NOW · PAUSED'],'#3 was just assigned, so its G1 is starting');
-  assert.match(f.github.issues.get(1).body,/Order: NOW · IN PROGRESS, NOW · AWAITING SIGN-OFF, NOW · PAUSED, NOW · BLOCKED \(each most recently updated first\), then QUEUED \(tasks not started\) in work order/);
+  assert.match(f.github.issues.get(1).body,/Order: NOW · IN PROGRESS, NOW · AWAITING SIGN-OFF, NOW · LANE HELD, NOW · PAUSED, NOW · BLOCKED \(each most recently updated first\), then QUEUED \(tasks not started\) in work order/);
 });
 
 const OWNER_PASS = {uat:{state:'PASSED',at_head:UAT_HEAD}};

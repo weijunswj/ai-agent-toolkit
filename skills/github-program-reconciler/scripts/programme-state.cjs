@@ -470,7 +470,7 @@ const FINDING_CODES = Object.freeze({
   TRACE_SUPERSEDED_UNMARKED: { source: 'reconcile', catch_all: true, next_action: 'Controller: mark the superseded decision record' },
   TASK_IDLE: { source: 'reconcile', queue: true, next_action: 'Controller: hand the task to a lane, record what it waits on as a blocker (update --patch), put its decision on record or retire it; for a quiet gate, check its session and record it still working (gate-session --seen), paused or blocked' },
   TASK_MERGED_OPEN: { source: 'reconcile', queue: true, next_action: 'Controller: judge its done-when, then close it as completed, plan and hand out its next slice, record what it waits on as a blocker (update --patch), or mark it kept open on purpose with a new keep_open reason' },
-  UNBLOCKED: { source: 'reconcile', queue: true, next_action: 'Controller: every blocker this task lists is met now (it reads NOW · PAUSED, Ready): remove them with update --patch and resume the task in the next free lane' },
+  UNBLOCKED: { source: 'reconcile', queue: true, next_action: 'Controller: every blocker this task lists is met now (it reads NOW · LANE HELD, Ready): remove them with update --patch and resume the task in the next free lane' },
   HANDOVER_STALE: { source: 'reconcile', net: true, ack_max_hours: 24, next_action: 'Controller: rewrite the file with the handover command (handover --issue <n> --apply; any session may), or acknowledge with the next step and a due time while the store cannot be written' },
   BLOCKER_DEAD: { source: 'reconcile', queue: true, next_action: 'Controller: a pull request this task waits on was closed unmerged, so that blocker can never be met: rewrite it for what the task waits on now (update --patch), or remove it' },
   BOARD_ROW_STALE: { source: 'reconcile', queue: true, next_action: 'Controller: this task\'s board row contradicts what the sweep read (the detail names each fact): fix the state it is drawn from (remove a met blocker, record the owed UAT or its result, or refresh the task), so the row shows who acts next' },
@@ -2912,8 +2912,8 @@ function revisionLine(parent, children) {
 // again. A started task reads `NOW · IN PROGRESS` only while a session is really at work on it
 // (liveWork: a checkpoint, a launch or a hand-off inside its window), `NOW · AWAITING SIGN-OFF` once
 // every row is done and only the owner's UAT, a release, an owner step or the close is left, `NOW ·
-// BLOCKED` while a readable prerequisite is unmet or the owner owes a decision, and `NOW · PAUSED`
-// otherwise, with its reason. A finished outcome (class COMPLETED or RETIRED, or a DONE or RETIRED
+// BLOCKED` while a readable prerequisite is unmet or the owner owes a decision, `NOW · LANE HELD` while
+// its lane still holds it (laneHeld), and `NOW · PAUSED` otherwise, with its reason. A finished outcome (class COMPLETED or RETIRED, or a DONE or RETIRED
 // lifecycle) is COMPLETED or RETIRED. A planned release names where the work merges; it does not change
 // the status. PRs, review and UAT are on the task's own page, which lists every PR. Rows sort by the
 // NOW bands (most recently updated first inside each), the queue in work order (ready rows before
@@ -2921,12 +2921,15 @@ function revisionLine(parent, children) {
 const NOW_IN_PROGRESS = 'NOW · IN PROGRESS';
 const NOW_SIGN_OFF = 'NOW · AWAITING SIGN-OFF';
 const NOW_PAUSED = 'NOW · PAUSED';
+// A started task its lane still holds (laneHeld): nothing is at work on it now, but CI, a review, a merge,
+// a fix or an owner wait never free its lane, so it is not free to drop or to leave for another task.
+const NOW_LANE_HELD = 'NOW · LANE HELD';
 const NOW_BLOCKED = 'NOW · BLOCKED';
 const QUEUED = 'QUEUED';
 // The bands of work in flight: CURRENT's "In progress" list. Every other NOW row is started work that
 // waits, so it sorts after them (NOW_BANDS) and counts in CURRENT's holds instead.
 const IN_FLIGHT_BANDS = Object.freeze([NOW_IN_PROGRESS]);
-const NOW_BANDS = Object.freeze([NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_PAUSED, NOW_BLOCKED]);
+const NOW_BANDS = Object.freeze([NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_LANE_HELD, NOW_PAUSED, NOW_BLOCKED]);
 const GRAPH_BANDS = Object.freeze([...NOW_BANDS, QUEUED]);
 // The status rule's windows. A gate session is at work while its current assignment wrote a checkpoint
 // journal in the last LIVE_WINDOW_HOURS (a usage-limit stop fits inside it), or for its first
@@ -3047,8 +3050,8 @@ function sgtMinute(ms) {
   return new Date(ms + 8 * HOUR_MS).toISOString().slice(0, 16).replace('T', ' ');
 }
 
-// Started rows by status band (NOW_BANDS: NOW · IN PROGRESS, NOW · AWAITING SIGN-OFF, NOW · PAUSED, NOW
-// · BLOCKED), each band most recently updated first when `updated` (outcome -> milliseconds or null)
+// Started rows by status band (NOW_BANDS: NOW · IN PROGRESS, NOW · AWAITING SIGN-OFF, NOW · LANE HELD, NOW ·
+// PAUSED, NOW · BLOCKED), each band most recently updated first when `updated` (outcome -> milliseconds or null)
 // is given, unknown times last, then by `order` and child issue number. Then the one queue in work
 // order (queueOrder, ready rows before blocked ones), so its top row starts next as a lane frees. Then
 // every finished row, oldest completion first and the most recent last (unknown times last). Nested
@@ -3190,7 +3193,8 @@ function controllerChore(outcome, child, facts) {
   return kind ? { kind, step: CONTROLLER_CHORES[kind] } : null;
 }
 
-// The order a free lane takes work (INT-TK421-1507, -1473): every NOW · PAUSED task first, those whose
+// The order a free lane takes work (INT-TK421-1507, -1473, -1603): every NOW · LANE HELD task first (its
+// lane goes back to it), then every NOW · PAUSED task, in each band those whose
 // prerequisites cleared (an UNBLOCKED, `Ready`) first, each part in work order (queueKey); then the
 // QUEUED tasks in work order (queueOrder). A queued task that lists a blocker or waits for an unfinished
 // task (queueBlocked) keeps its place, marked `waits`, and the pick skips it. A paused task whose next
@@ -3200,13 +3204,18 @@ function controllerChore(outcome, child, facts) {
 function pickOrder(parent, children, facts) {
   const active = parent.outcomes.filter(outcome => !isFinished(outcome, children.get(outcome.issue)));
   const byWork = (a, b) => compareKeys(queueKey(a), queueKey(b)) || a.issue - b.issue;
-  const paused = active.filter(outcome => statusCell(outcome, children.get(outcome.issue), facts) === NOW_PAUSED).sort(byWork);
+  const inBand = band => active.filter(outcome => statusCell(outcome, children.get(outcome.issue), facts) === band).sort(byWork);
+  // A task its lane holds comes before any other (INT-TK421-1603): its lane goes back to it before a new task.
+  const held = inBand(NOW_LANE_HELD);
+  const paused = inBand(NOW_PAUSED);
   const ready = outcome => facts.unblocked.has(outcome.issue);
   const queued = active.filter(outcome => graphClass(outcome, children.get(outcome.issue)) === QUEUED);
   const blocked = queueBlocked(queued, children, active.filter(outcome => graphClass(outcome, children.get(outcome.issue)) === 'NOW'));
   const { rows, moved, cycles } = queueOrder(queued);
+  const started = band => outcome => ({ outcome, band, waits: false, chore: controllerChore(outcome, children.get(outcome.issue), facts) });
   return {
-    rows: [...paused.filter(ready), ...paused.filter(outcome => !ready(outcome))].map(outcome => ({ outcome, band: NOW_PAUSED, waits: false, chore: controllerChore(outcome, children.get(outcome.issue), facts) }))
+    rows: [...held.filter(ready), ...held.filter(outcome => !ready(outcome))].map(started(NOW_LANE_HELD))
+      .concat([...paused.filter(ready), ...paused.filter(outcome => !ready(outcome))].map(started(NOW_PAUSED)))
       .concat(rows.map(outcome => ({ outcome, band: QUEUED, waits: blocked.has(outcome.issue), chore: null }))),
     moved,
     cycles,
@@ -3222,12 +3231,15 @@ const nextPick = row => !row.waits && !row.chore;
 // with it (parked until READY) on one task are one lane; at least one. A codex-exec run counts only while
 // it is the live assignment (it records no close). A finished task, or one nobody is on, takes no lane,
 // nor does one whose next step is a controller chore (controllerChore: a returned gate, a quiet gate to
-// confirm; INT-TK421-1529). Accepted gap: an agent UAT running outside a gate takes no lane in this count.
+// confirm; INT-TK421-1529). A task its lane holds (laneHeld, INT-TK421-1603) takes its lane whatever it
+// waits on, chores included: CI, a review, a merge or the owner never free a lane. Accepted gap: an agent
+// UAT running outside a gate takes no lane in this count.
 function lanesInUse(parent, docs, board) {
   const lanesOf = outcome => {
     const doc = docs.get(outcome.issue);
     const work = liveWork(outcome, doc, board);
-    if (!work || work.kind === 'agent_uat' || !workLive(outcome, doc, board) || controllerChore(outcome, doc, board)) return 0;
+    const held = laneHeld(outcome, doc, board) ? 1 : 0;
+    if (!work || work.kind === 'agent_uat' || !workLive(outcome, doc, board) || controllerChore(outcome, doc, board)) return held;
     const due = new Set(closeDueOf(doc).map(item => item.entry.assignment));
     const working = (Array.isArray(doc.private?.gate_sessions) ? doc.private.gate_sessions : []).filter(entry => !entry.closed_at && !due.has(entry.assignment)
       && (entry.host !== 'codex-exec' || doc.gate?.assignment?.id === entry.assignment));
@@ -3248,8 +3260,14 @@ function freeLanePick(parent, docs, board, { skip = new Set(), blockedBy = null 
   const natively = outcome => (blockedBy?.(outcome.issue) || []).length > 0;
   const blocked = outcome => (docs.get(outcome.issue)?.blockers || []).length > 0 || natively(outcome) || (outcome.after || []).some(number => status(number) === 'QUEUED');
   const row = pickOrder(parent, docs, board).rows.find(entry => nextPick(entry) && !skip.has(entry.outcome.issue) && open(entry.outcome)
-    && !workLive(entry.outcome, docs.get(entry.outcome.issue), board) && (entry.band === NOW_PAUSED ? !natively(entry.outcome) : !blocked(entry.outcome)));
+    && !workLive(entry.outcome, docs.get(entry.outcome.issue), board) && (entry.band === QUEUED ? !blocked(entry.outcome) : !natively(entry.outcome)));
   return row ? row.outcome.issue : null;
+}
+
+// The open tasks lanes hold (laneHeld, INT-TK421-1603), lowest issue first: each keeps its lane until every
+// row is done, so a new task may start only while fewer tasks are held than there are lanes.
+function heldTasks(parent, docs, board) {
+  return parent.outcomes.filter(outcome => laneHeld(outcome, docs.get(outcome.issue), board)).map(outcome => outcome.issue).sort((a, b) => a - b);
 }
 
 // The controller's to-do now, never a lane's (INT-TK421-1529): each open task whose next step is a
@@ -3316,6 +3334,7 @@ function explainQueue(parent, children, facts) {
     chores: picks.filter(row => row.chore).map(({ outcome, chore }) => ({ issue: outcome.issue, ...chore })),
     rows: picks.map(({ outcome, band, waits, chore }, index) => {
       const reasons = [
+        band === NOW_LANE_HELD ? (facts.unblocked.has(outcome.issue) ? 'held by its lane, prerequisites met' : 'held by its lane') : null,
         band === NOW_PAUSED ? (facts.unblocked.has(outcome.issue) ? 'paused, prerequisites met' : 'paused') : null,
         outcome.priority ? `priority ${outcome.priority}` : null,
         outcome.size ? `size ${outcome.size}` : null,
@@ -3526,8 +3545,8 @@ function afterLiveGate(outcome, child, facts) {
 //   else `Controller: close it`; a
 //   readable blocker with no open or disposed UNBLOCKED for its current blockers: NOW · BLOCKED; a quiet
 //   gate with no blocker, not on hold, and no fact it waits on first (pausedFact): NOW · IN PROGRESS
-//   `<gate> quiet since <time>, controller to confirm`; anything else started: NOW · PAUSED with the
-//   first reason that applies (pausedReason).
+//   `<gate> quiet since <time>, controller to confirm`; anything else started: NOW · LANE HELD while its
+//   lane holds it (laneHeld), else NOW · PAUSED, either with the first reason that applies (pausedReason).
 function taskBand(outcome, child, facts) {
   const cls = graphClass(outcome, child);
   if (cls === '-') return { status: statusText(outcome, child), reason: '-' };
@@ -3572,7 +3591,22 @@ function taskBand(outcome, child, facts) {
     return { status: NOW_IN_PROGRESS, reason: live.reason, chore: 'quiet' };
   }
   const paused = pausedReason(outcome, child, facts, { waits, met, ower });
+  // Its lane still holds it (INT-TK421-1603, -1604): the same reason and chore, never shown as free to drop.
+  if (laneHeld(outcome, child, facts)) return { status: NOW_LANE_HELD, reason: paused.text, chore: paused.chore };
   return { status: NOW_PAUSED, reason: paused.text, chore: paused.chore };
+}
+
+// Whether a lane holds the task (INT-TK421-1603): a lane stays on its task until every row is done. No
+// record names a lane, so it is read off the task: started and not finished, its rows not all done
+// (rowsDone), not put on hold or set back to planned, and no prerequisite on another task or pull request
+// still open (a readable `task #n` or `pr #n` blocker with no open or disposed UNBLOCKED). CI, a review, a
+// merge, a fix, an owner wait (a decision, a UAT or an owner record) and a free-text note never free the
+// lane; a prerequisite on another task does, and the task is held again once it clears.
+function laneHeld(outcome, child, facts) {
+  if (!child || graphClass(outcome, child) !== 'NOW' || isFinished(outcome, child) || rowsDone(child)) return false;
+  if (child.lifecycle === 'HOLD' || (child.lifecycle === 'PLANNED' && !['OPEN', 'DRAFT'].includes(child.pr?.state))) return false;
+  if (facts?.unblocked?.has(outcome.issue)) return true;
+  return !blockerWaits(child).some(entry => ['task', 'pr'].includes(entry.wait?.kind));
 }
 
 // What a started task waits on before anything about its gate, or null: its prerequisites met (an
@@ -3634,7 +3668,7 @@ function pausedReason(outcome, child, facts, { waits, met, ower }) {
   return lane('Nobody on it');
 }
 
-// The Status cell: NOW · IN PROGRESS, NOW · AWAITING SIGN-OFF, NOW · PAUSED, NOW · BLOCKED, QUEUED,
+// The Status cell: NOW · IN PROGRESS, NOW · AWAITING SIGN-OFF, NOW · LANE HELD, NOW · PAUSED, NOW · BLOCKED, QUEUED,
 // COMPLETED or RETIRED (taskBand).
 function statusCell(outcome, child, facts) {
   return taskBand(outcome, child, facts).status;
@@ -8354,7 +8388,7 @@ class Reconciler {
     }
   }
 
-  // Work queue: WAIT_AGED (INT-TK421-1507), a task shown NOW · AWAITING SIGN-OFF or NOW · PAUSED that has
+  // Work queue: WAIT_AGED (INT-TK421-1507), a task shown NOW · AWAITING SIGN-OFF, NOW · LANE HELD or NOW · PAUSED that has
   // not changed (Last Updated) for WAIT_AGED_HOURS, naming what it waits on, or one shown NOW · IN PROGRESS
   // for a quiet gate (quietGate), counted from its last checkpoint; each further day of the same wait is a
   // new finding (its kind is the whole days waited), so it can never sit unseen, whatever was done with the
@@ -8374,7 +8408,7 @@ class Reconciler {
       if (!doc || observed.issues.get(outcome.issue)?.state === 'closed') continue;
       const { status, reason } = taskBand(outcome, doc, facts);
       const quiet = status === NOW_IN_PROGRESS ? quietGate(outcome, doc, facts) : null;
-      if (!quiet && ![NOW_SIGN_OFF, NOW_PAUSED].includes(status)) continue;
+      if (!quiet && ![NOW_SIGN_OFF, NOW_LANE_HELD, NOW_PAUSED].includes(status)) continue;
       // A lane holding the task is working it; an open wait finding already says why it waits.
       if (doc.fence?.holder_prefix || waitOpen(outcome.issue)) continue;
       const latest = quiet ? quiet.since : lastUpdatedAt(outcome, doc, observed.issues.get(outcome.issue), observed.comments.get(outcome.issue) || []);
@@ -11537,7 +11571,7 @@ module.exports = Object.freeze({
   REFRESH_MARK,
   SETUP_HOLDER, isSetupSession, newParent, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, reopenGate, interruptGate,
   quietGate,
-  recordReturn, consumeReturn, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, queueOrder, pickOrder, lanesInUse, freeLanePick, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_PAUSED, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
+  recordReturn, consumeReturn, foldJournals, validateJournal, currentGateAccepted, completionAccepted, applyPatch, refuseNewLegacy, legacyMigrationPatch, orderTies, queueOrder, pickOrder, lanesInUse, freeLanePick, heldTasks, laneHeld, laneChores, controllerChore, CONTROLLER_CHORES, prerequisiteWaits, queueStep, explainQueue, dependencyCycles, GRAPH_BANDS, IN_FLIGHT_BANDS, NOW_BANDS, NOW_IN_PROGRESS, NOW_SIGN_OFF, NOW_LANE_HELD, NOW_PAUSED, NOW_BLOCKED, LIVE_WINDOW_HOURS, boardFacts, BoardFactsReader, journalNeeded, taskBand, liveWork, workLive, blockerRecheckDue, waitFindingOpen, WAIT_FINDING_CODES, statusCell, waitingCell, taskStarted, gateSessionLive, gateSessionRecorded, graphOrder, isFinished, findingCodeProblems, RETIRED_FINDING_CODES,
   evaluateChecks, frozenPage, titleCell, pageTitles, ownerWaits, waitsOnBlocker, storedOrder, OWED_UAT_STATES, uatOwer, agentUatUnstarted, agentUatsOwed, unstartedAgentUats, renderParentBlockBody, renderChildBlockBody, renderTraceBlockBody, renderCurrentBlockBody, renderRowsBlockBody, setRows, ROWS_BLOCK_NAME, renderBlock, blockDigest, findStateBlock, upsertStateBlock, upsertTraceBlock,
   orderMoves, intentId, describeEffect, resolveExecutable, isGitHubHost, originSlug, bindRepository,
   RELEASE_UPDATES, runReleaseUpdates, SECRET_SHAPES, screenSecrets, referencedIssues, FINDING_CODES, ATTENTION_KEEP, ATTENTION_LIMIT, ATTENTION_KEPT_LIMIT, KEPT_ACK_HOURS, findingId, foldAttention, foldList, attentionEntries, parentAttentionWrite, writeParentAttention, attentionFolds, answerFinding, withNextAction, ackOverdue, ACK_DUE_HOURS, ACK_DUE_MAX_HOURS, ownerNext, ATTENTION_NOTE_LIMIT, DUE_TIME, attentionCounts, attentionLine, openFindings, findingText, attentionDigest, bodySizeDiagnostics,

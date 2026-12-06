@@ -73,7 +73,7 @@ const MATRIX = [
   { name: 'G2 active, last checkpoint 49 h ago (#1599)', task: () => shape(1599, { gate: { role: 'G2', id: 'g2-1599-bind', state: 'ACTIVE', at: T0 - 60 * HOUR, session: 'open' } }), journal: T0 - 49 * HOUR,
     status: 'NOW · IN PROGRESS', waiting: 'G2 quiet since 2026-12-01 00:00 SGT, controller to confirm' },
   // Hosts that write no checkpoint journal (M1 of the S1 review, INT-TK421-1519, -1520): the recorded launch, or the
-  // controller's "seen working" stamp, is the checkpoint. Red-first: before, each read NOW · PAUSED an hour after launch.
+  // controller's "seen working" stamp, is the checkpoint. Red-first: before, each read NOW · LANE HELD an hour after launch.
   { name: 'Codex app G1 active, launched 2 h ago, no journal', task: () => shape(40, { gate: { role: 'G1', id: 'g1-40-build', state: 'ACTIVE', at: T0 - 2 * HOUR, session: 'open', host: 'codex-app' } }),
     journal: null, status: 'NOW · IN PROGRESS', waiting: 'G1' },
   { name: 'Claude Code cloud G2 assigned and launched 2 h ago (no bind there)', task: () => shape(41, { gate: { role: 'G2', id: 'g2-41-review', at: T0 - 2 * HOUR, session: 'open', host: 'claude-code-cloud' } }),
@@ -85,7 +85,7 @@ const MATRIX = [
   { name: 'Projects thread G1 launched 30 h ago, seen working 3 h ago', task: () => shape(44, { gate: { role: 'G1', id: 'g1-44-build', state: 'ACTIVE', at: T0 - 30 * HOUR, session: 'open', host: 'claude-projects', seen: T0 - 3 * HOUR } }),
     journal: null, status: 'NOW · IN PROGRESS', waiting: 'G1' },
   { name: 'Codex G1 returned by return --record, no journal', task: () => shape(45, { gate: { role: 'G1', id: 'g1-45-build', state: 'SUBMITTED', at: T0 - 3 * HOUR, session: 'open', host: 'codex-app' } }),
-    journal: null, status: 'NOW · PAUSED', waiting: 'G1 returned, controller\'s step' },
+    journal: null, status: 'NOW · LANE HELD', waiting: 'G1 returned, controller\'s step' },
   { name: 'Claude Code G1, last checkpoint 30 h ago, seen working 2 h ago', task: () => shape(46, { gate: { role: 'G1', id: 'g1-46-build', state: 'ACTIVE', at: T0 - 40 * HOUR, session: 'open', seen: T0 - 2 * HOUR } }),
     journal: T0 - 30 * HOUR, status: 'NOW · IN PROGRESS', waiting: 'G1' },
   { name: 'a quiet gate with a readable blocker reads BLOCKED (the controller recorded it blocked)', task: () => shape(47, { gate: { role: 'G1', id: 'g1-47-build', state: 'ACTIVE', at: T0 - 30 * HOUR, session: 'open', host: 'codex-app' },
@@ -94,13 +94,13 @@ const MATRIX = [
     journal: null, status: 'NOW · PAUSED', waiting: 'On hold' },
   { name: 'a quiet gate whose task waits on the owner\'s UAT reads PAUSED with that fact', task: () => shape(50, { gate: { role: 'G2', id: 'g2-50-review', state: 'ACTIVE', at: T0 - 30 * HOUR, session: 'open' },
     pr: { number: 500, state: 'OPEN', head: SHA }, uat: { state: 'PENDING', at_head: SHA }, agent: { state: 'PASSED', at_head: SHA, evidence: 'evidence/uat-50/RUN.md' } }),
-    journal: T0 - 26 * HOUR, status: 'NOW · PAUSED', waiting: 'Owner: UAT on PR #500 owed' },
+    journal: T0 - 26 * HOUR, status: 'NOW · LANE HELD', waiting: 'Owner: UAT on PR #500 owed' },
   // #1467 row 30: an owner test that waits for a deploy is not the owner's yet; its free-text blocker is the
   // controller's to make readable, as for any other note.
   { name: 'red-first (#1467 row 30): the owner\'s UAT waiting on a free-text blocker reads as that note, not as the owner\'s',
     task: () => shape(51, { pr: { number: 510, state: 'MERGED', head: SHA }, uat: { state: 'PENDING', at_head: SHA }, agent: { state: 'PASSED', at_head: SHA, evidence: 'evidence/uat-51/RUN.md' },
       blockers: ['waits for the next release copy to be deployed'], rows: { ticked: 2, total: 3 } }),
-    status: 'NOW · PAUSED', waiting: 'Note: waits for the next release copy to be deployed (replace with a readable blocker)' },
+    status: 'NOW · LANE HELD', waiting: 'Note: waits for the next release copy to be deployed (replace with a readable blocker)' },
   // The same for a decision the task waits on the owner for: a blocker other than the owner's own record
   // holds it, so the cell names that blocker. It stays NOW · BLOCKED, never a free lane's pick (G2 round-3
   // M1): free text is the controller's note, a met prerequisite or a stopped gate changes nothing.
@@ -126,13 +126,13 @@ const MATRIX = [
   { name: 'G2 returned 3 h ago, session open (#1466 at 17:00Z)', task: () => shape(1466, { gate: { role: 'G2', id: 'g2-1466-r4', state: 'SUBMITTED', session: 'open' } }), journal: T0 - 3 * HOUR,
     status: 'NOW · IN PROGRESS', waiting: 'G2 returned, controller\'s step' },
   { name: 'G2 returned 10 h ago, session open (#1466 at 23:55Z): past the hand-off', task: () => shape(1466, { gate: { role: 'G2', id: 'g2-1466-r4', state: 'SUBMITTED', at: T0 - 12 * HOUR, session: 'open' } }), journal: T0 - 10 * HOUR,
-    status: 'NOW · PAUSED', waiting: 'G2 returned, controller\'s step' },
+    status: 'NOW · LANE HELD', waiting: 'G2 returned, controller\'s step' },
   { name: 'G1 returned 38 min ago with its session closed', task: () => shape(8, { gate: { role: 'G1', id: 'g1-8-build', state: 'SUBMITTED', session: 'closed', closedAt: T0 - 30 * MIN } }), journal: T0 - 38 * MIN,
-    status: 'NOW · PAUSED', waiting: 'G1 returned, controller\'s step' },
+    status: 'NOW · LANE HELD', waiting: 'G1 returned, controller\'s step' },
   { name: 'gate interrupted, no blocker (#1467)', task: () => shape(1467, { gate: { role: 'G2', id: 'g2-1467-review', state: 'INTERRUPTED', session: 'closed' } }),
-    status: 'NOW · PAUSED', waiting: 'G2 interrupted' },
+    status: 'NOW · LANE HELD', waiting: 'G2 interrupted' },
   { name: 'gate active, its session closed (#827)', task: () => shape(827, { gate: { role: 'G1', id: 'g1-827-build', state: 'ACTIVE', session: 'closed' } }), journal: T0 - 2 * HOUR,
-    status: 'NOW · PAUSED', waiting: 'G1 active, session closed' },
+    status: 'NOW · LANE HELD', waiting: 'G1 active, session closed' },
   { name: 'set back to planned after a merge, rows 2 of 7 (#1030)', task: () => shape(1030, { lifecycle: 'PLANNED', pr: { number: 1040, state: 'MERGED', head: SHA }, rows: { ticked: 2, total: 7 } }),
     status: 'NOW · PAUSED', waiting: 'Merged; 5 of 7 rows not ticked' },
   { name: 'leftover live gate on a finished task (#1424)', task: () => shape(1424, { lifecycle: 'DONE', gate: { role: 'G1', id: 'g1-1424-build', session: 'open' } }),
@@ -162,23 +162,23 @@ const MATRIX = [
     status: 'NOW · AWAITING SIGN-OFF', waiting: 'Release 3.227.0' },
   { name: 'rows left, the agent owes the UAT (SQAG #167)', task: () => shape(167, { gate: { role: 'G2', id: 'g2-167-s6', state: 'RETIRED', session: 'closed' }, pr: { number: 428, state: 'MERGED', head: SHA },
     rows: { ticked: 0, total: 4 }, uat: { state: 'PENDING', at_head: SHA }, agent: { state: 'STARTED', at_head: SHA, evidence: 'Local part passed at this head.' } }),
-    status: 'NOW · PAUSED', waiting: 'Agent: UAT on PR #428 owed, started' },
+    status: 'NOW · LANE HELD', waiting: 'Agent: UAT on PR #428 owed, started' },
   { name: 'agent UAT started 2 h ago', task: () => shape(12, { pr: { number: 120, state: 'MERGED', head: SHA }, rows: { ticked: 1, total: 2 }, uat: { state: 'PENDING', at_head: SHA },
     agent: { state: 'STARTED', at_head: SHA, evidence: 'evidence/uat-12/RUN.md', at: iso(T0 - 2 * HOUR) } }),
     status: 'NOW · IN PROGRESS', waiting: 'Agent: UAT on PR #120' },
   { name: 'a readable prerequisite not met (#1265 on task #1331)', task: () => shape(1265, { gate: { role: 'G1', id: 'g1-1265-s1', state: 'INTERRUPTED', session: 'closed' }, blockers: ['task #1331: the handover work lands first'] }),
     status: 'NOW · BLOCKED', waiting: 'Blocked: task #1331: the handover work lands first' },
   { name: 'its prerequisite met, UNBLOCKED open (#1256 after #1592 closed)', task: () => shape(1256, { gate: { role: 'G1', id: 'g1-1256-audit', session: 'closed' }, blockers: ['task #1592: automation reruns setup first'] }),
-    journal: null, unblocked: true, status: 'NOW · PAUSED', waiting: 'Ready: task #1592 met' },
+    journal: null, unblocked: true, status: 'NOW · LANE HELD', waiting: 'Ready: task #1592 met' },
   { name: 'free-text blocker only (SQAG #390)', task: () => shape(390, { blockers: ['after Alpha2'] }),
-    status: 'NOW · PAUSED', waiting: 'Note: after Alpha2 (replace with a readable blocker)' },
+    status: 'NOW · LANE HELD', waiting: 'Note: after Alpha2 (replace with a readable blocker)' },
   { name: 'its open task PR passed review at its head, nobody on it', task: () => shape(51, { pr: { number: 510, state: 'OPEN', head: SHA }, review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: SHA, verdict: 'PASSED' }] } }),
-    status: 'NOW · PAUSED', waiting: 'Merge due: PR #510' },
+    status: 'NOW · LANE HELD', waiting: 'Merge due: PR #510' },
   // #1467 S2 round cap: a round-2 PASS whose findings have no DONE WHEN row is the controller's chore (write
   // the rows), never a fix round for the builder.
   { name: 'its open task PR passed round-2 review with findings that have no row', task: () => shape(52, { pr: { number: 520, state: 'OPEN', head: SHA }, review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: SHA, verdict: 'PASSED' }] } }),
     reviewHeld: new Map([[`520:${SHA}`, { number: 520, head: SHA, verdict: 'PASS', state: 'rows', round: 2, unrowed: ['L1', 'M1'] }]]),
-    status: 'NOW · PAUSED', waiting: 'Rows due: PR #520 (its round-2 G2 findings L1, M1 need DONE WHEN rows; no fix round)' },
+    status: 'NOW · LANE HELD', waiting: 'Rows due: PR #520 (its round-2 G2 findings L1, M1 need DONE WHEN rows; no fix round)' },
   { name: 'G1 waiting on the owner, session closed, the owner paused the lane (SQAG #306 at 17:00Z)',
     task: () => shape(306, { gate: { role: 'G1', id: 'g1-306-d', state: 'WAITING_OWNER', session: 'closed', closedAt: T0 - 37 * MIN }, pr: { number: 469, state: 'MERGED', head: SHA }, rows: { ticked: 0, total: 8 }, next: NEXT_306 }),
     journal: T0 - 56 * MIN, status: 'NOW · BLOCKED', waiting: `Owner: ${NEXT_306.slice(0, 117)}...` },
@@ -359,7 +359,7 @@ function fixture(tasks, { readers = false } = {}) {
     graph: () => github.issues.get(1).body.split('# PROGRAMME GRAPH')[1] };
 }
 
-test('red-first (SQAG #334 on 2 Dec): a G1 that returned 38 min ago with its session open reads NOW · IN PROGRESS through the sweep; 7 hours on it reads NOW · PAUSED', () => {
+test('red-first (SQAG #334 on 2 Dec): a G1 that returned 38 min ago with its session open reads NOW · IN PROGRESS through the sweep; 7 hours on it reads NOW · LANE HELD', () => {
   const f = fixture([{ issue: 334, lifecycle: 'ACTIVE' }]);
   f.launch(334, { assignment: 'g1-334-s5', role: 'G1', when: T0 - 92 * MIN });
   f.journal(334, { assignment: 'g1-334-s5', when: T0 - 80 * MIN });
@@ -371,10 +371,10 @@ test('red-first (SQAG #334 on 2 Dec): a G1 that returned 38 min ago with its ses
   assert.deepEqual(f.row(334), ['#334', 'NOW · IN PROGRESS', 'G1 returned, controller\'s step']);
   f.at(T0 + 7 * HOUR);
   f.run();
-  assert.deepEqual(f.row(334), ['#334', 'NOW · PAUSED', 'G1 returned, controller\'s step']);
+  assert.deepEqual(f.row(334), ['#334', 'NOW · LANE HELD', 'G1 returned, controller\'s step']);
 });
 
-test('#1466 on 2 Dec: a G2 that returned 3 h ago with its session open is the lane\'s hand-off (IN PROGRESS, not idle); 10 h after it, NOW · PAUSED and TASK_IDLE', () => {
+test('#1466 on 2 Dec: a G2 that returned 3 h ago with its session open is the lane\'s hand-off (IN PROGRESS, not idle); 10 h after it, NOW · LANE HELD and TASK_IDLE', () => {
   const f = fixture([{ issue: 1466, lifecycle: 'ACTIVE' }]);
   f.launch(1466, { assignment: 'g2-1466-r4', role: 'G2', when: T0 - 5 * HOUR });
   f.journal(1466, { assignment: 'g2-1466-r4', when: T0 - 4 * HOUR });
@@ -386,7 +386,7 @@ test('#1466 on 2 Dec: a G2 that returned 3 h ago with its session open is the la
   assert.equal(idle(), false, 'a live hand-off is not still');
   f.at(T0 + 7 * HOUR);
   f.run();
-  assert.deepEqual(f.row(1466), ['#1466', 'NOW · PAUSED', 'G2 returned, controller\'s step']);
+  assert.deepEqual(f.row(1466), ['#1466', 'NOW · LANE HELD', 'G2 returned, controller\'s step']);
   assert.equal(idle(), true, 'TASK_IDLE names the quiet hand-off');
 });
 
@@ -415,7 +415,7 @@ test('the sweep reads the journals: a bound G0 is IN PROGRESS, one parked a day 
   const current = body.split('**In progress**')[1].split('\n\n')[0].trim().split('\n');
   assert.deepEqual(current, ['- #2 Issue 2 · G0 quiet since 2026-12-01 21:00 SGT, controller to confirm', '- #3 Issue 3 · G0'], 'CURRENT lists the IN PROGRESS rows, the quiet one with its marker');
   assert.match(body, /Holds: 2 /, 'the sign-off and blocked rows are holds');
-  assert.match(body, /Order: NOW · IN PROGRESS, NOW · AWAITING SIGN-OFF, NOW · PAUSED, NOW · BLOCKED \(each most recently updated first\), then QUEUED/);
+  assert.match(body, /Order: NOW · IN PROGRESS, NOW · AWAITING SIGN-OFF, NOW · LANE HELD, NOW · PAUSED, NOW · BLOCKED \(each most recently updated first\), then QUEUED/);
 });
 
 test('inside a band the most recently updated row leads; QUEUED keeps its work order', () => {
@@ -428,7 +428,7 @@ test('inside a band the most recently updated row leads; QUEUED keeps its work o
   f.mutate(3, () => ({ blockers: ['after Beta'] }));
   f.at(T0);
   f.run();
-  assert.deepEqual(f.rows().map(([issue, status]) => `${issue} ${status}`), ['#3 NOW · PAUSED', '#2 NOW · PAUSED', '#4 QUEUED', '#5 QUEUED']);
+  assert.deepEqual(f.rows().map(([issue, status]) => `${issue} ${status}`), ['#3 NOW · LANE HELD', '#2 NOW · LANE HELD', '#4 QUEUED', '#5 QUEUED']);
 });
 
 test('a single-task controller pass reads the other live gates\' journals, so their rows keep their band', () => {
@@ -442,7 +442,7 @@ test('a single-task controller pass reads the other live gates\' journals, so th
   const before = f.github.calls.length;
   f.run({ issue: 3 });
   assert.deepEqual(f.row(2), ['#2', 'NOW · IN PROGRESS', 'G1'], 'the pass did not read #2, yet its journal was read for the board');
-  assert.deepEqual(f.row(3), ['#3', 'NOW · PAUSED', 'Note: after Beta (replace with a readable blocker)']);
+  assert.deepEqual(f.row(3), ['#3', 'NOW · LANE HELD', 'Note: after Beta (replace with a readable blocker)']);
   assert.equal(f.github.calls.slice(before).filter(call => call.path === 'graphql' && String(call.body?.query).includes('journalTimes')).length, 1, 'one batched journal read');
 });
 
@@ -596,10 +596,66 @@ test('red-first: TASK_IDLE names a gate quiet for a day by its last checkpoint',
   assert.match(report.findings.find(entry => entry.code === 'TASK_IDLE' && entry.issue === 2)?.detail || '', /^shown NOW · IN PROGRESS, but its G1 has no checkpoint since 2026-12-01T11:00Z \(over 24 hours\)/);
 });
 
+// --- Lane hold (INT-TK421-1603, -1604) -----------------------------------------------------------
+// A lane stays on its task until every row is done: CI, review, a merge, a fix and owner waits never free
+// it; only a prerequisite on another task or pull request does, and the task is held again once that
+// clears. No record names a lane, so the hold is read off each task (laneHeld). Red on 6fb81c3: those
+// tasks read NOW · PAUSED, took no lane and were picked after nothing in particular.
+function laneBoard(tasks, { unblocked = [] } = {}) {
+  const parent = { outcomes: tasks.map(task => task.outcome) };
+  const docs = new Map(tasks.map(task => [task.outcome.issue, task.doc]));
+  // No checkpoint journal for any gate, as the reader gives it for a gate that never wrote one.
+  const journals = new Map(tasks.filter(task => task.doc.gate?.assignment?.id).map(task => [task.outcome.issue, { assignment: task.doc.gate.assignment.id, at: null }]));
+  const facts = { ...factsFor(tasks[0]), journals, unblocked: new Set(unblocked) };
+  const band = issue => state.statusCell(docs.get(issue) && parent.outcomes.find(outcome => outcome.issue === issue), docs.get(issue), facts);
+  return { parent, docs, facts, band };
+}
+
+test('lane hold: a started task with open rows keeps its lane whatever it waits on; on hold, set back, rows done or a task prerequisite frees it', () => {
+  const tasks = [
+    shape(60, { pr: { number: 600, state: 'OPEN', head: SHA } }),
+    shape(61, { blockers: ['owner #61 after 2026-12-01: the owner picks the format'] }),
+    shape(62, { blockers: ['toolkit 9.9.9: the next release lands'] }),
+    shape(63, { blockers: ['after the next release copy is deployed'] }),
+    shape(70, { lifecycle: 'HOLD' }),
+    shape(71, { lifecycle: 'PLANNED', pr: { number: 710, state: 'MERGED', head: SHA }, rows: { ticked: 2, total: 7 } }),
+    shape(72, { blockers: ['task #99: its schema lands first'] }),
+    shape(73, { blockers: ['pr #990: the shared change merges first'] }),
+    shape(74, { pr: { number: 740, state: 'OPEN', head: SHA }, rows: { ticked: 3, total: 3 } }),
+  ];
+  const board = laneBoard(tasks);
+  assert.deepEqual(state.heldTasks(board.parent, board.docs, board.facts), [60, 61, 62, 63], 'CI, review, merge, owner, release and note waits keep the lane');
+  assert.deepEqual([60, 63, 70, 71, 74].map(issue => `#${issue} ${board.band(issue)}`),
+    ['#60 NOW · LANE HELD', '#63 NOW · LANE HELD', '#70 NOW · PAUSED', '#71 NOW · PAUSED', '#74 NOW · PAUSED'], 'on hold, set back to planned or every row done: paused, free to drop');
+  assert.deepEqual([61, 62, 72, 73].map(board.band), Array(4).fill('NOW · BLOCKED'), 'a blocked task keeps its band; only its lane count differs');
+  assert.equal(state.lanesInUse(board.parent, board.docs, board.facts), 4, 'each held task takes its lane with no session at work');
+  // A held task comes before any paused one in the pick order, and its lane goes back to it.
+  const picks = state.pickOrder(board.parent, board.docs, board.facts).rows.map(row => `#${row.outcome.issue} ${row.band}`);
+  assert.deepEqual(picks, ['#60 NOW · LANE HELD', '#63 NOW · LANE HELD', '#70 NOW · PAUSED', '#71 NOW · PAUSED', '#74 NOW · PAUSED']);
+  assert.equal(state.freeLanePick(board.parent, board.docs, board.facts), 60);
+  // Once the task prerequisite clears (an UNBLOCKED), the task is held again and leads the pick order.
+  const cleared = laneBoard(tasks, { unblocked: [72] });
+  assert.equal(cleared.band(72), 'NOW · LANE HELD');
+  assert.deepEqual(state.heldTasks(cleared.parent, cleared.docs, cleared.facts), [60, 61, 62, 63, 72]);
+  assert.equal(state.pickOrder(cleared.parent, cleared.docs, cleared.facts).rows[0].outcome.issue, 72, 'prerequisites met first');
+});
+
+test('lane hold: a quiet gate still reads IN PROGRESS for the controller to confirm, and a controller chore keeps the lane but is never the pick', () => {
+  const quiet = shape(80, { gate: { role: 'G1', id: 'g1-80-build', state: 'ACTIVE', at: T0 - 30 * HOUR, session: 'open' } });
+  const returned = shape(81, { gate: { role: 'G1', id: 'g1-81-build', state: 'SUBMITTED', at: T0 - 30 * HOUR, session: 'closed' } });
+  const board = laneBoard([quiet, returned]);
+  assert.equal(board.band(80), 'NOW · IN PROGRESS');
+  assert.match(state.waitingCell(quiet.outcome, quiet.doc, board.facts), /quiet since .*, controller to confirm$/);
+  assert.equal(board.band(81), 'NOW · LANE HELD');
+  assert.deepEqual(state.heldTasks(board.parent, board.docs, board.facts), [80, 81]);
+  assert.equal(state.lanesInUse(board.parent, board.docs, board.facts), 2, 'confirming a quiet gate or acting on a return never frees the lane');
+  assert.equal(state.freeLanePick(board.parent, board.docs, board.facts), null, 'a controller chore is never the pick');
+});
+
 // --- Quiet gates (INT-TK421-1519, -1520) -----------------------------------------------------------
 // A gate with no checkpoint for a day stays IN PROGRESS, shows "quiet since <time>, controller to
 // confirm" and raises TASK_IDLE until the controller records it still working (gate-session --seen),
-// paused or blocked. Red-first: before, a Codex, cloud or Projects gate read NOW · PAUSED an hour after
+// paused or blocked. Red-first: before, a Codex, cloud or Projects gate read NOW · LANE HELD an hour after
 // its launch and took no lane.
 
 test('a Codex gate launched 2 h ago is IN PROGRESS through the sweep with no TASK_IDLE; at 25 h it stays IN PROGRESS, quiet, and raises TASK_IDLE until it is seen working', () => {
@@ -682,7 +738,7 @@ test('a blocker rewrite after an UNBLOCKED reads BLOCKED at once, also in a sing
   f.run();
   const unblocked = () => (f.parent().attention || []).filter(entry => entry.code === 'UNBLOCKED' && entry.issue === 70);
   assert.equal(unblocked()[0].state, 'new');
-  assert.deepEqual(f.row(70), ['#70', 'NOW · PAUSED', 'Ready: task #71 met']);
+  assert.deepEqual(f.row(70), ['#70', 'NOW · LANE HELD', 'Ready: task #71 met']);
   // The controller swaps the met blocker for an unmet one.
   f.at(T0 + 10 * MIN);
   f.mutate(70, () => ({ blockers: ['task #72: the second part lands first'] }));
@@ -696,7 +752,7 @@ test('a blocker rewrite after an UNBLOCKED reads BLOCKED at once, also in a sing
   f.run();
   assert.equal(unblocked()[0].state, 'new');
   assert.equal(unblocked()[0].changed_at, iso(T0 + 30 * MIN), 'counted from the pass that saw the new blockers met');
-  assert.deepEqual(f.row(70), ['#70', 'NOW · PAUSED', 'Ready: task #71 met']);
+  assert.deepEqual(f.row(70), ['#70', 'NOW · LANE HELD', 'Ready: task #71 met']);
 });
 
 // S1 review round 2, M1: `since` gated reopening a resolved UNBLOCKED too, so once the blockers carried
@@ -711,7 +767,7 @@ test('red-first: a blocker met, unmet (its task reopened), then met again reads 
   finish(true);
   f.at(T0);
   f.run();
-  assert.deepEqual([unblocked(), f.row(70)], [['new'], ['#70', 'NOW · PAUSED', 'Ready: task #71 met']]);
+  assert.deepEqual([unblocked(), f.row(70)], [['new'], ['#70', 'NOW · LANE HELD', 'Ready: task #71 met']]);
   finish(false);
   f.at(T0 + HOUR);
   f.run();
@@ -719,7 +775,7 @@ test('red-first: a blocker met, unmet (its task reopened), then met again reads 
   finish(true);
   f.at(T0 + 2 * HOUR);
   f.run();
-  assert.deepEqual([unblocked(), f.row(70)], [['new'], ['#70', 'NOW · PAUSED', 'Ready: task #71 met']]);
+  assert.deepEqual([unblocked(), f.row(70)], [['new'], ['#70', 'NOW · LANE HELD', 'Ready: task #71 met']]);
 });
 
 test('red-first: work resumed with the met blocker still listed, then stopped, reads Ready again with UNBLOCKED new', () => {
@@ -743,7 +799,7 @@ test('red-first: work resumed with the met blocker still listed, then stopped, r
   f.mutate(70, doc => state.interruptGate(doc, { reason: 'the session stopped' }));
   f.at(T0 + 3 * HOUR);
   f.run();
-  assert.deepEqual([unblocked(), f.row(70)], [['new'], ['#70', 'NOW · PAUSED', 'Ready: task #71 met']]);
+  assert.deepEqual([unblocked(), f.row(70)], [['new'], ['#70', 'NOW · LANE HELD', 'Ready: task #71 met']]);
 });
 
 // S1 review round 2, L4: while a gate works, a blocker that is not met still reads as a blocker.
@@ -1018,7 +1074,7 @@ test('red-first (G2 L1 on PR 1733): a PASS listing Lows reads Fix due, lane work
   const task = shape(52, { pr: { number: 520, state: 'OPEN', head: SHA }, review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: SHA, verdict: 'PASSED' }] } });
   const read = verdicts => state.boardFacts({ outcomes: [task.outcome], attention: [] }, new Map([[52, task.doc]]), { now: T0, verdicts });
   const owed = read([{ number: 520, head: SHA, verdict: 'PASS', state: 'fix', lows: 2, mediums: 0 }]);
-  assert.equal(state.statusCell(task.outcome, task.doc, owed), 'NOW · PAUSED');
+  assert.equal(state.statusCell(task.outcome, task.doc, owed), 'NOW · LANE HELD');
   assert.equal(state.waitingCell(task.outcome, task.doc, owed), 'Fix due: PR #520 (its G2 PASS lists fixes)');
   assert.equal(state.controllerChore(task.outcome, task.doc, owed), null, 'a builder fix is lane work');
   assert.equal(state.waitingCell(task.outcome, task.doc, read([{ number: 520, head: SHA, verdict: 'PASS', state: 'fix', lows: 0, mediums: 1 }])), 'Fix due: PR #520 (its G2 PASS lists fixes)', 'an open Medium too');
