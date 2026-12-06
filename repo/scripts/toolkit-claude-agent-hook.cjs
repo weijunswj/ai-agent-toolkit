@@ -25,7 +25,7 @@ function readInput() {
 
 // The gate the session's brief declares (G0, G1, G2 or DESIGN_CHALLENGE), read as the gate route
 // check reads it (toolkit-gate-route.cjs parseBrief and declaredGate): a first prompt's `Gate:` line
-// naming a gate, with any `Route:` line, or inside a Projects spawn relay the note's Gate line alone.
+// naming a gate, with any `Route:` line, or inside the host's spawn relay the note's Gate line alone.
 // Desktop gate sessions a controller starts with start_session carry no launcher marker, only this
 // brief (owner pick 1A on #1466). A brief that cannot be read declares nothing, so an unreadable
 // transcript never turns a session into a gate run or out of one. A brief reader that cannot load, or
