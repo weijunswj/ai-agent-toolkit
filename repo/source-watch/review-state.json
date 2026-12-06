@@ -35,8 +35,8 @@
       "repository": "nextlevelbuilder/ui-ux-pro-max-skill",
       "ref": "main",
       "source_lock_path": "repo/source-watch/provenance/ui-ux-pro-max/SOURCE-LOCK.json",
-      "reviewed_through_sha": "968fb3156775cd86f2b2be8652fa25971b9ecacd",
-      "reviewed_at": "2026-11-30",
+      "reviewed_through_sha": "9b553f6f9ae69c4fa6d9cbeccc97f96d4c229d87",
+      "reviewed_at": "2026-12-06",
       "disposition": "NO_ACTION",
       "owning_tracker": "#473"
     }

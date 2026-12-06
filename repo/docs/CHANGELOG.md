@@ -1,5 +1,32 @@
 # Toolkit Changelog
 
+## 3.251.0
+
+### Changed
+
+- **Waiting session starts need no go-ahead:** a session start the app refused is no longer an owner ask. The turn-end check no longer stops a turn for it or lists it under Needs you, and the owner no longer sees a "say go in the desktop app" line. Each turn end shows one line instead, "Starts on your next message: ...", and a stop for other work tells the controller not to retry it in that turn.
+- **Started at the top of the owner's next turn:** in a repository whose GitHub governance is on, Claude Code's prompt hook adds one context line when the owner's own message opens a turn, listing the waiting starts to start before any other tool call, each with its same title and brief. Only the controller's chat gets it, never a gate session or a chat that has not acted as the controller. A message from another session, an app event, a task notification or a message the owner sends into a running turn adds nothing; after the owner interrupts a turn, their next message opens a new one.
+- **One stop when an owner turn misses them:** a turn the owner's own message opened that ends with a start still waiting from before it stops once, so the controller starts it at the next owner turn. For a start Remote Control refused on a turn the owner opened, the line adds that if it is refused again the owner starts it in the desktop app.
+- **Short work while starts wait:** the turn-end check's text tells the controller to keep chained background work short while starts wait, since an owner message sent into a running turn opens no turn.
+
+## 3.250.3
+
+### Fixed
+
+- **Readers-first check:** a regular expression after a prefix `++` or `--` (also `+++` and `---` with no space) no longer reads as a division, so a backtick inside it cannot hide the lines below; a one-line destructuring index set is also read as an array element, a computed index, or after `throw` or `case`.
+- **Readers-first check, one process:** a base read before by its full commit id is reused only while the repository still resolves that name to the same commit, so a branch named like a commit id that moved, or a repository replaced at the same folder, is read again.
+
+### Changed
+
+- The design-system generator now gives an internal tool (an admin panel, back office, ERP, workbench or control panel, or an operations, dispatch or console tool) an app-shell layout (sidebar, filters, status strip, data table and detail panel) instead of a marketing landing page, and never picks a glass or blur-heavy style for it. A landing-page ask keeps its landing pattern, and a shop, newsletter, magazine, blog or news site that only mentions operations, dispatch or a console (such as a game console store) keeps its own pattern. This follows upstream ui-ux-pro-max at its latest commit, where no data file changed.
+- The source lock lists each other upstream script change since the last review as not ported, with its reason.
+
+## 3.250.2
+
+### Fixed
+
+- **Removals wait out a held file on every Node version:** `toolkit cleanup`, `remove toolkit`, the same-chat rules refresh, the test runner and the hook test pack now retry a file Windows still holds (EBUSY or EPERM) every 100 ms up to a set wait. Node 24's own retry gave up on a held file at once. When the wait ends, the test runner and the hook test pack fail naming the folder, and `toolkit cleanup` and `remove toolkit` report the item as failed. The same-chat rules refresh leaves its temporary folder behind without failing, as before, so a held file never stops a chat.
+
 ## 3.250.1
 
 ### Fixed

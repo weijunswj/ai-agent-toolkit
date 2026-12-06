@@ -368,7 +368,8 @@ test('S4.11 a STARTED record for a UAT whose start the app refused is refused, a
   const fx = fixture();
   const run = started(fx, chat(fx, [['Agent UAT #423', UAT_BRIEF, true]]));
   assert.equal(run.error?.code, 'WAITING_LAUNCH');
-  assert.match(run.error.message, /The agent UAT start for #423, "Agent UAT #423", was refused by the app and has not started since\. Nothing was written\. Say the waiting line to the owner \(Waiting on you: say go to start 1 session: Agent UAT #423\)/);
+  assert.match(run.error.message, /The agent UAT start for #423, "Agent UAT #423", was refused by the app and has not started since\. Nothing was written\. It waits for the owner's next message, which needs no ask: start it first in that turn, before any other tool call, then record STARTED\.$/);
+  assert.doesNotMatch(run.error.message, /say go/);
   assert.equal(fx.child(LANDED).private.agent_uat, undefined, 'the store is unchanged');
 });
 
