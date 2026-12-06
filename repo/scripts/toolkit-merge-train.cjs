@@ -25,7 +25,7 @@
 //     "members": [ { "pr": 12, "head": "<40-hex SHA the review passed>", "g2": "<report link>",
 //                    "tier": "LIGHT|NORMAL|RISKY", "bump": "patch|minor|major|none",
 //                    "uat": "UAT: NOT_REQUIRED (...)", "links": ["Closes #34"],
-//                    "owner_ok": "<link to the owner's typed merge OK; RISKY members only>",
+//                    "owner_ok": "<link to the owner's merge OK, typed or a merge card tap; RISKY members only>",
 //                    "pack_changes": ["<row id>: <why>", ...]   (optional: the member's own "Pack changes" lines) } ],
 //     "onto": { "pr": 40, "branch": "<train branch>", "head": "<40-hex train head>" } }   (optional: written by find)
 // build takes at most six members; body copies every member's pack_changes under one "## Pack changes".
@@ -234,7 +234,7 @@ function checkManifest(value) {
       throw new TrainError(`${where}: "pack_changes" must be the member's own "Pack changes" lines, one string each`);
     }
     if (member.owner_ok !== undefined && (typeof member.owner_ok !== 'string' || !member.owner_ok.trim())) {
-      throw new TrainError(`${where}: "owner_ok" must link the owner's typed merge OK`);
+      throw new TrainError(`${where}: "owner_ok" must link the owner's merge OK (typed, or a merge card tap)`);
     }
   }
   if (value.stacked !== undefined && typeof value.stacked !== 'boolean') throw new TrainError('"stacked" must be true or false');
