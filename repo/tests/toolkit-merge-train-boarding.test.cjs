@@ -53,7 +53,7 @@ test('M1 path 1: a lone joiner that conflicts closes the train at once; the mani
   // Before: the train takes joiners while main's checks run.
   assert.equal(find(f, liveWithTrain(f, first.result.head, [2])).manifest.join.pr, 50);
   const add = f.manifestFile({ join: { pr: 50, branch: 'toolkit-train/one', head: first.result.head }, members: [f.member(3, clash)] }, 'add.json');
-  const joined = train.run(['join', '--manifest', first.out, '--add', add, '--main', 'main'], f.repo, f.opts);
+  const joined = train.run(['join', '--manifest', first.out, '--add', add, '--main', 'main', '--live', f.noTrains], f.repo, f.opts);
   assert.equal(joined.ok, false);
   // find on this computer: the next ready pull request stacks behind it, though GitHub's body is unchanged.
   const after = find(f, liveWithTrain(f, first.result.head, [2]));
@@ -65,7 +65,7 @@ test('M1 path 1: a lone joiner that conflicts closes the train at once; the mani
   assert.deepEqual(manifest.ejected.map(row => [row.pr, row.reason]), [[3, 'conflicts with the train']]);
   assert.equal(failedBoarding(train.body(train.checkManifest(manifest))), true);
   // The same drop again adds no second row.
-  train.run(['join', '--manifest', first.out, '--add', add, '--main', 'main'], f.repo, f.opts);
+  train.run(['join', '--manifest', first.out, '--add', add, '--main', 'main', '--live', f.noTrains], f.repo, f.opts);
   assert.equal(JSON.parse(fs.readFileSync(first.out, 'utf8')).ejected.length, 1);
 });
 

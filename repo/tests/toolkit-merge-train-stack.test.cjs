@@ -61,12 +61,15 @@ test('a build on main beside an open train refuses, names how to stack, and --se
   assert.throws(() => train.run(['build', '--manifest', manifest, '--branch', 'toolkit-train/three', '--main', 'main', '--separate', 'x', '--onto', first.result.head], f.repo, f.opts), /--separate builds on main beside the open trains; drop --onto/);
   assert.throws(() => train.run(['build', '--manifest', manifest, '--branch', 'toolkit-train/three', '--main', 'main', '--separate', ' '], f.repo, f.opts), /--separate must say in one line why/);
 
-  // An unreadable open-train list refuses too, never builds on a guess.
+  // An unreadable open pull request list refuses too, never builds on a guess: build reads it for open
+  // trains and for unlisted pull requests inside the train (#1030 row 5), so --separate does not skip it.
   const broken = path.join(f.root, 'broken.json');
   fs.writeFileSync(broken, '{ not json');
   const unread = train.run(['build', '--manifest', manifest, '--branch', 'toolkit-train/four', '--main', 'main', '--live', broken], f.repo, f.opts);
   assert.equal(unread.ok, false);
-  assert.match(unread.problems[0], /^could not check for open trains \(.*\): build again online, or pass --separate "<reason>"/);
+  assert.match(unread.problems[0], /^could not read the open pull requests to check for unlisted ones inside the train \(.*\): build again online$/);
+  const unreadSeparate = train.run(['build', '--manifest', manifest, '--branch', 'toolkit-train/four', '--main', 'main', '--live', broken, '--separate', 'x'], f.repo, f.opts);
+  assert.equal(unreadSeparate.ok, false);
 });
 
 test('build stacks onto the manifest onto at the head find saw, prints the base and retarget lines, and catchup drops it', t => {
@@ -77,7 +80,7 @@ test('build stacks onto the manifest onto at the head find saw, prints the base 
   const onto = { pr: 50, branch: 'toolkit-train/one', head: first.result.head };
   const manifest = f.manifestFile({ onto, members: [f.member(2, two)] }, 'stack-in.json');
   const out = path.join(f.root, 'stack.json');
-  const stacked = train.run(['build', '--manifest', manifest, '--branch', 'toolkit-train/two', '--main', 'main', '--out', out], f.repo, f.opts);
+  const stacked = train.run(['build', '--manifest', manifest, '--branch', 'toolkit-train/two', '--main', 'main', '--live', f.noTrains, '--out', out], f.repo, f.opts);
   assert.equal(stacked.ok, true, JSON.stringify(stacked));
   assert.equal(stacked.stacked, true);
   assert.equal(stacked.onto, first.result.head);

@@ -1,0 +1,122 @@
+'use strict';
+
+// Merge train carried members and stowaways, the edge shapes: an unlisted pull request inside a member
+// ejected after boarding (land), a joiner inside a member that boarded before the join, a rebuild from
+// a manifest whose ejected rows a candidate holds, a member holding a listed pull request that cannot
+// board, a stacked build listing a member of the train below, and a pull request built on an ejected
+// head once that change is restored on main. The closure-matrix rows are in
+// toolkit-merge-train-carried.test.cjs and toolkit-merge-train-carried-land.test.cjs.
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const checkFacts = require('./support/check-facts.cjs');
+const { fixture, built, MEMBER_BODY } = require('./support/merge-train-fixture.cjs');
+const { buildTrain, commitOn, mergedOn, openPulls, read, run } = require('./support/merge-train-carried.cjs');
+
+const ejectFrom = (f, out, branch, pr) => run(f, 'eject', '--manifest', out, '--branch', branch, '--pr', String(pr), '--reason', 'failed review', '--main', 'main');
+
+test('land refuses an open pull request inside a member ejected after boarding', t => {
+  const f = fixture(t);
+  const x1 = commitOn(f, 'pr-1', f.main, { 'x1.txt': 'x1\n' });
+  const x2 = commitOn(f, 'pr-1', x1, { 'x2.txt': 'x2\n' });
+  const y = f.branch('pr-2', { 'y.txt': 'y\n' });
+  const { result, out } = buildTrain(f, [f.member(1, x2), f.member(2, y)]);
+  assert.deepEqual(result.boarded, [1, 2]);
+  assert.equal(ejectFrom(f, out, 'toolkit-train/one', 1).ok, true);
+  const head = f.git('rev-parse', 'toolkit-train/one');
+  // #9 is opened at x1 (a split of #1) after the eject; #1 itself is closed, so the ejected-open check passes.
+  const live = path.join(f.root, 'live.json');
+  const pulls = JSON.parse(fs.readFileSync(openPulls(f, 'open', [[9, x1], [2, y], [70, head]]), 'utf8')).pulls;
+  fs.writeFileSync(live, JSON.stringify({ ...checkFacts.live(head, checkFacts.GREEN), 70: { state: 'OPEN', head },
+    1: { state: 'CLOSED', head: x2, body: MEMBER_BODY }, 2: { state: 'OPEN', head: y, body: MEMBER_BODY }, pulls }));
+  const landed = run(f, 'land', '--manifest', out, '--pr', '70', '--head', head, '--main', 'main', '--live', live);
+  assert.equal(landed.ok, false, 'main landed the train and GitHub marked #9 merged with its change reverted');
+  assert.deepEqual(landed.problems, [`#9 is open and not on this train's manifest, but its head ${x1.slice(0, 12)} is inside the train (ejected #1's commits stay in it under the eject revert and hold it): GitHub would mark it merged when the train lands though its change is reverted. Close #9 or push its next commit first, or rebuild the train without #1`]);
+  assert.equal(landed.merge, null);
+});
+
+test('join refuses a joiner inside a member that boarded before the join, and leaves the train as it was', t => {
+  const f = fixture(t);
+  const j = commitOn(f, 'pr-7', f.main, { 'j.txt': 'j\n' });
+  const m = commitOn(f, 'pr-2', j, { 'm.txt': 'm\n' });
+  const first = buildTrain(f, [f.member(2, m)]);
+  assert.equal(first.result.ok, true, JSON.stringify(first.result));
+  const before = fs.readFileSync(first.out, 'utf8');
+  for (const bump of ['minor', 'patch']) {
+    const add = f.manifestFile({ join: { pr: 50, branch: 'toolkit-train/one', head: first.result.head }, members: [f.member(7, j, { bump })] }, `add-${bump}.json`);
+    const joined = run(f, 'join', '--manifest', first.out, '--add', add, '--main', 'main', '--live', openPulls(f, `open-${bump}`, [[7, j], [2, m]]));
+    assert.equal(joined.ok, false, `main carried #7 (${bump}) and the joined train no longer verified`);
+    assert.deepEqual(joined.problems, ['nothing joined', '#7 is inside #2, which boarded before this join, so it cannot join this train: rebuild the train with it listed (node repo/scripts/toolkit-merge-train.cjs find --pr 2,7), then build again']);
+    assert.equal(f.git('rev-parse', 'toolkit-train/one'), first.result.head);
+    assert.equal(fs.readFileSync(first.out, 'utf8'), before);
+  }
+  // Rebuilt with it listed, it boards as carried and the train verifies.
+  const rebuilt = buildTrain(f, [f.member(2, m), f.member(7, j, { bump: 'minor' })], { name: 'rebuilt', live: openPulls(f, 'rebuilt', [[7, j], [2, m]]) });
+  assert.deepEqual(rebuilt.result.carried, [7]);
+  assert.equal(run(f, 'verify', '--manifest', rebuilt.out, '--head', rebuilt.result.head, '--main', 'main').ok, true);
+});
+
+test('build counts a row the input lists as ejected as unlisted, so a rebuild never leaves it uncounted inside a candidate', t => {
+  const f = fixture(t);
+  const a = commitOn(f, 'pr-1', f.main, { 'a1.txt': 'a\n' });
+  const b = commitOn(f, 'pr-2', a, { 'b.txt': 'b\n' });
+  const { result, manifest } = buildTrain(f, [f.member(2, b)], { live: openPulls(f, 'open', [[1, a], [2, b]]),
+    extra: { ejected: [{ pr: 1, head: a, reason: 'conflicts with the train; land it on its own or rejoin after a delta review of the resolution' }] } });
+  assert.equal(result.ok, false, 'main built and verified a train that GitHub would mark #1 merged with, uncounted');
+  assert.deepEqual(result.problems, [`#1 is open and not on this train's manifest, but its head ${a.slice(0, 12)} is inside the train (#2's head holds it): GitHub would mark it merged when the train lands without the train counting it. Run find with it added (node repo/scripts/toolkit-merge-train.cjs find --pr 1,2), then build again; or move #2 off it`]);
+  assert.equal(manifest, null);
+});
+
+test('build ejects a member that holds a listed pull request which cannot board', t => {
+  const f = fixture(t);
+  const one = f.branch('pr-1', { 'b.txt': 'b\n' });
+  const two = f.branch('pr-2', { 'c.txt': 'c\n' });
+  const first = built(f, [f.member(1, one), f.member(2, two)]);
+  assert.equal(ejectFrom(f, first.out, 'toolkit-train/one', 2).ok, true);
+  f.git('merge', '--quiet', '--no-ff', '--no-edit', 'toolkit-train/one');
+  // #2 adds a commit without restoring its ejected change; #7 is built on it and merges main, so it
+  // holds the eject revert (and passes the rule on its own) but holds #2's refused head.
+  const r = commitOn(f, 'pr-2', two, { 'r.txt': 'r\n' });
+  const h = mergedOn(f, 'pr-7', r, 'main', {});
+  const { result } = buildTrain(f, [f.member(2, r), f.member(7, h)], { name: 'later' });
+  assert.deepEqual(result.boarded, []);
+  assert.deepEqual(result.ejected.map(row => row.pr), [2, 7]);
+  assert.match(result.ejected[0].reason, /^it holds [0-9a-f]{12}, ejected from an earlier train by [0-9a-f]{12}, without restoring it/);
+  assert.match(result.ejected[1].reason, /^it holds #2, which cannot board \(it holds [0-9a-f]{12}, ejected from an earlier train/);
+});
+
+test('a stacked build names a member already on the train below as landing with that train', t => {
+  const f = fixture(t);
+  const one = f.branch('pr-1', { 'b.txt': 'b\n' });
+  const three = f.branch('pr-3', { 'd.txt': 'd\n' });
+  const front = built(f, [f.member(1, one)]);
+  const { result } = buildTrain(f, [f.member(1, one), f.member(3, three)], { name: 'two', onto: front.result.head });
+  assert.deepEqual(result.boarded, [3]);
+  assert.deepEqual(result.ejected.map(row => [row.pr, row.reason]), [[1, 'already on the train this one stacks on']]);
+  assert.deepEqual(result.next, ['#1: it lands with that train; drop it from this one (already on the train this one stacks on)']);
+});
+
+test('a pull request built on an ejected head boards once main restores that change', t => {
+  const f = fixture(t);
+  const one = f.branch('pr-1', { 'b.txt': 'b\n' });
+  const two = f.branch('pr-2', { 'c.txt': 'c\n' });
+  const first = built(f, [f.member(1, one), f.member(2, two)]);
+  const ejected = ejectFrom(f, first.out, 'toolkit-train/one', 2);
+  assert.equal(ejected.ok, true);
+  const revert = ejected.reverts.find(entry => entry.of !== first.result.head).commit;
+  f.git('merge', '--quiet', '--no-ff', '--no-edit', 'toolkit-train/one');
+  const dependant = commitOn(f, 'pr-5', two, { 'e.txt': 'e\n' });
+  assert.deepEqual(buildTrain(f, [f.member(5, dependant)], { name: 'held' }).result.boarded, [], 'held while main lacks the change');
+  // #2 restores its change (merge main, revert the eject revert) and lands on its own.
+  f.git('switch', '--quiet', '-C', 'pr-2', two);
+  f.git('merge', '--quiet', '--no-edit', 'main');
+  f.git('revert', '--no-edit', revert);
+  f.git('switch', '--quiet', 'main');
+  f.git('merge', '--quiet', '--no-ff', '--no-edit', 'pr-2');
+  const { result, out } = buildTrain(f, [f.member(5, dependant)], { name: 'restored' });
+  assert.deepEqual(result.boarded, [5], JSON.stringify(result.ejected));
+  assert.equal(run(f, 'verify', '--manifest', out, '--head', result.head, '--main', 'main').ok, true);
+  assert.deepEqual(read(out).members.map(entry => entry.pr), [5]);
+});
