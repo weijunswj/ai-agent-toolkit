@@ -1,0 +1,4 @@
+### Fixed
+
+- **A broken closed task page no longer stalls every refresh pass:** a Toolkit block on a closed task page with a BEGIN line and no END, or an END line and no BEGIN, now holds only that page. The pass still reports `MANAGED_BLOCK_BROKEN` and keeps it on the programme's attention list, but it completes, so the closed pull request bookmark and the sweep's last complete time move on and later passes stop re-reading the same old closes. Before, one such page kept every pass incomplete for good, even after the finding was disposed. A broken block on an open task page or on the programme page still holds the pass.
+- **Plainer next step for a broken block:** the attention entry now says what to fix: put the missing BEGIN or END line back, or remove the stray one; the page is not redrawn until then.
