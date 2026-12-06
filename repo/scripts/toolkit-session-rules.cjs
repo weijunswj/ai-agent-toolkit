@@ -19,6 +19,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { removeHeld } = require('./toolkit-held-remove.cjs');
 
 const SCHEMA = 'toolkit-session-rules/v1';
 const FOLDER = 'session-rules';
@@ -124,7 +125,9 @@ function staleNotes(state, registryOptions = {}, timeoutMs = 0) {
     const lines = JSON.parse(run.stdout).lines;
     return Array.isArray(lines) && lines.every(line => typeof line === 'string') ? lines : null;
   } catch { return null; } finally {
-    if (scratch) { try { fs.rmSync(scratch, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); } catch { /* a file still held is left in the scratch folder */ } }
+    // At most the wait rmSync's maxRetries 5 x 100 ms gave on Node 22, inside the hook's deadline. A file
+    // still held then stays in the system's temporary folder: the hook never fails over it.
+    if (scratch) { try { removeHeld(scratch, { timeoutMs: 1500 }); } catch { /* left in the system's temporary folder */ } }
   }
 }
 
