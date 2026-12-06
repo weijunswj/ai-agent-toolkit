@@ -32,6 +32,7 @@
       "repo/tests/toolkit-claude-task-session.test.cjs",
       "repo/tests/toolkit-claude-user-settings.test.cjs",
       "repo/tests/toolkit-claude-waiting-launches.test.cjs",
+      "repo/tests/toolkit-claude-waiting-start-prompt.test.cjs",
       "repo/tests/toolkit-local-bridge-claude-install.test.cjs",
       "repo/tests/toolkit-local-bridge-claude.test.cjs"
     ],
