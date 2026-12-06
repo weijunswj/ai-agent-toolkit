@@ -93,10 +93,82 @@ test('closure matrix B: refused starts wait until a later real start of the same
   assert.deepEqual(run([['A', OPENINGS.go[0], 1, false]]).entries, [], 'C10: no is_error, no refusal');
 });
 
-test('line: one form normally, the desktop form when Remote Control refused any', () => {
+// #1467 S1 (R3, INT-TK421-1581): a waiting start is never an owner ask. The owner's next message starts it,
+// so the owner's line says so and never "say go". Red on 1eb40a2: the line was "Waiting on you: say go ...",
+// with "in the desktop app" for any Remote Control refusal (the app's own text puts the desktop app second).
+test('S1 M3 rows 1 and 2: the owner line names the next message for every refusal kind, never "say go"', () => {
   assert.equal(waiting.line([]), '');
-  assert.equal(waiting.line([{ title: 'G1 fixture', kind: 'go' }]), 'Waiting on you: say go to start 1 session: G1 fixture');
-  assert.equal(waiting.line([{ title: 'A, part 1', kind: 'go' }, { title: 'B', kind: 'desktop' }]), 'Waiting on you: say go in the desktop app to start 2 sessions: A, part 1; B');
+  assert.equal(waiting.line([{ title: 'G1 fixture', kind: 'desktop' }]), 'Starts on your next message: G1 fixture', 'row 1: Remote Control, automated turn');
+  assert.equal(waiting.line([{ title: 'G1 fixture', kind: 'go' }]), 'Starts on your next message: G1 fixture', 'row 2: own words');
+  assert.equal(waiting.line([{ title: 'A, part 1', kind: 'go' }, { title: 'B', kind: 'desktop' }]), '2 sessions start on your next message: A, part 1; B');
+  for (const entries of [[{ title: 'A', kind: 'go' }], [{ title: 'A', kind: 'desktop' }, { title: 'B', kind: 'desktop', fallback: true }]]) assert.doesNotMatch(waiting.line(entries), /say go|Waiting on you/);
+});
+
+test('S1 M3 row 3: the line adds the desktop app only for a refusal the app gave on the owner\'s own turn', () => {
+  assert.equal(waiting.line([{ title: 'B', kind: 'desktop', fallback: true }]), 'Starts on your next message: B; if it is refused again, start it in the desktop app');
+  assert.equal(waiting.line([{ title: 'A', kind: 'go' }, { title: 'B', kind: 'desktop', fallback: true }]), '2 sessions start on your next message: A; B; if B is refused again, start it in the desktop app');
+  assert.equal(waiting.line([{ title: 'A', kind: 'desktop', fallback: true }, { title: 'B', kind: 'desktop', fallback: true }]), '2 sessions start on your next message: A; B; if they are refused again, start them in the desktop app');
+  // Which refusals carry it: [case, refusal text, turns, Stop-hook blocks, refused at, fallback].
+  const T = NOW - 3 * HOUR;
+  const MIN = 60000;
+  const owner = { at: T, owner: true };
+  const rows = [
+    ['Remote Control, owner turn, no stop yet', OPENINGS.desktop[0], [owner], [], T + MIN, true],
+    ['Remote Control, owner turn, after its first stop', OPENINGS.desktop[0], [owner], [T + MIN / 2], T + MIN, false],
+    ['Remote Control, owner turn, a stop only in an earlier turn', OPENINGS.desktop[1], [{ at: T - HOUR, owner: false }, owner], [T - MIN], T + MIN, true],
+    ['Remote Control, automated turn', OPENINGS.desktop[0], [{ at: T, owner: false }], [], T + MIN, false],
+    ['Remote Control, owner turn then an automated one', OPENINGS.desktop[0], [owner, { at: T + MIN / 2, owner: false }], [], T + MIN, false],
+    ['own-words refusal, owner turn', OPENINGS.go[0], [owner], [], T + MIN, false],
+    ['no turn edges known (an older transcript)', OPENINGS.desktop[0], [], [], T + MIN, false],
+  ];
+  for (const [name, text, turns, blocks, at, expected] of rows) {
+    const found = waiting.waitingLaunches({ nowMs: NOW, turns, blocks, calls: [{ id: 'r', name: 'mcp__ccd_session__start_session', input: { title: 'B', prompt: 'Build it.' }, at }],
+      results: new Map([['r', text]]), errors: new Set(['r']) });
+    assert.equal(found.entries.length, 1, name);
+    assert.equal(found.entries[0].fallback, expected, name);
+  }
+});
+
+// The prompt hook adds its context only when the owner's message opens a turn, never when it joins one
+// under way (F5: Claude Code queues it into the running turn). Read from the end of the transcript.
+test('S1 M3 rows 4 and 7: a turn under way is told from a turn that ended, past this message\'s own rows', () => {
+  const end = { type: 'assistant', message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done.' }] } };
+  const call = { type: 'assistant', message: { role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't', name: 'Bash', input: {} }] } };
+  const result = { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: 'ok' }] } };
+  const summary = (id, errors = 0) => ({ type: 'system', subtype: 'stop_hook_summary', toolUseID: id, hookErrors: Array(errors).fill('x') });
+  const blocked = id => ({ type: 'attachment', attachment: { type: 'hook_blocking_error', hookEvent: 'Stop', toolUseID: id } });
+  const hookRow = { type: 'user', isMeta: true, message: { role: 'user', content: 'Stop hook feedback' } };
+  const opener = { type: 'user', origin: { kind: 'human' }, turnPosition: { turnIndex: 4 }, message: { role: 'user', content: 'next' } };
+  const queued = { type: 'attachment', attachment: { type: 'queued_command', origin: { kind: 'human' }, humanTurn: true } };
+  const meta = { type: 'last-prompt' };
+  for (const [name, rows, expected] of [
+    ['a new chat', [], false],
+    ['the turn ended with its turn-end summary', [call, result, end, summary('s1'), meta], false],
+    ['the turn ended, this message already written', [end, summary('s1'), opener, meta], false],
+    ['the turn ended with no turn-end hook', [call, result, end], false],
+    ['a tool call is running', [end, summary('s1'), opener, call], true],
+    ['a tool result came back', [call, result, meta], true],
+    ['a mid-turn message already queued', [call, result, queued], true],
+    ['a Stop hook blocked the end, so the turn goes on', [end, hookRow, blocked('s2'), summary('s2', 1)], true],
+    ['a block in an earlier stop, this one ended', [end, hookRow, blocked('s2'), summary('s2', 1), end, summary('s3')], false],
+  ]) assert.equal(waiting.turnUnderWay(rows), expected, name);
+});
+
+// G2 PR 1815 L3: the owner interrupts during a tool call. Claude Code writes the rejected tool result and
+// then its interrupt marker as a user message, with no turn-end summary; the turn is over, so the owner's
+// next message opens one. Red at 1630f2e: the rejected tool result read as a turn under way.
+test('G2 PR 1815 L3: an owner interrupt ends the turn', () => {
+  const call = { type: 'assistant', message: { role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 't', name: 'Bash', input: {} }] } };
+  const rejected = { type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: "The user doesn't want to proceed with this tool use. The tool use was rejected.", is_error: true }] } };
+  const marker = text => ({ type: 'user', message: { role: 'user', content: [{ type: 'text', text }] } });
+  const meta = { type: 'last-prompt' };
+  for (const [name, rows, expected] of [
+    ['interrupted during a tool call', [call, rejected, marker('[Request interrupted by user for tool use]')], false],
+    ['interrupted, then the app wrote its own rows', [call, rejected, marker('[Request interrupted by user for tool use]'), meta], false],
+    ['interrupted while it was writing (plain text marker)', [call, rejected, { type: 'user', message: { role: 'user', content: '[Request interrupted by user]' } }], false],
+    ['a text that only quotes the marker is no interrupt', [call, rejected, marker('see [Request interrupted by user for tool use]')], true],
+    ['a later tool call after an interrupt runs', [call, rejected, marker('[Request interrupted by user for tool use]'), call], true],
+  ]) assert.equal(waiting.turnUnderWay(rows), expected, name);
 });
 
 test('S4.15 list prints each waiting launch of this chat from its own transcript, or that none waits', t => {
@@ -114,9 +186,10 @@ test('S4.15 list prints each waiting launch of this chat from its own transcript
   write([['t1', 'G1 fixture', OPENINGS.go[0], true, `Gate: G1\nAssignment: g1-1430-x\nBuild it.`], ['t2', 'Agent UAT #34', OPENINGS.desktop[2], true, `Agent UAT: #34 at ${HEAD}\nTry it.`]]);
   const two = run();
   assert.equal(two.code, 0);
-  assert.match(two.out, /^Waiting on you: say go in the desktop app to start 2 sessions: G1 fixture; Agent UAT #34\n/);
-  assert.match(two.out, /- G1 fixture \(refused: say go\)\n {2}assignment: g1-1430-x; Agent UAT: none\n {2}brief:\n {4}Gate: G1/);
-  assert.match(two.out, new RegExp(`- Agent UAT #34 \\(refused over Remote Control: say go in the desktop app\\)\\n {2}assignment: none; Agent UAT: #34 at ${HEAD}`));
+  assert.match(two.out, /^2 sessions start on your next message: G1 fixture; Agent UAT #34\n/);
+  assert.match(two.out, /- G1 fixture \(refused\)\n {2}assignment: g1-1430-x; Agent UAT: none\n {2}brief:\n {4}Gate: G1/);
+  assert.match(two.out, new RegExp(`- Agent UAT #34 \\(refused over Remote Control\\)\\n {2}assignment: none; Agent UAT: #34 at ${HEAD}`));
+  assert.doesNotMatch(two.out, /say go/);
   write([['t1', 'G1 fixture', started, false, 'Build it.']]);
   assert.deepEqual(run(), { code: 0, out: 'No waiting launches.\n' });
   let out = '';

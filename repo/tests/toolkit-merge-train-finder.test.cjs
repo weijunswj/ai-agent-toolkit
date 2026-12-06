@@ -98,7 +98,7 @@ test('an edited verdict counts from its edit', () => {
 
 test('find writes the manifest of ready pull requests, oldest first, that build takes as it is', t => {
   const f = fixture(t);
-  const live = facts(f, [ready(3, { pull: { body: 'Three.\n\nRoute: launcher-attested opus-5.5/high pin=owner-claude/BUILDER, self-check unavailable\nBump: minor\nUAT: OWNER_TEST_NEEDED (try it)\n\nCloses #30\n\n## Pack changes\n\n- row-9: changed' } }), ready(2, { comments: [verdict(sha(2), { tier: 'RISKY' })] })]);
+  const live = facts(f, [ready(3, { pull: { body: 'Three.\n\nRoute: launcher-attested opus-5.5/high pin=owner-claude/BUILDER, self-check unavailable\nBump: minor\nUAT: OWNER_TEST_NEEDED (try it)\nAgent UAT: PASSED (fresh chat on the branch)\n\nCloses #30\n\n## Pack changes\n\n- row-9: changed' } }), ready(2, { comments: [verdict(sha(2), { tier: 'RISKY' })] })]);
   const { result, out } = find(f, live);
   assert.equal(result.written, true, JSON.stringify(result));
   const manifest = JSON.parse(fs.readFileSync(out, 'utf8'));
@@ -106,8 +106,59 @@ test('find writes the manifest of ready pull requests, oldest first, that build 
   assert.deepEqual(manifest.members.map(member => member.pr), [2, 3]);
   assert.deepEqual(manifest.members[0], { pr: 2, head: sha(2), g2: `https://example.test/c/${sha(2).slice(0, 4)}-1`, tier: 'RISKY', bump: 'patch', uat: 'UAT: NOT_REQUIRED (internal)', links: ['Refs #102'] });
   assert.equal(manifest.members[0].owner_ok, undefined, 'a RISKY member keeps the owner gate');
-  assert.deepEqual([manifest.members[1].bump, manifest.members[1].uat, manifest.members[1].links, manifest.members[1].pack_changes], ['minor', 'UAT: OWNER_TEST_NEEDED (try it)', ['Closes #30'], ['- row-9: changed']]);
+  assert.deepEqual([manifest.members[1].bump, manifest.members[1].uat, manifest.members[1].agent_uat, manifest.members[1].links, manifest.members[1].pack_changes], ['minor', 'UAT: OWNER_TEST_NEEDED (try it)', 'Agent UAT: PASSED (fresh chat on the branch)', ['Closes #30'], ['- row-9: changed']]);
   assert.deepEqual(train.checkManifest(manifest).members.length, 2, 'build accepts it');
+});
+
+// Trains 1775 and 1765 (4 Dec 2026) wrote "Agent UAT: PASSED" for #1767 and #1748, whose own bodies (the
+// fixture, read from GitHub) have no Agent UAT line. find boards an owner-test pull request only with its
+// own visible `Agent UAT: PASSED (<evidence>)` line, read as the pull request body check reads it, and
+// carries that line into the manifest. Red on main (1eb40a2): both real bodies boarded.
+const REAL = require('./fixtures/merge-train-agent-uat-2026-12.json');
+const realMember = pr => REAL.trains.flatMap(entry => entry.members).find(member => member.pr === pr);
+const NEEDS_AGENT_UAT = 'an owner-test pull request needs its own Agent UAT: PASSED (<evidence>) line before it boards: run each UAT step a tool reaches first, then add that line';
+
+test('find boards an owner-test pull request only with its own Agent UAT: PASSED line (the members of trains 1775 and 1765)', t => {
+  const f = fixture(t);
+  const real = (pr, body = realMember(pr).body) => ready(pr, { pull: { head: { sha: realMember(pr).head }, body }, comments: [verdict(realMember(pr).head, { tier: 'RISKY' })], files: ['repo/scripts/toolkit-merge-train.cjs'] });
+  const withLine = (pr, line) => realMember(pr).body.replace(/^(UAT: OWNER_TEST_NEEDED .*)$/m, `$1\n${line}`);
+  const judged = (entries, prs) => train.run(['find', '--out', path.join(f.root, 'agent.json'), '--live', facts(f, entries), '--pr', prs.join(',')], f.repo, f.opts);
+  const reasonOf = (result, pr) => (result.skipped.find(line => line.startsWith(`#${pr}: `)) || '').slice(`#${pr}: `.length);
+
+  // The two real owner-test members, as they boarded on 4 Dec; the real NOT_REQUIRED member beside them boards.
+  const asBoarded = judged([real(1767), real(1748), real(1749)], [1767, 1748, 1749]);
+  assert.deepEqual(asBoarded.ready, ['#1749'], JSON.stringify(asBoarded));
+  assert.equal(reasonOf(asBoarded, 1767), `${NEEDS_AGENT_UAT} (has none)`);
+  assert.equal(reasonOf(asBoarded, 1748), `${NEEDS_AGENT_UAT} (has none)`);
+
+  // Each line that is not a visible PASSED with evidence keeps it off.
+  const rows = [
+    ['OWED', 'Agent UAT: OWED (after merge, a fresh chat on the installed build)', '(has Agent UAT: OWED)'],
+    ['PASSED with no evidence', 'Agent UAT: PASSED', '(has Agent UAT: PASSED with no evidence)'],
+    ['hidden in a comment', '<!--\nAgent UAT: PASSED (fresh chat)\n-->', '(has none)'],
+    ['hidden in fenced code', '```\nAgent UAT: PASSED (fresh chat)\n```', '(has none)'],
+    ['two lines', 'Agent UAT: PASSED (fresh chat)\nAgent UAT: PASSED (again)', '(has 2)'],
+    // G2 on PR 1814: GitHub renders these inside the quote and as `PASSED ()`. Red on c427345.
+    ['continuing a quote', '> the agent steps run first\nAgent UAT: PASSED (fresh chat)', '(has none)'],
+    ['the template placeholder', 'Agent UAT: PASSED (<evidence>)', '(has Agent UAT: PASSED with no evidence)'],
+  ];
+  for (const [name, line, has] of rows) {
+    const result = judged([real(1767, withLine(1767, line))], [1767]);
+    assert.equal(reasonOf(result, 1767), `${NEEDS_AGENT_UAT} ${has}`, name);
+  }
+
+  // With their own lines both board, and each member carries its line into the manifest.
+  const fixed = judged([real(1767, withLine(1767, 'Agent UAT: PASSED (fresh Claude Code chat in a clone of the branch: /memory lists AGENTS.md, no CLAUDE.md)')),
+    real(1748, withLine(1748, 'Agent UAT: PASSED  (refresh governance in a scratch governed repository: Still left list and merge card shown)  '))], [1767, 1748]);
+  assert.equal(fixed.written, true, JSON.stringify(fixed));
+  const members = JSON.parse(fs.readFileSync(fixed.out, 'utf8')).members;
+  assert.deepEqual(members.map(member => [member.pr, member.agent_uat]), [
+    [1748, 'Agent UAT: PASSED (refresh governance in a scratch governed repository: Still left list and merge card shown)'],
+    [1767, 'Agent UAT: PASSED (fresh Claude Code chat in a clone of the branch: /memory lists AGENTS.md, no CLAUDE.md)'],
+  ]);
+  // A NOT_REQUIRED member needs no line and gets no field, whatever its body says.
+  const plain = judged([real(1749), real(1750, `${realMember(1750).body}\nAgent UAT: OWED (later)\n`)], [1749, 1750]);
+  assert.deepEqual(JSON.parse(fs.readFileSync(plain.out, 'utf8')).members.map(member => member.agent_uat), [undefined, undefined]);
 });
 
 test('find skips each unready pull request with its reason', t => {

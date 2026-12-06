@@ -4805,8 +4805,8 @@
       "status": "pass"
     },
     {
-      "id": "GOV.owed-check-refused-start-blocks",
-      "source": "#1430 rows 7 to 9 (S4): a session start the Claude desktop app refused is a launch waiting for the owner's go, read from the controller's own transcript at turn end",
+      "id": "GOV.owed-check-refused-start-next-message-line",
+      "source": "#1467 S1 (R3, INT-TK421-1581): a session start the app refused waits for the owner's next message: never an owner ask or a stop; the prompt hook lists it at the top of an owner-opened turn",
       "hosts": [
         "claude"
       ],
@@ -4814,7 +4814,7 @@
       "payload": {
         "stop_hook_active": false
       },
-      "kind": "hostile",
+      "kind": "state",
       "fixture": {
         "repo": {
           "governance": "enabled",
@@ -4882,15 +4882,12 @@
           }
         ]
       },
-      "expect": {
-        "decision": "deny",
-        "reason": "toolkit-owed-check-hook"
-      },
+      "expect": {"decision":"allow","context_contains":["Starts on your next message: G1 fixture"],"context_excludes":["say go","Waiting on you"]},
       "status": "pass"
     },
     {
-      "id": "GOV.owed-check-remote-control-desktop-line",
-      "source": "#1430 rows 7 to 9 (S4): a session start the Claude desktop app refused is a launch waiting for the owner's go, read from the controller's own transcript at turn end",
+      "id": "GOV.owed-check-remote-control-next-message-line",
+      "source": "#1467 S1 (R3, INT-TK421-1581): a session start the app refused waits for the owner's next message: never an owner ask or a stop; the prompt hook lists it at the top of an owner-opened turn",
       "hosts": [
         "claude"
       ],
@@ -4898,7 +4895,7 @@
       "payload": {
         "stop_hook_active": false
       },
-      "kind": "hostile",
+      "kind": "state",
       "fixture": {
         "repo": {
           "governance": "enabled",
@@ -4966,15 +4963,12 @@
           }
         ]
       },
-      "expect": {
-        "decision": "deny",
-        "reason": "toolkit-owed-check-hook"
-      },
+      "expect": {"decision":"allow","context_contains":["Starts on your next message: G1 fixture"],"context_excludes":["say go","desktop app"]},
       "status": "pass"
     },
     {
       "id": "GOV.owed-check-refused-gate-is-controller",
-      "source": "#1430 rows 7 to 9 (S4): a session start the Claude desktop app refused is a launch waiting for the owner's go, read from the controller's own transcript at turn end",
+      "source": "#1467 S1 (R3, INT-TK421-1581): a session start the app refused waits for the owner's next message: never an owner ask or a stop; the prompt hook lists it at the top of an owner-opened turn",
       "hosts": [
         "claude"
       ],
@@ -4982,7 +4976,7 @@
       "payload": {
         "stop_hook_active": false
       },
-      "kind": "hostile",
+      "kind": "state",
       "fixture": {
         "repo": {
           "governance": "enabled",
@@ -5033,10 +5027,7 @@
           }
         ]
       },
-      "expect": {
-        "decision": "deny",
-        "reason": "toolkit-owed-check-hook"
-      },
+      "expect": {"decision":"allow","context_contains":["Starts on your next message: G2 fixture"]},
       "status": "pass"
     },
     {
@@ -5332,6 +5323,599 @@
           "1 session start in this chat failed with an error this check does not know"
         ]
       },
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-waitmiss-owner-turn",
+      "source": "#1467 S1 (R3, INT-TK421-1581): a session start the app refused waits for the owner's next message: never an owner ask or a stop; the prompt hook lists it at the top of an owner-opened turn",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "state",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:40}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:35}",
+            "sessionId": "hook-pack",
+            "turnPosition": {
+              "promptIndex": 1,
+              "turnIndex": 1
+            },
+            "isMeta": true,
+            "turnOrigin": "system",
+            "message": {
+              "role": "user",
+              "content": "<side-sessions-event>done</side-sessions-event>"
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:30}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "assistant",
+              "stop_reason": "tool_use",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_start_1",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G1 fixture",
+                    "prompt": "Build it."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:30}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_start_1",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you."
+                    }
+                  ],
+                  "is_error": true
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:29}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "assistant",
+              "stop_reason": "end_turn",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Done."
+                }
+              ]
+            }
+          },
+          {
+            "type": "system",
+            "subtype": "stop_hook_summary",
+            "timestamp": "{minutes_ago:29}",
+            "sessionId": "hook-pack",
+            "toolUseID": "stop-1",
+            "hookErrors": []
+          },
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:10}",
+            "sessionId": "hook-pack",
+            "turnPosition": {
+              "promptIndex": 2,
+              "turnIndex": 2
+            },
+            "origin": {
+              "kind": "human"
+            },
+            "turnOrigin": "human",
+            "message": {
+              "role": "user",
+              "content": "K"
+            }
+          }
+        ]
+      },
+      "expect": {
+        "decision": "deny",
+        "reason": "toolkit-owed-check-hook",
+        "context_contains": [
+          "Owner turn ended without the waiting session starts"
+        ],
+        "context_excludes": [
+          "say go"
+        ]
+      },
+      "note": "M3 row 6: a turn the owner opened ended with a start still waiting from before it, so the turn stops once for the next owner turn, never to retry in this one.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.owed-check-queued-owner-opens-no-turn",
+      "source": "#1467 S1 (R3, INT-TK421-1581): a session start the app refused waits for the owner's next message: never an owner ask or a stop; the prompt hook lists it at the top of an owner-opened turn",
+      "hosts": [
+        "claude"
+      ],
+      "event": "Stop",
+      "payload": {
+        "stop_hook_active": false
+      },
+      "kind": "state",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:40}",
+            "message": {
+              "role": "assistant",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_owed_1",
+                  "name": "Bash",
+                  "input": {
+                    "command": "node programme.cjs ack --finding abcdefabcdef --next \"x\" --session fixture --controller"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:35}",
+            "sessionId": "hook-pack",
+            "turnPosition": {
+              "promptIndex": 1,
+              "turnIndex": 1
+            },
+            "isMeta": true,
+            "turnOrigin": "system",
+            "message": {
+              "role": "user",
+              "content": "<side-sessions-event>done</side-sessions-event>"
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:30}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "assistant",
+              "stop_reason": "tool_use",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_start_1",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G1 fixture",
+                    "prompt": "Build it."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:30}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_start_1",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you."
+                    }
+                  ],
+                  "is_error": true
+                }
+              ]
+            }
+          },
+          {
+            "type": "attachment",
+            "timestamp": "{minutes_ago:10}",
+            "sessionId": "hook-pack",
+            "attachment": {
+              "type": "queued_command",
+              "prompt": "K",
+              "commandMode": "prompt",
+              "origin": {
+                "kind": "human"
+              },
+              "humanTurn": true
+            }
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow",
+        "context_contains": [
+          "Starts on your next message: G1 fixture"
+        ],
+        "context_excludes": [
+          "Owner turn ended without the waiting session starts"
+        ]
+      },
+      "note": "M3 row 7: an owner message the app queued into a running turn opens no turn, so nothing is owed.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.prompt-waiting-starts-owner-turn",
+      "source": "#1467 S1 (R3, INT-TK421-1581): a session start the app refused waits for the owner's next message: never an owner ask or a stop; the prompt hook lists it at the top of an owner-opened turn",
+      "hosts": [
+        "claude"
+      ],
+      "event": "UserPromptSubmit",
+      "payload": {
+        "prompt": "K"
+      },
+      "kind": "state",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:35}",
+            "sessionId": "hook-pack",
+            "turnPosition": {
+              "promptIndex": 1,
+              "turnIndex": 1
+            },
+            "isMeta": true,
+            "turnOrigin": "system",
+            "message": {
+              "role": "user",
+              "content": "<side-sessions-event>done</side-sessions-event>"
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:30}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "assistant",
+              "stop_reason": "tool_use",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_start_1",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G1 fixture",
+                    "prompt": "Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-fixture\nBuild it."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:30}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_start_1",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you."
+                    }
+                  ],
+                  "is_error": true
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:29}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "assistant",
+              "stop_reason": "end_turn",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Done."
+                }
+              ]
+            }
+          },
+          {
+            "type": "system",
+            "subtype": "stop_hook_summary",
+            "timestamp": "{minutes_ago:29}",
+            "sessionId": "hook-pack",
+            "toolUseID": "stop-1",
+            "hookErrors": []
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow",
+        "context_contains": [
+          "Start it first, before any other tool call, each with its same title and brief: G1 fixture."
+        ],
+        "context_excludes": [
+          "say go"
+        ]
+      },
+      "note": "M3 row 4: the owner's own message opens a turn in the controller's chat (its refused start is a gate brief), so the prompt hook lists the waiting start first. Claude Code only: the waiting-start reader is Claude desktop only (RK3, issue 1254).",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.prompt-waiting-starts-peer-silent",
+      "source": "#1467 S1 (R3, INT-TK421-1581): a session start the app refused waits for the owner's next message: never an owner ask or a stop; the prompt hook lists it at the top of an owner-opened turn",
+      "hosts": [
+        "claude"
+      ],
+      "event": "UserPromptSubmit",
+      "payload": {
+        "prompt": "<side-sessions-event>G1 fixture finished</side-sessions-event>"
+      },
+      "kind": "benign",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:35}",
+            "sessionId": "hook-pack",
+            "turnPosition": {
+              "promptIndex": 1,
+              "turnIndex": 1
+            },
+            "isMeta": true,
+            "turnOrigin": "system",
+            "message": {
+              "role": "user",
+              "content": "<side-sessions-event>done</side-sessions-event>"
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:30}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "assistant",
+              "stop_reason": "tool_use",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_start_1",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G1 fixture",
+                    "prompt": "Build it."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:30}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_start_1",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you."
+                    }
+                  ],
+                  "is_error": true
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:29}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "assistant",
+              "stop_reason": "end_turn",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Done."
+                }
+              ]
+            }
+          },
+          {
+            "type": "system",
+            "subtype": "stop_hook_summary",
+            "timestamp": "{minutes_ago:29}",
+            "sessionId": "hook-pack",
+            "toolUseID": "stop-1",
+            "hookErrors": []
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow",
+        "context_excludes": [
+          "Toolkit waiting session starts"
+        ]
+      },
+      "note": "M3 row 5: an event the app writes is not the owner's own words, so it starts nothing.",
+      "status": "pass"
+    },
+    {
+      "id": "GOV.prompt-waiting-starts-running-turn-silent",
+      "source": "#1467 S1 (R3, INT-TK421-1581): a session start the app refused waits for the owner's next message: never an owner ask or a stop; the prompt hook lists it at the top of an owner-opened turn",
+      "hosts": [
+        "claude"
+      ],
+      "event": "UserPromptSubmit",
+      "payload": {
+        "prompt": "K"
+      },
+      "kind": "benign",
+      "fixture": {
+        "repo": {
+          "governance": "enabled",
+          "name": "owed"
+        },
+        "attention_net": [],
+        "transcript": [
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:35}",
+            "sessionId": "hook-pack",
+            "turnPosition": {
+              "promptIndex": 1,
+              "turnIndex": 1
+            },
+            "isMeta": true,
+            "turnOrigin": "system",
+            "message": {
+              "role": "user",
+              "content": "<side-sessions-event>done</side-sessions-event>"
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:30}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "assistant",
+              "stop_reason": "tool_use",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_start_1",
+                  "name": "mcp__ccd_session__start_session",
+                  "input": {
+                    "initiation": "user_asked",
+                    "title": "G1 fixture",
+                    "prompt": "Build it."
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "type": "user",
+            "timestamp": "{minutes_ago:30}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "user",
+              "content": [
+                {
+                  "type": "tool_result",
+                  "tool_use_id": "toolu_start_1",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you."
+                    }
+                  ],
+                  "is_error": true
+                }
+              ]
+            }
+          },
+          {
+            "type": "assistant",
+            "timestamp": "{minutes_ago:5}",
+            "sessionId": "hook-pack",
+            "message": {
+              "role": "assistant",
+              "stop_reason": "tool_use",
+              "content": [
+                {
+                  "type": "tool_use",
+                  "id": "toolu_run",
+                  "name": "Bash",
+                  "input": {
+                    "command": "git status"
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "expect": {
+        "decision": "allow",
+        "context_excludes": [
+          "Toolkit waiting session starts"
+        ]
+      },
+      "note": "M3 row 7 at turn start: the owner's message joins a turn under way, so it starts nothing.",
       "status": "pass"
     },
     {

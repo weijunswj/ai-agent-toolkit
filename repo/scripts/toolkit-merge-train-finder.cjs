@@ -34,6 +34,9 @@
 //     G2 stamp at the wording effort counts only when every changed file is a LIGHT `.md` file;
 //   - every required check the merged binding lists has a successful latest run;
 //   - its body has exactly one `Bump:` line and a `UAT:` line the auto-merge check accepts;
+//   - with `UAT: OWNER_TEST_NEEDED`, its body also has its own one visible `Agent UAT: PASSED (<evidence>)`
+//     line (agentUatVerdict, as the pull request body check reads it), which the manifest carries as the
+//     member's `agent_uat`: the train body says an agent UAT passed only from these lines;
 //   - it carries no version bump of its own and no open train pull request holds it.
 // The manifest takes at most the train's cap (six), oldest pull request first, with the head from
 // the verdict and the higher of the verdict's tier and the tier the repository's risk-tier list
@@ -80,7 +83,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const governance = require('./toolkit-governance-state.cjs');
-const { uatVerdict } = require('./toolkit-auto-merge-eligible.cjs');
+const { agentUatVerdict, uatVerdict } = require('./toolkit-auto-merge-eligible.cjs');
 const riskTier = require('./toolkit-risk-tier.cjs');
 const gateRoute = require('./toolkit-gate-route.cjs');
 const carry = require('./toolkit-review-carry.cjs');
@@ -291,6 +294,16 @@ function judge(pull, facts, { required, branch, held, tiers, registry }) {
   return { member: { pr: pull.number, head, g2: review.g2, tier: review.tier, bump: bumps[0][1], uat: uat[0].trim(), links, ...(pack.length ? { pack_changes: pack } : {}) } };
 }
 
+// An owner-test member boards only with its own Agent UAT: PASSED (<evidence>) line (gate rules: an
+// OWNER_TEST_NEEDED pull request needs it before merge), carried as `agent_uat`; trains 1775 and 1765
+// once said PASSED for members that had none. Other members board as they are.
+function withAgentUat(member, body) {
+  if (!/^UAT: OWNER_TEST_NEEDED\b/.test(member.uat)) return { member };
+  const agent = agentUatVerdict(body);
+  if (agent.passed) return { member: { ...member, agent_uat: agent.line } };
+  return { skip: `an owner-test pull request needs its own Agent UAT: PASSED (<evidence>) line before it boards: run each UAT step a tool reaches first, then add that line (has ${agent.has})` };
+}
+
 const higher = (a, b) => (TIERS.indexOf(a) > TIERS.indexOf(b) ? a : b);
 
 // What stands for the review at the head: a G2 PASS, a body-only FAIL carried forward, or a scripted
@@ -475,7 +488,8 @@ function find(cwd, options, maxMembers) {
   for (const pull of pulls) {
     if (named && !named.has(pull.number)) continue; // only the named pull requests are judged
     if (mergeTrainMembers(pull.body)) { if (named) skipped.push(`#${pull.number}: a train pull request, not a member`); continue; }
-    const outcome = judge(pull, facts, { required, branch, held, tiers, registry });
+    const judged = judge(pull, facts, { required, branch, held, tiers, registry });
+    const outcome = judged.member ? withAgentUat(judged.member, String(pull.body || '')) : judged;
     if (outcome.member) ready.push(outcome.member);
     else skipped.push(`#${pull.number}: ${outcome.skip}`);
   }
