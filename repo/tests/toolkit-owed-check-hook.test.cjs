@@ -833,7 +833,7 @@ function routeSaysGate(text) {
 // #1430 row 5 (INT-TK421-1443): a ready pull request left waiting against the landing rule is named at
 // the same turn end, from a live read, not when the attention cache next refreshes. Red on the parent
 // (67b33a5): the check read only the cache, so a ready pull request with main free was named nowhere.
-const GREEN_RUN = [{ __typename: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: iso(NOW - HOUR), checkSuite: { app: { databaseId: 15368 } }, isRequired: false }];
+const GREEN_RUN = [{ __typename: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: iso(NOW - HOUR), databaseId: 1, checkSuite: { app: { databaseId: 15368 }, workflowRun: { event: 'pull_request', file: { path: '.github/workflows/validate.yml' } } }, isRequired: false }];
 function ready(fx, number, head) {
   fx.github.addPr(number, { head, contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR) });
   fx.github.addComment(number, { body: `Toolkit-G2: PASS ${head} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus`, association: 'OWNER' });
@@ -1024,7 +1024,7 @@ test('O-41 an attention cache without a readable agent-UAT list is one note, nev
 // parent 67b33a5. Red on 5db4df2: the live read dropped every cached landing entry, so the overdue
 // acknowledgement was silent.
 test('O-42 an acknowledged landing finding that runs past its due time stops the turn again beside the live read', t => {
-  const RUNNING_RUN = [{ __typename: 'CheckRun', name: 'validate', status: 'IN_PROGRESS', conclusion: null, completedAt: null, checkSuite: { app: { databaseId: 15368 } }, isRequired: false }];
+  const RUNNING_RUN = [{ __typename: 'CheckRun', name: 'validate', status: 'IN_PROGRESS', conclusion: null, completedAt: null, databaseId: 1, checkSuite: { app: { databaseId: 15368 }, workflowRun: { event: 'pull_request', file: { path: '.github/workflows/validate.yml' } } }, isRequired: false }];
   const fx = fixture(t).controller().writeTranscript().desktop()
     .net([{ id: 'aaaaaaaaaaaa', code: 'TRAIN_BOARD_DUE', issue: 2, state: 'acknowledged', changed_at: iso(NOW - 6 * HOUR), due: iso(NOW + HOUR) }]);
   fx.github.mainContexts = RUNNING_RUN;

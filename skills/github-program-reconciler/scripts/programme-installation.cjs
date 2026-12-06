@@ -47,6 +47,7 @@ class InstallationTransport {
 
   graphql(query, variables) {
     const response = this.request('POST', 'graphql', { query, variables });
+    state.stopIfRunsRefused(response);
     if (response.status !== 200 || response.json?.errors?.length) throw new state.ProgrammeError('GH_GRAPHQL_FAILED', `GraphQL query failed (${response.status}).`);
     return response.json.data;
   }

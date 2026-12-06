@@ -10,6 +10,7 @@ const path = require('node:path');
 const test = require('node:test');
 const train = require('../scripts/toolkit-merge-train.cjs');
 const { fixture, built, MEMBER_BODY } = require('./support/merge-train-fixture.cjs');
+const checkFacts = require('./support/check-facts.cjs');
 
 // GitHub facts in find's --live format: one open train pull request, its body the member table.
 function openTrainFacts(f, { number = 50, branch = 'toolkit-train/one', base = 'main', head, members = [], repo = 'example/repo' }) {
@@ -120,7 +121,7 @@ test('a ready land lists the closing stories, the sessions to archive and the wo
   f.git('worktree', 'add', '--quiet', lane, 'pr-1');
   f.git('worktree', 'add', '--quiet', '--detach', path.join(f.repo, '.claude', 'worktrees', 'chat-2'), two);
   const live = path.join(f.root, 'live.json');
-  fs.writeFileSync(live, JSON.stringify({ 50: { state: 'OPEN', head: result.head, body: MEMBER_BODY }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
+  fs.writeFileSync(live, JSON.stringify({ ...checkFacts.live(result.head, checkFacts.GREEN), 50: { state: 'OPEN', head: result.head, body: MEMBER_BODY }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
   const landing = train.run(['land', '--manifest', out, '--pr', '50', '--head', result.head, '--main', 'main', '--live', live], f.repo, f.opts);
   assert.equal(landing.ok, true, JSON.stringify(landing));
   const [stories, agentUat, sessions, ...trees] = landing.steps;
@@ -136,7 +137,7 @@ test('a ready land lists the closing stories, the sessions to archive and the wo
   assert.equal(cli.status, 0, cli.stdout);
   assert.deepEqual(JSON.parse(cli.stdout).steps, landing.steps);
   // A refused land owes nothing yet, so it lists no steps.
-  fs.writeFileSync(live, JSON.stringify({ 50: { state: 'OPEN', head: 'e'.repeat(40), body: MEMBER_BODY }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
+  fs.writeFileSync(live, JSON.stringify({ ...checkFacts.live('e'.repeat(40), checkFacts.GREEN), 50: { state: 'OPEN', head: 'e'.repeat(40), body: MEMBER_BODY }, 1: { state: 'OPEN', head: one, body: MEMBER_BODY }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
   const refused = train.run(['land', '--manifest', out, '--pr', '50', '--head', result.head, '--main', 'main', '--live', live], f.repo, f.opts);
   assert.deepEqual([refused.steps, refused.merge_step], [[], undefined], 'a refused land names no merge step');
 });
@@ -152,7 +153,7 @@ test('S3.1 a ready land names each owner-test member\'s agent UAT start with its
   assert.equal(result.ok, true, JSON.stringify(result));
   const ownerBody = `Change.\n\nBump: patch\n${test1}\nAgent UAT: PASSED (fixture)\n`;
   const live = path.join(f.root, 'live.json');
-  fs.writeFileSync(live, JSON.stringify({ 50: { state: 'OPEN', head: result.head, body: MEMBER_BODY }, 1: { state: 'OPEN', head: one, body: ownerBody }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
+  fs.writeFileSync(live, JSON.stringify({ ...checkFacts.live(result.head, checkFacts.GREEN), 50: { state: 'OPEN', head: result.head, body: MEMBER_BODY }, 1: { state: 'OPEN', head: one, body: ownerBody }, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
   const landing = train.run(['land', '--manifest', out, '--pr', '50', '--head', result.head, '--main', 'main', '--live', live], f.repo, f.opts);
   assert.equal(landing.ok, true, JSON.stringify(landing));
   const owed = landing.steps.filter(line => /^agent UAT/.test(line));

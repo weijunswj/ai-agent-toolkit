@@ -27,7 +27,7 @@ const controller = { session: 'controller-1', prefix: 'INT-TK421-' };
 const GOVERNED = () => ({ state: 'ENABLED', governed_rules_bind: true, programme_records_bind: true });
 // The fixture's binding as merged on the default branch: its working-tree file.
 const MERGED = root => state.loadBinding(root);
-const green = name => ({ kind: 'CheckRun', name, status: 'COMPLETED', conclusion: 'SUCCESS', required: false });
+const green = name => ({ __typename: 'CheckRun', databaseId: 1, name, status: 'COMPLETED', conclusion: 'SUCCESS', isRequired: false, checkSuite: { app: { databaseId: 15368 }, workflowRun: { event: 'pull_request', file: { path: '.github/workflows/validate.yml' } } } });
 const CATALOGUE = [
   { issue: 423, label: 'C2', class: 'COMMITTED', parent: 421, order: 1 },
   { issue: 467, label: 'Shared H', class: 'COMMITTED', parent: 421, order: 2 },
