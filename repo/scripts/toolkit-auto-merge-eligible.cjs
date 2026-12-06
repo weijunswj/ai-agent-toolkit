@@ -431,6 +431,24 @@ function uatVerdict(body) {
   return verdict(parts[1], reason);
 }
 
+// The body's agent UAT line, as the pull request body check and the merge train read it: exactly one
+// visible `Agent UAT: <state> (<evidence>)` line. Lines inside HTML comments or fenced code (closed by a
+// run of its character at least as long as the opening one) are not visible and do not count. It is
+// `passed` only as `Agent UAT: PASSED` with evidence in brackets; `count` is how many visible lines there
+// are, `state` the one line's state, `evidence` its trimmed bracket text, `line` the line rebuilt as
+// `Agent UAT: <state> (<evidence>)` and `has` what a refusal says the body holds ("none", a count, or the
+// one line's state). The merge check itself does not read this line.
+const AGENT_UAT = /^Agent UAT:[ \t]*(\S+)(?:[ \t]+\((.*)\))?[ \t]*$/gm;
+const HIDDEN = /<!--[\s\S]*?(?:-->|$(?![\s\S]))|^ {0,3}((`|~)\2{2,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1\2*[ \t]*$|$(?![\s\S]))/gm;
+function agentUatVerdict(body) {
+  const lines = typeof body === 'string' ? [...body.replace(/\r\n?/g, '\n').replace(HIDDEN, '').matchAll(AGENT_UAT)] : [];
+  if (lines.length !== 1) return { passed: false, count: lines.length, state: null, evidence: null, line: null, has: lines.length ? String(lines.length) : 'none' };
+  const [, state, bracket] = lines[0];
+  const evidence = bracket && bracket.trim() ? bracket.trim() : null;
+  return { passed: state === 'PASSED' && evidence !== null, count: 1, state, evidence,
+    line: evidence === null ? `Agent UAT: ${state}` : `Agent UAT: ${state} (${evidence})`, has: `Agent UAT: ${state}${evidence === null ? ' with no evidence' : ''}` };
+}
+
 // Text from the bytes of a saved pull request body, or null when they are not text this check
 // reads. UTF-8 with or without a byte order mark, and UTF-16 with one (what Windows PowerShell 5.1
 // writes for `> file`), are read. UTF-32, UTF-16 with no mark, NUL bytes and bytes that are not
@@ -521,6 +539,6 @@ function setupHeld(cwd) {
 }
 
 // Exports first: the readiness read can reach this file again through a require cycle.
-module.exports = Object.freeze({ GENERAL, SECTIONS, TOOLKIT, UAT_STATES, commitOf, eligibility, eligibilityOf, main, minToolkitRaise, sectionOf, uatVerdict, withoutStamps });
+module.exports = Object.freeze({ GENERAL, SECTIONS, TOOLKIT, UAT_STATES, agentUatVerdict, commitOf, eligibility, eligibilityOf, main, minToolkitRaise, sectionOf, uatVerdict, withoutStamps });
 
 if (require.main === module) process.exitCode = main(process.argv.slice(2));

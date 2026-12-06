@@ -14,9 +14,12 @@ const bodyWith = line => `Change.\n\nBump: patch\n${line}\n\nRefs #101\n`;
 const NONE = 'UAT: NOT_REQUIRED (internal)';
 const OWED = 'UAT: OWNER_TEST_NEEDED (owner tries it)';
 const PASS = 'UAT: PASSED (owner OK)';
+const AGENT = 'Agent UAT: PASSED (fresh chat on the branch)';
 
 // Each row: the live body of member #1 (null: the --live entry has no body), the manifest's line
-// for #1, and what land answers.
+// for #1 (and its agent_uat line, if any), and what land answers. An owner-test member lands only with
+// its Agent UAT: PASSED line in the manifest and still in its live body (rows 10 to 12, red on main
+// 1eb40a2, where each landed with the train claiming an agent UAT the member never had).
 const ROWS = [
   { row: 1, live: 'Change.\n\nBump: patch\n', uat: NONE, refuse: /^#1: UAT verdict missing in its live body/ },
   { row: 2, live: bodyWith('UAT: laptop paste check done'), uat: PASS, refuse: /^#1: UAT verdict invalid: the verdict must be NOT_REQUIRED, OWNER_TEST_NEEDED or PASSED/ },
@@ -24,9 +27,12 @@ const ROWS = [
   { row: 4, live: bodyWith(OWED), uat: NONE, refuse: /^#1: the manifest records UAT NOT_REQUIRED, weaker than its live OWNER_TEST_NEEDED/ },
   { row: 5, live: bodyWith(OWED), uat: PASS, refuse: /^#1: the manifest records UAT PASSED, weaker than its live OWNER_TEST_NEEDED/ },
   { row: 6, live: bodyWith(NONE), uat: NONE, lands: 'NOT_REQUIRED' },
-  { row: 7, live: bodyWith(PASS), uat: OWED, lands: 'OWNER_TEST_NEEDED' },
-  { row: 8, live: bodyWith(OWED), uat: OWED, lands: 'OWNER_TEST_NEEDED' },
+  { row: 7, live: bodyWith(`${PASS}\n${AGENT}`), uat: OWED, agent: AGENT, lands: 'OWNER_TEST_NEEDED' },
+  { row: 8, live: bodyWith(`${OWED}\n${AGENT}`), uat: OWED, agent: AGENT, lands: 'OWNER_TEST_NEEDED' },
   { row: 9, live: null, uat: NONE, throws: /--live has no body for #1/ },
+  { row: 10, live: bodyWith(OWED), uat: OWED, agent: AGENT, refuse: /^#1: its live body has no Agent UAT: PASSED \(<evidence>\) line \(has none\), though the manifest records one: put the line back, or rebuild the manifest from find$/ },
+  { row: 11, live: bodyWith(`${OWED}\nAgent UAT: OWED (later)`), uat: OWED, agent: AGENT, refuse: /^#1: its live body has no Agent UAT: PASSED \(<evidence>\) line \(has Agent UAT: OWED\), though the manifest records one/ },
+  { row: 12, live: bodyWith(`${OWED}\n${AGENT}`), uat: OWED, refuse: /^#1: owes an owner test, but the manifest records no Agent UAT: PASSED line for it: rebuild the manifest from find, which reads its line$/ },
 ];
 
 test('land refuses a member whose live UAT line is missing, invalid or stricter than the manifest', async t => {
@@ -42,6 +48,7 @@ test('land refuses a member whose live UAT line is missing, invalid or stricter 
     await t.test(`row ${row.row}`, () => {
       const value = JSON.parse(JSON.stringify(boarded));
       value.members[0].uat = row.uat;
+      if (row.agent) value.members[0].agent_uat = row.agent;
       fs.writeFileSync(manifest, JSON.stringify(value));
       const member = { state: 'OPEN', head: one, ...(row.live === null ? {} : { body: row.live }) };
       fs.writeFileSync(live, JSON.stringify({ 50: { state: 'OPEN', head: result.head }, 1: member, 2: { state: 'OPEN', head: two, body: MEMBER_BODY } }));
@@ -56,6 +63,7 @@ test('land refuses a member whose live UAT line is missing, invalid or stricter 
       assert.equal(landing.ok, true, JSON.stringify(landing));
       // The train line keeps the manifest's line when it is the stricter one.
       assert.match(train.body(value), new RegExp(`^UAT: ${row.lands} `, 'm'));
+      assert.equal(/^Agent UAT: PASSED \(#1: fresh chat on the branch\)$/m.test(train.body(value)), row.lands === 'OWNER_TEST_NEEDED');
       // A member whose owner test is owed keeps its sessions after the merge.
       const sessions = landing.steps.find(line => line.startsWith('sessions: '));
       assert.equal(sessions, row.lands === 'OWNER_TEST_NEEDED'
@@ -83,4 +91,54 @@ test('land names only the bad member and lists its UAT problem with every other 
   assert.ok(problems.some(problem => /^#2: UAT verdict missing in its live body/.test(problem)), problems.join('\n'));
   assert.ok(problems.some(problem => /^the train pull request head is eeeeeeeeeeee/.test(problem)), problems.join('\n'));
   assert.equal(problems.filter(problem => /^#1\b/.test(problem)).length, 0, problems.join('\n'));
+});
+
+// Trains 1775 and 1765 (4 Dec 2026, the fixture, read from GitHub) wrote "Agent UAT: PASSED (each
+// owner-test member's own line: #n)" for #1767 and #1748, whose own bodies have no Agent UAT line. The
+// manifest each member had is rebuilt from the real train table and member body. body now refuses an
+// owner-test member with no line in the manifest, and with one it names that member's own evidence; the
+// rest of the body is the train body GitHub holds. Red on main (1eb40a2): both bodies came out PASSED.
+const REAL = require('./fixtures/merge-train-agent-uat-2026-12.json');
+const ROW = /^\| #(\d+) \| `([0-9a-f]{40})` \| (LIGHT|NORMAL|RISKY) \| (none|patch|minor|major) \| (\S+) \|$/gm;
+const realManifest = real => ({
+  repository: 'weijunswj/ai-agent-toolkit',
+  members: [...real.body.matchAll(ROW)].map(([, pr, head, tier, bump, g2]) => {
+    const own = real.members.find(member => member.pr === Number(pr)).body;
+    return { pr: Number(pr), head, g2, tier, bump, uat: /^UAT: .*$/m.exec(own)[0].trim(), links: own.split('\n').map(line => line.trim()).filter(line => /^(?:Closes|Refs) #\d+$/.test(line)) };
+  }),
+});
+const EVIDENCE = { 1767: 'fresh Claude Code chat in a clone of the branch: /memory lists AGENTS.md, no CLAUDE.md', 1748: 'refresh governance in a scratch governed repository: Still left list and merge card shown' };
+
+test('body says Agent UAT: PASSED only from each owner-test member\'s own line (trains 1775 and 1765)', t => {
+  const f = fixture(t);
+  for (const real of REAL.trains) {
+    const manifest = realManifest(real);
+    const owners = manifest.members.filter(member => /^UAT: OWNER_TEST_NEEDED /.test(member.uat)).map(member => member.pr);
+    assert.equal(owners.length, 1, `train ${real.pr} has one owner-test member`);
+    const file = f.manifestFile(manifest, `train-${real.pr}.json`);
+    const refused = f.cli('body', '--manifest', file);
+    assert.equal(refused.status, 1, refused.stdout + refused.stderr);
+    assert.equal(JSON.parse(refused.stdout).error, `#${owners[0]} owes an owner test, but the manifest records no Agent UAT: PASSED line for it, so the train cannot say its agent UAT passed: rebuild the manifest from find once the pull request body has its own Agent UAT: PASSED (<evidence>) line`);
+
+    for (const member of manifest.members) if (owners.includes(member.pr)) member.agent_uat = `Agent UAT: PASSED (${EVIDENCE[member.pr]})`;
+    const text = train.body(train.checkManifest(manifest));
+    const agentLine = `Agent UAT: PASSED (#${owners[0]}: ${EVIDENCE[owners[0]]})`;
+    assert.equal(text.match(/^Agent UAT:.*$/gm).join('\n'), agentLine);
+    // Only the Agent UAT line differs from the body the train pull request holds.
+    const real4Dec = real.body.replace(/\r\n/g, '\n').trimEnd();
+    assert.match(real4Dec, /^Agent UAT: PASSED \(each owner-test member's own line: #\d+\)$/m);
+    assert.equal(text.trimEnd(), real4Dec.replace(/^Agent UAT: .*$/m, agentLine));
+    assert.deepEqual(require('../scripts/toolkit-pr-body.cjs').lineProblems(text, { toolkit: true }), [], 'the pull request body check passes the train body');
+  }
+});
+
+test('body names each owner-test member\'s own evidence on one line, and the manifest takes only a PASSED line with evidence', t => {
+  const f = fixture(t);
+  const owed = (pr, evidence, extra = {}) => f.member(pr, String(pr).repeat(40), { uat: OWED, agent_uat: `Agent UAT: PASSED (${evidence})`, ...extra });
+  const text = train.body(train.checkManifest({ members: [owed(1, 'chat (fresh) on the branch'), f.member(2, '2'.repeat(40)), owed(3, 'scratch repo run')] }));
+  assert.match(text, /^Agent UAT: PASSED \(#1: chat \(fresh\) on the branch; #3: scratch repo run\)$/m);
+  assert.equal(require('../scripts/toolkit-auto-merge-eligible.cjs').agentUatVerdict(text).evidence, '#1: chat (fresh) on the branch; #3: scratch repo run');
+  for (const bad of ['Agent UAT: OWED (later)', 'Agent UAT: PASSED', 'Agent UAT: PASSED ()', 'Agent UAT: PASSED (one)\nAgent UAT: PASSED (two)', 'UAT: PASSED (x)', 7]) {
+    assert.throws(() => train.checkManifest({ members: [owed(1, 'x', { agent_uat: bad })] }), /member 1: "agent_uat" must be its one Agent UAT: PASSED \(<evidence>\) line/, String(bad));
+  }
 });
