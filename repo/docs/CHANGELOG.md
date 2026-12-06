@@ -1,5 +1,12 @@
 # Toolkit Changelog
 
+## 3.255.1
+
+### Fixed
+
+- **Design-system generator: ordinary sites no longer get the internal-tool layout from one word:** the generator now reads what a query names (its last word before a comma, "for", "about", "of" and similar, after trailing design words such as "UI" or "template") instead of single words, so "game console retailer", "Columbus Dispatch newspaper", "woodworking workbench store", "ERP consulting firm" and "game console shop app" keep their own pattern.
+- **Design-system generator: internal tools for a shop or newsroom get the app shell again:** a dashboard, panel, board or tool beside an operations, dispatch, admin, ERP or workbench word gets the sidebar and data-table layout even when the query also says store, shop or news, or ends in a design word ("store operations dashboard", "machine shop dispatch board", "admin dashboard UI", "ERP platform").
+
 ## 3.255.0
 
 ### Added
