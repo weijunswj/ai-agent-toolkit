@@ -1,0 +1,5 @@
+### Fixed
+
+- **Codex sees `refresh governance` in the setup skill listing:** the toolkit-setup description now names `refresh governance` right after `toolkit governance`, inside the part of the description Codex shows (about the first 195 characters). Before, it sat at character 215, so Codex might not route the command Toolkit's own messages tell users to type. The `remove toolkit` note is shorter and still points at `toolkit-remove.cjs plan`, never the app uninstall alone.
+- **Routing check reads typed commands:** the skill routing test now also checks every phrase Toolkit matches when typed, not only the commands on the printed list, so a typed command pushed past the shown part fails CI.
+- **Store push known limits written down:** the shell guard's notes and the Bridge doc now list the rare raw store-push shapes the guard does not read: `GIT_DIR` or `GIT_COMMON_DIR` set by an earlier statement, `--work-tree` before a relative `--git-dir`, a remote set only in `config.worktree` or in an included config file, and a `url.<store>.pushInsteadOf` rewrite. No behaviour change.

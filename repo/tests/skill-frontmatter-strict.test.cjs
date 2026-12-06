@@ -51,7 +51,8 @@ test('each fixed line fails again as the plain value it once was, and passes quo
     const { indent, value } = keyLine(read(rel), key);
     const text = yamlScalarText(value);
     assert.ok(value.startsWith('"') && value.endsWith('"'), `${rel} ${key} is double-quoted`);
-    assert.ok(text.includes(': '), `${rel} ${key} still holds the ": " that strict YAML refuses unquoted`);
+    // The toolkit-setup description lost its ": " when it was shortened for Codex's listing, but still opens with a backtick.
+    assert.ok(text.includes(': ') || text.startsWith('`'), `${rel} ${key} still holds a ": " or an opening backtick that strict YAML refuses unquoted`);
     const plain = validator.strictYamlFindings(`name: x\n${indent ? 'interface:\n' : ''}${indent}${key}: ${text}`);
     assert.equal(plain.length, 1, `${rel} ${key} unquoted: ${plain.join('; ')}`);
     // A value that opens with a command in backticks is refused for that first character, before its ": " is reached.
