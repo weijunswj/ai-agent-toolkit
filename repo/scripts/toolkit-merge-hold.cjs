@@ -1747,7 +1747,7 @@ function shellRefusal(text, cwd, registryOptions = {}, shell = null) {
     let index = 0;
     while (index < words.length && (/^[A-Za-z_][A-Za-z0-9_]*=/.test(words[index]) || /^(?:env|npx|bunx|pnpm|dlx|exec|nohup|start)$/i.test(words[index]) || (words[index].startsWith('-') && index > 0))) index += 1;
     if (words.slice(0, index + 1).some(word => HOST_WORD.test(path.basename(word))) && launchMerges(text)) {
-      return refuse('a session an agent starts must not approve a merge or run one, so starting another coding-agent session with a command whose text holds a merge approval line (merge and a pull request number), a merge command, or merge wording Toolkit cannot read as plain words is refused (only plain words, comma lists of words, and quoted text with no quote marks, escapes, $, backtick, ^, % or ! inside are read). Put the prompt in one plain quoted string with no pull request number beside the word merge, or ask the user.');
+      return refuse('a session an agent starts must not approve a merge or run one, so starting another coding-agent session with a command whose text holds a merge approval line (merge and a pull request number), a merge command, a merge-worded line over 200 characters, or merge wording Toolkit cannot read as plain words is refused (only plain words, comma lists of words, and quoted text with no quote marks, escapes, $, backtick, ^, % or ! inside are read). Put the prompt in one plain quoted string with short lines and no pull request number beside the word merge, or ask the user.');
     }
   }
   if (GH_ALIAS_MERGE.test(text)) return refuse('a gh alias would hide a merge from Toolkit\'s check, so it is refused.');
@@ -2517,18 +2517,23 @@ function lineApproves(line, cut) {
 
 // Whether a command that starts another coding-agent session would approve or run a merge. Default
 // deny for merge wording: refused when the text could be reshaped on its way to the new session
-// (LAUNCH_RESHAPES), names a merge command, holds a word outside the plain grammar (plainWords), or
-// holds a line the approval reader counts, as typed or with its plain words alone or joined. Text
+// (LAUNCH_RESHAPES), names a merge command, holds a word outside the plain grammar (plainWords), holds
+// a merge-worded line too long to read, or holds a line the approval reader counts, as typed or with
+// its plain words alone or joined from any word on. Text
 // without merge wording starts, as before. The failure this prevents: a gate brief that only discussed
 // merge-guard rules next to an issue number (#827) was refused, and the advice to reword it read as
 // dodging a guard (2 Dec 2026).
 const LAUNCH_RESHAPES = /[$`|<>]|%[A-Za-z_][A-Za-z0-9_]*%|[\\^]\r?\n/;
 const LAUNCH_RUNS_MERGE = new RegExp(`${GH_PR_MERGE.source}|${PULL_MERGE_PATH.source}|${ALWAYS_REFUSED_API.source}|${GH_REPO_SYNC.source}|merge[_-]?pull[_-]?request|${AUTO_MERGE_NAME}`, 'i');
-// The plain grammar: shapes that Bash, PowerShell 7 and 5.1, and an npm .ps1 or .cmd shim all hand
-// over unchanged. No shell is modelled, so a shell rule nobody listed meets a refusal. The failure
+// The plain grammar: shapes that Bash, PowerShell 7 and 5.1, and an npm .ps1 or .cmd shim never turn
+// into new words. No shell is modelled, so a shell rule nobody listed meets a refusal. The failure
 // this prevents: four review rounds each found one more shell rule (touching quotes, PowerShell's
 // curly quotes, comma arrays, number items in comma lists) that turned a launch the old joiner read
-// as talk into a merge approval line in the new session.
+// as talk into a merge approval line in the new session. Routes still shorten or split a word: Git
+// Bash drops "./" segments and repeated "/" in a word that starts like a path, PowerShell splits
+// `-x.y` into `-x` and `.y`, and Windows PowerShell 5.1 (or PowerShell 7 calling a .cmd shim) drops
+// an empty quoted argument. So launchMerges refuses a merge-worded line too long to read and reads
+// every run of words, not only all of them.
 // A bare word: no quote, expansion or cmd character; `#` and `@` never first (a comment, a splat); a
 // backslash only before a letter, digit, `_` or `.` (a Windows path). A dash word holds no colon
 // (`-p:618` is split in two by the .ps1 shim) and is never a bare `--` (the shim drops it).
@@ -2574,18 +2579,59 @@ function plainWords(text) {
   }
   return words;
 }
+// A line with more non-space characters than this stays too long for the approval reader however
+// many list markers it strips (at most 30 non-space characters) and wherever a cut falls (the cut
+// reading looks at the first MAX_APPROVAL_LINE + 64 characters), so more words at its end change
+// nothing.
+const RUN_LINE_CHARS = 2 * MAX_APPROVAL_LINE;
+// Each line that a join of the words from one word on would hold across word boundaries and that says
+// merge: from the word's last line on, words appended until a line break or RUN_LINE_CHARS non-space
+// characters. Lines inside one word are read with the word. Null when a run appends more than RUN_LINE_CHARS
+// words without reaching the limit, which only empty or blank quoted words can do (refused, not read
+// slowly).
+function wordRuns(words) {
+  const solid = words.map(word => word.replace(/\s/g, '').length);
+  const breaks = words.map(word => PROMPT_LINES.test(word));
+  // How many words up to each index say merge: a joining space never forms the word, and the reader
+  // drops a line without it at once, so only runs holding it are built.
+  const merges = [0];
+  for (const word of words) merges.push(merges[merges.length - 1] + (/merge/i.test(word) ? 1 : 0));
+  const runs = [];
+  for (let at = 0; at < words.length; at += 1) {
+    const first = words[at].split(PROMPT_LINES).pop();
+    let count = first.replace(/\s/g, '').length;
+    let next = at + 1;
+    for (; next < words.length && count <= RUN_LINE_CHARS; next += 1) {
+      // Every word appended so far held a non-space character, or one of them was blank.
+      if (next - at - 1 > RUN_LINE_CHARS) return null;
+      if (breaks[next]) { next += 1; break; }
+      count += solid[next];
+    }
+    if (/merge/i.test(first) || merges[next] > merges[at + 1]) runs.push([first, ...words.slice(at + 1, next)].join(' '));
+  }
+  return runs;
+}
 function launchMerges(text) {
   if (!mergeWording(text)) return false;
   if (LAUNCH_RESHAPES.test(text) || LAUNCH_RUNS_MERGE.test(text)) return true;
   const words = plainWords(text);
   if (words === null) return true;
   const cut = text.length > CUT_RISK_CHARS;
-  // Two readings: the words as accepted, and with each backslash escape undone (Bash drops a backslash
-  // outside quotes). Each reading is checked as the whole text, word by word, and with all words
-  // joined by one space (a host may join separate arguments into one prompt).
-  for (const reading of [words, words.map(word => word.replace(/\\(.)/gs, '$1'))]) {
-    const pieces = [text, ...reading, reading.join(' ')];
-    if (pieces.some(piece => normalise(piece).split(PROMPT_LINES).some(line => lineApproves(line, cut)))) return true;
+  // The readings: the words as accepted, and with each backslash escape undone (Bash drops a backslash
+  // outside quotes), each also with empty quoted words left out (Windows PowerShell 5.1 drops them).
+  // Each reading is checked as the whole text, word by word, and joined by one space from each word on
+  // (a host may join separate arguments, the prompt's own or all of them).
+  const readings = [words, words.map(word => word.replace(/\\(.)/gs, '$1'))];
+  if (words.includes('')) readings.push(...readings.map(reading => reading.filter(word => word !== '')));
+  for (const reading of readings) {
+    // A route may shorten a word on its way (Git Bash drops "./" segments and repeated "/"), so a
+    // merge-worded line too long for the reader to count could arrive short enough: refused.
+    // normalise swaps single characters, so the words are normalised once and joined after.
+    const plain = reading.map(normalise);
+    if (plain.some(word => word.split(PROMPT_LINES).some(line => line.trim().length > MAX_APPROVAL_LINE && mergeWording(line)))) return true;
+    const runs = wordRuns(plain);
+    if (runs === null) return true;
+    if ([normalise(text), ...plain, ...runs].some(piece => piece.split(PROMPT_LINES).some(line => lineApproves(line, cut)))) return true;
   }
   return false;
 }

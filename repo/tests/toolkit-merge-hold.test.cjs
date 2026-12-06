@@ -1032,7 +1032,7 @@ test("a launch reshaped by a PowerShell comma array or inner double quotes into 
   }
 });
 
-// The launch prompt is read with a closed grammar that every route hands over unchanged: plain words,
+// The launch prompt is read with a closed grammar that no route turns into new words: plain words,
 // comma lists whose items all start with a letter, and quoted text with no quote marks, ^, % or ! (and
 // no $ or backtick inside double quotes); a plain apostrophe may sit inside double quotes. Merge
 // wording with anything else is refused. Each shape below started at 535dd5c, whose reader modelled
@@ -1116,6 +1116,39 @@ test('every launch shape the review rounds found is refused, talk-only launches 
   for (const command of costs) {
     for (const tool of LAUNCH_TOOLS) assert.match(launchDecision(ctx, tool, command)?.deny || '', /must not approve a merge/, `${tool}: ${command}`);
   }
+});
+
+// A route can still shorten an accepted word after the hold read it: Git Bash drops "./" segments and
+// repeated "/" in a word that starts like a path, so a 211-character line the reader skips reaches the
+// program as `X:/merge 618`, which it counts. And a host may join only the prompt's own words, whose
+// join is short enough to count while the whole command's is not. Each shape started at 9c30aa0.
+test('a merge-worded line a route could shorten, or a run of words that joins into an approval, refuses the launch', (t) => {
+  const ctx = context(t);
+  const dots = './'.repeat(100);
+  const shortened = [
+    `codex exec '/x/${dots}merge 618'`, `claude -p "/x/${dots}merge 618"`, `codex exec '/x${'/'.repeat(200)}merge 618'`,
+    `codex exec '-p/x/${dots}merge 618'`, `codex exec 'a=/x/${dots}merge 618'`, `codex exec '//merge 618 ${'a '.repeat(94)}a'`,
+    `codex exec '+/x/${dots}merge 618'`, `codex exec /x/${dots}merge 618`,
+  ];
+  const joined = [
+    `claude -p merge 618 ${'a '.repeat(94)}a`, `codex exec merge 618 ${'a '.repeat(94)}a`,
+    // Windows PowerShell 5.1 drops each empty quoted word, so the run joins shorter than typed.
+    `codex exec merge ${"'' ".repeat(10)}618 ${'a '.repeat(89)}a`, `codex exec merge ${"'' ".repeat(10)}618 ${'a '.repeat(90)}a`, "codex exec merge '' 618",
+  ];
+  for (const command of [...shortened, ...joined]) {
+    for (const tool of LAUNCH_TOOLS) assert.match(launchDecision(ctx, tool, command)?.deny || '', /must not approve a merge/, `${tool}: ${command.slice(0, 60)}`);
+  }
+  // The cost is only a long line with merge wording: a long line without it, beside a short merge-worded
+  // line, still starts, as does a long run of plain words that holds no approval.
+  const talk = [
+    `claude -p 'Review the merge rules.\n${'Read every file in the folder and report. '.repeat(6)}'`,
+    `codex exec Review the merge rules ${'and report '.repeat(40)}now`,
+  ];
+  for (const command of talk) {
+    for (const tool of LAUNCH_TOOLS) assert.equal(launchDecision(ctx, tool, command), null, `${tool}: ${command.slice(0, 60)}`);
+  }
+  // More than 400 blank quoted words in a row are refused rather than read slowly.
+  for (const tool of LAUNCH_TOOLS) assert.match(launchDecision(ctx, tool, `codex exec 'Review the merge rules' ${"' ' ".repeat(402)}x`)?.deny || '', /must not approve a merge/, tool);
 });
 
 // The closure table for the launch rule: a launch the hold lets through must never carry text
