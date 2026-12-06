@@ -462,11 +462,14 @@ function stackedOn(trains, branch) {
   return trains.filter(entry => reached.has(entry.branch));
 }
 
-// Open trains read from GitHub (or a --live file in find's format): for build's open-train check.
-function readOpenTrains(cwd, repository, liveFile) {
+// The open pull requests of `repository` (this folder's when none is given), read from GitHub (REST) or
+// a --live file in find's format: { repository, pulls }, each pull as GitHub lists it. build, join and
+// land read them for open trains and for open pull requests a train holds but does not list. A read
+// that fails throws.
+function readOpenPulls(cwd, repository, liveFile) {
   const slug = repository || governance.remoteSlug(governance.readIdentity(cwd).remote);
   const facts = liveFile ? new LiveFacts(liveFile, slug) : new GitHubFacts(slug);
-  return openTrains(facts.pulls(), slug);
+  return { repository: slug, pulls: facts.pulls() };
 }
 
 const PLAIN_REF = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
@@ -551,4 +554,4 @@ function find(cwd, options, maxMembers) {
     ...(onto ? { onto } : {}), next };
 }
 
-module.exports = { VERDICT, BoardingFailures, GitHubFacts, LiveFacts, find, liveChecks, mainRunning, missingChecks, openTrains, packChanges, readCommitChecks, readOpenTrains, reviewFor, stackTip, stackedOn, verdictFor };
+module.exports = { VERDICT, BoardingFailures, GitHubFacts, LiveFacts, find, liveChecks, mainRunning, missingChecks, openTrains, packChanges, readCommitChecks, readOpenPulls, reviewFor, stackTip, stackedOn, verdictFor };

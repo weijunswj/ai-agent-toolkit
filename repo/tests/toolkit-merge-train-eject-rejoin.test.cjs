@@ -114,7 +114,7 @@ test('verify refuses a train that drops its bump, stacked or not, and land refus
   assert.equal(train.run(['verify', '--manifest', quiet, '--head', noBump, '--main', 'main'], f.repo, f.opts).ok, true, 'members that need no bump need no bump commit');
   const three = f.branch('pr-3', { 'd.txt': 'd\n' });
   const stackedOut = path.join(f.root, 'stacked.json');
-  const stacked = train.run(['build', '--manifest', f.manifestFile({ members: [f.member(3, three)] }, 'stacked-in.json'), '--branch', 'toolkit-train/next', '--main', 'main', '--onto', result.head, '--out', stackedOut], f.repo, f.opts);
+  const stacked = train.run(['build', '--manifest', f.manifestFile({ members: [f.member(3, three)] }, 'stacked-in.json'), '--branch', 'toolkit-train/next', '--main', 'main', '--onto', result.head, '--live', f.noTrains, '--out', stackedOut], f.repo, f.opts);
   assert.equal(JSON.parse(fs.readFileSync(stackedOut, 'utf8')).stacked, true);
   const stackedCheck = train.run(['verify', '--manifest', stackedOut, '--head', stacked.head, '--main', result.head], f.repo, f.opts);
   assert.equal(stackedCheck.ok, false, 'a stacked train has no bump until catchup');

@@ -546,6 +546,42 @@ test('refresh PR: a governed repository missing default workflows gets them in o
   assert.equal(github.pulls.length, 1);
 });
 
+// The plain-text workflow has no managed header, so a refresh used to add it only when missing: a
+// repository kept the older template, whose push to every branch runs the required check twice on one
+// commit. Now an exact earlier Toolkit template (pins aside) is brought to the template at the commit;
+// a copy that differs from today's only in its pins, and one changed by hand, stay as they are.
+// Red before: the older template gave no row.
+test('refresh: an older Toolkit plain-text workflow is brought to the template; pin-only and hand-edited copies stay', t => {
+  const dir = governedCheckout(t, { pinned: false });
+  const template = 'skills/secure-ci-cd/templates/github-actions/plain-text.yml';
+  const earlier = spawnSync('git', ['log', '--format=%H', COMMIT, '--', template], { cwd: ROOT, encoding: 'utf8' }).stdout.split('\n').filter(Boolean);
+  assert.ok(earlier.length > 1, 'the Toolkit checkout has an earlier template (a full clone)');
+  const older = spawnSync('git', ['show', `${earlier[earlier.length - 1]}:${template}`], { cwd: ROOT, encoding: 'utf8' }).stdout;
+  assert.match(older, /branches: \['\*\*'\]/, 'the first template ran on a push to every branch');
+  const file = path.join(dir, '.github', 'workflows', 'plain-text.yml');
+  const rowOf = text => {
+    fs.writeFileSync(file, text);
+    return refresh.pending({ target: dir, root: ROOT, commit: COMMIT }).rows.find(row => row.file === '.github/workflows/plain-text.yml') || null;
+  };
+  const bumped = text => text.replace(/actions\/checkout@[0-9a-f]{40}/, `actions/checkout@${'1'.repeat(40)}`);
+  for (const text of [older, bumped(older), older.replace(/\n/g, '\r\n')]) {
+    const row = rowOf(text);
+    assert.ok(row, 'an older template is refreshed');
+    assert.deepEqual({ state: row.state, why: row.why, text: row.text }, { state: 'outdated', why: 'plain-text workflow updated to the Toolkit template', text: source(template) });
+  }
+  assert.equal(rowOf(source(template)), null, 'current');
+  assert.equal(rowOf(bumped(source(template))), null, 'a pin Dependabot moved is not a change of template');
+  assert.equal(rowOf(older.replace('timeout-minutes: 10', 'timeout-minutes: 20')), null, 'changed by hand: left as it is');
+  assert.equal(rowOf(`# mine\n${older}`), null, 'changed by hand: left as it is');
+  // G2 round 1 (Low 1): a pin moved off a full commit SHA to a tag or branch is a hand edit, as for the
+  // guard's copies, so it stays. Red at 610eace: the older template with `actions/checkout@v4` was rewritten.
+  for (const pin of ['v4', 'main', `${'1'.repeat(40)}x`]) {
+    const tagged = older.replace(/actions\/checkout@[0-9a-f]{40}[^\n]*/, `actions/checkout@${pin}`);
+    assert.notEqual(tagged, older);
+    assert.equal(rowOf(tagged), null, `a pin moved to ${pin} is a hand edit: left as it is`);
+  }
+});
+
 // G2 of the Toolkit's own copies (M1): the governance summary sent a repository missing only its
 // plain-text workflow to a refresh pull request that never added it, so the Guards row and its step
 // never cleared. With the check's settings and baseline there, the refresh adds the workflow and a

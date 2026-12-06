@@ -28,7 +28,11 @@
 //                    "agent_uat": "Agent UAT: PASSED (<evidence>)"   (an OWNER_TEST_NEEDED member's own line, which find copies from its body),
 //                    "owner_ok": "<link to the owner's merge OK, typed or a merge card tap; RISKY members only>",
 //                    "pack_changes": ["<row id>: <why>", ...]   (optional: the member's own "Pack changes" lines) } ],
-//     "onto": { "pr": 40, "branch": "<train branch>", "head": "<40-hex train head>" } }   (optional: written by find)
+//     "onto": { "pr": 40, "branch": "<train branch>", "head": "<40-hex train head>" },   (optional: written by find)
+//     "carried": [ { <a member entry>, "by": <the member whose head holds it> } ] }   (written by build and join)
+// A carried pull request boards inside another member's head instead of by a merge of its own; GitHub
+// marks it merged with the train, so it counts like a member in the bump level, tier, body lines and
+// land's live checks, and leaves the train only by a rebuild (eject refuses it and its carrier).
 // build takes at most six members; body copies every member's pack_changes under one "## Pack changes".
 // With an owner-test member, body writes one `Agent UAT: PASSED (#n: <evidence>; ...)` line naming each
 // such member's own evidence, and refuses (exit 1) when one has no agent_uat, never claiming a pass.
@@ -39,8 +43,13 @@
 // build makes the train in a temporary worktree of its own and removes it after, so the checkout it is
 // run from stays on its own branch with its files as they are; it refuses a --branch checked out in any
 // worktree, that checkout included. It resets --branch to --onto (default
-// --main, default origin/main), merges each member head, ejects one that conflicts or is already on
-// main, then runs the bump command and commits the result. --onto another train's head combines new
+// --main, default origin/main), merges each member head, ejects one that conflicts, is already on
+// main or on the train it stacks on, then runs the bump command and commits the result. A listed pull
+// request whose head a boarded member's head holds (one that boarded earlier, or a later one that
+// carries a member ejected for a conflict) boards as carried by the first such member. Before it
+// builds, build reads the open pull requests (gh api, or --live in find's format) and refuses while
+// one it does not list has its head inside a member's head and not on the train base (a stowaway
+// GitHub would mark merged), naming it and the find line with it added; an unreadable list refuses too. --onto another train's head combines new
 // members while that train waits on CI: such a stacked train takes no bump and cannot land until
 // the earlier train has merged. Trains stack by default: build takes the manifest's "onto" (find
 // writes it while a train pull request is open) as --onto, at the exact head find saw, and prints the
@@ -63,9 +72,12 @@
 // does not merge cleanly is dropped and boards no train for now: every later train carries this one's
 // content, so once this train lands its builder merges main into the joiner's branch and resolves the
 // conflict there, a delta review checks the resolution at the new head, and then it boards the next
-// train (CONFLICT_PATH); when none joins, the train is left as it was. It refuses a train that does not verify,
-// a branch checked out in any worktree, a branch here that is not at the head find saw, and a result
-// that would not equal a fresh build of every member on main.
+// train (CONFLICT_PATH); when none joins, the train is left as it was. A joiner another joiner's head
+// holds is carried, as in build, and is no failed boarding; one already on main is dropped. It refuses
+// a joiner inside a member that boarded before the join (that member's bump did not count it: rebuild
+// the train with it listed), and, as build does, an open pull request a joiner holds that neither manifest lists;
+// a train that does not verify; a branch checked out in any worktree; a branch here that is not at the
+// head find saw; and a result that would not equal a fresh build of every member on main.
 // eject takes a boarded member off a train that is already pushed, without rewriting its history,
 // so the train keeps its branch and pull request. In a temporary worktree of its own at --branch's head
 // (refused while that branch is checked out anywhere), it adds revert commits on top: when the train ends in its bump, first a revert of that bump, then a revert
@@ -80,13 +92,18 @@
 // it closes. It rejoins only a later train, after its branch merges main and reverts the eject
 // revert, with a fresh review: each boarding revert carries Train-Eject-Head and Train-Eject-PR
 // trailers, and build ejects (verify refuses) that same pull request while it holds the ejected head
-// without a commit reverting that eject revert. Other pull requests are not checked, since main
-// itself holds the ejected head once the train lands.
+// without a commit reverting that eject revert, and any other pull request that holds the ejected head
+// without the eject revert itself (one built on the ejected branch would land without the change it
+// was built on); a branch made from main after the landing holds both, so it boards. A member that
+// holds a listed pull request refused this way is ejected too. eject refuses a member that carries
+// another, and a carried pull request: it leaves only with its carrier, by a rebuild.
 //
 // verify walks the train's first-parent commits after main and refuses anything that is not a
 // member merge or a main catch-up merge whose tree equals Git's own clean merge, or a last bump
 // commit whose tree equals a fresh run of the bump command. Every member must board exactly once.
-// A train whose members need a bump must end in it.
+// A train whose members need a bump must end in it. Each carried pull request's head must be inside its
+// carrier's head; no member or carried pull request may already be on main; and no pull request build
+// ejected without boarding may be inside a member's head (rebuild, so it boards as carried).
 // It also accepts exactly the reverts recorded under "ejected": each must equal Git's own revert of
 // an earlier train commit (an ejected member's boarding merge, or a bump that a later bump replaced),
 // and every recorded revert must be there. Each bump is checked at the level of the members on board
@@ -120,7 +137,10 @@
 // NOT_REQUIRED or PASSED while the body says OWNER_TEST_NEEDED), so a stale or hand-built manifest
 // never drops an owner test; a stricter manifest line only keeps a test owed. An owner-test member also
 // needs its agent_uat in the manifest and its Agent UAT: PASSED (<evidence>) line still in its live body
-// (read as agentUatVerdict reads it), or land refuses. Then it names the pull
+// (read as agentUatVerdict reads it), or land refuses. Each carried pull request is checked as a
+// member is, and an open pull request the train holds but does not list refuses, as at build, also
+// one inside a member ejected after boarding, whose commits stay in the train under the eject revert
+// (the open list is read again, from --live's "pulls" when given). Then it names the pull
 // request and head to merge, with its route: `auto` when
 // the repository's task auto-merge switch is on, the train's scope and UAT line pass
 // toolkit-auto-merge-eligible.cjs at the train head and no member is RISKY; else `owner` (a merge
@@ -222,8 +242,8 @@ function checkManifest(value) {
   }
   const seenPr = new Set();
   const seenHead = new Set();
-  for (const member of value.members) {
-    const where = `member ${JSON.stringify(member && member.pr)}`;
+  const checkEntry = (member, kind) => {
+    const where = `${kind} ${JSON.stringify(member && member.pr)}`;
     if (!member || !Number.isInteger(member.pr) || member.pr <= 0) throw new TrainError(`${where}: "pr" must be a pull request number`);
     if (seenPr.has(member.pr)) throw new TrainError(`${where} is listed twice`);
     seenPr.add(member.pr);
@@ -248,6 +268,17 @@ function checkManifest(value) {
     if (member.owner_ok !== undefined && (typeof member.owner_ok !== 'string' || !member.owner_ok.trim())) {
       throw new TrainError(`${where}: "owner_ok" must link the owner's merge OK (typed, or a merge card tap)`);
     }
+  };
+  for (const member of value.members) checkEntry(member, 'member');
+  const memberPrs = new Set(value.members.map(member => member.pr));
+  // "carried" lists pull requests that board inside a member's head rather than by a merge of their own
+  // (build writes them): each a full member entry plus "by", the member whose head holds it.
+  if (value.carried !== undefined) {
+    if (!Array.isArray(value.carried)) throw new TrainError('"carried" must be a list');
+    for (const entry of value.carried) {
+      checkEntry(entry, 'carried');
+      if (!memberPrs.has(entry.by)) throw new TrainError(`carried ${entry.pr}: "by" must be the member whose head holds it`);
+    }
   }
   if (value.stacked !== undefined && typeof value.stacked !== 'boolean') throw new TrainError('"stacked" must be true or false');
   if (value.onto !== undefined) {
@@ -266,10 +297,18 @@ function checkManifest(value) {
     }
     if (value.onto !== undefined) throw new TrainError('a manifest either joins a train ("join") or starts one behind it ("onto"), not both');
   }
-  checkEjected(value, seenPr);
+  checkEjected(value, memberPrs, new Set((value.carried || []).map(entry => entry.pr)));
   checkRebumps(value);
   return value;
 }
+
+// The pull requests the train lands: its members, then those carried inside a member's head.
+const landing = manifest => [...manifest.members, ...(manifest.carried || [])];
+// `entries` (members or ejected entries) with the pull requests carried by each, for bump levels.
+const withCarried = (manifest, entries) => {
+  const by = new Set(entries.map(entry => entry.pr));
+  return [...entries, ...(manifest.carried || []).filter(entry => by.has(entry.by))];
+};
 
 // "rebumps" lists the bump reverts join made ([{ "commit", "of" }], full SHAs): to take a joiner after
 // its bump, a train reverts that bump and bumps again once the joiner is on board.
@@ -296,13 +335,14 @@ function recordedReverts(manifest) {
 
 // "ejected" lists members that left the train: by build (no "merge") or by eject after boarding
 // ("merge" is its boarding merge commit, "bump" its level, "reverts" every revert commit eject added for it).
-function checkEjected(value, memberPrs) {
+function checkEjected(value, memberPrs, carriedPrs) {
   if (value.ejected === undefined) return;
   if (!Array.isArray(value.ejected)) throw new TrainError('"ejected" must be a list');
   const seenCommit = new Set();
   for (const entry of value.ejected) {
     const where = `ejected ${JSON.stringify(entry && entry.pr)}`;
     if (!entry || !Number.isInteger(entry.pr) || entry.pr <= 0) throw new TrainError(`${where}: "pr" must be a pull request number`);
+    if (carriedPrs.has(entry.pr)) throw new TrainError(`${where} is also carried: a pull request is either on the train or off it`);
     if (typeof entry.head !== 'string' || !entry.head) throw new TrainError(`${where}: "head" must name the head it was ejected at`);
     if (entry.merge === undefined && entry.reverts === undefined) continue;
     if (memberPrs.has(entry.pr)) throw new TrainError(`${where} left this train after boarding: it rejoins only a later train`);
@@ -322,18 +362,28 @@ function checkEjected(value, memberPrs) {
 
 // A member that left an earlier train after boarding has its old commits on `base`, reverted. Its
 // branch must restore them (merge main, then revert the eject revert) before it boards again, or
-// merging it brings only its new commits and silently leaves the ejected change reverted. Returns
-// one reason per eject revert on `base` of this same pull request that `head` holds the ejected
-// commits of but does not undo. Only the ejected pull request is checked: once the train lands,
-// main itself holds the ejected head, so every branch made from main would otherwise match.
+// merging it brings only its new commits and silently leaves the ejected change reverted. Another
+// pull request built on that ejected head has the same gap: merging it brings
+// its own commits and leaves the change it was reviewed on reverted. Returns one reason per eject
+// revert on `base` whose ejected head `head` holds: for this same pull request when `head` does not
+// undo that revert, for any other when `head` does not hold the revert itself (a branch made from main
+// after the landing holds both the ejected head and its revert, so it is not refused, and none is once
+// `base` holds a revert of that eject revert, which restores the change).
 function unrestoredEjects(cwd, base, head, pr) {
   const format = `--format=%H%x1f%(trailers:key=${EJECT_TRAILER},valueonly,separator=%x20)%x1f%(trailers:key=${EJECT_PR_TRAILER},valueonly,separator=%x20)`;
-  const listed = git(cwd, ['log', format, '--grep', `^${EJECT_PR_TRAILER}: #${pr}$`, base]).stdout;
+  const listed = git(cwd, ['log', format, '--grep', `^${EJECT_PR_TRAILER}: #[1-9][0-9]*$`, base]).stdout;
   const reasons = [];
   for (const line of listed.split('\n').filter(Boolean)) {
     const [revert, ejected, ejectedPr] = line.split('\x1f').map(part => part.trim());
-    if (!SHA.test(revert || '') || !SHA.test(ejected || '') || ejectedPr !== `#${pr}`) continue;
+    if (!SHA.test(revert || '') || !SHA.test(ejected || '') || !/^#[1-9][0-9]*$/.test(ejectedPr || '')) continue;
     if (!isAncestor(cwd, ejected, head)) continue;
+    if (ejectedPr !== `#${pr}`) {
+      // Where `base` restores the change (the ejected pull request later landed its revert of the eject
+      // revert), the change is there whatever this head holds.
+      const restoredOnBase = () => git(cwd, ['log', '-1', '--format=%H', '--fixed-strings', '--grep', `This reverts commit ${revert}`, base]).stdout;
+      if (!isAncestor(cwd, revert, head) && !restoredOnBase()) reasons.push(`it holds ${ejected.slice(0, 12)} of ${ejectedPr}, ejected from an earlier train by ${revert.slice(0, 12)}, without that eject revert, so it would land without the change it was built on: build it on main (merging main into its branch reverts that change there) and pass a fresh review`);
+      continue;
+    }
     const restored = git(cwd, ['log', '-1', '--format=%H', '--fixed-strings', '--grep', `This reverts commit ${revert}`, head]).stdout;
     if (!restored) reasons.push(`it holds ${ejected.slice(0, 12)}, ejected from an earlier train by ${revert.slice(0, 12)}, without restoring it: on its branch merge main, then git revert --no-edit ${revert}, and pass a fresh review`);
   }
@@ -379,6 +429,43 @@ function memberMessage(member) {
   return `Merge train: board #${member.pr} at ${member.head.slice(0, 12)}`;
 }
 
+// The open pull requests (finder.readOpenPulls), or the problem that refuses when they cannot be read:
+// a train never guesses that none is inside it.
+function openPulls(cwd, manifest, options, command) {
+  try {
+    return { open: finder.readOpenPulls(cwd, manifest.repository, options.live) };
+  } catch (error) {
+    return { problem: `could not read the open pull requests to check for unlisted ones inside the train (${error.message}): ${command} again online` };
+  }
+}
+
+// Open pull requests the train would hold but does not list (stowaways): one whose head is inside one
+// of `holders` (the members and carried pull requests whose heads the train merges, in order; at land
+// also members ejected after boarding, marked `ejected`, whose commits stay in the train) and not
+// inside `base` (main, or the train it stacks on, which answers for its own), other than a pull request
+// `listed` (on the train, or ejected from it) and an open train. GitHub marks such a pull request merged
+// when the train lands, though the body never counts it, so build, join and land refuse, naming it and
+// the find line with `aboard` (the train's pull requests) and it. A head this repository does not hold
+// is not inside any commit here.
+function stowaways(cwd, { repository, pulls }, base, holders, listed, aboard) {
+  const trains = new Set(finder.openTrains(pulls, repository).map(entry => entry.pr));
+  // Every commit the holders bring that `base` lacks, in one read (a head not fetched here brings none).
+  const inside = new Set(git(cwd, ['rev-list', '--ignore-missing', ...holders.map(entry => entry.head), `^${base}`]).stdout.split('\n').filter(Boolean));
+  const found = [];
+  for (const pull of pulls) {
+    const head = pull && pull.head && pull.head.sha;
+    if (!Number.isInteger(pull && pull.number) || listed.has(pull.number) || trains.has(pull.number) || !inside.has(head)) continue;
+    const holder = holders.find(entry => isAncestor(cwd, head, entry.head));
+    if (holder.ejected) {
+      found.push(`#${pull.number} is open and not on this train's manifest, but its head ${head.slice(0, 12)} is inside the train (ejected #${holder.pr}'s commits stay in it under the eject revert and hold it): GitHub would mark it merged when the train lands though its change is reverted. Close #${pull.number} or push its next commit first, or rebuild the train without #${holder.pr}`);
+      continue;
+    }
+    const prs = [...new Set([...aboard, pull.number])].sort((a, b) => a - b).join(',');
+    found.push(`#${pull.number} is open and not on this train's manifest, but its head ${head.slice(0, 12)} is inside the train (#${holder.pr}'s head holds it): GitHub would mark it merged when the train lands without the train counting it. Run find with it added (node repo/scripts/toolkit-merge-train.cjs find --pr ${prs}), then build again; or move #${holder.pr} off it`);
+  }
+  return found;
+}
+
 function build(cwd, manifest, options) {
   const branch = safeRef(options.branch || '', '--branch');
   if (manifest.members.length > MAX_MEMBERS) {
@@ -400,12 +487,23 @@ function build(cwd, manifest, options) {
   const { onto, train: under } = ontoOf(cwd, manifest, main, options, separate);
   if (!isAncestor(cwd, main, onto)) throw new TrainError('--onto must contain main; rebuild the earlier train on main first');
   const stacked = onto !== main;
+  const refuse = problems => ({ ok: false, branch, main, onto, stacked, boarded: [], ejected: [], problems });
+  const { open, problem } = openPulls(cwd, manifest, options, 'build');
+  if (problem) return refuse([problem]);
   if (!stacked && !separate) {
-    const beside = trainsBeside(cwd, manifest, branch, options);
-    if (beside.length) return { ok: false, branch, main, onto, stacked, boarded: [], ejected: [], problems: beside };
+    const beside = trainsBeside(open, branch);
+    if (beside.length) return refuse(beside);
   }
+  // A carried pull request from an earlier build boards again as a candidate after the members.
+  const candidates = landing(manifest).map(({ by, ...entry }) => entry);
+  // Rows the input lists as ejected are not candidates: one still open inside a candidate is a stowaway,
+  // so a rebuild from a built manifest re-judges it through find rather than leaving it uncounted.
+  const listed = new Set(candidates.map(entry => entry.pr));
+  const unlisted = stowaways(cwd, open, onto, candidates, listed, new Set(candidates.map(entry => entry.pr)));
+  if (unlisted.length) return refuse(unlisted);
   // A train built on main drops a stale "onto"; the reason a train runs beside an open one stays with it.
-  manifest = { ...manifest };
+  manifest = { ...manifest, members: candidates };
+  delete manifest.carried;
   if (!stacked) delete manifest.onto;
   if (separate) manifest.separate = separate;
   return inScratchTree(cwd, onto, tree => makeTrain(cwd, tree, { manifest, options, branch, main, onto, stacked, separate, under }));
@@ -418,12 +516,20 @@ function makeTrain(cwd, tree, { manifest, options, branch, main, onto, stacked, 
   git(tree, ['switch', '--quiet', '--force-create', branch, onto]);
   const boarded = [];
   const ejected = [];
+  // A listed pull request that may not board (its head is not here, or it holds an ejected change it
+  // does not restore) can ride in no other member's head either: such a member would land it.
+  const fetched = member => git(tree, ['rev-parse', '--verify', '--quiet', `${member.head}^{commit}`], { allowFail: true }).status === 0;
+  const refused = new Map(manifest.members.filter(member => fetched(member) && !isAncestor(tree, member.head, onto))
+    .map(member => [member, unrestoredEjects(cwd, onto, member.head, member.pr)]).filter(([, reasons]) => reasons.length));
   for (const member of manifest.members) {
-    const head = git(tree, ['rev-parse', '--verify', '--quiet', `${member.head}^{commit}`], { allowFail: true });
-    if (head.status !== 0) { ejected.push({ ...member, reason: 'head not fetched here' }); continue; }
-    if (isAncestor(tree, member.head, 'HEAD')) { ejected.push({ ...member, reason: 'already on the train base' }); continue; }
-    const unrestored = unrestoredEjects(cwd, onto, member.head, member.pr);
-    if (unrestored.length) { ejected.push({ ...member, reason: unrestored.join('; ') }); continue; }
+    if (!fetched(member)) { ejected.push({ ...member, reason: 'head not fetched here' }); continue; }
+    if (isAncestor(tree, member.head, main)) { ejected.push({ ...member, reason: ON_MAIN }); continue; }
+    if (isAncestor(tree, member.head, onto)) { ejected.push({ ...member, reason: ON_STACKED }); continue; }
+    if (refused.has(member)) { ejected.push({ ...member, reason: refused.get(member).join('; ') }); continue; }
+    const holds = [...refused.keys()].find(other => other !== member && isAncestor(tree, other.head, member.head));
+    if (holds) { ejected.push({ ...member, reason: `it holds #${holds.pr}, which cannot board (${refused.get(holds)[0]})` }); continue; }
+    // Inside a member that boarded before it: carried by that member (moved below).
+    if (isAncestor(tree, member.head, 'HEAD')) { ejected.push({ ...member, reason: INSIDE }); continue; }
     const merged = git(tree, ['-c', 'rerere.enabled=false', 'merge', '--no-ff', '--no-edit', '-m', memberMessage(member), member.head], { allowFail: true });
     if (merged.status !== 0) {
       git(tree, ['merge', '--abort'], { allowFail: true });
@@ -432,8 +538,20 @@ function makeTrain(cwd, tree, { manifest, options, branch, main, onto, stacked, 
     }
     boarded.push(member);
   }
+  // A listed pull request left off (inside an earlier member, or ejected for a conflict) whose head a
+  // boarded member holds lands with the train all the same: GitHub marks it merged. It boards as
+  // carried by the first such member, counted in the bump, the body and land.
+  const carried = [];
+  for (const entry of [...ejected]) {
+    if (entry.reason !== INSIDE && !entry.reason.startsWith('conflicts with the train')) continue;
+    const by = boarded.find(member => isAncestor(tree, entry.head, member.head));
+    if (!by) continue;
+    const { reason, ...rest } = entry;
+    carried.push({ ...rest, by: by.pr });
+    ejected.splice(ejected.indexOf(entry), 1);
+  }
   let bump = null;
-  const level = trainLevel(boarded);
+  const level = trainLevel([...boarded, ...carried]);
   if (boarded.length && !stacked) {
     const argv = bumpArgv(cwd, manifest, level, main);
     if (argv) {
@@ -442,7 +560,7 @@ function makeTrain(cwd, tree, { manifest, options, branch, main, onto, stacked, 
       } catch (error) {
         git(tree, ['reset', '--quiet', '--hard', 'HEAD'], { allowFail: true });
         git(tree, ['clean', '--quiet', '-fd'], { allowFail: true });
-        const out = { ...manifest, members: boarded, ejected: ejected.map(({ pr, head: sha, reason }) => ({ pr, head: sha, reason })), stacked: stacked || undefined };
+        const out = { ...manifest, members: boarded, ...(carried.length ? { carried } : {}), ejected: ejected.map(({ pr, head: sha, reason }) => ({ pr, head: sha, reason })), stacked: stacked || undefined };
         if (options.out) fs.writeFileSync(options.out, `${JSON.stringify(out, null, 2)}\n`);
         return {
           ok: false, branch, head: git(tree, ['rev-parse', 'HEAD']).stdout, main, onto, stacked, level, bump: null,
@@ -452,16 +570,16 @@ function makeTrain(cwd, tree, { manifest, options, branch, main, onto, stacked, 
       }
       git(tree, ['add', '--all']);
       if (git(tree, ['diff', '--cached', '--quiet'], { allowFail: true }).status !== 0) {
-        git(tree, ['commit', '--quiet', '--no-verify', '-m', `Merge train: bump ${level} for ${boarded.map(member => `#${member.pr}`).join(', ')}`]);
+        git(tree, ['commit', '--quiet', '--no-verify', '-m', `Merge train: bump ${level} for ${[...boarded, ...carried].map(member => `#${member.pr}`).join(', ')}`]);
         bump = git(tree, ['rev-parse', 'HEAD']).stdout;
       }
     }
   }
   const head = git(tree, ['rev-parse', 'HEAD']).stdout;
-  const out = { ...manifest, members: boarded, ejected: ejected.map(({ pr, head: sha, reason }) => ({ pr, head: sha, reason })), stacked: stacked || undefined };
+  const out = { ...manifest, members: boarded, ...(carried.length ? { carried } : {}), ejected: ejected.map(({ pr, head: sha, reason }) => ({ pr, head: sha, reason })), stacked: stacked || undefined };
   if (options.out) fs.writeFileSync(options.out, `${JSON.stringify(out, null, 2)}\n`);
   return {
-    ok: boarded.length > 0, branch, head, main, onto, stacked, level, bump, boarded: boarded.map(member => member.pr), ejected: out.ejected,
+    ok: boarded.length > 0, branch, head, main, onto, stacked, level, bump, boarded: boarded.map(member => member.pr), carried: carried.map(entry => entry.pr), ejected: out.ejected,
     ...(separate ? { separate } : {}), next: ejectedNext(out.ejected), steps: under && boarded.length ? stackSteps(under, branch, options) : [],
   };
 }
@@ -482,15 +600,11 @@ function ontoOf(cwd, manifest, main, options, separate) {
   return { onto: train.head, train };
 }
 
-// Why a build on main would run beside an open train, or none. This branch's own train and trains
-// stacked on it do not count: rebuilding a train on main after main moved is how it catches up.
-function trainsBeside(cwd, manifest, branch, options) {
-  let trains;
-  try {
-    trains = finder.readOpenTrains(cwd, manifest.repository, options.live);
-  } catch (error) {
-    return [`could not check for open trains (${error.message}): build again online, or pass --separate "<reason>" to build on main beside any open train on purpose`];
-  }
+// Why a build on main would run beside an open train, or none, from the open pull requests (openPulls).
+// This branch's own train and trains stacked on it do not count: rebuilding a train on main after main
+// moved is how it catches up.
+function trainsBeside({ repository, pulls }, branch) {
+  const trains = finder.openTrains(pulls, repository);
   const own = new Set([branch, ...finder.stackedOn(trains, branch).map(entry => entry.branch)]);
   const beside = trains.filter(entry => !own.has(entry.branch));
   if (!beside.length) return [];
@@ -527,7 +641,7 @@ function join(cwd, manifest, options) {
   if (!add.join) throw new TrainError(`${options.add} has no "join": find writes it while the last train in the queue takes joiners`);
   const branch = safeRef(add.join.branch, 'join.branch');
   if (manifest.repository && add.repository && manifest.repository.toLowerCase() !== add.repository.toLowerCase()) throw new TrainError('--add is for another repository than the train');
-  const aboard = new Set(manifest.members.map(member => member.pr));
+  const aboard = new Set(landing(manifest).map(member => member.pr));
   const joiners = add.members.filter(member => !aboard.has(member.pr));
   if (!joiners.length) throw new TrainError('every pull request in --add is already on this train', 1);
   if (manifest.members.length + joiners.length > MAX_MEMBERS) throw new TrainError(`a train holds at most ${MAX_MEMBERS} members; this one has ${manifest.members.length}: the rest start the next train (find --next-train)`, 1);
@@ -539,6 +653,23 @@ function join(cwd, manifest, options) {
   const main = resolve(cwd, options.main, '--main');
   const checked = verify(cwd, manifest, { main: options.main, head: start, stackedNoBump: true });
   if (!checked.ok) return { ok: false, branch, head: start, main, problems: ['the train does not verify at the head find saw, so nothing joined', ...checked.problems] };
+  // An open pull request a joiner holds but neither manifest lists would land unseen with the train.
+  const { open, problem } = openPulls(cwd, manifest, options, 'join');
+  if (problem) return { ok: false, branch, head: start, main, problems: [problem] };
+  const listed = new Set([...aboard, ...joiners.map(member => member.pr), ...(manifest.ejected || []).map(entry => entry.pr)]);
+  const unlisted = stowaways(cwd, open, start, joiners, listed, new Set([...aboard, ...joiners.map(member => member.pr)]));
+  if (unlisted.length) return { ok: false, branch, head: start, main, problems: ['nothing joined', ...unlisted] };
+  // A joiner inside a member that boarded before this join (or one ejected after boarding) was already
+  // in the train when its bump was made, without being counted: carrying it now would leave that bump
+  // at the wrong level for verify, so the train is rebuilt with it listed instead.
+  const earlier = [...manifest.members, ...boardedThenEjected(manifest)];
+  const findLine = `node repo/scripts/toolkit-merge-train.cjs find --pr ${[...aboard, ...joiners.map(member => member.pr)].sort((a, b) => a - b).join(',')}`;
+  const inEarlier = joiners.flatMap(member => {
+    if (isAncestor(cwd, member.head, main)) return [];
+    const by = earlier.find(entry => isAncestor(cwd, member.head, entry.head));
+    return by ? [`#${member.pr} is inside #${by.pr}, which boarded before this join, so it cannot join this train: rebuild the train with it listed (${findLine}), then build again`] : [];
+  });
+  if (inEarlier.length) return { ok: false, branch, head: start, main, problems: ['nothing joined', ...inEarlier] };
   return inScratchTree(cwd, start, tree => {
     const commits = git(tree, ['rev-list', '--first-parent', '--parents', '-n', '1', 'HEAD']).stdout.split(/\s+/);
     const recorded = new Set(recordedReverts(manifest).map(revert => revert.commit));
@@ -553,11 +684,17 @@ function join(cwd, manifest, options) {
     }
     const joined = [];
     const dropped = [];
+    const fetched = member => git(tree, ['rev-parse', '--verify', '--quiet', `${member.head}^{commit}`], { allowFail: true }).status === 0;
+    // As in build: a joiner that may not board rides in no other joiner's head either.
+    const refused = new Map(joiners.filter(member => fetched(member) && !isAncestor(tree, member.head, start))
+      .map(member => [member, unrestoredEjects(cwd, start, member.head, member.pr)]).filter(([, reasons]) => reasons.length));
     for (const member of joiners) {
-      if (git(tree, ['rev-parse', '--verify', '--quiet', `${member.head}^{commit}`], { allowFail: true }).status !== 0) { dropped.push({ ...member, reason: 'head not fetched here' }); continue; }
-      if (isAncestor(tree, member.head, 'HEAD')) { dropped.push({ ...member, reason: 'already on the train' }); continue; }
-      const unrestored = unrestoredEjects(cwd, start, member.head, member.pr);
-      if (unrestored.length) { dropped.push({ ...member, reason: unrestored.join('; ') }); continue; }
+      if (!fetched(member)) { dropped.push({ ...member, reason: 'head not fetched here' }); continue; }
+      if (isAncestor(tree, member.head, main)) { dropped.push({ ...member, reason: ON_MAIN }); continue; }
+      if (refused.has(member)) { dropped.push({ ...member, reason: refused.get(member).join('; ') }); continue; }
+      const holds = [...refused.keys()].find(other => other !== member && isAncestor(tree, other.head, member.head));
+      if (holds) { dropped.push({ ...member, reason: `it holds #${holds.pr}, which cannot board (${refused.get(holds)[0]})` }); continue; }
+      if (isAncestor(tree, member.head, 'HEAD')) { dropped.push({ ...member, reason: INSIDE }); continue; }
       const merged = git(tree, ['-c', 'rerere.enabled=false', 'merge', '--no-ff', '--no-edit', '-m', memberMessage(member), member.head], { allowFail: true });
       if (merged.status !== 0) {
         git(tree, ['merge', '--abort'], { allowFail: true });
@@ -565,6 +702,19 @@ function join(cwd, manifest, options) {
         continue;
       }
       joined.push(member);
+    }
+    // A joiner inside an earlier joiner's head, or dropped for a conflict while a later joiner holds it,
+    // lands with the train all the same: it is carried by the first joiner that holds it, as in build
+    // (one inside an earlier member was refused above). One inside the train but no joiner's head is on
+    // the train this one stacks on.
+    const carried = [];
+    for (const entry of [...dropped]) {
+      if (entry.reason !== INSIDE && entry.reason !== JOIN_CONFLICT) continue;
+      const by = joined.find(member => isAncestor(tree, entry.head, member.head));
+      if (!by) { if (entry.reason === INSIDE) entry.reason = ON_STACKED; continue; }
+      const { reason, ...rest } = entry;
+      carried.push({ ...rest, by: by.pr });
+      dropped.splice(dropped.indexOf(entry), 1);
     }
     const nextFor = entries => entries.map(entry => (entry.reason === JOIN_CONFLICT
       ? `#${entry.pr} conflicts with train ${branch}, so it is dropped and boards no train for now: ${CONFLICT_PATH(entry.pr)}`
@@ -575,7 +725,7 @@ function join(cwd, manifest, options) {
     const conflicts = dropped.filter(entry => entry.reason === JOIN_CONFLICT);
     const unsaved = conflicts.filter(entry => !failures(options).record(manifest.repository, branch, entry.pr, JOIN_CONFLICT)).map(entry => `#${entry.pr}`);
     const closedStep = conflicts.length ? [`train ${branch} takes no more joiners: ${unsaved.length ? `this computer could not record that for find (${unsaved.join(', ')}), so ` : ''}post ${conflicts.map(entry => `"${ejectedComment(entry.pr, entry.head, JOIN_CONFLICT)}"`).join(' and ')} as a comment on the train pull request now, so find and attention on every computer see it (a comment does not restart its CI), and update its body from body once no CI runs (it lists the dropped joiner under Ejected); the next ready pull requests start the next train behind it`] : [];
-    if (!joined.length) {
+    if (!joined.length && !carried.length) {
       const dropRows = dropped.map(({ pr, head: sha, reason }) => ({ pr, head: sha, reason }));
       const known = new Set((manifest.ejected || []).map(row => `${row.pr}:${row.head}`));
       const fresh = dropRows.filter(row => row.reason === JOIN_CONFLICT && !known.has(`${row.pr}:${row.head}`));
@@ -583,28 +733,29 @@ function join(cwd, manifest, options) {
       return { ok: false, branch, head: start, main, joined: [], dropped: dropRows, problems: ['no pull request joined, so the train branch is left as it was'], next: [...nextFor(dropped), ...closedStep] };
     }
     const members = [...manifest.members, ...joined];
+    const allCarried = [...(manifest.carried || []), ...carried];
     let bump = null;
     if (!manifest.stacked) {
-      const level = trainLevel(members);
+      const level = trainLevel([...members, ...allCarried]);
       const argv = bumpArgv(cwd, manifest, level, main);
       if (argv) {
         try { runBump(tree, argv); } catch (error) { return { ok: false, branch, head: start, main, problems: [`${error.message}; nothing joined`] }; }
         git(tree, ['add', '--all']);
         if (git(tree, ['diff', '--cached', '--quiet'], { allowFail: true }).status !== 0) {
-          git(tree, ['commit', '--quiet', '--no-verify', '-m', `Merge train: bump ${level} for ${members.map(member => `#${member.pr}`).join(', ')}`]);
+          git(tree, ['commit', '--quiet', '--no-verify', '-m', `Merge train: bump ${level} for ${[...members, ...allCarried].map(member => `#${member.pr}`).join(', ')}`]);
           bump = git(tree, ['rev-parse', 'HEAD']).stdout;
         }
       }
     }
     const head = git(tree, ['rev-parse', 'HEAD']).stdout;
-    const out = { ...manifest, members, rebumps: [...(manifest.rebumps || []), ...made], ...(dropped.length ? { ejected: [...(manifest.ejected || []), ...dropped.map(({ pr, head: sha, reason }) => ({ pr, head: sha, reason }))] } : {}) };
+    const out = { ...manifest, members, ...(allCarried.length ? { carried: allCarried } : {}), rebumps: [...(manifest.rebumps || []), ...made], ...(dropped.length ? { ejected: [...(manifest.ejected || []), ...dropped.map(({ pr, head: sha, reason }) => ({ pr, head: sha, reason }))] } : {}) };
     if (!out.rebumps.length) delete out.rebumps;
     const unequal = isAncestor(cwd, main, head) ? landingEquivalence(cwd, out, main, head) : [];
     if (unequal.length) return { ok: false, branch, head: start, main, problems: ['nothing joined', ...unequal] };
     git(cwd, ['branch', '--force', branch, head]);
     fs.writeFileSync(options.out || options.manifest, `${JSON.stringify(out, null, 2)}\n`);
     return {
-      ok: true, branch, head, main, joined: joined.map(member => member.pr), dropped: dropped.map(({ pr, head: sha, reason }) => ({ pr, head: sha, reason })), bump, reverts: made,
+      ok: true, branch, head, main, joined: joined.map(member => member.pr), carried: carried.map(entry => entry.pr), dropped: dropped.map(({ pr, head: sha, reason }) => ({ pr, head: sha, reason })), bump, reverts: made,
       next: [`push ${branch} (no force: it only moved forward), run verify, then wait for CI; update the train pull request body from body`, ...nextFor(dropped), ...closedStep],
     };
   });
@@ -643,7 +794,7 @@ function catchup(cwd, manifest, options) {
       git(tree, ['merge', '--abort'], { allowFail: true });
       return { ok: false, branch, head: start, main, problems: ['main does not merge cleanly into the train: eject the clashing member (split or rebuild without it), never hand-fix'] };
     }
-    const level = trainLevel(manifest.members);
+    const level = trainLevel(landing(manifest));
     let bump = null;
     const argv = bumpArgv(cwd, manifest, level, main);
     if (argv) {
@@ -651,7 +802,7 @@ function catchup(cwd, manifest, options) {
       try { runBump(tree, argv); } catch (error) { return { ok: false, branch, head: start, main, level, problems: [error.message] }; }
       git(tree, ['add', '--all']);
       if (git(tree, ['diff', '--cached', '--quiet'], { allowFail: true }).status !== 0) {
-        git(tree, ['commit', '--quiet', '--no-verify', '-m', `Merge train: bump ${level} for ${manifest.members.map(member => `#${member.pr}`).join(', ')}`]);
+        git(tree, ['commit', '--quiet', '--no-verify', '-m', `Merge train: bump ${level} for ${landing(manifest).map(member => `#${member.pr}`).join(', ')}`]);
         bump = git(tree, ['rev-parse', 'HEAD']).stdout;
       }
     }
@@ -674,8 +825,16 @@ function eject(cwd, manifest, options) {
   const reason = String(options.reason || '').trim();
   if (!reason || reason.includes('\n')) throw new TrainError('--reason must say in one line why the member leaves the train');
   const { branch, start } = trainBranch(cwd, options, 'eject');
+  const carriedBy = (manifest.carried || []).find(entry => entry.pr === options.pr);
+  if (carriedBy) throw new TrainError(`#${options.pr} is carried by #${carriedBy.by} (#${carriedBy.by}'s head holds it), so it leaves only with its carrier: rebuild the train without #${carriedBy.by} and #${options.pr}`, 1);
   const member = manifest.members.find(entry => entry.pr === options.pr);
   if (!member) throw new TrainError(`#${options.pr} is not a member of this train`, 1);
+  // Reverting a carrier's boarding would take its carried pull requests off too, which GitHub would
+  // still mark merged with the train: a carried pull request leaves only by a rebuild.
+  const carries = (manifest.carried || []).filter(entry => entry.by === member.pr).map(entry => `#${entry.pr}`);
+  if (carries.length) {
+    return { ok: false, pr: options.pr, head: start, problems: [`#${member.pr} carries ${carries.join(', ')} (its head holds ${carries.length > 1 ? 'theirs' : `${carries[0]}'s`}), and a carried pull request leaves only with its carrier: rebuild the train without #${member.pr} and ${carries.join(' and ')}`] };
+  }
   const remaining = manifest.members.filter(entry => entry !== member);
   const dependants = remaining.filter(entry => isAncestor(cwd, member.head, entry.head)).map(entry => `#${entry.pr}`);
   if (dependants.length) {
@@ -710,7 +869,7 @@ function eject(cwd, manifest, options) {
     }
     let rebump = null;
     if (bump) {
-      const level = trainLevel(remaining);
+      const level = trainLevel(withCarried(manifest, remaining));
       const argv = bumpArgv(cwd, manifest, level, main);
       if (argv) {
         try {
@@ -720,7 +879,7 @@ function eject(cwd, manifest, options) {
         }
         git(tree, ['add', '--all']);
         if (git(tree, ['diff', '--cached', '--quiet'], { allowFail: true }).status !== 0) {
-          git(tree, ['commit', '--quiet', '--no-verify', '-m', `Merge train: bump ${level} for ${remaining.map(entry => `#${entry.pr}`).join(', ')}`]);
+          git(tree, ['commit', '--quiet', '--no-verify', '-m', `Merge train: bump ${level} for ${withCarried(manifest, remaining).map(entry => `#${entry.pr}`).join(', ')}`]);
           rebump = git(tree, ['rev-parse', 'HEAD']).stdout;
         }
       }
@@ -801,7 +960,7 @@ function freshBuildTree(cwd, manifest, main, bump) {
           'merge', '--no-ff', '--no-edit', '--no-verify', '-m', memberMessage(member), member.head], { allowFail: true });
         if (merged.status !== 0) return { tree: null, reason: `#${member.pr} does not merge cleanly onto main` };
       }
-      const argv = bump ? bumpArgv(cwd, manifest, trainLevel(manifest.members), main) : null;
+      const argv = bump ? bumpArgv(cwd, manifest, trainLevel(landing(manifest)), main) : null;
       if (argv) { runBump(tree, argv); git(tree, ['add', '--all']); }
       return { tree: git(tree, ['write-tree']).stdout };
     });
@@ -833,7 +992,7 @@ function verify(cwd, manifest, options) {
   const listed = git(cwd, ['rev-list', '--first-parent', '--reverse', '--parents', `${main}..${head}`]).stdout;
   const commits = listed ? listed.split('\n').map(line => line.trim().split(/\s+/)) : [];
   if (!commits.length) problems.push('the train holds nothing that main does not');
-  const level = trainLevel(manifest.members);
+  const level = trainLevel(landing(manifest));
   const position = new Map(commits.map(([commit], index) => [commit, index]));
   const onBoard = new Map(); // boarding merge commit -> member or ejected entry, while it is not reverted
   const plain = []; // bump commits, by index
@@ -877,8 +1036,8 @@ function verify(cwd, manifest, options) {
       return;
     }
     plain.push(index);
-    // A bump is made at the level of the members on board at that point.
-    const reason = reproducesBump(cwd, manifest, commit, parents[0], trainLevel([...onBoard.values()]), main);
+    // A bump is made at the level of the members on board at that point, with those they carry.
+    const reason = reproducesBump(cwd, manifest, commit, parents[0], trainLevel(withCarried(manifest, [...onBoard.values()])), main);
     if (reason) problems.push(`${short}: ${reason}`);
   });
   const last = commits.length - 1;
@@ -893,6 +1052,21 @@ function verify(cwd, manifest, options) {
     for (const entry of left) {
       if (isAncestor(cwd, entry.head, member.head)) problems.push(`#${member.pr} is built on ejected #${entry.pr}: it cannot land without the change it was reviewed on; eject it too`);
     }
+  }
+  // A carried pull request boards inside its carrier's head: never on
+  // main, never by a merge of its own (a merge of its head is refused above as no member's).
+  for (const entry of manifest.carried || []) {
+    const by = manifest.members.find(member => member.pr === entry.by);
+    if (!isAncestor(cwd, entry.head, by.head)) problems.push(`#${entry.pr} is listed as carried by #${entry.by}, but #${entry.by}'s head does not hold it: rebuild the train`);
+    for (const reason of unrestoredEjects(cwd, main, entry.head, entry.pr)) problems.push(`#${entry.pr}: ${reason}`);
+  }
+  for (const entry of landing(manifest)) {
+    if (isAncestor(cwd, entry.head, main)) problems.push(`#${entry.pr} is already on main: drop it from this train and rebuild it`);
+  }
+  // A pull request build ejected (never boarded) that a member's head holds lands with the train anyway.
+  for (const entry of (manifest.ejected || []).filter(row => !row.merge && SHA.test(row.head || '') && !isAncestor(cwd, row.head, main))) {
+    const by = manifest.members.find(member => isAncestor(cwd, entry.head, member.head));
+    if (by) problems.push(`ejected #${entry.pr} is inside the train (#${by.pr}'s head holds it): GitHub would mark it merged when the train lands; rebuild the train, which boards it as carried`);
   }
   for (const revert of manifest.rebumps || []) {
     if (!seenReverts.has(revert.commit)) problems.push(`recorded bump revert ${revert.commit.slice(0, 12)} is not on the train`);
@@ -912,7 +1086,7 @@ function verify(cwd, manifest, options) {
   if (commits.length && isAncestor(cwd, main, head)) problems.push(...landingEquivalence(cwd, manifest, main, head));
   const overlap = memberOverlap(cwd, manifest.members, main);
   const review = overlap.length ? 'delta review of the shared files' : 'none: verify and green CI suffice';
-  return { ok: problems.length === 0, head, main, members: manifest.members.map(member => member.pr), level, overlap, review, problems };
+  return { ok: problems.length === 0, head, main, members: manifest.members.map(member => member.pr), carried: (manifest.carried || []).map(entry => entry.pr), level, overlap, review, problems };
 }
 
 // Files that two or more members change, each counted from where that member left main. A train
@@ -934,10 +1108,17 @@ function memberOverlap(cwd, members, main) {
 const JOIN_CONFLICT = 'conflicts with the train';
 const CONFLICT_PATH = pr => `once this train lands, its builder merges main into #${pr}'s branch and resolves the conflict there, a delta review checks the resolution at the new head, then it boards the next train (node repo/scripts/toolkit-merge-train.cjs find --pr ${pr})`;
 
+// Why build or join leaves a listed pull request off: its head is already on main, already on the
+// train this one stacks on, or inside a member that boarded before it (then it is carried, not left).
+const ON_MAIN = 'already on main';
+const ON_STACKED = 'already on the train this one stacks on';
+const INSIDE = 'inside a member that boarded before it';
+
 function ejectedNext(ejected = []) {
-  return ejected.map(row => `#${row.pr}: ${row.reason === 'already on the train base' ? 'already landed; record it and drop it from the queue'
-    : row.reason === JOIN_CONFLICT ? CONFLICT_PATH(row.pr)
-      : 'land it on its own, or rejoin the next train once its review passes the head it boards at'} (${row.reason})`);
+  return ejected.map(row => `#${row.pr}: ${row.reason === ON_MAIN ? 'already landed; record it and drop it from the queue'
+    : row.reason === ON_STACKED ? 'it lands with that train; drop it from this one'
+      : row.reason === JOIN_CONFLICT ? CONFLICT_PATH(row.pr)
+        : 'land it on its own, or rejoin the next train once its review passes the head it boards at'} (${row.reason})`);
 }
 
 // The manifest's ejected rows as plain table cells (a pull request number, a full SHA, a fixed reason).
@@ -952,8 +1133,12 @@ function ejectedRows(manifest) {
 const NO_AGENT_UAT = pr => `#${pr} owes an owner test, but the manifest records no Agent UAT: PASSED line for it, so the train cannot say its agent UAT passed: rebuild the manifest from find once the pull request body has its own Agent UAT: PASSED (<evidence>) line`;
 const ownerTest = member => /^UAT: OWNER_TEST_NEEDED\b/.test(member.uat.trim());
 
+// A carried pull request counts in the body like a member: its
+// table row, bump level, tier, link lines, UAT and Agent UAT lines and pack changes, since GitHub marks
+// it merged with the train.
 function body(manifest) {
-  const members = manifest.members;
+  const members = landing(manifest);
+  const carried = manifest.carried || [];
   const level = trainLevel(members);
   const tests = members.filter(ownerTest);
   // The Agent UAT line says PASSED only from each owner-test member's own line, naming its evidence.
@@ -969,10 +1154,11 @@ function body(manifest) {
     '## Merge train',
     '',
     `Lands ${members.length} reviewed pull requests with one version bump and one CI run. Each member boarded at the exact head its review passed; the train adds only its own merge commits${level === 'none' ? '' : ' and one bump commit'}.`,
+    ...carried.flatMap(entry => ['', `#${entry.pr} boarded inside #${entry.by}'s head (carried): GitHub marks it merged with the train, so it counts here like a member.`]),
     '',
     '| Member | Reviewed head | Tier | Bump | Review |',
     '|---|---|---|---|---|',
-    ...members.map(member => `| #${member.pr} | \`${member.head}\` | ${member.tier} | ${member.bump} | ${member.g2} |`),
+    ...members.map(member => `| #${member.pr} | \`${member.head}\` | ${member.tier} | ${member.bump} | ${member.g2}${member.by ? ` (carried by #${member.by}: its head holds #${member.pr}'s)` : ''} |`),
     '',
     ...boardedThenEjected(manifest).flatMap(entry => [
       `Ejected: #${entry.pr} at \`${entry.head.slice(0, 12)}\` (${entry.reason || 'no reason recorded'}); its boarding is reverted by \`${entry.reverts.find(revert => revert.of === entry.merge).commit.slice(0, 12)}\`, so it does not land with this train.`,
@@ -1016,7 +1202,9 @@ function split(manifest, prefix) {
   const halves = [manifest.members.slice(0, half), manifest.members.slice(half)];
   const files = halves.map((members, index) => {
     const file = `${prefix}-${index === 0 ? 'a' : 'b'}.json`;
-    fs.writeFileSync(file, `${JSON.stringify({ ...manifest, members, ejected: undefined }, null, 2)}\n`);
+    // A carried pull request goes with the member that carries it.
+    const carried = withCarried(manifest, members).slice(members.length);
+    fs.writeFileSync(file, `${JSON.stringify({ ...manifest, members, carried: carried.length ? carried : undefined, ejected: undefined }, null, 2)}\n`);
     return { file, members: members.map(member => member.pr) };
   });
   return { ok: true, halves: files };
@@ -1116,10 +1304,15 @@ function land(cwd, manifest, options) {
   if (train.head !== options.head) problems.push(`the train pull request head is ${String(train.head).slice(0, 12)}, not ${options.head.slice(0, 12)}`);
   const checksProblem = trainChecksProblem(cwd, manifest, options.head, options);
   if (checksProblem) problems.push(checksProblem);
-  for (const member of manifest.members) {
+  // A carried pull request is checked as a member is: GitHub marks it
+  // merged with the train.
+  for (const member of landing(manifest)) {
     const facts = livePr(manifest.repository, member.pr, options.live);
     if (facts.state !== 'OPEN') problems.push(`#${member.pr} is ${facts.state}`);
-    if (facts.head !== member.head) problems.push(`#${member.pr} moved to ${String(facts.head).slice(0, 12)} after boarding: eject it until its review passes the new head`);
+    if (facts.head !== member.head) {
+      problems.push(member.by ? `#${member.pr} (carried by #${member.by}) moved to ${String(facts.head).slice(0, 12)} after boarding: rebuild the train once its review passes the new head`
+        : `#${member.pr} moved to ${String(facts.head).slice(0, 12)} after boarding: eject it until its review passes the new head`);
+    }
     if (member.tier === 'RISKY' && !member.owner_ok) problems.push(`#${member.pr} is RISKY and has no owner merge OK recorded`);
     const uat = memberUatProblem(member, facts);
     if (uat) problems.push(uat);
@@ -1132,6 +1325,11 @@ function land(cwd, manifest, options) {
       problems.push(`ejected #${entry.pr} is still open at ${facts.head.slice(0, 12)}, which the train carries: GitHub would mark it merged; push its next commit or close it first`);
     }
   }
+  // Any other open pull request the train holds and does not list would be marked merged too.
+  const { open, problem } = openPulls(cwd, manifest, options, 'land');
+  const aboard = new Set(landing(manifest).map(entry => entry.pr));
+  if (problem) problems.push(problem);
+  else problems.push(...stowaways(cwd, open, checked.main, [...landing(manifest), ...boardedThenEjected(manifest).map(entry => ({ pr: entry.pr, head: entry.head, ejected: true }))], new Set([...aboard, ...(manifest.ejected || []).map(entry => entry.pr)]), aboard));
   const { guardAsks, ...route } = problems.length ? {} : landRoute(cwd, manifest, checked.main, options);
   const merge = problems.length ? null : { repository: manifest.repository || '', pr: options.pr, head: options.head, method: 'merge commit', ...route };
   return {
@@ -1139,6 +1337,7 @@ function land(cwd, manifest, options) {
     pr: options.pr,
     head: options.head,
     members: checked.members,
+    carried: checked.carried,
     problems,
     merge,
     ...(merge ? { merge_step: mergeStep(merge, guardAsks) } : {}),
@@ -1165,8 +1364,9 @@ function mergeStep(merge, guardAsks) {
 // story on the train and each member, the sessions to archive, and the worktrees and branches left
 // at the train or a member head. It only prints lines; it removes nothing.
 function afterLanding(cwd, manifest, options) {
-  const all = manifest.members.map(member => `#${member.pr}`);
-  const owed = manifest.members.filter(member => /^UAT: OWNER_TEST_NEEDED\b/.test(member.uat.trim())).map(member => `#${member.pr}`);
+  const lands = landing(manifest);
+  const all = lands.map(member => `#${member.pr}`);
+  const owed = lands.filter(member => /^UAT: OWNER_TEST_NEEDED\b/.test(member.uat.trim())).map(member => `#${member.pr}`);
   const done = all.filter(pr => !owed.includes(pr));
   const programme = path.join(__dirname, '..', '..', 'skills', 'github-program-reconciler', 'scripts', 'programme.cjs');
   const shown = path.relative(cwd, programme);
@@ -1175,7 +1375,7 @@ function afterLanding(cwd, manifest, options) {
   // landing step, recorded on its tasks, so the controller's turn end stops until it is (owed check).
   const tasksOf = member => [...new Set((member.links || []).map(line => /#(\d+)/.exec(line)).filter(Boolean).map(match => `#${match[1]}`))];
   const agentUat = owed.length
-    ? [...manifest.members.filter(member => owed.includes(`#${member.pr}`)).map(member => {
+    ? [...lands.filter(member => owed.includes(`#${member.pr}`)).map(member => {
       const tasks = tasksOf(member);
       return `agent UAT owed: #${member.pr}${tasks.length ? ` (task ${tasks.join(', ')})` : ''}: start it in its own lane now, in parallel with the gate lane, with the line Agent UAT: #<task> at <the head its UAT is recorded at> in its brief, then record STARTED on ${tasks.length ? 'each task' : 'its task'}: node ${command} update --issue <n> --patch <file> with private.agent_uat state STARTED at the head its UAT is recorded at; the landing is not done until it is recorded`;
     }), ...(done.length ? [`agent UAT: none owed: ${done.join(', ')}`] : [])]
@@ -1187,7 +1387,7 @@ function afterLanding(cwd, manifest, options) {
       ? `sessions: archive this train's lane${done.length ? ` and the finished gate sessions of ${done.join(', ')}` : ''}; keep ${owed.join(', ')}'s until the owner test passes`
       : `sessions: archive this train's lane and the finished gate sessions of ${all.join(', ')}`,
   ];
-  return [...steps, ...worktreeSteps(cwd, new Set([options.head, ...manifest.members.map(member => member.head)]))];
+  return [...steps, ...worktreeSteps(cwd, new Set([options.head, ...lands.map(member => member.head)]))];
 }
 
 // The remove lines for each linked worktree whose commit is the train or a member head. Run from the
@@ -1219,7 +1419,7 @@ function landRoute(cwd, manifest, main, options) {
   const answer = governance.taskAutoMerge(cwd, options.registryOptions || {});
   const scope = autoMerge.eligibilityOf(cwd, main, options.head);
   const uat = autoMerge.uatVerdict(body(manifest));
-  const risky = manifest.members.filter(member => member.tier === 'RISKY').map(member => `#${member.pr}`);
+  const risky = landing(manifest).filter(member => member.tier === 'RISKY').map(member => `#${member.pr}`);
   // The owner's merge card or the controller's own merge: one rule (landing-route.cjs waitsForOwner),
   // plus what only a train can lack (a readable scope, a mergeable UAT line).
   const reasons = [...waitsForOwner({ autoMerge: answer.auto_merge, autoMergeReason: answer.reason, scopeReasons: scope ? scope.reasons : [] }),
