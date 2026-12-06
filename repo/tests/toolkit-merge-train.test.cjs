@@ -315,7 +315,7 @@ test('body lists every member with one Bump line, the strictest UAT line and eve
   const f = fixture(t);
   const manifest = train.checkManifest({ members: [
     f.member(1, '1'.repeat(40)),
-    f.member(2, '2'.repeat(40), { bump: 'minor', tier: 'RISKY', uat: 'UAT: OWNER_TEST_NEEDED (try it)', links: ['Closes #7'] }),
+    f.member(2, '2'.repeat(40), { bump: 'minor', tier: 'RISKY', uat: 'UAT: OWNER_TEST_NEEDED (try it)', agent_uat: 'Agent UAT: PASSED (fresh chat on the branch)', links: ['Closes #7'] }),
   ] });
   const text = train.body(manifest);
   assert.match(text, /^\| #1 \| `1{40}` \| NORMAL \| patch \| G2 PASS report for 1 \|$/m);
@@ -323,8 +323,9 @@ test('body lists every member with one Bump line, the strictest UAT line and eve
   assert.match(text, /^Bump: minor$/m);
   assert.match(text, /^UAT: OWNER_TEST_NEEDED \(each member's own test after the merge: #2\)$/m);
   assert.equal(text.match(/^UAT: /gm).length, 1);
-  // The body check's agent UAT rule holds for a train with an owner-test member, and only there.
-  assert.match(text, /^Agent UAT: PASSED \(each owner-test member's own line: #2\)$/m);
+  // The body check's agent UAT rule holds for a train with an owner-test member, and only there: the
+  // line names each such member with its own evidence (it once said PASSED with none read).
+  assert.match(text, /^Agent UAT: PASSED \(#2: fresh chat on the branch\)$/m);
   assert.deepEqual(require('../scripts/toolkit-pr-body.cjs').lineProblems(text, { toolkit: true }), []);
   assert.match(text, /^Refs #101 \(member #1, UAT: NOT_REQUIRED\)$/m, 'each link line names its member and that member\'s own UAT state');
   assert.doesNotMatch(text, /^(Closes|Fixes|Resolves) /m, 'no closing line on a train that waits on an owner test');

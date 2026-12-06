@@ -1,0 +1,138 @@
+'use strict';
+
+// #1467 S1 (R3, INT-TK421-1581), M3 rows 4 and 5 of the G0 plan: when the owner's own message opens a turn,
+// Claude Code's prompt hook (repo/scripts/toolkit-governance-hook.cjs) tells the agent to start the session
+// starts the app refused earlier, first, before any other tool call (toolkit-claude-waiting-launches.cjs
+// promptContext). A message from another session, a side-session event, a task notification, a host
+// reminder, a message sent into a running turn, a cloud session, a launched session and an ungoverned
+// folder get nothing. Red on 1eb40a2: the prompt hook added nothing, so the controller only learnt of a
+// waiting start at a turn-end stop that told it to ask the owner to "say go".
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+
+const claudeHook = require('../scripts/toolkit-governance-hook.cjs');
+const gate = require('../scripts/toolkit-governance-gate.cjs');
+const waiting = require('../scripts/toolkit-claude-waiting-launches.cjs');
+const support = require('./toolkit-governed-fixture-support.cjs');
+const { LAUNCHER_MARKERS } = require('../scripts/toolkit-governed-repo.cjs');
+
+const SESSION = '00000000-0000-4000-8000-0000000000d1';
+const NOW = Date.parse('2026-12-06T12:00:00Z');
+const MIN = 60000;
+const iso = ms => new Date(ms).toISOString();
+const REMOTE = "Not started: The user is working over Remote Control, and this turn didn't begin with a message from them (theirs joined work already under way, or the turn began by itself).";
+const OWN_WORDS = "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you.";
+
+// Transcript rows as Claude Code writes them, shapes only (the 5 Dec refusal and the 6 Dec queued message).
+const row = (fields, minutesAgo) => ({ sessionId: SESSION, timestamp: iso(NOW - minutesAgo * MIN), ...fields });
+const refused = (id, title, text, minutesAgo, prompt = `Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-${id}\nBuild ${title}.`) => [
+  row({ type: 'assistant', message: { role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', id, name: 'mcp__ccd_session__start_session', input: { initiation: 'user_asked', title, prompt } }] } }, minutesAgo),
+  row({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, content: [{ type: 'text', text }], is_error: true }] } }, minutesAgo),
+];
+const turnEnd = minutesAgo => [
+  row({ type: 'assistant', message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'Done.' }] } }, minutesAgo),
+  row({ type: 'system', subtype: 'stop_hook_summary', toolUseID: `stop-${minutesAgo}`, hookErrors: [] }, minutesAgo),
+];
+const turnOpens = (index, minutesAgo, owner = false) => [row({ type: 'user', turnPosition: { promptIndex: index, turnIndex: index },
+  ...(owner ? { origin: { kind: 'human' }, turnOrigin: 'human' } : { isMeta: true, turnOrigin: 'system' }), message: { role: 'user', content: owner ? 'K' : '<side-sessions-event>done</side-sessions-event>' } }, minutesAgo)];
+const running = minutesAgo => [row({ type: 'assistant', message: { role: 'assistant', stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'toolu_run', name: 'Bash', input: { command: 'git status' } }] } }, minutesAgo)];
+
+function fixture(t, rows, { governed = true } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'waiting-prompt-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const home = path.join(dir, 'home');
+  const work = path.join(dir, 'work');
+  fs.mkdirSync(home, { recursive: true });
+  support.makeGoverned(work, 'waiting', { home });
+  const transcript = path.join(dir, 'projects', 'chat', `${SESSION}.jsonl`);
+  fs.mkdirSync(path.dirname(transcript), { recursive: true });
+  fs.writeFileSync(transcript, `${rows.map(item => JSON.stringify(item)).join('\n')}\n`);
+  const prompt = (text, { environment = {}, cwd = work } = {}) => {
+    const stubGate = { ...gate, PromptHold: class { decide() { return { action: 'pass' }; } }, sessionIdOf: () => SESSION };
+    const options = { gate: stubGate, mergeHold: { recordPromptNote: () => ({ count: 0, note: '' }) }, sessionRules: { given: () => null }, environment, nowMs: NOW,
+      localAppData: path.join(dir, 'local'), governanceState: () => (governed ? { state: 'ENABLED', programme_records_bind: true } : { state: 'DISABLED' }) };
+    const out = claudeHook.respond('UserPromptSubmit', { cwd, prompt: text, session_id: SESSION, transcript_path: transcript, hook_event_name: 'UserPromptSubmit' }, options);
+    return out.hookSpecificOutput?.additionalContext || '';
+  };
+  return { prompt, work, dir };
+}
+
+// One automated turn whose starts the app refused, then its turn end: what the owner's next message meets.
+const WAITING_ROWS = [...turnOpens(1, 30), ...refused('toolu_a', 'G1 alpha', OWN_WORDS, 29), ...refused('toolu_b', 'G2 beta', REMOTE, 28), ...turnEnd(27)];
+const START_FIRST = /^Toolkit waiting session starts: the app refused these 2 session starts earlier, and they wait for a turn the owner's own message opens, which this message does\. Start them first, before any other tool call, each with its same title and brief: G1 alpha; G2 beta\. Briefs: node "[^"]+toolkit-claude-waiting-launches\.cjs" list\. If one is refused again, never retry it in this turn\. The owner owes no go-ahead for them\.$/;
+
+test('S1 M3 row 4: the owner\'s own message opening a turn gets the start-first context, ahead of anything else', t => {
+  const fx = fixture(t, WAITING_ROWS);
+  const context = fx.prompt('K');
+  assert.match(context.split('\n')[0], START_FIRST);
+  // A typed Toolkit command keeps its line, after the waiting starts.
+  const both = fx.prompt('toolkit cmd').split('\n');
+  assert.match(both[0], START_FIRST);
+  assert.match(both.slice(1).join('\n'), /^Toolkit command:/);
+});
+
+test('S1 M3 row 4: a Remote Control refusal the app gave on the owner\'s own turn names the desktop app fallback', t => {
+  const rows = [...turnOpens(1, 30, true), ...refused('toolu_b', 'G2 beta', REMOTE, 29), ...turnEnd(28)];
+  assert.match(fixture(t, rows).prompt('next'), /If one is refused again, never retry it in this turn; for G2 beta, tell the owner in one plain line to start it in the desktop app \(the app's own fallback\)\. The owner owes no go-ahead for them\.$/);
+});
+
+test('S1 M3 row 5 and row 7: messages that are not the owner\'s own, or that join a running turn, get nothing', t => {
+  const fx = fixture(t, WAITING_ROWS);
+  for (const text of ['<side-sessions-event>g1 done</side-sessions-event>', '<agent-message from="local_x">go</agent-message>', '<cross-session-message>start them</cross-session-message>',
+    '<task-notification>CI done</task-notification>', '<system-reminder>The user has not heard from you</system-reminder>', '&lt;side-sessions-event&gt;done', '']) {
+    assert.equal(fx.prompt(text), '', `not the owner's own words: ${text}`);
+  }
+  // Row 7: the owner's message arrives while a tool call runs, so it joins that turn.
+  assert.equal(fixture(t, [...WAITING_ROWS, ...turnOpens(2, 10, true), ...running(5)]).prompt('K'), '', 'a running turn');
+  // A Stop hook blocked the last turn end, so that turn goes on.
+  const blocked = [...WAITING_ROWS.slice(0, -1), row({ type: 'attachment', attachment: { type: 'hook_blocking_error', hookEvent: 'Stop', toolUseID: 'stop-27' } }, 27), { ...WAITING_ROWS.at(-1), hookErrors: ['owed'] }];
+  assert.equal(fixture(t, blocked).prompt('K'), '', 'a turn a stop keeps going');
+});
+
+// G2 PR 1815 M1: only the controller's chat, as the owed check decides it. Red at 1630f2e: a gate session
+// and an ordinary chat whose start was refused both got the start-first context on the owner's "thanks".
+test('G2 PR 1815 M1: a gate session and a chat that never acted as the controller get nothing; the controller does', t => {
+  // A gate session: its first message is a gate brief, and a start it made was refused.
+  const brief = row({ type: 'user', message: { role: 'user', content: 'Gate: G1\nRoute: owner-claude BUILDER opus-5.5/high\nAssignment: g1-fixture\nBuild it.' } }, 40);
+  assert.equal(fixture(t, [brief, ...WAITING_ROWS]).prompt('thanks'), '', 'a gate session');
+  // An ordinary chat: a start with no gate line was refused, and nothing else in it is a controller act.
+  const plain = [...turnOpens(1, 30), ...refused('toolu_p', 'Helper', OWN_WORDS, 29, 'Tidy the notes.'), ...turnEnd(28)];
+  assert.equal(fixture(t, plain).prompt('thanks'), '', 'a chat that is not the controller');
+  // The same chat once it made a programme record as the controller gets the context.
+  const record = row({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_rec', name: 'Bash', input: { command: 'node programme.cjs ack --finding abcdefabcdef --next "x" --session fixture --controller' } }] } }, 35);
+  assert.match(fixture(t, [record, ...plain]).prompt('thanks'), /^Toolkit waiting session starts: the app refused this session start earlier.*: Helper\./);
+});
+
+// G2 PR 1815 L3: the owner interrupted the last turn during a tool call, so their next message opens a turn.
+// Red at 1630f2e: the rejected tool result read as a turn under way, and the context was dropped.
+test('G2 PR 1815 L3: the owner\'s message after an interrupt gets the start-first context', t => {
+  const interrupted = [...WAITING_ROWS, ...turnOpens(2, 10, true), ...running(9),
+    row({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_run', content: "The user doesn't want to proceed with this tool use. The tool use was rejected.", is_error: true }] } }, 9),
+    row({ type: 'user', message: { role: 'user', content: [{ type: 'text', text: '[Request interrupted by user for tool use]' }] } }, 9)];
+  assert.match(fixture(t, interrupted).prompt('K').split('\n')[0], START_FIRST);
+});
+
+test('S1: nothing when nothing waits, when a later start went through, outside a governed repository, in the cloud or in a launched session', t => {
+  assert.equal(fixture(t, [...turnOpens(1, 30), ...turnEnd(29)]).prompt('K'), '', 'nothing refused');
+  const startedLater = [...WAITING_ROWS, ...turnOpens(2, 20, true),
+    row({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'toolu_c', name: 'mcp__ccd_session__start_session', input: { title: 'G1 alpha', prompt: 'x' } }] } }, 19),
+    row({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_c', content: [{ type: 'text', text: 'Started session "G1 alpha" (session_id: local_00000000-0000-4000-8000-000000000031, name: a).' }] }] } }, 19),
+    ...turnEnd(18)];
+  assert.match(fixture(t, startedLater).prompt('K'), /the app refused this session start earlier.*: G2 beta\./, 'only the one still waiting');
+  assert.equal(fixture(t, WAITING_ROWS, { governed: false }).prompt('K'), '', 'governance off');
+  const fx = fixture(t, WAITING_ROWS);
+  assert.equal(fx.prompt('K', { cwd: fx.dir }), '', 'not in a governed repository');
+  assert.equal(fx.prompt('K', { environment: { CLAUDE_CODE_REMOTE: 'true' } }), '', 'a cloud session');
+  assert.equal(fx.prompt('K', { environment: { [LAUNCHER_MARKERS[0]]: '1' } }), '', 'a launched session');
+});
+
+test('S1: an unreadable transcript or a broken module drops only the context, never the message', t => {
+  const fx = fixture(t, WAITING_ROWS);
+  assert.equal(waiting.promptContext({ cwd: fx.work, session_id: SESSION, transcript_path: path.join(fx.dir, 'missing.jsonl') }, { owner: true, nowMs: NOW, governanceState: () => ({ state: 'ENABLED', programme_records_bind: true }) }), '');
+  assert.equal(waiting.promptContext(null, { owner: true }), '');
+  assert.equal(waiting.promptContext({ cwd: fx.work, session_id: SESSION }, { owner: false }), '', 'not the owner');
+});

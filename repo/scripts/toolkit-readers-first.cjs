@@ -234,9 +234,9 @@ function callArguments(text, open) {
 // where an expression may start: at the line start, after an operator or `=>` (a `+` or `-`, never
 // the postfix `++` or `--`, though `+-` and `-+` still start one), after `(` `[` `{` `,` `;` `:` `?`,
 // first inside `${`, or after a keyword such as `return`, `case` or `of` (never a property of that
-// name, `counts.new / 2`).
+// name, `counts.new / 2`), each also followed by a prefix `++` or `--` (`= ++/re/`, `count+++/re/`).
 // `unclosed` says the text ends inside a comment, quoted text or template, which the caller reports.
-const REGEX_STARTS = /(?:^|[(,=:[!&|?{};<>*%~^]|(?<!\+)\+|(?<!-)-|\$\{ |(?<![\w$.])(?:return|typeof|case|in|of|else|do|void|delete|yield|await|instanceof|new))\s*$/;
+const REGEX_STARTS = /(?:^|[(,=:[!&|?{};<>*%~^]|(?<!\+)\+|(?<!-)-|\$\{ |(?<![\w$.])(?:return|typeof|case|in|of|else|do|void|delete|yield|await|instanceof|new))\s*(?:\+\+|--)?\s*$/;
 // The end of quoted text that opens before `from` with quote `q`: { end, continued }, continued when
 // the line ends in a backslash inside it.
 function quoteEnd(line, from, q) {
@@ -250,8 +250,8 @@ function quoteEnd(line, from, q) {
 }
 // The destructuring patterns on one code line that something is assigned to: each `[...]` or `{...}`
 // followed by a lone `=` or, as a loop target, by `of` or `in`, where an expression may start (also
-// an arrow body, a spread, or after `else`, `do` or `yield`; an index such as `obj[keys[0]] = x` is
-// no pattern).
+// an arrow body, a spread, an array element or computed index, or after `else`, `do`, `yield`, `throw`
+// or `case`; an index such as `obj[keys[0]] = x` is no pattern).
 function destructuringTargets(text) {
   const found = [];
   for (let at = 0; at < text.length; at += 1) {
@@ -265,7 +265,7 @@ function destructuringTargets(text) {
         if (depth === 0) open = back;
       }
     }
-    if (open !== -1 && /(?:^|[;,(=:{}!&|?)]|=>|\.\.\.|(?<![\w$.])(?:of|in|return|else|do|yield))\s*$/.test(text.slice(0, open))) found.push(text.slice(open, at + 1));
+    if (open !== -1 && /(?:^|[;,(=:{}!&|?)[]|=>|\.\.\.|(?<![\w$.])(?:of|in|return|else|do|yield|throw|case))\s*$/.test(text.slice(0, open))) found.push(text.slice(open, at + 1));
   }
   return found;
 }
@@ -537,8 +537,9 @@ function schemaSurface(file, schema, items) {
 
 // The files the check reads, from the work tree or from the base. Null when the base cannot be read.
 // A base named by its full commit id holds the same files for good, so this process reads them from
-// git once per id; a base named any other way (a branch, HEAD) is read each time. Each read is two
-// git runs, and a run that checks many changes against one base (the readers-first test) would
+// git once per id and, on each later call, only confirms with one git run that the name still
+// resolves to that id here; a base named any other way (a branch, HEAD) is read each time. Each read
+// is two git runs, and a run that checks many changes against one base (the readers-first test) would
 // otherwise spend most of its time re-reading it.
 const FULL_COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const basesRead = new Map();
@@ -552,7 +553,13 @@ function filesAt(workspace, base) {
     return { read: fromTree, schemas: schemas.filter(name => name.endsWith(SCHEMA_SUFFIX)).sort() };
   }
   const key = FULL_COMMIT_ID.test(base) ? `${path.resolve(workspace)}\0${base}` : null;
-  if (key && basesRead.has(key)) return basesRead.get(key);
+  if (key && basesRead.has(key)) {
+    // Kept files count only while this repository still resolves the name to that same commit id: a
+    // branch named like an id may have moved, and a repository replaced at this path may not hold it.
+    const held = git(workspace, ['rev-parse', '--verify', '--quiet', `${base}^{commit}`]);
+    if (held.status === 0 && String(held.stdout).trim() === base) return basesRead.get(key);
+    basesRead.delete(key);
+  }
   const files = baseFiles(workspace, base);
   if (key && files) basesRead.set(key, files);
   return files;

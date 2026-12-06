@@ -25,10 +25,13 @@
 //     "members": [ { "pr": 12, "head": "<40-hex SHA the review passed>", "g2": "<report link>",
 //                    "tier": "LIGHT|NORMAL|RISKY", "bump": "patch|minor|major|none",
 //                    "uat": "UAT: NOT_REQUIRED (...)", "links": ["Closes #34"],
+//                    "agent_uat": "Agent UAT: PASSED (<evidence>)"   (an OWNER_TEST_NEEDED member's own line, which find copies from its body),
 //                    "owner_ok": "<link to the owner's merge OK, typed or a merge card tap; RISKY members only>",
 //                    "pack_changes": ["<row id>: <why>", ...]   (optional: the member's own "Pack changes" lines) } ],
 //     "onto": { "pr": 40, "branch": "<train branch>", "head": "<40-hex train head>" } }   (optional: written by find)
 // build takes at most six members; body copies every member's pack_changes under one "## Pack changes".
+// With an owner-test member, body writes one `Agent UAT: PASSED (#n: <evidence>; ...)` line naming each
+// such member's own evidence, and refuses (exit 1) when one has no agent_uat, never claiming a pass.
 // With no bump_command, a repository holding repo/scripts/bump-version.cjs uses the line above and
 // any other repository takes no bump commit; "none" turns the bump off. The command runs without a
 // shell, with {level} as the highest member level and {base} as the main commit.
@@ -115,7 +118,9 @@
 // for every RISKY member. It re-reads each member's live body: a UAT line the auto-merge check calls
 // missing or invalid refuses, and so does a manifest line weaker than the live one (the manifest says
 // NOT_REQUIRED or PASSED while the body says OWNER_TEST_NEEDED), so a stale or hand-built manifest
-// never drops an owner test; a stricter manifest line only keeps a test owed. Then it names the pull
+// never drops an owner test; a stricter manifest line only keeps a test owed. An owner-test member also
+// needs its agent_uat in the manifest and its Agent UAT: PASSED (<evidence>) line still in its live body
+// (read as agentUatVerdict reads it), or land refuses. Then it names the pull
 // request and head to merge, with its route: `auto` when
 // the repository's task auto-merge switch is on, the train's scope and UAT line pass
 // toolkit-auto-merge-eligible.cjs at the train head and no member is RISKY; else `owner` (a merge
@@ -230,6 +235,9 @@ function checkManifest(value) {
     if (!['none', ...LEVELS].includes(member.bump)) throw new TrainError(`${where}: "bump" must be none, ${LEVELS.join(', ')}`);
     if (typeof member.uat !== 'string' || !UAT_LINE.test(member.uat.trim()) || member.uat.includes('\n')) {
       throw new TrainError(`${where}: "uat" must be its one UAT: line`);
+    }
+    if (member.agent_uat !== undefined && (typeof member.agent_uat !== 'string' || /[\r\n]/.test(member.agent_uat) || !autoMerge.agentUatVerdict(member.agent_uat).passed)) {
+      throw new TrainError(`${where}: "agent_uat" must be its one Agent UAT: PASSED (<evidence>) line`);
     }
     if (member.links !== undefined && (!Array.isArray(member.links) || !member.links.every(line => typeof line === 'string' && LINK_LINE.test(line.trim())))) {
       throw new TrainError(`${where}: "links" lines must each be "Closes #n", "Fixes #n", "Resolves #n" or "Refs #n"`);
@@ -743,7 +751,7 @@ function eject(cwd, manifest, options) {
       reverts: made,
       bump: rebump,
       members: remaining.map(entry => entry.pr),
-      next: `push ${branch} (no force), run verify and wait for CI; #${member.pr} stays open and must move off ${member.head.slice(0, 12)} or close before the train lands`,
+      next: [`push ${branch} (no force), run verify and wait for CI; #${member.pr} stays open and must move off ${member.head.slice(0, 12)} or close before the train lands`],
       rejoin: `after this train lands, on #${member.pr}'s branch: merge main, then git revert --no-edit ${boardRevert}, fix it and pass a fresh review; it boards a later train`,
     };
   });
@@ -939,10 +947,21 @@ function ejectedRows(manifest) {
     .map(row => ({ pr: row.pr, head: SHA.test(row.head || '') ? row.head : 'unknown', reason: String(row.reason || 'no reason recorded').replace(/[|\r\n`]/g, ' ').slice(0, 200) }));
 }
 
+// The refusal for an owner-test member whose manifest has no Agent UAT: PASSED line: find writes the
+// line from the member's own body, so a manifest without it was made before that or by hand.
+const NO_AGENT_UAT = pr => `#${pr} owes an owner test, but the manifest records no Agent UAT: PASSED line for it, so the train cannot say its agent UAT passed: rebuild the manifest from find once the pull request body has its own Agent UAT: PASSED (<evidence>) line`;
+const ownerTest = member => /^UAT: OWNER_TEST_NEEDED\b/.test(member.uat.trim());
+
 function body(manifest) {
   const members = manifest.members;
   const level = trainLevel(members);
-  const tests = members.filter(member => /^UAT: OWNER_TEST_NEEDED\b/.test(member.uat.trim()));
+  const tests = members.filter(ownerTest);
+  // The Agent UAT line says PASSED only from each owner-test member's own line, naming its evidence.
+  const missing = tests.find(member => member.agent_uat === undefined);
+  if (missing) throw new TrainError(NO_AGENT_UAT(missing.pr), 1);
+  const agentLine = tests.length
+    ? `Agent UAT: PASSED (${tests.map(member => `#${member.pr}: ${autoMerge.agentUatVerdict(member.agent_uat).evidence}`).join('; ')})`
+    : null;
   const uat = tests.length
     ? `UAT: OWNER_TEST_NEEDED (each member's own test after the merge: ${tests.map(member => `#${member.pr}`).join(', ')})`
     : `UAT: NOT_REQUIRED (no member needs an owner test: ${members.map(member => `#${member.pr}`).join(', ')})`;
@@ -962,8 +981,8 @@ function body(manifest) {
     `Tier: ${trainTier(members)}`,
     level === 'none' ? 'Bump: none' : `Bump: ${level}`,
     uat,
-    // The body check asks an owner-test body for its agent UAT line; each such member carries its own.
-    ...(tests.length ? [`Agent UAT: PASSED (each owner-test member's own line: ${tests.map(member => `#${member.pr}`).join(', ')})`] : []),
+    // The body check asks an owner-test body for its agent UAT line.
+    ...(agentLine ? [agentLine] : []),
     '',
     // A Closes line would close its issue before the owner's test, which the issue-closure guard
     // refuses; on such a train it becomes Refs, and the member's own Closes line closes the issue
@@ -1070,6 +1089,13 @@ function memberUatProblem(member, facts) {
   const recorded = UAT_LINE.exec(member.uat.trim())[1];
   if (live.state === 'OWNER_TEST_NEEDED' && recorded !== 'OWNER_TEST_NEEDED') {
     return `#${member.pr}: the manifest records UAT ${recorded}, weaker than its live OWNER_TEST_NEEDED: rebuild the manifest from find so the owner's test stays owed`;
+  }
+  // An owner-test member's Agent UAT: PASSED line, which the train body names: in the manifest, and still
+  // in its live body (a line removed after find is weaker, as a UAT line would be).
+  if (recorded === 'OWNER_TEST_NEEDED') {
+    if (member.agent_uat === undefined) return `#${member.pr}: owes an owner test, but the manifest records no Agent UAT: PASSED line for it: rebuild the manifest from find, which reads its line`;
+    const agent = autoMerge.agentUatVerdict(facts.body);
+    if (!agent.passed) return `#${member.pr}: its live body has no Agent UAT: PASSED (<evidence>) line (has ${agent.has}), though the manifest records one: put the line back, or rebuild the manifest from find`;
   }
   return null;
 }
@@ -1284,7 +1310,8 @@ function print(result, json) {
   }
   if (result.merge_step) lines.push(`Merge step: ${result.merge_step}`);
   for (const problem of result.problems || []) lines.push(`- ${problem}`);
-  if ((result.next || []).length) lines.push('written' in result ? 'Next:' : 'Ejected, still owed:', ...result.next.map(line => `- ${line}`));
+  // build's next lines are the owed steps for the members it ejected; every other command's are its next steps.
+  if ((result.next || []).length) lines.push(Array.isArray(result.ejected) && !('written' in result) ? 'Ejected, still owed:' : 'Next:', ...result.next.map(line => `- ${line}`));
   if ((result.steps || []).length) lines.push(result.merge ? 'After the merge:' : 'Next steps:', ...result.steps.map(line => `- ${line}`));
   process.stdout.write(`${lines.join('\n')}\n`);
 }

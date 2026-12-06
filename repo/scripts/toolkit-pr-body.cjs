@@ -46,7 +46,7 @@ const path = require('node:path');
 const os = require('node:os');
 const { spawnSync } = require('node:child_process');
 const { detectPrText } = require('../../skills/secure-ci-cd/scripts/personal-data-guard.cjs');
-const { uatVerdict } = require('./toolkit-auto-merge-eligible.cjs');
+const { agentUatVerdict, uatVerdict } = require('./toolkit-auto-merge-eligible.cjs');
 const { validateBinding, bindingEnabled, renderBlock, renderPrNavBlockBody, renderPrStatusBlockBody, NAV_BLOCK_NAME } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
 const { prClaims, namedTasks } = require('../../skills/github-program-reconciler/scripts/programme-rows.cjs');
 const { withoutBlocks } = require('../../skills/github-program-reconciler/scripts/programme-page-layout.cjs');
@@ -54,10 +54,6 @@ const { withoutBlocks } = require('../../skills/github-program-reconciler/script
 const GUARD = path.join(__dirname, '..', '..', 'skills', 'secure-ci-cd', 'scripts', 'personal-data-guard.cjs');
 const ATTRIBUTION = Object.freeze(['PDG-AI-FOOTER', 'PDG-AI-SESSION-LINK', 'PDG-AI-MARKER']);
 const BUMP = /^Bump: (patch|minor|major|none)[ \t]*$/gm;
-const AGENT_UAT = /^Agent UAT:[ \t]*(\S+)(?:[ \t]+\((.*)\))?[ \t]*$/gm;
-// Text a reader never sees: HTML comments and fenced code (closed by a run of its character at least
-// as long as the opening one). An Agent UAT line there does not count.
-const HIDDEN = /<!--[\s\S]*?(?:-->|$(?![\s\S]))|^ {0,3}((`|~)\2{2,})[^\n]*\n[\s\S]*?(?:^ {0,3}\1\2*[ \t]*$|$(?![\s\S]))/gm;
 const RULE_LINE = /^ {0,3}(?:-{3,}|\*{3,}|_{3,})[ \t]*$/;
 const TOOLKIT_MARKER = path.join('repo', 'contracts', 'agent-rules', 'global-rules.md');
 const MAX_BODY_BYTES = 512 * 1024;
@@ -130,10 +126,11 @@ function lineProblems(body, { toolkit, governed = false, parent = null, reposito
       : `the UAT line is invalid: ${uat.problem}`);
   }
   if (uat.state === 'OWNER_TEST_NEEDED') {
-    const agent = [...body.replace(/\r\n?/g, '\n').replace(HIDDEN, '').matchAll(AGENT_UAT)];
+    // The one visible Agent UAT line (agentUatVerdict, the reader the merge train uses too).
+    const agent = agentUatVerdict(body);
     const why = 'owner UAT is asked before every agent step passed: run each UAT step a tool reaches (Chrome, computer use, Remote Control) first, then add exactly one line Agent UAT: PASSED (<evidence>)';
-    if (agent.length !== 1) problems.push(`${why} (has ${agent.length})`);
-    else if (agent[0][1] !== 'PASSED' || !agent[0][2] || !agent[0][2].trim()) problems.push(`${why} (has Agent UAT: ${agent[0][1]}${agent[0][2] && agent[0][2].trim() ? '' : ' with no evidence'})`);
+    if (agent.count !== 1) problems.push(`${why} (has ${agent.count})`);
+    else if (!agent.passed) problems.push(`${why} (has ${agent.has})`);
   }
   if (toolkit) {
     const bumps = [...body.matchAll(BUMP)].length;

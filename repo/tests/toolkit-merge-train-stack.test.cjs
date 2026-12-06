@@ -149,7 +149,7 @@ test('S3.1 a ready land names each owner-test member\'s agent UAT start with its
   const one = f.branch('pr-1', { 'b.txt': 'b\n' });
   const two = f.branch('pr-2', { 'c.txt': 'c\n' });
   const test1 = 'UAT: OWNER_TEST_NEEDED (the owner tries the new step)';
-  const { result, out } = built(f, [f.member(1, one, { uat: test1, links: ['Refs #34'] }), f.member(2, two)]);
+  const { result, out } = built(f, [f.member(1, one, { uat: test1, agent_uat: 'Agent UAT: PASSED (fixture)', links: ['Refs #34'] }), f.member(2, two)]);
   assert.equal(result.ok, true, JSON.stringify(result));
   const ownerBody = `Change.\n\nBump: patch\n${test1}\nAgent UAT: PASSED (fixture)\n`;
   const live = path.join(f.root, 'live.json');

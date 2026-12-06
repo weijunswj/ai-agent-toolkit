@@ -56,7 +56,8 @@ const bodyOnly = (number, floor, over = {}) => entry(number, { comments: [verdic
 test('a body-only FAIL at the head boards once the body is fixed, keeping or tightening its UAT', t => {
   const { ready, skipped, members } = judge(t, [
     bodyOnly(1, 'NOT_REQUIRED'),
-    bodyOnly(2, 'NOT_REQUIRED', { pull: { body: body('OWNER_TEST_NEEDED (try the new step)') } }),
+    // An owner-test body boards only with its own Agent UAT: PASSED line (the train finder's rule).
+    bodyOnly(2, 'NOT_REQUIRED', { pull: { body: body('OWNER_TEST_NEEDED (try the new step)', 'patch', 'Agent UAT: PASSED (fresh chat on the branch)\n') } }),
   ]);
   assert.deepEqual(ready, ['#1', '#2'], skipped);
   assert.match(members[0].g2, /^body-only FAIL carried forward: https:\/\/example\.test\/c\//);

@@ -26,6 +26,7 @@ test('eject takes a boarded member off a bumped train with reverts on top, re-bu
   assert.equal(ejected.reverts[0].of, result.bump);
   assert.ok(ejected.bump, 'a fresh bump for the members left');
   assert.match(ejected.rejoin, new RegExp(`git revert --no-edit ${ejected.reverts[1].commit}`));
+  assert.deepEqual(ejected.next, [`push toolkit-train/one (no force), run verify and wait for CI; #2 stays open and must move off ${two.slice(0, 12)} or close before the train lands`], 'a list, as every other command gives it');
   assert.ok(spawnSync('git', ['merge-base', '--is-ancestor', result.head, ejected.head], { cwd: f.repo }).status === 0, 'the old train head stays in history: no rewrite');
   assert.equal(f.git('rev-parse', 'toolkit-train/one'), ejected.head, 'the same branch moves forward');
   assert.equal(f.git('show', `${ejected.head}:VERSION`), '1.0.1', 'bumped at the level of the members left');
@@ -207,4 +208,25 @@ test('eject refuses a member that a later member is built on even when they touc
   const manifest = f.manifestFile({ bump_command: 'none', members: [f.member(2, two, { bump: 'none' })], ejected: [{ pr: 1, head: one, bump: 'patch', reason: 'by hand', merge: board, reverts: [{ commit: f.git('rev-parse', 'HEAD'), of: board }] }] }, 'by-hand.json');
   const checked = train.run(['verify', '--manifest', manifest, '--head', 'by-hand', '--main', 'main'], f.repo, f.opts);
   assert.ok(checked.problems.some(problem => /#2 is built on ejected #1: it cannot land without the change it was reviewed on/.test(problem)), checked.problems.join('\n'));
+});
+
+// eject returned its next step as a string and the printer maps a list, so run without --json it moved
+// the branch and then crashed ("result.next.map is not a function", exit 2) before printing what is owed.
+// Red on main (1eb40a2).
+test('eject run without --json prints its result and next step, and exits 0', t => {
+  const f = fixture(t);
+  const one = f.branch('pr-1', { 'b.txt': 'b\n' });
+  const two = f.branch('pr-2', { 'c.txt': 'c\n' });
+  const { out } = built(f, [f.member(1, one), f.member(2, two)]);
+  const script = path.join(__dirname, '..', 'scripts', 'toolkit-merge-train.cjs');
+  const run = spawnSync(process.execPath, [script, 'eject', '--manifest', out, '--branch', 'toolkit-train/one', '--pr', '2', '--reason', 'failed its review after boarding', '--main', 'main'],
+    { cwd: f.repo, encoding: 'utf8', env: { ...process.env, HOME: path.join(f.root, 'home'), USERPROFILE: path.join(f.root, 'home') } });
+  assert.equal(run.stderr, '');
+  assert.equal(run.status, 0, run.stdout);
+  const lines = run.stdout.trimEnd().split('\n');
+  assert.equal(lines[0], 'OK');
+  const record = JSON.parse(fs.readFileSync(out, 'utf8')).ejected[0];
+  const boardRevert = record.reverts.find(revert => revert.of === record.merge).commit;
+  assert.ok(lines.includes(`rejoin: after this train lands, on #2's branch: merge main, then git revert --no-edit ${boardRevert}, fix it and pass a fresh review; it boards a later train`), run.stdout);
+  assert.deepEqual(lines.slice(-2), ['Next:', `- push toolkit-train/one (no force), run verify and wait for CI; #2 stays open and must move off ${two.slice(0, 12)} or close before the train lands`]);
 });
