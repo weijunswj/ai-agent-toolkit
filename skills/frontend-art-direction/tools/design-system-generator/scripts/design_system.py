@@ -20,18 +20,37 @@ SEARCH_CONFIG = {
 
 # Dense internal tools (upstream #633): an app-shell layout instead of a marketing landing
 # pattern, and no glass or blur-heavy style over data tables.
-# Upstream's internal-tool words, split in two (a Toolkit change): strong words always mean an
-# internal tool; weak words also name products and topics ("game console store", "news dispatch
-# newsletter"), so beside a public-site word they count only with a second weak word or a staff word.
-_STRONG_INTERNAL_TOOL_MARKERS = (
-    "admin", "back-office", "back office", "backoffice", "erp",
-    "internal tool", "workbench", "control panel",
+# Upstream matches single words, but its words also name products, trades and publications
+# ("game console retailer", "Columbus Dispatch newspaper", "ERP consulting firm"). A Toolkit change
+# reads the head noun of the main phrase (its last word before "for", "about" and similar) instead:
+# "store operations dashboard" is a dashboard, "woodworking workbench store" is a store.
+_ALWAYS_INTERNAL_TOOL_PHRASES = ("internal tool", "internal tools", "back-office", "back office", "backoffice")
+# A tool in its own right when it heads the phrase ("ERP for a shoe shop", "school admin").
+_SYSTEM_HEAD_WORDS = ("admin", "erp")
+# Name a tool only beside a second tool word or a staff or workplace word ("operations console",
+# "shop console for managers", "warehouse dispatch"); alone they also name products ("PlayStation console").
+_TOPIC_HEAD_WORDS = ("operations", "dispatch", "console", "workbench")
+# Tool nouns: a tool when an internal-tool word is in the query ("machine shop dispatch board").
+_TOOL_HEAD_WORDS = (
+    "dashboard", "panel", "system", "software", "tool", "portal", "app", "application",
+    "interface", "backend", "board", "screen", "center", "centre",
 )
-_WEAK_INTERNAL_TOOL_MARKERS = ("operations", "dispatch", "console")
-_PUBLIC_SITE_MARKERS = (
-    "store", "shop", "e-commerce", "ecommerce", "newsletter", "magazine", "blog", "news",
+# Board, screen and center also name job boards, TV screens and venues, so they need a tool word
+# right before them ("dispatch board", "operations center").
+_ADJACENT_ONLY_HEAD_WORDS = ("board", "screen", "center", "centre")
+_INTERNAL_TOOL_WORDS = _SYSTEM_HEAD_WORDS + _TOPIC_HEAD_WORDS
+_HEAD_VOCABULARY = _INTERNAL_TOOL_WORDS + _TOOL_HEAD_WORDS
+_STAFF_AND_WORKPLACE_MARKERS = (
+    "staff", "employee", "employees", "internal", "team", "teams", "manager", "managers",
+    "editor", "editors", "driver", "drivers", "agent", "agents", "operator", "operators",
+    "dispatcher", "dispatchers", "courier", "couriers", "technician", "technicians",
+    "warehouse", "warehouses", "newsroom", "fleet", "depot", "logistics",
+    "developer", "developers", "devops", "cloud", "server", "network",
 )
-_STAFF_MARKERS = ("staff", "employee", "employees", "internal")
+_MAIN_PHRASE_ENDS = (
+    "for", "about", "with", "to", "in", "on", "at", "by", "from", "that", "which", "where",
+    "using", "via",
+)
 _LANDING_QUERY_MARKERS = (
     "landing", "landing page", "marketing", "homepage", "home page",
     "waitlist", "coming soon",
@@ -74,19 +93,49 @@ def _matches_phrase(text, markers):
     return bool(_matched_phrases(text, markers))
 
 
+def _words(text):
+    return re.findall(r"[a-z0-9]+", (text or "").lower())
+
+
+def _singular(word):
+    """The word, or its singular when that is a tool word ("dashboards", "workbenches")."""
+    for suffix in ("es", "s"):
+        if word.endswith(suffix) and word[: -len(suffix)] in _HEAD_VOCABULARY:
+            return word[: -len(suffix)]
+    return word
+
+
+def _main_phrase_words(query):
+    """The query's words before the first "for", "about" and similar: "ERP for a shoe shop" -> ["erp"]."""
+    words = _words(query)
+    for index, word in enumerate(words):
+        if word in _MAIN_PHRASE_ENDS:
+            return words[:index]
+    return words
+
+
 def _query_wants_app_shell(query):
     """True when the query names an internal tool and does not ask for a landing page."""
     if _matches_phrase(query, _LANDING_QUERY_MARKERS):
         return False
-    if _matches_phrase(query, _STRONG_INTERNAL_TOOL_MARKERS):
+    if _matches_phrase(query, _ALWAYS_INTERNAL_TOOL_PHRASES):
         return True
-    weak = _matched_phrases(query, _WEAK_INTERNAL_TOOL_MARKERS)
-    if not weak:
+    words = _main_phrase_words(query)
+    if not words:
         return False
-    plural_public = tuple(f"{marker}s" for marker in _PUBLIC_SITE_MARKERS)
-    if not _matches_phrase(query, _PUBLIC_SITE_MARKERS + plural_public):
+    head = _singular(words[-1])
+    if head in _SYSTEM_HEAD_WORDS:
         return True
-    return len(weak) > 1 or _matches_phrase(query, _STAFF_MARKERS)
+    tool_words = sum(_singular(word) in _INTERNAL_TOOL_WORDS for word in _words(query))
+    tool_words += _matches_phrase(query, ("control panel", "control panels"))
+    if head in _TOPIC_HEAD_WORDS:
+        # The head counts itself, so a second tool word makes two.
+        return tool_words > 1 or _matches_phrase(query, _STAFF_AND_WORKPLACE_MARKERS)
+    if head in _ADJACENT_ONLY_HEAD_WORDS:
+        return len(words) > 1 and _singular(words[-2]) in _INTERNAL_TOOL_WORDS
+    if head in _TOOL_HEAD_WORDS:
+        return tool_words > 0
+    return False
 
 
 def _style_is_blur_heavy(style):
