@@ -1,5 +1,23 @@
 # Toolkit Changelog
 
+## 3.250.3
+
+### Fixed
+
+- **Readers-first check:** a regular expression after a prefix `++` or `--` (also `+++` and `---` with no space) no longer reads as a division, so a backtick inside it cannot hide the lines below; a one-line destructuring index set is also read as an array element, a computed index, or after `throw` or `case`.
+- **Readers-first check, one process:** a base read before by its full commit id is reused only while the repository still resolves that name to the same commit, so a branch named like a commit id that moved, or a repository replaced at the same folder, is read again.
+
+### Changed
+
+- The design-system generator now gives an internal tool (an admin panel, back office, ERP, workbench or control panel, or an operations, dispatch or console tool) an app-shell layout (sidebar, filters, status strip, data table and detail panel) instead of a marketing landing page, and never picks a glass or blur-heavy style for it. A landing-page ask keeps its landing pattern, and a shop, newsletter, magazine, blog or news site that only mentions operations, dispatch or a console (such as a game console store) keeps its own pattern. This follows upstream ui-ux-pro-max at its latest commit, where no data file changed.
+- The source lock lists each other upstream script change since the last review as not ported, with its reason.
+
+## 3.250.2
+
+### Fixed
+
+- **Removals wait out a held file on every Node version:** `toolkit cleanup`, `remove toolkit`, the same-chat rules refresh, the test runner and the hook test pack now retry a file Windows still holds (EBUSY or EPERM) every 100 ms up to a set wait. Node 24's own retry gave up on a held file at once. When the wait ends, the test runner and the hook test pack fail naming the folder, and `toolkit cleanup` and `remove toolkit` report the item as failed. The same-chat rules refresh leaves its temporary folder behind without failing, as before, so a held file never stops a chat.
+
 ## 3.250.1
 
 ### Fixed

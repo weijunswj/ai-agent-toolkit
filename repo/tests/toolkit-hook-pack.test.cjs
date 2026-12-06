@@ -6,9 +6,11 @@
 
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const pack = require('../scripts/toolkit-hook-pack.cjs');
+const { holdOnRemove } = require('./support/remove-temp-folder.cjs');
 // Runner tests pin the clock, so the 30-day known-bad check never depends on today's date.
 const PINNED = { now: Date.parse('2026-11-14T00:00:00Z') };
 
@@ -362,4 +364,16 @@ test('end to end: a real row runs through the Claude Code hooks as Claude Code s
   const code = await pack.main(['run', '--rows', 'ATTR.co-author-trailer', '--host', 'claude'], { write: text => lines.push(text) }, PINNED);
   assert.equal(code, 0, lines.join(''));
   assert.match(lines.join(''), /attribution\s+1\s+1\s+0/);
+});
+
+// A hook can still hold a file in its row's fixture as the row ends. Node 24's rmSync maxRetries gives
+// up on a held file at once (Node 22 retries), so the fixture's removal retries on any version.
+test('a row fixture with a file another process holds open is removed once the hold ends', async (t) => {
+  const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-pack-held-'));
+  t.after(() => fs.rmSync(scratch, { recursive: true, force: true }));
+  const fixture = new pack.Fixture(fs.mkdtempSync(path.join(scratch, 'row-')), {});
+  const seen = holdOnRemove(t, fixture.dir);
+  try { fixture.remove(); } finally { await seen.hold?.released; }
+  assert.equal(seen.target, fixture.dir, 'the fixture was removed while held');
+  assert.equal(fs.existsSync(fixture.dir), false, 'the fixture goes once the hold ends');
 });

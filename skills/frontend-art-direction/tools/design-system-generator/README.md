@@ -84,4 +84,6 @@ Upstream marks style and stack rows `active`, `supplemental` or `deprecated` in 
 
 A colour search for one exact `#rrggbb` code returns the palettes that use it in any colour column, in file order, with `match` set to `exact-color` (or `no-exact-color` when none does); any hex code in a query points auto-detection at colours.
 
+A query that names an internal tool gets an app-shell pattern (sidebar, filters, status strip, data table, detail panel) instead of a marketing landing pattern, and no glass or blur-heavy style. `admin`, `back office`, `ERP`, `internal tool`, `workbench` and `control panel` (whole words) always count. `operations`, `dispatch` and `console` also name products and topics, so next to `store`, `shop`, `e-commerce`, `newsletter`, `magazine`, `blog` or `news` they count only with a second of those three words or a staff word (`staff`, `employees`, `internal`): "game console store" keeps its shop pattern, "store operations console for staff" gets the app shell. A query that also asks for a landing, marketing or home page keeps its landing pattern.
+
 See [third-party notes](LICENSE-THIRD-PARTY-NOTES.md) for attribution.

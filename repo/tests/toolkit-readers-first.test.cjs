@@ -415,8 +415,9 @@ test('validate fails a pull request that adds what older copies cannot read with
       () => edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
         `const keys = ['schema', 'repository', 'started_at', 'passes'];\n${body.map(line => `    ${line}\n`).join('')}    checkShape(errors, doc, { all: [...keys] }, 'sweep history');`)]),
     // A division after postfix ++ or --, or after a property named like a keyword, stays a division,
-    // and a regular expression after `+-` or `-+` (no space) stays a regular expression, so neither a
-    // template opened later on the line nor a backtick inside the regular expression hides the code below.
+    // and a regular expression after `+-` or `-+` (no space), or after a prefix `++` or `--` (alone, or
+    // after a postfix one and a sign: `+++`, `---`), stays a regular expression, so neither a template
+    // opened later on the line nor a backtick inside the regular expression hides the code below.
     ...[
       ['a division after a property named new', 'const ratio = counts.new / counts.all; const message = `line one\nline two`;'],
       ['a division after postfix ++', 'const half = count++ / 2; const message = `line one\nline two`;'],
@@ -424,6 +425,11 @@ test('validate fails a pull request that adds what older copies cannot read with
       ['a division after a property named new inside a two-line template', 'const share = `${counts.new / counts.all}\nmore`;'],
       ['a regular expression after +-', 'const neg = 1+-/`/.lastIndex;'],
       ['a regular expression after -+', 'const pos = 1-+/`/.lastIndex;'],
+      ['a regular expression after +++', 'let count = 0; const n = count+++/`/.lastIndex;'],
+      ['a regular expression after ---', 'let count = 0; const n = count---/`/.lastIndex;'],
+      ['a regular expression after a prefix ++', 'const n = ++/`/.lastIndex;'],
+      ['a regular expression after a prefix --', 'const n = --/`/.lastIndex;'],
+      ['a regular expression after a sign and a prefix ++', 'const n = 1-++/`/.lastIndex;'],
     ].map(([what, above]) => [`a local list changed through Object.assign below ${what}`, /programme-state\.cjs line \d+ spreads keys in a check, a list validateSweepHistory changes, or hands to other code or another name/,
       () => {
         edit(STATE, 'function validateSweepHistory(doc) {', `${above}\n\nfunction validateSweepHistory(doc) {`);
@@ -440,6 +446,10 @@ test('validate fails a pull request that adds what older copies cannot read with
       ['after an else', "if (!doc) void 0; else [keys[3]] = ['example_destructured'];"],
       ['after a do', "do [keys[3]] = ['example_destructured']; while (false);"],
       ['after a spread', "const all = [...[keys[3]] = ['example_destructured']];"],
+      ['as an array element', "const all = [[keys[3]] = ['example_destructured']];"],
+      ['as a computed index', "const box = {}; box[[keys[3]] = ['example_destructured']] = 1;"],
+      ['after a throw', "const fail = () => { throw [keys[3]] = ['example_destructured']; };"],
+      ['after a case', "switch (doc) { case [keys[3]] = ['example_destructured']: break; }"],
     ].map(([what, line]) => [`a local list changed by a destructuring index set ${what} before its spread`, /programme-state\.cjs line \d+ spreads keys in a check, a list validateSweepHistory changes, or hands to other code or another name/,
       () => edit(STATE, "checkShape(errors, doc, { all: ['schema', 'repository', 'started_at', 'passes'] }, 'sweep history');",
         `const keys = ['schema', 'repository', 'started_at', 'passes'];\n    ${line}\n    checkShape(errors, doc, { all: [...keys] }, 'sweep history');`)]),
@@ -576,6 +586,24 @@ test('validate fails a pull request that adds what older copies cannot read with
   const listProblems = readers.readersFirstProblems({ workspace: root, base: older });
   assert.equal(listProblems.length, 1, listProblems.join(' | '));
   assert.match(listProblems[0], /adds the stored value S \(QUEUE_SIZES in programme-state\.cjs\), the stored value M .*the stored value L /);
+
+  // A base named by a branch is read on each call, never kept for the process: the same name moved to
+  // another commit gives that commit's result, even when the name looks like a full commit id.
+  const atFirst = readers.readersFirstProblems({ workspace: root, base });
+  assert.notDeepEqual(atFirst, listProblems, 'the two bases give different results');
+  for (const name of ['moving-base', 'b'.repeat(64)]) {
+    run('branch', '-f', name, base);
+    assert.deepEqual(readers.readersFirstProblems({ workspace: root, base: name }), atFirst, `${name} at the first base`);
+    run('branch', '-f', name, older);
+    assert.deepEqual(readers.readersFirstProblems({ workspace: root, base: name }), listProblems, `a moved branch base is read again (${name})`);
+  }
+  // A repository replaced at the same path that no longer holds a base read before cannot read it.
+  fs.rmSync(path.join(root, '.git'), { recursive: true, force: true });
+  run('init', '-q', '-b', 'main');
+  run('add', '-A');
+  run('-c', 'user.name=t', '-c', 'user.email=t@example.com', 'commit', '-q', '-m', 'a replaced repository');
+  assert.deepEqual(readers.readersFirstProblems({ workspace: root, base: older }),
+    [`the readers-first check cannot read the base ${older}, as this checkout does not hold it; fetch full history`], 'a replaced repository');
 });
 
 test('this repository passes its own readers-first check', () => {
