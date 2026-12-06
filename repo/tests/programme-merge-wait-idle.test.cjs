@@ -67,7 +67,7 @@ function fixture({ live = 3, tier = 'RISKY', files = ['skills/example/scripts/a.
   }
   storeNow = START;
   github.addPr(60, { head: sha('6'), contexts: GREEN, branch: 'toolkit/6-work', body: 'Change.\n\nRefs #6', files, createdAt: iso(START - 3600000) });
-  github.addComment(60, { body: `Toolkit-G2: PASS ${sha('6')} tier=${tier}\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus`, association: 'OWNER' });
+  github.addComment(60, { body: `Toolkit-G2: PASS ${sha('6')} tier=${tier}\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association: 'OWNER' });
   github.mainContexts = GREEN;
   const fx = { github, store, binding };
   fx.parent = () => store.read('parent', 421).doc;

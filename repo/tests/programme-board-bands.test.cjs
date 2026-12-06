@@ -56,9 +56,9 @@ function shape(issue, { lifecycle = 'ACTIVE', gate = null, pr = null, prs = unde
 
 // The board facts for one task, built as the reader gives them: the clock, the journal time of the
 // current assignment, the UNBLOCKED tasks and the finished ones.
-function factsFor({ outcome, doc }, { now = T0, journal, unblocked = false, finished = [], fixOwed = null, owedMerged = new Map() } = {}) {
+function factsFor({ outcome, doc }, { now = T0, journal, unblocked = false, finished = [], fixOwed = null, owedMerged = new Map(), reviewHeld = new Map() } = {}) {
   const journals = new Map(journal !== undefined ? [[outcome.issue, { assignment: doc.gate.assignment.id, at: journal === null ? null : iso(journal) }]] : []);
-  return { now, journals, unblocked: new Set(unblocked ? [outcome.issue] : []), finished: new Set(finished), fixOwed, owedMerged };
+  return { now, journals, unblocked: new Set(unblocked ? [outcome.issue] : []), finished: new Set(finished), fixOwed, owedMerged, reviewHeld };
 }
 
 const MATRIX = [
@@ -174,6 +174,11 @@ const MATRIX = [
     status: 'NOW · PAUSED', waiting: 'Note: after Alpha2 (replace with a readable blocker)' },
   { name: 'its open task PR passed review at its head, nobody on it', task: () => shape(51, { pr: { number: 510, state: 'OPEN', head: SHA }, review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: SHA, verdict: 'PASSED' }] } }),
     status: 'NOW · PAUSED', waiting: 'Merge due: PR #510' },
+  // #1467 S2 round cap: a round-2 PASS whose findings have no DONE WHEN row is the controller's chore (write
+  // the rows), never a fix round for the builder.
+  { name: 'its open task PR passed round-2 review with findings that have no row', task: () => shape(52, { pr: { number: 520, state: 'OPEN', head: SHA }, review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: SHA, verdict: 'PASSED' }] } }),
+    reviewHeld: new Map([[`520:${SHA}`, { number: 520, head: SHA, verdict: 'PASS', state: 'rows', round: 2, unrowed: ['L1', 'M1'] }]]),
+    status: 'NOW · PAUSED', waiting: 'Rows due: PR #520 (its round-2 G2 findings L1, M1 need DONE WHEN rows; no fix round)' },
   { name: 'G1 waiting on the owner, session closed, the owner paused the lane (SQAG #306 at 17:00Z)',
     task: () => shape(306, { gate: { role: 'G1', id: 'g1-306-d', state: 'WAITING_OWNER', session: 'closed', closedAt: T0 - 37 * MIN }, pr: { number: 469, state: 'MERGED', head: SHA }, rows: { ticked: 0, total: 8 }, next: NEXT_306 }),
     journal: T0 - 56 * MIN, status: 'NOW · BLOCKED', waiting: `Owner: ${NEXT_306.slice(0, 117)}...` },
@@ -193,7 +198,7 @@ const MATRIX = [
 
 for (const row of MATRIX) test(`closure matrix: ${row.name} reads ${row.status} / ${row.waiting}`, () => {
   const task = row.task();
-  const facts = factsFor(task, { journal: row.journal, unblocked: row.unblocked, finished: row.finished, owedMerged: row.owedMerged });
+  const facts = factsFor(task, { journal: row.journal, unblocked: row.unblocked, finished: row.finished, owedMerged: row.owedMerged, reviewHeld: row.reviewHeld });
   assert.equal(state.statusCell(task.outcome, task.doc, facts), row.status);
   assert.equal(state.waitingCell(task.outcome, task.doc, facts), row.waiting);
 });
@@ -201,7 +206,7 @@ for (const row of MATRIX) test(`closure matrix: ${row.name} reads ${row.status} 
 test('every started open task lands in exactly one NOW band with a reason; a month on, IN PROGRESS only as a quiet gate the controller is to confirm', () => {
   for (const row of MATRIX) {
     const task = row.task();
-    const facts = factsFor(task, { journal: row.journal, unblocked: row.unblocked, finished: row.finished, owedMerged: row.owedMerged });
+    const facts = factsFor(task, { journal: row.journal, unblocked: row.unblocked, finished: row.finished, owedMerged: row.owedMerged, reviewHeld: row.reviewHeld });
     const status = state.statusCell(task.outcome, task.doc, facts);
     if (!state.isFinished(task.outcome, task.doc) && state.taskStarted(task.doc)) {
       assert.ok(state.NOW_BANDS.includes(status), `${row.name}: ${status}`);
@@ -240,13 +245,14 @@ const CHORES = new Map([
   ['red-first (#1467 row 30 G2 M1): an owner decision a free-text blocker holds, its G1 interrupted, stays blocked', 'note'],
   ['red-first (#1467 row 30): the owner\'s UAT waiting on a free-text blocker reads as that note, not as the owner\'s', 'note'],
   ['its open task PR passed review at its head, nobody on it', 'merge'],
+  ['its open task PR passed round-2 review with findings that have no row', 'findings'],
 ]);
 test('red-first (INT-TK421-1529): controllerChore names the chore a task\'s next step is, and null for lane work or anyone else\'s step', () => {
   for (const name of CHORES.keys()) assert.ok(MATRIX.some(row => row.name === name), `a matrix row named ${name}`);
   assert.deepEqual([...new Set(CHORES.values())].sort(), Object.keys(state.CONTROLLER_CHORES).sort(), 'every chore kind is shown by a real shape');
   for (const row of MATRIX) {
     const task = row.task();
-    const facts = factsFor(task, { journal: row.journal, unblocked: row.unblocked, finished: row.finished, owedMerged: row.owedMerged });
+    const facts = factsFor(task, { journal: row.journal, unblocked: row.unblocked, finished: row.finished, owedMerged: row.owedMerged, reviewHeld: row.reviewHeld });
     const chore = state.controllerChore(task.outcome, task.doc, facts);
     assert.equal(chore?.kind ?? null, CHORES.get(row.name) ?? null, row.name);
     if (chore) assert.equal(chore.step, state.CONTROLLER_CHORES[chore.kind], row.name);
@@ -1005,17 +1011,24 @@ test('red-first: an agent UAT restarted at the same head with new evidence takes
 // G2 L1 on PR 1733: a PASS that lists Lows or open Mediums owes its builder a fix first (FIX_DUE, as the
 // landing read says), so its task is lane work reading Fix due, never the merge chore. The recorded verdict
 // holds no Lows, so the board takes them from the verdicts a pass read (boardFacts' verdicts). Red on
-// 54af00c: Merge due, the merge chore.
+// 54af00c: Merge due, the merge chore. Since the #1467 S2 round cap the verdict read carries its landing
+// state: 'fix' (round 1 with findings) is Fix due; 'rows' (round 2 on, findings with no row) is the
+// controller's findings chore, never a fix round.
 test('red-first (G2 L1 on PR 1733): a PASS listing Lows reads Fix due, lane work; a clean PASS stays the merge chore', () => {
   const task = shape(52, { pr: { number: 520, state: 'OPEN', head: SHA }, review: { state: 'PASSED', verdicts: [{ reviewer: 'g2', head: SHA, verdict: 'PASSED' }] } });
   const read = verdicts => state.boardFacts({ outcomes: [task.outcome], attention: [] }, new Map([[52, task.doc]]), { now: T0, verdicts });
-  const owed = read([{ number: 520, head: SHA, verdict: 'PASS', lows: 2, mediums: 0 }]);
+  const owed = read([{ number: 520, head: SHA, verdict: 'PASS', state: 'fix', lows: 2, mediums: 0 }]);
   assert.equal(state.statusCell(task.outcome, task.doc, owed), 'NOW · PAUSED');
   assert.equal(state.waitingCell(task.outcome, task.doc, owed), 'Fix due: PR #520 (its G2 PASS lists fixes)');
   assert.equal(state.controllerChore(task.outcome, task.doc, owed), null, 'a builder fix is lane work');
-  assert.equal(state.waitingCell(task.outcome, task.doc, read([{ number: 520, head: SHA, verdict: 'PASS', lows: 0, mediums: 1 }])), 'Fix due: PR #520 (its G2 PASS lists fixes)', 'an open Medium too');
+  assert.equal(state.waitingCell(task.outcome, task.doc, read([{ number: 520, head: SHA, verdict: 'PASS', state: 'fix', lows: 0, mediums: 1 }])), 'Fix due: PR #520 (its G2 PASS lists fixes)', 'an open Medium too');
+  const rows = read([{ number: 520, head: SHA, verdict: 'PASS', state: 'rows', round: 2, unrowed: ['L1'], lows: 1, mediums: 0 }]);
+  assert.equal(state.waitingCell(task.outcome, task.doc, rows), 'Rows due: PR #520 (its round-2 G2 findings L1 need DONE WHEN rows; no fix round)', 'round 2: rows, not a fix');
+  assert.equal(state.controllerChore(task.outcome, task.doc, rows)?.kind, 'findings');
+  const invalid = read([{ number: 520, head: SHA, verdict: 'PASS', state: 'invalid', round: 1, reason: 'it has no count lines' }]);
+  assert.equal(state.waitingCell(task.outcome, task.doc, invalid), 'Review held: PR #520 (its G2 verdict cannot land: the reviewer posts it again)', 'a count-less PASS is not clean');
   // A clean PASS, one at an older head, or no verdict read at all: the merge chore as before.
-  for (const verdicts of [[{ number: 520, head: SHA, verdict: 'PASS', lows: 0, mediums: 0 }], [{ number: 520, head: 'b'.repeat(40), verdict: 'PASS', lows: 2, mediums: 0 }], undefined]) {
+  for (const verdicts of [[{ number: 520, head: SHA, verdict: 'PASS', state: 'ready', lows: 0, mediums: 0 }], [{ number: 520, head: 'b'.repeat(40), verdict: 'PASS', state: 'fix', lows: 2, mediums: 0 }], undefined]) {
     assert.equal(state.controllerChore(task.outcome, task.doc, read(verdicts))?.kind, 'merge', JSON.stringify(verdicts));
   }
 });

@@ -517,9 +517,23 @@ class FakeGitHub {
     }
     // The boarding read: the default branch's head, when it was committed (mainCommittedAt, else long
     // ago) and its checks (mainHead, mainContexts), and each
-    // pull request's head and branch, base, draft flag, changed files, newest twenty comments and checks.
+    // pull request's head and branch, base, draft flag, body, changed files, newest hundred comments and checks.
     // The rows' verdict read: each pull request's newest hundred comments, oldest first (prComments).
-    if (/p\d+: pullRequest/.test(body.query) && body.query.includes('comments(last:100)')) {
+    // The boarding read's task pages (boardingTasks): each issue's body, null for a number GitHub does not
+    // have (with a NOT_FOUND error), and no body for a pull request; boardingTasksRefused refuses the read.
+    if (body.query.includes('boardingTasks')) {
+      if (this.boardingTasksRefused) return ok(502, { message: 'Bad gateway' });
+      const repository = {};
+      const errors = [];
+      for (const [, alias, number] of body.query.matchAll(/(t\d+): issueOrPullRequest\(number:(\d+)\)/g)) {
+        const issue = this.issues.get(Number(number));
+        if (issue) repository[alias] = { __typename: 'Issue', body: issue.body };
+        else if (this.prs.has(Number(number))) repository[alias] = { __typename: 'PullRequest' };
+        else { repository[alias] = null; errors.push({ type: 'NOT_FOUND', path: ['repository', alias] }); }
+      }
+      return ok(200, { data: { repository }, ...(errors.length ? { errors } : {}) });
+    }
+    if (/p\d+: pullRequest/.test(body.query) && body.query.includes('comments(last:100)') && !body.query.includes('toolkitMarker')) {
       if (this.prCommentsRefused) return ok(502, { message: 'Bad gateway' });
       const repository = {};
       for (const match of body.query.matchAll(/p(\d+): pullRequest/g)) {
@@ -528,15 +542,15 @@ class FakeGitHub {
       }
       return ok(200, { data: { repository } });
     }
-    if (/p\d+: pullRequest/.test(body.query) && body.query.includes('comments(last:20)')) {
+    if (/p\d+: pullRequest/.test(body.query) && body.query.includes('toolkitMarker')) {
       const repository = { defaultBranchRef: { name: 'main', target: { oid: this.mainHead || 'f'.repeat(40), committedDate: this.mainCommittedAt || '2026-01-01T00:00:00Z', statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: this.mainContexts || [] } } } },
         // The repository's risk-tier list at its default branch (riskTiersText), if a test sets one.
         riskTiers: typeof this.riskTiersText === 'string' ? { text: this.riskTiersText } : null };
       for (const match of body.query.matchAll(/p(\d+): pullRequest/g)) {
         const pr = this.prs.get(Number(match[1]));
-        repository[`p${match[1]}`] = pr ? { number: pr.number, isDraft: pr.isDraft, headRefOid: pr.head, headRefName: pr.branch || '', baseRefName: pr.base || 'main',
+        repository[`p${match[1]}`] = pr ? { number: pr.number, isDraft: pr.isDraft, headRefOid: pr.head, headRefName: pr.branch || '', baseRefName: pr.base || 'main', body: pr.body || '',
           files: { pageInfo: { hasNextPage: false }, nodes: (pr.files || []).map(file => ({ path: file })) },
-          comments: { nodes: this.commentsOf(pr.number).slice(-20).map(comment => ({ body: comment.body, authorAssociation: comment.author_association, createdAt: comment.created_at, updatedAt: comment.updated_at })) },
+          comments: { nodes: this.commentsOf(pr.number).slice(-100).map(comment => ({ body: comment.body, authorAssociation: comment.author_association, createdAt: comment.created_at, updatedAt: comment.updated_at })) },
           commits: { nodes: [{ commit: { oid: pr.rollupOid, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: pr.hasNextPage }, nodes: pr.contexts } } } }] } } : null;
       }
       return ok(200, { data: { repository } });

@@ -836,7 +836,7 @@ function routeSaysGate(text) {
 const GREEN_RUN = [{ __typename: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', completedAt: iso(NOW - HOUR), databaseId: 1, checkSuite: { app: { databaseId: 15368 }, workflowRun: { event: 'pull_request', file: { path: '.github/workflows/validate.yml' } } }, isRequired: false }];
 function ready(fx, number, head) {
   fx.github.addPr(number, { head, contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR) });
-  fx.github.addComment(number, { body: `Toolkit-G2: PASS ${head} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus`, association: 'OWNER' });
+  fx.github.addComment(number, { body: `Toolkit-G2: PASS ${head} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association: 'OWNER' });
   return fx;
 }
 
@@ -852,7 +852,7 @@ test('O-37 a ready pull request left waiting with main free stops the controller
   // A new head is a new entry.
   fx.github.prs.get(2).head = 'b'.repeat(40);
   fx.github.prs.get(2).rollupOid = 'b'.repeat(40);
-  fx.github.addComment(2, { body: `Toolkit-G2: PASS ${'b'.repeat(40)} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus`, association: 'OWNER' });
+  fx.github.addComment(2, { body: `Toolkit-G2: PASS ${'b'.repeat(40)} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association: 'OWNER' });
   assert.equal(fx.run().outcome, 'BLOCK');
   // The cache's own LAND_DUE for it is left to the live read, so it is not listed twice.
   const again = fixture(t).controller().writeTranscript().desktop().net([{ id: 'aaaaaaaaaaaa', code: 'LAND_DUE', issue: 2, state: 'new', changed_at: iso(NOW - 5 * HOUR) }]);
@@ -868,7 +868,7 @@ test('O-37 a ready pull request left waiting with main free stops the controller
 // PASS listing Lows or open Mediums owe a fix (FIX_DUE), never LAND_DUE or TRAIN_BOARD_DUE, with main free
 // or busy. Red before the S2 fix (70e0a55's parent).
 test('O-37c a green PR whose PASS lists Lows or open Mediums is never listed to land or board', t => {
-  for (const [lines, mainBusy] of [['Lows: 2', false], ['Lows: 2', true], ['Lows: 0\nMediums: 1', true]]) {
+  for (const [lines, mainBusy] of [['Lows: 2\nMediums: 0', false], ['Lows: 2\nMediums: 0', true], ['Lows: 0\nMediums: 1', true]]) {
     const fx = fixture(t).controller().writeTranscript().desktop().net([]);
     fx.github.mainContexts = mainBusy ? [{ ...GREEN_RUN[0], status: 'IN_PROGRESS', conclusion: null, completedAt: null }] : GREEN_RUN;
     fx.github.addPr(2, { head: 'a'.repeat(40), contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR) });
@@ -881,6 +881,39 @@ test('O-37c a green PR whose PASS lists Lows or open Mediums is never listed to 
   clean.github.mainContexts = [{ ...GREEN_RUN[0], status: 'IN_PROGRESS', conclusion: null, completedAt: null }];
   ready(clean, 2, 'a'.repeat(40));
   assert.match(clean.run().output.reason, /- TRAIN_BOARD_DUE on PR #2: ready at aaaaaaa/);
+});
+
+// #1467 S2 round cap: a round-2 PASS whose findings have no DONE WHEN row stops the controller's turn to
+// write the rows (never a builder fix round, never FIX_DUE); once each finding is a tagged row the PR is
+// listed to land. A PASS with no count lines is not clean: it stops the turn as a verdict that cannot land.
+// Red before S2: the round-2 PASS read as FIX_DUE and the count-less PASS as LAND_DUE.
+test('O-37d round cap: round-2 findings with no row are the controller\'s rows step, a count-less PASS cannot land', t => {
+  const head = 'a'.repeat(40);
+  const finding = 'Lows: 1\nMediums: 0\nFinding: L1 kind=real family=board-text';
+  const roundTwo = (taskBody) => {
+    const fx = fixture(t).controller().writeTranscript().desktop().net([]);
+    fx.github.mainContexts = GREEN_RUN;
+    fx.github.addIssue(7, { body: taskBody });
+    fx.github.addPr(2, { head, contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR), body: 'Refs #7' });
+    fx.github.addComment(2, { body: `Toolkit-G2: FAIL ${'b'.repeat(40)} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus`, association: 'OWNER' });
+    fx.github.addComment(2, { body: `Toolkit-G2: PASS ${head} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\n${finding}`, association: 'OWNER' });
+    return fx;
+  };
+  const held = roundTwo('## DONE WHEN\n\n- [ ] **Board text:** reads plainly.\n').run();
+  assert.equal(held.outcome, 'BLOCK', JSON.stringify(held));
+  assert.match(held.output.reason, /G2 findings with no row, or verdicts that cannot land \(round cap, read live from GitHub\) \(1\):\n- PR #2 at aaaaaaa: its round-2 G2 PASS lists L1 with no row on #7/);
+  assert.doesNotMatch(held.output.reason, /(LAND_DUE|TRAIN_BOARD_DUE|FIX_DUE)[^\n]*PR #2/, 'neither landing nor a fix round');
+  const rowed = roundTwo('## DONE WHEN\n\n- [ ] **PR 2 G2 L1 (board text):** reads plainly.\n').run();
+  assert.match(rowed.output.reason, /- LAND_DUE on PR #2: ready at aaaaaaa/, 'a row for each finding: it lands');
+  assert.doesNotMatch(rowed.output.reason, /round cap/);
+  // A PASS with no count lines: not clean, never listed to land.
+  const countless = fixture(t).controller().writeTranscript().desktop().net([]);
+  countless.github.mainContexts = GREEN_RUN;
+  countless.github.addPr(2, { head, contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR) });
+  countless.github.addComment(2, { body: `Toolkit-G2: PASS ${head} tier=NORMAL\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus`, association: 'OWNER' });
+  const invalid = countless.run();
+  assert.match(invalid.output.reason, /- PR #2 at aaaaaaa: its G2 PASS cannot land: /);
+  assert.doesNotMatch(invalid.output.reason, /LAND_DUE on PR #2/);
 });
 
 // G2 Low on PR 1641 (R2-L4): a ready pull request held on purpose, its LAND_DUE disposed with the
@@ -900,7 +933,7 @@ test('O-37b a disposed LAND_DUE quiets the live read at that head only; a new he
   fx.github.prs.get(2).head = 'b'.repeat(40);
   fx.github.prs.get(2).rollupOid = 'b'.repeat(40);
   fx.github.addComment(2, { body: `Toolkit-G2: PASS ${'b'.repeat(40)} tier=NORMAL
-Route: host-verified opus-5.5/xhigh pin=owner-claude/opus`, association: 'OWNER' });
+Route: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association: 'OWNER' });
   const moved = fx.run();
   assert.equal(moved.outcome, 'BLOCK');
   assert.match(moved.output.reason, /- LAND_DUE on PR #2: ready at bbbbbbb/);
@@ -1041,7 +1074,11 @@ test('O-42 an acknowledged landing finding that runs past its due time stops the
 // idle with no message from here since. RESULT_UNREAD: a session this chat started ended a turn and
 // nothing here names it since. Red on S3's head: neither section existed.
 const VERDICT_ROUTE = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
-function fixDue(t, { verdict = 'FAIL', lows = null, mediums = null, builder = {}, message = null, env = null } = {}) {
+function fixDue(t, { verdict = 'FAIL', lows: givenLows = null, mediums: givenMediums = null, builder = {}, message = null, env = null } = {}) {
+  // A PASS that names one count gets the other as 0: the round cap reads a PASS only with both count lines.
+  const counted = verdict === 'PASS' && (givenLows !== null || givenMediums !== null);
+  const lows = counted ? givenLows ?? 0 : givenLows;
+  const mediums = counted ? givenMediums ?? 0 : givenMediums;
   const fx = fixture(t).controller();
   if (message) fx.send({ to: message.to }, { hoursAgo: message.hoursAgo });
   fx.writeTranscript();
@@ -1155,7 +1192,7 @@ function fixDueFromDesktop(t, { builders = [], child = {}, others = [], message 
   fx.net([]).desktop({}, [side(child), ...others.map(side)]);
   fx.github.addPr(2, { head: 'a'.repeat(40), contexts: [], createdAt: iso(NOW - 5 * HOUR) });
   fx.github.clock = NOW - 2 * HOUR;
-  fx.github.addComment(2, { body: `Toolkit-G2: PASS ${'a'.repeat(40)} tier=NORMAL\n${VERDICT_ROUTE}\nLows: 3`, association: 'OWNER' });
+  fx.github.addComment(2, { body: `Toolkit-G2: PASS ${'a'.repeat(40)} tier=NORMAL\n${VERDICT_ROUTE}\nLows: 3\nMediums: 0`, association: 'OWNER' });
   return fx.run();
 }
 
@@ -2020,7 +2057,7 @@ test('O-48 a free lane while a merge waits for the owner names the next task onc
   // A RISKY ready pull request: it waits only for the owner's merge card.
   fx.github.mainContexts = GREEN_RUN;
   fx.github.addPr(60, { head: 'c'.repeat(40), contexts: GREEN_RUN, createdAt: iso(NOW - 2 * HOUR), files: ['repo/scripts/a.cjs'] });
-  fx.github.addComment(60, { body: `Toolkit-G2: PASS ${'c'.repeat(40)} tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus`, association: 'OWNER' });
+  fx.github.addComment(60, { body: `Toolkit-G2: PASS ${'c'.repeat(40)} tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/opus\nLows: 0\nMediums: 0`, association: 'OWNER' });
   lanesCache(2);
   // No settings file on this computer yet: a note, never a guess at the lane count.
   const none = fx.run();

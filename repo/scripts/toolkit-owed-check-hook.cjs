@@ -41,6 +41,8 @@
 // - ready pull requests left waiting: read live from GitHub at this turn end (landingRead: the open list
 //   and one batched boarding read with gh, within 8 seconds), each ready pull request the landing rule
 //   says should be landing now (LAND_DUE with main free, TRAIN_BOARD_DUE while a landing is in flight).
+//   From the same read, the round cap's holds (reviewCapItems, review-cap.cjs): a PASS whose
+//   round-2-or-later findings have no row, or whose count lines or findings block do not read.
 // - landed tasks whose agent UAT has not started: the attention cache's agent_uats list, patched on
 //   each accepted controller write, so recording a merge with its UAT owed stops that same turn end.
 // - governance rows not read: the parts a governance table on this computer could not read, which it
@@ -50,7 +52,8 @@
 //   this check runs from, or a value a newer release derives missing, once per release; in a
 //   controller's session only (programmeBehind).
 // - ready work nobody is on (row 10), in a Claude desktop controller chat only: FIX_DUE, an open PR whose
-//   newest verdict at its head is a FAIL or a PASS listing Lows or open Mediums while its builder session
+//   newest verdict at its head is a FAIL or a PASS the round cap reads as a fix owed (round 1 with Lows or
+//   open Mediums) while its builder session
 //   (the cache's record, else a session this chat started that the app shows with that PR) sits idle with
 //   no message from this chat since the verdict; RESULT_UNREAD, a session this chat started that ended a turn
 //   that did work with nothing done about it here since (no message to it, archive or programme.cjs
@@ -545,6 +548,27 @@ function landingRead({ root, repository, env, deps }) {
   }
 }
 
+// The round cap's holds (#1467 S2, review-cap.cjs), from the live landing read: an open pull request whose
+// G2 PASS at its head lists round-2-or-later findings with no row (rows owed), or whose count lines or
+// findings block do not read (invalid), is the controller's step this turn, never a builder's fix round.
+// Each stops the turn once per head and set of findings. A task page the read could not get is a note.
+function reviewCapItems(landing) {
+  const out = { items: [], notes: [] };
+  for (const entry of landing.verdicts || []) {
+    if (entry.verdict !== 'PASS') continue;
+    const at = `PR #${entry.number} at ${String(entry.head).slice(0, 7)}`;
+    if (entry.state === 'rows') {
+      out.items.push({ key: `reviewcap:${entry.number}:${entry.head}:rows:${entry.unrowed.join(',')}`, section: 'reviewcap',
+        text: `${at}: its round-${entry.round} G2 PASS lists ${entry.unrowed.join(', ')} with no row on ${entry.tasks.map(task => `#${task}`).join(' or ')}: add \`- [ ] **PR ${entry.number} G2 <id> (<kind>):** ...\` DONE WHEN rows` });
+    } else if (entry.state === 'invalid') {
+      out.items.push({ key: `reviewcap:${entry.number}:${entry.head}:invalid`, section: 'reviewcap', text: `${at}: its G2 PASS cannot land: ${oneLine(entry.reason, 200)}` });
+    } else if (entry.state === 'unread') {
+      out.notes.push(`${at}: ${oneLine(entry.reason, 200)}, so whether its G2 findings have rows was not checked`);
+    }
+  }
+  return out;
+}
+
 // A gh transport whose calls all end by one deadline from now.
 function deadlineTransport(state, budgetMs) {
   const { spawnSync } = require('node:child_process');
@@ -659,11 +683,12 @@ function readyWork({ repository, transcript, side, cache, cacheModule, landing, 
     ...transcript.messages.filter(message => names.includes(message.target)).map(message => message.at),
     ...transcript.records.filter(record => record.command.includes(session) || (assignment && record.command.includes(assignment))).map(record => record.at),
   ].filter(Number.isFinite));
-  // FIX_DUE: the builder of each open PR whose newest verdict at its head owes a fix (a FAIL, or a PASS
-  // listing Lows or open Mediums). Its builder is the one the cache records, else the newest unarchived
+  // FIX_DUE: the builder of each open PR whose newest verdict at its head owes a fix (a FAIL, or a PASS the
+  // round cap reads as a fix owed: round 1 with Lows or open Mediums; from round 2 they are rows, the
+  // controller's, review-cap.cjs). Its builder is the one the cache records, else the newest unarchived
   // session this chat started that the desktop app shows with that PR of this repository as its own, not
   // one it only saw (#1467 S2).
-  const owed = (landing.verdicts || []).filter(entry => entry.verdict === 'FAIL' || entry.lows > 0 || entry.mediums > 0);
+  const owed = (landing.verdicts || []).filter(entry => entry.verdict === 'FAIL' || entry.state === 'fix');
   const byHash = new Map();
   if (owed.length && cache?.builders) {
     for (const path_ of sessionFiles(env, deps)) {
@@ -878,6 +903,9 @@ function owedList({ root, repository, transcript, cache, cacheModule, refreshing
   if (landing.note) notes.push(landing.note);
   const held = new Set((cache?.held_landings || []).map(entry => `${entry.pr}:${entry.head}`));
   items.push(...landing.items.filter(item => !held.has(`${item.pr}:${item.head}`)).map(({ pr, head, ...item }) => item));
+  const capHeld = reviewCapItems(landing);
+  items.push(...capHeld.items);
+  notes.push(...capHeld.notes);
   const lanes = transcript && transcript.controller ? freeLanes({ root, repository, cache, landing, deps }) : { items: [], notes: [], full: null };
   items.push(...lanes.items);
   notes.push(...lanes.notes);
@@ -1079,6 +1107,7 @@ const SECTIONS = Object.freeze({
   waitmiss: { title: 'Owner turn ended without the waiting session starts', step: () => `Start each first at the owner's next message, before any other tool call, with its same title and brief (${require('./toolkit-claude-waiting-launches.cjs').listCommand()} prints them); the prompt hook lists them at the top of that turn. Never retry it in this turn: a start after this stop may be refused because of the stop. While starts wait keep chained background work short: an owner message sent into a running turn opens no turn. It is not the owner's step: keep it off the Needs you list: the owner owes no go-ahead for it.` },
   unblocked: { title: 'Tasks whose prerequisites cleared since the last sweep (read live from GitHub)', step: command => `Name each first for the next free lane, ahead of the pick order: remove its met blockers (${command('update --issue <n> --patch <file>')}), then start or resume its gate in that lane. A task that only waited on its \`after\` list starts as it stands.` },
   landing: { title: 'Ready pull requests left waiting (read live from GitHub)', step: () => 'Land each this turn by the landing rule: run node repo/scripts/toolkit-merge-train.cjs find --pr <n>. With main free one ready pull request merges alone and two or more go as one train; while a landing is in flight it joins or starts a train. Where its merge waits for the owner\'s merge card, put the card up this turn.' },
+  reviewcap: { title: 'G2 findings with no row, or verdicts that cannot land (round cap, read live from GitHub)', step: () => 'For each finding with no row, add the DONE WHEN row on the named task page this turn, its text starting `**PR <n> G2 <id> (` (one row may name several ids, `L1 and L2`; a delta review writes `G2d`), so the pull request lands; never send round-2-or-later findings back to the builder for a fix round. For a verdict that cannot land, ask its reviewer to post it again with `Lows:`, `Mediums:` and one `Finding:` line per finding.' },
   agentuat: { title: 'Landed tasks whose agent UAT has not started', step: command => `Start each now in its own lane, in parallel with the gate lane, with the line Agent UAT: #<n> at <its head> in its brief, then record its start: ${command('update --issue <n> --patch <file>')} with private.agent_uat { "state": "STARTED", "at_head": "<its head>", "evidence": "<where it runs>" }. A landing is not done until each start is recorded.` },
   freelane: { title: 'Free lanes while a merge waits for the owner', step: command => `A pending owner merge holds no lane: start the named task's gate this turn (${command('show --queue')} shows the pick order and why). If you hold the lane on purpose, such as for the usage pace, say so in your closing message; this check asks again the next day.` },
   fixdue: { title: 'Fixes owed, with the builder idle', step: () => 'Send each builder its findings this turn (the verdict comment and its report), so it fixes them at its next turn; or say in the PR why the fix waits.' },

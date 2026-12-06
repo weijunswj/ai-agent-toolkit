@@ -179,7 +179,7 @@ function findFacts(f, number, head, runs, statuses) {
   fs.writeFileSync(file, JSON.stringify({
     default_branch: 'main',
     pulls: [{ number, draft: false, base: { ref: 'main' }, head: { sha: head }, body: `Change.\n\n${G1}\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #1` }],
-    comments: { [number]: [{ body: `Toolkit-G2: PASS ${head} tier=NORMAL\n${G2}`, author_association: 'OWNER', created_at: '2026-12-06T08:00:00Z' }] },
+    comments: { [number]: [{ body: `Toolkit-G2: PASS ${head} tier=NORMAL\n${G2}\nLows: 0\nMediums: 0`, author_association: 'OWNER', created_at: '2026-12-06T08:00:00Z' }] },
     files: { [number]: ['b.txt'] },
     ...facts.live(head, runs, statuses), ...facts.live(null, runs, statuses), main_committed_at: '2026-12-01T00:00:00Z',
   }));

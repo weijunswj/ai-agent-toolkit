@@ -62,7 +62,7 @@ const LANE_PICKS = 5;
 // The controller's chores the lanes part holds at most (programme-state.cjs laneChores, given this limit), and
 // their kinds (programme-state.cjs CONTROLLER_CHORES; a test holds the two lists equal).
 const CHORES_LIMIT = 8;
-const CHORE_KINDS = Object.freeze(['merge', 'returned', 'quiet', 'note', 'rows', 'close']);
+const CHORE_KINDS = Object.freeze(['merge', 'returned', 'quiet', 'note', 'rows', 'findings', 'close']);
 // At most this many waiting tasks are kept, each with at most WAIT_ON_LIMIT prerequisites.
 const WAIT_LIMIT = 200;
 const WAIT_ON_LIMIT = 20;

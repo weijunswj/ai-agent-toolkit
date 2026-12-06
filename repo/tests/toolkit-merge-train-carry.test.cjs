@@ -141,7 +141,7 @@ test('row 11: a PASS carries over a clean main merge (PR 1608 shape); hand-resol
   }));
   const plain = '8'.repeat(40);
   pulls.push({ number: 8, draft: false, base: { ref: 'main' }, head: { sha: plain }, body: `Change 8.\n\n${G1_STAMP}\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #108` });
-  const verdict = { body: `Toolkit-G2: PASS ${reviewed} tier=NORMAL\n${G2_STAMP}\n---\nReport: evidence/g2.md`, author_association: 'OWNER', created_at: '2026-11-30T00:00:00Z', html_url: 'https://example.test/c/pass' };
+  const verdict = { body: `Toolkit-G2: PASS ${reviewed} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0\n---\nReport: evidence/g2.md`, author_association: 'OWNER', created_at: '2026-11-30T00:00:00Z', html_url: 'https://example.test/c/pass' };
   const live = path.join(f.root, 'facts.json');
   fs.writeFileSync(live, JSON.stringify({
     default_branch: 'main', pulls,
@@ -166,7 +166,7 @@ test('row 11: a PASS carries over a clean main merge (PR 1608 shape); hand-resol
 test('row 11: a newest verdict that is a FAIL, or a PASS from a non-writer, carries nothing', t => {
   const f = fixture(t);
   const { reviewed, heads, api } = scratch();
-  const pass = when => ({ body: `Toolkit-G2: PASS ${reviewed} tier=NORMAL\n${G2_STAMP}\n---\nReport: x`, author_association: 'OWNER', created_at: `2026-11-30T00:0${when}:00Z`, html_url: 'https://example.test/c/pass' });
+  const pass = when => ({ body: `Toolkit-G2: PASS ${reviewed} tier=NORMAL\n${G2_STAMP}\nLows: 0\nMediums: 0\n---\nReport: x`, author_association: 'OWNER', created_at: `2026-11-30T00:0${when}:00Z`, html_url: 'https://example.test/c/pass' });
   const fail = { body: `Toolkit-G2: FAIL ${reviewed} tier=NORMAL\n${G2_STAMP}\n---\nReport: x`, author_association: 'OWNER', created_at: '2026-11-30T00:05:00Z', html_url: 'https://example.test/c/fail' };
   const pulls = [1, 2].map(number => ({ number, draft: false, base: { ref: 'main' }, head: { sha: heads.clean },
     body: `Change ${number}.\n\n${G1_STAMP}\nBump: patch\nUAT: NOT_REQUIRED (internal)\n\nRefs #${number + 100}` }));

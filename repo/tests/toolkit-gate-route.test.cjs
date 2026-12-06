@@ -9,6 +9,7 @@ const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
 const route = require('../scripts/toolkit-gate-route.cjs');
+const hostile = require('./support/hostile-inputs.cjs');
 
 const HEAD = 'a'.repeat(40);
 const registry = route.loadRegistry();
@@ -238,14 +239,14 @@ test('verdicts and G1 bodies carry the session\'s own stamp; an off-pin gate can
   const call = (file, tool_name, tool_input) => route.preToolUse({ transcript_path: file, cwd: dir, tool_name, tool_input }, { environment: {}, registry });
   const comment = text => ['mcp__github__add_issue_comment', { owner: 'o', repo: 'r', issue_number: 5, body: text }];
   const cases = [
-    ['G2 verdict with its stamp', g2, ...comment(`Toolkit-G2: PASS ${HEAD} tier=NORMAL\n${stamp2}\n---\nReport: x`), null],
+    ['G2 verdict with its stamp', g2, ...comment(`Toolkit-G2: PASS ${HEAD} tier=NORMAL\n${stamp2}\nLows: 0\nMediums: 0\n\nReport: x`), null],
     ['G2 verdict without a stamp', g2, ...comment(`Toolkit-G2: PASS ${HEAD} tier=NORMAL\n---\nReport: x`), /next line|line after the Toolkit-G2 verdict line/],
     ['G2 verdict claiming another route', g2, ...comment(`Toolkit-G2: PASS ${HEAD} tier=NORMAL\nRoute: launcher-attested opus-5.5/xhigh pin=owner-claude/opus, self-check unavailable\n---`), /exactly:\nRoute: host-verified/],
-    ['G2 verdict inline in gh', g2, 'Bash', { command: `gh pr comment 5 --body "Toolkit-G2: FAIL ${HEAD} tier=RISKY\\n${stamp2}\\n---\\nReport: x"` }, null],
+    ['G2 verdict inline in gh', g2, 'Bash', { command: `gh pr comment 5 --body "Toolkit-G2: FAIL ${HEAD} tier=RISKY\\n${stamp2}\\nLows: 0\\nMediums: 0\\n\\nReport: x"` }, null],
     ['G2 verdict inline in gh, unstamped', g2, 'Bash', { command: `gh pr comment 5 --body "Toolkit-G2: FAIL ${HEAD} tier=RISKY\\n---"` }, /route stamp/],
     ['ordinary comment', g2, ...comment('Thanks, looking now.'), null],
     ['non-gate verdict must say UNVERIFIED', none, ...comment(`Toolkit-G2: PASS ${HEAD} tier=NORMAL\n${stamp2}\n---`), /must be `Route: UNVERIFIED`/],
-    ['non-gate verdict saying UNVERIFIED', none, ...comment(`Toolkit-G2: PASS ${HEAD} tier=NORMAL\nRoute: UNVERIFIED\n---`), null],
+    ['non-gate verdict saying UNVERIFIED', none, ...comment(`Toolkit-G2: PASS ${HEAD} tier=NORMAL\nRoute: UNVERIFIED\nLows: 0\nMediums: 0`), null],
     ['a G1 never posts a verdict', g1, ...comment(`Toolkit-G2: PASS ${HEAD} tier=NORMAL\nRoute: UNVERIFIED\n---`), /G1 session does not post a Toolkit-G2 verdict/],
     ['G1 PR body with its stamp', g1, 'mcp__github__create_pull_request', { title: 't', head: 'b', base: 'main', body: `Builds it.\n\n${stamp1}\nBump: patch` }, null],
     ['G1 PR body without a stamp', g1, 'mcp__github__update_pull_request', { pullNumber: 5, body: 'Builds it.\n\nBump: patch' }, /exactly one route stamp line/],
@@ -360,7 +361,7 @@ test('only a published comment whose first line is a verdict is read as a verdic
   const verdict = `Toolkit-G2: PASS ${HEAD} tier=NORMAL`;
   const file = (name, text) => { const out = path.join(dir, name); fs.writeFileSync(out, text); return out; };
   const unstamped = file('unstamped.md', `${verdict}\n---\nReport: x\n`);
-  const stamped = file('stamped.md', `${verdict}\n${stamp2}\n---\nReport: x\n`);
+  const stamped = file('stamped.md', `${verdict}\n${stamp2}\nLows: 0\nMediums: 0\n\n---\nReport: x\n`);
   const call = (session, tool_name, tool_input) => route.preToolUse({ transcript_path: session, cwd: dir, tool_name, tool_input }, { environment: {}, registry });
   const read = `gh api repos/o/r/issues/5/comments --jq '.[] | select(.body | startswith("${verdict}")) | .html_url'`;
   const heredoc = text => `gh pr comment 5 --body "$(cat <<'EOF'\n${text}\nEOF\n)"`;
@@ -374,9 +375,9 @@ test('only a published comment whose first line is a verdict is read as a verdic
     ['search with GET fields', none, 'Bash', { command: `gh api -X GET search/issues -f q="${verdict}"` }, null],
     ['gh pr view', g1, 'Bash', { command: `gh pr view 5 --comments | grep "${verdict}"` }, null],
     // Real verdict posts, every way gh writes one.
-    ['G2 heredoc verdict with its stamp', g2, 'Bash', { command: heredoc(`${verdict}\n${stamp2}\n---\nReport: x`) }, null],
+    ['G2 heredoc verdict with its stamp', g2, 'Bash', { command: heredoc(`${verdict}\n${stamp2}\nLows: 0\nMediums: 0\n\nReport: x`) }, null],
     ['G2 heredoc verdict, unstamped', g2, 'Bash', { command: heredoc(`${verdict}\n---\nReport: x`) }, /route stamp/],
-    ['G2 api raw field with its stamp', g2, 'Bash', { command: `gh api repos/o/r/issues/5/comments -f body="${verdict}\n${stamp2}\n---"` }, null],
+    ['G2 api raw field with its stamp', g2, 'Bash', { command: `gh api repos/o/r/issues/5/comments -f body="${verdict}\n${stamp2}\nLows: 0\nMediums: 0"` }, null],
     ['G2 api raw field, unstamped', g2, 'Bash', { command: `gh api repos/o/r/issues/5/comments -f body="${verdict}\n---"` }, /route stamp/],
     ['G2 api -F body file, unstamped', g2, 'Bash', { command: `gh api repos/o/r/issues/5/comments -F body=@${unstamped}` }, /route stamp/],
     ['G2 api --field body file, unstamped', g2, 'Bash', { command: `gh api repos/o/r/issues/5/comments --field body=@${unstamped}` }, /route stamp/],
@@ -393,6 +394,67 @@ test('only a published comment whose first line is a verdict is read as a verdic
     const got = call(session, tool, input);
     if (want) assert.match(got || '', want, name); else assert.equal(got, null, `${name}: ${got}`);
   }
+});
+
+// #1467 S2 M2, the review format: a published verdict carries `Lows:`, `Mediums:` and one `Finding:`
+// line per finding in its header, at any round, refused at the post when it does not (the landing read
+// holds such a verdict too). Red-first: rows 2 to 7 and 12 were allowed before S2; the rest are controls.
+test('M2: a published verdict carries valid count lines and a findings block, or the post is refused', t => {
+  const dir = scratch(t);
+  const g2 = transcript(dir, { brief: G2, effort: 'xhigh' });
+  const g1 = transcript(dir, { brief: G1 });
+  const stamp2 = 'Route: host-verified opus-5.5/xhigh pin=owner-claude/opus';
+  const verdict = (result = 'PASS') => `Toolkit-G2: ${result} ${HEAD} tier=NORMAL\n${stamp2}`;
+  const F = (id, rest = 'kind=real family=board-text') => `Finding: ${id} ${rest}`;
+  const post = (session, body) => route.preToolUse({ transcript_path: session, cwd: dir, tool_name: 'mcp__github__add_issue_comment', tool_input: { body } }, { environment: {}, registry });
+  const shellPost = (session, body) => route.preToolUse({ transcript_path: session, cwd: dir, tool_name: 'Bash', tool_input: { command: `gh pr comment 5 --body "$(cat <<'EOF'\n${body}\nEOF\n)"` } }, { environment: {}, registry });
+  const refused = /a Toolkit-G2 verdict's header .* carries `Lows: <n>` and `Mediums: <n>` lines and one `Finding: <L\|M><1-99> kind=/;
+  const rows = [
+    ['1 counts 0 and 0', verdict(), ['Lows: 0', 'Mediums: 0'], null],
+    ['2 no count lines', verdict(), [], /no `Lows:` and `Mediums:` lines/],
+    ['3 Lows 1 with one valid Finding', verdict(), ['Lows: 1', 'Mediums: 0', F('L1')], null],
+    ['4a Lows 1 with no Finding line', verdict(), ['Lows: 1', 'Mediums: 0'], /have no Finding lines/],
+    ['4b Lows 1 with two Finding lines', verdict(), ['Lows: 1', 'Mediums: 0', F('L1'), F('L2')], /differ/],
+    ['5a unknown kind', verdict(), ['Lows: 1', 'Mediums: 0', F('L1', 'kind=minor family=x')], /a Finding line does not read/],
+    ['5b id L-A', verdict(), ['Lows: 1', 'Mediums: 0', F('L-A')], /a Finding line does not read/],
+    ['5c id L0', verdict(), ['Lows: 1', 'Mediums: 0', F('L0')], /a Finding line does not read/],
+    ['5d family with a capital', verdict(), ['Lows: 1', 'Mediums: 0', F('L1', 'kind=real family=Board')], /a Finding line does not read/],
+    ['5e family with a space', verdict(), ['Lows: 1', 'Mediums: 0', F('L1', 'kind=real family=board text')], /a Finding line does not read/],
+    ['6a rare-tested with no fix=', verdict(), ['Lows: 1', 'Mediums: 0', F('L1', 'kind=rare-tested family=x')], /rare-tested with no `fix=`/],
+    ['6b real with a fix=', verdict(), ['Lows: 1', 'Mediums: 0', F('L1', 'kind=real family=x fix=evidence/g1/fix.md')], /takes no `fix=`/],
+    ['7 Finding M1 while Mediums 0', verdict(), ['Lows: 0', 'Mediums: 0', F('M1')], /differ/],
+    ['8 FAIL with valid counts and block', verdict('FAIL'), ['Lows: 0', 'Mediums: 1', F('M1')], null],
+  ];
+  for (const [name, head, lines, want] of rows) {
+    const body = [head, ...lines, '', 'Report: evidence/g2/REPORT.md'].join('\n');
+    for (const [how, got] of [['mcp', post(g2, body)], ['shell', shellPost(g2, body)]]) {
+      if (want) { assert.match(got || '', refused, `${name} (${how})`); assert.match(got, want, `${name} (${how})`); } else assert.equal(got, null, `${name} (${how}): ${got}`);
+    }
+  }
+  // A rare-tested finding with its fix= passes.
+  assert.equal(post(g2, [verdict(), 'Lows: 1', 'Mediums: 0', F('L1', 'kind=rare-tested family=x fix=evidence/g1-1/fix.md')].join('\n')), null);
+  // Count lines after the first blank line are not the header: refused.
+  assert.match(post(g2, [verdict(), '', 'Lows: 0', 'Mediums: 0'].join('\n')) || '', /no `Lows:` and `Mediums:` lines/);
+  // A shell body ends at its quote: lines past it are the command's, not the verdict's.
+  assert.match(route.preToolUse({ transcript_path: g2, cwd: dir, tool_name: 'Bash', tool_input: { command: `gh pr comment 5 --body "Toolkit-G2: PASS ${HEAD} tier=NORMAL\\n${stamp2}\\nSee the report." && echo "Lows: 0\\nMediums: 0"` } }, { environment: {}, registry }) || '', /no `Lows:` and `Mediums:` lines/);
+  // 9: an ordinary comment; 10: a verdict quoted mid-report (not line 1). Both pass with no block.
+  assert.equal(post(g2, 'Thanks, looking now.'), null, 'row 9');
+  assert.equal(post(g2, `Round 2 report.\n${verdict()}\nquoted above.`), null, 'row 10');
+  // 11: a G1 session never posts a verdict, valid block or not.
+  assert.match(post(g1, [verdict(), 'Lows: 0', 'Mediums: 0'].join('\n')) || '', /G1 session does not post a Toolkit-G2 verdict/, 'row 11');
+  // 12: hostile inputs on the Finding line are refused (default deny), through the hook.
+  const good = [verdict(), 'Lows: 1', 'Mediums: 0', F('L1')];
+  const accepts = text => post(g2, text) === null;
+  assert.equal(accepts(good.join('\n')), true);
+  const shapes = hostile.cases(['line-breaks', 'invisible', 'free-text'], ['text']).map(shape => ({ id: shape.id, text: [...good.slice(0, 3), `${F('L1')}${shape.text}`].join('\n') }))
+    .concat([
+      { id: 'nul', text: [...good.slice(0, 3), `${F('L1')}${String.fromCodePoint(0)}`].join('\n') },
+      { id: 'cr-inside', text: [...good.slice(0, 3), F('L1').replace(' kind', `${String.fromCodePoint(0x0d)} kind`)].join('\n') },
+      { id: 'zero-width-in-id', text: [...good.slice(0, 3), F('L1').replace('L1', `L${String.fromCodePoint(0x200b)}1`)].join('\n') },
+      { id: 'non-ascii-family', text: [...good.slice(0, 3), F('L1', `kind=real family=b${String.fromCodePoint(0x043e)}ard`)].join('\n') },
+      { id: 'overlong', text: [...good.slice(0, 3), `${F('L1')}${' '.repeat(500)}`].join('\n') },
+    ]);
+  hostile.expectDefaultDeny(assert, accepts, shapes);
 });
 
 // The route seam (INT-TK421-1515): a gate's pin is read through the controller settings reader, so the

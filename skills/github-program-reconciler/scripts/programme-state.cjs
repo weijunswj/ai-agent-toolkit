@@ -3177,6 +3177,7 @@ const CONTROLLER_CHORES = Object.freeze({
   quiet: 'quiet gate to confirm',
   note: 'free-text note to rewrite as a readable blocker',
   rows: 'rows to tick after a merge',
+  findings: 'G2 findings to write as rows, or a verdict to have posted again',
   close: 'close',
 });
 
@@ -3353,10 +3354,15 @@ function boardFacts(parent, docs, { now, journals = new Map(), verdicts = null, 
     unblocked: new Set((parent?.attention || []).filter(entry => entry.code === 'UNBLOCKED' && [...OPEN_FINDING_STATES, 'disposed'].includes(entry.state)
       && !(Date.parse(docs?.get(entry.issue)?.private?.blockers_at || '') > Date.parse(entry.changed_at))).map(entry => entry.issue)),
     finished: new Set(outcomes.filter(outcome => isFinished(outcome, docs.get(outcome.issue))).map(outcome => outcome.issue)),
-    // The pull request heads whose newest G2 verdict a pass read is a PASS listing Lows or open Mediums
-    // (`<number>:<head>`): the builder owes a fix first (FIX_DUE), as the landing read says. The recorded
-    // verdict holds no Lows, so a read with no verdicts (null) cannot tell, and a PASS reads as a merge due.
-    fixOwed: Array.isArray(verdicts) ? new Set(verdicts.filter(entry => entry.verdict === 'PASS' && (entry.lows > 0 || entry.mediums > 0)).map(entry => `${entry.number}:${entry.head}`)) : null,
+    // The pull request heads whose newest G2 verdict a pass read is a PASS the round cap reads as a fix owed
+    // (`<number>:<head>`, boardingOf's state fix): the builder owes a fix first (FIX_DUE), as the landing read
+    // says. The recorded verdict holds no Lows, so a read with no verdicts (null) cannot tell, and a PASS
+    // reads as a merge due.
+    fixOwed: Array.isArray(verdicts) ? new Set(verdicts.filter(entry => entry.verdict === 'PASS' && entry.state === 'fix').map(entry => `${entry.number}:${entry.head}`)) : null,
+    // The PASSes the round cap holds for the controller (`<number>:<head>` -> the verdict entry): rows owed
+    // for round-2-or-later findings, a verdict whose counts or findings block does not read, or a task page
+    // not read. Each is the controller's step, never a merge due and never the builder's fix.
+    reviewHeld: Array.isArray(verdicts) ? new Map(verdicts.filter(entry => entry.verdict === 'PASS' && ['rows', 'invalid', 'unread'].includes(entry.state)).map(entry => [`${entry.number}:${entry.head}`, entry])) : new Map(),
     // The tasks whose newest merged PR, as a pass read it, still says `UAT: OWNER_TEST_NEEDED` with nothing
     // settling it (issue -> PR number; owedMergedUat): the sign-off cell names that owner test.
     owedMerged: owedMerged instanceof Map ? owedMerged : new Map(),
@@ -3587,6 +3593,9 @@ function pausedFact(outcome, child, facts, { waits, met, ower }) {
   const pr = child.pr || {};
   if (['OPEN', 'DRAFT'].includes(pr.state) && child.review?.state === 'PASSED' && (child.review.verdicts || []).some(verdict => verdict.head === pr.head)) {
     if (facts.fixOwed?.has(`${pr.number}:${pr.head}`)) return lane(`Fix due: PR #${pr.number} (its G2 PASS lists fixes)`);
+    const held = facts.reviewHeld?.get(`${pr.number}:${pr.head}`);
+    if (held?.state === 'rows') return { text: `Rows due: PR #${pr.number} (its round-${held.round} G2 findings ${held.unrowed.join(', ')} need DONE WHEN rows; no fix round)`, chore: 'findings' };
+    if (held) return { text: `Review held: PR #${pr.number} (${held.state === 'unread' ? 'a task page for its G2 findings was not read' : 'its G2 verdict cannot land: the reviewer posts it again'})`, chore: 'findings' };
     if (facts.verdictsUnread) return { text: `Merge or fix due: PR #${pr.number} (G2 verdict not read: ${facts.verdictsUnread})`, chore: 'merge' };
     return { text: `Merge due: PR #${pr.number}`, chore: 'merge' };
   }
@@ -6217,8 +6226,12 @@ class ProgrammeGraphReader {
 
   // What boarding needs (boardingOf), twenty pull requests to a request: the default branch's head, when
   // it was committed and its check rollup, and each pull request's head and its branch, base, draft flag,
-  // newest twenty comments, check rollup at its head and first hundred changed files (for the lone-landing
-  // test). A refused or partial read throws, so boarding stays unread and holds.
+  // body, newest hundred comments (every verdict, so the round cap counts rounds; a read cut at a hundred
+  // can only count fewer rounds, which never lands more), check rollup at its head and first hundred changed
+  // files (for the lone-landing test). A refused or partial read throws, so boarding stays unread and holds.
+  // Then, in one more batched read, the bodies of the tasks a round-2-or-later verdict with findings needs
+  // (review-cap.cjs tasksToRead): `issues` maps each to its text ('' for none, or a pull request), and a
+  // refused read leaves them out with `issues_unread`, so those verdicts stay unread and never land.
   boardingFacts(numbers) {
     const unique = [...new Set(numbers)];
     if (!unique.every(number => Number.isSafeInteger(number) && number > 0)) throw new ProgrammeError('USAGE', 'Pull request numbers must be positive integers.');
@@ -6229,7 +6242,7 @@ class ProgrammeGraphReader {
     for (let start = 0; start < unique.length; start += 20) batches.push(unique.slice(start, start + 20));
     if (!batches.length) batches.push([]);
     for (const batch of batches) {
-      const selection = batch.map(number => `p${number}: pullRequest(number:${number}) { number isDraft headRefOid headRefName baseRefName files(first:100) { pageInfo { hasNextPage } nodes { path } } comments(last:20) { nodes { body authorAssociation createdAt updatedAt } } commits(last:1) { nodes { commit { oid ${rollup(`isRequired(pullRequestNumber:${number})`)} } } } }`).join('\n');
+      const selection = batch.map(number => `p${number}: pullRequest(number:${number}) { number isDraft headRefOid headRefName baseRefName body files(first:100) { pageInfo { hasNextPage } nodes { path } } comments(last:100) { nodes { body authorAssociation createdAt updatedAt } } commits(last:1) { nodes { commit { oid ${rollup(`isRequired(pullRequestNumber:${number})`)} } } } }`).join('\n');
       const response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){defaultBranchRef{name target{... on Commit{oid committedDate ${rollup('')}}}} toolkitMarker: object(expression:"HEAD:repo/contracts/agent-rules/global-rules.md") { oid } riskTiers: object(expression:"HEAD:.github/toolkit-risk-tiers.json") { ... on Blob { text } } ${selection}}}`, variables: { owner, name } });
       if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
       const repo = response.json?.data?.repository;
@@ -6247,12 +6260,33 @@ class ProgrammeGraphReader {
         if (!pr || pr.number !== number || !isSha(pr.headRefOid)) throw new ProgrammeError('PR_DISCOVERY_INCOMPLETE', 'A batched pull request was not returned.');
         const commit = pr.commits?.nodes?.[0]?.commit;
         out.pulls.set(number, { head: pr.headRefOid, branch: typeof pr.headRefName === 'string' ? pr.headRefName : null, base: pr.baseRefName, draft: pr.isDraft === true, rollupOid: commit?.oid || null,
-          files: (pr.files?.nodes || []).map(node => node?.path).filter(isText),
+          body: typeof pr.body === 'string' ? pr.body : '', files: (pr.files?.nodes || []).map(node => node?.path).filter(isText),
           complete: !commit?.statusCheckRollup?.contexts?.pageInfo?.hasNextPage, contexts: (commit?.statusCheckRollup?.contexts?.nodes || []).map(rollupContext),
           comments: (pr.comments?.nodes || []).map(node => ({ body: node.body, author_association: node.authorAssociation, created_at: node.createdAt, updated_at: node.updatedAt })) });
       }
     }
+    Object.assign(out, this.boardingTasks(out.pulls));
     return out;
+  }
+
+  // The task pages the round cap needs for the pulls a boarding read found (boardingFacts): { issues,
+  // issues_unread }, fifty tasks to a request. A task GitHub does not have reads as an empty page (no rows).
+  boardingTasks(pulls) {
+    const reviewCap = require('./review-cap.cjs');
+    const { verdictFor } = require('./g2-verdict.cjs');
+    const wanted = [...new Set([...pulls.values()].flatMap(pr => reviewCap.tasksToRead({ comments: pr.comments, verdict: verdictFor(pr.comments, pr.head), body: pr.body, repository: this.repository })))].sort((a, b) => a - b);
+    const issues = new Map();
+    const [owner, name] = this.repository.split('/');
+    for (let start = 0; start < wanted.length; start += 50) {
+      const batch = wanted.slice(start, start + 50);
+      const response = this.transport.request('POST', 'graphql', { query: `query boardingTasks($owner:String!,$name:String!){repository(owner:$owner,name:$name){${batch.map(number => `t${number}: issueOrPullRequest(number:${number}) { __typename ... on Issue { body } }`).join('\n')}}}`, variables: { owner, name } });
+      if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
+      const repo = response.json?.data?.repository;
+      const errors = response.json?.errors || [];
+      if (response.status !== 200 || !repo || errors.some(error => error?.type !== 'NOT_FOUND')) return { issues: new Map(), issues_unread: 'TASKS_UNREAD' };
+      for (const number of batch) issues.set(number, typeof repo[`t${number}`]?.body === 'string' ? repo[`t${number}`].body : '');
+    }
+    return { issues, issues_unread: null };
   }
 
   // The newest hundred comments of each pull request in `numbers`, oldest first, with who wrote them
@@ -7077,8 +7111,10 @@ const VERSION_FILE = 'repo/contracts/toolkit-local-bridge/version.json';
 // TRAIN_BOARD_DUE while a train is open or main's checks run (it starts, joins or stacks a train), and
 // none while a lone landing is in flight (it waits for that merge). Ready: open, not a draft, on the
 // default branch, not a train, on no open train, its newest `Toolkit-G2:` verdict for its head (from an
-// account that can write here) a PASS listing no Lows and no open Mediums above 0 (one that does owes a
-// fix first: FIX_DUE), and every required check green at that head. A lone landing: such
+// account that can write here) a PASS the round cap calls ready (review-cap.cjs landingReview, as `find`
+// judges it: a fix owed in round 1 is FIX_DUE, rows owed from round 2 the controller's step), its Agent UAT
+// line there when its UAT line says OWNER_TEST_NEEDED (agentUatReader), and every required check green at
+// that head. A moved head has no verdict here, so a PASS carried over main merges is `find`'s to land. A lone landing: such
 // a pull request (any review) whose first hundred changed files hold version.json, with a required check
 // still running at its head. Pure.
 function boardingOf(read, open, required, now, options = {}) {
@@ -7106,11 +7142,22 @@ function boardingOf(read, open, required, now, options = {}) {
     .some(check => check.running || (check.result === 'missing' && mayStart));
   // A check still running at a pull request's head; one with no run there yet does not count.
   const checksRunning = pr => [...requiredChecks().checkResults(pr.contexts, required.length ? required : null).values()].some(check => check.running);
-  // Each open pull request's newest verdict at its current head (REVIEW_DUE, and FIX_DUE's verdict side).
+  // Each open pull request's newest verdict at its current head (REVIEW_DUE, and FIX_DUE's verdict side),
+  // with what the round cap makes of it (review-cap.cjs landingReview, the rule `find` applies): `state`
+  // ready, fix (round 1: the builder's fix), rows (round 2 on: the controller rows the `unrowed` findings),
+  // invalid (`reason`), unread (a task page was not read), or fail for a FAIL; and its `round`.
+  const reviewCap = require('./review-cap.cjs');
+  const issueBody = number => (read.issues instanceof Map && read.issues.has(number) ? read.issues.get(number) : null);
   const verdicts = [...read.pulls].map(([number, pr]) => {
     const found = verdictFor(pr.comments, pr.head);
-    return found ? { number, head: pr.head, verdict: found.verdict, lows: found.lows, mediums: found.mediums, at: found.at } : null;
+    if (!found) return null;
+    const review = found.verdict === 'PASS' ? reviewCap.landingReview({ comments: pr.comments, verdict: found, number, body: pr.body || '', repository, issueBody })
+      : { state: 'fail', round: reviewCap.roundOf(pr.comments, found.line), unrowed: [], tasks: [], reason: null };
+    return { number, head: pr.head, verdict: found.verdict, lows: review.lows ?? found.lows, mediums: review.mediums ?? found.mediums, at: found.at,
+      state: review.state, round: review.round, unrowed: review.unrowed, tasks: review.tasks, reason: review.reason };
   }).filter(Boolean).sort((a, b) => a.number - b.number);
+  const reviewOf = number => verdicts.find(entry => entry.number === number);
+  const agentUatMissing = agentUatReader();
   // Every head a writer's verdict names on each open pull request, its current head or an older one
   // (REVIEW_DUE: a review was written for that head).
   const reviewed = [...read.pulls].flatMap(([number, pr]) => verdictHeads(pr.comments).map(head => ({ number, head }))).sort((a, b) => a.number - b.number);
@@ -7124,8 +7171,10 @@ function boardingOf(read, open, required, now, options = {}) {
     }
     const verdict = verdictFor(pr.comments, pr.head);
     if (verdict?.verdict !== 'PASS') continue;
-    // A PASS that lists Lows or open Mediums owes its builder a fix first (FIX_DUE), not a landing.
-    if (verdict.lows > 0 || verdict.mediums > 0) continue;
+    // The round cap: only a PASS it calls ready lands (a fix owed is FIX_DUE, rows owed the controller's).
+    if (reviewOf(number)?.state !== 'ready') continue;
+    // An owner-test pull request lands only with its own Agent UAT: PASSED line, as `find` reads it.
+    if (agentUatMissing(pr.body || '')) continue;
     if (evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, configured: required }).state !== 'GREEN') continue;
     ready.push({ number, head: pr.head, tier: verdict.tier });
   }
@@ -7151,6 +7200,14 @@ function boardingOf(read, open, required, now, options = {}) {
     return { ...entry, code: 'TRAIN_BOARD_DUE', detail: `${at} while ${inflight} ${inflight.startsWith('train') ? 'is open' : 'run'}, and no train holds it` };
   });
   return { inflight, main: plan.main, route: plan.route, ready: due.map(({ tier, ...entry }) => entry), owner_wait: ownerMergeWaits(read, trainPrs, ready, required, options), verdicts, reviewed };
+}
+
+// Whether a pull request body owes its Agent UAT line before it lands: `UAT: OWNER_TEST_NEEDED` with no
+// visible `Agent UAT: PASSED (<evidence>)` line, read by the pull request body check's own readers
+// (toolkit-auto-merge-eligible.cjs uatVerdict and agentUatVerdict), as the merge train finder reads it.
+function agentUatReader() {
+  const eligible = require('../../../repo/scripts/toolkit-auto-merge-eligible.cjs');
+  return body => eligible.uatVerdict(body).state === 'OWNER_TEST_NEEDED' && !eligible.agentUatVerdict(body).passed;
 }
 
 // Whether a builder's READY head is still open work, so a review can be owed for it: it is the
@@ -7260,7 +7317,7 @@ function pageOwedTests(body) {
 
 // FIX_DUE's verdict side (row 10): the fix a task's builder owes, or null. The newest verdict at the
 // task's pull request head (its verdict comment, else its state record) is a FAIL, or a PASS whose comment
-// lists Lows or open Mediums (`Lows: <n>` or `Mediums: <n>`, n above 0); the builder is the task's newest G1
+// the round cap reads as a fix owed (boardingOf's `state` fix: round 1, Lows or Mediums above 0); the builder is the task's newest G1
 // assignment with a recorded session. Returns { issue, pr, head, verdict, lows, mediums, at, builder:
 // { assignment, host, session } }, where
 // `at` is when the verdict was written (a fix message must come after it). Whether that builder is idle
@@ -7273,7 +7330,9 @@ function fixDueOf(doc, verdicts = []) {
   const verdict = comment ? comment.verdict : recorded ? (recorded.verdict === 'FAILED' ? 'FAIL' : 'PASS') : null;
   const lows = comment ? comment.lows : null;
   const mediums = comment?.mediums ?? null;
-  if (!verdict || (verdict === 'PASS' && !(lows > 0) && !(mediums > 0))) return null;
+  // A PASS owes its builder a fix only where the round cap says so (round 1 with findings); from round 2
+  // its findings are rows, the controller's step (review-cap.cjs).
+  if (!verdict || (verdict === 'PASS' && comment?.state !== 'fix')) return null;
   const sessions = Array.isArray(doc.private?.gate_sessions) ? doc.private.gate_sessions : [];
   const builder = [...sessions].reverse().find(entry => entry.role === 'G1' && entry.session) || null;
   return { issue: doc.issue, pr: doc.pr.number, head, verdict, lows, mediums, at: comment?.at || null,

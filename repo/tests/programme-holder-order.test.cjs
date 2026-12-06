@@ -290,7 +290,7 @@ test('a same-role gate after an accepted one is a reopen under a new assignment,
   // A G2 is accepted only on its trusted PASS verdict on the task PR, at the head its return judged.
   const head = 'c'.repeat(40);
   f.github.addPr(540, { head, branch: 'feature' });
-  f.github.addComment(540, { body: `Toolkit-G2: PASS ${head} tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/REVIEWER` });
+  f.github.addComment(540, { body: `Toolkit-G2: PASS ${head} tier=RISKY\nRoute: host-verified opus-5.5/xhigh pin=owner-claude/REVIEWER\nLows: 0\nMediums: 0` });
   assert.deepEqual(ops([{ command: 'update', issue: 423, patch: { candidate: { branch: 'feature' } } }]), ['update:WRITTEN']);
   end('g2');
   assert.equal(state.completionAccepted(f.store.read('child', 423).doc), true);
