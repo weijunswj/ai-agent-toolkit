@@ -70,6 +70,23 @@ test('the one list names every Toolkit cloud workflow, and turn-on, check and re
   for (const name of fs.readdirSync(path.join(ROOT, '.github/workflows')).filter(file => file.startsWith('toolkit-') && !toolkitOnly.includes(file))) assert.ok(listed.includes(name), `${name} is not a default cloud workflow`);
 });
 
+// The copy proof re-renders a refresh at the Toolkit commit its pull request names. A commit from before
+// the push scan has no template for it: its render leaves that copy out instead of failing (a refresh
+// made there never wrote it), while any other source missing at a commit still fails.
+// Red before: the render at such a commit threw, so the merge hold's proof of that refresh failed.
+test('a render at a Toolkit commit from before the push scan leaves that copy out; any other missing source still fails', t => {
+  const added = git(ROOT, ['log', '--diff-filter=A', '--format=%H', COMMIT, '--', 'skills/secure-ci-cd/templates/github-actions/personal-data-push.yml']).split('\n').pop();
+  assert.match(added, /^[0-9a-f]{40}$/, 'the Toolkit checkout holds the commit that added the push scan (a full clone)');
+  const before = git(ROOT, ['rev-parse', `${added}^`]);
+  const dir = repository(t);
+  const files = workflows.plan({ repo: dir, root: ROOT, commit: before }).rows.filter(row => row.id === 'personal-data-guard').map(row => row.file);
+  assert.deepEqual(files, [CHECK, SWEEP, SCRIPT, CONFIG]);
+  assert.deepEqual(workflows.plan({ repo: dir, root: ROOT, commit: COMMIT }).rows.filter(row => row.id === 'personal-data-guard').map(row => row.file), GUARD_FILES);
+  // Before the dependency auto-merge template existed, that copy has no such pass.
+  const older = git(ROOT, ['rev-parse', `${git(ROOT, ['log', '--diff-filter=A', '--format=%H', COMMIT, '--', 'skills/secure-ci-cd/templates/github-actions/dependency-auto-merge.yml']).split('\n').pop()}^`]);
+  assert.throws(() => workflows.plan({ repo: dir, root: ROOT, commit: older }), /is missing at Toolkit commit/);
+});
+
 // Red on the parent: the check was silent for the guard and for dependency auto-merge.
 test('a governed repository missing any one default workflow file is told about that file', t => {
   const dir = repository(t, { installed: true });
