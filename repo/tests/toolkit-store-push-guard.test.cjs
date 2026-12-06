@@ -98,6 +98,29 @@ test('a store push hidden from bash by backslash quoting is refused where PowerS
   assert.equal(refuse(f, hidden, f.store, 'posix'), '', 'bash cannot run the hidden push');
 });
 
+// A linked worktree's own git folder (.git/worktrees/<name>) holds no config of its own: its remotes
+// are the main repository's, which its commondir file names.
+test('a store push through a linked worktree\'s own git folder is refused, and a governed one is not', (t) => {
+  const f = fixture(t);
+  f.bind();
+  const lane = (root, name) => {
+    childProcess.execFileSync('git', ['-C', root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', 'commit', '--quiet', '--allow-empty', '-m', 'base']);
+    const tree = path.join(f.dir, name);
+    childProcess.execFileSync('git', ['-C', root, 'worktree', 'add', '--quiet', '-b', name, tree]);
+    const gitDir = path.join(root, '.git', 'worktrees', name);
+    assert.ok(fs.existsSync(path.join(gitDir, 'commondir')), `${gitDir} is a linked worktree's git folder`);
+    return { tree, gitDir };
+  };
+  const store = lane(f.store, 'store-lane');
+  for (const command of [
+    `git --git-dir="${store.gitDir}" push origin store-lane`,
+    `git --git-dir "${store.gitDir}" --work-tree "${store.tree}" push`,
+    `GIT_DIR="${store.gitDir}" git push origin store-lane`,
+  ]) assert.equal(refuse(f, command, f.governed), guard.STORE_PUSH_MESSAGE, command);
+  const governed = lane(f.governed, 'governed-lane');
+  assert.equal(refuse(f, `git --git-dir="${governed.gitDir}" push origin governed-lane`, f.store), '');
+});
+
 test('a computer with no cached binding keeps today\'s behaviour', (t) => {
   const f = fixture(t);
   assert.equal(refuse(f, 'git push origin main', f.store), '');

@@ -81,7 +81,7 @@ test('current procedure is one wording across CONTROLLER, the governed block and
   const texts = surfaces();
   currentOperatingContract(texts);
   const mutations = [
-    ['repo/contracts/agent-rules/gate-rules.md', 'Planned G1 segment completion alone checkpoints and continues in the same session.',
+    ['repo/contracts/agent-rules/gate-rules.md', 'Planned G1 segment completion alone checkpoints and continues in the same session, within its pull request.',
       'Mandatory fresh executor contexts follow each planned G1 segment.'],
     ['repo/CONTROLLER.md', 'Delete scratch once its report and kept evidence are stored and read back; never delete the only copy',
       'Stored temporary owned bulk expires 21 days after its immutable verified transfer'],

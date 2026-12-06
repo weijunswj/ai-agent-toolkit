@@ -1,5 +1,20 @@
 # Toolkit Changelog
 
+## 3.250.0
+
+### Fixed
+
+- **Store push through a worktree's git folder:** the shell hook now refuses a raw `git push` to a bound evidence store when `--git-dir` or `GIT_DIR` names a linked worktree's own git folder (`.git/worktrees/<name>`); it reads the main repository's remotes through that folder's `commondir`.
+- **New-session line on Codex:** when a Codex setup run removes the retired Toolkit helper files, the closing "Start a new session" line now names Codex, as Claude Code's install check already did for its own.
+- **Merge train wording:** a RISKY member's recorded owner OK is the owner's typed merge OK or a tap on the merge card.
+
+### Changed
+
+- **One gate chat per job:** the gate rules now say a G0 chat plans one job, a G1 chat builds one pull request (every fix round, main merge and CI fix included) until it lands, and a G2 chat does one review round, so every review and recheck is a fresh chat. The next pull request starts a fresh builder from the handover file, and "same task" never justifies reusing a chat.
+- **A second chat on one job only when the old one is lost:** the controller starts a successor only when it cannot reuse or find the old chat (failed, stopped, gone or faulty) or a required model, effort or harness switch needs one, and marks the old chat lost. A Toolkit release mid-job no longer calls for a fresh chat, and nothing rotates a chat because it compacted.
+- **A parked reviewer is a spare for one review round:** the roles page and host contract no longer let one parked reviewer serve a whole lane. The controller parks each round's spare ahead of time in an owner turn, the first round's in the turn that starts the builder, titled for its round; the go-ahead's `Job: PR <n> at <full head SHA>` line ties it to that round, and after its verdict it takes no more work.
+- **New hook rule id:** `gate-chat-per-job` joins the closed list of hard rules in the hook scope list; no hook checks it in this release, so the rule is written guidance for now.
+
 ## 3.249.0
 
 ### Added

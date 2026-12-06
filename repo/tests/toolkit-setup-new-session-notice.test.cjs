@@ -30,6 +30,28 @@ test('a Claude Code install check that refreshed rules or helpers names Claude C
   assert.deepEqual(new NewSessionNotice('claude-code').addInstallCheck(null).apps(), []);
 });
 
+// Claude Code's install check counts a helper file removal (updated: true); Codex's setup step must too.
+test('a Codex setup run that removes the retired helper files names Codex, and one that removes none does not', (t) => {
+  const os = require('node:os');
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { RetiredHelperPresets, CODEX_MARKER } = require('../scripts/toolkit-helper-preset-retirement.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'toolkit-notice-helpers-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const agents = path.join(dir, 'codex', 'agents');
+  fs.mkdirSync(agents, { recursive: true });
+  fs.writeFileSync(path.join(agents, 'toolkit-g0-helper.toml'), `${CODEX_MARKER}\nname = "toolkit-g0-helper"\n`);
+  const presets = new RetiredHelperPresets({ app: 'codex', directory: agents, backupRoot: path.join(dir, 'backups') });
+  const quiet = t.mock.method(console, 'log', () => {});
+  const removed = new NewSessionNotice('codex');
+  assert.equal(core.runCodexHelperAgents(presets, removed).status, 'removed');
+  assert.deepEqual(removed.apps(), ['Codex']);
+  const none = new NewSessionNotice('codex');
+  assert.equal(core.runCodexHelperAgents(presets, none).status, 'none');
+  assert.deepEqual(none.apps(), []);
+  quiet.mock.restore();
+});
+
 test('a Claude Code plugin install names Claude Code', () => {
   assert.deepEqual(new NewSessionNotice('claude-code').addNativePlugin({ restart_required: true }).apps(), ['Claude Code']);
   assert.deepEqual(new NewSessionNotice('claude-code').addNativePlugin({ restart_required: false, status: 'already fresh' }).apps(), []);
