@@ -1,7 +1,8 @@
 'use strict';
 
 // The default cloud workflows that are copied as they are, not rendered against a Toolkit commit: the
-// personal data guard (its check and sweep workflows, its script and its settings file; no local hooks)
+// personal data guard (its check, push scan and sweep workflows, its script and its settings file; no
+// local hooks)
 // and dependency auto-merge. toolkit-cloud-workflows.cjs lists them in DEFAULT_CLOUD_WORKFLOWS and asks
 // here for their rows: { id, file, expected, state, kind: 'copied', held }.
 //
@@ -18,10 +19,12 @@ const path = require('node:path');
 const security = require('./toolkit-governance-security.cjs');
 
 const GUARD_WORKFLOW = '.github/workflows/personal-data-guard.yml';
+const PUSH_WORKFLOW = '.github/workflows/personal-data-push.yml';
 const SWEEP_WORKFLOW = '.github/workflows/personal-data-sweep.yml';
 const GUARD_SCRIPT = '.github/scripts/personal-data-guard.cjs';
 const GUARD_CONFIG = '.github/personal-data-guard.json';
 const GUARD_TEMPLATE = 'skills/secure-ci-cd/templates/github-actions/personal-data-guard.yml';
+const PUSH_TEMPLATE = 'skills/secure-ci-cd/templates/github-actions/personal-data-push.yml';
 const SWEEP_TEMPLATE = 'skills/secure-ci-cd/templates/github-actions/personal-data-sweep.yml';
 const GUARD_SOURCE = 'skills/secure-ci-cd/scripts/personal-data-guard.cjs';
 
@@ -46,9 +49,15 @@ function readPlain(target, file) {
 
 const guardInstaller = () => require('../../skills/secure-ci-cd/scripts/install-personal-data-guard.cjs');
 // How each copied file's text reads, against the Toolkit file it is made from (by default this copy's
-// own): { source, expected(raw), state(text, raw) }. The guard's settings file has no such state.
+// own): { source, expected(raw), state(text, raw), later? }. The guard's settings file has no such state.
+// `later` marks a copy added after the copy proof began re-rendering refreshes at the Toolkit commit
+// their pull request names: a commit from before it has no such template, so its render leaves the copy
+// out (a refresh made there never wrote it) instead of failing every proof of that refresh. Any other
+// source missing at the commit still fails. Remove `later` at the next major release, when no open
+// refresh can name a commit without the template.
 const COPIES = Object.freeze({
   [GUARD_WORKFLOW]: { source: GUARD_TEMPLATE, expected: raw => guardInstaller().workflowText('personal-data-guard', raw), state: (text, raw) => guardInstaller().workflowState(text, 'personal-data-guard', raw).state },
+  [PUSH_WORKFLOW]: { source: PUSH_TEMPLATE, later: true, expected: raw => guardInstaller().workflowText('personal-data-push', raw), state: (text, raw) => guardInstaller().workflowState(text, 'personal-data-push', raw).state },
   [SWEEP_WORKFLOW]: { source: SWEEP_TEMPLATE, expected: raw => guardInstaller().workflowText('personal-data-sweep', raw), state: (text, raw) => guardInstaller().workflowState(text, 'personal-data-sweep', raw).state },
   [GUARD_SCRIPT]: { source: GUARD_SOURCE, expected: raw => guardInstaller().vendoredText(raw), state: (text, raw) => guardInstaller().vendoredState(text, raw).state },
   [security.WORKFLOW_REL]: { source: security.WORKFLOW_TEMPLATE_REL, expected: raw => raw, state: (text, raw = fs.readFileSync(path.join(TOOLKIT_ROOT, ...security.WORKFLOW_TEMPLATE_REL.split('/')), 'utf8').replace(/\r\n/g, '\n')) => (text === null ? 'missing' : text.replace(/\r\n/g, '\n') === raw ? 'current' : text.startsWith(security.WORKFLOW_MARKER) ? 'outdated' : 'unmanaged') },
@@ -57,8 +66,14 @@ const COPIES = Object.freeze({
 // 'current', 'outdated', 'edited', 'unmanaged' or 'missing' (null) for a copied file's text.
 const copiedState = (file, text, raw = undefined) => COPIES[file].state(text, raw);
 
+// One copied file's row, or null for a `later` copy whose template the commit does not have.
 function copyRow(target, file, source) {
-  const raw = source(COPIES[file].source), text = readPlain(target, file);
+  let raw;
+  try { raw = source(COPIES[file].source); } catch (error) {
+    if (COPIES[file].later && error?.name === 'InstallError') return null;
+    throw error;
+  }
+  const text = readPlain(target, file);
   return { file, expected: COPIES[file].expected(raw), state: text === FOREIGN ? 'unmanaged' : copiedState(file, text, raw) };
 }
 
@@ -69,7 +84,7 @@ const clashNote = (file, id) => `${file} is not a Toolkit copy, so it is left as
 const ROWS = Object.freeze({
   'personal-data-guard'(target, source) {
     const installer = guardInstaller();
-    const rows = [GUARD_WORKFLOW, SWEEP_WORKFLOW, GUARD_SCRIPT].map(file => copyRow(target, file, source));
+    const rows = [GUARD_WORKFLOW, PUSH_WORKFLOW, SWEEP_WORKFLOW, GUARD_SCRIPT].map(file => copyRow(target, file, source)).filter(Boolean);
     const config = readPlain(target, GUARD_CONFIG);
     if (config === null || config === FOREIGN) rows.push({ file: GUARD_CONFIG, expected: installer.configText(), state: config === null ? 'missing' : 'unmanaged' });
     else if (installer.currentConfigText(config) !== config) rows.push({ file: GUARD_CONFIG, expected: installer.currentConfigText(config), state: 'outdated', why: 'the retired identity setting, which no guard reads any more, taken out' });
@@ -88,7 +103,7 @@ function copiedRows({ id, consequence }, target, source) {
 
 // The files each of these workflows may have, its workflow file first.
 const COPIED_FILES = Object.freeze({
-  'personal-data-guard': Object.freeze([GUARD_WORKFLOW, SWEEP_WORKFLOW, GUARD_SCRIPT, GUARD_CONFIG]),
+  'personal-data-guard': Object.freeze([GUARD_WORKFLOW, PUSH_WORKFLOW, SWEEP_WORKFLOW, GUARD_SCRIPT, GUARD_CONFIG]),
   'dependency-auto-merge': Object.freeze([security.WORKFLOW_REL]),
 });
 // The Toolkit files they are made from.

@@ -49,7 +49,7 @@ function stackedPair(f) {
   const first = built(f, [f.member(1, a)]);
   const out = path.join(f.root, 'stacked.json');
   const stacked = train.run(['build', '--manifest', f.manifestFile({ members: [f.member(2, x2), f.member(3, z)] }, 'stacked-in.json'),
-    '--branch', 'toolkit-train/two', '--main', 'main', '--onto', first.result.head, '--out', out], f.repo, f.opts);
+    '--branch', 'toolkit-train/two', '--main', 'main', '--onto', first.result.head, '--live', f.noTrains, '--out', out], f.repo, f.opts);
   assert.deepEqual(stacked.boarded, [2, 3], JSON.stringify(stacked.ejected));
   return { a, x1, x2, z, runningHead: first.result.head, out };
 }
@@ -61,9 +61,9 @@ const verify = (f, out, head = 'toolkit-train/two') => run(f, 'verify', '--manif
 
 // A command that refuses must leave the train branch and its manifest exactly as they were, and the
 // caller's checkout (eject and catchup work in a temporary worktree of their own) on main, clean.
-function assertRefusedInPlace(f, result, out, before) {
+function assertRefusedInPlace(f, result, out, before, reason = UNEQUAL) {
   assert.equal(result.ok, false, JSON.stringify(result));
-  assert.ok(result.problems.some(problem => UNEQUAL.test(problem)), result.problems.join('\n'));
+  assert.ok(result.problems.some(problem => reason.test(problem)), result.problems.join('\n'));
   assert.equal(f.git('rev-parse', before.branch), before.head, 'the train head is unchanged');
   assert.equal(f.git('rev-parse', '--abbrev-ref', 'HEAD'), 'main', 'the checkout stays on its branch');
   assert.equal(f.git('status', '--porcelain'), '', 'the checkout is clean');
@@ -87,7 +87,9 @@ const MATRIX = [
       const caught = catchup(f, out);
       assert.equal(caught.ok, true);
       const before = snapshot(f, out);
-      assertRefusedInPlace(f, eject(f, out, 'main'), out, before);
+      // verify, which eject runs first, now names the member already on main before eject's own
+      // landing-equivalence check runs; the by-hand eject below still shows that check catches it.
+      assertRefusedInPlace(f, eject(f, out, 'main'), out, before, /^#2 is already on main: drop it from this train and rebuild it$/);
       // The same eject made without the self-check (as eject did before it, or by hand) fails verify,
       // so land refuses it too.
       f.git('switch', '--quiet', 'toolkit-train/two');
@@ -209,7 +211,8 @@ const MATRIX = [
       landOnMain(f, landed);
       const { result, out } = built(f, [f.member(2, landed), f.member(3, z)]);
       assert.deepEqual(result.boarded, [3]);
-      assert.equal(result.ejected[0].reason, 'already on the train base');
+      // A member on main is named as such (#1030 row 5): 'already on the train base' also covered one inside another member.
+      assert.equal(result.ejected[0].reason, 'already on main');
       const checked = verify(f, out, result.head);
       assert.equal(checked.ok, true, checked.problems.join('\n'));
       landOnMain(f, result.head);

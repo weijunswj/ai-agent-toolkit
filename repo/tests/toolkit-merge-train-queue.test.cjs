@@ -108,7 +108,7 @@ test('join adds a ready pull request to an open train without rewriting it, re-b
   assert.equal(first.result.ok, true);
   const start = first.result.head;
   const add = f.manifestFile({ join: { pr: 50, branch: 'toolkit-train/one', head: start }, members: [f.member(2, two, { bump: 'minor' }), f.member(3, clash)] }, 'add.json');
-  const joined = train.run(['join', '--manifest', first.out, '--add', add, '--main', 'main'], f.repo, f.opts);
+  const joined = train.run(['join', '--manifest', first.out, '--add', add, '--main', 'main', '--live', f.noTrains], f.repo, f.opts);
   assert.equal(joined.ok, true, JSON.stringify(joined));
   assert.deepEqual(joined.joined, [2]);
   assert.deepEqual(joined.dropped.map(entry => [entry.pr, entry.reason]), [[3, 'conflicts with the train']]);
@@ -136,7 +136,7 @@ test('join adds a ready pull request to an open train without rewriting it, re-b
   assert.equal(train.run(['verify', '--manifest', loose, '--head', joined.head, '--main', 'main'], f.repo, f.opts).ok, false);
   // Only conflicting joiners: nothing changes.
   const again = f.manifestFile({ join: { pr: 50, branch: 'toolkit-train/one', head: joined.head }, members: [f.member(3, clash)] }, 'again.json');
-  const none = train.run(['join', '--manifest', first.out, '--add', again, '--main', 'main'], f.repo, f.opts);
+  const none = train.run(['join', '--manifest', first.out, '--add', again, '--main', 'main', '--live', f.noTrains], f.repo, f.opts);
   assert.equal(none.ok, false);
   assert.equal(f.git('rev-parse', 'toolkit-train/one'), joined.head, 'the train is left as it was');
   // A branch here that moved since find read it is refused.
@@ -152,7 +152,7 @@ test('a joiner dropped for conflicting follows its printed steps: the train land
   const clash = f.branch('pr-3', { 'b.txt': 'other\n' });
   const first = built(f, [f.member(1, one)]);
   const add = f.manifestFile({ join: { pr: 50, branch: 'toolkit-train/one', head: first.result.head }, members: [f.member(3, clash)] }, 'add.json');
-  const dropped = train.run(['join', '--manifest', first.out, '--add', add, '--main', 'main'], f.repo, f.opts);
+  const dropped = train.run(['join', '--manifest', first.out, '--add', add, '--main', 'main', '--live', f.noTrains], f.repo, f.opts);
   assert.equal(dropped.ok, false);
   assert.match(dropped.next[0], /^#3 conflicts with train toolkit-train\/one, so it is dropped and boards no train for now: once this train lands, /);
   // Step 1: the train lands.

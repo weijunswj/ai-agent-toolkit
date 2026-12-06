@@ -1,16 +1,19 @@
 name: Plain-text check
 
-# Fails when a pull request or a push adds, to a user-facing doc, a reference people outside the
+# Fails when a pull request or a push to main adds, to a user-facing doc, a reference people outside the
 # project cannot follow (a GitHub issue, pull request, discussion, commit or compare link, a
 # `#123`, "PR 12" or "issue 4" label) or one of this repository's own shorthand codes listed as
 # banned terms in .github/plain-text.json. Items already there when the check was added are in
 # .github/plain-text-baseline.json and only shrink. The output names the file, line and the plain
 # wording to use instead.
+#
+# It runs once per commit: on the pull request, and on the push that lands it on main. A push to any
+# other branch would add a second run of this required check to the same commit.
 
 on:
   pull_request:
   push:
-    branches: ['**']
+    branches: [main]
 
 permissions:
   contents: read
