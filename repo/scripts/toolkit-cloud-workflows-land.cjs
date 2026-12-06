@@ -18,10 +18,13 @@
 //             TOOLKIT_REF (or its organization's, shared with it) pins it to one Toolkit commit, or the copy proof fails (a byte differs, a
 //             path a refresh does not write, a Toolkit commit not on main, the owner's settings);
 //   wait      a required check is still running: land at a later turn, nothing to ask;
-//   attention a required check failed or never ran: the controller finds out why (a copy that breaks
-//             CI needs a person) and tells the owner only if it cannot route it;
+//   attention a required check failed or has no GitHub Actions run: the controller finds out why (a copy
+//             that breaks CI needs a person) and tells the owner only if it cannot route it;
 //   land      every condition holds: run `gh pr merge N --merge --match-head-commit <full head>` from
 //             the repository's folder, then post its owner line (the notice).
+// The checks are judged by the reader every merge path shares (required-checks.cjs): only GitHub Actions
+// can pass a check, every workflow and event that runs it must pass on its newest run, and skipped or
+// neutral never passes. A check list cut short or a run it cannot place holds.
 // The owner's `hold N` and "no other merge running" stay the controller's to check (gate rules, Task
 // auto-merge); a G2 verdict is not needed, since the copy proof stands in for it (a scripted carry).
 //
@@ -30,32 +33,13 @@
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
+const requiredChecks = require('../../skills/github-program-reconciler/scripts/required-checks.cjs');
+
 const SHA = /^[0-9a-f]{40}$/;
-const PASSED = new Set(['SUCCESS', 'NEUTRAL', 'SKIPPED']);
-const FAILED = new Set(['FAILURE', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'STALE', 'ERROR']);
 
 function fetchBranches(root, branches) {
   const result = spawnSync('git', ['fetch', '--quiet', '--no-tags', 'origin', ...branches.map(branch => `+refs/heads/${branch}:refs/remotes/origin/${branch}`)], { cwd: root, encoding: 'utf8', windowsHide: true, shell: false, timeout: 120000, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
   return !result.error && result.status === 0;
-}
-
-// Each required check's state at a commit from its check runs and commit statuses (newest first):
-// 'passed', 'failed', 'running' or 'missing'.
-function checkStates(required, runs, statuses) {
-  const out = {};
-  for (const name of required) {
-    const run = runs.filter(entry => entry.name === name).sort((a, b) => Number(b.id || 0) - Number(a.id || 0))[0];
-    const status = statuses.find(entry => entry.context === name);
-    if (run) {
-      const state = String(run.status || '').toUpperCase();
-      const conclusion = String(run.conclusion || '').toUpperCase();
-      out[name] = state !== 'COMPLETED' ? 'running' : PASSED.has(conclusion) ? 'passed' : FAILED.has(conclusion) ? 'failed' : 'failed';
-    } else if (status) {
-      const state = String(status.state || '').toUpperCase();
-      out[name] = state === 'SUCCESS' ? 'passed' : state === 'PENDING' ? 'running' : 'failed';
-    } else out[name] = 'missing';
-  }
-  return out;
 }
 
 class RefreshLanding {
@@ -96,7 +80,7 @@ class RefreshLanding {
     const repository = state.repository;
     const branch = state.merged?.default_branch;
     if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(String(repository || '')) || !/^[A-Za-z0-9_][A-Za-z0-9._/-]{0,199}$/.test(String(branch || ''))) return done('hold', 'The repository or its default branch could not be read here; run toolkit-governance.cjs status online, then try again.');
-    let open, pin, checks, statuses;
+    let open, pin, read;
     try {
       open = (this.#github(`repos/${repository}/pulls?state=open&head=${encodeURIComponent(`${repository.split('/')[0]}:${this.#refresh.BRANCH}`)}&per_page=10`) || [])
         .filter(pr => pr.head?.ref === this.#refresh.BRANCH && pr.base?.ref === branch && pr.head?.repo?.full_name?.toLowerCase() === repository.toLowerCase());
@@ -132,26 +116,42 @@ class RefreshLanding {
     // With no required check listed, nothing shows the copies pass this repository's CI.
     if (!required.length) return said('attention', `Refresh pull request #${pr.number}: the merged binding lists no required check, so nothing shows the copies pass this repository's CI. Controller: set the required checks (refresh governance) or run its merge, which the merge hold asks the owner about.`, 'no required check shows it passes this repository\'s CI, so the controller sets them or asks for your merge', { files: proof.files });
     try {
-      checks = [];
-      // Every page of check runs (a busy head holds more than one page of 100), up to ten.
-      for (let page = 1; page <= 10; page += 1) {
-        const read = this.#github(`repos/${repository}/commits/${head}/check-runs?per_page=100&page=${page}`) || {};
-        checks.push(...(read.check_runs || []));
-        if ((read.check_runs || []).length < 100 || checks.length >= Number(read.total_count || 0)) break;
-      }
-      statuses = (this.#github(`repos/${repository}/commits/${head}/status`) || {}).statuses || [];
+      // Every page of check runs and workflow runs (a busy head holds more than one page of 100), up to ten.
+      const checks = this.#pages(`repos/${repository}/commits/${head}/check-runs`, 'check_runs');
+      const runs = this.#pages(`repos/${repository}/actions/runs?head_sha=${head}`, 'workflow_runs');
+      const status = this.#github(`repos/${repository}/commits/${head}/status`) || {};
+      const statuses = Array.isArray(status.statuses) ? status.statuses : [];
+      read = requiredChecks.evaluate({ head, rollupOid: head, required,
+        contexts: requiredChecks.fromRest({ checkRuns: checks.items, workflowRuns: runs.items, statuses }),
+        complete: checks.complete && runs.complete && Number(status.total_count || 0) === statuses.length });
     } catch { return said('hold', 'The pull request\'s checks could not be read; try again at a later turn.', later, { files: proof.files }); }
-    const states = checkStates(required, checks, statuses);
-    const failed = required.filter(name => states[name] === 'failed' || states[name] === 'missing');
-    if (failed.length) return said('attention', `Refresh pull request #${pr.number}: ${failed.map(name => `${name} ${states[name] === 'missing' ? 'never ran' : 'failed'}`).join(', ')} at ${head.slice(0, 7)}. Controller: find out why (gh pr checks ${pr.number}); a Toolkit copy that breaks this repository's CI needs a person, so tell the owner only if you cannot route it.`, `${failed.join(', ')} ${failed.length === 1 ? 'is' : 'are'} not green, so the controller is finding out why`, { files: proof.files });
-    const running = required.filter(name => states[name] === 'running');
+    if (read.reason) return said('hold', `The pull request's checks at ${head.slice(0, 7)} could not be read in full; try again at a later turn.`, later, { files: proof.files });
+    const failed = [...read.failing, ...read.missing].sort();
+    if (failed.length) return said('attention', `Refresh pull request #${pr.number}: ${failed.map(name => `${name} ${read.missing.includes(name) ? 'has no GitHub Actions run' : 'failed'}`).join(', ')} at ${head.slice(0, 7)}. Controller: find out why (gh pr checks ${pr.number}); a Toolkit copy that breaks this repository's CI needs a person, so tell the owner only if you cannot route it.`, `${failed.join(', ')} ${failed.length === 1 ? 'is' : 'are'} not green, so the controller is finding out why`, { files: proof.files });
+    const running = read.pending;
     if (running.length) return said('wait', `Refresh pull request #${pr.number} is proved; ${running.join(', ')} ${running.length === 1 ? 'is' : 'are'} still running at ${head.slice(0, 7)}. Land it at a later turn once green; nothing to ask.`, `it lands on its own once ${running.join(', ')} ${running.length === 1 ? 'is' : 'are'} green, with a notice after`, { files: proof.files });
+    if (read.state !== 'GREEN') return said('hold', `Refresh pull request #${pr.number}: ${read.unknown.join(', ')} could not be placed at ${head.slice(0, 7)} (a run whose app, workflow or event is unreadable); try again at a later turn.`, later, { files: proof.files });
     const merge = `gh pr merge ${pr.number} --merge --match-head-commit ${head}`;
     const short = proof.commit.slice(0, 7);
     return done('land', `Refresh pull request #${pr.number} is proved (every file is Toolkit commit ${short}'s render, on Toolkit main) and green at ${head.slice(0, 7)}. Unless the owner said hold ${pr.number} or another merge is running here, run from this repository's folder: ${merge}`, {
       ...facts, merge, commit: proof.commit, files: proof.files, repository,
       owner_line: `**Landed ${repository}#${pr.number}: its Toolkit copies (${proof.files.join(', ')}) now match Toolkit main at ${short}, under this repository's task auto-merge. To undo it, revert that merge in a pull request; to hold this repository on one Toolkit commit, set its TOOLKIT_REF variable; to stop automatic landings, merge an Off switch (refresh governance).**`,
     });
+  }
+
+  // Up to ten pages of 100 of a list endpoint: { items, complete }. `complete` is false when GitHub's
+  // total is not reached in ten pages.
+  #pages(endpoint, key) {
+    const items = [];
+    let total = null;
+    for (let page = 1; page <= 10; page += 1) {
+      const read = this.#github(`${endpoint}${endpoint.includes('?') ? '&' : '?'}per_page=100&page=${page}`) || {};
+      const list = Array.isArray(read[key]) ? read[key] : [];
+      items.push(...list);
+      total = Number(read.total_count);
+      if (list.length < 100 || items.length >= total) break;
+    }
+    return { items, complete: Number.isSafeInteger(total) && items.length === total };
   }
 
   // Whether an organization variable named TOOLKIT_REF is shared with `repository`: true, false, or null
@@ -191,4 +191,4 @@ function landRefresh({ repo, ...dependencies }) {
   return { code: result.route === 'land' ? 0 : 1, line: lines.join('\n'), result };
 }
 
-module.exports = Object.freeze({ RefreshLanding, checkStates, landRefresh });
+module.exports = Object.freeze({ RefreshLanding, landRefresh });

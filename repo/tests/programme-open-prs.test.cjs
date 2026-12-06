@@ -31,7 +31,7 @@ test.after(() => { for (const dir of temps) fs.rmSync(dir, { recursive: true, fo
 const worlds = [];
 
 // One check run of GitHub Actions, completed `minute` minutes after START.
-const run = (name, conclusion, minute = 0) => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion, completedAt: iso(START + minute * 60000), checkSuite: { app: { databaseId: 15368 } }, isRequired: false });
+const run = (name, conclusion, minute = 0) => ({ __typename: 'CheckRun', name, status: 'COMPLETED', conclusion, completedAt: iso(START + minute * 60000), databaseId: minute + 1, checkSuite: { app: { databaseId: 15368 }, workflowRun: { event: 'pull_request', file: { path: '.github/workflows/validate.yml' } } }, isRequired: false });
 const GREEN = [run('validate', 'SUCCESS')];
 const RED = [run('tests-linux (linux-1)', 'FAILURE'), run('gate', 'FAILURE'), run('validate', 'FAILURE')];
 // The shape that once read as red: failed rows a newer run of the same checks replaced.
@@ -201,6 +201,19 @@ test('T5 M9: a failed row a newer run replaced is not red; a red one names every
   assert.deepEqual(fx.flagged(), ['PR_RED_UNOWNED 1523']);
   assert.deepEqual(fx.row(1523).failing, ['gate', 'validate'], 'a job that passed since is not failing');
   assert.equal(report.findings.find(finding => finding.code === 'PR_RED_UNOWNED').detail, 'red at aaaaaaa (failing: gate, validate), and no task in progress owns it');
+});
+
+test('T5b: skipped and neutral jobs beside a real failure are not named failing; a skipped required check is', () => {
+  const fx = fixture([]);
+  // A matrix placeholder skipped and a dependency job neutral, beside the failure that makes it red.
+  fx.pr(1525, { hours: 2, checks: [run('tests-linux', 'SKIPPED'), run('Dependency auto-merge', 'NEUTRAL'), run('gate', 'FAILURE'), run('validate', 'FAILURE')] });
+  const report = fx.pass();
+  assert.deepEqual(fx.row(1525).failing, ['gate', 'validate']);
+  assert.equal(report.findings.find(finding => finding.code === 'PR_RED_UNOWNED').detail, 'red at aaaaaaa (failing: gate, validate), and no task in progress owns it');
+  // The required check skipped is red and named.
+  fx.github.prs.get(1525).contexts = [run('tests-linux', 'SKIPPED'), run('validate', 'SKIPPED')];
+  fx.pass();
+  assert.deepEqual(fx.row(1525).failing, ['validate']);
 });
 
 // M10 is a guard: the base raises CHECKS_RED and TASK_IDLE for these too, and must keep doing so.

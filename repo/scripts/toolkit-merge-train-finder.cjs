@@ -32,7 +32,9 @@
 //     UAT kept or made stricter; the shard-timing bot's manifest-only refresh; or a change to sync
 //     outputs only. A carried pull request's title and body must pass the personal-data guard, and a
 //     G2 stamp at the wording effort counts only when every changed file is a LIGHT `.md` file;
-//   - every required check the merged binding lists has a successful latest run;
+//   - every required check the merged binding lists reads passed at that head (required-checks.cjs:
+//     only GitHub Actions can pass it, every workflow and event that runs it must pass on its newest
+//     run, and another app or a commit status can only fail or hold it);
 //   - its body has exactly one `Bump:` line and a `UAT:` line the auto-merge check accepts;
 //   - with `UAT: OWNER_TEST_NEEDED`, its body also has its own one visible `Agent UAT: PASSED (<evidence>)`
 //     line (agentUatVerdict, as the pull request body check reads it), which the manifest carries as the
@@ -67,17 +69,20 @@
 //   { "default_branch": "main",
 //     "pulls": [ { "number": 12, "draft": false, "base": { "ref": "main" }, "head": { "sha": "<sha>" }, "body": "..." } ],
 //     "comments": { "12": [ { "body": "...", "author_association": "OWNER", "created_at": "<ISO>", "html_url": "..." } ] },
-//     "checks": { "<sha>": [ { "name": "validate", "status": "completed", "conclusion": "success", "id": 1 } ] },
+//     "checks": { "<sha>": [ <check run, as commits/<sha>/check-runs lists it> ] },
+//     "workflow_runs": { "<sha>": [ <workflow run, as actions/runs?head_sha=<sha> lists it> ] },
+//     "statuses": { "<sha>": [ <status, as commits/<sha>/status lists it> ] },
 //     "files": { "12": ["path/a.txt"] },
 //     "merge_bases": { "main...<sha>": "<sha>" }, "contents": { "<sha>:<path>": "<text>" },
-//     "main_checks": [ { "name": "validate", "status": "in_progress", "conclusion": null, "id": 2 } ],
+//     "main_checks": [ <check run> ], "main_workflow_runs": [ <workflow run> ], "main_statuses": [ <status> ],
 //     "main_committed_at": "<ISO>",
 //     "api": { "repos/<owner>/<repo>/compare/<a>...<b>": { ... } } }
 // ("api" holds GitHub's own REST answers by path, for the carry reader; a path not listed reads as
 // unreadable, so the carry is unknown and the pull request is skipped.)
-// ("main_checks" are the check runs at the default branch's head and "main_committed_at" when that head
-// was committed: a required check with none listed counts as running for ten minutes after it, and with
-// no time given the head is old, so none listed means none running).
+// ("main_checks", "main_workflow_runs" and "main_statuses" are those at the default branch's head and
+// "main_committed_at" when that head was committed: a required check with no GitHub Actions run listed
+// counts as running for ten minutes after it, and with no time given the head is old, so none listed
+// means none running).
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -89,6 +94,7 @@ const gateRoute = require('./toolkit-gate-route.cjs');
 const carry = require('./toolkit-review-carry.cjs');
 const { mergeTrainMembers, mainCheckMayStart } = require('../../skills/github-program-reconciler/scripts/issue-closure.cjs');
 const { dependencyUpdate } = require('../../skills/github-program-reconciler/scripts/programme-state.cjs');
+const requiredChecks = require('../../skills/github-program-reconciler/scripts/required-checks.cjs');
 const { failedBoarding, landingRoute, stackTip } = require('../../skills/github-program-reconciler/scripts/landing-route.cjs');
 const g2 = require('../../skills/github-program-reconciler/scripts/g2-verdict.cjs');
 const { carryReader } = require('../../skills/github-program-reconciler/scripts/programme-owner-steps.cjs');
@@ -103,11 +109,7 @@ const TIERS = Object.freeze(['LIGHT', 'NORMAL', 'RISKY']);
 
 class GitHubFacts {
   constructor(repository) { this.repository = repository; }
-  #api(endpoint) {
-    const result = spawnSync('gh', ['api', '--paginate', '--jq', '.[]?', endpoint], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
-    if (result.error || result.status !== 0) throw new Error(`could not read ${endpoint}: ${result.error ? result.error.message : (result.stderr || '').trim()}`);
-    return result.stdout.split('\n').filter(Boolean).map(line => JSON.parse(line));
-  }
+  #api(endpoint) { return ghPages(endpoint, '.[]?'); }
   defaultBranch() {
     const result = spawnSync('gh', ['api', `repos/${this.repository}`, '--jq', '.default_branch'], { encoding: 'utf8', windowsHide: true });
     if (result.error || result.status !== 0) throw new Error(`could not read ${this.repository}`);
@@ -115,27 +117,22 @@ class GitHubFacts {
   }
   pulls() { return this.#api(`repos/${this.repository}/pulls?state=open&per_page=100`); }
   comments(number) { return this.#api(`repos/${this.repository}/issues/${number}/comments?per_page=100`); }
-  // Each head's checks and each pull request's files are read once a run (judging and the lone-landing
-  // test both need them).
+  // Each head's check contexts and each pull request's files are read once a run (judging and the
+  // lone-landing test both need them).
   #once(key, read) {
     if (!this.#seen.has(key)) this.#seen.set(key, read());
     return this.#seen.get(key);
   }
   #seen = new Map();
-  checks(sha) { return this.#once(`checks:${sha}`, () => this.#checks(sha)); }
-  #checks(sha) {
-    const result = spawnSync('gh', ['api', '--paginate', '--jq', '.check_runs[]', `repos/${this.repository}/commits/${sha}/check-runs?per_page=100`], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
-    if (result.error || result.status !== 0) throw new Error(`could not read the checks of ${sha}`);
-    return result.stdout.split('\n').filter(Boolean).map(line => JSON.parse(line));
-  }
-  // The check runs at the default branch's head.
-  mainChecks(branch) { return this.checks(encodeURIComponent(branch)); }
-  // When the default branch's head was committed (an ISO time).
-  mainCommittedAt(branch) {
-    const result = spawnSync('gh', ['api', `repos/${this.repository}/commits/${encodeURIComponent(branch)}`, '--jq', '.commit.committer.date'], { encoding: 'utf8', windowsHide: true });
-    const at = String(result.stdout || '').trim();
-    if (result.error || result.status !== 0 || !Number.isFinite(Date.parse(at))) throw new Error(`could not read when ${branch}'s head was committed`);
-    return at;
+  // The check contexts at a full commit SHA (required-checks.cjs fromRest): every page of its check runs,
+  // the workflow runs at that head and its combined status. A read that fails throws.
+  checks(sha) { return this.#once(`checks:${sha}`, () => readCommitChecks(this.repository, sha)); }
+  // The default branch's head: { checks, committedAt }, its contexts and when it was committed.
+  mainChecks(branch) {
+    const result = spawnSync('gh', ['api', `repos/${this.repository}/commits/${encodeURIComponent(branch)}`, '--jq', '[.sha, .commit.committer.date] | @tsv'], { encoding: 'utf8', windowsHide: true });
+    const [head, at] = String(result.stdout || '').trim().split('\t');
+    if (result.error || result.status !== 0 || !SHA40.test(head || '') || !Number.isFinite(Date.parse(at))) throw new Error(`could not read ${branch}'s head and when it was committed`);
+    return { checks: this.checks(head), committedAt: at };
   }
   files(number) { return this.#once(`files:${number}`, () => this.#api(`repos/${this.repository}/pulls/${number}/files?per_page=100`).map(file => file.filename)); }
   mergeBase(base, head) {
@@ -171,9 +168,8 @@ class LiveFacts {
   defaultBranch() { return this.facts.default_branch || 'main'; }
   pulls() { return this.facts.pulls || []; }
   comments(number) { return (this.facts.comments || {})[String(number)] || []; }
-  checks(sha) { return (this.facts.checks || {})[sha] || []; }
-  mainChecks() { return this.facts.main_checks || []; }
-  mainCommittedAt() { return this.facts.main_committed_at || null; }
+  checks(sha) { return liveChecks(this.facts, sha); }
+  mainChecks() { return { checks: liveChecks(this.facts, null), committedAt: this.facts.main_committed_at || null }; }
   files(number) { return (this.facts.files || {})[String(number)] || []; }
   mergeBase(base, head) { return (this.facts.merge_bases || {})[`${base}...${head}`] || base; }
   text(ref, file) { const value = (this.facts.contents || {})[`${ref}:${file}`]; return typeof value === 'string' ? value : null; }
@@ -192,7 +188,6 @@ function verdictFor(comments, head) {
   return g2.verdictFor(comments, head, { carryFloor: carry.carryFloor });
 }
 
-// The required checks that have no successful latest run, by name.
 // The newest verdict comment from a writer, for any head: { verdict, head }, or null.
 function newestVerdict(comments) {
   const found = (Array.isArray(comments) ? comments : []).filter(comment => comment && g2.WRITERS.includes(comment.author_association))
@@ -202,25 +197,45 @@ function newestVerdict(comments) {
   return last ? { verdict: last.match[1], head: last.match[2] } : null;
 }
 
-function missingChecks(runs, required) {
-  return required.filter(name => {
-    const latest = runs.filter(run => run.name === name).sort((a, b) => Number(b.id || 0) - Number(a.id || 0))[0];
-    return !latest || latest.status !== 'completed' || latest.conclusion !== 'success';
+// Every gh api page of `endpoint` with `--jq <jq>`, one JSON value a line.
+function ghPages(endpoint, jq) {
+  const result = spawnSync('gh', ['api', '--paginate', '--jq', jq, endpoint], { encoding: 'utf8', windowsHide: true, maxBuffer: 64 * 1024 * 1024 });
+  if (result.error || result.status !== 0) throw new Error(`could not read ${endpoint}: ${result.error ? result.error.message : (result.stderr || '').trim()}`);
+  return result.stdout.split('\n').filter(Boolean).map(line => JSON.parse(line));
+}
+
+// The check contexts at one commit of `repository`, read through `gh api` (REST): its check runs, the
+// workflow runs at that head (each Actions check run's workflow file and event) and its statuses.
+function readCommitChecks(repository, sha) {
+  if (!SHA40.test(String(sha || ''))) throw new Error(`could not read the checks of ${sha}: not a full commit SHA`);
+  return requiredChecks.fromRest({
+    checkRuns: ghPages(`repos/${repository}/commits/${sha}/check-runs?per_page=100`, '.check_runs[]'),
+    workflowRuns: ghPages(`repos/${repository}/actions/runs?head_sha=${sha}&per_page=100`, '.workflow_runs[]'),
+    statuses: ghPages(`repos/${repository}/commits/${sha}/status?per_page=100`, '.statuses[]'),
   });
 }
 
-// Whether main's CI is still running: a required check (every check when none is required) whose
-// latest run at the default branch's head has not completed, or that has no run there yet while main's
-// head is new (mainCheckMayStart, issue-closure.cjs). With none required and no run at all yet, a new
-// head counts as running too.
-function mainRunning(runs, required, { committedAt = null, now = Date.now() } = {}) {
-  const names = required.length ? required : [...new Set(runs.map(run => run.name))];
+// The check contexts a --live file gives for `sha` (null: the default branch's head).
+function liveChecks(facts, sha) {
+  const pick = (key, mainKey) => (sha === null ? facts[mainKey] : (facts[key] || {})[sha]) || [];
+  return requiredChecks.fromRest({ checkRuns: pick('checks', 'main_checks'), workflowRuns: pick('workflow_runs', 'main_workflow_runs'), statuses: pick('statuses', 'main_statuses') });
+}
+
+// The required checks that do not read passed at a head (required-checks.cjs), by name.
+function missingChecks(contexts, required) {
+  if (!required.length) return [];
+  return [...requiredChecks.checkResults(contexts, required)].filter(([, check]) => check.result !== 'passed').map(([name]) => name);
+}
+
+// Whether main's CI is still running: a required check (every check when none is required) with a
+// deciding run or status not finished at the default branch's head, or with no GitHub Actions run there
+// yet while main's head is new (mainCheckMayStart, issue-closure.cjs). With none required and no run at
+// all yet, a new head counts as running too.
+function mainRunning(contexts, required, { committedAt = null, now = Date.now() } = {}) {
   const mayStart = mainCheckMayStart(committedAt, now);
-  if (!names.length) return mayStart;
-  return names.some(name => {
-    const latest = runs.filter(run => run.name === name).sort((a, b) => Number(b.id || 0) - Number(a.id || 0))[0];
-    return latest ? latest.status !== 'completed' : mayStart;
-  });
+  const checks = [...requiredChecks.checkResults(contexts, required.length ? required : null).values()];
+  if (!checks.length) return mayStart;
+  return checks.some(check => check.running || (check.result === 'missing' && mayStart));
 }
 
 // The body lines that end a Pack changes section even with no heading between: member bodies put
@@ -415,15 +430,11 @@ class BoardingFailures {
   }
 }
 
-// Whether a required check (every check when none is required) has a latest run not finished at a
-// pull request's head. A check with no run there yet does not count, so a landing whose CI never
-// started holds nothing.
-function checksRunning(runs, required) {
-  const names = required.length ? required : [...new Set(runs.map(run => run.name))];
-  return names.some(name => {
-    const latest = runs.filter(run => run.name === name).sort((a, b) => Number(b.id || 0) - Number(a.id || 0))[0];
-    return Boolean(latest) && latest.status !== 'completed';
-  });
+// Whether a required check (every check when none is required) has a deciding run or status not
+// finished at a pull request's head. A check with no run there yet does not count, so a landing whose
+// CI never started holds nothing.
+function checksRunning(contexts, required) {
+  return [...requiredChecks.checkResults(contexts, required.length ? required : null).values()].some(check => check.running);
 }
 
 // The pull requests landing alone right now: open, not a draft, based on the default branch, not a
@@ -498,7 +509,8 @@ function find(cwd, options, maxMembers) {
   }
   // The owner's landing rule (landing-route.cjs): merge alone, start or join a train, stack the next
   // train behind a closed one, or wait for a lone landing in flight.
-  const running = mainRunning(facts.mainChecks(branch), required, { committedAt: facts.mainCommittedAt(branch) });
+  const main = facts.mainChecks(branch);
+  const running = mainRunning(main.checks, required, { committedAt: main.committedAt });
   // Lone landings are looked for only when one could hold a ready pull request back (G2 round 1 L3).
   const lone = tip || !ready.length ? [] : loneLandings(pulls, facts, { branch, required, held, trains });
   const plan = landingRoute({ branch, mainRunning: running, lone, trains, ready: ready.map(member => member.pr), maxMembers, nextTrain: Boolean(options.nextTrain) });
@@ -539,4 +551,4 @@ function find(cwd, options, maxMembers) {
     ...(onto ? { onto } : {}), next };
 }
 
-module.exports = { VERDICT, BoardingFailures, GitHubFacts, LiveFacts, find, mainRunning, missingChecks, openTrains, packChanges, readOpenTrains, reviewFor, stackTip, stackedOn, verdictFor };
+module.exports = { VERDICT, BoardingFailures, GitHubFacts, LiveFacts, find, liveChecks, mainRunning, missingChecks, openTrains, packChanges, readCommitChecks, readOpenTrains, reviewFor, stackTip, stackedOn, verdictFor };

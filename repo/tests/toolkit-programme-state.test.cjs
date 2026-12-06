@@ -325,8 +325,12 @@ test('patches touch only the holder fields, and only the controller records acce
   assert.throws(() => state.applyPatch('parent', state.newParent({ repository: 'acme/app', parentIssue: 1 }), { parent_issue: 2 }), { code: 'PATCH_REFUSED' });
 });
 
+// A check run as the readers give it (required-checks.cjs): its id, the app that set it and, for GitHub
+// Actions, the workflow file and event that made it.
+const checkRun = (name, conclusion, extra = {}) => ({ kind: 'CheckRun', name, status: 'COMPLETED', conclusion, required: false, id: 1, app: 15368, workflow: '.github/workflows/validate.yml', event: 'pull_request', ...extra });
+
 test('checks are GREEN only when every required check passed at the exact head', () => {
-  const run = (name, conclusion, extra = {}) => ({ kind: 'CheckRun', name, status: 'COMPLETED', conclusion, required: false, ...extra });
+  const run = checkRun;
   const evaluate = (contexts, extra = {}) => state.evaluateChecks({ head: SHA_A, rollupOid: SHA_A, contexts, configured: ['validate'], ...extra });
   assert.equal(evaluate([run('validate', 'SUCCESS')]).state, 'GREEN');
   assert.equal(evaluate([run('validate', 'SUCCESS'), run('codeql', 'FAILURE', { required: true })]).state, 'RED', 'GitHub-required checks count too');
@@ -335,84 +339,70 @@ test('checks are GREEN only when every required check passed at the exact head',
   const missing = evaluate([run('other', 'SUCCESS')]);
   assert.equal(missing.state, 'PENDING');
   assert.deepEqual(missing.missing, ['validate']);
-  assert.equal(evaluate([run('validate', 'SKIPPED')]).state, 'UNKNOWN');
-  assert.equal(evaluate([run('validate', 'NEUTRAL')]).state, 'UNKNOWN');
+  assert.equal(evaluate([run('validate', 'SKIPPED')]).state, 'RED', 'a skipped required job never passes');
+  assert.equal(evaluate([run('validate', 'NEUTRAL')]).state, 'RED', 'a neutral required job never passes');
   assert.equal(evaluate([run('validate', 'SUCCESS')], { rollupOid: SHA_B }).state, 'UNKNOWN', 'checks on another commit never count');
   assert.equal(evaluate([run('validate', 'SUCCESS')], { complete: false }).state, 'UNKNOWN', 'a truncated list never counts');
   const none = state.evaluateChecks({ head: SHA_A, rollupOid: SHA_A, contexts: [run('validate', 'SUCCESS')], configured: [] });
   assert.equal(none.state, 'UNKNOWN', 'checks that are not required never make GREEN');
   assert.equal(none.reason, 'NO_REQUIRED_CHECKS');
   assert.equal(state.evaluateChecks({ head: null, rollupOid: null, contexts: [], configured: ['validate'] }).state, 'UNKNOWN');
-  const status = { kind: 'StatusContext', context: 'validate', state: 'PENDING', required: true };
+  const status = { kind: 'StatusContext', name: 'validate', state: 'PENDING', required: true };
   assert.equal(evaluate([status]).state, 'PENDING');
   const green = evaluate([run('validate', 'SUCCESS')]);
   assert.deepEqual([green.required_total, green.required_passed, green.at_head], [1, 1, SHA_A]);
 });
 
-test('with no readable time or app, a cancelled check run counts only when it is the check\'s only result at the head', () => {
-  const run = (name, conclusion, extra = {}) => ({ kind: 'CheckRun', name, status: 'COMPLETED', conclusion, required: false, ...extra });
-  const evaluate = (contexts) => state.evaluateChecks({ head: SHA_A, rollupOid: SHA_A, contexts, configured: ['validate'] });
-  const cancelled = run('validate', 'CANCELLED');
-  assert.equal(evaluate([cancelled]).state, 'RED', 'a check that was only ever cancelled never passed');
-  assert.equal(evaluate([cancelled, run('validate', 'CANCELLED')]).state, 'RED', 'two cancelled runs are still no result');
-  const replaced = evaluate([cancelled, run('validate', 'SUCCESS')]);
-  assert.equal(replaced.state, 'GREEN', 'a newer run that passed replaces a cancelled one');
-  assert.deepEqual([replaced.required_total, replaced.required_passed, replaced.failing], [1, 1, []]);
-  assert.equal(evaluate([run('validate', 'SUCCESS'), cancelled]).state, 'GREEN', 'with no readable time, list order does not matter');
-  assert.equal(evaluate([cancelled, run('validate', null, { status: 'IN_PROGRESS' })]).state, 'PENDING', 'a newer run still going is pending, not red');
-  assert.equal(evaluate([cancelled, run('validate', 'FAILURE')]).state, 'RED', 'a newer run that failed still fails');
-  assert.equal(evaluate([cancelled, run('validate', 'SUCCESS'), run('validate', 'FAILURE')]).state, 'RED', 'any real failure still fails');
-  assert.equal(evaluate([cancelled, run('validate', 'SKIPPED')]).state, 'UNKNOWN', 'a skipped run never makes GREEN');
-  assert.equal(evaluate([cancelled, run('other', 'SUCCESS')]).state, 'RED', 'another check never replaces a cancelled one');
-  assert.equal(evaluate([run('validate', 'CANCELLED', { status: 'IN_PROGRESS' }), run('validate', 'SUCCESS')]).state, 'PENDING', 'only a completed cancelled run is set aside');
-  const status = { kind: 'StatusContext', context: 'validate', state: 'ERROR', required: true };
-  assert.equal(evaluate([status, run('validate', 'SUCCESS')]).state, 'RED', 'a status error is never set aside');
-});
-
-// A required check's runs from one app, oldest first in each row: the newest result decides. GitHub
-// names a required check by its name and, optionally, the app that must set it (never a workflow),
-// so runs are grouped by app (two workflows of one app are the same input as one workflow's reruns:
-// the reader carries no workflow). A run with no readable time or app keeps the rule above.
-test('the newest result of a required check decides, per app, when every run has a readable time', () => {
-  const at = minute => `2026-11-15T10:${String(minute).padStart(2, '0')}:00Z`;
-  const run = (conclusion, minute, extra = {}) => ({ kind: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion, required: false, app: 15368, completed_at: at(minute), ...extra });
-  const going = (minute = null) => run(null, minute, { status: 'IN_PROGRESS', completed_at: null });
+// A required check's runs, oldest first in each row: per producer (app, workflow file, event) the
+// newest run (highest id) decides, every producer must pass, only GitHub Actions passes, and a status
+// or another app can only fail or hold the check (the full closure matrix is required-checks.test.cjs).
+test('the newest run of each producer decides a required check, and every producer must pass', () => {
+  const run = (conclusion, id, extra = {}) => checkRun('validate', conclusion, { id, ...extra });
+  const going = id => run(null, id, { status: 'IN_PROGRESS' });
   const evaluate = contexts => state.evaluateChecks({ head: SHA_A, rollupOid: SHA_A, contexts, configured: ['validate'] }).state;
   const rows = [
     ['failure, then success', [run('FAILURE', 1), run('SUCCESS', 2)], 'GREEN'],
     ['success, then failure', [run('SUCCESS', 1), run('FAILURE', 2)], 'RED'],
-    ['success, then in progress', [run('SUCCESS', 1), going()], 'PENDING'],
-    ['failure, then in progress', [run('FAILURE', 1), going()], 'PENDING'],
+    ['success, then in progress', [run('SUCCESS', 1), going(2)], 'PENDING'],
+    ['failure, then in progress', [run('FAILURE', 1), going(2)], 'PENDING'],
     ['success, then cancelled', [run('SUCCESS', 1), run('CANCELLED', 2)], 'RED'],
     ['cancelled, then success', [run('CANCELLED', 1), run('SUCCESS', 2)], 'GREEN'],
     ['cancelled only', [run('CANCELLED', 1)], 'RED'],
     ['cancelled, then failure', [run('CANCELLED', 1), run('FAILURE', 2)], 'RED'],
-    ['failure, then skipped', [run('FAILURE', 1), run('SKIPPED', 2)], 'UNKNOWN'],
+    ['failure, then skipped', [run('FAILURE', 1), run('SKIPPED', 2)], 'RED'],
     ['listed newest first', [run('SUCCESS', 2), run('FAILURE', 1)], 'GREEN'],
-    ['failure, then success, one run with no time', [run('FAILURE', 1), run('SUCCESS', 2, { completed_at: null })], 'RED'],
-    ['failure, then success, one run with no app', [run('FAILURE', 1), run('SUCCESS', 2, { app: null })], 'RED'],
-    ['failure, then success, every run with no app', [run('FAILURE', 1, { app: null }), run('SUCCESS', 2, { app: null })], 'RED'],
-    ['success and failure completed at the same time', [run('SUCCESS', 1), run('FAILURE', 1)], 'RED'],
-    ['two apps: older failure from one, newer success from another', [run('FAILURE', 1, { app: 1 }), run('SUCCESS', 2, { app: 2 })], 'RED'],
-    ['two apps: each newest passed', [run('FAILURE', 1, { app: 1 }), run('SUCCESS', 2, { app: 1 }), run('SUCCESS', 1, { app: 2 })], 'GREEN'],
-    ['a status context failure beside a newer passing run', [{ kind: 'StatusContext', context: 'validate', state: 'FAILURE', required: true }, run('SUCCESS', 2)], 'RED'],
-    ['a status context success beside a newer failing run', [{ kind: 'StatusContext', context: 'validate', state: 'SUCCESS', required: true }, run('SUCCESS', 1), run('FAILURE', 2)], 'RED'],
+    ['a run with no id', [run('FAILURE', 1), run('SUCCESS', null)], 'RED'],
+    ['a passing run with no id', [run('SUCCESS', null)], 'UNKNOWN'],
+    ['a run with no app', [run('SUCCESS', 1), run('SUCCESS', 2, { app: null })], 'UNKNOWN'],
+    ['an Actions run with no workflow file', [run('SUCCESS', 1, { workflow: null })], 'UNKNOWN'],
+    ['an Actions run with no event', [run('SUCCESS', 1, { event: null })], 'UNKNOWN'],
+    ['another workflow file\'s older run failed', [run('FAILURE', 1, { workflow: '.github/workflows/other.yml' }), run('SUCCESS', 2)], 'RED'],
+    ['the push run passed, the pull request run failed', [run('FAILURE', 1), run('SUCCESS', 2, { event: 'push' })], 'RED'],
+    ['both events passed on their newest runs', [run('FAILURE', 1), run('SUCCESS', 2), run('SUCCESS', 3, { event: 'push' })], 'GREEN'],
+    ['another app\'s older failure beside an Actions pass', [run('FAILURE', 1, { app: 99, workflow: null, event: null }), run('SUCCESS', 2)], 'RED'],
+    ['another app passed on its newest run, Actions passed', [run('FAILURE', 1, { app: 99, workflow: null, event: null }), run('SUCCESS', 2, { app: 99, workflow: null, event: null }), run('SUCCESS', 3)], 'GREEN'],
+    ['another app alone passed', [run('SUCCESS', 1, { app: 99, workflow: null, event: null })], 'PENDING'],
+    ['a status failure beside a passing run', [{ kind: 'StatusContext', name: 'validate', state: 'FAILURE', required: true }, run('SUCCESS', 2)], 'RED'],
+    ['a status success beside a newer failing run', [{ kind: 'StatusContext', name: 'validate', state: 'SUCCESS', required: true }, run('SUCCESS', 1), run('FAILURE', 2)], 'RED'],
+    ['a status success alone', [{ kind: 'StatusContext', name: 'validate', state: 'SUCCESS', required: true }], 'PENDING'],
+    ['a status error beside a passing run', [{ kind: 'StatusContext', name: 'validate', state: 'ERROR', required: true }, run('SUCCESS', 1)], 'RED'],
   ];
   for (const [name, contexts, expected] of rows) assert.equal(evaluate(contexts), expected, name);
   const two = state.evaluateChecks({ head: SHA_A, rollupOid: SHA_A, configured: ['validate', 'lint'],
-    contexts: [run('FAILURE', 1), run('SUCCESS', 2), run('SUCCESS', 1, { name: 'lint' }), run('FAILURE', 2, { name: 'lint' })] });
+    contexts: [run('FAILURE', 1), run('SUCCESS', 2), checkRun('lint', 'SUCCESS', { id: 3 }), checkRun('lint', 'FAILURE', { id: 4 })] });
   assert.deepEqual([two.state, two.failing, two.required_passed], ['RED', ['lint'], 1], 'two checks: one passed by its newest run, one failed by its newest run');
 });
 
-// Every way the sweep reads a pull request's checks carries what the newest-result rule needs, so a
-// later edit cannot drop it silently: the time a run completed and the app that set it.
-test('both GraphQL check reads and the REST fallback carry each run\'s completion time and app', () => {
-  const node = { __typename: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', isRequired: true, completedAt: '2026-11-15T10:02:00Z', checkSuite: { app: { databaseId: 15368 } } };
-  const expected = { kind: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', state: null, required: true, app: 15368, completed_at: '2026-11-15T10:02:00Z' };
+// Every way the sweep reads a pull request's checks carries what the producer rule needs, so a later
+// edit cannot drop it silently: each run's id, the app that set it, and its workflow file and event.
+test('both GraphQL check reads and the REST fallback carry each run\'s id, app, workflow file and event', () => {
+  const node = { __typename: 'CheckRun', databaseId: 145767419360, name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', isRequired: true,
+    checkSuite: { app: { databaseId: 15368 }, workflowRun: { event: 'pull_request', file: { path: '.github/workflows/validate.yml' } } } };
+  const expected = { kind: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', required: true, id: 145767419360, app: 15368, workflow: '.github/workflows/validate.yml', event: 'pull_request' };
   const pr = { number: 7, title: 't', body: '', state: 'OPEN', isDraft: false, merged: false, mergedAt: null, mergeCommit: null, headRefOid: SHA_A, baseRefName: 'main', mergeable: 'MERGEABLE',
     commits: { nodes: [{ commit: { oid: SHA_A, statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: [node] } } } }] } };
   const queries = [];
-  const fields = /\.\.\. on CheckRun \{[^}]*\bcompletedAt\b[^}]*\bcheckSuite\s*\{\s*app\s*\{\s*databaseId\s*\}\s*\}/;
+  const fields = /\.\.\. on CheckRun \{[^}]*\bdatabaseId\b[^}]*\bcheckSuite\s*\{\s*app\s*\{\s*databaseId\s*\}\s*workflowRun\s*\{\s*event\s+file\s*\{\s*path\s*\}\s*\}\s*\}/;
   const single = new state.ProgrammeGraphReader({ repository: 'example.test/app', transport: { graphql: query => { queries.push(query); return { repository: { defaultBranchRef: { name: 'main' }, pullRequest: pr } }; } } });
   assert.deepEqual(single.pullRequest(7).contexts, [expected]);
   const batched = new state.ProgrammeGraphReader({ repository: 'example.test/app', transport: { request: (method, apiPath, body) => { queries.push(body.query); return { status: 200, json: { data: { repository: { defaultBranchRef: { name: 'main' }, p7: pr } } } }; } } });
@@ -420,12 +410,12 @@ test('both GraphQL check reads and the REST fallback carry each run\'s completio
   assert.equal(queries.length, 2);
   for (const query of queries) assert.match(query, fields);
   const rest = { 'pulls/7': { number: 7, title: 't', body: '', state: 'open', draft: false, merged: false, head: { sha: SHA_A }, base: { ref: 'main', repo: { default_branch: 'main' } }, mergeable: true },
-    [`commits/${SHA_A}/check-runs?per_page=100`]: { total_count: 1, check_runs: [{ name: 'validate', status: 'completed', conclusion: 'success', completed_at: '2026-11-15T10:02:00Z', app: { id: 15368, slug: 'github-actions' } }] },
+    [`commits/${SHA_A}/check-runs?per_page=100`]: { total_count: 1, check_runs: [{ id: 145767419360, name: 'validate', status: 'completed', conclusion: 'success', app: { id: 15368, slug: 'github-actions' }, check_suite: { id: 128577242264 } }] },
+    [`actions/runs?head_sha=${SHA_A}&per_page=100`]: { total_count: 1, workflow_runs: [{ id: 47550049934, check_suite_id: 128577242264, event: 'pull_request', path: '.github/workflows/validate.yml' }] },
     [`commits/${SHA_A}/status`]: { total_count: 0, statuses: [] } };
   const fallback = new state.ProgrammeGraphReader({ repository: 'example.test/app', transport: { request: (method, apiPath) => ({ status: 200, json: rest[apiPath.replace('repos/example.test/app/', '')] }) } });
   const facts = fallback.restPullRequest(7);
-  assert.deepEqual(facts.contexts, [{ kind: 'CheckRun', name: 'validate', status: 'COMPLETED', conclusion: 'SUCCESS', required: false, app: 15368, completed_at: '2026-11-15T10:02:00Z' }],
-    'REST\'s lower-case states read as GraphQL spells them');
+  assert.deepEqual(facts.contexts, [{ ...expected, required: false }], 'REST\'s lower-case states read as GraphQL spells them, joined to their workflow run');
   assert.equal(state.evaluateChecks({ head: facts.head, rollupOid: facts.rollupOid, contexts: facts.contexts, configured: ['validate'] }).state, 'GREEN', 'so a passing run read over REST can read GREEN');
 });
 
@@ -441,7 +431,8 @@ test('both GraphQL PR reads ask for no commit time, and the PR they return carri
   assert.equal('head_committed_at' in batched(SHA_A).pullRequests([7]).get(7), false);
   for (const query of queries) assert.doesNotMatch(query, /committedDate/);
   const rest = { 'pulls/7': { number: 7, title: 't', body: '', state: 'open', draft: false, merged: false, head: { sha: SHA_A }, base: { ref: 'main', repo: { default_branch: 'main' } }, mergeable: true },
-    [`commits/${SHA_A}/check-runs?per_page=100`]: { total_count: 0, check_runs: [] }, [`commits/${SHA_A}/status`]: { total_count: 0, statuses: [] } };
+    [`commits/${SHA_A}/check-runs?per_page=100`]: { total_count: 0, check_runs: [] }, [`actions/runs?head_sha=${SHA_A}&per_page=100`]: { total_count: 0, workflow_runs: [] },
+    [`commits/${SHA_A}/status`]: { total_count: 0, statuses: [] } };
   const fallback = new state.ProgrammeGraphReader({ repository: 'example.test/app', transport: { request: (method, apiPath) => ({ status: 200, json: rest[apiPath.replace('repos/example.test/app/', '')] }) } });
   assert.equal('head_committed_at' in fallback.restPullRequest(7), false, 'nor does the REST fallback');
 });

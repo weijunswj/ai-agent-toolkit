@@ -12,6 +12,7 @@ const train = require('../scripts/toolkit-merge-train.cjs');
 const carry = require('../scripts/toolkit-review-carry.cjs');
 const riskTier = require('../scripts/toolkit-risk-tier.cjs');
 const { fixture } = require('./support/merge-train-fixture.cjs');
+const checkFacts = require('./support/check-facts.cjs');
 
 const sha = n => String(n).repeat(40).slice(0, 40);
 const BASE = 'f'.repeat(40);
@@ -36,7 +37,7 @@ function judge(t, entries) {
     default_branch: 'main',
     pulls: entries.map(item => item.pull),
     comments: Object.fromEntries(entries.map(item => [item.pull.number, item.comments])),
-    checks: Object.fromEntries(entries.map(item => [item.pull.head.sha, item.checks])),
+    ...checkFacts.liveAll(entries.map(item => [item.pull.head.sha, item.checks])),
     files: Object.fromEntries(entries.map(item => [item.pull.number, item.files])),
     merge_bases: Object.fromEntries(entries.map(item => [`main...${item.pull.head.sha}`, BASE])),
     contents: Object.assign({}, ...entries.map(item => item.contents)),

@@ -2830,83 +2830,29 @@ function runReleaseUpdates({ docs, scope, records = {}, running, now, registry =
 }
 
 // ---------------------------------------------------------------------------------------------
-// Check evaluation (pure)
+// Check evaluation (pure): the shared strict reader (required-checks.cjs) every merge path uses.
 
-const FAILED_CONCLUSIONS = new Set(['FAILURE', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STARTUP_FAILURE', 'ERROR']);
-
-function contextName(context) { return context.name || context.context || ''; }
-
-function isStatusContext(context) { return context.kind === 'StatusContext' || context.__typename === 'StatusContext'; }
-
-function contextResult(context) {
-  if (isStatusContext(context)) {
-    if (context.state === 'SUCCESS') return 'passed';
-    if (context.state === 'PENDING' || context.state === 'EXPECTED') return 'pending';
-    return FAILED_CONCLUSIONS.has(context.state) ? 'failed' : 'unknown';
-  }
-  if (context.status !== 'COMPLETED') return 'pending';
-  if (context.conclusion === 'SUCCESS') return 'passed';
-  return FAILED_CONCLUSIONS.has(context.conclusion) ? 'failed' : 'unknown';
+// Loaded on first use (a check read or a check query built), as every require below the top-level ones is.
+function requiredChecks() {
+  return require('./required-checks.cjs');
 }
 
-// A check run that was cancelled, for example by a newer run of the same workflow.
-function isCancelled(context) {
-  return !isStatusContext(context) && context.status === 'COMPLETED' && context.conclusion === 'CANCELLED';
+// A read GitHub refused for the workflow runs at a head: it stops, naming the permission it needs, and
+// never reads as passed or done (required-checks.cjs). stopIfRunsRefused checks a GraphQL answer; every
+// GraphQL transport and batched read calls it before its own error handling.
+function runsRefusedError() {
+  return new ProgrammeError('CHECKS_NEED_ACTIONS_READ', requiredChecks().RUNS_REFUSED);
+}
+function stopIfRunsRefused(response) {
+  if (response?.json?.errors?.length && requiredChecks().runsRefused(response.json.errors)) throw runsRefusedError();
 }
 
-// The newest of one app's runs of a check: a run still going, else the run that completed last.
-// Null when that order cannot be read: a completed run with no time, or two runs completed last at once.
-function newestRun(runs) {
-  const going = runs.find(run => run.status !== 'COMPLETED');
-  if (going) return going;
-  const times = runs.map(run => Date.parse(run.completed_at));
-  if (times.some(Number.isNaN)) return null;
-  const last = Math.max(...times);
-  const newest = runs.filter((run, at) => times[at] === last);
-  return newest.length === 1 ? newest[0] : null;
-}
-
-// The results that decide one required check. GitHub names a required check by its name and,
-// optionally, the app that must set it, so a check's runs are grouped by app and the newest run of
-// each app decides; its status contexts (one per name) count beside them. When any run's app or
-// completion time is unreadable, every result counts, except a cancelled run beside another result.
-function checkResults(named) {
-  const runs = named.filter(context => !isStatusContext(context));
-  const apps = new Map();
-  for (const run of runs) apps.set(run.app, [...(apps.get(run.app) || []), run]);
-  const newest = runs.every(run => Number.isSafeInteger(run.app)) ? [...apps.values()].map(newestRun) : [null];
-  if (newest.every(Boolean)) return [...newest, ...named.filter(isStatusContext)].map(contextResult);
-  const replaced = named.some(context => !isCancelled(context));
-  return named.filter(context => !replaced || !isCancelled(context)).map(contextResult);
-}
-
-// Required checks at the exact head. Required = GitHub's isRequired flags plus the binding's list.
-// Missing, pending, skipped, neutral, paginated or off-head results are never GREEN, and any failed
-// deciding result makes the check failed (checkResults says which results decide).
+// Required checks at the exact head. Required = GitHub's isRequired flags plus the binding's list
+// (`configured`). Only GitHub Actions can make a check pass; another app, a status, a second workflow
+// or event can only fail it, hold it or make it unknown; skipped, neutral, missing, paginated or off-head is never
+// GREEN (required-checks.cjs says how each check reads).
 function evaluateChecks({ head, rollupOid, contexts = [], complete = true, configured = [] }) {
-  const empty = { state: 'UNKNOWN', required_total: 0, required_passed: 0, at_head: isSha(head) ? head : null, missing: [], failing: [], reason: null };
-  if (!isSha(head)) return { ...empty, reason: 'NO_HEAD' };
-  if (rollupOid !== head) return { ...empty, reason: 'ROLLUP_NOT_AT_HEAD' };
-  if (!complete) return { ...empty, reason: 'CHECKS_INCOMPLETE' };
-  const required = [...new Set([...contexts.filter(context => context.required).map(contextName), ...configured])].sort();
-  if (!required.length) return { ...empty, reason: 'NO_REQUIRED_CHECKS' };
-  const results = required.map(name => {
-    const named = contexts.filter(context => contextName(context) === name);
-    const found = named.length ? checkResults(named) : [];
-    if (!found.length) return { name, result: 'missing' };
-    if (found.includes('failed')) return { name, result: 'failed' };
-    if (found.includes('pending')) return { name, result: 'pending' };
-    if (found.includes('unknown')) return { name, result: 'unknown' };
-    return { name, result: 'passed' };
-  });
-  const passed = results.filter(entry => entry.result === 'passed').length;
-  const failing = results.filter(entry => entry.result === 'failed').map(entry => entry.name);
-  const missing = results.filter(entry => entry.result === 'missing').map(entry => entry.name);
-  let state = 'GREEN';
-  if (failing.length) state = 'RED';
-  else if (missing.length || results.some(entry => entry.result === 'pending')) state = 'PENDING';
-  else if (results.some(entry => entry.result === 'unknown')) state = 'UNKNOWN';
-  return { state, required_total: required.length, required_passed: passed, at_head: head, missing, failing, reason: null };
+  return requiredChecks().evaluate({ head, rollupOid, contexts, complete, required: configured });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -4801,6 +4747,7 @@ class GitHubTransport {
 
   graphql(query, variables) {
     const response = this.request('POST', 'graphql', { query, variables });
+    stopIfRunsRefused(response);
     if (response.status !== 200 || response.json?.errors?.length) {
       throw new ProgrammeError('GH_GRAPHQL_FAILED', `GraphQL query failed (${response.status}): ${response.json?.errors?.[0]?.message || response.json?.message || ''}`);
     }
@@ -6205,16 +6152,14 @@ function openStore({ transport, binding, now, toolkitVersion = null, localCheckp
   return new STORE_BACKENDS[binding.store.kind]({ transport, store: binding.store, now, toolkitVersion, installationWrite, cloudSession, readers: newReadersReady(binding) });
 }
 
-// One rollup node as a check context: a check run carries the app that set it and when it completed.
-function rollupContext(node) {
-  return { kind: node.__typename, name: node.name || node.context, status: node.status || null, conclusion: node.conclusion || null, state: node.state || null,
-    required: node.isRequired === true, ...(node.__typename === 'CheckRun' ? { app: node.checkSuite?.app?.databaseId ?? null, completed_at: node.completedAt || null } : {}) };
-}
-
-const upper = value => (typeof value === 'string' ? value.toUpperCase() : null);
+// One rollup node as a check context: a check run carries its id, the app that set it and its
+// workflow file and event (required-checks.cjs).
+const rollupContext = node => requiredChecks().fromRollup(node);
 
 
-const PR_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
+
+// Built on use, so the check reader loads only when a pull request is read.
+const prQuery = () => `query($owner: String!, $name: String!, $number: Int!) {
   repository(owner: $owner, name: $name) {
     defaultBranchRef { name }
     pullRequest(number: $number) {
@@ -6223,7 +6168,7 @@ const PR_QUERY = `query($owner: String!, $name: String!, $number: Int!) {
         pageInfo { hasNextPage }
         nodes {
           __typename
-          ... on CheckRun { name status conclusion completedAt checkSuite { app { databaseId } } isRequired(pullRequestNumber: $number) }
+          ... on CheckRun { ${requiredChecks().ROLLUP_CHECK_RUN} isRequired(pullRequestNumber: $number) }
           ... on StatusContext { context state isRequired(pullRequestNumber: $number) }
         } } } } } }
     }
@@ -6247,10 +6192,11 @@ class ProgrammeGraphReader {
     for (let start = 0; start < unique.length; start += 20) {
       const batch = unique.slice(start, start + 20);
       if (!batch.every(number => Number.isSafeInteger(number) && number > 0)) throw new ProgrammeError('USAGE', 'Pull request numbers must be positive integers.');
-      const selection = batch.map(number => `p${number}: pullRequest(number:${number}) { number title body state isDraft merged mergedAt mergeCommit { oid } headRefOid baseRefName mergeable commits(last:1) { nodes { commit { oid statusCheckRollup { contexts(first:100) { pageInfo { hasNextPage } nodes { __typename ... on CheckRun { name status conclusion completedAt checkSuite { app { databaseId } } isRequired(pullRequestNumber:${number}) } ... on StatusContext { context state isRequired(pullRequestNumber:${number}) } } } } } } } }`).join('\n');
+      const selection = batch.map(number => `p${number}: pullRequest(number:${number}) { number title body state isDraft merged mergedAt mergeCommit { oid } headRefOid baseRefName mergeable commits(last:1) { nodes { commit { oid statusCheckRollup { contexts(first:100) { pageInfo { hasNextPage } nodes { __typename ... on CheckRun { ${requiredChecks().ROLLUP_CHECK_RUN} isRequired(pullRequestNumber:${number}) } ... on StatusContext { context state isRequired(pullRequestNumber:${number}) } } } } } } } }`).join('\n');
       const response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){defaultBranchRef{name} ${selection}}}`, variables: { owner, name } });
       if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
       const repo = response.json?.data?.repository;
+      stopIfRunsRefused(response);
       if (response.status !== 200 || response.json?.errors?.length || !repo) {
         for (const number of batch) result.set(number, this.restPullRequest(number));
         continue;
@@ -6278,7 +6224,7 @@ class ProgrammeGraphReader {
     const unique = [...new Set(numbers)];
     if (!unique.every(number => Number.isSafeInteger(number) && number > 0)) throw new ProgrammeError('USAGE', 'Pull request numbers must be positive integers.');
     const [owner, name] = this.repository.split('/');
-    const rollup = required => `statusCheckRollup { contexts(first:100) { pageInfo { hasNextPage } nodes { __typename ... on CheckRun { name status conclusion completedAt checkSuite { app { databaseId } } ${required} } ... on StatusContext { context state ${required} } } } }`;
+    const rollup = required => `statusCheckRollup { contexts(first:100) { pageInfo { hasNextPage } nodes { __typename ... on CheckRun { ${requiredChecks().ROLLUP_CHECK_RUN} ${required} } ... on StatusContext { context state ${required} } } } }`;
     const out = { main: null, toolkit: false, pulls: new Map() };
     const batches = [];
     for (let start = 0; start < unique.length; start += 20) batches.push(unique.slice(start, start + 20));
@@ -6288,6 +6234,7 @@ class ProgrammeGraphReader {
       const response = this.transport.request('POST', 'graphql', { query: `query($owner:String!,$name:String!){repository(owner:$owner,name:$name){defaultBranchRef{name target{... on Commit{oid committedDate ${rollup('')}}}} toolkitMarker: object(expression:"HEAD:repo/contracts/agent-rules/global-rules.md") { oid } riskTiers: object(expression:"HEAD:.github/toolkit-risk-tiers.json") { ... on Blob { text } } ${selection}}}`, variables: { owner, name } });
       if (response.status === 401) throw new ProgrammeError('GH_AUTH', 'GitHub rejected the sign-in.');
       const repo = response.json?.data?.repository;
+      stopIfRunsRefused(response);
       if (response.status !== 200 || response.json?.errors?.length || !repo) throw new ProgrammeError('BOARDING_UNREAD', 'The boarding read was refused.');
       const target = repo.defaultBranchRef?.target;
       if (!isSha(target?.oid) || !isText(repo.defaultBranchRef?.name) || !Number.isFinite(Date.parse(String(target.committedDate || '')))) throw new ProgrammeError('PR_DISCOVERY_INCOMPLETE', 'The default branch head is unreadable.');
@@ -6334,23 +6281,25 @@ class ProgrammeGraphReader {
   }
 
   restPullRequest(number) {
-    const request = endpoint => {
+    const request = (endpoint, refused = null) => {
       const response = this.transport.request('GET', `repos/${this.repository}/${endpoint}`);
+      if (refused && (response.status === 403 || response.status === 404)) throw refused();
       if (response.status !== 200) throw ghFailure(response, 'Reading pull request facts');
       return response.json;
     };
     const pr = request(`pulls/${number}`);
     if (!isSha(pr.head?.sha)) throw new ProgrammeError('PR_DISCOVERY_INCOMPLETE', 'The pull request head is unreadable.');
     const checks = request(`commits/${pr.head.sha}/check-runs?per_page=100`);
+    // The workflow runs at the head say which workflow file and event made each Actions check run. The pull
+    // request and its check runs were just read, so a refusal here is the token's missing permission.
+    const runs = request(`actions/runs?head_sha=${pr.head.sha}&per_page=100`, runsRefusedError);
     const status = request(`commits/${pr.head.sha}/status`);
+    const all = (read, key) => Array.isArray(read?.[key]) && read.total_count === read[key].length;
     return { number: pr.number, title: pr.title, state: pr.merged ? 'MERGED' : pr.state === 'closed' ? 'CLOSED' : pr.draft ? 'DRAFT' : 'OPEN',
       head: pr.head.sha, base: pr.base?.ref, default_branch: pr.base?.repo?.default_branch || null, mergeable: pr.mergeable,
       train: trainRows(pr.body), merged_at: pr.merged_at || null, merge_sha: pr.merge_commit_sha || null, rollupOid: pr.head.sha,
-      complete: Array.isArray(checks.check_runs) && checks.total_count === checks.check_runs.length && Array.isArray(status.statuses) && status.total_count === status.statuses.length,
-      // REST spells states in lower case; the GraphQL spelling is the one checks are judged by.
-      contexts: [...(checks.check_runs || []).map(check => ({ kind: 'CheckRun', name: check.name, status: upper(check.status), conclusion: upper(check.conclusion), required: false,
-        app: check.app?.id ?? null, completed_at: check.completed_at || null })),
-        ...(status.statuses || []).map(context => ({ kind: 'StatusContext', name: context.context, state: upper(context.state), required: false }))] };
+      complete: all(checks, 'check_runs') && all(runs, 'workflow_runs') && all(status, 'statuses'),
+      contexts: requiredChecks().fromRest({ checkRuns: checks.check_runs || [], workflowRuns: runs.workflow_runs || [], statuses: status.statuses || [] }) };
   }
 
   // The login archive comments are written under. The cloud sweep is given its App's login and
@@ -6470,7 +6419,7 @@ class ProgrammeGraphReader {
 
   pullRequest(number) {
     const [owner, name] = this.repository.split('/');
-    const repo = this.transport.graphql(PR_QUERY, { owner, name, number })?.repository;
+    const repo = this.transport.graphql(prQuery(), { owner, name, number })?.repository;
     const pr = repo?.pullRequest;
     if (!pr) return null;
     const commit = pr.commits?.nodes?.[0]?.commit;
@@ -7050,10 +6999,12 @@ function withoutCarriers(items) {
 }
 const excludedGraphPr = pr => Boolean(pr && (GRAPH_BOTS.has(pr.author) || pr.branch?.startsWith(GRAPH_GENERATED_BRANCH_PREFIX)));
 
-// The names whose deciding result at the head failed, required or not, each once. A failed row a newer
-// run replaced is not a failing job (checkResults).
-function failingJobs(contexts) {
-  return [...new Set(contexts.map(contextName))].filter(name => name && checkResults(contexts.filter(context => contextName(context) === name)).includes('failed')).sort();
+// The names whose deciding result at the head failed, each once. A failed run a newer run of the same
+// producer replaced is not a failing job, and a name only skipped or neutral runs failed (a matrix
+// placeholder, a job its workflow skipped) is one only when it is required (required-checks.cjs).
+function failingJobs(contexts, configured = []) {
+  const required = new Set([...configured, ...contexts.filter(context => context.required).map(context => context.name)]);
+  return [...requiredChecks().checkResults(contexts)].filter(([name, check]) => check.result === 'failed' && (!check.skipped || required.has(name))).map(([name]) => name).sort();
 }
 
 // What openPrRows needs beyond the open list, read once for a refresh pass or for `attention`: the
@@ -7109,7 +7060,7 @@ function readOpenPrFacts({ reader, binding, parent, docs, open, now }) {
     attempt(() => {
       for (const [number, pr] of reader.pullRequests(unowned)) {
         const { state, at_head } = evaluateChecks({ head: pr.head, rollupOid: pr.rollupOid, contexts: pr.contexts, complete: pr.complete, configured: binding.required_checks });
-        facts.checks.set(number, { state, head: at_head, failing: state === 'RED' ? failingJobs(pr.contexts) : [] });
+        facts.checks.set(number, { state, head: at_head, failing: state === 'RED' ? failingJobs(pr.contexts, binding.required_checks || []) : [] });
       }
     }, code => { facts.checks_unread = code; });
   }
@@ -7151,15 +7102,11 @@ function boardingOf(read, open, required, now, options = {}) {
   // or has no run at main's head yet while that head is new (issue-closure.cjs mainCheckMayStart:
   // GitHub makes a push's check runs a little after it lands); after that, a check with no run on main
   // is not running.
-  const names = required.length ? required : [...new Set(read.main.contexts.map(contextName))];
   const mayStart = mainCheckMayStart(read.main.committed_at, Date.parse(now));
-  const running = names.some(name => {
-    const named = read.main.contexts.filter(context => contextName(context) === name);
-    return named.length > 0 ? checkResults(named).includes('pending') : mayStart;
-  });
+  const running = [...requiredChecks().checkResults(read.main.contexts, required.length ? required : null).values()]
+    .some(check => check.running || (check.result === 'missing' && mayStart));
   // A check still running at a pull request's head; one with no run there yet does not count.
-  const checksRunning = pr => (required.length ? required : [...new Set(pr.contexts.map(contextName))])
-    .some(name => checkResults(pr.contexts.filter(context => contextName(context) === name)).includes('pending'));
+  const checksRunning = pr => [...requiredChecks().checkResults(pr.contexts, required.length ? required : null).values()].some(check => check.running);
   // Each open pull request's newest verdict at its current head (REVIEW_DUE, and FIX_DUE's verdict side).
   const verdicts = [...read.pulls].map(([number, pr]) => {
     const found = verdictFor(pr.comments, pr.head);
@@ -11527,7 +11474,7 @@ function bindRepository({ transport, originUrl, binding }) {
 module.exports = Object.freeze({
   get IssueClosureGuard() { return require('./issue-closure.cjs').IssueClosureGuard; },
   SCHEMA, ASSIGNMENT_ID, BINDING_FILE, RETIRED_BINDING_KEYS, withoutRetiredKeys, withoutRetiredKeysText, CLASSES, LIFECYCLES, PATCHABLE_CHILD_FIELDS, PATCHABLE_PARENT_FIELDS, BLOCK_SOURCE, BLOCK_NAME, TRACE_BLOCK_NAME,
-  ProgrammeError, GitHubTransport, StateStore, STORE_BACKENDS, ProgrammeGraphReader, GitHubMutator, Reconciler,
+  ProgrammeError, stopIfRunsRefused, GitHubTransport, StateStore, STORE_BACKENDS, ProgrammeGraphReader, GitHubMutator, Reconciler,
   canonical, canonicalText, contentDigest, sameState, validateParent, validateChild, validateBinding, bindingEnabled, assertValid, loadBinding,
   REFRESH_MARK,
   SETUP_HOLDER, isSetupSession, newParent, newChild, isHolder, isLaneHolder, parentRefusal, authoriseWrite, claimDocument, claimLane, assignGate, reopenGate, interruptGate,
