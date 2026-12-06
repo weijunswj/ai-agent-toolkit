@@ -34,7 +34,7 @@
       "rules": ["merge-hold", "push-floor", "issue-closure", "owner-only", "gate-routes"],
       "events": {
         "SessionStart": "Session start: this chat needs governance on or off, the governed rules and (in the desktop app) how to ask the owner before its first step, and again after compaction erases them.",
-        "UserPromptSubmit": "Turn start: only the owner's own message carries a merge approval, a governance answer or a typed command.",
+        "UserPromptSubmit": "Turn start: only the owner's own message carries a merge approval, a governance answer or a typed command, and only a turn it opens can start the session starts the app refused earlier, so they are listed then, before any other tool call.",
         "PreToolUse": "Before the tool runs: a merge, push, closure, owner-only answer, user-state edit or off-route gate write is refused before it happens.",
         "PostToolUse": "Right after AskUserQuestion returns: the owner's tap on a Toolkit card is recorded from that card's own answer."
       }
@@ -72,7 +72,7 @@
       "harness": "claude",
       "script": "repo/scripts/toolkit-owed-check-hook.cjs",
       "rules": "harness-only",
-      "reason": "The controller's turn-end nudge for owed findings, ready pull requests left waiting against the landing rule (one bounded live GitHub read per controller turn end), ready work nobody is on (a fix owed with the builder idle, a session result not acted on; Claude desktop controller chats only), session starts the app refused (read from the chat's own transcript; the owner's go restarts them), gate records and finished side sessions, and one line per chat to the owner while Toolkit permission lines are out of date: records and reminders, not hard rules.",
+      "reason": "The controller's turn-end nudge for owed findings, ready pull requests left waiting against the landing rule (one bounded live GitHub read per controller turn end), ready work nobody is on (a fix owed with the builder idle, a session result not acted on; Claude desktop controller chats only), session starts the app refused (read from the chat's own transcript; a line tells the owner their next message starts them, and an owner-opened turn that ends without starting them stops once), gate records and finished side sessions, and one line per chat to the owner while Toolkit permission lines are out of date: records and reminders, not hard rules.",
       "events": { "Stop": "Turn end: owed work is only certain once the agent stops, and a nudge then still reaches the controller before the owner's next turn; a ready pull request left waiting is caught at the same turn end, the latest moment that still lands it this turn; the permissions line waits for the end of the chat's first turn, so it never holds a tool call." }
     },
     {

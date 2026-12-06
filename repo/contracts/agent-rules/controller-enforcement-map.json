@@ -262,7 +262,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Roles and routes](controller/roles-and-routes.md)",
-      "rule_sha": "d0f9e25800e1",
+      "rule_sha": "125a396b5609",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -545,6 +545,24 @@
           "kind": "hook",
           "path": "repo/scripts/toolkit-gate-route.cjs",
           "test": "repo/tests/toolkit-gate-route.test.cjs"
+        }
+      ]
+    },
+    {
+      "file": "repo/controller/roles-and-routes.md",
+      "rule": "**Waiting starts:**",
+      "rule_sha": "a377b90ee6af",
+      "covers": "On Claude Code, the turn-end owed check never stops a turn or lists a Needs you item for a session start the app refused: it shows the owner one line naming what starts on their next message and tells the controller not to retry in that turn; it stops once when a turn the owner's own message opened ends with a start still waiting from before it, and the governance hook's prompt event lists the waiting starts at the top of such a turn, to start before any other tool call. Whether a start the app refuses again goes through, and the plain line to the owner, stay judgement.",
+      "enforced_by": [
+        {
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-owed-check-hook.cjs",
+          "test": "repo/tests/toolkit-owed-check-hook.test.cjs"
+        },
+        {
+          "kind": "hook",
+          "path": "repo/scripts/toolkit-governance-hook.cjs",
+          "test": "repo/tests/toolkit-claude-waiting-start-prompt.test.cjs"
         }
       ]
     },

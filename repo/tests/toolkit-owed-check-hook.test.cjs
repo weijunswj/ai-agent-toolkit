@@ -1654,32 +1654,58 @@ test('red-first (#1467 row 30): a waiting owner test stays off until its wait cl
 // was a refused gate start was not a controller.
 const REFUSED_GO = "Start sessions only on the user's own words to you here; this turn runs an automated event, another session's message, or the task another session gave you.";
 const REFUSED_REMOTE = "The user is working over Remote Control, and this turn can't start that session, so nothing was started.";
-const WAITING = /Session starts the app refused, waiting for the owner/;
+const WAITING = /on your next message/;
 const refuseStart = (fx, title, { text = REFUSED_GO, hoursAgo = 1, prompt = `Build ${title}.` } = {}) =>
   fx.call({ name: 'mcp__ccd_session__start_session', hoursAgo, error: true, result: text, input: { initiation: 'user_asked', title, prompt } });
 const startOk = (fx, title, n, hoursAgo = 0.5) => fx.call({ name: 'mcp__ccd_session__start_session', hoursAgo,
   input: { initiation: 'user_asked', title, prompt: `Build ${title}.` }, result: `Started session "${title}" (session_id: ${CHILD(n)}, name: s-${n}). It runs on its own.` });
 const said = result => [result.output?.reason, result.output?.systemMessage].filter(Boolean).join('\n');
+// A turn opening as Claude Code writes it (F5 of the #1467 G0 plan): a user row with a new turn number,
+// the owner's own when the app marks it typed by a person (origin human); a side-sessions event otherwise.
+const opens = (fx, { owner = true, hoursAgo = 0.8 } = {}) => {
+  const index = fx.rows.length;
+  fx.rows.push({ type: 'user', sessionId: SESSION, timestamp: iso(NOW - hoursAgo * HOUR), turnPosition: { promptIndex: index, turnIndex: index },
+    ...(owner ? { origin: { kind: 'human' }, turnOrigin: 'human' } : { isMeta: true, turnOrigin: 'system' }), message: { role: 'user', content: owner ? 'K' : '<side-sessions-event>done</side-sessions-event>' } });
+  return fx;
+};
+// An owner message the app queued into a running turn (6 Dec 03:51Z shape): an attachment, never a turn.
+const queuedOwner = (fx, hoursAgo = 0.7) => {
+  fx.rows.push({ type: 'attachment', sessionId: SESSION, timestamp: iso(NOW - hoursAgo * HOUR), attachment: { type: 'queued_command', prompt: 'K', commandMode: 'prompt', origin: { kind: 'human' }, humanTurn: true } });
+  return fx;
+};
+// A turn-end check that stopped the turn (the owed check's own block), as the app records it.
+const stopBlock = (fx, hoursAgo) => {
+  fx.rows.push({ type: 'attachment', sessionId: SESSION, timestamp: iso(NOW - hoursAgo * HOUR), attachment: { type: 'hook_blocking_error', hookName: 'Stop', hookEvent: 'Stop', toolUseID: `stop-${fx.rows.length}` } });
+  return fx;
+};
+const nextLine = text => ({ outcome: 'REMINDED', output: { systemMessage: text } });
 
-test('S4.3 a refused start stops the controller\'s turn once with the say-go line and the list step; the next turn end is quiet', t => {
+// #1467 S1 (R3, INT-TK421-1581): a waiting start is never an owner ask and never stops the turn; the owner's
+// next message starts it. Red on 1eb40a2: each refused start stopped the turn with "End your reply with this
+// exact line: Waiting on you: say go ...", 6 turn ends in a row on 5 Dec.
+test('S1 M3 rows 1 and 2 (was S4.3): a refused start never stops the turn; each turn end shows the owner the next-message line', t => {
   const fx = refuseStart(fixture(t).controller(), 'G1 fixture').writeTranscript().desktop().net([]);
-  const first = fx.run();
-  assert.equal(first.outcome, 'BLOCK');
-  assert.match(first.output.reason, /Session starts the app refused, waiting for the owner \(1\):\n- "G1 fixture", refused at 2026-11-23T11:00Z\n/);
-  assert.ok(first.output.reason.includes('End your reply with this exact line: Waiting on you: say go to start 1 session: G1 fixture. When the owner says go'), first.output.reason);
-  assert.ok(first.output.reason.includes('node repo/scripts/toolkit-claude-waiting-launches.cjs list'));
-  assert.equal(fx.run().outcome, 'SHOWN');
-  // The owner said go and the start was refused again: a new refusal stops the turn once more.
+  assert.deepEqual(fx.run(), nextLine('Starts on your next message: G1 fixture'), 'row 2: own-words refusal');
+  assert.deepEqual(fx.run(), nextLine('Starts on your next message: G1 fixture'), 'again at the next turn end');
+  // Refused again in another automated turn: still no stop.
   refuseStart(fx, 'G1 fixture', { hoursAgo: 0.5 }).writeTranscript();
-  assert.equal(fx.run().outcome, 'BLOCK');
+  assert.deepEqual(fx.run(), nextLine('Starts on your next message: G1 fixture'));
+  // Not in a chat the owner did not start (no line can reach them there).
+  const side = refuseStart(fixture(t).controller(), 'G1 fixture').writeTranscript().desktop({ spawnedFrom: { sessionId: CHILD(99) } }).net([]);
+  assert.deepEqual(side.run(), { outcome: 'NOTHING_OWED', output: null });
 });
 
-test('S4.4 a Remote Control refusal asks for the go in the desktop app, for every title in the one line', t => {
+test('S1 M3 row 1 (was S4.4): a Remote Control refusal in an automated turn gets the same line, every title in it', t => {
   const fx = refuseStart(refuseStart(fixture(t).controller(), 'A', { hoursAgo: 2 }), 'B', { text: REFUSED_REMOTE }).writeTranscript().desktop().net([]);
+  assert.deepEqual(fx.run(), nextLine('2 sessions start on your next message: A; B'));
+});
+
+test('S1: a stop for other owed work never lists a waiting start as owed or as the owner\'s step, and says not to retry it', t => {
+  const fx = refuseStart(fixture(t).controller(), 'A').writeTranscript().desktop().net([{ code: 'TASK_IDLE', state: 'new', changed_at: iso(NOW - 5 * HOUR) }]);
   const result = fx.run();
   assert.equal(result.outcome, 'BLOCK');
-  assert.ok(result.output.reason.includes('this exact line: Waiting on you: say go in the desktop app to start 2 sessions: A; B.'), result.output.reason);
-  assert.match(result.output.reason, /- "B", refused over Remote Control at /);
+  assert.doesNotMatch(result.output.reason, /say go|Waiting on you|Session starts the app refused, waiting for the owner/);
+  assert.match(result.output.reason, /\nSession starts waiting for the owner's next message \(1\): A\. They start at the top of the owner's next turn \(the prompt hook lists them\); never retry them in this turn, and never put them on the Needs you list\.\n/);
 });
 
 test('S4.5 and S4.6 a later real start of the same title clears it; a desktop session started from here after it clears it, one started before does not', t => {
@@ -1689,18 +1715,46 @@ test('S4.5 and S4.6 a later real start of the same title clears it; a desktop se
   const after = refuseStart(fixture(t).controller(), 'B', { hoursAgo: 2 }).writeTranscript().desktop({}, [side(NOW - HOUR)]).net([]);
   assert.doesNotMatch(said(after.run()), WAITING, 'S4.6: the app shows it started after the refusal');
   const before = refuseStart(fixture(t).controller(), 'B', { hoursAgo: 2 }).writeTranscript().desktop({}, [side(NOW - 3 * HOUR)]).net([]);
-  const listed = before.run();
-  assert.equal(listed.outcome, 'BLOCK', 'S4.6: a session of that title started before the refusal');
-  assert.match(listed.output.reason, /Waiting on you: say go to start 1 session: B\./);
+  assert.deepEqual(before.run(), nextLine('Starts on your next message: B'), 'S4.6: a session of that title started before the refusal');
 });
 
-test('S4.7 a chat whose only controller act is a refused gate start is the controller, and is stopped with the line', t => {
+test('S4.7 a chat whose only controller act is a refused gate start is the controller, and gets the line', t => {
   const fx = refuseStart(fixture(t), 'G2 review #34', { prompt: 'Gate: G2\nRoute: owner-claude REVIEWER opus-5.5/xhigh\nAssignment: g2-34\nReview it.' }).writeTranscript().desktop().net([]);
-  const result = fx.run();
-  assert.equal(result.outcome, 'BLOCK', 'not NOT_CONTROLLER');
-  assert.match(result.output.reason, /- "G2 review #34", refused at 2026-11-23T11:00Z \(G2, assignment g2-34\)/);
+  assert.deepEqual(fx.run(), nextLine('Starts on your next message: G2 review #34'), 'not NOT_CONTROLLER');
   // A refused start with no gate line does not make a chat the controller.
   assert.equal(refuseStart(fixture(t), 'Side task').writeTranscript().run().outcome, 'NOT_CONTROLLER');
+});
+
+// M3 rows 3, 6 and 7 of the #1467 G0 plan, one row each: the transcript after a refusal two hours ago in an
+// automated turn, then the expected outcome, its text and whether a waitmiss stop is in it.
+const WAITMISS = /Owner turn ended without the waiting session starts \(1\):\n- "A", refused at 2026-11-23T10:00Z\nStart each first at the owner's next message, before any other tool call/;
+test('S1 M3 rows 3, 6 and 7: an owner-opened turn that ends without the waiting start stops once; a queued owner message opens no turn', t => {
+  const base = () => refuseStart(fixture(t).controller(), 'A', { hoursAgo: 2 });
+  const rows = [
+    ['row 6: owner opened the turn, nothing started', fx => opens(fx).shell('git status', { hoursAgo: 0.7 }), 'BLOCK', WAITMISS],
+    ['row 7: an owner message queued into an automated turn', fx => queuedOwner(opens(fx, { owner: false }).shell('git status', { hoursAgo: 0.75 })), 'REMINDED', /^Starts on your next message: A$/],
+    ['row 7: an owner message queued with no turn edge at all', fx => queuedOwner(fx), 'REMINDED', /^Starts on your next message: A$/],
+    ['an automated turn after the owner\'s', fx => opens(opens(fx), { owner: false, hoursAgo: 0.5 }), 'REMINDED', /^Starts on your next message: A$/],
+    ['owner turn started it', fx => startOk(opens(fx), 'A', 7, 0.7), 'NOTHING_OWED', null],
+    ['row 3: owner turn, refused over Remote Control before any stop', fx => refuseStart(opens(fx), 'A', { text: REFUSED_REMOTE, hoursAgo: 0.7 }), 'REMINDED', /^Starts on your next message: A; if it is refused again, start it in the desktop app$/],
+    ['row 3: owner turn, refused over Remote Control after its first stop', fx => refuseStart(stopBlock(opens(fx), 0.75), 'A', { text: REFUSED_REMOTE, hoursAgo: 0.7 }), 'REMINDED', /^Starts on your next message: A$/],
+    ['owner turn, refused on own words before any stop', fx => refuseStart(opens(fx), 'A', { hoursAgo: 0.7 }), 'REMINDED', /^Starts on your next message: A$/],
+  ];
+  for (const [name, build, outcome, text] of rows) {
+    const fx = build(base()).writeTranscript().desktop().net([]);
+    const result = fx.run();
+    assert.equal(result.outcome, outcome, name);
+    if (text) assert.match(said(result), text, name);
+    if (outcome === 'BLOCK') {
+      assert.match(result.output.reason, /Never retry it in this turn/, name);
+      assert.doesNotMatch(result.output.reason, /say go|Waiting on you/, name);
+      // Once per owner turn: the next turn end of the same turn is quiet but for the line, and a later
+      // owner turn that misses it again stops again.
+      assert.deepEqual(fx.run(), nextLine('Starts on your next message: A'), `${name}: once`);
+      opens(fx, { hoursAgo: 0.3 }).writeTranscript();
+      assert.equal(fx.run().outcome, 'BLOCK', `${name}: a later owner turn that misses it again`);
+    }
+  }
 });
 
 test('S4.8 and S4.9 Toolkit\'s own refusals wait for nothing and say nothing; an unknown error is one note, never a stop', t => {
