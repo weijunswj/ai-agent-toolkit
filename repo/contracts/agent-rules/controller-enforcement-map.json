@@ -262,7 +262,7 @@
     {
       "file": "repo/CONTROLLER.md",
       "rule": "- [Roles and routes](controller/roles-and-routes.md)",
-      "rule_sha": "125a396b5609",
+      "rule_sha": "aaad6978b63f",
       "covers": "The pages check fails when this page is missing or its hash is stale.",
       "enforced_by": [
         {
@@ -551,8 +551,8 @@
     {
       "file": "repo/controller/roles-and-routes.md",
       "rule": "**Waiting starts:**",
-      "rule_sha": "a377b90ee6af",
-      "covers": "On Claude Code, the turn-end owed check never stops a turn or lists a Needs you item for a session start the app refused: it shows the owner one line naming what starts on their next message and tells the controller not to retry in that turn; it stops once when a turn the owner's own message opened ends with a start still waiting from before it, and the governance hook's prompt event lists the waiting starts at the top of such a turn, to start before any other tool call. Whether a start the app refuses again goes through, and the plain line to the owner, stay judgement.",
+      "rule_sha": "4a57360f75f1",
+      "covers": "On Claude Code, the turn-end owed check never stops a turn or lists a Needs you item for a session start the app refused: it shows the owner one line naming what starts on their next message and tells the controller not to retry in that turn; it stops once when a turn the owner's own message opened ends with a start still waiting from before it, and the governance hook's prompt event lists the waiting starts at the top of such a turn, to start before any other tool call. Starting a launch planned but never tried, keeping chained background work short while starts wait, and the plain line to the owner when a start is refused again stay judgement.",
       "enforced_by": [
         {
           "kind": "hook",
