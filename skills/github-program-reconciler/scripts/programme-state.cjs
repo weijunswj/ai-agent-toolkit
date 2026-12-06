@@ -3212,7 +3212,9 @@ function pickOrder(parent, children, facts) {
   const queued = active.filter(outcome => graphClass(outcome, children.get(outcome.issue)) === QUEUED);
   const blocked = queueBlocked(queued, children, active.filter(outcome => graphClass(outcome, children.get(outcome.issue)) === 'NOW'));
   const { rows, moved, cycles } = queueOrder(queued);
-  const started = band => outcome => ({ outcome, band, waits: false, chore: controllerChore(outcome, children.get(outcome.issue), facts) });
+  // A held task that waits on its own pull request keeps its place, marked `waits`: there is nothing to start.
+  const ownWaits = outcome => !ready(outcome) && blockerWaits(children.get(outcome.issue)).some(ownPrWait(children.get(outcome.issue)));
+  const started = band => outcome => ({ outcome, band, waits: band === NOW_LANE_HELD && ownWaits(outcome), chore: controllerChore(outcome, children.get(outcome.issue), facts) });
   return {
     rows: [...held.filter(ready), ...held.filter(outcome => !ready(outcome))].map(started(NOW_LANE_HELD))
       .concat([...paused.filter(ready), ...paused.filter(outcome => !ready(outcome))].map(started(NOW_PAUSED)))
@@ -3583,7 +3585,13 @@ function taskBand(outcome, child, facts) {
     if (owedPr) return { status: NOW_SIGN_OFF, reason: `Owner: UAT on PR #${owedPr} (its UAT line)`, chore: null };
     return { status: NOW_SIGN_OFF, reason: 'Controller: close it', chore: 'close' };
   }
-  if (!met && waits.some(entry => entry.wait)) return { status: NOW_BLOCKED, reason: `Blocked: ${child.blockers.map(publicText).join('; ')}` };
+  // A `pr #n` blocker naming the task's own pull request (its CI, review or merge) is its lane's own work
+  // (INT-TK421-1603), never a prerequisite: it does not block, and with only such waits the lane holds it.
+  const ownWait = ownPrWait(child);
+  if (!met && waits.some(entry => entry.wait && !ownWait(entry))) return { status: NOW_BLOCKED, reason: `Blocked: ${child.blockers.map(publicText).join('; ')}` };
+  if (!met && waits.some(ownWait) && laneHeld(outcome, child, facts)) {
+    return { status: NOW_LANE_HELD, reason: `Own PR: ${waits.filter(ownWait).map(entry => publicText(entry.text)).join('; ')}`, chore: waits.some(entry => !entry.wait) ? 'note' : null };
+  }
   // A quiet gate stays IN PROGRESS until the controller records the task still working, paused (on
   // hold, its session closed, its gate interrupted) or blocked (any blocker), unless a fact the task
   // waits on comes first (pausedFact).
@@ -3599,14 +3607,23 @@ function taskBand(outcome, child, facts) {
 // Whether a lane holds the task (INT-TK421-1603): a lane stays on its task until every row is done. No
 // record names a lane, so it is read off the task: started and not finished, its rows not all done
 // (rowsDone), not put on hold or set back to planned, and no prerequisite on another task or pull request
-// still open (a readable `task #n` or `pr #n` blocker with no open or disposed UNBLOCKED). CI, a review, a
-// merge, a fix, an owner wait (a decision, a UAT or an owner record) and a free-text note never free the
-// lane; a prerequisite on another task does, and the task is held again once it clears.
+// still open (a readable `task #n` blocker, or a `pr #n` blocker naming another task's pull request, with no
+// open or disposed UNBLOCKED). CI, a review, a merge, a fix, an owner wait (a decision, a UAT or an owner
+// record), a `pr #n` blocker naming the task's own pull request (ownPrWait) and a free-text note never free
+// the lane; a prerequisite on another task does, and the task is held again once it clears.
 function laneHeld(outcome, child, facts) {
   if (!child || graphClass(outcome, child) !== 'NOW' || isFinished(outcome, child) || rowsDone(child)) return false;
   if (child.lifecycle === 'HOLD' || (child.lifecycle === 'PLANNED' && !['OPEN', 'DRAFT'].includes(child.pr?.state))) return false;
   if (facts?.unblocked?.has(outcome.issue)) return true;
-  return !blockerWaits(child).some(entry => ['task', 'pr'].includes(entry.wait?.kind));
+  const own = ownPrWait(child);
+  return !blockerWaits(child).some(entry => entry.wait?.kind === 'task' || (entry.wait?.kind === 'pr' && !own(entry)));
+}
+
+// Whether a blocker entry (blockerWaits) is a readable `pr #n` naming the task's own pull request: its tracked
+// PR or any PR its page lists. A wait on it (its CI, review or merge card) is the lane's own work.
+function ownPrWait(child) {
+  const own = new Set([child?.pr?.number, ...(Array.isArray(child?.prs) ? child.prs.map(entry => entry?.number) : [])].filter(Number.isSafeInteger));
+  return entry => entry.wait?.kind === 'pr' && own.has(Number(entry.wait.target));
 }
 
 // What a started task waits on before anything about its gate, or null: its prerequisites met (an
@@ -8409,7 +8426,8 @@ class Reconciler {
       const { status, reason } = taskBand(outcome, doc, facts);
       const quiet = status === NOW_IN_PROGRESS ? quietGate(outcome, doc, facts) : null;
       if (!quiet && ![NOW_SIGN_OFF, NOW_LANE_HELD, NOW_PAUSED].includes(status)) continue;
-      // A lane holding the task is working it; an open wait finding already says why it waits.
+      // A session holding the task's document (its fence holder) is working it; an open wait finding already
+      // says why it waits. A task its lane holds (NOW · LANE HELD) with nobody on it still ages.
       if (doc.fence?.holder_prefix || waitOpen(outcome.issue)) continue;
       const latest = quiet ? quiet.since : lastUpdatedAt(outcome, doc, observed.issues.get(outcome.issue), observed.comments.get(outcome.issue) || []);
       if (latest === null || facts.now - latest < WAIT_AGED_HOURS * HOUR_MS) continue;

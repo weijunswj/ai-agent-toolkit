@@ -73,7 +73,7 @@ const MATRIX = [
   { name: 'G2 active, last checkpoint 49 h ago (#1599)', task: () => shape(1599, { gate: { role: 'G2', id: 'g2-1599-bind', state: 'ACTIVE', at: T0 - 60 * HOUR, session: 'open' } }), journal: T0 - 49 * HOUR,
     status: 'NOW · IN PROGRESS', waiting: 'G2 quiet since 2026-12-01 00:00 SGT, controller to confirm' },
   // Hosts that write no checkpoint journal (M1 of the S1 review, INT-TK421-1519, -1520): the recorded launch, or the
-  // controller's "seen working" stamp, is the checkpoint. Red-first: before, each read NOW · LANE HELD an hour after launch.
+  // controller's "seen working" stamp, is the checkpoint. Red-first: before, each read NOW · PAUSED an hour after launch.
   { name: 'Codex app G1 active, launched 2 h ago, no journal', task: () => shape(40, { gate: { role: 'G1', id: 'g1-40-build', state: 'ACTIVE', at: T0 - 2 * HOUR, session: 'open', host: 'codex-app' } }),
     journal: null, status: 'NOW · IN PROGRESS', waiting: 'G1' },
   { name: 'Claude Code cloud G2 assigned and launched 2 h ago (no bind there)', task: () => shape(41, { gate: { role: 'G2', id: 'g2-41-review', at: T0 - 2 * HOUR, session: 'open', host: 'claude-code-cloud' } }),
@@ -652,10 +652,30 @@ test('lane hold: a quiet gate still reads IN PROGRESS for the controller to conf
   assert.equal(state.freeLanePick(board.parent, board.docs, board.facts), null, 'a controller chore is never the pick');
 });
 
+// G2 M1 on PR 1823 (round 1): a `pr #n` blocker naming the task's own pull request is a wait on its CI,
+// review or merge, which never frees the lane (INT-TK421-1603), so it neither blocks nor frees: the task reads
+// NOW · LANE HELD with the wait, stays on the held list and is never the free-lane pick. A `pr #n` naming
+// another task's pull request stays a prerequisite. Shaped like #466 (`pr #1822`) and #1585 (`pr #1818`) on
+// 6 Dec. Red on 2145b07: the own-PR task read NOW · BLOCKED and left the held list.
+test('lane hold: a task waiting on its own pull request is held by its lane, never blocked; another task\'s PR still blocks', () => {
+  const own = shape(61, { pr: { number: 610, state: 'OPEN', head: SHA }, rows: { ticked: 2, total: 8 }, blockers: ['pr #610: G2 round 1 at aaaaaaa is running'] });
+  const listed = shape(64, { pr: { number: 640, state: 'MERGED', head: SHA }, prs: [{ number: 641, state: 'OPEN', merge_sha: null }, { number: 640, state: 'MERGED', merge_sha: SHA }], rows: { ticked: 1, total: 3 }, blockers: ['pr #641: waits for the owner\'s merge card'] });
+  const other = shape(62, { pr: { number: 620, state: 'OPEN', head: SHA }, rows: { ticked: 2, total: 8 }, blockers: ['pr #990: the shared change merges first'] });
+  const mixed = shape(65, { pr: { number: 650, state: 'OPEN', head: SHA }, rows: { ticked: 2, total: 8 }, blockers: ['pr #650: review running', 'pr #990: the shared change merges first'] });
+  const board = laneBoard([own, listed, other, mixed]);
+  assert.deepEqual(state.heldTasks(board.parent, board.docs, board.facts), [61, 64], 'a wait on its own PR (tracked or listed) keeps the lane; one on another PR frees it');
+  assert.deepEqual([61, 64, 62, 65].map(board.band), ['NOW · LANE HELD', 'NOW · LANE HELD', 'NOW · BLOCKED', 'NOW · BLOCKED']);
+  assert.equal(state.waitingCell(own.outcome, own.doc, board.facts), 'Own PR: pr #610: G2 round 1 at aaaaaaa is running');
+  assert.equal(state.lanesInUse(board.parent, board.docs, board.facts), 2);
+  const picks = state.pickOrder(board.parent, board.docs, board.facts).rows.map(row => [row.outcome.issue, row.band, row.waits]);
+  assert.deepEqual(picks, [[61, 'NOW · LANE HELD', true], [64, 'NOW · LANE HELD', true]], 'nothing to start while its own PR moves');
+  assert.equal(state.freeLanePick(board.parent, board.docs, board.facts), null);
+});
+
 // --- Quiet gates (INT-TK421-1519, -1520) -----------------------------------------------------------
 // A gate with no checkpoint for a day stays IN PROGRESS, shows "quiet since <time>, controller to
 // confirm" and raises TASK_IDLE until the controller records it still working (gate-session --seen),
-// paused or blocked. Red-first: before, a Codex, cloud or Projects gate read NOW · LANE HELD an hour after
+// paused or blocked. Red-first: before, a Codex, cloud or Projects gate read NOW · PAUSED an hour after
 // its launch and took no lane.
 
 test('a Codex gate launched 2 h ago is IN PROGRESS through the sweep with no TASK_IDLE; at 25 h it stays IN PROGRESS, quiet, and raises TASK_IDLE until it is seen working', () => {

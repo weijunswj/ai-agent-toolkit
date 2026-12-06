@@ -2152,6 +2152,34 @@ test('O-48c a gate launched for a new task while every lane holds a task is a la
   assert.match(JSON.stringify(older.output), /does not list the tasks their lanes hold \(an older Toolkit wrote it\), so this turn's gate launches were not checked for lane-hops/);
 });
 
+// G2 M1 on PR 1823 (round 1): the held list the sweep writes keeps a task whose only blocker is its own PR's
+// review, so a G1 started for a new task while both lanes hold one is still a lane-hop. Red on 2145b07: the
+// own-PR task left the held list and the launch went unflagged.
+test('O-48d a task waiting on its own pull request stays held, so a new task started beside it is a lane-hop', t => {
+  const settings = require(path.join(ROOT, 'repo', 'scripts', 'toolkit-controller-settings.cjs'));
+  const quiet = { write: () => true };
+  const task = (issue, pr, blockers = []) => {
+    const outcome = { issue, label: `Task ${issue}`, class: 'COMMITTED', parent: 1, order: issue };
+    const doc = { ...state.newChild({ repository: 'example.test/app', outcome }), lifecycle: 'ACTIVE', blockers };
+    doc.pr = { ...doc.pr, number: pr, state: 'OPEN', head: 'a'.repeat(40) };
+    doc.private = { ...doc.private, done_when: { ticked: 2, total: 8 } };
+    assert.deepEqual(state.validateChild(doc), []);
+    return { outcome, doc };
+  };
+  const tasks = [task(3, 30), task(61, 610, ['pr #610: G2 round 1 at aaaaaaa is running'])];
+  const held = state.heldTasks({ outcomes: tasks.map(entry => entry.outcome) }, new Map(tasks.map(entry => [entry.outcome.issue, entry.doc])),
+    { now: NOW, journals: new Map(), unblocked: new Set(), finished: new Set(), fixOwed: null, owedMerged: new Map(), reviewHeld: new Map() });
+  assert.deepEqual(held, [3, 61]);
+  const fx = fixture(t).controller();
+  fx.launch(7, { brief: 'Assignment: g1-7-build (issue #7, toolkit-test-fixture/owed)' });
+  fx.writeTranscript().desktop();
+  fx.deps.repositoryId = 'repo-id-owed';
+  const made = settings.localSettings({ repositoryId: 'repo-id-owed', repository: fx.repository, registryOptions: { userHome: fx.home, testOnly: true } });
+  assert.equal(settings.main(['set', '--file', made.file, '--live-lanes', '2', '--owner-said', 'lanes'], { stdout: quiet, stderr: quiet, environment: {} }), 0);
+  cache.writeCache(fx.repository, { complete: true, ownerSteps: [], agentUats: [], builders: [], net: [], lanes: { in_use: 2, picks: [], chores: { items: [], count: 0 }, held } }, { home: fx.home, now: () => iso(NOW) });
+  assert.match(fx.run().output.reason, /- G1 "Gate 7" started #7 while every lane holds a task with open rows \(2 of 2: #3, #61\)\n/);
+});
+
 // #1467 S4 (INT-TK421-1492, -1525 1A): the 24-hour net. A finding (or gate close) unanswered for 24 hours
 // or more stops every turn end until it is answered: acted on, acknowledged with a due time, or disposed.
 // One newer than that stops once, then daily, as before. Red on S5's head: the second turn end was silent.
